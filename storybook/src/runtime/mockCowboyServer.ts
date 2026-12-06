@@ -1,8 +1,28 @@
+import type { ProviderCatalogEntry, ProviderUiManifest } from "@cowboy/provider-ui";
+import claudeRaw from "../../../plugins/claude-code/provider.json";
+import codexRaw from "../../../plugins/codex/provider.json";
+import { resetProviderCatalog } from "@cowboy/web/providerCatalogRegistry";
 import { applyMutation } from "@cowboy/state-sync";
+import type { SessionTasks } from "@cowboy/web/api/sessionTasks";
+import type { PeerWatchSnapshot } from "@cowboy/web/api/peerWatchesApi";
+import type {
+  ArtifactFileResponse,
+  ArtifactTreeEntry,
+  ArtifactTreeResponse,
+} from "@cowboy/web/api/artifactBrowserApi";
 import type { AboutPreferences } from "@cowboy/web/aboutPreferences";
-import type { AgentTools, AgentToolsList, SessionToolsView, ToolsCatalog } from "@cowboy/web/agentTools";
+import type {
+  AgentTools,
+  AgentToolsList,
+  SessionToolsView,
+  ToolsCatalog,
+} from "@cowboy/web/agentTools";
 import type { ProductDevice, ProductSessionInventory } from "@cowboy/web/auth/authApi";
-import type { AccountCacheMetricsResponse, CacheMetricsTotals, SessionCacheMetricsResponse } from "@cowboy/web/cacheMetricsApi";
+import type {
+  AccountCacheMetricsResponse,
+  CacheMetricsTotals,
+  SessionCacheMetricsResponse,
+} from "@cowboy/web/cacheMetricsApi";
 import type { DeepseekCacheProtectionStatus } from "@cowboy/web/ComposerSheet";
 import type { ConfigRevert } from "@cowboy/web/configRevert";
 import type { ContextRolloverPreferencesPayload } from "@cowboy/web/contextRolloverPreferences";
@@ -16,17 +36,30 @@ import {
   type DraftMetadata,
   type DraftMutationArgs,
 } from "@cowboy/web/documents/model";
-import type { ExperimentsListResponse, SessionExperimentsResponse } from "@cowboy/web/experimentsApi";
-import type { QuestionPageSummary, useQuestionPageIndex } from "@cowboy/web/explore/useExplorePages";
+import type {
+  ExperimentsListResponse,
+  SessionExperimentsResponse,
+} from "@cowboy/web/experimentsApi";
+import type {
+  QuestionPageSummary,
+  useQuestionPageIndex,
+} from "@cowboy/web/explore/useExplorePages";
 import type { extensionRequest } from "@cowboy/web/extensions/api";
 import type { HistoryPage } from "@cowboy/web/historyFetch";
-import type { fetchCalls } from "@cowboy/web/managedCalls";
+import type { SkillDirectory } from "@cowboy/web/integration/cowboySkillsModel";
+import {
+  projectCallSummaryFromDetail,
+  type fetchCalls,
+  type ManagedCallDetail,
+} from "@cowboy/web/managedCalls";
 import { mobileReviewMutators, type MobileReviewState } from "@cowboy/web/mobileReviewState";
 import type { NativeAccountUsage } from "@cowboy/web/nativeAccountUsage";
 import { PRODUCT_SYNC_SUBPROTOCOL, type SyncDataset } from "@cowboy/web/productSyncDatabase";
 import type { ProjectPolicies } from "@cowboy/web/projectPlacement";
 import type {
   ContentBlock,
+  ConfigOption,
+  TurnUsage,
   Envelope,
   Event as ProtocolEvent,
   Inbound,
@@ -57,7 +90,10 @@ import type { UsageExecutionSettings } from "@cowboy/web/usageApi";
 import type { ContextRolloverView } from "@cowboy/web/useContextRolloverController";
 import type { ServiceMetrics } from "@cowboy/web/useServiceMetricsController";
 import type { SubscriptionLoginsPage } from "@cowboy/web/useSubscriptionLoginsController";
-import type { MaintenanceMachine, MaintenancePolicy } from "@cowboy/web/useSessionMaintenanceController";
+import type {
+  MaintenanceMachine,
+  MaintenancePolicy,
+} from "@cowboy/web/useSessionMaintenanceController";
 import {
   buildCodeChanges,
   buildCodeDocument,
@@ -71,7 +107,9 @@ import {
   type LiveScenarioId,
   type LiveScenarioState,
   type MockQueueWire,
+  machinesWithSessions,
 } from "./mockCowboyFixtures";
+import { DEMO_SUBSCRIPTIONS, DEMO_PROVIDERS, DEMO_PROVIDER_IDS } from "../fixtures/providerFacts";
 import { MockStreamClock, type StreamHandle, type StreamSpeed } from "./mockStreamClock";
 
 /** Tools settings as a Controller with calls and memory enabled reports them. */
@@ -97,19 +135,58 @@ const MOCK_TOOLS_CATALOG: ToolsCatalog = {
   ],
 };
 
-const MOCK_SUBSCRIPTIONS: SubscriptionSnapshot["registry"] = {
-  revision: 1,
-  accounts: [
-    { id: "acc-claude-max", provider_id: "claude-code", label: "Draven · Max 20x", enabled: true },
-    { id: "acc-codex-pro", provider_id: "codex", label: "Draven · Codex Pro", enabled: true },
-    { id: "acc-agy-primary", provider_id: "antigravity", label: "Draven · Antigravity", enabled: true },
-  ],
-  defaults: {
-    "claude-code": "acc-claude-max",
-    codex: "acc-codex-pro",
-    antigravity: "acc-agy-primary",
-  },
-};
+function mockSkillDirectory(): SkillDirectory {
+  const candidate = { provider: "codex", family: "sol", effort: "high" };
+  const configs: SkillDirectory["configs"] = {
+    review: {
+      tiers: {
+        routine: [candidate],
+        high: [candidate],
+        design: [candidate],
+        analysis: [candidate],
+      },
+      quota_conserve_threshold_percent: 10,
+      quota_conserve_tiers: { routine: [] },
+      avoid_same_family: true,
+      explicit_only: [],
+      availability_fallback_order: [],
+      rounds: { high_max: 3 },
+      default_skip_categories: [],
+      default_high_risk_areas: [],
+    },
+    delegation: {
+      executors: { simple: [candidate], standard: [candidate], complex: [candidate] },
+      explicit_only: [],
+      keep_in_planner: [],
+      quota_min_remaining_percent: 10,
+      default_max_parallel: 3,
+      availability_fallback: "next",
+      post_delivery_review: "routine",
+    },
+  };
+  return {
+    dataset: STORYBOOK_DATASET_ID,
+    revision: 0,
+    migrated: { review: true, delegation: true },
+    routing_source: { review: "skills" },
+    skills: [],
+    configs,
+    defaults: structuredClone(configs),
+    choices: {
+      providers: ["codex"],
+      efforts: ["high"],
+      families: {
+        review: { codex: ["sol"] },
+        analysis: { codex: ["sol"] },
+        delegation: { codex: ["sol"] },
+      },
+      availability_fallback: ["next"],
+      post_delivery_review: ["routine"],
+    },
+  };
+}
+
+const MOCK_SUBSCRIPTIONS = DEMO_SUBSCRIPTIONS;
 
 const MOCK_CACHE_TOTALS: CacheMetricsTotals = {
   total_turns: 4,
@@ -131,7 +208,9 @@ const MOCK_CACHE_TOTALS: CacheMetricsTotals = {
   uncached_input_share: 0.069,
 };
 
-function cacheObservations(now: number): Pick<SessionCacheMetricsResponse, "coverage" | "capabilities"> {
+function cacheObservations(
+  now: number,
+): Pick<SessionCacheMetricsResponse, "coverage" | "capabilities"> {
   return {
     coverage: {
       accounting_source: "provider",
@@ -161,6 +240,157 @@ function jsonResponse(body: unknown, status = 200): Response {
     status,
     headers: { "content-type": "application/json; charset=utf-8" },
   });
+}
+
+/** Desktop LiveApp uses the API-validated public catalog, not Draft-only
+ * projections. Preserve the actual Provider compaction declarations; the
+ * digests/compatibility are synthetic Controller fixture identities. */
+function desktopLiveProviders(): ProviderCatalogEntry[] {
+  return DEMO_PROVIDER_IDS.map((id, index) => {
+    const manifest: ProviderUiManifest = structuredClone(DEMO_PROVIDERS[id].manifest);
+    const digest = `sha256:${(index + 10).toString(16).repeat(64)}`;
+    manifest.compatibility = {
+      ...manifest.compatibility,
+      max_machine_contract: 4,
+      ui_component_fingerprint: digest,
+      auth_contract_fingerprint: digest,
+    };
+    manifest.ui.assets = manifest.ui.assets.map((asset) => ({ ...asset, digest }));
+    const mark = manifest.ui.assets.find((asset) => asset.id === manifest.display.icon_asset)!;
+    manifest.ui.assets.push(
+      { ...mark, id: "logo", role: "logo" },
+      { ...mark, id: "loading", role: "loading" },
+    );
+    manifest.display.logo_asset = "logo";
+    if (id === "claude-code")
+      manifest.host.conversation_compaction = claudeRaw.host.conversation_compaction;
+    if (id === "codex")
+      manifest.host.conversation_compaction = codexRaw.host.conversation_compaction;
+    return {
+      provider_id: id,
+      provider_version: manifest.version,
+      publisher: manifest.publisher,
+      package_digest: digest,
+      artifact_digest: digest,
+      contract_fingerprint: digest,
+      authentication_scope: id,
+      release_state: "ready",
+      supported_platforms: [
+        { os: "linux", architecture: "x86_64" },
+        { os: "macos", architecture: "aarch64" },
+      ],
+      manifest,
+    };
+  });
+}
+
+/** Compose with the Storybook-installed HTTP interceptor only while the
+ * Desktop LiveApp is mounted. Preserve its plugin-host/auth fixture data. */
+export function installDesktopLiveCatalog(): () => void {
+  const previous = globalThis.fetch;
+  const providers = desktopLiveProviders();
+  const fetchWithCatalog: typeof fetch = async (input, init) => {
+    const response = await previous(input, init);
+    const raw = input instanceof Request ? input.url : String(input);
+    const url = new URL(raw, location.href);
+    const method = (
+      init?.method ?? (input instanceof Request ? input.method : "GET")
+    ).toUpperCase();
+    if (
+      url.origin !== location.origin ||
+      url.pathname !== "/api/plugins" ||
+      method !== "GET" ||
+      !response.ok
+    )
+      return response;
+    return jsonResponse({ ...(await response.json()), providers });
+  };
+  globalThis.fetch = fetchWithCatalog;
+  resetProviderCatalog();
+  return () => {
+    if (globalThis.fetch === fetchWithCatalog) globalThis.fetch = previous;
+    resetProviderCatalog();
+  };
+}
+
+/** Synthetic workspace artifacts served through the same typed read API as
+ * the production Machine. Session identity is explicit; no host files are read. */
+function mockArtifactResponse(
+  session: SessionMeta,
+  endpoint: string,
+  query: URLSearchParams,
+): Response {
+  const files = [
+    {
+      path: "plan.md",
+      mime_hint: "text/markdown",
+      text: `# ${session.title}\n\n## Verification\n- [x] Inspect production Desktop.\n- [ ] Verify keyboard and layout.\n\n## Evidence\nReview the attached results before staging notes.`,
+    },
+    {
+      path: "item.ts",
+      mime_hint: "text/typescript",
+      text: `export default { title: ${JSON.stringify(session.title)}, id: ${JSON.stringify(session.id)}, recipe: "review", projects: ["cowboy"] };\n`,
+    },
+    {
+      path: "evidence/results.json",
+      mime_hint: "application/json",
+      text: '{"checks": ["keyboard", "layout"], "ready": true}\n',
+    },
+    {
+      path: "evidence/check.log",
+      mime_hint: "text/plain",
+      text: "Preparing workspace\nVerification complete\n",
+    },
+    {
+      path: "evidence/change.diff",
+      mime_hint: "text/x-diff",
+      text: "--- a/plan.md\n+++ b/plan.md\n@@ -1 +1 @@\n-# Plan\n+# Verified plan\n",
+    },
+  ];
+  const metadata = (
+    file: (typeof files)[number],
+  ): ArtifactTreeEntry & { kind: "file"; mime_hint: string } => ({
+    path: file.path,
+    name: file.path.split("/").at(-1)!,
+    kind: "file",
+    size: new TextEncoder().encode(file.text).length,
+    mtime_ms: 1_786_000_000_000,
+    mime_hint: file.mime_hint,
+  });
+  const missing = () => jsonResponse({ code: "not_found", error: "Artifact not found" }, 404);
+  if (endpoint === "tree") {
+    const root = query.get("root") ?? "";
+    if (root !== "" && root !== "evidence") return missing();
+    const entries: ArtifactTreeEntry[] = files
+      .filter((file) => file.path.split("/").slice(0, -1).join("/") === root)
+      .map(metadata);
+    if (!root)
+      entries.push({
+        path: "evidence",
+        name: "evidence",
+        kind: "dir",
+        size: null,
+        mtime_ms: null,
+        mime_hint: null,
+      });
+    return jsonResponse({
+      root,
+      entries,
+      truncated: false,
+      total_count: entries.length,
+    } satisfies ArtifactTreeResponse);
+  }
+  const file = files.find((item) => item.path === query.get("path"));
+  if (!file) return missing();
+  const bytes = new TextEncoder().encode(file.text);
+  const cap = Number(query.get("max_bytes") ?? bytes.length);
+  const limit = Number.isFinite(cap) && cap > 0 ? Math.floor(cap) : bytes.length;
+  return jsonResponse({
+    ...metadata(file),
+    encoding: "utf8",
+    text: new TextDecoder().decode(bytes.slice(0, limit)),
+    truncated: bytes.length > limit,
+  } satisfies ArtifactFileResponse);
 }
 
 function promptTextFrom(text?: string, content?: ContentBlock[]): string {
@@ -261,8 +491,243 @@ class MockCowboyWebSocket extends EventTarget {
   }
 }
 
+/** Optional vocabulary for a draft's protocol-only preview. The same turn
+ * scheduler and permission/tool events serve both the live app and drafts. */
+export interface MockReviewProfile {
+  verifyCommand: string;
+  verifyOutput: string;
+  failureOutput: string;
+  approvalCommand: string;
+  followUpPrompt: string;
+  reply: string;
+}
+
 export class MockCowboyServer {
-  private state: LiveScenarioState = createLiveScenario("workspace");
+  private state: LiveScenarioState;
+  private initialSessionId: string;
+  private readonly previewListeners = new Set<() => void>();
+  private previewRevision = 0;
+  constructor(
+    initial = createLiveScenario("workspace"),
+    private readonly profile?: MockReviewProfile,
+  ) {
+    this.state = initial;
+    this.initialSessionId = initial.activeSessionId;
+  }
+
+  /** Headless subscribers observe the same records that are broadcast on WS.
+   * Snapshots are copies, so derive's timeline identity cache cannot go stale. */
+  readonly subscribePreview = (listener: () => void): (() => void) => {
+    this.previewListeners.add(listener);
+    return () => {
+      this.previewListeners.delete(listener);
+    };
+  };
+  readonly previewVersion = (): number => this.previewRevision;
+  nextPreviewId(prefix: string): string {
+    return `${prefix}-fixture-${this.idSeq++}`;
+  }
+  snapshotPreview(): LiveScenarioState {
+    return structuredClone(this.state);
+  }
+  private notifyPreview(): void {
+    this.previewRevision += 1;
+    for (const listener of this.previewListeners) listener();
+  }
+
+  focusPreviewSession(sessionId: string): void {
+    if (this.state.sessions.some((session) => session.id === sessionId)) {
+      this.lastOpenedSessionId = sessionId;
+      this.state.activeSessionId = sessionId;
+    }
+  }
+
+  disposePreview(): void {
+    for (const sid of [...this.activeTurns.keys()]) this.clearTurnTimers(sid);
+  }
+
+  resetPreview(next: LiveScenarioState): void {
+    this.disposePreview();
+    this.state = next;
+    this.initialSessionId = next.activeSessionId;
+    this.lastOpenedSessionId = next.activeSessionId;
+    this.idSeq = 1;
+    this.stream.pause();
+    this.notifyPreview();
+  }
+
+  /** An already-busy seed may have a held tail; stepping releases precisely
+   * one of its protocol envelopes, not a new unrelated demo exchange. */
+  holdPreviewTurn(
+    sessionId: string,
+    tail: readonly { delayMs: number; event: ProtocolEvent }[],
+  ): void {
+    this.stream.pause();
+    const turn = this.beginTurn(sessionId);
+    for (const { delayMs, event } of tail) {
+      this.later(sessionId, turn, delayMs, () => {
+        if (event.kind === "turn_end")
+          this.endTurn(sessionId, turn, event.stop_reason, event.usage);
+        else this.appendEvent(sessionId, event);
+      });
+    }
+  }
+
+  submitPreviewPrompt(sessionId: string, text: string, queue: boolean): void {
+    const session = this.state.sessions.find((candidate) => candidate.id === sessionId);
+    if (!session || !text.trim()) return;
+    const cmid = `cmid-preview-${this.idSeq++}`;
+    if (queue && session.status === "busy") {
+      this.queueFor(sessionId).queue.push({
+        id: cmid,
+        cmid,
+        text,
+        content: [{ type: "text", text }],
+        origin: { kind: "owner" },
+      });
+      this.emitQueuePatch(sessionId);
+    } else {
+      const turn = this.activeTurns.get(sessionId);
+      if (session.status === "busy" && turn && !turn.waitingRequestId) {
+        this.appendEvent(sessionId, {
+          kind: "update",
+          cmid,
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text },
+            promptOrigin: { actor: "human", source: "composer" },
+          },
+        });
+      } else {
+        if (session.status === "busy") this.cancelPreviewTurn(sessionId);
+        this.startSimulatedTurn(sessionId, text, cmid);
+      }
+    }
+  }
+
+  cancelPreviewTurn(sessionId: string): void {
+    this.clearTurnTimers(sessionId);
+    const events = this.state.timelines.get(sessionId) ?? [];
+    const resolved = new Set(
+      events.flatMap((event) => (event.kind === "permission_resolved" ? [event.request_id] : [])),
+    );
+    for (const event of events) {
+      if (event.kind === "permission_request" && !resolved.has(event.request_id)) {
+        this.appendEvent(sessionId, {
+          kind: "permission_resolved",
+          request_id: event.request_id,
+          option_id: null,
+        });
+      }
+    }
+    this.appendEvent(sessionId, { kind: "turn_end", stop_reason: "cancelled" });
+    this.updateSession(sessionId, { status: "running" }, ["attention"]);
+  }
+
+  replacePreviewQueue(sessionId: string, kind: "queue" | "drafts", items: WireQueued[]): void {
+    this.queueFor(sessionId)[kind] = items;
+    this.emitQueuePatch(sessionId);
+  }
+
+  setPreviewConfig(sessionId: string, options: ConfigOption[]): void {
+    this.state.configOptions.set(sessionId, options);
+    this.broadcast({ type: "config_options", session_id: sessionId, options });
+  }
+
+  applyPreviewProviderUpdate(sessionId: string): void {
+    const session = this.state.sessions.find((s) => s.id === sessionId);
+    if (!session?.provider_update_available) return;
+    const { provider_update_available: update, ...rest } = session;
+    const idx = this.state.sessions.findIndex((s) => s.id === sessionId);
+    this.state.sessions[idx] = {
+      ...rest,
+      provider_version: update.version,
+      provider_generation_digest: update.digest,
+    };
+    this.broadcast({ type: "session_updated", session: this.state.sessions[idx]! });
+  }
+
+  restorePreviewSession(sessionId: string): void {
+    this.updateSession(sessionId, {}, ["trashed_at_ms"]);
+  }
+
+  setPreviewContext(sessionId: string, used: number): void {
+    const session = this.state.sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const size = session.context_size ?? 0;
+    this.updateSession(sessionId, {
+      context_used: used,
+      usage: { used, size, raw: null, observed_at_ms: this.state.usage.refreshed_at_ms },
+    });
+  }
+
+  clearPreviewContext(sessionId: string): void {
+    this.cancelPreviewTurn(sessionId);
+    this.appendEvent(sessionId, {
+      kind: "update",
+      update: { sessionUpdate: "context_cleared", at: this.state.usage.refreshed_at_ms },
+    });
+    this.setPreviewContext(sessionId, 0);
+  }
+
+  resolvePreviewPermission(sessionId: string, requestId: string, optionId: string | null): void {
+    const events = this.state.timelines.get(sessionId) ?? [];
+    const request = events.find(
+      (event) => event.kind === "permission_request" && event.request_id === requestId,
+    );
+    if (
+      !request ||
+      request.kind !== "permission_request" ||
+      events.some((event) => event.kind === "permission_resolved" && event.request_id === requestId)
+    )
+      return;
+    const approved = optionId === "allow_once" || optionId === "allow_always";
+    this.appendEvent(sessionId, {
+      kind: "permission_resolved",
+      request_id: requestId,
+      option_id: optionId,
+    });
+    const turn = this.activeTurns.get(sessionId);
+    if (turn?.waitingRequestId === requestId && turn.resumeAfterPermission) {
+      const resume = turn.resumeAfterPermission;
+      turn.waitingRequestId = undefined;
+      turn.resumeAfterPermission = undefined;
+      resume(approved);
+      return;
+    }
+    const toolId = (request.tool_call as { toolCallId?: string }).toolCallId;
+    if (toolId)
+      this.appendEvent(sessionId, {
+        kind: "update",
+        update: {
+          sessionUpdate: "tool_call_update",
+          toolCallId: toolId,
+          status: approved ? "completed" : "failed",
+          rawOutput: {
+            stdout: approved
+              ? "Staging dry-run complete. No publish performed."
+              : "Skipped by operator.",
+            exitCode: approved ? 0 : 1,
+            duration_ms: 640,
+          },
+        },
+      });
+    this.appendEvent(sessionId, {
+      kind: "update",
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: {
+          type: "text",
+          text: approved
+            ? "Staging dry-run finished; no production changes were made."
+            : "Skipped the staging dry-run after your denial.",
+        },
+      },
+    });
+    this.appendEvent(sessionId, { kind: "turn_end", stop_reason: "end_turn" });
+    this.updateSession(sessionId, { status: "running" }, ["attention"]);
+  }
+
   private readonly sockets = new Set<MockCowboyWebSocket>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   /** Every delayed stream event is scheduled here (speed, pause, step). */
@@ -317,11 +782,7 @@ export class MockCowboyServer {
   }
 
   getInitialSessionId(): string {
-    return this.state.scenario === "approval"
-      ? "sess-live-approval-pending"
-      : this.state.scenario === "empty"
-        ? ""
-        : "sess-live-ui";
+    return this.initialSessionId;
   }
 
   activateScenario(scenario: LiveScenarioId): void {
@@ -329,6 +790,7 @@ export class MockCowboyServer {
       this.clearTurnTimers(sid);
     }
     this.state = createLiveScenario(scenario);
+    this.initialSessionId = this.state.activeSessionId;
     this.drafts.clear();
     this.draftReceipts.clear();
     this.automaticUpdates.clear();
@@ -341,6 +803,7 @@ export class MockCowboyServer {
       this.sendBootstrap(sock, true);
     }
     for (const listener of this.scenarioListeners) listener(scenario);
+    this.notifyPreview();
   }
 
   /** Notified after every scenario activation (fresh mock state). */
@@ -368,6 +831,7 @@ export class MockCowboyServer {
     for (const sock of this.sockets) {
       sock.deliver(msg);
     }
+    this.notifyPreview();
   }
 
   private nextSeq(sessionId: string): number {
@@ -401,6 +865,8 @@ export class MockCowboyServer {
       delete updated[k];
     }
     this.state.sessions[idx] = updated;
+    if (this.profile)
+      this.state.machines = machinesWithSessions(this.state.machines, this.state.sessions);
     this.broadcast({ type: "session_updated", session: updated });
     return updated;
   }
@@ -464,9 +930,30 @@ export class MockCowboyServer {
     });
     this.syncVersion += 1;
     const v = this.syncVersion;
-    sock.deliver({ type: "sync_patch", state: "title", version: v, value: this.state.titles, confirmed: [], resync });
-    sock.deliver({ type: "sync_patch", state: "order", version: v, value: this.state.order, confirmed: [], resync });
-    sock.deliver({ type: "sync_patch", state: "folders", version: v, value: this.state.folders, confirmed: [], resync });
+    sock.deliver({
+      type: "sync_patch",
+      state: "title",
+      version: v,
+      value: this.state.titles,
+      confirmed: [],
+      resync,
+    });
+    sock.deliver({
+      type: "sync_patch",
+      state: "order",
+      version: v,
+      value: this.state.order,
+      confirmed: [],
+      resync,
+    });
+    sock.deliver({
+      type: "sync_patch",
+      state: "folders",
+      version: v,
+      value: this.state.folders,
+      confirmed: [],
+      resync,
+    });
     sock.deliver({
       type: "sync_patch",
       state: "workspace-order",
@@ -517,7 +1004,11 @@ export class MockCowboyServer {
 
   private beginTurn(sessionId: string): ActiveTurn {
     this.clearTurnTimers(sessionId);
-    const turn: ActiveTurn = { timers: [], waitingRequestId: undefined, resumeAfterPermission: undefined };
+    const turn: ActiveTurn = {
+      timers: [],
+      waitingRequestId: undefined,
+      resumeAfterPermission: undefined,
+    };
     this.activeTurns.set(sessionId, turn);
     this.updateSession(sessionId, { status: "busy" });
     return turn;
@@ -532,7 +1023,12 @@ export class MockCowboyServer {
     turn.timers.push(handle);
   }
 
-  private endTurn(sessionId: string, turn: ActiveTurn, stopReason = "end_turn"): void {
+  private endTurn(
+    sessionId: string,
+    turn: ActiveTurn,
+    stopReason = "end_turn",
+    recordedUsage?: TurnUsage,
+  ): void {
     if (this.activeTurns.get(sessionId) === turn) this.activeTurns.delete(sessionId);
     const session = this.state.sessions.find((s) => s.id === sessionId);
     this.appendEvent(sessionId, {
@@ -540,7 +1036,7 @@ export class MockCowboyServer {
       stop_reason: stopReason,
       ...(stopReason === "end_turn"
         ? {
-            usage: {
+            usage: recordedUsage ?? {
               total_tokens: 4_820,
               input_tokens: 3_910,
               output_tokens: 910,
@@ -555,8 +1051,21 @@ export class MockCowboyServer {
     this.updateSession(
       sessionId,
       {
-        status: "running",
-        context_used: (session?.context_used ?? 20_000) + 1_400,
+        status: this.profile && stopReason.startsWith("error:") ? "interrupted" : "running",
+        context_used: Math.min(
+          session?.context_size ?? 1_000_000,
+          (session?.context_used ?? 20_000) + 1_400,
+        ),
+        ...(this.profile && session?.context_size
+          ? {
+              usage: {
+                used: Math.min(session.context_size, (session.context_used ?? 0) + 1400),
+                size: session.context_size,
+                raw: null,
+                observed_at_ms: this.state.usage.refreshed_at_ms,
+              },
+            }
+          : {}),
       },
       ["attention"],
     );
@@ -594,8 +1103,13 @@ export class MockCowboyServer {
           toolCallId,
           status: approved ? "completed" : "failed",
           rawOutput: {
-            stdout: approved ? "Approved and executed cleanly." : "Denied by operator.",
+            stdout: approved
+              ? this.profile
+                ? "Staging dry-run complete. No publish performed."
+                : "Approved and executed cleanly."
+              : "Denied by operator.",
             exitCode: approved ? 0 : 1,
+            duration_ms: 640,
           },
         },
       });
@@ -608,7 +1122,7 @@ export class MockCowboyServer {
       request_id: requestId,
       tool_call: {
         toolCallId,
-        title: "Run gated action from prompt",
+        title: command,
         kind: "execute",
         rawInput: { command },
       },
@@ -634,22 +1148,26 @@ export class MockCowboyServer {
       },
     });
 
-    const needsApproval = /\b(approve|deploy|delete|push|permission|release)\b/i.test(prompt);
+    const needsApproval = this.profile
+      ? /staging dry.run|request approval|prepare staging/i.test(prompt)
+      : /\b(approve|deploy|delete|push|permission|release)\b/i.test(prompt);
     const toolCallId = `tc-live-${this.idSeq++}`;
 
     const replyFor = (approved: boolean): string =>
-      approved
-        ? [
-            `Completed your request in **${session.title}** (\`${session.provider}\` on \`${session.machine_id ?? "hawk"}\`):`,
-            "",
-            `> ${prompt}`,
-            "",
-            "- Verified live Storybook Mock Cowboy Server state & WebSocket sync.",
-            "- All UI boundaries remain green (`tsxApiImports = 0`, `tsxStoreImports = 66`).",
-            "",
-            "You can keep chatting, switch sessions/tabs, open **Code Review**, or create a new session anytime.",
-          ].join("\n")
-        : "Understood — I cancelled the gated action after your denial. Tell me how you'd like to proceed.";
+      approved && this.profile
+        ? this.profile.reply
+        : approved
+          ? [
+              `Completed your request in **${session.title}** (\`${session.provider}\` on \`${session.machine_id ?? "hawk"}\`):`,
+              "",
+              `> ${prompt}`,
+              "",
+              "- Verified live Storybook Mock Cowboy Server state & WebSocket sync.",
+              "- All UI boundaries remain green (`tsxApiImports = 0`, `tsxStoreImports = 66`).",
+              "",
+              "You can keep chatting, switch sessions/tabs, open **Code Review**, or create a new session anytime.",
+            ].join("\n")
+          : "Understood — I cancelled the gated action after your denial. Tell me how you'd like to proceed.";
 
     this.later(sessionId, turn, 180, () => {
       this.appendEvent(sessionId, {
@@ -670,20 +1188,30 @@ export class MockCowboyServer {
         update: {
           sessionUpdate: "tool_call",
           toolCallId,
+          name: "Bash",
           title: needsApproval
-            ? "Run gated workspace action (requires approval)"
-            : "Inspect workspace & run verification check",
+            ? (this.profile?.approvalCommand ?? "Run gated workspace action (requires approval)")
+            : (this.profile?.verifyCommand ?? "Inspect workspace & run verification check"),
           kind: "execute",
           status: needsApproval ? "pending" : "in_progress",
-          rawInput: { command: needsApproval ? "just deploy-preview" : "bun tools/check-ui-boundaries.ts" },
+          rawInput: {
+            command: needsApproval
+              ? (this.profile?.approvalCommand ?? "just deploy-preview")
+              : (this.profile?.verifyCommand ?? "bun tools/check-ui-boundaries.ts"),
+            cwd: session.cwd,
+          },
         },
       });
     });
 
     this.later(sessionId, turn, 780, () => {
       if (needsApproval) {
-        this.requestPermission(sessionId, turn, toolCallId, `execute: ${prompt}`, (approved) =>
-          this.finishReply(sessionId, turn, replyFor(approved)),
+        this.requestPermission(
+          sessionId,
+          turn,
+          toolCallId,
+          this.profile?.approvalCommand ?? `execute: ${prompt}`,
+          (approved) => this.finishReply(sessionId, turn, replyFor(approved)),
         );
         return;
       }
@@ -695,8 +1223,11 @@ export class MockCowboyServer {
           toolCallId,
           status: "completed",
           rawOutput: {
-            stdout: "ui boundaries ok (0 ui fetch, 0 impure barrel exports, tsxStore=66, tsxApi=0)",
+            stdout:
+              this.profile?.verifyOutput ??
+              "ui boundaries ok (0 ui fetch, 0 impure barrel exports, tsxStore=66, tsxApi=0)",
             exitCode: 0,
+            duration_ms: 2942,
           },
         },
       });
@@ -721,7 +1252,8 @@ export class MockCowboyServer {
   /** Session the review controls act on: the one the app opened last. */
   reviewSessionId(): string | null {
     for (const id of [this.lastOpenedSessionId, this.getInitialSessionId()]) {
-      if (id && this.state.sessions.some((s) => s.id === id && s.trashed_at_ms === undefined)) return id;
+      if (id && this.state.sessions.some((s) => s.id === id && s.trashed_at_ms === undefined))
+        return id;
     }
     return null;
   }
@@ -750,7 +1282,11 @@ export class MockCowboyServer {
   private startDemoTurn(): void {
     const sid = this.reviewSessionId();
     if (!sid || this.activeTurns.has(sid)) return;
-    this.startSimulatedTurn(sid, "Summarize the open review findings and run the web gate.");
+    if (this.state.sessions.find((s) => s.id === sid)?.attention?.approvals) return;
+    this.startSimulatedTurn(
+      sid,
+      this.profile?.followUpPrompt ?? "Summarize the open review findings and run the web gate.",
+    );
   }
 
   /** Drop every client socket as a network failure would (the app reconnects). */
@@ -776,7 +1312,12 @@ export class MockCowboyServer {
     });
     if (changed) {
       this.machineRevision += 1;
-      this.broadcast({ type: "machines", revision: this.machineRevision, machines: this.state.machines, resync: true });
+      this.broadcast({
+        type: "machines",
+        revision: this.machineRevision,
+        machines: this.state.machines,
+        resync: true,
+      });
     }
   }
 
@@ -785,7 +1326,11 @@ export class MockCowboyServer {
     if (!sid) return;
     const turn = this.activeTurns.get(sid);
     if (turn?.waitingRequestId) {
-      this.appendEvent(sid, { kind: "permission_resolved", request_id: turn.waitingRequestId, option_id: null });
+      this.appendEvent(sid, {
+        kind: "permission_resolved",
+        request_id: turn.waitingRequestId,
+        option_id: null,
+      });
     }
     const session = this.state.sessions.find((s) => s.id === sid);
     const wasBusy = session?.status === "busy";
@@ -827,7 +1372,11 @@ export class MockCowboyServer {
         break;
       }
       case "error": {
-        if (wasBusy) this.appendEvent(sid, { kind: "turn_end", stop_reason: "error: worker exited with status 1" });
+        if (wasBusy)
+          this.appendEvent(sid, {
+            kind: "turn_end",
+            stop_reason: "error: worker exited with status 1",
+          });
         this.appendEvent(sid, {
           kind: "lifecycle",
           status: "crashed",
@@ -848,8 +1397,13 @@ export class MockCowboyServer {
   injectApproval(): void {
     const sid = this.reviewSessionId();
     if (!sid) return;
+    if (this.state.sessions.find((s) => s.id === sid)?.attention?.approvals) return;
     const turn = this.activeTurns.get(sid) ?? this.beginTurn(sid);
-    if (turn.waitingRequestId) return;
+    if (
+      turn.waitingRequestId ||
+      this.state.sessions.find((s) => s.id === sid)?.attention?.approvals
+    )
+      return;
     this.updateSession(sid, { status: "busy" });
     const toolCallId = `tc-live-${this.idSeq++}`;
     this.appendEvent(sid, {
@@ -857,41 +1411,57 @@ export class MockCowboyServer {
       update: {
         sessionUpdate: "tool_call",
         toolCallId,
-        title: "Promote the preview route (requires approval)",
+        name: "Bash",
+        title: this.profile?.approvalCommand ?? "Promote the preview route (requires approval)",
         kind: "execute",
         status: "pending",
-        rawInput: { command: "hawk route add review.columbus.stormbird.xyz 6006" },
+        rawInput: {
+          command:
+            this.profile?.approvalCommand ?? "hawk route add review.columbus.stormbird.xyz 6006",
+        },
       },
     });
-    this.requestPermission(sid, turn, toolCallId, "hawk route add review.columbus.stormbird.xyz 6006", (approved) =>
-      this.finishReply(
-        sid,
-        turn,
-        approved ? "Preview route promoted." : "Skipped promoting the preview route after your denial.",
-      ),
+    this.requestPermission(
+      sid,
+      turn,
+      toolCallId,
+      this.profile?.approvalCommand ?? "hawk route add review.columbus.stormbird.xyz 6006",
+      (approved) =>
+        this.finishReply(
+          sid,
+          turn,
+          approved
+            ? this.profile
+              ? "Staging dry-run finished; no production changes were made."
+              : "Preview route promoted."
+            : "Skipped the requested command after your denial.",
+        ),
     );
   }
 
   /** A tool call that streams to completion (or failure) inside a turn. */
-  injectToolCall(failed: boolean): void {
+  injectToolCall(failed: boolean, instant = false): void {
     const sid = this.reviewSessionId();
     if (!sid) return;
     const existing = this.activeTurns.get(sid);
     const turn = existing ?? this.beginTurn(sid);
     const toolCallId = `tc-live-${this.idSeq++}`;
-    const command = failed ? "bun test web/src/keyboardGeometry.test.ts" : "rg -n useAppLayoutHooks web/src";
+    const command =
+      this.profile?.verifyCommand ??
+      (failed ? "bun test web/src/keyboardGeometry.test.ts" : "rg -n useAppLayoutHooks web/src");
     this.appendEvent(sid, {
       kind: "update",
       update: {
         sessionUpdate: "tool_call",
         toolCallId,
         title: command,
+        name: "Bash",
         kind: "execute",
         status: "in_progress",
         rawInput: { command },
       },
     });
-    this.later(sid, turn, 900, () => {
+    const complete = () => {
       this.appendEvent(sid, {
         kind: "update",
         update: {
@@ -900,14 +1470,23 @@ export class MockCowboyServer {
           status: failed ? "failed" : "completed",
           rawOutput: failed
             ? {
-                stderr: "error: expect(received).toBe(expected)\n  Expected: 0.55\n  Received: 0.5\n1 fail",
-                exitCode: 1,
+                stderr:
+                  this.profile?.failureOutput ??
+                  "error: expect(received).toBe(expected)\n  Expected: 0.55\n  Received: 0.5\n1 fail",
+                exitCode: this.profile ? 101 : 1,
+                duration_ms: 3821,
               }
-            : { stdout: "web/src/main.tsx:88:  useAppLayoutHooks();", exitCode: 0 },
+            : {
+                stdout: this.profile?.verifyOutput ?? "web/src/main.tsx:88:  useAppLayoutHooks();",
+                exitCode: 0,
+                duration_ms: 2942,
+              },
         },
       });
       if (!existing) this.later(sid, turn, 240, () => this.endTurn(sid, turn));
-    });
+    };
+    if (instant) complete();
+    else this.later(sid, turn, 900, complete);
   }
 
   /** End the current turn with a provider error. */
@@ -916,7 +1495,11 @@ export class MockCowboyServer {
     if (!sid) return;
     const turn = this.activeTurns.get(sid) ?? this.beginTurn(sid);
     if (turn.waitingRequestId) {
-      this.appendEvent(sid, { kind: "permission_resolved", request_id: turn.waitingRequestId, option_id: null });
+      this.appendEvent(sid, {
+        kind: "permission_resolved",
+        request_id: turn.waitingRequestId,
+        option_id: null,
+      });
     }
     this.clearTurnTimers(sid);
     this.endTurn(sid, turn, "error: Provider returned 529 overloaded_error: Overloaded");
@@ -925,7 +1508,11 @@ export class MockCowboyServer {
   private reviewItems(count: number, prefix: string, texts: readonly string[]): WireQueued[] {
     return Array.from({ length: count }, (_, i) => {
       const text = texts[i % texts.length]!;
-      return { id: `${prefix}-review-${i + 1}`, text, content: [{ type: "text", text }] } as unknown as WireQueued;
+      return {
+        id: `${prefix}-review-${i + 1}`,
+        text,
+        content: [{ type: "text", text }],
+      } as unknown as WireQueued;
     });
   }
 
@@ -992,7 +1579,8 @@ export class MockCowboyServer {
         this.lastOpenedSessionId = msg.session_id;
         const events = this.state.timelines.get(msg.session_id) ?? [];
         const opts = this.state.configOptions.get(msg.session_id);
-        if (opts) sock.deliver({ type: "config_options", session_id: msg.session_id, options: opts });
+        if (opts)
+          sock.deliver({ type: "config_options", session_id: msg.session_id, options: opts });
         sock.deliver({ type: "snapshot", session_id: msg.session_id, events, reached_start: true });
         break;
       }
@@ -1081,7 +1669,9 @@ export class MockCowboyServer {
       case "edit_draft": {
         const text = promptTextFrom(msg.text, msg.content);
         const q = this.queueFor(msg.session_id);
-        q.drafts = q.drafts.map((d) => (d.id === msg.id ? { ...d, text, content: [{ type: "text", text }] } : d));
+        q.drafts = q.drafts.map((d) =>
+          d.id === msg.id ? { ...d, text, content: [{ type: "text", text }] } : d,
+        );
         this.emitQueuePatch(msg.session_id, msg.cmid ? [msg.cmid] : []);
         break;
       }
@@ -1121,7 +1711,9 @@ export class MockCowboyServer {
       case "edit_queued": {
         const text = promptTextFrom(msg.text, msg.content);
         const q = this.queueFor(msg.session_id);
-        q.queue = q.queue.map((d) => (d.id === msg.id ? { ...d, text, content: [{ type: "text", text }] } : d));
+        q.queue = q.queue.map((d) =>
+          d.id === msg.id ? { ...d, text, content: [{ type: "text", text }] } : d,
+        );
         this.emitQueuePatch(msg.session_id, msg.cmid ? [msg.cmid] : []);
         break;
       }
@@ -1231,7 +1823,12 @@ export class MockCowboyServer {
       }
       case "reset_session": {
         this.state.timelines.set(msg.session_id, []);
-        this.broadcast({ type: "snapshot", session_id: msg.session_id, events: [], reached_start: true });
+        this.broadcast({
+          type: "snapshot",
+          session_id: msg.session_id,
+          events: [],
+          reached_start: true,
+        });
         break;
       }
       case "sync": {
@@ -1295,7 +1892,11 @@ export class MockCowboyServer {
             f.id === a.id ? { ...f, name: a.name as string } : f,
           ),
         };
-      } else if (name === "place" && typeof a.sessionId === "string" && typeof a.folderId === "string") {
+      } else if (
+        name === "place" &&
+        typeof a.sessionId === "string" &&
+        typeof a.folderId === "string"
+      ) {
         this.state.folders = {
           ...this.state.folders,
           placement: { ...this.state.folders.placement, [a.sessionId]: a.folderId },
@@ -1343,7 +1944,8 @@ export class MockCowboyServer {
     const roots = events.flatMap((event, index) => {
       if (event.kind !== "update" || event.update.sessionUpdate !== "user_message_chunk") return [];
       const previous = events[index - 1];
-      if (previous?.kind === "update" && previous.update.sessionUpdate === "user_message_chunk") return [];
+      if (previous?.kind === "update" && previous.update.sessionUpdate === "user_message_chunk")
+        return [];
       const title = event.update.content?.type === "text" ? (event.update.content.text ?? "") : "";
       return [{ id: event.seq, title: title.split("\n")[0] ?? "", index }];
     });
@@ -1360,11 +1962,14 @@ export class MockCowboyServer {
     const limit = Math.max(1, Math.min(100, Number(query.get("limit") ?? 64)));
     const earlier = roots.filter((entry) => entry.id < before);
     const start = Math.max(0, earlier.length - limit);
-    const pages = earlier.slice(start).map(({ id, title }, index) => ({
-      id,
-      title,
-      ordinal: start + index + 1,
-    } satisfies Omit<QuestionPageSummary, "id"> & { id: number }));
+    const pages = earlier.slice(start).map(
+      ({ id, title }, index) =>
+        ({
+          id,
+          title,
+          ordinal: start + index + 1,
+        }) satisfies Omit<QuestionPageSummary, "id"> & { id: number },
+    );
     return jsonResponse({
       total: roots.length,
       exact: true,
@@ -1392,7 +1997,10 @@ export class MockCowboyServer {
     }
 
     // 2. Create session / execution session
-    if ((pathname === "/api/sessions" || pathname === "/api/execution-sessions") && method === "POST") {
+    if (
+      (pathname === "/api/sessions" || pathname === "/api/execution-sessions") &&
+      method === "POST"
+    ) {
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
       const id = `sess-created-${this.idSeq++}`;
       const provider = typeof body.provider === "string" ? body.provider : "claude-code";
@@ -1401,7 +2009,8 @@ export class MockCowboyServer {
         typeof body.cwd === "string" && body.cwd.trim()
           ? body.cwd.trim()
           : "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11";
-      const initialPrompt = typeof body.initial_prompt === "string" ? body.initial_prompt.trim() : "";
+      const initialPrompt =
+        typeof body.initial_prompt === "string" ? body.initial_prompt.trim() : "";
       const folderId = typeof body.folder_id === "string" ? body.folder_id : "";
 
       const session: SessionMeta = {
@@ -1464,12 +2073,19 @@ export class MockCowboyServer {
         { type: "config_options", session_id: sid, options: opts },
         { type: "snapshot", session_id: sid, events, reached_start: true },
       ];
-      return jsonResponse({ messages, task_acknowledgements: [] } satisfies SessionBootstrapResponse);
+      return jsonResponse({
+        messages,
+        task_acknowledgements: [],
+      } satisfies SessionBootstrapResponse);
     }
 
     const historyMatch = pathname.match(/^\/api\/history\/([^/]+)$/u);
     if (historyMatch && method === "GET") {
-      return jsonResponse({ events: [], reached_start: true, next_before_seq: null } satisfies HistoryPage);
+      return jsonResponse({
+        events: [],
+        reached_start: true,
+        next_before_seq: null,
+      } satisfies HistoryPage);
     }
 
     const sessionInfoMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/info$/u);
@@ -1512,13 +2128,53 @@ export class MockCowboyServer {
       };
       this.state.sessions = [forked, ...this.state.sessions];
       this.state.timelines.set(id, [...(this.state.timelines.get(parentId) ?? [])]);
-      this.state.configOptions.set(id, [...(this.state.configOptions.get(parentId) ?? defaultConfigOptionsFor(forked.provider))]);
+      this.state.configOptions.set(id, [
+        ...(this.state.configOptions.get(parentId) ?? defaultConfigOptionsFor(forked.provider)),
+      ]);
       this.broadcast({ type: "session_updated", session: forked });
       return jsonResponse({ session_id: id, session: forked } satisfies SessionForkReceipt);
     }
 
-    if (/^\/api\/sessions\/[^/]+\/calls$/u.test(pathname) && method === "GET") {
-      return jsonResponse({ calls: [] } satisfies { calls: Awaited<ReturnType<typeof fetchCalls>> });
+    if (/^\/api\/sessions\/[^/]+\/watches$/u.test(pathname) && method === "GET") {
+      return jsonResponse({ watches: [], child_inputs: [] } satisfies PeerWatchSnapshot);
+    }
+    const taskMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/tasks$/u);
+    if (taskMatch && method === "GET") {
+      // The mock has a timeline, not a separate authoritative task ledger.
+      return jsonResponse({
+        session_id: decodeURIComponent(taskMatch[1]!),
+        controller_boot_epoch: "storybook",
+        controller_watermark_seq: 0,
+        complete: false,
+        active_count: 0,
+        unobserved_extra_count: 0,
+        items: [],
+      } satisfies SessionTasks);
+    }
+    const artifactMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/artifacts\/(tree|file)$/u);
+    if (artifactMatch && method === "GET") {
+      const session = this.state.sessions.find(
+        (item) => item.id === decodeURIComponent(artifactMatch[1]!),
+      );
+      return session
+        ? mockArtifactResponse(session, artifactMatch[2]!, url.searchParams)
+        : jsonResponse({ code: "not_found", error: "Session not found" }, 404);
+    }
+
+    const callsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/calls(?:\/([^/]+))?$/u);
+    if (callsMatch && method === "GET") {
+      const calls = (this.state.managedCalls ?? []).filter(
+        (call) => call.placement.parent_session_id === decodeURIComponent(callsMatch[1]!),
+      );
+      if (callsMatch[2]) {
+        const call = calls.find((item) => item.call_id === decodeURIComponent(callsMatch[2]!));
+        return call
+          ? jsonResponse({ call } satisfies { call: ManagedCallDetail })
+          : jsonResponse({ error: "Call not found" }, 404);
+      }
+      return jsonResponse({ calls: calls.map(projectCallSummaryFromDetail) } satisfies {
+        calls: Awaited<ReturnType<typeof fetchCalls>>;
+      });
     }
     const toolsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/tools$/u);
     if (toolsMatch) {
@@ -1597,7 +2253,11 @@ export class MockCowboyServer {
       }
       if (endpoint === "buffer" && (method === "PUT" || method === "DELETE")) {
         const { path } = JSON.parse(String(init?.body)) as { path: string };
-        return jsonResponse({ apiVersion: 1, path, leases: method === "PUT" ? 1 : 0 } satisfies CodeBufferLease);
+        return jsonResponse({
+          apiVersion: 1,
+          path,
+          leases: method === "PUT" ? 1 : 0,
+        } satisfies CodeBufferLease);
       }
       if (endpoint === "language" && method === "GET") {
         return jsonResponse({
@@ -1633,7 +2293,10 @@ export class MockCowboyServer {
           newRun,
           ...this.sessionChecksRuns.filter((run) => run.check !== newRun.check),
         ];
-        return jsonResponse({ status: "accepted", run: newRun } satisfies { status: "accepted"; run: CodeCheckRun });
+        return jsonResponse({ status: "accepted", run: newRun } satisfies {
+          status: "accepted";
+          run: CodeCheckRun;
+        });
       }
       if (endpoint === "checks" && method === "GET") {
         return jsonResponse({
@@ -1642,7 +2305,12 @@ export class MockCowboyServer {
           runnable: true,
           epoch: "story-epoch-1",
           declared: [
-            { id: "check-compact", title: "just check-compact", format: "text", timeoutSeconds: 300 },
+            {
+              id: "check-compact",
+              title: "just check-compact",
+              format: "text",
+              timeoutSeconds: 300,
+            },
             { id: "web-lint", title: "web typecheck & lint", format: "text", timeoutSeconds: 120 },
           ],
           runs: this.sessionChecksRuns,
@@ -1665,7 +2333,9 @@ export class MockCowboyServer {
         dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         preferences: {
           revision: 1,
-          values: { configuration: { sources: [], projects: {}, sessions: {} } satisfies SuperagentConfig },
+          values: {
+            configuration: { sources: [], projects: {}, sessions: {} } satisfies SuperagentConfig,
+          },
         },
       });
     }
@@ -1692,7 +2362,10 @@ export class MockCowboyServer {
       } satisfies AboutPreferences);
     }
     // The client uses `context_rollover`; the hyphenated path is kept for older callers.
-    if (pathname === "/api/preferences/context_rollover" || pathname === "/api/preferences/context-rollover") {
+    if (
+      pathname === "/api/preferences/context_rollover" ||
+      pathname === "/api/preferences/context-rollover"
+    ) {
       return jsonResponse({
         dataset: { dataset_id: STORYBOOK_DATASET_ID, user_id: STORYBOOK_USER_ID },
         providers: [
@@ -1725,7 +2398,8 @@ export class MockCowboyServer {
           expected_revision?: number;
         };
         const changes = body.changes ?? {};
-        if (typeof changes.retention_days === "number") this.trashRetentionDays = changes.retention_days;
+        if (typeof changes.retention_days === "number")
+          this.trashRetentionDays = changes.retention_days;
         if (typeof changes.enabled === "boolean") this.superagentEnabled = changes.enabled;
         return jsonResponse({
           status: "committed",
@@ -1788,21 +2462,29 @@ export class MockCowboyServer {
         } satisfies SessionContext);
       }
       if (endpoint === "experiments" && method === "GET") {
-        return jsonResponse({ session_id: id, assignments: [] } satisfies SessionExperimentsResponse);
+        return jsonResponse({
+          session_id: id,
+          assignments: [],
+        } satisfies SessionExperimentsResponse);
       }
-      if (method === "GET" && (endpoint === "question-pages" || endpoint?.startsWith("question-pages/"))) {
+      if (
+        method === "GET" &&
+        (endpoint === "question-pages" || endpoint?.startsWith("question-pages/"))
+      ) {
         return this.questionPages(id, endpoint, url.searchParams);
       }
       if (endpoint === "files" && method === "GET") {
         const query = (url.searchParams.get("q") ?? "").toLowerCase();
         const limit = Number(url.searchParams.get("limit") ?? 20);
         const files = [...this.state.codeFiles.keys()]
-          .filter((path) => path.toLowerCase().includes(query)).slice(0, limit);
+          .filter((path) => path.toLowerCase().includes(query))
+          .slice(0, limit);
         return jsonResponse({ files } satisfies Pick<CodeSearchResults, "files">);
       }
       if (endpoint === "reload" && method === "GET") {
         return jsonResponse({
-          current_version: this.state.sessions.find((session) => session.id === id)?.provider_version ?? "",
+          current_version:
+            this.state.sessions.find((session) => session.id === id)?.provider_version ?? "",
           automatic_updates: this.automaticUpdates.get(id) ?? false,
           upgrade_available: false,
         } satisfies SessionReloadPlan);
@@ -1825,7 +2507,9 @@ export class MockCowboyServer {
       const now = Date.now();
       return jsonResponse(
         this.state.machines.map((m, i) => {
-          const sessions = this.state.sessions.filter((x) => x.machine_id === m.id && !x.trashed_at_ms).length;
+          const sessions = this.state.sessions.filter(
+            (x) => x.machine_id === m.id && !x.trashed_at_ms,
+          ).length;
           return {
             can_configure: true,
             machine: {
@@ -1886,7 +2570,10 @@ export class MockCowboyServer {
       const live = this.state.sessions.filter((s) => !s.trashed_at_ms).length;
       return jsonResponse({
         db_bytes: 8_388_608,
-        events_rows: [...this.state.timelines.values()].reduce((count, events) => count + events.length, 0),
+        events_rows: [...this.state.timelines.values()].reduce(
+          (count, events) => count + events.length,
+          0,
+        ),
         sessions_live: live,
         sessions_deleted: this.state.sessions.length - live,
         daemon_rss_bytes: 184_549_376,
@@ -1913,10 +2600,17 @@ export class MockCowboyServer {
     }
     if (pathname === "/api/agent-tools" && method === "GET") {
       const list: AgentToolsList = {
-        agents: ["codex", "claude-code"].map((agent) => ({ agent, settings: MOCK_AGENT_TOOLS, customized: false })),
+        agents: ["codex", "claude-code"].map((agent) => ({
+          agent,
+          settings: MOCK_AGENT_TOOLS,
+          customized: false,
+        })),
         catalog: MOCK_TOOLS_CATALOG,
       };
       return jsonResponse(list);
+    }
+    if (pathname === "/api/cowboy-integration/skills" && method === "GET") {
+      return jsonResponse(mockSkillDirectory());
     }
     if (pathname === "/api/logs" && method === "GET") {
       return jsonResponse({ items: [] } satisfies DiagnosticLogPage);
@@ -1968,7 +2662,9 @@ export class MockCowboyServer {
       return new Response(null, { status: 204 });
     }
     if (/^\/api\/machines\/[^/]+\/refresh$/u.test(pathname) && method === "POST") {
-      return jsonResponse({ request_id: `refresh-story-${this.idSeq++}` } satisfies { request_id: string });
+      return jsonResponse({ request_id: `refresh-story-${this.idSeq++}` } satisfies {
+        request_id: string;
+      });
     }
     if (pathname === "/api/telemetry/ui-logs" && method === "POST") {
       return new Response(null, { status: 204 });
@@ -2012,7 +2708,9 @@ export class MockCowboyServer {
       } satisfies BindingStatus);
     }
     if (/^\/api\/code\/sessions\/[^/]+\/extensions$/u.test(pathname) && method === "GET") {
-      return jsonResponse({ type: "inventory", remotes: [], extensions: [] } satisfies Awaited<ReturnType<typeof extensionRequest>>);
+      return jsonResponse({ type: "inventory", remotes: [], extensions: [] } satisfies Awaited<
+        ReturnType<typeof extensionRequest>
+      >);
     }
     if (/^\/api\/sessions\/[^/]+\/delivery-options$/u.test(pathname) && method === "GET") {
       return jsonResponse({
@@ -2035,9 +2733,10 @@ export class MockCowboyServer {
         provider_id: account.provider_id,
         logins: [],
         next_after_machine: null,
-      } satisfies SubscriptionLoginsPage & Pick<SubscriptionSnapshot["registry"]["accounts"][number], "provider_id"> & {
-        account_id: string;
-      });
+      } satisfies SubscriptionLoginsPage &
+        Pick<SubscriptionSnapshot["registry"]["accounts"][number], "provider_id"> & {
+          account_id: string;
+        });
     }
     const accountCache = pathname.match(/^\/api\/provider-accounts\/([^/]+)\/cache-metrics$/u);
     if (accountCache && method === "GET") {
@@ -2115,12 +2814,16 @@ export class MockCowboyServer {
       const machineId = url.searchParams.get("machine_id") ?? this.state.machines[0]?.id ?? "";
       const machine = this.state.machines.find((m) => m.id === machineId);
       const providers = (machine?.components ?? []).flatMap(({ id }) =>
-        id.kind === "provider" && id.slot ? [id.slot] : []
+        id.kind === "provider" && id.slot ? [id.slot] : [],
       );
       return jsonResponse({
         machine_id: machineId,
         default_runtime_machine_id: machineId || null,
-        placements: providers.map((provider) => ({ runtime_machine_id: machineId, provider, mode: "local" })),
+        placements: providers.map((provider) => ({
+          runtime_machine_id: machineId,
+          provider,
+          mode: "local",
+        })),
       });
     }
 

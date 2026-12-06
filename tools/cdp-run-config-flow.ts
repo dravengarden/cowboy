@@ -142,6 +142,15 @@ async function agentDraft(driver: AcceptanceDriver): Promise<void> {
   await shot("run-config-unsaved");
   await key("Enter", mac ? 4 : 2);
   await until(
+    "!document.querySelector('[data-config-apply-bar]') || document.querySelector('[data-ui-cache-impact-confirm]')",
+    "Apply or the v4 cache consequence appears",
+  );
+  if (await page.evaluate<boolean>("Boolean(document.querySelector('[data-ui-cache-impact-confirm]'))")) {
+    check((await sentSince(mark)).length === 0, "Cache consequence gates the actual write");
+    await shot("run-config-cache-impact");
+    await key("Enter", mac ? 4 : 2);
+  }
+  await until(
     "!document.querySelector('[data-config-apply-bar]')",
     "Mod+Enter applies the draft",
   );
@@ -342,7 +351,9 @@ async function selectPopups(
   const count = await page.evaluate<number>(
     `document.querySelectorAll(${JSON.stringify(selects)}).length`,
   );
-  check(count >= 5, `Run configuration has its Selects: ${count}`);
+  // V4 represents short Provider choices with inline segments, not Selects.
+  // Exercise every remaining Select and require the actual segmented mode row.
+  check(count >= 3 && await page.evaluate<boolean>("Boolean(document.querySelector('[data-config-shortcut=a] [aria-pressed=true]'))"), `Run configuration has its Selects and mode segments: ${count}`);
   for (let index = only ?? 0; index < (only === undefined ? count : only + 1); index++) {
     const at = await page.evaluate<{ x: number; y: number; value: string }>(`(() => {
       const select = document.querySelectorAll(${JSON.stringify(selects)})[${index}];

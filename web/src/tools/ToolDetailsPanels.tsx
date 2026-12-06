@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Box, ButtonBase, Skeleton, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import type { RefObject } from "react";
 import { CodeView, Labeled } from "./blocks";
 import { toolCopyText, toolHeading, toolVariantLabel } from "./presentation";
@@ -158,7 +159,7 @@ export function ToolDetailsHistoryRail({
         overflowY: "auto",
         borderRight: 1,
         borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.background.default, 0.52),
+        bgcolor: cssTint(tokenVar("surface.canvas"), 0.52),
         userSelect: "none",
       }}
     >

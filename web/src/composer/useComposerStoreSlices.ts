@@ -1,9 +1,9 @@
 import { useMediaQuery, useTheme } from "@mui/material";
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useApprovalDockOwns } from "../approvalDockStore";
 import { useCallApproval } from "../callApproval";
 import { composerSessionSlice, sameComposerSessionSlice } from "../composerSessionSlice";
-import { composerTimelineSlice, sameComposerTimelineSlice } from "../composerTimelineSlice";
+import { composerTimelineSlice, sameComposerTimelineSlice, shouldShowPlanDock } from "../composerTimelineSlice";
 import { useComposerToolbar } from "../composerToolbarConfig";
 import { useNavbarAtBottom } from "../navbarSettings";
 import { usePromptSuggestion } from "../promptSuggestions";
@@ -38,10 +38,14 @@ export function useComposerStoreSlices(sessionId: string) {
   const dismissPlan = useCallback((): void => {
     if (planKey !== null) setDismissedPlanKey(planKey);
   }, [planKey]);
-  const showPlan =
-    plan !== null &&
-    plan.key !== dismissedPlanKey &&
-    !(plan.supersededByUserTurn && plan.entries.every((e) => e.status === "completed"));
+  const firstSeq = useStoreSelector((snapshot) => snapshot.timelines.get(sessionId)?.[0]?.seq ?? null);
+  const floor = useRef({ sessionId, cleared: timelineState.contextClearedSeq, seq: firstSeq });
+  if (floor.current.sessionId !== sessionId || timelineState.contextClearedSeq > floor.current.cleared) {
+    floor.current = { sessionId, cleared: timelineState.contextClearedSeq, seq: firstSeq };
+  } else if (floor.current.seq === null) {
+    floor.current.seq = firstSeq;
+  }
+  const showPlan = shouldShowPlanDock({ plan, dismissedPlanKey, initialFloorSeq: floor.current.seq });
   const theme = useTheme();
   const compact = useMediaQuery(theme.breakpoints.down("lg"));
   const mobileToolbarIds = useComposerToolbar();

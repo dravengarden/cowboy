@@ -1,3 +1,4 @@
+import { useDesktopShellChromeController } from "./useDesktopShellChromeController";
 import { DesktopStatusLineView, type StatusLineHint } from "./DesktopStatusLineView";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { Status } from "../protocol";
@@ -6,7 +7,12 @@ import {
   productSessionAlertVisible,
   subscribeProductSessionAlertVisible,
 } from "../auth/productSessionAlertHost";
-import { retrySyncNow, useDesktopStatusHasSessionItems, useHeldDeliveries, useSyncStatus } from "./useDesktopStoreControllers";
+import {
+  retrySyncNow,
+  useDesktopStatusHasSessionItems,
+  useHeldDeliveries,
+  useSyncStatus,
+} from "./useDesktopStoreControllers";
 import {
   attentionCount,
   syncStatusDetail,
@@ -17,7 +23,7 @@ import {
 import { useVimMode, VIM_MODE_COLOR } from "../vimModeStore";
 import { useVimSetting } from "../vimSetting";
 import { useComposerSourceMode } from "../composerSourceMode";
-  // The single status-line / toolbar prompt-buffer status updates live.
+// The single status-line / toolbar prompt-buffer status updates live.
 import { type DesktopPromptStatus, useDesktopPromptStatus } from "./promptBuffer";
 import { useDesktopWorkspace } from "./DesktopWorkspaceController";
 import {
@@ -165,11 +171,7 @@ function regionHints(
     case "topbar.controls":
       // The action keys come from the registry (topBarRegionHints), so a
       // conditional action (Verify, Update) is listed exactly while it runs.
-      return [
-        { keys: "H/L", label: "Select" },
-        { keys: "Enter", label: "Open" },
-        ...topBar,
-      ];
+      return [{ keys: "H/L", label: "Select" }, { keys: "Enter", label: "Open" }, ...topBar];
     case "sessions.rail":
       return [
         { keys: "J/K", label: "Folder" },
@@ -239,7 +241,12 @@ function regionHints(
           { keys: "Esc", label: promptStatus.dirty && vim ? "Normal" : "Close" },
           { keys: "Mod+S", label: "Save" },
           { keys: "Mod+Enter", label: "Deliver…" },
-          ...(vim ? [{ keys: "[q/]q", label: "Queue" }, { keys: "ZQ", label: "Discard" }] : []),
+          ...(vim
+            ? [
+                { keys: "[q/]q", label: "Queue" },
+                { keys: "ZQ", label: "Discard" },
+              ]
+            : []),
         ];
       }
       if (promptStatus.kind === "scheduled") {
@@ -322,11 +329,10 @@ function useStatusLineSubscriptions(focusedRegion: string | null) {
         : EMPTY_TOP_BAR_COMMANDS,
     sameCommandRefs,
   );
-  const topBarHints = focusedRegion === "topbar.controls"
-    ? topBarRegionHints(topBarCommands)
-    : EMPTY_TOP_BAR_HINTS;
+  const topBarHints =
+    focusedRegion === "topbar.controls" ? topBarRegionHints(topBarCommands) : EMPTY_TOP_BAR_HINTS;
   const hasApprovalChoice = useDesktopCommandSelector((registered) =>
-    registered.some((command) => command.id.startsWith("approval.choice."))
+    registered.some((command) => command.id.startsWith("approval.choice.")),
   );
   const hasSessionItems = useDesktopStatusHasSessionItems(focusedRegion);
   return { topBarHints, hasApprovalChoice, hasSessionItems };
@@ -339,15 +345,16 @@ function promptBufferBadge(
   if (promptStatus.kind === "queued") {
     return promptStatus.holdStatus === "unconfirmed"
       ? {
-        label: `QUEUE${pos} · HOLD UNCONFIRMED`,
-        color: "warning.main",
-        tooltip: "Editing queued message offline — server drain hold will be re-confirmed on reconnect",
-      }
+          label: `QUEUE${pos} · HOLD UNCONFIRMED`,
+          color: "warning.main",
+          tooltip:
+            "Editing queued message offline — server drain hold will be re-confirmed on reconnect",
+        }
       : {
-        label: `QUEUE${pos}`,
-        color: "warning.main",
-        tooltip: "Editing queued message in Prompt canvas (auto-drain held)",
-      };
+          label: `QUEUE${pos}`,
+          color: "warning.main",
+          tooltip: "Editing queued message in Prompt canvas (auto-drain held)",
+        };
   }
   if (promptStatus.kind === "scheduled") {
     return {
@@ -373,28 +380,30 @@ function promptBufferBadge(
   return null;
 }
 
-export const DesktopStatusLine = memo(function DesktopStatusLine({
-  sessionId,
-  status,
-  documentMode = false,
-}: {
-  sessionId?: string | undefined;
-  status?: Status | undefined;
-  documentMode?: boolean | undefined;
-}): React.JSX.Element {
-  const workspace = useDesktopWorkspace();
-  const commands = useDesktopCommandActions();
-  const { focusedPane, focusedRegion, mode } = workspace;
-  const { topBarHints, hasApprovalChoice, hasSessionItems } = useStatusLineSubscriptions(focusedRegion);
-  const promptStatus = useDesktopPromptStatus();
-  const bufferBadge = documentMode ? null : promptBufferBadge(promptStatus);
-  const vimEnabled = useVimSetting();
-  const sourceMode = useComposerSourceMode();
-  const vimMode = useVimMode();
-  const ime = useImeStatus();
-  const macro = useVimMacroRecording();
-  const workView = useDesktopWorkViewState();
-  const projection = useExploreSessionState(sessionId ?? "").projection;
+function statusImeBadge(ime: ReturnType<typeof useImeStatus>) {
+  const imeLabel =
+    ime.phase === "composing"
+      ? ime.autoInserted
+        ? "IME → INSERT"
+        : "IME · COMPOSING"
+      : ime.phase === "committed"
+        ? "IME · COMMITTED"
+        : null;
+
+  return imeLabel
+    ? {
+        label: imeLabel,
+        color: ime.phase === "committed" ? "success.main" : "info.main",
+        tooltip: ime.autoInserted
+          ? "Cowboy detected native composition and safely entered Vim Insert mode"
+          : ime.phase === "committed"
+            ? "Native IME composition committed"
+            : "Native IME composition is active",
+      }
+    : null;
+}
+
+function useStatusLineSync(sessionId: string | undefined) {
   const rawSync = useSyncStatus();
   const held = useHeldDeliveries();
   // Held rows of this pane's session already show their failure in place;
@@ -409,10 +418,17 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   }, [syncLive]);
   const syncLabel = syncStatusLabel(sync, now) ?? "LIVE";
   const syncTone = syncStatusTone(sync.phase);
-  const activeElement = document.activeElement instanceof Element
-    ? document.activeElement
-    : null;
-  const promptEditorContext = focusedRegion === "prompt.composer" ||
+  return { rawSync, sync, syncLive, now, syncLabel, syncTone };
+}
+function statusLineMode(
+  workspace: ReturnType<typeof useDesktopWorkspace>,
+  vimEnabled: boolean,
+  vimMode: ReturnType<typeof useVimMode>,
+) {
+  const { focusedRegion, mode } = workspace;
+  const activeElement = document.activeElement instanceof Element ? document.activeElement : null;
+  const promptEditorContext =
+    focusedRegion === "prompt.composer" ||
     (focusedRegion?.startsWith("prompt.") === true &&
       Boolean(activeElement?.closest(".cm-editor, [data-vim-command-sink]")));
   const resizingLayout = workspace.selectedSplitter !== null;
@@ -420,38 +436,62 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const effectiveMode = resizingLayout
     ? "resize"
     : workspaceCommandMode
-    ? "command"
-    : promptEditorContext && vimEnabled ? vimMode : mode;
+      ? "command"
+      : promptEditorContext && vimEnabled
+        ? vimMode
+        : mode;
   const modeColor = resizingLayout
     ? "primary.main"
     : workspaceCommandMode
-    ? "secondary.main"
-    : promptEditorContext && vimEnabled
-    ? (VIM_MODE_COLOR[vimMode] ?? "primary.main")
-    : "primary.main";
-  const imeLabel = ime.phase === "composing"
-    ? (ime.autoInserted ? "IME → INSERT" : "IME · COMPOSING")
-    : ime.phase === "committed"
-    ? "IME · COMMITTED"
-    : null;
-  const needsRegionElement = focusedRegion === "prompt.queued" ||
-    focusedRegion === "prompt.draft";
+      ? "secondary.main"
+      : promptEditorContext && vimEnabled
+        ? (VIM_MODE_COLOR[vimMode] ?? "primary.main")
+        : "primary.main";
+  return { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode, modeColor };
+}
+export const DesktopStatusLine = memo(function DesktopStatusLine({
+  sessionId,
+  status,
+  documentMode = false,
+}: {
+  sessionId?: string | undefined;
+  status?: Status | undefined;
+  documentMode?: boolean | undefined;
+}): React.JSX.Element {
+  const quotaState = useDesktopShellChromeController();
+  const workspace = useDesktopWorkspace();
+  const commands = useDesktopCommandActions();
+  const { focusedPane, focusedRegion, mode } = workspace;
+  const { topBarHints, hasApprovalChoice, hasSessionItems } =
+    useStatusLineSubscriptions(focusedRegion);
+  const promptStatus = useDesktopPromptStatus();
+  const bufferBadge = documentMode ? null : promptBufferBadge(promptStatus);
+  const vimEnabled = useVimSetting();
+  const sourceMode = useComposerSourceMode();
+  const vimMode = useVimMode();
+  const ime = useImeStatus();
+  const macro = useVimMacroRecording();
+  const workView = useDesktopWorkViewState();
+  const projection = useExploreSessionState(sessionId ?? "").projection;
+  const { rawSync, sync, syncLive, now, syncLabel, syncTone } = useStatusLineSync(sessionId);
+  const { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode, modeColor } =
+    statusLineMode(workspace, vimEnabled, vimMode);
+  const needsRegionElement = focusedRegion === "prompt.queued" || focusedRegion === "prompt.draft";
   const regionElement = needsRegionElement
-    ? document.querySelector<HTMLElement>(
-      `[data-desktop-region="${CSS.escape(focusedRegion)}"]`,
-    )
+    ? document.querySelector<HTMLElement>(`[data-desktop-region="${CSS.escape(focusedRegion)}"]`)
     : null;
-  const promptRegions = focusedPane === "prompt" &&
-      focusedRegion?.startsWith("prompt.") === true &&
-      focusedRegion !== "prompt.composer"
-    ? [
-      { keys: DESKTOP_FOCUS_PLAN_SHORTCUT, label: "Plan" },
-      { keys: DESKTOP_SHORTCUTS.focusCalls, label: "Tasks" },
-      { keys: DESKTOP_SHORTCUTS.focusQueue, label: "Queue" },
-      { keys: DESKTOP_SHORTCUTS.focusDrafts, label: "Drafts" },
-      { keys: DESKTOP_FOCUS_PROMPT_SHORTCUT, label: "Editor" },
-    ]
-    : [];
+  const promptRegions =
+    focusedPane === "prompt" &&
+    focusedRegion?.startsWith("prompt.") === true &&
+    focusedRegion !== "prompt.composer"
+      ? [
+          { keys: DESKTOP_FOCUS_PLAN_SHORTCUT, label: "Plan" },
+          { keys: DESKTOP_SHORTCUTS.focusCalls, label: "Tasks" },
+          { keys: DESKTOP_SHORTCUTS.focusQueue, label: "Queue" },
+          { keys: DESKTOP_SHORTCUTS.focusDrafts, label: "Drafts" },
+          { keys: DESKTOP_FOCUS_PROMPT_SHORTCUT, label: "Editor" },
+        ]
+      : [];
   const ordinaryHints: RegionHint[] = [
     ...promptRegions,
     ...regionHints(
@@ -484,37 +524,33 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   ];
   const hints: RegionHint[] = resizingLayout
     ? [
-      { keys: "H/L", label: "Resize" },
-      { keys: "Shift+H/L", label: "Large step" },
-      { keys: "Tab", label: "Next bar" },
-      { keys: "Esc/Enter", label: "Done" },
-    ]
+        { keys: "H/L", label: "Resize" },
+        { keys: "Shift+H/L", label: "Large step" },
+        { keys: "Tab", label: "Next bar" },
+        { keys: "Esc/Enter", label: "Done" },
+      ]
     : workspaceCommandMode
-    // The which-key panel lists every armed key; the status line only says
-    // how to leave the layer.
-    ? [
-      { keys: "Backspace", label: "Back", availability: "available" },
-      { keys: "Esc", label: "Cancel", availability: "available" },
-    ]
-    : ordinaryHints;
-  const paneLabel = statusPaneLabel(resizingLayout, focusedRegion, focusedPane, workView, documentMode);
+      ? // The which-key panel lists every armed key; the status line only says
+        // how to leave the layer.
+        [
+          { keys: "Backspace", label: "Back", availability: "available" },
+          { keys: "Esc", label: "Cancel", availability: "available" },
+        ]
+      : ordinaryHints;
+  const paneLabel = statusPaneLabel(
+    resizingLayout,
+    focusedRegion,
+    focusedPane,
+    workView,
+    documentMode,
+  );
   const regionLabel = workspace.selectedSplitter ?? focusedRegion;
 
   const regionSegment =
     regionLabel && regionLabel.split(".").at(-1) !== paneLabel
       ? (regionLabel.split(".").at(-1) ?? regionLabel).toUpperCase()
       : null;
-  const imeBadge = imeLabel
-    ? {
-        label: imeLabel,
-        color: ime.phase === "committed" ? "success.main" : "info.main",
-        tooltip: ime.autoInserted
-          ? "Cowboy detected native composition and safely entered Vim Insert mode"
-          : ime.phase === "committed"
-            ? "Native IME composition committed"
-            : "Native IME composition is active",
-      }
-    : null;
+  const imeBadge = statusImeBadge(ime);
   return (
     <DesktopStatusLineView
       modeLabel={effectiveMode.toUpperCase()}
@@ -532,16 +568,21 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       macro={macro}
       hints={hints as readonly StatusLineHint[]}
       allHighPriority={resizingLayout || workspaceCommandMode}
+      quota={quotaState.quota}
+      quotaLoading={quotaState.loading}
+      onOpenUsage={() => {
+        commands.execute("topbar.usage", { anyScope: true });
+      }}
       status={status}
       syncLabel={syncLabel}
       syncColor={
-        sync.phase === "live" && sync.outbox.held > 0
-          ? "warning.main"
-          : `${syncTone}.main`
+        sync.phase === "live" && sync.outbox.held > 0 ? "warning.main" : `${syncTone}.main`
       }
       syncTooltip={syncStatusDetail(sync, now)}
       syncLive={syncLive}
-      onRetrySync={(): void => retrySyncNow()}
+      onRetrySync={rawSync.phase === "fenced" ? undefined : (): void => retrySyncNow()}
+      fenced={rawSync.phase === "fenced"}
+      onReload={() => globalThis.location.reload()}
       onOpenCommands={(): void => {
         commands.execute("commandPalette.open");
       }}

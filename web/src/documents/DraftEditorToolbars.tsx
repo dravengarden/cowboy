@@ -1,6 +1,7 @@
+import { cssTint, shadeVar } from "../ui/themes/variables";
 import { AttachFile } from "@mui/icons-material";
 import { Box, Button, IconButton, Stack, Tooltip, Typography } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import type { MutableRefObject } from "react";
 import type { ComposerEditorHandle } from "../composer/PlatformComposerEditor";
 import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
@@ -43,14 +44,14 @@ export const desktopDraftActionSx = {
 // writing surface itself carries no bars. Dark mode keeps a hairline
 // because a shadow cannot separate paper from a dark canvas.
 export const floatingMaterialSx = {
-  bgcolor: (t: Theme) => (t.palette.mode === "dark" ? t.palette.background.paper : "#fff"),
+  bgcolor: (_t: Theme) => ("var(--cb-surface-panel)"),
   borderRadius: 999,
   border: (t: Theme) => (t.palette.mode === "dark" ? `1px solid ${t.palette.divider}` : "none"),
   boxShadow: (t: Theme) =>
-    `0 1px 2px ${alpha(
-      t.palette.common.black,
+    `0 1px 2px ${cssTint(
+      shadeVar(t.palette.mode),
       t.palette.mode === "dark" ? 0.5 : 0.06,
-    )}, 0 4px 18px ${alpha(t.palette.common.black, t.palette.mode === "dark" ? 0.45 : 0.07)}`,
+    )}, 0 4px 18px ${cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.45 : 0.07)}`,
   "& .MuiIconButton-root": { color: "text.primary" },
   "& .MuiSvgIcon-root": { fontSize: "1.375rem" },
 } as const;

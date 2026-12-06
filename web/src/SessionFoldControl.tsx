@@ -5,6 +5,7 @@
 // scrolling away re-arms Focus and the icon always names what the next press
 // does.
 
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import {
   type ReactNode,
   type RefObject,
@@ -13,7 +14,7 @@ import {
   useState,
 } from "react";
 import { Box } from "@mui/material";
-import { alpha, type SxProps, type Theme } from "@mui/material/styles";
+import { type SxProps, type Theme } from "@mui/material/styles";
 import {
   MyLocationOutlined,
   UnfoldLess,
@@ -218,8 +219,8 @@ export function useSessionFoldControl({
   const pulseSx = (key: string): SxProps<Theme> | undefined =>
     pulse?.key === key
       ? {
-        "--cowboy-locate-ring": (t: Theme) =>
-          alpha(t.palette.primary.main, 0.75),
+        "--cowboy-locate-ring": (_t: Theme) =>
+          cssTint(tokenVar("accent.solid"), 0.75),
         // Alternating names restart the ring on a repeated press.
         animation: `session-locate-${String(pulse.n % 2)} 1000ms ease-out`,
         "@keyframes session-locate-0": locateKeyframes,

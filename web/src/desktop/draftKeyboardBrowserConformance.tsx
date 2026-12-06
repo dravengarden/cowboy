@@ -13,14 +13,8 @@ import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { FullscreenComposer } from "../FullscreenComposer";
 import { isMac } from "../platform";
 import DesktopDraftToolbar from "./DesktopDraftToolbar";
-import {
-  DesktopWorkspaceProvider,
-  useDesktopWorkspace,
-} from "./DesktopWorkspaceController";
-import {
-  DesktopCommandProvider,
-  useDesktopCommands,
-} from "./commands/DesktopCommandProvider";
+import { DesktopWorkspaceProvider, useDesktopWorkspace } from "./DesktopWorkspaceController";
+import { DesktopCommandProvider, useDesktopCommands } from "./commands/DesktopCommandProvider";
 import { DesktopComposerCommandBindings } from "./commands/DesktopComposerShortcuts";
 import { clearImeStatus, setImeComposing } from "./vim/imeStatusStore";
 
@@ -33,7 +27,8 @@ export async function checkDraftKeyboard(): Promise<string> {
   const originalMatchMedia = globalThis.matchMedia;
   globalThis.matchMedia = (query) => {
     if (
-      query.includes("(pointer: fine)") || query.includes("(hover: hover)") ||
+      query.includes("(pointer: fine)") ||
+      query.includes("(hover: hover)") ||
       query.includes("(any-pointer: coarse)")
     ) {
       return {
@@ -57,9 +52,7 @@ export async function checkDraftKeyboard(): Promise<string> {
   let registry!: ReturnType<typeof useDesktopCommands>;
   const calls: string[] = [];
   const originalFont = document.documentElement.style.fontSize;
-  function Harness(
-    { kind }: { kind: "queued" | "draft" | "document" | "fullscreen" },
-  ) {
+  function Harness({ kind }: { kind: "queued" | "draft" | "document" | "fullscreen" }) {
     workspace = useDesktopWorkspace();
     registry = useDesktopCommands();
     const save = () => {
@@ -97,73 +90,61 @@ export async function checkDraftKeyboard(): Promise<string> {
             borderless
             vim={false}
           />
-        {kind === "document"
-            ? (
-              <DesktopDraftToolbar
-                fallback={null}
-                toolbar={[
-                  "undo",
-                  "bold",
-                  "italic",
-                  "code",
-                  "link",
-                  "bulletList",
-                  "sourceMode",
-                ]}
-                status="Saved on this device"
-                readableWidth={false}
-                writable
-                historyLoading={false}
-                onFormat={(id) =>
-                  COMPOSER_COMMANDS_BY_ID[id]?.run({
-                    editor: editorRef.current!,
-                    attach: () => {},
-                  })}
-                onSave={save}
-                onAttach={() => calls.push("attach")}
-                onCopy={() => calls.push("copy")}
-                onUseInSession={() => calls.push("use-in-session")}
-                onHistory={() => calls.push("history")}
-                onTitle={() => calls.push("title")}
-                onExport={() => calls.push("export")}
-                onReadableWidth={() => calls.push("width")}
-              />
-            )
-            : (
-              <DesktopComposerCommandBindings
-                canInsert
-                canAttach
-                canMore
-                sendable
-                canSave
-                canSchedule
-                canJumpFront
-                canForce
-                onSlash={() => calls.push("slash")}
-                onReference={() => calls.push("reference")}
-                onAttach={() => calls.push("pending-attach")}
-                onSaveDraft={save}
-                onSchedule={() => calls.push("schedule")}
-                onJumpFront={() => calls.push("jump-front")}
-                onForce={() => calls.push("force")}
-                onSubmit={() => calls.push("submit")}
-                onMore={() => calls.push("more")}
-                onFormat={(id) =>
-                  COMPOSER_COMMANDS_BY_ID[id]?.run({
-                    editor: editorRef.current!,
-                    attach: () => {},
-                  })}
-              />
-            )}
+          {kind === "document" ? (
+            <DesktopDraftToolbar
+              fallback={null}
+              toolbar={["undo", "bold", "italic", "code", "link", "bulletList", "sourceMode"]}
+              status="Saved on this device"
+              readableWidth={false}
+              writable
+              historyLoading={false}
+              onFormat={(id) =>
+                COMPOSER_COMMANDS_BY_ID[id]?.run({
+                  editor: editorRef.current!,
+                  attach: () => {},
+                })
+              }
+              onSave={save}
+              onAttach={() => calls.push("attach")}
+              onCopy={() => calls.push("copy")}
+              onUseInSession={() => calls.push("use-in-session")}
+              onHistory={() => calls.push("history")}
+              onTitle={() => calls.push("title")}
+              onExport={() => calls.push("export")}
+              onReadableWidth={() => calls.push("width")}
+            />
+          ) : (
+            <DesktopComposerCommandBindings
+              canInsert
+              canAttach
+              canMore
+              sendable
+              canSave
+              canSchedule
+              canJumpFront
+              canForce
+              onSlash={() => calls.push("slash")}
+              onReference={() => calls.push("reference")}
+              onAttach={() => calls.push("pending-attach")}
+              onSaveDraft={save}
+              onSchedule={() => calls.push("schedule")}
+              onJumpFront={() => calls.push("jump-front")}
+              onForce={() => calls.push("force")}
+              onSubmit={() => calls.push("submit")}
+              onMore={() => calls.push("more")}
+              onFormat={(id) =>
+                COMPOSER_COMMANDS_BY_ID[id]?.run({
+                  editor: editorRef.current!,
+                  attach: () => {},
+                })
+              }
+            />
+          )}
         </>
       );
     }
     return (
-      <Box
-        data-desktop-pane="prompt"
-        data-desktop-region="prompt.composer"
-        sx={{ width: "100%" }}
-      >
+      <Box data-desktop-pane="prompt" data-desktop-region="prompt.composer" sx={{ width: "100%" }}>
         <Box
           data-size-fixture
           sx={{
@@ -174,15 +155,12 @@ export async function checkDraftKeyboard(): Promise<string> {
         >
           •
         </Box>
+        {kind === "document" && <Box data-desktop-draft-header-actions />}
         {content}
       </Box>
     );
   }
-  const key = (
-    key: string,
-    code: string,
-    options: Partial<KeyboardEventInit> = {},
-  ) => {
+  const key = (key: string, code: string, options: Partial<KeyboardEventInit> = {}) => {
     const event = new KeyboardEvent("keydown", {
       key,
       code,
@@ -190,14 +168,11 @@ export async function checkDraftKeyboard(): Promise<string> {
       cancelable: true,
       ...options,
     });
-    flushSync(() =>
-      (document.activeElement ?? document.body).dispatchEvent(event)
-    );
+    flushSync(() => (document.activeElement ?? document.body).dispatchEvent(event));
     return event;
   };
   const mod = isMac ? { metaKey: true } : { ctrlKey: true };
-  const prefix = () =>
-    key("k", "KeyK", isMac ? { metaKey: true } : { altKey: true });
+  const prefix = () => key("k", "KeyK", isMac ? { metaKey: true } : { altKey: true });
   try {
     for (const kind of ["queued", "draft", "document", "fullscreen"] as const) {
       flushSync(() =>
@@ -212,19 +187,15 @@ export async function checkDraftKeyboard(): Promise<string> {
               </DesktopWorkspaceProvider>
             </BrowserProductTheme>
           </SurfaceProvider>,
-        )
+        ),
       );
       await tick();
       check(
-        (kind === "fullscreen" ? document : container).querySelector(
-          ".cm-editor",
-        ),
+        (kind === "fullscreen" ? document : container).querySelector(".cm-editor"),
         "Keyboard acceptance uses the actual Desktop CodeMirror branch",
       );
       editorRef.current!.focus();
-      flushSync(() =>
-        workspace.focusRegion("prompt.composer")
-      );
+      flushSync(() => workspace.focusRegion("prompt.composer"));
       const before = calls.length;
       key("Enter", "Enter", mod);
       await tick();
@@ -239,10 +210,7 @@ export async function checkDraftKeyboard(): Promise<string> {
           `${kind}: Mod+Enter opens Use in Session destination picker`,
         );
       } else {
-        check(
-          calls.length === before,
-          `${kind}: Mod+Enter must neither save nor send`,
-        );
+        check(calls.length === before, `${kind}: Mod+Enter must neither save nor send`);
       }
       const beforeSave = calls.length;
       key("s", "KeyS", { ...mod, isComposing: true });
@@ -263,14 +231,12 @@ export async function checkDraftKeyboard(): Promise<string> {
       check(calls.length === beforeSave + 1, `${kind}: held Save does not repeat`);
       if (kind === "queued" || kind === "draft") {
         // Unified prompt.composer leader keys work identically for Queue & Draft buffers.
-        for (
-          const [letter, code, call] of [
-            ["a", "KeyA", "pending-attach"],
-            ["h", "KeyH", "schedule"],
-            ["j", "KeyJ", "jump-front"],
-            ["m", "KeyM", "more"],
-          ] as const
-        ) {
+        for (const [letter, code, call] of [
+          ["f", "KeyF", "pending-attach"],
+          ["h", "KeyH", "schedule"],
+          ["j", "KeyJ", "jump-front"],
+          ["m", "KeyM", "more"],
+        ] as const) {
           prefix();
           key(letter, code);
           check(calls.at(-1) === call, `${kind}: ␣${letter} runs ${call}`);
@@ -284,24 +250,19 @@ export async function checkDraftKeyboard(): Promise<string> {
         );
         setImeComposing(false);
         prefix();
-        key("a", "KeyA");
+        key("f", "KeyF");
         check(calls.at(-1) === kind, "Composition prevents prefix actions");
         clearImeStatus();
         prefix();
-        key("a", "KeyA");
-        check(
-          calls.at(-1) === "attach",
-          "Draft uses the existing attachment prefix",
-        );
+        key("f", "KeyF");
+        check(calls.at(-1) === "attach", "Draft uses the v4 attachment slot (␣F)");
         // The open document's own actions are root keys (no `␣D` detour):
         // yank to a Session, history, export; readable width is Interface.
-        for (
-          const [letter, code, call] of [
-            ["y", "KeyY", "copy"],
-            ["h", "KeyH", "history"],
-            ["e", "KeyE", "export"],
-          ] as const
-        ) {
+        for (const [letter, code, call] of [
+          ["y", "KeyY", "copy"],
+          ["h", "KeyH", "history"],
+          ["e", "KeyE", "export"],
+        ] as const) {
           prefix();
           key(letter, code);
           check(calls.at(-1) === call, `␣${letter.toUpperCase()} runs ${call}`);
@@ -322,17 +283,12 @@ export async function checkDraftKeyboard(): Promise<string> {
           "More prefix opens the complete formatting menu",
         );
         check(
-          document.querySelector('[role="menu"]')!.textContent?.includes(
-            "Toggle heading",
-          ),
+          document.querySelector('[role="menu"]')!.textContent?.includes("Toggle heading"),
           "Narrow toolbars retain less frequent formatting in More",
         );
         key("Escape", "Escape");
-        for (
-          let attempt = 0;
-          attempt < 10 && document.querySelector('[role="menu"]');
-          attempt++
-        ) await tick();
+        for (let attempt = 0; attempt < 10 && document.querySelector('[role="menu"]'); attempt++)
+          await tick();
         check(
           !document.querySelector('[role="menu"]'),
           "Closing More releases its exclusive keyboard scope",
@@ -340,18 +296,16 @@ export async function checkDraftKeyboard(): Promise<string> {
         editorRef.current!.focus();
         // Rich text is a direct chord in the focused editor.
         key("b", "KeyB", mod);
-        check(
-          editorRef.current!.getValue().includes("**"),
-          "Mod+B reaches the actual editor",
-        );
+        check(editorRef.current!.getValue().includes("**"), "Mod+B reaches the actual editor");
         for (const font of [8, 16, 24, 32]) {
           document.documentElement.style.fontSize = `${font}px`;
           for (const width of [320, 600, 960]) {
             container.style.width = `${width}px`;
             await tick();
             const toolbar = container.querySelector<HTMLElement>(
-              "[data-desktop-draft-toolbar]",
+              "[data-desktop-draft-header-actions] [data-desktop-draft-header-toolbar]",
             )!;
+            check(toolbar, "Standalone Draft uses its header, not a bottom action bar (L44)");
             check(
               toolbar.scrollWidth <= toolbar.clientWidth + 1,
               `Draft toolbar fits ${width}px at ${font}px`,
@@ -360,12 +314,10 @@ export async function checkDraftKeyboard(): Promise<string> {
               (svg) => svg.getClientRects().length > 0,
             )!;
             check(
-              Math.abs(icon.getBoundingClientRect().width - 1.125 * font) < 1,
-              "Draft icon tracks shared Desktop toolbar root font",
+              Math.abs(icon.getBoundingClientRect().width - (13.5 * font) / 10.4) < 1,
+              "Draft v4 chip icon tracks shared Desktop design scale",
             );
-            const sample = container.querySelector<HTMLElement>(
-              "[data-size-fixture]",
-            )!;
+            const sample = container.querySelector<HTMLElement>("[data-size-fixture]")!;
             check(
               Math.abs(sample.getBoundingClientRect().width - font) < 1,
               "Shared fixed-size glyph tracks Desktop font",
@@ -377,7 +329,8 @@ export async function checkDraftKeyboard(): Promise<string> {
     }
     globalThis.matchMedia = (query) => {
       if (
-        query.includes("(pointer: fine)") || query.includes("(hover: hover)") ||
+        query.includes("(pointer: fine)") ||
+        query.includes("(hover: hover)") ||
         query.includes("(any-pointer: coarse)")
       ) {
         return {
@@ -407,12 +360,12 @@ export async function checkDraftKeyboard(): Promise<string> {
             •
           </Box>
         </SurfaceProvider>,
-      )
+      ),
     );
     document.documentElement.style.fontSize = "24px";
     check(
-      container.querySelector<HTMLElement>("[data-touch-size]")!
-        .getBoundingClientRect().width === 18,
+      container.querySelector<HTMLElement>("[data-touch-size]")!.getBoundingClientRect().width ===
+        18,
       "Touch keeps original fixed-size glyph geometry at enlarged root fonts",
     );
     return "Desktop Queue/Draft inline and expanded edits save only with Mod+S; repeats/IME fenced; independent Draft uses scoped formatting/attachment/copy/history commands and wraps at 320–960px across 8–32px fonts";

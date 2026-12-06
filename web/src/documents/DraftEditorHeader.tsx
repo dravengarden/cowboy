@@ -1,5 +1,5 @@
 import { HistoryOutlined, OpenInNew, SaveAlt } from "@mui/icons-material";
-import { Alert, Box, Button, IconButton, Stack, TextField, Tooltip } from "@mui/material";
+import { Alert, Box, Button, IconButton, Stack, TextField, Tooltip, Typography } from "@mui/material";
 import type { MutableRefObject, ReactNode } from "react";
 import type { ComposerEditorHandle } from "../composer/PlatformComposerEditor";
 import { isInputVimNormal } from "../desktop/vim/inputVim";
@@ -328,7 +328,19 @@ export function DraftEditorHeader({
           onMenu={onMenu}
         />
       ) : (
-        <DraftStandardTitleBar
+        desktop ? (
+          <Box>
+            <Stack direction="row" alignItems="center" justifyContent="space-between" sx={{ px: 1, borderBottom: 1, borderColor: "divider" }}>
+              <Typography variant="caption" color="text.secondary">Drafts / Document</Typography>
+              <Box data-desktop-draft-header-actions />
+            </Stack>
+            <DraftStandardTitleBar desktop titleField={titleField} titleMode={titleMode}
+              historyLoading={historyLoading} onCopyToSession={onCopyToSession} onOpenHistory={onOpenHistory} onExport={onExport} />
+            <Box sx={{ px: 2, py: 0.5 }}>
+              <Typography variant="caption" color="text.secondary">Properties · Status: {phase}</Typography>
+            </Box>
+          </Box>
+        ) : <DraftStandardTitleBar
           desktop={desktop}
           titleField={titleField}
           titleMode={titleMode}

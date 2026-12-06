@@ -5,8 +5,9 @@
 // `open` act locally. Inline fences have no interaction context, so their
 // decision inputs stay inert.
 
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { lazy, Suspense, useState } from "react";
-import { alpha, Box, Button, Checkbox, FormControlLabel, Radio, Typography } from "@mui/material";
+import { Box, Button, Checkbox, FormControlLabel, Radio, Typography } from "@mui/material";
 import CheckRounded from "@mui/icons-material/CheckRounded";
 import { WIDGET_LIMITS } from "../../../contracts/widget-v1.ts";
 import { openExternalUrl, safeExternalUrl } from "../openExternal";
@@ -200,13 +201,13 @@ function ChoiceInput({ node }: { node: Of<"choice"> }): React.JSX.Element {
                 minHeight: { xs: 44, sm: "auto" },
                 borderRadius: 1.5,
                 border: 1,
-                borderColor: checked ? alpha(t.palette.primary.main, 0.55) : "divider",
+                borderColor: checked ? cssTint(tokenVar("accent.solid"), 0.55) : "divider",
                 bgcolor: checked
-                  ? alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.18 : 0.08)
-                  : alpha(t.palette.background.paper, 0.6),
+                  ? cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.18 : 0.08)
+                  : cssTint(tokenVar("surface.panel"), 0.6),
                 transition: "background-color 120ms ease, border-color 120ms ease",
                 "@media (hover: hover)": {
-                  "&:hover": disabled ? {} : { borderColor: alpha(t.palette.primary.main, 0.4) },
+                  "&:hover": disabled ? {} : { borderColor: cssTint(tokenVar("accent.solid"), 0.4) },
                 },
                 "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0 },
                 "& .MuiRadio-root, & .MuiCheckbox-root": {

@@ -1,4 +1,5 @@
-import { alpha, Box, ButtonBase, Typography } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { Box, ButtonBase, Typography } from "@mui/material";
 import ChevronRight from "@mui/icons-material/ChevronRight";
 import ExpandMore from "@mui/icons-material/ExpandMore";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
@@ -42,10 +43,10 @@ export function DelegatedInputsStripView({
         flexShrink: 0,
         minWidth: 0,
         ...(desktop
-          ? { borderBottom: 1, borderColor: "divider", bgcolor: alpha(t.palette.warning.main, 0.06) }
+          ? { borderBottom: 1, borderColor: "divider", bgcolor: cssTint(tokenVar("status.warning.solid"), 0.06) }
           : {
             ...mobileComposerPanelFrameSx,
-            bgcolor: alpha(t.palette.warning.main, t.palette.mode === "dark" ? 0.14 : 0.1),
+            bgcolor: cssTint(tokenVar("status.warning.solid"), t.palette.mode === "dark" ? 0.14 : 0.1),
           }),
       })}
     >

@@ -1,23 +1,21 @@
-import { Divider } from "@mui/material";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { CacheImpactMark } from "../ui/workbench/CacheImpact";
+import { Divider, Stack, Typography } from "@mui/material";
+import { useRef, useState } from "react";
 import { SessionToolsSection } from "../AgentToolsPanel";
 import { ConfigRevertBack } from "../ConfigRevertBack";
-import { useConfirmEnter } from "../Kbd";
+
 import type { ConfigOption, SessionMeta, Status } from "../protocol";
 import { type ProviderConfigOptionPresentation } from "../providerConfigOptions";
-import {
-  type RunConfigDraft,
-  runConfigDraftChanges,
-  runConfigDraftEdit,
-  runConfigPresets,
-  withRunConfigDraft,
-} from "../runConfigPresets";
+import { runConfigPresets } from "../runConfigPresets";
 import { SessionContextSettings } from "../SessionContextSettings";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
 import type { SessionSettingsFocus } from "../sessionSettingsOpen";
-import { setSessionConfigOptions, useDesktopSessionById } from "./useDesktopStoreControllers";
+import { useDesktopSessionById } from "./useDesktopStoreControllers";
 import { useRunConfigKeyboard } from "./runConfigNavigation";
-import { currentOptionName } from "./runConfigOptions";
+import { useRunConfigDraft } from "./runConfig/useRunConfigDraft";
+import { DesktopDelegatedQuestions, useDesktopDelegatedQuestionCount } from "./attention";
+import { SessionAccountDetails } from "../SessionAccountDetails";
+import { RunConfigCacheConfirm } from "./runConfig/RunConfigCacheConfirm";
 
 // Run configuration (FOCUS.md "Run configuration"): the full-window
 // workbench for how this agent runs, its tools and its context.
@@ -32,132 +30,6 @@ export {
   RunConfigurationDialogView,
   type RunConfigurationDialogViewProps,
 } from "./RunConfigurationDialogView";
-
-const applyingSessions = new Set<string>();
-const applyingListeners = new Set<() => void>();
-function setSessionApplying(sessionId: string, active: boolean): void {
-  if (applyingSessions.has(sessionId) === active) return;
-  if (active) applyingSessions.add(sessionId);
-  else applyingSessions.delete(sessionId);
-  for (const listener of applyingListeners) listener();
-}
-function subscribeApplying(listener: () => void): () => void {
-  applyingListeners.add(listener);
-  return () => applyingListeners.delete(listener);
-}
-function useSessionApplying(sessionId: string): boolean {
-  return useSyncExternalStore(
-    subscribeApplying,
-    () => applyingSessions.has(sessionId),
-    () => false,
-  );
-}
-
-/** The Agent pane's draft: what it shows, what Apply sends, and the
- *  close that warns before it discards. */
-function useRunConfigDraft(
-  sessionId: string,
-  options: readonly ConfigOption[],
-  configOpen: boolean,
-  onClose: () => void,
-  panelRef: React.RefObject<HTMLDivElement | null>,
-) {
-  // Agent options are edited as a draft and sent together on Apply: stepping
-  // through choices must not switch the live agent (and its context or
-  // cache) once per key. Tools and linked sessions keep their own saves.
-  const [configDraft, setConfigDraft] = useState<RunConfigDraft>({});
-  const [discardArmed, setDiscardArmed] = useState(false);
-  const applying = useSessionApplying(sessionId);
-  const [applyError, setApplyError] = useState("");
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-  const draftOptions = useMemo(
-    () => withRunConfigDraft(options, configDraft),
-    [options, configDraft],
-  );
-  const draftChanges = useMemo(
-    () => runConfigDraftChanges(options, configDraft),
-    [options, configDraft],
-  );
-  const unsaved = draftChanges.length > 0;
-  useEffect(() => {
-    if (configOpen) return;
-    setConfigDraft({});
-    setDiscardArmed(false);
-    setApplyError("");
-  }, [configOpen, sessionId]);
-  const editConfig = useCallback(
-    (id: string, value: string | boolean): void => {
-      setConfigDraft((draft) => runConfigDraftEdit(draft, options, id, value));
-      setDiscardArmed(false);
-      setApplyError("");
-    },
-    [options],
-  );
-  const discardConfig = useCallback((): void => {
-    setConfigDraft({});
-    setDiscardArmed(false);
-    setApplyError("");
-  }, []);
-  const applyConfig = async (): Promise<void> => {
-    if (applyingSessions.has(sessionId) || !unsaved) return;
-    setSessionApplying(sessionId, true);
-    setApplyError("");
-    try {
-      await setSessionConfigOptions(sessionId, draftChanges);
-      if (mountedRef.current) {
-        setConfigDraft({});
-        setDiscardArmed(false);
-      }
-    } catch (cause) {
-      if (mountedRef.current) {
-        setApplyError(cause instanceof Error ? cause.message : "Could not apply changes");
-      }
-    } finally {
-      setSessionApplying(sessionId, false);
-    }
-  };
-  // Closing never drops edits silently: the first Esc warns, the second
-  // discards them.
-  const closeConfig = (): void => {
-    if (unsaved && !discardArmed) {
-      setDiscardArmed(true);
-      return;
-    }
-    onClose();
-  };
-  useConfirmEnter(configOpen && unsaved, () => void applyConfig(), {
-    suppressBareEnter: false,
-    // Replace or fork submits its own form.
-    ignoreWithin: "[data-new-session-editor]",
-    owner: panelRef,
-  });
-  const savedNames = new Map(
-    draftChanges.map(({ configId }) => {
-      const saved = options.find((option) => option.id === configId);
-      return [configId, saved ? currentOptionName(saved) : ""] as const;
-    }),
-  );
-  return {
-    configDraft,
-    draftOptions,
-    draftChanges,
-    unsaved,
-    discardArmed,
-    applying,
-    applyError,
-    editConfig,
-    discardConfig,
-    applyConfig,
-    closeConfig,
-    savedNames,
-  };
-}
 
 /** The footer: the panel's keymap, then Apply and the close it guards. */
 export function RunConfigurationDialog({
@@ -202,14 +74,19 @@ function RunConfigContextBody({
   liveSession,
   initialFocus,
   onNavigateToDefaults,
+  active,
 }: {
   sessionId: string;
   liveSession: SessionMeta | undefined;
   initialFocus: SessionSettingsFocus;
   onNavigateToDefaults: () => void;
+  active: boolean;
 }): React.JSX.Element {
   return (
     <>
+      <div data-desktop-keys="own" data-run-config-questions>
+        <DesktopDelegatedQuestions sessionId={sessionId} active={active} />
+      </div>
       {initialFocus === "cache" && (
         <>
           <SessionPromptCacheCard
@@ -219,7 +96,16 @@ function RunConfigContextBody({
           {liveSession && <Divider sx={{ my: 1.5 }} />}
         </>
       )}
-      {liveSession && <SessionContextSettings session={liveSession} inlineLinks />}
+      {liveSession && (
+        <>
+          {" "}
+          <Stack direction="row" alignItems="center" spacing={0.5}>
+            <Typography variant="caption">Linked context and agent placement</Typography>
+            <CacheImpactMark />
+          </Stack>
+          <SessionContextSettings session={liveSession} inlineLinks />
+        </>
+      )}
       {initialFocus !== "cache" && (
         <>
           {liveSession && <Divider sx={{ my: 1.5 }} />}
@@ -257,13 +143,22 @@ function RunConfigurationDialogContent({
   optionPresentations: ReadonlyMap<string, ProviderConfigOptionPresentation>;
   initialFocus: SessionSettingsFocus;
 }): React.JSX.Element {
-  const liveSession =
-    useDesktopSessionById(sessionId) ?? session;
+  const liveSession = useDesktopSessionById(sessionId) ?? session;
+  const questions = useDesktopDelegatedQuestionCount(sessionId);
+  const [startFocus] = useState<SessionSettingsFocus | "questions">(
+    questions > 0 && initialFocus === "agent" ? "questions" : initialFocus,
+  );
   const panelRef = useRef<HTMLDivElement>(null);
   const [activePane, setActivePane] = useState<"agent" | "tools" | "context">(
-    initialFocus === "new_from" || initialFocus === "cache" ? "context" : "agent",
+    startFocus === "new_from" || startFocus === "cache" || startFocus === "questions"
+      ? "context"
+      : "agent",
   );
-  useRunConfigKeyboard(true, panelRef, runConfigStart(initialFocus));
+  useRunConfigKeyboard(
+    true,
+    panelRef,
+    startFocus === "questions" ? "questions" : runConfigStart(startFocus),
+  );
   const recommendedPresets = runConfigPresets(
     liveSession?.provider,
     options,
@@ -283,44 +178,81 @@ function RunConfigurationDialogContent({
     applyConfig,
     closeConfig,
     savedNames,
-  } = useRunConfigDraft(sessionId, options, true, onClose, panelRef);
+    confirming,
+    setConfirming,
+    changes,
+    cache,
+    requestApply,
+    fork,
+  } = useRunConfigDraft(
+    sessionId,
+    options,
+    true,
+    onClose,
+    panelRef,
+    liveSession,
+    optionPresentations,
+  );
   return (
-    <RunConfigurationDialogView
-      open
-      onClose={closeConfig}
-      dead={dead}
-      status={status}
-      options={options}
-      draftOptions={draftOptions}
-      configDraft={configDraft}
-      optionPresentations={optionPresentations}
-      savedNames={savedNames}
-      recommendedPresets={recommendedPresets}
-      unsaved={unsaved}
-      draftChangesCount={draftChanges.length}
-      discardArmed={discardArmed}
-      applying={applying}
-      applyError={applyError}
-      activePane={activePane}
-      onActivePaneChange={setActivePane}
-      panelRef={panelRef}
-      onEditConfig={editConfig}
-      onApply={(): void => void applyConfig()}
-      onDiscard={discardConfig}
-      agentHeader={
-        !unsaved ? <ConfigRevertBack sessionId={sessionId} options={options} /> : undefined
-      }
-      toolsContent={
-        <SessionToolsSection sessionId={sessionId} heading={false} />
-      }
-      contextContent={
-        <RunConfigContextBody
-          sessionId={sessionId}
-          liveSession={liveSession}
-          initialFocus={initialFocus}
-          onNavigateToDefaults={closeConfig}
+    <>
+      <RunConfigurationDialogView
+        open
+        onClose={closeConfig}
+        dead={dead}
+        status={status}
+        options={options}
+        draftOptions={draftOptions}
+        configDraft={configDraft}
+        optionPresentations={optionPresentations}
+        savedNames={savedNames}
+        recommendedPresets={recommendedPresets}
+        unsaved={unsaved}
+        draftChangesCount={draftChanges.length}
+        discardArmed={discardArmed}
+        applying={applying}
+        applyError={applyError}
+        activePane={activePane}
+        onActivePaneChange={setActivePane}
+        panelRef={panelRef}
+        onEditConfig={editConfig}
+        onApply={requestApply}
+        onDiscard={discardConfig}
+        agentHeader={
+          <>
+            {" "}
+            {liveSession && <SessionAccountDetails session={liveSession} />}{" "}
+            {!unsaved && <ConfigRevertBack sessionId={sessionId} options={options} />}{" "}
+          </>
+        }
+        toolsContent={
+          <>
+            <Stack direction="row" alignItems="center" spacing={0.5}>
+              <Typography variant="caption">Session tools</Typography>
+              <CacheImpactMark />
+            </Stack>
+            <SessionToolsSection sessionId={sessionId} heading={false} />
+          </>
+        }
+        contextContent={
+          <RunConfigContextBody
+            sessionId={sessionId}
+            liveSession={liveSession}
+            initialFocus={initialFocus}
+            active={activePane === "context"}
+            onNavigateToDefaults={closeConfig}
+          />
+        }
+      />
+      {confirming && (
+        <RunConfigCacheConfirm
+          changes={changes}
+          cache={cache}
+          sessionLabel={liveSession?.title || sessionId}
+          onApply={() => void applyConfig()}
+          onCancel={() => setConfirming(false)}
+          onFork={fork.available ? fork.run : undefined}
         />
-      }
-    />
+      )}
+    </>
   );
 }

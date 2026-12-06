@@ -131,7 +131,7 @@ test("mobile status chrome stays subtle and adapts its tint to the theme", () =>
   assertEquals(frostedGlassSource.includes("frostedStatusChrome"), true);
   assertEquals(appSource.includes(": { backgroundColor: t.palette.background.default }"), true);
   assertEquals(
-    frostedGlassSource.includes("alpha(t.palette.background.default, dark ? 0.72 : 0.78)"),
+    frostedGlassSource.includes("cssTint(tokenVar(\"surface.canvas\"), dark ? 0.72 : 0.78)"),
     true,
   );
   assertEquals(frostedGlassSource.includes('"blur(24px) saturate(150%) brightness(1.02)"'), true);

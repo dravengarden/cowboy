@@ -1,15 +1,17 @@
-import { alpha, Box, Button, Stack, Typography } from "@mui/material";
+import { Box, Menu, MenuItem, ListItemIcon, ListItemText } from "@mui/material";
 import {
   ArrowBack,
   DeleteOutline,
   DescriptionOutlined,
   DriveFileMoveOutlined,
   Undo,
+  MoreHoriz,
+  LockOutlined,
 } from "@mui/icons-material";
+import { useRef, useState } from "react";
 import type { QueueEditHoldStatus } from "../queueEditingHold";
-import { desktopSize } from "../surface/desktopSize";
-import { desktopToolbarActionSx } from "./desktopToolbarAction";
-import { HintTooltip } from "../HintTooltip";
+import { Notice, StatusGlyph, Text, uiSize, useUiTokens } from "../ui";
+import { PromptChip } from "./prompt/PromptChip";
 
 export interface DesktopPromptBufferBarProps {
   kind: "queued" | "draft" | "scheduled" | "new-draft";
@@ -29,233 +31,175 @@ export interface DesktopPromptBufferBarProps {
 }
 
 function bufferIdentityLabel(props: DesktopPromptBufferBarProps): string {
-  const pos = props.index !== undefined && props.total !== undefined
-    ? ` #${String(props.index + 1)} of ${String(props.total)}`
-    : "";
+  const pos =
+    props.index !== undefined && props.total !== undefined
+      ? ` ${props.index + 1}/${props.total}`
+      : "";
   if (props.kind === "queued") return `Queue${pos}`;
-  if (props.kind === "scheduled") {
-    return props.scheduleLabel
-      ? `Scheduled Draft · ${props.scheduleLabel}`
-      : `Scheduled Draft${pos}`;
-  }
-  if (props.kind === "new-draft") return "New Session Draft";
+  if (props.kind === "scheduled") return "Scheduled draft";
+  if (props.kind === "new-draft") return "New session draft";
   return `Draft${pos}`;
 }
 
-function bufferStateBadge(
-  props: DesktopPromptBufferBarProps,
-): { text: string; tone: "warning" | "info" | "success" | "muted" } | null {
-  if (props.flashHint) return { text: props.flashHint, tone: "warning" };
-  if (props.kind === "queued") {
-    if (props.holdStatus === "unconfirmed") {
-      return { text: "Local edits · hold unconfirmed", tone: "warning" };
-    }
-    return {
-      text: props.dirty ? "Unsaved · Auto-drain held" : "Auto-drain held",
-      tone: "warning",
-    };
-  }
-  if (props.kind === "scheduled") {
-    return props.dirty
-      ? { text: "Unsaved changes", tone: "warning" }
-      : { text: props.savedLabel ?? "Armed", tone: "info" };
-  }
-  if (props.saving) return { text: "Saving…", tone: "muted" };
-  if (props.savedLabel) return { text: props.savedLabel, tone: "success" };
-  return props.dirty
-    ? { text: "Auto-saving…", tone: "muted" }
-    : { text: "Auto-saved", tone: "muted" };
-}
-
-function BufferBarActions({
-  kind,
-  dirty,
-  onBack,
-  onDiscard,
-  onDemoteToDraft,
-  onMoveToSession,
-  onPromoteToDocument,
-}: Pick<
-  DesktopPromptBufferBarProps,
-  | "kind"
-  | "dirty"
-  | "onBack"
-  | "onDiscard"
-  | "onDemoteToDraft"
-  | "onMoveToSession"
-  | "onPromoteToDocument"
->): React.JSX.Element {
+function BufferTransferMenu(props: DesktopPromptBufferBarProps) {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const entries = [
+    {
+      id: "demote",
+      label: "Save and return to drafts",
+      icon: <Undo />,
+      run: props.onDemoteToDraft,
+    },
+    {
+      id: "move",
+      label: "Move draft to another session",
+      icon: <DriveFileMoveOutlined />,
+      run: props.onMoveToSession,
+    },
+    {
+      id: "promote",
+      label: "Move to independent Drafts",
+      icon: <DescriptionOutlined />,
+      run: props.onPromoteToDocument,
+    },
+  ].filter((item) => item.run);
+  if (!entries.length) return null;
   return (
     <>
-      {onDemoteToDraft && (
-        <HintTooltip title="Save and return this queued message to Session drafts">
-          <Button
-            size="small"
-            color="inherit"
-            data-buffer-action="demote"
-            onPointerDown={(e) => { if (e.button === 0) e.preventDefault(); }}
-            onClick={onDemoteToDraft}
-            sx={{ ...desktopToolbarActionSx, minHeight: "1.625rem" }}
+      <PromptChip
+        ref={moreRef}
+        spec={{
+          id: "buffer-transfer",
+          label: "Move or return message",
+          icon: <MoreHoriz />,
+          onClick: () => setAnchor(moreRef.current),
+        }}
+      />
+      <Menu open={anchor !== null} anchorEl={anchor} onClose={() => setAnchor(null)}>
+        {entries.map((entry) => (
+          <MenuItem
+            key={entry.id}
+            data-buffer-action={entry.id}
+            onClick={() => {
+              setAnchor(null);
+              entry.run?.();
+            }}
           >
-            <Undo />
-            <span>To drafts</span>
-          </Button>
-        </HintTooltip>
-      )}
-      {onMoveToSession && (
-        <HintTooltip title="Move draft to another session">
-          <Button
-            size="small"
-            color="inherit"
-            aria-label="Move to another session"
-            data-buffer-action="move"
-            onPointerDown={(e) => { if (e.button === 0) e.preventDefault(); }}
-            onClick={onMoveToSession}
-            sx={{ ...desktopToolbarActionSx, minHeight: "1.625rem" }}
-          >
-            <DriveFileMoveOutlined />
-          </Button>
-        </HintTooltip>
-      )}
-      {onPromoteToDocument && (
-        <HintTooltip title="Move to independent Drafts">
-          <Button
-            size="small"
-            color="inherit"
-            aria-label="Move to independent Drafts"
-            data-buffer-action="promote"
-            onPointerDown={(e) => { if (e.button === 0) e.preventDefault(); }}
-            onClick={onPromoteToDocument}
-            sx={{ ...desktopToolbarActionSx, minHeight: "1.625rem" }}
-          >
-            <DescriptionOutlined />
-          </Button>
-        </HintTooltip>
-      )}
-      {dirty && onDiscard && (
-        <HintTooltip title="Discard unsaved edits" shortcut="ZQ">
-          <Button
-            size="small"
-            color="error"
-            data-buffer-action="discard"
-            onPointerDown={(e) => { if (e.button === 0) e.preventDefault(); }}
-            onClick={onDiscard}
-            sx={{ ...desktopToolbarActionSx, minHeight: "1.625rem" }}
-          >
-            <DeleteOutline />
-            <span>Discard</span>
-          </Button>
-        </HintTooltip>
-      )}
-      <HintTooltip
-        title={kind === "queued" || kind === "scheduled"
-          ? "Close editor"
-          : "Save and return"}
-        shortcut="Esc"
-      >
-        <Button
-          size="small"
-          color="inherit"
-          data-buffer-action="back"
-          onPointerDown={(e) => { if (e.button === 0) e.preventDefault(); }}
-          onClick={onBack}
-          sx={{ ...desktopToolbarActionSx, minHeight: "1.625rem" }}
-        >
-          <ArrowBack />
-          <span>Back</span>
-        </Button>
-      </HintTooltip>
+            <ListItemIcon>{entry.icon}</ListItemIcon>
+            <ListItemText>{entry.label}</ListItemText>
+          </MenuItem>
+        ))}
+      </Menu>
     </>
   );
 }
 
-/** Slim context header directly above the unified Prompt canvas whenever
- *  editing a Queue item or Session Draft. Remains visible even when focus
- *  moves to Conversation so the writer always knows which buffer is active. */
-export function DesktopPromptBufferBar(
-  props: DesktopPromptBufferBarProps,
-): React.JSX.Element {
-  const identity = bufferIdentityLabel(props);
-  const badge = bufferStateBadge(props);
-  const accent = props.kind === "queued"
-    ? "warning.main"
-    : props.kind === "scheduled"
-    ? "info.main"
-    : "primary.main";
-
+function BufferStatus({ props }: { props: DesktopPromptBufferBarProps }) {
+  const tokens = useUiTokens();
+  const label =
+    props.flashHint ??
+    (props.kind === "queued"
+      ? props.dirty
+        ? "Unsaved · Auto-drain held"
+        : "Auto-drain held"
+      : props.kind === "scheduled" && props.dirty
+        ? "Unsaved changes"
+        : props.saving
+          ? "Saving…"
+          : (props.savedLabel ?? (props.dirty ? "Auto-saving…" : "Saved")));
   return (
-    <Stack
-      direction="row"
-      alignItems="center"
-      spacing={0.5}
+    <Box
+      data-desktop-buffer-status
+      sx={{
+        display: "flex",
+        gap: uiSize(4),
+        alignItems: "center",
+        minWidth: 0,
+        color: tokens.text.secondary,
+      }}
+    >
+      {props.kind === "queued" ? (
+        <LockOutlined sx={{ fontSize: uiSize(13), color: tokens.tones.warning.fg }} />
+      ) : (
+        <StatusGlyph
+          status={props.saving ? "running" : props.dirty ? "waiting" : "done"}
+          label={label}
+        />
+      )}
+      <Text role="caption" truncate>
+        {label}
+      </Text>
+    </Box>
+  );
+}
+
+/** Buffer identity remains visible over the one active editor. Discard only
+ * requests the L65 confirmation; the original message is kept until accepted. */
+export function DesktopPromptBufferBar(props: DesktopPromptBufferBarProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <Box
       data-desktop-buffer-bar={props.kind}
       data-desktop-buffer-dirty={props.dirty ? "true" : "false"}
-      sx={(theme) => ({
+      sx={{
         flexShrink: 0,
-        minHeight: desktopSize(32),
-        px: 1,
-        py: 0.25,
-        borderBottom: 1,
-        borderColor: "divider",
-        bgcolor: alpha(
-          props.kind === "queued"
-            ? theme.palette.warning.main
-            : props.kind === "scheduled"
-            ? theme.palette.info.main
-            : theme.palette.primary.main,
-          props.flashHint ? 0.14 : 0.06,
-        ),
-        transition: "background-color 150ms ease",
-      })}
+        borderBottom: `1px solid ${tokens.border.subtle}`,
+        bgcolor: props.kind === "queued" ? tokens.tones.warning.bg : tokens.surface.subtle,
+        px: uiSize(8),
+        py: uiSize(5),
+        minWidth: 0,
+      }}
     >
       <Box
         sx={{
-          width: 3,
-          height: 14,
-          borderRadius: 99,
-          bgcolor: accent,
-          flexShrink: 0,
+          display: "flex",
+          gap: uiSize(5),
+          alignItems: "center",
+          minWidth: 0,
+          overflowX: "auto",
+          whiteSpace: "nowrap",
         }}
-      />
-      <Typography
-        variant="caption"
-        sx={{ fontWeight: 700, whiteSpace: "nowrap", flexShrink: 0 }}
       >
-        {identity}
-      </Typography>
-      {badge && (
-        <Typography
-          variant="caption"
-          data-desktop-buffer-status
-          sx={{
-            ml: 0.5,
-            minWidth: 0,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-            fontWeight: props.flashHint ? 650 : 500,
-            color: badge.tone === "warning"
-              ? "warning.main"
-              : badge.tone === "info"
-              ? "info.main"
-              : badge.tone === "success"
-              ? "success.main"
-              : "text.secondary",
+        <Text role="body">{bufferIdentityLabel(props)}</Text>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <BufferStatus props={props} />
+        </Box>
+        <BufferTransferMenu {...props} />
+        {props.onDiscard && (
+          <PromptChip
+            spec={{
+              id: "buffer-discard",
+              label: "Discard unsaved changes",
+              icon: <DeleteOutline />,
+              shortcut: "ZQ",
+              tone: "danger",
+              onClick: props.onDiscard,
+            }}
+            data-buffer-action="discard"
+          />
+        )}
+        <PromptChip
+          spec={{
+            id: "buffer-back",
+            label: "Return to New Prompt",
+            icon: <ArrowBack />,
+            shortcut: "Esc",
+            onClick: props.onBack,
           }}
-        >
-          · {badge.text}
-        </Typography>
+          data-buffer-action="back"
+        />
+      </Box>
+      {props.scheduleLabel && (
+        <Text role="caption" tone="secondary">
+          {props.scheduleLabel}
+        </Text>
       )}
-      <Box sx={{ flex: 1, minWidth: 0 }} />
-      <BufferBarActions
-        kind={props.kind}
-        dirty={props.dirty}
-        onBack={props.onBack}
-        onDiscard={props.onDiscard}
-        onDemoteToDraft={props.onDemoteToDraft}
-        onMoveToSession={props.onMoveToSession}
-        onPromoteToDocument={props.onPromoteToDocument}
-      />
-    </Stack>
+      {props.holdStatus === "unconfirmed" && (
+        <Notice tone="warning" compact>
+          Local edit · auto-drain hold unconfirmed
+        </Notice>
+      )}
+    </Box>
   );
 }

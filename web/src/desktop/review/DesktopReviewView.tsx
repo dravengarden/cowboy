@@ -1,5 +1,7 @@
-import { MenuOpen } from "@mui/icons-material";
-import { Box, IconButton, Paper, Tooltip, Typography } from "@mui/material";
+import { ReviewFocusFrame } from "./v4/ReviewFocusFrame";
+import { ChromeAction } from "../../ui";
+import { SettingsOutlined, ViewSidebarOutlined, ViewStreamOutlined, MenuOpen } from "@mui/icons-material";
+import { Box, IconButton, Paper, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { DESKTOP_REVIEW_REVEAL_EVENT, takeDesktopReviewReveal } from "./desktopWorkView";
 import { desktopSize } from "../../surface/desktopSize";
@@ -29,7 +31,7 @@ import { toggleReviewDiffContext, toggleReviewDiffLayout } from "./reviewDiffLay
 import { notify } from "./reviewNotifications";
 import { ReviewNavigatorSplitter, useNavigatorWidth } from "./ReviewNavigatorSplitter";
 import { DesktopModal } from "../DesktopModal";
-import { ReviewLanguageLayer } from "./ReviewLanguageLayer";
+import { ReviewLanguageLayer } from "./v4/ReviewLanguageLayer";
 import type { CodeDiagnostic } from "../../review/codeApi";
 import { type ReviewLanguage, useReviewLanguage } from "./useReviewLanguage";
 
@@ -109,7 +111,7 @@ function InspectorRegion({ review, panel, language, findings }: {
         ...(panel.beside ? {} : { position: "absolute", zIndex: 6, top: 0, bottom: 0, right: 0, boxShadow: 8 }),
       }}
     >
-      <ReviewInspector review={review} onShow={panel.show} diagnostics={language.diagnostics} findings={findings} />
+      <ReviewFocusFrame region={REVIEW_INSPECTOR_REGION}><ReviewInspector review={review} onShow={panel.show} diagnostics={language.diagnostics} findings={findings} /></ReviewFocusFrame>
     </Box>
   );
 }
@@ -206,6 +208,7 @@ function EmptyDocument({ review, onOpenStream }: { review: ReviewWorkbench; onOp
 }
 
 interface ViewControls {
+  readonly active: boolean;
   readonly inspector: { show: () => void; toggle: () => void; runCheck: () => void };
   readonly openContext: () => void;
   readonly openSettings: () => void;
@@ -232,6 +235,7 @@ interface ViewControls {
 function useReviewViewCommands(review: ReviewWorkbench, controls: ViewControls): void {
   const { compact, overlay, showNavigator, leaveOverlay } = controls;
   useReviewWorkbenchCommands({
+    active: controls.active,
     showNavigator,
     openContext: controls.openContext,
     inspector: controls.inspector,
@@ -356,6 +360,7 @@ function ReviewDocumentRegion({
   return (
     <Box
       data-desktop-region={REVIEW_DOCUMENT_REGION}
+      data-desktop-focus-default
       tabIndex={-1}
       onFocus={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -364,6 +369,7 @@ function ReviewDocumentRegion({
       }}
       sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", outline: "none" }}
     >
+      <ReviewFocusFrame region={REVIEW_DOCUMENT_REGION}>
       {streamMode && review.target ? (
         <>
           <ReviewAllChangesStream
@@ -425,6 +431,7 @@ function ReviewDocumentRegion({
           diagnostics={diagnostics}
         />
       )}
+      </ReviewFocusFrame>
     </Box>
   );
 }
@@ -465,12 +472,9 @@ function ReviewNavigatorShell({
     <>
       {!navigatorShown && (
         <Box sx={{ width: desktopSize(36), flexShrink: 0, borderRight: 1, borderColor: "divider", display: "flex", flexDirection: "column", alignItems: "center", pt: 0.5, gap: 0.5 }}>
-          <Tooltip title="Show the Navigator" placement="right">
-            <IconButton size="small" aria-label="Show the Navigator" data-review-navigator-rail onClick={onShow}>
-              <MenuOpen fontSize="small" sx={{ transform: "scaleX(-1)" }} />
-            </IconButton>
-          </Tooltip>
+            <IconButton size="small" aria-label="Show the Navigator" data-review-navigator-rail onClick={onShow} sx={{ width: "100%", p: 0, minHeight: desktopSize(30) }}><MenuOpen fontSize="small" sx={{ transform: "scaleX(-1)" }} /></IconButton>
           <LeaderKeycap leaderKey="VC" />
+
         </Box>
       )}
       {compact && overlay && (
@@ -529,6 +533,20 @@ function useReviewCommentComposer(
   return { target, draft, setDraft, open, close };
 }
 
+function ReviewToolbar({ navigatorShown, streamMode, inspectorShown, onNavigator, onStream, onInspector, onSettings }: {
+  navigatorShown: boolean; streamMode: boolean; inspectorShown: boolean;
+  onNavigator: () => void; onStream: () => void; onInspector: () => void; onSettings: () => void;
+}): React.JSX.Element {
+  return (
+    <Box sx={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 0.5, px: 0.75, py: 0.5, borderBottom: 1, borderColor: "divider" }}>
+      <ChromeAction label="Fold the Navigator" icon={<MenuOpen fontSize="inherit" />} shortcut="␣VL" active={navigatorShown} onClick={onNavigator} />
+      <ChromeAction label="All changes stream" icon={<ViewStreamOutlined fontSize="inherit" />} shortcut="␣VT" active={streamMode} onClick={onStream} />
+      <ChromeAction label="Fold the Inspector" icon={<ViewSidebarOutlined fontSize="inherit" />} shortcut="␣VI" active={inspectorShown} onClick={onInspector} />
+      <ChromeAction label="Review settings" icon={<SettingsOutlined fontSize="inherit" />} shortcut="␣V," opens onClick={onSettings} />
+    </Box>
+  );
+}
+
 export function DesktopReviewView({ active }: { active: boolean }): React.JSX.Element {
   const review = useReviewWorkbench(active);
   const [root, setRoot] = useState<HTMLDivElement | null>(null);
@@ -580,11 +598,12 @@ export function DesktopReviewView({ active }: { active: boolean }): React.JSX.El
   const delegate = useDelegate(review);
   const findings = useReviewFindings(review.context.agentSessionId, review.changes.queue, active);
   useReviewViewCommands(review, {
+    active,
     delegate,
     inspector: inspector.commands,
     openContext: () => {
       showNavigator(tab);
-      setContextRequest((value) => value + 1);
+      requestAnimationFrame(() => setContextRequest((value) => value + 1));
     },
     openSettings: () => setSettingsOpen(true),
     compact,
@@ -611,8 +630,7 @@ export function DesktopReviewView({ active }: { active: boolean }): React.JSX.El
   });
   const navigator = review.target && (
     <DesktopReviewNavigator
-      context={review.context}
-      contextRequest={contextRequest}
+      context={review.context} contextRequest={contextRequest}
       onReviewContext={(value) => {
         const agent = review.context.agentSessionId;
         if (agent) setReviewContextChoice(agent, value === `session::${agent}` ? null : value);
@@ -639,14 +657,11 @@ export function DesktopReviewView({ active }: { active: boolean }): React.JSX.El
       filter={filters[tab]}
       onFilter={(value) => setFilters((previous) => ({ ...previous, [tab]: value }))}
       changes={review.changes}
-      reviewed={review.reviewed}
-      progress={review.context.synced.progress}
+      reviewed={review.reviewed} progress={review.context.synced.progress}
       openEntryKey={review.openKey}
       openSourcePath={review.document?.kind === "source" ? review.document.path : undefined}
-      unreadOnly={unreadOnly}
-      onUnreadOnly={setUnreadOnly}
-      streamMode={streamMode}
-      onToggleStream={toggleStream}
+      unreadOnly={unreadOnly} onUnreadOnly={setUnreadOnly}
+      streamMode={streamMode} onToggleStream={toggleStream}
       compareRequest={compareRequest}
       onOpenEntry={(entry) => {
         leaveOverlay();
@@ -667,11 +682,14 @@ export function DesktopReviewView({ active }: { active: boolean }): React.JSX.El
       ref={setRoot}
       data-desktop-review-workbench
       data-review-compact={compact ? "true" : undefined}
-      sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", display: "flex", position: "relative" }}
+      sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", display: "flex", flexDirection: "column", position: "relative" }}
     >
+        <ReviewToolbar navigatorShown={navigatorShown} streamMode={streamMode} inspectorShown={inspector.shown} onNavigator={() => compact ? setOverlay(!overlay) : setFolded(!folded)} onStream={toggleStream} onInspector={inspector.commands.toggle} onSettings={() => setSettingsOpen(true)} />
+        <Box sx={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0, position: "relative", overflow: "hidden" }}>
       <ReviewNavigatorShell navigator={navigator} navigatorShown={navigatorShown} compact={compact} overlay={overlay} navigatorWidth={navigatorWidth} width={width} onWidth={setNavigatorWidth} onShow={() => showNavigator(tab)} />
       <ReviewDocumentRegion active={active} review={review} diagnostics={language.diagnostics} onDelegate={(kind) => delegate(kind)} streamMode={streamMode} unreadOnly={unreadOnly} commentTarget={comment.target} commentDraft={comment.draft} onCommentDraftChange={comment.setDraft} onOpenComment={comment.open} onCloseComment={comment.close} onToggleStream={toggleStream} streamScrollerRef={streamScrollerRef} streamCommentGetterRef={streamCommentGetterRef} markFocusedStreamRef={markFocusedStreamRef} />
       {review.target && <InspectorRegion review={review} panel={inspector} language={language} findings={findings} />}
+        </Box>
       <ReviewLanguageLayer review={review} language={language} />
       <DesktopModal open={settingsOpen} onClose={() => setSettingsOpen(false)} title="Review settings" width={640}>
         <ReviewSettingsContent />

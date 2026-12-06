@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { desktopSize } from "../surface/desktopSize";
-import { alpha, Box, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, Stack, Tooltip, Typography } from "@mui/material";
 import type { ShortcutKeycapAvailability } from "../ShortcutKeycap";
 import { DesktopShortcut } from "./commands/DesktopKeycap";
 
@@ -31,6 +32,7 @@ export function DesktopShortcutBar({
     <Box
       component="footer"
       data-desktop-shortcut-bar
+      data-shortcut-reference
       sx={{
         ...(sticky && { position: "sticky", bottom: 0, zIndex: 5 }),
         minHeight: desktopSize(42),
@@ -38,7 +40,7 @@ export function DesktopShortcutBar({
         py: 0.8,
         borderTop: 1,
         borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.background.paper, 0.94),
+        bgcolor: cssTint(tokenVar("surface.panel"), 0.94),
         backdropFilter: "blur(16px)",
         overflowX: "auto",
         overflowY: "hidden",

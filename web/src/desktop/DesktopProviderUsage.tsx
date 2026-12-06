@@ -1,6 +1,7 @@
+import { uiSize, UI_WEIGHT } from "../ui/tokens/designTokens";
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ArrowForwardRounded, Refresh } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Button,
   ButtonBase,
@@ -51,11 +52,7 @@ import {
   UsageResetFields,
   useUsageResetFlow,
 } from "../UsageResetFlow";
-import {
-  desktopDialogSlotProps,
-  InstantModalTransition,
-  isImeBlockedEscape,
-} from "./DesktopModal";
+import { desktopDialogSlotProps, InstantModalTransition, isImeBlockedEscape } from "./DesktopModal";
 
 function textValue(value: unknown): string | undefined {
   return typeof value === "string" && value.length > 0 ? value : undefined;
@@ -91,7 +88,12 @@ function UsageResetCreditTile({
       }}
     >
       <Box sx={{ minWidth: 0 }}>
-        <Typography variant="caption" fontWeight={700} noWrap sx={{ display: "block", minWidth: 0 }}>
+        <Typography
+          variant="caption"
+          fontWeight={UI_WEIGHT.strong}
+          noWrap
+          sx={{ display: "block", minWidth: 0 }}
+        >
           {textValue(credit.title) ?? "Rate-limit reset"}
         </Typography>
         <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
@@ -99,8 +101,13 @@ function UsageResetCreditTile({
         </Typography>
       </Box>
       {actionable && (
-        <Stack direction="row" alignItems="center" spacing={0.25} sx={{ color: "primary.main", flexShrink: 0 }}>
-          <Typography variant="caption" fontWeight={700}>
+        <Stack
+          direction="row"
+          alignItems="center"
+          spacing={0.25}
+          sx={{ color: "primary.main", flexShrink: 0 }}
+        >
+          <Typography variant="caption" fontWeight={UI_WEIGHT.strong}>
             {schedule ? "Scheduled" : reset.scheduling ? "Schedule" : "Use"}
           </Typography>
           {!schedule && <ArrowForwardRounded sx={{ fontSize: desktopSize(15) }} />}
@@ -127,7 +134,7 @@ function UsageResetCreditTile({
           display: "block",
           borderRadius: 1.25,
           outline: 1,
-          outlineColor: (theme) => alpha(theme.palette.primary.main, 0.24),
+          outlineColor: cssTint(tokenVar("accent.solid"), 0.24),
           "&:hover": { bgcolor: "action.hover" },
           "&.Mui-focusVisible": { outline: 2, outlineColor: "primary.main" },
         }}
@@ -154,12 +161,11 @@ function UsageResetCreditsSection({
   return (
     <Stack spacing={0.6}>
       <Stack direction="row" alignItems="baseline" justifyContent="space-between">
-        <Typography variant="subtitle2" fontWeight={750}>
+        <Typography variant="subtitle2" fontWeight={UI_WEIGHT.heading}>
           Usage limit resets
         </Typography>
         <Typography variant="caption" color="text.secondary">
-          {availableCredits === undefined ? credits.length : availableCredits}{" "}
-          available
+          {availableCredits === undefined ? credits.length : availableCredits} available
         </Typography>
       </Stack>
       <Box
@@ -190,26 +196,18 @@ function UsageResetCreditsSection({
             px: 1,
             py: 0.75,
             borderRadius: 1.25,
-            bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
+            bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
           }}
         >
           <Box>
-            <Typography variant="caption" color="primary.main" fontWeight={750}>
+            <Typography variant="caption" color="primary.main" fontWeight={UI_WEIGHT.heading}>
               {scheduledResetCountdown(schedule.fire_at_ms)}
             </Typography>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              sx={{ display: "block" }}
-            >
+            <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
               {fullResetTime(schedule.fire_at_ms / 1000)}
             </Typography>
           </Box>
-          <NetworkButton
-            size="small"
-            disabled={reset.busy}
-            networkAction={reset.cancelSchedule}
-          >
+          <NetworkButton size="small" disabled={reset.busy} networkAction={reset.cancelSchedule}>
             Cancel
           </NetworkButton>
         </Stack>
@@ -236,11 +234,7 @@ function UsageActivityStatsSection({
   costAmount: number | undefined;
   currency: string;
 }): React.JSX.Element | null {
-  if (
-    contextUsed === undefined &&
-    lifetimeTokens === undefined &&
-    costAmount === undefined
-  ) {
+  if (contextUsed === undefined && lifetimeTokens === undefined && costAmount === undefined) {
     return null;
   }
   return (
@@ -336,9 +330,7 @@ export function DesktopUsageExtras({
           slotProps={desktopDialogSlotProps({ onClose: reset.close })}
         >
           <DialogTitle>
-            {reset.mode === "schedule"
-              ? "Schedule nearest reset"
-              : "Use nearest reset now?"}
+            {reset.mode === "schedule" ? "Schedule nearest reset" : "Use nearest reset now?"}
           </DialogTitle>
           <DialogContent>
             <UsageResetFields flow={reset} />
@@ -367,7 +359,7 @@ function DesktopProviderUsageFallback({
         <Stack key={limit.id} spacing={0.5}>
           <Stack direction="row" justifyContent="space-between">
             <Typography variant="body2">{limit.label}</Typography>
-            <Typography variant="body2" fontWeight={750}>
+            <Typography variant="body2" fontWeight={UI_WEIGHT.heading}>
               {limit.remaining}% remaining
             </Typography>
           </Stack>
@@ -375,7 +367,7 @@ function DesktopProviderUsageFallback({
             variant="determinate"
             value={limit.remaining}
             sx={{
-              height: 6,
+              height: uiSize(6),
               borderRadius: 99,
               "& .MuiLinearProgress-bar": { borderRadius: 99 },
             }}
@@ -439,7 +431,7 @@ export function DesktopProviderUsage({
     >
       <Stack direction="row" justifyContent="space-between" alignItems="center">
         <Box>
-          <Typography variant="subtitle2" fontWeight={750}>
+          <Typography variant="subtitle2" fontWeight={UI_WEIGHT.heading}>
             {account.title}
           </Typography>
           {account.subtitle && (
@@ -454,13 +446,7 @@ export function DesktopProviderUsage({
             size="small"
             disabled={refreshing}
             networkAction={onRefresh}
-            startIcon={
-              refreshing ? (
-                <CircularProgress size={14} />
-              ) : (
-                <Refresh fontSize="small" />
-              )
-            }
+            startIcon={refreshing ? <CircularProgress size={14} /> : <Refresh fontSize="small" />}
           >
             {refreshing ? "Refreshing…" : "Refresh"}
           </NetworkButton>
@@ -476,22 +462,24 @@ export function DesktopProviderUsage({
             {refreshLabel}
           </Typography>
         )}
-        <DesktopProviderUsageFallback limits={limits} hasResetCredit={hasResetCredit} emptyMessage={usageContext.emptyMessage} />
+        <DesktopProviderUsageFallback
+          limits={limits}
+          hasResetCredit={hasResetCredit}
+          emptyMessage={usageContext.emptyMessage}
+        />
       </PluginSlot>
       {resetUnavailable !== undefined && (
         <Typography variant="caption" color="text.secondary" data-reset-unavailable>
           {resetUnavailable}
         </Typography>
       )}
-      {account.native &&
-        resetSchedule &&
-        (resetTarget === undefined || !hasCreditList) && (
-          <PendingResetSchedule
-            accountId={account.id}
-            when={fullResetTime(resetSchedule.fire_at_ms / 1000)}
-            onUsageChanged={onUsageChanged}
-          />
-        )}
+      {account.native && resetSchedule && (resetTarget === undefined || !hasCreditList) && (
+        <PendingResetSchedule
+          accountId={account.id}
+          when={fullResetTime(resetSchedule.fire_at_ms / 1000)}
+          onUsageChanged={onUsageChanged}
+        />
+      )}
       <Button
         size="small"
         aria-expanded={details}

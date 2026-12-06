@@ -9,7 +9,8 @@ async function readSrc(relative: string): Promise<string> {
 test("ObsidianSheet reference-counts dimmed status bar and cleans up dismiss timer", async () => {
   const src = await readSrc("../ObsidianSheet.tsx");
   assert(src.includes("let openStatusBarSheets = 0;"));
-  assert(src.includes("acquireDimmedStatusBar(surfaceColor)"));
+  assert(src.includes("acquireDimmedStatusBar(surfaceColor, shadeColor)"));
+  assert(src.includes("compositeColor(shadeColor, surfaceColor, OBSIDIAN_SHEET_SCRIM_MAX)"));
   assert(src.includes("dismissTimerRef"));
   assert(src.includes("clearTimer(dismissTimerRef)"));
 });

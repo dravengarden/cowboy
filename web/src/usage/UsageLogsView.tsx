@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Check, ContentCopy, ExpandLess, ExpandMore, Refresh } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Button,
   ButtonBase,
@@ -200,7 +200,7 @@ function UsageLogRow({
         gap: 1,
         p: dense ? 0.8 : 1.1,
         borderRadius: 1.5,
-        bgcolor: (theme) => alpha(theme.palette.text.primary, 0.035),
+        bgcolor: cssTint(tokenVar("text.primary"), 0.035),
       }}
     >
       <Box

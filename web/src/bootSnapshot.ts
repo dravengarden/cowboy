@@ -114,7 +114,7 @@ export function scopedSelector(selector: string): string {
  * scale (every `rem` depends on it), the canvas colour, and Cowboy's own
  * custom properties. Mirrors the allow-list in `index.html`. */
 export function restorableHtmlStyle(name: string): boolean {
-  return /^(font-size|background-color|--(cowboy|vv|kb)-[\w-]+)$/.test(name);
+  return /^(font-size|background-color|--(cowboy|vv|kb|cb)-[\w-]+)$/.test(name);
 }
 
 /** Attributes that must not survive into a static copy. `id` stays: the shadow
@@ -308,6 +308,7 @@ function usedStyles(clone: HTMLElement): { css: string; fontCss: string } {
  * worth saving; never throws. */
 export async function captureBootSnapshot(context: BootSnapshotContext): Promise<boolean> {
   try {
+    if (document.documentElement.hasAttribute("data-cb-theme-preview")) return false;
     const root = document.getElementById("root");
     if (!root || typeof caches === "undefined" || !restingScreen(root)) return false;
     const clone = staticCopy(root);

@@ -1,4 +1,5 @@
-import { alpha, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
+import { cssTint, paletteToneVar } from "../ui/themes/variables";
+import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import AccountTree from "@mui/icons-material/AccountTree";
 import HelpOutlineRounded from "@mui/icons-material/HelpOutlineRounded";
 import NorthEastRounded from "@mui/icons-material/NorthEastRounded";
@@ -176,8 +177,8 @@ export function DelegatedInputRowView({
             p: 1.25,
             borderRadius: 2,
             border: 1,
-            borderColor: alpha(t.palette[accent].main, t.palette.mode === "dark" ? 0.45 : 0.35),
-            bgcolor: alpha(t.palette[accent].main, t.palette.mode === "dark" ? 0.1 : 0.05),
+            borderColor: cssTint(paletteToneVar(accent), t.palette.mode === "dark" ? 0.45 : 0.35),
+            bgcolor: cssTint(paletteToneVar(accent), t.palette.mode === "dark" ? 0.1 : 0.05),
           }
           : { px: 1.25, py: 1 }),
         ...(focused && {
@@ -185,8 +186,8 @@ export function DelegatedInputRowView({
           outlineOffset: variant === "card" ? 2 : -2,
           animation: "delegated-input-focus 1.2s ease-out 2",
           "@keyframes delegated-input-focus": {
-            "0%": { backgroundColor: alpha(t.palette[accent].main, 0.28) },
-            "100%": { backgroundColor: alpha(t.palette[accent].main, t.palette.mode === "dark" ? 0.1 : 0.05) },
+            "0%": { backgroundColor: cssTint(paletteToneVar(accent), 0.28) },
+            "100%": { backgroundColor: cssTint(paletteToneVar(accent), t.palette.mode === "dark" ? 0.1 : 0.05) },
           },
           "@media (prefers-reduced-motion: reduce)": { animation: "none" },
         }),

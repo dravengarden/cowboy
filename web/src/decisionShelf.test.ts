@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { readComposerSource } from "./appSource.test.ts";
 
@@ -48,14 +49,15 @@ test("the decision plate lifts with a gradient, never an upward shadow", () => {
   assertEquals(/boxShadow|box-shadow/.test(surface), false);
   // Fades end in a zero-alpha version of their OWN colour: the `transparent`
   // keyword fades through black in Safari.
-  assert(surface.includes("alpha(accent, 0)"));
-  assert(surface.includes("alpha(shade, 0)"));
+  assert(surface.includes("cssTint(accent, 0)"));
+  assert(surface.includes("cssTint(shade, 0)"));
   assertEquals(/linear-gradient\([^)]*transparent/.test(surface), false);
+  assertEquals(cssTint(tokenVar("accent.solid"), 0), "rgb(from var(--cb-accent-solid) r g b / 0)");
 });
 
 test("decision feedback preserves stationary targets and semantic button colors", () => {
-  assert(shelf.includes("const accent = t.palette.primary.main;"));
-  assert(/borderTop: `1px solid \$\{\s*alpha\(accent/.test(surface));
+  assert(shelf.includes("const accent = tokenVar(\"accent.solid\");"));
+  assert(/borderTop: `1px solid \$\{\s*cssTint\(accent/.test(surface));
   // State paint inherits each button's foreground; destructive variants keep
   // their MUI palette instead of acquiring an unrelated primary-color glow.
   assert(emphasis.includes('backgroundColor: "currentColor"'));
@@ -114,7 +116,7 @@ const commands = await readFile(
 // the paragraph and the buttons; it is now a block in the decision's colour.
 test("the consequence is a block in the decision's colour, not an orphan line", () => {
   assert(consequence.includes("data-confirm-consequence={tone}"));
-  assert(consequence.includes("theme.palette[tone].main"));
+  assert(consequence.includes("paletteToneVar(tone)"));
   assert(consequence.includes("This can't be undone."));
   // Both surfaces render the same block, destructive ones in error red.
   assert(composer.includes("<ConfirmConsequence"));

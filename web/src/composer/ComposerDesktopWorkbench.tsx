@@ -1,4 +1,5 @@
-import { alpha, Box } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { Box } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
 import type { Attachment } from "../attachments";
@@ -209,7 +210,7 @@ function DesktopWorkbenchCanvas(props: ComposerDesktopWorkbenchProps): React.JSX
             border: 2,
             borderStyle: "dashed",
             borderColor: "primary.main",
-            bgcolor: (t) => alpha(t.palette.primary.main, 0.08),
+            bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
             color: "primary.main",
             typography: "body2",
             fontWeight: 600,

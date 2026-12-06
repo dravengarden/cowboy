@@ -1,4 +1,6 @@
 import type { Envelope } from "./protocol";
+import { isHumanPrompt, resolvePromptOrigin } from "./promptOrigin";
+import { textOf } from "./deriveChunks";
 import { derive, pendingPermissions } from "./derive";
 
 /**
@@ -53,11 +55,16 @@ export function retainTimelineState(
 
   if (latestPlan >= 0 && latestPlan < recentStart) {
     keep.add(latestPlan);
-    // latestPlan also derives whether a later user turn superseded the plan.
-    // Preserve one such marker when it too fell outside the recent window.
-    for (let index = recentStart - 1; index > latestPlan; index -= 1) {
+    // Preserve the first human supersession and its subsequent settlement.
+    let superseded = false;
+    for (let index = latestPlan + 1; index < recentStart; index += 1) {
       const event = timeline[index];
-      if (event?.kind === "update" && event.update.sessionUpdate === "user_message_chunk") {
+      if (!superseded && event?.kind === "update" &&
+        event.update.sessionUpdate === "user_message_chunk" &&
+        isHumanPrompt(resolvePromptOrigin(event.update, textOf(event.update)))) {
+        keep.add(index);
+        superseded = true;
+      } else if (superseded && event?.kind === "turn_end") {
         keep.add(index);
         break;
       }

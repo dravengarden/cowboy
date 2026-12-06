@@ -141,7 +141,7 @@ export function filterPaletteCommands(
  * ends of the available run so navigation stays predictable.
  */
 export function stepPaletteSelection(
-  entries: readonly PaletteCommandEntry[],
+  entries: readonly Pick<PaletteCommandEntry, "available">[],
   current: number,
   direction: 1 | -1,
 ): number {
@@ -150,11 +150,7 @@ export function stepPaletteSelection(
   if (!hasAvailable) {
     return Math.max(0, Math.min(entries.length - 1, current + direction));
   }
-  for (
-    let next = current + direction;
-    next >= 0 && next < entries.length;
-    next += direction
-  ) {
+  for (let next = current + direction; next >= 0 && next < entries.length; next += direction) {
     if (entries[next]!.available) return next;
   }
   if (entries[current]?.available) return current;
@@ -163,7 +159,7 @@ export function stepPaletteSelection(
 
 /** First available entry index, or `0` when all entries are unavailable/empty. */
 export function firstSelectablePaletteIndex(
-  entries: readonly PaletteCommandEntry[],
+  entries: readonly Pick<PaletteCommandEntry, "available">[],
 ): number {
   const index = entries.findIndex((entry) => entry.available);
   return index >= 0 ? index : 0;

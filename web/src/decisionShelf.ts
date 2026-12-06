@@ -13,7 +13,8 @@
 // MobileDecisionActions.test.ts. A gradient is ordinary paint with no
 // shadow/backdrop-filter compositing interaction, so it cannot regress that way,
 // and it fades softer than a shadow anyway. Button feedback is paint-only.
-import { alpha, type Theme } from "@mui/material/styles";
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
+import { type Theme } from "@mui/material/styles";
 
 /** How far the accent riser reaches up into the scrolling body. */
 export const DECISION_RISER_PX = 22;
@@ -22,7 +23,7 @@ export const DECISION_RISER_PX = 22;
  *  Selectors are doubled so this wins over MUI's own contained/text rules
  *  regardless of stylesheet order — `actions` children come from foreign
  *  call sites (ConfirmSheet's NetworkButton), not just this module's JSX. */
-export function flatDecisionActions(t: Theme): Record<string, unknown> {
+export function flatDecisionActions(_t: Theme): Record<string, unknown> {
   return {
     "& > .MuiButton-root": { flex: 1, minHeight: 44 },
     "& .MuiButton-contained.MuiButton-contained": {
@@ -33,7 +34,7 @@ export function flatDecisionActions(t: Theme): Record<string, unknown> {
       },
     },
     "& .MuiButton-text.MuiButton-text": {
-      backgroundColor: alpha(t.palette.text.primary, 0.05),
+      backgroundColor: cssTint(tokenVar("text.primary"), 0.05),
     },
   };
 }
@@ -81,7 +82,7 @@ export function decisionActionEmphasis(t: Theme): Record<string, unknown> {
       },
     },
     "& .MuiButton-text.MuiButton-text": {
-      backgroundColor: alpha(t.palette.text.primary, dark ? 0.08 : 0.05),
+      backgroundColor: cssTint(tokenVar("text.primary"), dark ? 0.08 : 0.05),
       "&.Mui-disabled": { backgroundColor: "transparent" },
     },
   };
@@ -99,14 +100,14 @@ export function decisionShelfSurface(
   { riser = true }: { riser?: boolean } = {},
 ): Record<string, unknown> {
   const dark = t.palette.mode === "dark";
-  const accent = t.palette.primary.main;
-  const shade = t.palette.common.black;
+  const accent = tokenVar("accent.solid");
+  const shade = shadeVar(t.palette.mode);
   // Flat tone tint over the surface colour (the frostedPill technique): on a
   // sheet the plate already differs from the body, but a ConfirmSheet card is
   // `background.paper` end to end, so this whisper of accent is what tells the
   // decision row from the text above it. Keep it under 6% — more reads dirty,
   // especially in light mode.
-  const tint = alpha(accent, dark ? 0.06 : 0.035);
+  const tint = cssTint(accent, dark ? 0.06 : 0.035);
   return {
     position: "relative",
     // Opaque, and one step off the sheet body — in dark `paper` is the lighter
@@ -118,7 +119,7 @@ export function decisionShelfSurface(
     borderTopRightRadius: 16,
     // The accent, stated once and crisply. A tinted hairline carries the brand
     // at 1px where a wash would just look dirty.
-    borderTop: `1px solid ${alpha(accent, dark ? 0.3 : 0.2)}`,
+    borderTop: `1px solid ${cssTint(accent, dark ? 0.3 : 0.2)}`,
     ...(riser
       ? {
         "&::before": {
@@ -133,11 +134,11 @@ export function decisionShelfSurface(
           // the accent above it for the hue. Both end in a ZERO-ALPHA version
           // of their own colour — `transparent` fades through black in Safari.
           backgroundImage: [
-            `linear-gradient(to top, ${alpha(accent, dark ? 0.2 : 0.12)}, ${
-              alpha(accent, 0)
+            `linear-gradient(to top, ${cssTint(accent, dark ? 0.2 : 0.12)}, ${
+              cssTint(accent, 0)
             })`,
-            `linear-gradient(to top, ${alpha(shade, dark ? 0.32 : 0.09)}, ${
-              alpha(shade, 0)
+            `linear-gradient(to top, ${cssTint(shade, dark ? 0.32 : 0.09)}, ${
+              cssTint(shade, 0)
             })`,
           ].join(", "),
         },

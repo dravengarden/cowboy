@@ -323,8 +323,8 @@ export const inlineImageTheme = EditorView.theme({
     // `--atomic-editor-border` is the MUI divider (cmTheme): a faint dark line on
     // light, a faint light line on dark. Keep a soft shadow for a touch of depth
     // (negligible on dark, a light lift on light).
-    border: "1px solid var(--atomic-editor-border, rgba(128, 128, 128, 0.3))",
-    boxShadow: "0 1px 4px rgba(0, 0, 0, 0.12)",
+    border: "1px solid var(--atomic-editor-border, var(--cb-border-default))",
+    boxShadow: "var(--cb-shadow-control)",
   },
   // Selection ring while the host's preview/delete popover is open for this image.
   // INSET (outline-offset negative) so the ring is drawn just inside the image's
@@ -332,7 +332,7 @@ export const inlineImageTheme = EditorView.theme({
   // editor's overflow container ("选中边框残/缺"). Modern WebKit rounds the outline
   // to the image's border-radius, so it tracks the rounded corners.
   ".cm-inline-image.cm-inline-image-selected": {
-    outline: "2.5px solid var(--atomic-editor-accent-bright, #a78bfa)",
+    outline: "2.5px solid var(--atomic-editor-accent-bright, var(--cb-editor-cursor))",
     outlineOffset: "-3px",
   },
 });

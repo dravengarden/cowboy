@@ -155,3 +155,11 @@ If upstream adds a new sibling dep that `inline-preview.ts` imports, vendor it
 too (and list it above); if it starts importing a previously-excluded file
 (tables/images), that's a v2 decision — do NOT pull contenteditable in without
 re-clearing VFC-0.
+
+
+### Semantic colour themes (Cowboy)
+- LOCAL: `atomic-theme.ts` and `styles/inline-preview.css` preserve the
+  `--atomic-editor-*` interface; each colour fallback now aliases a
+  `--cb-*` semantic token. Remove the upstream hard-coded light palette:
+  the document owns both appearances. On re-sync, reapply this colour-only
+  delta; retain all reveal, layout, caret and selection mechanics.

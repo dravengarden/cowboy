@@ -1,4 +1,5 @@
-import { alpha, Box, CircularProgress } from "@mui/material";
+import { cssTint, tokenVar, paletteToneVar } from "../ui/themes/variables";
+import { Box, CircularProgress } from "@mui/material";
 import { type ReactNode, useEffect, useState } from "react";
 import { AccountBadge } from "../AccountBadge";
 import { accountIdentity } from "../accountIdentity";
@@ -33,8 +34,8 @@ export function CallBadge({
       sx={(theme) => {
         const main =
           color === "default"
-            ? theme.palette.text.secondary
-            : theme.palette[color].main;
+            ? tokenVar("text.secondary")
+            : paletteToneVar(color);
         return {
           flexShrink: 0,
           px: 0.75,
@@ -48,7 +49,7 @@ export function CallBadge({
           lineHeight: 1,
           whiteSpace: "nowrap",
           color: main,
-          bgcolor: alpha(main, theme.palette.mode === "dark" ? 0.22 : 0.14),
+          bgcolor: cssTint(main, theme.palette.mode === "dark" ? 0.22 : 0.14),
         };
       }}
     >

@@ -1,7 +1,8 @@
+import { createPortal } from "react-dom";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import {
   Box,
-  Button,
+  Menu,
   Divider,
   ListItemIcon,
   ListItemText,
@@ -9,38 +10,36 @@ import {
   Typography,
 } from "@mui/material";
 import {
+  MoreHoriz,
+  RawOn,
+  ExtensionOutlined,
   HistoryOutlined,
   ManageSearch,
   OpenInNew,
   SaveAlt,
-  SaveOutlined,
   Send,
 } from "@mui/icons-material";
 import { COMPOSER_COMMANDS } from "../composerCommands";
 import { useComposerSourceMode } from "../composerSourceMode";
-import { HintTooltip } from "../HintTooltip";
-import { useDesktopWorkspace } from "./DesktopWorkspaceController";
+import { EditorPluginToolbar } from "../editorPlugins/EditorPluginToolbar";
+import { openEditorExtensions } from "../editorExtensions/host";
+import { uiSize } from "../ui";
+import { PromptChip } from "./prompt/PromptChip";
 import {
   type DesktopCommand,
   useDesktopCommandActions,
   useOptionalDesktopCommands,
 } from "./commands/DesktopCommandProvider";
-import { DesktopShortcut, LeaderKeycap } from "./commands/DesktopKeycap";
-import { desktopOverlayOwnsShortcuts } from "./commands/desktopShortcutScope";
+import { DesktopShortcut } from "./commands/DesktopKeycap";
 import { formatChord } from "./commands/formatChord";
-import { shortcutAvailability } from "./commands/shortcutAvailability";
 import {
   DESKTOP_DOCUMENT_KEYS,
+  DESKTOP_COMPOSER_FORMAT_CHORDS,
   DESKTOP_SHORTCUTS,
   DESKTOP_WORKSPACE_KEYS,
   desktopLeaderSequence,
   desktopWorkspaceSequence,
 } from "./commands/workspaceShortcuts";
-import {
-  DesktopEditorFormatRow,
-  DesktopToolbarActionButton,
-} from "./DesktopEditorFormatRow";
-import { desktopToolbarActionSx } from "./desktopToolbarAction";
 import { isImeComposing, useImeStatus } from "./vim/imeStatusStore";
 
 const DOCUMENT = DESKTOP_DOCUMENT_KEYS;
@@ -65,9 +64,7 @@ interface Props {
 }
 
 export default function DesktopDraftToolbar(props: Props): ReactNode {
-  return useOptionalDesktopCommands()
-    ? <ConnectedToolbar {...props} />
-    : props.fallback;
+  return useOptionalDesktopCommands() ? <ConnectedToolbar {...props} /> : props.fallback;
 }
 
 function useDraftToolbarCommands(
@@ -96,8 +93,7 @@ function useDraftToolbarCommands(
         !isImeComposing() &&
         (!writable || state.current.props.writable) &&
         (id !== "document.history" || !state.current.props.historyLoading),
-      disabledReason:
-        "Finish composition or resolve this draft’s save error first",
+      disabledReason: "Finish composition or resolve this draft’s save error first",
       run: () => run(state.current.props),
     });
     const documentAction = (
@@ -106,11 +102,7 @@ function useDraftToolbarCommands(
       run: (p: Props) => void,
       key?: string,
     ): DesktopCommand => {
-      const { contexts: _contexts, regions: _regions, ...command } = action(
-        id,
-        title,
-        run,
-      );
+      const { contexts: _contexts, regions: _regions, ...command } = action(id, title, run);
       return {
         ...command,
         ...(key ? { sequence: desktopLeaderSequence(key) } : {}),
@@ -121,33 +113,17 @@ function useDraftToolbarCommands(
     };
     return [
       {
-        ...action(
-          "document.save",
-          "Save draft on this device",
-          (p) => p.onSave(),
-          undefined,
-          true,
-        ),
+        ...action("document.save", "Save draft on this device", (p) => p.onSave(), undefined, true),
         shortcut: DESKTOP_SHORTCUTS.saveDraft,
         consumeWhenDisabled: true,
       },
       {
-        ...action(
-          "document.useInSession",
-          "Use draft in Session…",
-          (p) => p.onUseInSession?.(),
-        ),
+        ...action("document.useInSession", "Use draft in Session…", (p) => p.onUseInSession?.()),
         shortcut: "Mod+Enter",
-        when: () =>
-          !isImeComposing() && Boolean(state.current.props.onUseInSession),
+        when: () => !isImeComposing() && Boolean(state.current.props.onUseInSession),
         disabledReason: "Choose a destination session first",
       },
-      action(
-        "composer.more",
-        "More draft formatting",
-        () => setMoreAnchor(moreRef.current),
-        DESKTOP_WORKSPACE_KEYS.composerMore,
-      ),
+      action("composer.more", "More draft formatting", () => setMoreAnchor(moreRef.current), "M"),
       action(
         "composer.attach",
         "Attach file to draft",
@@ -155,12 +131,7 @@ function useDraftToolbarCommands(
         DESKTOP_WORKSPACE_KEYS.composerAttach,
         true,
       ),
-      documentAction(
-        "document.title",
-        "Go to title",
-        (p) => p.onTitle(),
-        DOCUMENT.title,
-      ),
+      documentAction("document.title", "Go to title", (p) => p.onTitle(), DOCUMENT.title),
       documentAction(
         "document.copyToSession",
         "Copy draft to Session drafts",
@@ -191,16 +162,10 @@ function useDraftToolbarCommands(
         (p) => p.onFormat("sourceMode"),
         DESKTOP_WORKSPACE_KEYS.toggleSourceMode,
       ),
-      ...COMPOSER_COMMANDS.filter((c) =>
-        !["slash", "mention", "attach", "sourceMode"].includes(c.id)
+      ...COMPOSER_COMMANDS.filter(
+        (c) => !["slash", "mention", "attach", "sourceMode"].includes(c.id),
       ).map((c) => ({
-        ...action(
-          `composer.format.${c.id}`,
-          c.label,
-          (p) => p.onFormat(c.id),
-          undefined,
-          true,
-        ),
+        ...action(`composer.format.${c.id}`, c.label, (p) => p.onFormat(c.id), undefined, true),
         ...formatChord(c.id),
       })),
     ];
@@ -231,13 +196,22 @@ function DraftDocumentMenuItems({
             props.onUseInSession?.();
           }}
         >
-          <ListItemIcon><Send fontSize="small" /></ListItemIcon>
+          <ListItemIcon>
+            <Send fontSize="small" />
+          </ListItemIcon>
           <ListItemText>Use in Session…</ListItemText>
           <DesktopShortcut shortcut="Mod+Enter" compact quiet availability="inactive" />
         </MenuItem>
       )}
-      <MenuItem onClick={() => { close(); props.onCopy(); }}>
-        <ListItemIcon><OpenInNew fontSize="small" /></ListItemIcon>
+      <MenuItem
+        onClick={() => {
+          close();
+          props.onCopy();
+        }}
+      >
+        <ListItemIcon>
+          <OpenInNew fontSize="small" />
+        </ListItemIcon>
         <ListItemText>Copy to Session</ListItemText>
         <DesktopShortcut
           shortcut={desktopWorkspaceSequence(DOCUMENT.copy)}
@@ -248,9 +222,14 @@ function DraftDocumentMenuItems({
       </MenuItem>
       <MenuItem
         disabled={props.historyLoading}
-        onClick={() => { close(); props.onHistory(); }}
+        onClick={() => {
+          close();
+          props.onHistory();
+        }}
       >
-        <ListItemIcon><HistoryOutlined fontSize="small" /></ListItemIcon>
+        <ListItemIcon>
+          <HistoryOutlined fontSize="small" />
+        </ListItemIcon>
         <ListItemText>Recovery history</ListItemText>
         <DesktopShortcut
           shortcut={desktopWorkspaceSequence(DOCUMENT.history)}
@@ -259,8 +238,15 @@ function DraftDocumentMenuItems({
           availability="inactive"
         />
       </MenuItem>
-      <MenuItem onClick={() => { close(); props.onExport(); }}>
-        <ListItemIcon><SaveAlt fontSize="small" /></ListItemIcon>
+      <MenuItem
+        onClick={() => {
+          close();
+          props.onExport();
+        }}
+      >
+        <ListItemIcon>
+          <SaveAlt fontSize="small" />
+        </ListItemIcon>
         <ListItemText>Export Markdown</ListItemText>
         <DesktopShortcut
           shortcut={desktopWorkspaceSequence(DOCUMENT.export)}
@@ -272,12 +258,33 @@ function DraftDocumentMenuItems({
       <MenuItem
         aria-checked={props.readableWidth}
         role="menuitemcheckbox"
-        onClick={() => { close(); props.onReadableWidth(); }}
+        onClick={() => {
+          close();
+          props.onReadableWidth();
+        }}
       >
         <ListItemText>Readable width</ListItemText>
       </MenuItem>
-      <MenuItem onClick={() => { close(); execute("commandPalette.open"); }}>
-        <ListItemIcon><ManageSearch fontSize="small" /></ListItemIcon>
+      <MenuItem
+        onClick={() => {
+          close();
+          openEditorExtensions();
+        }}
+      >
+        <ListItemIcon>
+          <ExtensionOutlined fontSize="small" />
+        </ListItemIcon>
+        <ListItemText>Editor extensions</ListItemText>
+      </MenuItem>
+      <MenuItem
+        onClick={() => {
+          close();
+          execute("commandPalette.open");
+        }}
+      >
+        <ListItemIcon>
+          <ManageSearch fontSize="small" />
+        </ListItemIcon>
         <ListItemText>Command Palette</ListItemText>
         <DesktopShortcut
           shortcut={DESKTOP_SHORTCUTS.commands}
@@ -291,253 +298,119 @@ function DraftDocumentMenuItems({
   );
 }
 
-function DraftDocumentActionRow({
-  props,
-  scoped,
-  composing,
-  overlay,
-  execute,
-}: {
-  props: Props;
-  scoped: boolean;
-  composing: boolean;
-  overlay: boolean;
-  execute: (id: string) => void;
-}): React.JSX.Element {
-  const prefixAvailable = !composing && !overlay;
-  const action = (
-    id: string,
-    label: string,
-    icon: ReactNode,
-    onClick: () => void,
-    key: string,
-    disabled = false,
-  ): ReactNode => (
-    <Box key={id} component="span" data-draft-document-secondary="true" sx={{ display: "inline-flex" }}>
-      <DesktopToolbarActionButton
-        spec={{ id, label, icon, onClick, key, disabled, anywhere: true }}
-        scoped={scoped}
-        sourceScope={scoped}
-        prefixAvailable={prefixAvailable}
-        overlayOwnsKeys={overlay}
-      />
-    </Box>
-  );
-
-  return (
+function ConnectedToolbar(props: Props): React.JSX.Element {
+  const sourceMode = useComposerSourceMode();
+  const composing = useImeStatus().phase === "composing";
+  const moreRef = useRef<HTMLButtonElement>(null);
+  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
+  const { execute } = useDraftToolbarCommands(props, moreRef, setMoreAnchor);
+  const [host, setHost] = useState<HTMLElement | null>(null);
+  useEffect(() => {
+    setHost(document.querySelector<HTMLElement>("[data-desktop-draft-header-actions]"));
+  }, []);
+  const chrome = (
     <Box
-      role="group"
-      aria-label="Draft document actions"
+      data-desktop-draft-toolbar
+      data-desktop-draft-header-toolbar
       sx={{
         display: "flex",
-        flexWrap: "wrap",
         alignItems: "center",
-        gap: 0.25,
-        px: 1,
-        pb: 0.5,
+        justifyContent: "flex-end",
+        flexWrap: "wrap",
+        minWidth: 0,
+        maxWidth: "100%",
+        gap: uiSize(4),
+        px: uiSize(3),
       }}
     >
-      <DesktopToolbarActionButton
+      <PromptChip
         spec={{
-          id: "save",
-          label: "Save",
-          title: "Save locally now",
-          icon: <SaveOutlined />,
-          shortcut: "Mod+S",
-          disabled: !props.writable || composing,
-          onClick: props.onSave,
+          id: "source",
+          label: sourceMode ? "Switch to live preview" : "Switch to Source mode",
+          icon: <RawOn />,
+          path: "UE",
+          active: sourceMode,
+          disabled: composing,
+          onClick: () => props.onFormat("sourceMode"),
         }}
-        scoped={scoped}
-        sourceScope={scoped}
-        prefixAvailable={prefixAvailable}
-        overlayOwnsKeys={overlay}
       />
-      {action("copy", "Copy to Session", <OpenInNew />, props.onCopy, DOCUMENT.copy)}
-      {action("history", "History", <HistoryOutlined />, props.onHistory, DOCUMENT.history, props.historyLoading)}
-      {action("export", "Export Markdown", <SaveAlt />, props.onExport, DOCUMENT.export)}
-      <Box component="span" data-draft-document-secondary="true" sx={{ display: "inline-flex" }}>
-        <DesktopToolbarActionButton
-          spec={{
-            id: "commands",
-            label: "Commands",
-            title: "Search all editing and document actions",
-            icon: <ManageSearch />,
-            shortcut: DESKTOP_SHORTCUTS.commands,
-            disabled: composing,
-            anywhere: true,
-            onClick: () => execute("commandPalette.open"),
-          }}
-          scoped={scoped}
-          sourceScope={scoped}
-          prefixAvailable={prefixAvailable}
-          overlayOwnsKeys={overlay}
-        />
-      </Box>
-      <Box sx={{ flex: 1 }} />
-      <Typography
-        variant="caption"
-        role="status"
-        color="text.secondary"
-        sx={{
-          px: "0.25rem",
-          whiteSpace: "normal",
-          overflowWrap: "anywhere",
-          maxWidth: "100%",
+      <PromptChip
+        ref={moreRef}
+        spec={{
+          id: "document-menu",
+          label: "Document menu",
+          icon: <MoreHoriz />,
+          path: "M",
+          onClick: () => setMoreAnchor(moreRef.current),
         }}
+      />
+      <EditorPluginToolbar kind="document" disabled={composing || !props.writable} />
+      <Menu anchorEl={moreAnchor} open={Boolean(moreAnchor)} onClose={() => setMoreAnchor(null)}>
+        <MenuItem
+          onClick={() => {
+            setMoreAnchor(null);
+            props.onTitle();
+          }}
+        >
+          Title <DesktopShortcut shortcut="R" />
+        </MenuItem>
+        <DraftDocumentMenuItems props={props} close={() => setMoreAnchor(null)} execute={execute} />
+        <MenuItem
+          disabled={!props.writable}
+          onClick={() => {
+            setMoreAnchor(null);
+            props.onSave();
+          }}
+        >
+          Save
+        </MenuItem>
+        <MenuItem
+          disabled={!props.writable}
+          onClick={() => {
+            setMoreAnchor(null);
+            props.onAttach();
+          }}
+        >
+          Attach
+        </MenuItem>
+        {COMPOSER_COMMANDS.filter(
+          (c) => !["sourceMode", "attach", "mention", "slash"].includes(c.id),
+        )
+          .sort(
+            (a, b) => Number(props.toolbar.includes(b.id)) - Number(props.toolbar.includes(a.id)),
+          )
+          .map((c) => {
+            const shortcut = DESKTOP_COMPOSER_FORMAT_CHORDS[c.id];
+            return (
+              <MenuItem
+                key={c.id}
+                disabled={!props.writable}
+                onClick={() => {
+                  setMoreAnchor(null);
+                  props.onFormat(c.id);
+                }}
+              >
+                <ListItemText>{c.label}</ListItemText>
+                {shortcut && (
+                  <DesktopShortcut shortcut={shortcut} compact quiet availability="inactive" />
+                )}
+              </MenuItem>
+            );
+          })}
+      </Menu>
+    </Box>
+  );
+  return (
+    <>
+      {host ? createPortal(chrome, host) : chrome}
+      <Typography
+        role="status"
+        variant="caption"
+        color="text.secondary"
+        sx={{ alignSelf: "flex-end", opacity: 0.7, px: 1 }}
       >
         {props.status}
       </Typography>
-      {props.onUseInSession && (
-        <HintTooltip
-          title="Copy to a Session's drafts and open in its Prompt canvas"
-          shortcut="Mod+Enter"
-        >
-          <span>
-            <Button
-              variant="contained"
-              size="small"
-              data-draft-action="use-in-session"
-              disabled={composing}
-              onPointerDown={(e) => { if (e.button === 0) e.preventDefault(); }}
-              onClick={props.onUseInSession}
-              sx={{
-                ...desktopToolbarActionSx,
-                px: "0.625rem",
-                gap: "0.375rem",
-              }}
-            >
-              <Send sx={{ fontSize: "1rem !important", width: "1rem !important", height: "1rem !important" }} />
-              <Box component="span" data-draft-action-label>Use in Session…</Box>
-              <DesktopShortcut
-                shortcut="Mod+Enter"
-                compact
-                quiet
-                availability={shortcutAvailability(scoped && !composing)}
-              />
-            </Button>
-          </span>
-        </HintTooltip>
-      )}
-    </Box>
-  );
-}
-
-function ConnectedToolbar(props: Props): React.JSX.Element {
-  const workspace = useDesktopWorkspace();
-  const composing = useImeStatus().phase === "composing";
-  const sourceMode = useComposerSourceMode();
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
-  const [overlay, setOverlay] = useState(false);
-
-  useEffect(() => {
-    const update = (): void => setOverlay(desktopOverlayOwnsShortcuts(document));
-    const observer = new MutationObserver(update);
-    observer.observe(document.body, { childList: true });
-    document.addEventListener("focusin", update);
-    update();
-    return () => {
-      observer.disconnect();
-      document.removeEventListener("focusin", update);
-    };
-  }, []);
-
-  const scoped = workspace.focusedRegion === "prompt.composer" && !composing && !overlay;
-  const { execute } = useDraftToolbarCommands(props, moreRef, setMoreAnchor);
-
-  return (
-    <Box
-      data-desktop-draft-toolbar
-      sx={{
-        containerType: "inline-size",
-        containerName: "draft-tools",
-        borderTop: 1,
-        borderColor: "divider",
-        display: "flex",
-        flexDirection: "column",
-        flexShrink: 0,
-        minWidth: 0,
-        "& [data-format-tier], & [data-composer-action-label], & [data-draft-action-label], & [data-draft-document-secondary], & [data-draft-readable-width]": {
-          display: "none",
-        },
-        "@container draft-tools (min-width: 30rem)": {
-          "& [data-format-tier='primary']": { display: "inline-flex" },
-          "& [data-draft-action-label]": { display: "inline" },
-        },
-        "@container draft-tools (min-width: 38rem)": {
-          "& [data-draft-document-secondary], & [data-draft-readable-width]": {
-            display: "inline-flex",
-          },
-        },
-        "@container draft-tools (min-width: 46rem)": {
-          "& [data-format-tier='secondary']": { display: "inline-flex" },
-          "& [data-composer-action-label]": { display: "inline" },
-        },
-        "@container draft-tools (min-width: 54rem)": {
-          "& [data-format-tier='extra']": { display: "inline-flex" },
-        },
-      }}
-    >
-      <Box data-draft-format-toolbar>
-        <DesktopEditorFormatRow
-          kind="document"
-          ariaLabel="Draft formatting"
-          menuId="desktop-draft-more-menu"
-          formatIds={props.toolbar.filter((id) =>
-            !["slash", "mention", "attach", "sourceMode"].includes(id)
-          )}
-          canInsert={false}
-          canAttach={props.writable}
-          writable={props.writable}
-          composing={composing}
-          sourceMode={sourceMode}
-          scoped={scoped}
-          sourceScope={scoped}
-          prefixAvailable={!composing && !overlay}
-          overlayOwnsKeys={overlay}
-          moreRef={moreRef}
-          moreAnchor={moreAnchor}
-          onMoreOpen={setMoreAnchor}
-          onMoreClose={() => setMoreAnchor(null)}
-          onAttach={props.onAttach}
-          onFormat={props.onFormat}
-          onToggleSourceMode={() => props.onFormat("sourceMode")}
-          extraMenuItems={
-            <DraftDocumentMenuItems
-              props={props}
-              close={() => setMoreAnchor(null)}
-              execute={execute}
-            />
-          }
-          trailing={
-            <Button
-              size="small"
-              color="inherit"
-              data-draft-readable-width
-              aria-pressed={props.readableWidth}
-              onPointerDown={(event) => event.preventDefault()}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={props.onReadableWidth}
-              sx={{
-                ...desktopToolbarActionSx,
-                bgcolor: props.readableWidth ? "action.selected" : undefined,
-              }}
-            >
-              Readable width
-              <Box component="span" sx={{ display: "inline-flex", ml: "0.25rem" }}>
-                <LeaderKeycap leaderKey={DOCUMENT.readableWidth} scopeAvailable={!composing} />
-              </Box>
-            </Button>
-          }
-        />
-      </Box>
-      <DraftDocumentActionRow
-        props={props}
-        scoped={scoped}
-        composing={composing}
-        overlay={overlay}
-        execute={execute}
-      />
-    </Box>
+    </>
   );
 }

@@ -1,3 +1,5 @@
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
+import { UI_FONT_FAMILY, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
 import type { TurnForkPoint } from "./turnForkPoints";
 import { NoticeRow } from "./NoticeRow";
@@ -5,7 +7,7 @@ import { ScrollEdges } from "@cowboy/app-shell";
 import { glyphSize } from "./surface/desktopSize";
 import { memo } from "react";
 import { Box, keyframes, Paper, Stack, Typography } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 import { shortcutKey } from "./desktop/commands/imeShortcut";
 import { CheckCircleOutline, ChevronRight, CleaningServices, ErrorOutline, ExpandMore, WarningAmberRounded } from "@mui/icons-material";
@@ -127,6 +129,10 @@ const TOOL_HEADER_DESKTOP_SX = {
 const TOOL_TITLE_CLAMP_BASE: React.CSSProperties = {
   display: "-webkit-box", WebkitBoxOrient: "vertical", overflow: "hidden", fontSize: "inherit", lineHeight: 1.43, overflowWrap: "anywhere", wordBreak: "normal",
 };
+// Every tool row title sits one step (`md`) under the `lg` transcript text:
+// paths/commands in the shared mono face, MCP titles as UI labels (never the
+// reading serif).
+const TOOL_TITLE_FONT_SIZE = uiTypeEm(UI_TYPE_STEPS[2], UI_TYPE_STEPS[4]);
 const TOOL_TITLE_STYLE_CACHE = new Map<string, React.CSSProperties>();
 function toolTitleStyle(mono: boolean, maxLines: number): React.CSSProperties {
   const key = `${mono ? 1 : 0}:${maxLines}`;
@@ -136,8 +142,8 @@ function toolTitleStyle(mono: boolean, maxLines: number): React.CSSProperties {
       ...TOOL_TITLE_CLAMP_BASE,
       WebkitLineClamp: maxLines,
       ...(mono
-        ? { fontSize: "0.86em", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }
-        : { fontFamily: "var(--cowboy-reading-font, inherit)" }),
+        ? { fontSize: TOOL_TITLE_FONT_SIZE, fontFamily: UI_FONT_FAMILY.mono }
+        : { fontSize: TOOL_TITLE_FONT_SIZE, fontFamily: UI_FONT_FAMILY.ui }),
     });
     TOOL_TITLE_STYLE_CACHE.set(key, cached);
   }
@@ -148,7 +154,7 @@ const TOOL_ICON_CENTER_STYLE: React.CSSProperties = { display: "inline-flex", al
 const TOOL_SUBTITLE_SX = {
   display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: 2, overflow: "hidden",
   overflowWrap: "anywhere", wordBreak: "normal",
-  fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+  fontFamily: UI_FONT_FAMILY.mono,
 } as const;
 const TOOL_CHEVRON_SX = { transform: "rotate(-90deg)", fontSize: "1.125em", color: "text.secondary", opacity: 0.55, flexShrink: 0, mr: -0.25, transition: "color 280ms ease-out" } as const;
 const TOOL_CHEVRON_ACTIVE_SX = { ...TOOL_CHEVRON_SX, color: "primary.main", opacity: 0.8 } as const;
@@ -277,7 +283,7 @@ export function MessageBubble({
     );
   }
   return (
-    <Paper elevation={0} sx={USER_BUBBLE_SX}>
+    <Paper elevation={0} data-user-bubble="" sx={USER_BUBBLE_SX}>
       <CollapsibleUserBody
         containsImage={chunks.some((chunk) => chunk.type === "image")}
       >
@@ -290,8 +296,10 @@ export function MessageBubble({
 const ASSISTANT_BUBBLE_SX = (theme: Theme) => ({
   p: { xs: 1.15, sm: 1.4 }, ...messageBubbleLayoutSx("assistant"), ...messageBubbleSurfaceSx("assistant", theme),
 });
+// Desktop transcript blocks share one padding model with the tool rows and
+// agent cards (7px block / 10px inline); mobile keeps its touch padding.
 const USER_BUBBLE_SX = (theme: Theme) => ({
-  p: { xs: 1, sm: 1.25 }, ...messageBubbleLayoutSx("user"), ...messageBubbleSurfaceSx("user", theme),
+  py: { xs: 1, sm: 0.875 }, px: { xs: 1, sm: 1.25 }, ...messageBubbleLayoutSx("user"), ...messageBubbleSurfaceSx("user", theme),
 });
 
 /** Lifecycle notes (recovered, interrupted, crashed) are caption text with a
@@ -390,7 +398,7 @@ export function ToolCard({
         </Box>
         <div style={FLEX_MIN_ZERO_STYLE}>
           {shellCommand
-            ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} fontSize="0.86em" />
+            ? <ShellCommandPreview command={shellCommand} maxLines={desktop ? 2 : 3} fontSize={TOOL_TITLE_FONT_SIZE} />
             : (
               <div data-tool-title-lines={String(mcp ? 1 : desktop ? 2 : 3)} style={toolTitleStyle(!mcp, mcp ? 1 : desktop ? 2 : 3)}>
                 {mcp ? headerTitle : renderBreakablePath(headerTitle)}
@@ -605,11 +613,11 @@ export const ItemView = memo(function ItemView({
             color: "text.secondary",
             bgcolor: theme.palette.background.paper,
             border: "none",
-            boxShadow: theme.palette.mode === "dark" ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)` : "0 2px 8px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.04)",
+            boxShadow: theme.palette.mode === "dark" ? `0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)` : "0 2px 8px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)",
           })}
         >
           <Box
-            sx={(theme) => ({
+            sx={(_theme) => ({
               width: 22,
               height: 22,
               borderRadius: "50%",
@@ -617,7 +625,7 @@ export const ItemView = memo(function ItemView({
               alignItems: "center",
               justifyContent: "center",
               color: "primary.main",
-              bgcolor: alpha(theme.palette.primary.main, 0.09),
+              bgcolor: cssTint(tokenVar("accent.solid"), 0.09),
             })}
           >
             <CleaningServices sx={{ fontSize: glyphSize(13) }} />

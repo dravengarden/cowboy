@@ -1,4 +1,5 @@
-import { alpha, Box, type SxProps, type Theme } from "@mui/material";
+import { cssTint, tokenVar, shadeVar, rimVar } from "./ui/themes/variables";
+import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ShortcutAvailability } from "./desktop/commands/shortcutAvailability";
 
 export type ShortcutKeycapVariant = "default" | "global" | "context" | "modal";
@@ -73,49 +74,49 @@ export function ShortcutKeycap({
           px: compact ? "0.175rem" : "0.25rem",
           borderRadius: "0.4rem",
           border: 1,
-          borderColor: (theme) => {
+          borderColor: (_theme) => {
             if (onPrimary) {
-              return alpha(theme.palette.primary.contrastText, inactive ? 0.2 : active ? 0.72 : 0.36);
+              return cssTint(tokenVar("accent.onSolid"), inactive ? 0.2 : active ? 0.72 : 0.36);
             }
             if (inactive) {
-              return alpha(theme.palette.text.disabled, 0.18);
+              return cssTint(tokenVar("text.muted"), 0.18);
             }
-            if (active) return alpha(theme.palette.primary.main, 0.72);
+            if (active) return cssTint(tokenVar("accent.solid"), 0.72);
             if (variant === "context") {
-              return alpha(
-                theme.palette.primary.main,
+              return cssTint(
+                tokenVar("accent.solid"),
                 0.34,
               );
             }
             if (accent) {
-              return alpha(
-                theme.palette.primary.main,
+              return cssTint(
+                tokenVar("accent.solid"),
                 quiet ? 0.28 : 0.42,
               );
             }
-            return alpha(theme.palette.divider, quiet ? 0.52 : 0.78);
+            return cssTint(tokenVar("text.primary"), quiet ? 0.52 : 0.78);
           },
-          bgcolor: (theme) => {
+          bgcolor: (_theme) => {
             if (onPrimary) {
-              return alpha(theme.palette.primary.contrastText, inactive ? 0.08 : active ? 0.24 : 0.14);
+              return cssTint(tokenVar("accent.onSolid"), inactive ? 0.08 : active ? 0.24 : 0.14);
             }
             if (inactive) {
-              return alpha(theme.palette.action.disabledBackground, 0.12);
+              return cssTint(tokenVar("text.primary"), 0.12);
             }
-            if (active) return alpha(theme.palette.primary.main, 0.18);
+            if (active) return cssTint(tokenVar("accent.solid"), 0.18);
             if (variant === "context") {
-              return alpha(
-                theme.palette.background.paper,
+              return cssTint(
+                tokenVar("surface.panel"),
                 0.94,
               );
             }
             if (accent) {
-              return alpha(
-                theme.palette.primary.main,
+              return cssTint(
+                tokenVar("accent.solid"),
                 quiet ? 0.055 : 0.1,
               );
             }
-            return alpha(theme.palette.background.paper, quiet ? 0.24 : 0.88);
+            return cssTint(tokenVar("surface.panel"), quiet ? 0.24 : 0.88);
           },
           color: onPrimary
             ? "primary.contrastText"
@@ -130,13 +131,13 @@ export function ShortcutKeycap({
             ? "none"
             : active
             ? (theme) =>
-              `0 0 0 2px ${alpha(theme.palette.primary.main, 0.13)}, inset 0 0 0 1px ${alpha(theme.palette.common.white, 0.12)}`
+              `0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.13)}, inset 0 0 0 1px ${cssTint(rimVar(theme.palette.mode), 0.12)}`
             : quiet
             ? "none"
             : (theme) =>
               `0 1px 3px ${
-                alpha(
-                  theme.palette.common.black,
+                cssTint(
+                  shadeVar(theme.palette.mode),
                   theme.palette.mode === "dark" ? 0.22 : 0.09,
                 )
               }`,

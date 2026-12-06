@@ -74,7 +74,10 @@ export class TranscriptScrollTracker {
   private lastSessionId = "";
   private lastAnomalyAt = new Map<string, number>();
 
-  constructor(private readonly now: () => number = () => performance.now()) {}
+  constructor(
+    private readonly now: () => number = () => performance.now(),
+    private readonly emitAnomaly = recordUiAnomaly,
+  ) {}
 
   private traceId(sessionId: string): string | undefined {
     return sanitizeUiTraceId("s", sessionId);
@@ -144,7 +147,7 @@ export class TranscriptScrollTracker {
       t - this.gesture.renderPausedSinceMs > RENDER_PAUSE_STUCK_MS &&
       this.canEmitAnomaly("render_pause_stuck")
     ) {
-      recordUiAnomaly(
+      this.emitAnomaly(
         "transcript",
         "transcript.scroll.anomaly.render_pause_stuck",
         "Transcript render pause exceeded threshold during scroll",
@@ -212,7 +215,7 @@ export class TranscriptScrollTracker {
       fromBottom <= 2 &&
       this.canEmitAnomaly("detach_snapback")
     ) {
-      recordUiAnomaly(
+      this.emitAnomaly(
         "transcript",
         "transcript.scroll.anomaly.detach_snapback",
         "Detached transcript unexpectedly snapped back to latest edge",
@@ -233,19 +236,18 @@ export class TranscriptScrollTracker {
       return;
     }
 
-    // 2) Large unexpected scrollTop jump while idle (neither user gesture nor
-    //    self-correction nor restore).
+    // 2) Unexpected idle jumps or extreme single-sample native teleports.
     const residualJump = Math.abs(deltaTop - clientHeightDelta);
     if (
-      !state.nativeScrollActive &&
-      residualJump >= UNEXPECTED_JUMP_PX &&
-      !(state.following && fromBottom <= 2) &&
+      (state.nativeScrollActive
+        ? (heightDelta >= 200 && residualJump >= 600) || Math.abs(deltaTop) >= 1200
+        : residualJump >= UNEXPECTED_JUMP_PX && !(state.following && fromBottom <= 2)) &&
       this.canEmitAnomaly("unexpected_jump")
     ) {
-      recordUiAnomaly(
+      this.emitAnomaly(
         "transcript",
         "transcript.scroll.anomaly.unexpected_jump",
-        "Transcript scrollTop jumped unexpectedly without user gesture",
+        "Transcript scrollTop jumped unexpectedly",
         {
           prev_scroll_top: round1(prevTop),
           scroll_top: round1(geom.scrollTop),
@@ -257,6 +259,7 @@ export class TranscriptScrollTracker {
           client_height: Math.round(geom.clientHeight),
           following: state.following,
           had_reader_intent: state.hadReaderIntent,
+          native_scroll_active: state.nativeScrollActive,
           working: ctx.working,
           mode: ctx.mode,
           window_live: ctx.windowLive,
@@ -265,6 +268,19 @@ export class TranscriptScrollTracker {
         this.traceId(ctx.sessionId),
       );
     }
+  }
+
+  onPrependJumpRecovered(
+    phase: "layout" | "scroll", before: number, after: number,
+    addedHeight: number, ctx: TranscriptScrollContext,
+  ): void {
+    this.resetIfSessionChanged(ctx.sessionId);
+    this.lastScrollTop = after;
+    this.emitAnomaly("transcript", "transcript.scroll.anomaly.prepend_jump_recovered",
+      "Transcript history prepend jump recovered", {
+        phase, scroll_top_before: round1(before), scroll_top_after: round1(after),
+        added_height_px: Math.round(addedHeight), mode: ctx.mode,
+      }, this.traceId(ctx.sessionId));
   }
 
   /** Called when native scroll ownership settles (or direct manipulation ends). */
@@ -323,7 +339,7 @@ export class TranscriptScrollTracker {
       fromBottom > FOLLOW_DRIFT_PX &&
       this.canEmitAnomaly("follow_drift")
     ) {
-      recordUiAnomaly(
+      this.emitAnomaly(
         "transcript",
         "transcript.scroll.anomaly.follow_drift",
         "Following transcript settled away from latest edge",
@@ -449,7 +465,7 @@ export class TranscriptScrollTracker {
       duration_ms: Math.round(detail.durationMs),
     };
     if (detail.timedOut) {
-      recordUiAnomaly(
+      this.emitAnomaly(
         "transcript",
         "transcript.scroll.anomaly.restore_timeout",
         "Transcript viewport restore timed out and fell back to latest",
@@ -503,7 +519,7 @@ export class TranscriptScrollTracker {
       attempt: fields.attempt,
     };
     if (phase === "failed") {
-      recordUiAnomaly(
+      this.emitAnomaly(
         "transcript",
         "transcript.scroll.anomaly.scrollback_failed",
         "Transcript scrollback history load failed",

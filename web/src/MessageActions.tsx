@@ -1,3 +1,4 @@
+import { cssTint, tokenVar, shadeVar, rimVar } from "./ui/themes/variables";
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -10,7 +11,7 @@ import {
 import { createPortal } from "react-dom";
 import { floatingIslandSurfaceSx } from "@cowboy/app-shell";
 import { Box, Button, Tooltip } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import Check from "@mui/icons-material/Check";
 import Code from "@mui/icons-material/Code";
 import ContentCopy from "@mui/icons-material/ContentCopy";
@@ -102,7 +103,7 @@ function pillButtonSx(
 ): (theme: Theme) => Record<string, unknown> {
   return (theme) => {
     const dark = theme.palette.mode === "dark";
-    const accent = activeSuccess ? theme.palette.success.main : theme.palette.primary.main;
+    const accent = activeSuccess ? tokenVar("status.success.solid") : tokenVar("accent.solid");
     return {
       position: "relative",
       minWidth: 0,
@@ -125,7 +126,7 @@ function pillButtonSx(
         color: activeSuccess
           ? "success.main"
           : mobile
-            ? alpha(theme.palette.text.primary, dark ? 0.72 : 0.66)
+            ? cssTint(tokenVar("text.primary"), dark ? 0.72 : 0.66)
             : "inherit",
       },
       ...(mobile
@@ -142,7 +143,7 @@ function pillButtonSx(
             "&:hover": {
               color: activeSuccess ? "success.main" : "primary.main",
               bgcolor: "transparent",
-              "&::before": { bgcolor: alpha(accent, dark ? 0.14 : 0.08) },
+              "&::before": { bgcolor: cssTint(accent, dark ? 0.14 : 0.08) },
               "& .MuiButton-startIcon": {
                 color: activeSuccess ? "success.main" : "primary.main",
               },
@@ -150,13 +151,13 @@ function pillButtonSx(
             "&:active": {
               bgcolor: "transparent",
               transform: "scale(0.97)",
-              "&::before": { bgcolor: alpha(accent, dark ? 0.2 : 0.11) },
+              "&::before": { bgcolor: cssTint(accent, dark ? 0.2 : 0.11) },
             },
           }
         : {
             "&:hover": {
               color: activeSuccess ? "success.main" : "primary.main",
-              bgcolor: alpha(accent, dark ? 0.14 : 0.08),
+              bgcolor: cssTint(accent, dark ? 0.14 : 0.08),
               "& .MuiButton-startIcon": {
                 color: activeSuccess ? "success.main" : "primary.main",
               },
@@ -178,8 +179,8 @@ function HairlineDivider({ mobile = false }: { mobile?: boolean }): React.JSX.El
         borderRadius: "1px",
         bgcolor:
           theme.palette.mode === "dark"
-            ? alpha(theme.palette.common.white, 0.14)
-            : alpha(theme.palette.common.black, 0.11),
+            ? cssTint(rimVar(theme.palette.mode), 0.14)
+            : cssTint(shadeVar(theme.palette.mode), 0.11),
         flexShrink: 0,
       })}
     />
@@ -228,8 +229,8 @@ function DesktopHoverPill({
         border: `1px solid ${theme.palette.divider}`,
         boxShadow:
           theme.palette.mode === "dark"
-            ? `0 2px 8px ${alpha(theme.palette.common.black, 0.36)}`
-            : `0 1px 4px ${alpha(theme.palette.common.black, 0.08)}`,
+            ? `0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.36)}`
+            : `0 1px 4px ${cssTint(shadeVar(theme.palette.mode), 0.08)}`,
         // Primary bottom pill uses opacity (never visibility: hidden) so
         // Desktop Tab traversal can focus its action stops and reveal the bar
         // via :focus-within. Decorative top mirror stays visibility: hidden.
@@ -369,20 +370,20 @@ function MobileFloatingCopyPill({
           borderRadius: size.h > 52 ? "14px" : "999px",
           overflow: "hidden",
           ...floatingIslandSurfaceSx(theme, { compact: true }),
-          bgcolor: alpha(theme.palette.background.paper, dark ? 0.92 : 0.94),
+          bgcolor: cssTint(tokenVar("surface.panel"), dark ? 0.92 : 0.94),
           borderColor: dark
-            ? alpha(theme.palette.common.white, 0.13)
-            : alpha(theme.palette.common.black, 0.09),
+            ? cssTint(rimVar(theme.palette.mode), 0.13)
+            : cssTint(shadeVar(theme.palette.mode), 0.09),
           boxShadow: dark
             ? [
-                `0 4px 12px ${alpha(theme.palette.common.black, 0.36)}`,
-                `0 12px 28px ${alpha(theme.palette.common.black, 0.44)}`,
-                `inset 0 0.5px 0 ${alpha(theme.palette.common.white, 0.1)}`,
+                `0 4px 12px ${cssTint(shadeVar(theme.palette.mode), 0.36)}`,
+                `0 12px 28px ${cssTint(shadeVar(theme.palette.mode), 0.44)}`,
+                `inset 0 0.5px 0 ${cssTint(rimVar(theme.palette.mode), 0.1)}`,
               ].join(", ")
             : [
-                `0 2px 6px ${alpha(theme.palette.common.black, 0.06)}`,
-                `0 10px 26px ${alpha(theme.palette.common.black, 0.12)}`,
-                `inset 0 0.5px 0 ${alpha(theme.palette.common.white, 0.95)}`,
+                `0 2px 6px ${cssTint(shadeVar(theme.palette.mode), 0.06)}`,
+                `0 10px 26px ${cssTint(shadeVar(theme.palette.mode), 0.12)}`,
+                `inset 0 0.5px 0 ${cssTint(rimVar(theme.palette.mode), 0.95)}`,
               ].join(", "),
           backdropFilter: "blur(16px) saturate(160%)",
           WebkitBackdropFilter: "blur(16px) saturate(160%)",
@@ -704,10 +705,10 @@ export function MessageWithActions({
         transition: "background-color 140ms ease, box-shadow 140ms ease",
         ...(mobileOpen &&
           (isUser
-            ? { boxShadow: `0 0 0 1px ${alpha(theme.palette.primary.main, 0.28)}` }
+            ? { boxShadow: `0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.28)}` }
             : {
-                bgcolor: alpha(
-                  theme.palette.primary.main,
+                bgcolor: cssTint(
+                  tokenVar("accent.solid"),
                   theme.palette.mode === "dark" ? 0.06 : 0.035,
                 ),
               })),

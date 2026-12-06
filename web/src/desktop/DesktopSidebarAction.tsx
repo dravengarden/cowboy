@@ -1,4 +1,5 @@
-import { alpha, ButtonBase, type SxProps, type Theme } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { forwardRef, type ReactNode } from "react";
 import { HintTooltip } from "../HintTooltip";
 import { desktopSize } from "../surface/desktopSize";
@@ -85,14 +86,15 @@ export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
           sx={[
             {
               position: "relative",
-              height: desktopSize(24),
+              height: desktopSize(28),
+              minWidth: desktopSize(28),
               px: desktopSize(4),
               gap: desktopSize(3),
               flexShrink: 0,
               borderRadius: `${DESKTOP_INSET_RADIUS}px`,
               color: active ? "text.primary" : "text.secondary",
               bgcolor: active
-                ? (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.18 : 0.12)
+                ? (theme) => cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.18 : 0.12)
                 : "transparent",
               border: 1,
               borderColor: "transparent",
@@ -106,12 +108,12 @@ export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
               },
               "&:hover": {
                 color: "text.primary",
-                bgcolor: (theme) => alpha(theme.palette.primary.main, active ? 0.16 : 0.07),
+                bgcolor: cssTint(tokenVar("accent.solid"), active ? 0.16 : 0.07),
               },
               "&.Mui-disabled": { color: "text.disabled" },
               "&.Mui-focusVisible": {
                 borderColor: "primary.main",
-                boxShadow: (theme) => `0 0 0 2px ${alpha(theme.palette.primary.main, 0.16)}`,
+                boxShadow: `0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.16)}`,
               },
             },
             ...(Array.isArray(sx) ? sx : [sx]),

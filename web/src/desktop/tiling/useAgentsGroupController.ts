@@ -1,0 +1,154 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+import { setSessionSidebarDetached } from "../../api/sessionDetachApi";
+import { useBackgroundTasks, type BackgroundTasks } from "../../useBackgroundTasks";
+import { notify, currentSessions } from "../../store";
+import type { PaneSlotId } from "../stage/tilingStore";
+import { useDesktopStage } from "./stageContext";
+import {
+  agentPinned,
+  agentTab,
+  childKeyOf,
+  closeAgentTabs,
+  toggleAgentTabPin,
+  activeTab,
+  sessionAvailable,
+  writableSession,
+} from "./stageModel";
+import { projectAgents, stepAgent, visibleAgents, type StageAgent } from "./agentsModel";
+import type { DesktopStageController } from "./useDesktopStageController";
+import { registerDesktopTasksHost } from "../../tasks/taskEvents";
+import { useDesktopAttention } from "../attention";
+
+export function detachableSession(
+  stage: DesktopStageController,
+  paneId = stage.state.focusedPaneId,
+) {
+  const surface = activeTab(stage.state, paneId)?.surface;
+  const session = surface?.kind === "session" ? stage.sessions.get(surface.sessionId) : undefined;
+  return sessionAvailable(session) &&
+    session.id !== stage.root?.id &&
+    writableSession(session) &&
+    !session.swarm_member_id &&
+    !session.sidebar_detached &&
+    (session.parent_session_id || session.forked_from)
+    ? session
+    : null;
+}
+
+export function useStageDetach(stage: DesktopStageController) {
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(new Set<string>());
+  const latest = useRef(stage);
+  latest.current = stage;
+  return {
+    busy,
+    detach: async (id: string) => {
+      const current = currentSessions().find((session) => session.id === id);
+      if (
+        !sessionAvailable(current) ||
+        !writableSession(current) ||
+        current.swarm_member_id ||
+        current.sidebar_detached ||
+        !(current.parent_session_id || current.forked_from) ||
+        inFlight.current.has(id)
+      )
+        return;
+      inFlight.current.add(id);
+      setBusy(true);
+      const origin = latest.current.rootKey;
+      try {
+        await setSessionSidebarDetached(id);
+        if (latest.current.rootKey === origin) {
+          // A detach is placement only; keep provenance and the worker. The
+          // usual top-level route opens the newly standalone session.
+          latest.current.nav.pick(id);
+        }
+        notify(`Detached ${current.title}`, "info");
+      } catch (error) {
+        notify(error instanceof Error ? error.message : "Could not detach session", "warning");
+      } finally {
+        inFlight.current.delete(id);
+        setBusy(inFlight.current.size > 0);
+      }
+    },
+  };
+}
+
+export function useAgentsGroupController(parentId: string) {
+  const stage = useDesktopStage();
+  const attention = useDesktopAttention();
+  const background = useBackgroundTasks(parentId);
+  useEffect(() => (parentId ? registerDesktopTasksHost(parentId) : undefined), [parentId]);
+  const [clearedByParent, setClearedByParent] = useState(
+    new Map<string, ReadonlyMap<string, string>>(),
+  );
+  const all = useMemo(
+    () => projectAgents(parentId, [...stage.sessions.values()], background.tasks),
+    [parentId, stage.sessions, background.tasks],
+  );
+  const cleared = clearedByParent.get(parentId) ?? new Map<string, string>();
+  useEffect(() => {
+    const resumed = all.filter(
+      (agent) => agent.finishedMarker === undefined && cleared.has(agent.key),
+    );
+    if (!resumed.length) return;
+    setClearedByParent((previous) => {
+      const next = new Map(previous);
+      const markers = new Map(next.get(parentId));
+      for (const agent of resumed) markers.delete(agent.key);
+      next.set(parentId, markers);
+      return next;
+    });
+  }, [all, cleared, parentId]);
+  const rows = visibleAgents(all, cleared);
+  const selected = childKeyOf(stage.focusedTab);
+  const pick = (pane: PaneSlotId, agent: StageAgent) => {
+    attention?.cancelAutoReturn();
+    stage.showTab(pane, agentTab(stage.tiling.get(), agent.key, agent.surface));
+    stage.setAgentsPane(null);
+  };
+  const togglePin = (pane: PaneSlotId, agent: StageAgent) => {
+    attention?.cancelAutoReturn();
+    pick(pane, agent);
+    stage.nav.manualUpdate((current) => toggleAgentTabPin(current, agent.key));
+    stage.setAgentsPane(null);
+  };
+  const clearFinished = () => {
+    const state = stage.tiling.get();
+    // Calls leave the actual ledger only through DesktopCallCleanup's
+    // explicit ended-row selection. Others are hidden locally, never killed.
+    const eligible = rows.filter(
+      (row) => row.finishedMarker !== undefined && !row.task?.call && !agentPinned(state, row.key),
+    );
+    if (eligible.length === 0) return;
+    setClearedByParent((previous) => {
+      const next = new Map(previous);
+      const markers = new Map(next.get(parentId));
+      for (const row of eligible) markers.set(row.key, row.finishedMarker!);
+      next.set(parentId, markers);
+      return next;
+    });
+    stage.nav.manualUpdate((current) =>
+      closeAgentTabs(current, new Set(eligible.map((row) => row.key))),
+    );
+    notify(`Cleared ${eligible.length} finished agents from this list`, "info");
+  };
+  return {
+    all,
+    rows,
+    background,
+    selected,
+    parentId,
+    pick,
+    togglePin,
+    clearFinished,
+    step: (dir: -1 | 1) => {
+      const current = stage.tiling.get();
+      const next = stepAgent(rows, childKeyOf(activeTab(current)), dir);
+      if (next) pick(current.focusedPaneId, next);
+    },
+  };
+}
+
+export type AgentsGroupController = ReturnType<typeof useAgentsGroupController>;
+export type { BackgroundTasks };

@@ -1,3 +1,4 @@
+import { UI_TYPE, UI_FONT_FAMILY } from "./ui/tokens/designTokens";
 import { Box } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
@@ -76,7 +77,25 @@ export function ThoughtCard({
       data-thought-levitate={levitate ? "true" : undefined}
       sx={thoughtCardPaperSx(streaming, desktop, levitate)}
     >
-      <Box sx={THOUGHT_CONTENT_SX}>
+      <Box
+        sx={
+          desktop
+            ? {
+                ...THOUGHT_CONTENT_SX,
+                fontSize: UI_TYPE.md,
+                fontFamily: UI_FONT_FAMILY.ui,
+                lineHeight: 1.6,
+                // Same first-line centering geometry as FirstLineGlyph; retain the
+                // provider's connector lane and Mobile's existing paint geometry.
+                "& [data-thought-step-indicator]": { top: 0, height: "1lh", alignItems: "center" },
+                "& [data-thought-step-content] [data-md-root]": {
+                  fontSize: "inherit",
+                  lineHeight: "inherit",
+                },
+              }
+            : THOUGHT_CONTENT_SX
+        }
+      >
         <ProviderThoughtSteps
           sections={sections}
           streaming={streaming}

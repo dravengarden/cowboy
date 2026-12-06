@@ -158,7 +158,6 @@ export function CodeView({
   /** Optional parent-controlled line layout (for mixed terminal output). */
   wrap?: boolean;
 }): React.JSX.Element {
-  const theme = useTheme();
   const [preferredWrap, setPreferredWrap] = useToolLineWrap();
   const wrapped = wrap ?? preferredWrap;
   const lightweight = shouldUseLightweightCode(code);
@@ -171,8 +170,8 @@ export function CodeView({
     whiteSpace: lightweightWrap ? "pre-wrap" : "pre",
     overflowWrap: lightweightWrap ? "anywhere" : "normal",
     wordBreak: lightweightWrap ? "break-word" : "normal",
-    bgcolor: theme.palette.mode === "dark" ? "#282c34" : "#fafafa",
-    color: theme.palette.mode === "dark" ? "#abb2bf" : "#383a42",
+    bgcolor: "var(--cb-editor-background)",
+    color: "var(--cb-text-primary)",
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     fontSize: "0.8em",
     lineHeight: 1.5,
@@ -314,7 +313,7 @@ export function ShellCommandView({ command }: { command: string }): React.JSX.El
                 pb: readable.frames.length > 1 ? 0.625 : 0,
                 borderRadius: 1,
                 overflow: "hidden",
-                bgcolor: theme.palette.mode === "dark" ? "#282c34" : "#fafafa",
+                bgcolor: "var(--cb-editor-background)",
               }}
             >
             {readable.frames.map((frame, index) => {
@@ -393,7 +392,7 @@ export function ShellCommandView({ command }: { command: string }): React.JSX.El
                       height: 16,
                       px: 0.25,
                       borderRadius: "50%",
-                      bgcolor: theme.palette.mode === "dark" ? "#282c34" : "#fafafa",
+                      bgcolor: "var(--cb-editor-background)",
                       fontSize: desktopSize(8),
                       lineHeight: 1,
                     }}
@@ -501,7 +500,9 @@ export function PreBlock({
           m: 0,
           p: 1,
           borderRadius: 1,
-          bgcolor: "action.hover",
+          bgcolor: "var(--cb-terminal-background)",
+          color: "var(--cb-terminal-foreground)",
+          "& ::selection": { backgroundColor: "var(--cb-terminal-selection)" },
           fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
           fontSize: "0.8em",
           lineHeight: 1.5,

@@ -1,12 +1,16 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import {
   Close as CloseIcon,
   Code as CodeIcon,
   Menu as MenuIcon,
   MoreVert,
+  FullscreenOutlined,
+  KeyboardDoubleArrowRight,
+  ViewListOutlined,
 } from "@mui/icons-material";
-import { alpha, AppBar, Box, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
+import { AppBar, Box, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
 import type React from "react";
-import { Suspense } from "react";
+import { lazy, Suspense } from "react";
 import { flushSync } from "react-dom";
 import { SessionControls } from "../Composer";
 import { releaseMobileComposerFocus } from "../composer/mobileComposerFocus";
@@ -22,6 +26,12 @@ import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
 import { StatusDot } from "../SessionStatusDot";
 import { desktopSize } from "../surface/desktopSize";
+import { ChromeAction } from "../ui/workbench/ChromeAction";
+import { uiSize } from "../ui/tokens/designTokens";
+import { useDesktopStage } from "../desktop/tiling/stageContext";
+
+import { useDesktopAttention } from "../desktop/attention/attentionContext";
+
 import type { useReliableTouchTap } from "../useReliableTouchTap";
 import {
   DesktopRegionShortcut,
@@ -149,10 +159,10 @@ function AppTopBarSessionIdentity(props: AppTopBarProps): React.JSX.Element {
                 minHeight: 34,
                 px: 0.75,
                 border: 1,
-                borderColor: (t) => alpha(t.palette.primary.main, 0.38),
+                borderColor: cssTint(tokenVar("accent.solid"), 0.38),
                 borderRadius: 1.5,
-                bgcolor: (t) => alpha(t.palette.primary.main, 0.13),
-                boxShadow: (t) => `inset 0 0 0 1px ${alpha(t.palette.primary.main, 0.08)}`,
+                bgcolor: cssTint(tokenVar("accent.solid"), 0.13),
+                boxShadow: `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.08)}`,
               }),
           }}
         >
@@ -494,6 +504,100 @@ export function AppTopBar(props: AppTopBarProps): React.JSX.Element {
           <AppTopBarTrailingActions {...props} />
         </Toolbar>
       </AppBar>
+    </>
+  );
+}
+
+const DesktopLayoutMenu = lazy(async () => {
+  const module = await import("../desktop/tiling/DesktopStageMenus");
+  return { default: module.DesktopLayoutMenu };
+});
+const DesktopTopBarAlerts = lazy(async () => {
+  const module = await import("../desktop/DesktopTopBarSessionActions");
+  return { default: module.DesktopTopBarAlerts };
+});
+
+export function AppCockpitTopBar(props: AppTopBarProps) {
+  const stage = useDesktopStage();
+  const attention = useDesktopAttention();
+  if (!stage.state.chrome.topTabs) return null;
+  const session = stage.prompt.bound
+    ? (stage.sessions.get(stage.prompt.bound.sessionId) ?? null)
+    : stage.root;
+  const desktopProps = {
+    ...props,
+    active: session,
+    sessionsInDrawer: false,
+    sessionsCollapsed: stage.geometry.sidebarCollapsed,
+    pick: (id: string) => {
+      attention?.cancelAutoReturn();
+      stage.nav.pick(id);
+    },
+  };
+  return (
+    <>
+      <AppDesktopTabBar {...desktopProps} />
+      <Stack
+        data-desktop-region="topbar.controls"
+        data-desktop-axis="horizontal"
+        direction="row"
+        alignItems="center"
+        tabIndex={-1}
+        sx={{
+          minHeight: uiSize(36),
+          minWidth: 0,
+          flexShrink: 0,
+          gap: uiSize(5),
+          px: uiSize(6),
+          borderBottom: 1,
+          borderColor: "divider",
+          overflowX: "auto",
+        }}
+      >
+        {stage.geometry.sidebarCollapsed && (
+          <ChromeAction
+            icon={<ViewListOutlined />}
+            label="Expand Sessions"
+            shortcut="␣ZS"
+            onClick={stage.toggleSidebar}
+          />
+        )}
+        {stage.root && !stage.root.system && (
+          <Suspense fallback={null}>
+            <DesktopLayoutMenu />
+          </Suspense>
+        )}
+        {stage.hasPrompt && stage.geometry.promptW === 0 && (
+          <ChromeAction
+            icon={<KeyboardDoubleArrowRight />}
+            label="Expand Prompt"
+            shortcut="␣ZP"
+            onClick={stage.revealPrompt}
+          />
+        )}
+        <ChromeAction
+          icon={<FullscreenOutlined />}
+          label="Stage Zen"
+          shortcut="␣UZ"
+          onClick={stage.toggleZen}
+        />
+        {!session && (
+          <Suspense fallback={null}>
+            <DesktopTopBarAlerts />
+          </Suspense>
+        )}
+        {session && (
+          <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(5), flex: 1, minWidth: 0 }}>
+            <AppTopBarSessionIdentity {...desktopProps} />
+            {!session.system && <AppTopBarTrailingActions {...desktopProps} />}
+            {session.system && (
+              <Suspense fallback={null}>
+                <DesktopTopBarAlerts />
+              </Suspense>
+            )}
+          </Box>
+        )}
+      </Stack>
     </>
   );
 }

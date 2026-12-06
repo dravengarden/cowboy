@@ -48,6 +48,7 @@ export function refreshUnifiedTasks(sessionId: string): void {
 
 export function useUnifiedTasks(sessionId: string): SessionTasks | null {
   useEffect(() => {
+    if (!sessionId) return;
     const changed = (event: Event): void => {
       const detail = (event as CustomEvent<{
         sessionId: string;
@@ -69,6 +70,7 @@ export function useUnifiedTasks(sessionId: string): SessionTasks | null {
   }, [sessionId]);
   return useSyncExternalStore(
     useCallback((notify: () => void) => {
+      if (!sessionId) return () => {};
       let read = reads.get(sessionId);
       if (!read) {
         read = {snapshot: null, listeners: new Set(), request: null, refreshPending: false};

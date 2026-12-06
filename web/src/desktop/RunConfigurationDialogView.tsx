@@ -1,7 +1,8 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Tune } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { type ReactNode, type RefObject, useState } from "react";
 import { Kbd } from "../Kbd";
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
@@ -11,12 +12,13 @@ import {
   type ProviderConfigOptionPresentation,
 } from "../providerConfigOptions";
 import { type RunConfigDraft, runConfigPresets } from "../runConfigPresets";
+import { uiSize } from "../ui/tokens/designTokens";
 import {
   DESKTOP_INSET_RADIUS,
   DESKTOP_SURFACE_RADIUS,
   desktopItemFocusBoxShadow,
 } from "./DesktopEmbeddedControl";
-import { DesktopModal } from "./DesktopModal";
+import { RunConfigModal } from "./runConfig/RunConfigModal";
 import type { DesktopShortcutGroup } from "./DesktopShortcutBar";
 import {
   ConfigOptionControl,
@@ -47,7 +49,9 @@ const runConfigPanelSx = {
   "@media (min-width: 980px)": {
     overflow: "hidden",
     gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-    gridTemplateRows: "max-content minmax(0, 1fr)",
+    // Agent options may exceed the viewport at a larger reading scale.
+    // Let that pane scroll too; never squeeze Tools below its own header.
+    gridTemplateRows: `minmax(0, max-content) minmax(${uiSize(112)}, 1fr)`,
     gridTemplateAreas: '"agent context" "tools context"',
     // Replace or fork open: the new agent's form and the session tree share
     // the Context pane, so it takes the larger share of the window.
@@ -86,12 +90,12 @@ function RunConfigPane({
         border: 1,
         borderColor: "divider",
         borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
-        bgcolor: (theme) => alpha(theme.palette.background.default, 0.32),
+        bgcolor: cssTint(tokenVar("surface.canvas"), 0.32),
         outline: "none",
         transition: "border-color 120ms, box-shadow 120ms",
         "&:focus-within": {
-          borderColor: (theme) => alpha(theme.palette.primary.main, 0.7),
-          boxShadow: (theme) => `0 0 0 1px ${alpha(theme.palette.primary.main, 0.28)}`,
+          borderColor: cssTint(tokenVar("accent.solid"), 0.7),
+          boxShadow: `0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.28)}`,
         },
         "&:focus-within [data-config-pane-title]": { color: "primary.main" },
         // The field under the cursor: its whole row, not only the control.
@@ -103,11 +107,11 @@ function RunConfigPane({
         },
         "& [data-config-row]": { py: 0.5 },
         "& [data-config-row][data-config-changed]": {
-          bgcolor: (theme) => alpha(theme.palette.warning.main, 0.07),
+          bgcolor: cssTint(tokenVar("status.warning.solid"), 0.07),
         },
         "& [data-settings-row]": { py: 0.25, minHeight: 36 },
         "& [data-config-row]:has(:focus-visible), & [data-settings-row]:has(:focus-visible)": {
-          bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
+          bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
           boxShadow: desktopItemFocusBoxShadow,
         },
       }}
@@ -187,7 +191,7 @@ function RunConfigApplyBar({
         py: 1,
         borderTop: 1,
         borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.warning.main, 0.08),
+        bgcolor: cssTint(tokenVar("status.warning.solid"), 0.08),
       }}
     >
       <Typography
@@ -270,10 +274,7 @@ function runConfigShortcutGroups({
           label: "Apply",
           availability: unsaved ? "available" : "inactive",
         },
-        {
-          shortcut: "Esc",
-          label: unsaved ? (discardArmed ? "Discard" : "Close…") : "Close",
-        },
+        ...(discardArmed ? [{ shortcut: "Esc", label: "Discard" }] : []),
       ],
     },
   ];
@@ -341,7 +342,7 @@ export function RunConfigurationDialogView({
     .filter((shortcut): shortcut is string => shortcut !== undefined);
   if (!open) return null;
   return (
-    <DesktopModal
+    <RunConfigModal
       open
       onClose={onClose}
       title="Run configuration"
@@ -432,6 +433,6 @@ export function RunConfigurationDialogView({
         </RunConfigPane>
         <ScrollEdges />
       </Box>
-    </DesktopModal>
+    </RunConfigModal>
   );
 }

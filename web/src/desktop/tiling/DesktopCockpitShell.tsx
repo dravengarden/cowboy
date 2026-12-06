@@ -1,0 +1,197 @@
+import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
+import { Box, Stack } from "@mui/material";
+import { FullscreenExitOutlined } from "@mui/icons-material";
+import { Suspense, type ComponentProps, type ReactNode } from "react";
+import type {
+  useAppDraftAndLayout,
+  useAppDesktopTabsAndVisits,
+  useAppDialogAndSplitterState,
+  useAppSessionEffects,
+} from "../../app/useAppWorkspaceState";
+import type { StoreSessionList } from "../../appSessionChrome";
+import { AppCockpitMainPaneBody } from "../../app/AppMainPaneBody";
+import { AppCockpitSidebarChrome } from "../../app/AppSidebarAndDrawer";
+import { AppCockpitTopBar } from "../../app/AppTopBar";
+import { ChromeAction, uiSize } from "../../ui";
+import { DesktopAttentionBanner, DesktopAttentionProvider } from "../attention";
+import {
+  DesktopPriorSendDecisionHost,
+  DesktopShellResilienceHost,
+} from "../DesktopShellResilienceHost";
+import { DesktopTopBarAlerts } from "../DesktopTopBarSessionActions";
+import { DesktopConnectionNotice } from "../DesktopConnectionNotice";
+import { useDesktopStageController } from "./useDesktopStageController";
+import { DesktopStageContext, useDesktopStage } from "./stageContext";
+import { AgentsGroupContext } from "./agentsContext";
+import { useAgentsGroupController } from "./useAgentsGroupController";
+import { DesktopCockpitCommands } from "./DesktopCockpitCommands";
+import { DesktopStageStatus } from "./DesktopStageStatus";
+import {
+  ShellActionContext,
+  useShellActions,
+  useStageResilience,
+  useUpdatePauseKeys,
+} from "./useStageResilience";
+
+type ShellProps = {
+  layout: ReturnType<typeof useAppDraftAndLayout>;
+  ui: ReturnType<typeof useAppDialogAndSplitterState>;
+  nav: ReturnType<typeof useAppDesktopTabsAndVisits>;
+  sessionFx: ReturnType<typeof useAppSessionEffects>;
+  listProps: ComponentProps<typeof StoreSessionList>;
+  dialogs: ReactNode;
+};
+
+function AgentsHost({ parent, children }: { parent: string | undefined; children: ReactNode }) {
+  const agents = useAgentsGroupController(parent ?? "");
+  return (
+    <AgentsGroupContext.Provider value={parent ? agents : null}>
+      {children}
+    </AgentsGroupContext.Provider>
+  );
+}
+
+function WorkArea(props: ShellProps) {
+  const stage = useDesktopStage();
+  const { layout, nav, ui, sessionFx } = props;
+  const pauseKeys = useUpdatePauseKeys(useShellActions());
+  return (
+    <Stack {...pauseKeys} sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>
+      <AppCockpitTopBar
+        surface="desktop"
+        mobile={false}
+        splitActive
+        navbarAtBottom={false}
+        sessionsInDrawer={false}
+        sessionsCollapsed={stage.geometry.sidebarCollapsed}
+        drawerOpen={false}
+        setDrawerOpen={layout.setDrawerOpen}
+        settleMobileDrawerRef={layout.settleMobileDrawerRef}
+        attachAppBar={layout.attachAppBar}
+        active={nav.active}
+        draftRoute={layout.draftRoute}
+        draftLibrary={layout.draftLibrary}
+        setDraftAction={layout.setDraftAction}
+        sessions={layout.sessions}
+        workspaceItemExists={nav.workspaceItemExists}
+        setPendingRename={ui.setPendingRename}
+        workspaceItemKey={nav.workspaceItemKey}
+        desktopTabItems={nav.desktopTabItems}
+        desktopVisitKeys={nav.desktopVisitKeys}
+        tabOpenedFrom={nav.tabOpenedFrom}
+        pick={stage.nav.pick}
+        exploreState={sessionFx.exploreState}
+        changeTranscriptProjection={sessionFx.changeTranscriptProjection}
+        openCodeTap={ui.openCodeTap}
+      />
+      <ResilienceRail />
+      <DesktopAttentionBanner />
+      <Suspense fallback={null}>
+        <AppCockpitMainPaneBody
+          sessionsLoaded={layout.sessionsLoaded}
+          draftRouteId={layout.draftRoute.id}
+          draftBeforeLeave={layout.draftBeforeLeave}
+          setDraftAction={layout.setDraftAction}
+          openNewSession={layout.openNewSession}
+          openSettings={ui.openSettings}
+        />
+      </Suspense>
+    </Stack>
+  );
+}
+
+function ResilienceRail() {
+  const stage = useDesktopStage();
+  const shell = useShellActions();
+  return (
+    <Box data-cockpit-resilience sx={{ flexShrink: 0, minWidth: 0, overflow: "hidden" }}>
+      {stage.state.zenRestore && (
+        <Stack direction="row" alignItems="center" sx={{ px: uiSize(5) }}>
+          <ChromeAction
+            icon={<FullscreenExitOutlined />}
+            label="Exit Zen"
+            shortcut="␣UZ"
+            onClick={stage.toggleZen}
+          />
+          <DesktopTopBarAlerts />
+        </Stack>
+      )}
+      {stage.geometry.promptW === 0 && <DesktopConnectionNotice />}
+      <DesktopShellResilienceHost {...shell} />
+    </Box>
+  );
+}
+
+function CockpitContent(props: ShellProps) {
+  const { layout, ui, nav, listProps, dialogs } = props;
+  const shell = useStageResilience(layout.clientUpdateSettings, ui.openSettings);
+  const navigator = { ...listProps, sessions: nav.sessionsForView, desktop: true };
+  return (
+    <ShellActionContext.Provider value={shell}>
+      <DesktopCockpitCommands
+        onNewSession={layout.openNewSession}
+        onOpenSettings={() => ui.openSettings("settings")}
+        recent={nav.desktopRecent}
+        onRenameSession={
+          nav.active && !layout.draftRoute.id ? () => ui.setPendingRename(nav.active) : undefined
+        }
+      >
+        <DesktopPriorSendDecisionHost />
+        <NativeReleaseUpdatePrompt
+          appId="top.thundersparrow.cowboy"
+          manifestUrl="/native-release.json"
+        />
+        <Box sx={{ display: "flex", flex: 1, minHeight: 0, width: "100%", overflow: "hidden" }}>
+          <Suspense fallback={null}>
+            <AppCockpitSidebarChrome navigator={navigator} openSettings={ui.openSettings} />
+          </Suspense>
+          <WorkArea {...props} />
+        </Box>
+        <DesktopStageStatus />
+        {dialogs}
+      </DesktopCockpitCommands>
+    </ShellActionContext.Provider>
+  );
+}
+
+export function DesktopCockpitShell(props: ShellProps) {
+  const { layout, nav, ui, sessionFx } = props;
+  const stage = useDesktopStageController({
+    root: nav.active,
+    rootKey: nav.workspaceItemKey,
+    sessions: nav.sessionsForView,
+    drafts: layout.draftLibrary.entries,
+    pick: sessionFx.pick,
+    selectWorkspaceItem: sessionFx.selectWorkspaceItem,
+    draftBeforeLeave: layout.draftBeforeLeave,
+    onReload: ui.setPendingReload,
+  });
+  return (
+    <Box
+      ref={stage.geometry.widthRef}
+      data-cockpit-shell
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        flex: 1,
+        minHeight: 0,
+        minWidth: 0,
+        overflow: "hidden",
+      }}
+    >
+      <DesktopStageContext.Provider value={stage}>
+        <DesktopAttentionProvider
+          visiblePanes={stage.visibleAttentionPanes}
+          navigation={stage.nav.navigation}
+        >
+          {/* Keep the Navigator and shell mounted when crossing between a
+              standalone Draft and a session. Its folds and focus are local
+              workbench state, not part of the session's Agent roster. */}
+          <AgentsHost parent={stage.root?.id}>
+            <CockpitContent {...props} />
+          </AgentsHost>
+        </DesktopAttentionProvider>
+      </DesktopStageContext.Provider>
+    </Box>
+  );
+}

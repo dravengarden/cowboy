@@ -10,42 +10,45 @@ async function checkFoldGroupFlow(
   focusIn: (region: string) => string,
 ): Promise<void> {
   const { key, until, results } = driver;
+  const sidebarFolded = 'document.querySelector("[data-cockpit-navigator][hidden]")';
+  const promptFolded = 'document.querySelector("[data-desktop-pane=prompt][hidden]")';
+  const panes = 'document.querySelectorAll("[data-desktop-stage-pane]").length';
   await key(" ");
   await key("z");
   await until(`document.querySelector('[data-desktop-leader-menu="group:z"]')`, "␣Z opens the Fold group");
   await key("s");
-  await until(`document.querySelector("[data-desktop-collapsed-rail='sessions']")`, "␣ZS collapses Sessions");
+  await until(sidebarFolded, "␣ZS collapses Sessions");
   await key(" ");
   await key("z");
   await key("s");
-  await until(`!document.querySelector("[data-desktop-collapsed-rail='sessions']")`, "␣ZS expands Sessions");
-  // Restoring Sessions focuses it; jump back to Conversation before zooming it.
+  await until("!(" + sidebarFolded + ")", "␣ZS expands Sessions");
+  // V4 pane zoom is independent of Stage Zen (L2).
   await key(" ");
   await key("c");
   await until(focusIn("conversation.transcript"), "␣C focuses Conversation before zoom");
   await key(" ");
-  await key("z");
-  await key("z");
-  await until(
-    `document.querySelector("[data-desktop-collapsed-rail='sessions']") && document.querySelector("[data-desktop-collapsed-rail='prompt']")`,
-    "␣ZZ zooms the focused Conversation pane",
-  );
+  await key("w"); await key("l"); await key("2");
+  await until(panes + " === 2", "␣WL2 splits the stage");
+  await key(" "); await key("w"); await key("z");
+  await until(panes + " === 1", "␣WZ zooms the focused tile");
   await key(" ");
-  await key("z");
-  await key("z");
-  await until(
-    `!document.querySelector("[data-desktop-collapsed-rail='sessions']") && !document.querySelector("[data-desktop-collapsed-rail='prompt']")`,
-    "␣ZZ restores the previous pane layout",
-  );
+  await key("w"); await key("z");
+  await until(panes + " === 2", "␣WZ restores the split");
+  await key(" "); await key("w"); await key("l"); await key("1");
+  await until(panes + " === 1", "␣WL1 restores the single tile");
+  await key(" "); await key("u"); await key("z");
+  await until("(" + sidebarFolded + ") && (" + promptFolded + ")", "␣UZ hides shell chrome");
+  await key(" "); await key("u"); await key("z");
+  await until("!(" + sidebarFolded + ") && !(" + promptFolded + ")", "␣UZ restores shell chrome");
   await key(" ");
   await key("z");
   await key("p");
-  await until(`document.querySelector("[data-desktop-collapsed-rail='prompt']")`, "␣ZP collapses Prompt");
+  await until(promptFolded, "␣ZP collapses Prompt");
   await key(" ");
   await key("z");
   await key("a");
-  await until(`!document.querySelector("[data-desktop-collapsed-rail]")`, "␣ZA expands all panes");
-  results.push("Fold group (␣Z): ␣ZS/␣ZP toggle panes, ␣ZZ zooms and restores, ␣ZA expands all");
+  await until("!(" + sidebarFolded + ") && !(" + promptFolded + ")", "␣ZA expands all panes");
+  results.push("V4: ␣ZS/␣ZP toggle chrome; ␣WL2/WZ split, zoom and restore; ␣UZ Stage Zen; ␣ZA restores chrome");
 }
 
 export async function checkDefaultVimJj(
@@ -98,6 +101,7 @@ export async function surfacesFlow(
     `import("/fixture.js").then((m) => m.mountComposerSurfacesKeyboardAcceptance()).then(() => "mounted", (e) => String(e && e.stack || e))`,
   );
   check(mounted === "mounted", `surfaces fixture mounts: ${mounted}`);
+  await page.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
   // The Prompt editor is a textarea or a contenteditable surface.
   const editor =
     "[data-desktop-pane='prompt'] textarea, [data-desktop-pane='prompt'] [contenteditable=true]";
@@ -109,9 +113,9 @@ export async function surfacesFlow(
     document.execCommand("selectAll");
     document.execCommand("insertText", false, "surface keys");
   })()`);
-  const enabled = (id: string) => `[data-composer-action=${id}]:not([disabled])`;
-  await until(`document.querySelector(${JSON.stringify(enabled("schedule"))})`, "schedule enabled");
-  await click(enabled("schedule"));
+  // A folded secondary chip keeps its key slot; the width does not
+  // determine whether Schedule is keyboard-reachable.
+  await prefix(); await key("h");
   await until(`document.querySelector("[aria-label='Send time']")`, "schedule sheet opens");
   await key("Escape");
   await until(
@@ -120,7 +124,8 @@ export async function surfacesFlow(
   );
   results.push("Schedule sheet: a trusted Escape closes it");
 
-  await click(enabled("send"));
+  // L73: Send queues directly. Alt+Enter is the explicit delivery picker.
+  await key("Enter", 1);
   await until(`document.querySelector("[aria-label='Choose delivery']")`, "delivery picker opens");
   await shot("surfaces-1-picker");
   await key("Escape");
@@ -129,7 +134,7 @@ export async function surfacesFlow(
     "Escape closes the delivery picker",
   );
   await until(
-    `document.activeElement === document.querySelector(${JSON.stringify(editor)}) || document.querySelector(${JSON.stringify(editor)})?.contains(document.activeElement)`,
+    `document.activeElement?.closest("[data-cockpit-prompt-editor]")`,
     "focus returns to the Prompt editor after the picker closes",
   );
   check(
@@ -140,8 +145,10 @@ export async function surfacesFlow(
     "Delivery picker: a trusted Escape closes it, returns focus to the Prompt editor and keeps the draft",
   );
 
-  await click(enabled("draft"));
-  const move = "[aria-label='Move to another session…']";
+  await key("s", mac ? 4 : 2);
+  await until(`document.querySelector("[data-desktop-region='prompt.draft'] [data-desktop-item]")`, "draft saved");
+  if (await page.evaluate<boolean>(`Boolean(document.querySelector("[data-desktop-region='prompt.draft'][hidden]"))`)) { await prefix(); await key("d"); }
+  const move = "[data-desktop-region='prompt.draft'] [data-desktop-item-action='move']";
   await until(`document.querySelector(${JSON.stringify(move)})`, "saved draft offers Move");
   // The inline action collapses into the row kebab on a narrow panel, so it
   // may have no box to aim a pointer at; Escape below stays trusted.
@@ -159,9 +166,9 @@ export async function surfacesFlow(
   );
   results.push("Move-draft picker: a trusted Escape closes it and moves nothing");
 
-  // Code Review is a view of the work pane (docs/desktop-code-review.md):
+  // Code Review is a T2 tab of the Work Stage:
   // ␣V shows it, Escape never leaves it, ␣V V focuses it and ␣C returns.
-  const reviewShown = `document.querySelector("[data-desktop-review]:not([hidden])")`;
+  const reviewShown = `document.querySelector("[data-desktop-review-workbench]")`;
   const focusIn = (region: string) =>
     `document.activeElement?.closest("[data-desktop-region='${region}']")`;
   const statusPane = `[...document.querySelectorAll("[data-desktop-status-line] span")].map((s) => s.textContent).join(" ")`;
@@ -171,11 +178,11 @@ export async function surfacesFlow(
   await until(reviewShown, "␣V shows Review");
   // Review owns focus in either layout: the workbench's Document region, or
   // the classic layout's single region.
-  const inReview = `document.activeElement?.closest("[data-desktop-review]")`;
+  const inReview = `document.activeElement?.closest("[data-desktop-review-workbench]")`;
   await until(inReview, "␣V focuses Review");
   check(
     await page.evaluate<boolean>(
-      `document.querySelector("[data-desktop-work-view='review']").getAttribute("aria-selected") === "true"`,
+      `document.querySelector("[data-cockpit-work-tabs] [data-ui-tab='review'] [role='tab']")?.getAttribute("aria-selected") === "true"`,
     ),
     "the Review view tab is selected",
   );
@@ -199,10 +206,10 @@ export async function surfacesFlow(
   await until(`!${reviewShown}`, "␣C returns to the Conversation");
   await until(focusIn("conversation.transcript"), "␣C focuses the transcript");
   check(
-    await page.evaluate<boolean>(`Boolean(document.querySelector("[data-desktop-review][hidden]"))`),
-    "Review stays mounted behind the Conversation",
+    await page.evaluate<boolean>(`Boolean(document.querySelector("[data-cockpit-work-tabs] [data-ui-tab='review']"))`),
+    "Code tab remains in this stage's working set",
   );
-  results.push("␣C returns to the same transcript and keeps Review mounted behind it");
+  results.push("␣C returns to the same transcript and keeps the Code tab in the working set");
 
   await checkFoldGroupFlow(driver, focusIn);
 }

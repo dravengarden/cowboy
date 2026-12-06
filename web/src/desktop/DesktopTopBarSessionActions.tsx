@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Refresh, Schedule, Upgrade } from "@mui/icons-material";
-import { alpha, Box, Button, Stack, Tooltip } from "@mui/material";
+import { Box, Button, Stack, Tooltip } from "@mui/material";
 import { setProductSessionAlertHost } from "../auth/productSessionAlertHost";
 import { setProductCapacityAlertHost } from "../capacity/productCapacityAlertHost";
 import { DesktopBranchSwitcherTrigger } from "../LineageBranchSwitcher";
@@ -80,6 +81,7 @@ export function DesktopTopBarSessionActions({
   density,
   onOpenUpdate,
   onOpenReload,
+  showReload = true,
 }: {
   sessionId: string;
   session: { id: string } | undefined;
@@ -90,6 +92,7 @@ export function DesktopTopBarSessionActions({
   density: TopBarDensity;
   onOpenUpdate: () => void;
   onOpenReload: () => void;
+  showReload?: boolean;
 }): React.JSX.Element {
   return (
     <Stack
@@ -128,11 +131,11 @@ export function DesktopTopBarSessionActions({
                   minWidth: density === "full" ? 104 : ACTION_ICON_WIDTH_PX,
                 }),
                 color: "info.main",
-                borderColor: (theme) => alpha(theme.palette.info.main, 0.45),
-                bgcolor: (theme) => alpha(theme.palette.info.main, 0.08),
+                borderColor: cssTint(tokenVar("status.info.solid"), 0.45),
+                bgcolor: cssTint(tokenVar("status.info.solid"), 0.08),
                 "&:hover": {
                   borderColor: "info.main",
-                  bgcolor: (theme) => alpha(theme.palette.info.main, 0.14),
+                  bgcolor: cssTint(tokenVar("status.info.solid"), 0.14),
                 },
               }}
             >
@@ -149,7 +152,7 @@ export function DesktopTopBarSessionActions({
       )}
 
       {session !== undefined && <DesktopBranchSwitcherTrigger sessionId={sessionId} />}
-      <Tooltip title="Reload session runtime · keep history, queue, drafts, and configuration">
+      {showReload && <Tooltip title="Reload session runtime · keep history, queue, drafts, and configuration">
         <span>
           <Button
             data-desktop-item="topbar-reload"
@@ -178,7 +181,7 @@ export function DesktopTopBarSessionActions({
             />
           </Button>
         </span>
-      </Tooltip>
+      </Tooltip>}
     </Stack>
   );
 }

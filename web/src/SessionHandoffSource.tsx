@@ -1,5 +1,6 @@
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { Box, Button, ButtonBase, IconButton, Tooltip, Typography } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import LinkOutlined from "@mui/icons-material/LinkOutlined";
 import LinkOffOutlined from "@mui/icons-material/LinkOffOutlined";
@@ -73,7 +74,7 @@ function HandoffCardBody({
           color: peekable ? "primary.main" : "text.secondary",
           bgcolor: (theme) =>
             peekable
-              ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.1)
+              ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.2 : 0.1)
               : theme.palette.action.hover,
         }}
       >
@@ -125,8 +126,8 @@ const FRAME_SX = (theme: Theme) => {
     borderRadius: "12px",
     bgcolor: theme.palette.background.paper,
     boxShadow: dark
-      ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
-      : "0 2px 8px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.045)",
+      ? `0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)`
+      : "0 2px 8px color-mix(in oklch, var(--cb-text-primary) 4%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent)",
   };
 };
 
@@ -223,9 +224,9 @@ export function SessionHandoffSource({ link }: { link: SessionLinkRow }): React.
               whiteSpace: "nowrap",
               textTransform: "none",
               color: "primary.main",
-              bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.1),
+              bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.16 : 0.1),
               "&:hover": {
-                bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.24 : 0.16),
+                bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.24 : 0.16),
               },
             })}
           >

@@ -3,6 +3,7 @@ import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {
   composerTimelineSlice,
   sameComposerTimelineSlice,
+  shouldShowPlanDock,
 } from "./composerTimelineSlice";
 import type { Envelope } from "./protocol";
 
@@ -217,4 +218,20 @@ test("a request whose resolution never arrived stops waiting", () => {
     ]),
     1,
   );
+});
+
+test("plan dock excludes historical and settled superseded plans", () => {
+  const event = update(10, "plan", { entries: [{ content: "Work", status: "in_progress" }] });
+  const plan = composerTimelineSlice([event]).plan!;
+  const args = { plan, dismissedPlanKey: null, initialFloorSeq: 10 };
+  assert(shouldShowPlanDock(args));
+  assert(!shouldShowPlanDock({ ...args, initialFloorSeq: 11 }));
+  assert(!shouldShowPlanDock({ ...args, dismissedPlanKey: plan.key }));
+  assert(!shouldShowPlanDock({ ...args, plan: null }));
+  assert(!shouldShowPlanDock({ ...args, plan: { ...plan, supersededTurnEnded: true } }));
+  assert(shouldShowPlanDock({ ...args, plan: { ...plan, supersededByUserTurn: true } }));
+  assert(!shouldShowPlanDock({ ...args, plan: { ...plan, supersededByUserTurn: true,
+    entries: [{ ...plan.entries[0]!, status: "completed" }] } }));
+  assert(!sameComposerTimelineSlice(composerTimelineSlice([event]),
+    composerTimelineSlice([{ ...event, seq: 11 }])));
 });

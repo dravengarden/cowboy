@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Compress, Stop, Tune, VerticalAlignBottom } from "@mui/icons-material";
 import {
-  alpha,
   Badge,
   Box,
   Button,
@@ -141,7 +141,7 @@ export function CompactIcon({
         <CircularProgress
           size={COMPACT_GAUGE_SIZE}
           thickness={3}
-          sx={{ color: "#D97757", position: "absolute", top: 0, left: 0 }}
+          sx={{ color: "var(--cb-status-info-fg)", position: "absolute", top: 0, left: 0 }}
         />
         {hasSize ? (
           <CompactReading value={pct} muted />
@@ -169,7 +169,7 @@ export function CompactIcon({
         component="svg"
         viewBox="0 0 26 26"
         aria-hidden="true"
-        sx={(theme) => ({
+        sx={(_theme) => ({
           position: "absolute",
           inset: 0,
           width: "100%",
@@ -177,7 +177,7 @@ export function CompactIcon({
           color,
           overflow: "visible",
           "& .compact-gauge-track": {
-            stroke: alpha(theme.palette.text.secondary, 0.38),
+            stroke: cssTint(tokenVar("text.secondary"), 0.38),
           },
         })}
       >

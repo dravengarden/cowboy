@@ -1,32 +1,27 @@
+import { DesktopThemeShortcutHost } from "./settings/v4/DesktopThemeShortcutHost";
+import { DesktopSettingsCenter } from "./settings/v4/DesktopSettingsCenter";
 import { CowboyIntegrationSettings } from "./integration/CowboyIntegrationSettings";
-import { SegmentedTabs } from "./SegmentedTabs";
 import { MobileSettingsNavigation } from "./MobileSettingsNavigation";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { flushSync } from "react-dom";
-import { alpha, Box, GlobalStyles, IconButton, Stack, Typography, useMediaQuery } from "@mui/material";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { SurfaceContext } from "./surface/SurfaceProfile";
+import { GlobalStyles, useMediaQuery } from "@mui/material";
 import type { SxProps, Theme } from "@mui/material";
-import { Close as CloseIcon } from "@mui/icons-material";
 import { type SettingsProductFocus } from "./appSettings";
-import { ReviewSettingsContent } from "./mobile/review/ReviewSettings";
 import { NotificationSettingsContent } from "./NotificationSettings";
 import { KEYBOARD_INSET_CHANGED_EVENT } from "./keyboardInset";
 import { type MachineSummary } from "./protocol";
 import { useComposerDebugSetting } from "./composerDebugSetting";
 import { useReadingSettings } from "./readingSettings";
 import { getFontPreset } from "./fonts";
-import { ScrollEdges } from "@cowboy/app-shell";
 import { Sheet } from "./Sheet";
-import { Kbd } from "./Kbd";
 import { InfoContent } from "./InfoSheet";
 import { ExperimentsPanel } from "./ExperimentsPanel";
 import { UsageLogs } from "./UsageLogs";
 import { type Mode as ThemeMode } from "./theme";
-import { modalHandlerShouldSkip } from "./desktop/commands/modalGuard";
-import { isInputVimNormal, subscribeInputVimMode } from "./desktop/vim/inputVim";
-import { workspaceCommandKey } from "./desktop/commands/workspaceCommandKey";
-import { adjacentControlCenterTab, controlCenterTabForShortcut, CONTROL_CENTER_TABS, type ControlCenterTab } from "./desktop/controlCenterTabs";
+import { isInputVimNormal } from "./desktop/vim/inputVim";
+import { type ControlCenterTab } from "./desktop/controlCenterTabs";
 import { closestScrollableSettingsSurface, destinationScrollTop, nextSavedSettingsScroll, settingsFocusRevealDelta } from "./settingsDrillInScroll";
-import { CONTROL_CENTER_PANEL_EXIT_MS, controlCenterViewTransitionStyles, controlCenterPanelMotionSx } from "./desktop/controlCenterMotion";
+import { CONTROL_CENTER_PANEL_EXIT_MS, controlCenterViewTransitionStyles } from "./desktop/controlCenterMotion";
 
 export type MachineChoice = MachineSummary;
 
@@ -79,9 +74,6 @@ export {
 } from "./settings/SettingsMachinesPanel";
 
 import {
-  DesktopAccountTabContent,
-  DesktopSettingsContent,
-  DesktopSettingsSectionTabs,
   initialMobileSettingsSection,
   type MobileSettingsSection,
 } from "./settings/DesktopSettingsPrimitives";
@@ -90,7 +82,6 @@ import {
   ProvidersContent,
 } from "./settings/SettingsMachinesPanel";
 import { MobileSettingsRoutesView } from "./settings/MobileSettingsRoutesView";
-import { SettingsDesktopShortcutBar } from "./settings/SettingsDesktopShortcutBar";
 
 export function isSettingsEditableTarget(target: EventTarget | null): target is HTMLElement {
     return target instanceof HTMLElement && !isInputVimNormal(target) &&
@@ -139,15 +130,19 @@ export function SettingsShell({
     // semantic tablist. Each entry remains independently addressable by key.
     const [tab, setTab] = useState<ControlCenterTab>(initialTab);
     const [renderedTab, setRenderedTab] = useState<ControlCenterTab>(initialTab);
-    const [section, setSection] = useState<SettingsProductFocus>(initialSection);
+
     const [tabPanelVisible, setTabPanelVisible] = useState(true);
     const [mobileSettingsSection, setMobileSettingsSection] = useState<MobileSettingsSection | null>(
         initialMobileSettingsSection(initialTab, initialSection),
     );
     const [fontOpen, setFontOpen] = useState(false);
-    // Vim and animated workbench tabs are desktop-only: both require a fine
-    // pointer/physical-keyboard surface rather than the touch sheet.
-    const desktop = useMediaQuery("(pointer: fine) and (hover: hover)");
+    // Respect SurfaceContext when mounted inside SurfaceProvider / SurfaceScope
+    // (DesktopApp / MobileApp / Storybook) so Desktop never falls back to the
+    // touch Settings sheet when the host reports a coarse/no pointer; fall back
+    // to the pointer/hover media query only when rendered without SurfaceContext.
+    const surface = useContext(SurfaceContext);
+    const pointerDesktop = useMediaQuery("(pointer: fine) and (hover: hover)");
+    const desktop = surface ? surface.kind === "desktop" : pointerDesktop;
     const settingsPanelRef = useRef<HTMLDivElement>(null);
     const settingsListRef = useRef<HTMLDivElement>(null);
     const settingsListScrollRef = useRef(0);
@@ -156,15 +151,6 @@ export function SettingsShell({
         const list = settingsPanelRef.current ?? settingsListRef.current;
         return list === null ? null : closestScrollableSettingsSurface(list);
     }, []);
-    const captureSettingsListScroll = useCallback((): void => {
-        const surface = settingsScrollSurface();
-        if (surface === null) return;
-        settingsListScrollRef.current = nextSavedSettingsScroll(
-            tab,
-            surface.scrollTop,
-            settingsListScrollRef.current,
-        );
-    }, [settingsScrollSurface, tab]);
     const applyDestinationScroll = useCallback((destination: ControlCenterTab): void => {
         const surface = settingsScrollSurface();
         if (surface === null) return;
@@ -173,58 +159,6 @@ export function SettingsShell({
             settingsListScrollRef.current,
         );
     }, [settingsScrollSurface]);
-    const changeTab = useCallback((next: ControlCenterTab): void => {
-        if (next === tab) return;
-        captureSettingsListScroll();
-        const reducedMotion = globalThis.matchMedia(
-            "(prefers-reduced-motion: reduce)",
-        ).matches;
-        const transitionDocument = globalThis.document as
-            ControlCenterViewTransitionDocument;
-        const startViewTransition = transitionDocument.startViewTransition;
-        if (desktop && !reducedMotion && startViewTransition !== undefined) {
-            viewTransitionRef.current?.skipTransition();
-            // The active indicator can move immediately. The browser captures
-            // the old panel before React mounts the next heavy tree, keeping
-            // useful content visible throughout that synchronous render.
-            flushSync(() => {
-                setTabPanelVisible(true);
-                setTab(next);
-            });
-            try {
-                const transition = startViewTransition.call(
-                    transitionDocument,
-                    () => {
-                        flushSync(() => {
-                            setRenderedTab(next);
-                        });
-                        applyDestinationScroll(next);
-                    },
-                );
-                viewTransitionRef.current = transition;
-                // `skipTransition()` intentionally rejects `ready` when a
-                // second tab wins the race. Consume every native lifecycle
-                // promise so rapid navigation remains console-clean.
-                void transition.ready.catch(() => undefined);
-                void transition.updateCallbackDone.catch(() => undefined);
-                void transition.finished
-                    .catch(() => undefined)
-                    .finally(() => {
-                        if (viewTransitionRef.current === transition) {
-                            viewTransitionRef.current = null;
-                        }
-                    });
-                return;
-            } catch {
-                // Fall through to the persistent-panel CSS transition when a
-                // browser advertises the API but cannot start this transition.
-            }
-        }
-        // Compatibility path: move the indicator immediately, then let the old
-        // content exit before the selected panel mounts.
-        setTabPanelVisible(false);
-        setTab(next);
-    }, [applyDestinationScroll, captureSettingsListScroll, desktop, tab]);
     useEffect(() => {
         if (!open) {
             viewTransitionRef.current?.skipTransition();
@@ -234,7 +168,6 @@ export function SettingsShell({
         const openingTab = desktop ? initialTab : "settings";
         setTab(openingTab);
         setRenderedTab(openingTab);
-        setSection(initialSection);
         setTabPanelVisible(true);
         setMobileSettingsSection(initialMobileSettingsSection(initialTab, initialSection));
         setFontOpen(false);
@@ -244,6 +177,11 @@ export function SettingsShell({
         const surface = settingsScrollSurface();
         if (mobileSettingsSection === null && next !== null && surface !== null) {
             settingsListScrollRef.current = surface.scrollTop;
+            settingsListScrollRef.current = nextSavedSettingsScroll(
+                tab,
+                settingsListScrollRef.current,
+                settingsListScrollRef.current,
+            );
         }
         setMobileSettingsSection(next);
     }, [mobileSettingsSection, settingsScrollSurface]);
@@ -401,168 +339,9 @@ export function SettingsShell({
             if (secondFrame !== 0) globalThis.cancelAnimationFrame(secondFrame);
         };
     }, [applyDestinationScroll, desktop, open, tab, tabPanelVisible]);
-    const [settingsGoPrefix, setSettingsGoPrefix] = useState(false);
-    const [settingsEditableFocus, setSettingsEditableFocus] = useState(false);
-    useEffect(() => {
-        if (!open || !desktop) return undefined;
-        let goPending = false;
-        let goTimer: number | null = null;
-        const setGoPending = (pending: boolean): void => {
-            goPending = pending;
-            setSettingsGoPrefix(pending);
-            if (goTimer !== null) globalThis.clearTimeout(goTimer);
-            goTimer = pending
-                ? globalThis.setTimeout(() => {
-                    goPending = false;
-                    setSettingsGoPrefix(false);
-                }, 1200)
-                : null;
-        };
-        const focusFirst = requestAnimationFrame(() => {
-            settingsPanelRef.current?.querySelector<HTMLElement>(
-                "[data-settings-choice]",
-            )?.focus();
-        });
-        const onKeyDown = (event: KeyboardEvent): void => {
-            if ((event.key !== "Escape" && event.defaultPrevented) || modalHandlerShouldSkip(event, settingsPanelRef.current, { allowEditable: true })) return;
-            const target = event.target;
-            if (isSettingsEditableTarget(target)) {
-                if (event.key === "Escape") {
-                    event.preventDefault();
-                    event.stopPropagation();
-                    target.blur();
-                    const returnTarget = target.closest<HTMLElement>(
-                        "[data-settings-row]",
-                    );
-                    requestAnimationFrame(() =>
-                        (returnTarget ?? settingsPanelRef.current)?.focus({ preventScroll: true }));
-                }
-                return;
-            }
-            const key = workspaceCommandKey(event).toLowerCase();
-            const panel = settingsPanelRef.current;
-            const scrollSurface = panel === null
-                ? null
-                : closestScrollableSettingsSurface(panel);
-            if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && ["d", "u", "f", "b"].includes(key)) {
-                if (!scrollSurface) return;
-                event.preventDefault();
-                event.stopPropagation();
-                setGoPending(false);
-                const direction = key === "d" || key === "f" ? 1 : -1;
-                const distance = scrollSurface.clientHeight * (key === "d" || key === "u" ? 0.5 : 0.92);
-                scrollSurface.scrollBy({ top: direction * distance, behavior: "auto" });
-                return;
-            }
-            if (event.metaKey || event.ctrlKey || event.altKey) {
-                setGoPending(false);
-                return;
-            }
-            if (event.repeat && key === "g") {
-                event.preventDefault();
-                event.stopPropagation();
-                return;
-            }
-            if (goPending) {
-                event.preventDefault();
-                event.stopPropagation();
-                const goTop = !event.shiftKey && key === "g";
-                setGoPending(false);
-                if (goTop) scrollSurface?.scrollTo({ top: 0, behavior: "auto" });
-                return;
-            }
-            if (event.shiftKey && key === "g") {
-                if (!scrollSurface) return;
-                event.preventDefault();
-                event.stopPropagation();
-                setGoPending(false);
-                scrollSurface.scrollTo({ top: scrollSurface.scrollHeight, behavior: "auto" });
-                return;
-            }
-            if (!event.shiftKey && key === "g") {
-                if (!scrollSurface) return;
-                event.preventDefault();
-                event.stopPropagation();
-                setGoPending(true);
-                return;
-            }
-            const directTab = !event.shiftKey
-                ? controlCenterTabForShortcut(key)
-                : null;
-            if (directTab) {
-                event.preventDefault();
-                event.stopPropagation();
-                setGoPending(false);
-                changeTab(directTab);
-                return;
-            }
-            if (!event.shiftKey && (key === "[" || key === "]")) {
-                event.preventDefault();
-                event.stopPropagation();
-                setGoPending(false);
-                changeTab(adjacentControlCenterTab(tab, key === "]" ? 1 : -1));
-                return;
-            }
-            if (!panel) return;
-            if (!desktop && tab !== "settings") return;
-            const rows = [...panel.querySelectorAll<HTMLElement>("[data-settings-row]")];
-            const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-            const activeRow = active?.closest<HTMLElement>("[data-settings-row]");
-            const focusChoice = (row: HTMLElement, preferred = 0): void => {
-                const choices = [...row.querySelectorAll<HTMLElement>("[data-settings-choice]")];
-                const selected = choices.findIndex((choice) => choice.getAttribute("aria-pressed") === "true");
-                choices[Math.max(0, Math.min(choices.length - 1, preferred < 0 ? selected : preferred))]?.focus();
-            };
-            const direct = panel.querySelector<HTMLElement>(`[data-settings-shortcut="${CSS.escape(key)}"]`);
-            if (direct && !["h", "j", "k", "l"].includes(key)) {
-                event.preventDefault();
-                focusChoice(direct, -1);
-                return;
-            }
-            if (!["h", "j", "k", "l"].includes(key)) return;
-            event.preventDefault();
-            if (desktop && !activeRow) {
-                const controls = [...panel.querySelectorAll<HTMLElement>(
-                    'button:not(:disabled), [href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]',
-                )].filter((control) => control.offsetParent !== null);
-                const controlIndex = active ? controls.indexOf(active) : -1;
-                const delta = key === "j" || key === "l" ? 1 : -1;
-                controls[Math.max(0, Math.min(controls.length - 1, controlIndex + delta))]?.focus();
-                return;
-            }
-            const rowIndex = activeRow ? rows.indexOf(activeRow) : -1;
-            if (key === "j" || key === "k") {
-                const next = rowIndex < 0
-                    ? (key === "j" ? rows[0] : rows.at(-1))
-                    : rows[Math.max(0, Math.min(rows.length - 1, rowIndex + (key === "j" ? 1 : -1)))];
-                if (next) focusChoice(next, -1);
-                return;
-            }
-            const row = activeRow ?? rows[0];
-            if (!row) return;
-            const choices = [...row.querySelectorAll<HTMLElement>("[data-settings-choice]")];
-            const choiceIndex = active ? choices.indexOf(active) : -1;
-            const next = choices[Math.max(0, Math.min(choices.length - 1, choiceIndex + (key === "l" ? 1 : -1)))];
-            next?.focus();
-        };
-        const onFocusIn = (event: FocusEvent): void => {
-            if (settingsPanelRef.current?.contains(event.target as Node) && isSettingsEditableTarget(event.target)) setGoPending(false);
-        };
-        const unsubVim = subscribeInputVimMode(() => setSettingsEditableFocus(Boolean(settingsPanelRef.current?.contains(document.activeElement)) && isSettingsEditableTarget(document.activeElement)));
-        globalThis.addEventListener("keydown", onKeyDown, true);
-        globalThis.addEventListener("focusin", onFocusIn, true);
-        return () => {
-            unsubVim();
-            cancelAnimationFrame(focusFirst);
-            if (goTimer !== null) globalThis.clearTimeout(goTimer);
-            globalThis.removeEventListener("keydown", onKeyDown, true);
-            globalThis.removeEventListener("focusin", onFocusIn, true);
-            setSettingsGoPrefix(false);
-            setSettingsEditableFocus(false);
-        };
-    }, [changeTab, desktop, open, tab]);
-    const settingsShortcutsAvailable = !settingsGoPrefix && !settingsEditableFocus;
     return (
+        <>
+        {desktop && <DesktopThemeShortcutHost />}
         <Sheet
             open={open}
             onClose={onClose}
@@ -572,6 +351,7 @@ export function SettingsShell({
             portal
             hideMobileTitle={!desktop}
             desktopMaxWidth={1440}
+            desktopFill={desktop}
             mobileDismiss={desktop ? "footer" : "none"}
             actions={!desktop
                 ? (
@@ -581,150 +361,10 @@ export function SettingsShell({
                 : undefined}
         >
             <GlobalStyles styles={controlCenterViewTransitionStyles} />
-            {/* The control center runs the modal grammar itself: digits and
-                [ ] for sections, J/K rows, H/L choices (FOCUS.md "Modals"). */}
-            {desktop && <Box component="span" hidden data-desktop-modal-keys="own" />}
-            {/* Touch is one mutually exclusive accordion list. Desktop keeps
-                native tabs so Machines / Info / Logs remain first-class. */}
-            {desktop && (
-            <Box
-                sx={{
-                    position: "sticky",
-                    top: -1,
-                    zIndex: 4,
-                    // On the sheet surface this band really does sit over the
-                    // scrolling panel, so it keeps a fill. Frosted rather than
-                    // opaque: an opaque `background.paper` printed a lighter
-                    // seam across the translucent Desktop modal material. Same
-                    // material as the shortcut bar closing the other end.
-                    bgcolor: (theme) => alpha(theme.palette.background.paper, 0.94),
-                    backdropFilter: "blur(16px)",
-                    pt: 0,
-                    pb: 0,
-                    borderRadius: 0,
-                    borderBottom: 0,
-                    borderColor: "divider",
-                }}
-            >
-            <Box
-                sx={{
-                    display: "flex",
-                    alignItems: "center",
-                    mt: 0.25,
-                    mb: 1,
-                    py: 0.5,
-                    width: "100%",
-                }}
-            >
-                <Box sx={{ flex: 1 }}>
-                    <Typography variant="h6" fontWeight={780}>Cowboy control center</Typography>
-                    <Typography variant="caption" color="text.secondary">Preferences, runtime information, and automation history</Typography>
-                </Box>
-                <Box
-                    sx={{
-                        flex: 1,
-                        display: "flex",
-                        justifyContent: "flex-end",
-                        visibility: useSheetSurface ? "hidden" : "visible",
-                        pointerEvents: useSheetSurface ? "none" : "auto",
-                    }}
-                >
-                    <Box sx={{ position: "relative", display: "inline-flex" }}>
-                        <IconButton aria-label="close settings" onClick={onClose} sx={{ width: 36, height: 36 }}>
-                            <CloseIcon fontSize="small" />
-                        </IconButton>
-                        <Kbd
-                            keys="Esc"
-                            floating
-                            availability={settingsShortcutsAvailable ? "available" : "inactive"}
-                        />
-                    </Box>
-                </Box>
-            </Box>
-            {desktop && (
-                <SegmentedTabs
-                    value={tab}
-                    onChange={changeTab}
-                    aria-label="Control center sections"
-                    sx={{ px: 1, py: 0.75, borderBottom: 1, borderColor: "divider", boxSizing: "border-box" }}
-                    options={CONTROL_CENTER_TABS.map(({ value, label, shortcut }) => ({
-                        value,
-                        id: `control-center-tab-${value}`,
-                        controls: `control-center-panel-${value}`,
-                        keyShortcuts: shortcut,
-                        ariaLabel: label,
-                        label: (
-                            <Stack component="span" direction="row" spacing={0.75} alignItems="center" justifyContent="center">
-                                <Box component="span" sx={{ overflow: "hidden", textOverflow: "ellipsis" }}>{label}</Box>
-                                <Kbd
-                                    keys={shortcut}
-                                    availability={settingsShortcutsAvailable ? "available" : "inactive"}
-                                />
-                            </Stack>
-                        ),
-                    }))}
-                />
-            )}
-            </Box>
-            )}
             {desktop ? (
-                <Box
-                    ref={settingsPanelRef}
-                    data-desktop-settings-workbench
-                    data-control-center-tab={tab}
-                    role="tabpanel"
-                    id={`control-center-panel-${tab}`}
-                    aria-labelledby={`control-center-tab-${tab}`}
-                    aria-busy={!tabPanelVisible}
-                    tabIndex={-1}
-                    onFocusCapture={(event): void => {
-                        setSettingsEditableFocus(isSettingsEditableTarget(event.target));
-                    }}
-                    onBlurCapture={(): void => {
-                        requestAnimationFrame(() => {
-                            const panel = settingsPanelRef.current;
-                            setSettingsEditableFocus(
-                                panel !== null && panel.contains(document.activeElement) &&
-                                isSettingsEditableTarget(document.activeElement),
-                            );
-                        });
-                    }}
-                    sx={{
-                        flex: 1,
-                        minHeight: 0,
-                        overflowY: "auto",
-                        pt: 1.5,
-                        pr: 0.75,
-                        pb: 2,
-                    }}
-                >
-                    <Box
-                        key={renderedTab}
-                        data-control-center-panel-content
-                        data-control-center-rendered-tab={renderedTab}
-                        sx={controlCenterPanelMotionSx(tabPanelVisible)}
-                    >
-                        {renderedTab === "settings" ? (
-                            <Stack spacing={2}>
-                                <DesktopSettingsSectionTabs
-                                    value={section}
-                                    onChange={setSection}
-                                />
-                                {section === "code"
-                                    ? <ReviewSettingsContent />
-                                    : (
-                                        <DesktopSettingsContent
-                                            themeMode={themeMode}
-                                            onSetThemeMode={onSetThemeMode}
-                                            shortcutsAvailable={settingsShortcutsAvailable}
-                                        />
-                                    )}
-                            </Stack>
-                        ) : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "account" ? <DesktopAccountTabContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel /> : renderedTab === "info" ? (
-                            <InfoContent desktop />
-                        ) : <UsageLogs />}
-                    </Box>
-                <ScrollEdges /></Box>
+                <DesktopSettingsCenter initialTab={initialTab} initialSection={initialSection}
+                    themeMode={themeMode} onSetThemeMode={onSetThemeMode}
+                    providerIntent={initialProviderIntent} onClose={onClose} />
             ) : !tabPanelVisible ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : renderedTab === "logs" ? <UsageLogs /> : (
             <MobileSettingsRoutesView
                 settingsListRef={settingsListRef}
@@ -741,14 +381,7 @@ export function SettingsShell({
                 initialProviderIntent={initialProviderIntent}
             />
             )}
-            {desktop && (
-                <SettingsDesktopShortcutBar
-                    tab={tab}
-                    settingsShortcutsAvailable={settingsShortcutsAvailable}
-                    settingsEditableFocus={settingsEditableFocus}
-                    settingsGoPrefix={settingsGoPrefix}
-                />
-            )}
         </Sheet>
+        </>
     );
 }

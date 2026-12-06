@@ -5,10 +5,14 @@ import type { Envelope } from "../protocol";
 import { releaseFollowedHistory } from "../store";
 import {
   columnReverseDistanceFromLatest,
+  compensatedPrependScrollTop,
+  detectUncompensatedPrependJump,
+  isTimelineHistoryPrepend,
   createFreezeAnchor,
   scrollTranscriptToOldest,
   type FreezeAnchor,
 } from "../transcriptScrollAnchor";
+import { transcriptScrollTracker, type ScrollGeometry, type TranscriptScrollContext } from "../transcriptScrollTelemetry";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./TranscriptTailIndicators";
 
 export interface TranscriptSharedRefsInput {
@@ -46,6 +50,10 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
   const [followingLive, setFollowingLive] = useState(true);
   const [transcriptOverflowing, setTranscriptOverflowing] = useState(false);
   const freezeRef = useRef<FreezeAnchor>(createFreezeAnchor());
+  const prependJumpGuardRef = useRef<{
+    addedHeight: number; preScrollTop: number; preClientHeight: number; expiresAt: number;
+  } | null>(null);
+  const lastLayoutGeometryRef = useRef<ScrollGeometry | null>(null);
   const nativeScrollActiveRef = useRef(false);
   const viewportRestoreActiveRef = useRef(false);
   const [maskingViewportRestore, setMaskingViewportRestore] = useState(false);
@@ -84,6 +92,8 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
     transcriptOverflowing,
     setTranscriptOverflowing,
     freezeRef,
+    prependJumpGuardRef,
+    lastLayoutGeometryRef,
     nativeScrollActiveRef,
     viewportRestoreActiveRef,
     maskingViewportRestore,
@@ -159,6 +169,7 @@ function useTranscriptPagingAndRenderRefs() {
 /** A recycled spacer only estimates the oldest offset. Defer the jump
  * until the layout effect sees the committed, fully expanded history. */
 export function requestTranscriptOldest(refs: TranscriptSharedRefs, behavior: ScrollBehavior): void {
+  refs.prependJumpGuardRef.current = null;
   refs.expandRecycledRowsRef.current(true);
   const el = refs.parentRef.current;
   if (!el) return;
@@ -204,3 +215,51 @@ export function useTranscriptSharedRefs(input: TranscriptSharedRefsInput) {
 }
 
 export type TranscriptSharedRefs = ReturnType<typeof useTranscriptSharedRefs>;
+
+export type PrependJumpRefs = Pick<TranscriptSharedRefs,
+  "parentRef" | "stick" | "viewportRestoreActiveRef" | "freezeRef" |
+  "prependJumpGuardRef" | "lastLayoutGeometryRef">;
+
+export function recoverPrependJump(
+  el: HTMLElement, refs: PrependJumpRefs, geom: ScrollGeometry,
+  addedHeight: number, ctx: TranscriptScrollContext, phase: "layout" | "scroll",
+): void {
+  refs.prependJumpGuardRef.current = null;
+  refs.freezeRef.current.self = true;
+  el.scrollTop = compensatedPrependScrollTop({
+    currentScrollTop: geom.scrollTop, addedHeight,
+    scrollHeight: geom.scrollHeight, clientHeight: geom.clientHeight,
+    awayDirection: geom.scrollTop > 0.5 ? 1 : -1,
+  });
+  transcriptScrollTracker(el).onPrependJumpRecovered(phase, geom.scrollTop, el.scrollTop, addedHeight, ctx);
+}
+
+export function checkLayoutPrepend(
+  refs: PrependJumpRefs, previous: readonly Envelope[], next: readonly Envelope[],
+  ctx: TranscriptScrollContext,
+): void {
+  const el = refs.parentRef.current;
+  if (!el) return;
+  const prev = refs.lastLayoutGeometryRef.current;
+  const geom = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+  if (refs.stick.current || refs.viewportRestoreActiveRef.current) {
+    refs.prependJumpGuardRef.current = null;
+  } else if (prev && isTimelineHistoryPrepend(previous, next)) {
+    const addedHeight = geom.scrollHeight - prev.scrollHeight;
+    if (addedHeight >= 160) {
+      if (detectUncompensatedPrependJump({
+        stepDelta: geom.scrollTop - prev.scrollTop, addedHeight,
+        clientHeightDelta: geom.clientHeight - prev.clientHeight,
+        awayDirection: geom.scrollTop > 0.5 ? 1 : -1,
+      })) {
+        recoverPrependJump(el, refs, geom, addedHeight, ctx, "layout");
+      } else {
+        refs.prependJumpGuardRef.current = {
+          addedHeight, preScrollTop: prev.scrollTop, preClientHeight: prev.clientHeight,
+          expiresAt: performance.now() + 500,
+        };
+      }
+    }
+  }
+  refs.lastLayoutGeometryRef.current = { ...geom, scrollTop: el.scrollTop };
+}

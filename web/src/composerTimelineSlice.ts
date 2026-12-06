@@ -71,6 +71,8 @@ function samePlan(a: CurrentPlan | null, b: CurrentPlan | null): boolean {
   if (a === b) return true;
   if (!a || !b) return false;
   return a.key === b.key &&
+    a.seq === b.seq &&
+    a.supersededTurnEnded === b.supersededTurnEnded &&
     a.supersededByUserTurn === b.supersededByUserTurn &&
     sameArray(a.entries, b.entries, samePlanEntry);
 }
@@ -131,4 +133,15 @@ function latestContextClearedSeq(timeline: readonly Envelope[]): number {
     ) return event.seq;
   }
   return 0;
+}
+
+export function shouldShowPlanDock({ plan, dismissedPlanKey, initialFloorSeq }: {
+  plan: CurrentPlan | null;
+  dismissedPlanKey: string | null;
+  initialFloorSeq: number | null;
+}): boolean {
+  return plan !== null && plan.key !== dismissedPlanKey &&
+    !plan.supersededTurnEnded &&
+    !(plan.supersededByUserTurn && plan.entries.every((entry) => entry.status === "completed")) &&
+    (initialFloorSeq === null || plan.seq >= initialFloorSeq);
 }

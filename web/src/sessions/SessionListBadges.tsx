@@ -1,6 +1,6 @@
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { Circle, Schedule } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Button,
   Chip,
@@ -134,7 +134,7 @@ export function SessionProjectionBadge({
         height: "1.65em",
         minWidth: "4.2em",
         flexShrink: 0,
-        bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
+        bgcolor: cssTint(tokenVar("accent.solid"), 0.1),
         color: "primary.main",
         fontSize: "0.6875rem",
         fontWeight: 700,
@@ -192,7 +192,7 @@ export function MovePickLabel({
         letterSpacing: "0.04em",
         textTransform: "uppercase",
         boxShadow: (theme) =>
-          `0 0 0 3px ${alpha(theme.palette.primary.main, 0.3)}, 0 2px 8px ${alpha(theme.palette.common.black, 0.35)}`,
+          `0 0 0 3px ${cssTint(tokenVar("accent.solid"), 0.3)}, 0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.35)}`,
       }}
     >
       {done > 0 && (
@@ -238,7 +238,7 @@ export function SessionsSpotlight({
         pointerEvents: "none",
         zIndex: (theme) => theme.zIndex.modal - 1,
         boxShadow: (theme) =>
-          `0 0 0 200vmax ${alpha(theme.palette.common.black, theme.palette.mode === "dark" ? 0.6 : 0.5)}`,
+          `0 0 0 200vmax ${cssTint(shadeVar(theme.palette.mode), theme.palette.mode === "dark" ? 0.6 : 0.5)}`,
         animation: "cowboyMovePickIn 140ms ease-out",
         "@keyframes cowboyMovePickIn": { from: { opacity: 0 }, to: { opacity: 1 } },
         "@media (prefers-reduced-motion: reduce)": { animation: "none" },

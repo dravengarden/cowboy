@@ -1,5 +1,7 @@
-import { Close, DeleteOutline, EditOutlined, RateReviewOutlined, SendOutlined, UndoOutlined } from "@mui/icons-material";
-import { alpha, Box, Button, Chip, IconButton, InputBase, Popover, Stack, Typography } from "@mui/material";
+import { ChromeAction, CloseAction, KeyClaim, KeyScope } from "../../ui";
+import { cssTint, tokenVar } from "../../ui/themes/variables";
+import { DeleteOutline, EditOutlined, RateReviewOutlined, SendOutlined, UndoOutlined } from "@mui/icons-material";
+import { Box, Button, Chip, IconButton, InputBase, Popover, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { ENTER_LABEL, hasSendMod, MOD_LABEL } from "../../platform";
 import type { CodeDiffScope } from "../../review/codeApi";
@@ -50,13 +52,14 @@ export function reviewNoteKeyAction(
     "key" | "code" | "keyCode" | "isComposing" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "target"
   >,
   opts?: { composing?: boolean },
-): "save" | "cancel" | "ime-escape" | "ignore" {
+): "save" | "cancel" | "revert" | "ime-escape" | "ignore" {
   const intent = desktopKeyIntent(event, opts);
   if (intent.owner === "ime") {
     return event.key === "Escape" ? "ime-escape" : "ignore";
   }
-  if (intent.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey) return "cancel";
-  if (intent.key === "Enter" && hasSendMod(event)) return "save";
+  if (event.altKey && (event.metaKey || event.ctrlKey) && !(event.metaKey && event.ctrlKey) && !event.shiftKey && event.code === "KeyZ") return "revert";
+  if (intent.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) return "cancel";
+  if (intent.key === "Enter" && !event.altKey && hasSendMod(event)) return "save";
   return "ignore";
 }
 
@@ -73,6 +76,7 @@ export function ReviewInlineCommentBar({
   onSaved: () => void;
   onCancel: () => void;
 }): React.JSX.Element {
+  const [focused, setFocused] = useState(false);
   const [body, setBody] = useState(initialBody);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const targetKey = commentTargetIdentity(target);
@@ -115,13 +119,14 @@ export function ReviewInlineCommentBar({
   };
 
   return (
+    <KeyClaim keys={["Esc", "⌘↵", "⌥⌘Z"]} active={focused}>
     <Box
       data-review-comment-composer
       data-review-comment-owner={target.ownerSessionId}
       sx={(theme) => ({
         borderTop: 1,
         borderColor: "divider",
-        bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.08 : 0.04),
+        bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.08 : 0.04),
         px: 1.5,
         py: 1,
         flexShrink: 0,
@@ -132,21 +137,17 @@ export function ReviewInlineCommentBar({
         <Typography variant="caption" noWrap sx={{ fontWeight: 650, fontFamily: "monospace", flex: 1 }}>
           {location}
         </Typography>
-        <Chip
-          size="small"
-          clickable
-          icon={<UndoOutlined sx={{ fontSize: "0.85rem !important" }} />}
-          label="Ask to revert"
-          data-review-comment-revert-chip
-          onClick={(): void => save("Please revert this change.")}
-          sx={{ height: desktopSize(22), fontSize: "0.7rem" }}
-        />
-        <IconButton size="small" aria-label="Cancel review note" onClick={onCancel} sx={{ p: 0.25 }}>
-          <Close sx={{ fontSize: "0.9rem" }} />
-        </IconButton>
+        <KeyScope focused={focused}>
+          <Box data-review-comment-revert-chip>
+            <ChromeAction label="Ask to revert" icon={<UndoOutlined fontSize="inherit" />} shortcut="⌥⌘Z" onClick={() => save("Please revert this change.")} />
+          </Box>
+          <CloseAction subject="review note" onClick={onCancel} />
+        </KeyScope>
       </Stack>
       <InputBase
         inputRef={inputRef}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         multiline
         minRows={2}
         maxRows={5}
@@ -166,6 +167,10 @@ export function ReviewInlineCommentBar({
             e.preventDefault();
             e.stopPropagation();
             onCancel();
+          } else if (action === "revert") {
+            e.preventDefault();
+            e.stopPropagation();
+            save("Please revert this change.");
           } else if (action === "save") {
             e.preventDefault();
             e.stopPropagation();
@@ -203,6 +208,7 @@ export function ReviewInlineCommentBar({
         </Button>
       </Stack>
     </Box>
+    </KeyClaim>
   );
 }
 
@@ -223,10 +229,10 @@ function ReviewNotePopoverRow({
   return (
     <Box
       data-review-tray-note={item.id}
-      sx={(theme) => ({
+      sx={(_theme) => ({
         p: 0.75,
         borderRadius: "6px",
-        bgcolor: alpha(theme.palette.action.hover, 0.7),
+        bgcolor: cssTint(tokenVar("text.primary"), 0.7),
         display: "flex",
         alignItems: "flex-start",
         gap: 0.5,

@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { Search } from "@mui/icons-material";
-import { alpha, Box, Divider, InputBase, Stack, Typography } from "@mui/material";
+import { Box, Divider, InputBase, Stack, Typography } from "@mui/material";
 import type React from "react";
 import { desktopSize } from "../../surface/desktopSize";
 import { DESKTOP_INSET_RADIUS } from "../DesktopEmbeddedControl";
@@ -40,13 +41,13 @@ export function ShortcutSection({
     <Box
       sx={{
         border: 1,
-        borderColor: (theme) => alpha(
-          active ? theme.palette.primary.main : theme.palette.divider,
+        borderColor: cssTint(
+          active ? tokenVar("accent.solid") : tokenVar("text.primary"),
           active ? 0.34 : 0.72,
         ),
         borderRadius: 2,
-        bgcolor: (theme) => alpha(
-          active ? theme.palette.primary.main : theme.palette.background.default,
+        bgcolor: cssTint(
+          active ? tokenVar("accent.solid") : tokenVar("surface.canvas"),
           active ? 0.055 : 0.28,
         ),
         overflow: "hidden",
@@ -110,9 +111,9 @@ export function ShortcutsFilterBar({
           alignItems: "center",
           gap: 1,
           border: 1,
-          borderColor: (theme) => alpha(theme.palette.divider, 0.9),
+          borderColor: cssTint(tokenVar("text.primary"), 0.9),
           borderRadius: `${DESKTOP_INSET_RADIUS}px`,
-          bgcolor: (theme) => alpha(theme.palette.background.paper, 0.52),
+          bgcolor: cssTint(tokenVar("surface.panel"), 0.52),
           "&:focus-within": {
             borderColor: "primary.main",
             bgcolor: "background.paper",

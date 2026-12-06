@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ChatBubbleOutline, CleaningServices, Terminal, Tune } from "@mui/icons-material";
 import {
   Box,
@@ -8,7 +9,7 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { useEffect, useState } from "react";
 import { SessionContinuedFrom } from "../SessionContextCue";
 import { SessionStartSettings } from "../SessionStartSettings";
@@ -197,8 +198,8 @@ export function TranscriptLoadingFill({
           justifyContent: "space-evenly",
           gap: { xs: 1.15, sm: 1.6 },
           opacity: paused ? 0.48 : 0.78,
-          maskImage: "linear-gradient(to bottom, black 0%, black 82%, transparent 100%)",
-          WebkitMaskImage: "linear-gradient(to bottom, black 0%, black 82%, transparent 100%)",
+          maskImage: "linear-gradient(to bottom, var(--cb-text-primary) 0%, var(--cb-text-primary) 82%, transparent 100%)",
+          WebkitMaskImage: "linear-gradient(to bottom, var(--cb-text-primary) 0%, var(--cb-text-primary) 82%, transparent 100%)",
         }}
       >
         {CONVERSATION_SKELETON_TURNS.map(({ mine, lines }, turn) => (
@@ -216,7 +217,7 @@ export function TranscriptLoadingFill({
                 maxWidth: mine ? 360 : "none",
                 p: mine ? 1.2 : 0,
               },
-              bgcolor: mine ? (theme) => alpha(theme.palette.primary.main, 0.05) : "transparent",
+              bgcolor: mine ? (_theme) => cssTint(tokenVar("accent.solid"), 0.05) : "transparent",
             }}
           >
             {lines.map((width) => (
@@ -228,7 +229,7 @@ export function TranscriptLoadingFill({
                 height={mine ? 14 : 11}
                 sx={{
                   borderRadius: 99,
-                  bgcolor: (theme) => alpha(theme.palette.text.secondary, mine ? 0.08 : 0.12),
+                  bgcolor: cssTint(tokenVar("text.secondary"), mine ? 0.08 : 0.12),
                 }}
               />
             ))}
@@ -294,8 +295,8 @@ export function ScrollbackLoadingSkeleton({
             height: "100%",
             justifyContent: "flex-end",
             py: 0.75,
-            maskImage: "linear-gradient(to bottom, transparent 0%, black 24%, black 100%)",
-            WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, black 24%, black 100%)",
+            maskImage: "linear-gradient(to bottom, transparent 0%, var(--cb-text-primary) 24%, var(--cb-text-primary) 100%)",
+            WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, var(--cb-text-primary) 24%, var(--cb-text-primary) 100%)",
           }}
         >
           {rows.map((title, index) => (
@@ -675,7 +676,7 @@ export function ConversationEmptyView({
         borderRadius: 3,
         transition: "background-color 180ms ease",
         "&:focus-visible": {
-          bgcolor: (theme) => alpha(theme.palette.primary.main, 0.045),
+          bgcolor: cssTint(tokenVar("accent.solid"), 0.045),
         },
       }}
     >

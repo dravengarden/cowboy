@@ -99,7 +99,7 @@ function Root(): React.JSX.Element {
     ? <DesktopApp themeMode={mode} onSetThemeMode={setMode} />
     : <MobileApp themeMode={mode} onSetThemeMode={setMode} />;
   return (
-    <ThemeProvider theme={theme}>
+    <ThemeProvider theme={theme} storageManager={null}>
       {/* `enableColorScheme` writes `:root { color-scheme: light|dark }` from the
           ACTIVE theme's `palette.mode`. Without it the iOS keyboard (and UA form
           controls / scrollbars) followed the DEVICE system appearance, so a

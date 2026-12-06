@@ -1,12 +1,16 @@
-import { alpha, Box, InputBase, Tab, Tabs, Tooltip } from "@mui/material";
+import { ReviewFocusFrame } from "./v4/ReviewFocusFrame";
+import { KeyClaim } from "../../ui";
+import { imeOwnsKey, isBrowserChord, isBareKey } from "../commands/desktopKeyOwnership";
+import { cssTint, tokenVar } from "../../ui/themes/variables";
+import { Box, InputBase, Tab, Tabs, Tooltip } from "@mui/material";
 import { useDesktopLeaderOptional } from "../commands/leaderContext";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { desktopSize } from "../../surface/desktopSize";
 import { LeaderKeycap } from "../commands/DesktopKeycap";
 import type { GitReviewEntry } from "../../review/gitReviewModel";
 import { ReviewChangesList } from "./ReviewChangesList";
 import { ReviewFilesList } from "./ReviewFilesList";
-import { ReviewContextMenu } from "./ReviewContextMenu";
+import { ReviewContextMenu } from "./v4/ReviewContextMenu";
 import { ReviewHistoryList } from "./ReviewHistoryList";
 import { ReviewWorktreesList } from "./ReviewWorktreesList";
 import type { DesktopReviewContext } from "./useDesktopReviewContext";
@@ -89,7 +93,7 @@ function NavigatorTabs({ tab, onTab }: { tab: ReviewNavigatorTab; onTab: (tab: R
             "&.Mui-selected": {
               color: "text.primary",
               fontWeight: 650,
-              bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.18 : 0.11),
+              bgcolor: (theme) => cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.18 : 0.11),
             },
             "& .MuiTab-icon": { m: 0 },
           }}
@@ -156,6 +160,7 @@ export function DesktopReviewNavigator({
   onOpenSource: (path: string) => void;
   dataRevision: number;
 }): React.JSX.Element {
+  const [filterFocused, setFilterFocused] = useState(false);
   const field = useRef<HTMLInputElement>(null);
   const region = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -175,10 +180,13 @@ export function DesktopReviewNavigator({
       tabIndex={-1}
       sx={{ display: "flex", flexDirection: "column", minHeight: 0, height: "100%", overflow: "hidden", outline: "none" }}
     >
+      <ReviewFocusFrame region={REVIEW_NAVIGATOR_REGION}>
       <ReviewContextMenu context={context} openRequest={contextRequest} onChoose={onReviewContext} />
       <NavigatorTabs tab={tab} onTab={onTab} />
-      {(tab === "changes" || tab === "files") && <InputBase
+      {(tab === "changes" || tab === "files") && <KeyClaim keys={["Esc"]} active={filterFocused}><InputBase
         inputRef={field}
+        onFocus={() => setFilterFocused(true)}
+        onBlur={() => setFilterFocused(false)}
         value={filter}
         onChange={(event) => onFilter(event.target.value)}
         placeholder={tab === "files" ? "Find a file  /" : "Filter changes  /"}
@@ -188,7 +196,7 @@ export function DesktopReviewNavigator({
           "data-review-filter": tab,
         }}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (imeOwnsKey(event.nativeEvent) || isBrowserChord(event.nativeEvent) || !isBareKey(event.nativeEvent) || event.shiftKey) return;
           if (event.key === "Escape" || event.key === "ArrowDown" || event.key === "Enter") {
             event.preventDefault();
             event.stopPropagation();
@@ -197,7 +205,7 @@ export function DesktopReviewNavigator({
           }
         }}
         sx={{ mx: 1, my: 0.5, px: 1, fontSize: "0.78rem", borderRadius: 1, bgcolor: "action.hover", flexShrink: 0 }}
-      />}
+      /></KeyClaim>}
       {tab === "history" && context.target && (
         <ReviewHistoryList
           sessionId={sessionId}
@@ -240,6 +248,7 @@ export function DesktopReviewNavigator({
             onOpen={onOpenSource}
           />
         )}
+      </ReviewFocusFrame>
     </Box>
   );
 }

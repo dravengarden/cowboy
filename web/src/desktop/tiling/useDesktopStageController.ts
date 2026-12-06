@@ -1,0 +1,297 @@
+import { useCallback, useMemo, useRef, useState, useSyncExternalStore, useEffect } from "react";
+import type { DraftMetadata } from "../../documents/model";
+import type { DraftFlush } from "../../documents/DraftEditor";
+import type { SessionMeta } from "../../protocol";
+import { peekSession } from "../../store";
+import {
+  closePaneTab,
+  closeStagePane,
+  createTilingStore,
+  focusStagePane,
+  resizeStage,
+  setStageChrome,
+  setTilingPreset,
+  swapStagePanes,
+  togglePaneZoom,
+  toggleStageZen,
+  visiblePaneSlots,
+  type PaneSlotId,
+  type TilingPreset,
+  type WorkPaneTab,
+} from "../stage/tilingStore";
+import type { SidebarView } from "../sidebar/sidebarViews";
+import { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { useStageNavigation } from "./useStageNavigation";
+import {
+  activeTab,
+  initializeStage,
+  observedSessionIds,
+  sessionAvailable,
+  showWorkTab,
+  visibleSessionPanes,
+  uniqueVisibleSurfaces,
+  writableSession,
+} from "./stageModel";
+import { usePromptBinding } from "./usePromptBinding";
+import { useStageGeometry } from "./useStageGeometry";
+import { stageResizePatch, type StageSplit } from "./stageGeometry";
+
+export interface DesktopStageOptions {
+  root: SessionMeta | null;
+  rootKey: string | null;
+  sessions: readonly SessionMeta[];
+  drafts: readonly DraftMetadata[];
+  pick: (id: string) => void;
+  selectWorkspaceItem: (id: string) => void;
+  draftBeforeLeave: React.MutableRefObject<DraftFlush>;
+  onReload: (session: SessionMeta) => void;
+}
+
+function useLayoutStore(rootKey: string | null) {
+  const stores = useRef(new Map<string, ReturnType<typeof createTilingStore>>());
+  const getLayout = useCallback((key: string) => {
+    let store = stores.current.get(key);
+    if (!store) {
+      store = createTilingStore(key);
+      store.update((state) =>
+        uniqueVisibleSurfaces(
+          initializeStage(state, key.startsWith("draft:") || key === "__empty__" ? null : key),
+        ),
+      );
+      stores.current.set(key, store);
+      // These are local UI snapshots, not worker or document leases.
+      if (stores.current.size > 50) stores.current.delete(stores.current.keys().next().value!);
+    }
+    return store;
+  }, []);
+  const tiling = getLayout(rootKey ?? "__empty__");
+  const state = useSyncExternalStore(tiling.subscribe, tiling.get, tiling.get);
+  return { getLayout, tiling, state };
+}
+
+function useObservedStageSessions(
+  ids: readonly string[],
+  sessions: ReadonlyMap<string, SessionMeta>,
+) {
+  const leases = useRef(new Map<string, () => void>());
+  useEffect(() => {
+    const next = new Set(ids.filter((id) => sessionAvailable(sessions.get(id))));
+    for (const [id, release] of leases.current) {
+      if (next.has(id)) continue;
+      release();
+      leases.current.delete(id);
+    }
+    for (const id of next) {
+      if (!leases.current.has(id)) leases.current.set(id, peekSession(id));
+    }
+  }, [ids, sessions]);
+  useEffect(
+    () => () => {
+      for (const release of leases.current.values()) release();
+      leases.current.clear();
+    },
+    [],
+  );
+}
+
+export function useDesktopStageController(options: DesktopStageOptions) {
+  const { root, rootKey, drafts } = options;
+  const sessions = useMemo(
+    () => new Map(options.sessions.map((session) => [session.id, session])),
+    [options.sessions],
+  );
+  const { tiling, state, getLayout } = useLayoutStore(rootKey);
+  const prompt = usePromptBinding(rootKey ?? "__empty__", state, sessions);
+  const nav = useStageNavigation({
+    ...options,
+    sessions,
+    tiling,
+    state,
+    getLayout,
+    snapshotPrompt: prompt.snapshot,
+  });
+  const standalone = rootKey?.startsWith("draft:") ?? false;
+  const readOnly = !!root?.system || (!!root && !writableSession(root) && !prompt.bound);
+  const hasPrompt = !!root && !standalone && !readOnly;
+  const geometry = useStageGeometry(state, hasPrompt);
+  const visiblePanes = useMemo(() => (root ? visiblePaneSlots(state) : []), [root, state]);
+  const visibleAttentionPanes = useMemo(
+    () => (root ? visibleSessionPanes(state, sessions) : []),
+    [root, state, sessions],
+  );
+  useObservedStageSessions(
+    useMemo(
+      () =>
+        root
+          ? observedSessionIds(state, prompt.bound?.sessionId).filter((id) => id !== root.id)
+          : [],
+      [root, state, prompt.bound?.sessionId],
+    ),
+    sessions,
+  );
+  const workspace = useDesktopWorkspace();
+  const [navigatorView, setNavigatorView] = useState<SidebarView>("workspace");
+  const [menu, setMenu] = useState<"layout" | "target" | null>(null);
+  const [newTabPane, setNewTabPane] = useState<PaneSlotId | null>(null);
+  const [agentsPane, setAgentsPane] = useState<PaneSlotId | null>(null);
+
+  function showTab(paneId: PaneSlotId, tab: WorkPaneTab) {
+    nav.manualUpdate((current) => showWorkTab(current, paneId, tab));
+    nav.focusSlot(tiling.get().focusedPaneId);
+  }
+  function setLayout(preset: TilingPreset) {
+    nav.manualUpdate((current) => uniqueVisibleSurfaces(setTilingPreset(current, preset)));
+    setMenu(null);
+  }
+  function toggleSidebar() {
+    nav.cancelPending();
+    const current = tiling.get();
+    if (current.zenRestore || current.zoomedPaneId !== null) {
+      tiling.update((value) => {
+        const restored = value.zenRestore ? toggleStageZen(value) : value;
+        return setStageChrome({ ...restored, zoomedPaneId: null }, "sidebar", true);
+      });
+      geometry.forceSidebarOpen();
+    } else if (geometry.sidebarAutoFolded || !current.chrome.sidebar) {
+      geometry.forceSidebarOpen();
+      tiling.update((value) => setStageChrome(value, "sidebar", true));
+    } else {
+      geometry.clearForcedSidebar();
+      tiling.update((value) => setStageChrome(value, "sidebar", false));
+    }
+  }
+  function revealSidebar(view?: SidebarView) {
+    if (view) setNavigatorView(view);
+    if (geometry.sidebarCollapsed || geometry.fullStage) toggleSidebar();
+    requestAnimationFrame(() => workspace.focusPane("sessions"));
+  }
+  function revealPrompt() {
+    if (standalone) return;
+    const current = tiling.get();
+    if (geometry.promptW === 0)
+      tiling.update((value) => {
+        const restored = value.zenRestore ? toggleStageZen(value) : value;
+        return setStageChrome({ ...restored, zoomedPaneId: null }, "prompt", true);
+      });
+    if (!current.chrome.prompt) tiling.update((value) => setStageChrome(value, "prompt", true));
+  }
+
+  return {
+    root,
+    rootKey,
+    sessions,
+    drafts,
+    standalone,
+    readOnly,
+    hasPrompt,
+    tiling,
+    state,
+    prompt,
+    geometry,
+    visiblePanes,
+    visibleAttentionPanes,
+    nav,
+    navigatorView,
+    setNavigatorView,
+    revealSidebar,
+    toggleSidebar,
+    revealPrompt,
+    menu,
+    setMenu,
+    newTabPane,
+    setNewTabPane,
+    agentsPane,
+    setAgentsPane,
+    showTab,
+    setLayout,
+    ...stagePaneActions({
+      tiling,
+      state,
+      nav,
+      geometry,
+      visiblePanes,
+      sessions,
+      onReload: options.onReload,
+    }),
+  };
+}
+
+function stagePaneActions({
+  tiling,
+  state,
+  nav,
+  geometry,
+  visiblePanes,
+  sessions,
+  onReload,
+}: {
+  tiling: ReturnType<typeof createTilingStore>;
+  state: import("../stage/tilingStore").TilingState;
+  nav: ReturnType<typeof useStageNavigation>;
+  geometry: ReturnType<typeof useStageGeometry>;
+  visiblePanes: readonly import("../stage/tilingStore").PaneSlot[];
+  sessions: ReadonlyMap<string, SessionMeta>;
+  onReload: DesktopStageOptions["onReload"];
+}) {
+  return {
+    reloadPane: (id = state.focusedPaneId) => {
+      const sid = activeTab(tiling.get(), id)?.surface.sessionId;
+      const session = sid ? sessions.get(sid) : undefined;
+      if (sessionAvailable(session) && !session.system) onReload(session);
+    },
+    focusedTab: activeTab(state),
+    focusPane: nav.focusPane,
+    toggleZoom: (id = state.focusedPaneId) => {
+      nav.manualUpdate((value) => uniqueVisibleSurfaces(togglePaneZoom(focusStagePane(value, id))));
+      nav.focusSlot(tiling.get().focusedPaneId);
+    },
+    toggleZen: () => nav.manualUpdate(toggleStageZen),
+    swapPane: (id = state.focusedPaneId) => {
+      const other = id === 1 ? visiblePanes.find((pane) => pane.id !== id)?.id : 1;
+      if (other)
+        nav.manualUpdate((value) => focusStagePane(swapStagePanes(value, id, other), other));
+    },
+    closePane: (id = state.focusedPaneId) => {
+      nav.manualUpdate((value) => closeStagePane(value, id));
+      nav.focusSlot(tiling.get().focusedPaneId);
+    },
+    closeTab: (pane: PaneSlotId, id: string) => {
+      nav.manualUpdate((value) => closePaneTab(value, pane, id));
+    },
+    togglePrompt: () =>
+      tiling.update((value) => setStageChrome(value, "prompt", !value.chrome.prompt)),
+    expandChrome: () => {
+      geometry.forceSidebarOpen();
+      tiling.update((value) => ({
+        ...value,
+        zenRestore: null,
+        zoomedPaneId: null,
+        chrome: {
+          sidebar: true,
+          prompt: true,
+          topTabs: true,
+          statusLine: true,
+        },
+      }));
+    },
+    resize: (split: StageSplit, delta: number, extent: number) =>
+      tiling.update((value) =>
+        resizeStage(value, stageResizePatch(value, split, delta, extent, geometry.scale)),
+      ),
+    resetSplit: (split: StageSplit) =>
+      tiling.update((value) =>
+        resizeStage(
+          value,
+          split === "sidebar"
+            ? { sidebarWidth: 272 }
+            : split === "prompt"
+              ? { promptWidth: 400 }
+              : split === "columns"
+                ? { columnRatio: 0.5 }
+                : { rowRatio: 0.5 },
+        ),
+      ),
+  };
+}
+
+export type DesktopStageController = ReturnType<typeof useDesktopStageController>;

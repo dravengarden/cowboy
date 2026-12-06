@@ -107,3 +107,21 @@ test("unexpected_jump ignores scrollTop shifts explained by clientHeight resize 
   now += 50;
   tracker.onScrollSample({ scrollTop: -3473, scrollHeight: 17806, clientHeight: 344 }, idle, ctx);
 });
+
+test("native scroll teleports and recovered prepend jumps emit diagnostics", () => {
+  const emitted: { code: string; fields: unknown }[] = [];
+  const tracker = new TranscriptScrollTracker(() => 1000, (_domain, code, _message, fields) => {
+    emitted.push({ code, fields });
+  });
+  const ctx = { sessionId: "s", mode: "history" as const, working: false, windowLive: false, itemsCount: 20 };
+  const state = { following: false, nativeScrollActive: true, viewportRestoreActive: false,
+    selfCorrection: false, hadReaderIntent: true };
+  tracker.onScrollSample({ scrollTop: -200, scrollHeight: 3000, clientHeight: 600 }, state, ctx);
+  tracker.onScrollSample({ scrollTop: -350, scrollHeight: 3000, clientHeight: 600 }, state, ctx);
+  assertEquals(emitted.length, 0);
+  tracker.onScrollSample({ scrollTop: -1050, scrollHeight: 3700, clientHeight: 600 }, state, ctx);
+  assertEquals(emitted[0]?.code, "transcript.scroll.anomaly.unexpected_jump");
+  assertEquals((emitted[0]?.fields as { native_scroll_active: boolean } | undefined)?.native_scroll_active, true);
+  tracker.onPrependJumpRecovered("scroll", -1050, -350, 700, ctx);
+  assertEquals(emitted[1]?.code, "transcript.scroll.anomaly.prepend_jump_recovered");
+});

@@ -1,7 +1,6 @@
-import { ConnectionBanner, NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
 import { Box, Stack } from "@mui/material";
 import type React from "react";
-import { Suspense } from "react";
+import { lazy, Suspense } from "react";
 import { flushSync } from "react-dom";
 import { AppDialogsHost } from "./app/AppDialogsHost";
 import { AppMainPaneBody, AppMobileChromeBackdrop } from "./app/AppMainPaneBody";
@@ -12,19 +11,13 @@ import {
 } from "./app/AppSidebarAndDrawer";
 import { AppTopBar } from "./app/AppTopBar";
 import {
-    DesktopCommandHost,
-    markDesktopUpdateSwapping,
-} from "./app/AppWorkspacePrimitives";
-import {
     createAppSplitterHandlers,
     useAppDesktopTabsAndVisits,
     useAppDialogAndSplitterState,
     useAppDraftAndLayout,
     useAppSessionEffects,
-    canApplyUpdateNow,
 } from "./app/useAppWorkspaceState";
 import { StoreSessionList } from "./appSessionChrome";
-import { desktopShortcutCaps } from "./desktop/commands/DesktopKeycap";
 import { desktopFocusRootSx } from "./desktop/desktopFocusPrimitives";
 import { documentNotice } from "./documents/DocumentNotifications";
 import { openAppSettings } from "./appSettings";
@@ -37,9 +30,13 @@ import {
 } from "./mobilePresentationMotion";
 import { PriorSendDecisionSheet } from "./PriorSendDecisionSheet";
 import { CURRENT_ROW_FILL } from "./SessionList";
-import { controlPlaneConnection } from "./controlPlane";
 import type { Mode as ThemeMode } from "./theme";
 export { CreateDialog } from "./SessionList";
+
+const DesktopCockpitShell = lazy(async () => {
+    const module = await import("./desktop/tiling/DesktopCockpitShell");
+    return { default: module.DesktopCockpitShell };
+});
 
 export function App({
     themeMode,
@@ -115,7 +112,7 @@ export function App({
     const { mobile, drawerOpen, sessionsLoaded } = layout;
     const { setPendingRename } = ui;
 
-    const list = (
+    const list: React.ReactElement<React.ComponentProps<typeof StoreSessionList>> = (
         <StoreSessionList
             pendingCreatedSession={layout.pendingCreatedSession}
             drafts={layout.draftLibrary.entries}
@@ -171,6 +168,44 @@ export function App({
         />
     );
 
+    const dialogs = (
+        <AppDialogsHost
+            mobile={layout.mobile}
+            navbarAtBottom={layout.navbarAtBottom}
+            themeMode={themeMode}
+            onSetThemeMode={onSetThemeMode}
+            draftAction={layout.draftAction}
+            setDraftAction={layout.setDraftAction}
+            draftBeforeLeave={layout.draftBeforeLeave}
+            draftRouteId={layout.draftRoute.id}
+            dialogOpen={layout.dialogOpen}
+            setDialogOpen={layout.setDialogOpen}
+            newSessionFolderRef={ui.newSessionFolderRef}
+            setPendingCreatedSession={layout.setPendingCreatedSession}
+            setActiveId={layout.setActiveId}
+            drawerOpenRef={layout.drawerOpenRef}
+            onMobileDrawerOpenChange={onMobileDrawerOpenChange}
+            settleMobileDrawerRef={layout.settleMobileDrawerRef}
+            setDrawerOpen={layout.setDrawerOpen}
+            pick={sessionFx.pick}
+            pendingDelete={ui.pendingDelete}
+            setPendingDelete={ui.setPendingDelete}
+            pendingRename={ui.pendingRename}
+            setPendingRename={ui.setPendingRename}
+            pendingReload={ui.pendingReload}
+            setPendingReload={ui.setPendingReload}
+            pendingInfo={ui.pendingInfo}
+            setPendingInfo={ui.setPendingInfo}
+            settingsControllerRef={layout.settingsControllerRef}
+            activeSession={nav.active}
+            errorOpen={layout.errorOpen}
+            lastError={layout.lastError}
+            setShownErrorSeq={layout.setShownErrorSeq}
+            providerAuthShortcut={layout.providerAuthShortcut}
+            openSettings={ui.openSettings}
+        />
+    );
+
     return (
         <Box
             data-desktop-workspace-root={surface === "desktop" ? "true" : undefined}
@@ -192,24 +227,20 @@ export function App({
                 }),
             }}
         >
+            {surface === "desktop" ? (
+                <Suspense fallback={null}>
+                    <DesktopCockpitShell
+                        layout={layout}
+                        ui={ui}
+                        nav={nav}
+                        sessionFx={sessionFx}
+                        listProps={list.props}
+                        dialogs={dialogs}
+                    />
+                </Suspense>
+            ) : (
+            <>
             <PriorSendDecisionSheet />
-            {surface === "desktop" && (
-                <>
-                    <ConnectionBanner
-                        store={controlPlaneConnection}
-                        automatic={layout.clientUpdateSettings.mode === "automatic"}
-                        countdownSecs={layout.clientUpdateSettings.countdownSecs}
-                        kinds={["update"]}
-                        canApplyUpdate={canApplyUpdateNow}
-                        beforeReload={markDesktopUpdateSwapping}
-                        shortcut={desktopShortcutCaps("Mod+R").join(" ")}
-                    />
-                    <NativeReleaseUpdatePrompt
-                        appId="top.thundersparrow.cowboy"
-                        manifestUrl="/native-release.json"
-                    />
-                </>
-            )}
             <Box
                 ref={layout.mobileShellRef}
                 data-mobile-drawer-presented={mobile && drawerOpen ? "true" : undefined}
@@ -225,22 +256,6 @@ export function App({
                     ...mobileDrawerRailHitSx,
                 }}
             >
-                {surface === "desktop" && (
-                    <Suspense fallback={null}>
-                        <DesktopCommandHost
-                            onNewSession={layout.openNewSession}
-                            onOpenSettings={(): void => ui.openSettings("settings")}
-                            recent={nav.desktopRecent}
-                            onOpenRecent={sessionFx.pick}
-                            onRenameSession={
-                                nav.active && !layout.draftRoute.id
-                                    ? (): void => ui.setPendingRename(nav.active)
-                                    : undefined
-                            }
-                            draftOpen={!!layout.draftRoute.id}
-                        />
-                    </Suspense>
-                )}
                 <AppMobileSessionsDrawer
                     mobile={layout.mobile}
                     navbarAtBottom={layout.navbarAtBottom}
@@ -392,41 +407,10 @@ export function App({
                     </Box>
                 </Stack>
             </Box>
-            <AppDialogsHost
-                mobile={layout.mobile}
-                navbarAtBottom={layout.navbarAtBottom}
-                themeMode={themeMode}
-                onSetThemeMode={onSetThemeMode}
-                draftAction={layout.draftAction}
-                setDraftAction={layout.setDraftAction}
-                draftBeforeLeave={layout.draftBeforeLeave}
-                draftRouteId={layout.draftRoute.id}
-                dialogOpen={layout.dialogOpen}
-                setDialogOpen={layout.setDialogOpen}
-                newSessionFolderRef={ui.newSessionFolderRef}
-                setPendingCreatedSession={layout.setPendingCreatedSession}
-                setActiveId={layout.setActiveId}
-                drawerOpenRef={layout.drawerOpenRef}
-                onMobileDrawerOpenChange={onMobileDrawerOpenChange}
-                settleMobileDrawerRef={layout.settleMobileDrawerRef}
-                setDrawerOpen={layout.setDrawerOpen}
-                pick={sessionFx.pick}
-                pendingDelete={ui.pendingDelete}
-                setPendingDelete={ui.setPendingDelete}
-                pendingRename={ui.pendingRename}
-                setPendingRename={ui.setPendingRename}
-                pendingReload={ui.pendingReload}
-                setPendingReload={ui.setPendingReload}
-                pendingInfo={ui.pendingInfo}
-                setPendingInfo={ui.setPendingInfo}
-                settingsControllerRef={layout.settingsControllerRef}
-                activeSession={nav.active}
-                errorOpen={layout.errorOpen}
-                lastError={layout.lastError}
-                setShownErrorSeq={layout.setShownErrorSeq}
-                providerAuthShortcut={layout.providerAuthShortcut}
-                openSettings={ui.openSettings}
-            />
+
+            {dialogs}
+            </>
+            )}
         </Box>
     );
 }

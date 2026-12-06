@@ -1,74 +1,31 @@
-import { Suspense } from "react";
-import { alpha, Box, Button, Stack, Typography } from "@mui/material";
-import type { QueuedMessage } from "../store";
-import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
-import { DesktopRegionShortcut } from "./DesktopRegionShortcut";
+import { Box } from "@mui/material";
+import { Add } from "@mui/icons-material";
+import type { QueuedMessage } from "../store/types";
+import { Action, Keycap, StatusGlyph, Text, uiSize } from "../ui";
 import { firstLinePreview } from "./promptBuffer";
 
-/** Right-side shortcut keycap + reorder indicator in Desktop Queue/Draft headers. */
+/** Compatibility chrome for the shared PendingPanel's Desktop-only adapter.
+ * The cockpit itself renders PromptPendingList beneath the companion row. */
 export function DesktopPendingHeaderTrailing({
   kind,
-  visuallyCollapsed,
   reordering,
 }: {
   kind: "queued" | "draft";
   visuallyCollapsed: boolean;
   reordering: boolean;
-}): React.JSX.Element {
+}) {
   return (
-    <>
-      <Stack
-        direction="row"
-        spacing={0.5}
-        alignItems="center"
-        sx={{
-          display: "none",
-          "@container pendingPanel (min-width: 24rem)": { display: "flex" },
-        }}
-      >
-        {kind === "queued" && (
-          <Suspense fallback={null}>
-            <DesktopRegionShortcut
-              shortcut={DESKTOP_SHORTCUTS.focusQueue}
-              title={visuallyCollapsed
-                ? "Open and focus queue"
-                : "Close queue when focused"}
-              singleKeycap={DESKTOP_SHORTCUTS.focusQueue}
-            />
-          </Suspense>
-        )}
-        {kind === "draft" && (
-          <Suspense fallback={null}>
-            <DesktopRegionShortcut
-              shortcut={DESKTOP_SHORTCUTS.focusDrafts}
-              title="Focus drafts"
-              singleKeycap={DESKTOP_SHORTCUTS.focusDrafts}
-            />
-          </Suspense>
-        )}
-      </Stack>
+    <Box sx={{ display: "flex", gap: uiSize(5), alignItems: "center" }}>
+      <Keycap keys={kind === "queued" ? "␣Q" : "␣D"} />
       {reordering && (
-        <Typography
-          variant="caption"
-          color="primary.main"
-          sx={{
-            ml: 0.75,
-            minWidth: 0,
-            fontWeight: 700,
-            letterSpacing: "0.04em",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-          }}
-        >
-          REORDER · J/K MOVE · ESC DONE
-        </Typography>
+        <Text role="caption" tone="secondary">
+          J/K move · Esc done
+        </Text>
       )}
-    </>
+    </Box>
   );
 }
 
-/** Glanceable 1-line preview + edit/hold badges inside Desktop Queue/Draft headers. */
 export function DesktopPendingHeaderSummary({
   kind,
   items,
@@ -81,87 +38,39 @@ export function DesktopPendingHeaderSummary({
   reordering: boolean;
   activeEditId?: string | null | undefined;
   editingHeld?: boolean | undefined;
-}): React.JSX.Element {
+}) {
   return (
     <>
-      {items.length > 0 && !reordering && items[0] && (
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          data-desktop-pending-preview
-          sx={{
-            ml: 0.75,
-            minWidth: 0,
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-            opacity: 0.85,
-          }}
-        >
-          · {firstLinePreview(items[0].text)}
-        </Typography>
-      )}
-      {activeEditId != null && (
-        <Typography
-          variant="caption"
-          color="primary.main"
-          sx={{ ml: 0.75, fontWeight: 700, flexShrink: 0 }}
-        >
-          Editing
-        </Typography>
-      )}
-      {kind === "queued" && editingHeld && (
-        <Box
-          sx={{
-            display: "inline-flex",
-            alignItems: "center",
-            ml: 0.75,
-            px: 0.625,
-            py: 0.125,
-            borderRadius: 1,
-            bgcolor: (t) => alpha(t.palette.warning.main, 0.16),
-            color: "warning.main",
-            flexShrink: 0,
-          }}
-        >
-          <Typography variant="caption" sx={{ fontWeight: 700, lineHeight: 1.2 }}>
-            Auto-drain held
-          </Typography>
+      {!reordering && items[0] && (
+        <Box sx={{ flex: 1, minWidth: 0 }} data-desktop-pending-preview>
+          <Text role="caption" tone="muted" truncate>
+            {firstLinePreview(items[0].text)}
+          </Text>
         </Box>
+      )}
+      {activeEditId && <StatusGlyph status="target" label="Editing in Prompt" />}
+      {kind === "queued" && editingHeld && (
+        <StatusGlyph status="interrupted" label="Auto-drain held" />
       )}
     </>
   );
 }
 
-/** Empty-state row shown when Desktop `␣D` opens Session drafts at count 0. */
-export function DesktopEmptyDraftsRow({
-  onNewDraft,
-}: {
-  onNewDraft?: (() => void) | undefined;
-}): React.JSX.Element {
+export function DesktopEmptyDraftsRow({ onNewDraft }: { onNewDraft?: (() => void) | undefined }) {
   return (
-    <Stack
-      direction="row"
-      alignItems="center"
-      justifyContent="space-between"
-      spacing={1}
+    <Box
       data-desktop-empty-drafts-row
-      sx={{ px: 1, py: 0.75 }}
+      sx={{ display: "flex", gap: uiSize(8), alignItems: "center", p: uiSize(8) }}
     >
-      <Typography variant="caption" color="text.secondary">
-        No drafts yet · Press N to start a draft · Esc to return
-      </Typography>
+      <Text role="caption" tone="muted">
+        No session drafts
+      </Text>
       {onNewDraft && (
-        <Button
-          size="small"
-          variant="outlined"
-          onClick={onNewDraft}
-          sx={{ textTransform: "none", py: 0.25, minHeight: 26 }}
-        >
+        <Action shortcut="N" icon={<Add />} onClick={onNewDraft}>
           New draft
-        </Button>
+        </Action>
       )}
-    </Stack>
+    </Box>
   );
 }
 
@@ -173,9 +82,10 @@ export function handleDesktopPendingRowEditEvent(
 ): void {
   if (!onEditRow) return;
   const detail = (event as CustomEvent<{ entryMode?: "insert" | "normal" }>).detail;
-  const item = event.target instanceof Element
-    ? event.target.closest<HTMLElement>("[data-desktop-item]")
-    : null;
+  const item =
+    event.target instanceof Element
+      ? event.target.closest<HTMLElement>("[data-desktop-item]")
+      : null;
   const id = item?.dataset.desktopItem;
   if (!id) return;
   const found = items.find((entry) => entry.id === id);

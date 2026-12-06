@@ -57,8 +57,8 @@ function CowboyOriginNote({
           borderRadius: 1.5,
           bgcolor: theme.palette.background.paper,
           boxShadow: theme.palette.mode === "dark"
-            ? "0 1px 3px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.055)"
-            : "0 2px 7px rgba(15, 23, 42, 0.032), 0 1px 2px rgba(15, 23, 42, 0.045)",
+            ? "0 1px 3px color-mix(in oklch, var(--cb-surface-canvas) 28%, transparent), inset 0 1px 0 var(--cb-border-specular)"
+            : "0 2px 7px color-mix(in oklch, var(--cb-text-primary) 3.2%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent)",
           color: "text.secondary",
           // Message text: rem follows the global font size on every surface.
           fontSize: "0.8125rem",
@@ -125,8 +125,8 @@ function AgentOriginNote({
           borderRadius: 1,
           bgcolor: theme.palette.background.paper,
           boxShadow: theme.palette.mode === "dark"
-            ? "0 1px 3px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.055)"
-            : "0 2px 7px rgba(15, 23, 42, 0.032), 0 1px 2px rgba(15, 23, 42, 0.045)",
+            ? "0 1px 3px color-mix(in oklch, var(--cb-surface-canvas) 28%, transparent), inset 0 1px 0 var(--cb-border-specular)"
+            : "0 2px 7px color-mix(in oklch, var(--cb-text-primary) 3.2%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent)",
           color: "text.primary",
         })}
       >

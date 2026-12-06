@@ -70,7 +70,9 @@ test("dark mode user bubble uses deep primary-tinted surface with light text ins
   const darkUser = messageBubbleSurfaceSx("user", dark);
   const lightUser = messageBubbleSurfaceSx("user", light);
   assertEquals(darkUser["color"], "text.primary");
-  assert(String(darkUser["bgcolor"]).includes("color-mix(in srgb"));
+  assert(String(darkUser["bgcolor"]).includes("color-mix(in oklch"));
+  assert(String(darkUser["bgcolor"]).includes("var(--cb-surface-canvas)"));
+  assert(String(darkUser["bgcolor"]).includes("var(--cb-accent-solid)"));
   assertEquals(darkUser["border"], "1px solid");
   assertEquals(lightUser["bgcolor"], "primary.main");
   assertEquals(lightUser["color"], "primary.contrastText");

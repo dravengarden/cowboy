@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { useMemo, useState } from "react";
-import { alpha, Box, ButtonBase, Stack, Typography } from "@mui/material";
+import { Box, ButtonBase, Stack, Typography } from "@mui/material";
 import type { TurnCacheFact } from "./cacheMetricsApi";
 import type { MetricTone } from "./InfoMetricVisuals";
 import { buildTurnSparklineBars } from "./sessionCacheUi";
@@ -51,7 +52,7 @@ export function SessionCacheSparkline({
           pt: 1.25,
           pb: 0.5,
           borderRadius: 1.25,
-          bgcolor: (theme) => alpha(theme.palette.text.primary, 0.03),
+          bgcolor: tokenVar("chart.grid"),
           border: 1,
           borderColor: "divider",
         }}
@@ -75,7 +76,7 @@ export function SessionCacheSparkline({
                 ...(bar.longIdleGap
                   ? {
                       borderLeft: "1px dashed",
-                      borderColor: (theme) => alpha(theme.palette.warning.main, 0.55),
+                      borderColor: cssTint(tokenVar("status.warning.solid"), 0.55),
                       pl: "2px",
                     }
                   : {}),
@@ -125,7 +126,7 @@ export function SessionCacheSparkline({
                     borderRadius: "2px 2px 1px 1px",
                     bgcolor:
                       bar.share === null
-                        ? alpha(theme.palette.text.disabled, 0.35)
+                        ? tokenVar("chart.axis")
                         : barToneColor(bar.tone),
                     opacity: selected ? 1 : 0.72,
                     boxShadow: selected

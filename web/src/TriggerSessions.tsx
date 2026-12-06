@@ -3,6 +3,7 @@
 // exposing live status, placement, account, outcome, context usage, bulk
 // cleanup, Session Info, Move to Trash, and one-click Take Over.
 
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import {
   BoltOutlined,
   ChevronRight,
@@ -14,7 +15,7 @@ import {
   MoreVert,
 } from "@mui/icons-material";
 import { Box, Chip, IconButton, ListItemText, MenuItem, Stack, Typography } from "@mui/material";
-import { alpha, type SxProps, type Theme } from "@mui/material/styles";
+import { type SxProps, type Theme } from "@mui/material/styles";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { AccountBadge } from "./AccountBadge";
 import { sessionAccountIdentity } from "./accountIdentity";
@@ -82,15 +83,15 @@ function outcomeChipSx(color: TriggerOutcomePresentation["color"]): SxProps<Them
       const opacity = t.palette.mode === "dark" ? 0.22 : 0.14;
       switch (color) {
         case "info":
-          return alpha(t.palette.info.main, opacity);
+          return cssTint(tokenVar("status.info.solid"), opacity);
         case "success":
-          return alpha(t.palette.success.main, opacity);
+          return cssTint(tokenVar("status.success.solid"), opacity);
         case "warning":
-          return alpha(t.palette.warning.main, opacity);
+          return cssTint(tokenVar("status.warning.solid"), opacity);
         case "error":
-          return alpha(t.palette.error.main, opacity);
+          return cssTint(tokenVar("status.error.solid"), opacity);
         default:
-          return alpha(t.palette.text.secondary, opacity);
+          return cssTint(tokenVar("text.secondary"), opacity);
       }
     },
   };
@@ -152,7 +153,7 @@ function TriggerRowSecondary({
             border: "1px solid transparent",
             boxShadow: "none",
             color: "text.secondary",
-            bgcolor: (t) => alpha(t.palette.text.secondary, t.palette.mode === "dark" ? 0.16 : 0.1),
+            bgcolor: (t) => cssTint(tokenVar("text.secondary"), t.palette.mode === "dark" ? 0.16 : 0.1),
             "& .MuiChip-label": { px: "0.45rem", overflow: "hidden", textOverflow: "ellipsis" },
           }}
         />
@@ -228,11 +229,11 @@ function TriggerRow({
         selected
           ? {
               "&&.Mui-selected, &&[data-desktop-current='true']": {
-                bgcolor: (t: Theme) => alpha(t.palette.primary.main, SELECTED_ROW_FILL),
+                bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), SELECTED_ROW_FILL),
                 boxShadow: "none",
               },
               "&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {
-                bgcolor: (t: Theme) => alpha(t.palette.primary.main, SELECTED_ROW_FILL + 0.04),
+                bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), SELECTED_ROW_FILL + 0.04),
               },
             }
           : {},
@@ -240,7 +241,7 @@ function TriggerRow({
           ? {
               bgcolor: "background.paper",
               boxShadow: (t: Theme) =>
-                `0 8px 24px ${alpha(t.palette.common.black, t.palette.mode === "dark" ? 0.5 : 0.18)}`,
+                `0 8px 24px ${cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.5 : 0.18)}`,
               "&::before": { display: "none" },
             }
           : {},

@@ -1,0 +1,70 @@
+import type { CSSProperties } from "react";
+import { CSS_TOKENS as t } from "../ui/themes/variables";
+import { UI_FONT_FAMILY } from "../ui/tokens/designTokens";
+
+// The cached renderer keys styles by object identity. One static map of
+// semantic references preserves the cache across full-theme switches.
+const code: CSSProperties = {
+  background: t.editor.background,
+  color: t.text.primary,
+  fontFamily: UI_FONT_FAMILY.mono,
+  direction: "ltr",
+  textAlign: "left",
+  whiteSpace: "pre",
+  wordSpacing: "normal",
+  wordBreak: "normal",
+  lineHeight: "1.5",
+  tabSize: 2,
+  hyphens: "none",
+};
+const ink = (color: string): CSSProperties => ({ color });
+
+export const PRISM_THEME: Record<string, CSSProperties> = {
+  'code[class*="language-"]': code,
+  'pre[class*="language-"]': {
+    ...code,
+    padding: "1em",
+    margin: "0.5em 0",
+    overflow: "auto",
+    borderRadius: "0.3em",
+  },
+  comment: { ...ink(t.syntax.comment), fontStyle: "italic" },
+  prolog: ink(t.syntax.comment),
+  doctype: ink(t.syntax.tag),
+  cdata: ink(t.syntax.comment),
+  punctuation: ink(t.syntax.punctuation),
+  entity: { ...ink(t.syntax.constant), cursor: "help" },
+  "attr-name": ink(t.syntax.attribute),
+  "class-name": ink(t.syntax.type),
+  boolean: ink(t.syntax.constant),
+  constant: ink(t.syntax.constant),
+  number: ink(t.syntax.number),
+  atrule: ink(t.syntax.keyword),
+  keyword: ink(t.syntax.keyword),
+  property: ink(t.syntax.property),
+  tag: ink(t.syntax.tag),
+  symbol: ink(t.syntax.constant),
+  deleted: ink(t.diff.removed.gutter),
+  important: { ...ink(t.syntax.keyword), fontWeight: "bold" },
+  selector: ink(t.syntax.tag),
+  string: ink(t.syntax.string),
+  char: ink(t.syntax.string),
+  builtin: ink(t.syntax.function),
+  inserted: ink(t.diff.added.gutter),
+  regex: ink(t.syntax.regexp),
+  regexp: ink(t.syntax.regexp),
+  escape: ink(t.syntax.escape),
+  "attr-value": ink(t.syntax.string),
+  variable: ink(t.syntax.variable),
+  operator: ink(t.syntax.operator),
+  function: ink(t.syntax.function),
+  parameter: ink(t.syntax.attribute),
+  url: ink(t.syntax.link),
+  link: ink(t.syntax.link),
+  heading: ink(t.syntax.heading),
+  title: ink(t.syntax.heading),
+  bold: { ...ink(t.syntax.emphasis), fontWeight: "bold" },
+  italic: { ...ink(t.syntax.emphasis), fontStyle: "italic" },
+  namespace: { opacity: 0.8 },
+  invalid: ink(t.syntax.invalid),
+};

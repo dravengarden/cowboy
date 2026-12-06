@@ -12,6 +12,7 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { type CdpParams, openFixturePage } from "./cdp-fixture.ts";
 import { runConfigFlow } from "./cdp-run-config-flow.ts";
+import { tabsFlow } from "./cdp-tabs-flow.ts";
 import { checkDefaultVimJj, surfacesFlow } from "./cdp-surfaces-flow.ts";
 
 const endpoint = process.argv.slice(2)[0] ?? "";
@@ -80,7 +81,7 @@ const until = async (expression: string, message: string, ms = 8000) => {
   throw new Error(`Timed out: ${message}`);
 };
 const mac = (await page.evaluate<string>("navigator.platform")).toLowerCase().includes("mac");
-const MOD = mac ? 4 : 1; // CDP modifiers: Alt=1, Ctrl=2, Meta=4, Shift=8
+const MOD = mac ? 4 : 2; // CDP modifiers: Alt=1, Ctrl=2, Meta=4, Shift=8
 const KEYS: Readonly<Record<string, [string, number]>> = {
   " ": ["Space", 32],
   Escape: ["Escape", 27],
@@ -114,7 +115,7 @@ const key = async (value: string, modifiers = 0, extra: CdpParams = {}) => {
   await page.send("Input.dispatchKeyEvent", { type: "keyUp", ...base });
   await sleep(80);
 };
-const prefix = () => key("k", MOD);
+const prefix = () => key("k", mac ? MOD : 1);
 const click = async (selector: string) => {
   const box = await page.evaluate<{ x: number; y: number } | null>(`(() => {
     const element = document.querySelector(${JSON.stringify(selector)});
@@ -158,7 +159,7 @@ const draftFlow = async (): Promise<void> => {
   await sleep(800);
   check(
     await page.evaluate<boolean>(
-      "document.querySelector('[data-draft-title-shortcut]')?.textContent.includes('␣R')",
+      "Boolean(document.querySelector('[data-draft-title-shortcut] kbd[aria-label=\"Space R\"]'))",
     ),
     "The title shows its ␣R slot",
   );
@@ -271,11 +272,11 @@ const approvalFlow = async (): Promise<void> => {
     page.evaluate<boolean>(
       `${choice(n)}?.disabled === true && ${choice(
         n,
-      )}.querySelector('.MuiCircularProgress-root') !== null`,
+      )}.querySelector('[aria-label="Answer sent, waiting for the session"]') !== null`,
     );
   const subject = () =>
     page.evaluate<string>(
-      "document.querySelector('[data-desktop-approval-subject]')?.textContent ?? ''",
+      "(document.querySelector('[data-desktop-approval-subject] pre') ?? document.querySelector('[data-desktop-approval-subject]'))?.textContent.trim() ?? ''",
     );
   const resolve = async () => {
     await page.evaluate("globalThis.__approval.resolve()");
@@ -288,12 +289,11 @@ const approvalFlow = async (): Promise<void> => {
   );
   await sleep(500);
 
-  // 1. The dock numbers every choice and counts the queue.
   check(
     await page.evaluate<boolean>(
-      `[1, 2, 3].every((n) => document.querySelector('[data-desktop-approval-choice="' + n + '"] kbd')?.textContent === '␣' + n)`,
+      `['Y','A','N'].every((letter, i) => document.querySelector('[data-desktop-approval-choice="' + (i+1) + '"] kbd')?.getAttribute("aria-label") === 'Space A' + letter)`,
     ),
-    "Every choice carries its ␣N slot",
+    "Every choice carries its semantic ␣A slot",
   );
   check(
     await page.evaluate<boolean>(
@@ -303,7 +303,7 @@ const approvalFlow = async (): Promise<void> => {
   );
   check((await subject()).includes("scripts/mp check"), "The oldest request is first");
   await shot("approval-dock");
-  results.push("The dock shows the oldest request, its numbered choices and the queue");
+  results.push("The dock shows the oldest request, its semantic choices and the queue");
 
   // 2. Reading history neither moves nor collapses the dock.
   const top = () =>
@@ -320,10 +320,11 @@ const approvalFlow = async (): Promise<void> => {
   results.push("Scrolling the transcript neither moves nor collapses the dock");
 
   // 3. From the reader: Space arms the leader, which-key names the choices
-  // by the Provider's labels, and the digit answers.
+  // by the Provider's labels in the Answer group.
   await click("[data-approval-transcript]");
   await key(" ");
   await until("document.querySelector('[data-desktop-leader-menu=\"root\"]')", "which-key opens");
+  await key("a");
   check(
     await page.evaluate<boolean>(
       "document.querySelector('[data-desktop-leader-menu]').textContent.includes(\"Yes, and don't ask again\")",
@@ -331,9 +332,9 @@ const approvalFlow = async (): Promise<void> => {
     "which-key lists the choices by their own labels",
   );
   await shot("approval-leader");
-  await key("1");
+  await key("y");
   await sleep(200);
-  check(await chosen(1), "␣1 answers with the first choice");
+  check(await chosen(1), "␣AY answers once");
   check(
     await page.evaluate<boolean>(
       "document.querySelector('[data-desktop-approval-dock] [role=\"alert\"]')?.textContent.startsWith('Not connected')",
@@ -341,11 +342,11 @@ const approvalFlow = async (): Promise<void> => {
     "An answer that cannot leave says so",
   );
   await shot("approval-answered");
-  results.push("Reader: ␣1 answers; the choice spins and reports the closed connection");
+  results.push("Reader: ␣AY answers; the choice spins and reports the closed connection");
 
-  // 4. One answer per request: the other keys wait.
   await key(" ");
-  await key("3");
+  await key("a");
+  await key("n");
   await sleep(150);
   check((await chosen(1)) && !(await chosen(3)), "A second key cannot change an answer in flight");
   results.push("A request takes one answer; later keys are ignored while it is in flight");
@@ -362,20 +363,19 @@ const approvalFlow = async (): Promise<void> => {
     "The next request starts unanswered",
   );
 
-  // 6. From Vim Insert: the platform prefix then the digit answers, and the
-  // digit never reaches the editor.
   await click(".cm-content");
   for (const value of ["i", "h", "i"]) await key(value);
   await prefix();
-  await key("3");
+  await key("a");
+  await key("n");
   await sleep(200);
-  check(await chosen(3), "The prefix then 3 answers from Insert");
+  check(await chosen(3), "The prefix then AN answers from Insert");
   const text = await page.evaluate<string>(
     "globalThis.__approval.editor.current?.getValue() ?? ''",
   );
-  check(text === "hi", `The digit stays out of the editor (got ${JSON.stringify(text)})`);
+  check(text === "hi", `Approval letters stay out of the editor (got ${JSON.stringify(text)})`);
   results.push(
-    `Insert: ${mac ? "⌘K" : "Alt+K"} then 3 rejects without leaving the editor or typing the digit`,
+    `Insert: ${mac ? "⌘K" : "Alt+K"} then AN rejects without leaving the editor or typing the letters`,
   );
 
   // 7. A pointer press on a choice answers too.
@@ -413,151 +413,6 @@ const approvalFlow = async (): Promise<void> => {
   results.push("Nothing waiting: the dock and its leader keys are gone");
 };
 
-const tabsFlow = async (): Promise<void> => {
-  // `^` pinned, `?` preview, `*` selected, in strip order.
-  const strip = () =>
-    page.evaluate<string>(`[...document.querySelectorAll('[data-desktop-tab]')]
-      .map((tab) => (tab.dataset.desktopTabState === 'pinned' ? '^' : '') +
-        tab.dataset.desktopTab +
-        (tab.dataset.desktopTabState === 'preview' ? '?' : '') +
-        (tab.getAttribute('aria-selected') === 'true' ? '*' : ''))
-      .join(' ')`);
-  const expect = async (expected: string, message: string) => {
-    await sleep(120);
-    const actual = await strip();
-    check(actual === expected, `${message}: expected "${expected}", got "${actual}"`);
-  };
-  const tab = (id: string) => `[data-desktop-tab="${id}"]`;
-  const browse = (id: string) => click(`[data-acceptance-open="${id}"]`);
-  const body = async () => {
-    await page.evaluate("document.querySelector('[data-acceptance-body]').focus()");
-    await sleep(80);
-  };
-  const leader = async (...keys: string[]) => {
-    await body();
-    await key(" ");
-    for (const value of keys) {
-      await key(value, value === "<" || value === ">" ? 8 : 0);
-    }
-  };
-  const pointer = async (selector: string, button: "left" | "middle" | "right", clickCount = 1) => {
-    const box = await page.evaluate<{ x: number; y: number } | null>(`(() => {
-      const element = document.querySelector(${JSON.stringify(selector)});
-      if (!element) return null;
-      const rect = element.getBoundingClientRect();
-      return { x: rect.left + 30, y: rect.top + rect.height / 2 };
-    })()`);
-    check(box, `Missing ${selector}`);
-    for (const type of ["mousePressed", "mouseReleased"]) {
-      await page.send("Input.dispatchMouseEvent", {
-        type,
-        x: box.x,
-        y: box.y,
-        button,
-        clickCount,
-      });
-    }
-    await sleep(150);
-  };
-  await until("document.querySelector('[data-desktop-tabs]')", "tab strip mounts", 20_000);
-  await expect("alpha?*", "The item on screen has a preview tab");
-  const sizes = await page.evaluate<number[][]>(
-    `[...document.querySelectorAll('[data-desktop-tab] svg')].slice(0, 2).map((icon) => { const rect = icon.getBoundingClientRect(); return [Math.round(rect.width), Math.round(rect.height)]; })`,
-  );
-  check(
-    sizes[0]?.[0] === 16 && sizes[0]?.[1] === 10 && sizes[1]?.[0] === 16 && sizes[1]?.[1] === 16,
-    `The 10px status dot reserves a 16px slot beside the 16px glyph: ${sizes.join(", ")}`,
-  );
-  await browse("beta");
-  await expect("beta?*", "Browsing reuses the preview tab");
-  await pointer(tab("beta"), "left");
-  await pointer(tab("beta"), "left", 2);
-  await expect("beta*", "A double click keeps the tab");
-  await browse("gamma");
-  await expect("beta gamma?*", "The next item opens right of the current tab");
-  await page.evaluate("document.querySelector('[data-acceptance-input]').focus()");
-  await page.send("Input.insertText", { text: "typed" });
-  await expect("beta gamma*", "Typing in the item keeps its tab");
-  await browse("delta");
-  await leader("b", "k");
-  await expect("beta gamma delta*", "␣BK keeps the preview tab");
-  await browse("draft:notes");
-  await expect("beta gamma delta draft:notes?*", "A Draft takes a tab like a Session");
-  results.push(
-    "Preview tab: browsing reuses it; double click, typing and ␣BK keep it; Sessions and Drafts share the strip",
-  );
-
-  await leader("[");
-  await expect("beta gamma delta* draft:notes?", "␣[ opens the previous tab");
-  await leader("]");
-  await leader("]");
-  await expect("beta* gamma delta draft:notes?", "␣] wraps to the first tab");
-  const kbd = () =>
-    page.evaluate<string | null>(
-      `document.querySelector('${tab("gamma")} kbd')?.textContent?.trim() ?? null`,
-    );
-  check((await kbd()) === null, "Tab digits stay hidden at rest");
-  await body();
-  await key(" ");
-  await sleep(350);
-  check((await kbd()) === "␣2", "Visible tabs reveal digits on leader");
-  await shot("6-tabs-leader");
-  await key("3");
-  await expect("beta gamma delta* draft:notes?", "␣3 opens the third tab");
-  results.push("␣[ ␣] step and wrap; every tab reveals its digit on leader and ␣3 opens the third");
-
-  await leader("b", "p");
-  await expect("^delta* beta gamma draft:notes?", "␣BP pins to the front");
-  await leader("2");
-  await leader("b", "r");
-  await expect("^delta beta*", "␣BR closes the tabs to the right");
-  await leader("b", "u");
-  await expect("^delta beta draft:notes*", "␣BU reopens the last closed tab");
-  await leader("b", "u");
-  await expect("^delta beta draft:notes gamma*", "␣BU again reopens the one before it");
-  await leader("b", "<");
-  await expect("^delta beta gamma* draft:notes", "␣B< moves the tab left");
-  await leader("b", "d");
-  await expect(
-    "^delta beta draft:notes*",
-    "␣BD closes the tab and returns to the last visited one",
-  );
-  await leader("b", "o");
-  await expect("^delta draft:notes*", "␣BO spares pinned tabs");
-  results.push("␣BP pins; ␣BR ␣BD ␣BO close (pinned tabs stay); ␣BU reopens; ␣B< moves");
-
-  await browse("alpha");
-  await browse("beta");
-  await expect("^delta draft:notes beta?*", "The preview tab is reused again");
-  await pointer(tab("draft:notes"), "middle");
-  await expect("^delta beta?*", "A middle click closes a tab");
-  await pointer(tab("delta"), "right");
-  await until("document.querySelector('[role=menu]')", "context menu opens");
-  const menu = await page.evaluate<string>(
-    "[...document.querySelectorAll('[role=menuitem]')].map((item) => item.textContent.trim().split('␣')[0] + (item.getAttribute('aria-disabled') === 'true' ? ' (off)' : '')).join(' | ')",
-  );
-  check(
-    menu ===
-      "Close | Close Others | Close to the Right | Close to the Left (off) | Close All | Unpin | Reopen Closed Tab | Rename…",
-    `Context menu of a pinned Session tab: ${menu}`,
-  );
-  await shot("7-tabs-menu");
-  await page.evaluate(
-    "[...document.querySelectorAll('[role=menuitem]')].find((item) => item.textContent.startsWith('Unpin')).click()",
-  );
-  await expect("delta beta?*", "The menu unpins the tab it was opened on");
-  await pointer(tab("delta"), "right");
-  await until("document.querySelector('[role=menu]')", "context menu opens");
-  await page.evaluate(
-    "[...document.querySelectorAll('[role=menuitem]')].find((item) => item.textContent.startsWith('Close All')).click()",
-  );
-  await expect("beta?*", "Close All leaves the item on screen its tab");
-  results.push(
-    "Pointer: middle click closes; the context menu acts on its own tab; Close All keeps the current item",
-  );
-  await shot("8-tabs");
-};
-
 try {
   if (flow === "surfaces") {
     await surfacesFlow({ page, key, until, sleep, check, shot, results, mac }, click);
@@ -584,7 +439,7 @@ try {
       ),
     );
   } else if (flow === "tabs") {
-    await tabsFlow();
+    await tabsFlow({ page, key, until, sleep, check, shot, results, mac }, click);
     console.log(
       JSON.stringify(
         {
@@ -685,7 +540,7 @@ try {
       await page.evaluate<boolean>(
         'Boolean(document.querySelector(\'[data-composer-action="attach"] [data-shortcut-state="active"]\'))',
       ),
-      "Armed leader lights the ␣A slot",
+      "Armed leader lights the ␣F slot",
     );
     await sleep(250); // let the which-key entrance animation finish
     await shot("1-leader-which-key");
