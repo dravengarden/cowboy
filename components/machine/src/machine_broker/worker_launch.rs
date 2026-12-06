@@ -757,14 +757,200 @@ pub(super) fn network_property(policy: cowboy_provider_sdk::RuntimeNetworkPolicy
     }
 }
 
+/// Resolve the `systemd-run` network-confinement property for `session`.
+///
+/// Always applies unit-level `RestrictAddressFamilies=` unless `policy` is
+/// `Ipv4OnlyV1`, the session has validated finalized colocated `direct-native`
+/// admission (`colocated_launch`), the host explicitly opted into
+/// `host_ipv4_only_egress`, and live verification of PID 1's `user-<euid>.slice`
+/// cgroup v2 eBPF IPv6 firewall succeeds. Any verification failure fails closed
+/// back to unit-level `RestrictAddressFamilies=`.
+pub(super) async fn resolve_worker_network_property(
+    session: &StartSession,
+    policy: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+    host_ipv4_only_egress: Option<&super::host_ipv4_only::HostIpv4OnlyEgressConfig>,
+) -> Option<&'static str> {
+    resolve_worker_network_property_with(
+        session,
+        policy,
+        host_ipv4_only_egress,
+        super::host_ipv4_only::verify_host_cgroup_ipv4_only,
+    )
+    .await
+}
+
+async fn resolve_worker_network_property_with<'a, F, Fut>(
+    session: &StartSession,
+    policy: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+    host_ipv4_only_egress: Option<&'a super::host_ipv4_only::HostIpv4OnlyEgressConfig>,
+    verify: F,
+) -> Option<&'static str>
+where
+    F: FnOnce(&'a super::host_ipv4_only::HostIpv4OnlyEgressConfig) -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
+    let policy = policy?;
+    match policy {
+        cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1 => {
+            let Some(host_config) = host_ipv4_only_egress else {
+                return Some(network_property(policy));
+            };
+            if colocated_launch(session).is_none() {
+                return Some(network_property(policy));
+            }
+            match verify(host_config).await {
+                Ok(slice_unit) => {
+                    tracing::info!(
+                        session = %session.session_id,
+                        provider = %session.provider,
+                        slice = %slice_unit,
+                        "satisfying ipv4_only_v1 via verified host cgroup IPv6 firewall (omitting RestrictAddressFamilies so setuid sudo works)"
+                    );
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session = %session.session_id,
+                        provider = %session.provider,
+                        %error,
+                        "host cgroup IPv6 firewall verification failed; failing closed to unit RestrictAddressFamilies="
+                    );
+                    Some(network_property(policy))
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod network_policy_tests {
+    use super::*;
+
+    fn colocated_antigravity_session() -> StartSession {
+        let pending: crate::execution_environment::ColocatedPendingV1 =
+            serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "phase": "colocated_pending_v1",
+                "preparation_id": "prepare-1",
+                "session_id": "sess-colocated-1",
+                "machine_id": "hawk",
+                "workspace_id": "repo",
+                "source_path": "/source/repo",
+                "account_id": "5f5f8e08-c104-4982-be58-717f0be79f01"
+            }))
+            .unwrap();
+        let binding = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "repo".into(),
+                    worktree_id: "sess-colocated-1".into(),
+                    source_path: "/source/repo".into(),
+                    cwd: "/worktrees/sess-colocated-1".into(),
+                },
+                "incarnation-1".into(),
+            )
+            .unwrap();
+        let mut session: StartSession = serde_json::from_value(serde_json::json!({
+            "session_id": "sess-colocated-1",
+            "provider": "antigravity",
+            "provider_account_id": "5f5f8e08-c104-4982-be58-717f0be79f01",
+            "provider_version": "0.2.77",
+            "provider_generation_digest": "sha256:abc",
+            "provider_auth_generation": 1,
+            "cwd": "/worktrees/sess-colocated-1",
+            "generation": "worker-gen-1"
+        }))
+        .unwrap();
+        session.execution_binding =
+            Some(crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(binding).unwrap(),
+            ));
+        session
+    }
+
     #[test]
     fn ipv4_only_policy_excludes_ipv6_sockets() {
         let property =
             super::network_property(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1);
         assert!(property.contains("AF_INET "));
         assert!(!property.contains("AF_INET6"));
+    }
+
+    #[tokio::test]
+    async fn resolve_network_property_enforces_colocated_admission_and_verifier_result() {
+        let policy = Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1);
+        let expected = Some(network_property(
+            cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1,
+        ));
+        let host_cfg = super::super::host_ipv4_only::HostIpv4OnlyEgressConfig::new(
+            std::path::PathBuf::from("/nonexistent/systemctl"),
+        );
+
+        let colocated = colocated_antigravity_session();
+        assert!(
+            colocated_launch(&colocated).is_some(),
+            "test fixture must satisfy finalized colocated admission"
+        );
+
+        // 1. Without host opt-in -> always unit RestrictAddressFamilies=
+        assert_eq!(
+            resolve_worker_network_property_with(&colocated, policy, None, |_| async {
+                panic!("verifier must not run without host opt-in")
+            })
+            .await,
+            expected
+        );
+
+        // 2. With host opt-in + passing verifier -> omit RestrictAddressFamilies=
+        assert_eq!(
+            resolve_worker_network_property_with(&colocated, policy, Some(&host_cfg), |_| async {
+                Ok("user-1000.slice".to_owned())
+            })
+            .await,
+            None
+        );
+
+        // 3. With host opt-in + failing verifier -> fail closed to RestrictAddressFamilies=
+        assert_eq!(
+            resolve_worker_network_property_with(&colocated, policy, Some(&host_cfg), |_| async {
+                anyhow::bail!("simulated BPF check failure")
+            })
+            .await,
+            expected
+        );
+
+        // 4. Real verifier against nonexistent systemctl also fails closed
+        assert_eq!(
+            resolve_worker_network_property(&colocated, policy, Some(&host_cfg)).await,
+            expected
+        );
+
+        // 5. Unbound session -> verifier must not run; always unit RestrictAddressFamilies=
+        let mut unbound = colocated_antigravity_session();
+        unbound.execution_binding = None;
+        assert!(colocated_launch(&unbound).is_none());
+        assert_eq!(
+            resolve_worker_network_property_with(&unbound, policy, Some(&host_cfg), |_| async {
+                panic!("verifier must not run for unbound session")
+            })
+            .await,
+            expected
+        );
+
+        // 6. System session -> verifier must not run; always unit RestrictAddressFamilies=
+        let mut system_session = colocated_antigravity_session();
+        system_session.system = true;
+        assert!(colocated_launch(&system_session).is_none());
+        assert_eq!(
+            resolve_worker_network_property_with(
+                &system_session,
+                policy,
+                Some(&host_cfg),
+                |_| async { panic!("verifier must not run for system session") }
+            )
+            .await,
+            expected
+        );
     }
 }
 

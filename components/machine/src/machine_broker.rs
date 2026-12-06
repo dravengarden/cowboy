@@ -36,6 +36,8 @@ mod cleanups;
 mod core_overflow;
 mod crashed_drain;
 pub mod deletions;
+mod host_ipv4_only;
+pub use host_ipv4_only::{DEFAULT_HOST_IPV4_ONLY_SYSTEMCTL, HostIpv4OnlyEgressConfig};
 mod incarnations;
 pub mod liveness;
 mod liveness_counters;
@@ -301,6 +303,11 @@ pub struct MachineBrokerArgs {
     pub call_context_root: Option<PathBuf>,
     /// Gives sessions memory on a Machine without a local backend.
     pub memory_relay: Option<Arc<crate::memory_relay::MemoryRelay>>,
+    /// Explicit host-operator opt-in declaring that PID 1 enforces
+    /// `IPAddressDeny=::/0` (with only loopback/ULA IPv6 exceptions) on
+    /// `user-<uid>.slice`. Validated live before omitting `RestrictAddressFamilies=`
+    /// on colocated `direct-native` workers; defaults to `None` (always unit seccomp).
+    pub host_ipv4_only_egress: Option<HostIpv4OnlyEgressConfig>,
 }
 
 #[derive(Clone)]
@@ -3237,8 +3244,14 @@ impl Broker {
                     "--property=Slice=cowboy-agents.slice",
                     &format!("--unit={unit}"),
                 ]);
-                if let Some(policy) = network {
-                    command.arg(worker_launch::network_property(policy));
+                if let Some(property) = worker_launch::resolve_worker_network_property(
+                    session,
+                    network,
+                    self.args.host_ipv4_only_egress.as_ref(),
+                )
+                .await
+                {
+                    command.arg(property);
                 }
                 // A unit starts from the user manager's environment, which a
                 // desktop login fills with its shell-initialization guards.
@@ -3638,6 +3651,24 @@ async fn run_broker(
         .await
         .context("joining account stop recovery read")??;
     let broker = Arc::new(Broker::new(args));
+    if let Some(host_ipv4_only) = broker.args.host_ipv4_only_egress.as_ref() {
+        match host_ipv4_only::verify_host_cgroup_ipv4_only(host_ipv4_only).await {
+            Ok(slice_unit) => {
+                tracing::info!(
+                    slice = %slice_unit,
+                    systemctl = %host_ipv4_only.systemctl_path.display(),
+                    "verified host cgroup IPv6 firewall for colocated direct-native ipv4_only_v1 workers"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    systemctl = %host_ipv4_only.systemctl_path.display(),
+                    "host cgroup IPv6 firewall check failed at startup; colocated ipv4_only_v1 workers will fall back to unit RestrictAddressFamilies="
+                );
+            }
+        }
+    }
     durable_state.attach(&broker);
     if let Some(store) = incarnations {
         *broker.incarnations.lock() = Some(store);
@@ -4621,6 +4652,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         // Replay while no worker exists must retain one original context.
         handle_core_command(&broker, command.clone()).await;
@@ -4856,6 +4888,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             "sess-heartbeat-reset".to_owned(),
@@ -4942,6 +4975,7 @@ mod tests {
             worker_ready_timeout: ready_timeout,
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             session_id.to_owned(),
@@ -5170,6 +5204,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let session = StartSession {
             session_id: "sess-fast-failure".to_owned(),
@@ -5227,6 +5262,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         broker
@@ -5330,6 +5366,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         broker.sessions.lock().insert(
             "sess-1".to_owned(),
@@ -5439,6 +5476,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             "sess-1".to_owned(),
@@ -5516,6 +5554,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let slots = broker.cutover_launches.available_permits();
         assert!((2..=8).contains(&slots));
@@ -5597,6 +5636,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let mut sockets = Vec::new();
         for (connection_id, session_id) in [(1, "sess-silent"), (2, "sess-lagging")] {
@@ -5699,6 +5739,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let (tx, rx) = mpsc::unbounded_channel();
         broker
@@ -5789,6 +5830,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let launch = StartSession {
             session_id: "sess-launch".to_owned(),
@@ -8267,6 +8309,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         broker
@@ -8309,6 +8352,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         for (session_id, provider) in [("sess-codex", "codex"), ("sess-claude", "claude-code")] {
             broker.sessions.lock().insert(
@@ -8473,6 +8517,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         broker.sessions.lock().insert(
             "sess-ready".to_owned(),
@@ -8585,6 +8630,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         broker
             .healthy_generations
@@ -8618,6 +8664,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let launch = StartSession {
             session_id: "sess-1".to_owned(),
@@ -8687,6 +8734,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .ensure_session(StartSession {
@@ -8737,6 +8785,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
         broker
@@ -8838,6 +8887,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
         broker
@@ -8918,6 +8968,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
         broker
@@ -8989,6 +9040,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .cancelled_sessions
@@ -9079,6 +9131,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             "sess-reset-race".to_owned(),
@@ -9175,6 +9228,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         broker
             .cancelled_sessions
@@ -9215,6 +9269,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .cancelled_sessions
@@ -9279,6 +9334,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let session: StartSession = serde_json::from_value(serde_json::json!({
             "session_id": "named", "provider": "claude-code", "cwd": "/work",
@@ -9338,6 +9394,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
         broker
@@ -9432,6 +9489,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
         broker
@@ -9564,6 +9622,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let mut command = Command::new("sh");
         command.arg("-c").arg("sleep 60");
@@ -9650,6 +9709,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let mut old_command = Command::new("sh");
         old_command.arg("-c").arg("sleep 0.2");
@@ -9742,6 +9802,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .deleted_session_owner_collected
@@ -9840,6 +9901,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .deleted_session_owner_collected
@@ -9934,6 +9996,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             "sess-connected-delete".to_owned(),
@@ -10019,6 +10082,7 @@ mod tests {
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .deleted_session_owner_collected
@@ -10396,6 +10460,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .cancelled_sessions
@@ -10462,6 +10527,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         *broker.previous_generation.lock() = Some("gen-machine".to_owned());
         let named = StartSession {
@@ -10536,6 +10602,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.unhealthy_generations.lock().insert(
             ("gen-2".to_owned(), "codex".to_owned()),
@@ -10575,6 +10642,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         for _ in 0..100 {
             if socket.exists() {
@@ -10752,6 +10820,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (controller_tx, _controller_rx) = mpsc::unbounded_channel();
         broker.install_controller(controller_tx);
@@ -11122,6 +11191,7 @@ mod tests {
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (controller_tx, mut controller_rx) = mpsc::unbounded_channel();
         broker.install_controller(controller_tx);

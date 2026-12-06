@@ -425,6 +425,25 @@ pub struct Args {
     /// normal Machine WebSocket protocol.
     #[arg(long, env = "COWBOY_MACHINE_LOCAL", default_value_t = false)]
     local: bool,
+    /// Declare that PID 1 enforces `IPAddressDeny=::/0` (with only loopback/ULA
+    /// IPv6 exceptions) on this user's `user-<uid>.slice`. When live kernel
+    /// verification succeeds, validated colocated `direct-native` workers omit
+    /// `RestrictAddressFamilies=` so `NoNewPrivs` stays 0 and setuid `sudo` works.
+    /// Fails closed to unit `RestrictAddressFamilies=` on any verification error.
+    #[arg(
+        long,
+        env = "COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS",
+        default_value_t = false
+    )]
+    host_ipv4_only_egress: bool,
+    /// Absolute path to the system `systemctl` binary used to inspect
+    /// `user-<uid>.slice` when `--host-ipv4-only-egress` is enabled.
+    #[arg(
+        long,
+        env = "COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS_SYSTEMCTL",
+        default_value = crate::machine_broker::DEFAULT_HOST_IPV4_ONLY_SYSTEMCTL
+    )]
+    host_ipv4_only_egress_systemctl: PathBuf,
 }
 
 #[derive(Serialize)]
@@ -610,6 +629,11 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
         worker_ready_timeout: std::time::Duration::from_secs(args.worker_ready_timeout_seconds),
         call_context_root: Some(args.state_dir.clone()),
         memory_relay: memory_relay.clone(),
+        host_ipv4_only_egress: args.host_ipv4_only_egress.then(|| {
+            crate::machine_broker::HostIpv4OnlyEgressConfig::new(
+                args.host_ipv4_only_egress_systemctl.clone(),
+            )
+        }),
     };
     let controller_url = args
         .controller_url
@@ -5228,5 +5252,90 @@ mod workspace_identity_tests {
                 .is_ok()
         );
         assert!(shared.lock().verify(canonical, "other-value").is_err());
+    }
+
+    #[test]
+    fn host_ipv4_only_egress_flag_parses_defaults_and_overrides() {
+        use clap::FromArgMatches as _;
+        use clap::builder::TypedValueParser as _;
+
+        // Strip ambient COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS* bindings from a
+        // cloned Command so default assertions stay deterministic even on hosts
+        // that export the opt-in in their live environment.
+        let clean_cmd = || {
+            <super::Args as clap::CommandFactory>::command()
+                .mut_arg("host_ipv4_only_egress", |a| a.env(""))
+                .mut_arg("host_ipv4_only_egress_systemctl", |a| a.env(""))
+        };
+
+        let default_matches = clean_cmd()
+            .try_get_matches_from([
+                "cowboy-machine",
+                "--controller-url",
+                "http://127.0.0.1:4201",
+            ])
+            .expect("default matches");
+        let default_args = super::Args::from_arg_matches(&default_matches).expect("default args");
+        assert!(!default_args.host_ipv4_only_egress);
+        assert_eq!(
+            default_args.host_ipv4_only_egress_systemctl,
+            std::path::PathBuf::from(crate::machine_broker::DEFAULT_HOST_IPV4_ONLY_SYSTEMCTL)
+        );
+
+        let enabled_matches = clean_cmd()
+            .try_get_matches_from([
+                "cowboy-machine",
+                "--controller-url",
+                "http://127.0.0.1:4201",
+                "--host-ipv4-only-egress",
+                "--host-ipv4-only-egress-systemctl",
+                "/nix/store/test-systemd/bin/systemctl",
+            ])
+            .expect("enabled matches");
+        let enabled_flag = super::Args::from_arg_matches(&enabled_matches).expect("flag enabled");
+        assert!(enabled_flag.host_ipv4_only_egress);
+        assert_eq!(
+            enabled_flag.host_ipv4_only_egress_systemctl,
+            std::path::PathBuf::from("/nix/store/test-systemd/bin/systemctl")
+        );
+
+        // Verify the declared env bindings and standard clap bool parser
+        // (`"true"` / `"false"`), matching the `"true"` literal in NixOS.
+        let mut cmd = <super::Args as clap::CommandFactory>::command();
+        cmd.build();
+        let arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "host_ipv4_only_egress")
+            .expect("host_ipv4_only_egress arg");
+        assert_eq!(
+            arg.get_env().and_then(|e| e.to_str()),
+            Some("COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS")
+        );
+        let systemctl_arg = cmd
+            .get_arguments()
+            .find(|a| a.get_id() == "host_ipv4_only_egress_systemctl")
+            .expect("host_ipv4_only_egress_systemctl arg");
+        assert_eq!(
+            systemctl_arg.get_env().and_then(|e| e.to_str()),
+            Some("COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS_SYSTEMCTL")
+        );
+        let parser = clap::builder::BoolValueParser::new();
+        assert_eq!(
+            parser
+                .parse_ref(&cmd, Some(arg), std::ffi::OsStr::new("true"))
+                .ok(),
+            Some(true)
+        );
+        assert_eq!(
+            parser
+                .parse_ref(&cmd, Some(arg), std::ffi::OsStr::new("false"))
+                .ok(),
+            Some(false)
+        );
+        assert!(
+            parser
+                .parse_ref(&cmd, Some(arg), std::ffi::OsStr::new("1"))
+                .is_err()
+        );
     }
 }
