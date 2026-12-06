@@ -1,3 +1,4 @@
+import { useDesktopShellChromeController } from "./useDesktopShellChromeController";
 import { DesktopStatusLineView, type StatusLineHint } from "./DesktopStatusLineView";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { Status } from "../protocol";
@@ -373,6 +374,20 @@ function promptBufferBadge(
   return null;
 }
 
+function statusImeBadge(ime: ReturnType<typeof useImeStatus>, imeLabel: string | null) {
+  return imeLabel
+    ? {
+        label: imeLabel,
+        color: ime.phase === "committed" ? "success.main" : "info.main",
+        tooltip: ime.autoInserted
+          ? "Cowboy detected native composition and safely entered Vim Insert mode"
+          : ime.phase === "committed"
+            ? "Native IME composition committed"
+            : "Native IME composition is active",
+      }
+    : null;
+}
+
 export const DesktopStatusLine = memo(function DesktopStatusLine({
   sessionId,
   status,
@@ -382,6 +397,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   status?: Status | undefined;
   documentMode?: boolean | undefined;
 }): React.JSX.Element {
+  const quotaState = useDesktopShellChromeController();
   const workspace = useDesktopWorkspace();
   const commands = useDesktopCommandActions();
   const { focusedPane, focusedRegion, mode } = workspace;
@@ -504,17 +520,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
     regionLabel && regionLabel.split(".").at(-1) !== paneLabel
       ? (regionLabel.split(".").at(-1) ?? regionLabel).toUpperCase()
       : null;
-  const imeBadge = imeLabel
-    ? {
-        label: imeLabel,
-        color: ime.phase === "committed" ? "success.main" : "info.main",
-        tooltip: ime.autoInserted
-          ? "Cowboy detected native composition and safely entered Vim Insert mode"
-          : ime.phase === "committed"
-            ? "Native IME composition committed"
-            : "Native IME composition is active",
-      }
-    : null;
+  const imeBadge = statusImeBadge(ime, imeLabel);
   return (
     <DesktopStatusLineView
       modeLabel={effectiveMode.toUpperCase()}
@@ -532,6 +538,9 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       macro={macro}
       hints={hints as readonly StatusLineHint[]}
       allHighPriority={resizingLayout || workspaceCommandMode}
+      quota={quotaState.quota}
+      quotaLoading={quotaState.loading}
+      onOpenUsage={() => { commands.execute("topbar.usage", { anyScope: true }); }}
       status={status}
       syncLabel={syncLabel}
       syncColor={
@@ -541,7 +550,9 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       }
       syncTooltip={syncStatusDetail(sync, now)}
       syncLive={syncLive}
-      onRetrySync={(): void => retrySyncNow()}
+      onRetrySync={rawSync.phase === "fenced" ? undefined : (): void => retrySyncNow()}
+      fenced={rawSync.phase === "fenced"}
+      onReload={() => globalThis.location.reload()}
       onOpenCommands={(): void => {
         commands.execute("commandPalette.open");
       }}

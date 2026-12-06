@@ -1,3 +1,4 @@
+import { uiSize, UI_WEIGHT } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ArrowForwardRounded, Refresh } from "@mui/icons-material";
 import {
@@ -91,7 +92,7 @@ function UsageResetCreditTile({
       }}
     >
       <Box sx={{ minWidth: 0 }}>
-        <Typography variant="caption" fontWeight={700} noWrap sx={{ display: "block", minWidth: 0 }}>
+        <Typography variant="caption" fontWeight={UI_WEIGHT.strong} noWrap sx={{ display: "block", minWidth: 0 }}>
           {textValue(credit.title) ?? "Rate-limit reset"}
         </Typography>
         <Typography variant="caption" color="text.secondary" noWrap sx={{ display: "block" }}>
@@ -100,7 +101,7 @@ function UsageResetCreditTile({
       </Box>
       {actionable && (
         <Stack direction="row" alignItems="center" spacing={0.25} sx={{ color: "primary.main", flexShrink: 0 }}>
-          <Typography variant="caption" fontWeight={700}>
+          <Typography variant="caption" fontWeight={UI_WEIGHT.strong}>
             {schedule ? "Scheduled" : reset.scheduling ? "Schedule" : "Use"}
           </Typography>
           {!schedule && <ArrowForwardRounded sx={{ fontSize: desktopSize(15) }} />}
@@ -154,7 +155,7 @@ function UsageResetCreditsSection({
   return (
     <Stack spacing={0.6}>
       <Stack direction="row" alignItems="baseline" justifyContent="space-between">
-        <Typography variant="subtitle2" fontWeight={750}>
+        <Typography variant="subtitle2" fontWeight={UI_WEIGHT.heading}>
           Usage limit resets
         </Typography>
         <Typography variant="caption" color="text.secondary">
@@ -194,7 +195,7 @@ function UsageResetCreditsSection({
           }}
         >
           <Box>
-            <Typography variant="caption" color="primary.main" fontWeight={750}>
+            <Typography variant="caption" color="primary.main" fontWeight={UI_WEIGHT.heading}>
               {scheduledResetCountdown(schedule.fire_at_ms)}
             </Typography>
             <Typography
@@ -367,7 +368,7 @@ function DesktopProviderUsageFallback({
         <Stack key={limit.id} spacing={0.5}>
           <Stack direction="row" justifyContent="space-between">
             <Typography variant="body2">{limit.label}</Typography>
-            <Typography variant="body2" fontWeight={750}>
+            <Typography variant="body2" fontWeight={UI_WEIGHT.heading}>
               {limit.remaining}% remaining
             </Typography>
           </Stack>
@@ -375,7 +376,7 @@ function DesktopProviderUsageFallback({
             variant="determinate"
             value={limit.remaining}
             sx={{
-              height: 6,
+              height: uiSize(6),
               borderRadius: 99,
               "& .MuiLinearProgress-bar": { borderRadius: 99 },
             }}
@@ -439,7 +440,7 @@ export function DesktopProviderUsage({
     >
       <Stack direction="row" justifyContent="space-between" alignItems="center">
         <Box>
-          <Typography variant="subtitle2" fontWeight={750}>
+          <Typography variant="subtitle2" fontWeight={UI_WEIGHT.heading}>
             {account.title}
           </Typography>
           {account.subtitle && (

@@ -1,3 +1,7 @@
+import { ChromeBar } from "../ui/workbench/ChromeBar";
+import { useDesktopLeaderOptional } from "./commands/leaderContext";
+import { QuotaStrip, type QuotaAccountReading } from "../ui/workbench/QuotaStrip";
+import { UI_TYPE, UI_WEIGHT } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Box, ButtonBase, Divider, Stack, Tooltip } from "@mui/material";
 import type { Status } from "../protocol";
@@ -30,8 +34,8 @@ export function StatusLineSegment({
     height: desktopSize(28),
     px: 1,
     color,
-    fontSize: "0.6875rem",
-    fontWeight: 650,
+    fontSize: UI_TYPE.sm,
+    fontWeight: UI_WEIGHT.strong,
     letterSpacing: "0.035em",
     whiteSpace: "nowrap",
     fontFamily: mono && typeof label === "string" ? "monospace" : "inherit",
@@ -117,6 +121,11 @@ export function StatusLineHints({
 }
 
 export interface DesktopStatusLineViewProps {
+  quota?: readonly QuotaAccountReading[];
+  quotaLoading?: boolean;
+  onOpenUsage?: () => void;
+  fenced?: boolean | undefined;
+  onReload?: (() => void) | undefined;
   modeLabel: string;
   modeColor: string;
   modeTooltip: string;
@@ -139,6 +148,8 @@ export interface DesktopStatusLineViewProps {
 }
 
 function StatusLineTrailingSegments({
+  fenced,
+  onReload,
   status,
   syncLabel,
   syncColor,
@@ -149,6 +160,8 @@ function StatusLineTrailingSegments({
   onOpenShortcuts,
 }: Pick<
   DesktopStatusLineViewProps,
+  | "fenced"
+  | "onReload"
   | "status"
   | "syncLabel"
   | "syncColor"
@@ -158,6 +171,7 @@ function StatusLineTrailingSegments({
   | "onOpenCommands"
   | "onOpenShortcuts"
 >): React.JSX.Element {
+  const leader = useDesktopLeaderOptional();
   return (
     <Stack
       direction="row"
@@ -172,7 +186,7 @@ function StatusLineTrailingSegments({
             direction="row"
             spacing={0.6}
             alignItems="center"
-            data-desktop-sync-retry={syncLive ? undefined : true}
+            data-desktop-sync-retry={syncLive || fenced ? undefined : true}
           >
             <Box
               component="span"
@@ -186,24 +200,16 @@ function StatusLineTrailingSegments({
               }}
             />
             <Box component="span">{syncLabel.toUpperCase()}</Box>
-            {!syncLive && <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.reconnect} quiet />}
+            {!syncLive && <DesktopShortcut shortcut={fenced ? "Mod+R" : DESKTOP_SHORTCUTS.reconnect} quiet />}
           </Stack>
         }
         color={syncColor}
         tooltip={syncTooltip}
         mono
-        {...(syncLive || !onRetrySync ? {} : { onClick: onRetrySync })}
+        {...(fenced ? { onClick: onReload } : syncLive || !onRetrySync ? {} : { onClick: onRetrySync })}
       />
-      <StatusLineSegment
-        label={
-          <Stack direction="row" spacing={0.55} alignItems="center">
-            <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.commands} quiet />
-            <Box component="span">Commands</Box>
-          </Stack>
-        }
-        tooltip="Open the Desktop command palette"
-        onClick={onOpenCommands}
-      />
+      <StatusLineSegment label={<Stack direction="row" spacing={0.55} alignItems="center"><Box component="span">⌨</Box><DesktopKeycap keyLabel="␣" quiet /></Stack>} tooltip="Open the Desktop leader" onClick={leader ? () => leader.open() : onOpenCommands} />
+      <StatusLineSegment label={<Stack direction="row" spacing={0.55} alignItems="center"><DesktopShortcut shortcut={DESKTOP_SHORTCUTS.commands} quiet /><Box component="span">Commands</Box></Stack>} tooltip="Open the Desktop command palette" onClick={onOpenCommands} />
       <StatusLineSegment
         label={
           <Stack direction="row" spacing={0.55} alignItems="center">
@@ -220,6 +226,9 @@ function StatusLineTrailingSegments({
 
 /** Pure presentational Desktop bottom status bar (mode, pane, context hints, sync, commands). */
 export function DesktopStatusLineView({
+  quota,
+  quotaLoading,
+  onOpenUsage,
   modeLabel,
   modeColor,
   modeTooltip,
@@ -231,6 +240,8 @@ export function DesktopStatusLineView({
   macro,
   hints,
   allHighPriority = false,
+  fenced,
+  onReload,
   status,
   syncLabel,
   syncColor,
@@ -245,21 +256,8 @@ export function DesktopStatusLineView({
       component="footer"
       data-desktop-status-line
       aria-label="Desktop status line"
-      sx={{
-        order: 2,
-        position: "relative",
-        zIndex: 2,
-        minHeight: desktopSize(29),
-        display: "flex",
-        alignItems: "center",
-        borderTop: 1,
-        borderColor: "divider",
-        bgcolor: cssTint(tokenVar("surface.panel"), 0.56),
-        color: "text.secondary",
-        userSelect: "none",
-        overflow: "hidden",
-      }}
-    >
+      sx={{ order: 2, position: "relative", zIndex: 2, minWidth: 0 }}>
+      <ChromeBar edge="bottom" height={29} yieldSide="trailing" leading={
       <Stack
         direction="row"
         alignItems="center"
@@ -327,9 +325,12 @@ export function DesktopStatusLineView({
           />
         )}
       </Stack>
-      <StatusLineHints hints={hints} allHighPriority={allHighPriority} />
-      <Box sx={{ flex: 1 }} />
+      } center={<StatusLineHints hints={hints} allHighPriority={allHighPriority} />} trailing={<>
+
+      {quota && quota.length > 0 ? <QuotaStrip accounts={quota} density="compact" frameless onInspect={onOpenUsage} sx={{ minWidth: 0, flexShrink: 1 }} /> : quotaLoading ? <StatusLineSegment label="Loading usage…" /> : null}
       <StatusLineTrailingSegments
+        fenced={fenced}
+        onReload={onReload}
         status={status}
         syncLabel={syncLabel}
         syncColor={syncColor}
@@ -339,6 +340,7 @@ export function DesktopStatusLineView({
         onOpenCommands={onOpenCommands}
         onOpenShortcuts={onOpenShortcuts}
       />
+      </>} />
     </Box>
   );
 }

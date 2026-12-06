@@ -1,3 +1,4 @@
+import { uiSize, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
 import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem, type Theme } from "@mui/material";
 import { useEffect, useId, useRef, useState } from "react";
 import { HintTooltip } from "../HintTooltip";
@@ -55,11 +56,11 @@ export function TabStripOverflowButton({
             alignItems: "center",
             justifyContent: "center",
             flexShrink: 0,
-            height: "1.625rem",
+            height: uiSize(24),
             px: "0.5rem",
-            borderRadius: "6px",
-            fontSize: "0.72rem",
-            fontWeight: 650,
+            borderRadius: UI_RADIUS.control,
+            fontSize: UI_TYPE.sm,
+            fontWeight: UI_WEIGHT.strong,
             fontVariantNumeric: "tabular-nums",
             color: "text.secondary",
             bgcolor: "action.hover",

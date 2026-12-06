@@ -5,7 +5,7 @@ import {
   SYNC_PRESENTATION_DEBOUNCE_MS,
   type SyncPhase,
 } from "../syncStatus";
-import { connectionNotice } from "./connectionNotice";
+import { shellConnectionNotice } from "./shell/resilienceModel";
 import { ConnectionNoticeStrip } from "./ConnectionNoticeStrip";
 
 /**
@@ -54,11 +54,12 @@ export function DesktopConnectionNotice(): React.JSX.Element | null {
     return () => globalThis.clearTimeout(timer);
   }, [status.phase, status.since]);
 
-  const notice = connectionNotice(status, presented, now);
+  const notice = shellConnectionNotice(status, presented, now);
   if (notice === null) return null;
   return (
     <ConnectionNoticeStrip
       notice={notice}
+      fenced={presented === "fenced"}
       onRetry={(): void => retrySyncNow()}
     />
   );

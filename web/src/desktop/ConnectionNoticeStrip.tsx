@@ -19,8 +19,10 @@ import { HintTooltip } from "../HintTooltip";
 export function ConnectionNoticeStrip({
   notice,
   onRetry,
+  fenced = false,
 }: {
-  notice: ConnectionNotice;
+  notice: Omit<ConnectionNotice, "tone"> & { tone: ConnectionNotice["tone"] | "error" };
+  fenced?: boolean;
   onRetry: () => void;
 }): React.JSX.Element {
   const color = `${notice.tone}.main`;
@@ -56,7 +58,7 @@ export function ConnectionNoticeStrip({
             display: "flex",
             alignItems: "center",
             gap: 0.75,
-            borderRadius: 999,
+            borderRadius: "var(--cb-radius-control, 4px)",
             border: 1,
             borderColor: cssTint(paletteToneVar(notice.tone), 0.32),
             bgcolor: cssTint(paletteToneVar(notice.tone), 0.1),
@@ -89,27 +91,27 @@ export function ConnectionNoticeStrip({
           )}
         </Box>
       </HintTooltip>
-      {notice.canRetry && (
+      {(notice.canRetry || fenced) && (
         <Button
           size="small"
           variant="outlined"
           color="inherit"
-          onClick={onRetry}
-          data-desktop-sync-retry
-          aria-keyshortcuts={DESKTOP_SHORTCUTS.reconnect}
+          onClick={fenced ? () => globalThis.location.reload() : onRetry}
+          data-desktop-sync-retry={fenced ? undefined : true}
+          aria-keyshortcuts={fenced ? "Meta+R" : DESKTOP_SHORTCUTS.reconnect}
           sx={{
             gap: 0.75,
             flexShrink: 0,
             textTransform: "none",
             fontWeight: 600,
-            borderRadius: 999,
+            borderRadius: "var(--cb-radius-control, 4px)",
             py: 0,
             minHeight: desktopSize(24),
             height: desktopSize(24),
           }}
         >
-          Retry now
-          <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.reconnect} quiet />
+          {fenced ? "Reload" : "Retry now"}
+          <DesktopShortcut shortcut={fenced ? "Mod+R" : DESKTOP_SHORTCUTS.reconnect} quiet />
         </Button>
       )}
     </Box>

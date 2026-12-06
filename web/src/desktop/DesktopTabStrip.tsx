@@ -1,8 +1,8 @@
-import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
+import { tokenVar } from "../ui/themes/variables";
+import { uiSize, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
 import { type TabMenuAnchor as TabMenu, TabStripActionsButton, TabStripContextMenu } from "./DesktopTabStripMenus";
 import { Box } from "@mui/material";
 import { Close, PushPin } from "@mui/icons-material";
-import { type Theme } from "@mui/material/styles";
 import {
   memo,
   type ReactNode,
@@ -21,7 +21,6 @@ import {
   useDesktopCommandSelector,
 } from "./commands/DesktopCommandProvider";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
-import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { DESKTOP_OPEN_TAB_OVERFLOW_EVENT, TabStripOverflowButton, TabStripOverflowEdges } from "./DesktopTabOverflowButton";
 import { partitionDesktopTabWorkingSet } from "./desktopTabWorkingSet";
 import {
@@ -57,57 +56,18 @@ export interface DesktopTabItem {
   readonly leading: ReactNode;
 }
 
-/**
- * The Desktop tab strip (FOCUS.md "Tabs"). It owns every tab command: the
- * pointer (click, middle click, double click, drag, context menu) and the
- * leader (`␣[` `␣]`, the `␣B` group) run the same functions.
- */
-export const DesktopTabStrip = memo(function DesktopTabStrip({
-  items,
-  currentKey,
-  visits,
-  exists,
-  onOpen,
-  onRename,
-  sx,
-}: {
+interface TabStripLive {
   items: readonly DesktopTabItem[];
+  visible: readonly DesktopTabItem[];
+  overflow: readonly DesktopTabItem[];
   currentKey: string | null;
-  /** Most recently visited keys first: where closing the current tab goes. */
   visits: readonly string[];
   exists: (key: string) => boolean;
   onOpen: (key: string) => void;
-  /** Rename a Session; a Draft's name is its title. */
   onRename: (key: string) => void;
-  sx?: object;
-}): React.JSX.Element {
-  const registry = useDesktopCommandActions();
-  const digits = useDesktopCommandSelector((cmds) => !cmds.some((c) => c.id.startsWith("approval.choice.")));
-  const [menu, setMenu] = useState<TabMenu | null>(null);
-  const [drop, setDrop] = useState<{ key: string; after: boolean } | null>(
-    null,
-  );
-  const [overflow, setOverflow] = useState({ left: false, right: false });
-  const strip = useRef<HTMLDivElement | null>(null);
-  const updateOverflow = useCallback((): void => {
-    const el = strip.current;
-    if (!el) return;
-    const left = el.scrollLeft > 2;
-    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
-    setOverflow((prev) =>
-      prev.left === left && prev.right === right ? prev : { left, right }
-    );
-  }, []);
-  const leader = useDesktopLeaderOptional();
-  const leaderDigitsVisible = leader?.armed === true && leader.layer === "root";
-  const workingSet = useMemo(
-    () => partitionDesktopTabWorkingSet(items, currentKey, visits),
-    [items, currentKey, visits],
-  );
-  const live = useRef({ items, visible: workingSet.visible, overflow: workingSet.overflow, currentKey, visits, exists, onOpen, onRename });
-  live.current = { items, visible: workingSet.visible, overflow: workingSet.overflow, currentKey, visits, exists, onOpen, onRename };
-
-  const actions = useMemo(() => {
+}
+function useTabActions(live: React.MutableRefObject<TabStripLive>) {
+  return useMemo(() => {
     const order = (): string[] => live.current.items.map((item) => item.key);
     const closeKeys = (keys: readonly string[]): void => {
       const { currentKey: current, visits: visited, onOpen: open } = live.current;
@@ -184,6 +144,9 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
     };
   }, []);
 
+}
+function useTabCommands(live: React.MutableRefObject<TabStripLive>, actions: ReturnType<typeof useTabActions>) {
+  const registry = useDesktopCommandActions();
   useEffect(() => {
     const current = (): string | null => live.current.currentKey;
     const tab = (key = current()) =>
@@ -217,7 +180,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
         title: "Close Tab",
         description: "The Session or Draft itself is kept",
         sequence: group(DESKTOP_TAB_KEYS.close),
-        when: () => count() > 1,
+        when: () => count() > 1 && tab()?.pinned !== true,
         run: () => actions.close(current(), "one"),
       },
       {
@@ -299,15 +262,15 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
         ...base,
         id: "tabs.overflow",
         title: "Open Overflow Tabs Menu",
-        description: "Inspect or close open tabs folded beyond the 9 visible slots",
+        description: "Inspect or close open tabs folded beyond the 10 visible slots",
         when: () => live.current.overflow.length > 0,
         run: () => globalThis.dispatchEvent(new CustomEvent(DESKTOP_OPEN_TAB_OVERFLOW_EVENT)),
       },
-      ...Array.from({ length: 9 }, (_, index): DesktopCommand => ({
+      ...Array.from({ length: 10 }, (_, index): DesktopCommand => ({
         ...base,
-        id: `tabs.open.${String(index + 1)}`,
-        title: `Open Tab ${String(index + 1)}`,
-        sequence: desktopLeaderSequence(String(index + 1)),
+        id: `tabs.open.${String((index + 1) % 10)}`,
+        title: `Open Tab ${String((index + 1) % 10)}`,
+        sequence: desktopLeaderSequence(String((index + 1) % 10)),
         fallback: true,
         when: () => index < live.current.visible.length,
         run: () => actions.openAt(index),
@@ -318,6 +281,58 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
       for (const off of release) off();
     };
   }, [actions, registry.register]);
+
+}
+
+/**
+ * The Desktop tab strip (FOCUS.md "Tabs"). It owns every tab command: the
+ * pointer (click, middle click, double click, drag, context menu) and the
+ * leader (`␣[` `␣]`, the `␣B` group) run the same functions.
+ */
+export const DesktopTabStrip = memo(function DesktopTabStrip({
+  items,
+  currentKey,
+  visits,
+  exists,
+  onOpen,
+  onRename,
+  sx,
+}: {
+  items: readonly DesktopTabItem[];
+  currentKey: string | null;
+  /** Most recently visited keys first: where closing the current tab goes. */
+  visits: readonly string[];
+  exists: (key: string) => boolean;
+  onOpen: (key: string) => void;
+  /** Rename a Session; a Draft's name is its title. */
+  onRename: (key: string) => void;
+  sx?: object;
+}): React.JSX.Element {
+  const digits = useDesktopCommandSelector((cmds) => !cmds.some((c) => c.id.startsWith("approval.choice.")));
+  const [menu, setMenu] = useState<TabMenu | null>(null);
+  const [drop, setDrop] = useState<{ key: string; after: boolean } | null>(
+    null,
+  );
+  const [overflow, setOverflow] = useState({ left: false, right: false });
+  const strip = useRef<HTMLDivElement | null>(null);
+  const updateOverflow = useCallback((): void => {
+    const el = strip.current;
+    if (!el) return;
+    const left = el.scrollLeft > 2;
+    const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
+    setOverflow((prev) =>
+      prev.left === left && prev.right === right ? prev : { left, right }
+    );
+  }, []);
+  const workingSet = useMemo(
+    () => partitionDesktopTabWorkingSet(items, currentKey, visits, 10),
+    [items, currentKey, visits],
+  );
+  const live = useRef({ items, visible: workingSet.visible, overflow: workingSet.overflow, currentKey, visits, exists, onOpen, onRename });
+  live.current = { items, visible: workingSet.visible, overflow: workingSet.overflow, currentKey, visits, exists, onOpen, onRename };
+
+  const actions = useTabActions(live);
+  useTabCommands(live, actions);
 
   // Typing in the item makes its preview tab permanent, as editing a file
   // does in VS Code.
@@ -393,203 +408,15 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
           "&::-webkit-scrollbar": { display: "none" },
           borderBottom: 1,
           borderColor: "divider",
-          bgcolor: (t: Theme) =>
-            cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.24 : 0.032),
+          bgcolor: tokenVar("surface.subtle"),
           ...sx,
         }}
       >
-        {workingSet.visible.map((item, index) => {
-          const selected = item.key === currentKey;
-          return (
-            <HintTooltip
-              key={item.key}
-              title={item.title}
-              detail={item.preview ? "Preview tab · double-click to keep open" : undefined}
-              enterDelay={450}
-            >
-              <Box
-                role="tab"
-                aria-selected={selected}
-                tabIndex={-1}
-                data-desktop-tab={item.key}
-                data-desktop-tab-state={item.pinned
-                  ? "pinned"
-                  : item.preview
-                  ? "preview"
-                  : "kept"}
-                draggable
-            onClick={(): void => {
-              if (!selected) onOpen(item.key);
-            }}
-            onDoubleClick={(): void => actions.keep(item.key)}
-            onAuxClick={(event): void => {
-              if (event.button !== 1) return;
-              event.preventDefault();
-              actions.close(item.key, "one");
-            }}
-            onMouseDown={(event): void => {
-              // Middle click closes; it must not start autoscroll.
-              if (event.button === 1) event.preventDefault();
-            }}
-            onContextMenu={(event): void => {
-              event.preventDefault();
-              setMenu({ key: item.key, left: event.clientX, top: event.clientY });
-            }}
-            onDragStart={(event): void => {
-              event.dataTransfer.setData(TAB_DRAG_TYPE, item.key);
-              event.dataTransfer.effectAllowed = "move";
-            }}
-            onDragOver={(event): void => {
-              if (!event.dataTransfer.types.includes(TAB_DRAG_TYPE)) return;
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "move";
-              const box = event.currentTarget.getBoundingClientRect();
-              const after = event.clientX > box.left + box.width / 2;
-              if (drop?.key !== item.key || drop.after !== after) {
-                setDrop({ key: item.key, after });
-              }
-            }}
-            onDragLeave={(): void => {
-              if (drop?.key === item.key) setDrop(null);
-            }}
-            onDragEnd={(): void => setDrop(null)}
-            onDrop={(event): void => {
-              const moved = event.dataTransfer.getData(TAB_DRAG_TYPE);
-              const after = drop?.key === item.key && drop.after;
-              setDrop(null);
-              if (!moved || moved === item.key) return;
-              event.preventDefault();
-              updateDesktopTabs((state) => {
-                const from = state.tabs.findIndex((tab) => tab.key === moved);
-                const over = state.tabs.findIndex((tab) => tab.key === item.key);
-                if (from === -1 || over === -1) return state;
-                const to = (after ? over + 1 : over) - (from < over ? 1 : 0);
-                return moveDesktopTab(state, moved, to);
-              });
-            }}
-            sx={{
-              position: "relative",
-              display: "flex",
-              alignItems: "center",
-              gap: "0.375rem",
-              height: "1.8125rem",
-              flex: item.pinned ? "0 0 auto" : "1 1 11rem",
-              minWidth: item.pinned ? 0 : "6.5rem",
-              maxWidth: item.pinned ? "9.5rem" : "14rem",
-              pl: "0.55rem",
-              pr: "0.3rem",
-              borderRadius: "7px",
-              border: 1,
-              borderColor: selected
-                ? (t: Theme) => t.palette.mode === "dark" ? cssTint(tokenVar("accent.solid"), 0.28) : t.palette.divider
-                : "transparent",
-              cursor: "pointer",
-              userSelect: "none",
-              fontSize: "0.8125rem",
-              color: selected ? "text.primary" : "text.secondary",
-              transition: "background-color 120ms ease, color 120ms ease, border-color 120ms ease",
-              "&:hover": { bgcolor: "action.hover", color: "text.primary" },
-              // Calm lifted pill card for the active tab (no harsh top stripe).
-              ...(selected && {
-                bgcolor: (t: Theme) =>
-                  t.palette.mode === "dark"
-                    ? cssTint(tokenVar("accent.solid"), 0.16)
-                    : t.palette.background.default,
-                fontWeight: 600,
-                boxShadow: (t: Theme) =>
-                  t.palette.mode === "dark" ? "none" : "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 6%, transparent)",
-                "&:hover": {
-                  bgcolor: (t: Theme) =>
-                    t.palette.mode === "dark"
-                      ? cssTint(tokenVar("accent.solid"), 0.2)
-                      : t.palette.background.default,
-                },
-              }),
-              "&:hover [data-desktop-tab-close], &[aria-selected='true'] [data-desktop-tab-close]":
-                { opacity: 1 },
-              ...(drop?.key === item.key && {
-                "&::after": {
-                  content: '""',
-                  position: "absolute",
-                  top: "0.25rem",
-                  bottom: "0.25rem",
-                  width: "2px",
-                  bgcolor: "primary.main",
-                  ...(drop.after ? { right: "-1px" } : { left: "-1px" }),
-                },
-              }),
-            }}
-          >
-            {index < 9 && digits && leaderDigitsVisible && (
-              <LeaderKeycap leaderKey={String(index + 1)} />
-            )}
-            <Box
-              component="span"
-              sx={{
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "0.25rem",
-                flexShrink: 0,
-                // The Provider or Draft glyph only: the status dot keeps
-                // its own, smaller size.
-                "& [data-desktop-tab-icon]": { fontSize: "1rem" },
-              }}
-            >
-              {item.leading}
-            </Box>
-            <Box
-              component="span"
-              sx={{
-                flex: 1,
-                minWidth: 0,
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-                fontStyle: item.preview ? "italic" : "normal",
-              }}
-            >
-              {item.title}
-            </Box>
-            <Box
-              component="button"
-              type="button"
-              data-desktop-tab-close
-              aria-label={item.pinned
-                ? `Unpin ${item.title}`
-                : `Close ${item.title}`}
-              tabIndex={-1}
-              onClick={(event): void => {
-                event.stopPropagation();
-                if (item.pinned) actions.pin(item.key);
-                else actions.close(item.key, "one");
-              }}
-              onDoubleClick={(event): void => event.stopPropagation()}
-              sx={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                flexShrink: 0,
-                width: "1.25rem",
-                height: "1.25rem",
-                p: 0,
-                border: 0,
-                borderRadius: "0.25rem",
-                bgcolor: "transparent",
-                color: "inherit",
-                cursor: "pointer",
-                // A pinned tab always shows its pin; a close button appears
-                // on the selected and the hovered tab.
-                opacity: item.pinned ? 0.7 : 0,
-                "&:hover": { bgcolor: "action.selected", opacity: 1 },
-                "& .MuiSvgIcon-root": { fontSize: "0.875rem" },
-              }}
-            >
-              {item.pinned ? <PushPin /> : <Close />}
-            </Box>
-          </Box>
-          </HintTooltip>
-        );
-      })}
+        {workingSet.visible.map((item, index) => (
+          <DesktopTab key={item.key} item={item} index={index} selected={item.key === currentKey}
+            closable={items.length > 1} digits={digits} onOpen={onOpen} actions={actions}
+            drop={drop} setDrop={setDrop} setMenu={setMenu} />
+        ))}
       <Box sx={{ display: "inline-flex", alignItems: "center", gap: 0.5, ml: "auto", flexShrink: 0, position: "sticky", right: 0, zIndex: 2 }}>
         <TabStripOverflowButton
           overflow={workingSet.overflow}
@@ -618,3 +445,174 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
     </Box>
   );
 });
+
+type TabDrop = { key: string; after: boolean } | null;
+interface DesktopTabProps {
+  item: DesktopTabItem;
+  index: number;
+  selected: boolean;
+  closable: boolean;
+  digits: boolean;
+  onOpen: (key: string) => void;
+  actions: ReturnType<typeof useTabActions>;
+  drop: TabDrop;
+  setDrop: (drop: TabDrop) => void;
+  setMenu: (menu: TabMenu) => void;
+}
+type TabPointerProps = Omit<DesktopTabProps, "index" | "closable" | "digits">;
+function tabPointerHandlers({ item, selected, onOpen, actions, drop, setDrop, setMenu }: TabPointerProps): React.HTMLAttributes<HTMLDivElement> {
+  return {
+    onClick: () => { if (!selected) onOpen(item.key); },
+    onDoubleClick: () => actions.keep(item.key),
+    onAuxClick: event => { if (event.button !== 1) return; event.preventDefault(); actions.close(item.key, "one"); },
+    onMouseDown: event => { if (event.button === 1) event.preventDefault(); },
+    onContextMenu: event => { event.preventDefault(); setMenu({ key: item.key, left: event.clientX, top: event.clientY }); },
+    onDragStart: event => { event.dataTransfer.setData(TAB_DRAG_TYPE, item.key); event.dataTransfer.effectAllowed = "move"; },
+    onDragOver: event => {
+      if (!event.dataTransfer.types.includes(TAB_DRAG_TYPE)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      const box = event.currentTarget.getBoundingClientRect();
+      const after = event.clientX > box.left + box.width / 2;
+      if (drop?.key !== item.key || drop.after !== after) setDrop({ key: item.key, after });
+    },
+    onDragLeave: () => { if (drop?.key === item.key) setDrop(null); },
+    onDragEnd: () => setDrop(null),
+    onDrop: event => {
+      const moved = event.dataTransfer.getData(TAB_DRAG_TYPE);
+      const after = drop?.key === item.key && drop.after;
+      setDrop(null);
+      if (!moved || moved === item.key) return;
+      event.preventDefault();
+      updateDesktopTabs(state => {
+        const from = state.tabs.findIndex(tab => tab.key === moved);
+        const over = state.tabs.findIndex(tab => tab.key === item.key);
+        if (from === -1 || over === -1) return state;
+        const to = (after ? over + 1 : over) - (from < over ? 1 : 0);
+        return moveDesktopTab(state, moved, to);
+      });
+    },
+  };
+}
+function DesktopTab({ item, index, selected, closable, digits, onOpen, actions, drop, setDrop, setMenu }: DesktopTabProps) {
+  return (
+            <HintTooltip
+                            title={item.title}
+              detail={item.preview ? "Preview tab · double-click to keep open" : undefined}
+              enterDelay={450}
+            >
+              <Box
+                role="tab"
+                aria-selected={selected}
+                tabIndex={-1}
+                data-desktop-tab={item.key}
+                data-desktop-tab-digit={index < 10 ? String((index + 1) % 10) : undefined}
+                data-desktop-tab-state={item.pinned
+                  ? "pinned"
+                  : item.preview
+                  ? "preview"
+                  : "kept"}
+                draggable
+              {...tabPointerHandlers({ item, selected, onOpen, actions, drop, setDrop, setMenu })}
+            sx={{
+              position: "relative",
+              display: "flex",
+              alignItems: "center",
+              gap: "0.375rem",
+              height: uiSize(28),
+              flex: item.pinned ? "0 0 auto" : "1 1 11rem",
+              minWidth: item.pinned ? 0 : "6.5rem",
+              maxWidth: item.pinned ? "9.5rem" : "14rem",
+              pl: "0.55rem",
+              pr: "0.3rem",
+              borderRadius: UI_RADIUS.control,
+              border: 1,
+              borderColor: selected ? tokenVar("accent.border") : "transparent",
+              cursor: "pointer",
+              userSelect: "none",
+              fontSize: UI_TYPE.md,
+              color: selected ? "text.primary" : "text.secondary",
+              "&:hover": { bgcolor: "action.hover", color: "text.primary" },
+              ...(selected && { bgcolor: tokenVar("surface.panel"), fontWeight: UI_WEIGHT.strong }),
+              ...(drop?.key === item.key && {
+                "&::after": {
+                  content: '""',
+                  position: "absolute",
+                  top: "0.25rem",
+                  bottom: "0.25rem",
+                  width: "2px",
+                  bgcolor: "primary.main",
+                  ...(drop.after ? { right: "-1px" } : { left: "-1px" }),
+                },
+              }),
+            }}
+          >
+            {index < 10 && (
+              <LeaderKeycap leaderKey={String((index + 1) % 10)} scopeAvailable={digits} />
+            )}
+            <Box
+              component="span"
+              sx={{
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "0.25rem",
+                flexShrink: 0,
+                // The Provider or Draft glyph only: the status dot keeps
+                // its own, smaller size.
+                "& [data-desktop-tab-icon]": { fontSize: "1rem" },
+              }}
+            >
+              {item.leading}
+            </Box>
+            <Box
+              component="span"
+              sx={{
+                flex: 1,
+                minWidth: 0,
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+                fontStyle: item.preview ? "italic" : "normal",
+              }}
+            >
+              {item.title}
+            </Box>
+            {(item.pinned || (selected && closable)) && <Box
+              component="button"
+              type="button"
+              data-desktop-tab-close
+              aria-label={item.pinned
+                ? `Unpin ${item.title}`
+                : `Close ${item.title}`}
+              tabIndex={-1}
+              onClick={(event): void => {
+                event.stopPropagation();
+                if (item.pinned) actions.pin(item.key);
+                else actions.close(item.key, "one");
+              }}
+              onDoubleClick={(event): void => event.stopPropagation()}
+              sx={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                width: "1.25rem",
+                height: "1.25rem",
+                p: 0,
+                border: 0,
+                borderRadius: "0.25rem",
+                bgcolor: "transparent",
+                color: "inherit",
+                cursor: "pointer",
+                // Only the selected closable tab shows a close action.
+                opacity: item.pinned ? 0.7 : 1,
+                "&:hover": { bgcolor: "action.selected", opacity: 1 },
+                "& .MuiSvgIcon-root": { fontSize: "0.875rem" },
+              }}
+            >
+              {item.pinned ? <PushPin /> : <Close />}
+            </Box>}
+          </Box>
+          </HintTooltip>
+  );
+}
