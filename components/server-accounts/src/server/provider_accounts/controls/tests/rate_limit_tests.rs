@@ -47,6 +47,16 @@ async fn a_claude_refusal_parks_only_claude_sessions_until_its_quota_resets() {
     assert!(controls.parked_reason(&meta(&fake, "s2")).is_none());
     assert!(controls.revival_gate(&meta(&fake, "s2")).is_ok());
     assert_eq!(control(&controls).await.state, AccountState::RateLimited);
+    // Hydrogen uses the same still-available Gemini quota.
+    fake.models
+        .lock()
+        .insert("s2".into(), "gemini-4-hydrogen".into());
+    controls.before_dispatch("s2").await.unwrap();
+    // GPT draws on the exhausted Claude/GPT quota, not Gemini's.
+    fake.models
+        .lock()
+        .insert("s2".into(), "gpt-oss-120b".into());
+    parked(controls.before_dispatch("s2").await, "Claude and GPT quota");
     // A session that switches to Claude parks too.
     fake.models.lock().insert("s2".into(), CLAUDE.into());
     parked(controls.before_dispatch("s2").await, "until");

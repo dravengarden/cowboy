@@ -127,6 +127,62 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cold_turn_captures_model_confirmed_after_queueing() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "t".into(),
+            crate::core::SessionOrigin::Api,
+            false,
+        );
+        let _ =
+            hub.set_config_preference("s", "model".into(), serde_json::json!("claude-opus-5-5"));
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        let seen = Arc::new(parking_lot::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        runtime.set_turn_end_listener(Arc::new(move |end| sink.lock().push(end)));
+        runtime.prompt_traced("s", Vec::new(), Some("c1".into()), None);
+        let (turn_id, command_id) = runtime
+            .pending_for_test()
+            .into_iter()
+            .find_map(|command| match command {
+                CoreCommand::Prompt {
+                    turn_id,
+                    command_id,
+                    ..
+                } => Some((turn_id, command_id)),
+                _ => None,
+            })
+            .unwrap();
+        hub.set_config_options(
+            "s",
+            serde_json::json!([
+                {"id": "model", "currentValue": "claude-opus-5-5", "options": [{"value": "claude-opus-5-5", "name": "Claude"}]}
+            ]),
+        );
+        super::super::prompt_tracking::observe_worker_event(
+            &runtime.shared,
+            "s",
+            &RuntimeEvent::TurnStarted {
+                turn_id: turn_id.clone(),
+                command_id,
+            },
+        );
+        signal(
+            &runtime.shared,
+            "s",
+            &RuntimeEvent::TurnEnded {
+                turn_id,
+                stop_reason: "rate_limited".into(),
+                usage: None,
+            },
+        );
+        assert_eq!(seen.lock()[0].model.as_deref(), Some("claude-opus-5-5"));
+    }
+
+    #[tokio::test]
     async fn turn_end_carries_the_model_confirmed_at_dispatch_across_mid_turn_switches() {
         let hub = Hub::new();
         hub.create_local_session(

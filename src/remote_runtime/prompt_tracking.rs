@@ -115,6 +115,18 @@ impl InFlightPrompts {
         self.entries.insert(command_id, entry);
     }
 
+    /// A cold revival may configure the model after the Controller queues
+    /// the prompt. Fill in missing attribution at the actual turn start,
+    /// but never replace an already captured model with a later selection.
+    fn confirm_started_model(&mut self, session: &str, turn: &str, model: String) {
+        let key = (session.to_owned(), turn.to_owned());
+        if let Some(value) = self.turn_models.get_mut(&key)
+            && value.is_none()
+        {
+            *value = Some(model);
+        }
+    }
+
     pub(super) fn take_turn_model(&mut self, session_id: &str, turn_id: &str) -> Option<String> {
         let key = (session_id.to_owned(), turn_id.to_owned());
         self.turn_model_order.retain(|k| k != &key);
@@ -427,6 +439,14 @@ pub(super) fn retire_command(shared: &Shared, session_id: &str, command_id: &str
 /// salvage emits `UndeliveredPrompt` after `TurnStarted`.
 pub(super) fn observe_worker_event(shared: &Shared, session_id: &str, event: &RuntimeEvent) {
     match event {
+        RuntimeEvent::TurnStarted { turn_id, .. } => {
+            if let Some(model) = confirmed_dispatch_model(&shared.hub, session_id) {
+                shared
+                    .in_flight_prompts
+                    .lock()
+                    .confirm_started_model(session_id, turn_id, model);
+            }
+        }
         RuntimeEvent::TurnEnded { turn_id, .. } => {
             shared
                 .in_flight_prompts

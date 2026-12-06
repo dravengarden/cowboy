@@ -168,7 +168,8 @@ test("a rate limit of one quota group leaves the other group's sessions and new 
   const claude = control({ state: "rate_limited", reason: "rate_limited:claude_gpt", until_ms: until });
   const badge = accountStateBadge(claude, "signed_in", until - 1000);
   assertStringIncludes(badge.label, "Claude/GPT rate limited until");
-  assertEquals(badge.detail, "Gemini models still run");
+  assertEquals(badge.detail, "Claude and GPT models of this account · Gemini models still run");
+  assertEquals(quotaGroup("gemini-pro-orchestrator-neon"), undefined);
   assertEquals(accountStateBadge(control({ state: "rate_limited", reason: "rate_limited", until_ms: until }), undefined, until - 1).detail,
     "All models of this account");
   // A Gemini session is not parked by it; a Claude or unknown-model session is.
