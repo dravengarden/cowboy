@@ -51,6 +51,9 @@ export const GLOBAL_CHORDS: ReadonlySet<string> = new Set([
   // Jumplist back / forward (L78/L81; ⌃O is Chrome's Open File).
   "⌃-",
   "⌃⇧-",
+  // …and their Windows/Linux form (Chrome zooms on Ctrl+-).
+  "⌥-",
+  "⌥⇧-",
   "⌘⇧Esc",
 ]);
 

@@ -168,6 +168,7 @@ export interface DesktopTilingWorkStageProps {
   onInspect?: ((payload: InspectorPayload) => void) | undefined;
   /** `key`: the selected message (reader), else the latest reply. */
   onOpenReplyDoc: (key?: string) => void;
+  replyDocKey?: string | null | undefined;
   onOpenRunConfig: () => void;
   onStageCitation: (c: string) => void;
   onDismissApproval: (optionId: "allow_once" | "reject_once") => void;
@@ -235,6 +236,7 @@ export function DesktopTilingWorkStage({
   onToggleZen,
   onInspect,
   onOpenReplyDoc,
+  replyDocKey,
   onOpenRunConfig,
   onStageCitation,
   onDismissApproval,
@@ -1634,6 +1636,7 @@ export function DesktopTilingWorkStage({
                   onSelectT2={(next) => onSelectPaneSurface(pane.id, next)}
                   onInspect={onInspect}
                   onOpenReplyDoc={onOpenReplyDoc}
+                  replyDocKey={replyDocKey}
                   onOpenRunConfig={onOpenRunConfig}
                   onStageCitation={onStageCitation}
                   onNotify={onNotify}

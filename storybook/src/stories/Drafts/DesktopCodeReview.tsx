@@ -1064,7 +1064,9 @@ export function DesktopCodeReview({
       else if (k === "G") setCursor(rows.length - 1);
       else if (k === "d" && e.ctrlKey) setCursor((c) => clampCursor(c + half));
       else if (k === "u" && e.ctrlKey) setCursor((c) => clampCursor(c - half));
-      else if (k === "o" && e.ctrlKey) {
+      else if (k === "`" && prefix !== "`") pendingRef.current = "`";
+      // Vim's `` jumps back — not ⌃O, which is Chrome's Open File (L81).
+      else if (k === "`" && prefix === "`") {
         const last = jumps[jumps.length - 1];
         if (last) {
           setJumps((j) => j.slice(0, -1));

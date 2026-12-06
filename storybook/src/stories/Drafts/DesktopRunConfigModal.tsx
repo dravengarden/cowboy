@@ -202,6 +202,8 @@ export interface DesktopRunConfigModalProps {
   sessionId: string;
   savedConfig: SessionRunConfigState;
   initialFocusFork?: boolean | undefined;
+  /** Pane focused on open (`␣A` with no approval lands on Context's delegated questions). */
+  initialPane?: ConfigPaneId | undefined;
   onApply: (next: SessionRunConfigState) => void;
   onFork: (summary: string) => void;
   onClose: () => void;
@@ -256,6 +258,7 @@ export function DesktopRunConfigModal({
   sessionId,
   savedConfig,
   initialFocusFork = false,
+  initialPane,
   onApply,
   onFork,
   onClose,
@@ -317,7 +320,7 @@ export function DesktopRunConfigModal({
     return acc?.modelAfter && acc.harnesses[0] !== provider ? acc.modelAfter : undefined;
   };
 
-  const [activePane, setActivePane] = useState<ConfigPaneId>(initialFocusFork ? "context" : "agent");
+  const [activePane, setActivePane] = useState<ConfigPaneId>(initialPane ?? (initialFocusFork ? "context" : "agent"));
   const [agentRowIdx, setAgentRowIdx] = useState(0);
   const [toolRowIdx, setToolRowIdx] = useState(0);
   const [ctxRowIdx, setCtxRowIdx] = useState(0);

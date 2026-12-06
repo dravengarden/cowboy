@@ -558,12 +558,15 @@ export const DESKTOP_AUTOMATIONS = [
   },
 ];
 
+/** The assistant reply with `key`, else the latest one (the reader's selected message). */
 export function latestAssistantReply(
   snapshot: LiveScenarioState,
   sessionId: string,
+  key?: string | null,
 ): Extract<RenderItem, { kind: "message" }> | undefined {
-  return derive(snapshot.timelines.get(sessionId) ?? []).findLast(
+  const replies = derive(snapshot.timelines.get(sessionId) ?? []).filter(
     (row): row is Extract<RenderItem, { kind: "message" }> =>
       row.kind === "message" && row.role === "assistant",
   );
+  return (key ? replies.find((r) => r.key === key) : undefined) ?? replies.at(-1);
 }

@@ -918,11 +918,11 @@ export function DesktopWorkspaceModal({
           { id: "kj", label: "kj" },
           { id: "none", label: "Esc only" },
         ], "jj", { disabled: local("editor.vim", true) ? undefined : "Needs Vim keybindings" }),
-      choice("editor.attentionReturn", "After answering elsewhere", "After jumping to a waiting request and answering it there: come back (⌃I goes there again) or stay", <KeyboardReturnOutlined sx={g14} />,
+      choice("editor.attentionReturn", "After answering elsewhere", "After jumping to a waiting request and answering it there: come back (⌃⇧- goes there again) or stay", <KeyboardReturnOutlined sx={g14} />,
         ATTENTION_RETURN_OPTIONS.map((o) => ({ id: o.id, label: o.label })),
         "return",
         {
-          keywords: "attention banner jump return jumplist approval go ␣AG ⌃O ⌃I",
+          keywords: "attention banner jump return jumplist approval go ␣AG ⌃- ⌃⇧-",
           read: () => getAttentionReturn(),
           write: (v) => setAttentionReturn(String(v) as AttentionReturn),
         }),

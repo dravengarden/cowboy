@@ -67,7 +67,7 @@ items never use the banner.
   with `⌃⇧-` to go forward again.
 - If you move elsewhere before answering, the automatic return is cancelled;
   the jumplist still has the origin.
-- `⌃-` / `⌃⇧-` step back and forward through the jumplist (VS Code's Go Back/Forward; `⌃O` would collide with Chrome's Open File) from any focus except
+- `⌃-` / `⌃⇧-` on macOS (VS Code's Go Back/Forward) and `Alt+-` / `Alt+⇧-` on Windows/Linux (Chrome zooms on `Ctrl+-`) step back and forward through the jumplist from any focus except
   a text field in Insert mode (FOCUS.md N5).
 - Setting: Settings → Editor & Keys → "After answering elsewhere": Return
   (default) or Stay.

@@ -1,3 +1,4 @@
+import { isMac } from "@cowboy/web/platform";
 import { desktopKeyIntent } from "@cowboy/web/desktop/commands/keyIntent";
 
 /**
@@ -120,9 +121,16 @@ export function dispatchStageLeader(chord: StageLeaderChord): void {
   window.dispatchEvent(new CustomEvent<{ chord: StageLeaderChord }>(STAGE_LEADER_EVENT, { detail: { chord } }));
 }
 
-/** Jumplist (L78/L81): `⌃-` back, `⌃⇧-` forward (VS Code Go Back / Forward). */
-export function jumplistDirection(event: KeyboardEvent): -1 | 1 | null {
-  if (!event.ctrlKey || event.metaKey || event.altKey) return null;
+/**
+ * Jumplist (L78/L81): macOS `⌃-` back / `⌃⇧-` forward (VS Code Go Back /
+ * Forward); Windows/Linux `Alt+-` / `Alt+⇧-`, because Chrome zooms out on
+ * `Ctrl+-` there.
+ */
+export function jumplistDirection(event: KeyboardEvent, mac = isMac): -1 | 1 | null {
+  const chord = mac
+    ? event.ctrlKey && !event.metaKey && !event.altKey
+    : event.altKey && !event.ctrlKey && !event.metaKey;
+  if (!chord) return null;
   if (event.code !== "Minus" && event.key !== "-" && event.key !== "_") return null;
   return event.shiftKey ? 1 : -1;
 }

@@ -69,7 +69,9 @@ export interface DesktopSurfaceContentProps {
   onToggleZen: () => void;
   onSelectT2: (id: DesktopSurfaceId) => void;
   onInspect?: ((payload: InspectorPayload) => void) | undefined;
-  onOpenReplyDoc: () => void;
+  onOpenReplyDoc: (key?: string) => void;
+  /** The message the reply Doc shows (the reader's selection); latest when absent. */
+  replyDocKey?: string | null | undefined;
   onOpenRunConfig: () => void;
   onStageCitation: (citation: string) => void;
   onNotify: (msg: string) => void;
@@ -94,6 +96,7 @@ export function DesktopSurfaceContent({
   onSelectT2,
   onInspect,
   onOpenReplyDoc,
+  replyDocKey,
   onOpenRunConfig,
   onStageCitation,
   onNotify,
@@ -129,7 +132,7 @@ export function DesktopSurfaceContent({
   }
 
   if (activeT2 === "reply-doc") {
-    const reply = latestAssistantReply(snapshot, rootId);
+    const reply = latestAssistantReply(snapshot, rootId, replyDocKey);
     const seq = reply?.key ?? "—";
     const text =
       reply?.chunks

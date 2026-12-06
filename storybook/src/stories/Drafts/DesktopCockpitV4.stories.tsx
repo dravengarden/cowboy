@@ -521,6 +521,8 @@ function DesktopCockpitInner({
   const [replyDocOpen, setReplyDocOpen] = useState(false);
   // The message a reader opened as a Doc (null = latest reply).
   const [replyDocKey, setReplyDocKey] = useState<string | null>(null);
+  // Pane Run Config opens on; `␣A` (no approval) targets the delegated questions.
+  const [runConfigPane, setRunConfigPane] = useState<"context" | undefined>(undefined);
 
   const [promptTarget, setPromptTarget] = useState<PromptTarget>("conv");
   const [promptPinned, setPromptPinned] = useState(false);
@@ -613,6 +615,9 @@ function DesktopCockpitInner({
   const showApproval = approval !== null;
   const approvalSeq = approval?.seq ?? 0;
   const [activeModal, setActiveModal] = useState<DesktopModalKind>(initialModal);
+  useEffect(() => {
+    if (activeModal !== "runconfig") setRunConfigPane(undefined);
+  }, [activeModal]);
   const [leaderOpen, setLeaderOpen] = useState(false);
   // L60 theme picker: `␣UT` (current appearance) or a Settings theme slot.
   const [themePicker, setThemePicker] = useState<{ slot: "dark" | "light" | undefined } | null>(null);
@@ -1824,6 +1829,7 @@ function DesktopCockpitInner({
           // L64: with no approval waiting, `␣A` answers delegated questions in
           // Run Config (the Prompt's Answer chip shows `␣A`).
           setLeaderOpen(false);
+          setRunConfigPane("context");
           setActiveModal("runconfig");
           return;
         }
@@ -2618,6 +2624,7 @@ function DesktopCockpitInner({
                   onToggleCapture={() => setBrowserCaptured((v) => !v)}
                   onToggleZen={() => setZenMode((v) => !v)}
                   onInspect={(payload) => setInspectorPayload(payload)}
+                  replyDocKey={replyDocKey}
                   onOpenReplyDoc={(key) => {
                     setReplyDocKey(key ?? null);
                     setReplyDocOpen(true);
@@ -2829,6 +2836,7 @@ function DesktopCockpitInner({
                   sessionId={sessionId}
                   savedConfig={runConfigs[promptTarget]}
                   initialFocusFork={initialFocusFork}
+                  initialPane={runConfigPane}
                   requestCloseRef={runConfigCloseRef}
                   onApply={(next) => {
                     mock.setPreviewConfig(
