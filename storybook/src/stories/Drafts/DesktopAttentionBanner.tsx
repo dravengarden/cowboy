@@ -112,7 +112,7 @@ function BannerChip({
         borderRadius: `${String(UI_RADIUS.control)}px`,
         bgcolor: active ? tokens.accent.softBg : tokens.surface.panel,
         border: `1px solid ${active ? tokens.accent.softBorder : tokens.border.subtle}`,
-        color: active ? tokens.accent.main : tokens.text.secondary,
+        color: active ? tokens.accent.fg : tokens.text.secondary,
         ...UI_CHIP_LABEL,
         fontFamily: UI_FONT_FAMILY.ui,
         flexShrink: 0,
@@ -121,7 +121,7 @@ function BannerChip({
         "&:hover": {
           bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
           borderColor: active ? tokens.accent.softBorder : tokens.border.strong,
-          color: active ? tokens.accent.main : tokens.text.primary,
+          color: active ? tokens.accent.fg : tokens.text.primary,
         },
       }}
     >
@@ -224,7 +224,7 @@ export function DesktopAttentionBanner({
             >
               <meta.Icon sx={g14} />
             </Box>
-            {request.mark ? (
+            {request.mark && fold < 3 ? (
               <Box component="span" sx={{ display: "inline-flex", flexShrink: 0, lineHeight: 0 }}>
                 {request.mark}
               </Box>
@@ -233,20 +233,24 @@ export function DesktopAttentionBanner({
               role="caption"
               weight={UI_WEIGHT.strong}
               truncate
-              sx={{ flex: "0 1 auto", minWidth: uiSize(60), maxWidth: "42%" }}
+              // L-09: at the narrowest fold the text yields to the controls,
+              // which never clip (icon + keycap, `⋯ ␣AM` always mounted).
+              sx={{ flex: "0 1 auto", minWidth: fold >= 3 ? 0 : uiSize(60), maxWidth: "42%" }}
             >
               {request.who}
             </Text>
-            <Text role="caption" tone="muted" sx={{ flexShrink: 0 }}>
-              —
-            </Text>
+            {fold < 3 ? (
+              <Text role="caption" tone="muted" sx={{ flexShrink: 0 }}>
+                —
+              </Text>
+            ) : null}
             <Box
               component="span"
               data-desktop-attention-subject=""
               title={request.subject}
               sx={{
                 flex: "1 1 0px",
-                minWidth: uiSize(48),
+                minWidth: fold >= 3 ? 0 : uiSize(48),
                 fontFamily: UI_FONT_FAMILY.mono,
                 fontSize: UI_TYPE.md,
                 color: tokens.text.secondary,
@@ -257,7 +261,7 @@ export function DesktopAttentionBanner({
             >
               {oneLine}
             </Box>
-            {total > 1 ? (
+            {total > 1 && fold < 3 ? (
               <Text
                 role="micro"
                 tone="muted"
@@ -305,7 +309,7 @@ export function DesktopAttentionBanner({
                     {
                       id: "snooze",
                       title: "Snooze 10 min",
-                      detail: "␣AZ · leaves the banner, still counted in Answer",
+                      detail: "Leaves the banner, still counted in Answer",
                       icon: <SnoozeOutlined fontSize="inherit" />,
                       key: "Z",
                     },

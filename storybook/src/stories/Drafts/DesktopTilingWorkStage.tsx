@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   STAGE_LEADER_EVENT,
+  isBrowserChord,
   isEditableTarget,
   isKeyOwnedElsewhere,
   jumplistDirection,
@@ -21,6 +22,7 @@ import {
   Action,
   CacheImpactConfirm,
   ChromeAction,
+  CloseAction,
   ModalLayer,
   needsCacheConfirm,
   Notice,
@@ -753,12 +755,14 @@ export function DesktopTilingWorkStage({
       setPendingNav(loc);
     } else applyNav(loc);
   };
+  // L-23: runs once the requested session is on screen.
   useEffect(() => {
     if (pendingNav && pendingNav.rootId === rootId) {
       setPendingNav(null);
       applyNav(pendingNav);
     }
-  });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pendingNav, rootId]);
   const [jumpToast, setJumpToast] = useState<string | null>(null);
   const navRef = useRef<{ here: () => JumpLocation; navigateTo: (loc: JumpLocation) => void } | null>(null);
   navRef.current = { here, navigateTo };
@@ -792,6 +796,8 @@ export function DesktopTilingWorkStage({
     );
   };
   // Leaving the request's session before answering cancels the automatic return.
+  const requestKeys = allRequests.map((r) => r.key).join("|");
+  const onScreenKeys = [...onScreen].join("|");
   useEffect(() => {
     const pr = attention.pendingReturn;
     if (!pr || pendingNav) return;
@@ -801,7 +807,9 @@ export function DesktopTilingWorkStage({
       updateAttention((s) => (s.pendingReturn ? { ...s, pendingReturn: { ...s.pendingReturn, seen: true } } : s));
     else if (!visible && pr.seen && taken?.key !== pr.key)
       updateAttention((s) => ({ ...s, pendingReturn: null }));
-  });
+    // L-23: only when the return target, the on-screen set or the taken request changes.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attention.pendingReturn, pendingNav, requestKeys, onScreenKeys, taken?.key]);
   /** After the answer is confirmed where `␣AG` went: return (setting) with a snackbar. */
   const finishReturn = (request: AttentionRequest, undo?: () => void) => {
     if (getAttentionState().pendingReturn?.key !== request.key) return;
@@ -822,7 +830,7 @@ export function DesktopTilingWorkStage({
     snooze(request.key, Date.now());
     setPeekOpen(false);
     setMoreOpen(false);
-    onNotify(`Snoozed 10 min · ${request.sessionLabel} (still counted in Answer ␣A)`);
+    onNotify(`Snoozed 10 min · ${request.sessionLabel} (still counted under Answer)`);
   };
   const cycleBanner = (dir: -1 | 1) => {
     if (bannerQueue.length === 0) return;
@@ -1184,12 +1192,15 @@ export function DesktopTilingWorkStage({
       const L = latest.current;
       if (!L) return;
       // The stage's own confirms and menus are exclusive and come first.
+      // Browser/OS chords (`⌘R`, `⌘W`, `⌘C`, …) still reach Chrome (C-03).
       if (L.interruptOpen) {
+        if (isBrowserChord(e)) return;
         swallow(e);
         L.interruptKey(e);
         return;
       }
       if (L.cacheConfirmOpen) {
+        if (isBrowserChord(e)) return;
         swallow(e);
         L.cacheConfirmKey(e);
         return;
@@ -1209,8 +1220,19 @@ export function DesktopTilingWorkStage({
         return;
       }
       // C-02: one ownership rule — IME, any other exclusive layer, a focused
-      // field (bare keys), an own-keys region — before anything below.
-      if (isKeyOwnedElsewhere(e)) {
+      // field (bare keys) — before anything below. Own-keys regions (the
+      // Conversation reader, Plan, Code Review) keep their own bare keys but
+      // not the stage's app-level keys (R2-03): Peek `Esc` and `[g`/`]g` pass
+      // through unless the focused region claims them (`data-desktop-claims`).
+      const mods = e.metaKey || e.ctrlKey || e.altKey;
+      const k = e.key;
+      const appKey =
+        pendingBracket !== null
+          ? pendingBracket.key
+          : k === "Escape" || k === "[" || k === "]"
+            ? k
+            : undefined;
+      if (isKeyOwnedElsewhere(e, { appLevelKey: appKey })) {
         clearBracket();
         return;
       }
@@ -1222,8 +1244,6 @@ export function DesktopTilingWorkStage({
         L.jump(dir);
         return;
       }
-      const mods = e.metaKey || e.ctrlKey || e.altKey;
-      const k = e.key;
       // An open Peek owns Esc (KeyClaim, L74) once the leader is closed.
       if (
         k === "Escape" &&
@@ -1239,12 +1259,24 @@ export function DesktopTilingWorkStage({
       if (pendingBracket) {
         const br = pendingBracket;
         clearBracket();
-        swallow(e);
         if (physicalKey(e) === "g" && !mods) {
+          swallow(e);
           L.step(br.key === "[" ? -1 : 1);
           return;
         }
+        // Bare modifiers wait for the real continuation.
+        if (e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") {
+          pendingBracket = br;
+          pendingBracket.timer = window.setTimeout(() => {
+            if (pendingBracket === br) {
+              pendingBracket = null;
+              replay(br.key, br.target);
+            }
+          }, 1000);
+          return;
+        }
         // Not `[g`/`]g`: the sequence is consumed (FOCUS.md "Sequential chords").
+        swallow(e);
         return;
       }
       if ((k === "[" || k === "]") && !mods && !e.repeat && L.hasChildren) {
@@ -1354,8 +1386,9 @@ export function DesktopTilingWorkStage({
     const stripRoom = (inlineChips: number) => designW - inlineChips * 62 - (isMultiPane ? 30 : 0);
     const primaryCount = actions.filter((a) => !a.secondary).length;
     const hasSecondary = primaryCount < actions.length;
+    // V-06: a lone action never folds into a 1-item `⋯` menu (same slot cost).
     const headerFold: "none" | "secondary" | "all" =
-      stripRoom(actions.length) >= 380
+      actions.length <= 1 || stripRoom(actions.length) >= 380
         ? "none"
         : stripRoom(primaryCount + (hasSecondary ? 1 : 0)) >= 380
           ? "secondary"
@@ -1376,8 +1409,7 @@ export function DesktopTilingWorkStage({
           display: "flex",
           position: "relative",
           overflow: "hidden",
-          // Target accent hairline at top edge of the pane receiving Prompt output
-          boxShadow: isPromptTarget && isMultiPane ? `inset 0 2px 0 ${tokens.accent.main}` : "none",
+          // D-04: no edge stripe — the filled slot badge marks the Prompt target.
         }}
       >
         <SurfaceHost
@@ -1412,7 +1444,7 @@ export function DesktopTilingWorkStage({
                         justifyContent: "center",
                         fontFamily: UI_FONT_FAMILY.mono,
                         fontSize: UI_TYPE.xs,
-                        fontWeight: 740,
+                        fontWeight: UI_WEIGHT.heading,
                         flexShrink: 0,
                       }}
                     >
@@ -1600,9 +1632,9 @@ export function DesktopTilingWorkStage({
                   <StatusBadge
                     label={
                       paneDrop === "right"
-                        ? "Drop to Split 1×2 (␣WV)"
+                        ? "Drop to split left / right"
                         : paneDrop === "bottom"
-                          ? "Drop to Split 2×1 (␣WS)"
+                          ? "Drop to split top / bottom"
                           : `Drop into Pane [${String(pane.slotNumber)}]`
                     }
                     tone="accent"
@@ -1674,9 +1706,7 @@ export function DesktopTilingWorkStage({
                             Undo
                           </Action>
                         ) : null}
-                        <Action variant="ghost" shortcut="Esc" onClick={onDismissToast}>
-                          Dismiss
-                        </Action>
+                        <CloseAction subject="notice" onClick={onDismissToast} />
                       </Stack>
                     }
                   >

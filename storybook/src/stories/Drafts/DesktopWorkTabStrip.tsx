@@ -249,10 +249,10 @@ function TabBody({
         </>
       ) : null}
       {spec.pinned ? (
-        <Tooltip title="Return to Agents (␣BP)" disableInteractive>
+        <Tooltip title="Return to Agents (␣GP)" disableInteractive>
           <ButtonBase
             data-ui-tab-unpin={spec.id}
-            aria-label={`Return ${spec.label} to Agents (␣BP)`}
+            aria-label={`Return ${spec.label} to Agents (␣GP)`}
             tabIndex={measure ? -1 : 0}
             onClick={onUnpin}
             sx={{
@@ -504,7 +504,6 @@ export function WorkTabStrip({
   pinnedChildren,
   artifacts,
   activeId,
-  inScope,
   onSelect,
   onToggleAgents,
   onOpenChild,
@@ -523,7 +522,8 @@ export function WorkTabStrip({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
   const overflowBtnRef = useRef<HTMLButtonElement | null>(null);
-  const keyState = (on: boolean) => (on ? "active" : inScope ? "available" : "inactive");
+  // D-02: leader slots are global (L70) — never scope-dimmed here; Keycap decides.
+  const keyState = (on: boolean) => (on ? ("active" as const) : undefined);
 
   // ── Main: Provider mark + `␣C`, no word (the mark names the session) ──
   const mainVariants: Partial<Record<MainVariant, TabSpec>> = {};
@@ -722,7 +722,7 @@ export function WorkTabStrip({
         id: pinStripId(c.id),
         glyph: <AgentKindGlyph kind={c.kind} size={13} />,
         label: c.shortTitle,
-        title: `${c.title} · pinned out of Agents (␣BP returns it)`,
+        title: `${c.title} · pinned out of Agents (␣GP returns it)`,
         pinned: true,
         attention: c.state === "approval" || c.state === "failed",
         trailing: c.state === "running" ? <LoadingMark size={10} /> : null,
@@ -1071,11 +1071,21 @@ export function WorkTabStrip({
         modifiers={[{ name: "offset", options: { offset: [0, 4] } }]}
         sx={{ zIndex: 1300 }}
       >
-        <ClickAwayListener onClickAway={onCloseOverflow}>
+        {/* L72/D-09: a press outside closes; a press on the `+N` trigger is left
+            to the trigger (it toggles shut instead of close-then-reopen). */}
+        <ClickAwayListener
+          mouseEvent="onMouseDown"
+          touchEvent="onTouchStart"
+          onClickAway={(event) => {
+            if (overflowBtnRef.current?.contains(event.target as Node)) return;
+            onCloseOverflow();
+          }}
+        >
           <Box
             role="menu"
             data-ui-work-tab-overflow-menu={paneId}
             data-desktop-keys="own"
+            data-ui-exclusive-layer=""
             sx={{
               fontFamily: UI_FONT_FAMILY.ui,
               minWidth: uiSize(220),
@@ -1253,6 +1263,7 @@ export function PaneHeaderActions({
             icon={<MoreHorizOutlined sx={{ fontSize: uiSize(13.5) }} />}
             shortcut="␣W"
             active={Boolean(moreAnchor)}
+            dropdown={moreAnchor ? "open" : true}
             inScope={inScope}
             onClick={() => setMoreAnchor((prev) => (prev ? null : moreRef.current))}
           />
@@ -1275,13 +1286,21 @@ export function PaneHeaderActions({
         placement="bottom-end"
         sx={{ zIndex: 1300 }}
       >
-        <ClickAwayListener onClickAway={() => setMoreAnchor(null)}>
+        <ClickAwayListener
+          mouseEvent="onMouseDown"
+          touchEvent="onTouchStart"
+          onClickAway={(event) => {
+            // D-09: the `⋯` trigger toggles itself; no close-then-reopen flicker.
+            if (moreRef.current?.contains(event.target as Node)) return;
+            setMoreAnchor(null);
+          }}
+        >
           <Box
             ref={menuRef}
             role="menu"
             tabIndex={-1}
             data-ui-pane-actions-menu=""
-            data-desktop-exclusive=""
+            data-ui-exclusive-layer=""
             onKeyDown={onMenuKey}
             sx={{
               outline: "none",

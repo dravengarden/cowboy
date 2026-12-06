@@ -183,7 +183,7 @@ export function DesktopToolInspectorModal({
 
   const modalSubtitle =
     payload.kind === "tool"
-      ? `${payload.sessionLabel ?? payload.provider} · Tool ${String(toolIdx + 1)} of ${String(payload.tools.length)} · Zero transcript reflow`
+      ? `${payload.sessionLabel ?? payload.provider} · Tool ${String(toolIdx + 1)} of ${String(payload.tools.length)}`
       : `#${payload.handle} · ${payload.summary} · ${payload.age}`;
 
   return (

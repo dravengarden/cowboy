@@ -1,11 +1,12 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { Field } from "../primitives/Field";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { Row } from "../primitives/Row";
 import { useUiTokens } from "../primitives/useUiTokens";
+import { CloseAction } from "./CloseAction";
 
 export interface CommandMenuItem {
   readonly id: string;
@@ -41,22 +42,16 @@ function CommandMenuFooter({ count }: { count: number }): React.JSX.Element {
     >
       <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(10) }}>
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
-          <Keycap keys="j/k" size="xs" />
           <Keycap keys="↑↓" size="xs" />
+          <Keycap keys="⌃J/⌃K" size="xs" />
           <Text role="micro" tone="muted">
             Move
           </Text>
         </Box>
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
-          <Keycap keys="l / ↵" size="xs" />
+          <Keycap keys="↵" size="xs" />
           <Text role="micro" tone="muted">
             Run
-          </Text>
-        </Box>
-        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
-          <Keycap keys="Esc" size="xs" />
-          <Text role="micro" tone="muted">
-            Close
           </Text>
         </Box>
       </Box>
@@ -68,9 +63,10 @@ function CommandMenuFooter({ count }: { count: number }): React.JSX.Element {
 }
 
 /**
- * Keyboard-first Vim Command Palette / Searchable Picker.
- * Highlights the first item by default, supports `j/k` (when query is empty or
- * via Ctrl+J/K), arrows, `Enter` to invoke, and `Esc` to close.
+ * Keyboard-first Command Palette / searchable picker. The search field takes
+ * focus on mount (R2-06), so a keyboard open works at once: arrows or `⌃J/⌃K`
+ * move the highlight, `Enter` runs, `Esc` closes. Keys are handled on the
+ * palette root, so they keep working after a click inside it.
  */
 export function CommandMenu({
   items,
@@ -82,6 +78,11 @@ export function CommandMenu({
   const tokens = useUiTokens();
   const [query, setQuery] = useState("");
   const [activeIndex, setActiveIndex] = useState(0);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    rootRef.current?.querySelector<HTMLInputElement>("input")?.focus({ preventScroll: true });
+  }, []);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -98,9 +99,7 @@ export function CommandMenu({
     setActiveIndex(0);
   }, [query]);
 
-  const handleKeyDown = (
-    event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
-  ): void => {
+  const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
     if (event.nativeEvent.isComposing) return;
     if (event.key === "Escape") {
       event.preventDefault();
@@ -137,6 +136,13 @@ export function CommandMenu({
   let lastGroup = "";
 
   return (
+    <Box
+      ref={rootRef}
+      tabIndex={-1}
+      onKeyDown={handleKeyDown}
+      data-ui-command-menu=""
+      sx={{ width: "100%", maxWidth: uiSize(740), outline: "none" }}
+    >
     <Surface
       variant="elevated"
       radius="panel"
@@ -146,23 +152,21 @@ export function CommandMenu({
           flexDirection: "column",
           width: "100%",
           maxWidth: uiSize(740),
+          maxHeight: "calc(100vh - 32px)",
           overflow: "hidden",
           boxShadow: tokens.shadow.overlay,
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <Box sx={{ p: uiSize(10) }}>
-        <Field
-          value={query}
-          onChange={setQuery}
-          placeholder={placeholder}
-          onKeyDown={handleKeyDown}
-          trailing={<Keycap keys="Esc" size="xs" />}
-        />
+      <Box sx={{ p: uiSize(10), display: "flex", alignItems: "center", gap: uiSize(6) }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Field value={query} onChange={setQuery} placeholder={placeholder} />
+        </Box>
+        {onClose ? <CloseAction subject="Command Palette" onClick={onClose} /> : null}
       </Box>
       <Divider />
-      <Box sx={{ maxHeight: "min(460px, 60vh)", overflowY: "auto", p: uiSize(6) }}>
+      <Box sx={{ maxHeight: "min(460px, 60vh)", minHeight: 0, flex: "1 1 auto", overflowY: "auto", p: uiSize(6) }}>
         {filtered.length === 0 ? (
           <Box sx={{ py: uiSize(20), textAlign: "center" }}>
             <Text role="caption" tone="muted">
@@ -211,5 +215,6 @@ export function CommandMenu({
       <Divider />
       <CommandMenuFooter count={filtered.length} />
     </Surface>
+    </Box>
   );
 }

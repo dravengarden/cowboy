@@ -18,6 +18,7 @@ import { Divider, Surface, Text } from "../primitives/layout";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { RowLeadingGlyph, RowTrailingBadge } from "../primitives/RowBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
+import { CloseAction } from "./CloseAction";
 import type { FuzzyTerm } from "./fuzzyQuery";
 import { formatRecentAge, type FuzzyRankableItem, type FuzzySearchResult } from "./fuzzyScore";
 import {
@@ -107,7 +108,7 @@ function Highlighted({
             key={i}
             component="mark"
             sx={{
-              color: tokens.accent.main,
+              color: tokens.accent.fg,
               bgcolor: tokens.accent.softBg,
               fontWeight: UI_WEIGHT.heading,
               borderRadius: "2px",
@@ -446,11 +447,11 @@ function FuzzyPickerFooter({
   const hints =
     vimMode === "insert"
       ? [
-          { keys: "^J/^K", label: "Move" },
+          { keys: "⌃J/⌃K", label: "Move" },
           { keys: "Tab", label: "Scope" },
           { keys: "↵", label: "Open" },
           { keys: "⌘↵", label: "Split" },
-          { keys: "^U", label: "Clear" },
+          { keys: "⌃U", label: "Clear" },
           { keys: "Esc", label: "Normal" },
         ]
       : [
@@ -541,7 +542,7 @@ function ResultRow({
       }}
     >
       <FirstLineGlyph
-        sx={{ width: uiSize(16), color: selected ? tokens.accent.main : tokens.text.muted }}
+        sx={{ width: uiSize(16), color: selected ? tokens.accent.fg : tokens.text.muted }}
       >
         <RowLeadingGlyph row={item} />
       </FirstLineGlyph>
@@ -712,6 +713,50 @@ function FuzzyPickerResultsList({
   );
 }
 
+/** The search field (R2-12: leaving it, e.g. a click on a tab, is Normal mode). */
+function FuzzyPickerInput({
+  inputRef,
+  query,
+  placeholder,
+  onFocusInput,
+  onBlurInput,
+  onQueryChange,
+}: {
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  query: string;
+  placeholder: string;
+  onFocusInput: () => void;
+  onBlurInput: (next: Element | null) => void;
+  onQueryChange: (next: string) => void;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <input
+      ref={inputRef}
+      type="text"
+      value={query}
+      onFocus={onFocusInput}
+      onBlur={(e) => onBlurInput(e.relatedTarget instanceof Element ? e.relatedTarget : null)}
+      onChange={(e) => onQueryChange(e.target.value)}
+      placeholder={placeholder}
+      aria-label="Fuzzy search"
+      spellCheck={false}
+      autoComplete="off"
+      style={{
+        flex: 1,
+        minWidth: 0,
+        border: 0,
+        outline: "none",
+        background: "transparent",
+        color: tokens.text.primary,
+        fontFamily: UI_FONT_FAMILY.ui,
+        // Every single-line search / command field is `base`.
+        fontSize: UI_TYPE.base,
+      }}
+    />
+  );
+}
+
 function FuzzyPickerHeader({
   vimMode,
   query,
@@ -721,8 +766,10 @@ function FuzzyPickerHeader({
   state,
   inputRef,
   onFocusInput,
+  onBlurInput,
   onQueryChange,
   onScopeChange,
+  onClose,
 }: {
   vimMode: "insert" | "normal";
   query: string;
@@ -732,8 +779,10 @@ function FuzzyPickerHeader({
   state: PickerSearchState<FuzzyPickerItem>;
   inputRef: React.RefObject<HTMLInputElement | null>;
   onFocusInput: () => void;
+  onBlurInput: (next: Element | null) => void;
   onQueryChange: (next: string) => void;
   onScopeChange: (next: string) => void;
+  onClose?: (() => void) | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const activeTab = state.prefixTab ?? scope;
@@ -760,28 +809,16 @@ function FuzzyPickerHeader({
         >
           {vimMode === "insert" ? "INSERT" : "NORMAL"}
         </Text>
-        <input
-          ref={inputRef}
-          type="text"
-          value={query}
-          onFocus={onFocusInput}
-          onChange={(e) => onQueryChange(e.target.value)}
+        <FuzzyPickerInput
+          inputRef={inputRef}
+          query={query}
           placeholder={placeholder}
-          aria-label="Fuzzy search"
-          spellCheck={false}
-          autoComplete="off"
-          style={{
-            flex: 1,
-            minWidth: 0,
-            border: 0,
-            outline: "none",
-            background: "transparent",
-            color: tokens.text.primary,
-            fontFamily: UI_FONT_FAMILY.ui,
-            // Every single-line search / command field is `base`.
-            fontSize: UI_TYPE.base,
-          }}
+          onFocusInput={onFocusInput}
+          onBlurInput={onBlurInput}
+          onQueryChange={onQueryChange}
         />
+        {/* One live Esc: in Insert it returns to Normal, so Close's Esc is dimmed. */}
+        {onClose ? <CloseAction subject="search" inScope={vimMode === "normal"} onClick={onClose} /> : null}
       </Box>
       <Box
         sx={{
@@ -831,7 +868,7 @@ function FuzzyPickerHeader({
                   bgcolor: active ? tokens.accent.softBg : "transparent",
                   border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
                   color: active
-                    ? tokens.accent.main
+                    ? tokens.accent.fg
                     : count === 0
                       ? tokens.text.muted
                       : tokens.text.secondary,
@@ -909,7 +946,8 @@ function handleFuzzyPickerKeyDown(
     ctx.select(current, event.metaKey || event.ctrlKey);
     return;
   }
-  if (event.ctrlKey && !event.metaKey && !event.altKey) {
+  // `⌃⇧J` etc. stay with Chrome (DevTools), K-01/R2-12.
+  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
     const key = event.key.toLowerCase();
     // `⌃J/⌃K` are the intentional Vim overrides; `⌃N` (New Window) and `⌃P`
     // (Print) stay with Chrome (chromeShortcutPolicy).
@@ -926,6 +964,8 @@ function handleFuzzyPickerKeyDown(
   // Bare Normal-mode keys never claim a modified chord (⌘S, ⌘D, ⌘L…).
   if (event.metaKey || event.ctrlKey || event.altKey) return;
   const key = event.key;
+  // A bare modifier never completes or cancels `gg` (R2-12).
+  if (key === "Shift" || key === "Control" || key === "Alt" || key === "Meta") return;
   const gArmed = ctx.pendingG.current > 0 && Date.now() - ctx.pendingG.current < 1000;
   ctx.pendingG.current = 0;
   if (gArmed) {
@@ -962,6 +1002,22 @@ function handleFuzzyPickerKeyDown(
       ctx.select(picked);
     }
   }
+}
+
+/**
+ * R2-12: focus left the search field — Normal mode, and the picker keeps the
+ * keys: a click that focused nothing hands them to the root (no Insert trap).
+ */
+function leaveInsert(
+  rootRef: React.RefObject<HTMLDivElement | null>,
+  next: Element | null,
+  setVimMode: (mode: "insert" | "normal") => void,
+): void {
+  setVimMode("normal");
+  if (next && rootRef.current?.contains(next)) return;
+  requestAnimationFrame(() => {
+    if (!rootRef.current?.contains(document.activeElement)) rootRef.current?.focus({ preventScroll: true });
+  });
 }
 
 /**
@@ -1061,8 +1117,8 @@ export function FuzzyPicker({
         {
           display: "flex",
           flexDirection: "column",
-          width: "min(1060px, calc(100vw - 48px))",
-          height: "min(680px, calc(100vh - 72px))",
+          width: `min(${uiSize(1060)}, calc(100vw - 48px))`,
+          height: `min(${uiSize(680)}, calc(100vh - 72px))`,
           bgcolor: tokens.surface.elevated,
           border: `1px solid ${tokens.border.strong}`,
           borderRadius: `${String(UI_RADIUS.panel)}px`,
@@ -1082,6 +1138,8 @@ export function FuzzyPicker({
         state={state}
         inputRef={inputRef}
         onFocusInput={() => setVimMode("insert")}
+        onBlurInput={(next) => leaveInsert(rootRef, next, setVimMode)}
+        onClose={onClose}
         onQueryChange={setQuery}
         onScopeChange={setScope}
       />

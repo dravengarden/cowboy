@@ -16,6 +16,7 @@ import {
   UI_WEIGHT,
 } from "@cowboy/web/ui";
 import { useLeaderPanelPlacement } from "./leaderPanelPlacement";
+import { isBrowserChord } from "./desktopKeyOwnership";
 import type { ApprovalWaiting } from "./DesktopApprovalDockDraft";
 
 export type DesktopModalKind =
@@ -53,6 +54,8 @@ export interface ConfirmSpec {
   /** Matches a fresh press of the opening chord (L65: `⌘.` `⌘.` stops). */
   readonly matchAgain?: ((event: KeyboardEvent) => boolean) | undefined;
   readonly danger?: boolean | undefined;
+  /** A safer alternative on `⇧↵` (L65/L56: Reload → "Fork instead"). */
+  readonly alternativeLabel?: string | undefined;
 }
 
 const TRASH_SPEC: ConfirmSpec = {
@@ -64,7 +67,9 @@ const TRASH_SPEC: ConfirmSpec = {
   ],
   confirmLabel: "Move to Trash",
   againLabel: "X",
-  matchAgain: (e) => e.code === "KeyX" || e.key.toLowerCase() === "x",
+  // R2-08: only a bare `X` repeats; `⌘X` (cut) never confirms.
+  matchAgain: (e) =>
+    !e.metaKey && !e.ctrlKey && !e.altKey && (e.code === "KeyX" || e.key.toLowerCase() === "x"),
   danger: true,
 };
 
@@ -82,16 +87,19 @@ export function DesktopConfirmModal({
   spec = TRASH_SPEC,
   onCancel,
   onConfirm,
+  onAlternative,
   keyRef,
 }: {
   spec?: ConfirmSpec | undefined;
   onCancel: () => void;
   onConfirm: () => void;
+  /** Runs `spec.alternativeLabel` on `⇧↵`. */
+  onAlternative?: (() => void) | undefined;
   keyRef?: React.MutableRefObject<((event: KeyboardEvent) => boolean) | null> | undefined;
 }): React.JSX.Element {
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const latest = useRef({ spec, onCancel, onConfirm });
-  latest.current = { spec, onCancel, onConfirm };
+  const latest = useRef({ spec, onCancel, onConfirm, onAlternative });
+  latest.current = { spec, onCancel, onConfirm, onAlternative };
 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -102,10 +110,15 @@ export function DesktopConfirmModal({
   }, []);
 
   useEffect(() => {
-    /** Returns true when the key was this modal's (always: it is exclusive). */
+    /**
+     * Returns true when the key was this modal's. It is exclusive, so every
+     * key is — except browser/OS chords (`⌘R`, `⌘W`, `⌘C`, `⌘Q`, …), which
+     * reach Chrome untouched (R2-08), and Tab (native focus to the footer).
+     */
     const handle = (event: KeyboardEvent): boolean => {
       if (event.isComposing) return false;
-      const { spec: s, onCancel: cancel, onConfirm: confirm } = latest.current;
+      if (event.key === "Tab" || isBrowserChord(event)) return false;
+      const { spec: s, onCancel: cancel, onConfirm: confirm, onAlternative: alternative } = latest.current;
       if (event.repeat) return true;
       if (event.key === "Escape") {
         cancel();
@@ -113,6 +126,18 @@ export function DesktopConfirmModal({
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === "Enter") {
         confirm();
+        return true;
+      }
+      if (
+        alternative &&
+        s.alternativeLabel &&
+        event.shiftKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        event.key === "Enter"
+      ) {
+        alternative();
         return true;
       }
       if (s.matchAgain?.(event)) {
@@ -128,8 +153,7 @@ export function DesktopConfirmModal({
       };
     }
     const onKeyDown = (event: KeyboardEvent): void => {
-      // Tab stays native so focus can still reach the footer button.
-      if (event.key === "Tab") return;
+      // Tab and browser chords stay native (see `handle`).
       if (!handle(event)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
@@ -148,9 +172,16 @@ export function DesktopConfirmModal({
         onClose={onCancel}
         shortcuts={spec.againLabel ? [{ keys: spec.againLabel, label: "Again to confirm" }] : []}
         footer={
-          <Action variant={spec.danger === false ? "primary" : "danger"} shortcut="⌘↵" onClick={onConfirm}>
-            {spec.confirmLabel ?? "Confirm"}
-          </Action>
+          <>
+            {spec.alternativeLabel && onAlternative ? (
+              <Action variant="secondary" shortcut="⇧↵" onClick={onAlternative}>
+                {spec.alternativeLabel}
+              </Action>
+            ) : null}
+            <Action variant={spec.danger === false ? "primary" : "danger"} shortcut="⌘↵" onClick={onConfirm}>
+              {spec.confirmLabel ?? "Confirm"}
+            </Action>
+          </>
         }
       >
         {spec.facts && spec.facts.length > 0 ? (
@@ -187,6 +218,11 @@ interface LeaderEntry {
 /** Root entries (FOCUS.md "Leader"); groups list their key once. */
 const ROOT_ENTRIES: readonly LeaderEntry[] = [
   { keys: "1–9", label: "Open the nth top tab (␣0 tenth)" },
+  // Sidebar-owned root slots (FOCUS.md "Leader"; C-02): listed, run by their owner.
+  { keys: "␣", label: "Switch session (row labels)" },
+  { keys: "O", label: "Recent" },
+  { keys: "[", label: "Previous tab (␣] next)" },
+  { keys: "R", label: "Rename session" },
   { keys: "B", label: "Tabs group (close, pin, keep, reopen, move)", action: "tabs-group" },
   { keys: "BB", label: "More top tabs (+N)", action: "tabs-overflow" },
   { keys: "G", label: "Agents: forks, calls, reviews (GP return pinned)", action: "agents" },
@@ -236,6 +272,7 @@ export function DesktopLeaderHud({
   approvalGroupOpen = false,
   onOpenApprovalGroup,
   onAnswer,
+  delegatedCount = 0,
 }: {
   onSelect: (action: string) => void;
   onClose: () => void;
@@ -246,6 +283,8 @@ export function DesktopLeaderHud({
   onOpenApprovalGroup?: (() => void) | undefined;
   /** The choice's answer letter (`Y`, `A`, `N`, `C`, `X`, …). */
   onAnswer?: ((letter: string) => void) | undefined;
+  /** Delegated child questions waiting (R2-10): `␣TR` lands on them. */
+  delegatedCount?: number | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   // Configurable in Settings → Appearance (default bottom right, owner).
@@ -297,7 +336,14 @@ export function DesktopLeaderHud({
                 },
               ]
             : []),
-          ...ROOT_ENTRIES.map((e) => ({ ...e, run: e.action ? () => onSelect(e.action ?? "") : undefined })),
+          ...ROOT_ENTRIES.map((e) => ({
+            ...e,
+            // R2-10: `␣TR` answers delegated child questions while any wait.
+            ...(e.keys === "TR" && delegatedCount > 0
+              ? { label: `Run Configuration · ${String(delegatedCount)} delegated questions`, attention: true }
+              : {}),
+            run: e.action ? () => onSelect(e.action ?? "") : undefined,
+          })),
         ];
 
   // L72: a press outside the which-key panel dismisses it.

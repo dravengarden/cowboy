@@ -2,6 +2,7 @@ import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
 import { UI_CHIP_LABEL, UI_MOTION, UI_RADIUS, uiHitSlop, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { OpensChevron } from "../primitives/OpensChevron";
+import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
 import type { KeyScopeKind } from "../primitives/KeyScope";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -32,6 +33,8 @@ export interface ChromeActionProps {
   disabled?: boolean | undefined;
   /** Opens a modal, inspector or detail view: ends with the one `OpensChevron` (L68). */
   opens?: boolean | undefined;
+  /** Opens a dropdown in place: shows the `DropdownCaret` before the keycap (L68); `true` = open. */
+  dropdown?: boolean | "open" | undefined;
 }
 
 /**
@@ -53,6 +56,7 @@ export function ChromeAction({
   tone = "neutral",
   disabled = false,
   opens = false,
+  dropdown,
 }: ChromeActionProps): React.JSX.Element {
   const tokens = useUiTokens();
   const palette =
@@ -136,6 +140,7 @@ export function ChromeAction({
         ) : null}
       </Box>
       {text ? <span>{text}</span> : null}
+      {dropdown ? <DropdownCaret open={dropdown === "open"} /> : null}
       <Keycap
         keys={shortcut}
         size="xs"

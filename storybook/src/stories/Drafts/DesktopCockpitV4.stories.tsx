@@ -30,6 +30,7 @@ import {
 } from "@mui/icons-material";
 import { APPROVAL_ANSWER_EVENT, type ApprovalWaiting } from "./DesktopApprovalDockDraft";
 import { APPROVAL_GROUP_EVENT } from "./desktopAttention";
+import { DELEGATED_INPUTS, SESSION_CACHE, cacheFactsLine } from "./desktopPromptFixtures";
 import { WebAssetOutlined } from "@mui/icons-material";
 import preview from "../../../.storybook/preview";
 import { type ConversationEmptyKind } from "@cowboy/web/components";
@@ -126,6 +127,7 @@ import {
   exclusiveLayerOpen,
   imeOwnsKey,
   isBareKey,
+  isBrowserChord,
   isEditableTarget,
   physicalKey,
 } from "./desktopKeyOwnership";
@@ -176,6 +178,68 @@ const DEFAULT_SIDEBAR_WIDTH = 272;
 const DEFAULT_PROMPT_WIDTH = 360;
 const SIDEBAR_MIN_WIDTH = 240;
 const PROMPT_MIN_WIDTH = 340;
+/** Reserved Work Stage floor in px (R2-11): Sidebar + Prompt never take more than the rest. */
+const WORK_STAGE_MIN_WIDTH = 440;
+
+/** Window width and the root font scale (10.4px = 1×), live (R2-11, S-02). */
+function readViewportScale(): { viewportW: number; fontScale: number } {
+  if (typeof window === "undefined") return { viewportW: 1440, fontScale: 1 };
+  const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 10.4;
+  return { viewportW: window.innerWidth, fontScale: Math.max(1, root / 10.4) };
+}
+
+function useViewportScale(): { viewportW: number; fontScale: number } {
+  const [value, setValue] = useState(readViewportScale);
+  useEffect(() => {
+    const update = () =>
+      setValue((prev) => {
+        const next = readViewportScale();
+        return prev.viewportW === next.viewportW && prev.fontScale === next.fontScale ? prev : next;
+      });
+    window.addEventListener("resize", update);
+    // The global font scale is set on <html> (style / class / data-*).
+    const observer = new MutationObserver(update);
+    observer.observe(document.documentElement, { attributes: true });
+    update();
+    return () => {
+      window.removeEventListener("resize", update);
+      observer.disconnect();
+    };
+  }, []);
+  return value;
+}
+
+/**
+ * Fits the Sidebar and Prompt beside a reserved Work Stage (R2-11). Hidden
+ * panes pass 0 and keep their fallback width for when they come back.
+ */
+function fitSidePanes(input: {
+  viewportW: number;
+  sidebarW: number;
+  promptW: number;
+  sidebarMin: number;
+  promptMin: number;
+  stageMin: number;
+  fallbackSidebarW: number;
+  fallbackPromptW: number;
+}): { sidebarW: number; promptW: number } {
+  const { viewportW, sidebarW, promptW, sidebarMin, promptMin, stageMin } = input;
+  const budget = Math.max(0, viewportW - stageMin);
+  const total = sidebarW + promptW;
+  if (total <= budget || total === 0) {
+    return { sidebarW: sidebarW || input.fallbackSidebarW, promptW: promptW || input.fallbackPromptW };
+  }
+  const floorS = sidebarW ? Math.min(sidebarW, sidebarMin) : 0;
+  const floorP = promptW ? Math.min(promptW, promptMin) : 0;
+  const flex = Math.max(0, budget - floorS - floorP);
+  const growS = sidebarW - floorS;
+  const growP = promptW - floorP;
+  const ratio = growS + growP > 0 ? Math.min(1, flex / (growS + growP)) : 0;
+  return {
+    sidebarW: sidebarW ? Math.round(floorS + growS * ratio) : input.fallbackSidebarW,
+    promptW: promptW ? Math.round(floorP + growP * ratio) : input.fallbackPromptW,
+  };
+}
 const DEFAULT_WORK_COL_RATIO = 0.52;
 const DEFAULT_WORK_ROW_RATIO = 0.5;
 
@@ -507,6 +571,8 @@ function DesktopCockpitInner({
 
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
   const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | "v" | "a" | "z" | null>(null);
+  /** When the bare `g` sequence was armed (timeoutlen 1000ms, K-09). */
+  const pendingGAtRef = useRef(0);
 
   const [workspaceLayout, setWorkspaces] = useState<WorkspaceGroup[]>(() =>
     projectWorkspaces(snapshot),
@@ -627,6 +693,19 @@ function DesktopCockpitInner({
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(null);
   const [approvalGroupOpen, setApprovalGroupOpen] = useState(false);
   /** Opens the `␣A` layer; the stage opens Peek when it lands in the banner (L78). */
+  /**
+   * Delegated child questions (L64) the Prompt target waits on. R2-10 rule:
+   * `␣A` always belongs to approvals; delegated questions are answered in Run
+   * Configuration's Context pane, so `␣TR` opens it there while any wait. The
+   * Prompt chip and which-key show `␣TR`; nothing shares a slot.
+   */
+  const delegatedWaiting = promptTarget === "conv" ? DELEGATED_INPUTS.length : 0;
+  const openDelegatedAnswers = () => {
+    pendingChordRef.current = null;
+    setLeaderOpen(false);
+    setRunConfigPane("context");
+    setActiveModal("runconfig");
+  };
   const openApprovalGroup = () => {
     pendingChordRef.current = "a";
     setApprovalGroupOpen(true);
@@ -651,13 +730,17 @@ function DesktopCockpitInner({
   // L65: one hub-level confirm for interrupting actions that have no Prompt
   // to own their confirm (zoomed `⌘.`, `␣TL` reload). Undo toasts follow, they
   // never replace it.
-  const [hubConfirm, setHubConfirm] = useState<{ spec: ConfirmSpec; run: () => void } | null>(null);
+  const [hubConfirm, setHubConfirm] = useState<{
+    spec: ConfirmSpec;
+    run: () => void;
+    alternative?: (() => void) | undefined;
+  } | null>(null);
   const runConfigCloseRef = useRef<(() => void) | null>(null);
   const [closedWorkTabs, setClosedWorkTabs] = useState<string[]>([]);
-  const askConfirm = (spec: ConfirmSpec, run: () => void) => {
+  const askConfirm = (spec: ConfirmSpec, run: () => void, alternative?: () => void) => {
     pendingChordRef.current = null;
     setLeaderOpen(false);
-    setHubConfirm({ spec, run });
+    setHubConfirm({ spec, run, alternative });
     setActiveModal("confirm");
   };
 
@@ -815,6 +898,28 @@ function DesktopCockpitInner({
 
   const visibleCount = visiblePaneCountForLayout(workLayout);
   const visiblePanes = panes.slice(0, visibleCount);
+  // Re-measured on window resize and on root font-scale changes (R2-11/S-02).
+  const { viewportW, fontScale: sidebarFontScale } = useViewportScale();
+  // R2-11: the Work Stage keeps a reserved minimum — 360 design px at the
+  // current scale, never under 440px. When the scaled Sidebar and Prompt
+  // minimums cannot fit beside it (1280×800 at 100%), Sessions fold
+  // automatically (a narrow window, like `␣ZS`); `␣ZS` / the toggle still
+  // reopen them, and widening the window restores them.
+  const workStageMinW = Math.max(WORK_STAGE_MIN_WIDTH, Math.round(360 * sidebarFontScale));
+  const narrowWindow =
+    Math.round((SIDEBAR_MIN_WIDTH + PROMPT_MIN_WIDTH) * sidebarFontScale) + workStageMinW > viewportW;
+  const sidebarAutoFoldedRef = useRef(false);
+  useEffect(() => {
+    if (narrowWindow) {
+      setShowSidebar((open) => {
+        if (open) sidebarAutoFoldedRef.current = true;
+        return false;
+      });
+    } else if (sidebarAutoFoldedRef.current) {
+      sidebarAutoFoldedRef.current = false;
+      setShowSidebar(true);
+    }
+  }, [narrowWindow]);
   const effectiveSidebar = showSidebar && !zenMode && !promptZoomed && zoomedSlotId === null;
   const effectiveTopBar = showTopBar && !zenMode;
   const effectiveBottomBar = showBottomBar && !zenMode;
@@ -883,28 +988,34 @@ function DesktopCockpitInner({
             })),
         }
       : null;
-  const viewportW = typeof window !== "undefined" ? window.innerWidth : 1440;
   // Minimum widths: below these the pane's bars would wrap or truncate row
   // metadata, so the work stage shrinks instead (FOCUS.md "Pane minimums").
   // The sidebar's width is authored at the default font scale and grows with
   // it (L50): at 100% its rows get the same room as at 65%, never stubs.
-  const sidebarFontScale = Math.max(
-    1,
-    typeof document !== "undefined"
-      ? (Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 10.4) / 10.4
-      : 1,
-  );
-  const effectiveSidebarW = Math.max(
+  const wantSidebarW = Math.max(
     Math.round(SIDEBAR_MIN_WIDTH * sidebarFontScale),
     Math.min(Math.round(sidebarWidth * sidebarFontScale), Math.round(viewportW * 0.34)),
   );
   // The Prompt is authored at the default scale too and grows with it (S-02):
   // at 100% its target selector, companion bar and queue header keep the
   // room they have at 65% instead of being crushed into a frozen 360px.
-  const effectivePromptW = Math.max(
+  const wantPromptW = Math.max(
     Math.round(PROMPT_MIN_WIDTH * sidebarFontScale),
     Math.min(Math.round(promptWidth * sidebarFontScale), Math.round(viewportW * 0.44)),
   );
+  // R2-11: the Work Stage keeps a reserved minimum (a viewport limit, L50 — not
+  // font-scaled past 1×). When Sidebar + Prompt would take more, both shrink
+  // proportionally, never below their authored (unscaled) minimums.
+  const { sidebarW: effectiveSidebarW, promptW: effectivePromptW } = fitSidePanes({
+    viewportW,
+    sidebarW: effectiveSidebar ? wantSidebarW : 0,
+    promptW: hasPrompt && !promptZoomed ? wantPromptW : 0,
+    sidebarMin: SIDEBAR_MIN_WIDTH,
+    promptMin: PROMPT_MIN_WIDTH,
+    stageMin: workStageMinW,
+    fallbackSidebarW: wantSidebarW,
+    fallbackPromptW: wantPromptW,
+  });
 
   const visibleSplitters: CockpitSplitterId[] = [
     ...(effectiveSidebar && hasPrompt ? (["sidebar-prompt"] as const) : []),
@@ -1378,18 +1489,25 @@ function DesktopCockpitInner({
   const confirmReloadSession = () => {
     const meta = metas[promptTarget];
     const running = Boolean(runningByTarget[promptTarget]);
+    // L56: a cold cache has nothing to lose, so no warning fact (L-02).
+    const cache = SESSION_CACHE[promptTarget];
     askConfirm(
       {
         title: `Reload the ${meta.provider} runtime?`,
         subtitle: meta.label,
         facts: [
           { label: "Stops", value: running ? "The running turn" : "Nothing is running" },
-          { label: "Prompt cache", value: "Rebuilt on the next turn", tone: "warning" },
+          cache.state === "cold"
+            ? { label: "Prompt cache", value: "Already cold · nothing to rebuild" }
+            : { label: "Prompt cache", value: `Rebuilt on the next turn · ${cacheFactsLine(cache)}`, tone: "warning" },
           { label: "Keeps", value: "Transcript, queue and drafts" },
         ],
         confirmLabel: "Reload",
+        // L65/L56: the cache-keeping alternative, like every cache confirm.
+        alternativeLabel: cache.state === "cold" ? undefined : "Fork instead",
       },
       handleReloadSession,
+      () => notifyWithUndo(`Forked ${meta.shortLabel} → Fork #2 (cache kept, runtime untouched)`),
     );
   };
   /** `⌘.` with no Prompt on screen (zoomed or standalone): same L65 confirm. */
@@ -1475,7 +1593,15 @@ function DesktopCockpitInner({
     } else if (action === "swap-master") {
       if (isWorkPaneId(focusedPaneId)) handleSwapWithMaster(focusedPaneId);
     } else if (action === "sidebar") setShowSidebar((v) => !v);
-    else if (action === "topbar") setShowTopBar((v) => !v);
+    else if (action === "topbar") {
+      // `␣TT` focuses the Top bar (FOCUS.md "Top bar"; a group doubles its key
+      // to focus its surface). A hidden bar is shown first.
+      setShowTopBar(true);
+      setZenMode(false);
+      requestAnimationFrame(() =>
+        document.querySelector<HTMLElement>("[data-ui-sidebar-toggle]")?.focus({ preventScroll: true }),
+      );
+    }
     else if (action === "statusbar") setShowBottomBar((v) => !v);
     else if (action === "zen") setZenMode((v) => !v);
     else if (action === "expand-all") {
@@ -1502,7 +1628,11 @@ function DesktopCockpitInner({
     else if (action === "updates") setActiveModal("providers");
     else if (action === "reload") confirmReloadSession();
     else if (action === "schedule") handleSchedule();
-    else if (action === "runconfig") setActiveModal("runconfig");
+    else if (action === "runconfig") {
+      // R2-10: while delegated questions wait, `␣TR` lands on them (Context pane).
+      if (delegatedWaiting > 0) setRunConfigPane("context");
+      setActiveModal("runconfig");
+    }
     else if (action === "pin") setPromptPinned((v) => !v);
     else if (action === "prompt") {
       setZoomedSlotId(null);
@@ -1523,21 +1653,84 @@ function DesktopCockpitInner({
       })
     : allWorkspaceItems;
 
+  // L-23: one stable `window` listener; it always runs the latest render's
+  // handler (no re-subscribe per render, no stale closure).
+  const hubKeyRef = useRef<((event: KeyboardEvent) => void) | null>(null);
+  // Keyboard Resize mode is an exclusive layer for every other router (R2-04).
+  const resizeLayerRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
+    const listener = (event: KeyboardEvent): void => hubKeyRef.current?.(event);
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, []);
+  /** Exclusive Keyboard Resize Mode (`␣WR`): h/l/j/k/Arrows resize, Shift fast, 0/= reset, Tab cycles borders, Enter/Esc exits. */
+  const handleResizeKey = (event: KeyboardEvent, current: CockpitSplitterId): void => {
+      if (!visibleSplitters.includes(current)) {
+        setActiveSplitter(null);
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const lk = event.key.toLowerCase();
+      if (event.key === "Escape" || event.key === "Enter") {
+        setActiveSplitter(null);
+        return;
+      }
+      if (event.key === "Tab") {
+        const idx = visibleSplitters.indexOf(current);
+        const nextIdx =
+          (idx + (event.shiftKey ? -1 : 1) + visibleSplitters.length) % visibleSplitters.length;
+        setActiveSplitter(visibleSplitters[nextIdx] ?? null);
+        return;
+      }
+      if (event.key === "0" || event.key === "=") {
+        resetSplitter(current);
+        return;
+      }
+      if (lk === "h" || event.key === "ArrowLeft" || lk === "l" || event.key === "ArrowRight") {
+        const dir: -1 | 1 = lk === "h" || event.key === "ArrowLeft" ? -1 : 1;
+        const targetId: CockpitSplitterId =
+          current === "work-row" && visibleSplitters.includes("work-col")
+            ? "work-col"
+            : current;
+        if (targetId !== current) setActiveSplitter(targetId);
+        adjustSplitter(targetId, dir, event.shiftKey);
+        return;
+      }
+      if (lk === "k" || event.key === "ArrowUp" || lk === "j" || event.key === "ArrowDown") {
+        const dir: -1 | 1 = lk === "k" || event.key === "ArrowUp" ? -1 : 1;
+        if (visibleSplitters.includes("work-row")) {
+          if (current !== "work-row") setActiveSplitter("work-row");
+          adjustSplitter("work-row", dir, event.shiftKey);
+        }
+        return;
+      }
+    };
+  const onHubKeyDown = (event: KeyboardEvent): void => {
       // C-02: one ownership rule for the hub, the one leader dispatcher.
       // IME composition, an inner owner that already used the key, and every
       // exclusive layer (any ModalLayer, MUI menu, the theme picker, BTW, the
       // inspector) win before any global chord runs (C-03: modal guard first).
+      // `defaultPrevented`: an inner owner already used this key. Only owners
+      // that consumed a key may call preventDefault (R2-01: the Prototype Lab
+      // no longer listens for keys at all).
       if (event.isComposing || imeOwnsKey(event) || event.defaultPrevented) return;
       if (
         activeModal !== "none" ||
         btwOpen ||
         inspectorPayload !== null ||
         themePicker !== null ||
-        exclusiveLayerOpen()
+        // Keyboard Resize mode marks itself exclusive (R2-04) but is the hub's own layer.
+        exclusiveLayerOpen(resizeLayerRef.current)
       )
         return;
+      // Exclusive Keyboard Resize Mode (`␣WR`) comes before every global chord;
+      // browser/OS chords still reach Chrome (C-03).
+      if (activeSplitter !== null) {
+        if (isBrowserChord(event)) return;
+        handleResizeKey(event, activeSplitter);
+        return;
+      }
       const inText = isEditableTarget(event.target);
       // Workspace prefix (FOCUS.md collision policy): `⌘K` on macOS, `Alt+K`
       // elsewhere (Chrome owns Ctrl+K there). Works from fields too.
@@ -1559,7 +1752,14 @@ function DesktopCockpitInner({
         setActiveModal("palette");
         return;
       }
-      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ",") {
+      // `⌘,` Settings is app-global (L70) — platform-scoped like `⌘K` (C-03):
+      // `⌘,` on macOS, `Ctrl+,` elsewhere, never both.
+      if (
+        (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
+        !event.shiftKey &&
+        !event.altKey &&
+        event.key === ","
+      ) {
         event.preventDefault();
         setLeaderOpen(false);
         pendingChordRef.current = null;
@@ -1587,51 +1787,6 @@ function DesktopCockpitInner({
         requestPrompt(event.code === "KeyL" ? "clear" : "compact");
         return;
       }
-      // Exclusive Keyboard Resize Mode (`␣WR`): h/l/j/k/Arrows resize, Shift fast, 0/= reset, Tab cycles borders, Enter/Esc exits
-      if (activeSplitter !== null) {
-        if (!visibleSplitters.includes(activeSplitter)) {
-          setActiveSplitter(null);
-          return;
-        }
-        event.preventDefault();
-        event.stopPropagation();
-        const lk = event.key.toLowerCase();
-        if (event.key === "Escape" || event.key === "Enter") {
-          setActiveSplitter(null);
-          return;
-        }
-        if (event.key === "Tab") {
-          const idx = visibleSplitters.indexOf(activeSplitter);
-          const nextIdx =
-            (idx + (event.shiftKey ? -1 : 1) + visibleSplitters.length) % visibleSplitters.length;
-          setActiveSplitter(visibleSplitters[nextIdx] ?? null);
-          return;
-        }
-        if (event.key === "0" || event.key === "=") {
-          resetSplitter(activeSplitter);
-          return;
-        }
-        if (lk === "h" || event.key === "ArrowLeft" || lk === "l" || event.key === "ArrowRight") {
-          const dir: -1 | 1 = lk === "h" || event.key === "ArrowLeft" ? -1 : 1;
-          const targetId: CockpitSplitterId =
-            activeSplitter === "work-row" && visibleSplitters.includes("work-col")
-              ? "work-col"
-              : activeSplitter;
-          if (targetId !== activeSplitter) setActiveSplitter(targetId);
-          adjustSplitter(targetId, dir, event.shiftKey);
-          return;
-        }
-        if (lk === "k" || event.key === "ArrowUp" || lk === "j" || event.key === "ArrowDown") {
-          const dir: -1 | 1 = lk === "k" || event.key === "ArrowUp" ? -1 : 1;
-          if (visibleSplitters.includes("work-row")) {
-            if (activeSplitter !== "work-row") setActiveSplitter("work-row");
-            adjustSplitter("work-row", dir, event.shiftKey);
-          }
-          return;
-        }
-        return;
-      }
-
       // Quick-Resize (`Alt+Shift+H/L/J/K`) from Normal; a field keeps its
       // own Option/Alt characters.
       if (!inText && event.altKey && event.shiftKey && !event.metaKey && !event.ctrlKey) {
@@ -1703,6 +1858,9 @@ function DesktopCockpitInner({
       )
         return;
 
+      // A bare modifier never completes or cancels a leader chord or a sequence
+      // (K-09): `Shift` before `?` must not close the leader.
+      if (event.key === "Shift" || event.key === "Control" || event.key === "Alt" || event.key === "Meta") return;
       if (event.key === "Escape") {
         // Esc unwinds the innermost layer: an armed leader first, then the toast.
         if (!leaderOpen && toast) {
@@ -1825,16 +1983,11 @@ function DesktopCockpitInner({
           openApprovalGroup();
           return;
         }
-        if (k === "a" && promptTarget === "conv") {
-          // L64: with no approval waiting, `␣A` answers delegated questions in
-          // Run Config (the Prompt's Answer chip shows `␣A`).
-          setLeaderOpen(false);
-          setRunConfigPane("context");
-          setActiveModal("runconfig");
-          return;
-        }
+        // R2-10: `␣A` is approvals only; with none waiting it does nothing
+        // (delegated child questions are `␣TR`, Run Config's Context pane).
+        // `␣␣` (switch session), `␣R` (rename), `␣O`, `␣⇥`, `␣[`/`␣]` and `␣B`
+        // belong to the sidebar flows (FOCUS.md "Leader"), which see them first.
         if (event.key === "?") runLeaderAction("btw");
-        else if (k === " ") runLeaderAction("picker");
         else if (k === "k") {
           // ␣K = Command Palette (FOCUS.md "Leader").
           setLeaderOpen(false);
@@ -1850,7 +2003,6 @@ function DesktopCockpitInner({
           requestPrompt(
             event.key === "/" ? "slash" : k === "f" ? "reference" : k === "j" ? "run-next" : k === "m" ? "format" : "more",
           );
-        else if (k === "r") runLeaderAction("runconfig");
         else if (k === "p" || k === "i") runLeaderAction("prompt");
         else if (k === "n") {
           // ␣N = Create (FOCUS.md): opens the menu; S/D/F/B pick directly.
@@ -1891,6 +2043,10 @@ function DesktopCockpitInner({
       }
 
       const key = physicalKey(event);
+      if (pendingChordRef.current === "g" && Date.now() - pendingGAtRef.current > 1000) {
+        // Vim's timeoutlen: a stale `g` no longer captures the next key (K-09).
+        pendingChordRef.current = null;
+      }
       if (pendingChordRef.current === "g") {
         // A sequence consumes any continuation (FOCUS.md "Sequential chords").
         pendingChordRef.current = null;
@@ -1905,6 +2061,7 @@ function DesktopCockpitInner({
       if (key === "g" && !event.repeat) {
         event.preventDefault();
         pendingChordRef.current = "g";
+        pendingGAtRef.current = Date.now();
         return;
       }
       if (focusedPaneId === "nav" && (key === "G" || event.key === "End")) {
@@ -1970,23 +2127,11 @@ function DesktopCockpitInner({
           : Math.max(0, idx - 1);
         const nextItem = filteredNavItems[nextIdx];
         if (nextItem) setNavCursorId(nextItem.id);
-      } else if (key === "h" || key === "j" || key === "k" || key === "l") {
-        event.preventDefault();
-        const next = resolveSpatialNext(
-          focusedPaneId,
-          key,
-          workLayout,
-          effectiveSidebar,
-          hasPrompt,
-          zoomedSlotId,
-        );
-        if (isWorkPaneId(next)) focusWorkPane(next);
-        else setFocusedPaneId(next);
       }
+      // No global bare `h`/`j`/`k`/`l` (C-02): panes move with `⌃H/J/K/L` (L81);
+      // a bare letter belongs to the focused region only.
     };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  hubKeyRef.current = onHubKeyDown;
 
   const pendingCount = annotations.filter((a) => a.status === "draft").length;
 
@@ -2531,6 +2676,8 @@ function DesktopCockpitInner({
                   onSchedule={handleSchedule}
                   onReloadSession={handleReloadSession}
                   onOpenPlanSurface={() => openSurfaceSmart("plan")}
+                  delegatedAnswerShortcut="␣TR"
+                  onAnswerDelegated={openDelegatedAnswers}
                   onOpenRunConfig={() => setActiveModal("runconfig")}
                   onNotify={(msg) => notifyWithUndo(msg)}
                 />
@@ -2752,7 +2899,6 @@ function DesktopCockpitInner({
                   <ChromeAction
                     label={`Answer: ${approvalWaiting.title}${approvalWaiting.count > 1 ? ` (${String(approvalWaiting.count)} waiting)` : ""}`}
                     icon={<FrontHandOutlined sx={{ fontSize: uiSize(12.5) }} />}
-                    text="Answer"
                     shortcut="␣A"
                     active={approvalGroupOpen}
                     onClick={() => {
@@ -2794,6 +2940,11 @@ function DesktopCockpitInner({
 
         {sidebarFlows.overlays}
 
+        {activeSplitter !== null ? (
+          // Sentinel: the stage and the sidebar stop acting while Resize mode owns the keys.
+          <Box ref={resizeLayerRef} data-ui-exclusive-layer="resize" sx={{ display: "none" }} />
+        ) : null}
+
         {leaderOpen && activeModal === "none" ? (
           <DesktopLeaderHud
             onSelect={runLeaderAction}
@@ -2806,6 +2957,7 @@ function DesktopCockpitInner({
               setLeaderOpen(false);
               window.dispatchEvent(new CustomEvent(APPROVAL_ANSWER_EVENT, { detail: { letter } }));
             }}
+            delegatedCount={delegatedWaiting}
           />
         ) : null}
 
@@ -2902,6 +3054,16 @@ function DesktopCockpitInner({
                     if (pending) pending.run();
                     else setToast("Moved session to Trash (30-day atomic retention)");
                   }}
+                  onAlternative={
+                    hubConfirm?.alternative
+                      ? () => {
+                          const pending = hubConfirm;
+                          setHubConfirm(null);
+                          setActiveModal("none");
+                          pending.alternative?.();
+                        }
+                      : undefined
+                  }
                 />
               ) : (
                 <CommandMenu

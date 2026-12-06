@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Box } from "@mui/material";
 import {
   ArticleOutlined,
   EditNoteOutlined,
@@ -42,7 +43,7 @@ import { DesktopRecent, type RecentEntry } from "./DesktopRecent";
 import { DesktopTopTabStrip, type TabMenuAction, type TopTabView } from "./DesktopTopTabStrip";
 import type { DesktopKeyHandler } from "./desktopFormRows";
 import { DesktopConfirmModal } from "./DesktopKeyboardModals";
-import { exclusiveLayerOpen, imeOwnsKey, isEditableTarget, physicalKey } from "./desktopKeyOwnership";
+import { exclusiveLayerOpen, imeOwnsKey, isBrowserChord, isEditableTarget, physicalKey } from "./desktopKeyOwnership";
 import type { SidebarView } from "./DesktopWorkspaceSidebar";
 
 export type PickMode = "move" | "jump" | "mark";
@@ -127,6 +128,9 @@ const SEQUENCE_TIMEOUT_MS = 1000;
  * One capture-phase key handler runs first and consumes only what these flows
  * own; everything else reaches the cockpit's router untouched.
  */
+/** Move pick leaves the sidebar and the top tabs lit (stable identity, L-23). */
+const PICK_SCRIM_HOLES: readonly string[] = ["[data-ui-sidebar-pane]", "[data-ui-top-tabs]"];
+
 export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
   const tokens = useUiTokens();
   const mountedAt = useRef(Date.now());
@@ -813,8 +817,26 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       return;
     }
     if (input.blocked || input.createMenuOpen) return;
-    // C-02: nothing in the sidebar acts behind any other exclusive layer
-    // (theme picker, a hub modal, a Prompt popover, an MUI menu).
+    // The sidebar's own layers (Pick scrim, `␣B` group panel) are exclusive
+    // for every other router and come first here; browser/OS chords still
+    // reach Chrome (C-03).
+    if (pick || tabsGroupOpen) {
+      if (isBrowserChord(e)) return;
+      if (pick) {
+        handlePickKey(e, pick);
+        consume(e);
+        return;
+      }
+      consume(e);
+      if (e.key === "Escape") setTabsGroupOpen(false);
+      else if (e.key === "Backspace") {
+        setTabsGroupOpen(false);
+        input.setLeaderOpen(true);
+      } else if (e.key.length === 1) runTabsGroup(e.key);
+      return;
+    }
+    // C-02/R2-04: nothing in the sidebar acts behind any other exclusive layer
+    // (theme picker, a hub modal, a Prompt popover, a ChoiceMenu, Resize mode).
     if (exclusiveLayerOpen()) return;
     if (renaming) {
       if (e.key === "Enter") {
@@ -824,20 +846,6 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
         setRenaming(null);
         consume(e);
       } else e.stopImmediatePropagation();
-      return;
-    }
-    if (pick) {
-      handlePickKey(e, pick);
-      consume(e);
-      return;
-    }
-    if (tabsGroupOpen) {
-      consume(e);
-      if (e.key === "Escape") setTabsGroupOpen(false);
-      else if (e.key === "Backspace") {
-        setTabsGroupOpen(false);
-        input.setLeaderOpen(true);
-      } else if (e.key.length === 1) runTabsGroup(e.key);
       return;
     }
     if (input.leaderOpen) {
@@ -1018,11 +1026,15 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
 
   const overlays = (
     <>
-      {pick?.mode === "move" ? (
-        <PickScrim holeSelectors={["[data-ui-sidebar-pane]", "[data-ui-top-tabs]"]} onCancel={cancelPick} />
-      ) : null}
-      {tabsGroupOpen ? (
-        <GroupKeyPanel chord="␣B" title="Tabs" entries={groupEntries} onRun={(id) => runTabsGroup(id)} onClose={() => setTabsGroupOpen(false)} />
+      {/* R2-04: every pick mode and the `␣B` panel are exclusive layers for the
+          other routers (the stage, the hub); this flow handles them first. */}
+      {pick || tabsGroupOpen ? (
+        <Box data-ui-exclusive-layer="" data-ui-sidebar-layer={pick ? pick.mode : "tabs-group"} sx={{ display: "contents" }}>
+          {pick?.mode === "move" ? <PickScrim holeSelectors={PICK_SCRIM_HOLES} onCancel={cancelPick} /> : null}
+          {tabsGroupOpen ? (
+            <GroupKeyPanel chord="␣B" title="Tabs" entries={groupEntries} onRun={(id) => runTabsGroup(id)} onClose={() => setTabsGroupOpen(false)} />
+          ) : null}
+        </Box>
       ) : null}
       {dialog ? (
         <ModalLayer

@@ -1221,7 +1221,9 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
             </Text>
           ) : (
             trashItems.map((item, i) => {
-              const isCursor = focused && i === (props.trashCursor ?? 0);
+              // V-07: a stale cursor past the end (after a restore) lands on the last row.
+              const isCursor =
+                focused && i === Math.min(Math.max(0, props.trashCursor ?? 0), trashItems.length - 1);
               return (
                 <Box
                   key={item.id}
@@ -1368,7 +1370,7 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
             >
               <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
               <Text role="micro">{`Showing ${folderPathName(focusFolderId)} only`}</Text>
-              <Keycap keys="Z" size="xs" />
+              <Keycap keys="⇧Z" size="xs" />
             </ButtonBase>
           ) : null}
         </Box>

@@ -8,7 +8,6 @@ import {
 } from "@mui/icons-material";
 import type { ConversationEmptyKind } from "@cowboy/web/components";
 import {
-  Keycap,
   Stack,
   StatusDot,
   Text,
@@ -223,18 +222,11 @@ export function PrototypeDevWidget({
         y: Math.min(Math.max(44, prev.y), Math.max(44, h - PILL_H - 42)),
       }));
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === ".") {
-        e.preventDefault();
-        setHidden((v) => !v);
-        setExpanded(false);
-      }
-    };
+    // R2-01: the Lab is pointer-only. It never listens on `window` for keys,
+    // so it can never take an app chord (`⌘.` is Stop turn, L65).
     window.addEventListener("resize", onResize);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("resize", onResize);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, []);
 
@@ -314,8 +306,8 @@ export function PrototypeDevWidget({
     return (
       <ButtonBase
         data-ui-dev-widget-restore="true"
-        aria-label="Restore Prototype Lab (⌘.)"
-        title="Restore Prototype Lab (⌘.)"
+        aria-label="Restore Prototype Lab"
+        title="Restore Prototype Lab"
         onClick={() => setHidden(false)}
         sx={{
           position: "fixed",
@@ -447,8 +439,8 @@ export function PrototypeDevWidget({
             </Stack>
             <Stack direction="row" gap="xxs" align="center">
               <ButtonBase
-                aria-label="Hide Prototype Lab (⌘.)"
-                title="Hide (⌘.)"
+                aria-label="Hide Prototype Lab"
+                title="Hide"
                 onClick={() => {
                   setHidden(true);
                   setExpanded(false);
@@ -617,12 +609,6 @@ export function PrototypeDevWidget({
                   {preset === "ghost" ? "28%" : preset === "calm" ? "48%" : "92%"}
                 </LabPill>
               ))}
-            </Stack>
-            <Stack direction="row" gap="xxs" align="center">
-              <Text role="micro" tone="muted">
-                Hide
-              </Text>
-              <Keycap keys="⌘." size="xs" />
             </Stack>
           </Box>
         </Box>

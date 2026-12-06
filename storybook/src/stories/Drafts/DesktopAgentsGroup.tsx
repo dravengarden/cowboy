@@ -425,6 +425,8 @@ export function applyAgentsUi(children: readonly AgentChild[], ui: AgentsUiState
           ...c,
           state: "running" as const,
           approval: undefined,
+          // L-15: an approved delegation runs, so it can be cancelled.
+          cancellable: true,
           summary: `${APPROVAL_CHOICE_LABEL[answer]} · starting on ovh`,
           summaryTone: "neutral" as const,
         };
@@ -568,12 +570,21 @@ export function AgentsFlyout({
       ]}
       sx={{ zIndex: 1300 }}
     >
-      <ClickAwayListener onClickAway={onClose}>
+      <ClickAwayListener
+        mouseEvent="onMouseDown"
+        touchEvent="onTouchStart"
+        onClickAway={(event) => {
+          // D-09: a press on the Agents trigger toggles it; no close-then-reopen.
+          if (anchorEl?.contains(event.target as Node)) return;
+          onClose();
+        }}
+      >
         <Box
           role="dialog"
           aria-label="Agents"
           data-agents-flyout=""
           data-desktop-keys="own"
+          data-ui-exclusive-layer=""
           sx={{
             width: uiSize(440),
             maxWidth: "calc(100vw - 24px)",
@@ -753,7 +764,7 @@ export function AgentsFlyout({
                                 {child.title}
                               </Box>
                               {isPinned ? (
-                                <Tooltip title="Pinned as its own tab (␣BP returns it)" disableInteractive>
+                                <Tooltip title="Pinned as its own tab (␣GP returns it)" disableInteractive>
                                   <PushPinOutlined
                                     aria-label="Pinned"
                                     sx={{ fontSize: uiSize(11.5), color: tokens.text.muted }}
@@ -1069,7 +1080,7 @@ export function AgentChildDetail({
             }}
           >
             Cancel call
-            <Keycap keys="␣G C" size="xs" />
+            <Keycap keys="␣GC" size="xs" />
           </ButtonBase>
         ) : null}
         <ButtonBase

@@ -60,7 +60,8 @@ export function DesktopRecent({
   const [filtering, setFiltering] = useState(false);
   const [cursor, setCursor] = useState(0);
   const [labels, setLabels] = useState<{ typed: string } | null>(null);
-  const [pendingG, setPendingG] = useState(false);
+  // K-09: `g` waits Vim's timeoutlen (1000ms) for its continuation.
+  const pendingG = useRef(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const list = filterRecent(entries, query);
@@ -119,20 +120,22 @@ export function DesktopRecent({
     }
     // C-03: ⌘/⌃/⌥ chords stay with the browser (⌘R, ⌘W, ⌘L…).
     if (e.metaKey || e.ctrlKey || e.altKey) return false;
+    // A bare modifier never completes or cancels a sequence (K-09).
+    if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return false;
+    const gArmed = pendingG.current > 0 && Date.now() - pendingG.current < 1000;
+    pendingG.current = 0;
+    if (gArmed) {
+      // `gg` goes to the top; FOCUS.md "Sequential chords": any other
+      // continuation is consumed.
+      if (k === "g") setCursor(0);
+      return true;
+    }
     if (k === "Escape" || k === "h") return onClose(), true;
     if (k === "j" || k === "ArrowDown" || (k === "Tab" && !e.shiftKey)) return setCursor((c) => clamp(c + 1)), true;
     if (k === "k" || k === "ArrowUp" || (k === "Tab" && e.shiftKey)) return setCursor((c) => clamp(c - 1)), true;
     if (k === "G") return setCursor(clamp(list.length - 1)), true;
     if (k === "g") {
-      if (pendingG) {
-        setPendingG(false);
-        setCursor(0);
-      } else setPendingG(true);
-      return true;
-    }
-    if (pendingG) {
-      // FOCUS.md "Sequential chords": an unrelated continuation is consumed.
-      setPendingG(false);
+      if (!e.repeat) pendingG.current = Date.now();
       return true;
     }
     if (k === "l" || k === "Enter") return open(cursor), true;
