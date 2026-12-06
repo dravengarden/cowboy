@@ -1,9 +1,11 @@
-import React, { useEffect, useRef, useState } from "react";
+import { cmTheme } from "@cowboy/web/cmTheme";
+import { livePreviewExtensions } from "@cowboy/web/composerExtensions";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { exclusiveLayerOpen, imeOwnsKey, isBareKey } from "./desktopKeyOwnership";
 import { useOpenDraft } from "./draftDocContext";
 import { PlanArtifactSurface } from "./DesktopArtifactBrowser";
 import { DesktopCodeReview } from "./DesktopCodeReview";
-import { Box, ButtonBase } from "@mui/material";
+import { Box, ButtonBase, useTheme } from "@mui/material";
 import {
   CallSplitOutlined,
   FullscreenExitOutlined,
@@ -588,9 +590,13 @@ function RowState({ status, text }: { status: "done" | "interrupted"; text: stri
 
 function OpenDraftSurface({ onNotify }: { onNotify: (msg: string) => void }): React.JSX.Element {
   const draft = useOpenDraft();
+  const theme = useTheme();
+  const editorTheme = useCallback((source: boolean) => cmTheme(theme, source), [theme]);
   if (!draft) return <Box />;
   return (
     <DraftEditor
+      editorExtensions={livePreviewExtensions}
+      editorTheme={editorTheme}
       key={draft.id}
       title={draft.title}
       onTitleChange={draft.onTitleChange}

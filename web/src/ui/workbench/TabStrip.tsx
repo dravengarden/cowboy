@@ -140,14 +140,6 @@ function TabStripTab({
   onClose: ((id: string) => void) | undefined;
   onDragStart: ((id: string, event: React.DragEvent) => void) | undefined;
 }): React.JSX.Element {
-  const word =
-    item.badge && !isCountBadge(item.badge) ? glyphStatusFromWord(item.badge) : undefined;
-  const lifecycle = item.running
-    ? "running"
-    : word && word !== "fork" && word !== "spawned"
-      ? word
-      : undefined;
-  const relation = word === "fork" || word === "spawned";
   const activeBg =
     tokens.mode === "dark"
       ? `color-mix(in oklch, ${tokens.accent.solid} 12%, ${tokens.surface.elevated})`
@@ -177,8 +169,7 @@ function TabStripTab({
         height: isT1 ? uiSize(26) : uiSize(27),
         // Allocations are design px (tabStripLayout), so they follow the scale.
         width: allocatedWidth > 0 ? uiSize(allocatedWidth) : undefined,
-        maxWidth:
-          allocatedWidth > 0 ? uiSize(allocatedWidth) : isT1 ? uiSize(268) : uiSize(244),
+        maxWidth: allocatedWidth > 0 ? uiSize(allocatedWidth) : isT1 ? uiSize(268) : uiSize(244),
         overflow: "hidden",
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: active ? activeBg : "transparent",
@@ -212,74 +203,7 @@ function TabStripTab({
           color: active ? tokens.text.primary : tokens.text.secondary,
         }}
       >
-        {lifecycle ? (
-          <StatusGlyph
-            status={lifecycle}
-            size={13}
-            label={item.badge ? `${item.label} · ${item.badge}` : undefined}
-          />
-        ) : item.statusTone ? (
-          <StatusDot tone={item.statusTone} size={6} />
-        ) : null}
-        {item.icon ? (
-          <Box
-            component="span"
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              fontSize: UI_TYPE.lg,
-              // Relationship words (Fork, Spawned) tint the kind icon instead of a pill.
-              color:
-                relation && item.badgeTone
-                  ? tokens.tones[item.badgeTone].fg
-                  : active
-                    ? tokens.accent.fg
-                    : tokens.text.muted,
-              flexShrink: 0,
-            }}
-          >
-            {item.icon}
-          </Box>
-        ) : null}
-        <Box
-          component="span"
-          sx={{
-            flex: "1 1 auto",
-            textAlign: "left",
-            fontSize: UI_TYPE.md,
-            fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
-            fontStyle: item.preview ? "italic" : "normal",
-            overflow: "hidden",
-            textOverflow: "ellipsis",
-            whiteSpace: "nowrap",
-            minWidth: 0,
-          }}
-        >
-          {item.label}
-        </Box>
-        {item.dirty ? (
-          <Box
-            component="span"
-            sx={{
-              color: tokens.accent.fg,
-              fontWeight: UI_WEIGHT.heading,
-              fontSize: UI_TYPE.sm,
-              flexShrink: 0,
-            }}
-          >
-            •
-          </Box>
-        ) : null}
-        {isCountBadge(item.badge) ? <TabCount count={item.badge} tokens={tokens} /> : null}
-        {item.shortcut ? (
-          // The full slot, also on compact tabs: a bare digit would read as a
-          // region key and the leader spotlight (L67) could not reach the tab.
-          <Keycap
-            keys={item.shortcut}
-            size="xs"
-            state={active ? "active" : "available"}
-          />
-        ) : null}
+        <TabLabel {...{ item, active, tokens }} />
       </ButtonBase>
       {showInlineClose && onClose ? (
         <ButtonBase
@@ -531,20 +455,7 @@ export function TabStrip({
       ? Math.max(132, availableWidth - overflowBtnReserve - 4)
       : availableWidth;
 
-  const widthSpecs: TabWidthSpec[] = items.map((item) => {
-    const active = item.id === activeId;
-    return {
-      id: item.id,
-      label: item.label,
-      active,
-      hasLeadingDot: Boolean(item.running || item.statusTone),
-      hasIcon: Boolean(item.icon),
-      hasDirty: Boolean(item.dirty),
-      badge: isCountBadge(item.badge) ? item.badge : undefined,
-      shortcut: item.shortcut,
-      showClose: Boolean(active && item.closable && onClose),
-    };
-  });
+  const widthSpecs = tabWidthSpecs(items, activeId, onClose);
 
   const layout = computeAdaptiveTabLayout({
     items: widthSpecs,
@@ -657,5 +568,114 @@ export function TabStrip({
         />
       ) : null}
     </Box>
+  );
+}
+
+function tabWidthSpecs(
+  items: readonly TabStripItem[],
+  activeId: TabStripProps["activeId"],
+  onClose: TabStripProps["onClose"],
+): TabWidthSpec[] {
+  const widthSpecs: TabWidthSpec[] = items.map((item) => {
+    const active = item.id === activeId;
+    return {
+      id: item.id,
+      label: item.label,
+      active,
+      hasLeadingDot: Boolean(item.running || item.statusTone),
+      hasIcon: Boolean(item.icon),
+      hasDirty: Boolean(item.dirty),
+      badge: isCountBadge(item.badge) ? item.badge : undefined,
+      shortcut: item.shortcut,
+      showClose: Boolean(active && item.closable && onClose),
+    };
+  });
+  return widthSpecs;
+}
+
+function TabLabel({
+  item,
+  active,
+  tokens,
+}: {
+  item: TabStripItem;
+  active: boolean;
+  tokens: CowboyUiTokens;
+}) {
+  const word =
+    item.badge && !isCountBadge(item.badge) ? glyphStatusFromWord(item.badge) : undefined;
+  const lifecycle = item.running
+    ? "running"
+    : word && word !== "fork" && word !== "spawned"
+      ? word
+      : undefined;
+  const relation = word === "fork" || word === "spawned";
+  return (
+    <>
+      {lifecycle ? (
+        <StatusGlyph
+          status={lifecycle}
+          size={13}
+          label={item.badge ? `${item.label} · ${item.badge}` : undefined}
+        />
+      ) : item.statusTone ? (
+        <StatusDot tone={item.statusTone} size={6} />
+      ) : null}
+      {item.icon ? (
+        <Box
+          component="span"
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            fontSize: UI_TYPE.lg,
+            // Relationship words (Fork, Spawned) tint the kind icon instead of a pill.
+            color:
+              relation && item.badgeTone
+                ? tokens.tones[item.badgeTone].fg
+                : active
+                  ? tokens.accent.fg
+                  : tokens.text.muted,
+            flexShrink: 0,
+          }}
+        >
+          {item.icon}
+        </Box>
+      ) : null}
+      <Box
+        component="span"
+        sx={{
+          flex: "1 1 auto",
+          textAlign: "left",
+          fontSize: UI_TYPE.md,
+          fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
+          fontStyle: item.preview ? "italic" : "normal",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+          minWidth: 0,
+        }}
+      >
+        {item.label}
+      </Box>
+      {item.dirty ? (
+        <Box
+          component="span"
+          sx={{
+            color: tokens.accent.fg,
+            fontWeight: UI_WEIGHT.heading,
+            fontSize: UI_TYPE.sm,
+            flexShrink: 0,
+          }}
+        >
+          •
+        </Box>
+      ) : null}
+      {isCountBadge(item.badge) ? <TabCount count={item.badge} tokens={tokens} /> : null}
+      {item.shortcut ? (
+        // The full slot, also on compact tabs: a bare digit would read as a
+        // region key and the leader spotlight (L67) could not reach the tab.
+        <Keycap keys={item.shortcut} size="xs" state={active ? "active" : "available"} />
+      ) : null}
+    </>
   );
 }

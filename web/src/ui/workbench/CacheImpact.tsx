@@ -123,8 +123,7 @@ export function CacheImpactConfirm({
       title="Rebuild the prompt cache?"
       subtitle={sessionLabel}
       onClose={onCancel}
-      shortcuts={[
-      ]}
+      shortcuts={[]}
       footer={
         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
           {onFork ? (
@@ -170,60 +169,7 @@ export function CacheImpactConfirm({
           </Box>
         </Box>
 
-        <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "grid", gap: uiSize(6) }}>
-          {changes.map((change) => (
-            <Box
-              component="li"
-              key={change.label}
-              sx={{
-                display: "grid",
-                gridTemplateColumns: `minmax(${uiSize(72)}, max-content) minmax(0, 1fr)`,
-                columnGap: uiSize(10),
-                rowGap: uiSize(1),
-                alignItems: "baseline",
-              }}
-            >
-              <Text role="body" weight={UI_WEIGHT.strong} sx={{ whiteSpace: "nowrap" }}>
-                {change.label}
-              </Text>
-              <Box
-                sx={{
-                  display: "flex",
-                  alignItems: "baseline",
-                  flexWrap: "wrap",
-                  gap: uiSize(4),
-                  minWidth: 0,
-                  fontSize: UI_TYPE.base,
-                }}
-              >
-                <Box component="span" sx={{ color: tokens.text.muted, overflowWrap: "anywhere" }}>
-                  {change.from}
-                </Box>
-                <Box
-                  component="span"
-                  sx={{
-                    display: "inline-flex",
-                    alignSelf: "center",
-                    color: tokens.text.muted,
-                    "& svg": { fontSize: uiSize(11.5) },
-                  }}
-                >
-                  <ArrowForwardRounded />
-                </Box>
-                <Box
-                  component="span"
-                  sx={{ color: tokens.text.primary, fontWeight: UI_WEIGHT.strong, overflowWrap: "anywhere" }}
-                >
-                  {change.to}
-                </Box>
-              </Box>
-              <Box />
-              <Text role="caption" tone="muted">
-                {change.reason}
-              </Text>
-            </Box>
-          ))}
-        </Box>
+        <CacheChanges changes={changes} tokens={tokens} />
 
         {sessions && sessions.length > 0 ? (
           <Box
@@ -268,5 +214,74 @@ export function CacheImpactConfirm({
         ) : null}
       </Box>
     </Overlay>
+  );
+}
+
+function CacheChanges({
+  changes,
+  tokens,
+}: {
+  changes: CacheImpactConfirmProps["changes"];
+  tokens: ReturnType<typeof useUiTokens>;
+}) {
+  return (
+    <Box component="ul" sx={{ m: 0, p: 0, listStyle: "none", display: "grid", gap: uiSize(6) }}>
+      {changes.map((change) => (
+        <Box
+          component="li"
+          key={change.label}
+          sx={{
+            display: "grid",
+            gridTemplateColumns: `minmax(${uiSize(72)}, max-content) minmax(0, 1fr)`,
+            columnGap: uiSize(10),
+            rowGap: uiSize(1),
+            alignItems: "baseline",
+          }}
+        >
+          <Text role="body" weight={UI_WEIGHT.strong} sx={{ whiteSpace: "nowrap" }}>
+            {change.label}
+          </Text>
+          <Box
+            sx={{
+              display: "flex",
+              alignItems: "baseline",
+              flexWrap: "wrap",
+              gap: uiSize(4),
+              minWidth: 0,
+              fontSize: UI_TYPE.base,
+            }}
+          >
+            <Box component="span" sx={{ color: tokens.text.muted, overflowWrap: "anywhere" }}>
+              {change.from}
+            </Box>
+            <Box
+              component="span"
+              sx={{
+                display: "inline-flex",
+                alignSelf: "center",
+                color: tokens.text.muted,
+                "& svg": { fontSize: uiSize(11.5) },
+              }}
+            >
+              <ArrowForwardRounded />
+            </Box>
+            <Box
+              component="span"
+              sx={{
+                color: tokens.text.primary,
+                fontWeight: UI_WEIGHT.strong,
+                overflowWrap: "anywhere",
+              }}
+            >
+              {change.to}
+            </Box>
+          </Box>
+          <Box />
+          <Text role="caption" tone="muted">
+            {change.reason}
+          </Text>
+        </Box>
+      ))}
+    </Box>
   );
 }

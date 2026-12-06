@@ -8,7 +8,9 @@ import {
   type CowboyUiTokens,
   type UiTone,
   uiSize,
-  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+  UI_TYPE,
+  UI_WEIGHT,
+} from "../tokens/designTokens";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
 import { OpensChevron } from "../primitives/OpensChevron";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -178,30 +180,7 @@ function TacticalRow({
         minHeight: uiSize(UI_TOUCH_TARGET.primary),
       }}
     >
-      {!docked ? (
-        <ButtonBase
-          aria-label="Return to Agent"
-          onClick={onBackToAgent}
-          sx={{
-            position: "relative",
-            width: uiSize(UI_TOUCH_TARGET.primary),
-            height: uiSize(UI_TOUCH_TARGET.primary),
-            flexShrink: 0,
-            borderRadius: `${String(UI_RADIUS.control)}px`,
-            bgcolor: tokens.surface.panel,
-            border: `1px solid ${tokens.border.strong}`,
-            color: tokens.text.primary,
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-          }}
-        >
-          {agentIcon}
-          <Box sx={{ position: "absolute", top: uiSize(5), right: uiSize(5) }}>
-            <StatusDot tone={agentRunning ? "accent" : "success"} pulse={agentRunning} size={6} />
-          </Box>
-        </ButtonBase>
-      ) : null}
+      {!docked ? <ReturnToAgent {...{ tokens, onBackToAgent, agentIcon, agentRunning }} /> : null}
 
       <ButtonBase
         aria-label={`Open navigator for ${identTitle}`}
@@ -631,5 +610,42 @@ export function MobileAgentCapsuleRail({
         {workbench.map(renderCapsule)}
       </Box>
     </Box>
+  );
+}
+
+function ReturnToAgent({
+  tokens,
+  onBackToAgent,
+  agentIcon,
+  agentRunning,
+}: {
+  tokens: CowboyUiTokens;
+  onBackToAgent: () => void;
+  agentIcon: ReactNode;
+  agentRunning: boolean;
+}) {
+  return (
+    <ButtonBase
+      aria-label="Return to Agent"
+      onClick={onBackToAgent}
+      sx={{
+        position: "relative",
+        width: uiSize(UI_TOUCH_TARGET.primary),
+        height: uiSize(UI_TOUCH_TARGET.primary),
+        flexShrink: 0,
+        borderRadius: `${String(UI_RADIUS.control)}px`,
+        bgcolor: tokens.surface.panel,
+        border: `1px solid ${tokens.border.strong}`,
+        color: tokens.text.primary,
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+      }}
+    >
+      {agentIcon}
+      <Box sx={{ position: "absolute", top: uiSize(5), right: uiSize(5) }}>
+        <StatusDot tone={agentRunning ? "accent" : "success"} pulse={agentRunning} size={6} />
+      </Box>
+    </ButtonBase>
   );
 }

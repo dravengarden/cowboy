@@ -178,7 +178,10 @@ function FullAccountCell({
                   </Box>
                   <Box
                     component="span"
-                    sx={{ fontWeight: UI_WEIGHT.heading, color: quotaToneColor(w.remaining, tokens) }}
+                    sx={{
+                      fontWeight: UI_WEIGHT.heading,
+                      color: quotaToneColor(w.remaining, tokens),
+                    }}
                   >
                     {`${String(w.remaining)}%`}
                   </Box>
@@ -473,107 +476,7 @@ function CompactQuotaButton({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {shown.map((acc, accIdx) => {
-        const groups = fittedGroups(acc, fit);
-        if (groups.length === 0 && !acc.balance) return null;
-        const multi = groups.length > 1;
-        return (
-          <Box
-            key={acc.id}
-            component="span"
-            title={accountBreakdown(acc)}
-            data-ui-quota-account={acc.id}
-            sx={{
-              display: "inline-flex",
-              ...quotaAccountShrink(fit >= quotaMaxFit(accounts)),
-              alignItems: "baseline",
-              gap: uiSize(6),
-              // Accounts are separated by a hairline rule with air on both sides.
-              ...(accIdx > 0
-                ? { pl: uiSize(10), borderLeft: `1px solid ${tokens.border.subtle}` }
-                : {}),
-            }}
-          >
-            <Box
-              component="span"
-              sx={{ fontSize: UI_TYPE.xs, fontWeight: UI_WEIGHT.strong, color: tokens.text.primary }}
-            >
-              {acc.accountName}
-            </Box>
-            {acc.balance ? (
-              <Box
-                component="span"
-                sx={{
-                  fontFamily: UI_FONT_FAMILY.mono,
-                  fontSize: UI_TYPE.xs,
-                  fontWeight: UI_WEIGHT.heading,
-                  fontVariantNumeric: "tabular-nums",
-                  color: tokens.text.secondary,
-                }}
-              >
-                {acc.balance}
-              </Box>
-            ) : null}
-            {groups.map((g) => (
-              <Box
-                key={g.label || "only"}
-                component="span"
-                sx={{ display: "inline-flex", alignItems: "baseline", gap: uiSize(4) }}
-              >
-                {multi && g.label !== acc.accountName ? (
-                  <Box
-                    component="span"
-                    sx={{ fontSize: UI_TYPE.xs, fontWeight: UI_WEIGHT.medium, color: tokens.text.muted }}
-                  >
-                    {g.label}
-                  </Box>
-                ) : null}
-                {g.windows.map((w) => (
-                  <Box
-                    key={w.windowLabel}
-                    component="span"
-                    sx={{ display: "inline-flex", alignItems: "baseline", gap: "2px" }}
-                  >
-                    <Box
-                      component="span"
-                      sx={{ fontSize: UI_TYPE.xs, fontWeight: UI_WEIGHT.strong, color: tokens.text.muted }}
-                    >
-                      {w.windowLabel}
-                    </Box>
-                    <Box
-                      component="span"
-                      sx={{
-                        fontFamily: UI_FONT_FAMILY.mono,
-                        fontSize: UI_TYPE.xs,
-                        fontWeight: UI_WEIGHT.heading,
-                        fontVariantNumeric: "tabular-nums",
-                        color: quotaToneColor(w.remaining, tokens),
-                      }}
-                    >
-                      {`${String(w.remaining)}%`}
-                    </Box>
-                    {w.resetIn && fit <= 2 ? (
-                      <Box
-                        component="span"
-                        aria-label={`resets in ${w.resetIn}`}
-                        sx={{
-                          fontFamily: UI_FONT_FAMILY.mono,
-                          fontSize: UI_TYPE.xs,
-                          fontWeight: UI_WEIGHT.medium,
-                          fontVariantNumeric: "tabular-nums",
-                          color: tokens.text.muted,
-                        }}
-                      >
-                        {`·${w.resetIn}`}
-                      </Box>
-                    ) : null}
-                  </Box>
-                ))}
-              </Box>
-            ))}
-          </Box>
-        );
-      })}
+      {shown.map((acc, accIdx) => compactAccount(acc, accIdx, fit, accounts, tokens))}
       <QuotaFoldCount count={accounts.length - shown.length} />
       {shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
     </ButtonBase>
@@ -687,5 +590,115 @@ export function QuotaStrip({
         </Box>
       ) : null}
     </ButtonBase>
+  );
+}
+
+function compactAccount(
+  acc: QuotaAccountReading,
+  accIdx: number,
+  fit: QuotaFit,
+  accounts: readonly QuotaAccountReading[],
+  tokens: CowboyUiTokens,
+) {
+  const groups = fittedGroups(acc, fit);
+  if (groups.length === 0 && !acc.balance) return null;
+  const multi = groups.length > 1;
+  return (
+    <Box
+      key={acc.id}
+      component="span"
+      title={accountBreakdown(acc)}
+      data-ui-quota-account={acc.id}
+      sx={{
+        display: "inline-flex",
+        ...quotaAccountShrink(fit >= quotaMaxFit(accounts)),
+        alignItems: "baseline",
+        gap: uiSize(6),
+        // Accounts are separated by a hairline rule with air on both sides.
+        ...(accIdx > 0 ? { pl: uiSize(10), borderLeft: `1px solid ${tokens.border.subtle}` } : {}),
+      }}
+    >
+      <Box
+        component="span"
+        sx={{ fontSize: UI_TYPE.xs, fontWeight: UI_WEIGHT.strong, color: tokens.text.primary }}
+      >
+        {acc.accountName}
+      </Box>
+      {acc.balance ? (
+        <Box
+          component="span"
+          sx={{
+            fontFamily: UI_FONT_FAMILY.mono,
+            fontSize: UI_TYPE.xs,
+            fontWeight: UI_WEIGHT.heading,
+            fontVariantNumeric: "tabular-nums",
+            color: tokens.text.secondary,
+          }}
+        >
+          {acc.balance}
+        </Box>
+      ) : null}
+      {groups.map((g) => (
+        <Box
+          key={g.label || "only"}
+          component="span"
+          sx={{ display: "inline-flex", alignItems: "baseline", gap: uiSize(4) }}
+        >
+          {multi && g.label !== acc.accountName ? (
+            <Box
+              component="span"
+              sx={{ fontSize: UI_TYPE.xs, fontWeight: UI_WEIGHT.medium, color: tokens.text.muted }}
+            >
+              {g.label}
+            </Box>
+          ) : null}
+          {g.windows.map((w) => (
+            <Box
+              key={w.windowLabel}
+              component="span"
+              sx={{ display: "inline-flex", alignItems: "baseline", gap: "2px" }}
+            >
+              <Box
+                component="span"
+                sx={{
+                  fontSize: UI_TYPE.xs,
+                  fontWeight: UI_WEIGHT.strong,
+                  color: tokens.text.muted,
+                }}
+              >
+                {w.windowLabel}
+              </Box>
+              <Box
+                component="span"
+                sx={{
+                  fontFamily: UI_FONT_FAMILY.mono,
+                  fontSize: UI_TYPE.xs,
+                  fontWeight: UI_WEIGHT.heading,
+                  fontVariantNumeric: "tabular-nums",
+                  color: quotaToneColor(w.remaining, tokens),
+                }}
+              >
+                {`${String(w.remaining)}%`}
+              </Box>
+              {w.resetIn && fit <= 2 ? (
+                <Box
+                  component="span"
+                  aria-label={`resets in ${w.resetIn}`}
+                  sx={{
+                    fontFamily: UI_FONT_FAMILY.mono,
+                    fontSize: UI_TYPE.xs,
+                    fontWeight: UI_WEIGHT.medium,
+                    fontVariantNumeric: "tabular-nums",
+                    color: tokens.text.muted,
+                  }}
+                >
+                  {`·${w.resetIn}`}
+                </Box>
+              ) : null}
+            </Box>
+          ))}
+        </Box>
+      ))}
+    </Box>
   );
 }

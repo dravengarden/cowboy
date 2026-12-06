@@ -6,7 +6,9 @@ import {
   UI_RADIUS,
   type UiDensity,
   uiSize,
-  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+  UI_TYPE,
+  UI_WEIGHT,
+} from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { StatusBadge } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -95,7 +97,11 @@ export function Decision({
           <StatusBadge label="Approval" tone="warning" dot={armed} loading={!armed} size="xs" />
           <Box
             component="span"
-            sx={{ fontSize: UI_TYPE.sm, fontWeight: UI_WEIGHT.strong, color: tokens.text.secondary }}
+            sx={{
+              fontSize: UI_TYPE.sm,
+              fontWeight: UI_WEIGHT.strong,
+              color: tokens.text.secondary,
+            }}
           >
             {sourceLabel}
           </Box>
@@ -158,39 +164,56 @@ export function Decision({
         ) : null}
       </Box>
 
-      <Box
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          gap: uiSize(6),
-          flexShrink: 0,
-          justifyContent: "flex-end",
-        }}
+      <DecisionActions {...{ density, armed, isTouch, onInspect, onDeny, onAllowOnce }} />
+    </Box>
+  );
+}
+
+function DecisionActions({
+  density,
+  armed,
+  isTouch,
+  onInspect,
+  onDeny,
+  onAllowOnce,
+}: Pick<DecisionProps, "onInspect" | "onDeny" | "onAllowOnce"> & {
+  density: NonNullable<DecisionProps["density"]>;
+  armed: boolean;
+  isTouch: boolean;
+}) {
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: uiSize(6),
+        flexShrink: 0,
+        justifyContent: "flex-end",
+      }}
+    >
+      {onInspect ? (
+        <Action variant="ghost" density={density} disabled={!armed} onClick={onInspect}>
+          Details
+        </Action>
+      ) : null}
+      <Action
+        variant="danger"
+        density={density}
+        disabled={!armed}
+        shortcut={isTouch ? undefined : "N"}
+        onClick={onDeny}
       >
-        {onInspect ? (
-          <Action variant="ghost" density={density} disabled={!armed} onClick={onInspect}>
-            Details
-          </Action>
-        ) : null}
-        <Action
-          variant="danger"
-          density={density}
-          disabled={!armed}
-          shortcut={isTouch ? undefined : "N"}
-          onClick={onDeny}
-        >
-          Deny
-        </Action>
-        <Action
-          variant="primary"
-          density={density}
-          disabled={!armed}
-          shortcut={isTouch ? undefined : "Y"}
-          onClick={onAllowOnce}
-        >
-          Allow once
-        </Action>
-      </Box>
+        Deny
+      </Action>
+      <Action
+        variant="primary"
+        density={density}
+        disabled={!armed}
+        shortcut={isTouch ? undefined : "Y"}
+        onClick={onAllowOnce}
+      >
+        Allow once
+      </Action>
     </Box>
   );
 }

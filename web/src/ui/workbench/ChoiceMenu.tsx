@@ -269,104 +269,35 @@ export function ChoiceMenu<T extends string>({
     options[index]?.key ?? (index < 9 ? String(index + 1) : "");
   const mnemonics = options.some((o) => o.key);
   const grammarClaims = choiceMenuGrammarClaims(options, actions);
-  useChoiceMenuKeys({ open, cursor, setCursor, options, actions, onChange, onOpenChange, onAction });
-
-  const triggerBg =
-    tone === "warning"
-      ? tokens.tones.warning.bg
-      : tone === "accent" || open
-        ? tokens.accent.softBg
-        : tokens.surface.panel;
-  const triggerBorder =
-    tone === "warning"
-      ? tokens.tones.warning.border
-      : tone === "accent" || open
-        ? tokens.accent.softBorder
-        : tokens.border.subtle;
-  const triggerFg =
-    tone === "warning"
-      ? tokens.tones.warning.fg
-      : tone === "accent"
-        ? tokens.accent.fg
-        : tokens.text.secondary;
-
-  const rowSx = (focused: boolean) => ({
-    display: "flex",
-    alignItems: "center",
-    gap: uiSize(10),
-    width: "100%",
-    minHeight: uiSize(34),
-    px: uiSize(8),
-    borderRadius: `${String(UI_RADIUS.inset)}px`,
-    textAlign: "left" as const,
-    bgcolor: focused ? tokens.accent.softBg : "transparent",
-    "&:hover": { bgcolor: focused ? tokens.accent.softBg : tokens.surface.hover },
+  useChoiceMenuKeys({
+    open,
+    cursor,
+    setCursor,
+    options,
+    actions,
+    onChange,
+    onOpenChange,
+    onAction,
   });
 
   return (
     <>
-      <ButtonBase
-        ref={anchorRef}
-        data-ui-choice-menu={label}
-        // ChromeGroup flattens only a resting neutral chip; open or toned
-        // triggers keep their fill (R3-17).
-        data-ui-choice-tone={tone}
-        aria-label={current ? `${label}: ${current.title} (${chord})` : `${label} (${chord})`}
-        aria-haspopup="menu"
-        aria-expanded={open}
-        onClick={() => onOpenChange(!open)}
-        data-ui-choice-appearance={appearance}
-        sx={{
-          height: uiSize(24),
-          // L36: hit as a 28px target without growing the 24px chip.
-          ...uiHitSlop(24),
-          fontFamily: UI_FONT_FAMILY.ui,
-          pl: appearance === "title" ? uiSize(4) : uiSize(6),
-          pr: uiSize(3),
-          gap: uiSize(5),
-          borderRadius: `${String(UI_RADIUS.control)}px`,
-          maxWidth: "100%",
-          border: `1px solid ${appearance === "title" ? "transparent" : triggerBorder}`,
-          bgcolor:
-            appearance === "title" ? (open ? tokens.surface.hover : "transparent") : triggerBg,
-          color: triggerFg,
-          "&:hover":
-            appearance === "title"
-              ? { bgcolor: tokens.surface.hover }
-              : {
-                  borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder,
-                },
+      <ChoiceMenuTrigger
+        {...{
+          anchorRef,
+          label,
+          tone,
+          current,
+          chord,
+          open,
+          onOpenChange,
+          appearance,
+
+          tokens,
+          triggerIcon,
+          status,
         }}
-      >
-        {/* A title names its view in words; the view icons stay in the menu. */}
-        {current ? (appearance === "title" ? null : current.icon) : triggerIcon}
-        {current?.short ? (
-          <Box
-            component="span"
-            sx={{
-              fontFamily:
-                tone === "neutral" && /^[0-9×x+]+$/.test(current.short)
-                  ? UI_FONT_FAMILY.mono
-                  : UI_FONT_FAMILY.ui,
-              // A chip label is exactly ChromeAction's label, in every tone.
-              fontSize: appearance === "title" ? UI_TYPE.base : UI_CHIP_LABEL.fontSize,
-              fontWeight: appearance === "title" ? UI_WEIGHT.heading : UI_CHIP_LABEL.fontWeight,
-              color: tone === "neutral" ? tokens.text.primary : "inherit",
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-              whiteSpace: "nowrap",
-            }}
-          >
-            {current.short}
-          </Box>
-        ) : null}
-        {status}
-        {/* L68: every trigger that drops a list down in place carries the caret
-            (choice menus, command menus, the view title alike); › is for
-            controls that open a modal. The caret sits before the keycap. */}
-        <DropdownCaret open={open} />
-        <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />
-      </ButtonBase>
+      />
       <Popper
         open={open}
         anchorEl={anchorRef.current}
@@ -421,112 +352,24 @@ export function ChoiceMenu<T extends string>({
                       {label}
                     </Text>
                     {mnemonics ? null : (
-                      <Keycap
-                        keys={`1–${String(Math.min(9, options.length))}`}
-                        size="xs"
-                      />
+                      <Keycap keys={`1–${String(Math.min(9, options.length))}`} size="xs" />
                     )}
                   </Box>
-                  {options.map((option, index) => {
-                    const focused = cursor === index;
-                    const selected = option.id === value;
-                    return (
-                      <ButtonBase
-                        key={option.id}
-                        role={value === undefined ? "menuitem" : "menuitemradio"}
-                        aria-checked={value === undefined ? undefined : selected}
-                        onMouseEnter={() => setCursor(index)}
-                        onClick={() => {
-                          onChange(option.id);
-                          onOpenChange(false);
-                        }}
-                        sx={rowSx(focused)}
-                      >
-                        {/* Glyph and text block centre in the row together; the
-                            glyph sits on the title line, not the row's top (D-07). */}
-                        <Box
-                          sx={{
-                            flex: 1,
-                            minWidth: 0,
-                            display: "flex",
-                            alignItems: "flex-start",
-                            gap: uiSize(10),
-                          }}
-                        >
-                          <FirstLineGlyph
-                            sx={{ color: selected ? tokens.accent.fg : tokens.text.secondary }}
-                          >
-                            {option.icon}
-                          </FirstLineGlyph>
-                          <Box
-                            sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}
-                          >
-                            <Text
-                              role="caption"
-                              weight={selected ? UI_WEIGHT.strong : UI_WEIGHT.medium}
-                            >
-                              {option.title}
-                            </Text>
-                            {option.detail ? (
-                              <Text role="micro" tone="muted">
-                                {option.detail}
-                              </Text>
-                            ) : null}
-                          </Box>
-                        </Box>
-                        {option.trailing}
-                        {selected ? (
-                          <CheckRounded sx={{ fontSize: uiSize(13.5), color: tokens.accent.fg }} />
-                        ) : null}
-                        {keyOf(index) ? (
-                          <Keycap
-                            keys={keyOf(index)}
-                            size="xs"
-                            state={focused ? "active" : "available"}
-                          />
-                        ) : null}
-                      </ButtonBase>
-                    );
-                  })}
-                  {actions.length > 0 ? <Divider sx={{ my: uiSize(4) }} /> : null}
-                  {actions.map((action, actionIndex) => {
-                    const index = options.length + actionIndex;
-                    const focused = cursor === index;
-                    return (
-                      <ButtonBase
-                        key={action.id}
-                        role="menuitem"
-                        onMouseEnter={() => setCursor(index)}
-                        onClick={() => {
-                          onAction?.(action.id);
-                          onOpenChange(false);
-                        }}
-                        sx={rowSx(focused)}
-                      >
-                        <Box
-                          sx={{
-                            display: "inline-flex",
-                            color: action.active ? tokens.accent.fg : tokens.text.secondary,
-                          }}
-                        >
-                          {action.icon}
-                        </Box>
-                        <Box sx={{ flex: 1, minWidth: 0 }}>
-                          <Text role="caption" weight={UI_WEIGHT.medium}>
-                            {action.title}
-                          </Text>
-                        </Box>
-                        {action.chord ? (
-                          <Keycap keys={action.chord} size="xs" state="inactive" />
-                        ) : null}
-                        <Keycap
-                          keys={action.key.toUpperCase()}
-                          size="xs"
-                          state={focused ? "active" : "available"}
-                        />
-                      </ButtonBase>
-                    );
-                  })}
+                  <ChoiceMenuRows
+                    {...{
+                      options,
+                      actions,
+                      cursor,
+                      value,
+                      setCursor,
+                      onChange,
+                      onOpenChange,
+                      onAction,
+                      keyOf,
+
+                      tokens,
+                    }}
+                  />
                 </Surface>
               </KeyClaim>
             </KeyScope>
@@ -534,5 +377,239 @@ export function ChoiceMenu<T extends string>({
         </ClickAwayListener>
       </Popper>
     </>
+  );
+}
+
+function ChoiceMenuRows<T extends string>({
+  options,
+  actions,
+  cursor,
+  value,
+  setCursor,
+  onChange,
+  onOpenChange,
+  onAction,
+  keyOf,
+
+  tokens,
+}: Pick<ChoiceMenuProps<T>, "options" | "value" | "onChange" | "onOpenChange" | "onAction"> & {
+  actions: readonly ChoiceMenuAction[];
+  cursor: number;
+  setCursor: (index: number) => void;
+  keyOf: (index: number) => string;
+
+  tokens: ReturnType<typeof useUiTokens>;
+}) {
+  const rowSx = (focused: boolean) => ({
+    display: "flex",
+    alignItems: "center",
+    gap: uiSize(10),
+    width: "100%",
+    minHeight: uiSize(34),
+    px: uiSize(8),
+    borderRadius: `${String(UI_RADIUS.inset)}px`,
+    textAlign: "left" as const,
+    bgcolor: focused ? tokens.accent.softBg : "transparent",
+    "&:hover": { bgcolor: focused ? tokens.accent.softBg : tokens.surface.hover },
+  });
+
+  return (
+    <>
+      {options.map((option, index) => {
+        const focused = cursor === index;
+        const selected = option.id === value;
+        return (
+          <ButtonBase
+            key={option.id}
+            role={value === undefined ? "menuitem" : "menuitemradio"}
+            aria-checked={value === undefined ? undefined : selected}
+            onMouseEnter={() => setCursor(index)}
+            onClick={() => {
+              onChange(option.id);
+              onOpenChange(false);
+            }}
+            sx={rowSx(focused)}
+          >
+            {/* Glyph and text block centre in the row together; the
+                            glyph sits on the title line, not the row's top (D-07). */}
+            <Box
+              sx={{
+                flex: 1,
+                minWidth: 0,
+                display: "flex",
+                alignItems: "flex-start",
+                gap: uiSize(10),
+              }}
+            >
+              <FirstLineGlyph sx={{ color: selected ? tokens.accent.fg : tokens.text.secondary }}>
+                {option.icon}
+              </FirstLineGlyph>
+              <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
+                <Text role="caption" weight={selected ? UI_WEIGHT.strong : UI_WEIGHT.medium}>
+                  {option.title}
+                </Text>
+                {option.detail ? (
+                  <Text role="micro" tone="muted">
+                    {option.detail}
+                  </Text>
+                ) : null}
+              </Box>
+            </Box>
+            {option.trailing}
+            {selected ? (
+              <CheckRounded sx={{ fontSize: uiSize(13.5), color: tokens.accent.fg }} />
+            ) : null}
+            {keyOf(index) ? (
+              <Keycap keys={keyOf(index)} size="xs" state={focused ? "active" : "available"} />
+            ) : null}
+          </ButtonBase>
+        );
+      })}
+      {actions.length > 0 ? <Divider sx={{ my: uiSize(4) }} /> : null}
+      {actions.map((action, actionIndex) => {
+        const index = options.length + actionIndex;
+        const focused = cursor === index;
+        return (
+          <ButtonBase
+            key={action.id}
+            role="menuitem"
+            onMouseEnter={() => setCursor(index)}
+            onClick={() => {
+              onAction?.(action.id);
+              onOpenChange(false);
+            }}
+            sx={rowSx(focused)}
+          >
+            <Box
+              sx={{
+                display: "inline-flex",
+                color: action.active ? tokens.accent.fg : tokens.text.secondary,
+              }}
+            >
+              {action.icon}
+            </Box>
+            <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Text role="caption" weight={UI_WEIGHT.medium}>
+                {action.title}
+              </Text>
+            </Box>
+            {action.chord ? <Keycap keys={action.chord} size="xs" state="inactive" /> : null}
+            <Keycap
+              keys={action.key.toUpperCase()}
+              size="xs"
+              state={focused ? "active" : "available"}
+            />
+          </ButtonBase>
+        );
+      })}
+    </>
+  );
+}
+
+function ChoiceMenuTrigger<T extends string>({
+  anchorRef,
+  label,
+  tone,
+  current,
+  chord,
+  open,
+  onOpenChange,
+  appearance,
+
+  tokens,
+  triggerIcon,
+  status,
+}: Pick<
+  ChoiceMenuProps<T>,
+  "label" | "chord" | "open" | "onOpenChange" | "triggerIcon" | "status"
+> & {
+  anchorRef: React.RefObject<HTMLButtonElement | null>;
+  tone: NonNullable<ChoiceMenuProps<T>["tone"]>;
+  appearance: NonNullable<ChoiceMenuProps<T>["appearance"]>;
+  current: ChoiceMenuOption<T> | undefined;
+
+  tokens: ReturnType<typeof useUiTokens>;
+}) {
+  const triggerBg =
+    tone === "warning"
+      ? tokens.tones.warning.bg
+      : tone === "accent" || open
+        ? tokens.accent.softBg
+        : tokens.surface.panel;
+  const triggerBorder =
+    tone === "warning"
+      ? tokens.tones.warning.border
+      : tone === "accent" || open
+        ? tokens.accent.softBorder
+        : tokens.border.subtle;
+  const triggerFg =
+    tone === "warning"
+      ? tokens.tones.warning.fg
+      : tone === "accent"
+        ? tokens.accent.fg
+        : tokens.text.secondary;
+
+  return (
+    <ButtonBase
+      ref={anchorRef}
+      data-ui-choice-menu={label}
+      // ChromeGroup flattens only a resting neutral chip; open or toned
+      // triggers keep their fill (R3-17).
+      data-ui-choice-tone={tone}
+      aria-label={current ? `${label}: ${current.title} (${chord})` : `${label} (${chord})`}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      onClick={() => onOpenChange(!open)}
+      data-ui-choice-appearance={appearance}
+      sx={{
+        height: uiSize(24),
+        // L36: hit as a 28px target without growing the 24px chip.
+        ...uiHitSlop(24),
+        fontFamily: UI_FONT_FAMILY.ui,
+        pl: appearance === "title" ? uiSize(4) : uiSize(6),
+        pr: uiSize(3),
+        gap: uiSize(5),
+        borderRadius: `${String(UI_RADIUS.control)}px`,
+        maxWidth: "100%",
+        border: `1px solid ${appearance === "title" ? "transparent" : triggerBorder}`,
+        bgcolor: appearance === "title" ? (open ? tokens.surface.hover : "transparent") : triggerBg,
+        color: triggerFg,
+        "&:hover":
+          appearance === "title"
+            ? { bgcolor: tokens.surface.hover }
+            : {
+                borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder,
+              },
+      }}
+    >
+      {/* A title names its view in words; the view icons stay in the menu. */}
+      {current ? (appearance === "title" ? null : current.icon) : triggerIcon}
+      {current?.short ? (
+        <Box
+          component="span"
+          sx={{
+            fontFamily:
+              tone === "neutral" && /^[0-9×x+]+$/.test(current.short)
+                ? UI_FONT_FAMILY.mono
+                : UI_FONT_FAMILY.ui,
+            // A chip label is exactly ChromeAction's label, in every tone.
+            fontSize: appearance === "title" ? UI_TYPE.base : UI_CHIP_LABEL.fontSize,
+            fontWeight: appearance === "title" ? UI_WEIGHT.heading : UI_CHIP_LABEL.fontWeight,
+            color: tone === "neutral" ? tokens.text.primary : "inherit",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {current.short}
+        </Box>
+      ) : null}
+      {status}
+      {/* L68: every trigger that drops a list down in place carries the caret
+            (choice menus, command menus, the view title alike); › is for
+            controls that open a modal. The caret sits before the keycap. */}
+      <DropdownCaret open={open} />
+      <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />
+    </ButtonBase>
   );
 }
