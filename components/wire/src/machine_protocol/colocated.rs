@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-use crate::execution_environment::WorkspaceLocation;
+use crate::execution_environment::{ColocatedWorkspaceMode, WorkspaceLocation};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -20,6 +20,8 @@ pub enum Outcome {
     Prepared {
         workspace: WorkspaceLocation,
         worktree_incarnation: String,
+        #[serde(default, skip_serializing_if = "ColocatedWorkspaceMode::is_worktree")]
+        mode: ColocatedWorkspaceMode,
     },
     Refused {
         code: Refusal,
@@ -44,6 +46,7 @@ fn colocated_command_requires_its_protocol() {
         command.minimum_protocol(),
         super::COLOCATED_WORKSPACE_PROTOCOL_VERSION
     );
+    assert_eq!(command.minimum_protocol(), 66);
 
     let mut forked = pending;
     forked.base_session_id = Some("source".into());
@@ -56,6 +59,41 @@ fn colocated_command_requires_its_protocol() {
         forked_command.minimum_protocol(),
         super::COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION
     );
+    assert_eq!(forked_command.minimum_protocol(), 69);
+    assert_eq!(super::COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION, 70);
+    assert_eq!(super::MACHINE_PROTOCOL_VERSION, 70);
+}
+
+#[cfg(test)]
+#[test]
+fn colocated_prepared_outcome_defaults_to_worktree_and_omits_its_mode() {
+    let legacy = concat!(
+        r#"{"status":"prepared","workspace":{"id":"repo","worktree_id":"session","#,
+        r#""source_path":"/source","cwd":"/worktrees/session"},"worktree_incarnation":"incarnation"}"#,
+    );
+    let worktree: Outcome = serde_json::from_str(legacy).unwrap();
+    assert!(matches!(
+        worktree,
+        Outcome::Prepared {
+            mode: ColocatedWorkspaceMode::Worktree,
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_string(&worktree).unwrap(), legacy);
+    let mut json = serde_json::to_value(worktree).unwrap();
+    json["workspace"]["cwd"] = serde_json::json!("/source");
+    json["mode"] = serde_json::json!("in_place_non_git");
+    let in_place: Outcome = serde_json::from_value(json.clone()).unwrap();
+    assert!(matches!(
+        in_place,
+        Outcome::Prepared {
+            mode: ColocatedWorkspaceMode::InPlaceNonGit,
+            ..
+        }
+    ));
+    assert_eq!(serde_json::to_value(in_place).unwrap(), json);
+    json["mode"] = serde_json::json!("future");
+    assert!(serde_json::from_value::<Outcome>(json).is_err());
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

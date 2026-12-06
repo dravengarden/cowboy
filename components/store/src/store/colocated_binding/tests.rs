@@ -1,6 +1,6 @@
 use super::*;
 use cowboy_wire::execution_environment::{
-    COLOCATED_PENDING_PHASE, EXECUTION_BINDING_SCHEMA, WorkspaceLocation,
+    COLOCATED_PENDING_PHASE, ColocatedWorkspaceMode, EXECUTION_BINDING_SCHEMA, WorkspaceLocation,
 };
 use serde_json::{Value, json};
 
@@ -402,6 +402,150 @@ async fn reload_and_replay_keep_colocated_identity(url: &str) {
     assert!(store.insert_session(&other_creation).await.is_err());
 }
 
+async fn assert_in_place_candidate_refusals(
+    store: &Store,
+    ready: &ColocatedBindingV1,
+    generation: &ColocatedGeneration,
+) {
+    let pending = &ready.pending;
+    let mut wrong_mode = ready.clone();
+    wrong_mode.mode = ColocatedWorkspaceMode::Worktree;
+    assert!(
+        store
+            .prepare_colocated_binding(pending, Some((&wrong_mode, generation)))
+            .await
+            .is_err()
+    );
+    let mut wrong_workspace = ready.clone();
+    wrong_workspace.workspace.worktree_id = "other".into();
+    assert!(
+        store
+            .prepare_colocated_binding(pending, Some((&wrong_workspace, generation)))
+            .await
+            .is_err()
+    );
+    let mut forked = ready.clone();
+    forked.pending.base_session_id = Some("parent".into());
+    assert!(
+        store
+            .prepare_colocated_binding(pending, Some((&forked, generation)))
+            .await
+            .is_err()
+    );
+    let mut stale = ready.clone();
+    stale.pending.preparation_id = "earlier".into();
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&stale.pending, Some((&stale, generation)))
+            .await
+            .unwrap(),
+        ColocatedPreparation::Conflict
+    );
+    let mut stale_generation = generation.clone();
+    stale_generation.auth_generation -= 1;
+    assert_eq!(
+        store
+            .prepare_colocated_binding(pending, Some((ready, &stale_generation)))
+            .await
+            .unwrap(),
+        ColocatedPreparation::GenerationChanged,
+    );
+    assert_eq!(
+        store
+            .inspect_colocated_preparation(pending)
+            .await
+            .unwrap()
+            .0,
+        ColocatedPreparation::Pending(generation.clone())
+    );
+}
+
+async fn in_place_cas(url: &str) {
+    let root = tempfile::tempdir().unwrap();
+    let artifacts = root.path().join("artifacts");
+    let store = Store::connect(url, artifacts.clone()).await.unwrap();
+    store.migrate().await.unwrap();
+    let pending = intent("colocated-in-place");
+    let original = seed(&store, &pending, &pending.source_path, Some(json!(pending))).await;
+    assert!(original.require_colocated_admission().is_err());
+    let (ColocatedPreparation::Pending(generation), _) =
+        store.inspect_colocated_preparation(&pending).await.unwrap()
+    else {
+        panic!("expected pending intention");
+    };
+    let ready = pending
+        .finalize_with_mode(
+            workspace(&pending, &pending.source_path),
+            "0123456789abcdef0123456789abcdef".into(),
+            ColocatedWorkspaceMode::InPlaceNonGit,
+        )
+        .unwrap();
+    assert!(!ready.workspace.is_isolated_for(&pending.session_id));
+    assert_in_place_candidate_refusals(&store, &ready, &generation).await;
+
+    // Identical concurrent preparation results agree even though cwd does not
+    // change. The execution binding, not cwd alone, is the durable decision.
+    let (first, replay) = tokio::join!(
+        store.prepare_colocated_binding(&pending, Some((&ready, &generation))),
+        store.prepare_colocated_binding(&pending, Some((&ready, &generation)))
+    );
+    let finalized = ColocatedPreparation::Finalized(Box::new(ready.clone()));
+    assert_eq!(first.unwrap(), finalized);
+    assert_eq!(replay.unwrap(), finalized);
+    drop(store);
+
+    let store = Store::connect(url, artifacts).await.unwrap();
+    assert_eq!(
+        store
+            .inspect_colocated_preparation(&pending)
+            .await
+            .unwrap()
+            .0,
+        finalized
+    );
+    let loaded = store
+        .load_all()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|session| session.meta.id == pending.session_id)
+        .unwrap()
+        .meta;
+    assert_eq!(loaded.cwd, original.cwd);
+    assert_eq!(loaded.title, original.title);
+    assert_eq!(
+        loaded.execution_binding.as_ref().unwrap().colocated(),
+        Some(ready.clone())
+    );
+    loaded.require_colocated_admission().unwrap();
+    assert!(
+        !store
+            .pending_colocated_sessions(Some("hawk"), None, 64)
+            .await
+            .unwrap()
+            .contains(&pending.session_id)
+    );
+    let worktree = pending
+        .finalize(workspace(&pending, "/worktrees/other"), "other".into())
+        .unwrap();
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&pending, Some((&worktree, &generation)))
+            .await
+            .unwrap(),
+        ColocatedPreparation::Superseded(Box::new(ready.clone()))
+    );
+    assert_restore_preserves_binding(&store, &pending, finalized).await;
+    store.delete_session(&pending.session_id).await.unwrap();
+    assert_eq!(
+        store
+            .prepare_colocated_binding(&pending, Some((&ready, &generation)))
+            .await
+            .unwrap(),
+        ColocatedPreparation::Gone
+    );
+}
+
 #[test]
 fn colocated_records_are_never_runnable_or_managed() {
     let pending = intent("wire");
@@ -427,9 +571,17 @@ fn colocated_records_are_never_runnable_or_managed() {
             "incarnation".into(),
         )
         .unwrap();
+    let in_place = pending
+        .finalize_with_mode(
+            workspace(&pending, &pending.source_path),
+            "incarnation".into(),
+            ColocatedWorkspaceMode::InPlaceNonGit,
+        )
+        .unwrap();
     for mut json in [
         serde_json::to_value(&pending).unwrap(),
         serde_json::to_value(&ready).unwrap(),
+        serde_json::to_value(&in_place).unwrap(),
     ] {
         let binding = ExecutionBinding::from_record(json.clone());
         assert!(binding.decode().is_err());
@@ -450,6 +602,7 @@ async fn sqlite_colocated_binding_cas() {
     concurrent_cas_keeps_first_result(&url).await;
     reload_and_replay_keep_colocated_identity(&url).await;
     recovery_failure_is_fenced_by_the_durable_intent(&url).await;
+    in_place_cas(&url).await;
 }
 
 #[tokio::test]
@@ -461,6 +614,7 @@ async fn postgres_colocated_binding_cas() {
     concurrent_cas_keeps_first_result(&url).await;
     reload_and_replay_keep_colocated_identity(&url).await;
     recovery_failure_is_fenced_by_the_durable_intent(&url).await;
+    in_place_cas(&url).await;
 }
 
 async fn recovery_failure_is_fenced_by_the_durable_intent(url: &str) {
