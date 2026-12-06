@@ -7,7 +7,15 @@
 //   F    Follow        J/K message cursor   y/Y copy rich/MD  L/↵ open as Doc
 //   B    fork here     o   open image       Tab/⇧Tab widgets  Esc clear cursor
 
-import React, { createContext, useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
   ArrowDownwardOutlined,
@@ -104,14 +112,19 @@ export function DesktopConversationReader({
   const [shownTurns, setShownTurns] = useState(INITIAL_TURNS);
   const [cursorKey, setCursorKey] = useState<string | null>(null);
   const [widgetIdx, setWidgetIdx] = useState<number | null>(null);
-  const [lightbox, setLightbox] = useState<{ images: readonly LightboxImage[]; index: number; actual: boolean } | null>(null);
+  const [lightbox, setLightbox] = useState<{
+    images: readonly LightboxImage[];
+    index: number;
+    actual: boolean;
+  } | null>(null);
 
   const focusReader = useCallback(() => rootRef.current?.focus({ preventScroll: true }), []);
 
   const messageEls = () =>
     Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-reader-message]") ?? []);
   const lastKey = () => messageEls().at(-1)?.dataset.readerMessage ?? null;
-  const widgetEls = () => Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-reader-widget]") ?? []);
+  const widgetEls = () =>
+    Array.from(rootRef.current?.querySelectorAll<HTMLElement>("[data-reader-widget]") ?? []);
 
   const scrollTo = useCallback((top: number) => {
     const sc = scrollerRef.current;
@@ -206,7 +219,9 @@ export function DesktopConversationReader({
   );
 
   const copyMessage = async (key: string, mode: "rich" | "markdown") => {
-    const el = rootRef.current?.querySelector<HTMLElement>(`[data-reader-message="${CSS.escape(key)}"] [data-reader-body]`);
+    const el = rootRef.current?.querySelector<HTMLElement>(
+      `[data-reader-message="${CSS.escape(key)}"] [data-reader-body]`,
+    );
     const md = markdownOf(key);
     try {
       if (mode === "rich" && el && typeof ClipboardItem !== "undefined") {
@@ -221,12 +236,18 @@ export function DesktopConversationReader({
       // Storybook iframes may deny clipboard access; the toast still confirms the intent.
     }
     const words = md.split(/\s+/).filter(Boolean).length;
-    onNotify?.(mode === "rich" ? `Copied message #${key} · rich text + plain (${String(words)} words)` : `Copied message #${key} as Markdown (${String(md.length)} chars)`);
+    onNotify?.(
+      mode === "rich"
+        ? `Copied message #${key} · rich text + plain (${String(words)} words)`
+        : `Copied message #${key} as Markdown (${String(md.length)} chars)`,
+    );
   };
 
   const imagesIn = (key: string): LightboxImage[] =>
     Array.from(
-      rootRef.current?.querySelectorAll<HTMLImageElement>(`[data-reader-message="${CSS.escape(key)}"] img`) ?? [],
+      rootRef.current?.querySelectorAll<HTMLImageElement>(
+        `[data-reader-message="${CSS.escape(key)}"] img`,
+      ) ?? [],
     ).map((img) => ({ src: img.src, alt: img.alt || "Image", caption: img.alt || undefined }));
 
   const runMessageAction = (action: MessageAction, key: string) => {
@@ -255,7 +276,10 @@ export function DesktopConversationReader({
     for (const el of els) {
       const r = el.getBoundingClientRect();
       if (r.bottom < view.top || r.top > view.bottom) continue;
-      const d = r.top <= focal && r.bottom >= focal ? 0 : Math.min(Math.abs(r.top - focal), Math.abs(r.bottom - focal));
+      const d =
+        r.top <= focal && r.bottom >= focal
+          ? 0
+          : Math.min(Math.abs(r.top - focal), Math.abs(r.bottom - focal));
       if (d < dist) {
         dist = d;
         best = el;
@@ -269,7 +293,14 @@ export function DesktopConversationReader({
     if (!els.length) return;
     const start = focalKey();
     const at = els.findIndex((el) => el.dataset.readerMessage === start);
-    const next = els[at < 0 ? (offset > 0 ? 0 : els.length - 1) : Math.max(0, Math.min(els.length - 1, at + (cursorKey ? offset : 0)))];
+    const next =
+      els[
+        at < 0
+          ? offset > 0
+            ? 0
+            : els.length - 1
+          : Math.max(0, Math.min(els.length - 1, at + (cursorKey ? offset : 0)))
+      ];
     if (!next) return;
     if (offset < 0 || next !== els[els.length - 1]) pause();
     setCursorKey(next.dataset.readerMessage ?? null);
@@ -284,7 +315,12 @@ export function DesktopConversationReader({
   const selectWidget = (offset: 1 | -1) => {
     const els = widgetEls();
     if (!els.length) return;
-    const next = widgetIdx === null ? (offset > 0 ? 0 : els.length - 1) : (widgetIdx + offset + els.length) % els.length;
+    const next =
+      widgetIdx === null
+        ? offset > 0
+          ? 0
+          : els.length - 1
+        : (widgetIdx + offset + els.length) % els.length;
     setWidgetIdx(next);
     setCursorKey(null);
     pause();
@@ -325,7 +361,11 @@ export function DesktopConversationReader({
     else if (k === "F") {
       if (following) pause();
       else follow();
-      onNotify?.(following ? "Follow paused · F or G returns to the latest output" : "Following the latest output");
+      onNotify?.(
+        following
+          ? "Follow paused · F or G returns to the latest output"
+          : "Following the latest output",
+      );
     } else if (k === "J") moveCursor(1);
     else if (k === "K") moveCursor(-1);
     else if (k === "y" || k === "Y") {
@@ -393,7 +433,14 @@ export function DesktopConversationReader({
             e.preventDefault();
             e.stopPropagation();
             const imgs = imagesIn(msg.dataset.readerMessage);
-            setLightbox({ images: imgs, index: Math.max(0, imgs.findIndex((x) => x.src === img.src)), actual: false });
+            setLightbox({
+              images: imgs,
+              index: Math.max(
+                0,
+                imgs.findIndex((x) => x.src === img.src),
+              ),
+              actual: false,
+            });
           }
         }}
         sx={{
@@ -468,39 +515,59 @@ function FollowBar({
         p: "2px",
         borderRadius: `${String(UI_RADIUS.panel)}px`,
         bgcolor: tokens.surface.elevated,
-        border: `1px solid ${following ? tokens.border.subtle : tokens.accent.softBorder}`,
+        border: `1px solid ${tokens.border.subtle}`,
         boxShadow: tokens.shadow.control,
         opacity: following && !owns ? 0.78 : 1,
       }}
     >
-      {following ? (
-        <ButtonBase
-          onClick={onPause}
-          aria-label="Following the latest output — pause (F)"
-          title="Following the latest output · F pauses"
-          sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5), height: uiSize(24), px: uiSize(8), borderRadius: `${String(UI_RADIUS.control)}px`, fontSize: UI_TYPE.sm, fontWeight: 620, color: tokens.text.secondary, "&:hover": { bgcolor: tokens.surface.hover } }}
-        >
-          <StatusGlyph status="running" label="Following" size={11} />
-          Following
-          <Keycap keys="F" size="xs" state={owns ? "available" : "inactive"} />
-        </ButtonBase>
-      ) : (
-        <>
-          <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), pl: uiSize(8), fontSize: UI_TYPE.sm, color: tokens.text.muted }}>
+      {/* State is read-only text (no fill, no hover); the action is the one
+          standard chrome chip beside it, so nothing looks clickable that isn't. */}
+      <Box
+        component="span"
+        role="status"
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(5),
+          pl: uiSize(8),
+          pr: uiSize(2),
+          fontSize: UI_TYPE.sm,
+          color: tokens.text.muted,
+          whiteSpace: "nowrap",
+          userSelect: "none",
+        }}
+      >
+        {following ? (
+          <>
+            <StatusGlyph status="running" label="Following" size={11} />
+            Following
+          </>
+        ) : (
+          <>
             <PauseOutlined sx={{ fontSize: uiSize(12) }} />
-            Paused
-          </Box>
-          <ButtonBase
-            onClick={onFollow}
-            aria-label={`Jump to the latest output and follow (G)${newCount ? `, ${String(newCount)} new` : ""}`}
-            title="Latest output · G (F follows)"
-            sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5), height: uiSize(24), px: uiSize(8), borderRadius: `${String(UI_RADIUS.control)}px`, fontSize: UI_TYPE.sm, fontWeight: 650, color: tokens.accent.main, bgcolor: tokens.accent.softBg, "&:hover": { filter: "brightness(1.08)" } }}
-          >
-            {newCount ? `${String(newCount)} new` : "Latest"}
-            <ArrowDownwardOutlined sx={{ fontSize: uiSize(12) }} />
-            <Keycap keys="G" size="xs" state={owns ? "available" : "inactive"} />
-          </ButtonBase>
-        </>
+            {newCount ? `Paused · ${String(newCount)} new` : "Paused"}
+          </>
+        )}
+      </Box>
+      {following ? (
+        <ChromeAction
+          label="Pause following"
+          text="Pause"
+          icon={<PauseOutlined fontSize="inherit" />}
+          shortcut="F"
+          inScope={owns}
+          onClick={onPause}
+        />
+      ) : (
+        <ChromeAction
+          label="Jump to the latest output and follow"
+          text="Latest"
+          icon={<ArrowDownwardOutlined fontSize="inherit" />}
+          shortcut="G"
+          active
+          inScope={owns}
+          onClick={onFollow}
+        />
       )}
     </Box>
   );
@@ -516,12 +583,26 @@ export function OlderTurnsRow({ hidden }: { hidden: number }): React.JSX.Element
       <ButtonBase
         onClick={() => reader?.loadOlder()}
         aria-label={`Load ${String(hidden)} older turns`}
-        sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), height: uiSize(24), px: uiSize(8), borderRadius: `${String(UI_RADIUS.control)}px`, border: `1px solid ${tokens.border.subtle}`, fontSize: UI_TYPE.sm, color: tokens.text.secondary, flexShrink: 0, "&:hover": { bgcolor: tokens.surface.hover } }}
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(6),
+          height: uiSize(24),
+          px: uiSize(8),
+          borderRadius: `${String(UI_RADIUS.control)}px`,
+          border: `1px solid ${tokens.border.subtle}`,
+          fontSize: UI_TYPE.sm,
+          color: tokens.text.secondary,
+          flexShrink: 0,
+          "&:hover": { bgcolor: tokens.surface.hover },
+        }}
       >
         <HistoryOutlined sx={{ fontSize: uiSize(12.5), color: tokens.text.muted }} />
         {`${String(hidden)} older turn${hidden > 1 ? "s" : ""}`}
         <Keycap keys="⌃U" size="xs" state={reader?.owns ? "available" : "inactive"} />
-        <Box component="span" sx={{ color: tokens.text.muted }}>all</Box>
+        <Box component="span" sx={{ color: tokens.text.muted }}>
+          all
+        </Box>
         <Keycap keys="gg" size="xs" state={reader?.owns ? "available" : "inactive"} />
       </ButtonBase>
       <Box sx={{ flex: 1, height: "1px", bgcolor: tokens.border.subtle }} />
@@ -547,11 +628,40 @@ export function ReaderMessage({
   const live = Boolean(reader?.owns && isCursor);
   if (!reader) return <>{children}</>;
   const actions: { action: MessageAction; label: string; key: string; icon: React.ReactNode }[] = [
-    { action: "copy", label: "Copy rich text", key: "y", icon: <ContentCopyOutlined fontSize="inherit" /> },
-    { action: "markdown", label: "Copy as Markdown", key: "Y", icon: <DataObjectOutlined fontSize="inherit" /> },
-    { action: "fork", label: "Fork from here", key: "B", icon: <CallSplitOutlined fontSize="inherit" /> },
-    { action: "doc", label: "Open as Doc", key: "L", icon: <DescriptionOutlined fontSize="inherit" /> },
-    ...(hasImages ? [{ action: "image" as const, label: "Open images", key: "o", icon: <ImageOutlined fontSize="inherit" /> }] : []),
+    {
+      action: "copy",
+      label: "Copy rich text",
+      key: "y",
+      icon: <ContentCopyOutlined fontSize="inherit" />,
+    },
+    {
+      action: "markdown",
+      label: "Copy as Markdown",
+      key: "Y",
+      icon: <DataObjectOutlined fontSize="inherit" />,
+    },
+    {
+      action: "fork",
+      label: "Fork from here",
+      key: "B",
+      icon: <CallSplitOutlined fontSize="inherit" />,
+    },
+    {
+      action: "doc",
+      label: "Open as Doc",
+      key: "L",
+      icon: <DescriptionOutlined fontSize="inherit" />,
+    },
+    ...(hasImages
+      ? [
+          {
+            action: "image" as const,
+            label: "Open images",
+            key: "o",
+            icon: <ImageOutlined fontSize="inherit" />,
+          },
+        ]
+      : []),
   ];
   return (
     <Box
@@ -563,10 +673,16 @@ export function ReaderMessage({
         display: "flex",
         flexDirection: "column",
         minWidth: 0,
-        "&:hover [data-reader-actions]": { opacity: 1, visibility: "visible", pointerEvents: "auto" },
+        "&:hover [data-reader-actions]": {
+          opacity: 1,
+          visibility: "visible",
+          pointerEvents: "auto",
+        },
         // The cursor ring hugs the bubble itself (fill-free, full outline: L9).
         "& > [data-reader-body] > *": {
-          outline: isCursor ? `1px solid ${live ? tokens.border.focusItem : tokens.border.strong}` : "1px solid transparent",
+          outline: isCursor
+            ? `1px solid ${live ? tokens.border.focusItem : tokens.border.strong}`
+            : "1px solid transparent",
           outlineOffset: "3px",
         },
       }}
@@ -574,39 +690,39 @@ export function ReaderMessage({
       {/* Sticky zero-height rail: the actions straddle the message's top edge
           and stay pinned in view while a long message scrolls under them. */}
       <Box sx={{ position: "sticky", top: uiSize(16), height: 0, zIndex: 2 }}>
-      <Box
-        data-reader-actions=""
-        role="toolbar"
-        aria-label="Message actions"
-        sx={{
-          position: "absolute",
-          top: uiSize(-13),
-          right: uiSize(6),
-          zIndex: 2,
-          display: "flex",
-          gap: uiSize(3),
-          p: "2px",
-          borderRadius: `${String(UI_RADIUS.control)}px`,
-          bgcolor: tokens.surface.elevated,
-          border: `1px solid ${tokens.border.subtle}`,
-          boxShadow: tokens.shadow.control,
-          opacity: isCursor ? 1 : 0,
-          visibility: isCursor ? "visible" : "hidden",
-          pointerEvents: isCursor ? "auto" : "none",
-          transition: "opacity 120ms ease-out, visibility 120ms",
-        }}
-      >
-        {actions.map((a) => (
-          <ChromeAction
-            key={a.action}
-            label={a.label}
-            icon={a.icon}
-            shortcut={a.key}
-            inScope={live}
-            onClick={() => reader.runMessageAction(a.action, messageKey)}
-          />
-        ))}
-      </Box>
+        <Box
+          data-reader-actions=""
+          role="toolbar"
+          aria-label="Message actions"
+          sx={{
+            position: "absolute",
+            top: uiSize(-13),
+            right: uiSize(6),
+            zIndex: 2,
+            display: "flex",
+            gap: uiSize(3),
+            p: "2px",
+            borderRadius: `${String(UI_RADIUS.control)}px`,
+            bgcolor: tokens.surface.elevated,
+            border: `1px solid ${tokens.border.subtle}`,
+            boxShadow: tokens.shadow.control,
+            opacity: isCursor ? 1 : 0,
+            visibility: isCursor ? "visible" : "hidden",
+            pointerEvents: isCursor ? "auto" : "none",
+            transition: "opacity 120ms ease-out, visibility 120ms",
+          }}
+        >
+          {actions.map((a) => (
+            <ChromeAction
+              key={a.action}
+              label={a.label}
+              icon={a.icon}
+              shortcut={a.key}
+              inScope={live}
+              onClick={() => reader.runMessageAction(a.action, messageKey)}
+            />
+          ))}
+        </Box>
       </Box>
       <Box data-reader-body="" sx={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
         {children}
@@ -677,28 +793,68 @@ function ResourceLightbox({
           overflow: "hidden",
         }}
       >
-        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), px: uiSize(12), py: uiSize(8), borderBottom: `1px solid ${tokens.border.subtle}`, minWidth: 0 }}>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: uiSize(8),
+            px: uiSize(12),
+            py: uiSize(8),
+            borderBottom: `1px solid ${tokens.border.subtle}`,
+            minWidth: 0,
+          }}
+        >
           <ImageOutlined sx={{ fontSize: uiSize(14), color: tokens.text.muted }} />
           <Text role="section" truncate sx={{ flex: 1, minWidth: 0 }}>
             {image?.alt ?? "Image"}
           </Text>
-          <Text role="micro" tone="muted" tabular>{`${String(index + 1)} / ${String(images.length)}`}</Text>
+          <Text
+            role="micro"
+            tone="muted"
+            tabular
+          >{`${String(index + 1)} / ${String(images.length)}`}</Text>
           {images.length > 1 ? (
             <>
-              <ChromeAction label="Previous image" icon={<ChevronLeftOutlined fontSize="inherit" />} shortcut="H" onClick={() => step(-1)} />
-              <ChromeAction label="Next image" icon={<ChevronRightOutlined fontSize="inherit" />} shortcut="L" onClick={() => step(1)} />
+              <ChromeAction
+                label="Previous image"
+                icon={<ChevronLeftOutlined fontSize="inherit" />}
+                shortcut="H"
+                onClick={() => step(-1)}
+              />
+              <ChromeAction
+                label="Next image"
+                icon={<ChevronRightOutlined fontSize="inherit" />}
+                shortcut="L"
+                onClick={() => step(1)}
+              />
             </>
           ) : null}
           <ChromeAction
             label={actual ? "Fit to window" : "Actual size"}
-            icon={actual ? <ZoomOutOutlined fontSize="inherit" /> : <ZoomInOutlined fontSize="inherit" />}
+            icon={
+              actual ? (
+                <ZoomOutOutlined fontSize="inherit" />
+              ) : (
+                <ZoomInOutlined fontSize="inherit" />
+              )
+            }
             shortcut="Z"
             active={actual}
             onClick={onToggleActual}
           />
           <CloseAction onClick={onClose} subject="image" />
         </Box>
-        <Box sx={{ flex: 1, minHeight: 0, overflow: actual ? "auto" : "hidden", display: "grid", placeItems: actual ? "start" : "center", p: uiSize(16), bgcolor: tokens.surface.canvas }}>
+        <Box
+          sx={{
+            flex: 1,
+            minHeight: 0,
+            overflow: actual ? "auto" : "hidden",
+            display: "grid",
+            placeItems: actual ? "start" : "center",
+            p: uiSize(16),
+            bgcolor: tokens.surface.canvas,
+          }}
+        >
           {image ? (
             <Box
               component="img"
@@ -707,13 +863,21 @@ function ResourceLightbox({
               sx={
                 actual
                   ? { display: "block", width: "auto", maxWidth: "none", imageRendering: "auto" }
-                  : { display: "block", width: "100%", height: "min(64vh, 100%)", minHeight: uiSize(240), objectFit: "contain" }
+                  : {
+                      display: "block",
+                      width: "100%",
+                      height: "min(64vh, 100%)",
+                      minHeight: uiSize(240),
+                      objectFit: "contain",
+                    }
               }
             />
           ) : null}
         </Box>
         {image?.caption && image.caption !== image.alt ? (
-          <Box sx={{ px: uiSize(12), py: uiSize(6), borderTop: `1px solid ${tokens.border.subtle}` }}>
+          <Box
+            sx={{ px: uiSize(12), py: uiSize(6), borderTop: `1px solid ${tokens.border.subtle}` }}
+          >
             <Text role="caption" tone="secondary">
               {image.caption}
             </Text>

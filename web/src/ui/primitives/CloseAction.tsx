@@ -1,7 +1,5 @@
 import { CloseRounded } from "@mui/icons-material";
-import type { SxProps, Theme } from "@mui/material";
-import { uiSize } from "../tokens/designTokens";
-import { Action } from "./Action";
+import { ChromeAction } from "../workbench/ChromeAction";
 
 export interface CloseActionProps {
   onClick: () => void;
@@ -9,28 +7,28 @@ export interface CloseActionProps {
   subject?: string | undefined;
   /** Keyboard slot; `Esc` everywhere except surfaces with their own close chord. */
   shortcut?: string | undefined;
-  sx?: SxProps<Theme> | undefined;
+  /** False when the closing scope does not own focus (keycap goes inactive). */
+  inScope?: boolean | undefined;
 }
 
 /**
- * The one Close control (FOCUS.md "Close"): a bordered secondary button with
- * the × glyph and its keycap, never a word. Every modal, panel, flyout and
- * inspector uses it so close looks and behaves the same everywhere.
+ * The one Close control (requirements L57): the standard chrome chip —
+ * `ChromeAction`, same 24px height, radius, padding and keycap as every
+ * other header control — with the × glyph and its key, never a word.
  */
 export function CloseAction({
   onClick,
   subject,
   shortcut = "Esc",
-  sx,
+  inScope,
 }: CloseActionProps): React.JSX.Element {
   return (
-    <Action
-      variant="secondary"
-      icon={<CloseRounded sx={{ fontSize: uiSize(13.5) }} />}
+    <ChromeAction
+      label={subject ? `Close ${subject}` : "Close"}
+      icon={<CloseRounded fontSize="inherit" />}
       shortcut={shortcut}
-      ariaLabel={subject ? `Close ${subject}` : "Close"}
+      inScope={inScope}
       onClick={onClick}
-      sx={[{ px: uiSize(6), gap: uiSize(4) }, ...(Array.isArray(sx) ? sx : sx ? [sx] : [])]}
     />
   );
 }

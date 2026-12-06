@@ -54,6 +54,8 @@ import {
   UI_TYPE,
   uiSize,
   useUiTokens,
+  ChromeAction,
+  ChromeGroup,
 } from "@cowboy/web/ui";
 import type {
   AttachedChildSession,
@@ -75,11 +77,41 @@ export const DND_T2_TAB = "application/x-cowboy-t2-tab";
 
 /** Unordered create targets get mnemonic keys: `␣NS`, `␣ND`, `␣NF`, `␣NB`. */
 const CREATE_OPTIONS = [
-  { id: "session", title: "Session", key: "S", detail: "New agent session", icon: <AutoAwesomeOutlined sx={{ fontSize: uiSize(15) }} /> },
-  { id: "draft", title: "Draft", key: "D", detail: "Document, no agent", icon: <DescriptionOutlined sx={{ fontSize: uiSize(15) }} /> },
-  { id: "folder", title: "Folder", key: "F", detail: "Group sessions and drafts", icon: <CreateNewFolderOutlined sx={{ fontSize: uiSize(15) }} /> },
-  { id: "browser", title: "Remote browser", key: "B", detail: "Isolated browser on a machine", icon: <LanguageOutlined sx={{ fontSize: uiSize(15) }} /> },
-] as const satisfies readonly { id: CreateKind; title: string; key: string; detail: string; icon: React.JSX.Element }[];
+  {
+    id: "session",
+    title: "Session",
+    key: "S",
+    detail: "New agent session",
+    icon: <AutoAwesomeOutlined sx={{ fontSize: uiSize(15) }} />,
+  },
+  {
+    id: "draft",
+    title: "Draft",
+    key: "D",
+    detail: "Document, no agent",
+    icon: <DescriptionOutlined sx={{ fontSize: uiSize(15) }} />,
+  },
+  {
+    id: "folder",
+    title: "Folder",
+    key: "F",
+    detail: "Group sessions and drafts",
+    icon: <CreateNewFolderOutlined sx={{ fontSize: uiSize(15) }} />,
+  },
+  {
+    id: "browser",
+    title: "Remote browser",
+    key: "B",
+    detail: "Isolated browser on a machine",
+    icon: <LanguageOutlined sx={{ fontSize: uiSize(15) }} />,
+  },
+] as const satisfies readonly {
+  id: CreateKind;
+  title: string;
+  key: string;
+  detail: string;
+  icon: React.JSX.Element;
+}[];
 
 const ROW_BADGE_ICON: Record<RowBadgeIcon, React.JSX.Element> = {
   approval: <PanToolOutlined />,
@@ -101,12 +133,16 @@ const ROW_BADGE_ICON: Record<RowBadgeIcon, React.JSX.Element> = {
 const INDENT = 12;
 
 /** One leading glyph per row (L48): attention and offline outrank running and status. */
-function leadingGlyph(item: WorkspaceItem, tokens: ReturnType<typeof useUiTokens>): React.JSX.Element {
+function leadingGlyph(
+  item: WorkspaceItem,
+  tokens: ReturnType<typeof useUiTokens>,
+): React.JSX.Element {
   const offline = item.badges?.some((b) => b.icon === "offline");
   const attention = item.badges?.some((b) => b.tone === "warning");
   const kind: WorkspaceItemKind = item.kind;
   if (kind === "session") {
-    if (offline) return <CloudOffOutlined sx={{ fontSize: uiSize(12.5), color: tokens.tones.error.fg }} />;
+    if (offline)
+      return <CloudOffOutlined sx={{ fontSize: uiSize(12.5), color: tokens.tones.error.fg }} />;
     if (attention) return <StatusDot tone="warning" size={7} />;
     if (item.running) return <LoadingMark tone="accent" size={12} />;
     return <StatusDot tone={item.tone ?? "neutral"} size={7} />;
@@ -118,7 +154,11 @@ function leadingGlyph(item: WorkspaceItem, tokens: ReturnType<typeof useUiTokens
   return <StorageOutlined sx={sx} />;
 }
 
-/** A ghost row action: glyph only on hover; while the row holds the cursor it shows its item-verb key (L51). */
+/**
+ * A row action. While the row holds the cursor it is a standard chrome chip
+ * (icon + inline keycap, joined with its siblings in a `ChromeGroup`, L62/L63);
+ * otherwise a glyph-only ghost for the pointer. Never a corner key badge.
+ */
 function GhostAction({
   label,
   keyHint,
@@ -134,9 +174,23 @@ function GhostAction({
   visible: boolean;
   active?: boolean | undefined;
   onClick: () => void;
-  children: React.ReactNode;
-}): React.JSX.Element {
+  children: React.ReactElement;
+}): React.JSX.Element | null {
   const tokens = useUiTokens();
+  if (showKey) {
+    return (
+      <ChromeAction
+        label={label}
+        icon={React.cloneElement(children as React.ReactElement<{ fontSize?: string }>, {
+          fontSize: "inherit",
+        })}
+        shortcut={keyHint}
+        active={active}
+        onClick={onClick}
+      />
+    );
+  }
+  if (!visible && !active) return null;
   return (
     <Tooltip title={`${label} (${keyHint})`} placement="bottom" disableInteractive>
       <ButtonBase
@@ -147,50 +201,20 @@ function GhostAction({
           onClick();
         }}
         sx={{
-          position: "relative",
           width: uiSize(24),
           height: uiSize(24),
           flexShrink: 0,
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           color: active ? tokens.accent.main : tokens.text.muted,
           bgcolor: active ? tokens.accent.softBg : "transparent",
-          // Hidden actions take no width, so the title keeps the row (L50).
-          display: visible || active ? "inline-flex" : "none",
+          display: "inline-flex",
           alignItems: "center",
           justifyContent: "center",
           "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-          "&:focus-visible": { display: "inline-flex" },
           "& svg": { fontSize: uiSize(13.5) },
         }}
       >
         {children}
-        {showKey ? (
-          <Box
-            component="span"
-            aria-hidden="true"
-            sx={{
-              position: "absolute",
-              right: "-2px",
-              bottom: "-2px",
-              minWidth: uiSize(11),
-              height: uiSize(11),
-              px: "2px",
-              display: "inline-flex",
-              alignItems: "center",
-              justifyContent: "center",
-              borderRadius: "3px",
-              fontFamily: UI_FONT_FAMILY.mono,
-              fontSize: UI_TYPE.xs,
-              fontWeight: 700,
-              lineHeight: 1,
-              color: tokens.accent.main,
-              bgcolor: tokens.surface.elevated,
-              border: `1px solid ${tokens.accent.softBorder}`,
-            }}
-          >
-            {keyHint}
-          </Box>
-        ) : null}
       </ButtonBase>
     </Tooltip>
   );
@@ -226,7 +250,9 @@ export interface DesktopWorkspaceSidebarProps {
   onFilterQueryChange: (q: string) => void;
   onSelectItem: (item: WorkspaceItem, workspaceId: string) => void;
   onSelectAttachedChild?: ((child: AttachedChildSession) => void) | undefined;
-  onDetachChildToWorkspace?: ((childId: PromptTarget, targetWorkspaceId: string) => void) | undefined;
+  onDetachChildToWorkspace?:
+    | ((childId: PromptTarget, targetWorkspaceId: string) => void)
+    | undefined;
   onMoveOrReorderItem: (
     sourceWorkspaceId: string,
     itemId: string,
@@ -260,7 +286,13 @@ export interface DesktopWorkspaceSidebarProps {
   onFocusFolder?: ((id: string | null) => void) | undefined;
   pick?: SidebarPickView | undefined;
   renaming?:
-    | { id: string; value: string; onChange: (v: string) => void; onCommit: () => void; onCancel: () => void }
+    | {
+        id: string;
+        value: string;
+        onChange: (v: string) => void;
+        onCommit: () => void;
+        onCancel: () => void;
+      }
     | undefined;
   revealId?: string | null | undefined;
   trashCursor?: number | undefined;
@@ -320,11 +352,17 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
     props.rows ??
     folders.flatMap((f): SidebarRow[] => [
       { kind: "folder", id: f.id, node: { folder: f, depth: 0, parentId: undefined } },
-      ...f.items.map((item): SidebarRow => ({ kind: "item", id: item.id, item, folderId: f.id, depth: 1 })),
+      ...f.items.map(
+        (item): SidebarRow => ({ kind: "item", id: item.id, item, folderId: f.id, depth: 1 }),
+      ),
     ]);
   const effectiveCursorId = cursorItemId ?? activeItemId;
   const cursorRow = rows.find((r) => r.id === effectiveCursorId);
-  const createTargetId = cursorRow ? (cursorRow.kind === "folder" ? cursorRow.id : cursorRow.folderId) : folders[0]?.id;
+  const createTargetId = cursorRow
+    ? cursorRow.kind === "folder"
+      ? cursorRow.id
+      : cursorRow.folderId
+    : folders[0]?.id;
   const createTargetName = folders.find((f) => f.id === createTargetId)?.name ?? "workspace";
   const focusFolderId = props.focusFolderId ?? null;
   const [expandedParents, setExpandedParents] = useState<Record<string, boolean>>({});
@@ -339,7 +377,9 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
 
   useEffect(() => {
     if (!focused && !pick) return;
-    const el = document.querySelector<HTMLElement>('[data-ui-sidebar-pane] [data-ui-cursor="true"]');
+    const el = document.querySelector<HTMLElement>(
+      '[data-ui-sidebar-pane] [data-ui-cursor="true"]',
+    );
     el?.scrollIntoView({ block: "nearest" });
   }, [effectiveCursorId, focused, pick]);
   useEffect(() => {
@@ -399,9 +439,16 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
       const parsed = JSON.parse(raw) as { workspaceId: string; itemId: string };
       if (parsed.itemId === target.id) return;
       const src = dragging.current?.item;
-      if (cue?.kind === "copy" && src) onCopyDraftToSession(parsed.workspaceId, src, target, e.altKey);
+      if (cue?.kind === "copy" && src)
+        onCopyDraftToSession(parsed.workspaceId, src, target, e.altKey);
       else
-        onMoveOrReorderItem(parsed.workspaceId, parsed.itemId, folderId, target.id, cue?.kind === "after" ? "after" : "before");
+        onMoveOrReorderItem(
+          parsed.workspaceId,
+          parsed.itemId,
+          folderId,
+          target.id,
+          cue?.kind === "after" ? "after" : "before",
+        );
     } catch {
       // malformed payload
     }
@@ -416,8 +463,18 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
     const r = (e.currentTarget as HTMLElement).getBoundingClientRect();
     const ratio = (e.clientY - r.top) / Math.max(1, r.height);
     const src = dragging.current?.item;
-    if (src?.kind === "draft" && target.kind === "session" && src.id !== target.id && ratio >= 0.25 && ratio <= 0.75) {
-      setDropCue({ kind: "copy", itemId: target.id, label: e.altKey ? "Move to Session Drafts" : "Copy to Session Drafts" });
+    if (
+      src?.kind === "draft" &&
+      target.kind === "session" &&
+      src.id !== target.id &&
+      ratio >= 0.25 &&
+      ratio <= 0.75
+    ) {
+      setDropCue({
+        kind: "copy",
+        itemId: target.id,
+        label: e.altKey ? "Move to Session Drafts" : "Copy to Session Drafts",
+      });
     } else setDropCue({ kind: ratio < 0.5 ? "before" : "after", itemId: target.id });
   };
 
@@ -441,7 +498,8 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
         data-ui-cursor={isCursor ? "true" : undefined}
         onDragOver={(e) => {
           const types = Array.from(e.dataTransfer.types);
-          if (![DND_WORKSPACE_ITEM, DND_SESSION_DRAFT, DND_T2_TAB].some((t) => types.includes(t))) return;
+          if (![DND_WORKSPACE_ITEM, DND_SESSION_DRAFT, DND_T2_TAB].some((t) => types.includes(t)))
+            return;
           e.preventDefault();
           setDropCue({ kind: "folder", folderId: f.id, label: `Move to ${f.name}` });
         }}
@@ -454,7 +512,11 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
           mt: row.node.depth === 0 ? uiSize(4) : 0,
           pl: uiSize(row.node.depth * INDENT),
           borderRadius: `${String(UI_RADIUS.inset)}px`,
-          bgcolor: isDrop ? tokens.accent.focusFill : isCursor ? tokens.surface.selected : "transparent",
+          bgcolor: isDrop
+            ? tokens.accent.focusFill
+            : isCursor
+              ? tokens.surface.selected
+              : "transparent",
           opacity: isCurrentHome ? 0.5 : 1,
           "&:hover [data-folder-action]": { display: inPick ? "none" : "inline-flex" },
           "&:hover": { bgcolor: isCursor ? undefined : tokens.surface.hover },
@@ -486,17 +548,38 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
           {label ? (
             <PickLabel label={label} typed={pick?.typed} />
           ) : (
-            <Box component="span" sx={{ display: "inline-flex", width: uiSize(13.5), flexShrink: 0, "& svg": { fontSize: uiSize(13.5) } }}>
-              {inPick ? null : isCollapsed ? <ExpandMoreOutlined sx={{ transform: "rotate(-90deg)" }} /> : <ExpandMoreOutlined />}
+            <Box
+              component="span"
+              sx={{
+                display: "inline-flex",
+                width: uiSize(13.5),
+                flexShrink: 0,
+                "& svg": { fontSize: uiSize(13.5) },
+              }}
+            >
+              {inPick ? null : isCollapsed ? (
+                <ExpandMoreOutlined sx={{ transform: "rotate(-90deg)" }} />
+              ) : (
+                <ExpandMoreOutlined />
+              )}
             </Box>
           )}
           {bound ? (
-            <FolderSpecialOutlined sx={{ fontSize: UI_TYPE.base, color: tokens.accent.main, flexShrink: 0 }} />
+            <FolderSpecialOutlined
+              sx={{ fontSize: UI_TYPE.base, color: tokens.accent.main, flexShrink: 0 }}
+            />
           ) : (
-            <FolderOutlined sx={{ fontSize: UI_TYPE.base, color: tokens.accent.main, flexShrink: 0 }} />
+            <FolderOutlined
+              sx={{ fontSize: UI_TYPE.base, color: tokens.accent.main, flexShrink: 0 }}
+            />
           )}
           {isRenaming ? (
-            <RenameField value={renaming.value} onChange={renaming.onChange} inputRef={renameRef} onBlur={renaming.onCommit} />
+            <RenameField
+              value={renaming.value}
+              onChange={renaming.onChange}
+              inputRef={renameRef}
+              onBlur={renaming.onCommit}
+            />
           ) : (
             <Box
               component="span"
@@ -515,7 +598,15 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
             </Box>
           )}
           {!isRenaming ? (
-            <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs, color: tokens.text.muted, flexShrink: 0 }}>
+            <Box
+              component="span"
+              sx={{
+                fontFamily: UI_FONT_FAMILY.mono,
+                fontSize: UI_TYPE.xs,
+                color: tokens.text.muted,
+                flexShrink: 0,
+              }}
+            >
               {String(f.items.length)}
             </Box>
           ) : null}
@@ -530,24 +621,57 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
         ) : (
           <>
             {isCollapsed && runningCount > 0 ? (
-              <MicroBadge id="live" label="Running sessions" count={runningCount} tone="accent" icon={<LoadingMark tone="accent" size={10} />} />
+              <MicroBadge
+                id="live"
+                label="Running sessions"
+                count={runningCount}
+                tone="accent"
+                icon={<LoadingMark tone="accent" size={10} />}
+              />
             ) : null}
-            <GhostAction label={`New session in ${f.name}`} keyHint="A" showKey={isCursor} visible={isCursor} onClick={() => props.onCreateIn?.("session", f.id)}>
-              <AddRounded />
-            </GhostAction>
-            <GhostAction
-              label={focusOn ? "Show all folders" : `Focus ${f.name}`}
-              keyHint="Z"
-              showKey={isCursor}
-              visible={isCursor}
-              active={focusOn}
-              onClick={() => props.onFocusFolder?.(focusOn ? null : f.id)}
-            >
-              {focusOn ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
-            </GhostAction>
-            <GhostAction label={`Folder defaults for ${f.name}`} keyHint="S" showKey={isCursor} visible={isCursor} onClick={() => props.onOpenFolderDefaults?.(f.id)}>
-              <SettingsOutlined />
-            </GhostAction>
+            {isCursor ? (
+              <ChromeGroup label={`${f.name} actions`}>
+                <GhostAction
+                  label={`New session in ${f.name}`}
+                  keyHint="A"
+                  showKey={isCursor}
+                  visible={isCursor}
+                  onClick={() => props.onCreateIn?.("session", f.id)}
+                >
+                  <AddRounded />
+                </GhostAction>
+                <GhostAction
+                  label={focusOn ? "Show all folders" : `Focus ${f.name}`}
+                  keyHint="Z"
+                  showKey={isCursor}
+                  visible={isCursor}
+                  active={focusOn}
+                  onClick={() => props.onFocusFolder?.(focusOn ? null : f.id)}
+                >
+                  {focusOn ? <FullscreenExitOutlined /> : <FullscreenOutlined />}
+                </GhostAction>
+                <GhostAction
+                  label={`Folder defaults for ${f.name}`}
+                  keyHint="S"
+                  showKey={isCursor}
+                  visible={isCursor}
+                  onClick={() => props.onOpenFolderDefaults?.(f.id)}
+                >
+                  <SettingsOutlined />
+                </GhostAction>
+              </ChromeGroup>
+            ) : focusOn ? (
+              <GhostAction
+                label="Show all folders"
+                keyHint="Z"
+                showKey={false}
+                visible
+                active
+                onClick={() => props.onFocusFolder?.(null)}
+              >
+                <FullscreenExitOutlined />
+              </GhostAction>
+            ) : null}
           </>
         )}
       </Box>
@@ -589,7 +713,10 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
         data-ui-cursor={isCursor ? "true" : undefined}
         draggable={!pick && !isRenaming}
         onDragStart={(e) => {
-          e.dataTransfer.setData(DND_WORKSPACE_ITEM, JSON.stringify({ workspaceId: row.folderId, itemId: item.id }));
+          e.dataTransfer.setData(
+            DND_WORKSPACE_ITEM,
+            JSON.stringify({ workspaceId: row.folderId, itemId: item.id }),
+          );
           e.dataTransfer.effectAllowed = "copyMove";
           dragging.current = { folderId: row.folderId, item };
         }}
@@ -608,12 +735,32 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
           outline: moving ? `1px dashed ${tokens.accent.main}` : "none",
           outlineOffset: "-1px",
           "&::before": showBefore
-            ? { content: '""', position: "absolute", top: 0, left: uiSize(6), right: uiSize(6), height: "2px", bgcolor: tokens.accent.main, borderRadius: "2px" }
+            ? {
+                content: '""',
+                position: "absolute",
+                top: 0,
+                left: uiSize(6),
+                right: uiSize(6),
+                height: "2px",
+                bgcolor: tokens.accent.main,
+                borderRadius: "2px",
+              }
             : undefined,
           "&::after": showAfter
-            ? { content: '""', position: "absolute", bottom: 0, left: uiSize(6), right: uiSize(6), height: "2px", bgcolor: tokens.accent.main, borderRadius: "2px" }
+            ? {
+                content: '""',
+                position: "absolute",
+                bottom: 0,
+                left: uiSize(6),
+                right: uiSize(6),
+                height: "2px",
+                bgcolor: tokens.accent.main,
+                borderRadius: "2px",
+              }
             : undefined,
-          "&:hover": { bgcolor: isSelected || isCursor || showCopy ? undefined : tokens.surface.hover },
+          "&:hover": {
+            bgcolor: isSelected || isCursor || showCopy ? undefined : tokens.surface.hover,
+          },
         }}
       >
         <ButtonBase
@@ -657,7 +804,12 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
               </Box>
             )}
             {isRenaming ? (
-              <RenameField value={renaming.value} onChange={renaming.onChange} inputRef={renameRef} onBlur={renaming.onCommit} />
+              <RenameField
+                value={renaming.value}
+                onChange={renaming.onChange}
+                inputRef={renameRef}
+                onBlur={renaming.onCommit}
+              />
             ) : (
               <Text
                 role="caption"
@@ -670,31 +822,68 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
             )}
             {isRenaming ? null : isCursor ? (
               // Cursor-row verbs replace the meta (it yields first, L37): rename I · move M · trash X.
-              <Box sx={{ flex: "1 1 0", minWidth: 0, display: "flex", justifyContent: "flex-end", gap: "1px" }}>
-                <GhostAction label="Rename" keyHint="I" showKey visible onClick={() => props.onRename?.(item.id)}>
-                  <EditNoteOutlined />
-                </GhostAction>
-                <GhostAction label="Move to folder or tab" keyHint="M" showKey visible onClick={() => props.onMove?.(item.id)}>
-                  <DriveFileMoveOutlined />
-                </GhostAction>
-                <GhostAction label="Move to Trash" keyHint="X" showKey visible onClick={() => props.onTrash?.(item.id)}>
-                  <DeleteOutlineOutlined />
-                </GhostAction>
+              <Box sx={{ flex: "1 1 0", minWidth: 0, display: "flex", justifyContent: "flex-end" }}>
+                <ChromeGroup label={`${item.title} actions`}>
+                  <GhostAction
+                    label="Rename"
+                    keyHint="I"
+                    showKey
+                    visible
+                    onClick={() => props.onRename?.(item.id)}
+                  >
+                    <EditNoteOutlined />
+                  </GhostAction>
+                  <GhostAction
+                    label="Move to folder or tab"
+                    keyHint="M"
+                    showKey
+                    visible
+                    onClick={() => props.onMove?.(item.id)}
+                  >
+                    <DriveFileMoveOutlined />
+                  </GhostAction>
+                  <GhostAction
+                    label="Move to Trash"
+                    keyHint="X"
+                    showKey
+                    visible
+                    onClick={() => props.onTrash?.(item.id)}
+                  >
+                    <DeleteOutlineOutlined />
+                  </GhostAction>
+                </ChromeGroup>
               </Box>
             ) : (
-              <Text role="micro" tone="muted" truncate sx={{ flex: "1 1 0", minWidth: 0, textAlign: "right" }}>
+              <Text
+                role="micro"
+                tone="muted"
+                truncate
+                sx={{ flex: "1 1 0", minWidth: 0, textAlign: "right" }}
+              >
                 {item.subtitle}
               </Text>
             )}
-            {isCursor && !isRenaming ? <Keycap keys="↵" size="xs" state="active" /> : null}
-            {showCopy && dropCue?.kind === "copy" ? <StatusBadge label={dropCue.label} tone="warning" size="xs" /> : null}
+            {showCopy && dropCue?.kind === "copy" ? (
+              <StatusBadge label={dropCue.label} tone="warning" size="xs" />
+            ) : null}
           </Box>
           {/* Line 2 only when the row has facts: glyph badges, attention first. */}
           {badges.length > 0 || (item.attachedChildren?.length ?? 0) > 0 ? (
-            <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), pl: uiSize(21), minWidth: 0 }}>
+            <Box
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                gap: uiSize(6),
+                pl: uiSize(21),
+                minWidth: 0,
+              }}
+            >
               <MicroBadgeLine
                 max={8}
-                badges={badges.map((b) => ({ ...b, icon: b.icon ? ROW_BADGE_ICON[b.icon] : undefined }))}
+                badges={badges.map((b) => ({
+                  ...b,
+                  icon: b.icon ? ROW_BADGE_ICON[b.icon] : undefined,
+                }))}
               />
               <Box sx={{ flex: 1 }} />
               {item.attachedChildren && item.attachedChildren.length > 0 && !pick ? (
@@ -727,26 +916,65 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
           ) : null}
         </ButtonBase>
 
-        {item.attachedChildren && item.attachedChildren.length > 0 && expandedParents[item.id] && !pick ? (
-          <Box data-ui-attached-children={item.id} sx={{ pl: uiSize(18), pr: uiSize(4), pb: uiSize(4), display: "flex", flexDirection: "column", gap: "2px" }}>
+        {item.attachedChildren &&
+        item.attachedChildren.length > 0 &&
+        expandedParents[item.id] &&
+        !pick ? (
+          <Box
+            data-ui-attached-children={item.id}
+            sx={{
+              pl: uiSize(18),
+              pr: uiSize(4),
+              pb: uiSize(4),
+              display: "flex",
+              flexDirection: "column",
+              gap: "2px",
+            }}
+          >
             {item.attachedChildren.map((child) => (
               <Box
                 key={child.id}
                 data-ui-attached-child={child.id}
-                sx={{ display: "flex", alignItems: "center", gap: uiSize(4), pl: uiSize(6), pr: uiSize(4), py: uiSize(3), borderRadius: `${String(UI_RADIUS.tail)}px`, "&:hover": { bgcolor: tokens.surface.hover } }}
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: uiSize(4),
+                  pl: uiSize(6),
+                  pr: uiSize(4),
+                  py: uiSize(3),
+                  borderRadius: `${String(UI_RADIUS.tail)}px`,
+                  "&:hover": { bgcolor: tokens.surface.hover },
+                }}
               >
                 <ButtonBase
                   onClick={() => onSelectAttachedChild?.(child)}
-                  sx={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center", gap: uiSize(5), justifyContent: "flex-start", textAlign: "left" }}
+                  sx={{
+                    flex: 1,
+                    minWidth: 0,
+                    display: "flex",
+                    alignItems: "center",
+                    gap: uiSize(5),
+                    justifyContent: "flex-start",
+                    textAlign: "left",
+                  }}
                 >
                   {child.relation === "forked" ? (
-                    <CallSplitOutlined sx={{ fontSize: UI_TYPE.md, color: tokens.tones.warning.fg, flexShrink: 0 }} />
+                    <CallSplitOutlined
+                      sx={{ fontSize: UI_TYPE.md, color: tokens.tones.warning.fg, flexShrink: 0 }}
+                    />
                   ) : child.running ? (
                     <LoadingMark tone="info" size={10} />
                   ) : (
-                    <SubdirectoryArrowRightOutlined sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, flexShrink: 0 }} />
+                    <SubdirectoryArrowRightOutlined
+                      sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, flexShrink: 0 }}
+                    />
                   )}
-                  <Text role="micro" weight={600} truncate sx={{ flex: 1, color: tokens.text.secondary }}>
+                  <Text
+                    role="micro"
+                    weight={600}
+                    truncate
+                    sx={{ flex: 1, color: tokens.text.secondary }}
+                  >
                     {child.title}
                   </Text>
                 </ButtonBase>
@@ -759,7 +987,14 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                       e.stopPropagation();
                       onDetachChildToWorkspace(child.id, row.folderId);
                     }}
-                    sx={{ width: uiSize(18), height: uiSize(18), borderRadius: `${String(UI_RADIUS.tail)}px`, color: tokens.text.muted, flexShrink: 0, "&:hover": { color: tokens.accent.main, bgcolor: tokens.accent.softBg } }}
+                    sx={{
+                      width: uiSize(18),
+                      height: uiSize(18),
+                      borderRadius: `${String(UI_RADIUS.tail)}px`,
+                      color: tokens.text.muted,
+                      flexShrink: 0,
+                      "&:hover": { color: tokens.accent.main, bgcolor: tokens.accent.softBg },
+                    }}
                   >
                     <OpenInNewOutlined sx={{ fontSize: uiSize(10.5) }} />
                   </ButtonBase>
@@ -791,7 +1026,17 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
       {pick.topLevelLabel ? (
         <ButtonBase
           onClick={() => props.onPickTarget?.("__top__")}
-          sx={{ mx: uiSize(6), mb: uiSize(4), px: uiSize(8), height: uiSize(28), gap: uiSize(6), display: "flex", justifyContent: "flex-start", borderRadius: `${String(UI_RADIUS.inset)}px`, width: `calc(100% - ${uiSize(12)})` }}
+          sx={{
+            mx: uiSize(6),
+            mb: uiSize(4),
+            px: uiSize(8),
+            height: uiSize(28),
+            gap: uiSize(6),
+            display: "flex",
+            justifyContent: "flex-start",
+            borderRadius: `${String(UI_RADIUS.inset)}px`,
+            width: `calc(100% - ${uiSize(12)})`,
+          }}
         >
           <PickLabel label={pick.topLevelLabel} typed={pick.typed} />
           <Text role="caption" weight={620}>
@@ -807,9 +1052,26 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
       focused={focused}
       onActivate={onActivate}
       views={[
-        { id: "workspaces", label: "Workspace", icon: <FolderOutlined sx={{ fontSize: uiSize(15) }} />, shortcut: "␣S1" },
-        { id: "automations", label: "Automations", icon: <ScheduleOutlined sx={{ fontSize: uiSize(15) }} />, shortcut: "␣S2", count: automations.length },
-        { id: "trash", label: "Trash", icon: <DeleteOutlineOutlined sx={{ fontSize: uiSize(15) }} />, shortcut: "␣S3", count: trashItems.length },
+        {
+          id: "workspaces",
+          label: "Workspace",
+          icon: <FolderOutlined sx={{ fontSize: uiSize(15) }} />,
+          shortcut: "␣S1",
+        },
+        {
+          id: "automations",
+          label: "Automations",
+          icon: <ScheduleOutlined sx={{ fontSize: uiSize(15) }} />,
+          shortcut: "␣S2",
+          count: automations.length,
+        },
+        {
+          id: "trash",
+          label: "Trash",
+          icon: <DeleteOutlineOutlined sx={{ fontSize: uiSize(15) }} />,
+          shortcut: "␣S3",
+          count: trashItems.length,
+        },
       ]}
       activeViewId={view}
       onViewChange={(id) => onViewChange(id as SidebarView)}
@@ -855,28 +1117,56 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
       }
     >
       {view === "automations" ? (
-        <Box sx={{ display: "flex", flexDirection: "column", gap: "1px", pt: uiSize(4) }} data-ui-sidebar-view="automations">
+        <Box
+          sx={{ display: "flex", flexDirection: "column", gap: "1px", pt: uiSize(4) }}
+          data-ui-sidebar-view="automations"
+        >
           {automations.map((rule) => (
             <ButtonBase
               key={rule.id}
               onClick={() => onNotify(`Opened Automation "${rule.title}" (${rule.workspaceName})`)}
               title={`${rule.title} — ${rule.workspaceName} · ${rule.schedule} · ${rule.status}`}
-              sx={{ width: "100%", display: "flex", alignItems: "center", gap: uiSize(6), px: uiSize(6), minHeight: uiSize(32), borderRadius: `${String(UI_RADIUS.inset)}px`, textAlign: "left", "&:hover": { bgcolor: tokens.surface.hover } }}
+              sx={{
+                width: "100%",
+                display: "flex",
+                alignItems: "center",
+                gap: uiSize(6),
+                px: uiSize(6),
+                minHeight: uiSize(32),
+                borderRadius: `${String(UI_RADIUS.inset)}px`,
+                textAlign: "left",
+                "&:hover": { bgcolor: tokens.surface.hover },
+              }}
             >
-              <Box sx={{ width: uiSize(15), display: "inline-flex", justifyContent: "center", flexShrink: 0 }}>
+              <Box
+                sx={{
+                  width: uiSize(15),
+                  display: "inline-flex",
+                  justifyContent: "center",
+                  flexShrink: 0,
+                }}
+              >
                 <StatusDot tone={rule.tone} size={7} />
               </Box>
               <Text role="caption" weight={560} truncate sx={{ flex: "0 1 auto", minWidth: "40%" }}>
                 {rule.title}
               </Text>
-              <Text role="micro" tone="muted" truncate sx={{ flex: "1 1 0", minWidth: 0, textAlign: "right" }}>
+              <Text
+                role="micro"
+                tone="muted"
+                truncate
+                sx={{ flex: "1 1 0", minWidth: 0, textAlign: "right" }}
+              >
                 {`${rule.workspaceName} · ${rule.schedule}`}
               </Text>
             </ButtonBase>
           ))}
         </Box>
       ) : view === "trash" ? (
-        <Box sx={{ display: "flex", flexDirection: "column", gap: "1px", pt: uiSize(4) }} data-ui-sidebar-view="trash">
+        <Box
+          sx={{ display: "flex", flexDirection: "column", gap: "1px", pt: uiSize(4) }}
+          data-ui-sidebar-view="trash"
+        >
           {trashItems.length === 0 ? (
             <Text role="caption" tone="muted" sx={{ px: uiSize(6), py: uiSize(10) }}>
               Trash is empty.
@@ -904,21 +1194,58 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
                     "&:hover [data-folder-action]": { display: "inline-flex" },
                   }}
                 >
-                  <Box sx={{ width: uiSize(15), display: "inline-flex", justifyContent: "center", flexShrink: 0, color: tokens.text.muted }}>
-                    {leadingGlyph({ id: item.id, kind: item.kind, title: item.title, subtitle: "" }, tokens)}
+                  <Box
+                    sx={{
+                      width: uiSize(15),
+                      display: "inline-flex",
+                      justifyContent: "center",
+                      flexShrink: 0,
+                      color: tokens.text.muted,
+                    }}
+                  >
+                    {leadingGlyph(
+                      { id: item.id, kind: item.kind, title: item.title, subtitle: "" },
+                      tokens,
+                    )}
                   </Box>
-                  <Text role="caption" weight={540} truncate sx={{ flex: "0 1 auto", minWidth: "40%", color: tokens.text.secondary }}>
+                  <Text
+                    role="caption"
+                    weight={540}
+                    truncate
+                    sx={{ flex: "0 1 auto", minWidth: "40%", color: tokens.text.secondary }}
+                  >
                     {item.title}
                   </Text>
-                  <Text role="micro" tone="muted" truncate sx={{ flex: "1 1 0", minWidth: 0, textAlign: "right" }}>
+                  <Text
+                    role="micro"
+                    tone="muted"
+                    truncate
+                    sx={{ flex: "1 1 0", minWidth: 0, textAlign: "right" }}
+                  >
                     {`${item.originalWorkspaceName} · ${item.meta.replace(/^\w+ · /, "")}`}
                   </Text>
-                  <GhostAction label={`Restore to ${item.originalWorkspaceName}`} keyHint="R" showKey={isCursor} visible={isCursor} onClick={() => onRestoreTrashItem(item)}>
-                    <RestoreFromTrashOutlined />
-                  </GhostAction>
-                  <GhostAction label="Delete permanently" keyHint="X" showKey={isCursor} visible={isCursor} onClick={() => props.onPurgeTrashItem?.(item)}>
-                    <DeleteForeverOutlined />
-                  </GhostAction>
+                  {isCursor ? (
+                    <ChromeGroup label={`${item.title} actions`}>
+                      <GhostAction
+                        label={`Restore to ${item.originalWorkspaceName}`}
+                        keyHint="R"
+                        showKey={isCursor}
+                        visible={isCursor}
+                        onClick={() => onRestoreTrashItem(item)}
+                      >
+                        <RestoreFromTrashOutlined />
+                      </GhostAction>
+                      <GhostAction
+                        label="Delete permanently"
+                        keyHint="X"
+                        showKey={isCursor}
+                        visible={isCursor}
+                        onClick={() => props.onPurgeTrashItem?.(item)}
+                      >
+                        <DeleteForeverOutlined />
+                      </GhostAction>
+                    </ChromeGroup>
+                  ) : null}
                 </Box>
               );
             })
@@ -928,7 +1255,17 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
           </Text>
         </Box>
       ) : rows.length === 0 ? (
-        <Box data-ui-navigator-empty="true" sx={{ px: uiSize(10), py: uiSize(14), display: "flex", flexDirection: "column", gap: uiSize(8), alignItems: "flex-start" }}>
+        <Box
+          data-ui-navigator-empty="true"
+          sx={{
+            px: uiSize(10),
+            py: uiSize(14),
+            display: "flex",
+            flexDirection: "column",
+            gap: uiSize(8),
+            alignItems: "flex-start",
+          }}
+        >
           <Text role="caption" tone="muted">
             {`No match for "${filterQuery}" in this tree`}
           </Text>
@@ -950,7 +1287,8 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
           data-ui-workspaces-tree="true"
           data-ui-pick-mode={pick?.mode}
           onDragLeave={(e) => {
-            if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) setDropCue(null);
+            if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null))
+              setDropCue(null);
           }}
           sx={{ display: "flex", flexDirection: "column", gap: "1px" }}
         >
@@ -959,7 +1297,17 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
           {focusFolderId && !pick ? (
             <ButtonBase
               onClick={() => props.onFocusFolder?.(null)}
-              sx={{ mt: uiSize(6), mx: uiSize(6), height: uiSize(28), gap: uiSize(6), justifyContent: "flex-start", px: uiSize(6), borderRadius: `${String(UI_RADIUS.inset)}px`, color: tokens.text.secondary, "&:hover": { bgcolor: tokens.surface.hover } }}
+              sx={{
+                mt: uiSize(6),
+                mx: uiSize(6),
+                height: uiSize(28),
+                gap: uiSize(6),
+                justifyContent: "flex-start",
+                px: uiSize(6),
+                borderRadius: `${String(UI_RADIUS.inset)}px`,
+                color: tokens.text.secondary,
+                "&:hover": { bgcolor: tokens.surface.hover },
+              }}
             >
               <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
               <Text role="micro">{`Showing ${folderPathName(focusFolderId)} only`}</Text>

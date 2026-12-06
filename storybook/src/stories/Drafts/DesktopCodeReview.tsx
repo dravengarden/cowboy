@@ -1910,7 +1910,7 @@ export function DesktopCodeReview({
         })}
         <Box sx={{ flex: 1, minWidth: uiSize(4) }} />
         <Keycap keys="[ ]" size="xs" state={region === "insp" ? "available" : "inactive"} />
-        <CloseAction subject="Inspector" shortcut="␣VI" onClick={toggleInspector} sx={{ flexShrink: 0 }} />
+        <CloseAction subject="Inspector" shortcut="␣VI" onClick={toggleInspector} />
       </Box>
       <Box role="listbox" aria-label={`Inspector ${inspTab}`} sx={{ flex: 1, minHeight: 0, overflowY: "auto", py: uiSize(4) }}>
         {inspTab === "details" ? (
