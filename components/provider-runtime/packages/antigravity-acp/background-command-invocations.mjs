@@ -37,9 +37,12 @@ export function parseCommandReply(reply, action) {
     return undefined;
   }
   if (parsed?.error?.code === "outcome_unknown") {
-    const error = new UncertainEffect(action);
-    error.commandId = parsed.command_id;
-    throw error;
+    if (action === "commands.start" || action === "commands.stop") {
+      const error = new UncertainEffect(action);
+      error.commandId = parsed.command_id;
+      throw error;
+    }
+    throw new ToolError(parsed.error.message ?? parsed.error.code);
   }
   if (reply?.isError || parsed?.state === "error") {
     throw new ToolError(parsed?.error?.message ?? parsed?.error?.code ?? text);

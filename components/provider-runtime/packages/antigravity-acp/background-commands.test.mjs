@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { parseCommandReply } from "./background-command-invocations.mjs";
 import { Extensions } from "./extensions.mjs";
+import { ToolError, UncertainEffect } from "./facade-tools.mjs";
 import { Facade } from "./facade.mjs";
 import { planToolPolicy } from "./plan-gate.mjs";
 import { isOrchestratorModel, modelQuotaGroup, Subagents } from "./subagents.mjs";
@@ -204,6 +206,37 @@ test("child subagents are blocked from background RunCommand, StopCommand, and d
     assert.match(res.content[0].text, /subagent|managed/);
   }
   assert.equal(calls.length, 0);
+});
+
+test("outcome_unknown on commands.read is a tool error and does not fence the turn", async () => {
+  const reply = {
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          state: "error",
+          error: { code: "outcome_unknown", message: "read confirmation timed out" },
+        }),
+      },
+    ],
+  };
+  assert.throws(() => parseCommandReply(reply, "commands.read"), ToolError);
+  for (const action of ["commands.start", "commands.stop"]) {
+    assert.throws(() => parseCommandReply(reply, action), UncertainEffect);
+  }
+  const { facade, session, calls, uncertain } = makeFacade({ onCall: async () => reply });
+  const res = await facade.answerOnce({
+    sessionId: "sess-1",
+    name: "RunCommand",
+    args: { command_id: "bg-1", wait_seconds: 30 },
+  });
+  assert.equal(res.isError, true);
+  assert.match(res.content[0].text, /read confirmation timed out/);
+  assert.equal(uncertain.length, 0);
+  assert.equal(session.turn.cancelled, false);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].method, "cowboy/extensionCall");
 });
 
 test("outcome_unknown on commands.start propagates UncertainEffect without blind retry", async () => {
