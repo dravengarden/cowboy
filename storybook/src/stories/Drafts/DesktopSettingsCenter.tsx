@@ -1727,6 +1727,33 @@ export function DesktopWorkspaceModal({
   const [query, setQuery] = useState("");
   const [searchFocused, setSearchFocused] = useState(false);
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set());
+  const rowsScrollRef = useRef<HTMLDivElement | null>(null);
+  const sectionHeaderRef = useRef<HTMLDivElement | null>(null);
+  const [sectionHeaderH, setSectionHeaderH] = useState(0);
+  useLayoutEffect(() => {
+    const el = sectionHeaderRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => setSectionHeaderH(el.offsetHeight));
+    ro.observe(el);
+    setSectionHeaderH(el.offsetHeight);
+    return () => ro.disconnect();
+  });
+  /**
+   * Collapsing a group whose header is stuck keeps that header where the eye
+   * is (scroll anchoring): after the rows close, the header sits right under
+   * the section header instead of the view jumping to whatever followed.
+   */
+  const collapseAnchor = useRef<{ id: string } | null>(null);
+  useLayoutEffect(() => {
+    const pending = collapseAnchor.current;
+    collapseAnchor.current = null;
+    const scroller = rowsScrollRef.current;
+    if (!pending || !scroller) return;
+    const head = scroller.querySelector<HTMLElement>(`[data-settings-row="${CSS.escape(pending.id)}"]`);
+    if (!head) return;
+    const delta = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top - sectionHeaderH;
+    if (delta < 0) scroller.scrollTop += delta;
+  }, [expanded, sectionHeaderH]);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -1929,7 +1956,13 @@ export function DesktopWorkspaceModal({
     }
   };
 
-  const toggleExpanded = (id: string, open?: boolean): void =>
+  const toggleExpanded = (id: string, open?: boolean): void => {
+    const scroller = rowsScrollRef.current;
+    const group = scroller?.querySelector<HTMLElement>(`[data-settings-group="${CSS.escape(id)}"]`);
+    if (scroller && group && (open === false || (open === undefined && expanded.has(id)))) {
+      const stuck = group.getBoundingClientRect().top < scroller.getBoundingClientRect().top + sectionHeaderH;
+      if (stuck) collapseAnchor.current = { id };
+    }
     setExpanded((prev) => {
       const next = new Set(prev);
       const shouldOpen = open ?? !next.has(id);
@@ -1937,6 +1970,7 @@ export function DesktopWorkspaceModal({
       else next.delete(id);
       return next;
     });
+  };
 
   const activate = (row: FlatRow, triggerKey = "↵"): void => {
     const def = row.def;
@@ -2180,8 +2214,11 @@ export function DesktopWorkspaceModal({
       const sectionId = cursorRow?.sectionId ?? activeSectionId;
       const letter = key.toLowerCase();
       const target = flat.find((r) => r.sectionId === sectionId && r.mnemonic === letter);
-      if (target) moveCursor(flat.indexOf(target));
-      else handled = false;
+      if (target) {
+        moveCursor(flat.indexOf(target));
+        // A panel's own letter toggles it: A opens, A again closes (L77).
+        if (target.def.kind === "panel" && !target.def.card) toggleExpanded(target.def.id);
+      } else handled = false;
     } else handled = false;
 
     if (handled) {
@@ -2332,6 +2369,17 @@ export function DesktopWorkspaceModal({
   const setRowRef = (id: string) => (el: HTMLElement | null): void => {
     if (el) rowRefs.current.set(id, el);
     else rowRefs.current.delete(id);
+  };
+
+  /** Open panel rows with their children, for the sticky group header (L77). */
+  const groupOpenPanels = (rows: readonly FlatRow[]): { head: FlatRow; children: FlatRow[] }[] => {
+    const out: { head: FlatRow; children: FlatRow[] }[] = [];
+    for (const row of rows) {
+      const last = out[out.length - 1];
+      if (row.parentId && last && last.head.def.id === row.parentId) last.children.push(row);
+      else out.push({ head: row, children: [] });
+    }
+    return out;
   };
 
   const renderRow = (row: FlatRow): React.JSX.Element => {
@@ -2793,7 +2841,18 @@ export function DesktopWorkspaceModal({
             {sections.map(renderSectionItem)}
           </Box>
 
-          <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, overflowY: "auto", bgcolor: tokens.surface.canvas }}>
+          <Box
+            ref={rowsScrollRef}
+            sx={{
+              flex: 1,
+              minWidth: 0,
+              minHeight: 0,
+              overflowY: "auto",
+              bgcolor: tokens.surface.canvas,
+              // Sticky stack (L77): an open group's header sticks under the section header.
+              "--settings-section-h": `${String(sectionHeaderH)}px`,
+            }}
+          >
             <Box sx={{ maxWidth: uiSize(ROWS_MAX_DESIGN_PX), mx: "auto", px: uiSize(stacked ? 10 : 18), pb: uiSize(18) }}>
               {groups.length === 0 ? (
                 <Box sx={{ py: uiSize(40), textAlign: "center" }}>
@@ -2805,6 +2864,7 @@ export function DesktopWorkspaceModal({
                 groups.map(({ section, rows }) => (
                   <Box key={section.id} component="section" aria-label={section.title}>
                     <Box
+                      ref={sectionHeaderRef}
                       sx={{
                         position: "sticky",
                         top: 0,
@@ -2882,7 +2942,29 @@ export function DesktopWorkspaceModal({
                           isolation: "isolate",
                         }}
                       >
-                        {rows.map(renderRow)}
+                        {groupOpenPanels(rows).map((g) =>
+                          g.children.length === 0 ? (
+                            renderRow(g.head)
+                          ) : (
+                            <Box key={`group:${g.head.def.id}`} data-settings-group={g.head.def.id}>
+                              {/* The open panel's header sticks under the section header while its rows scroll (L77). */}
+                              <Box
+                                sx={{
+                                  position: "sticky",
+                                  top: "var(--settings-section-h)",
+                                  zIndex: 2,
+                                  bgcolor: tokens.surface.canvas,
+                                  boxShadow: `0 1px 0 ${tokens.border.subtle}`,
+                                }}
+                              >
+                                {renderRow(g.head)}
+                              </Box>
+                              <Box sx={{ display: "flex", flexDirection: "column", gap: "2px", pt: "2px" }}>
+                                {g.children.map(renderRow)}
+                              </Box>
+                            </Box>
+                          ),
+                        )}
                       </Box>
                     )}
                   </Box>

@@ -7,8 +7,9 @@ import {
   type UiDensity,
   uiSize,
   UI_TYPE,
+  UI_WEIGHT,
+  UI_CHIP_LABEL,
 } from "../tokens/designTokens";
-import { cssTint } from "../themes/variables";
 import { Keycap } from "./Keycap";
 import { LoadingMark } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
@@ -104,11 +105,13 @@ export function Action({
   const isBlocked = disabled || pending;
 
   const isTouch = density === "touch";
+  // Desktop geometry is the chip's (ChromeAction): 24 design px, same radius,
+  // padding, label and keycap — a confirm's buttons line up with every chip.
   const minHeight = isTouch
     ? `${String(UI_TOUCH_TARGET.frequent)}px`
     : density === "comfortable"
-      ? "2rem"
-      : "1.75rem";
+      ? uiSize(28)
+      : uiSize(24);
   const minWidth = iconOnly ? minHeight : undefined;
   const palette = resolveActionPalette(tokens, variant, active);
 
@@ -125,18 +128,21 @@ export function Action({
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "center",
-          gap: uiSize(6),
+          gap: uiSize(4),
           minHeight,
+          height: isTouch ? undefined : minHeight,
           minWidth,
           width: fullWidth ? "100%" : undefined,
-          px: iconOnly ? 0 : isTouch ? uiSize(14) : uiSize(10),
+          pl: iconOnly ? 0 : isTouch ? uiSize(14) : uiSize(8),
+          pr: iconOnly ? 0 : isTouch ? uiSize(14) : shortcut ? uiSize(3) : uiSize(8),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: palette.bg,
           color: palette.fg,
           border: `1px solid ${palette.border}`,
           boxShadow: palette.shadow,
-          fontSize: isTouch ? UI_TYPE.base : UI_TYPE.md,
-          fontWeight: variant === "primary" ? 650 : 560,
+          ...(isTouch
+            ? { fontSize: UI_TYPE.base, fontWeight: variant === "primary" ? UI_WEIGHT.strong : UI_WEIGHT.medium }
+            : UI_CHIP_LABEL),
           lineHeight: 1.15,
           whiteSpace: "nowrap",
           flexShrink: 0,
@@ -166,7 +172,7 @@ export function Action({
       ) : icon ? (
         <Box
           component="span"
-          sx={{ display: "inline-flex", alignItems: "center", fontSize: "1.1em" }}
+          sx={{ display: "inline-flex", alignItems: "center", fontSize: isTouch ? "1.1em" : UI_TYPE.lg, lineHeight: 0 }}
         >
           {icon}
         </Box>
@@ -184,19 +190,8 @@ export function Action({
         <Keycap
           keys={shortcut}
           size="xs"
+          surface={variant === "primary" ? "onSolid" : "default"}
           state={active ? "active" : "available"}
-          sx={
-            variant === "primary"
-              ? {
-                  color: tokens.accent.contrastText,
-                  bgcolor:
-                    cssTint(tokens.accent.onSolid, tokens.mode === "dark" ? 0.16 : 0.22),
-                  borderColor:
-                    cssTint(tokens.accent.onSolid, tokens.mode === "dark" ? 0.28 : 0.36),
-                  boxShadow: "none",
-                }
-              : undefined
-          }
         />
       ) : null}
     </ButtonBase>
