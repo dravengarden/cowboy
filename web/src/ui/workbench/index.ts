@@ -1,4 +1,12 @@
 export { DraftEditor, type DraftEditorProps, type DraftProperty } from "./DraftEditor";
+export {
+  CacheImpactConfirm,
+  CacheImpactMark,
+  needsCacheConfirm,
+  type CacheImpactChange,
+  type CacheImpactConfirmProps,
+  type CacheImpactState,
+} from "./CacheImpact";
 export { ChromeAction, type ChromeActionProps, shedKeycapsBelow } from "./ChromeAction";
 export {
   ChoiceMenu,

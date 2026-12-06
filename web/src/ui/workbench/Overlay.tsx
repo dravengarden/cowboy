@@ -1,7 +1,7 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import { UI_RADIUS, uiSize } from "../tokens/designTokens";
-import { Action } from "../primitives/Action";
+import { CloseAction } from "../primitives/CloseAction";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -70,9 +70,7 @@ function OverlayHeader({
         <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}>
           {headerActions}
           {onClose && !isMobile ? (
-            <Action variant="ghost" shortcut="Esc" ariaLabel="Close dialog" onClick={onClose}>
-              Close
-            </Action>
+            <CloseAction subject="dialog" onClick={onClose} />
           ) : null}
         </Box>
       </Box>
