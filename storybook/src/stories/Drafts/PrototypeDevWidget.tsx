@@ -83,11 +83,45 @@ function ChipRow({
   children: React.ReactNode;
 }): React.JSX.Element {
   return (
-    <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(5) }}>
-      <Text role="overline" tone="muted" sx={{ fontSize: UI_TYPE.xs, letterSpacing: "0.08em" }}>
+    // One line per control: label left, choices right. Choices never wrap;
+    // a long set scrolls horizontally inside its own track.
+    <Box
+      data-ui-dev-row=""
+      sx={{
+        display: "grid",
+        gridTemplateColumns: `${uiSize(104)} minmax(0, 1fr)`,
+        alignItems: "center",
+        columnGap: uiSize(8),
+        minHeight: uiSize(26),
+      }}
+    >
+      <Text
+        role="overline"
+        tone="muted"
+        sx={{
+          fontSize: UI_TYPE.xs,
+          letterSpacing: "0.06em",
+          whiteSpace: "nowrap",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+        }}
+      >
         {label}
       </Text>
-      <Box sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(4) }}>{children}</Box>
+      <Box
+        sx={{
+          display: "flex",
+          flexWrap: "nowrap",
+          gap: uiSize(3),
+          minWidth: 0,
+          overflowX: "auto",
+          scrollbarWidth: "none",
+          "&::-webkit-scrollbar": { display: "none" },
+          "& > *": { flexShrink: 0 },
+        }}
+      >
+        {children}
+      </Box>
     </Box>
   );
 }
@@ -299,10 +333,8 @@ export function PrototypeDevWidget({
     );
   }
 
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
   const vh = typeof window !== "undefined" ? window.innerHeight : 900;
   const openUpward = pos.y > vh * 0.48;
-  const panelWidth = Math.min(308, vw - 24);
   const restOpacity = expanded || hovered || dragging ? 0.98 : OPACITY_VALUES[opacityPreset];
 
   return (
@@ -386,7 +418,8 @@ export function PrototypeDevWidget({
             ...(openUpward
               ? { bottom: `${String(PILL_H + 8)}px` }
               : { top: `${String(PILL_H + 8)}px` }),
-            width: `${String(panelWidth)}px`,
+            // Scales with the font (L50); capped by the window (unscaled margin).
+            width: `min(${uiSize(500)}, calc(100vw - 24px))`,
             maxHeight: "min(74vh, 540px)",
             overflowY: "auto",
             borderRadius: `${String(UI_RADIUS.panel)}px`,
@@ -445,7 +478,7 @@ export function PrototypeDevWidget({
             </Stack>
           </Stack>
 
-          <ChipRow label="Provider (Single Full Session)">
+          <ChipRow label="Provider">
             {TRANSCRIPT_PROVIDER_PRESETS.map((p) => (
               <LabPill
                 key={p.id}
@@ -458,7 +491,7 @@ export function PrototypeDevWidget({
             ))}
           </ChipRow>
 
-          <ChipRow label="Transcript Scenario">
+          <ChipRow label="Transcript">
             {CASE_OPTIONS.map((c) => (
               <LabPill
                 key={c.id}
@@ -472,7 +505,7 @@ export function PrototypeDevWidget({
           </ChipRow>
 
           {transcriptCase === "empty" ? (
-            <ChipRow label="Empty State Kind">
+            <ChipRow label="Empty state">
               {EMPTY_OPTIONS.map((opt) => (
                 <LabPill
                   key={opt.id}
@@ -487,64 +520,64 @@ export function PrototypeDevWidget({
           ) : null}
 
           {desktop && onChangeQuotaPlacement ? (
-            <ChipRow label="Quota Placement A/B">
+            <ChipRow label="Quota">
               <LabPill
                 dataAttr="quota:bottom-compact"
                 active={quotaPlacement === "bottom-compact"}
                 onClick={() => onChangeQuotaPlacement("bottom-compact")}
               >
-                Bottom 1-Line
+                1-line
               </LabPill>
               <LabPill
                 dataAttr="quota:bottom-full"
                 active={quotaPlacement === "bottom-full"}
                 onClick={() => onChangeQuotaPlacement("bottom-full")}
               >
-                Bottom 2-Line
+                2-line
               </LabPill>
               <LabPill
                 dataAttr="quota:top"
                 active={quotaPlacement === "top"}
                 onClick={() => onChangeQuotaPlacement("top")}
               >
-                TopBar
+                Top
               </LabPill>
             </ChipRow>
           ) : null}
 
           {desktop && onChangeSettingsNavLayout ? (
-            <ChipRow label="Settings Nav A/B">
+            <ChipRow label="Settings nav">
               <LabPill
                 dataAttr="settings-nav:tabs"
                 active={settingsNavLayout === "tabs"}
                 onClick={() => onChangeSettingsNavLayout("tabs")}
               >
-                Top Tabs (Full Width)
+                Tabs
               </LabPill>
               <LabPill
                 dataAttr="settings-nav:rail"
                 active={settingsNavLayout === "rail"}
                 onClick={() => onChangeSettingsNavLayout("rail")}
               >
-                168px Compact Rail
+                Rail
               </LabPill>
             </ChipRow>
           ) : null}
 
           {onToggleApproval ? (
-            <ChipRow label="Live Event Triggers">
+            <ChipRow label="Events">
               <LabPill
                 dataAttr="event:approval"
                 active={Boolean(showApproval)}
                 onClick={onToggleApproval}
               >
-                {showApproval ? "Hide Pending Approval" : "Trigger Approval Request"}
+                {showApproval ? "Hide approval" : "Approval"}
               </LabPill>
             </ChipRow>
           ) : null}
 
           {desktop && onOpenModal ? (
-            <ChipRow label="Preview Modals">
+            <ChipRow label="Modals">
               <LabPill dataAttr="modal:workspace" onClick={() => onOpenModal("workspace")}>
                 Settings
               </LabPill>
