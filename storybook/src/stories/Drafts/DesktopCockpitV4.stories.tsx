@@ -116,7 +116,11 @@ import {
   DesktopWorkspaceModal,
   type DesktopModalKind,
 } from "./DesktopKeyboardModals";
-import { DesktopPromptPane, type PromptTargetOption } from "./DesktopPromptPane";
+import {
+  DesktopPromptPane,
+  type PromptRequestAction,
+  type PromptTargetOption,
+} from "./DesktopPromptPane";
 import {
   DesktopRunConfigModal,
   toRunConfigSummary,
@@ -128,7 +132,10 @@ import {
   type WorkPaneSlot,
 } from "./DesktopTilingWorkStage";
 import { DesktopToolInspectorModal, type InspectorPayload } from "./DesktopToolInspectorModal";
+import { REVIEW_LEADER_EVENT } from "./DesktopCodeReview";
+import { CONVERSATION_FOCUS_EVENT } from "./DesktopConversationReader";
 import { DesktopWorkspaceSidebar, type SidebarView } from "./DesktopWorkspaceSidebar";
+import { useDesktopSidebarFlows } from "./useDesktopSidebarFlows";
 import { OpenDraftContext, type OpenDraftDoc } from "./draftDocContext";
 import {
   PrototypeDevWidget,
@@ -473,9 +480,18 @@ function DesktopCockpitInner({
   const [companionRequest, setCompanionRequest] = useState<
     { tab: "plan" | "queue" | "drafts"; seq: number } | undefined
   >(undefined);
+  // Prompt-canvas leader keys (␣/ ␣F ␣A ␣H ␣J ␣M ␣E) and the confirm-first Compact/Clear chords.
+  const [promptRequest, setPromptRequest] = useState<
+    { action: PromptRequestAction; seq: number } | undefined
+  >(undefined);
+  const requestPrompt = (action: PromptRequestAction) => {
+    setLeaderOpen(false);
+    setFocusedPaneId("prompt");
+    setPromptRequest((prev) => ({ action, seq: (prev?.seq ?? 0) + 1 }));
+  };
 
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
-  const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | null>(null);
+  const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | "v" | null>(null);
 
   const [workspaceLayout, setWorkspaces] = useState<WorkspaceGroup[]>(() =>
     projectWorkspaces(snapshot),
@@ -584,6 +600,11 @@ function DesktopCockpitInner({
   const approvalSeq = approval?.seq ?? 0;
   const [activeModal, setActiveModal] = useState<DesktopModalKind>(initialModal);
   const [leaderOpen, setLeaderOpen] = useState(false);
+  // Surfaces with their own keymap (Review, Conversation reader) read this to
+  // leave the leader's keys alone (FOCUS.md "Leader").
+  useEffect(() => {
+    document.documentElement.dataset.desktopLeader = leaderOpen ? "armed" : "idle";
+  }, [leaderOpen]);
   const [toast, setToast] = useState<string | null>(null);
   const [undoHandler, setUndoHandler] = useState<(() => void) | null>(null);
 
@@ -817,9 +838,17 @@ function DesktopCockpitInner({
   const viewportW = typeof window !== "undefined" ? window.innerWidth : 1440;
   // Minimum widths: below these the pane's bars would wrap or truncate row
   // metadata, so the work stage shrinks instead (FOCUS.md "Pane minimums").
+  // The sidebar's width is authored at the default font scale and grows with
+  // it (L50): at 100% its rows get the same room as at 65%, never stubs.
+  const sidebarFontScale = Math.max(
+    1,
+    typeof document !== "undefined"
+      ? (Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 10.4) / 10.4
+      : 1,
+  );
   const effectiveSidebarW = Math.max(
-    SIDEBAR_MIN_WIDTH,
-    Math.min(sidebarWidth, Math.round(viewportW * 0.34)),
+    Math.round(SIDEBAR_MIN_WIDTH * sidebarFontScale),
+    Math.min(Math.round(sidebarWidth * sidebarFontScale), Math.round(viewportW * 0.34)),
   );
   const effectivePromptW = Math.max(
     PROMPT_MIN_WIDTH,
@@ -1432,12 +1461,14 @@ function DesktopCockpitInner({
         (event.key === "." || event.key === ">")
       ) {
         event.preventDefault();
-        handleCompact();
+        if (hasPrompt) requestPrompt("compact");
+        else handleCompact();
         return;
       }
       if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "l") {
         event.preventDefault();
-        handleClearConversation();
+        if (hasPrompt) requestPrompt("clear");
+        else handleClearConversation();
         return;
       }
       if (activeModal !== "none" || btwOpen || inspectorPayload !== null) return;
@@ -1602,6 +1633,14 @@ function DesktopCockpitInner({
           }
           return;
         }
+        if (pendingChordRef.current === "v") {
+          // ␣V group while Review is shown: Review owns the second key.
+          pendingChordRef.current = null;
+          setLeaderOpen(false);
+          if (k === "v") openSurfaceSmart("review");
+          window.dispatchEvent(new CustomEvent(REVIEW_LEADER_EVENT, { detail: { key: event.key } }));
+          return;
+        }
         if (pendingChordRef.current === "u") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
@@ -1629,7 +1668,14 @@ function DesktopCockpitInner({
         if (event.key === "?") runLeaderAction("btw");
         else if (k === " ") runLeaderAction("picker");
         else if (k === "b") runLeaderAction("sidebar");
-        else if (k === "h") runLeaderAction("schedule");
+        else if (k === "h") {
+          if (hasPrompt) requestPrompt("schedule");
+          else runLeaderAction("schedule");
+        } else if (hasPrompt && (event.key === "/" || k === "f" || k === "j" || k === "m" || k === "e"))
+          requestPrompt(
+            event.key === "/" ? "slash" : k === "f" ? "reference" : k === "j" ? "run-next" : k === "m" ? "format" : "more",
+          );
+        else if (hasPrompt && k === "a" && focusedPaneId === "prompt") requestPrompt("attach");
         else if (k === "r") runLeaderAction("runconfig");
         else if (k === "p") runLeaderAction("prompt");
         else if (k === "n") {
@@ -1651,6 +1697,20 @@ function DesktopCockpitInner({
             tab: k === "l" ? "plan" : k === "q" ? "queue" : "drafts",
             seq: (prev?.seq ?? 0) + 1,
           }));
+        } else if (k === "v") {
+          // ␣V shows Review; while it is shown ␣V is the Review group.
+          const reviewShown = panes.slice(0, visiblePaneCountForLayout(workLayout)).some((p) => p.surface === "review");
+          if (reviewShown) {
+            pendingChordRef.current = "v";
+            return;
+          }
+          setLeaderOpen(false);
+          openSurfaceSmart("review");
+        } else if (k === "c") {
+          setLeaderOpen(false);
+          openSurfaceSmart("conv");
+          // After the surface switch commits, so a newly mounted reader takes focus.
+          requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(CONVERSATION_FOCUS_EVENT)));
         } else if (k === "a") runLeaderAction("approval");
         else if (k === ",") runLeaderAction("workspace");
         else if (k === "z") runLeaderAction("zen");
@@ -1997,6 +2057,34 @@ function DesktopCockpitInner({
     }
   };
 
+  // Sidebar, top tabs, Recent, Move pick and Create (useDesktopSidebarFlows.tsx).
+  const sidebarFlows = useDesktopSidebarFlows({
+    workspaces,
+    setWorkspaces,
+    trashItems,
+    setTrashItems,
+    activeItemId: activeT1,
+    openItem: handleSelectWorkspaceItem,
+    focusedPaneId,
+    setFocusedPaneId,
+    navCursorId,
+    setNavCursorId,
+    sidebarView,
+    setSidebarView,
+    showSidebar: effectiveSidebar,
+    setShowSidebar,
+    navFilterQuery,
+    setNavFilterOpen,
+    leaderOpen,
+    setLeaderOpen,
+    pendingChordRef,
+    blocked: activeModal !== "none" || btwOpen || inspectorPayload !== null || activeSplitter !== null,
+    createMenuOpen,
+    approvalPending: showApproval,
+    notifyWithUndo,
+    onRestoreTrashItem: handleRestoreTrashItem,
+  });
+
   const t1Items: TabStripItem[] = allWorkspaceItems
     .filter((item) => !closedT1Ids.includes(item.id))
     .map((item, idx) => ({
@@ -2064,10 +2152,10 @@ function DesktopCockpitInner({
               <Box
                 sx={{ display: "flex", alignItems: "center", gap: uiSize(6), flex: 1, minWidth: 0 }}
               >
-                <ShortcutTooltip label="Toggle Sidebar" shortcut="␣B" placement="bottom">
+                <ShortcutTooltip label="Fold Sessions" shortcut="␣ZS" placement="bottom">
                   <ButtonBase
                     data-ui-sidebar-toggle="true"
-                    aria-label="Toggle Sidebar (␣B)"
+                    aria-label="Fold Sessions (␣ZS)"
                     aria-pressed={showSidebar}
                     onClick={() => setShowSidebar((v) => !v)}
                     sx={{
@@ -2095,19 +2183,7 @@ function DesktopCockpitInner({
                     flexShrink: 0,
                   }}
                 />
-                <TabStrip
-                  level="t1"
-                  activeId={activeT1}
-                  onSelect={(id) => {
-                    const found = allWorkspaceItems.find((i) => i.id === id);
-                    if (found) handleSelectWorkspaceItem(found);
-                    else setActiveT1(id);
-                  }}
-                  onClose={handleCloseT1Tab}
-                  items={t1Items}
-                  overflowShortcut="␣␣"
-                  onOverflowClick={() => setActiveModal("picker")}
-                />
+                {sidebarFlows.tabStrip}
               </Box>
             }
             trailing={
@@ -2210,21 +2286,19 @@ function DesktopCockpitInner({
                   automations={DESKTOP_AUTOMATIONS}
                   trashItems={trashItems}
                   activeItemId={activeT1}
-                  cursorItemId={navCursorId}
                   filterOpen={navFilterOpen}
                   filterQuery={navFilterQuery}
                   onActivate={() => setFocusedPaneId("nav")}
                   onFilterOpenChange={setNavFilterOpen}
                   onFilterQueryChange={setNavFilterQuery}
-                  onSelectItem={(item) => handleSelectWorkspaceItem(item)}
                   onSelectAttachedChild={handleSelectAttachedChild}
                   onDetachChildToWorkspace={handleDetachSession}
                   onMoveOrReorderItem={handleMoveOrReorderItem}
                   onCopyDraftToSession={handleCopyDraftToSession}
                   onPromoteSessionDraftToWorkspace={handlePromoteSessionDraftToWorkspace}
-                  onRestoreTrashItem={handleRestoreTrashItem}
                   onOpenGlobalPicker={() => setActiveModal("picker")}
                   onNotify={(msg) => notifyWithUndo(msg)}
+                  {...sidebarFlows.sidebarProps}
                 />
               </Box>
               {hasPrompt ? (
@@ -2256,6 +2330,7 @@ function DesktopCockpitInner({
                   btwOpen={btwOpen}
                   onToggleBtw={() => setBtwOpen((v) => !v)}
                   companionRequest={companionRequest}
+                  promptRequest={promptRequest}
                   zoomed={promptZoomed}
                   promptTarget={promptTarget}
                   promptPinned={promptPinned}
@@ -2413,6 +2488,7 @@ function DesktopCockpitInner({
                     setUndoHandler(null);
                   }}
                   onNotify={(msg) => notifyWithUndo(msg)}
+                  onNotifyWithUndo={notifyWithUndo}
                 />
               </OpenDraftContext.Provider>
             ) : null}
@@ -2520,6 +2596,8 @@ function DesktopCockpitInner({
             onClose={() => setBtwOpen(false)}
           />
         ) : null}
+
+        {sidebarFlows.overlays}
 
         {leaderOpen && activeModal === "none" ? (
           <DesktopLeaderHud onSelect={runLeaderAction} onClose={() => setLeaderOpen(false)} />

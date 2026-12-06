@@ -890,6 +890,14 @@ function queuesFor(s: SessionMeta, fresh: boolean): MockQueueWire {
             "Verify that duplicate 410 responses do not increment the terminal counter twice.",
           ),
           make("q2", "Run the complete workspace gate and report the staging dry-run receipt."),
+          make(
+            "q3",
+            "Re-run the D1 migration 0042 dry-run against cardea-stg and paste the wrangler receipt.",
+          ),
+          make(
+            "q4",
+            "Compare cardea-worker error rate before and after the outbox drain change; the screenshot is the last hour.",
+          ),
         ],
         drafts: [
           make("d1", "Compare the local prod/stg outbox fixture's schema and index plans."),
