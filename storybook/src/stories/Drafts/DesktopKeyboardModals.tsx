@@ -12,6 +12,14 @@ import {
   SystemUpdateAltOutlined,
 } from "@mui/icons-material";
 import { appearancePalette } from "@cowboy/web/appearanceThemes";
+import {
+  FONT_SCALE_PRESETS,
+  LINE_HEIGHT_PRESETS,
+  nearestPreset,
+  setFontScale,
+  setLineHeight,
+  useReadingSettings,
+} from "@cowboy/web/readingSettings";
 import { ProviderMark } from "@cowboy/web/components";
 import {
   Action,
@@ -245,8 +253,11 @@ export function DesktopWorkspaceModal({
   const [selectedCallIdx, setSelectedCallIdx] = useState(0);
 
   const [readingFont, setReadingFont] = useState<"inter" | "serif" | "atkinson" | "plex">("serif");
-  const [fontSize, setFontSize] = useState<"13px" | "14px" | "15px" | "16px">("14px");
-  const [lineHeight, setLineHeight] = useState<"1.45" | "1.60" | "1.75">("1.60");
+  // Font size and line height are the app's real persisted reading settings
+  // (the same store production Settings write), so the whole cockpit rescales.
+  const reading = useReadingSettings();
+  const fontScaleValue = String(nearestPreset(reading.fontScale, FONT_SCALE_PRESETS));
+  const lineHeightValue = String(nearestPreset(reading.lineHeight, LINE_HEIGHT_PRESETS));
   const [autoCompact, setAutoCompact] = useState<"75%" | "85%" | "Off">("85%");
   const [clientReloaded, setClientReloaded] = useState(false);
 
@@ -626,29 +637,36 @@ export function DesktopWorkspaceModal({
                 <Row
                   kind="kv"
                   divided
-                  title="Font Scale & Line Height"
+                  title="Font Size"
+                  subtitle="Scales all application text and chrome together"
                   trailing={
-                    <Stack direction="row" gap="xs" align="center">
-                      <SegmentedChoice
-                        value={fontSize}
-                        onChange={setFontSize}
-                        options={[
-                          { value: "13px", label: "13px" },
-                          { value: "14px", label: "14px" },
-                          { value: "15px", label: "15px" },
-                          { value: "16px", label: "16px" },
-                        ]}
-                      />
-                      <SegmentedChoice
-                        value={lineHeight}
-                        onChange={setLineHeight}
-                        options={[
-                          { value: "1.45", label: "1.45" },
-                          { value: "1.60", label: "1.60" },
-                          { value: "1.75", label: "1.75" },
-                        ]}
-                      />
-                    </Stack>
+                    <SegmentedChoice
+                      value={fontScaleValue}
+                      onChange={(v) => {
+                        setFontScale(Number(v));
+                        onNotify(`Font size → ${String(Math.round(Number(v) * 100))}%`);
+                      }}
+                      options={FONT_SCALE_PRESETS.map((scale) => ({
+                        value: String(scale),
+                        label: `${String(Math.round(scale * 100))}%`,
+                      }))}
+                    />
+                  }
+                />
+                <Row
+                  kind="kv"
+                  divided
+                  title="Line Height"
+                  subtitle="Leading of reading prose and the Prompt"
+                  trailing={
+                    <SegmentedChoice
+                      value={lineHeightValue}
+                      onChange={(v) => setLineHeight(Number(v))}
+                      options={LINE_HEIGHT_PRESETS.map((value) => ({
+                        value: String(value),
+                        label: value.toFixed(1),
+                      }))}
+                    />
                   }
                 />
                 <Row

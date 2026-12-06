@@ -18,6 +18,8 @@ import {
   setFontVariant,
   setLineHeight,
   setPadding,
+  useGlobalFontScale,
+  useReadingFontFaces,
 } from "@cowboy/web/readingSettings";
 import { ServicesProvider } from "@cowboy/web/services";
 import { SurfaceScope, type SurfaceProfile } from "@cowboy/web/surface/SurfaceProfile";
@@ -137,6 +139,11 @@ function ReviewAppSettings({
 }) {
   // Same theme source as the production root (web/src/main.tsx).
   const { theme } = useThemeMode();
+  // Same root font scale, line height and reading font as the production root
+  // (useAppLayoutHooks). Drafts do not mount the app, so without this the root
+  // stays at the browser's 16px and every rem-sized surface renders at 154%.
+  useReadingFontFaces();
+  useGlobalFontScale();
   useLayoutEffect(() => {
     // Surface geometry, not a Setting: mirrors SurfaceProvider.
     globalThis.document?.documentElement.style.setProperty(
