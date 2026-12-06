@@ -393,6 +393,25 @@ pub(super) fn resolve_placement(service: &str, parent: &SessionMeta) -> Result<P
         .require_runtime_launch()
         .map_err(anyhow::Error::msg)?;
     let (machine_id, workspace_id, cwd) = match &parent.execution_binding {
+        Some(record) if record.colocated().is_some() => {
+            let binding = record
+                .colocated()
+                .ok_or_else(|| anyhow::anyhow!("invalid colocated execution binding"))?;
+            ensure!(
+                binding.accepts_launch(
+                    &parent.provider,
+                    &parent.id,
+                    &parent.provider_account_id,
+                    &parent.cwd,
+                ) && binding.pending.machine_id == parent.machine_id,
+                "colocated execution binding does not match parent session"
+            );
+            (
+                binding.pending.machine_id,
+                binding.workspace.id,
+                binding.workspace.cwd,
+            )
+        }
         Some(record) => {
             let binding = record
                 .for_runtime(&parent.machine_id, &parent.cwd)
@@ -522,6 +541,63 @@ mod tests {
             crate::execution_environment::ExecutionBinding::from_record(serde_json::Value::Null),
         );
         assert!(resolve_placement("service-test", &parent).is_err());
+    }
+
+    #[test]
+    fn colocated_parent_resolves_placement_only_when_finalized() {
+        let pending: crate::execution_environment::ColocatedPendingV1 =
+            serde_json::from_value(json!({
+                "schema": 1,
+                "phase": "colocated_pending_v1",
+                "preparation_id": "prepare-1",
+                "session_id": "parent-colocated",
+                "machine_id": "hawk",
+                "workspace_id": "columbus",
+                "source_path": "/source/columbus",
+                "account_id": "5f5f8e08-c104-4982-be58-717f0be79f01"
+            }))
+            .unwrap();
+        let mut parent: SessionMeta = serde_json::from_value(json!({
+            "id": "parent-colocated",
+            "provider": "antigravity",
+            "provider_version": "0.2.74",
+            "provider_generation_digest": "sha256:gen",
+            "provider_auth_generation": 13,
+            "provider_account_id": "5f5f8e08-c104-4982-be58-717f0be79f01",
+            "machine_id": "hawk",
+            "workspace_id": "columbus",
+            "workspace_source_path": "/source/columbus",
+            "cwd": "/source/columbus",
+            "title": "Colocated",
+            "status": "running",
+            "owner_user_id": "owner",
+            "execution_binding": pending
+        }))
+        .unwrap();
+        parent.provider_behavior = Some(crate::provider_behavior::legacy_behavior("antigravity"));
+        assert!(resolve_placement("service-test", &parent).is_err());
+
+        let finalized = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "columbus".into(),
+                    worktree_id: "parent-colocated".into(),
+                    source_path: "/source/columbus".into(),
+                    cwd: "/worktrees/parent-colocated".into(),
+                },
+                "incarnation-1".into(),
+            )
+            .unwrap();
+        parent.cwd = finalized.workspace.cwd.clone();
+        parent.execution_binding = Some(
+            crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(&finalized).unwrap(),
+            ),
+        );
+        let placement = resolve_placement("service-test", &parent).unwrap();
+        assert_eq!(placement.machine_id, "hawk");
+        assert_eq!(placement.workspace_id, "columbus");
+        assert_eq!(placement.cwd, "/worktrees/parent-colocated");
     }
 
     #[tokio::test]
