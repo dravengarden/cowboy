@@ -3,13 +3,28 @@ From: draven <dravengarden@gmail.com>
 Date: Sun, 6 Dec 2026 07:41:09 +0000
 Subject: [PATCH] Attach native goals to Cowboy's initial ACP prompt
 
-Project goal status and native turn boundaries for Cowboy's private v1 launcher without enabling AIR. Attach to the acknowledged, already-started turn, reconcile at completion before replying, and carry optional safe integer budgets.
+Project goal status and native turn boundaries for Cowboy's private launcher (ACP v1 and v2) without enabling AIR. Attach to the acknowledged, already-started turn, reconcile at completion before replying, and carry optional safe integer budgets.
 
 Cowboy-Delta: cowboy-goal-mode
 Upstream: cowboy-specific
 Drop-When: ACP exposes native goal state and continuation boundaries and supports attaching a goal to an initial prompt through a standard contract
 Tests: src/__tests__/CodexACPAgent/cowboy-goal-mode.test.ts
 
+diff --git a/src/AcpV2SessionInfo.ts b/src/AcpV2SessionInfo.ts
+index d4662b008d7dc116d8620579aae999c1ba74de16..cf635c33f4c8e28abee97a9ce78c1c842b144c84 100644
+--- a/src/AcpV2SessionInfo.ts
++++ b/src/AcpV2SessionInfo.ts
+@@ -64,7 +64,9 @@ export class AcpV2SessionInfo {
+     private applyMetadata(patch: unknown): void {
+         if (patch === null) this.metadata.clear();
+         else if (isRecord(patch)) for (const [key, value] of Object.entries(patch)) {
+-            if (value === null) this.metadata.delete(key);
++            // Goal turn markers are edges, not current session metadata. Replaying a
++            // stale started/completed edge on resume would create or settle another turn.
++            if (key === "cowboyGoalTurn" || value === null) this.metadata.delete(key);
+             else this.metadata.set(key, value);
+         }
+     }
 diff --git a/src/CodexAcpClient.ts b/src/CodexAcpClient.ts
 index 586d4c3dc4ed70de27087b487e5af66532624cca..0bf0d16845cac07822fe4b923445116ee97e75c2 100644
 --- a/src/CodexAcpClient.ts
@@ -29,25 +44,27 @@ index 586d4c3dc4ed70de27087b487e5af66532624cca..0bf0d16845cac07822fe4b923445116e
          if (onGoalSet === undefined && onAccepted === undefined) {
              return await this.codexClient.runGoalSet(params, onTurnStarted);
 diff --git a/src/CodexAcpServer.ts b/src/CodexAcpServer.ts
-index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593eeccb592 100644
+index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..91ac7e291b1ffda63e3c61232c8bd7ddb04dfab8 100644
 --- a/src/CodexAcpServer.ts
 +++ b/src/CodexAcpServer.ts
 @@ -1,4 +1,5 @@
  import * as acp from "@agentclientprotocol/sdk/unstable";
-+import {cowboyGoalInput, validGoalTokenBudget, type CowboyGoalInput} from "./CowboyGoal";
++import {cowboyGoalInput, cowboyGoalModeEnabled, validGoalTokenBudget, type CowboyGoalInput} from "./CowboyGoal";
  import {RequestError, type SessionId, type SessionModeState} from "@agentclientprotocol/sdk/unstable";
  import {CodexEventHandler, type CompletedPlan, failureWasShownAsMessage, SessionFailureIds} from "./CodexEventHandler";
  import {attachmentFileUri, desktopAttachmentHistory} from "./DesktopAttachmentHistory";
-@@ -373,6 +374,8 @@ export interface SessionState extends SessionIndexTitleState, SessionOptionState
+@@ -373,6 +374,10 @@ export interface SessionState extends SessionIndexTitleState, SessionOptionState
      sessionMcpServers?: Array<string>;
      currentGoal?: ThreadGoalSnapshot | null;
      goalRevision: number;
-+    /** Native turn boundaries for the Cowboy v1 client (including unowned continuations). */
++    /** Live native goal boundaries for Cowboy (including unowned continuations). */
 +    cowboyGoalTurnId?: string;
++    /** An autonomous v2 goal turn has its own usage, not the completed prompt's usage. */
++    cowboyGoalUsageTurnId?: string;
      sessionTitle: string | null;
      sessionTitleSource: "unset" | "fallback" | "explicit" | "unknown";
      sessionFailure?: SessionFailure;
-@@ -1169,8 +1172,17 @@ export class CodexAcpServer {
+@@ -1169,8 +1174,17 @@ export class CodexAcpServer {
                  }
                  const sessionGeneration = this.getSessionGeneration(sessionState.sessionId);
                  if (methodRequest.params.action === "set") {
@@ -67,7 +84,19 @@ index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593
                  } else if (methodRequest.params.action === "pause") {
                      const goal = await this.runWithProcessCheck(() => this.codexAcpClient.setGoalStatus(sessionState.sessionId, "paused"));
                      if (this.sessionPublishIsCurrent(sessionState, sessionGeneration)) {
-@@ -1891,7 +1903,7 @@ export class CodexAcpServer {
+@@ -1616,7 +1630,10 @@ export class CodexAcpServer {
+             this.publishAvailableCommandsAsync(sessionState, sessionGeneration);
+         }
+         if (operation === "resume") {
+-            this.publishCurrentGoalAsync(sessionState, sessionGeneration);
++            // Cowboy's v2 resume must include current goal authority before the foreground snapshot.
++            if (this.protocolVersion !== 2 || !cowboyGoalModeEnabled()) {
++                this.publishCurrentGoalAsync(sessionState, sessionGeneration);
++            }
+             this.publishAsyncTasksAsync(sessionState, sessionGeneration);
+         }
+         const sessionModelState = this.createModelState(sessionState.availableModels, sessionState.currentModelId);
+@@ -1891,7 +1908,7 @@ export class CodexAcpServer {
      /**
       * Tracks runtime work before prompt insertion, including parallel items that can still progress.
       */
@@ -76,21 +105,31 @@ index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593
          const v2 = AcpV2Connection.of(this.connection);
          if (v2 && (event.method === "thread/closed" || event.method === "thread/archived"
              || event.method === "thread/status/changed" && event.params.status.type === "notLoaded")
-@@ -1926,6 +1938,10 @@ export class CodexAcpServer {
+@@ -1926,6 +1943,19 @@ export class CodexAcpServer {
              return;
          }
          sessionState.codexReportedRunningTurnId = event.params.turn.id;
-+        if (sessionState.asyncTasks.cowboyCountEnabled && (startingGoal || sessionState.currentGoal?.status === "active")) {
++        if (cowboyGoalModeEnabled() && this.protocolVersion === 2 && !startingGoal
++            && sessionState.threadHasHistory && sessionState.currentGoal === undefined) {
++            // A resumed goal can start on the notification lane before its
++            // session/resume snapshot is emitted. Identify it before rendering.
++            await this.publishCurrentGoalBestEffort(sessionState, this.getSessionGeneration(sessionState.sessionId), false);
++        }
++        if (cowboyGoalModeEnabled() && (startingGoal || sessionState.currentGoal?.status === "active")) {
 +            sessionState.cowboyGoalTurnId = event.params.turn.id;
++            if (this.protocolVersion === 2 && !this.v2PromptsInFlight.has(sessionState.sessionId)) {
++                this.beginCowboyGoalContinuationUsage(sessionState, event.params.turn.id);
++            }
 +            await this.publishCowboyGoalTurn(sessionState, {turnId: event.params.turn.id, phase: "started"});
 +        }
          await this.reportCodexTurnState(sessionState.sessionId, {state: "running"});
      }
  
-@@ -1944,6 +1960,16 @@ export class CodexAcpServer {
-             // App-server can send an approval item without a process ID in place of the native start.
+@@ -1945,6 +1975,18 @@ export class CodexAcpServer {
              // Check the terminal inventory before the ACP prompt response can make the worker idle.
              await sessionState.asyncTasks.reconcile();
+         }
++        if (cowboyGoalModeEnabled() && event.params.turn.status !== "inProgress") {
 +            if (sessionState.cowboyGoalTurnId === event.params.turn.id || sessionState.currentGoal?.status === "active") {
 +                // Native goal updates can be queued behind turn/completed. Read the authoritative
 +                // goal on the notification lane before exposing the turn boundary to Cowboy.
@@ -101,13 +140,31 @@ index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593
 +                    stopReason: stopReasonForUnownedTurn(event.params.turn.status),
 +                });
 +            }
-         }
++        }
          // A turn Codex started itself counts as history for the cursor of the next prompt.
          sessionState.hasTurn = true;
-@@ -1960,6 +1986,37 @@ export class CodexAcpServer {
+         if (sessionState.codexReportedRunningTurnId === event.params.turn.id) {
+@@ -1954,12 +1996,54 @@ export class CodexAcpServer {
+         if (this.protocolVersion === 2 && failure !== null && !this.v2PromptsInFlight.has(sessionState.sessionId)) {
+             await this.finishOutstandingToolCalls(sessionState);
+         }
++        const goalUsage = sessionState.cowboyGoalUsageTurnId === event.params.turn.id
++            ? {usage: this.buildPromptUsage(sessionState), _meta: this.buildQuotaMeta(sessionState)} : {};
++        if (sessionState.cowboyGoalUsageTurnId === event.params.turn.id) {
++            delete sessionState.cowboyGoalUsageTurnId;
++        }
+         await this.reportCodexTurnState(sessionState.sessionId, toV2IdleState({
+             stopReason: stopReasonForUnownedTurn(event.params.turn.status),
++            ...goalUsage,
+         }, failure));
          this.releaseRuntimeTurn(sessionState.sessionId, event.params.turn.id);
      }
  
++    private beginCowboyGoalContinuationUsage(sessionState: SessionState, turnId: string): void {
++        this.beginPromptTokenUsage(sessionState);
++        sessionState.cowboyGoalUsageTurnId = turnId;
++    }
++
 +    private async publishCowboyGoalTurn(sessionState: SessionState, turn: Record<string, unknown>): Promise<void> {
 +        await new ACPSessionConnection(this.connection, sessionState.sessionId).update({
 +            sessionUpdate: "session_info_update",
@@ -142,26 +199,56 @@ index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593
      private releaseRuntimeTurn(sessionId: string, turnId?: string): void {
          const stopping = this.stoppingRuntimeTurns.get(sessionId);
          if (!stopping || (turnId !== undefined && stopping.turnId !== turnId)) return;
-@@ -4257,12 +4314,12 @@ export class CodexAcpServer {
+@@ -2410,6 +2494,9 @@ export class CodexAcpServer {
+             if (state.subagents instanceof StandardSubagentEventRouter) {
+                 await state.subagents.snapshotBackground((threadId, childId, idle) => state.asyncTasks.snapshot(threadId, childId, idle));
+             }
++            if (cowboyGoalModeEnabled()) {
++                await this.publishCurrentGoalBestEffort(state, this.getSessionGeneration(sessionId), false);
++            }
+             await v2.snapshotSessionInfo(sessionId, state.sessionTitle);
+             v2.setBackgroundSync([sessionId], false);
+             await v2.snapshotForegroundState(sessionId);
+@@ -4257,12 +4344,12 @@ export class CodexAcpServer {
          if (incrementRevision) {
              sessionState.goalRevision += 1;
          }
 -        if (!force && sameThreadGoalSnapshot(sessionState.currentGoal, snapshot)) {
-+        if (!force && sameThreadGoalSnapshot(sessionState.currentGoal, snapshot, sessionState.asyncTasks.cowboyCountEnabled)) {
++        if (!force && sameThreadGoalSnapshot(sessionState.currentGoal, snapshot, cowboyGoalModeEnabled())) {
              return;
          }
          sessionState.currentGoal = snapshot;
          await publishGoalSessionInfo(new ACPSessionConnection(this.connection, sessionState.sessionId),
 -            snapshot, sessionState.clientCapabilities.airClient);
-+            snapshot, sessionState.clientCapabilities.airClient, sessionState.asyncTasks.cowboyCountEnabled);
++            snapshot, sessionState.clientCapabilities.airClient, cowboyGoalModeEnabled());
      }
  
      /** The models of a root session, for the configuration of its native subagent sessions. */
-@@ -5878,6 +5935,24 @@ export class CodexAcpServer {
+@@ -5660,7 +5747,19 @@ export class CodexAcpServer {
+                     logger.error(`Failed to close tools for failed work in session ${sessionId}`, error);
+                 }
+             }
++            const continuation = cowboyGoalModeEnabled()
++                && sessionState.cowboyGoalTurnId === sessionState.codexReportedRunningTurnId
++                ? sessionState.cowboyGoalTurnId : undefined;
++            if (continuation !== undefined && sessionState.cowboyGoalUsageTurnId !== continuation) {
++                this.beginCowboyGoalContinuationUsage(sessionState, continuation);
++            }
+             await sendState(toV2IdleState(response, failure));
++            // A goal continuation may have started while this prompt was
++            // finalizing its result. Its earlier running report was coalesced
++            // with the prompt's running state; restore current activity.
++            if (continuation !== undefined && sessionState.cowboyGoalTurnId === continuation) {
++                await sendState({state: "running"});
++            }
+         };
+         return await new Promise<acpV2.PromptResponse>((resolve, reject) => {
+             let running: Promise<void> | null = null;
+@@ -5878,6 +5977,24 @@ export class CodexAcpServer {
          let promptClient = this.codexAcpClient;
          let promptCommands = this.availableCommands;
          let promptGeneration = this.recovery?.generation ?? 0;
-+        const requestedGoal = sessionState.asyncTasks.cowboyCountEnabled ? params._meta?.["cowboyGoal"] : undefined;
++        const requestedGoal = cowboyGoalModeEnabled() ? params._meta?.["cowboyGoal"] : undefined;
 +        let pendingGoal = cowboyGoalInput(requestedGoal);
 +        if (requestedGoal !== undefined && pendingGoal === undefined) {
 +            logger.log("Warning: ignoring invalid optional Cowboy goal metadata", {sessionId: sessionState.sessionId});
@@ -182,7 +269,7 @@ index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593
          const appServerLost = new AbortController();
          let removeAppServerLossListener: () => void = () => {};
          const interactionConnection = this.recovery === null
-@@ -5980,7 +6055,18 @@ export class CodexAcpServer {
+@@ -5980,7 +6097,18 @@ export class CodexAcpServer {
                      // Tracks turns this prompt doesn't own too (a `/goal` continuation after this
                      // prompt's own turn already went idle): the same subscription keeps receiving
                      // notifications for as long as no later prompt replaces it.
@@ -202,7 +289,7 @@ index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593
                      await this.trackSteerLanding(sessionState, event);
                      this.handleSkillsChanged(sessionState, event);
                      if (isInsertedUserMessage(event, params.sessionId, insertion?.clientUserMessageId ?? null)) {
-@@ -6139,6 +6225,7 @@ export class CodexAcpServer {
+@@ -6139,6 +6267,7 @@ export class CodexAcpServer {
              // running here, it is unowned (this prompt hasn't started one yet) and already sent
              // its own `running`.
              const priorRunningTurnId = sessionState.codexReportedRunningTurnId;
@@ -210,7 +297,7 @@ index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593
              const sendPromptPromise = this.runOnAppServer(promptGeneration, promptClient,
                  () => promptClient.sendPrompt(
                      params,
-@@ -6162,6 +6249,8 @@ export class CodexAcpServer {
+@@ -6162,6 +6291,8 @@ export class CodexAcpServer {
                          }
                          sessionState.currentTurnId = turnId;
                          pendingTurnStart?.resolve(turnId);
@@ -220,33 +307,41 @@ index 131669b1a05ca4af81dab66f900f8fae7d7a8d0f..d7b026b90fa8810a58d3761238df9593
                          if (cursor && liveCursorAnchor !== null && this.protocolVersion === 1) {
                              const cursorUpdate = forkCursorUpdate(turnId, liveCursorAnchor);
 diff --git a/src/CodexEventHandler.ts b/src/CodexEventHandler.ts
-index 39737ab715be34716e8393fa1d39575506afe1f4..a9e86927dd8e668a5c7394c09b2740b8c7943a03 100644
+index 39737ab715be34716e8393fa1d39575506afe1f4..271809847497cb05f65bc808279cc17db22a7491 100644
 --- a/src/CodexEventHandler.ts
 +++ b/src/CodexEventHandler.ts
-@@ -986,24 +986,30 @@ export class CodexEventHandler {
+@@ -56,6 +56,7 @@ import {
+     createAgentTextThoughtChunk,
+ } from "./ContentChunks";
+ import {goalSessionInfoUpdate, sameThreadGoalSnapshot, toThreadGoalSnapshot} from "./ThreadGoalSnapshot";
++import {cowboyGoalModeEnabled} from "./CowboyGoal";
+ import {logger} from "./Logger";
+ import {recordOrNull} from "./permissions/json";
+ import {
+@@ -986,24 +987,30 @@ export class CodexEventHandler {
      }
  
      private createThreadGoalUpdatedEvent(event: ThreadGoalUpdatedNotification): UpdateSessionEvent | null {
-+        if (this.sessionState.asyncTasks.cowboyCountEnabled && event.threadId !== this.sessionState.sessionId) return null;
++        if (cowboyGoalModeEnabled() && event.threadId !== this.sessionState.sessionId) return null;
          this.sessionState.goalRevision += 1;
          const goalSnapshot = toThreadGoalSnapshot(event.goal);
 -        if (sameThreadGoalSnapshot(this.sessionState.currentGoal, goalSnapshot)) {
-+        if (this.sessionState.asyncTasks.cowboyCountEnabled && goalSnapshot.status === "active"
++        if (cowboyGoalModeEnabled() && goalSnapshot.status === "active"
 +            && this.sessionState.codexReportedRunningTurnId !== null) {
 +            this.sessionState.cowboyGoalTurnId = this.sessionState.codexReportedRunningTurnId;
 +        }
-+        if (sameThreadGoalSnapshot(this.sessionState.currentGoal, goalSnapshot, this.sessionState.asyncTasks.cowboyCountEnabled)) {
++        if (sameThreadGoalSnapshot(this.sessionState.currentGoal, goalSnapshot, cowboyGoalModeEnabled())) {
              return null;
          }
          this.sessionState.currentGoal = goalSnapshot;
  
 -        return goalSessionInfoUpdate(goalSnapshot, this.sessionState.clientCapabilities.airClient);
-+        return goalSessionInfoUpdate(goalSnapshot, this.sessionState.clientCapabilities.airClient, this.sessionState.asyncTasks.cowboyCountEnabled);
++        return goalSessionInfoUpdate(goalSnapshot, this.sessionState.clientCapabilities.airClient, cowboyGoalModeEnabled());
      }
  
 -    private createThreadGoalClearedEvent(_event: ThreadGoalClearedNotification): UpdateSessionEvent | null {
 +    private createThreadGoalClearedEvent(event: ThreadGoalClearedNotification): UpdateSessionEvent | null {
-+        if (this.sessionState.asyncTasks.cowboyCountEnabled && event.threadId !== this.sessionState.sessionId) return null;
++        if (cowboyGoalModeEnabled() && event.threadId !== this.sessionState.sessionId) return null;
          this.sessionState.goalRevision += 1;
          if (this.sessionState.currentGoal === null) {
              return null;
@@ -254,17 +349,21 @@ index 39737ab715be34716e8393fa1d39575506afe1f4..a9e86927dd8e668a5c7394c09b2740b8
          this.sessionState.currentGoal = null;
  
 -        return goalSessionInfoUpdate(null, this.sessionState.clientCapabilities.airClient);
-+        return goalSessionInfoUpdate(null, this.sessionState.clientCapabilities.airClient, this.sessionState.asyncTasks.cowboyCountEnabled);
++        return goalSessionInfoUpdate(null, this.sessionState.clientCapabilities.airClient, cowboyGoalModeEnabled());
      }
  
      private createReasoningDeltaEvent(
 diff --git a/src/CowboyGoal.ts b/src/CowboyGoal.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..4f4208cc55930644f8e865bbb6462ca82cf5a404
+index 0000000000000000000000000000000000000000..b464de54fdb2e81ca31b4700f57c5179964d3cf3
 --- /dev/null
 +++ b/src/CowboyGoal.ts
-@@ -0,0 +1,14 @@
-+// Private ACP v1 metadata for Cowboy, independent of the AIR client profile.
+@@ -0,0 +1,18 @@
++// Private ACP metadata for Cowboy, independent of protocol version and the AIR client profile.
++export function cowboyGoalModeEnabled(): boolean {
++    return process.env["COWBOY_PRIVATE_CODEX_ARGUMENTS"] !== undefined;
++}
++
 +export type CowboyGoalInput = {objective: string; tokenBudget?: number};
 +
 +export function validGoalTokenBudget(value: unknown): value is number {
@@ -290,7 +389,7 @@ index 28d66ba4233eee94653543fe78525d6b5f25a204..732469dd26e0a118f4d0e35c49ae3de8
 +    | { sessionId: SessionId; action: "set"; objective: string; tokenBudget?: number }
      | { sessionId: SessionId; action: Exclude<GoalControlAction, "set"> }
 diff --git a/src/ThreadGoalSnapshot.ts b/src/ThreadGoalSnapshot.ts
-index 54a4d7c7afed9b18875bb79fb4e67b6d982475d9..641138d41bfd569316e3cdb5df11e4c5604939b1 100644
+index 54a4d7c7afed9b18875bb79fb4e67b6d982475d9..327f092f159592a0413e39a26bcb8acde30a2d6f 100644
 --- a/src/ThreadGoalSnapshot.ts
 +++ b/src/ThreadGoalSnapshot.ts
 @@ -38,24 +38,35 @@ export function toThreadGoalSnapshot(goal: ThreadGoal): ThreadGoalSnapshot {
@@ -316,7 +415,7 @@ index 54a4d7c7afed9b18875bb79fb4e67b6d982475d9..641138d41bfd569316e3cdb5df11e4c5
 -        sessionUpdate: "session_info_update",
 -        _meta: withAirMeta(undefined, AIR_GOAL_KEY, goal),
 -    };
-+/** Only negotiated AIR and Cowboy's private v1 launcher get this metadata. */
++/** Only negotiated AIR and Cowboy's private launcher get this metadata. */
 +export function goalSessionInfoUpdate(goal: ThreadGoalSnapshot | null, airClient: boolean, cowboy = false): UpdateSessionEvent | null {
 +    if (!airClient && !cowboy) return null;
 +    const meta = airClient ? withAirMeta(undefined, AIR_GOAL_KEY, goal) : {};
@@ -341,14 +440,15 @@ index 54a4d7c7afed9b18875bb79fb4e67b6d982475d9..641138d41bfd569316e3cdb5df11e4c5
  }
 diff --git a/src/__tests__/CodexACPAgent/cowboy-goal-mode.test.ts b/src/__tests__/CodexACPAgent/cowboy-goal-mode.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..b36abf3534ab96f879ba4cb471a81ea63a8568bb
+index 0000000000000000000000000000000000000000..94abf247d24d124c54170fc11a8bd459dab4fdda
 --- /dev/null
 +++ b/src/__tests__/CodexACPAgent/cowboy-goal-mode.test.ts
-@@ -0,0 +1,216 @@
+@@ -0,0 +1,383 @@
 +import {afterEach, beforeEach, describe, expect, it, vi} from "vitest";
 +import type {ServerNotification} from "../../app-server";
 +import type {ThreadGoal} from "../../app-server/v2";
-+import {agentMessageDelta, connectSession, createTurn, sessionId, turnCompleted, turnStarted, type PromptSession} from "./v2-prompt-harness";
++import {agentMessageDelta, connectSession, createTurn, cwd, itemCompleted, sessionId, stateUpdates, turnCompleted, turnStarted, userMessageItem, type PromptSession} from "./v2-prompt-harness";
++import {expectConformingV2SessionUpdates} from "./v2-session-update-guard";
 +
 +function goal(overrides: Partial<ThreadGoal> = {}): ThreadGoal {
 +    return {threadId: sessionId, objective: "Land the task", status: "active", tokenBudget: 20000,
@@ -368,6 +468,16 @@ index 0000000000000000000000000000000000000000..b36abf3534ab96f879ba4cb471a81ea6
 +
 +const snapshots = (client: PromptSession) => metadata(client, "cowboyGoal");
 +const boundaries = (client: PromptSession) => metadata(client, "cowboyGoalTurn");
++
++function tokenUsage(turnId: string, total: number, last: number): ServerNotification {
++    const count = (tokens: number) => ({
++        totalTokens: tokens, inputTokens: tokens - 1, cachedInputTokens: 0, cacheWriteInputTokens: 0,
++        outputTokens: 1, reasoningOutputTokens: 0,
++    });
++    return {method: "thread/tokenUsage/updated", params: {
++        threadId: sessionId, turnId, tokenUsage: {total: count(total), last: count(last), modelContextWindow: 20000},
++    }};
++}
 +
 +describe("Cowboy native Goal Mode over ACP v1", () => {
 +    let client: PromptSession;
@@ -556,6 +666,162 @@ index 0000000000000000000000000000000000000000..b36abf3534ab96f879ba4cb471a81ea6
 +        client.emit(updated(goal()));
 +        client.emit(turnCompleted());
 +        await reply;
++        expect(set).not.toHaveBeenCalled();
++        expect(snapshots(client)).toEqual([]);
++        expect(boundaries(client)).toEqual([]);
++    });
++});
++
++
++describe("Cowboy native Goal Mode over ACP v2", () => {
++    let client: PromptSession;
++    beforeEach(() => vi.stubEnv("COWBOY_PRIVATE_CODEX_ARGUMENTS", "[]"));
++    afterEach(() => {
++        client?.connection.close();
++        vi.unstubAllEnvs();
++        expectConformingV2SessionUpdates();
++    });
++
++    async function insertGoalPrompt(brief = "The complete brief") {
++        const reply = client.request("session/prompt", {sessionId, prompt: [{type: "text", text: brief}],
++            idempotencyKey: "creation", _meta: {cowboyGoal: {objective: "Land the task", tokenBudget: 20000}}});
++        await vi.waitFor(() => expect(client.turnStartParams).toHaveLength(1));
++        expect(client.turnStartParams[0]!["input"]).toEqual([expect.objectContaining({type: "text", text: brief})]);
++        return {reply, messageId: client.turnStartParams[0]!["clientUserMessageId"] as string};
++    }
++
++    async function finishFirstTurn() {
++        client.emit(turnCompleted());
++        await client.promptRunFinished();
++        await vi.waitFor(() => expect(stateUpdates(client.transcript)).toEqual([
++            {state: "running"}, {state: "idle", stopReason: "end_turn"},
++        ]));
++    }
++
++    it("attaches to the inserted prompt, publishes live goal boundaries, and clears after an autonomous continuation", async () => {
++        client = await connectSession(2);
++        let current: ThreadGoal | null = goal();
++        const set = vi.fn(async () => ({goal: current}));
++        const get = vi.fn(async () => ({goal: current}));
++        client.setCodexResponse("thread/goal/set", set);
++        client.setCodexResponse("thread/goal/get", get);
++        const brief = "The complete brief. " + "x".repeat(65536);
++        const {reply, messageId} = await insertGoalPrompt(brief);
++        expect(set).not.toHaveBeenCalled();
++        client.emit(turnStarted());
++        await vi.waitFor(() => expect(set).toHaveBeenCalledWith({
++            threadId: sessionId, objective: "Land the task", status: "active", tokenBudget: 20000,
++        }));
++        client.emit(itemCompleted(userMessageItem(messageId, brief)));
++        await expect(reply).resolves.toEqual({messageId});
++        expect(snapshots(client)).toEqual([expect.objectContaining({status: "active"})]);
++
++        current = goal({tokensUsed: 100, timeUsedSeconds: 7});
++        client.emit(agentMessageDelta("Still working"));
++        client.emit(tokenUsage("turn-1", 100, 100));
++        await finishFirstTurn();
++        expect(get).toHaveBeenCalledWith({threadId: sessionId});
++        expect(snapshots(client).at(-1)).toMatchObject({status: "active", tokensUsed: 100});
++        expect(boundaries(client)).toEqual([
++            {turnId: "turn-1", phase: "started"},
++            {turnId: "turn-1", phase: "completed", stopReason: "end_turn"},
++        ]);
++
++        current = goal({tokensUsed: 190});
++        client.emit(turnStarted("turn-2"));
++        client.emit(agentMessageDelta("STATUS: done", "turn-2"));
++        client.emit(tokenUsage("turn-2", 190, 90));
++        client.emit(turnCompleted("turn-2"));
++        await vi.waitFor(() => expect(stateUpdates(client.transcript)).toEqual([
++            {state: "running"}, {state: "idle", stopReason: "end_turn"},
++            {state: "running"}, {state: "idle", stopReason: "end_turn"},
++        ]));
++        const idleUpdates = client.scopedUpdates.map(({update}) => update)
++            .filter(update => update.sessionUpdate === "state_update" && update.state === "idle");
++        expect(idleUpdates).toEqual([
++            expect.objectContaining({_meta: {quota: expect.objectContaining({model_usage: [
++                expect.objectContaining({token_count: expect.objectContaining({totalTokens: 100})}),
++            ]})}}),
++            expect.objectContaining({_meta: {quota: expect.objectContaining({model_usage: [
++                expect.objectContaining({token_count: expect.objectContaining({totalTokens: 90})}),
++            ]})}}),
++        ]);
++        expect(snapshots(client).at(-1)).toMatchObject({status: "active", tokensUsed: 190});
++        expect(boundaries(client).slice(-2)).toEqual([
++            {turnId: "turn-2", phase: "started"},
++            {turnId: "turn-2", phase: "completed", stopReason: "end_turn"},
++        ]);
++        expect(client.turnStartParams).toHaveLength(1);
++        expect(set).toHaveBeenCalledTimes(1);
++
++        const clear = vi.fn(async () => {
++            current = null;
++            return {cleared: false};
++        });
++        client.setCodexResponse("thread/goal/clear", clear);
++        await expect(client.request("_session/goal", {sessionId, action: "clear"})).resolves.toEqual({});
++        expect(clear).toHaveBeenCalledWith({threadId: sessionId});
++        expect(snapshots(client).at(-1)).toEqual({status: "cleared"});
++    });
++
++    it("reannounces a native continuation that starts before the prompted idle", async () => {
++        client = await connectSession(2);
++        client.setCodexResponse("thread/goal/set", async () => ({goal: goal()}));
++        client.setCodexResponse("thread/goal/get", async () => ({goal: goal()}));
++        const {reply, messageId} = await insertGoalPrompt();
++        client.emit(turnStarted());
++        client.emit(itemCompleted(userMessageItem(messageId)));
++        await reply;
++        // Codex's scheduler can start the next turn while prompt() is still
++        // finalizing the first. The client must see the new running interval.
++        client.emit(turnCompleted());
++        client.emit(turnStarted("turn-2"));
++        await client.promptRunFinished();
++        await vi.waitFor(() => expect(stateUpdates(client.transcript)).toEqual([
++            {state: "running"}, {state: "idle", stopReason: "end_turn"}, {state: "running"},
++        ]));
++        client.emit(turnCompleted("turn-2"));
++        await vi.waitFor(() => expect(stateUpdates(client.transcript)).toEqual([
++            {state: "running"}, {state: "idle", stopReason: "end_turn"},
++            {state: "running"}, {state: "idle", stopReason: "end_turn"},
++        ]));
++        expect(client.turnStartParams).toHaveLength(1);
++    });
++
++    it("resumes with authoritative goal state, without replaying a stale turn boundary", async () => {
++        client = await connectSession(2);
++        let current: ThreadGoal | null = goal();
++        client.setCodexResponse("thread/goal/get", async () => ({goal: current}));
++        client.emit(updated(current));
++        client.emit(turnStarted());
++        client.emit(turnCompleted());
++        await vi.waitFor(() => expect(boundaries(client)).toEqual([
++            {turnId: "turn-1", phase: "started"},
++            {turnId: "turn-1", phase: "completed", stopReason: "end_turn"},
++        ]));
++        const completed = boundaries(client).length;
++        await client.request("session/resume", {sessionId, cwd});
++        expect(snapshots(client).at(-1)).toMatchObject({status: "active"});
++        expect(boundaries(client)).toHaveLength(completed);
++
++        // The native goal may have been cleared while the client was disconnected.
++        current = null;
++        await client.request("session/resume", {sessionId, cwd});
++        expect(snapshots(client).at(-1)).toEqual({status: "cleared"});
++        expect(boundaries(client)).toHaveLength(completed);
++    });
++
++    it("ignores Cowboy metadata and stays silent for ordinary v2 clients", async () => {
++        vi.stubEnv("COWBOY_PRIVATE_CODEX_ARGUMENTS", undefined);
++        client = await connectSession(2);
++        const set = vi.fn(async () => ({goal: goal()}));
++        client.setCodexResponse("thread/goal/set", set);
++        const {reply, messageId} = await insertGoalPrompt();
++        client.emit(turnStarted());
++        client.emit(itemCompleted(userMessageItem(messageId)));
++        await expect(reply).resolves.toEqual({messageId});
++        client.emit(updated(goal()));
++        await finishFirstTurn();
 +        expect(set).not.toHaveBeenCalled();
 +        expect(snapshots(client)).toEqual([]);
 +        expect(boundaries(client)).toEqual([]);

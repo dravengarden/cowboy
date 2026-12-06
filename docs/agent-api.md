@@ -280,7 +280,10 @@ executor contract, forces notifications on, and returns the creation receipt
 with `task_id`. The child exposes the task metadata under `sessions.info`
 `delegation`. See [sessions.delegate v1](sessions-delegate.md#v1-scope).
 
-Codex executors (the `codex` Provider) default to native Goal Mode.
+Codex executors (the `codex` Provider) default to native Goal Mode on ACP
+v1 and v2. The goal-mode v3 executor contract allows autonomous continuation
+across turns and reserves the terminal STATUS report for task completion or
+a blocker; non-goal delegations retain the one-turn contract.
 Pass `goal_mode:false` to keep ordinary one-turn behavior; other Providers
 default to false and reject `goal_mode:true` with `invalid_argument`.
 An enabled goal can take `goal_token_budget`, a positive integer at most

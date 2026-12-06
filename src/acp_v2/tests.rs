@@ -7,7 +7,7 @@ use std::sync::mpsc as blocking;
 use std::time::Duration;
 
 const ADAPTER: &str = r"
-import hashlib, json, os, sys
+import hashlib, json, os, sys, time
 from pathlib import Path
 
 scenario = sys.argv[1]
@@ -24,6 +24,18 @@ def update(**params):
 def state(activity, **fields):
     fields.setdefault('background', [])
     update(sessionUpdate='state_update', state=activity, **fields)
+
+def goal(status):
+    update(sessionUpdate='session_info_update', _meta=dict(cowboyGoal=dict(
+        status=status, objective='Complete fixture')))
+
+def boundary(turn, phase):
+    update(sessionUpdate='session_info_update', _meta=dict(cowboyGoalTurn=dict(
+        turnId=turn, phase=phase)))
+
+def answer(text, message_id):
+    update(sessionUpdate='agent_message_chunk', messageId=message_id,
+        content=dict(type='text', text=text))
 
 for line in sys.stdin:
     request = json.loads(line)
@@ -69,10 +81,23 @@ for line in sys.stdin:
             state('idle', stopReason='cancelled')
             update(sessionUpdate='replay_complete')
             state('idle', stopReason='end_turn')
+        elif scenario.startswith('goal-lost-'):
+            # No replay of old turn markers; only current goal/foreground authority.
+            goal('active')
+            state('running' if scenario == 'goal-lost-continuation' else 'idle')
         else:
             assert scenario == 'lost-idle'
             state('idle')
         send(id=identifier, result={})
+        if scenario.startswith('goal-lost-'):
+            while not Path('resume-ready').exists():
+                time.sleep(0.01)
+            if scenario != 'goal-lost-continuation':
+                boundary('native-2', 'started')
+                state('running')
+            answer('STATUS: done', 'continuation')
+            boundary('native-2', 'completed')
+            state('idle', stopReason='end_turn')
     elif method == 'session/prompt':
         if version == 1:
             send(id=identifier, result=dict(stopReason='end_turn'))
@@ -83,6 +108,24 @@ for line in sys.stdin:
         if scenario in ['lost-ack', 'lost-unconfirmed']:
             sys.exit(0)
         send(id=identifier, result=dict(messageId='insertion'))
+        if scenario.startswith('goal-lost-'):
+            assert params['_meta']['cowboyGoal']['objective'] == 'Complete fixture'
+            assert params['prompt'] == [dict(type='text', text='fixture')]
+            goal('active')
+            boundary('native-1', 'started')
+            answer('Still working', 'first')
+            boundary('native-1', 'completed')
+            if scenario != 'goal-lost-first-idle':
+                state('idle', stopReason='end_turn')
+            if scenario == 'goal-lost-continuation':
+                boundary('native-2', 'started')
+                state('running')
+            # Let Cowboy consume all preceding wire updates before losing the
+            # process. At this point the creation command must still be open.
+            answer('fixture-disconnect', 'before-disconnect')
+            while not Path('disconnect').exists():
+                time.sleep(0.01)
+            sys.exit(0)
         if scenario == 'lost-idle':
             update(sessionUpdate='agent_message_chunk', messageId='answer',
                 content=dict(type='text', text='before disconnect'))
@@ -111,6 +154,11 @@ for line in sys.stdin:
         assert params['sessionId'] == 'fixture-native' and params['terminalId'] == 'task-a'
         send(id=identifier, result={})
         state('idle', stopReason='end_turn', background=[dict(type='terminal', terminalId='task-b')])
+    elif method == '_session/goal':
+        assert scenario.startswith('goal-lost-') and replacement
+        assert params == dict(sessionId='fixture-native', action='clear')
+        goal('cleared')
+        send(id=identifier, result={})
     elif method == 'session/cancel':
         state('idle', stopReason='cancelled')
         state('idle', stopReason='cancelled')
@@ -127,6 +175,13 @@ impl AgentSink for RecordingSink {
     fn set_status(&self, _: &str, status: Status, _: Option<String>) {
         if status == Status::Running {
             let _ = self.ready.send(());
+        } else if status == Status::Busy {
+            self.push(
+                "",
+                Event::Update {
+                    update: json!({"fixture_busy":true}),
+                },
+            );
         }
     }
 
@@ -193,8 +248,14 @@ fn drive(scenario: &str, expected: Option<&str>) -> Vec<Value> {
         package_remove_env: BTreeSet::new(),
         package_remove_env_prefixes: BTreeSet::new(),
     };
+    let session = format!("sess-v2-fixture-{}", uuid::Uuid::new_v4());
+    let goal_mode = scenario.starts_with("goal-lost-");
+    let cmid = if goal_mode {
+        format!("initial:{session}")
+    } else {
+        "fixture-message".into()
+    };
     let worker = std::thread::spawn(move || {
-        let session = format!("sess-v2-fixture-{}", uuid::Uuid::new_v4());
         super::super::run_agent_with_sink(
             &spec,
             &session,
@@ -211,15 +272,38 @@ fn drive(scenario: &str, expected: Option<&str>) -> Vec<Value> {
             turn_id: "cowboy-turn".into(),
             command_id: "worker-prompt-command".into(),
             acknowledged_uncertain_sequence: None,
-            blocks: vec![v1::ContentBlock::Text(v1::TextContent::new("fixture"))],
-            cmid: Some("fixture-message".into()),
+            blocks: vec![if goal_mode {
+                crate::runtime_wire::delegation_goal::DelegationGoal {
+                    objective: "Complete fixture".into(),
+                    token_budget: None,
+                }
+                .initial_block("fixture".into())
+            } else {
+                v1::ContentBlock::Text(v1::TextContent::new("fixture"))
+            }],
+            cmid: Some(cmid),
         })
         .unwrap();
         let mut stop_target = None;
         let mut delivered = false;
         let mut ended = false;
+        let mut busy = 0;
         loop {
             match event_rx.recv_timeout(Duration::from_secs(12)).unwrap() {
+                Event::Update { update } if goal_mode && update["fixture_busy"] == true => {
+                    busy += 1;
+                    if busy == 2 {
+                        assert!(sink.ended.lock().is_empty());
+                        std::fs::write(work.path().join("resume-ready"), "").unwrap();
+                    }
+                }
+                Event::Update { update }
+                    if goal_mode && update["content"]["text"] == "fixture-disconnect" =>
+                {
+                    assert!(sink.ended.lock().is_empty());
+                    assert_eq!(sink.pins.lock().last(), Some(&Some(1)));
+                    std::fs::write(work.path().join("disconnect"), "").unwrap();
+                }
                 Event::PermissionRequest { .. } if scenario == "cancel-action" => {
                     tx.send(AgentCommand::Cancel).unwrap();
                 }
@@ -278,6 +362,15 @@ fn drive(scenario: &str, expected: Option<&str>) -> Vec<Value> {
     if scenario == "sibling-pins" {
         let pins = sink.pins.lock();
         assert_eq!(pins.last(), Some(&Some(1)), "{pins:?}");
+    }
+    if goal_mode {
+        let pins = sink.pins.lock();
+        let first = pins.iter().position(|pin| *pin == Some(1)).unwrap();
+        assert_eq!(pins.last(), Some(&Some(0)), "{pins:?}");
+        assert!(
+            !pins[first..pins.len() - 1].contains(&Some(0)),
+            "lost goal pin before clear: {pins:?}"
+        );
     }
     if let Some(stop) = expected {
         assert_eq!(
@@ -349,6 +442,45 @@ fn v2_resume_reconciles_retained_insertion_without_replaying_the_prompt() {
         assert_eq!(
             resumes[0]["replay"]["type"] == "start",
             scenario != "lost-idle"
+        );
+    }
+}
+
+#[test]
+fn v2_goal_resume_keeps_the_creation_command_open_across_idle_and_continuation() {
+    for (scenario, stop_reason) in [
+        ("goal-lost-first-idle", "Unknown"),
+        ("goal-lost-gap", "EndTurn"),
+        ("goal-lost-continuation", "EndTurn"),
+    ] {
+        let frames = drive(scenario, Some(stop_reason));
+        let methods: Vec<_> = frames
+            .iter()
+            .map(|frame| frame["method"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| **method == "session/prompt")
+                .count(),
+            1,
+            "{frames:?}"
+        );
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| **method == "session/resume")
+                .count(),
+            1,
+            "{frames:?}"
+        );
+        assert_eq!(
+            methods
+                .iter()
+                .filter(|method| **method == "_session/goal")
+                .count(),
+            1,
+            "{frames:?}"
         );
     }
 }

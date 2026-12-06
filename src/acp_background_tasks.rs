@@ -166,11 +166,17 @@ pub(super) fn attach_session(
         activity.native_session_id = Some(id.0.to_string());
         report_background_tasks(state, &mut activity);
     }
-    if v1 && codex(state) {
+    if codex(state) {
         let state = Arc::clone(state);
         let connection = cx.clone();
         let id = id.clone();
-        let control = state.activity.lock().goal_control.clone();
+        let control = {
+            let activity = state.activity.lock();
+            if activity.goal_clear_requested {
+                activity.goal_control.notify.notify_one();
+            }
+            activity.goal_control.clone()
+        };
         cx.clone().spawn(async move {
             loop {
                 control.notify.notified().await;
@@ -186,10 +192,8 @@ pub(super) fn take_delegation_goal(
     state: &ClientState,
     blocks: &mut [ContentBlock],
     cmid: Option<&str>,
-    v1: bool,
 ) -> Option<DelegationGoal> {
-    let allowed = v1
-        && codex(state)
+    let allowed = codex(state)
         && is_creation_prompt(&state.session_id, cmid)
         && !state.sink.session_is_managed_read_only(&state.session_id);
     DelegationGoal::take(blocks, allowed)
@@ -232,7 +236,7 @@ pub(super) fn observe_loading_goal(state: &ClientState, notif: &SessionNotificat
             goal["_meta"][key] = value.clone();
         }
     }
-    if has_goal_metadata(&goal) && !take_goal_activity(state, notif, &mut goal) {
+    if has_goal_metadata(&goal) && !take_goal_activity(state, notif, &mut goal, None) {
         record_goal_evidence(state, &goal);
         state
             .sink
@@ -245,10 +249,11 @@ pub(super) fn observe_codex_activity(
     state: &ClientState,
     notif: &SessionNotification,
     update: &mut Value,
+    v2_foreground: Option<bool>,
 ) -> bool {
     if matches!(notif.update, SessionUpdate::SessionInfoUpdate(_)) {
         if take_codex_background_tasks(state, notif, update)
-            || take_goal_activity(state, notif, update)
+            || take_goal_activity(state, notif, update, v2_foreground)
         {
             return true;
         }
@@ -283,6 +288,7 @@ fn take_goal_activity(
     state: &ClientState,
     notif: &SessionNotification,
     update: &mut Value,
+    v2_foreground: Option<bool>,
 ) -> bool {
     if !has_goal_metadata(update) {
         return false;
@@ -315,6 +321,8 @@ fn take_goal_activity(
                     activity.native_goal_turn = Some(turn.turn_id);
                     activity.goal_reply = GoalReply::default();
                 }
+                // A native continuation can start before the prompted v2
+                // run's trailing idle. Its marker is also live activity.
                 activity.native_busy = true;
                 if activity.goal_terminal_reported {
                     activity.goal_control.notify.notify_one();
@@ -329,7 +337,9 @@ fn take_goal_activity(
                     request_terminal_clear(&mut activity);
                     activity.native_goal_turn = None;
                     activity.goal_reply = GoalReply::default();
-                    activity.native_busy = false;
+                    // On v2, the native completion marker can precede the
+                    // foreground idle (e.g. while finishing tool updates).
+                    activity.native_busy = v2_foreground.unwrap_or(false);
                 }
             }
         }
@@ -448,7 +458,7 @@ pub(super) async fn wait_delegated_goal(
 ) -> bool {
     let control = {
         let mut activity = state.activity.lock();
-        if activity.native_goal_turn.is_none() {
+        if activity.native_goal_turn.is_none() && !activity.native_busy {
             request_terminal_clear(&mut activity);
         }
         activity.goal_control.clone()
@@ -461,7 +471,9 @@ pub(super) async fn wait_delegated_goal(
         {
             let activity = state.activity.lock();
             if activity.goal_terminal_reported
-                || (!activity.native_goal_active && activity.native_goal_turn.is_none())
+                || (!activity.native_goal_active
+                    && activity.native_goal_turn.is_none()
+                    && !activity.native_busy)
             {
                 return false;
             }
@@ -486,7 +498,7 @@ pub(super) async fn clear_finished_goal(
         let mut activity = state.activity.lock();
         // A private turn marker normally already requested the clear. Do not
         // mistake a newly started continuation's partial reply for a final one.
-        if activity.native_goal_turn.is_none() {
+        if activity.native_goal_turn.is_none() && !activity.native_busy {
             request_terminal_clear(&mut activity);
         }
     }

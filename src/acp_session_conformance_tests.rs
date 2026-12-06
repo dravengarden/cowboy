@@ -22,6 +22,8 @@ struct HubSink {
     allocations: AtomicUsize,
     prompt_starts: Mutex<Vec<Option<String>>>,
     prompt_completions: Mutex<Vec<(Option<String>, String)>>,
+    opened_turns: Mutex<Vec<String>>,
+    ended_turns: Mutex<Vec<(Option<String>, String)>>,
     native_cycles: Mutex<Vec<Option<String>>>,
     allow_requeue: AtomicBool,
     requeued_prompts: Mutex<Vec<RequeuedPromptRecord>>,
@@ -55,6 +57,22 @@ impl AgentSink for HubSink {
         self.prompt_completions
             .lock()
             .push((cmid.map(str::to_owned), outcome.to_owned()));
+    }
+    fn begin_turn(&self, _: &str, turn: &str, _: &str, _: Option<u64>) -> Result<(), String> {
+        self.opened_turns.lock().push(turn.into());
+        Ok(())
+    }
+    fn end_turn(
+        &self,
+        id: &str,
+        turn: Option<&str>,
+        usage: Option<crate::agent_model::TurnUsage>,
+        stop_reason: String,
+    ) {
+        self.ended_turns
+            .lock()
+            .push((turn.map(str::to_owned), stop_reason.clone()));
+        self.push(id, Event::TurnEnd { usage, stop_reason });
     }
     fn set_status(&self, id: &str, status: Status, detail: Option<String>) {
         self.hub.set_status(id, status, detail);
@@ -128,6 +146,8 @@ fn fixture_state(resume: bool) -> (Arc<ClientState>, Arc<HubSink>) {
         allocations: AtomicUsize::new(0),
         prompt_starts: Mutex::default(),
         prompt_completions: Mutex::default(),
+        opened_turns: Mutex::default(),
+        ended_turns: Mutex::default(),
         native_cycles: Mutex::default(),
         allow_requeue: AtomicBool::new(false),
         requeued_prompts: Mutex::default(),
@@ -3120,6 +3140,36 @@ fn goal_boundary(id: &str, phase: &str) -> Value {
 }
 
 #[test]
+fn codex_delegation_goal_requires_the_creation_prompt_and_an_editable_session() {
+    use crate::runtime_wire::delegation_goal::DelegationGoal;
+    let goal = DelegationGoal {
+        objective: "Finish the initial brief".into(),
+        token_budget: Some(1000),
+    };
+    for (provider, managed, creation, allowed) in [
+        ("codex", false, true, true),
+        ("codex", false, false, false),
+        ("codex", true, true, false),
+        ("claude-code", false, true, false),
+    ] {
+        let (state, sink) = activity_fixture(provider);
+        sink.managed_read_only.store(managed, Ordering::SeqCst);
+        let cmid = if creation {
+            format!("initial:{SESSION}")
+        } else {
+            "later-prompt".into()
+        };
+        let mut blocks = vec![goal.initial_block("Complete brief".into())];
+        let taken = background_tasks::take_delegation_goal(&state, &mut blocks, Some(&cmid));
+        assert_eq!(taken, allowed.then(|| goal.clone()));
+        assert_eq!(
+            serde_json::to_value(&blocks).unwrap(),
+            json!([{"type":"text","text":"Complete brief"}])
+        );
+    }
+}
+
+#[test]
 fn codex_goal_pins_are_owner_scoped_and_independent_of_live_terminals() {
     use crate::runtime_wire::delegation_goal::{GOAL_EVIDENCE_UPDATE, GoalStatus, goal_status};
     for provider in ["codex", "codex-custom", "claude-code"] {
@@ -3434,4 +3484,215 @@ async fn codex_goal_is_cleared_on_cancel_and_connection_close() {
     result.unwrap();
     assert!(!state.activity.lock().native_goal_active);
     assert_eq!(observed_background_tasks(&sink), 0);
+}
+
+fn v2_goal_update(update: Value) -> Value {
+    let mut wire = json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":NATIVE}});
+    wire["params"]["update"] = update;
+    wire
+}
+
+fn v2_goal_running() -> Value {
+    v2_goal_update(json!({"sessionUpdate":"state_update","state":"running","background":[]}))
+}
+
+fn v2_goal_idle(stop_reason: &str, total: u64) -> Value {
+    v2_goal_update(json!({
+        "sessionUpdate":"state_update","state":"idle","background":[],"stopReason":stop_reason,
+        "_meta":{"quota":{"model_usage":[{"model":"fixture","token_count":{"totalTokens":total}}]}}
+    }))
+}
+
+fn v2_goal_message(id: &str, text: &str) -> Value {
+    v2_goal_update(json!({"sessionUpdate":"agent_message_chunk","messageId":id,
+        "content":{"type":"text","text":text}}))
+}
+
+#[tokio::test]
+async fn codex_v2_delegation_goal_keeps_ledger_open_and_clears_on_terminal_report() {
+    drive_v2_delegation_goal(false).await;
+}
+
+#[tokio::test]
+async fn codex_v2_delegation_goal_stop_clears_and_settles_cancelled() {
+    drive_v2_delegation_goal(true).await;
+}
+
+#[allow(clippy::too_many_lines)] // One real v2 connection, including the autonomous goal's Stop/clear.
+async fn drive_v2_delegation_goal(cancelled: bool) {
+    use crate::runtime_wire::delegation_goal::DelegationGoal;
+    let (state, sink) = activity_fixture("codex");
+    let runtime = Arc::new(v2_protocol::Session::default());
+    let (client_io, peer_io) = tokio::io::duplex(128 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let downgrade = AtomicBool::new(false);
+    let client = v2_protocol::connect(
+        ByteStreams::new(client_write.compat_write(), client_read.compat()),
+        &state,
+        NativeStart::New,
+        PathBuf::from(CWD),
+        &mut command_rx,
+        &startup,
+        Arc::clone(&runtime),
+        &downgrade,
+    );
+    let peer = async {
+        let (reader, mut writer) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(reader).lines();
+        let initialize = read_goal_request(&mut lines).await;
+        assert_eq!(initialize["method"], "initialize");
+        assert_eq!(initialize["params"]["protocolVersion"], 2);
+        reply_goal_request(&mut writer, &initialize, json!({
+            "protocolVersion":2,"info":{"name":"goal-fixture","version":"1"},"capabilities":{"session":{}}
+        })).await;
+        let new = read_goal_request(&mut lines).await;
+        assert_eq!(new["method"], "session/new");
+        reply_goal_request(&mut writer, &new, json!({"sessionId":NATIVE})).await;
+        phase
+            .wait_for(|phase| *phase == StartupPhase::Ready)
+            .await
+            .unwrap();
+
+        let goal = DelegationGoal {
+            objective: "Finish the initial brief".into(),
+            token_budget: Some(1000),
+        };
+        let brief = "x".repeat(64 * 1024);
+        let turn = "goal-ledger-turn";
+        let cmid = format!("initial:{SESSION}");
+        command_tx
+            .send(AgentCommand::TurnPrompt {
+                turn_id: turn.into(),
+                command_id: "goal-creation-command".into(),
+                acknowledged_uncertain_sequence: None,
+                blocks: vec![goal.initial_block(brief.clone())],
+                cmid: Some(cmid.clone()),
+            })
+            .unwrap();
+        let prompt = read_goal_request(&mut lines).await;
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["_meta"]["cowboyGoal"], json!(goal));
+        assert_eq!(
+            prompt["params"]["prompt"],
+            json!([{"type":"text","text":brief}])
+        );
+        assert!(prompt["params"]["idempotencyKey"].is_string());
+        assert_eq!(&*sink.opened_turns.lock(), &[turn.to_owned()]);
+
+        send_json(&mut writer, v2_goal_running()).await;
+        reply_goal_request(
+            &mut writer,
+            &prompt,
+            json!({"messageId":"inserted-creation"}),
+        )
+        .await;
+        for update in [
+            goal_wire(goal_snapshot("active")),
+            goal_wire(goal_boundary("native-1", "started")),
+            v2_goal_update(json!({"sessionUpdate":"usage_update","used":10,"size":10000})),
+            v2_goal_message("answer-1", "Still implementing"),
+            goal_wire(goal_boundary("native-1", "completed")),
+            v2_goal_idle("end_turn", 10),
+        ] {
+            send_json(&mut writer, update).await;
+        }
+        while runtime.has_open_run() {
+            tokio::task::yield_now().await;
+        }
+        // StateUpdate::Idle settled the native run, not the Cowboy creation
+        // command. The goal may be idle between turns but still owns tools.
+        assert!(runtime.has_pending());
+        assert!(state.current_prompt().is_some());
+        assert!(sink.ended_turns.lock().is_empty());
+        assert!(sink.prompt_completions.lock().is_empty());
+        assert_eq!(observed_background_tasks(&sink), 1);
+        assert_eq!(observed_status(&sink), Status::Busy);
+        assert!(!state.activity.lock().native_busy);
+
+        send_json(&mut writer, goal_wire(goal_boundary("native-2", "started"))).await;
+        send_json(&mut writer, v2_goal_running()).await;
+        while !state.activity.lock().native_busy {
+            tokio::task::yield_now().await;
+        }
+        assert!(runtime.has_pending());
+        assert_eq!(observed_status(&sink), Status::Busy);
+        assert!(sink.ended_turns.lock().is_empty());
+
+        if cancelled {
+            command_tx.send(AgentCommand::Cancel).unwrap();
+        } else {
+            for update in [
+                v2_goal_message("answer-2", "Finished.\nSTA"),
+                v2_goal_message("answer-2", "TUS: done"),
+                goal_wire(goal_boundary("native-2", "completed")),
+                v2_goal_idle("end_turn", 20),
+            ] {
+                send_json(&mut writer, update).await;
+            }
+        }
+        let mut cancel_seen = false;
+        let clear = loop {
+            let request = read_goal_request(&mut lines).await;
+            if cancelled && request["method"] == "session/cancel" {
+                cancel_seen = true;
+                continue;
+            }
+            assert_eq!(request["method"], "_session/goal");
+            break request;
+        };
+        assert_eq!(
+            clear["params"],
+            json!({"sessionId":NATIVE,"action":"clear"})
+        );
+        assert_eq!(cancel_seen, cancelled);
+        assert!(sink.ended_turns.lock().is_empty());
+        send_json(&mut writer, goal_wire(goal_snapshot("cleared"))).await;
+        if cancelled {
+            send_json(
+                &mut writer,
+                goal_wire(goal_boundary("native-2", "completed")),
+            )
+            .await;
+            send_json(&mut writer, v2_goal_idle("cancelled", 20)).await;
+        }
+        reply_goal_request(&mut writer, &clear, json!({})).await;
+        while runtime.has_pending() || runtime.has_open_run() || state.current_prompt().is_some() {
+            tokio::task::yield_now().await;
+        }
+        let stop = if cancelled { "Cancelled" } else { "EndTurn" };
+        assert_eq!(
+            &*sink.prompt_completions.lock(),
+            &[(Some(cmid), stop.into())]
+        );
+        assert_eq!(
+            &*sink.ended_turns.lock(),
+            &[(Some(turn.into()), stop.into())]
+        );
+        assert_eq!(&*sink.opened_turns.lock(), &[turn.to_owned()]);
+        assert_eq!(observed_background_tasks(&sink), 0);
+        assert_eq!(observed_status(&sink), Status::Running);
+        assert!(!state.activity.lock().native_goal_active);
+        assert!(!state.activity.lock().native_busy);
+        let meta = sink.hub.session_info(SESSION).unwrap().meta;
+        let usage = meta.usage.unwrap();
+        assert_eq!(usage.raw["_cowboy"]["modelUsage"][0]["totalTokens"], 30);
+        assert_eq!(usage.raw["_cowboy"]["modelUsage"][0]["turns"], 2);
+        let events = sink.hub.snapshot(SESSION).unwrap().0;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.event, Event::TurnEnd { .. }))
+                .count(),
+            1
+        );
+        drop(command_tx);
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client, peer) })
+            .await
+            .expect("ACP v2 goal lifecycle completed");
+    result.unwrap();
+    assert!(!downgrade.load(Ordering::Acquire));
 }

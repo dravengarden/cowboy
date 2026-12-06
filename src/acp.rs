@@ -3312,6 +3312,9 @@ async fn agent_main(
                 .and_then(|err| err.downcast_ref::<Error>())
                 .is_some_and(v2_protocol::local_transport_loss))
     {
+        if let Some(runtime) = &v2_session {
+            runtime.remember_goal_activity(&exit_state);
+        }
         Err(anyhow::Error::new(v2_protocol::ResumeOpenRun))
     } else {
         result
@@ -3606,6 +3609,14 @@ fn visible_config_options(
 }
 
 fn handle_session_notification(state: &ClientState, notif: &SessionNotification) {
+    handle_session_notification_with_foreground(state, notif, None);
+}
+
+fn handle_session_notification_with_foreground(
+    state: &ClientState,
+    notif: &SessionNotification,
+    v2_foreground: Option<bool>,
+) {
     // During a `session/load` resume the agent replays prior turns; drop them
     // — cowboy already has this history persisted (see field docs).
     if state.suppress_updates.load(Ordering::SeqCst) {
@@ -3676,7 +3687,7 @@ fn handle_session_notification(state: &ClientState, notif: &SessionNotification)
             return;
         }
     };
-    if background_tasks::observe_codex_activity(state, notif, &mut update) {
+    if background_tasks::observe_codex_activity(state, notif, &mut update, v2_foreground) {
         return;
     }
     if synthetic_empty_stream && is_empty_stream_message_update(&update) {
@@ -4069,28 +4080,8 @@ async fn run_session(
             .set_config_options(&session_id, visible_config_options(state, v)),
         Err(e) => tracing::warn!(error = %e, "serializing startup config options"),
     }
-    if let Some(runtime) = &v2_session
-        && let Some(run_id) = runtime.restore_prompt(state)
-    {
-        let state = Arc::clone(state);
-        let runtime = Arc::clone(runtime);
-        let connection = cx.clone();
-        let acp = acp_id.clone();
-        let mut cancellation = state.prompt_cancellation.subscribe();
-        let generation = *cancellation.borrow_and_update();
-        cx.spawn(async move {
-            let result = await_prompt_with_idle_watchdog(
-                runtime.wait_for_idle(&run_id),
-                &connection,
-                &acp,
-                &state,
-                &mut cancellation,
-                generation,
-            )
-            .await;
-            runtime.settle(&state, result);
-            Ok(())
-        })?;
+    if let Some(runtime) = &v2_session {
+        runtime.restore_prompt(state, &cx, &acp_id)?;
     } else {
         state.set_status(Status::Running, None);
     }
@@ -4368,7 +4359,7 @@ async fn run_session(
                         prompt_finish::fail_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref(), detail, cancelled);
                         return Ok(());
                     }
-                    let delegation_goal = background_tasks::take_delegation_goal(&state, &mut raw_blocks, peek_cmid.as_deref(), v2_session.is_none());
+                    let delegation_goal = background_tasks::take_delegation_goal(&state, &mut raw_blocks, peek_cmid.as_deref());
                     let blocks = match &state.memory {
                         Some(memory) if !managed_meta.as_ref().is_ok_and(Option::is_some) => {
                             tokio::select! {
@@ -4439,9 +4430,11 @@ async fn run_session(
                         );
                         let run_id = prompt_turn_id.clone().unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
                         let command_id = prompt_command_id.unwrap_or_else(|| run_id.clone());
+                        let request = background_tasks::goal_prompt_meta(request, delegation_goal.as_ref());
                         let sent = runtime.send_prompt(&cx, request, v2_protocol::PendingPrompt {
                             run_id, command_id, turn_id: prompt_turn_id, cmid,
                             prompt: Arc::clone(&prompt), completion,
+                            delegated_goal: delegation_goal.is_some(), first_idle: None, cancelled: false,
                         });
                         drop(steering_gate);
                         let result = match sent {
@@ -4456,7 +4449,7 @@ async fn run_session(
                             }
                             Err(error) => PromptWait { response: Err(error), cancelled: false, recycled: false, backoff: None },
                         };
-                        runtime.settle(&state, result);
+                        runtime.finish_prompt(&state, &cx, &acp, result, &mut cancellation, cancellation_generation).await;
                         return Ok(());
                     }
                     let response = loop {

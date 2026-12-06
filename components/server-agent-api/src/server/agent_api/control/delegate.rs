@@ -13,6 +13,14 @@ EVIDENCE: <commit hashes, commands run and their result>
 Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange.
 Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
 
+pub(super) const EXECUTOR_CONTRACT_V3_GOAL: &str = "Complete this delegated task autonomously across as many turns as needed: implement, test, run the verification, integrate the latest default branch and re-run the verification, then commit on this session's branch with a clear message and report once.
+End the task with these lines in the terminal report only (do not emit a terminal STATUS on intermediate turns):
+STATUS: done | done_with_concerns | blocked | needs_context
+QUESTION: <only for needs_context/blocked: one concrete decision, with options>
+EVIDENCE: <commit hashes, commands run and their result>
+Stop with needs_context only for the cases the brief lists. Decide everything else yourself. You talk only to the planner: never ask the human, and never start a login, authorization or approval flow (including ask:true); if one is needed, stop with needs_context naming what the planner must arrange.
+Finish within your turn: wait for any background command you started in this turn instead of ending the turn. Do not start reviews (review.start / calls.start): the task is complete as specified.";
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Delegate {
@@ -174,8 +182,13 @@ impl Delegate {
             request.owns.join(", ")
         };
         let goal = request.goal(provider, task, &paths)?;
+        let contract = if goal.is_some() {
+            EXECUTOR_CONTRACT_V3_GOAL
+        } else {
+            EXECUTOR_CONTRACT_V3
+        };
         let mut prompt = format!(
-            "{EXECUTOR_CONTRACT_V3}\n\n[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
+            "{contract}\n\n[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
             parent.id,
             json!(parent.title)
         );
@@ -683,7 +696,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "{EXECUTOR_CONTRACT_V3}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
+                "{EXECUTOR_CONTRACT_V3_GOAL}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nThe brief."
             )
         );
         input["base"] = json!({"branch":"main"});
@@ -692,7 +705,7 @@ mod tests {
         assert_eq!(
             prompt,
             format!(
-                "{EXECUTOR_CONTRACT_V3}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
+                "{EXECUTOR_CONTRACT_V3_GOAL}\n\n[Cowboy delegation] task t3 from planner (\"Plan\"); owned paths: src/core.rs\n\nFirst, before anything else: git fetch origin main && git merge --no-edit FETCH_HEAD\nIf this step fails, report STATUS: blocked without resolving unrelated code.\n\nThe brief."
             )
         );
         input["task_id"] = json!("a/b");
@@ -704,6 +717,34 @@ mod tests {
         assert_eq!(
             Delegate::prepare(&hub, &actor, &parent, input),
             Err("invalid_preset")
+        );
+    }
+
+    #[test]
+    fn delegate_selects_goal_or_one_turn_contract() {
+        let hub = crate::core::Hub::new();
+        let parent =
+            web::capability_exposure::test_support::register(&hub, "planner", "codex", false);
+        let actor = crate::session_folders::FolderActor::local();
+        for (preset, goal_mode, contract) in [
+            ("codex/sol-max", None, EXECUTOR_CONTRACT_V3_GOAL),
+            ("codex/sol-max", Some(true), EXECUTOR_CONTRACT_V3_GOAL),
+            ("codex/sol-max", Some(false), EXECUTOR_CONTRACT_V3),
+            ("claude-code/opus-high", None, EXECUTOR_CONTRACT_V3),
+            ("claude-code/opus-high", Some(false), EXECUTOR_CONTRACT_V3),
+        ] {
+            let (create, setting) = Delegate::prepare(&hub, &actor, &parent, json!({
+                "preset":preset,"title":"Executor","task_id":"t","brief":"Work.","goal_mode":goal_mode,
+            })).unwrap();
+            let prompt = create["body"]["initial_prompt"].as_str().unwrap();
+            assert!(prompt.starts_with(contract));
+            assert_eq!(setting["goal_mode"], contract == EXECUTOR_CONTRACT_V3_GOAL);
+        }
+        // Both versions retain exactly the same terminal report and stopping rules.
+        let footer = |contract: &'static str| contract.split_once("STATUS: done").unwrap().1;
+        assert_eq!(
+            footer(EXECUTOR_CONTRACT_V3_GOAL),
+            footer(EXECUTOR_CONTRACT_V3)
         );
     }
 
