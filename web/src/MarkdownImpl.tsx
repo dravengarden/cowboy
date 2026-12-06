@@ -674,6 +674,7 @@ const MarkdownImpl = memo(function MarkdownImpl({
     <>
       <Box
         ref={rootRef}
+        data-md-root=""
         sx={fitTables
           ? (t) => ({ ...(fitTables && markdownTableFitSx), ...(invert ? MARKDOWN_INVERT_SX : MARKDOWN_SURFACE_SX(t)) })
           : (invert ? MARKDOWN_INVERT_SX : MARKDOWN_SURFACE_SX)}

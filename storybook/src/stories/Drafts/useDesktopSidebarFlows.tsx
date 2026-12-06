@@ -7,7 +7,7 @@ import {
   LanguageOutlined,
   StorageOutlined,
 } from "@mui/icons-material";
-import { Keycap, ModalLayer, Overlay, StatusDot, Text, UI_RADIUS, uiSize, useUiTokens } from "@cowboy/web/ui";
+import { Action, Keycap, ModalLayer, Overlay, StatusDot, Text, UI_RADIUS, uiSize, useUiTokens } from "@cowboy/web/ui";
 import {
   SIDEBAR_ACCOUNTS,
   SIDEBAR_DEMO_NOW,
@@ -1050,14 +1050,9 @@ function PurgeConfirm({
       onClose={onCancel}
       shortcuts={[]}
       footer={
-        <Box sx={{ display: "flex", gap: uiSize(8) }}>
-          <ButtonBase onClick={onConfirm} sx={{ display: "inline-flex", gap: uiSize(6), alignItems: "center", height: uiSize(28), px: uiSize(10), borderRadius: `${String(UI_RADIUS.control)}px`, bgcolor: tokens.tones.error.solid, color: tokens.tones.error.solidText }}>
-            <Text role="caption" weight={660} sx={{ color: "inherit" }}>
-              Delete
-            </Text>
-            <Keycap keys="⌘↵" size="xs" surface="onSolid" />
-          </ButtonBase>
-        </Box>
+        <Action variant="danger" shortcut="⌘↵" onClick={onConfirm}>
+          Delete
+        </Action>
       }
     >
       <Box sx={{ display: "flex", gap: uiSize(8), alignItems: "flex-start" }}>

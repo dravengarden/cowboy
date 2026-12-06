@@ -84,7 +84,9 @@ import {
 const DESIGN_ROOT_PX = 10.4;
 /** Below this pane width (design px) the Files column folds into the header switcher. */
 const FOLD_BELOW_PX = 720;
-const FILES_COLUMN_PX = 264;
+/** Files column: 24 % of the pane, never under 220 nor over 360 design px (space first). */
+const FILES_COLUMN_MIN_PX = 220;
+const FILES_COLUMN_MAX_PX = 360;
 const LARGE_DIRECTORY = 200;
 /** Vim `timeoutlen` for a lone `[` / `]` (the image filmstrip). */
 const BRACKET_TIMEOUT_MS = 450;
@@ -1218,7 +1220,7 @@ export function DesktopArtifactBrowser({
             regionId="artifact-files"
             onFocusCapture={() => setRegion("files")}
             sx={{
-              width: uiSize(FILES_COLUMN_PX),
+              width: `clamp(${uiSize(FILES_COLUMN_MIN_PX)}, 24%, ${uiSize(FILES_COLUMN_MAX_PX)})`,
               flexShrink: 0,
               display: "flex",
               flexDirection: "column",

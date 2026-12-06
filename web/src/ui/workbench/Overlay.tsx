@@ -212,8 +212,12 @@ export function Overlay({
       : `${String(UI_RADIUS.sheet)}px ${String(UI_RADIUS.sheet)}px 0 0`
     : `${String(UI_RADIUS.panel)}px`;
 
-  const shortcutItems: readonly OverlayShortcutHint[] =
-    shortcuts ?? (onClose && !isMobile ? [{ keys: "Esc", label: "Close" }] : []);
+  // One live binding per key (L74): with a header × (CloseAction, Esc), the
+  // footer never repeats Esc; footer buttons carry their own keycaps, so hints
+  // are only for keys no control shows (e.g. "again to confirm").
+  const shortcutItems: readonly OverlayShortcutHint[] = (shortcuts ?? []).filter(
+    (hint) => !(onClose && /^esc$/i.test(hint.keys.trim())),
+  );
 
   return (
     <Box

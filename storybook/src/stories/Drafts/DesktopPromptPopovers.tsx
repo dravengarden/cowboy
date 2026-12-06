@@ -429,16 +429,10 @@ export function PromptInterruptConfirm({
       subtitle={subtitle}
       onClose={onCancel}
       shortcuts={[
-        { keys: "⌘↵", label: confirmLabel },
         ...(repeat && repeat.keys !== "␣TL" ? [{ keys: repeat.keys, label: "Again to confirm" }] : []),
-        ...(alternative ? [{ keys: "⇧↵", label: alternative.label }] : []),
-        { keys: "Esc", label: "Cancel" },
       ]}
       footer={
         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
-          <Action variant="secondary" shortcut="Esc" onClick={onCancel}>
-            Cancel
-          </Action>
           {alternative ? (
             <Action variant="secondary" shortcut="⇧↵" onClick={alternative.run}>
               {alternative.label}

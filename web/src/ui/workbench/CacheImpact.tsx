@@ -124,9 +124,6 @@ export function CacheImpactConfirm({
       subtitle={sessionLabel}
       onClose={onCancel}
       shortcuts={[
-        { keys: "⌘↵", label: "Apply" },
-        ...(onFork ? [{ keys: "⇧↵", label: "Fork instead" }] : []),
-        { keys: "Esc", label: "Cancel" },
       ]}
       footer={
         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>

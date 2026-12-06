@@ -17,6 +17,21 @@
       "devices": ["desktop-1512"],
     },
     {
+      "title": "Drafts/Desktop Artifact Browser",
+      "question": "Plan · Lasso as a directory: files column + type viewers (md, item.ts, images, JSON, log, patch). Right model?",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Drafts/Desktop Attention Banner",
+      "question": "Requests from other sessions: banner, Peek to answer in place, ␣AG jump and auto-return. Does it feel right?",
+      "devices": ["desktop-1512"],
+    },
+    {
+      "title": "Drafts/Desktop Theme Picker",
+      "question": "␣UT theme picker with live preview — good?",
+      "devices": ["desktop-1512"],
+    },
+    {
       "title": "Foundations/Leader Spotlight",
       "question": "When a shortcut is reachable, should its whole control light up like this (rest / armed / narrowed / answer / hit)?",
       "devices": ["desktop-1512"],

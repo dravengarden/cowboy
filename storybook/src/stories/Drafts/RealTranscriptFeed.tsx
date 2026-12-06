@@ -208,12 +208,15 @@ export function RealTranscriptFeed({
         boxSizing: "border-box",
         ...(desktop
           ? {
-              // Q4: transcript body reads at UI_TYPE.lg with the fixed 1.6
-              // reading line height (L49), in the app's UI face — never the
-              // mono stack a native control or inherited theme might pick.
+              // Q4/L66: transcript prose (Markdown bodies and user bubbles)
+              // reads at UI_TYPE.lg / 1.6 (L49) in the user's Reading font
+              // (Settings → Reading font); everything else in the transcript —
+              // tool rows, chips, widgets, buttons — stays in the UI face.
               fontSize: UI_TYPE.lg,
               lineHeight: 1.6,
               fontFamily: UI_FONT_FAMILY.ui,
+              "& [data-md-root], & [data-user-bubble]": { fontFamily: UI_FONT_FAMILY.reading },
+              "& [data-md-root] button, & [data-user-bubble] button": { fontFamily: UI_FONT_FAMILY.ui },
               // Production rows emit off-scale sizes (8.3/8.7/7.2px, em-relative
               // code); snap them to the nearest UI_TYPE step (FOCUS.md "One sizing unit").
               "& .MuiTypography-caption": { fontSize: UI_TYPE.sm },

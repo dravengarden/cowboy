@@ -283,7 +283,7 @@ export function MessageBubble({
     );
   }
   return (
-    <Paper elevation={0} sx={USER_BUBBLE_SX}>
+    <Paper elevation={0} data-user-bubble="" sx={USER_BUBBLE_SX}>
       <CollapsibleUserBody
         containsImage={chunks.some((chunk) => chunk.type === "image")}
       >

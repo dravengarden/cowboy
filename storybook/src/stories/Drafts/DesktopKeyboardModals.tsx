@@ -64,19 +64,11 @@ export function DesktopConfirmModal({
       title="Move session to Trash?"
       subtitle="Atomic retention for 30 days — recoverable even if the provider plugin is uninstalled."
       onClose={onCancel}
-      shortcuts={[
-        { keys: "Y / ↵", label: "Confirm" },
-        { keys: "N / Esc", label: "Cancel" },
-      ]}
+      shortcuts={[{ keys: "X", label: "Again to confirm" }]}
       footer={
-        <>
-          <Action variant="secondary" shortcut="N" onClick={onCancel}>
-            Cancel
-          </Action>
-          <Action variant="danger" shortcut="Y" onClick={onConfirm}>
-            Move to Trash
-          </Action>
-        </>
+        <Action variant="danger" shortcut="⌘↵" onClick={onConfirm}>
+          Move to Trash
+        </Action>
       }
     >
       <Surface variant="subtle" radius="control">

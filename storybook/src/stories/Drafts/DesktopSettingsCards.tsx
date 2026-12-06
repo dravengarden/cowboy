@@ -393,15 +393,10 @@ export function SettingsConfirm({
       subtitle={facts.subject}
       onClose={onCancel}
       shortcuts={[
-        { keys: "⌘↵", label: facts.confirmLabel },
         { keys: triggerKey, label: "Again confirms" },
-        { keys: "Esc", label: "Cancel" },
       ]}
       footer={
         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
-          <Action variant="secondary" shortcut="Esc" onClick={onCancel}>
-            Cancel
-          </Action>
           <Action variant="danger" shortcut="⌘↵" onClick={onConfirm}>
             {facts.confirmLabel}
           </Action>
