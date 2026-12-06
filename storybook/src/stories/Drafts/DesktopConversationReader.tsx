@@ -27,7 +27,7 @@ import {
   DescriptionOutlined,
   HistoryOutlined,
   ImageOutlined,
-  PauseOutlined,
+  PushPinOutlined,
   VerticalAlignBottomRounded,
   ZoomInOutlined,
   ZoomOutOutlined,
@@ -695,15 +695,16 @@ function FollowBar({
               </>
             ) : (
               <>
-                <PauseOutlined sx={{ fontSize: uiSize(12) }} />
-                {newCount ? `Paused · ${String(newCount)} new` : "Paused"}
+                {/* Holding the view, not pausing the agent: a pin, never ⏸ (read as "interrupt"). */}
+                <PushPinOutlined sx={{ fontSize: uiSize(12) }} />
+                {newCount ? `Held · ${String(newCount)} new` : "Held"}
               </>
             )}
           </Box>
           {following ? (
             <ChromeAction
-              label="Pause following"
-              icon={<PauseOutlined fontSize="inherit" />}
+              label="Stay here — stop following the latest output (the agent keeps running)"
+              icon={<PushPinOutlined fontSize="inherit" />}
               shortcut="F"
               inScope={owns}
               onClick={onPause}

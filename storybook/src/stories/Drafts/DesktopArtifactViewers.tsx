@@ -18,7 +18,7 @@ import {
   FitScreenOutlined,
   InsertDriveFileOutlined,
   OpenInNewOutlined,
-  PauseOutlined,
+  PushPinOutlined,
   SearchOutlined,
   VerticalAlignBottomRounded,
   VerticalSplitOutlined,
@@ -1422,8 +1422,8 @@ export function LogViewer({
         actions={
           following ? (
             <ChromeAction
-              label="Pause following"
-              icon={<PauseOutlined fontSize="inherit" />}
+              label="Stay here — stop following the tail"
+              icon={<PushPinOutlined fontSize="inherit" />}
               shortcut="F"
               inScope={focused}
               onClick={() => setFollowing(false)}
@@ -1539,8 +1539,8 @@ export function LogViewer({
             </>
           ) : (
             <>
-              <PauseOutlined sx={{ fontSize: uiSize(12) }} />
-              {newCount ? `Paused · ${String(newCount)} new` : "Paused"}
+              <PushPinOutlined sx={{ fontSize: uiSize(12) }} />
+              {newCount ? `Held · ${String(newCount)} new` : "Held"}
             </>
           )}
         </Box>
