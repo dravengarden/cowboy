@@ -22,7 +22,9 @@ import { ExpandMore, OpenInNew, Refresh, Tune } from "@mui/icons-material";
 import { NetworkButton, NetworkIconButton } from "./NetworkActionFeedback";
 import { PluginSlot } from "./pluginHost";
 import { ProviderUsageCredits } from "./ProviderUsageCredits";
-import { exactUsageTime, usageFreshness } from "./usageFreshness";
+import { exactUsageTime } from "./usageFreshness";
+import { receivedUsageFreshness } from "./usage/usageRecovery";
+import { isTransientFailure } from "./networkRecovery";
 import {
   fullDateTime,
   type JsonRecord,
@@ -86,7 +88,7 @@ function LimitRow({ limit }: { limit: UsageLimit }): React.JSX.Element {
   return <QuotaMeter label={limit.label} remaining={limit.remaining} resetsLabel={resetText(limit.resetsAt)} />;
 }
 
-function ProviderUsageCard({ account, usage, schedule, now, onUsageChanged, onRefresh, refreshing = false, children, action }: {
+function ProviderUsageCard({ account, usage, schedule, now, onUsageChanged, onRefresh, refreshing = false, historical = false, children, action }: {
   account: UsageAccountCard;
   children?: React.ReactNode;
   /** Account-level controls shown on the card itself (the browser entry). */
@@ -98,6 +100,7 @@ function ProviderUsageCard({ account, usage, schedule, now, onUsageChanged, onRe
   onRefresh?: (() => Promise<void>) | undefined;
   /** The Controller is collecting this account now. */
   refreshing?: boolean;
+  historical?: boolean;
 }): React.JSX.Element {
   return (
     <ProviderUsageCardBody
@@ -108,13 +111,14 @@ function ProviderUsageCard({ account, usage, schedule, now, onUsageChanged, onRe
       onUsageChanged={onUsageChanged}
       onRefresh={onRefresh}
       refreshing={refreshing}
+      historical={historical}
       children={children}
       action={action}
     />
   );
 }
 
-function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSchedule, now, onUsageChanged, onRefresh, refreshing, children, action }: {
+function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSchedule, now, onUsageChanged, onRefresh, refreshing, historical, children, action }: {
   account: UsageAccountCard;
   children?: React.ReactNode;
   action?: React.ReactNode;
@@ -123,7 +127,7 @@ function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSche
   now: number;
   onUsageChanged: () => Promise<void>;
   onRefresh?: (() => Promise<void>) | undefined;
-  refreshing: boolean;
+  refreshing: boolean; historical: boolean;
 }): React.JSX.Element {
   const [detailsOpen, setDetailsOpen] = useState(false);
   // Only the short request is local; collection progress is the Controller's
@@ -138,7 +142,7 @@ function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSche
     const timer = window.setTimeout(() => setCooldownNotice(null), 3_000);
     return (): void => window.clearTimeout(timer);
   }, [cooldownNotice]);
-  const freshness = usageFreshness(usage, now, refreshBusy);
+  const freshness = receivedUsageFreshness(usage, now, refreshBusy, historical);
   const limits = useMemo(() => usageLimits(usage), [usage]);
   const usageContext = useMemo(
     () => {
@@ -181,12 +185,12 @@ function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSche
   const reset = useUsageResetFlow(resetTarget, nearestCreditId, onUsageChanged);
   const summary = record(usage.activity?.summary);
   const title = identity.title;
-  const stale = usage.refresh?.stale === true;
+  const stale = historical || usage.refresh?.stale === true;
   // The plan never yields to a cache marker; freshness lives on the identity line.
   const statusLabel = identity.statusLabel ?? (plan
     ? plan.toUpperCase()
     : usage.status === "available"
-    ? usageAvailableStatus(usage.provider) ?? "LIVE"
+    ? historical ? "CACHED" : usageAvailableStatus(usage.provider) ?? "LIVE"
     : usage.status === "session-only"
     ? "SESSION"
     : refreshBusy ? "REFRESHING" : "NOT REPORTED");
@@ -530,12 +534,13 @@ function ProviderUsageCardBody({ account: identity, usage, schedule: serviceSche
   );
 }
 
-export function UsageInfoSection({ order, layoutAction, accounts }: {
+export function UsageInfoSection({ order, layoutAction, accounts, usage }: {
   order: string[]; layoutAction: React.ReactNode; accounts: ReturnType<typeof useSubscriptionAccounts>;
+  usage: ReturnType<typeof useUsageInfoController>;
 }): React.JSX.Element {
   // Usage and its refresh progress belong to the Controller and are pushed to
   // every client, so closing and reopening this sheet keeps showing a refresh.
-  const { snapshot, sessions, native, refreshing, execution, error, clock, load, nextRefreshMinutes } = useUsageInfoController(accounts);
+  const { snapshot, sessions, native, observedAccounts, refreshing, execution, clock, load, schedule, refreshIssue, dismissRefreshIssue } = usage;
   return (
     <Stack spacing={1.25}>
       <Stack direction="row" alignItems="center" justifyContent="space-between">
@@ -545,14 +550,11 @@ export function UsageInfoSection({ order, layoutAction, accounts }: {
           </Typography>
           <Typography
             variant="caption"
-            color={error ? "error.main" : "text.secondary"}
+            color={usage.snapshotIssue || accounts.issue || native.issue ? "warning.main" : "text.secondary"}
             sx={{ display: "block" }}
           >
             {/* Each card dates its own numbers; this line only schedules. */}
-            {[
-              error ? "Refresh failed" : null,
-              nextRefreshMinutes !== null ? `Next refresh in ${String(nextRefreshMinutes)}m` : null,
-            ].filter(Boolean).join(" · ")}
+            {schedule}
           </Typography>
         </Box>
         <Stack direction="row" sx={{ flexShrink: 0 }}>
@@ -567,12 +569,13 @@ export function UsageInfoSection({ order, layoutAction, accounts }: {
           </NetworkIconButton>
         </Stack>
       </Stack>
-      {accounts.error && <Alert severity="warning" action={<Button onClick={() => void accounts.refresh()}>Retry</Button>}>
-        {accounts.error} {accounts.data ? "Showing the last account list." : "Additional accounts could not be listed."}
-      </Alert>}
-      {native.error && <Alert severity="warning" action={<Button onClick={() => void native.load()}>Retry</Button>}>{native.error}</Alert>}
+      {refreshIssue && !isTransientFailure(refreshIssue) && (
+        <Alert severity="warning" action={<Button onClick={dismissRefreshIssue}>Dismiss</Button>}>
+          {refreshIssue.message} {refreshIssue.kind === "outcome_unknown" && "Check the reported usage before requesting another refresh."}
+        </Alert>
+      )}
       <Box sx={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 360px), 1fr))", gap: 1.25, alignItems: "start" }}>
-      {orderUsageAccounts(registeredUsageAccounts(snapshot, accounts.data, sessions, native.accounts), order).map((account) => (
+      {orderUsageAccounts(registeredUsageAccounts(snapshot, accounts.data, sessions, observedAccounts), order).map((account) => (
         <ProviderUsageCard
           key={account.id}
           account={account}
@@ -581,6 +584,7 @@ export function UsageInfoSection({ order, layoutAction, accounts }: {
           onUsageChanged={() => load(false)}
           onRefresh={account.native?.available ? () => native.refresh(account.id) : undefined}
           refreshing={account.native?.refreshing ?? false}
+          historical={!!native.issue && !!account.native?.usage}
           action={<AccountBrowserEntry snapshot={accounts.data} account={account.id} label={account.title} pageLink={usageCardBrowserManageLink(account)} />}
         >
           {account.native?.machine_id && <InfoRow k="Usage query Machine" v={execution?.machines.find((machine) => machine.id === account.native!.machine_id)?.name ?? account.native.machine_id} />}
@@ -588,7 +592,7 @@ export function UsageInfoSection({ order, layoutAction, accounts }: {
         </ProviderUsageCard>
       ))}
       </Box>
-      {!snapshot && !error && (
+      {!snapshot && !usage.snapshotIssue && (
         <Typography variant="body2" color="text.secondary">
           Loading usage…
         </Typography>
@@ -606,20 +610,27 @@ export function InfoContent({
   desktop?: boolean;
   aside?: React.ReactNode;
 } = {}): React.JSX.Element {
-  const { layout, accounts, editing, setEditing, values, choices } = useInfoContentController();
+  const { layout, accounts, usage, issues, retryReads, editing, setEditing, values, choices } = useInfoContentController();
   return (
     <Stack spacing={1.5} sx={{ containerType: "inline-size" }}>
       {editing && <Stack direction="row" alignItems="center" justifyContent="space-between">
         <Typography variant="caption" color="text.secondary" role="status">{layout.saving ? "Saving layout…" : "Customize layout"}</Typography>
         <Button disabled={!layout.data || layout.saving || !!layout.pending} onClick={() => setEditing(false)}>Done</Button>
       </Stack>}
-      {layout.error && <Alert severity="warning" action={<Stack direction="row"><Button color="inherit" disabled={layout.saving} onClick={() => { void layout.retry(); }}>Retry</Button>{layout.pending && <Button color="inherit" disabled={layout.saving} onClick={layout.discard}>Discard</Button>}</Stack>}>{layout.error}</Alert>}
+      {layout.writeError && <Alert severity="warning" action={<Stack direction="row"><Button color="inherit" disabled={layout.saving} onClick={() => { void layout.retry(); }}>Retry</Button>{layout.pending && <Button color="inherit" disabled={layout.saving} onClick={layout.discard}>Discard</Button>}</Stack>}>{layout.writeError}</Alert>}
+      {issues.map(({ key, failure, sources }) => (
+        <Alert key={key} severity="warning" action={<Button onClick={() => void retryReads()}>Retry</Button>}>
+          {failure.message}
+          {sources.includes("refresh") && sources.length > 1 && " The refresh request was not sent."}
+          {isTransientFailure(failure) && (usage.snapshot || accounts.data || usage.native.accounts.length > 0 || layout.data) && " Showing the last available data."}
+        </Alert>
+      ))}
       {editing && choices
         ? <AboutLayoutEditor desktop={desktop} choices={choices} values={{ ...values, ...layout.pending?.changes }} disabled={layout.saving || !!layout.pending} onChange={(changes) => { void layout.save(changes); }} />
         : (
     <Stack spacing={2} sx={{ minWidth: 0 }}>
       <Box>
-        <UsageInfoSection accounts={accounts} order={values.usage_order} layoutAction={
+        <UsageInfoSection accounts={accounts} usage={usage} order={values.usage_order} layoutAction={
           <Tooltip title="Customize layout">
             <span><IconButton aria-label="Customize layout" disabled={!layout.data || layout.saving || !!layout.pending} onClick={() => setEditing(true)} sx={{ width: 44, height: 44 }}><Tune fontSize="small" /></IconButton></span>
           </Tooltip>

@@ -41,6 +41,8 @@ fn new_intent(
     machine_id: &str,
     workspace: &crate::machine_protocol::MachineWorkspace,
     account: &crate::provider_account::ProviderAccountId,
+    base_session_id: Option<String>,
+    include_uncommitted: Option<bool>,
 ) -> Result<ExecutionBinding, String> {
     let pending = ColocatedPendingV1 {
         schema: 1,
@@ -51,11 +53,47 @@ fn new_intent(
         workspace_id: workspace.id.clone(),
         source_path: workspace.canonical_path.clone(),
         account_id: account.clone(),
+        base_session_id,
+        include_uncommitted,
     };
     pending.validate()?;
     Ok(ExecutionBinding::from_record(
         serde_json::to_value(pending).map_err(|error| error.to_string())?,
     ))
+}
+
+/// Read the saved workspace-copy plan used by continuation and linked-fork
+/// creation. Recheck the negotiated protocol even if selection already
+/// checked it: the Machine may have reconnected since the plan was saved.
+pub(super) fn registration_intent(
+    state: &AppState,
+    session_id: &str,
+    machine_id: &str,
+    workspace: &crate::machine_protocol::MachineWorkspace,
+    account: &crate::provider_account::ProviderAccountId,
+) -> Result<ExecutionBinding, String> {
+    let base_session_id = crate::session_context::workspace_base(&state.hub, session_id);
+    if base_session_id.is_some()
+        && !state.machine_control.machine_supports(
+            machine_id,
+            crate::machine_protocol::COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION,
+        )
+    {
+        return Err(format!(
+            "Machine {machine_id} must be updated before it can prepare a forked colocated workspace"
+        ));
+    }
+    let include_uncommitted = base_session_id.as_ref().and_then(|_| {
+        crate::session_context::workspace_include_uncommitted(&state.hub, session_id)
+    });
+    new_intent(
+        session_id,
+        machine_id,
+        workspace,
+        account,
+        base_session_id,
+        include_uncommitted,
+    )
 }
 
 /// Register the stable source path as a durable intent only after the owning
@@ -71,7 +109,7 @@ pub(super) async fn registration(
     principal: &crate::product_auth::ProductPrincipal,
 ) -> Result<crate::core::SessionRegistration, String> {
     let binding = if direct_native(&req.provider, &req.machine_id, &req.machine_id) {
-        if req.system || crate::session_context::workspace_base(&state.hub, session_id).is_some() {
+        if req.system {
             return Err("colocated_preparation_requires_fresh_interactive_workspace".into());
         }
         if !supports_generation(
@@ -99,7 +137,8 @@ pub(super) async fn registration(
             .and_then(serde_json::Value::as_str)
             .ok_or("Machine returned no canonical source path")?
             .to_owned();
-        Some(new_intent(
+        Some(registration_intent(
+            state,
             session_id,
             &req.machine_id,
             &workspace,
@@ -551,12 +590,51 @@ fn colocated_registration_uses_only_equal_antigravity_machines() {
         display_name: "repo".into(),
         canonical_path: "/real/repo".into(),
     };
-    let binding = new_intent("session", "hawk", &workspace, &account).unwrap();
+    let binding = new_intent("session", "hawk", &workspace, &account, None, None).unwrap();
     let pending = binding.colocated_pending().expect("durable pending intent");
     assert_eq!(pending.source_path, "/real/repo");
     assert_eq!(pending.machine_id, "hawk");
     assert_eq!(pending.account_id, account);
     assert_eq!(pending.session_id, "session");
+    assert_eq!(pending.base_session_id, None);
+    assert_eq!(pending.include_uncommitted, None);
     assert!(binding.colocated().is_none());
-    assert!(new_intent("session", "hawk", &workspace, &Default::default()).is_err());
+    let forked = new_intent(
+        "session",
+        "hawk",
+        &workspace,
+        &account,
+        Some("source-session".into()),
+        Some(false),
+    )
+    .unwrap();
+    let forked_pending = forked.colocated_pending().expect("forked pending intent");
+    assert_eq!(
+        forked_pending.base_session_id.as_deref(),
+        Some("source-session")
+    );
+    assert_eq!(forked_pending.include_uncommitted, Some(false));
+    assert!(
+        new_intent(
+            "session",
+            "hawk",
+            &workspace,
+            &Default::default(),
+            None,
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        new_intent(
+            "session",
+            "hawk",
+            &workspace,
+            &account,
+            Some("session".into()),
+            None,
+        )
+        .is_err()
+    );
+    assert!(new_intent("session", "hawk", &workspace, &account, None, Some(false)).is_err());
 }

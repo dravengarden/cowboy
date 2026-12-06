@@ -1,4 +1,6 @@
 import { expectHttpOk } from "./httpResponse.ts";
+import { controllerReadSignal, expectRecoveryHttpOk, readControllerJson } from "./networkRecovery";
+import { productSessionSignal } from "./productSessionEnd";
 
 export interface UsageExecutionSettings {
   providers: Record<string, {
@@ -11,9 +13,7 @@ export interface UsageExecutionSettings {
 }
 
 export async function readUsageExecutors(): Promise<UsageExecutionSettings> {
-  const response = await fetch("/api/usage/executors");
-  await expectHttpOk(response, "Could not load usage Machines");
-  return await response.json() as UsageExecutionSettings;
+  return readControllerJson("/api/usage/executors", "Could not load usage Machines");
 }
 
 export async function setUsageExecutor(
@@ -38,9 +38,10 @@ import {
 } from "./usageLimits.ts";
 
 export async function readUsage(signal?: AbortSignal): Promise<UsageSnapshot> {
-  const response = await fetch("/api/usage", signal ? { signal } : {});
-  await expectHttpOk(response, "Could not load usage");
-  return await response.json() as UsageSnapshot;
+  // Request-scoped callers keep their own cancellation contract. The shared
+  // store supplies the page's authority lifetime, which has no deadline.
+  const bounded = !signal || signal === productSessionSignal() ? controllerReadSignal(signal) : signal;
+  return readControllerJson("/api/usage", "Could not load usage", bounded);
 }
 
 /** The usage API is keyed by account identity (e.g. openai), not agent ID. */
@@ -53,7 +54,7 @@ export async function refreshUsage(
       : "/api/usage",
     { method: "POST" },
   );
-  await expectHttpOk(
+  await expectRecoveryHttpOk(
     response,
     accountProvider
       ? `Could not refresh ${accountProviderLabel(accountProvider)} usage`
@@ -74,9 +75,9 @@ export async function startUsageRefresh(
         ? `/api/usage/${encodeURIComponent(accountProvider)}`
         : "/api/usage"
     }?wait=false`,
-    { method: "POST" },
+    { method: "POST", signal: controllerReadSignal() },
   );
-  await expectHttpOk(
+  await expectRecoveryHttpOk(
     response,
     accountProvider
       ? `Could not refresh ${accountProviderLabel(accountProvider)} usage`

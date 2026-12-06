@@ -451,7 +451,7 @@ export function ComposerSheet({
           </Box>
         </>
       )}
-      {session && <SessionBehaviorSections session={session} options={options} />}
+      {session && <SessionBehaviorSections session={session} />}
       {session && (
         <>
           <Divider />

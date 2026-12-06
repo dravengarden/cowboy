@@ -13,7 +13,6 @@ import {
   withRunConfigDraft,
 } from "../runConfigPresets";
 import { SessionContextSettings } from "../SessionContextSettings";
-import { SessionDelegationSection } from "../delegation/SessionDelegationSection";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
 import type { SessionSettingsFocus } from "../sessionSettingsOpen";
 import { setSessionConfigOptions, useDesktopSessionById } from "./useDesktopStoreControllers";
@@ -312,10 +311,7 @@ function RunConfigurationDialogContent({
         !unsaved ? <ConfigRevertBack sessionId={sessionId} options={options} /> : undefined
       }
       toolsContent={
-        <>
-          <SessionToolsSection sessionId={sessionId} heading={false} />
-          <SessionDelegationSection sessionId={sessionId} options={options} divider />
-        </>
+        <SessionToolsSection sessionId={sessionId} heading={false} />
       }
       contextContent={
         <RunConfigContextBody

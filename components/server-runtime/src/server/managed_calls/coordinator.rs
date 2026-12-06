@@ -700,9 +700,45 @@ fn native_capabilities_of(
         .unwrap_or_default()
 }
 
+#[allow(clippy::too_many_arguments)]
+fn provider_capability_entry(
+    provider: &str,
+    target: Option<&agent_tools::CallTarget>,
+    readiness: &readiness::ProviderReadiness,
+    runtime: String,
+    available: bool,
+    reason: Option<&str>,
+    native_capabilities: Vec<&str>,
+    runnable_presets: &Value,
+    named: &mut Vec<crate::provider_account::ProviderAccountId>,
+) -> Value {
+    json!({
+            "id": provider,
+            "alias": match provider { "codex" => "codex", "claude-code" => "claude", other => other },
+            "available": available,
+            "native_capabilities":native_capabilities,
+            "runtime_machine_id": available.then_some(runtime),
+            "reason": reason,
+            "version": readiness.generation.as_ref().map(|generation| &generation.version),
+            "preset": target.and_then(|target| target.preset.as_ref()),
+            "options": target.and_then(|target| target.options.as_ref()),
+            // A named default's own usage; a retired legacy card has none.
+            "quota_account": if readiness.account.is_default() { None } else { named.push(readiness.account.clone()); Some(readiness.account.as_str().to_owned()) },
+            // `--preset` choices; the session's Tools choose otherwise.
+            "presets": runnable_presets,
+            "access": ["read-only"],
+            "output": if readiness.structured_output { json!(["text","json_schema"]) } else { json!(["text"]) },
+            "conversation": ["fresh","continue"],
+    })
+}
+
 async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger: &Ledger) -> Value {
     let placement = ledger.placement();
     let policy = agent_tools::effective(state, meta).calls;
+    let skills = match super::super::cowboy_skills::read_session(state, meta).await {
+        Ok(skills) => skills,
+        Err(code) => return error(code, "not_submitted"),
+    };
     let mut providers = Vec::new();
     let mut read_only_providers = Vec::new();
     let mut context_providers = Vec::new();
@@ -750,24 +786,17 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
         }
         // What admission ranks: the generation this runtime would launch.
         let runnable_presets = readiness.presets(state, provider);
-        let mut entry = json!({
-            "id": provider,
-            "alias": match provider { "codex" => "codex", "claude-code" => "claude", other => other },
-            "available": available,
-            "native_capabilities":native_capabilities,
-            "runtime_machine_id": available.then_some(runtime),
-            "reason": reason,
-            "version": readiness.generation.as_ref().map(|generation| &generation.version),
-            "preset": target.and_then(|target| target.preset.as_ref()),
-            "options": target.and_then(|target| target.options.as_ref()),
-            // A named default's own usage; a retired legacy card has none.
-            "quota_account": if readiness.account.is_default() { None } else { named.push(readiness.account.clone()); Some(readiness.account.as_str().to_owned()) },
-            // `--preset` choices; the session's Tools choose otherwise.
-            "presets": runnable_presets,
-            "access": ["read-only"],
-            "output": if readiness.structured_output { json!(["text","json_schema"]) } else { json!(["text"]) },
-            "conversation": ["fresh","continue"],
-        });
+        let mut entry = provider_capability_entry(
+            provider,
+            target,
+            &readiness,
+            runtime,
+            available,
+            reason,
+            native_capabilities,
+            &runnable_presets,
+            &mut named,
+        );
         let q_snap = review_routing::account_quota(state, meta, &readiness.account).await;
         let q_ref = q_snap.as_ref().map(|(q, now)| (q, *now));
         if let (Value::Object(fields), Value::Object(review)) = (
@@ -780,6 +809,7 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
                 &policy,
                 available,
                 q_ref,
+                skills.review.as_ref(),
             ),
         ) {
             fields.extend(review);
@@ -798,18 +828,18 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
     let quota = review_routing::quota_evidence(state, meta, &named).await;
     // Account observations must not outlive the parent/user permission that
     // was checked before the readiness and cache awaits.
-    if let Err(code) =
-        super::super::agent_api_bridge::read_parent(&state.hub, state.store.as_ref(), meta).await
-    {
+    if let Err(code) = super::super::cowboy_skills::resolve_skills_owner(state, meta).await {
         return error(code, "not_submitted");
     }
-    review_routing::compact_capabilities_payload(json!({
+    let mut value = json!({
         "schema": 1,
         "state": "ok",
         "enabled": policy.enabled,
         "default": policy.default,
         "review_selection": super::selection::GUIDANCE,
-        "round_budgets": super::selection::round_budgets(),
+        "round_budgets": super::selection::round_budgets(skills.review.as_ref()),
+        "routing_source": if skills.review.is_some() {"skills"} else {"legacy_tools"},
+        "skills_revision": skills.revision,
         "astra_max_requires_user_approval": true,
         "fable_requires_user_request": true,
         "review_preferences": policy.review,
@@ -841,77 +871,14 @@ async fn capabilities(state: &AppState, meta: &crate::core::SessionMeta, ledger:
             // tree of a repository registered on this Machine.
             "cwd": placement.cwd,
         },
-    }))
-}
-
-/// The first candidate whose child can run now, in preference order; else
-/// the first refusal.
-async fn first_ready(
-    state: &AppState,
-    meta: &crate::core::SessionMeta,
-    ledger: &Ledger,
-    targets: Vec<agent_tools::CallTarget>,
-    request: &Request,
-    continued_child: Option<&crate::core::SessionMeta>,
-) -> Result<
-    (
-        agent_tools::CallTarget,
-        Option<(String, String)>,
-        crate::provider_account::ProviderAccountId,
-    ),
-    &'static str,
-> {
-    let mut refusal = None;
-    for target in targets {
-        if !agent_tools::context_only_request_compatible(&target.agent, request) {
-            refusal.get_or_insert("unsupported_capability");
-            continue;
-        }
-        if let Some(child) = continued_child {
-            match readiness::pinned_child_readiness(
-                state,
-                &ledger.placement().machine_id,
-                child,
-                request.purpose.profile(),
-            )
-            .await
-            {
-                Ok((generation, account, structured_output, managed_continue)) => {
-                    if (!request.output.is_text() && !structured_output) || !managed_continue {
-                        refusal.get_or_insert("unsupported_capability");
-                        continue;
-                    }
-                    return Ok((target, generation, account));
-                }
-                Err(reason) => {
-                    refusal.get_or_insert(reason);
-                    continue;
-                }
-            }
-        }
-        let (_, readiness) = child_runtime(
-            state,
-            meta.owner_user_id.as_deref(),
-            &ledger.placement().machine_id,
-            Some(ledger.runtime_machine_id()),
-            &target.agent,
-            request.purpose.profile(),
-        )
-        .await;
-        // A structured round needs a generation that can enforce its schema.
-        if readiness.available && !request.output.is_text() && !readiness.structured_output {
-            refusal.get_or_insert("unsupported_capability");
-            continue;
-        }
-        if readiness.available {
-            let generation = readiness
-                .generation
-                .map(|generation| (generation.version, generation.digest));
-            return Ok((target, generation, readiness.account));
-        }
-        refusal.get_or_insert(readiness.reason.unwrap_or("provider_unavailable"));
-    }
-    Err(refusal.unwrap_or("provider_unavailable"))
+    });
+    review_routing::project_auto_routes(
+        &mut value,
+        &policy,
+        &meta.provider,
+        skills.review.is_some(),
+    );
+    review_routing::compact_capabilities_payload(value)
 }
 
 /// The parent-owned child of a continued conversation (`None` for a fresh one),
@@ -990,6 +957,9 @@ async fn start(
     if let Some(code) = agent_tools::capability_refusal(&policy, request.purpose.is_image()) {
         return error(code, "not_submitted");
     }
+    if let Err(refusal) = super::selection::require_risk_reason(&request) {
+        return refusal;
+    }
     let own_family = agent_tools::own_family(&policy, &request);
     let continued = match continued_child(state, ledger, &request.conversation).await {
         Ok(continued) => continued,
@@ -1031,52 +1001,41 @@ async fn start(
             target.options = None;
         }
     }
-    // Soft budgets: concurrent admissions may pass them together.
     let retry = (submitted, preset, &request, deadline);
+    let skill_config =
+        match review_routing::config_for_request(state, meta, &request, preset, &targets).await {
+            Ok(config) => config,
+            Err(refusal) => return replay::or_refuse(state, ledger, retry, refusal).await,
+        };
+    // Soft budgets: concurrent admissions may pass them together.
     let owner_turn =
         match turn_budget::admit(&state.hub, state.store.as_ref(), &meta.id, &policy).await {
             Ok(turn) => turn,
             Err(refusal) => return replay::or_refuse(state, ledger, retry, refusal).await,
         };
-    let (mut target, generation, account) =
-        match first_ready(state, meta, ledger, targets, &request, continued.as_ref()).await {
-            Ok(ready) => ready,
-            Err(reason) => return error(reason, "not_submitted"),
-        };
-    // Discovery and admission use the generation the claim will pin, not the
-    // latest Catalog: an id may be absent or name another model on it.
-    let runnable = agent_tools::presets_on(
-        state,
-        &target.agent,
-        generation.as_ref().map(|(v, d)| (v.as_str(), d.as_str())),
-    );
-    if preset.is_some_and(|id| {
-        !runnable
-            .as_array()
-            .is_some_and(|all| all.iter().any(|p| p["id"].as_str() == Some(id)))
-    }) {
-        return error("preset_unavailable", "not_submitted");
-    }
     let admission_ctx = review_routing::CallAdmissionCtx {
         origin,
         requested: submitted,
         ask,
     };
-    if let Err(refused) = review_routing::route_call(
+    let (target, generation) = match review_routing::prepare_target(
         state,
         meta,
         ledger,
         &request,
-        &runnable,
-        &mut target,
-        (&policy.review, &account, owner_turn),
+        targets,
+        continued.as_ref(),
+        (&policy.review, owner_turn),
         preset,
+        skill_config.as_ref(),
+        requested == agent_tools::AUTO && policy.default == agent_tools::AUTO,
         &admission_ctx,
     )
     .await
     {
-        return replay::or_refuse(state, ledger, retry, refused).await;
-    }
+        Ok(ready) => ready,
+        Err(refused) => return replay::or_refuse(state, ledger, retry, refused).await,
+    };
     let call_id = random_id("call");
     let child_id = state.supervisor.reserve_session_id();
     let choice = crate::managed_calls::service::Choice {

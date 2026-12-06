@@ -1,7 +1,8 @@
 use super::{MachineControl, Reply, ReplyKind, RequestBinding};
 use crate::execution_environment::ColocatedPendingV1;
 use crate::machine_protocol::{
-    COLOCATED_WORKSPACE_PROTOCOL_VERSION, MachineCommand, colocated::Outcome,
+    COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION, COLOCATED_WORKSPACE_PROTOCOL_VERSION,
+    MachineCommand, colocated::Outcome,
 };
 
 #[derive(Debug)]
@@ -18,13 +19,18 @@ impl MachineControl {
         pending: &ColocatedPendingV1,
     ) -> Result<Outcome, PrepareError> {
         let machine = &pending.machine_id;
+        let required_protocol = if pending.base_session_id.is_some() {
+            COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION
+        } else {
+            COLOCATED_WORKSPACE_PROTOCOL_VERSION
+        };
         let token = {
             let live = self.live.read();
             let connection = live
                 .connections
                 .get(machine)
                 .ok_or(PrepareError::Disconnected)?;
-            if connection.protocol < COLOCATED_WORKSPACE_PROTOCOL_VERSION {
+            if connection.protocol < required_protocol {
                 return Err(PrepareError::CapabilityUnavailable);
             }
             connection.token.clone()
@@ -116,6 +122,46 @@ async fn colocated_rpc_gates_protocol_and_correlates_the_receipt() {
     let (receipt, ()) = tokio::join!(
         control.prepare_colocated_workspace("request", &pending),
         respond
+    );
+    assert_eq!(receipt.unwrap(), outcome);
+
+    let mut forked = pending;
+    forked.base_session_id = Some("source".into());
+    forked.include_uncommitted = Some(false);
+    assert!(matches!(
+        control
+            .prepare_colocated_workspace("request-fork-old", &forked)
+            .await,
+        Err(PrepareError::CapabilityUnavailable)
+    ));
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let connection = control.install(
+        "m".into(),
+        "fork-capable".into(),
+        false,
+        COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION,
+        tx,
+    );
+    let respond_fork = async {
+        let command = rx.recv().await.unwrap();
+        assert!(
+            matches!(command, MachineCommand::PrepareColocatedWorkspace {
+                request_id, pending: sent,
+            } if request_id == "request-fork" && sent == forked)
+        );
+        control.record_remote(
+            &connection,
+            MachineEvent::ColocatedWorkspacePrepared {
+                request_id: "request-fork".into(),
+                preparation_id: forked.preparation_id.clone(),
+                session_id: forked.session_id.clone(),
+                outcome: outcome.clone(),
+            },
+        );
+    };
+    let (receipt, ()) = tokio::join!(
+        control.prepare_colocated_workspace("request-fork", &forked),
+        respond_fork
     );
     assert_eq!(receipt.unwrap(), outcome);
 }

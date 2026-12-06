@@ -118,6 +118,14 @@ export default function createSdk(rawCall) {
         schema: none,
         get: (scope) => ({ scope }),
       }),
+      skills: namespace("skills", {
+        list: none,
+        get: keyed("uri", ["id"]),
+        read: keyed("uri", ["id"]),
+        config: keyed("group", ["id"]),
+        load: keyed("id", []),
+        prompt: keyed("name", [], (name, args) => ({ name, args: args ?? {} })),
+      }),
       accounts: namespace("accounts", {
         usage: (account_id) => ({ account_id }),
         browser: (account_id) => ({ account_id }),

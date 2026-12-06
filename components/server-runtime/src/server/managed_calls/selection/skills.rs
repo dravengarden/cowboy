@@ -1,0 +1,601 @@
+//! Owner-configured priorities, strictly inside the existing reviewer pool,
+//! routine strength ceiling, provider/runtime policy and model gates.
+use super::*;
+use crate::managed_calls::{Purpose, Request};
+use crate::server::agent_tools::ReviewPreferences;
+use crate::store::preferences::skills::{Candidate, ReviewSkillConfig};
+
+#[derive(Clone, Copy)]
+pub(in crate::server::managed_calls) struct Tier {
+    pub purpose: Purpose,
+    pub high: bool,
+}
+
+impl Tier {
+    pub fn of(request: &Request) -> Self {
+        Self {
+            purpose: request.purpose,
+            high: request
+                .labels
+                .get(crate::managed_calls::review::RISK)
+                .is_some_and(|risk| risk == "high"),
+        }
+    }
+
+    fn rows<'a>(
+        self,
+        config: &'a ReviewSkillConfig,
+        quota: Option<(&Value, i64)>,
+    ) -> &'a [Candidate] {
+        if self.purpose == Purpose::Analysis {
+            return &config.tiers.analysis;
+        }
+        if !self.high
+            && routing::fresh_remaining_percent(quota).is_some_and(|remaining| {
+                remaining < f64::from(config.quota_conserve_threshold_percent)
+            })
+        {
+            return &config.quota_conserve_tiers.routine;
+        }
+        if self.purpose == Purpose::DesignReview {
+            &config.tiers.design
+        } else if self.high {
+            &config.tiers.high
+        } else {
+            &config.tiers.routine
+        }
+    }
+}
+
+/// An actual signed preset and its rank in the configured priority order.
+/// A table fallback sorts behind every configured match, in Tools order.
+pub(in crate::server::managed_calls) const FALLBACK_PRIORITY: usize = usize::MAX - 1;
+
+#[derive(Clone, Debug)]
+pub(in crate::server::managed_calls) struct Automatic {
+    pub priority: usize,
+    pub preset: Value,
+}
+
+fn preset_matches(c: &Candidate, provider: &str, preset: &Value) -> bool {
+    routing::model(preset)
+        .and_then(routing::analysis_family)
+        .is_some_and(|family| c.matches(provider, family, routing::effort(preset)))
+}
+
+/// Never auto-select an explicit-only preference, nor the existing
+/// independently gated Fable/Astra Max models even if the preference is empty.
+fn auto_allowed(config: &ReviewSkillConfig, provider: &str, preset: &Value) -> bool {
+    let Some(model) = routing::model(preset) else {
+        return false;
+    };
+    if !managed_call_model_allowed(provider, Some(model)) {
+        return false;
+    }
+    let family = routing::analysis_family(model);
+    if family == Some("fable") || (family == Some("astra") && routing::effort(preset) == "max") {
+        return false;
+    }
+    !config
+        .explicit_only
+        .iter()
+        .any(|row| preset_matches(row, provider, preset))
+}
+
+fn pick_rows(rows: &[Candidate], provider: &str, pool: &[Value]) -> Option<Automatic> {
+    rows.iter().enumerate().find_map(|(priority, row)| {
+        pool.iter()
+            .find(|preset| preset_matches(row, provider, preset))
+            .map(|preset| Automatic {
+                priority,
+                preset: preset.clone(),
+            })
+    })
+}
+
+fn allowed_reviewers(
+    runnable: &Value,
+    provider: &str,
+    preference: &ReviewPreferences,
+    high: bool,
+    caller: (bool, Option<Option<&str>>),
+) -> Vec<Value> {
+    let mut pool = reviewers(
+        &exclude_caller_model(runnable, caller.0, caller.1),
+        provider,
+        preference,
+    );
+    if !high {
+        pool.retain(|preset| {
+            routing::TABLE.as_ref().is_some_and(|table| {
+                routing::within_routine_ceiling(
+                    table,
+                    provider,
+                    preset,
+                    runnable.as_array().map_or(&[][..], Vec::as_slice),
+                )
+            })
+        });
+    }
+    pool
+}
+
+#[allow(clippy::too_many_arguments)] // Admission/discovery share this exact selection input.
+pub(in crate::server::managed_calls) fn review_order(
+    runnable: &Value,
+    provider: &str,
+    preference: &ReviewPreferences,
+    config: &ReviewSkillConfig,
+    tier: Tier,
+    caller: (bool, Option<Option<&str>>),
+    quota: Option<(&Value, i64)>,
+) -> (routing::Ranked, Option<usize>) {
+    let mut allowed = allowed_reviewers(runnable, provider, preference, tier.high, caller);
+    let pool: Vec<_> = allowed
+        .iter()
+        .filter(|preset| auto_allowed(config, provider, preset))
+        .cloned()
+        .collect();
+    let rows = tier.rows(config, quota);
+    let automatic = pick_rows(rows, provider, &pool).or_else(|| {
+        // The existing table fallback only sees strength-bounded, runnable,
+        // nonexcluded presets; its explicit-only choices cannot become auto.
+        let fallback = ranked(
+            &json!(pool),
+            runnable,
+            provider,
+            preference,
+            tier.high,
+            quota.map(|(q, _)| q),
+            quota.map_or(0, |(_, now)| now),
+        );
+        fallback
+            .automatic
+            .then(|| fallback.list.first().cloned())
+            .flatten()
+            .map(|preset| Automatic {
+                priority: FALLBACK_PRIORITY,
+                preset,
+            })
+    });
+    let priority = automatic.as_ref().map(|a| a.priority);
+    if let Some(choice) = automatic {
+        allowed.retain(|preset| preset["id"] != choice.preset["id"]);
+        allowed.insert(0, choice.preset);
+    }
+    (
+        routing::Ranked {
+            automatic: priority.is_some(),
+            list: allowed,
+        },
+        priority,
+    )
+}
+
+/// Analysis auto excludes requested families only as a preference; analysis
+/// may still keep a Tools pin/custom options or the provider's native default.
+pub(in crate::server::managed_calls) fn analysis_choice(
+    runnable: &Value,
+    provider: &str,
+    config: &ReviewSkillConfig,
+    caller: (bool, Option<Option<&str>>),
+    context_ask: bool,
+) -> Option<Automatic> {
+    let pool: Vec<_> = runnable
+        .as_array()?
+        .iter()
+        .filter(|preset| {
+            if !auto_allowed(config, provider, preset) {
+                return false;
+            }
+            let family = routing::model(preset).and_then(routing::analysis_family);
+            !config.avoid_same_family || !same_model(caller.0, caller.1, family)
+        })
+        .cloned()
+        .collect();
+    pick_rows(&config.tiers.analysis, provider, &pool).or_else(|| {
+        routing::TABLE
+            .as_ref()
+            .and_then(|table| routing::analysis_choice(table, provider, &json!(pool), context_ask))
+            .map(|preset| Automatic {
+                priority: FALLBACK_PRIORITY,
+                preset,
+            })
+    })
+}
+
+pub(in crate::server::managed_calls) fn analysis_caller_family(
+    configuration: Option<&Value>,
+) -> Option<Option<&'static str>> {
+    configuration?
+        .as_array()?
+        .iter()
+        .find(|option| option["id"] == "model")?
+        .get("currentValue")?
+        .as_str()
+        .filter(|model| !model.is_empty() && *model != "default")
+        .map(routing::analysis_family)
+}
+
+/// Config only lowers the per-task/child-in-turn high-risk count. The
+/// existing check (including lifetime child cap and mandatory clean-stop)
+/// always runs first and remains authoritative.
+pub(super) fn check_rounds(
+    purpose: Purpose,
+    high: bool,
+    has_task: bool,
+    continuing: bool,
+    counts: ReviewRoundCounts,
+    config: Option<&ReviewSkillConfig>,
+) -> Result<(), String> {
+    rounds::check_rounds(purpose, high, has_task, continuing, counts)?;
+    let max = high_max(config);
+    if high
+        && ((has_task && counts.task_in_turn >= max) || (continuing && counts.child_in_turn >= max))
+    {
+        return Err(format!(
+            "the configured high-risk review limit is {max} rounds per task/child in this turn; stop and verify or rethink unresolved blocking findings"
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn high_max(config: Option<&ReviewSkillConfig>) -> u64 {
+    config.map_or(rounds::MAX_HIGH_REVIEW_ROUNDS, |config| {
+        u64::from(config.rounds.high_max).clamp(1, rounds::MAX_HIGH_REVIEW_ROUNDS)
+    })
+}
+
+pub(in crate::server::managed_calls) fn review_view(
+    runnable: &Value,
+    provider: &str,
+    preference: &ReviewPreferences,
+    config: &ReviewSkillConfig,
+    caller: (bool, Option<Option<&str>>),
+    quota: Option<(&Value, i64)>,
+) -> Value {
+    let route = |purpose, high| {
+        let (ranked, priority) = review_order(
+            runnable,
+            provider,
+            preference,
+            config,
+            Tier { purpose, high },
+            caller,
+            quota,
+        );
+        let entry = |preset: &Value| {
+            json!({"preset":preset["id"],
+            "cost":routing::TABLE.as_ref().map_or(json!("unknown"), |table| routing::cost(table,preset))})
+        };
+        let mut chosen = ranked
+            .automatic
+            .then(|| ranked.list.first().map(entry))
+            .flatten();
+        if let Some(value) = &mut chosen {
+            // A sentinel is JSON safe and sorts behind every configured row.
+            value["priority"] =
+                json!(priority.map(|rank| if rank == FALLBACK_PRIORITY { 6 } else { rank }));
+        }
+        let explicit = ranked.list.iter().map(entry).collect::<Vec<_>>();
+        (chosen, explicit)
+    };
+    let (routine, mut explicit) = route(Purpose::Review, false);
+    if routine.is_some() {
+        explicit.remove(0);
+    }
+    let remaining = routing::fresh_remaining_percent(quota);
+    json!({
+        "evidence":routing::TABLE.as_ref().map(|table| &table.evidence),
+        "routine":routine,
+        "high":route(Purpose::Review,true).0,
+        "design":route(Purpose::DesignReview,false).0,
+        "design_high":route(Purpose::DesignReview,true).0,
+        "cheaper":explicit,
+        "quota_mode": if remaining.is_some_and(|r| r < f64::from(config.quota_conserve_threshold_percent)) {"conserve"} else {"normal"},
+    })
+}
+
+pub(in crate::server::managed_calls) fn analysis_view(
+    runnable: &Value,
+    provider: &str,
+    config: &ReviewSkillConfig,
+    caller: (bool, Option<Option<&str>>),
+) -> Value {
+    let entry = |context_ask| {
+        analysis_choice(runnable,provider,config,caller,context_ask)
+        .map(|choice| json!({"preset":choice.preset["id"],"priority":if choice.priority==FALLBACK_PRIORITY {6}else{choice.priority},
+            "cost":routing::TABLE.as_ref().map_or(json!("unknown"),|table| routing::cost(table,&choice.preset))}))
+    };
+    json!({"evidence":routing::TABLE.as_ref().map(|table| &table.evidence),"automatic":entry(false),"context_ask":entry(true)})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::managed_calls::review::{RISK, TASK};
+
+    fn candidate(provider: &str, family: &str, effort: &str) -> Candidate {
+        Candidate {
+            provider: provider.into(),
+            family: family.into(),
+            effort: effort.into(),
+        }
+    }
+
+    fn review_request(purpose: Purpose, high: bool, reason: Option<&str>) -> Request {
+        let mut labels = json!({(RISK):if high {"high"} else {"routine"},(TASK):"task"});
+        if let Some(reason) = reason {
+            labels["selection_reason"] = json!(reason);
+        }
+        serde_json::from_value(json!({
+            "schema":1,"request_id":"skills-review","purpose":purpose,"instruction":"review",
+            "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
+            "labels":labels
+        })).unwrap()
+    }
+
+    fn codex_presets() -> Value {
+        json!([
+            {"id":"astra-max","values":{"model":"gpt-6.2-astra","reasoning_effort":"max"}},
+            {"id":"sol-max","values":{"model":"gpt-6.2-sol","reasoning_effort":"max"}},
+            {"id":"sol-medium","values":{"model":"gpt-6.2-sol","reasoning_effort":"medium"}},
+            {"id":"astra-medium","values":{"model":"gpt-6.2-astra","reasoning_effort":"medium"}}
+        ])
+    }
+
+    #[test]
+    fn skills_priority_quota_substitution_and_capability_view_agree() {
+        let runnable = codex_presets();
+        let pref = ReviewPreferences::default();
+        let mut config = ReviewSkillConfig::default();
+        config.tiers.routine = vec![
+            candidate("claude-code", "opus", "high"),
+            candidate("codex", "sol", "max"),
+        ];
+        let call = review_request(Purpose::Review, false, None);
+        let view = |quota| {
+            review_view(
+                &runnable,
+                "codex",
+                &pref,
+                &config,
+                (false, Some(None)),
+                quota,
+            )
+        };
+        let select = |quota| {
+            admit_with_config(
+                &call,
+                &runnable,
+                "codex",
+                &pref,
+                None,
+                (false, Some(None)),
+                quota,
+                Some(&config),
+            )
+            .unwrap()
+        };
+        let now = 1_800_000_000_000_i64;
+        let thin = json!({"status":"available","stale":false,"limits":{"rateLimits":{"primary":{"usedPercent":90,"resetsAt":now/1000+60}}}});
+        let mut stale = thin.clone();
+        stale["stale"] = json!(true);
+        let mut reset = thin.clone();
+        reset["limits"]["rateLimits"]["primary"]["resetsAt"] = json!(now / 1000 - 1);
+        for (quota, expected) in [
+            (None, "sol-max"),
+            (Some((&thin, now)), "sol-medium"),
+            (Some((&stale, now)), "sol-max"),
+            (Some((&reset, now)), "sol-max"),
+        ] {
+            assert_eq!(select(quota), expected);
+            assert_eq!(view(quota)["routine"]["preset"], expected);
+        }
+        let claude = json!([
+            {"id":"opus-high","values":{"model":"opus","effort":"high"}},
+            {"id":"opus-max","values":{"model":"opus","effort":"max"}}
+        ]);
+        assert_eq!(view(None)["routine"]["priority"], 1);
+        assert_eq!(
+            review_view(
+                &claude,
+                "claude-code",
+                &pref,
+                &config,
+                (false, Some(None)),
+                None
+            )["routine"]["priority"],
+            0
+        );
+        // The caller's own model remains excluded even if the owner turns the
+        // optional family-avoidance preference off.
+        config.avoid_same_family = false;
+        let (order, _) = review_order(
+            &runnable,
+            "codex",
+            &pref,
+            &config,
+            Tier::of(&call),
+            (true, Some(Some("sol"))),
+            None,
+        );
+        assert!(
+            order
+                .list
+                .iter()
+                .all(|preset| preset["id"] != "sol-max" && preset["id"] != "sol-medium")
+        );
+    }
+
+    #[test]
+    fn skills_design_routine_cannot_escalate_or_use_unbounded_generation_fallback() {
+        let pref = ReviewPreferences::default();
+        let mut config = ReviewSkillConfig::default();
+        config.explicit_only.clear(); // hard exclusions remain independent.
+        config.tiers.design = vec![
+            candidate("claude-code", "opus", "max"),
+            candidate("codex", "astra", "max"),
+        ];
+        let routine = review_request(Purpose::DesignReview, false, None);
+        let high = review_request(
+            Purpose::DesignReview,
+            true,
+            Some("durable state transition"),
+        );
+        let no_reason = review_request(Purpose::DesignReview, true, None);
+        let claude = json!([
+            {"id":"opus-max","values":{"model":"opus","effort":"max"}},
+            {"id":"opus-high","values":{"model":"opus","effort":"high"}}
+        ]);
+        let select = |request: &Request, presets: &Value, provider: &str, explicit| {
+            admit_with_config(
+                request,
+                presets,
+                provider,
+                &pref,
+                explicit,
+                (false, Some(None)),
+                None,
+                Some(&config),
+            )
+        };
+        assert_eq!(
+            select(&routine, &claude, "claude-code", None).unwrap(),
+            "opus-high"
+        );
+        assert_eq!(
+            select(&high, &claude, "claude-code", None).unwrap(),
+            "opus-max"
+        );
+        assert_eq!(
+            select(&routine, &claude, "claude-code", Some("opus-max")).unwrap_err()["error"]["code"],
+            "preset_outside_tier"
+        );
+        assert_eq!(
+            select(&no_reason, &claude, "claude-code", None).unwrap_err()["error"]["code"],
+            "risk_reason_required"
+        );
+        let older = json!([
+            {"id":"astra-max","values":{"model":"gpt-6-astra","reasoning_effort":"max"}},
+            {"id":"sol-max","values":{"model":"gpt-6.1-sol","reasoning_effort":"max"}}
+        ]);
+        assert_eq!(select(&routine, &older, "codex", None).unwrap(), "sol-max");
+        assert_eq!(
+            select(&routine, &older, "codex", Some("astra-max")).unwrap_err()["error"]["code"],
+            "preset_outside_tier"
+        );
+    }
+
+    #[test]
+    fn skills_explicit_only_is_auto_exclusion_not_a_new_explicit_gate() {
+        let presets = codex_presets();
+        let pref = ReviewPreferences::default();
+        let mut config = ReviewSkillConfig::default();
+        config.tiers.routine.clear();
+        config.explicit_only.push(candidate("codex", "sol", "max"));
+        let request = review_request(Purpose::Review, false, None);
+        let select = |explicit| {
+            admit_with_config(
+                &request,
+                &presets,
+                "codex",
+                &pref,
+                explicit,
+                (false, Some(None)),
+                None,
+                Some(&config),
+            )
+        };
+        assert_eq!(select(None).unwrap(), "sol-medium");
+        assert_eq!(select(Some("sol-max")).unwrap(), "sol-max");
+        // Even a configured list cannot introduce a family disallowed by the
+        // existing session Tools reviewer allowlist.
+        config.tiers.routine = vec![candidate("codex", "astra", "medium")];
+        let pref = ReviewPreferences {
+            gpt: vec!["sol".into()],
+            ..Default::default()
+        };
+        assert_eq!(
+            admit_with_config(
+                &request,
+                &presets,
+                "codex",
+                &pref,
+                None,
+                (false, Some(None)),
+                None,
+                Some(&config)
+            )
+            .unwrap(),
+            "sol-medium"
+        );
+    }
+
+    #[test]
+    fn skills_analysis_priorities_respect_family_preference_and_exclusions() {
+        let mut presets = codex_presets();
+        presets.as_array_mut().unwrap().push(
+            json!({"id":"luna-max","values":{"model":"gpt-6-luna","reasoning_effort":"max"}}),
+        );
+        let mut config = ReviewSkillConfig::default();
+        config.tiers.analysis = vec![
+            candidate("codex", "sol", "medium"),
+            candidate("codex", "luna", "max"),
+        ];
+        let caller = (true, Some(Some("sol")));
+        assert_eq!(
+            analysis_choice(&presets, "codex", &config, caller, false)
+                .unwrap()
+                .preset["id"],
+            "luna-max"
+        );
+        config.avoid_same_family = false;
+        assert_eq!(
+            analysis_choice(&presets, "codex", &config, caller, false)
+                .unwrap()
+                .preset["id"],
+            "sol-medium"
+        );
+    }
+
+    #[test]
+    fn skills_round_limit_only_lowers_existing_task_limits() {
+        let mut config = ReviewSkillConfig::default();
+        config.rounds.high_max = 1;
+        let counts = ReviewRoundCounts {
+            task_in_turn: 1,
+            child_in_turn: 1,
+            child_total: 1,
+            total_in_turn: 1,
+            ..Default::default()
+        };
+        assert_eq!(round_budgets(Some(&config))["high_per_task"], 1);
+        assert!(check_rounds(Purpose::Review, true, true, false, counts, Some(&config)).is_err());
+        assert!(
+            check_rounds(
+                Purpose::DesignReview,
+                true,
+                false,
+                true,
+                counts,
+                Some(&config)
+            )
+            .is_err()
+        );
+        // Across owner turns the hard lifetime cap is still three, not the
+        // configurable in-turn limit.
+        let later = ReviewRoundCounts {
+            child_total: 1,
+            ..Default::default()
+        };
+        assert!(check_rounds(Purpose::Review, true, true, true, later, Some(&config)).is_ok());
+        config.rounds.high_max = u8::MAX;
+        assert_eq!(round_budgets(Some(&config))["high_per_task"], 3);
+        let clean = ReviewRoundCounts {
+            last_structured_clean: true,
+            ..counts
+        };
+        assert!(check_rounds(Purpose::Review, true, true, false, clean, Some(&config)).is_err());
+    }
+}

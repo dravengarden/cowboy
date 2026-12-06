@@ -559,13 +559,11 @@ pub fn prompt_content(
         .into_iter()
         .map(|block| serde_json::to_value(block).expect("ACP content serializes"))
         .collect();
-    let delivery = claimed_sol_delivery(hub, id, cmid);
-    if let Some(delivery) = &delivery {
-        // A recovered payload may still contain the exact claimed suffix.
-        crate::sol_delegation_delivery::strip_claimed(&mut json_blocks, delivery);
+    if let Some(delivery) = claimed_sol_delivery(hub, id, cmid) {
+        // Strip the old generated suffix from a recovered payload, but
+        // never append a retired reminder again (even on the same cmid).
+        crate::sol_delegation_delivery::strip_claimed(&mut json_blocks, &delivery);
     }
-    let ordinary = !is_command_blocks(&json_blocks)
-        && !crate::wrap_up::is_compaction_prompt_blocks(&json_blocks);
     // Honor any already-claimed pre-upgrade carrier preamble without stranding links.
     if let Some(text) = preamble(hub, id, cmid)? {
         recorded_preambles.push(text.clone());
@@ -591,12 +589,6 @@ pub fn prompt_content(
         && let Some(cid) = cmid
     {
         hub.record_generated_preambles(id, cid, recorded_preambles);
-    }
-    // Only the dispatcher can claim this cmid. The native send boundary
-    // appends its exact durable text after every authored block, including
-    // image-only prompts, and after any linked-context/renewal preamble.
-    if ordinary && let Some(claim) = delivery.and_then(|state| state.claimed) {
-        json_blocks.push(serde_json::json!({"type": "text", "text": claim.text}));
     }
     Ok(json_blocks)
 }

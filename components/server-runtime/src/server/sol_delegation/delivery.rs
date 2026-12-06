@@ -1,16 +1,12 @@
-//! Dispatch-time guidance delivery (D4). The claim is durable before the
-//! Supervisor sends the prompt; only a carrying echo followed by agent
-//! output changes the delivered value.
-#[path = "guidance.rs"]
-mod guidance;
-
-use super::{AppState, effective, source_value};
+//! Reconcile delivery claimed by a predecessor Controller. The stored text
+//! remains useful for exact-suffix stripping, but is never sent by this release.
+use super::{AppState, has_legacy_marker};
 use crate::core::Hub;
 use crate::store::{Store, session_widgets::order::ClearOrder};
-use cowboy::sol_delegation_delivery::{self, Claim, DeliveryState};
+use cowboy::sol_delegation_delivery::{self, DeliveryState, LegacySetting};
 use serde_json::{Value, json};
 
-const UNAVAILABLE: &str = "Sol delegation delivery could not be recorded; the message stays queued";
+const UNAVAILABLE: &str = "Legacy Sol delegation delivery could not be reconciled; retry";
 
 fn read(raw: Option<&Value>) -> Result<DeliveryState, &'static str> {
     raw.map_or(Ok(DeliveryState::default()), |value| {
@@ -18,78 +14,37 @@ fn read(raw: Option<&Value>) -> Result<DeliveryState, &'static str> {
     })
 }
 
-fn skipped(content: &[Value]) -> bool {
-    crate::session_context::is_command_blocks(content)
-        || crate::wrap_up::is_compaction_prompt_blocks(content)
-}
-
-fn reminder(target: bool) -> String {
-    let text = if target {
-        guidance::GUIDANCE
-    } else {
-        guidance::OFF_NOTICE
-    };
-    format!("<system-reminder>\n{text}\n</system-reminder>")
-}
-
-/// Called only after dispatch provenance has fixed the cmid, never from
-/// Steer. Keep the session's Clear order until the synchronous handoff so
-/// Clear cannot retire the claim between the CAS and the appended block.
-pub(in crate::server) async fn claim(
+/// Reconcile a surviving claim, holding Clear ordering through native
+/// handoff (or fork preparation). New sessions incur no legacy store I/O.
+pub(in crate::server) async fn reconcile(
     state: &AppState,
     id: &str,
-    cmid: &str,
-    content: &[Value],
 ) -> Result<Option<ClearOrder>, &'static str> {
-    if skipped(content) {
-        return Ok(None);
-    }
     let hub = &state.hub;
-    // No store access or additional ordering for a session off from birth.
-    if !source_value(hub, id) && hub.setting(&sol_delegation_delivery::key(id)).is_none() {
+    let Some(raw) = hub.setting(&sol_delegation_delivery::key(id)) else {
         return Ok(None);
+    };
+    if read(Some(&raw))?.claimed.is_none() {
+        return Ok(None); // Confirmed or retired: nothing left to reconcile.
     }
     let order = crate::store::session_widgets::order::order_session_clear(id).await;
-    let info = hub.session_info(id).ok_or(UNAVAILABLE)?;
-    claim_in(
-        hub,
-        state.store.as_ref(),
-        id,
-        cmid,
-        effective(state, &info.meta),
-    )
-    .await?;
+    reconcile_in(hub, state.store.as_ref(), id).await?;
     Ok(Some(order))
 }
 
-async fn claim_in(
-    hub: &Hub,
-    store: Option<&Store>,
-    id: &str,
-    cmid: &str,
-    effective: bool,
-) -> Result<(), &'static str> {
+async fn reconcile_in(hub: &Hub, store: Option<&Store>, id: &str) -> Result<(), &'static str> {
     let key = sol_delegation_delivery::key(id);
     let expected = hub.setting(&key);
     let mut state = read(expected.as_ref())?;
     if state.claimed.is_some()
         && let Some((_, _, history, _)) = hub.hot_events_before(id, u64::MAX)
+        && sol_delegation_delivery::confirm_from_history(&mut state, &history)
     {
-        sol_delegation_delivery::confirm_from_history(&mut state, &history);
+        persist(hub, store, &key, expected, json!(state)).await?;
     }
-    // A retry of the same prompt gets the exact persisted text even if the
-    // preference or the running Controller's guidance changed meanwhile.
-    if state.claim_for(Some(cmid)).is_none() {
-        state.claimed = state.target(effective).map(|target| Claim {
-            cmid: cmid.to_owned(),
-            target,
-            text: reminder(target),
-        });
-    }
-    if state == read(expected.as_ref())? {
-        return Ok(());
-    }
-    persist(hub, store, &key, expected, json!(state)).await
+    // With no carrying echo/output proof, leave the exact claim intact so
+    // recovered prompts can still be stripped and the transition gate survives.
+    Ok(())
 }
 
 fn project(hub: &Hub, key: &str, expected: Option<&Value>, value: Value) -> bool {
@@ -103,7 +58,7 @@ fn project(hub: &Hub, key: &str, expected: Option<&Value>, value: Value) -> bool
 }
 
 /// The Hub's confirmation and reset writes use the FIFO store writer. Flush
-/// them before a new direct CAS, or an older write could replace a new claim.
+/// them before a reconciliation/copy CAS, or an older write could replace it.
 async fn persist(
     hub: &Hub,
     store: Option<&Store>,
@@ -137,33 +92,62 @@ async fn persist(
             .then_some(())
             .ok_or(UNAVAILABLE);
     }
-    // A lost reply may already have committed this exact claim. Otherwise
-    // observe the durable document and let the retained prompt retry.
+    // A lost reply may already have committed this exact transition. Otherwise
+    // observe the durable document and let the retained operation retry.
     let durable = store.get_setting(key).await.map_err(|_| UNAVAILABLE)?;
     let committed = durable.as_ref() == Some(&value);
     let projected = project(hub, key, expected.as_ref(), durable.unwrap_or(Value::Null));
     (committed && projected).then_some(()).ok_or(UNAVAILABLE)
 }
 
-/// Native forks alone retain the source's agent history and thus its
-/// delivered value. An in-flight claim belongs to the source's cmid, never
-/// the fork. The destination is still staging, before any dispatch.
+/// Native forks alone retain legacy context. Reconcile the source before
+/// copying the confirmed delivery; an unresolved claim belongs to the source
+/// cmid, never the destination. With only a claim as evidence, inherit a
+/// transition marker conservatively, without fabricating a confirmation.
+/// The destination is still staging, before any dispatch.
 pub(in crate::server) async fn copy_for_native_fork(
     state: &AppState,
     source: &str,
     destination: &str,
 ) -> Result<(), String> {
+    let _order = reconcile(state, source).await?;
     let hub = &state.hub;
-    let key = sol_delegation_delivery::key(destination);
-    if hub.setting(&key).is_some() {
-        return Ok(());
+    let store = state.store.as_ref();
+    let source_delivery = read(hub.setting(&sol_delegation_delivery::key(source)).as_ref())?;
+    let marker = has_legacy_marker(hub, source)
+        || (source_delivery.claimed.is_some() && source_delivery.delivered.is_none());
+    if marker {
+        inherit_marker(hub, store, destination).await?;
     }
-    let Some(raw) = hub.setting(&sol_delegation_delivery::key(source)) else {
-        return Ok(());
+    let key = sol_delegation_delivery::key(destination);
+    if source_delivery.delivered.is_some() && hub.setting(&key).is_none() {
+        let mut inherited = source_delivery;
+        inherited.claimed = None;
+        persist(hub, store, &key, None, json!(inherited)).await?;
+    }
+    Ok(())
+}
+
+/// A predecessor may have staged a disabled destination before completing
+/// the fork. Its legacy source can still have an unresolved guidance claim.
+/// Preserve the old revision and only widen this staging transition marker,
+/// never a root session's policy.
+async fn inherit_marker(
+    hub: &Hub,
+    store: Option<&Store>,
+    destination: &str,
+) -> Result<(), &'static str> {
+    let key = sol_delegation_delivery::setting_key(destination);
+    let expected = hub.setting(&key);
+    let mut current = match expected.clone() {
+        None => LegacySetting::default(),
+        Some(raw) => LegacySetting::decode(raw).ok_or(UNAVAILABLE)?,
     };
-    let mut delivery = read(Some(&raw))?;
-    delivery.claimed = None;
-    persist(hub, state.store.as_ref(), &key, None, json!(delivery)).await?;
+    if !current.enabled {
+        current.enabled = true;
+        current.revision = current.revision.saturating_add(1);
+        persist(hub, store, &key, expected, json!(current)).await?;
+    }
     Ok(())
 }
 

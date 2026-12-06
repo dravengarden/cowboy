@@ -78,6 +78,9 @@ pub fn placement(meta: &SessionMeta) -> Result<(String, Option<String>, String),
     let Some(binding) = &meta.execution_binding else {
         return Ok((meta.machine_id.clone(), None, project));
     };
+    if let Some(colocated) = binding.colocated() {
+        return Ok((colocated.pending.machine_id, None, project));
+    }
     let binding = binding
         .decode()
         .map_err(|_| "Wait until this session's workspace is ready before forking it")?;
@@ -345,7 +348,6 @@ async fn resume_native_fork(
         &project,
     );
     let actor = folder_actor(state, &auth.principal);
-    let sol_delegation = inheritance::sol_delegation_value(&state.hub, id, true);
     if state.hub.session_info(destination).is_none() {
         if state.hub.session_is_trashed(id) {
             return Err("Restore this session from Trash before forking it".into());
@@ -363,8 +365,8 @@ async fn resume_native_fork(
             runtime_machine_id,
             cwd: Some(project),
             preset: None,
-            sol_delegation,
-            defer_sol_delegation_snapshot: true,
+            sol_delegation: None,
+            defer_sol_delegation_snapshot: false,
             folder_id: None,
             system: false,
             origin: SessionOrigin::Web,
@@ -399,7 +401,7 @@ async fn resume_native_fork(
         &request.config,
         &actor,
         current.before_seq.unwrap_or(0),
-        (&auth.caller, sol_delegation),
+        &auth.caller,
     )
     .await?;
     Ok((destination.to_owned(), false))
@@ -581,7 +583,6 @@ async fn create_and_finish_native_fork(
         return Err("Fork storage changed; retry".into());
     }
     state.hub.stage_fork(&destination, record);
-    let sol_delegation = inheritance::sol_delegation_value(&state.hub, id, true);
     let create = NewSessionRequest {
         provider: source.provider.clone(),
         provider_account_id: Some(source.provider_account_id.clone()),
@@ -589,8 +590,8 @@ async fn create_and_finish_native_fork(
         runtime_machine_id: selection.runtime_machine_id.clone(),
         cwd: Some(selection.cwd.clone()),
         preset: None,
-        sol_delegation,
-        defer_sol_delegation_snapshot: true,
+        sol_delegation: None,
+        defer_sol_delegation_snapshot: false,
         folder_id: None,
         system: false,
         origin: SessionOrigin::Web,
@@ -625,7 +626,7 @@ async fn create_and_finish_native_fork(
         overrides,
         actor,
         before_seq,
-        (&auth.caller, sol_delegation),
+        &auth.caller,
     )
     .await?;
     Ok((destination, true))
@@ -643,8 +644,15 @@ async fn finish_native_fork(
     overrides: &serde_json::Map<String, serde_json::Value>,
     actor: &crate::session_folders::FolderActor,
     before_seq: u64,
-    (caller, sol_delegation): (&crate::prompt_origin::RequestCaller, Option<bool>),
+    caller: &crate::prompt_origin::RequestCaller,
 ) -> Result<(), String> {
+    // Clear may discard a staging destination before its first worker.
+    // Hold its order until inheritance and activation finish so a retired
+    // transition marker can never be reintroduced after that boundary.
+    let _clear_order = crate::store::session_widgets::order::order_session_clear(destination).await;
+    if !state.hub.native_fork_staging(destination) {
+        return Err("The destination's staged native context changed; start a new fork".into());
+    }
     ensure_lineage_edge(state, destination, source, "native_fork", before_seq)
         .await
         .map_err(|error| {
@@ -655,8 +663,6 @@ async fn finish_native_fork(
     state.hub.open_fork(destination, record, &source.title);
     inheritance::apply(state, source, created, selection)?;
     apply_overrides(state, destination, overrides, caller.is_person())?;
-    super::super::sol_delegation::snapshot_on_create(state, destination, sol_delegation, caller)
-        .await;
     super::super::sol_delegation::delivery::copy_for_native_fork(state, id, destination).await?;
     state.hub.place_fork(id, destination, actor)?;
     lineage::flush_store_barrier(state).await.map_err(|error| {
@@ -727,20 +733,34 @@ fn inherit_by_default() -> bool {
     true
 }
 
+pub(super) fn workspace_fork_protocol(selection: &NextAgent) -> u16 {
+    let machine_id = selection.machine_id.as_str();
+    let runtime = selection
+        .runtime_machine_id
+        .as_deref()
+        .unwrap_or(machine_id);
+    if super::super::colocated_preparation::direct_native(&selection.provider, runtime, machine_id)
+    {
+        crate::machine_protocol::COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION
+    } else {
+        crate::machine_protocol::NATIVE_FORK_PROTOCOL_VERSION
+    }
+}
+
 async fn resolve_duplicate_workspace(
     state: &AppState,
     info: &SessionInfo,
-    machine_id: &str,
+    selection: &NextAgent,
     copy_workspace: Option<bool>,
     include_uncommitted: Option<bool>,
 ) -> Result<(Option<String>, Option<bool>), String> {
     if copy_workspace == Some(false) {
         return Ok((None, None));
     }
-    let has_fork_worktree = state.machine_control.machine_supports(
-        machine_id,
-        crate::machine_protocol::NATIVE_FORK_PROTOCOL_VERSION,
-    );
+    let machine_id = selection.machine_id.as_str();
+    let has_fork_worktree = state
+        .machine_control
+        .machine_supports(machine_id, workspace_fork_protocol(selection));
     if !has_fork_worktree {
         return if copy_workspace == Some(true) {
             Err(format!(
@@ -1026,8 +1046,6 @@ async fn duplicate_session(
 
     let target_lock = write_lock(&plan.destination);
     let _target_guard = target_lock.lock().await;
-    let sol_delegation =
-        inheritance::sol_delegation_value(&state.hub, &id, request.inherit_settings);
     if state.hub.session_info(&plan.destination).is_none() {
         create_duplicate_destination(
             &state,
@@ -1039,7 +1057,6 @@ async fn duplicate_session(
             machine_id,
             runtime_machine_id,
             project,
-            sol_delegation,
         )
         .await?;
     } else {
@@ -1071,13 +1088,6 @@ async fn duplicate_session(
             plan.destination
         )
     })?;
-    super::super::sol_delegation::snapshot_on_create(
-        &state,
-        &plan.destination,
-        sol_delegation,
-        &auth.caller,
-    )
-    .await;
     lineage::flush_store_barrier(&state).await.map_err(|error| {
         format!(
             "The copy {} was created but durable persistence did not finish ({error}); retry with the same operation",
@@ -1141,7 +1151,7 @@ async fn prepare_duplicate_plan(
             let (ws_base, ws_include_uncommitted) = resolve_duplicate_workspace(
                 state,
                 info,
-                &selection.machine_id,
+                selection,
                 request.copy_workspace,
                 request.include_uncommitted,
             )
@@ -1280,6 +1290,9 @@ fn source_execution_machine(source: &SessionMeta) -> Result<String, String> {
     let Some(binding) = &source.execution_binding else {
         return Ok(source.machine_id.clone());
     };
+    if let Some(colocated) = binding.colocated() {
+        return Ok(colocated.pending.machine_id);
+    }
     let binding = binding
         .decode()
         .map_err(|_| "Wait until this session's workspace is ready before forking it")?;
@@ -1320,6 +1333,7 @@ fn duplicate_options_placement(
             let runtime = source
                 .execution_binding
                 .as_ref()
+                .filter(|binding| binding.colocated().is_none())
                 .map(|_| source.machine_id.clone());
             (machine, runtime)
         }
@@ -1493,6 +1507,124 @@ mod tests {
         let mut detached = info.meta;
         detached.workspace_id = None;
         assert!(placement(&detached).is_err());
+    }
+
+    #[test]
+    fn finalized_colocated_session_exposes_local_placement_and_pending_waits() {
+        let hub = Hub::new();
+        let mut meta = source(&hub).meta;
+        meta.provider = "antigravity".into();
+        meta.machine_id = "hawk".into();
+        let pending = serde_json::json!({
+            "schema": 1,
+            "phase": "colocated_pending_v1",
+            "preparation_id": "prep-1",
+            "session_id": meta.id,
+            "machine_id": "hawk",
+            "workspace_id": "columbus",
+            "source_path": "/src/columbus",
+            "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+        });
+        meta.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+            pending.clone(),
+        ));
+        assert!(placement(&meta).is_err());
+        assert!(source_execution_machine(&meta).is_err());
+
+        meta.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::json!({
+                "schema": 1,
+                "phase": "colocated_v1",
+                "pending": pending,
+                "workspace": {
+                    "id": "columbus",
+                    "worktree_id": meta.id,
+                    "source_path": "/src/columbus",
+                    "cwd": format!("/worktrees/{}", meta.id)
+                },
+                "worktree_incarnation": "0123456789abcdef0123456789abcdef"
+            }),
+        ));
+        assert_eq!(
+            placement(&meta),
+            Ok(("hawk".to_owned(), None, "columbus".to_owned()))
+        );
+        assert_eq!(source_execution_machine(&meta), Ok("hawk".to_owned()));
+        assert_eq!(
+            duplicate_options_placement(&meta, None, None, Some("columbus")),
+            Ok(("hawk".to_owned(), None, "columbus".to_owned()))
+        );
+    }
+
+    #[tokio::test]
+    async fn colocated_duplicate_requires_protocol_69_and_keeps_the_copy_mode() {
+        use crate::machine_protocol::{
+            ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION, COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION,
+        };
+        let fixture = super::super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let mut info = source(&state.hub);
+        info.meta.machine_id = "hawk".into();
+        info.meta.status = Status::Exited;
+        info.meta.cwd = "/worktrees/source".into();
+        let selection: NextAgent = serde_json::from_value(serde_json::json!({
+            "provider": "antigravity", "provider_account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+            "machine_id": "hawk", "cwd": "columbus"
+        })).unwrap();
+        let connect = |protocol| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            state.machine_control.install(
+                "hawk".into(),
+                format!("protocol-{protocol}"),
+                true,
+                protocol,
+                tx,
+            );
+            rx
+        };
+        let _older = connect(ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION);
+        assert!(
+            resolve_duplicate_workspace(state, &info, &selection, Some(true), None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            resolve_duplicate_workspace(state, &info, &selection, None, None)
+                .await
+                .unwrap(),
+            (None, None)
+        );
+        let _current = connect(COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION);
+        assert_eq!(
+            resolve_duplicate_workspace(state, &info, &selection, Some(true), None)
+                .await
+                .unwrap(),
+            (Some(info.meta.id.clone()), None)
+        );
+        assert_eq!(
+            resolve_duplicate_workspace(state, &info, &selection, Some(true), Some(false))
+                .await
+                .unwrap(),
+            (Some(info.meta.id.clone()), Some(false))
+        );
+        info.meta.status = Status::Busy;
+        assert!(
+            resolve_duplicate_workspace(state, &info, &selection, Some(true), Some(true))
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            resolve_duplicate_workspace(state, &info, &selection, None, None)
+                .await
+                .unwrap(),
+            (Some(info.meta.id.clone()), Some(false))
+        );
+        assert_eq!(
+            resolve_duplicate_workspace(state, &info, &selection, Some(false), Some(true))
+                .await
+                .unwrap(),
+            (None, None)
+        );
     }
 
     #[test]

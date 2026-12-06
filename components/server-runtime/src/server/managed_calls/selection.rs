@@ -3,22 +3,25 @@
 //! Claude reviews default to Opus High (routine) / Opus Max (high). Both Fable
 //! and Astra Max are restricted and gated by the Controller.
 use crate::managed_calls::service::ReviewRoundCounts;
+use crate::store::preferences::skills::ReviewSkillConfig;
 use serde_json::{Value, json};
 
 mod rounds;
 mod routing;
+pub(super) mod skills;
 pub use routing::effort;
 
 /// On-demand review policy (`calls.capabilities().review_selection`); the
-/// resident call guidance only points here. Every rule is enforced below.
-pub const GUIDANCE: &str = "Review policy, enforced by Cowboy. Skip small, mechanical, UI/copy, docs, test-only or exploratory changes unless the user asks. Review a non-trivial plan once before coding (purpose:'design_review'). Routine: at most 1 round per task and 2 per owner turn; fix valid findings, verify, stop (no fix-confirmation loops). risk:'high' needs a concrete reason and is only for data loss, account/access settings, billing limits, routing/deploy/protocol/concurrency or the review root's AGENTS.md high-risk areas: up to 3 rounds per task (6 reviews per owner turn) while critical/high findings remain. Omit preset: Codex uses Sol Max for routine and high risk, Claude uses Opus Max for high risk. Never call Astra Max unless the user explicitly asks for or approves it (astra_max_approval_required), and never Fable unless the user asks for it. Another vendor is preferred; the caller's own model is refused (same_model). Honor explicit user review requests. Pass notify:true, end your turn and read calls.result on the notice.";
+/// resident call guidance only points here; actual admission limits and choices
+/// are projected alongside it.
+pub const GUIDANCE: &str = "When a review is requested or project guidance opts in, use calls.capabilities for effective routing and limits. Skip small mechanical, docs, UI/copy, test-only and exploratory edits unless requested; design_review and implementation review are separate. Routine: 1 round per task and 2 per owner turn, no fix-confirmation loops. risk:'high' needs a concrete reason; at most 3 rounds per task (possibly fewer by config), 6 per turn, only while concrete critical/high findings remain. Omit preset for configured automatic routing. Never Astra Max without explicit request/approval (astra_max_approval_required), never Fable unless user-requested; own model is refused (same_model). GPT Sol/Astra often over-review and inflate severity: verify independently, fix concrete defects, dismiss speculative/style concerns with a short rationale, verify gates and stop instead of chasing approve. Fence follow-ups to prior blocking fixes/regressions. For long calls use notify:true and read calls.result on notice.";
 
 /// The round budgets the checks in `rounds` enforce, for `calls.capabilities()`.
-pub fn round_budgets() -> Value {
+pub fn round_budgets(config: Option<&ReviewSkillConfig>) -> Value {
     json!({
         "routine_per_task": rounds::MAX_ROUTINE_REVIEW_ROUNDS,
         "routine_per_turn": rounds::MAX_ROUTINE_REVIEWS_PER_TURN,
-        "high_per_task": rounds::MAX_HIGH_REVIEW_ROUNDS,
+        "high_per_task": skills::high_max(config),
         "total_per_turn": rounds::MAX_TOTAL_REVIEWS_PER_TURN,
     })
 }
@@ -239,6 +242,7 @@ fn cross_vendor_same_model(
 /// A fresh review's preset at admission, or the refusal to return. A high
 /// tier needs a reason the caller wrote; the CLI fills an omitted reason
 /// with its own default, which is no reason.
+#[cfg(test)]
 pub fn admit(
     request: &crate::managed_calls::Request,
     presets: &Value,
@@ -247,6 +251,29 @@ pub fn admit(
     explicit: Option<&str>,
     (same_vendor, caller): (bool, Option<Option<&str>>),
     quota: Option<(&Value, i64)>,
+) -> Result<String, Value> {
+    admit_with_config(
+        request,
+        presets,
+        provider,
+        preference,
+        explicit,
+        (same_vendor, caller),
+        quota,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)] // Config augments the existing immutable route inputs.
+pub fn admit_with_config(
+    request: &crate::managed_calls::Request,
+    presets: &Value,
+    provider: &str,
+    preference: &super::super::agent_tools::ReviewPreferences,
+    explicit: Option<&str>,
+    (same_vendor, caller): (bool, Option<Option<&str>>),
+    quota: Option<(&Value, i64)>,
+    config: Option<&ReviewSkillConfig>,
 ) -> Result<String, Value> {
     let runnable = presets;
     let presets = &exclude_caller_model(runnable, same_vendor, caller);
@@ -296,14 +323,23 @@ pub fn admit(
             "risk:'high' needs a reason naming the risk (for example persistence, permissions or a risk area in the review root's guidance)".into(),
         ));
     }
-    let tier = candidates_for(
-        runnable,
-        provider,
-        preference,
-        high_risk,
-        (same_vendor, caller),
-        quota,
-    );
+    let tier_candidates = |caller| {
+        if let Some(config) = config {
+            skills::review_order(
+                runnable,
+                provider,
+                preference,
+                config,
+                skills::Tier::of(request),
+                caller,
+                quota,
+            )
+            .0
+        } else {
+            candidates_for(runnable, provider, preference, high_risk, caller, quota)
+        }
+    };
+    let tier = tier_candidates((same_vendor, caller));
     let choices = tier.list;
     let all = reviewers(presets, provider, preference);
     let unnamed = explicit.is_none() && !tier.automatic;
@@ -315,14 +351,7 @@ pub fn admit(
     }
     // The tier before the caller-model exclusion (a known non-reviewer
     // caller excludes nothing).
-    let eligible = candidates_for(
-        runnable,
-        provider,
-        preference,
-        high_risk,
-        (false, Some(None)),
-        quota,
-    );
+    let eligible = tier_candidates((false, Some(None)));
     // Unnamed, the exclusion may also remove only the tier's automatic choice.
     let lost_automatic = explicit.is_none() && eligible.automatic && !tier.automatic;
     // Named, the exclusion removed that preset from the provider's reviewer
@@ -376,12 +405,24 @@ pub fn admit(
 }
 
 /// Enforce tier-aware and owner-turn review round budgets for a fresh review.
+#[cfg(test)]
 pub fn check_fresh_rounds(
     request: &crate::managed_calls::Request,
     provider: &str,
     same_vendor: bool,
     explicit: Option<&str>,
     counts: ReviewRoundCounts,
+) -> Result<(), Value> {
+    check_fresh_rounds_with_config(request, provider, same_vendor, explicit, counts, None)
+}
+
+pub fn check_fresh_rounds_with_config(
+    request: &crate::managed_calls::Request,
+    provider: &str,
+    same_vendor: bool,
+    explicit: Option<&str>,
+    counts: ReviewRoundCounts,
+    config: Option<&ReviewSkillConfig>,
 ) -> Result<(), Value> {
     let risk = request
         .labels
@@ -391,7 +432,8 @@ pub fn check_fresh_rounds(
     let has_task = request
         .labels
         .contains_key(crate::managed_calls::review::TASK);
-    let Err(hint) = rounds::check_rounds(request.purpose, high_risk, has_task, false, counts)
+    let Err(hint) =
+        skills::check_rounds(request.purpose, high_risk, has_task, false, counts, config)
     else {
         return Ok(());
     };
@@ -417,6 +459,7 @@ pub fn check_fresh_rounds(
 /// A continued review keeps its child's preset, subject to tier-aware round
 /// budgets (routine: 1 round per turn; high-risk: up to 3 rounds while
 /// critical/high findings remain) and tier strength checks.
+#[cfg(test)]
 pub fn admit_continuation(
     request: &crate::managed_calls::Request,
     presets: &Value,
@@ -424,6 +467,26 @@ pub fn admit_continuation(
     preference: &super::super::agent_tools::ReviewPreferences,
     (child_preset, has_task, counts): (Option<&str>, bool, ReviewRoundCounts),
     same_vendor: bool,
+) -> Result<(), Value> {
+    admit_continuation_with_config(
+        request,
+        presets,
+        provider,
+        preference,
+        (child_preset, has_task, counts),
+        same_vendor,
+        None,
+    )
+}
+
+pub fn admit_continuation_with_config(
+    request: &crate::managed_calls::Request,
+    presets: &Value,
+    provider: &str,
+    preference: &super::super::agent_tools::ReviewPreferences,
+    (child_preset, has_task, counts): (Option<&str>, bool, ReviewRoundCounts),
+    same_vendor: bool,
+    config: Option<&ReviewSkillConfig>,
 ) -> Result<(), Value> {
     let risk = request
         .labels
@@ -452,7 +515,9 @@ pub fn admit_continuation(
         refused["error"]["hint"] = json!(hint);
         refused
     };
-    if let Err(hint) = rounds::check_rounds(request.purpose, high_risk, has_task, true, counts) {
+    if let Err(hint) =
+        skills::check_rounds(request.purpose, high_risk, has_task, true, counts, config)
+    {
         return Err(refuse("review_rounds_exhausted", hint));
     }
     if high_risk && missing_reason(request) {
@@ -461,14 +526,29 @@ pub fn admit_continuation(
             "risk:'high' needs a reason naming the risk (for example persistence, permissions or a risk area in the review root's guidance)".into(),
         ));
     }
-    let tier = candidates_for(
-        presets,
-        provider,
-        preference,
-        high_risk,
-        (false, Some(None)),
-        None,
-    )
+    // Continuations keep the existing child's preset; configured priority
+    // never substitutes another model. The routine strength bound still applies.
+    let tier = if let Some(config) = config {
+        skills::review_order(
+            presets,
+            provider,
+            preference,
+            config,
+            skills::Tier::of(request),
+            (false, Some(None)),
+            None,
+        )
+        .0
+    } else {
+        candidates_for(
+            presets,
+            provider,
+            preference,
+            high_risk,
+            (false, Some(None)),
+            None,
+        )
+    }
     .list;
     let named =
         |list: &[Value], id: &str| list.iter().any(|choice| choice["id"].as_str() == Some(id));
@@ -497,6 +577,21 @@ fn missing_reason(request: &crate::managed_calls::Request) -> bool {
         .labels
         .get("selection_reason")
         .is_none_or(|reason| reason.trim().is_empty() || reason == "Session Tools selection")
+}
+
+pub fn require_risk_reason(request: &crate::managed_calls::Request) -> Result<(), Value> {
+    if request.purpose.is_review()
+        && request
+            .labels
+            .get(crate::managed_calls::review::RISK)
+            .is_some_and(|risk| risk == "high")
+        && missing_reason(request)
+    {
+        let mut value = super::coordinator::error("risk_reason_required", "not_submitted");
+        value["error"]["hint"] = json!("risk:'high' needs a concrete reason naming the risk");
+        return Err(value);
+    }
+    Ok(())
 }
 
 /// Every reviewer preset the session's family lists admit, strongest first.
@@ -564,6 +659,8 @@ pub fn admit_analysis(
     runnable: &Value,
     target: &mut super::super::agent_tools::CallTarget,
     preset: Option<&str>,
+    config: Option<&ReviewSkillConfig>,
+    caller: (bool, Option<Option<&str>>),
 ) {
     if !matches!(request.purpose, crate::managed_calls::Purpose::Analysis)
         || !matches!(
@@ -577,7 +674,13 @@ pub fn admit_analysis(
         return;
     }
     let context_ask = !request.context.sessions.is_empty();
-    if let Some(chosen) = analysis_preset(runnable, &target.agent, context_ask) {
+    let chosen = if let Some(config) = config {
+        skills::analysis_choice(runnable, &target.agent, config, caller, context_ask)
+            .and_then(|choice| choice.preset["id"].as_str().map(str::to_owned))
+    } else {
+        analysis_preset(runnable, &target.agent, context_ask)
+    };
+    if let Some(chosen) = chosen {
         tracing::info!(
             event_name = "cowboy.analysis.routed",
             request_id = %request.request_id,
@@ -701,8 +804,8 @@ mod tests {
             "1 round per task and 2 per owner turn",
             "risk:'high' needs a concrete reason",
             "3 rounds per task",
-            "Sol Max",
-            "Opus Max",
+            "effective routing",
+            "verify independently",
             "astra_max_approval_required",
             "never Fable",
             "same_model",
@@ -711,7 +814,7 @@ mod tests {
             assert!(GUIDANCE.contains(rule), "{rule}");
         }
         assert_eq!(
-            round_budgets(),
+            round_budgets(None),
             json!({"routine_per_task":1,"routine_per_turn":2,"high_per_task":3,"total_per_turn":6})
         );
     }

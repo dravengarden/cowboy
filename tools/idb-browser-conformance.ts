@@ -347,7 +347,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
                                                               : suite === "review-recovery"
                                                                 ? 17
                                                                 : suite === "delegation"
-                                                                  ? 18
+                                                                  ? 17
                                                                   : 6) ||
     !result.tests.every((test) => typeof test === "string")
   ) {

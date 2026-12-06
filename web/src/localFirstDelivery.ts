@@ -1,4 +1,4 @@
-import { stripImageTokens } from "./attachments.ts";
+import { type Attachment, buildContentBlocks, stripImageTokens } from "./attachments.ts";
 import { shouldUseTranscriptDelivery } from "./durableDelivery.ts";
 
 /** Where a local-first send started. Drives the failed-row "return to X" home. */
@@ -187,6 +187,64 @@ export function recoveredSendId(draftCmid: string): string | null {
   return draftCmid.startsWith(RECOVERY_DRAFT_PREFIX) && draftCmid.length > RECOVERY_DRAFT_PREFIX.length
     ? draftCmid.slice(RECOVERY_DRAFT_PREFIX.length)
     : null;
+}
+
+type RecoveryPrompt = {
+  readonly text: string;
+  readonly attachments: readonly Attachment[];
+};
+
+type RecoveryDraft = RecoveryPrompt & {
+  readonly id: string;
+  readonly cmid?: string;
+  readonly status?: DeliveryStatus;
+  readonly rawContent?: readonly unknown[];
+};
+
+function recoveryPromptBlocks(prompt: RecoveryPrompt): readonly unknown[] {
+  return buildContentBlocks(prompt.text, prompt.attachments) ?? [{ type: "text", text: prompt.text }];
+}
+
+/** Compare ACP JSON content without depending on property order (Rust and
+ * JavaScript serialize block keys differently) or attachment preview/id. */
+function sameRecoveryContent(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (Array.isArray(left) || Array.isArray(right)) {
+    return Array.isArray(left) && Array.isArray(right) &&
+      left.length === right.length &&
+      left.every((value, index) => sameRecoveryContent(value, right[index]));
+  }
+  if (typeof left !== "object" || typeof right !== "object" || left === null || right === null) return false;
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length &&
+    keys.every((key) => Object.hasOwn(b, key) && sameRecoveryContent(a[key], b[key]));
+}
+
+/** The runtime parks anonymous `recovery-q*` drafts, whereas the browser uses
+ * `recovery-<sendId>` as its deterministic creation id. Prefer that identity.
+ * For an anonymous server recovery row, compare the full prompt content,
+ * including attachments. Never collapse ordinary drafts by their text.
+ *
+ * The runtime reconstructs the draft text by joining the text blocks, losing
+ * inline image tokens; compare its original ACP blocks when available. */
+export function hasRecoveryDraftForSend(
+  drafts: readonly RecoveryDraft[],
+  sendId: string,
+  prompt: RecoveryPrompt,
+): boolean {
+  const cmid = recoveryDraftCmid(sendId);
+  return drafts.some((draft) => draft.cmid === cmid) ||
+    drafts.some((draft) =>
+      draft.cmid === undefined &&
+      draft.status === undefined &&
+      draft.id.startsWith(RECOVERY_DRAFT_PREFIX) &&
+      sameRecoveryContent(
+        draft.rawContent?.length ? draft.rawContent : recoveryPromptBlocks(draft),
+        recoveryPromptBlocks(prompt),
+      )
+    );
 }
 
 /** A send that was parked and then echoed late did reach the agent. Its

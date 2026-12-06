@@ -1,3 +1,4 @@
+import { mergeCowboySkillCommands } from "./integration/cowboySkillExpansion";
 import { useComposerStoreSlices } from "./composer/useComposerStoreSlices";
 import { Box } from "@mui/material";
 import type React from "react";
@@ -409,7 +410,7 @@ export function ComposerWorkspace({
   // Popper pickers or caret/regex bookkeeping here. The editor reads the
   // agent-advertised `/` commands through a thunk; `@` files come from the
   // daemon's `/api/sessions/{id}/files` search.
-  const availableCommands = timelineState.availableCommands;
+  const availableCommands = mergeCowboySkillCommands(timelineState.availableCommands);
 
   // Session-lifecycle one-tap actions (Compact / Clear). Resolved per agent from
   // the agent's advertised command list + a provider default (see

@@ -6,6 +6,7 @@ import { checkReconnectAdmission, classifySocketClose, shouldStartImmediateRecon
 import { clearDeliveryOptionsCache } from "../deliveryPolicy";
 import { retryDraftRestore } from "../draftStore";
 import { legacyRecordsAnnouncement } from "../legacyRecordsNotice";
+import { classifyReadFailure, isTransientFailure } from "../networkRecovery";
 import { reportClientLog, reportClientMetric, startClientSpan } from "../observability";
 import { retryPendingEditRestore } from "../pendingEditStore";
 import { interactiveClientKind, stableInteractiveClientId } from "../productSocketClient";
@@ -358,7 +359,12 @@ function openSocket(): void {
         return;
       }
       outage.countFailure();
-      globalThis.dispatchEvent(new Event(PRODUCT_AUTH_LOST_EVENT));
+      // A challenge/transport outage does not imply lost authentication.
+      // Keep the existing connection backoff, without starting another
+      // competing auth-status read on every transient failure.
+      if (!isTransientFailure(classifyReadFailure(error, "Connection failed"))) {
+        globalThis.dispatchEvent(new Event(PRODUCT_AUTH_LOST_EVENT));
+      }
       scheduleReconnect(conn.connectionLost());
     }
   });
@@ -482,6 +488,16 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event: CloseEvent): voi
   
 }
 
+function reportDeviceProofFailure(error: unknown, startedAt: number, reason: string): void {
+  const failure = classifyReadFailure(error, "Device proof preparation failed");
+  reportClientLog("warn", "websocket_device_proof_failed", "Cowboy WebSocket device proof preparation failed", {
+    duration_ms: performance.now() - startedAt,
+    reason,
+    failure_kind: failure.kind,
+    failure_reason: failure.diagnostic,
+  });
+}
+
 async function openBoundSocket(dataset: SyncDataset): Promise<void> {
   if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   // A reconnect can be triggered by several independent recovery paths
@@ -518,10 +534,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     deviceProtocol = await browserDeviceProtocol(socketUrl);
   } catch (error) {
     connectionSpan?.end("error");
-    reportClientLog("warn", "websocket_device_proof_failed", "Cowboy WebSocket device proof preparation failed", {
-      duration_ms: performance.now() - connectStartedAt,
-      reason: connectReason,
-    });
+    reportDeviceProofFailure(error, connectStartedAt, connectReason);
     throw error;
   }
   reportClientLog("info", "websocket_device_proof_ready", "Cowboy WebSocket device proof prepared", {

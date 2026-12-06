@@ -7,6 +7,7 @@ export const CONTROL_CENTER_TABS = [
   { value: "logs", label: "Logs", shortcut: "6" },
   { value: "account", label: "Account", shortcut: "7" },
   { value: "experiments", label: "Experiments", shortcut: "8" },
+  { value: "integration", label: "Cowboy Integration", shortcut: "9" },
 ] as const;
 
 export type ControlCenterTab = typeof CONTROL_CENTER_TABS[number]["value"];

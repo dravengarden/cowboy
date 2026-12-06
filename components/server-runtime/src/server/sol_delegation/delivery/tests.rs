@@ -1,9 +1,10 @@
 use super::*;
 use crate::core::{Event, PersistenceHealth, StoreSink};
-use crate::prompt_origin::{DeliveryOrigin, RequestCaller};
+use crate::prompt_origin::DeliveryOrigin;
 use crate::runtime_wire::CoreCommand;
 use crate::server::ContentBlock;
 use crate::server::peer_notices::tests::{fixture, restore_loaded, worker};
+use cowboy::sol_delegation_delivery::Claim;
 use std::sync::Arc;
 
 const ID: &str = "parent";
@@ -136,8 +137,12 @@ impl DurableFixture {
         self.writer.await.unwrap();
     }
 
-    async fn claim(&self, cmid: &str, effective: bool) {
-        claim_in(&self.hub, Some(&self.store), ID, cmid, effective)
+    async fn seed(&self, state: &DeliveryState) {
+        seed_delivery(&self.hub, &self.store, ID, state).await;
+    }
+
+    async fn reconcile(&self) {
+        reconcile_in(&self.hub, Some(&self.store), ID)
             .await
             .unwrap();
     }
@@ -155,59 +160,82 @@ impl DurableFixture {
     }
 }
 
+fn reminder(target: bool) -> String {
+    format!(
+        "<system-reminder>\nCowboy delegation: predecessor reminder {target}\n</system-reminder>"
+    )
+}
+
+fn pending(cmid: &str, target: bool, delivered: Option<bool>) -> DeliveryState {
+    DeliveryState {
+        epoch: 3,
+        delivered,
+        claimed: Some(Claim {
+            cmid: cmid.into(),
+            target,
+            text: reminder(target),
+        }),
+    }
+}
+
+async fn seed_delivery(hub: &Hub, store: &Store, id: &str, delivery: &DeliveryState) {
+    let key = sol_delegation_delivery::key(id);
+    flush_if_writer(hub).await;
+    store.put_setting(&key, &json!(delivery)).await.unwrap();
+    hub.load_settings(vec![(key, json!(delivery))]);
+}
+
+async fn flush_if_writer(hub: &Hub) {
+    if hub.has_store_writer() {
+        flush(hub).await;
+    }
+}
+
 #[tokio::test]
-async fn sol_delegation_delivery_off_is_zero_bytes_and_only_deltas_are_sent() {
+async fn sol_delegation_delivery_fresh_and_legacy_sessions_never_claim_a_new_delta() {
     let fixture = DurableFixture::new().await;
     let hub = &fixture.hub;
     let original = vec![text("plan this")];
-    fixture.claim("off", false).await;
-    assert_eq!(prompt(hub, ID, "off", original.clone()), original);
-    assert!(hub.setting(&sol_delegation_delivery::key(ID)).is_none());
-    assert!(
-        fixture
-            .store
-            .get_setting(&sol_delegation_delivery::key(ID))
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let key = sol_delegation_delivery::key(ID);
+    fixture.reconcile().await;
+    assert_eq!(prompt(hub, ID, "fresh", original.clone()), original);
+    assert!(hub.setting(&key).is_none());
+    assert!(fixture.store.get_setting(&key).await.unwrap().is_none());
 
-    for (cmid, target, kind, unchanged) in [
-        ("on", true, "agent_thought_chunk", "still-on"),
-        ("disable", false, "tool_call", "still-off"),
-        ("enable", true, "agent_message_chunk", "on-again"),
-    ] {
-        fixture.claim(cmid, target).await;
-        let blocks = prompt(hub, ID, cmid, original.clone());
-        assert_eq!(blocks, vec![original[0].clone(), text(&reminder(target))]);
-        let pending = fixture.durable().await;
-        assert_eq!(pending.claimed.as_ref().unwrap().cmid, cmid);
-        assert_ne!(pending.delivered, Some(target));
-        // An offer/claim and even the carrying prompt echo alone are not
-        // delivery evidence. Only subsequent agent output confirms it.
-        echo(hub, ID, cmid, &blocks);
-        assert_eq!(delivery(hub, ID), pending);
-        output(hub, ID, kind);
-        end(hub, ID);
-        let settled = fixture.durable().await;
-        assert_eq!(settled.delivered, Some(target));
-        assert!(settled.claimed.is_none());
-        fixture.claim(unchanged, target).await;
-        assert_eq!(prompt(hub, ID, unchanged, original.clone()), original);
-        assert_eq!(fixture.durable().await, settled);
+    // A predecessor opted this session in, but never claimed a reminder.
+    let marker_key = sol_delegation_delivery::setting_key(ID);
+    let marker = json!({"schema":1,"revision":1,"enabled":true});
+    fixture
+        .store
+        .put_setting(&marker_key, &marker)
+        .await
+        .unwrap();
+    hub.load_settings(vec![(marker_key, marker)]);
+    fixture.reconcile().await;
+    assert_eq!(prompt(hub, ID, "legacy", original.clone()), original);
+    assert!(hub.setting(&key).is_none());
+
+    // Previously confirmed on AND off deltas stay exactly as recorded.
+    for target in [true, false] {
+        let confirmed = DeliveryState {
+            delivered: Some(target),
+            ..Default::default()
+        };
+        fixture.seed(&confirmed).await;
+        fixture.reconcile().await;
+        assert_eq!(prompt(hub, ID, "next", original.clone()), original);
+        assert_eq!(fixture.durable().await, confirmed);
     }
     fixture.finish().await;
 }
 
 #[tokio::test]
-async fn sol_delegation_delivery_image_only_requeue_and_restart_reuse_exact_claim() {
+async fn sol_delegation_delivery_image_only_requeue_and_restart_strip_without_reappending() {
     let mut fixture = DurableFixture::new().await;
-    let image = json!({"type":"image","mimeType":"image/png","data":"aW1hZ2U="});
-    fixture.claim("image-cmid", true).await;
-    let original = vec![image];
-    let first = prompt(&fixture.hub, ID, "image-cmid", original.clone());
-    assert_eq!(first, vec![original[0].clone(), text(&reminder(true))]);
-    let claimed = fixture.durable().await;
+    let original = vec![json!({"type":"image","mimeType":"image/png","data":"aW1hZ2U="})];
+    let claimed = pending("image-cmid", true, None);
+    fixture.seed(&claimed).await;
+    let first = vec![original[0].clone(), text(&reminder(true))];
     fixture.restart().await;
     assert_eq!(delivery(&fixture.hub, ID), claimed);
     fixture.hub.requeue_dispatch(
@@ -220,130 +248,117 @@ async fn sol_delegation_delivery_image_only_requeue_and_restart_reuse_exact_clai
         true,
     );
     let (queue, _) = fixture.hub.queue_and_drafts(ID, |_| true).unwrap();
-    assert_eq!(queue.len(), 1);
     let row = &queue[0];
+    assert_eq!(queue.len(), 1);
     assert_eq!(row.cmid.as_deref(), Some("image-cmid"));
     assert_eq!(row.content, original);
     assert_eq!(row.text, "");
-    fixture.claim("image-cmid", false).await; // same cmid even if preference changed
+    fixture.reconcile().await;
     assert_eq!(fixture.durable().await, claimed);
     assert_eq!(
         prompt(&fixture.hub, ID, "image-cmid", row.content.clone()),
-        first
+        original
     );
-    // A recovered payload that already has the suffix is not doubled.
-    assert_eq!(prompt(&fixture.hub, ID, "image-cmid", first.clone()), first);
+    assert_eq!(
+        prompt(&fixture.hub, ID, "image-cmid", first.clone()),
+        original
+    );
+    // The same text on a different cmid is not a generated suffix.
+    assert_eq!(prompt(&fixture.hub, ID, "another", first.clone()), first);
     fixture.hub.clear_queue(ID);
+
+    // A predecessor's already-sent prompt can still be echoed/answered after
+    // restart. Only that actual carrying echo followed by output confirms it.
     echo(&fixture.hub, ID, "image-cmid", &first);
     flush(&fixture.hub).await;
-    fixture.restart().await; // echo is durable; no answer yet
+    fixture.restart().await;
+    assert_eq!(fixture.durable().await, claimed);
     output(&fixture.hub, ID, "agent_message_chunk");
     end(&fixture.hub, ID);
     assert_eq!(fixture.durable().await.delivered, Some(true));
+    assert!(fixture.durable().await.claimed.is_none());
     fixture.finish().await;
 }
 
 #[tokio::test]
 async fn sol_delegation_delivery_restart_repairs_answer_written_before_confirmation() {
     let mut fixture = DurableFixture::new().await;
-    fixture.claim("carrier", true).await;
-    let pending = fixture.durable().await;
-    let blocks = prompt(&fixture.hub, ID, "carrier", vec![text("question")]);
+    let pending = pending("carrier", false, Some(true));
+    fixture.seed(&pending).await;
+    let blocks = vec![text("question"), text(&reminder(false))];
     echo(&fixture.hub, ID, "carrier", &blocks);
-    output(&fixture.hub, ID, "agent_message_chunk");
+    output(&fixture.hub, ID, "tool_call");
     end(&fixture.hub, ID);
-    flush(&fixture.hub).await;
-    // Model a crash between the durable answer and its subsequent setting
-    // write. The persisted echo/output are the recovery proof.
+    assert_eq!(fixture.durable().await.delivered, Some(false));
+    // Crash between the answer commit and its setting confirmation.
     fixture
         .store
         .put_setting(&sol_delegation_delivery::key(ID), &json!(pending))
         .await
         .unwrap();
     fixture.restart().await;
-    fixture.claim("next", true).await;
+    assert_eq!(delivery(&fixture.hub, ID), pending);
+    fixture.reconcile().await;
+    let settled = fixture.durable().await;
+    assert_eq!(settled.delivered, Some(false));
+    assert!(settled.claimed.is_none());
     assert_eq!(
         prompt(&fixture.hub, ID, "next", vec![text("next")]),
         vec![text("next")]
     );
-    let settled = fixture.durable().await;
-    assert_eq!(settled.delivered, Some(true));
-    assert!(settled.claimed.is_none());
+    assert!(super::super::has_legacy_context(&fixture.hub, ID));
     fixture.finish().await;
 }
 
 #[tokio::test]
-async fn sol_delegation_delivery_clear_and_renewal_retire_the_epoch() {
-    let fixture = DurableFixture::new().await;
+async fn sol_delegation_delivery_clear_retires_marker_and_claim_durably() {
+    let mut fixture = DurableFixture::new().await;
+    let pending = pending("carrier", true, None);
+    fixture.seed(&pending).await;
+    let key = sol_delegation_delivery::setting_key(ID);
+    let marker = json!({"schema":1,"revision":2,"enabled":true});
+    fixture.store.put_setting(&key, &marker).await.unwrap();
+    fixture.hub.load_settings(vec![(key.clone(), marker)]);
     let hub = &fixture.hub;
-    fixture.claim("initial", true).await;
-    let blocks = prompt(hub, ID, "initial", vec![text("question")]);
-    echo(hub, ID, "initial", &blocks);
-    output(hub, ID, "agent_message_chunk");
-    end(hub, ID);
     let (ack, commit) = hub.begin_clear_conversation(ID).unwrap().unwrap();
     assert!(ack.await.unwrap().unwrap());
     hub.finish_clear_conversation(ID, Some(commit));
     hub.end_clear_conversation(ID);
-    let cleared = fixture.durable().await;
+    let cleared = DeliveryState {
+        epoch: pending.epoch + 1,
+        ..Default::default()
+    };
+    assert_eq!(fixture.durable().await, cleared);
     assert_eq!(
-        cleared,
-        DeliveryState {
-            epoch: 1,
-            ..DeliveryState::default()
-        }
+        fixture.store.get_setting(&key).await.unwrap(),
+        Some(json!({"schema":1,"revision":3,"enabled":false}))
     );
-    fixture.claim("after-clear", true).await;
-    let blocks = prompt(hub, ID, "after-clear", vec![text("new conversation")]);
-    assert_eq!(blocks.last(), Some(&text(&reminder(true))));
-    echo(hub, ID, "after-clear", &blocks);
-    output(hub, ID, "agent_message_chunk");
-    end(hub, ID);
-    let before = hub.next_event_seq(ID).unwrap();
-    hub.mark_context_rolled_over(ID, before, 60_000, 80_000);
-    hub.reset_sol_delegation_delivery(ID);
+    assert!(!super::super::has_legacy_context(hub, ID));
+    fixture.restart().await;
+    assert!(!super::super::has_legacy_context(&fixture.hub, ID));
+    fixture.reconcile().await;
+    assert_eq!(fixture.durable().await, cleared);
+    let original = vec![text("new conversation")];
     assert_eq!(
-        fixture.durable().await,
-        DeliveryState {
-            epoch: 2,
-            ..DeliveryState::default()
-        }
-    );
-    fixture.claim("after-renewal", true).await;
-    assert_eq!(
-        prompt(hub, ID, "after-renewal", vec![text("resume")]).last(),
-        Some(&text(&reminder(true)))
+        prompt(&fixture.hub, ID, "after-clear", original.clone()),
+        original
     );
     fixture.finish().await;
 }
 
-async fn eligible_session(
-    fixture: &crate::server::capability_exposure::test_support::Fixture,
-    id: &str,
-) -> crate::core::SessionMeta {
-    let meta = fixture.add(id, "claude-code", false).await;
-    fixture
-        .state
-        .hub
-        .set_config_preference(id, "model".into(), json!("opus"))
-        .unwrap();
-    super::super::snapshot_on_create(&fixture.state, id, Some(true), &RequestCaller::Person).await;
-    assert!(super::super::effective(&fixture.state, &meta));
-    meta
-}
-
 #[tokio::test]
-async fn sol_delegation_delivery_model_switch_and_commands_compaction_and_steer_are_skipped() {
+async fn sol_delegation_delivery_never_mutates_commands_or_steers() {
     let fixture = fixture().await;
-    let meta = eligible_session(&fixture, ID).await;
+    let meta = fixture.add(ID, "claude-code", false).await;
     let state = &fixture.state;
     let hub = &state.hub;
+    super::super::seed_legacy_setting(state, ID, true).await;
     for (cmid, command) in [
         ("slash", vec![text("/cost")]),
         ("compact", vec![text("/co"), text("mpact")]),
         ("nbsp", vec![text("\u{a0}/COMPACT ")]),
     ] {
-        assert!(claim(state, ID, cmid, &command).await.unwrap().is_none());
+        assert!(reconcile(state, ID).await.unwrap().is_none());
         assert_eq!(prompt(hub, ID, cmid, command.clone()), command);
         assert!(hub.setting(&sol_delegation_delivery::key(ID)).is_none());
     }
@@ -354,7 +369,7 @@ async fn sol_delegation_delivery_model_switch_and_commands_compaction_and_steer_
     runtime.connect_for_test();
     state
         .runtime_router
-        .install(meta.machine_id.clone(), runtime.clone());
+        .install(meta.machine_id, runtime.clone());
     let steer = vec![text("continue this direction")];
     let _effect = state
         .supervisor
@@ -365,88 +380,134 @@ async fn sol_delegation_delivery_model_switch_and_commands_compaction_and_steer_
     )));
     assert!(hub.setting(&sol_delegation_delivery::key(ID)).is_none());
     runtime.disconnect_for_test();
-
-    // The prior ordinary prompt delivered guidance. A model switch alone
-    // leaves the opt-in setting true but delivers the off delta.
-    let delivered = json!(DeliveryState {
-        delivered: Some(true),
-        epoch: 0,
-        claimed: None
-    });
-    let key = sol_delegation_delivery::key(ID);
-    state
-        .store
-        .as_ref()
-        .unwrap()
-        .put_setting(&key, &delivered)
-        .await
-        .unwrap();
-    hub.load_settings(vec![(key, delivered)]);
-    hub.set_config_preference(ID, "model".into(), json!("sonnet"))
-        .unwrap();
-    assert!(!super::super::effective(state, &meta));
-    let ordinary = vec![text("ordinary")];
-    drop(claim(state, ID, "switched", &ordinary).await.unwrap());
-    assert_eq!(
-        prompt(hub, ID, "switched", ordinary.clone()),
-        vec![ordinary[0].clone(), text(&reminder(false))]
-    );
-    assert!(super::super::source_value(hub, ID));
 }
 
 #[tokio::test]
-async fn sol_delegation_delivery_only_native_forks_inherit_confirmed_state() {
+async fn sol_delegation_delivery_native_forks_inherit_confirmed_state_or_a_legacy_marker() {
     let fixture = fixture().await;
-    let source = eligible_session(&fixture, ID).await;
     let state = &fixture.state;
     let hub = &state.hub;
-    let key = sol_delegation_delivery::key(&source.id);
-    let previous = DeliveryState {
-        delivered: Some(true),
-        epoch: 3,
-        claimed: Some(Claim {
-            cmid: "source-pending".into(),
-            target: false,
-            text: reminder(false),
-        }),
-    };
-    state
-        .store
-        .as_ref()
-        .unwrap()
-        .put_setting(&key, &json!(previous))
-        .await
-        .unwrap();
-    hub.load_settings(vec![(key, json!(previous))]);
-    for id in ["fork", "continuation", "duplicate"] {
-        eligible_session(&fixture, id).await;
-    }
-    copy_for_native_fork(state, ID, "fork").await.unwrap();
-    let inherited = DeliveryState {
-        claimed: None,
-        ..previous.clone()
-    };
-    assert_eq!(delivery(hub, "fork"), inherited);
-    assert_eq!(
-        state
-            .store
-            .as_ref()
-            .unwrap()
-            .get_setting(&sol_delegation_delivery::key("fork"))
-            .await
-            .unwrap(),
-        Some(json!(inherited))
-    );
-    let message = vec![text("first prompt")];
-    drop(claim(state, "fork", "first", &message).await.unwrap());
-    assert_eq!(prompt(hub, "fork", "first", message.clone()), message);
-    for fresh in ["continuation", "duplicate"] {
-        assert!(hub.setting(&sol_delegation_delivery::key(fresh)).is_none());
-        drop(claim(state, fresh, "first", &message).await.unwrap());
+    let store = state.store.as_ref().unwrap();
+    for (source, enabled, delivery, expected_marker) in [
+        ("fresh", false, None, false),
+        ("marker-only", true, None, true),
+        (
+            "confirmed",
+            false,
+            Some(DeliveryState {
+                delivered: Some(true),
+                ..Default::default()
+            }),
+            false,
+        ),
+        (
+            "pending-off",
+            false,
+            Some(pending("unanswered-off", false, Some(true))),
+            false,
+        ),
+        (
+            "pending-on",
+            false,
+            Some(pending("unanswered-on", true, None)),
+            true,
+        ),
+        (
+            "cleared",
+            false,
+            Some(DeliveryState {
+                epoch: 4,
+                ..Default::default()
+            }),
+            false,
+        ),
+    ] {
+        fixture.add(source, "claude-code", false).await;
+        let target = format!("{source}-fork");
+        fixture.add(&target, "claude-code", false).await;
+        if source == "pending-on" {
+            // A mixed-release staging retry may have an explicit false
+            // already written by the old creation snapshot.
+            super::super::seed_legacy_setting(state, &target, false).await;
+        }
+        if enabled {
+            super::super::seed_legacy_setting(state, source, true).await;
+        }
+        if let Some(delivery) = &delivery {
+            seed_delivery(hub, store, source, delivery).await;
+        }
+        let gated = super::super::has_legacy_context(hub, source);
+        copy_for_native_fork(state, source, &target).await.unwrap();
+        copy_for_native_fork(state, source, &target).await.unwrap(); // staging retry
+        let key = sol_delegation_delivery::setting_key(&target);
         assert_eq!(
-            prompt(hub, fresh, "first", message.clone()).last(),
-            Some(&text(&reminder(true)))
+            super::super::has_legacy_context(hub, &target),
+            gated,
+            "{source}"
         );
+        assert_eq!(
+            super::super::setting(hub, &target).map(|marker| marker.enabled),
+            expected_marker.then_some(true)
+        );
+        assert_eq!(store.get_setting(&key).await.unwrap(), hub.setting(&key));
+        let inherited = delivery
+            .clone()
+            .filter(|value| value.delivered.is_some())
+            .map(|mut value| {
+                value.claimed = None;
+                value
+            });
+        let key = sol_delegation_delivery::key(&target);
+        assert_eq!(
+            hub.setting(&key),
+            inherited.as_ref().map(|value| json!(value))
+        );
+        assert_eq!(store.get_setting(&key).await.unwrap(), hub.setting(&key));
+        assert_eq!(
+            hub.setting(&sol_delegation_delivery::key(source)),
+            delivery.map(|value| json!(value))
+        );
+        let message = vec![text("first prompt")];
+        assert_eq!(prompt(hub, &target, "first", message.clone()), message);
     }
-    assert_eq!(delivery(hub, ID), previous);
+}
+
+#[tokio::test]
+async fn sol_delegation_delivery_native_fork_reconciles_before_copying() {
+    let fixture = fixture().await;
+    let state = &fixture.state;
+    let hub = &state.hub;
+    let store = state.store.as_ref().unwrap();
+    for id in [ID, "fork", "continuation", "duplicate"] {
+        fixture.add(id, "claude-code", false).await;
+    }
+    let old = pending("legacy-off", false, Some(true));
+    let blocks = vec![text("question"), text(&reminder(false))];
+    seed_delivery(hub, store, ID, &old).await;
+    echo(hub, ID, "legacy-off", &blocks);
+    output(hub, ID, "agent_message_chunk");
+    end(hub, ID);
+    // Simulate a recovered legacy record whose response had already landed.
+    seed_delivery(hub, store, ID, &old).await;
+    copy_for_native_fork(state, ID, "fork").await.unwrap();
+    let confirmed = DeliveryState {
+        delivered: Some(false),
+        claimed: None,
+        ..old
+    };
+    for id in [ID, "fork"] {
+        assert_eq!(delivery(hub, id), confirmed);
+        assert_eq!(
+            store
+                .get_setting(&sol_delegation_delivery::key(id))
+                .await
+                .unwrap(),
+            Some(json!(confirmed))
+        );
+        assert!(super::super::has_legacy_context(hub, id));
+    }
+    for id in ["continuation", "duplicate"] {
+        assert!(!super::super::has_legacy_context(hub, id));
+        assert!(reconcile(state, id).await.unwrap().is_none());
+    }
 }

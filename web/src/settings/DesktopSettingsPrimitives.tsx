@@ -25,11 +25,6 @@ import { setComposerSourceMode, useComposerSourceMode } from "../composerSourceM
 import type { ControlCenterTab } from "../desktop/controlCenterTabs";
 import { DesktopPanel } from "../desktop/DesktopPanel";
 import {
-  DELEGATION_DEFAULT_CAPTION,
-  DELEGATION_DEFAULT_LABEL,
-} from "../delegation/DelegationSettings";
-import { useDelegationPreferences } from "../delegation/useDelegationPreferences";
-import {
   parseVimConfig,
   selectedEscapePreset,
   VIM_ESCAPE_PRESETS,
@@ -171,7 +166,6 @@ export type MobileSettingsSection =
     | "appearance"
     | "reading"
     | "agent"
-    | "delegation"
     | "code"
     | "notifications"
     | "providers"
@@ -179,7 +173,8 @@ export type MobileSettingsSection =
     | "info"
     | "logs"
     | "account"
-    | "experiments";
+    | "experiments"
+    | "integration";
 
 export const MOBILE_SETTINGS_HEAVY_CONTENT_DELAY_MS = 180;
 
@@ -367,37 +362,6 @@ export function DesktopVimConfigRows({
     );
 }
 
-/** Settings → Delegation: the owner default for new planning sessions. */
-function DesktopDelegationPanel({
-    shortcutsAvailable,
-}: {
-    shortcutsAvailable: boolean;
-}): React.JSX.Element {
-    const { preferSol, saving, error, setPreferSol, reload } = useDelegationPreferences();
-    const unavailable = preferSol === undefined || preferSol === null || saving;
-    const choose = (value: boolean) => (): void => {
-        if (!unavailable) setPreferSol(value);
-    };
-    return (
-        <DesktopPanel label="Delegation" sx={{ gridColumn: "1 / -1" }}>
-            <Box data-delegation-settings>
-                <DesktopSettingsRow shortcut="S" shortcutAvailable={shortcutsAvailable} label={DELEGATION_DEFAULT_LABEL} description={DELEGATION_DEFAULT_CAPTION}>
-                    <Box sx={{ display: "grid", gridTemplateColumns: "repeat(2, minmax(0, 1fr))", gap: 0.75, maxWidth: 320, opacity: unavailable ? 0.6 : 1 }}>
-                        <DesktopSettingsChoice active={preferSol === false} onClick={choose(false)} ariaLabel="New planning sessions do the work themselves">Off</DesktopSettingsChoice>
-                        <DesktopSettingsChoice active={preferSol === true} onClick={choose(true)} ariaLabel={DELEGATION_DEFAULT_LABEL}>Prefer Sol</DesktopSettingsChoice>
-                    </Box>
-                </DesktopSettingsRow>
-                {error && (
-                    <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 1.5, pb: 1 }}>
-                        <Typography role="alert" variant="caption" color="error">{error}</Typography>
-                        {preferSol === null && <Button size="small" onClick={reload}>Retry</Button>}
-                    </Stack>
-                )}
-            </Box>
-        </DesktopPanel>
-    );
-}
-
 export function DesktopSettingsContent({
     themeMode,
     onSetThemeMode,
@@ -506,7 +470,6 @@ export function DesktopSettingsContent({
                     </DesktopSettingsRow>
                 </Box>
             </DesktopPanel>
-            <DesktopDelegationPanel shortcutsAvailable={shortcutsAvailable} />
             <DesktopPanel label="Agent tools" sx={{ gridColumn: "1 / -1" }}>
                 <AgentToolsSettings />
             </DesktopPanel>

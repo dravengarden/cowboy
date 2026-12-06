@@ -1,3 +1,4 @@
+import { hasRecoveryDraftForSend } from "./localFirstDelivery";
 import type { MachineSummary, SessionMeta } from "./protocol";
 import type { QueuedMessage } from "./store/types";
 import { isOwnerAuthoredRow } from "./wrapUpDelivery";
@@ -123,6 +124,7 @@ export function retainDepartedOutgoing(
     const cmid = row.cmid;
     if (cmid === undefined || present.has(cmid) || seen.has(cmid)) return false;
     seen.add(cmid);
-    return !echoed(row) && now - leftAt < OUTGOING_ECHO_GRACE_MS;
+    return !hasRecoveryDraftForSend(drafts, cmid, row) &&
+      !echoed(row) && now - leftAt < OUTGOING_ECHO_GRACE_MS;
   });
 }

@@ -186,6 +186,11 @@ impl MachineCommand {
             Self::AccountSandboxFence { .. } | Self::AccountSandboxRemove { .. } => {
                 ACCOUNT_FENCE_PROTOCOL_VERSION
             }
+            Self::PrepareColocatedWorkspace { pending, .. }
+                if pending.base_session_id.is_some() =>
+            {
+                COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION
+            }
             Self::PrepareColocatedWorkspace { .. } => COLOCATED_WORKSPACE_PROTOCOL_VERSION,
             Self::PurgeNativeConversation { .. } => NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION,
             // Native login lifecycle (the caller routes nothing else here).

@@ -5,9 +5,11 @@ use serde_json::{Value, json};
 use super::super::super::{AppState, agent_tools, background_tasks::CallOrigin, provider_accounts};
 use super::super::selection;
 use super::error;
+use crate::managed_calls::Purpose;
 use crate::managed_calls::service::Ledger;
 use crate::managed_calls::{Conversation, Request};
 use crate::provider_account::ProviderAccountId;
+use crate::store::preferences::skills::{PROVIDERS, ReviewSkillConfig};
 
 /// Caller context carried into route/preset admission gates.
 pub(super) struct CallAdmissionCtx<'a> {
@@ -78,8 +80,47 @@ fn caller_model(
     )
 }
 
+fn analysis_caller(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    provider: &str,
+) -> (bool, Option<Option<&'static str>>) {
+    (
+        agent_tools::same_family(provider, &meta.provider),
+        selection::skills::analysis_caller_family(
+            state.supervisor.observed_configuration(&meta.id).as_ref(),
+        ),
+    )
+}
+
+pub(super) async fn config_for_request(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    request: &Request,
+    explicit: Option<&str>,
+    targets: &[agent_tools::CallTarget],
+) -> Result<Option<ReviewSkillConfig>, Value> {
+    if request.purpose.is_review()
+        || (request.purpose == Purpose::Analysis
+            && matches!(request.conversation, Conversation::Fresh {})
+            && explicit.is_none()
+            && targets.iter().any(|target| {
+                PROVIDERS.contains(&target.agent.as_str())
+                    && target.preset.is_none()
+                    && target.options.is_none()
+            }))
+    {
+        return super::super::super::cowboy_skills::read_session(state, meta)
+            .await
+            .map(|prefs| prefs.review)
+            .map_err(|code| error(code, "not_submitted"));
+    }
+    Ok(None)
+}
+
 /// A Provider's review view for capabilities: routine order, routing and
 /// whether any reviewer is eligible once the caller's own model is excluded.
+#[allow(clippy::too_many_arguments)] // Shared capability/admission inputs.
 pub(super) fn review_fields(
     state: &AppState,
     meta: &crate::core::SessionMeta,
@@ -88,15 +129,65 @@ pub(super) fn review_fields(
     policy: &agent_tools::CallsPolicy,
     available: bool,
     quota: Option<(&Value, i64)>,
+    config: Option<&ReviewSkillConfig>,
 ) -> Value {
     let caller = caller_model(state, meta, provider);
-    let routine =
-        selection::candidates_for(runnable, provider, &policy.review, false, caller, quota);
-    let high = selection::candidates_for(runnable, provider, &policy.review, true, caller, quota);
+    let config = config.filter(|_| PROVIDERS.contains(&provider));
+    let order = |high| {
+        config.map_or_else(
+            || selection::candidates_for(runnable, provider, &policy.review, high, caller, quota),
+            |config| {
+                selection::skills::review_order(
+                    runnable,
+                    provider,
+                    &policy.review,
+                    config,
+                    selection::skills::Tier {
+                        purpose: Purpose::Review,
+                        high,
+                    },
+                    caller,
+                    quota,
+                )
+                .0
+            },
+        )
+    };
+    let routine = order(false);
+    let high = order(true);
+    let review_routing = config.map_or_else(
+        || selection::routing_view(runnable, provider, &policy.review, caller, quota),
+        |config| {
+            selection::skills::review_view(
+                runnable,
+                provider,
+                &policy.review,
+                config,
+                caller,
+                quota,
+            )
+        },
+    );
+    let analysis_routing = if let Some(config) = config {
+        if policy.targets.iter().any(|target| {
+            target.agent == provider && (target.preset.is_some() || target.options.is_some())
+        }) {
+            json!({"source":"tools","automatic":null,"context_ask":null})
+        } else {
+            selection::skills::analysis_view(
+                runnable,
+                provider,
+                config,
+                analysis_caller(state, meta, provider),
+            )
+        }
+    } else {
+        selection::analysis_routing_view(runnable, provider)
+    };
     json!({
         "review_candidates": routine.list.iter().filter_map(|p| p["id"].as_str()).collect::<Vec<_>>(),
-        "review_routing": selection::routing_view(runnable, provider, &policy.review, caller, quota),
-        "analysis_routing": selection::analysis_routing_view(runnable, provider),
+        "review_routing": review_routing,
+        "analysis_routing": analysis_routing,
         "same_vendor": caller.0,
         // Analysis may run where no reviewer is eligible; a high-risk review
         // may still name an explicit-only reviewer.
@@ -112,9 +203,11 @@ pub(super) async fn route_call(
     request: &Request,
     runnable: &Value,
     target: &mut agent_tools::CallTarget,
-    (preference, account, owner_turn): (&agent_tools::ReviewPreferences, &ProviderAccountId, i64),
+    (preference, owner_turn): (&agent_tools::ReviewPreferences, i64),
     preset: Option<&str>,
     ctx: &CallAdmissionCtx<'_>,
+    config: Option<&ReviewSkillConfig>,
+    quota: Option<(&Value, i64)>,
 ) -> Result<(), Value> {
     if request.purpose.is_review() {
         return route_review(
@@ -124,9 +217,11 @@ pub(super) async fn route_call(
             request,
             runnable,
             target,
-            (preference, account, owner_turn),
+            (preference, owner_turn),
             preset,
             ctx,
+            config,
+            quota,
         )
         .await;
     }
@@ -155,7 +250,15 @@ pub(super) async fn route_call(
         )
         .await?;
     }
-    selection::admit_analysis(request, runnable, target, preset);
+    let caller = analysis_caller(state, meta, &target.agent);
+    selection::admit_analysis(
+        request,
+        runnable,
+        target,
+        preset,
+        config.filter(|_| PROVIDERS.contains(&target.agent.as_str())),
+        caller,
+    );
     Ok(())
 }
 
@@ -172,6 +275,7 @@ async fn route_review_continuation(
     same_vendor: bool,
     child_session_id: &str,
     ctx: &CallAdmissionCtx<'_>,
+    config: Option<&ReviewSkillConfig>,
 ) -> Result<(), Value> {
     let previous = match ledger.child(child_session_id).await {
         Ok(Some(previous)) => previous,
@@ -235,13 +339,14 @@ async fn route_review_continuation(
             .await?;
         }
     }
-    selection::admit_continuation(
+    selection::admit_continuation_with_config(
         request,
         runnable,
         &target.agent,
         preference,
         (previous.preset.as_deref(), task.is_some(), counts),
         same_vendor,
+        config,
     )?;
     if ui_approval_path && let Some(child_preset) = previous.preset.as_deref() {
         super::astra_gate::admit_review_astra_max(
@@ -270,9 +375,11 @@ async fn route_review(
     request: &Request,
     runnable: &Value,
     target: &mut agent_tools::CallTarget,
-    (preference, account, owner_turn): (&agent_tools::ReviewPreferences, &ProviderAccountId, i64),
+    (preference, owner_turn): (&agent_tools::ReviewPreferences, i64),
     preset: Option<&str>,
     ctx: &CallAdmissionCtx<'_>,
+    config: Option<&ReviewSkillConfig>,
+    quota: Option<(&Value, i64)>,
 ) -> Result<(), Value> {
     let caller = caller_model(state, meta, &target.agent);
     if let Conversation::Continue { child_session_id } = &request.conversation {
@@ -288,6 +395,7 @@ async fn route_review(
             caller.0,
             child_session_id,
             ctx,
+            config,
         )
         .await;
     }
@@ -301,7 +409,14 @@ async fn route_review(
     else {
         return Err(error("capacity", "not_submitted"));
     };
-    selection::check_fresh_rounds(request, &target.agent, caller.0, preset, counts)?;
+    selection::check_fresh_rounds_with_config(
+        request,
+        &target.agent,
+        caller.0,
+        preset,
+        counts,
+        config,
+    )?;
     let ui_approval_path = ctx.ask || matches!(ctx.origin, CallOrigin::Gateway);
     if let Some(explicit) = preset {
         super::fable_gate::admit_review_fable(
@@ -334,16 +449,15 @@ async fn route_review(
             .await?;
         }
     }
-    let q_snap = account_quota(state, meta, account).await;
-    let q_ref = q_snap.as_ref().map(|(q, now)| (q, *now));
-    let chosen = selection::admit(
+    let chosen = selection::admit_with_config(
         request,
         runnable,
         &target.agent,
         preference,
         preset,
         caller,
-        q_ref,
+        quota,
+        config,
     )?;
     if preset.is_none() {
         super::fable_gate::admit_review_fable(
@@ -511,5 +625,419 @@ mod compact_tests {
         assert_eq!(payload["quota"]["accounts"][0]["limits"], Value::Null);
         assert_eq!(payload["quota"]["accounts"][0]["needs_read"], true);
         assert_eq!(payload["providers"][0]["id"], "codex");
+    }
+}
+
+type Generation = (String, String);
+
+struct ReadyTarget {
+    target: agent_tools::CallTarget,
+    generation: Option<Generation>,
+    runnable: Value,
+    quota: Option<(Value, i64)>,
+}
+
+impl ReadyTarget {
+    fn quota(&self) -> Option<(&Value, i64)> {
+        self.quota.as_ref().map(|(value, now)| (value, *now))
+    }
+}
+
+/// One target's exact runtime readiness, including continuation binding and
+/// context-only request compatibility. No new target is invented here.
+async fn ready_target(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    target: agent_tools::CallTarget,
+    request: &Request,
+    continued: Option<&crate::core::SessionMeta>,
+) -> Result<ReadyTarget, &'static str> {
+    if !agent_tools::context_only_request_compatible(&target.agent, request) {
+        return Err("unsupported_capability");
+    }
+    let (generation, account) = if let Some(child) = continued {
+        let (generation, account, structured_output, managed_continue) =
+            super::readiness::pinned_child_readiness(
+                state,
+                &ledger.placement().machine_id,
+                child,
+                request.purpose.profile(),
+            )
+            .await?;
+        if (!request.output.is_text() && !structured_output) || !managed_continue {
+            return Err("unsupported_capability");
+        }
+        (generation, account)
+    } else {
+        let (_, readiness) = super::child_runtime(
+            state,
+            meta.owner_user_id.as_deref(),
+            &ledger.placement().machine_id,
+            Some(ledger.runtime_machine_id()),
+            &target.agent,
+            request.purpose.profile(),
+        )
+        .await;
+        if readiness.available && !request.output.is_text() && !readiness.structured_output {
+            return Err("unsupported_capability");
+        }
+        if !readiness.available {
+            return Err(readiness.reason.unwrap_or("provider_unavailable"));
+        }
+        (
+            readiness.generation.map(|g| (g.version, g.digest)),
+            readiness.account,
+        )
+    };
+    let runnable = agent_tools::presets_on(
+        state,
+        &target.agent,
+        generation.as_ref().map(|(v, d)| (v.as_str(), d.as_str())),
+    );
+    let quota = if request.purpose.is_review() && continued.is_none() {
+        account_quota(state, meta, &account).await
+    } else {
+        None
+    };
+    Ok(ReadyTarget {
+        target,
+        generation,
+        runnable,
+        quota,
+    })
+}
+
+fn auto_priority(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    ready: &ReadyTarget,
+    preference: &agent_tools::ReviewPreferences,
+    config: &ReviewSkillConfig,
+    request: &Request,
+) -> usize {
+    let provider = &ready.target.agent;
+    if request.purpose.is_review() {
+        selection::skills::review_order(
+            &ready.runnable,
+            provider,
+            preference,
+            config,
+            selection::skills::Tier::of(request),
+            caller_model(state, meta, provider),
+            ready.quota(),
+        )
+        .1
+        .unwrap_or(usize::MAX)
+    } else if PROVIDERS.contains(&provider.as_str()) {
+        selection::skills::analysis_choice(
+            &ready.runnable,
+            provider,
+            config,
+            analysis_caller(state, meta, provider),
+            !request.context.sessions.is_empty(),
+        )
+        .map_or(usize::MAX, |choice| choice.priority)
+    } else {
+        // Context-only and other existing native providers retain their own
+        // default behind configured matches.
+        selection::skills::FALLBACK_PRIORITY
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn first_ready(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    targets: Vec<agent_tools::CallTarget>,
+    request: &Request,
+    continued: Option<&crate::core::SessionMeta>,
+    preference: &agent_tools::ReviewPreferences,
+    config: Option<&ReviewSkillConfig>,
+) -> Result<ReadyTarget, &'static str> {
+    // Preserve explicitly pinned analysis Tools options and native defaults,
+    // as well as the caller-supplied continuation/provider/preset boundary.
+    let priority = config.filter(|_| {
+        request.purpose.is_review()
+            || (request.purpose == Purpose::Analysis
+                && targets
+                    .iter()
+                    .all(|t| t.preset.is_none() && t.options.is_none()))
+    });
+    let mut refusal = None;
+    let mut best: Option<(usize, ReadyTarget)> = None;
+    for target in targets {
+        let ready = match ready_target(state, meta, ledger, target, request, continued).await {
+            Ok(ready) => ready,
+            Err(reason) => {
+                refusal.get_or_insert(reason);
+                continue;
+            }
+        };
+        let Some(config) = priority else {
+            return Ok(ready);
+        };
+        let rank = auto_priority(state, meta, &ready, preference, config, request);
+        if best.as_ref().is_none_or(|(best_rank, _)| rank < *best_rank) {
+            best = Some((rank, ready));
+            if rank == 0 {
+                break;
+            }
+        }
+    }
+    best.map(|(_, ready)| ready)
+        .ok_or_else(|| refusal.unwrap_or("provider_unavailable"))
+}
+
+/// Choose solely among candidates returned by agent_tools/context_only,
+/// then use the exact pinned runnable inventory and quota snapshot that
+/// ranked the target. The hard model gates are applied once to the winner.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn prepare_target(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    ledger: &Ledger,
+    request: &Request,
+    targets: Vec<agent_tools::CallTarget>,
+    continued: Option<&crate::core::SessionMeta>,
+    (preference, owner_turn): (&agent_tools::ReviewPreferences, i64),
+    explicit: Option<&str>,
+    config: Option<&ReviewSkillConfig>,
+    rank_providers: bool,
+    ctx: &CallAdmissionCtx<'_>,
+) -> Result<(agent_tools::CallTarget, Option<Generation>), Value> {
+    let rank_config =
+        config.filter(|_| rank_providers && explicit.is_none() && continued.is_none());
+    let mut ready = first_ready(
+        state,
+        meta,
+        ledger,
+        targets,
+        request,
+        continued,
+        preference,
+        rank_config,
+    )
+    .await
+    .map_err(|reason| error(reason, "not_submitted"))?;
+    if explicit.is_some_and(|id| {
+        !ready
+            .runnable
+            .as_array()
+            .is_some_and(|all| all.iter().any(|p| p["id"].as_str() == Some(id)))
+    }) {
+        return Err(error("preset_unavailable", "not_submitted"));
+    }
+    let quota = ready.quota.as_ref().map(|(q, now)| (q, *now));
+    route_call(
+        state,
+        meta,
+        ledger,
+        request,
+        &ready.runnable,
+        &mut ready.target,
+        (preference, owner_turn),
+        explicit,
+        ctx,
+        config,
+        quota,
+    )
+    .await?;
+    Ok((ready.target, ready.generation))
+}
+
+/// The public Auto capability projection derives its allowed providers from
+/// the very same Tools chooser used by start, not from the configured order.
+fn auto_targets(
+    policy: &agent_tools::CallsPolicy,
+    parent: &str,
+    purpose: Purpose,
+) -> Vec<agent_tools::CallTarget> {
+    let Ok(request) = Request::parse(&serde_json::to_vec(&json!({
+        "schema":1,"request_id":"capability-preview","purpose":purpose,"instruction":"Scoped review or analysis",
+        "context":{"scope":"current-worktree"},"access":"read-only","conversation":{"mode":"fresh"},
+    })).expect("fixed request")) else { return Vec::new() };
+    if let agent_tools::Choice::Candidates { targets, .. } = agent_tools::choose(
+        policy,
+        parent,
+        agent_tools::AUTO,
+        agent_tools::own_family(policy, &request),
+    ) {
+        return targets
+            .into_iter()
+            .filter(|target| agent_tools::context_only_request_compatible(&target.agent, &request))
+            .collect();
+    }
+    Vec::new()
+}
+
+fn provider_ids(targets: &[agent_tools::CallTarget]) -> Vec<&str> {
+    targets.iter().map(|target| target.agent.as_str()).collect()
+}
+
+fn preview_order(
+    providers: &[Value],
+    targets: &[agent_tools::CallTarget],
+    route_path: &str,
+    structured: bool,
+    preserve_tools_order: bool,
+    analysis: bool,
+) -> Vec<Value> {
+    let mut ranked = Vec::new();
+    for target in targets {
+        let Some(provider) = providers.iter().find(|entry| entry["id"] == target.agent) else {
+            continue;
+        };
+        if provider["available"] != true
+            || (structured
+                && !provider["output"]
+                    .as_array()
+                    .is_some_and(|formats| formats.iter().any(|f| f == "json_schema")))
+        {
+            continue;
+        }
+        let route = provider.pointer(route_path).filter(|v| !v.is_null());
+        if !analysis && route.is_none() {
+            continue;
+        }
+        let priority = if preserve_tools_order {
+            0
+        } else {
+            route
+                .and_then(|route| route["priority"].as_u64())
+                .unwrap_or_else(|| {
+                    if PROVIDERS.contains(&target.agent.as_str()) {
+                        7
+                    } else {
+                        6
+                    }
+                })
+        };
+        let preset = if analysis && target.preset.is_some() {
+            json!(target.preset)
+        } else {
+            route.map_or(Value::Null, |route| route["preset"].clone())
+        };
+        ranked.push((priority, json!({"provider":target.agent,"preset":preset})));
+    }
+    ranked.sort_by_key(|(priority, _)| *priority);
+    ranked.into_iter().map(|(_, entry)| entry).collect()
+}
+
+pub(super) fn project_auto_routes(
+    payload: &mut Value,
+    policy: &agent_tools::CallsPolicy,
+    parent: &str,
+    migrated: bool,
+) {
+    let review = auto_targets(policy, parent, Purpose::Review);
+    let design = auto_targets(policy, parent, Purpose::DesignReview);
+    let analysis = auto_targets(policy, parent, Purpose::Analysis);
+    payload["auto_eligible"] = json!({"review":provider_ids(&review),"design_review":provider_ids(&design),"analysis":provider_ids(&analysis)});
+    if !migrated {
+        return;
+    }
+    let providers = payload["providers"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    // Standard unbound review.start uses structured output when Antigravity
+    // is opted into Auto. Individual calls also validate their actual output.
+    let structured = policy.default == "antigravity"
+        || (policy.default == agent_tools::AUTO
+            && policy
+                .targets
+                .iter()
+                .any(|target| target.agent == "antigravity"));
+    let pinned_analysis = analysis
+        .iter()
+        .any(|t| t.preset.is_some() || t.options.is_some());
+    let order = |targets, path| {
+        preview_order(
+            providers,
+            targets,
+            path,
+            structured,
+            policy.default != agent_tools::AUTO,
+            false,
+        )
+    };
+    payload["auto_routing"] = json!({
+        "routine":order(&review,"/review_routing/routine"),
+        "high":order(&review,"/review_routing/high"),
+        "design":order(&design,"/review_routing/design"),
+        "design_high":order(&design,"/review_routing/design_high"),
+        "analysis":preview_order(providers,&analysis,"/analysis_routing/automatic",false,pinned_analysis || policy.default != agent_tools::AUTO,true),
+    });
+}
+
+#[cfg(test)]
+mod skills_routing_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn skills_auto_preview_ranks_only_tools_admitted_providers_and_honors_fixed_default() {
+        use crate::core::{SessionOrigin, SessionRegistration};
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        state.hub.create_session(SessionRegistration {
+            id: "skills-preview".into(),
+            provider: "codex".into(),
+            provider_version: String::new(),
+            provider_generation_digest: String::new(),
+            provider_account_id: ProviderAccountId::default(),
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "machine".into(),
+            workspace_id: None,
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: None,
+            cwd: "/task".into(),
+            title: "fixture".into(),
+            origin: SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some(crate::server::capability_exposure::test_support::OWNER_ID.into()),
+            owner_username: Some("owner".into()),
+        });
+        let meta = state.hub.session_info("skills-preview").unwrap().meta;
+        let mut policy = agent_tools::effective(state, &meta).calls;
+        policy.enabled = true;
+        policy.default = agent_tools::AUTO.into();
+        let mut template = policy.targets.first().cloned().expect("default target");
+        template.preset = None;
+        template.options = None;
+        let target = |agent: &str| {
+            let mut target = template.clone();
+            target.agent = agent.into();
+            target
+        };
+        policy.targets = vec![target("codex"), target("claude-code")];
+        let mut payload = json!({"providers":[
+            {"id":"codex","available":true,"output":["text","json_schema"],"review_routing":{"routine":{"preset":"sol-max","priority":1}}},
+            {"id":"claude-code","available":true,"output":["text","json_schema"],"review_routing":{"routine":{"preset":"opus-high","priority":0}}},
+            {"id":"antigravity","available":true,"output":["text","json_schema"],"review_routing":{"routine":{"preset":"gemini-high","priority":0}}}
+        ]});
+        // The caller is a different provider, so both ordinary review targets
+        // are admitted; the unopted Antigravity entry may not join Auto.
+        project_auto_routes(&mut payload, &policy, "grok", true);
+        assert_eq!(
+            payload["auto_routing"]["routine"],
+            json!([{"provider":"claude-code","preset":"opus-high"},{"provider":"codex","preset":"sol-max"}])
+        );
+        assert!(
+            !payload["auto_eligible"]["review"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|provider| provider == "antigravity")
+        );
+        policy.default = "codex".into();
+        project_auto_routes(&mut payload, &policy, "grok", true);
+        assert_eq!(payload["auto_eligible"]["review"], json!(["codex"]));
+        assert_eq!(
+            payload["auto_routing"]["routine"],
+            json!([{"provider":"codex","preset":"sol-max"}])
+        );
     }
 }

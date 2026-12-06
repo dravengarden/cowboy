@@ -1,7 +1,7 @@
 import { actionErrorMessage } from "../actionErrorMessage";
 import { cachedDeliveryOptions } from "../deliveryPolicy";
 import { durableDeliveryAttempt, sendAfterDurableSnapshot } from "../durableDelivery.ts";
-import { type DeliveryStatus, FROZEN_TIMER_SLACK_MS, deliveryDeadlineDeferred, deliveryStallMs, lateEchoRetiresRecoveryDraft, recoveredSendId, recoveryDraftCmid, recoveryDraftMatchesEcho, statusAfterExplicitSend, unconfirmedSendDisposition } from "../localFirstDelivery.ts";
+import { type DeliveryStatus, FROZEN_TIMER_SLACK_MS, deliveryDeadlineDeferred, deliveryStallMs, hasRecoveryDraftForSend, lateEchoRetiresRecoveryDraft, recoveredSendId, recoveryDraftCmid, recoveryDraftMatchesEcho, statusAfterExplicitSend, unconfirmedSendDisposition } from "../localFirstDelivery.ts";
 import { reportClientLog } from "../observability";
 import { parkStaleEditOnce } from "../pendingEditRecovery";
 import { productSyncDatabase as syncDatabase } from "../productSyncDatabase";
@@ -167,12 +167,23 @@ export async function saveRecoveredSendAsDraft(sessionId: string, id: string): P
     // Save first, then retire the old retry obligation. This never submits the
     // old content to the agent and a storage failure leaves the source intact.
     const cmid = recoveryDraftCmid(id);
-    const existing = qClients.get(sessionId)?.get().drafts.some((draft) => draft.cmid === cmid);
+    const client = qClients.get(sessionId);
+    const visible = client?.get().drafts ?? [];
+    // Match deterministic local copies by identity. Anonymous recovery rows
+    // must come from the unchanged service value: an optimistic edit can still
+    // carry the old rawContent blocks even though its text now differs.
+    const existing = visible.some((draft) => draft.cmid === cmid) ||
+      hasRecoveryDraftForSend(
+        (client?.baseValue().drafts ?? []).filter((draft) => visible.includes(draft)),
+        id, row,
+      );
     if (!existing) await rt.ops.qAdd("drafts", sessionId, row.text, row.attachments, { origin: "composer", cmid });
     await rt.ops.discardQueued(sessionId, id);
     if (row.cmid !== undefined) {
       rt.ops.patchMessage(sessionId, row.cmid, "drop");
-      parkedSends.set(row.cmid, { draftCmid: cmid, text: row.text, attachments: row.attachments.length });
+      if (qClients.get(sessionId)?.get().drafts.some((draft) => draft.cmid === cmid)) {
+        parkedSends.set(row.cmid, { draftCmid: cmid, text: row.text, attachments: row.attachments.length });
+      }
     }
     return true;
   } finally { recoveringFailedSends.delete(key); }

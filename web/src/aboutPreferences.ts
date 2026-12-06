@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { type ClientFailure, classifyMutationFailure, controllerReadSignal, createRecoveringRead, readControllerJson } from "./networkRecovery";
 import { productSessionSignal } from "./productSessionEnd";
 import { productSyncPrincipal } from "./productSyncIdentity";
 
@@ -55,41 +56,57 @@ export function topBarUsageGroups<T extends { id: string }>(account: string, gro
   return groups.filter((group) => !hidden.has(usageTopBarGroupKey(account, group.id)));
 }
 
+// The Desktop top bar and About can be open at the same time. Share their
+// transport read, not their separate pending layout edits.
+let pendingRead: Promise<AboutPreferences> | undefined;
+function readAbout(): Promise<AboutPreferences> {
+  pendingRead ??= readControllerJson<AboutPreferences>("/api/preferences/about", "Could not load layout preferences")
+    .then((next) => {
+      if (next.dataset.user_id !== productSyncPrincipal()) throw new Error("Account changed. Reload before editing the layout.");
+      return { ...next, preferences: withAboutDefaults(next.preferences) };
+    }).finally(() => { pendingRead = undefined; });
+  return pendingRead;
+}
+
 export function useAboutPreferences(connected: boolean) {
   const [data, setData] = useState<AboutPreferences>();
   const [error, setError] = useState<string>();
-  const [loadError, setLoadError] = useState<string>();
+  const [loadIssue, setLoadIssue] = useState<ClientFailure>();
   const [saving, setSaving] = useState(false);
   const [pending, setPending] = useState<{ operation: string; scope: "about"; expected_revision: number; changes: Partial<AboutValues> }>();
   const alive = useRef(false);
   const dataRef = useRef(data);
   dataRef.current = data;
-  const loading = useRef(0);
   const writing = useRef(false);
-  const load = useCallback(async () => {
-    const sequence = ++loading.current;
-    try {
-      const response = await fetch("/api/preferences/about", { cache: "no-store", signal: productSessionSignal() });
-      if (!response.ok) throw new Error("Could not load layout preferences. Retry when connected.");
-      const next = await response.json() as AboutPreferences;
-      if (!alive.current || sequence !== loading.current || productSessionSignal().aborted) return;
-      if (next.dataset.user_id !== productSyncPrincipal()) throw new Error("Account changed. Reload before editing the layout.");
-      const normalized = { ...next, preferences: withAboutDefaults(next.preferences) };
-      setData((old) => !old || next.preferences.revision >= old.preferences.revision ? normalized : old);
-      setLoadError(undefined);
-    } catch (cause) { if (alive.current) setLoadError(String(cause)); }
-  }, []);
+  const reader = useMemo(() => createRecoveringRead({
+    resource: "about_preferences",
+    fallback: "Could not load layout preferences.",
+    active: () => alive.current && !productSessionSignal().aborted,
+    read: readAbout,
+    accept: (next) => setData((old) => !old || next.preferences.revision >= old.preferences.revision ? next : old),
+    onFailure: setLoadIssue,
+  }), []);
   useEffect(() => {
     alive.current = true;
-    void load();
+    const stop = reader.watch();
     const refresh = (event: Event) => {
       const scopes = (event as CustomEvent<Record<string, number> | undefined>).detail;
       if (scopes && (!scopes.about || scopes.about <= (dataRef.current?.preferences.revision ?? -1))) return;
-      void load();
+      void reader.invalidate();
     };
     window.addEventListener(PREFERENCES_CHANGED, refresh);
-    return () => { alive.current = false; ++loading.current; window.removeEventListener(PREFERENCES_CHANGED, refresh); };
-  }, [load, connected]);
+    return () => {
+      alive.current = false;
+      stop();
+      reader.reset();
+      window.removeEventListener(PREFERENCES_CHANGED, refresh);
+    };
+  }, [reader]);
+  const previous = useRef(connected);
+  useEffect(() => {
+    if (connected && !previous.current) void reader.recover("connection_ready");
+    previous.current = connected;
+  }, [connected, reader]);
 
   const commit = async (input: NonNullable<typeof pending>): Promise<void> => {
     const current = dataRef.current;
@@ -100,11 +117,14 @@ export function useAboutPreferences(connected: boolean) {
     setError(undefined);
     try {
       const response = await fetch("/api/preferences", {
-        method: "PUT", signal: productSessionSignal(),
+        method: "PUT", signal: controllerReadSignal(),
         headers: { "Content-Type": "application/json", "x-cowboy-dataset": current.dataset.dataset_id },
         body: JSON.stringify(input),
       });
-      const result = await response.json() as { preferences?: PreferenceSnapshot; current?: PreferenceSnapshot; error?: { code: string } };
+      const result = await response.json().catch((cause) => {
+        if (response.ok) throw cause;
+        throw Object.assign(new Error("Could not save layout", { cause }), { cowboyHttpStatus: response.status });
+      }) as { preferences?: PreferenceSnapshot; current?: PreferenceSnapshot; error?: { code: string } };
       if (!alive.current || productSessionSignal().aborted) return;
       if (response.status === 409 && result.current) {
         setData((old) => old && result.current!.revision >= old.preferences.revision ? { ...old, preferences: withAboutDefaults(result.current!) } : old);
@@ -113,19 +133,23 @@ export function useAboutPreferences(connected: boolean) {
         setPending({ ...input, operation: crypto.randomUUID(), expected_revision: result.current.revision });
         return;
       }
-      if (!response.ok || !result.preferences) throw new Error(result.error?.code ?? "Could not save layout");
+      if (!response.ok) throw Object.assign(new Error(result.error?.code ?? "Could not save layout"), { cowboyHttpStatus: response.status });
+      if (!result.preferences) throw new Error("Could not confirm layout save");
       setData((old) => old && result.preferences!.revision >= old.preferences.revision ? { ...old, preferences: withAboutDefaults(result.preferences!) } : old);
       setPending(undefined);
     } catch (cause) {
-      if (alive.current) setError(`${String(cause)}. Your order is kept; retry uses the same operation.`);
+      if (alive.current && !productSessionSignal().aborted) {
+        const failure = classifyMutationFailure(cause, "Could not save layout.");
+        setError(`${failure.message} Your order is kept; retry uses the same operation.`);
+      }
     } finally { writing.current = false; if (alive.current) setSaving(false); }
   };
   return {
-    data, error: error ?? loadError, saving, pending,
+    data, error: error ?? loadIssue?.message, writeError: error, loadIssue, saving, pending, read: reader.load,
     save: (changes: Partial<AboutValues>) => data && !pending
       ? commit({ operation: crypto.randomUUID(), scope: "about", expected_revision: data.preferences.revision, changes })
       : Promise.resolve(),
-    retry: () => pending ? commit(pending) : load(),
-    discard: () => { setPending(undefined); setError(undefined); void load(); },
+    retry: () => pending ? commit(pending) : reader.load(),
+    discard: () => { setPending(undefined); setError(undefined); void reader.load(); },
   };
 }

@@ -703,22 +703,40 @@ async fn creation_error(response: Response) -> String {
 
 /// A continuation in the source's project on its Machine picks up the work
 /// where it stands: a new worktree holding the source's commits and uncommitted
-/// changes. The source's own worktree stays intact for Undo and Restore. A
-/// session that never ran has no worktree, and an older Machine cannot copy.
+/// changes. The source's own worktree stays intact for Undo and Restore.
+/// A finalized colocated binding already attests a prepared worktree, even
+/// when the source has no resumable native conversation (e.g. after Clear).
 fn workspace_base(
     state: &AppState,
     source: &crate::core::SessionMeta,
     target: &NextAgent,
-) -> Option<String> {
-    let (machine_id, _, project) = fork::placement(source).ok()?;
-    (machine_id == target.machine_id
-        && project == target.cwd
-        && state.hub.agent_session_id_for_resume(&source.id).is_some()
-        && state.machine_control.machine_supports(
-            &machine_id,
-            crate::machine_protocol::NATIVE_FORK_PROTOCOL_VERSION,
-        ))
-    .then(|| source.id.clone())
+) -> Result<Option<String>, String> {
+    let Ok((machine_id, _, project)) = fork::placement(source) else {
+        return Ok(None);
+    };
+    let has_workspace = state.hub.agent_session_id_for_resume(&source.id).is_some()
+        || source
+            .execution_binding
+            .as_ref()
+            .is_some_and(|binding| binding.colocated().is_some());
+    if machine_id != target.machine_id || project != target.cwd || !has_workspace {
+        return Ok(None);
+    }
+    let required_protocol = fork::workspace_fork_protocol(target);
+    if state
+        .machine_control
+        .machine_supports(&machine_id, required_protocol)
+    {
+        return Ok(Some(source.id.clone()));
+    }
+    // An automatic handoff on a colocated target must not silently discard
+    // the source's work just because the target cannot prepare that fork.
+    if required_protocol == crate::machine_protocol::COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION {
+        return Err(format!(
+            "Machine {machine_id} must be updated before it can prepare a forked colocated workspace"
+        ));
+    }
+    Ok(None)
 }
 
 async fn prepare_target(
@@ -727,9 +745,9 @@ async fn prepare_target(
     id: &str,
     context: &Context,
     delivery: &Delivery,
-) -> Result<(), String> {
+) -> Result<Option<String>, String> {
     let target_id = &delivery.session_id;
-    if let Some(target) = &context.next_agent {
+    let workspace_base = if let Some(target) = &context.next_agent {
         let staged_owner_consent = state
             .hub
             .setting(&paid_consent_key(id))
@@ -738,6 +756,7 @@ async fn prepare_target(
         validate_target(target, staged_owner_consent)?;
         let source = owned(state, &auth.principal, id)?.meta;
         inheritance::preflight(state, auth, &source, target).await?;
+        let workspace_base = workspace_base(state, &source, target)?;
         let actor = folder_actor(state, &auth.principal);
         state.hub.continuation_folder(id, &actor)?;
         save(
@@ -747,12 +766,11 @@ async fn prepare_target(
                 revision: 1,
                 sources: context.sources.clone(),
                 delivery: Some(delivery.clone()),
-                workspace_base: workspace_base(state, &source, target),
+                workspace_base: workspace_base.clone(),
                 ..Context::default()
             },
         )
         .await?;
-        let sol_delegation = inheritance::sol_delegation_value(&state.hub, id, true);
         let create = NewSessionRequest {
             provider: target.provider.clone(),
             provider_account_id: Some(target.provider_account_id.clone()),
@@ -760,8 +778,8 @@ async fn prepare_target(
             runtime_machine_id: target.runtime_machine_id.clone(),
             cwd: Some(target.cwd.clone()),
             preset: target.preset.clone(),
-            sol_delegation,
-            defer_sol_delegation_snapshot: true,
+            sol_delegation: None,
+            defer_sol_delegation_snapshot: false,
             folder_id: None,
             system: false,
             origin: SessionOrigin::Web,
@@ -787,12 +805,13 @@ async fn prepare_target(
             .and_then(|value| value.as_u64())
             == Some(context.revision);
         apply_overrides(state, target_id, &target.config, staged_owner_consent)?;
-        super::sol_delegation::snapshot_on_create(state, target_id, sol_delegation, &auth.caller)
-            .await;
         state
             .hub
             .place_continuation(id, target_id, target.inherit_settings, &actor)?;
-    }
+        workspace_base
+    } else {
+        None
+    };
     current_authority(state, auth)?;
     owned(state, &auth.principal, id)?;
     let admitted = crate::session_context::read(&state.hub, id)?;
@@ -806,7 +825,7 @@ async fn prepare_target(
     }
     validate_sources_for_session(state, &auth.principal, id, &context.sources).await?;
     owned(state, &auth.principal, target_id)?;
-    Ok(())
+    Ok(workspace_base)
 }
 
 /// No prompt has been submitted on this path. Preserve that definite outcome
@@ -938,10 +957,13 @@ async fn deliver(
     context.delivery = Some(delivery.clone());
     save(&state, &id, &context).await?;
 
-    if let Err(error) = prepare_target(&state, &auth, &id, &context, &delivery).await {
-        preparation_failed(&state, &id, &mut context, &mut delivery, error).await?;
-        return Ok(delivery);
-    }
+    let workspace_base = match prepare_target(&state, &auth, &id, &context, &delivery).await {
+        Ok(base) => base,
+        Err(error) => {
+            preparation_failed(&state, &id, &mut context, &mut delivery, error).await?;
+            return Ok(delivery);
+        }
+    };
     let cmid = format!("context-{}", request.operation);
     let mut target_context = if target_id == id {
         context.clone()
@@ -950,10 +972,9 @@ async fn deliver(
             revision: 1,
             sources: context.sources.clone(),
             delivery: Some(delivery.clone()),
-            workspace_base: context
-                .next_agent
-                .as_ref()
-                .and_then(|target| workspace_base(&state, &info.meta, target)),
+            // Keep the plan used for registration, even if the Machine
+            // reconnects between admitting and dispatching this handoff.
+            workspace_base,
             ..Context::default()
         }
     };
@@ -1174,6 +1195,137 @@ mod tests {
         assert!(continuation_blocked(0, true, Status::Running));
         assert!(continuation_blocked(0, false, Status::Busy));
         assert!(continuation_blocked(0, false, Status::Starting));
+    }
+
+    #[tokio::test]
+    async fn colocated_continuation_saves_the_workspace_base_for_registration() {
+        use super::super::colocated_preparation::registration_intent;
+        use crate::machine_protocol::{
+            ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION, COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION,
+            MachineWorkspace,
+        };
+
+        let fixture = super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let connect = |protocol| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            state.machine_control.install(
+                "hawk".into(),
+                format!("protocol-{protocol}"),
+                true,
+                protocol,
+                tx,
+            );
+            rx
+        };
+        let _current = connect(COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION);
+        fixture.add("ordinary", "codex", false).await;
+        state.hub.set_agent_session_id("ordinary", "thread".into());
+        state.hub.push("ordinary", crate::core::Event::Update {
+            update: serde_json::json!({
+                "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "work"}
+            }),
+        });
+        let ordinary = state.hub.session_info("ordinary").unwrap().meta;
+        assert!(state.hub.agent_session_id_for_resume("ordinary").is_some());
+        let target: NextAgent = serde_json::from_value(serde_json::json!({
+            "provider": "antigravity", "provider_account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+            "machine_id": "hawk", "cwd": "cowboy", "runtime_machine_id": "hawk"
+        })).unwrap();
+        let workspace = MachineWorkspace {
+            id: "cowboy".into(),
+            display_name: "Cowboy".into(),
+            canonical_path: "/sources/cowboy".into(),
+        };
+        let account = &target.provider_account_id;
+
+        // A ready colocated source can retain its work even before its first
+        // native turn or after its native conversation has been cleared.
+        let pending = registration_intent(state, "colocated", "hawk", &workspace, account)
+            .unwrap()
+            .colocated_pending()
+            .unwrap();
+        let finalized = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: workspace.id.clone(),
+                    worktree_id: "colocated".into(),
+                    source_path: workspace.canonical_path.clone(),
+                    cwd: "/worktrees/colocated".into(),
+                },
+                "0123456789abcdef0123456789abcdef".into(),
+            )
+            .unwrap();
+        let mut colocated = ordinary.clone();
+        colocated.id = "colocated".into();
+        colocated.provider = "antigravity".into();
+        colocated.provider_account_id = account.clone();
+        colocated.cwd.clone_from(&finalized.workspace.cwd);
+        colocated.agent_session_id = None;
+        colocated.execution_binding =
+            Some(crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(&finalized).unwrap(),
+            ));
+        assert!(state.hub.project_persisted_session(colocated.clone()));
+
+        for (source, destination) in [(&ordinary, "from-ordinary"), (&colocated, "from-colocated")]
+        {
+            let base = workspace_base(state, source, &target).unwrap();
+            assert_eq!(base.as_deref(), Some(source.id.as_str()));
+            save(
+                state,
+                destination,
+                &Context {
+                    revision: 1,
+                    workspace_base: base,
+                    ..Context::default()
+                },
+            )
+            .await
+            .unwrap();
+            let intent = registration_intent(state, destination, "hawk", &workspace, account)
+                .unwrap()
+                .colocated_pending()
+                .unwrap();
+            assert_eq!(intent.base_session_id.as_deref(), Some(source.id.as_str()));
+            assert_eq!(intent.include_uncommitted, None);
+        }
+
+        // Both selection and registration fail closed on an older peer,
+        // including a reconnect after the continuation plan was persisted.
+        let _older = connect(ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION);
+        for (source, destination) in [(&ordinary, "from-ordinary"), (&colocated, "from-colocated")]
+        {
+            let error = workspace_base(state, source, &target).unwrap_err();
+            assert!(error.contains("updated before it can prepare a forked colocated workspace"));
+            assert_eq!(
+                registration_intent(state, destination, "hawk", &workspace, account).unwrap_err(),
+                error
+            );
+        }
+        let fresh = registration_intent(state, "fresh", "hawk", &workspace, account)
+            .unwrap()
+            .colocated_pending()
+            .unwrap();
+        assert_eq!(fresh.base_session_id, None);
+        assert_eq!(fresh.include_uncommitted, None);
+        let mut other = target.clone();
+        other.cwd = "other-project".into();
+        assert_eq!(workspace_base(state, &ordinary, &other).unwrap(), None);
+        // The same source can still continue into a non-colocated Provider on
+        // the original Machine, or into split execution, at their own floor.
+        other = target.clone();
+        other.provider = "codex".into();
+        assert_eq!(
+            workspace_base(state, &colocated, &other).unwrap(),
+            Some(colocated.id.clone())
+        );
+        other = target;
+        other.runtime_machine_id = Some("ovh".into());
+        assert_eq!(
+            workspace_base(state, &ordinary, &other).unwrap(),
+            Some(ordinary.id)
+        );
     }
 
     #[tokio::test]
