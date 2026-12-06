@@ -20,6 +20,7 @@ import {
   mcpRelay,
   NATIVE_PASSTHROUGH,
   nativeArguments,
+  nativeCommand,
   nativeRuntimeEnvironment,
   STARTUP_TRACE,
   startupPhase,
@@ -526,4 +527,39 @@ test("v2 post-edit diagnostics retain the nonce until the matching turn ends", a
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
   assert.equal(await readTurnNonceFile(nonceFile), null);
+});
+
+test("native commands preserve qualified Cowboy and registered skill names", () => {
+  const skills = {
+    prefix: "workspace:",
+    entries: [{ name: "build" }],
+    omitted: [{ name: "missing" }],
+    bundled: ["other:check"],
+  };
+  for (const name of ["review", "prepare-delegation", "dispatch-plan", "future-skill2"]) {
+    assert.equal(nativeCommand(` /cowboy:${name} arguments`, skills), `cowboy:${name}`);
+  }
+  assert.equal(nativeCommand("/build", skills), "workspace:build");
+  assert.equal(nativeCommand("/workspace:build", skills), "workspace:build");
+  assert.equal(nativeCommand("/other:check", skills), "other:check");
+  assert.equal(nativeCommand("/compact", skills), "compact");
+  for (const prompt of [
+    "/home/u/file",
+    "/tmp/foo",
+    "/cowboy:review/file",
+    "/cowboy:Review",
+    "/cowboy:2review",
+    "/cowboy:",
+    "/other:unknown",
+    "/workspace:missing",
+    "ordinary text",
+  ]) {
+    assert.equal(nativeCommand(prompt, skills), undefined, prompt);
+  }
+  for (const prompt of ["/unknown", "/missing"]) {
+    assert.throws(
+      () => nativeCommand(prompt, skills),
+      /This command is unavailable in an execution session/,
+    );
+  }
 });
