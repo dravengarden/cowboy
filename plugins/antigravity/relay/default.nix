@@ -16,7 +16,7 @@ platform.buildRustPackage {
   version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
   src = pkgs.lib.fileset.toSource {
     root = ./.;
-    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ];
+    fileset = pkgs.lib.fileset.unions [ ./Cargo.toml ./Cargo.lock ./src ./testdata ];
   };
   cargoDeps = (platform.importCargoLock.override {
     fetchurl = args: pkgs.fetchurl (args // {
