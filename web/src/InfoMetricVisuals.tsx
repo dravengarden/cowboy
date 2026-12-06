@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Box, darken, LinearProgress, Stack, Typography } from "@mui/material";
+import { Box, LinearProgress, Stack, Typography } from "@mui/material";
 import { desktopSize } from "./surface/desktopSize";
 
 export type MetricTone = "primary" | "info" | "success" | "warning" | "neutral";
@@ -204,12 +204,12 @@ export function MetricFacts({
           <Typography
             component="dd"
             variant="body2"
-            sx={(theme) => ({
+            sx={(_theme) => ({
               m: 0,
               fontWeight: 600,
               fontVariantNumeric: "tabular-nums",
               overflowWrap: "anywhere",
-              ...(tone ? { color: tone === "warning" ? theme.palette.mode === "dark" ? theme.palette.warning.light : darken(theme.palette.warning.main, 0.3) : toneColor(tone) } : {}),
+              ...(tone ? { color: tone === "warning" ? "var(--cb-status-warning-fg)" : toneColor(tone) } : {}),
             })}
           >
             {value}

@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { desktopComposerToolbarSx } from "./composerToolbarLayout";
 import {
   type ReactNode,
@@ -7,7 +8,6 @@ import {
   useState,
 } from "react";
 import {
-  alpha,
   Box,
   Button,
   CircularProgress,
@@ -532,13 +532,13 @@ function ContextGauge(
       component="svg"
       viewBox="0 0 16 16"
       aria-hidden="true"
-      sx={(theme) => ({
+      sx={(_theme) => ({
         width: "0.875rem",
         height: "0.875rem",
         flexShrink: 0,
         color,
         "& .context-gauge-track": {
-          stroke: alpha(theme.palette.text.secondary, 0.42),
+          stroke: cssTint(tokenVar("text.secondary"), 0.42),
         },
       })}
     >

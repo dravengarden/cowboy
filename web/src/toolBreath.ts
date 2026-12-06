@@ -1,5 +1,6 @@
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { keyframes } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import { bottomEdgeLoadingSx } from "./thoughtSurface";
 
 // A tool card breathes while its call is in flight. Every animation here MUST
@@ -23,9 +24,9 @@ const SURFACE_TRANSITION =
 
 /** The card's fill, plus its breathing while `running`. */
 export function toolBreathSx(running: boolean, theme: Theme) {
-  const fill = theme.palette.background.paper;
+  const fill = tokenVar("surface.panel");
   const dark = theme.palette.mode === "dark";
-  const accentMix = `color-mix(in srgb, ${fill} ${dark ? 80 : 88}%, ${theme.palette.primary.main})`;
+  const accentMix = `color-mix(in oklch, ${fill} ${dark ? 80 : 88}%, ${tokenVar("accent.solid")})`;
   return {
     bgcolor: fill,
     ...(running && {
@@ -64,14 +65,14 @@ function cardShadow(
  *  transcript stays airy, while the unified trailing status slot carries
  *  loading / done / error / warning glyphs without horizontal shift. */
 export function toolCardStatusSx(status: string, theme: Theme): Record<string, unknown> {
-  const fill = theme.palette.background.paper;
+  const fill = tokenVar("surface.panel");
   const dark = theme.palette.mode === "dark";
-  const accent = theme.palette.primary.main;
+  const accent = tokenVar("accent.solid");
   const neutralShadow = cardShadow(
     dark,
-    dark ? `0 1px 3px ${alpha(theme.palette.common.black, 0.28)}` : "0 2px 7px rgba(15, 23, 42, 0.032)",
-    "0 1px 2px rgba(15, 23, 42, 0.045)",
-    "rgba(255, 255, 255, 0.055)",
+    dark ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}` : "0 2px 7px color-mix(in oklch, var(--cb-text-primary) 3.2%, transparent)",
+    "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent)",
+    "var(--cb-border-specular)",
   );
   const baseMotion = {
     border: "none",
@@ -84,13 +85,13 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
   };
 
   if (status === "in_progress" || status === "pending") {
-    const accentLight = theme.palette.primary.light;
-    const runningSurface = `color-mix(in srgb, ${fill} ${dark ? 86 : 88}%, ${accent})`;
+    const accentLight = tokenVar("accent.solidHover");
+    const runningSurface = `color-mix(in oklch, ${fill} ${dark ? 86 : 88}%, ${accent})`;
     const runningShadow = cardShadow(
       dark,
-      `0 2px 12px ${alpha(accent, dark ? 0.24 : 0.14)}`,
-      `0 1px 3px ${alpha(accent, 0.09)}`,
-      "rgba(255, 255, 255, 0.08)",
+      `0 2px 12px ${cssTint(accent, dark ? 0.24 : 0.14)}`,
+      `0 1px 3px ${cssTint(accent, 0.09)}`,
+      "color-mix(in oklch, var(--cb-text-primary) 8%, transparent)",
     );
     return {
       ...baseMotion,
@@ -106,31 +107,31 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
   }
 
   if (status === "failed") {
-    const tone = theme.palette.error.main;
+    const tone = tokenVar("status.error.solid");
     return {
       ...baseMotion,
-      bgcolor: `color-mix(in srgb, ${fill} ${dark ? 88 : 94.5}%, ${tone})`,
-      backgroundImage: `linear-gradient(135deg, ${alpha(tone, dark ? 0.12 : 0.065)} 0%, transparent 74%)`,
+      bgcolor: `color-mix(in oklch, ${fill} ${dark ? 88 : 94.5}%, ${tone})`,
+      backgroundImage: `linear-gradient(135deg, ${cssTint(tone, dark ? 0.12 : 0.065)} 0%, transparent 74%)`,
       boxShadow: cardShadow(
         dark,
-        dark ? `0 1px 3px ${alpha(theme.palette.common.black, 0.28)}` : `0 1px 4px ${alpha(tone, 0.14)}`,
-        "0 1px 2px rgba(15, 23, 42, 0.04)",
-        "rgba(255, 255, 255, 0.055)",
+        dark ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}` : `0 1px 4px ${cssTint(tone, 0.14)}`,
+        "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)",
+        "var(--cb-border-specular)",
       ),
     };
   }
 
   if (status === "interrupted" || status === "cancelled") {
-    const tone = theme.palette.warning.main;
+    const tone = tokenVar("status.warning.solid");
     return {
       ...baseMotion,
-      bgcolor: `color-mix(in srgb, ${fill} ${dark ? 89 : 94.5}%, ${tone})`,
-      backgroundImage: `linear-gradient(135deg, ${alpha(tone, dark ? 0.12 : 0.07)} 0%, transparent 74%)`,
+      bgcolor: `color-mix(in oklch, ${fill} ${dark ? 89 : 94.5}%, ${tone})`,
+      backgroundImage: `linear-gradient(135deg, ${cssTint(tone, dark ? 0.12 : 0.07)} 0%, transparent 74%)`,
       boxShadow: cardShadow(
         dark,
-        dark ? `0 1px 3px ${alpha(theme.palette.common.black, 0.28)}` : `0 1px 4px ${alpha(tone, 0.14)}`,
-        "0 1px 2px rgba(15, 23, 42, 0.04)",
-        "rgba(255, 255, 255, 0.055)",
+        dark ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}` : `0 1px 4px ${cssTint(tone, 0.14)}`,
+        "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)",
+        "var(--cb-border-specular)",
       ),
     };
   }
@@ -145,7 +146,7 @@ export function toolCardStatusSx(status: string, theme: Theme): Record<string, u
   }
 
   // Unknown status: quiet theme-tinted surface without active sweep.
-  const base = `color-mix(in srgb, ${fill} ${dark ? 93 : 95}%, ${accent})`;
+  const base = `color-mix(in oklch, ${fill} ${dark ? 93 : 95}%, ${accent})`;
   return {
     ...baseMotion,
     bgcolor: base,

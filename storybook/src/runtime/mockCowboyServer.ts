@@ -20,13 +20,15 @@ import type { ExperimentsListResponse, SessionExperimentsResponse } from "@cowbo
 import type { QuestionPageSummary, useQuestionPageIndex } from "@cowboy/web/explore/useExplorePages";
 import type { extensionRequest } from "@cowboy/web/extensions/api";
 import type { HistoryPage } from "@cowboy/web/historyFetch";
-import type { fetchCalls } from "@cowboy/web/managedCalls";
+import { projectCallSummaryFromDetail, type fetchCalls, type ManagedCallDetail } from "@cowboy/web/managedCalls";
 import { mobileReviewMutators, type MobileReviewState } from "@cowboy/web/mobileReviewState";
 import type { NativeAccountUsage } from "@cowboy/web/nativeAccountUsage";
 import { PRODUCT_SYNC_SUBPROTOCOL, type SyncDataset } from "@cowboy/web/productSyncDatabase";
 import type { ProjectPolicies } from "@cowboy/web/projectPlacement";
 import type {
   ContentBlock,
+  ConfigOption,
+  TurnUsage,
   Envelope,
   Event as ProtocolEvent,
   Inbound,
@@ -71,7 +73,9 @@ import {
   type LiveScenarioId,
   type LiveScenarioState,
   type MockQueueWire,
+  machinesWithSessions,
 } from "./mockCowboyFixtures";
+import { DEMO_SUBSCRIPTIONS } from "../fixtures/providerFacts";
 import { MockStreamClock, type StreamHandle, type StreamSpeed } from "./mockStreamClock";
 
 /** Tools settings as a Controller with calls and memory enabled reports them. */
@@ -97,19 +101,7 @@ const MOCK_TOOLS_CATALOG: ToolsCatalog = {
   ],
 };
 
-const MOCK_SUBSCRIPTIONS: SubscriptionSnapshot["registry"] = {
-  revision: 1,
-  accounts: [
-    { id: "acc-claude-max", provider_id: "claude-code", label: "Draven · Max 20x", enabled: true },
-    { id: "acc-codex-pro", provider_id: "codex", label: "Draven · Codex Pro", enabled: true },
-    { id: "acc-agy-primary", provider_id: "antigravity", label: "Draven · Antigravity", enabled: true },
-  ],
-  defaults: {
-    "claude-code": "acc-claude-max",
-    codex: "acc-codex-pro",
-    antigravity: "acc-agy-primary",
-  },
-};
+const MOCK_SUBSCRIPTIONS = DEMO_SUBSCRIPTIONS;
 
 const MOCK_CACHE_TOTALS: CacheMetricsTotals = {
   total_turns: 4,
@@ -261,8 +253,172 @@ class MockCowboyWebSocket extends EventTarget {
   }
 }
 
+/** Optional vocabulary for a draft's protocol-only preview. The same turn
+ * scheduler and permission/tool events serve both the live app and drafts. */
+export interface MockReviewProfile {
+  verifyCommand: string;
+  verifyOutput: string;
+  failureOutput: string;
+  approvalCommand: string;
+  followUpPrompt: string;
+  reply: string;
+}
+
 export class MockCowboyServer {
-  private state: LiveScenarioState = createLiveScenario("workspace");
+  private state: LiveScenarioState;
+  private initialSessionId: string;
+  private readonly previewListeners = new Set<() => void>();
+  private previewRevision = 0;
+  constructor(initial = createLiveScenario("workspace"), private readonly profile?: MockReviewProfile) {
+    this.state = initial;
+    this.initialSessionId = initial.activeSessionId;
+  }
+
+  /** Headless subscribers observe the same records that are broadcast on WS.
+   * Snapshots are copies, so derive's timeline identity cache cannot go stale. */
+  readonly subscribePreview = (listener: () => void): (() => void) => {
+    this.previewListeners.add(listener);
+    return () => { this.previewListeners.delete(listener); };
+  };
+  readonly previewVersion = (): number => this.previewRevision;
+  nextPreviewId(prefix: string): string { return `${prefix}-fixture-${this.idSeq++}`; }
+  snapshotPreview(): LiveScenarioState { return structuredClone(this.state); }
+  private notifyPreview(): void {
+    this.previewRevision += 1;
+    for (const listener of this.previewListeners) listener();
+  }
+
+  focusPreviewSession(sessionId: string): void {
+    if (this.state.sessions.some((session) => session.id === sessionId)) {
+      this.lastOpenedSessionId = sessionId;
+      this.state.activeSessionId = sessionId;
+    }
+  }
+
+  disposePreview(): void {
+    for (const sid of [...this.activeTurns.keys()]) this.clearTurnTimers(sid);
+  }
+
+  resetPreview(next: LiveScenarioState): void {
+    this.disposePreview();
+    this.state = next;
+    this.initialSessionId = next.activeSessionId;
+    this.lastOpenedSessionId = next.activeSessionId;
+    this.idSeq = 1;
+    this.stream.pause();
+    this.notifyPreview();
+  }
+
+  /** An already-busy seed may have a held tail; stepping releases precisely
+   * one of its protocol envelopes, not a new unrelated demo exchange. */
+  holdPreviewTurn(sessionId: string, tail: readonly { delayMs: number; event: ProtocolEvent }[]): void {
+    this.stream.pause();
+    const turn = this.beginTurn(sessionId);
+    for (const { delayMs, event } of tail) {
+      this.later(sessionId, turn, delayMs, () => {
+        if (event.kind === "turn_end") this.endTurn(sessionId, turn, event.stop_reason, event.usage);
+        else this.appendEvent(sessionId, event);
+      });
+    }
+  }
+
+  submitPreviewPrompt(sessionId: string, text: string, queue: boolean): void {
+    const session = this.state.sessions.find((candidate) => candidate.id === sessionId);
+    if (!session || !text.trim()) return;
+    const cmid = `cmid-preview-${this.idSeq++}`;
+    if (queue && session.status === "busy") {
+      this.queueFor(sessionId).queue.push({ id: cmid, cmid, text, content: [{ type: "text", text }], origin: { kind: "owner" } });
+      this.emitQueuePatch(sessionId);
+    } else {
+      const turn = this.activeTurns.get(sessionId);
+      if (session.status === "busy" && turn && !turn.waitingRequestId) {
+        this.appendEvent(sessionId, { kind: "update", cmid, update: {
+          sessionUpdate: "user_message_chunk", content: { type: "text", text },
+          promptOrigin: { actor: "human", source: "composer" },
+        } });
+      } else {
+        if (session.status === "busy") this.cancelPreviewTurn(sessionId);
+        this.startSimulatedTurn(sessionId, text, cmid);
+      }
+    }
+  }
+
+  cancelPreviewTurn(sessionId: string): void {
+    this.clearTurnTimers(sessionId);
+    const events = this.state.timelines.get(sessionId) ?? [];
+    const resolved = new Set(events.flatMap((event) => event.kind === "permission_resolved" ? [event.request_id] : []));
+    for (const event of events) {
+      if (event.kind === "permission_request" && !resolved.has(event.request_id)) {
+        this.appendEvent(sessionId, { kind: "permission_resolved", request_id: event.request_id, option_id: null });
+      }
+    }
+    this.appendEvent(sessionId, { kind: "turn_end", stop_reason: "cancelled" });
+    this.updateSession(sessionId, { status: "running" }, ["attention"]);
+  }
+
+  replacePreviewQueue(sessionId: string, kind: "queue" | "drafts", items: WireQueued[]): void {
+    this.queueFor(sessionId)[kind] = items;
+    this.emitQueuePatch(sessionId);
+  }
+
+  setPreviewConfig(sessionId: string, options: ConfigOption[]): void {
+    this.state.configOptions.set(sessionId, options);
+    this.broadcast({ type: "config_options", session_id: sessionId, options });
+  }
+
+  applyPreviewProviderUpdate(sessionId: string): void {
+    const session = this.state.sessions.find((s) => s.id === sessionId);
+    if (!session?.provider_update_available) return;
+    const { provider_update_available: update, ...rest } = session;
+    const idx = this.state.sessions.findIndex((s) => s.id === sessionId);
+    this.state.sessions[idx] = { ...rest, provider_version: update.version, provider_generation_digest: update.digest };
+    this.broadcast({ type: "session_updated", session: this.state.sessions[idx]! });
+  }
+
+  restorePreviewSession(sessionId: string): void {
+    this.updateSession(sessionId, {}, ["trashed_at_ms"]);
+  }
+
+  setPreviewContext(sessionId: string, used: number): void {
+    const session = this.state.sessions.find((s) => s.id === sessionId);
+    if (!session) return;
+    const size = session.context_size ?? 0;
+    this.updateSession(sessionId, { context_used: used, usage: { used, size, raw: null, observed_at_ms: this.state.usage.refreshed_at_ms } });
+  }
+
+  clearPreviewContext(sessionId: string): void {
+    this.cancelPreviewTurn(sessionId);
+    this.appendEvent(sessionId, { kind: "update", update: { sessionUpdate: "context_cleared", at: this.state.usage.refreshed_at_ms } });
+    this.setPreviewContext(sessionId, 0);
+  }
+
+  resolvePreviewPermission(sessionId: string, requestId: string, optionId: string | null): void {
+    const events = this.state.timelines.get(sessionId) ?? [];
+    const request = events.find((event) => event.kind === "permission_request" && event.request_id === requestId);
+    if (!request || request.kind !== "permission_request" ||
+      events.some((event) => event.kind === "permission_resolved" && event.request_id === requestId)) return;
+    const approved = optionId === "allow_once" || optionId === "allow_always";
+    this.appendEvent(sessionId, { kind: "permission_resolved", request_id: requestId, option_id: optionId });
+    const turn = this.activeTurns.get(sessionId);
+    if (turn?.waitingRequestId === requestId && turn.resumeAfterPermission) {
+      const resume = turn.resumeAfterPermission;
+      turn.waitingRequestId = undefined;
+      turn.resumeAfterPermission = undefined;
+      resume(approved);
+      return;
+    }
+    const toolId = (request.tool_call as { toolCallId?: string }).toolCallId;
+    if (toolId) this.appendEvent(sessionId, {
+      kind: "update", update: { sessionUpdate: "tool_call_update", toolCallId: toolId,
+        status: approved ? "completed" : "failed", rawOutput: { stdout: approved ? "Staging dry-run complete. No publish performed." : "Skipped by operator.", exitCode: approved ? 0 : 1, duration_ms: 640 } },
+    });
+    this.appendEvent(sessionId, { kind: "update", update: { sessionUpdate: "agent_message_chunk", content: {
+      type: "text", text: approved ? "Staging dry-run finished; no production changes were made." : "Skipped the staging dry-run after your denial.",
+    } } });
+    this.appendEvent(sessionId, { kind: "turn_end", stop_reason: "end_turn" });
+    this.updateSession(sessionId, { status: "running" }, ["attention"]);
+  }
+
   private readonly sockets = new Set<MockCowboyWebSocket>();
   private readonly activeTurns = new Map<string, ActiveTurn>();
   /** Every delayed stream event is scheduled here (speed, pause, step). */
@@ -317,11 +473,7 @@ export class MockCowboyServer {
   }
 
   getInitialSessionId(): string {
-    return this.state.scenario === "approval"
-      ? "sess-live-approval-pending"
-      : this.state.scenario === "empty"
-        ? ""
-        : "sess-live-ui";
+    return this.initialSessionId;
   }
 
   activateScenario(scenario: LiveScenarioId): void {
@@ -329,6 +481,7 @@ export class MockCowboyServer {
       this.clearTurnTimers(sid);
     }
     this.state = createLiveScenario(scenario);
+    this.initialSessionId = this.state.activeSessionId;
     this.drafts.clear();
     this.draftReceipts.clear();
     this.automaticUpdates.clear();
@@ -341,6 +494,7 @@ export class MockCowboyServer {
       this.sendBootstrap(sock, true);
     }
     for (const listener of this.scenarioListeners) listener(scenario);
+    this.notifyPreview();
   }
 
   /** Notified after every scenario activation (fresh mock state). */
@@ -368,6 +522,7 @@ export class MockCowboyServer {
     for (const sock of this.sockets) {
       sock.deliver(msg);
     }
+    this.notifyPreview();
   }
 
   private nextSeq(sessionId: string): number {
@@ -401,6 +556,7 @@ export class MockCowboyServer {
       delete updated[k];
     }
     this.state.sessions[idx] = updated;
+    if (this.profile) this.state.machines = machinesWithSessions(this.state.machines, this.state.sessions);
     this.broadcast({ type: "session_updated", session: updated });
     return updated;
   }
@@ -532,7 +688,7 @@ export class MockCowboyServer {
     turn.timers.push(handle);
   }
 
-  private endTurn(sessionId: string, turn: ActiveTurn, stopReason = "end_turn"): void {
+  private endTurn(sessionId: string, turn: ActiveTurn, stopReason = "end_turn", recordedUsage?: TurnUsage): void {
     if (this.activeTurns.get(sessionId) === turn) this.activeTurns.delete(sessionId);
     const session = this.state.sessions.find((s) => s.id === sessionId);
     this.appendEvent(sessionId, {
@@ -540,7 +696,7 @@ export class MockCowboyServer {
       stop_reason: stopReason,
       ...(stopReason === "end_turn"
         ? {
-            usage: {
+            usage: recordedUsage ?? {
               total_tokens: 4_820,
               input_tokens: 3_910,
               output_tokens: 910,
@@ -555,8 +711,9 @@ export class MockCowboyServer {
     this.updateSession(
       sessionId,
       {
-        status: "running",
-        context_used: (session?.context_used ?? 20_000) + 1_400,
+        status: this.profile && stopReason.startsWith("error:") ? "interrupted" : "running",
+        context_used: Math.min(session?.context_size ?? 1_000_000, (session?.context_used ?? 20_000) + 1_400),
+        ...(this.profile && session?.context_size ? { usage: { used: Math.min(session.context_size, (session.context_used ?? 0) + 1400), size: session.context_size, raw: null, observed_at_ms: this.state.usage.refreshed_at_ms } } : {}),
       },
       ["attention"],
     );
@@ -594,8 +751,8 @@ export class MockCowboyServer {
           toolCallId,
           status: approved ? "completed" : "failed",
           rawOutput: {
-            stdout: approved ? "Approved and executed cleanly." : "Denied by operator.",
-            exitCode: approved ? 0 : 1,
+            stdout: approved ? (this.profile ? "Staging dry-run complete. No publish performed." : "Approved and executed cleanly.") : "Denied by operator.",
+            exitCode: approved ? 0 : 1, duration_ms: 640,
           },
         },
       });
@@ -608,7 +765,7 @@ export class MockCowboyServer {
       request_id: requestId,
       tool_call: {
         toolCallId,
-        title: "Run gated action from prompt",
+        title: command,
         kind: "execute",
         rawInput: { command },
       },
@@ -634,11 +791,11 @@ export class MockCowboyServer {
       },
     });
 
-    const needsApproval = /\b(approve|deploy|delete|push|permission|release)\b/i.test(prompt);
+    const needsApproval = this.profile ? /staging dry.run|request approval|prepare staging/i.test(prompt) : /\b(approve|deploy|delete|push|permission|release)\b/i.test(prompt);
     const toolCallId = `tc-live-${this.idSeq++}`;
 
     const replyFor = (approved: boolean): string =>
-      approved
+      approved && this.profile ? this.profile.reply : approved
         ? [
             `Completed your request in **${session.title}** (\`${session.provider}\` on \`${session.machine_id ?? "hawk"}\`):`,
             "",
@@ -670,19 +827,20 @@ export class MockCowboyServer {
         update: {
           sessionUpdate: "tool_call",
           toolCallId,
+          name: "Bash",
           title: needsApproval
-            ? "Run gated workspace action (requires approval)"
-            : "Inspect workspace & run verification check",
+            ? this.profile?.approvalCommand ?? "Run gated workspace action (requires approval)"
+            : this.profile?.verifyCommand ?? "Inspect workspace & run verification check",
           kind: "execute",
           status: needsApproval ? "pending" : "in_progress",
-          rawInput: { command: needsApproval ? "just deploy-preview" : "bun tools/check-ui-boundaries.ts" },
+          rawInput: { command: needsApproval ? this.profile?.approvalCommand ?? "just deploy-preview" : this.profile?.verifyCommand ?? "bun tools/check-ui-boundaries.ts", cwd: session.cwd },
         },
       });
     });
 
     this.later(sessionId, turn, 780, () => {
       if (needsApproval) {
-        this.requestPermission(sessionId, turn, toolCallId, `execute: ${prompt}`, (approved) =>
+        this.requestPermission(sessionId, turn, toolCallId, this.profile?.approvalCommand ?? `execute: ${prompt}`, (approved) =>
           this.finishReply(sessionId, turn, replyFor(approved)),
         );
         return;
@@ -695,8 +853,9 @@ export class MockCowboyServer {
           toolCallId,
           status: "completed",
           rawOutput: {
-            stdout: "ui boundaries ok (0 ui fetch, 0 impure barrel exports, tsxStore=66, tsxApi=0)",
+            stdout: this.profile?.verifyOutput ?? "ui boundaries ok (0 ui fetch, 0 impure barrel exports, tsxStore=66, tsxApi=0)",
             exitCode: 0,
+            duration_ms: 2942,
           },
         },
       });
@@ -750,7 +909,8 @@ export class MockCowboyServer {
   private startDemoTurn(): void {
     const sid = this.reviewSessionId();
     if (!sid || this.activeTurns.has(sid)) return;
-    this.startSimulatedTurn(sid, "Summarize the open review findings and run the web gate.");
+    if (this.state.sessions.find((s) => s.id === sid)?.attention?.approvals) return;
+    this.startSimulatedTurn(sid, this.profile?.followUpPrompt ?? "Summarize the open review findings and run the web gate.");
   }
 
   /** Drop every client socket as a network failure would (the app reconnects). */
@@ -848,8 +1008,9 @@ export class MockCowboyServer {
   injectApproval(): void {
     const sid = this.reviewSessionId();
     if (!sid) return;
+    if (this.state.sessions.find((s) => s.id === sid)?.attention?.approvals) return;
     const turn = this.activeTurns.get(sid) ?? this.beginTurn(sid);
-    if (turn.waitingRequestId) return;
+    if (turn.waitingRequestId || this.state.sessions.find((s) => s.id === sid)?.attention?.approvals) return;
     this.updateSession(sid, { status: "busy" });
     const toolCallId = `tc-live-${this.idSeq++}`;
     this.appendEvent(sid, {
@@ -857,41 +1018,43 @@ export class MockCowboyServer {
       update: {
         sessionUpdate: "tool_call",
         toolCallId,
-        title: "Promote the preview route (requires approval)",
+        name: "Bash",
+        title: this.profile?.approvalCommand ?? "Promote the preview route (requires approval)",
         kind: "execute",
         status: "pending",
-        rawInput: { command: "hawk route add review.columbus.stormbird.xyz 6006" },
+        rawInput: { command: this.profile?.approvalCommand ?? "hawk route add review.columbus.stormbird.xyz 6006" },
       },
     });
-    this.requestPermission(sid, turn, toolCallId, "hawk route add review.columbus.stormbird.xyz 6006", (approved) =>
+    this.requestPermission(sid, turn, toolCallId, this.profile?.approvalCommand ?? "hawk route add review.columbus.stormbird.xyz 6006", (approved) =>
       this.finishReply(
         sid,
         turn,
-        approved ? "Preview route promoted." : "Skipped promoting the preview route after your denial.",
+        approved ? (this.profile ? "Staging dry-run finished; no production changes were made." : "Preview route promoted.") : "Skipped the requested command after your denial.",
       ),
     );
   }
 
   /** A tool call that streams to completion (or failure) inside a turn. */
-  injectToolCall(failed: boolean): void {
+  injectToolCall(failed: boolean, instant = false): void {
     const sid = this.reviewSessionId();
     if (!sid) return;
     const existing = this.activeTurns.get(sid);
     const turn = existing ?? this.beginTurn(sid);
     const toolCallId = `tc-live-${this.idSeq++}`;
-    const command = failed ? "bun test web/src/keyboardGeometry.test.ts" : "rg -n useAppLayoutHooks web/src";
+    const command = this.profile?.verifyCommand ?? (failed ? "bun test web/src/keyboardGeometry.test.ts" : "rg -n useAppLayoutHooks web/src");
     this.appendEvent(sid, {
       kind: "update",
       update: {
         sessionUpdate: "tool_call",
         toolCallId,
         title: command,
+        name: "Bash",
         kind: "execute",
         status: "in_progress",
         rawInput: { command },
       },
     });
-    this.later(sid, turn, 900, () => {
+    const complete = () => {
       this.appendEvent(sid, {
         kind: "update",
         update: {
@@ -900,14 +1063,16 @@ export class MockCowboyServer {
           status: failed ? "failed" : "completed",
           rawOutput: failed
             ? {
-                stderr: "error: expect(received).toBe(expected)\n  Expected: 0.55\n  Received: 0.5\n1 fail",
-                exitCode: 1,
+                stderr: this.profile?.failureOutput ?? "error: expect(received).toBe(expected)\n  Expected: 0.55\n  Received: 0.5\n1 fail",
+                exitCode: this.profile ? 101 : 1, duration_ms: 3821,
               }
-            : { stdout: "web/src/main.tsx:88:  useAppLayoutHooks();", exitCode: 0 },
+            : { stdout: this.profile?.verifyOutput ?? "web/src/main.tsx:88:  useAppLayoutHooks();", exitCode: 0, duration_ms: 2942 },
         },
       });
       if (!existing) this.later(sid, turn, 240, () => this.endTurn(sid, turn));
-    });
+    };
+    if (instant) complete();
+    else this.later(sid, turn, 900, complete);
   }
 
   /** End the current turn with a provider error. */
@@ -1517,8 +1682,14 @@ export class MockCowboyServer {
       return jsonResponse({ session_id: id, session: forked } satisfies SessionForkReceipt);
     }
 
-    if (/^\/api\/sessions\/[^/]+\/calls$/u.test(pathname) && method === "GET") {
-      return jsonResponse({ calls: [] } satisfies { calls: Awaited<ReturnType<typeof fetchCalls>> });
+    const callsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/calls(?:\/([^/]+))?$/u);
+    if (callsMatch && method === "GET") {
+      const calls = (this.state.managedCalls ?? []).filter((call) => call.placement.parent_session_id === decodeURIComponent(callsMatch[1]!));
+      if (callsMatch[2]) {
+        const call = calls.find((item) => item.call_id === decodeURIComponent(callsMatch[2]!));
+        return call ? jsonResponse({ call } satisfies { call: ManagedCallDetail }) : jsonResponse({ error: "Call not found" }, 404);
+      }
+      return jsonResponse({ calls: calls.map(projectCallSummaryFromDetail) } satisfies { calls: Awaited<ReturnType<typeof fetchCalls>> });
     }
     const toolsMatch = pathname.match(/^\/api\/sessions\/([^/]+)\/tools$/u);
     if (toolsMatch) {

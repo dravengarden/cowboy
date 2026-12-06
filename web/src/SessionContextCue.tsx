@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { useState } from "react";
 import { Alert, Box, Button, ButtonBase, Chip, keyframes, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { HintTooltip } from "./HintTooltip";
 import LinkOutlined from "@mui/icons-material/LinkOutlined";
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
@@ -256,8 +257,8 @@ export function SessionNextMessageBadge(
           fontSize: "0.6875rem", fontWeight: 600, boxShadow: "none",
           color: "primary.main",
           border: "1px solid",
-          borderColor: (theme) => alpha(theme.palette.primary.main, 0.45),
-          bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.1),
+          borderColor: cssTint(tokenVar("accent.solid"), 0.45),
+          bgcolor: (theme) => cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.2 : 0.1),
           "& .MuiChip-icon": { ml: "0.375rem", mr: "-0.125rem", color: "inherit" },
           "& .MuiChip-label": { px: "0.5rem", overflow: "hidden", textOverflow: "ellipsis" },
         }}

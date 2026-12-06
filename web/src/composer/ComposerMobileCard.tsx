@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ComposerMobileActionRow } from "./ComposerMobileActionRow";
 import { CloseFullscreen, KeyboardHide, OpenInFull } from "@mui/icons-material";
-import { alpha, Box, IconButton, Paper, type Theme, Tooltip } from "@mui/material";
+import { Box, IconButton, Paper, type Theme, Tooltip } from "@mui/material";
 import type React from "react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { flushSync } from "react-dom";
@@ -128,7 +129,7 @@ function buildMobileCardPaperSx({
     flexDirection: "column",
     ...(handedOff && { display: "none" }),
     bgcolor: column
-      ? (t: Theme) => alpha(t.palette.background.paper, t.palette.mode === "dark" ? 0.18 : 0.34)
+      ? (t: Theme) => cssTint(tokenVar("surface.panel"), t.palette.mode === "dark" ? 0.18 : 0.34)
       : "transparent",
     ...(touchInput && {
       borderRadius: mobileComposerPanelFrameSx.borderRadius,

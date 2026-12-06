@@ -11,6 +11,7 @@
 //! challenge before WebSocket protocol negotiation.
 
 pub mod agent_tools;
+pub mod artifact_browser;
 pub mod automations;
 pub mod background_commands;
 pub mod cache_metrics_api;

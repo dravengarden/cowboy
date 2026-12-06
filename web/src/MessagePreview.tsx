@@ -114,9 +114,9 @@ function MessagePreviewImpl({
               // A hard crop made the last line look broken. Fade the final line
               // so the compact disclosure below reads as its continuation rather
               // than as the former loose 40px MUI button row.
-              maskImage: "linear-gradient(to bottom, #000 0, #000 calc(100% - 1.35em), transparent 100%)",
+              maskImage: "linear-gradient(to bottom, var(--cb-text-primary) 0, var(--cb-text-primary) calc(100% - 1.35em), transparent 100%)",
               WebkitMaskImage:
-                "linear-gradient(to bottom, #000 0, #000 calc(100% - 1.35em), transparent 100%)",
+                "linear-gradient(to bottom, var(--cb-text-primary) 0, var(--cb-text-primary) calc(100% - 1.35em), transparent 100%)",
             }),
           // The preview canvas is non-interactive — taps select the row to edit,
           // while an inline image opts back into pointer events so it can open

@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import {
   COMPOSER_STACK_DISCLOSURE_TIMEOUT,
   composerStackDisclosureSx,
@@ -22,7 +23,7 @@ import {
   ExpandMore,
   RadioButtonUnchecked,
 } from "@mui/icons-material";
-import { alpha } from "@mui/material/styles";
+
 import type { PlanEntry } from "./protocol";
 import { memo, type ReactNode, useEffect, useRef } from "react";
 import { useStore } from "@cowboy/state-store";
@@ -451,9 +452,9 @@ function DesktopPlanStepRow({ entry, index }: { entry: PlanEntry; index: number 
         minHeight: desktopSize(28),
         outline: "none",
         transition: "background-color 120ms ease, box-shadow 120ms ease",
-        "&:hover": { bgcolor: (t) => alpha(t.palette.primary.main, 0.025) },
+        "&:hover": { bgcolor: cssTint(tokenVar("accent.solid"), 0.025) },
         "&:focus": {
-          bgcolor: (t) => alpha(t.palette.primary.main, 0.05),
+          bgcolor: cssTint(tokenVar("accent.solid"), 0.05),
           boxShadow: desktopItemFocusBoxShadow,
         },
       }}

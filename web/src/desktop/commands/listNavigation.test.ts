@@ -3,7 +3,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { strict as assert } from "node:assert";
 import { listPageTarget, listScrollFor, pendingItemActionKey } from "./listNavigation";
-const assertEquals = (actual: unknown, expected: unknown): void => assert.deepEqual(actual, expected);
+const assertEquals = (actual: unknown, expected: unknown): void =>
+  assert.deepEqual(actual, expected);
 
 test("pending rows expose stable item-scoped action keys", () => {
   assert.equal(pendingItemActionKey("S"), null);
@@ -17,8 +18,11 @@ test("pending rows expose stable item-scoped action keys", () => {
 
 test("lists jump through transient labels, never per-row numbers", async () => {
   const provider = await readDesktopCommandProviderSource();
-  assert.equal(provider.includes("/^[0-9]$/.test(key)"), false);
-  assert.equal(provider.includes("/^[1-9]$/.test(key)"), false);
+  // Top-level tab digits are a separate leader path; list navigation
+  // itself has no fixed row-number bindings.
+  const list = await readFile(new URL("./desktopSurfaceKeydown.ts", import.meta.url), "utf8");
+  assert.equal(list.includes("/^[0-9]$/.test(key)"), false);
+  assert.equal(list.includes("/^[1-9]$/.test(key)"), false);
   assert.equal(provider.includes(`if (key === "'" && !reordering && !pinned)`), true);
   assert.equal(provider.includes("armPendingJumpChord(region.dataset.desktopRegion, items)"), true);
 });

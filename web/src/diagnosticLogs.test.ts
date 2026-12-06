@@ -49,17 +49,17 @@ test("diagnostic logs do not poll or render an empty state beside request errors
   );
 });
 
-test("critical and error use distinct severity accents across log dots and filters", async () => {
+test("critical and error share the semantic error family across log dots and filters", async () => {
   const source = (await readFile(new URL("./UsageLogs.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./usage/UsageLogsView.tsx", import.meta.url), "utf8")) + "\n" + (await readFile(new URL("./usage/UsageLogDetail.tsx", import.meta.url), "utf8"));
   assertEquals(
     source.includes(
-      'critical: (theme) => theme.palette.mode === "dark" ? "#ff4d6d" : "#c9184a"',
+      'critical: (theme) => theme.palette.error.main',
     ),
     true,
   );
   assertEquals(
     source.includes(
-      'error: (theme) => theme.palette.mode === "dark" ? "#ff8a65" : "#c2410c"',
+      'error: (theme) => theme.palette.error.light',
     ),
     true,
   );

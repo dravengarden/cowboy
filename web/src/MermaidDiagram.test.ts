@@ -63,12 +63,10 @@ test("dark diagrams are legible inline and enlarged", () => {
   // Mermaid's stock dark palette is near-black on near-black. The overrides
   // lift node fills, borders, edges, and label text off the surface, and the
   // in-page figure gets the same plate the lightbox gives a self-themed image.
-  assert(mermaidSource.includes('theme: mode === "dark" ? "dark" : "neutral"'));
-  assert(
-    mermaidSource.includes(
-      '...(mode === "dark" ? { themeVariables: DARK_THEME_VARIABLES } : {})',
-    ),
-  );
+  assert(mermaidSource.includes('theme: "base"'));
+  assert(mermaidSource.includes("themeVariables: diagramThemeVariables(theme)"));
+  assert(mermaidSource.includes("configuredTheme !== theme.id"));
+  assert(mermaidSource.includes("renderTail.then"));
   for (
     const key of [
       "mainBkg",
@@ -85,7 +83,7 @@ test("dark diagrams are legible inline and enlarged", () => {
       `dark theme variable ${key} is missing`,
     );
   }
-  assert(mermaidSource.includes("bgcolor: DARK_SURFACE"));
+  assert(mermaidSource.includes('bgcolor: "var(--cb-surface-inset)"'));
   // The prepared markup carries its own inline background so the in-page copy
   // sits on the page surface. An inline style beats the lightbox's class rule,
   // so the plate is written onto the element — otherwise a light diagram keeps
@@ -122,7 +120,7 @@ test("a streaming Mermaid fence is not laid out until it closes", () => {
   // component that later draws it, so nothing is remounted when it closes.
   assertEquals(markdownSource.includes("key={`mermaid:"), false);
   assert(mermaidSource.includes("if (pending) return undefined;"));
-  assert(mermaidSource.includes("[reactId, source, mode, pending]"));
+  assert(mermaidSource.includes("[reactId, source, theme, pending]"));
   // A changed source keeps the drawn figure until the next one is ready, and
   // the source block stands in for the spinner while the first one is drawn.
   assertEquals(mermaidSource.includes("setSvg(undefined)"), false);

@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { type Extension, RangeSetBuilder } from "@codemirror/state";
 import {
   Decoration,
@@ -9,7 +10,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import type { Theme } from "@mui/material/styles";
-import { alpha } from "@mui/material/styles";
+
 import type { SplitRowKind, SplitSide } from "./splitDiffModel";
 
 const LINE: Partial<Record<SplitRowKind, Decoration>> = {
@@ -47,7 +48,6 @@ function decorate(view: EditorView, kinds: readonly SplitRowKind[]): DecorationS
 
 /** One side of the split diff: row backgrounds and its file's line numbers. */
 export function splitSideExtensions(theme: Theme, side: SplitSide): Extension[] {
-  const dark = theme.palette.mode === "dark";
   const widest = side.labels.reduce((max, label) => label.length > max.length ? label : max, "0");
   return [
     ViewPlugin.fromClass(class {
@@ -69,12 +69,12 @@ export function splitSideExtensions(theme: Theme, side: SplitSide): Extension[] 
       initialSpacer: () => new Label(widest),
     }),
     EditorView.theme({
-      ".cowboy-split-add": { backgroundColor: alpha(theme.palette.success.main, dark ? 0.16 : 0.12) },
-      ".cowboy-split-delete": { backgroundColor: alpha(theme.palette.error.main, dark ? 0.16 : 0.1) },
+      ".cowboy-split-add": { backgroundColor: "var(--cb-diff-added-bg)" },
+      ".cowboy-split-delete": { backgroundColor: "var(--cb-diff-removed-bg)" },
       ".cowboy-split-filler": {
-        backgroundImage: `repeating-linear-gradient(135deg, ${alpha(theme.palette.text.primary, 0.05)} 0 4px, transparent 4px 8px)`,
+        backgroundImage: `repeating-linear-gradient(135deg, ${cssTint(tokenVar("text.primary"), 0.05)} 0 4px, transparent 4px 8px)`,
       },
-      ".cowboy-split-hunk": { color: theme.palette.primary.main, backgroundColor: theme.palette.action.hover },
+      ".cowboy-split-hunk": { color: "var(--cb-status-info-fg)", backgroundColor: "var(--cb-diff-modified-bg)" },
       ".cowboy-split-meta": { color: theme.palette.text.secondary, fontStyle: "italic" },
     }),
   ];

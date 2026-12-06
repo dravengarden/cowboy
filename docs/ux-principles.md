@@ -88,6 +88,63 @@ add a second shortcut grammar. See the
 [focus/keyboard policy](../web/src/desktop/FOCUS.md). Touch tablets still need
 reachable, adequately sized controls even when their screens are wide.
 
+## Tight-space and overflow adaptation (mandatory)
+
+Every Cowboy surface — Desktop panes, split views, resizable sidebars, modals,
+iPad multitasking columns and narrow phones — MUST explicitly design for
+insufficient horizontal and vertical space from the outset. Tight-space
+adaptation is a permanent product invariant, never an afterthought.
+
+1. **Zero overlap and zero crush**: Sibling controls in a tab strip, header,
+   chrome bar, chip group or toolbar must never crush below readable width or
+   paint on top of neighboring controls. Any composite flex item containing
+   fixed-size children (icons, badges, keycaps, close buttons) must either use
+   `flex-shrink: 0` inside a bounded scroll/overflow rail or enforce a readable
+   `min-width` + `overflow: hidden` with a single explicit truncation target —
+   never `min-width: 0` with default `flex-shrink: 1` and unclipped overflow.
+2. **Explicit overflow mechanism per component class**:
+   - **Tab strips & activity rails** (`TabStrip`, `Navigator` views): keep tabs
+     non-crushing (`flex-shrink: 0`) inside a hidden-scrollbar horizontal scroll
+     rail with soft edge fade masks, automatic scroll-into-view for the active
+     tab, and an automatic `+N` overflow menu/trigger whenever items exceed the
+     visible track width.
+   - **Operational telemetry strips** (`QuotaStrip`, `RunConfigStrip`): shed
+     density smoothly from container width (`full` → `compact` → `minimal` or
+     single right-edge ellipsis) so critical signals (tightest/active quota,
+     access/model/effort) remain legible and full details stay one click or
+     chord away.
+   - **Headers & chrome bars** (`ChromeBar`, `PaneHeader`): protect trailing
+     primary actions (`flex-shrink: 0`) and isolate the flexible leading region
+     (`flex: 1; min-width: 0; overflow: hidden`) so leading content never
+     collides with trailing actions.
+   - **Multi-pane layouts** (`PaneGroup`): size secondary panes with clamped
+     proportional tracks (`clamp(min, %, max)`) so sidebars, prompts and splits
+     never starve the primary work surface on 1024–1280 CSS px viewports.
+3. **Priority shedding order**: When space shrinks, shed in strict reverse
+   order of importance: (1) inactive-item chrome (such as close buttons on
+   inactive tabs) and secondary summary tails, (2) secondary accounts or
+   optional prose labels (falling back to icon + keycap/tooltip), (3) collapse
+   overflowing siblings into an explicit `+N` / picker trigger. Never drop
+   active identity, risk/status warnings, primary actions or touch-target
+   floors (`≥44px` / `≥48px`).
+4. **Container-driven, not viewport-only**: Pane-scoped primitives live inside
+   resizable splits, embedded frames and iPad Slide Over / Split View; measure
+   and adapt to the component's own container width (`ResizeObserver` /
+   container queries) rather than assuming full window width.
+5. **Fallback slots when chrome is hidden or zoomed**: When a pane or chrome
+   bar hides (`Zoom`, `TopBar off`, `Clean Top`), critical session or account
+   state (`RunConfigStrip`, `QuotaStrip`) degrades cleanly into its documented
+   fallback slot (StatusLine or Mobile bottom `+` sheet).
+6. **Unified scrollbars and pure design surfaces**: Every scrollable pane,
+   sidebar, editor, code block, and modal shares one token-derived thin pill
+   scrollbar (`buildUnifiedScrollbarStyles` in `web/src/ui/tokens/`). Interactive
+   Storybook prototypes must never embed non-production demo switchers, fake
+   trigger buttons, or stacked multi-provider showcase strips inside real app
+   surfaces; route prototype-only inspection controls exclusively through a
+   draggable, translucent, edge-snapping Lab overlay (`PrototypeDevWidget`).
+   Instant-apply preferences (such as accent themes) take effect immediately on
+   selection without an Apply button.
+
 ## State and feedback are part of efficiency
 
 Keep context identity visible. Every action operates on the content the user
@@ -103,7 +160,11 @@ an apparent success to save a tap.
 Exercise complete tasks on the rendered product, with its real theme, in
 light and dark modes. Check phone widths down to 320 CSS px, short/landscape
 viewports, keyboard-open search, long paths, empty/loading/error states and
-Desktop panes. Verify reachable controls, unobscured final rows, stable context
-and direct repeat actions. Include screenshots and geometry when requesting a
-visual review. Browser emulation verifies layout; physical iOS keyboard and
-swipe behaviour requires device evidence and must be reported separately.
+tight Desktop panes (1024–1280 CSS px windows and multi-pane splits with work
+panes narrowed to 320–450 CSS px). Verify zero sibling bounding-box overlaps,
+zero unintended horizontal page scroll, automatic overflow controls when tabs
+or bars exceed container width, reachable controls, unobscured final rows,
+stable context and direct repeat actions. Include screenshots and geometry when
+requesting a visual review. Browser emulation verifies layout; physical iOS
+keyboard and swipe behaviour requires device evidence and must be reported
+separately.

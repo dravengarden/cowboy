@@ -129,8 +129,8 @@ export function ProductSessionGuard({
           pointerEvents: "auto",
           bgcolor: (theme) =>
             theme.palette.mode === "dark"
-              ? "rgba(7, 5, 13, 0.88)"
-              : "rgba(247, 246, 250, 0.9)",
+              ? "color-mix(in oklch, var(--cb-surface-canvas) 88%, transparent)"
+              : "color-mix(in oklch, var(--cb-surface-canvas) 90%, transparent)",
           backdropFilter: "blur(24px) saturate(65%)",
           WebkitBackdropFilter: "blur(24px) saturate(65%)",
         }}

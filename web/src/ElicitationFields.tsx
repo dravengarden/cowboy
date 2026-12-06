@@ -1,7 +1,7 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useCallback, useEffect, useId, useState } from "react";
 import {
-  alpha,
   Box,
   Button,
   Checkbox,
@@ -281,13 +281,13 @@ function ChoiceTile(
         py: 1,
         borderRadius: 1.5,
         border: 1,
-        borderColor: selected ? alpha(t.palette.primary.main, 0.55) : "divider",
+        borderColor: selected ? cssTint(tokenVar("accent.solid"), 0.55) : "divider",
         bgcolor: selected
-          ? alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.18 : 0.08)
-          : alpha(t.palette.background.paper, 0.6),
+          ? cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.18 : 0.08)
+          : cssTint(tokenVar("surface.panel"), 0.6),
         transition: "background-color 120ms ease, border-color 120ms ease",
         "@media (hover: hover)": {
-          "&:hover": disabled ? {} : { borderColor: alpha(t.palette.primary.main, 0.4) },
+          "&:hover": disabled ? {} : { borderColor: cssTint(tokenVar("accent.solid"), 0.4) },
         },
         "& .MuiFormControlLabel-label": { flex: 1, minWidth: 0 },
         "& .MuiRadio-root, & .MuiCheckbox-root": {

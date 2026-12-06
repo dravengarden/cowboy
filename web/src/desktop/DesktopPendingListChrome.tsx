@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Suspense } from "react";
-import { alpha, Box, Button, Stack, Typography } from "@mui/material";
+import { Box, Button, Stack, Typography } from "@mui/material";
 import type { QueuedMessage } from "../store";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
 import { DesktopRegionShortcut } from "./DesktopRegionShortcut";
@@ -119,7 +120,7 @@ export function DesktopPendingHeaderSummary({
             px: 0.625,
             py: 0.125,
             borderRadius: 1,
-            bgcolor: (t) => alpha(t.palette.warning.main, 0.16),
+            bgcolor: cssTint(tokenVar("status.warning.solid"), 0.16),
             color: "warning.main",
             flexShrink: 0,
           }}

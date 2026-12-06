@@ -1,3 +1,4 @@
+import { CSS_TOKENS } from "../ui/themes/variables";
 import { HighlightStyle } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 export interface CodeSyntaxPalette {
@@ -15,39 +16,14 @@ export interface CodeSyntaxPalette {
   invalid: string;
 }
 
-// Code Review is a reading surface, so token colours favour sustained
-// contrast over editor-theme novelty. Warm red is reserved for invalid syntax
-// and diff removals; ordinary strings stay green in both colour schemes.
-export function codeSyntaxPalette(mode: "light" | "dark"): CodeSyntaxPalette {
-  return mode === "dark"
-    ? {
-      foreground: "#ede9fe",
-      muted: "#94a3b8",
-      keyword: "#c4b5fd",
-      string: "#86efac",
-      number: "#fdba74",
-      type: "#7dd3fc",
-      function: "#f9a8d4",
-      property: "#a5b4fc",
-      constant: "#fde68a",
-      operator: "#cbd5e1",
-      tag: "#fda4af",
-      invalid: "#fb7185",
-    }
-    : {
-      foreground: "#252131",
-      muted: "#596579",
-      keyword: "#5b21b6",
-      string: "#166534",
-      number: "#9a3412",
-      type: "#075985",
-      function: "#9d174d",
-      property: "#3730a3",
-      constant: "#854d0e",
-      operator: "#475569",
-      tag: "#be123c",
-      invalid: "#b91c1c",
-    };
+/** The complete shared syntax vocabulary, independent of appearance. The
+ * mode parameter is kept for existing editor callers. */
+export function codeSyntaxPalette(_mode: "light" | "dark"): CodeSyntaxPalette {
+  return {
+    foreground: CSS_TOKENS.syntax.variable,
+    muted: CSS_TOKENS.syntax.comment,
+    ...CSS_TOKENS.syntax,
+  };
 }
 
 /** Review's syntax colours for CodeMirror, shared by Mobile and Desktop. */
@@ -56,7 +32,7 @@ export function reviewHighlightStyle(mode: "light" | "dark"): HighlightStyle {
   return HighlightStyle.define([
     { tag: tags.keyword, color: syntax.keyword, fontWeight: "600" },
     {
-      tag: [tags.string, tags.special(tags.string), tags.regexp, tags.escape],
+      tag: [tags.string, tags.special(tags.string)],
       color: syntax.string,
     },
     {
@@ -72,7 +48,7 @@ export function reviewHighlightStyle(mode: "light" | "dark"): HighlightStyle {
       color: syntax.function,
     },
     {
-      tag: [tags.propertyName, tags.attributeName, tags.labelName],
+      tag: [tags.propertyName, tags.labelName],
       color: syntax.property,
     },
     {
@@ -80,7 +56,7 @@ export function reviewHighlightStyle(mode: "light" | "dark"): HighlightStyle {
       color: syntax.constant,
     },
     {
-      tag: [tags.operator, tags.punctuation, tags.bracket],
+      tag: tags.operator,
       color: syntax.operator,
     },
     {
@@ -88,7 +64,13 @@ export function reviewHighlightStyle(mode: "light" | "dark"): HighlightStyle {
       color: syntax.muted,
       fontStyle: "italic",
     },
-    { tag: [tags.tagName, tags.heading], color: syntax.tag },
+    { tag: tags.tagName, color: syntax.tag },
+    { tag: tags.heading, color: CSS_TOKENS.syntax.heading },
+    { tag: tags.regexp, color: CSS_TOKENS.syntax.regexp },
+    { tag: tags.escape, color: CSS_TOKENS.syntax.escape },
+    { tag: tags.attributeName, color: CSS_TOKENS.syntax.attribute },
+    { tag: [tags.punctuation, tags.bracket], color: CSS_TOKENS.syntax.punctuation },
+    { tag: tags.link, color: CSS_TOKENS.syntax.link },
     {
       tag: [tags.variableName, tags.name],
       color: syntax.foreground,

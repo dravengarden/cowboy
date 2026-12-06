@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { glyphSize } from "./surface/desktopSize";
 import type { ReactNode } from "react";
-import { alpha, Box, Stack, Typography } from "@mui/material";
+import { Box, Stack, Typography } from "@mui/material";
 import WarningAmberRounded from "@mui/icons-material/WarningAmberRounded";
 import HelpOutlineRounded from "@mui/icons-material/HelpOutlineRounded";
 import type { PendingPermission } from "./derive";
@@ -126,13 +127,13 @@ export function PermissionOverlay({
             // A warning tint over the frosted panel (the colour-coded "needs a
             // decision" state, matching the turn-status overlay's amber kinds).
             backgroundImage: `linear-gradient(0deg, ${
-              alpha(
-                isQuestion ? t.palette.primary.main : t.palette.warning.main,
+              cssTint(
+                isQuestion ? tokenVar("accent.solid") : tokenVar("status.warning.solid"),
                 t.palette.mode === "dark" ? 0.16 : 0.12,
               )
             }, ${
-              alpha(
-                isQuestion ? t.palette.primary.main : t.palette.warning.main,
+              cssTint(
+                isQuestion ? tokenVar("accent.solid") : tokenVar("status.warning.solid"),
                 t.palette.mode === "dark" ? 0.16 : 0.12,
               )
             })`,

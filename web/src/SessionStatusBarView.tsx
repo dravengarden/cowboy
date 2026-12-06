@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { Bedtime, ErrorOutline, WarningAmberRounded } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { type ReactNode } from "react";
 import { prettifyCrashDetail } from "./crashDetail";
 import type { Status } from "./protocol";
@@ -60,17 +61,17 @@ export function SessionStatusBarView({
       sx={(theme) => {
         const main =
           tone === "error"
-            ? theme.palette.error.main
+            ? tokenVar("status.error.solid")
             : tone === "warning"
-              ? theme.palette.warning.main
-              : theme.palette.text.disabled;
+              ? tokenVar("status.warning.solid")
+              : tokenVar("text.muted");
         return {
           flexShrink: 0,
           px: 1.5,
           py: 0.75,
           borderTop: 1,
-          borderColor: alpha(main, 0.4),
-          bgcolor: alpha(main, tone === "neutral" ? 0.08 : 0.14),
+          borderColor: cssTint(main, 0.4),
+          bgcolor: cssTint(main, tone === "neutral" ? 0.08 : 0.14),
           color: tone === "neutral" ? theme.palette.text.secondary : main,
         };
       }}

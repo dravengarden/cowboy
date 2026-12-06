@@ -1,8 +1,5 @@
 import { type MutableRefObject, useEffect, useMemo, useRef } from "react";
-import {
-  type DesktopCommand,
-  useDesktopCommandActions,
-} from "./DesktopCommandProvider";
+import { type DesktopCommand, useDesktopCommandActions } from "./DesktopCommandProvider";
 import {
   DESKTOP_SHORTCUTS,
   DESKTOP_WORKSPACE_KEYS,
@@ -38,18 +35,20 @@ export interface DesktopComposerCommandProps {
 function buildFormatCommands(
   state: MutableRefObject<DesktopComposerCommandProps>,
 ): DesktopCommand[] {
-  return COMPOSER_COMMANDS.filter((command) =>
-    !["slash", "mention", "attach", "sourceMode"].includes(command.id)
-  ).map((command): DesktopCommand => ({
-    id: `composer.format.${command.id}`,
-    title: command.label,
-    group: "Prompt formatting",
-    allowInEditor: true,
-    ...formatChord(command.id),
-    contexts: ["prompt"],
-    regions: ["prompt.composer"],
-    run: () => state.current.onFormat(command.id),
-  }));
+  return COMPOSER_COMMANDS.filter(
+    (command) => !["slash", "mention", "attach", "sourceMode"].includes(command.id),
+  ).map(
+    (command): DesktopCommand => ({
+      id: `composer.format.${command.id}`,
+      title: command.label,
+      group: "Prompt formatting",
+      allowInEditor: true,
+      ...formatChord(command.id),
+      contexts: ["prompt"],
+      regions: ["prompt.composer"],
+      run: () => state.current.onFormat(command.id),
+    }),
+  );
 }
 
 function buildComposerCommands(
@@ -85,7 +84,6 @@ function buildComposerCommands(
       id: "composer.reference",
       title: "Reference a file",
       group: "Prompt actions",
-      sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.composerReference),
       allowInEditor: true,
       contexts: ["prompt"],
       regions: ["prompt.composer"],
@@ -148,8 +146,7 @@ function buildComposerCommands(
     {
       id: "composer.forcePush",
       title: "Choose delivery mode",
-      description:
-        "Open Steer, Next turn, Queue first and Send & pause choices",
+      description: "Open Steer, Next turn, Queue first and Send & pause choices",
       group: "Prompt actions",
       shortcut: "Alt+Enter",
       consumeWhenDisabled: true,
@@ -187,8 +184,7 @@ function buildComposerCommands(
     {
       id: "composer.toggleSourceMode",
       title: "Toggle Source mode",
-      description:
-        "Show the prompt as literal markdown instead of live preview",
+      description: "Show the prompt as literal markdown instead of live preview",
       group: "Prompt actions",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.toggleSourceMode),
       allowInEditor: true,
@@ -199,9 +195,7 @@ function buildComposerCommands(
   ];
 }
 
-export function DesktopComposerCommandBindings(
-  props: DesktopComposerCommandProps,
-): null {
+export function DesktopComposerCommandBindings(props: DesktopComposerCommandProps): null {
   const state = useRef(props);
   state.current = props;
   const commands = useMemo(() => buildComposerCommands(state), []);

@@ -1,5 +1,6 @@
+import { cssTint, tokenVar, paletteToneVar } from "../../ui/themes/variables";
 import { memo } from "react";
-import { alpha, Box, Tab, Tabs } from "@mui/material";
+import { Box, Tab, Tabs } from "@mui/material";
 import { desktopSize } from "../../surface/desktopSize";
 import type { SessionTasksAvailability } from "../../tasks/taskEvents";
 import { LeaderKeycap } from "../commands/DesktopKeycap";
@@ -72,7 +73,7 @@ function TasksTabBadge({
         lineHeight: 1,
         fontVariantNumeric: "tabular-nums",
         color: theme.palette[tone].main,
-        bgcolor: alpha(theme.palette[tone].main, theme.palette.mode === "dark" ? 0.22 : 0.14),
+        bgcolor: cssTint(paletteToneVar(tone), theme.palette.mode === "dark" ? 0.22 : 0.14),
       })}
     >
       {text}
@@ -143,7 +144,7 @@ export const DesktopWorkViewTabs = memo(function DesktopWorkViewTabs({
             "&.Mui-selected": {
               color: "text.primary",
               fontWeight: 650,
-              bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.18 : 0.11),
+              bgcolor: (theme) => cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.18 : 0.11),
             },
             "& .MuiTab-icon": { m: 0 },
           }}

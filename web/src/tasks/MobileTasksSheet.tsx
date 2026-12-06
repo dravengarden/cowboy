@@ -1,9 +1,10 @@
 // Mobile Background Tasks surface (390x844 iOS PWA):
 // 1-tap content-height Triage Peek -> same-host Reader + 1-tap bottom worker switcher.
 
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { FloatingActionIsland, floatingIslandSurfaceSx } from "@cowboy/app-shell";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { alpha, Box, ButtonBase, Chip, Stack, Typography, type Theme } from "@mui/material";
+import { Box, ButtonBase, Chip, Stack, Typography, type Theme } from "@mui/material";
 import { selectInspectorTab, useInspectorState, type MobileActivityTab } from "../backgroundTaskInspectorState";
 import { MobileBranchListSection, useBranchRelationCount } from "../LineageBranchSwitcher";
 import { ChatBubbleOutline, ChevronLeft, ChevronRight, FormatListBulleted, FormatQuoteOutlined, InfoOutlined, SubjectOutlined, TerminalOutlined } from "@mui/icons-material";
@@ -25,7 +26,7 @@ import { useMobileTasksHistory } from "./useMobileTasksHistory";
 
 function DockActionButton({ label, ariaLabel, icon, active = false, dataAttr, onClick }: { label: string; ariaLabel?: string; icon: React.ReactNode; active?: boolean; dataAttr?: string; onClick: () => void }): React.JSX.Element {
   return (
-    <ButtonBase aria-label={ariaLabel ?? label} aria-pressed={active || undefined} {...(dataAttr ? { [dataAttr]: "true" } : {})} onClick={(event): void => { event.stopPropagation(); onClick(); }} onPointerDown={(event): void => event.stopPropagation()} sx={(theme) => ({ minWidth: 52, height: 44, px: 1, borderRadius: 999, display: "inline-flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 0.15, color: active ? "primary.main" : "text.primary", bgcolor: active ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.12) : "transparent", "& .MuiSvgIcon-root": { fontSize: "1.125rem", width: "1.125rem", height: "1.125rem" }, "&:active": { bgcolor: "action.selected" } })}>
+    <ButtonBase aria-label={ariaLabel ?? label} aria-pressed={active || undefined} {...(dataAttr ? { [dataAttr]: "true" } : {})} onClick={(event): void => { event.stopPropagation(); onClick(); }} onPointerDown={(event): void => event.stopPropagation()} sx={(theme) => ({ minWidth: 52, height: 44, px: 1, borderRadius: 999, display: "inline-flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 0.15, color: active ? "primary.main" : "text.primary", bgcolor: active ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.2 : 0.12) : "transparent", "& .MuiSvgIcon-root": { fontSize: "1.125rem", width: "1.125rem", height: "1.125rem" }, "&:active": { bgcolor: "action.selected" } })}>
       {icon}
       <Typography component="span" sx={{ fontSize: "0.625rem", fontWeight: 650, lineHeight: 1, whiteSpace: "nowrap" }}>{label}</Typography>
     </ButtonBase>
@@ -45,7 +46,7 @@ function MobileWorkerSwitcherStrip({ tasks, selectedKey, onSelectSibling, onStep
           const active = task.key === selectedKey;
           const tone = taskTone(task.group);
           return (
-            <ButtonBase key={task.key} data-mobile-worker-pill={task.key} aria-current={active ? "true" : undefined} aria-label={`${task.title}: ${task.chip}`} onClick={(): void => onSelectSibling(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 136, height: 40, px: 1.25, gap: 0.6, borderRadius: 999, fontSize: "0.75rem", fontWeight: active ? 700 : 550, bgcolor: active ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.24 : 0.15) : "transparent", color: active ? "text.primary" : "text.secondary", border: 1, borderColor: active ? "primary.main" : "transparent" })}>
+            <ButtonBase key={task.key} data-mobile-worker-pill={task.key} aria-current={active ? "true" : undefined} aria-label={`${task.title}: ${task.chip}`} onClick={(): void => onSelectSibling(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 136, height: 40, px: 1.25, gap: 0.6, borderRadius: 999, fontSize: "0.75rem", fontWeight: active ? 700 : 550, bgcolor: active ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.24 : 0.15) : "transparent", color: active ? "text.primary" : "text.secondary", border: 1, borderColor: active ? "primary.main" : "transparent" })}>
               <Box component="span" sx={(theme) => ({ width: 6, height: 6, borderRadius: "50%", flexShrink: 0, bgcolor: taskToneColor(tone, theme) })} />
               <Typography variant="caption" noWrap sx={{ fontWeight: "inherit", fontSize: "inherit" }}>{taskPillLabel(task)}</Typography>
             </ButtonBase>
@@ -115,7 +116,7 @@ function MobileActivitySegmentBar({
     fontWeight: active ? 650 : 500,
     color: active ? "text.primary" : "text.secondary",
     bgcolor: active ? theme.palette.background.paper : "transparent",
-    boxShadow: active ? `0 1px 2px ${alpha(theme.palette.common.black, theme.palette.mode === "dark" ? 0.28 : 0.08)}` : "none",
+    boxShadow: active ? `0 1px 2px ${cssTint(shadeVar(theme.palette.mode), theme.palette.mode === "dark" ? 0.28 : 0.08)}` : "none",
     transition: "background-color 140ms ease, color 140ms ease, box-shadow 140ms ease",
   });
   return (
@@ -129,7 +130,7 @@ function MobileActivitySegmentBar({
         gap: 0.35,
         p: 0.35,
         borderRadius: "11px",
-        bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.08 : 0.05),
+        bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.08 : 0.05),
       })}
     >
       <ButtonBase role="tab" aria-selected={tab === "tasks"} data-mobile-activity-tab="tasks" onClick={(): void => onChange("tasks")} sx={pillSx(tab === "tasks")}>
@@ -267,7 +268,7 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
 
   const peekFooter = (
     <Stack direction="row" alignItems="center" justifyContent="space-between" data-mobile-tasks-peek-footer sx={{ width: "100%", px: 0.5 }}>
-      <ButtonBase aria-label="Close" data-mobile-tasks-chat onClick={nav.close} sx={(theme) => ({ height: 40, px: 1.75, gap: 0.75, borderRadius: 999, border: 1, borderColor: "divider", bgcolor: alpha(theme.palette.background.paper, 0.85), fontWeight: 650, fontSize: "0.8125rem" })}>
+      <ButtonBase aria-label="Close" data-mobile-tasks-chat onClick={nav.close} sx={(_theme) => ({ height: 40, px: 1.75, gap: 0.75, borderRadius: 999, border: 1, borderColor: "divider", bgcolor: cssTint(tokenVar("surface.panel"), 0.85), fontWeight: 650, fontSize: "0.8125rem" })}>
         <ChatBubbleOutline fontSize="small" />
         Chat
       </ButtonBase>

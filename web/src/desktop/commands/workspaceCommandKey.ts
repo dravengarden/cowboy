@@ -19,30 +19,34 @@ export function workspaceCommandKey(event: {
   // full-width digit, and Shift keeps its own character.
   const digit = /^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1];
   if (digit !== undefined && !event.shiftKey) return digit;
+  if (event.code === "Minus") return event.shiftKey ? "_" : "-";
+  if (event.code === "Equal") return event.shiftKey ? "+" : "=";
   if (event.code === "Comma") return event.shiftKey ? "<" : ",";
   if (event.code === "Period") return event.shiftKey ? ">" : ".";
   if (event.code === "Semicolon") return event.shiftKey ? ":" : ";";
   if (event.code === "Slash") return event.shiftKey ? "?" : "/";
-  if (event.code === "Quote") return event.shiftKey ? "\"" : "'";
+  if (event.code === "Quote") return event.shiftKey ? '"' : "'";
   if (event.code === "Backquote") return event.shiftKey ? "~" : "`";
-  const physical = ({
-    BracketLeft: "[",
-    BracketRight: "]",
-    Backslash: "\\",
-    Enter: "Enter",
-    Escape: "Escape",
-    Backspace: "Backspace",
-    Tab: "Tab",
-    Space: " ",
-    ArrowUp: "ArrowUp",
-    ArrowDown: "ArrowDown",
-    ArrowLeft: "ArrowLeft",
-    ArrowRight: "ArrowRight",
-    Home: "Home",
-    End: "End",
-    PageUp: "PageUp",
-    PageDown: "PageDown",
-  } as Readonly<Record<string, string>>)[event.code];
+  const physical = (
+    {
+      BracketLeft: "[",
+      BracketRight: "]",
+      Backslash: "\\",
+      Enter: "Enter",
+      Escape: "Escape",
+      Backspace: "Backspace",
+      Tab: "Tab",
+      Space: " ",
+      ArrowUp: "ArrowUp",
+      ArrowDown: "ArrowDown",
+      ArrowLeft: "ArrowLeft",
+      ArrowRight: "ArrowRight",
+      Home: "Home",
+      End: "End",
+      PageUp: "PageUp",
+      PageDown: "PageDown",
+    } as Readonly<Record<string, string>>
+  )[event.code];
   if (physical) return physical;
   if (event.key === "【") return "[";
   if (event.key === "】") return "]";

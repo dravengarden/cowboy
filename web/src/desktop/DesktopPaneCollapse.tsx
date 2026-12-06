@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { desktopSize } from "../surface/desktopSize";
 import {
-  alpha,
   Box,
   ButtonBase,
   Stack,
@@ -97,12 +97,12 @@ export function DesktopPaneCollapseButton(
           transition: "background-color 120ms ease, border-color 120ms ease, color 120ms ease",
           "&:hover": {
             color: "primary.main",
-            borderColor: (theme) => alpha(theme.palette.primary.main, 0.28),
-            bgcolor: (theme) => alpha(theme.palette.primary.main, 0.06),
+            borderColor: cssTint(tokenVar("accent.solid"), 0.28),
+            bgcolor: cssTint(tokenVar("accent.solid"), 0.06),
           },
           "&.Mui-focusVisible": {
             borderColor: "primary.main",
-            boxShadow: (theme) => `0 0 0 2px ${alpha(theme.palette.primary.main, 0.16)}`,
+            boxShadow: `0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.16)}`,
           },
           ...sx,
         }}
@@ -127,20 +127,20 @@ function railSx(side: "left" | "right") {
     py: 1,
     cursor: "pointer",
     color: "text.secondary",
-    bgcolor: (theme: import("@mui/material").Theme) =>
-      alpha(theme.palette.background.paper, 0.24),
+    bgcolor: (_theme: import("@mui/material").Theme) =>
+      cssTint(tokenVar("surface.panel"), 0.24),
     [side === "left" ? "borderRight" : "borderLeft"]: 1,
     borderColor: "divider",
     transition: "background-color 120ms ease, color 120ms ease",
     "&:hover": {
       color: "primary.main",
-      bgcolor: (theme: import("@mui/material").Theme) =>
-        alpha(theme.palette.primary.main, 0.05),
+      bgcolor: (_theme: import("@mui/material").Theme) =>
+        cssTint(tokenVar("accent.solid"), 0.05),
     },
     "&.Mui-focusVisible": {
       outline: "none",
-      boxShadow: (theme: import("@mui/material").Theme) =>
-        `inset 0 0 0 2px ${alpha(theme.palette.primary.main, 0.5)}`,
+      boxShadow: (_theme: import("@mui/material").Theme) =>
+        `inset 0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.5)}`,
     },
   };
 }
@@ -185,7 +185,7 @@ export function DesktopRailCount(
           fontWeight: 700,
           fontVariantNumeric: "tabular-nums",
           color: "primary.main",
-          bgcolor: (theme) => alpha(theme.palette.primary.main, 0.12),
+          bgcolor: cssTint(tokenVar("accent.solid"), 0.12),
         }}
       >
         {count > 99 ? "99+" : count}
@@ -269,7 +269,7 @@ export function DesktopSessionsRail({
           WebkitAppRegion: "no-drag",
           "&:hover": { color: "primary.main", bgcolor: "action.hover" },
           "&.Mui-focusVisible": {
-            boxShadow: (theme) => `inset 0 0 0 2px ${alpha(theme.palette.primary.main, 0.5)}`,
+            boxShadow: `inset 0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.5)}`,
           },
         }}
       >

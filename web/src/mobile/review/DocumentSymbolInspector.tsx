@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { KeyboardArrowDown, KeyboardArrowUp } from "@mui/icons-material";
 import {
@@ -10,7 +11,7 @@ import {
   Stack,
   Typography,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { navigationHaptic } from "../../haptic";
 import { HintTooltip } from "../../HintTooltip";
 import { Markdown } from "../../Markdown";
@@ -136,7 +137,7 @@ function MobileCandidateGrid({
                       navigationHaptic();
                       inspectPoint(candidate, inspectCandidates, false);
                     }}
-                    sx={(theme) => ({
+                    sx={(_theme) => ({
                       minWidth: 0,
                       minHeight: 44,
                       px: 1.25,
@@ -146,7 +147,7 @@ function MobileCandidateGrid({
                       borderRadius: 1.5,
                       color: selected ? "primary.main" : "text.primary",
                       bgcolor: selected
-                        ? alpha(theme.palette.primary.main, 0.12)
+                        ? cssTint(tokenVar("accent.solid"), 0.12)
                         : "background.paper",
                     })}
                   >
@@ -213,7 +214,7 @@ function MobileCandidateSelector({
             navigationHaptic();
             setInspectCandidatesExpanded((expanded) => !expanded);
           }}
-          sx={(theme) => ({
+          sx={(_theme) => ({
             width: "100%",
             minHeight: 48,
             px: 1.25,
@@ -222,7 +223,7 @@ function MobileCandidateSelector({
             justifyContent: "flex-start",
             borderRadius: 1.75,
             textAlign: "left",
-            bgcolor: alpha(theme.palette.primary.main, 0.08),
+            bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
           })}
         >
           <Box
@@ -316,7 +317,7 @@ function SymbolHoverBlockView({
                     border: 1,
                     borderColor: "divider",
                     borderRadius: 1,
-                    boxShadow: "inset 0 1px 0 rgba(255,255,255,0.04)",
+                    boxShadow: "inset 0 1px 0 color-mix(in oklch, var(--cb-text-primary) 4%, transparent)",
                   },
                   "& .cowboy-copy-btn": {
                     borderRadius: 1,

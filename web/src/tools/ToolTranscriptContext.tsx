@@ -5,8 +5,7 @@ import {
   ExtensionOutlined,
   Folder,
   Search,
-  Terminal,
-} from "@mui/icons-material";
+  Terminal, CallSplitOutlined, ForwardToInboxOutlined } from "@mui/icons-material";
 import {
   Box,
   ButtonBase,
@@ -39,6 +38,12 @@ export function toolIcon(kind: string, inheritColor = false): React.ReactElement
       return <Search {...props} />;
     case "mcp":
       return <ExtensionOutlined {...props} />;
+    // Link rows (v4 L69): a fork reads as a branch, a call/review/delegation
+    // as a hand-off — never the generic wrench.
+    case "fork":
+      return <CallSplitOutlined {...props} />;
+    case "call":
+      return <ForwardToInboxOutlined {...props} />;
     default:
       return <Construction {...props} />;
   }

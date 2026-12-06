@@ -169,7 +169,7 @@ export function buildComposerEditorBoxSx({
 
 export function buildComposerNotchSx(theme: Theme, disabled: boolean): Record<string, unknown> {
   const restBorder =
-    theme.palette.mode === "light" ? "rgba(0, 0, 0, 0.23)" : "rgba(255, 255, 255, 0.23)";
+    "color-mix(in oklch, var(--cb-text-primary) 23%, transparent)";
   return {
     position: "absolute",
     inset: 0,

@@ -87,7 +87,7 @@ test("control center tab bar stays sticky on desktop", () => {
   // opaque paper fill, which printed a seam across the translucent dialog.
   assertEquals(
     appSource.includes(
-      "bgcolor: (theme) => alpha(theme.palette.background.paper, 0.94)",
+      "bgcolor: cssTint(tokenVar(\"surface.panel\"), 0.94)",
     ),
     true,
   );

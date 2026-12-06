@@ -1,5 +1,6 @@
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { useState } from "react";
-import { alpha, Button, Snackbar, Stack } from "@mui/material";
+import { Button, Snackbar, Stack } from "@mui/material";
 import { DraftDestinationPicker } from "./DraftDestinationPicker";
 import { moveDraft, openSession } from "./useFolderAndDraftStore";
 import { setActiveSessionId } from "./controlPlane";
@@ -55,16 +56,16 @@ export function DraftMoveSurfaces({
           width: { xs: "100%", sm: "auto" },
           minWidth: { xs: 0, sm: 288 },
           color: "text.primary",
-          bgcolor: (theme) => alpha(
-            theme.palette.background.paper,
+          bgcolor: (theme) => cssTint(
+            tokenVar("surface.panel"),
             theme.palette.mode === "dark" ? 0.96 : 0.94,
           ),
           backgroundImage: "none",
           border: 1,
           borderColor: "divider",
           boxShadow: (theme) => `0 12px 36px ${
-            alpha(
-              theme.palette.common.black,
+            cssTint(
+              shadeVar(theme.palette.mode),
               theme.palette.mode === "dark" ? 0.42 : 0.18,
             )
           }`,

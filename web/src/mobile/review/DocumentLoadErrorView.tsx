@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { Refresh } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import type { ReviewTarget } from "./DocumentView";
 
 export function DocumentLoadErrorView({
@@ -41,7 +42,7 @@ export function DocumentLoadErrorView({
               placeItems: "center",
               borderRadius: "50%",
               color: "error.main",
-              bgcolor: (theme) => alpha(theme.palette.error.main, 0.1),
+              bgcolor: cssTint(tokenVar("status.error.solid"), 0.1),
             }}
           >
             <Refresh />

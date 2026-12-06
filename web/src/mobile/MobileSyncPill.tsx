@@ -1,6 +1,7 @@
+import { cssTint, tokenVar, paletteToneVar } from "../ui/themes/variables";
 import CheckIcon from "@mui/icons-material/Check";
 import CloudOffOutlinedIcon from "@mui/icons-material/CloudOffOutlined";
-import { alpha, Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { controlPlaneConnection, useActiveSessionId } from "../controlPlane";
@@ -128,16 +129,16 @@ export function MobileSyncPill(): ReactNode {
           <ButtonBase
             onClick={() => setOpen(true)}
             disabled={presented === "recovered"}
-            sx={(theme) => ({
+            sx={(_theme) => ({
               ...pillButtonSx,
               color: `${tone}.main`,
               // The transcript's activity pills are tinted glass; this one is
               // opaque with the same tint so it never blurs moving content.
-              bgcolor: alpha(theme.palette.background.paper, 0.96),
-              backgroundImage: `linear-gradient(0deg, ${alpha(theme.palette[tone].main, 0.16)}, ${
-                alpha(theme.palette[tone].main, 0.16)
+              bgcolor: cssTint(tokenVar("surface.panel"), 0.96),
+              backgroundImage: `linear-gradient(0deg, ${cssTint(paletteToneVar(tone), 0.16)}, ${
+                cssTint(paletteToneVar(tone), 0.16)
               })`,
-              border: `1px solid ${alpha(theme.palette[tone].main, 0.28)}`,
+              border: `1px solid ${cssTint(paletteToneVar(tone), 0.28)}`,
             })}
           >
             {presented === "recovered"
@@ -216,7 +217,7 @@ export function MobileSyncPill(): ReactNode {
                     px: 1.25,
                     py: 0.75,
                     borderRadius: 2,
-                    bgcolor: (theme) => alpha(theme.palette.warning.main, 0.08),
+                    bgcolor: cssTint(tokenVar("status.warning.solid"), 0.08),
                   }}
                 >
                   <Stack sx={{ minWidth: 0, flex: 1 }}>
