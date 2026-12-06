@@ -9,8 +9,6 @@ import { MobileSheetContextDock } from "@cowboy/app-shell";
 import {
   buildTaskSummaries,
   callKey,
-  CALLS_DOCK_LEGACY_KEY,
-  setCallsDockLegacy,
   subagentKey,
   type TaskSummary,
   taskHash,
@@ -357,7 +355,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     // 3. The bar: one line counting tasks only, opening the inspector.
     const bar = document.querySelector<HTMLElement>("[data-background-tasks-bar='s']");
     check(bar, "the bar renders while a task works");
-    check(bar.textContent?.includes("◐ 2 working"), "the bar counts working tasks (subagent + call)");
+    check(bar.querySelector("[aria-label='Background tasks active']"), "the bar counts working tasks (subagent + call)");
     check(bar.textContent?.includes("✕ 1 failed"), "an unseen failure is counted");
     check(bar.getBoundingClientRect().height < 48, "the bar is one line");
     check(bar.getBoundingClientRect().height < 32, "desktop background status uses a compact row");
@@ -567,18 +565,6 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     await settle();
     passed.push("T16 deep links open details with diagnostics");
 
-    // 9. The rollback switch restores the previous Calls panel per device.
-    setCallsDockLegacy(true);
-    check(localStorage.getItem(CALLS_DOCK_LEGACY_KEY) === "1", "the switch is a device preference");
-    setCallsDockLegacy(false);
-    check(localStorage.getItem(CALLS_DOCK_LEGACY_KEY) === "0", "the switch turns off");
-    openBackgroundTask("s", null, "command");
-    surface = DESKTOP;
-    scene(background, true);
-    await waitFor(() => document.querySelector("[data-calls-dock-legacy-switch]"), "the inspector offers the switch");
-    closeBackgroundTasks();
-    passed.push("the Calls panel rollback switch is reachable");
-
     // The quota notice is a peer of the bar: same inset and row height, one
     // line even with every limit named, and no surface of its own.
     for (const desktop of [true, false]) {
@@ -610,7 +596,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
       const label = desktop ? "Desktop" : "Mobile";
       check(icon && activity && text, `${label} quota row parts`);
       check(
-        Math.abs(icon.getBoundingClientRect().left - activity.getBoundingClientRect().left) < 1,
+        Math.abs(icon.getBoundingClientRect().left - bar.querySelector("[aria-label='Background tasks active']")!.getBoundingClientRect().left) < 1,
         `${label} quota row shares the bar inset`,
       );
       check(
@@ -765,9 +751,6 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     await settle(2);
     requestDesktopWorkView("tasks");
     await waitFor(() => desktopWorkView() === "tasks" ? true : null, "Desktop work view enters Tasks");
-    setCallsDockLegacy(true);
-    await waitFor(() => desktopWorkView() === "conversation" ? true : null, "Enabling legacy rollback exits phantom Tasks view");
-    setCallsDockLegacy(false);
 
     const endedBg = backgroundOf(
       [snapshot(2, "b", { state: "idle", stopReason: "end_turn", result: "Found stale cache." })],

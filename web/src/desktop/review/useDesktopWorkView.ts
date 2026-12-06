@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { useCallsDockLegacy } from "../../backgroundTasks";
 import {
   closeBackgroundTasks,
   inspectorState,
@@ -80,28 +79,20 @@ export function useDesktopWorkView(sessionId: string): {
 } {
   const workspace = useDesktopWorkspace();
   const { focusRegion } = workspace;
-  const callsDockLegacy = useCallsDockLegacy();
   const inspector = useInspectorState();
   const [stored, setStored] = useState(() => ({
     sessionId,
     view: loadDesktopWorkView(sessionId),
   }));
-  const rawView = stored.sessionId === sessionId
+  const view: DesktopWorkView = stored.sessionId === sessionId
     ? stored.view
     : loadDesktopWorkView(sessionId);
-  // Derive ONE effective view from the reactive legacy-rollback preference so
-  // tabs, rendering, command predicates, and status line never disagree.
-  const view: DesktopWorkView = callsDockLegacy && rawView === "tasks"
-    ? "conversation"
-    : rawView;
   const [reviewMounted, setReviewMounted] = useState(view === "review");
   if (view === "review" && !reviewMounted) setReviewMounted(true);
   const sessionIdRef = useRef(sessionId);
   sessionIdRef.current = sessionId;
   const viewRef = useRef(view);
   viewRef.current = view;
-  const callsDockLegacyRef = useRef(callsDockLegacy);
-  callsDockLegacyRef.current = callsDockLegacy;
   const cancelFocusRef = useRef<(() => void) | null>(null);
   const cancelPendingFocus = useCallback((): void => {
     cancelFocusRef.current?.();
@@ -127,30 +118,17 @@ export function useDesktopWorkView(sessionId: string): {
     };
   }, [sessionId]);
 
-  // When cross-tab or local rollback turns legacy Calls dock on while Tasks is
-  // active, leave Tasks cleanly and recover focus to the Conversation transcript.
-  useEffect(() => {
-    if (!callsDockLegacy || rawView !== "tasks") return;
-    if (inspectorState().sessionId === sessionId) closeBackgroundTasks();
-    setStored({ sessionId, view: "conversation" });
-    if (workspace.focusedPane === "conversation") {
-      scheduleFocus("conversation", ["conversation.transcript"]);
-    }
-  }, [callsDockLegacy, rawView, scheduleFocus, sessionId, workspace.focusedPane]);
-
   const showView = useCallback((next: DesktopWorkView): void => {
     const id = sessionIdRef.current;
-    const effective: DesktopWorkView = callsDockLegacyRef.current && next === "tasks" ? "conversation" : next;
     cancelPendingFocus();
-    viewRef.current = effective;
-    saveDesktopWorkView(id, effective);
-    setStored({ sessionId: id, view: effective });
+    viewRef.current = next;
+    saveDesktopWorkView(id, next);
+    setStored({ sessionId: id, view: next });
   }, [cancelPendingFocus]);
   const selectView = useCallback((next: DesktopWorkView): void => {
-    const effective: DesktopWorkView = callsDockLegacyRef.current && next === "tasks" ? "conversation" : next;
-    showView(effective);
-    if (effective === "review") scheduleFocus("review", [REVIEW_FOCUS_REGION, "review.navigator"]);
-    else if (effective === "tasks") scheduleFocus("tasks", TASKS_FOCUS_REGIONS);
+    showView(next);
+    if (next === "review") scheduleFocus("review", [REVIEW_FOCUS_REGION, "review.navigator"]);
+    else if (next === "tasks") scheduleFocus("tasks", TASKS_FOCUS_REGIONS);
     else scheduleFocus("conversation", ["conversation.transcript"]);
   }, [scheduleFocus, showView]);
   useLayoutEffect(() => publishDesktopWorkView(view), [view]);
@@ -160,7 +138,6 @@ export function useDesktopWorkView(sessionId: string): {
     scheduleFocus("review", [REVIEW_FOCUS_REGION]);
   }, [scheduleFocus, showView]);
   const showTasks = useCallback((): void => {
-    if (callsDockLegacyRef.current) return;
     showView("tasks");
     scheduleFocus("tasks", TASKS_FOCUS_REGIONS);
   }, [scheduleFocus, showView]);
@@ -168,11 +145,10 @@ export function useDesktopWorkView(sessionId: string): {
   // Opening a task from a transcript row or deep link reveals the Tasks tab.
   const handledRevision = useRef(inspector.revision);
   useEffect(() => {
-    if (callsDockLegacy) return;
     if (inspector.sessionId !== sessionId || inspector.revision === handledRevision.current) return;
     handledRevision.current = inspector.revision;
     showTasks();
-  }, [callsDockLegacy, inspector.revision, inspector.sessionId, sessionId, showTasks]);
+  }, [inspector.revision, inspector.sessionId, sessionId, showTasks]);
 
   // An agent or a transcript link asks to show a file: live navigation only.
   useReviewOpenRequest(sessionId, () => {
@@ -185,7 +161,6 @@ export function useDesktopWorkView(sessionId: string): {
       if (next) showView(next);
     };
     const openTasks = (event: Event): void => {
-      if (callsDockLegacyRef.current) return;
       const detail = (event as CustomEvent<{ sessionId?: string }>).detail;
       if (detail?.sessionId && detail.sessionId !== sessionIdRef.current) return;
       openBackgroundTask(sessionIdRef.current, null, "command");

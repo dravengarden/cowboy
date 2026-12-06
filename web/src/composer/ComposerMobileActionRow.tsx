@@ -317,9 +317,7 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
   const {
     sessionId,
     desktop,
-    touchInput,
     keyboardOpen,
-    callsDockLegacy,
     setMobileKeyboardDismissed,
     busy,
     starting,
@@ -411,7 +409,7 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
       {!desktop && (
         <MobileSessionActivityButton
           sessionId={sessionId}
-          showTasks={touchInput && !callsDockLegacy}
+          showTasks
           onBeforeOpen={(): void => {
             if (!keyboardOpen) return;
             noteMobileKeyboardDismissed();

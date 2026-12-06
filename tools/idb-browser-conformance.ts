@@ -42,6 +42,7 @@ if (
   suite !== "draft-documents" &&
   suite !== "editor-plugin-sandbox" &&
   suite !== "managed-calls" &&
+  suite !== "background-tasks" &&
   suite !== "session-maintenance" &&
   suite !== "dormant-session" &&
   suite !== "outgoing-delivery" &&
@@ -55,6 +56,7 @@ if (
   throw new Error("unknown suite");
 }
 const legacyEntry =
+  suite === "background-tasks" ? "runBackgroundTasksBrowserConformance" :
   suite === "session-context"
     ? "runSessionContextBrowserConformance"
     : suite === "subscriptions"
@@ -288,7 +290,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
     !("tests" in result) ||
     !Array.isArray(result.tests) ||
     result.tests.length !==
-      (suite === "review-diff"
+      (suite === "background-tasks" ? 14 : suite === "review-diff"
         ? 8
         : suite === "session-context"
           ? 146
@@ -303,7 +305,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
                   : suite === "session-fold"
                     ? 8
                     : suite === "managed-calls"
-                      ? 22
+                      ? 16
                       : suite === "info-metrics"
                         ? 38
                         : suite === "subscriptions"

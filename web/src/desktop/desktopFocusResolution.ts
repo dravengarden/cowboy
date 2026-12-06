@@ -10,7 +10,7 @@ import type { DesktopPane } from "./DesktopWorkspaceController";
 
 const PREFERRED_PANE_REGIONS: Record<DesktopPane, readonly string[]> = {
   sessions: ["sessions.rail", "sessions.list"],
-  prompt: ["prompt.composer", "prompt.plan", "prompt.queued", "prompt.draft", "prompt.calls"],
+  prompt: ["prompt.composer", "prompt.plan", "prompt.queued", "prompt.draft"],
   conversation: [
     "conversation.transcript",
     "review.document",

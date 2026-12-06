@@ -53,7 +53,6 @@ export interface ComposerMobileCardProps {
   compact: boolean;
   touchInput: boolean;
   keyboardOpen: boolean;
-  callsDockLegacy: boolean;
   mobileKeyboardDismissed: boolean;
   mobileKeyboardPresentationOpen: boolean;
   setMobileKeyboardDismissed: (dismissed: boolean) => void;

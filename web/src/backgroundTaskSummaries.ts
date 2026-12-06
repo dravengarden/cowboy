@@ -692,26 +692,6 @@ export function acknowledgeTask(sessionId: string, task: TaskSummary): void {
   sendAcknowledgement(sessionId, { task_key: task.key, marker });
 }
 
-/**
- * Rollback switch: `ui.calls_dock_legacy` restores the old Calls dock instead
- * of the background-tasks bar. Remove after two Web releases or 14 days,
- * whichever is longer — the deadline is recorded in docs/background-tasks.md.
- */
-export const CALLS_DOCK_LEGACY_KEY = "cowboy:ui.calls_dock_legacy";
-const callsDockLegacy = persisted(CALLS_DOCK_LEGACY_KEY, false, {
-  serialize: (on) => (on ? "1" : "0"),
-  deserialize: (raw) => raw === "1",
-});
-
-export const callsDockLegacyEnabled = (): boolean => callsDockLegacy.get();
-export function useCallsDockLegacy(): boolean {
-  return useStore(callsDockLegacy);
-}
-
-export function setCallsDockLegacy(on: boolean): void {
-  callsDockLegacy.set(on);
-}
-
 // ---------------------------------------------------------------------------
 // Deep links
 

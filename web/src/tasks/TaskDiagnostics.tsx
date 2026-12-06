@@ -1,5 +1,5 @@
-import { Box, Button, Typography } from "@mui/material";
-import { setCallsDockLegacy, type TaskSummary } from "../backgroundTasks";
+import { Box } from "@mui/material";
+import { type TaskSummary } from "../backgroundTasks";
 
 export function TaskDiagnostics({ task }: { task: TaskSummary }): React.JSX.Element {
   const rows: [string, string][] = [
@@ -49,27 +49,6 @@ export function TaskDiagnostics({ task }: { task: TaskSummary }): React.JSX.Elem
           </Box>
         ))}
       </Box>
-    </Box>
-  );
-}
-
-export function LegacyCallsSwitch({ onSwitch }: { onSwitch: () => void }): React.JSX.Element {
-  return (
-    <Box sx={{ px: 1.5, py: 0.75, borderTop: 1, borderColor: "divider" }}>
-      <Button
-        size="small"
-        color="inherit"
-        data-calls-dock-legacy-switch
-        onClick={(): void => {
-          setCallsDockLegacy(true);
-          onSwitch();
-        }}
-        sx={{ textTransform: "none", color: "text.secondary", fontSize: "0.75rem" }}
-      >
-        <Typography component="span" variant="caption" color="inherit">
-          Use previous Calls panel on this device
-        </Typography>
-      </Button>
     </Box>
   );
 }

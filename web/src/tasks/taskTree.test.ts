@@ -538,13 +538,13 @@ test("resolveMobileActivityState unifies branches and background tasks without n
   );
   assertEquals(resolveMobileActivityState(needsYouTasks, 1, true).dotTone, "warning");
 
-  // Legacy dock mode suppresses tasks in the unified button while retaining branches.
-  const legacyMode = resolveMobileActivityState(needsYouTasks, 2, false);
-  assertEquals(legacyMode.visible, true);
-  assertEquals(legacyMode.hasTasks, false);
-  assertEquals(legacyMode.hasBranches, true);
-  assertEquals(legacyMode.dotTone, null);
-  assertEquals(legacyMode.defaultTab, "branches");
+  // A branches-only entry suppresses tasks in the unified button while retaining branches.
+  const branchesOnlyEntry = resolveMobileActivityState(needsYouTasks, 2, false);
+  assertEquals(branchesOnlyEntry.visible, true);
+  assertEquals(branchesOnlyEntry.hasTasks, false);
+  assertEquals(branchesOnlyEntry.hasBranches, true);
+  assertEquals(branchesOnlyEntry.dotTone, null);
+  assertEquals(branchesOnlyEntry.defaultTab, "branches");
 
   // Unreported tasks are announced as unconfirmed, never ended.
   const unreported = taskTabSummary(

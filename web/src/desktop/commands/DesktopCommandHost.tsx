@@ -1,6 +1,5 @@
 import { useDesktopInsertCommand } from "../editorInsert";
 import { DESKTOP_TOGGLE_EMPTY_DRAFTS_EVENT } from "../promptBuffer";
-import { callsDockLegacyEnabled } from "../../backgroundTasks";
 import { OPEN_BACKGROUND_TASKS_EVENT } from "../../backgroundTaskInspectorState";
 import { activeTasksSessionId, sessionTasksAvailability } from "../../tasks/taskEvents";
 import { desktopTasksShown } from "../review/desktopWorkView";
@@ -482,34 +481,14 @@ export function DesktopCommandHost({
     {
       id: "prompt.focusCalls",
       title: "Open Background Tasks",
-      description: "Show and focus the session's Background Tasks view in the work pane. With the previous Calls panel restored, open or close Calls instead",
+      description: "Show and focus the session's Background Tasks view in the work pane",
       group: "Prompt",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.focusCalls),
-      when: () => callsDockLegacyEnabled()
-        ? document.querySelector("[data-desktop-region='prompt.calls'] > *") !== null
-        : sessionTasksAvailability().hasTasks || desktopTasksShown() ||
-          document.querySelector("[data-desktop-region='prompt.calls'] [data-background-tasks-available='true']") !== null,
+      when: () => sessionTasksAvailability().hasTasks || desktopTasksShown(),
       disabledReason: "This session has no background tasks",
       consumeWhenDisabled: true,
       run: () => {
-        if (!callsDockLegacyEnabled()) {
-          const domSession = document.querySelector<HTMLElement>("[data-desktop-region='prompt.calls'] [data-background-tasks-available='true']")?.dataset["backgroundTasksSession"];
-          globalThis.dispatchEvent(new CustomEvent(OPEN_BACKGROUND_TASKS_EVENT, { detail: { sessionId: activeTasksSessionId() ?? domSession } }));
-          return;
-        }
-        const toggle = document.querySelector<HTMLElement>("[data-desktop-region='prompt.calls'] button[aria-label='Expand calls'], [data-desktop-region='prompt.calls'] button[aria-label='Collapse calls']");
-        if (workspace.focusedRegion === "prompt.calls") {
-          if (toggle?.getAttribute("aria-label") === "Collapse calls") toggle.click();
-          workspace.focusRegion("prompt.composer");
-          return;
-        }
-        const running = document.querySelector<HTMLElement>("[data-desktop-region='prompt.calls'] [data-call-chip]");
-        if (running && toggle?.getAttribute("aria-label") === "Expand calls") {
-          running.click();
-          return;
-        }
-        if (toggle?.getAttribute("aria-label") === "Expand calls") toggle.click();
-        workspace.focusRegion("prompt.calls");
+        globalThis.dispatchEvent(new CustomEvent(OPEN_BACKGROUND_TASKS_EVENT, { detail: { sessionId: activeTasksSessionId() } }));
       },
     },
     {

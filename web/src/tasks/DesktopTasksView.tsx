@@ -19,7 +19,6 @@ import { countSwarmMembers, useSwarm } from "../useSwarm";
 import { countWorkflows, useWorkflows } from "../useWorkflows";
 import { SwarmPanel } from "./SwarmPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
-import { LegacyCallsSwitch } from "./TaskDiagnostics";
 import { dispatchLocateTask, dispatchOpenTaskOriginTool, focusTaskApprovalSurface, quoteTaskToPrompt } from "./taskEvents";
 import { defaultReaderMode, type TaskReaderContentMode, type TaskReaderViewMode, TaskResultReader } from "./TaskResultReader";
 import { TaskRoster } from "./TaskRoster";
@@ -135,7 +134,6 @@ function DesktopTasksPanes({
   collapsedKeys,
   now,
   stopTrigger,
-  legacySwitch,
   onToggleHideEnded,
   onToggleFold,
   onSelect,
@@ -160,7 +158,6 @@ function DesktopTasksPanes({
   collapsedKeys: ReadonlySet<string>;
   now: number;
   stopTrigger: { key: string; nonce: number } | null;
-  legacySwitch: React.JSX.Element;
   onToggleHideEnded: () => void;
   onToggleFold: (key: string) => void;
   onSelect: (key: string) => void;
@@ -179,7 +176,6 @@ function DesktopTasksPanes({
           <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "auto", ...desktopScrollbarSx }}>
             <TaskRoster sessionId={sessionId} tasks={background.tasks} calls={background.calls} selectedKey={selected?.key ?? null} desktop hideEnded={hideEnded} onToggleHideEnded={onToggleHideEnded} collapsedKeys={collapsedKeys} onToggleFold={onToggleFold} onSelect={onSelect} onRefreshCalls={background.refreshCalls} now={now} />
             <Box sx={{ flex: 1 }} />
-            {legacySwitch}
             <ScrollEdges />
           </Box>
         </Box>
@@ -187,7 +183,7 @@ function DesktopTasksPanes({
       {showReaderPane && (
         <Box data-desktop-region="tasks.reader" data-desktop-navigation={effectiveMode === "transcript" ? "scroll" : undefined} data-desktop-focus-default="true" tabIndex={-1} sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", outline: "none" }}>
           {selected
-            ? <TaskResultReader sessionId={sessionId} task={selected} background={background} subagentTranscript={subagentTranscript} desktop mode={effectiveMode} onModeChange={onModeChange} onAnswerApproval={(): void => onAnswerApproval(selected)} onLocate={selected.anchorSeq !== null ? (): void => onLocate(selected) : undefined} onOpenOriginTool={onOpenOriginTool} onOpenChildSession={onOpenChildSession} onQuoteRequest={(): void => onQuoteRequest(selected)} stopTrigger={stopTrigger} onStopTriggerConsumed={onStopTriggerConsumed} extraInfoFooter={!wide ? legacySwitch : undefined} />
+            ? <TaskResultReader sessionId={sessionId} task={selected} background={background} subagentTranscript={subagentTranscript} desktop mode={effectiveMode} onModeChange={onModeChange} onAnswerApproval={(): void => onAnswerApproval(selected)} onLocate={selected.anchorSeq !== null ? (): void => onLocate(selected) : undefined} onOpenOriginTool={onOpenOriginTool} onOpenChildSession={onOpenChildSession} onQuoteRequest={(): void => onQuoteRequest(selected)} stopTrigger={stopTrigger} onStopTriggerConsumed={onStopTriggerConsumed} />
             : <Box sx={{ p: 3, color: "text.secondary" }}><Typography variant="body2">{summaryExtraActivity ? "The agent reports background activity that is not listed as an individual task yet." : "No background tasks in this session."}</Typography></Box>}
         </Box>
       )}
@@ -364,12 +360,11 @@ export function DesktopTasksView({
   });
 
   const handleKeyDown = useDesktopTasksPaneKeyHandler({ active, rootRef, byKey: background.byKey, selected, stepTask: stepAndFocus, chooseTask: chooseAndFocus, handleAnswerApproval, focusReader: () => workspace.focusRegion("tasks.reader") });
-  const legacySwitch = <LegacyCallsSwitch onSwitch={(): void => { closeBackgroundTasks(); requestDesktopWorkView("conversation"); }} />;
 
   return (
     <Box ref={rootRef} data-desktop-tasks-view={sessionId} data-desktop-tasks-layout={wide ? "split" : "compact"} onKeyDown={handleKeyDown} sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
       {(hasSwarm || hasWorkflows) && <TasksSectionSwitch section={section} swarmCounts={swarmCounts} workflowCounts={workflowCounts} onSelect={setSection} />}
-      <DesktopTasksSectionBody section={section} hasSwarm={hasSwarm} hasWorkflows={hasWorkflows} swarm={swarm} workflows={workflows} swarmChannel={swarmChannel} onSwarmChannelChange={setSwarmChannel} sessionId={sessionId} wide={wide} showRosterPane={showRosterPane} showReaderPane={showReaderPane} effectiveMode={effectiveMode} selected={selected} background={background} subagentTranscript={subagentTranscript} summaryExtraActivity={summary.extraActivity} visibleTasks={visibleTasks} ctrl={ctrl} stopTrigger={stopTrigger} legacySwitch={legacySwitch} workspace={workspace} onSelect={chooseAndFocus} onModeChange={setDesktopMode} onAnswerApproval={handleAnswerApproval} onLocate={handleLocateTask} onOpenOriginTool={handleOpenOriginTool} onOpenChildSession={handleOpenChildSession} onQuoteRequest={handleQuoteTask} onStopTriggerConsumed={clearStopTrigger} onClearStopTrigger={clearStopTrigger} />
+      <DesktopTasksSectionBody section={section} hasSwarm={hasSwarm} hasWorkflows={hasWorkflows} swarm={swarm} workflows={workflows} swarmChannel={swarmChannel} onSwarmChannelChange={setSwarmChannel} sessionId={sessionId} wide={wide} showRosterPane={showRosterPane} showReaderPane={showReaderPane} effectiveMode={effectiveMode} selected={selected} background={background} subagentTranscript={subagentTranscript} summaryExtraActivity={summary.extraActivity} visibleTasks={visibleTasks} ctrl={ctrl} stopTrigger={stopTrigger} workspace={workspace} onSelect={chooseAndFocus} onModeChange={setDesktopMode} onAnswerApproval={handleAnswerApproval} onLocate={handleLocateTask} onOpenOriginTool={handleOpenOriginTool} onOpenChildSession={handleOpenChildSession} onQuoteRequest={handleQuoteTask} onStopTriggerConsumed={clearStopTrigger} onClearStopTrigger={clearStopTrigger} />
     </Box>
   );
 }
@@ -394,7 +389,6 @@ function DesktopTasksSectionBody(props: {
   visibleTasks: readonly TaskSummary[];
   ctrl: ReturnType<typeof useDesktopTasksController>;
   stopTrigger: { key: string; nonce: number } | null;
-  legacySwitch: React.JSX.Element;
   workspace: ReturnType<typeof useDesktopWorkspace>;
   onSelect: (key: string) => void;
   onModeChange: (next: TaskReaderViewMode) => void;
@@ -450,7 +444,6 @@ function DesktopTasksSectionBody(props: {
         collapsedKeys={props.ctrl.collapsedKeys}
         now={props.ctrl.now}
         stopTrigger={props.stopTrigger}
-        legacySwitch={props.legacySwitch}
         onToggleHideEnded={(): void => props.ctrl.setHideEnded((value) => !value)}
         onToggleFold={props.ctrl.toggleFold}
         onSelect={props.onSelect}
