@@ -521,6 +521,7 @@
         fileset = pkgs.lib.fileset.unions [
           web-build-fileset
           ./tools/test-assert.ts
+          ./tools/color-usage-audit.ts
           ./contracts
           ./tests/fixtures
           ./plugins
