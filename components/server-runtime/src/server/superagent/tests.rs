@@ -178,6 +178,8 @@ fn superagent_remote_editor_cannot_steer_another_machine_through_preferences() {
         workspace_id: "columbus".into(),
         source_path: "/source/columbus".into(),
         account_id: account.clone(),
+        base_session_id: None,
+        include_uncommitted: None,
     };
     let finalized = pending
         .finalize(

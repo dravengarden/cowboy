@@ -43,6 +43,13 @@ pub struct ColocatedPendingV1 {
     pub workspace_id: String,
     pub source_path: String,
     pub account_id: ProviderAccountId,
+    /// Optional source session whose worktree state seeds this isolated worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_session_id: Option<String>,
+    /// When `base_session_id` is set, whether to also copy uncommitted changes
+    /// (`None`/`Some(true)`) or branch from committed HEAD only (`Some(false)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_uncommitted: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,26 +66,30 @@ fn normalized_path(value: &str) -> bool {
     super::valid_path(value) && value != "/" && !value.ends_with('/') && !value.contains("//")
 }
 
+fn valid_session_segment(value: &str) -> bool {
+    valid_id(value)
+        && value.len() <= 128
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
 impl ColocatedPendingV1 {
     pub fn validate(&self) -> Result<(), &'static str> {
+        let base_valid = match &self.base_session_id {
+            Some(base) => valid_session_segment(base) && base != &self.session_id,
+            None => self.include_uncommitted.is_none(),
+        };
         if self.schema != EXECUTION_BINDING_SCHEMA
             || self.phase != COLOCATED_PENDING_PHASE
             || self.machine_id == "local"
-            || self.session_id.len() > 128
-            || !self
-                .session_id
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-            || ![
-                &self.preparation_id,
-                &self.session_id,
-                &self.machine_id,
-                &self.workspace_id,
-            ]
-            .into_iter()
-            .all(|value| valid_id(value))
+            || !valid_session_segment(&self.session_id)
+            || ![&self.preparation_id, &self.machine_id, &self.workspace_id]
+                .into_iter()
+                .all(|value| valid_id(value))
             || !normalized_path(&self.source_path)
             || self.account_id.is_default()
+            || !base_valid
         {
             return Err("invalid colocated preparation");
         }
@@ -165,4 +176,39 @@ impl ExecutionBinding {
             Some(COLOCATED_PENDING_PHASE | COLOCATED_PHASE)
         )
     }
+}
+
+#[cfg(test)]
+#[test]
+fn colocated_pending_fork_fields_validate_and_omit_when_absent() {
+    let base: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep-1",
+        "session_id": "sess-child", "machine_id": "hawk", "workspace_id": "repo",
+        "source_path": "/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+    }))
+    .unwrap();
+    base.validate().unwrap();
+    let serialized = serde_json::to_value(&base).unwrap();
+    assert!(serialized.get("base_session_id").is_none());
+    assert!(serialized.get("include_uncommitted").is_none());
+
+    let mut forked = base.clone();
+    forked.base_session_id = Some("sess-parent".into());
+    forked.include_uncommitted = Some(false);
+    forked.validate().unwrap();
+    let roundtrip: ColocatedPendingV1 =
+        serde_json::from_value(serde_json::to_value(&forked).unwrap()).unwrap();
+    assert_eq!(roundtrip, forked);
+
+    let mut self_base = base.clone();
+    self_base.base_session_id = Some("sess-child".into());
+    assert!(self_base.validate().is_err());
+
+    let mut bad_chars = base.clone();
+    bad_chars.base_session_id = Some("../escape".into());
+    assert!(bad_chars.validate().is_err());
+
+    let mut orphan_mode = base;
+    orphan_mode.include_uncommitted = Some(false);
+    assert!(orphan_mode.validate().is_err());
 }

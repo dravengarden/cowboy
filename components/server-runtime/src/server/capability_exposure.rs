@@ -607,6 +607,8 @@ fn capability_exposure_treats_colocated_binding_as_native() {
         workspace_id: "columbus".into(),
         source_path: "/source/columbus".into(),
         account_id: "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap(),
+        base_session_id: None,
+        include_uncommitted: None,
     };
     let finalized = pending
         .finalize(
