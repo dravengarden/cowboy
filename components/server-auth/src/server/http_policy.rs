@@ -137,7 +137,7 @@ pub fn classify_route(method: &Method, path: &str) -> RouteAuth {
     {
         return RouteAuth::ProductOperator;
     }
-    if path == "/api/preferences"
+    if matches!(path, "/api/preferences" | "/api/cowboy-integration/skills")
         || path.starts_with("/api/preferences/")
         || path == "/api/superagent/activity"
     {
@@ -967,4 +967,13 @@ pub fn allowed_on_trashed_session(cmd: &Inbound) -> bool {
 
 pub fn is_admin_console_path(requested: &str) -> bool {
     requested == "admin" || requested.starts_with("admin/")
+}
+
+#[cfg(test)]
+#[test]
+fn skills_directory_is_authenticated_product_route() {
+    assert!(matches!(
+        classify_route(&Method::GET, "/api/cowboy-integration/skills"),
+        RouteAuth::Product
+    ));
 }

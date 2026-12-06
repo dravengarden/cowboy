@@ -65,6 +65,8 @@ pub use cowboy_store::context_rollover;
 pub mod controller_hooks;
 #[cfg(feature = "full")]
 pub mod core;
+#[cfg(any(feature = "full", feature = "machine-host"))]
+pub mod cowboy_skills_catalog;
 #[cfg(feature = "full")]
 pub use cowboy_store::core_passkeys;
 #[cfg(feature = "full")]

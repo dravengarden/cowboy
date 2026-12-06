@@ -1,3 +1,4 @@
+import { CowboyIntegrationSettings } from "../integration/CowboyIntegrationSettings";
 import { Check as CheckIcon, ExpandLess, ExpandMore } from "@mui/icons-material";
 import {
   Box,
@@ -21,7 +22,6 @@ import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
 import { ProductDevicesPanel } from "../auth/ProductDevicesPanel";
 import { ProductSessionCapacityPanel } from "../auth/ProductSessionCapacityPanel";
 import { setComposerDebugSetting } from "../composerDebugSetting";
-import { DelegationSettingsContent } from "../delegation/DelegationSettings";
 import { FONT_PRESETS, type FontPreset } from "../fonts";
 import { ReviewSettingsContent } from "../mobile/review/ReviewSettings";
 import { NotificationSettingsContent } from "../NotificationSettings";
@@ -262,6 +262,9 @@ function MobileSettingsSecondaryRoutes({
 }): React.JSX.Element {
   return (
     <>
+      <MobileSettingsRoute id="integration" title="Cowboy Integration" description="Cowboy MCP skills and default policies" activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>
+        <CowboyIntegrationSettings />
+      </MobileSettingsRoute>
       <MobileSettingsRoute
         id="code"
         title="Code & diff"
@@ -468,16 +471,6 @@ export function MobileSettingsRoutesView({
             />
           </Stack>
         </Stack>
-      </MobileSettingsRoute>
-
-      <MobileSettingsRoute
-        id="delegation"
-        title="Delegation"
-        description="Prefer Sol for new planning sessions"
-        activeSection={mobileSettingsSection}
-        onChange={changeMobileSettingsSection}
-      >
-        <DelegationSettingsContent />
       </MobileSettingsRoute>
 
       <MobileSettingsSecondaryRoutes

@@ -1,0 +1,18 @@
+---
+name: prepare-delegation
+description: Prepare a decision-complete, orthogonal delegation plan.
+---
+# Prepare a delegation plan
+
+**Precedence:** Explicit user prompt > Skill Config (defaults and priorities) > built-in fallback, within the Controller's existing admission rules.
+
+Reuse the config and revision returned by `cowboy.skills.load("prepare-delegation")`. Only when this Markdown was loaded alone, call `cowboy.skills.config("delegation")`. Stop cleanly if live config is unavailable; don't guess defaults.
+
+- Inspect the project requirements and current state first. Keep product/scope choices, visual UX decisions, human approvals and final integration/acceptance in the planner by default (keep_in_planner). Resolve reversible details yourself; surface only decisions the owner needs to make.
+- Split well-defined editing tasks into orthogonal path ownership, explicit dependencies, independent testable deliverables and acceptance gates. Include the relevant base revision, exact owned paths, invariants and stop conditions. Prefer a single executor when coordination costs more than it saves.
+- Pick complexity (simple/standard/complex) and use the corresponding ordered executors, default_max_parallel and quota_min_remaining_percent. Discover current runnable signed presets and per-account fresh quota; unknown quota is not measured headroom. Skip explicit_only entries for automatic selection; it is workflow guidance, not authorization. User-specified models take precedence within existing model restrictions.
+- Select executors for demonstrated suitability and relevant expertise. For work centered on authentication, credential management, firewall/nftables/TUN/proxy and networking, crypto/TLS/PKI, sandbox/access-control or binary/process tooling, prefer keeping it with the planner or an executor with appropriate domain experience; do not default such work to GPT 6.2 Sol/Astra (sol-6-2-*, astra-*) unless requested. For GPT 6.2 and other models alike, write neutral, accurate first-party engineering briefs: paths, types, config keys, desired behavior and tests. Preserve all material context and constraints, and never include raw credentials or keys.
+- A safety refusal (refusal, cyber_flag or policy stop) is terminal for automatic replacement. Do not retry, rephrase or switch providers to get around a safety decision; report the limitation or narrow the task to independently permissible work.
+- Emit a plan with goal, base, dependencies, executor/preset per task, ownership, verification commands and integration sequence. No dispatch until the user approves the plan or has already authorized execution. Long editing work belongs in independent isolated worktree sessions; short critical-path work may use native subagents where available.
+
+Honor the configured availability_fallback (switch executor then planner, planner, or stop). Automatic availability fallback, if needed, is limited to confirmed quota_exhausted, rate_limited or preset_unavailable and to providers already enabled for Auto in calls.capabilities(); respect fixed calls.default. Policy, startup, capacity and unknown stops are terminal for automatic replacement. For outcome_unknown use cowboy_receipt on the original operation; never replay uncertain effects with a new ID.

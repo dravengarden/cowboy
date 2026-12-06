@@ -3,7 +3,9 @@ use super::{StorageBackend, Store};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub mod skills;
 mod superagent;
+pub use skills::SKILLS_SCOPE;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Preferences {
@@ -44,10 +46,15 @@ pub fn trash_retention_days(preferences: Option<&Preferences>) -> i64 {
         .unwrap_or(TRASH_RETENTION_DEFAULT_DAYS)
 }
 
+fn retired_delegation_values() -> Value {
+    json!({PREFER_SOL_FOR_NEW_SESSIONS: false, "retired": true})
+}
+
 pub fn defaults(scope: &str) -> Option<Preferences> {
     let values = match scope {
         "about" => json!({"usage_order":[],"machine_order":[],"usage_top_bar_hidden":[]}),
-        DELEGATION_SCOPE => json!({PREFER_SOL_FOR_NEW_SESSIONS: false}),
+        DELEGATION_SCOPE => retired_delegation_values(),
+        SKILLS_SCOPE => json!({}),
         "trash" => json!({"retention_days": TRASH_RETENTION_DEFAULT_DAYS}),
         crate::superagent::SCOPE => json!({"configuration":crate::superagent::Settings::default()}),
         crate::context_rollover::PREFERENCE_SCOPE => crate::context_rollover::default_preferences(),
@@ -74,9 +81,13 @@ pub fn schema() -> Value {
                   "min_context_tokens":{"type":"integer","min":8_000,"max":2_000_000,"default":crate::context_rollover::DEFAULT_MIN_CONTEXT_TOKENS},
                   "idle_minutes":{"type":"provider_minutes_map","default":{},"values":"integer 1..10080, or null to never renew that Provider (host-policy-restricted Providers such as antigravity only accept null)","builtin":{"claude-code":60},"recommended":{"claude-code":60,"codex":240,"claude-deepseek":360,"codex-deepseek":360,"deepseek-harness":360}}},
         "semantics":"Default for renewing a session's agent context when its next message arrives after the Provider prompt cache expired: same session, worktree and settings; a fresh native context reads the earlier history on demand. Applies only when idle >= idle_minutes for the session's Provider and the context holds >= min_context_tokens. idle_minutes replaces the complete map; omitted Providers use the built-in preset (only claude-code renews by default; codex and DeepSeek Providers offer opt-in canary recommendations; antigravity is disabled by host policy). Per-session override: sessions.context_rollover_set."},
-        "delegation":{"storage":"database","ownership":"current_user","write":"owner_only",
-        "fields":{"prefer_sol_for_new_sessions":{"type":"boolean","default":false}},
-        "semantics":"Creation-time preference for new owner-created Opus, Fable, Neon and Astra sessions. Existing sessions do not change. Agents may read this preference but cannot update it (owner_only_preference)."},
+        "skills":{"storage":"database","ownership":"current_user","write":"person_only",
+        "fields":{"review":{"type":"review_skill_config","default":"legacy_tools until present; null writes canonical skill defaults"},"delegation":{"type":"delegation_skill_config","default":"built-in workflow defaults; null removes override"}},
+        "discovery":"cowboy.api.help('skills'); cowboy.skills.config(group); GET /api/cowboy-integration/skills for choices/defaults",
+        "semantics":"Whole supplied groups replace atomically with a dataset-bound expected_revision; omitted groups stay unchanged. Owner UI only. Priorities never grant admission, and Agents cannot write this scope."},
+        "delegation":{"storage":"database","ownership":"current_user","write":"retired",
+        "fields":{"prefer_sol_for_new_sessions":{"type":"boolean","default":false},"retired":{"type":"boolean","default":true}},
+        "semantics":"Retired read-only compatibility view. No new session opts in. Matching legacy owner operation receipts remain replayable; new writes are retired. Agents cannot write this scope (owner_only_preference)."},
         "trash":{"storage":"database","ownership":"current_user",
         "fields":{"retention_days":{"type":"integer","min":1,"max":365,"default":30}},
         "semantics":"Days a session or folder stays in Trash before the Controller deletes it permanently. Applies to items already in Trash: each deadline is trashed_at + retention_days. Move items with sessions.trash, bring them back with sessions.restore."},
@@ -88,11 +99,19 @@ pub fn schema() -> Value {
         "semantics":"Order fields: listed IDs first; unlisted items retain default order. usage_top_bar_hidden: listed IDs are hidden; new accounts are shown. Empty arrays restore defaults. Omitted fields are unchanged. A stored value written before a field existed reads without it; treat it as the default."}}})
 }
 
+pub fn person_only_scope(scope: &str) -> bool {
+    matches!(scope, DELEGATION_SCOPE | SKILLS_SCOPE)
+}
+
 fn valid(change: &PreferenceChange) -> bool {
+    if change.scope == SKILLS_SCOPE {
+        return change.expected_revision >= 0 && skills::valid_patch(&change.changes);
+    }
     if change.scope == crate::superagent::SCOPE {
         return change.expected_revision >= 0 && crate::superagent::patch_shape(&change.changes);
     }
-    defaults(&change.scope).is_some()
+    change.scope != DELEGATION_SCOPE
+        && defaults(&change.scope).is_some()
         && change.expected_revision >= 0
         && change.changes.as_object().is_some_and(|fields| {
             !fields.is_empty()
@@ -103,9 +122,6 @@ fn valid(change: &PreferenceChange) -> bool {
                             value,
                             super::provider_accounts::provider_id_valid,
                         );
-                    }
-                    if change.scope == DELEGATION_SCOPE {
-                        return key == PREFER_SOL_FOR_NEW_SESSIONS && value.is_boolean();
                     }
                     if change.scope == "trash" {
                         return key == "retention_days"
@@ -154,12 +170,18 @@ impl Store {
             StorageBackend::Postgres(db) => read!(db),
             StorageBackend::Sqlite(db) => read!(db),
         };
-        Ok(Some(
-            value
-                .map(|v| serde_json::from_str(&v))
-                .transpose()?
-                .unwrap_or(default),
-        ))
+        let mut preferences: Preferences = value
+            .map(|v| serde_json::from_str(&v))
+            .transpose()?
+            .unwrap_or(default);
+        if scope == DELEGATION_SCOPE {
+            // Preserve the stored revision and document for old clients and
+            // rollback, but do not expose a new-session opt-in any more.
+            preferences.values = retired_delegation_values();
+        } else if scope == SKILLS_SCOPE {
+            skills::SkillsPreferences::decode(&preferences)?;
+        }
+        Ok(Some(preferences))
     }
 
     /// The retired `subscriptions` scope (legacy card labels) as it was last
@@ -228,14 +250,28 @@ impl Store {
                 return Ok(if hash == old_hash { PreferenceResult::Applied(serde_json::from_str(&result)?) }
                     else { PreferenceResult::Invalid("operation_reused") });
             }
+            // Receipt lookup (including the exact old request hash) must
+            // precede retirement. The transaction rolls back on either
+            // replay or refusal; no new delegation preference is committed.
+            if change.scope == DELEGATION_SCOPE {
+                return Ok(PreferenceResult::Invalid("operation_retired"));
+            }
             if !valid(change) {
                 return Ok(PreferenceResult::Invalid("invalid_preferences"));
             }
             let value: Option<String> = sqlx::query_scalar("SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2")
                 .bind(owner).bind(&change.scope).fetch_optional(&mut *tx).await?;
             let mut next: Preferences = value.map(|v| serde_json::from_str(&v)).transpose()?.unwrap_or_else(|| defaults(&change.scope).unwrap());
+            if change.scope == SKILLS_SCOPE && skills::SkillsPreferences::decode(&next).is_err() {
+                return Ok(PreferenceResult::Invalid("preferences_unavailable"));
+            }
             if next.revision != change.expected_revision { return Ok(PreferenceResult::Conflict(next)); }
-            if change.scope == crate::superagent::SCOPE {
+            if change.scope == SKILLS_SCOPE {
+                match skills::patch(&next, &change.changes) {
+                    Ok(values) => next.values = values,
+                    Err(code) => return Ok(PreferenceResult::Invalid(code)),
+                }
+            } else if change.scope == crate::superagent::SCOPE {
                 match crate::superagent::Settings::patch_value(&next.values["configuration"], &change.changes) {
                     Ok(configuration) => next.values["configuration"] = serde_json::to_value(configuration)?,
                     Err(code) => return Ok(PreferenceResult::Invalid(code)),
@@ -264,32 +300,118 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sol_delegation_default_is_opt_in_with_closed_boolean_scope() {
+    fn sol_delegation_default_is_retired_and_new_writes_are_invalid() {
         assert_eq!(
             defaults(DELEGATION_SCOPE).unwrap().values,
-            json!({"prefer_sol_for_new_sessions":false})
+            json!({"prefer_sol_for_new_sessions":false,"retired":true})
         );
-        assert_eq!(schema()["scopes"][DELEGATION_SCOPE]["write"], "owner_only");
-        for (changes, allowed) in [
-            (json!({"prefer_sol_for_new_sessions":true}), true),
-            (json!({"prefer_sol_for_new_sessions":false}), true),
-            (json!({"prefer_sol_for_new_sessions":null}), false),
-            (json!({"prefer_sol_for_new_sessions":0}), false),
+        assert_eq!(schema()["scopes"][DELEGATION_SCOPE]["write"], "retired");
+        for enabled in [true, false] {
+            assert!(!valid(&PreferenceChange {
+                scope: DELEGATION_SCOPE.into(),
+                expected_revision: 0,
+                changes: json!({"prefer_sol_for_new_sessions":enabled}),
+            }));
+        }
+    }
+
+    async fn retired_delegation_contract(store: &Store) {
+        let owner = format!("delegation-test-{}", uuid::Uuid::new_v4());
+        let change = PreferenceChange {
+            scope: DELEGATION_SCOPE.into(),
+            expected_revision: 0,
+            changes: json!({"prefer_sol_for_new_sessions":true}),
+        };
+        let committed = Preferences {
+            scope: DELEGATION_SCOPE.into(),
+            revision: 1,
+            values: json!({"prefer_sol_for_new_sessions":true}),
+        };
+        let hash = crate::digest::hex_sha256(&serde_json::to_vec(&change).unwrap());
+        let encoded = serde_json::to_string(&committed).unwrap();
+        macro_rules! seed_legacy {
+            ($db:expr) => {{
+                sqlx::query("INSERT INTO user_preferences (owner_user_id, scope, value) VALUES ($1, $2, $3)")
+                    .bind(&owner).bind(DELEGATION_SCOPE).bind(&encoded)
+                    .execute(&$db.pool).await.unwrap();
+                sqlx::query("INSERT INTO user_preference_operations (owner_user_id, operation_id, request_hash, result) VALUES ($1, $2, $3, $4)")
+                    .bind(&owner).bind("legacy").bind(&hash).bind(&encoded)
+                    .execute(&$db.pool).await.unwrap();
+            }};
+        }
+        match &store.backend {
+            StorageBackend::Sqlite(db) => seed_legacy!(db),
+            StorageBackend::Postgres(db) => seed_legacy!(db),
+        }
+        let retired = Preferences {
+            values: retired_delegation_values(),
+            ..committed.clone()
+        };
+        assert_eq!(
+            store.preferences(&owner, DELEGATION_SCOPE).await.unwrap(),
+            Some(retired.clone())
+        );
+        assert_eq!(
+            store
+                .update_preferences(&owner, "legacy", &change)
+                .await
+                .unwrap(),
+            PreferenceResult::Applied(committed.clone())
+        );
+        for (operation, changes, code) in [
+            ("fresh", change.changes.clone(), "operation_retired"),
             (
-                json!({"prefer_sol_for_new_sessions":true,"other":false}),
-                false,
+                "legacy",
+                json!({"prefer_sol_for_new_sessions":false}),
+                "operation_reused",
             ),
-            (json!({}), false),
         ] {
             assert_eq!(
-                valid(&PreferenceChange {
-                    scope: DELEGATION_SCOPE.into(),
-                    expected_revision: 0,
-                    changes,
-                }),
-                allowed
+                store
+                    .update_preferences(
+                        &owner,
+                        operation,
+                        &PreferenceChange {
+                            changes,
+                            ..change.clone()
+                        }
+                    )
+                    .await
+                    .unwrap(),
+                PreferenceResult::Invalid(code)
             );
         }
+        assert_eq!(
+            store.preference_receipt(&owner, "fresh").await.unwrap(),
+            None
+        );
+        assert_eq!(
+            store.preference_receipt(&owner, "legacy").await.unwrap(),
+            Some(committed)
+        );
+        assert_eq!(
+            store.preferences(&owner, DELEGATION_SCOPE).await.unwrap(),
+            Some(retired)
+        );
+        // No owner-level writes have been committed: even the old stored
+        // preference bytes remain available to a rollback.
+        macro_rules! raw {
+            ($db:expr) => {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2",
+                )
+                .bind(&owner)
+                .bind(DELEGATION_SCOPE)
+                .fetch_one(&$db.pool)
+                .await
+                .unwrap()
+            };
+        }
+        let raw = match &store.backend {
+            StorageBackend::Sqlite(db) => raw!(db),
+            StorageBackend::Postgres(db) => raw!(db),
+        };
+        assert_eq!(raw, encoded);
     }
 
     #[allow(clippy::too_many_lines)] // Shared end-to-end persistence/replay contract for both databases.
@@ -470,6 +592,7 @@ mod tests {
             .unwrap();
         store.migrate().await.unwrap();
         contract(&store).await;
+        retired_delegation_contract(&store).await;
         let change = PreferenceChange {
             scope: "about".into(),
             expected_revision: 0,
@@ -511,6 +634,8 @@ mod tests {
             .unwrap();
         store.migrate().await.unwrap();
         contract(&store).await;
+        retired_delegation_contract(&store).await;
+        skills::tests::persistence_contract(&store).await;
     }
 
     #[tokio::test]

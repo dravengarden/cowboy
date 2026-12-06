@@ -771,7 +771,6 @@ async fn prepare_target(
             },
         )
         .await?;
-        let sol_delegation = inheritance::sol_delegation_value(&state.hub, id, true);
         let create = NewSessionRequest {
             provider: target.provider.clone(),
             provider_account_id: Some(target.provider_account_id.clone()),
@@ -779,8 +778,8 @@ async fn prepare_target(
             runtime_machine_id: target.runtime_machine_id.clone(),
             cwd: Some(target.cwd.clone()),
             preset: target.preset.clone(),
-            sol_delegation,
-            defer_sol_delegation_snapshot: true,
+            sol_delegation: None,
+            defer_sol_delegation_snapshot: false,
             folder_id: None,
             system: false,
             origin: SessionOrigin::Web,
@@ -806,8 +805,6 @@ async fn prepare_target(
             .and_then(|value| value.as_u64())
             == Some(context.revision);
         apply_overrides(state, target_id, &target.config, staged_owner_consent)?;
-        super::sol_delegation::snapshot_on_create(state, target_id, sol_delegation, &auth.caller)
-            .await;
         state
             .hub
             .place_continuation(id, target_id, target.inherit_settings, &actor)?;

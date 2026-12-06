@@ -118,6 +118,7 @@
     "capability_exposure::session": "tools.capabilities",
     "config_revert::get": "sessions.config_revert",
     "config_revert::restore": "sessions.config_revert_restore",
+    "cowboy_skills::http_read": "skills.list",
     "draft_documents::history": "documents.history",
     "draft_documents::history_index": "documents.history",
     "draft_documents::history_snapshot": "documents.history_snapshot",

@@ -35,3 +35,8 @@ test("non-leading slashes and an existing guard are unchanged", () => {
   const guarded = `${LITERAL_SLASH_GUARD}/dir`;
   assertEquals(prepareUserPrompt(guarded, null), guarded);
 });
+
+test("registered Cowboy commands bypass the literal guard without selection", () => {
+  assertEquals(prepareUserPrompt("/cowboy:review now", null), "/cowboy:review now");
+  assertEquals(prepareUserPrompt("/cowboy:unknown", null), `${LITERAL_SLASH_GUARD}/cowboy:unknown`);
+});

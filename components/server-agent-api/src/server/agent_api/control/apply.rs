@@ -190,6 +190,27 @@ mod tests {
     use super::*;
     use web::capability_exposure::test_support::{Fixture, OWNER_ID};
 
+    async fn settled_operation(
+        store: &crate::store::Store,
+        parent: &SessionMeta,
+        operation: &str,
+    ) -> Value {
+        tokio::time::timeout(Duration::from_secs(15), async {
+            loop {
+                if let Some(Some(value)) = store
+                    .agent_operation_receipt(OWNER_ID, &parent.id, operation)
+                    .await
+                    .unwrap()
+                {
+                    break value;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap()
+    }
+
     #[tokio::test]
     async fn sol_gate_replayed_operations_return_the_durable_refusal_and_free_failed_slots() {
         let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
@@ -203,9 +224,16 @@ mod tests {
             .hub
             .set_config_preference(&parent.id, "model".into(), json!("opus"))
             .unwrap();
-        web::sol_delegation::set(state, &parent.id, 0, true)
+        let marker_key = cowboy::sol_delegation_delivery::setting_key(&parent.id);
+        let marker = json!({"schema":1,"revision":1,"enabled":true});
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .put_setting(&marker_key, &marker)
             .await
             .unwrap();
+        state.hub.load_settings(vec![(marker_key, marker)]);
         let worker = serde_json::from_value(json!({
             "session_id":parent.id, "worker_epoch":"worker-one", "generation":"worker-build",
             "state":"running", "config_options":[{"id":"model","currentValue":"opus"}],
@@ -235,27 +263,15 @@ mod tests {
         assert!(control_supported(state, &parent));
         let store = state.store.as_ref().unwrap();
         let request = json!({"name":"sessions.delegate","input":{
-            "preset":"codex/sol-6-2-medium", "task_id":"task", "title":"Build", "brief":"Work."
+            "preset":"codex/sol-6-2-medium", "task_id":"task", "title":"Build", "brief":"Work.",
+            "owner_requested":true
         }});
         // No resolved named account exists. The admitted operation is
         // definitely rejected, not a transport error or unknown effect.
         let reply = apply(state, &parent, request.clone(), "quota", (0, false))
             .await
             .unwrap();
-        let durable = tokio::time::timeout(Duration::from_secs(10), async {
-            loop {
-                if let Some(Some(value)) = store
-                    .agent_operation_receipt(OWNER_ID, &parent.id, "quota")
-                    .await
-                    .unwrap()
-                {
-                    break value;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
+        let durable = settled_operation(store, &parent, "quota").await;
         assert_eq!(durable["status"], "rejected");
         assert_eq!(durable["error"], "codex_quota_unavailable");
         assert!(
@@ -267,17 +283,34 @@ mod tests {
         assert!(reply == durable || reply["status"] == "pending");
         assert_eq!(web::sol_delegation::gate::view(state, &parent)["active"], 0);
 
-        // Turning the preference off changes the live path. It cannot
-        // make an already rejected operation execute on replay.
-        web::sol_delegation::set(state, &parent.id, 1, false)
+        // Non-Sol delegation on an existing legacy planner keeps ordinary
+        // runtime placement, not the Codex policy account error.
+        let mut other = request.clone();
+        other["input"]["preset"] = json!("claude-code/sonnet");
+        apply(state, &parent, other, "non-sol", (0, false))
             .await
             .unwrap();
         assert_eq!(
-            apply(state, &parent, request, "quota", (0, false))
+            settled_operation(store, &parent, "non-sol").await["error"],
+            "unknown_workspace"
+        );
+
+        // Clearing the legacy state changes new operations, but cannot make
+        // an already rejected operation execute on replay.
+        state.hub.retire_sol_delegation_context(&parent.id);
+        assert_eq!(
+            apply(state, &parent, request.clone(), "quota", (0, false))
                 .await
                 .unwrap(),
             durable
         );
         assert_eq!(web::sol_delegation::gate::view(state, &parent)["active"], 0);
+        apply(state, &parent, request, "ordinary", (0, false))
+            .await
+            .unwrap();
+        assert_eq!(
+            settled_operation(store, &parent, "ordinary").await["error"],
+            "unknown_workspace"
+        );
     }
 }

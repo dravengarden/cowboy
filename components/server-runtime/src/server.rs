@@ -116,6 +116,7 @@ pub mod peer_notices;
 #[cfg(test)]
 mod persistence_tests;
 pub use cowboy_server_plugins::server::plugin_install;
+pub mod cowboy_skills;
 pub mod preferences;
 pub use cowboy_server_accounts::server::{
     AccountsState, NamedReleaseMove, ProviderAuthExecutor, ProviderAuthStartRequest,

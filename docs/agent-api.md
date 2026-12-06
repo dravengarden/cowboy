@@ -852,20 +852,25 @@ wait for restart. Use `configuration.read("service")` to observe effective
 values. Account preferences, session/Tools settings and folders retain their
 existing DB ownership.
 
-The Service `delegation.codex_min_remaining_percent` and
-`delegation.sol_max_active_per_parent` keys are discoverable, but owner-managed:
+The deprecated Service `delegation.codex_min_remaining_percent` and
+`delegation.sol_max_active_per_parent` keys remain discoverable and accepted
+for pre-upgrade configuration and transition gating, but are owner-managed:
 `configuration.service_set` cannot change or clear them.
 
-`sessions.sol_delegation` reads the caller's own session's stored `enabled`,
-`eligible`, `effective`, `revision` and observed `gate` state, without
-waking the worker. Use
-`control.apply` with `name:"sessions.sol_delegation_set"` and
-`input:{session_id,body:{revision,enabled:false}}` to turn the preference off.
-Only the owner can turn it on, via `PUT /api/sessions/{id}/sol-delegation`.
-Cross-session Agent API writes return `not_owner`, and enabling returns
-`tools_widening_denied`. These definitive refusals and revision conflicts
-are persisted as rejected operation receipts; observe/replay the same
-operation ID after uncertainty.
+`sessions.sol_delegation` returns the calling session's retired read-only
+view, including its legacy revision and gate observations, without waking the
+worker. New `sessions.sol_delegation_set` operations definitively reject with
+`operation_retired`; matching committed operation receipts (including old
+rejections) still replay unchanged. The corresponding HTTP session PUT returns
+410 Gone. No preference write enables or disables automatic delegation.
+
+Core `sessions.delegate` remains available for explicit delegation, with the
+same managed worktree, task attribution, completion watch and parent-side owner
+input projection. The legacy `owner_requested` boolean is accepted but ignored.
+Only Codex delegation from a session with a surviving legacy opt-in or
+delivery record retains the transition gate (quota, pause, active slots).
+Native forks inherit this state; confirmed Clear and context rollover retire
+it. Neither a model switch nor an unconfirmed legacy off claim retires it.
 
 Usage reads consume cached observations. `usage.refresh` enters the existing
 UsageService request path, with its persisted per-account cooldown and in-flight
@@ -1955,16 +1960,101 @@ WebSocket invalidations contain only scope/revision and reach only that user. UI
 writes bind the dataset observed by the editor; switching accounts cannot
 redirect an old proposal into the new account.
 
-The `delegation` preference scope contains
-`{prefer_sol_for_new_sessions: boolean}`, default false. It is the owner's
-default for new eligible Opus, Fable, Neon and Astra planning sessions.
-`preferences.get("delegation")` observes it; the Agent API always refuses
-`preferences.update` on that scope with `owner_only_preference`.
-A person creating a session can pass `sol_delegation: true` or `false` in the
-creation body to override the owner default. Forks, continuations and
-settings-inheriting copies pass the source's stored value (absent means
-false); a non-inheriting duplicate uses the creation default. Agent-created sessions
-never snapshot this preference.
+#### Cowboy MCP Skills (explicit workflow invocation)
+
+Discover on demand with `cowboy_read({help:"skills"})`. These built-in skills
+are strategy and defaults, never a new permission or an automatic prompt
+injection. The user's explicit instructions override Skill Config defaults
+within the existing Controller admission rules.
+
+| ID | Prompt / slash command | Config group |
+| --- | --- | --- |
+| `review` | `/cowboy:review` | `review` |
+| `prepare-delegation` | `/cowboy:prepare-delegation` | `delegation` |
+| `dispatch-plan` | `/cowboy:dispatch-plan` | `delegation` |
+
+Read API (no side effects):
+
+- `cowboy.skills.list()` returns `{skills,prompts,ttlMs:300000,cacheScope:"private"}`.
+  `get(uri_or_id)` returns `{skill,ttlMs,cacheScope}`. Skill descriptors carry
+  `uri`, `frontmatter:{name,description}`, and `resources:[{uri,digest,size}]`.
+- `read(uri_or_id)` returns `{uri,mimeType,text}`. Immutable
+  `skill://<id>@<sha256-12>/SKILL.md` URIs and the unversioned alias
+  `skill://<id>/SKILL.md` resolve the embedded Markdown; a stale digest or
+  unknown skill is `skill_not_found`. The separate live
+  `cowboy://skills/<id>/config` resource contains the JSON config envelope.
+  Never cache owner configuration under an immutable skill URI.
+- `config(group_or_skill_id)` returns `{group,revision,migrated,routing_source,config}`.
+  `load(id)` returns `{id,slash_command,uri,digest,skill_md,config_group,
+  config_revision,migrated,routing_source,config}` in a single read (at most
+  14,336 encoded bytes). Reuse its config; request `config` separately only if
+  the Markdown was read alone. Owner config is live and reads fail closed on
+  corrupt or unavailable storage (`preferences_unavailable`).
+- `prompt(name,{request?})` returns `{description,messages}`, a user message
+  invoking one `skills.load` with optional explicit instructions.
+
+The owner-scoped `GET /api/cowboy-integration/skills` returns
+`{dataset,revision,migrated:{review,delegation},routing_source:{review},
+skills,configs,defaults,choices}` with `Cache-Control: no-store`. The editor
+directory includes each immutable Markdown body, id, slash command, description,
+config group, URI and digest. `dataset` is the dataset ID string (or null).
+Choices expose provider and effort vocabularies, purpose-specific families
+(`families.review|analysis|delegation[provider]`), availability-fallback and
+post-delivery review values; wildcard effort is allowed only in auto exclusions.
+
+Only a person may change these settings, through the owner HTTP preferences
+writer, not Agent API. Use `PUT /api/preferences` with
+`{scope:"skills",operation,dataset,expected_revision,changes:{review?,delegation?}}`.
+Each provided group replaces that complete group. The same revision, payload and
+operation must be reused on an uncertain retry. `dataset_changed` requires a new
+owner-scoped read; `revision_conflict` includes the current stored preferences.
+Unknown fields, invalid purpose/family/effort combinations, overlapping
+auto-tier/explicit-only entries, duplicates, bounds violations and an oversized
+encoded load are rejected before a receipt commits. A null delegation group
+removes the override; a null review group writes canonical defaults and activates
+Skills routing. Omitted groups retain their presence and values; null is never
+persisted. Old Controllers can ignore these new rows without changing the legacy
+Tools preferences or weakening hard admission rules.
+
+Until the review group is saved, `routing_source:"legacy_tools"` means the
+session's effective ReviewPreferences still route calls; saving delegation alone
+does not cut over review. `calls.capabilities()` publishes the actual effective
+routing source, skills revision, tier choices and round budgets. With active
+Skills review priorities, automatic fresh requests (no preset) rank runnable
+candidates within the existing Tools chooser's provider/target boundary, account
+quota, model family and runtime compatibility checks. `auto_eligible` identifies
+the Tools-admitted Auto providers by purpose; `auto_routing` lists the ordered
+ready choices for standard fresh worktree calls. Fixed Tools defaults and
+continuations are not rebound; custom analysis pins/options are preserved.
+Routine/design-routine automatic selection never exceeds the routine strength
+ceiling; high risk always requires a reason. The configured high-risk task/child
+limit is 1–3 rounds per owner turn and cannot raise the fixed per-turn/lifetime
+child caps or mandatory clean-stop. Explicit-only entries exclude automatic
+choices, not authorize a restricted explicit model. The caller's own reviewer
+family remains inadmissible even with `avoid_same_family:false`; that
+preference can also avoid same-family automatic analysis. Delegation config is
+workflow guidance, not a new Controller gate. On a policy, capacity, startup
+or unknown stop, do not switch executors automatically; only confirmed quota,
+rate or preset unavailability permits availability fallback within the existing
+Auto boundary.
+
+This Controller/full-root catalog is independent of native Machine MCP skill
+discovery. The Machine-only release uses a closed source selection, so the
+native discovery rollout must explicitly include the same catalog source and
+Markdown resources there (and enable its Machine-only root export); this
+Controller stage does not change the accepted worker source/pin.
+
+The old `delegation` preference scope is read-only and retired.
+`preferences.get("delegation")` and `GET /api/preferences/delegation`
+return `{prefer_sol_for_new_sessions:false,retired:true}` in the existing
+preferences envelope, preserving the stored revision. HTTP GET still includes
+the editor's dataset; new matching-scope PUT operations return HTTP 410
+`operation_retired`. An exact previously committed owner write replays
+its original receipt. Agents still cannot write this scope
+(`owner_only_preference`). Both creation request formats accept and ignore
+`sol_delegation`; neither an old owner default nor an explicit true creates
+legacy state in a new context. Only a native fork can inherit surviving
+legacy state. Continuations, linked copies and other new sessions do not.
 
 The authenticated CLI can use `cowboy api` against `GET /api/preferences/about`
 and `PUT /api/preferences`, supplying the returned dataset ID as the body field

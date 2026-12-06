@@ -220,8 +220,8 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `capabilities.code_extras` | `[]` | live |
 | Service | `capabilities.post_edit_observe` | `["*:*"]` | live |
 | Service | `capabilities.post_edit_inject` | `[]` | live |
-| Service | `delegation.codex_min_remaining_percent` | `1` | live |
-| Service | `delegation.sol_max_active_per_parent` | `3` | live |
+| Service | `delegation.codex_min_remaining_percent` | `1` | live (deprecated) |
+| Service | `delegation.sol_max_active_per_parent` | `3` | live (deprecated) |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
 | Service | `widgets.html_apps` | `false` | live |
@@ -299,22 +299,23 @@ is turned off. Before rolling back to a Controller that predates these keys,
 remove any explicit `[capabilities]` settings and validate the configuration
 with the predecessor's `cowboy config check`.
 
-### Sol delegation policy
+### Legacy Sol delegation transition
 
-The Service's `[delegation]` keys are owner-managed live policy:
+The deprecated Service TOML `[delegation]` keys remain accepted:
 `codex_min_remaining_percent` is an integer from 0 to 100 (default 1);
 `sol_max_active_per_parent` is an integer from 1 to 16 (default 3).
-Agents can discover the keys through `configuration.schema("service")` but
-cannot edit or reset either using `configuration.service_set`. Change the
-Service TOML through the normal host configuration workflow.
+They affect only existing native contexts with surviving legacy Sol guidance
+or opt-in state, not new sessions or ordinary delegation. They remain live
+and owner-managed during the transition; agents cannot edit or reset them
+through `configuration.service_set`.
 
-The owner's `delegation` preference scope is separate, user-owned database
-state, initially `{prefer_sol_for_new_sessions: false}`. It is snapshotted for
-new eligible owner-created sessions only; it does not change existing
-sessions or enable agent-created executors. Per-session preference read/write
-is revision-checked through `GET|PUT /api/sessions/{id}/sol-delegation`.
-Agents can only turn off their own session's preference. The policy does not
-alter native configuration or restart a session.
+The old owner `delegation` preference is no longer snapshotted, and new
+preference writes and session toggles are retired. The legacy read envelopes,
+stored revisions and committed operation receipts remain compatible with
+older clients. Clear and context rollover retire the admission marker and
+legacy delivery state; native forks alone inherit surviving context state.
+No new Sol reminders are appended to prompts, even when retrying a claim
+recorded by an older Controller.
 
 ## Project picker visibility
 

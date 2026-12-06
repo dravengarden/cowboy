@@ -166,10 +166,9 @@ pub struct CreateRequest {
     folder_id: Option<String>,
     #[serde(default)]
     preset: Option<String>,
-    #[serde(default)]
-    sol_delegation: Option<bool>,
-    #[serde(skip)]
-    pub defer_sol_delegation_snapshot: bool,
+    // Compatibility with Web/CLI releases that still send the toggle.
+    #[serde(default, rename = "sol_delegation")]
+    _sol_delegation: Option<bool>,
     #[serde(default)]
     origin: crate::core::SessionOrigin,
     #[serde(default)]
@@ -281,8 +280,8 @@ async fn create_colocated(
         cwd: cwd.clone(),
         folder_id: request.folder_id,
         preset: request.preset,
-        sol_delegation: request.sol_delegation,
-        defer_sol_delegation_snapshot: request.defer_sol_delegation_snapshot,
+        sol_delegation: None,
+        defer_sol_delegation_snapshot: false,
         system: false,
         origin: request.origin,
         initial_prompt: request.initial_prompt,
@@ -464,7 +463,7 @@ async fn create_checked(
         request.initial_prompt.as_deref(),
     )
     .await?;
-    use super::super::session_api::{InheritancePreparation, apply_initial_creation_settings};
+    use super::super::session_api::{InheritancePreparation, apply_creation_settings};
     let preparing = InheritancePreparation::hold_required(
         &state.execution_preparations,
         &session_id,
@@ -472,17 +471,13 @@ async fn create_checked(
     )?;
     provider_accounts::registration::register(&state.accounts, registration, scheduling_generation)
         .await?;
-    apply_initial_creation_settings(
+    apply_creation_settings(
         state,
-        authenticated,
+        &authenticated.principal,
         &session_id,
         request.folder_id.as_deref(),
         configuration,
         inheritance,
-        (
-            request.sol_delegation,
-            request.defer_sol_delegation_snapshot,
-        ),
     )
     .await?;
     crate::server::session_maintenance::queue_initial_prompt(
@@ -1179,6 +1174,22 @@ pub(crate) async fn close_and_delete_confirmed(state: &Arc<AppState>, session_id
 #[cfg(test)]
 mod preparation_tests {
     use super::*;
+
+    #[test]
+    fn sol_delegation_create_request_accepts_the_retired_flag() {
+        for value in [serde_json::Value::Null, json!(true), json!(false)] {
+            let request: CreateRequest = serde_json::from_value(json!({
+                "provider":"claude-code","machine_id":"target","runtime_machine_id":"runtime",
+                "cwd":"cowboy","sol_delegation":value,
+            }))
+            .unwrap();
+            assert_eq!(request._sol_delegation, value.as_bool());
+            assert_eq!(request.provider, "claude-code");
+        }
+        assert!(serde_json::from_value::<CreateRequest>(json!({"sol_delegation":"yes"})).is_err());
+        let request: CreateRequest = serde_json::from_value(json!({})).unwrap();
+        assert!(request._sol_delegation.is_none());
+    }
 
     #[test]
     fn preparation_preserves_the_binding_and_distinguishes_machine_refusals() {

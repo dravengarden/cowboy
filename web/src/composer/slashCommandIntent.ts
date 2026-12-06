@@ -1,3 +1,4 @@
+import { cowboySkillCommand } from "../integration/cowboySkillExpansion";
 // ACP exposes slash commands as text, so transport must preserve the difference
 // between an explicitly selected completion and an ordinary leading path. A
 // WORD JOINER is invisible and non-whitespace: agents read the literal text, but
@@ -18,6 +19,7 @@ export function prepareUserPrompt(
   text: string,
   selectedCommand: string | null,
 ): string {
+  if (cowboySkillCommand(text)) return text;
   if (matchesSelectedSlashCommand(text, selectedCommand)) return text;
   const match = /^(\s*)\//u.exec(text);
   if (!match) return text;

@@ -253,7 +253,7 @@ pub fn effort(preset: &Value) -> &str {
 
 /// Model family vocabulary for `analysis` / `context_ask` routing. Kept apart
 /// from `selection::family` so non-reviewer models never enter reviewer pools.
-fn analysis_family(model: &str) -> Option<&'static str> {
+pub(super) fn analysis_family(model: &str) -> Option<&'static str> {
     if let Some(reviewer) = super::family(model) {
         return Some(reviewer);
     }
@@ -304,6 +304,31 @@ pub enum Level {
     Economy,
 }
 
+/// Coverage is by model identity over the whole runnable generation, so
+/// excluding the caller's model, a family or an effort never turns a known
+/// generation into an unknown one.
+fn generation_covered(tiers: &Tiers, high: &Tier, routine: &Tier, coverage: &[Value]) -> bool {
+    let rows = || {
+        [high, routine]
+            .into_iter()
+            .chain(tiers.economy.as_ref())
+            .flat_map(|tier| {
+                tier.auto
+                    .iter()
+                    .chain(&tier.allow)
+                    .chain(tier.quota_ample.iter().flat_map(|qa| qa.auto.iter()))
+            })
+    };
+    !rows().any(|row| row.model.is_some())
+        || rows().any(|row| {
+            row.model.as_deref().is_some_and(|expected| {
+                coverage
+                    .iter()
+                    .any(|preset| model(preset) == Some(expected))
+            })
+        })
+}
+
 /// The automatic preset first, then every other preset the tier admits, in
 /// `pool` (strongest-first) order. `None` when the table has no review rows
 /// for this Provider or generation; the caller then keeps the legacy order.
@@ -344,30 +369,7 @@ pub fn order(
                     .any(|row| row.matches(preset))
         })
     };
-    let rows = || {
-        [high, routine]
-            .into_iter()
-            .chain(tiers.economy.as_ref())
-            .flat_map(|tier| {
-                tier.auto
-                    .iter()
-                    .chain(&tier.allow)
-                    .chain(tier.quota_ample.iter().flat_map(|qa| qa.auto.iter()))
-            })
-    };
-    // Rows naming an exact model bind the table to known generations; an
-    // unknown generation keeps the legacy order.
-    // Coverage is by model identity over the whole runnable generation, so
-    // excluding the caller's model, a family or an effort never turns a known
-    // generation into an unknown one.
-    let known = !rows().any(|row| row.model.is_some())
-        || rows().any(|row| {
-            row.model.as_deref().is_some_and(|expected| {
-                coverage
-                    .iter()
-                    .any(|preset| model(preset) == Some(expected))
-            })
-        });
+    let known = generation_covered(tiers, high, routine, coverage);
     if !known {
         return None;
     }
@@ -458,4 +460,71 @@ pub fn cost(table: &Table, preset: &Value) -> Value {
         .and_then(|model| table.costs.get(&format!("{model}:{}", effort(preset))))
         .cloned()
         .unwrap_or_else(|| json!("unknown"))
+}
+
+/// Skill preferences are priorities, not strength grants. The routine bound
+/// is separate from choosing a configured row (including a design row). Older
+/// generations without an exact model row retain the known family/effort
+/// ceiling, rather than allowing an unbounded legacy fallback.
+pub(super) fn within_routine_ceiling(
+    table: &Table,
+    provider: &str,
+    preset: &Value,
+    coverage: &[Value],
+) -> bool {
+    let Some(tiers) = table.providers.get(provider) else {
+        return false;
+    };
+    let (Some(high), Some(routine)) = (tiers.high.as_ref(), tiers.routine.as_ref()) else {
+        return false;
+    };
+    let Some(resolved) = model(preset) else {
+        return false;
+    };
+    let known = generation_covered(tiers, high, routine, coverage);
+    routine
+        .allow
+        .iter()
+        .chain(&routine.auto)
+        .chain(tiers.economy.iter().flat_map(|tier| tier.auto.iter()))
+        .any(|row| {
+            if known {
+                row.matches(preset)
+            } else {
+                // Unknown generation retains the established family/effort
+                // bound, rather than widening to legacy strongest-first.
+                super::family(resolved) == Some(row.family.as_str())
+                    && (row.efforts.is_empty() || row.efforts.iter().any(|e| e == effort(preset)))
+            }
+        })
+}
+
+/// Tightest observed remaining quota for the actual target account. No
+/// substitution is justified by stale, malformed, or already reset windows.
+pub(super) fn fresh_remaining_percent(quota: Option<(&Value, i64)>) -> Option<f64> {
+    let (quota, now_ms) = quota?;
+    if quota["status"] != "available" || quota["stale"] != false {
+        return None;
+    }
+    let limits = quota.get("limits")?.as_object()?;
+    let limits_value = &quota["limits"];
+    let mut windows = collect_quota_windows(limits_value);
+    if windows.is_empty()
+        && let Some(legacy) = limits.get("rateLimits")
+    {
+        windows = collect_quota_windows(legacy);
+    }
+    windows
+        .into_iter()
+        .filter_map(|window| {
+            if let Some(reset) = window.get("resetsAt").and_then(Value::as_f64) {
+                let reset_ms = if reset > 1e12 { reset } else { reset * 1000.0 };
+                if reset_ms <= now_ms as f64 {
+                    return None;
+                }
+            }
+            let used = window.get("usedPercent")?.as_f64()?;
+            (0.0..=100.0).contains(&used).then_some(100.0 - used)
+        })
+        .reduce(f64::min)
 }

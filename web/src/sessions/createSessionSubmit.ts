@@ -24,8 +24,6 @@ export interface CreateSessionRequestPayload {
   folder_id: string;
   preset: string | undefined;
   initial_prompt: string | undefined;
-  /** Tri-state Sol delegation choice: absent applies the owner default. */
-  sol_delegation?: boolean;
 }
 
 export interface CreateSessionResponse {
