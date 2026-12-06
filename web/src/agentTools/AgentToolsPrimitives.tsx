@@ -1,7 +1,7 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import Check from "@mui/icons-material/Check";
 import ExpandMore from "@mui/icons-material/ExpandMore";
 import {
-  alpha,
   Box,
   ButtonBase,
   Chip,
@@ -183,10 +183,10 @@ export function PresetChoice({
         borderRadius: 1,
         border: 1,
         borderColor: selected ? "primary.main" : "divider",
-        bgcolor: (theme) =>
+        bgcolor: (_theme) =>
           selected
-            ? alpha(theme.palette.primary.main, 0.13)
-            : alpha(theme.palette.background.default, 0.34),
+            ? cssTint(tokenVar("accent.solid"), 0.13)
+            : cssTint(tokenVar("surface.canvas"), 0.34),
         textAlign: "left",
         justifyContent: "flex-start",
         touchAction: "manipulation",
@@ -346,7 +346,7 @@ export function CallTargetCard({
         border: 1,
         borderColor: allowed && !disabled ? "primary.main" : "divider",
         borderRadius: 1.5,
-        bgcolor: (theme) => alpha(theme.palette.background.default, 0.34),
+        bgcolor: cssTint(tokenVar("surface.canvas"), 0.34),
         overflow: "hidden",
       }}
     >

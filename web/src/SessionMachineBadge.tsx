@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import Chip from "@mui/material/Chip";
 import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
-import { alpha } from "@mui/material/styles";
+
 import type { SessionMeta } from "./protocol";
 import { sessionMachinePresentation } from "./sessionExecution";
 import { useReliableTouchTap } from "./useReliableTouchTap";
@@ -48,8 +49,8 @@ export function SessionMachineBadge({ session, onInfo, compact = false }: {
           // quiet filled material as Calls placement badges.
           border: "1px solid transparent",
           color: machine.unavailable ? "warning.main" : "text.secondary",
-          bgcolor: (theme) => alpha(
-            machine.unavailable ? theme.palette.warning.main : theme.palette.text.secondary,
+          bgcolor: (theme) => cssTint(
+            machine.unavailable ? tokenVar("status.warning.solid") : tokenVar("text.secondary"),
             theme.palette.mode === "dark" ? 0.22 : 0.14,
           ),
           "& .MuiChip-icon": {

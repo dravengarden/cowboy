@@ -6,6 +6,7 @@
 // INSIDE so the home indicator sits in the card instead of floating it.
 // Content-hugging. Drag is 1:1; release is the iOS cubic.
 
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import {
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
@@ -15,7 +16,7 @@ import {
   useState,
 } from "react";
 import { Box, Paper, Typography, useTheme } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { decisionShelfSurface } from "./decisionShelf";
 import { ScrollEdges, markDetentSheetOpen } from "@cowboy/app-shell";
 import { FLOATING_CONTROLS_BOTTOM, haptic as fireHaptic, MobileSheetDismiss, readerBottomEdge } from "@cowboy/app-shell";
@@ -111,7 +112,7 @@ export interface ObsidianSheetProps {
 }
 
 function ObsidianGrabberPill({ hasTitle }: { readonly hasTitle: boolean }): ReactNode {
-  return <Box sx={{ pt: 1, pb: hasTitle ? 0.25 : 0.75, display: "flex", justifyContent: "center" }}><Box aria-hidden data-sheet-grabber-pill="true" sx={(t) => ({ width: 36, height: 4, borderRadius: 999, bgcolor: alpha(t.palette.text.primary, t.palette.mode === "dark" ? 0.24 : 0.18) })} /></Box>;
+  return <Box sx={{ pt: 1, pb: hasTitle ? 0.25 : 0.75, display: "flex", justifyContent: "center" }}><Box aria-hidden data-sheet-grabber-pill="true" sx={(t) => ({ width: 36, height: 4, borderRadius: 999, bgcolor: cssTint(tokenVar("text.primary"), t.palette.mode === "dark" ? 0.24 : 0.18) })} /></Box>;
 }
 
 export function ObsidianSheet({
@@ -403,7 +404,7 @@ export function ObsidianSheet({
           backgroundImage: "none",
           boxShadow: (t) =>
             `0 8px 28px ${
-              alpha(t.palette.common.black, t.palette.mode === "dark" ? 0.38 : 0.12)
+              cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.38 : 0.12)
             }`,
           outline: "none",
           transformOrigin: "center bottom",

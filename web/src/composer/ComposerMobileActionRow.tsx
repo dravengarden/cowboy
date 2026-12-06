@@ -203,19 +203,19 @@ function buildMobileActionTrackSx(
       scrollbarWidth: "none",
       WebkitMaskImage:
         mobileActionEdges.left && mobileActionEdges.right
-          ? "linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)"
+          ? "linear-gradient(to right, transparent 0, var(--cb-text-primary) 16px, var(--cb-text-primary) calc(100% - 16px), transparent 100%)"
           : mobileActionEdges.left
-            ? "linear-gradient(to right, transparent 0, black 16px)"
+            ? "linear-gradient(to right, transparent 0, var(--cb-text-primary) 16px)"
             : mobileActionEdges.right
-              ? "linear-gradient(to right, black calc(100% - 16px), transparent 100%)"
+              ? "linear-gradient(to right, var(--cb-text-primary) calc(100% - 16px), transparent 100%)"
               : "none",
       maskImage:
         mobileActionEdges.left && mobileActionEdges.right
-          ? "linear-gradient(to right, transparent 0, black 16px, black calc(100% - 16px), transparent 100%)"
+          ? "linear-gradient(to right, transparent 0, var(--cb-text-primary) 16px, var(--cb-text-primary) calc(100% - 16px), transparent 100%)"
           : mobileActionEdges.left
-            ? "linear-gradient(to right, transparent 0, black 16px)"
+            ? "linear-gradient(to right, transparent 0, var(--cb-text-primary) 16px)"
             : mobileActionEdges.right
-              ? "linear-gradient(to right, black calc(100% - 16px), transparent 100%)"
+              ? "linear-gradient(to right, var(--cb-text-primary) calc(100% - 16px), transparent 100%)"
               : "none",
       "&::-webkit-scrollbar": { display: "none" },
       "@media (min-width: 700px)": {

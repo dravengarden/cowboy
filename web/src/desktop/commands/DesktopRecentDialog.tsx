@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useEffect, useMemo, useRef, useState } from "react";
-import { alpha, Box, ButtonBase, InputBase, Stack, Typography } from "@mui/material";
+import { Box, ButtonBase, InputBase, Stack, Typography } from "@mui/material";
 import {
   ChatBubbleOutline,
   DescriptionOutlined,
@@ -163,9 +164,9 @@ function RecentFilterBar({
           alignItems: "center",
           gap: 1,
           border: 1,
-          borderColor: (theme) => alpha(theme.palette.primary.main, 0.3),
+          borderColor: cssTint(tokenVar("accent.solid"), 0.3),
           borderRadius: `${DESKTOP_INSET_RADIUS}px`,
-          bgcolor: (theme) => alpha(theme.palette.background.paper, 0.52),
+          bgcolor: cssTint(tokenVar("surface.panel"), 0.52),
           "&:focus-within": {
             borderColor: "primary.main",
             bgcolor: "background.paper",
@@ -249,10 +250,10 @@ function RecentRow({
         py: 0.9,
         borderRadius: `${DESKTOP_INSET_RADIUS}px`,
         textAlign: "left",
-        bgcolor: (theme) =>
-          active ? alpha(theme.palette.primary.main, 0.1) : "transparent",
-        outline: (theme) =>
-          active ? `1px solid ${alpha(theme.palette.primary.main, 0.35)}` : "none",
+        bgcolor: (_theme) =>
+          active ? cssTint(tokenVar("accent.solid"), 0.1) : "transparent",
+        outline: (_theme) =>
+          active ? `1px solid ${cssTint(tokenVar("accent.solid"), 0.35)}` : "none",
       }}
     >
       {index < 9

@@ -91,9 +91,9 @@ export function AttachmentPreviews({
               right: 3,
               width: 20,
               height: 20,
-              color: "#fff",
-              bgcolor: "rgba(0,0,0,0.55)",
-              "&:hover": { bgcolor: "rgba(0,0,0,0.72)" },
+              color: "var(--cb-status-neutral-onSolid)",
+              bgcolor: "var(--cb-status-neutral-solid)",
+              "&:hover": { bgcolor: "var(--cb-accent-solid)", color: "var(--cb-accent-onSolid)" },
             }}
           >
             <Close sx={{ fontSize: glyphSize(13) }} />

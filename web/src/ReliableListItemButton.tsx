@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { type ComponentPropsWithoutRef, forwardRef } from "react";
-import { alpha, ListItemButton } from "@mui/material";
+import { ListItemButton } from "@mui/material";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 
 export const ReliableListItemButton = forwardRef<
@@ -66,8 +67,8 @@ export const ReliableListItemButton = forwardRef<
           "&[data-touch-activated='true'].Mui-selected:hover, &[data-touch-activated='true'].Mui-selected.Mui-focusVisible":
             {
               bgcolor: (theme) =>
-                alpha(
-                  theme.palette.primary.main,
+                cssTint(
+                  tokenVar("accent.solid"),
                   theme.palette.action.selectedOpacity,
                 ),
             },

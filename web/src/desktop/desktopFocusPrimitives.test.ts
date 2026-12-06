@@ -25,14 +25,10 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   const light = createTheme({ palette: { mode: "light", primary: { main: "#6d4aff" } } });
   const dark = createTheme({ palette: { mode: "dark", primary: { main: "#b99af3" } } });
 
-  expect(desktopFocusEdgeColor(light)).toContain("color-mix(in srgb");
-  expect(desktopFocusEdgeColor(light)).toContain("38%");
-  expect(desktopFocusEdgeColor(dark)).toContain("color-mix(in srgb");
-  expect(desktopFocusEdgeColor(dark)).toContain("44%");
-  expect(desktopItemFocusEdgeColor(light)).toContain("color-mix(in srgb");
-  expect(desktopItemFocusEdgeColor(light)).toContain("50%");
-  expect(desktopItemFocusEdgeColor(dark)).toContain("color-mix(in srgb");
-  expect(desktopItemFocusEdgeColor(dark)).toContain("56%");
+  expect(desktopFocusEdgeColor(light)).toBe("var(--cb-border-focus)");
+  expect(desktopFocusEdgeColor(dark)).toBe("var(--cb-border-focus)");
+  expect(desktopItemFocusEdgeColor(light)).toBe("var(--cb-border-focusItem)");
+  expect(desktopItemFocusEdgeColor(dark)).toBe("var(--cb-border-focusItem)");
   expect(desktopItemFocusBoxShadow(light)).toBe(
     `inset 0 0 0 1px ${desktopItemFocusEdgeColor(light)}`,
   );
@@ -41,8 +37,8 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   );
   expect(desktopRegionFocusBoxShadow(light)).toContain("inset 0 0 6px 0");
   expect(desktopRegionFocusBoxShadow(dark)).toContain("inset 0 0 6px 0");
-  expect(desktopFocusHaloColor(light)).toContain("rgba");
-  expect(desktopAuxRegionFocusBg(dark)).toContain("rgba");
+  expect(desktopFocusHaloColor(light)).toBe("var(--cb-accent-focusHalo)");
+  expect(desktopAuxRegionFocusBg(dark)).toBe("var(--cb-accent-focusFill)");
   expect(desktopControlFocusRing(light)).toContain("0 0 0 2px");
 
   const root = desktopFocusRootSx();

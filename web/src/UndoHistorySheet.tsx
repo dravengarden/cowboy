@@ -94,7 +94,7 @@ function StateBadge(
         color: state === "available" ? "primary.main" : "text.secondary",
         bgcolor: (theme) =>
           state === "available"
-            ? `${theme.palette.primary.main}1f`
+            ? "var(--cb-element-selected)"
             : theme.palette.action.hover,
       }}
     >

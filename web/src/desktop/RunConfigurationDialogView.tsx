@@ -1,7 +1,8 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Tune } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { type ReactNode, type RefObject, useState } from "react";
 import { Kbd } from "../Kbd";
 import { ENTER_LABEL, MOD_LABEL } from "../platform";
@@ -86,12 +87,12 @@ function RunConfigPane({
         border: 1,
         borderColor: "divider",
         borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
-        bgcolor: (theme) => alpha(theme.palette.background.default, 0.32),
+        bgcolor: cssTint(tokenVar("surface.canvas"), 0.32),
         outline: "none",
         transition: "border-color 120ms, box-shadow 120ms",
         "&:focus-within": {
-          borderColor: (theme) => alpha(theme.palette.primary.main, 0.7),
-          boxShadow: (theme) => `0 0 0 1px ${alpha(theme.palette.primary.main, 0.28)}`,
+          borderColor: cssTint(tokenVar("accent.solid"), 0.7),
+          boxShadow: `0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.28)}`,
         },
         "&:focus-within [data-config-pane-title]": { color: "primary.main" },
         // The field under the cursor: its whole row, not only the control.
@@ -103,11 +104,11 @@ function RunConfigPane({
         },
         "& [data-config-row]": { py: 0.5 },
         "& [data-config-row][data-config-changed]": {
-          bgcolor: (theme) => alpha(theme.palette.warning.main, 0.07),
+          bgcolor: cssTint(tokenVar("status.warning.solid"), 0.07),
         },
         "& [data-settings-row]": { py: 0.25, minHeight: 36 },
         "& [data-config-row]:has(:focus-visible), & [data-settings-row]:has(:focus-visible)": {
-          bgcolor: (theme) => alpha(theme.palette.primary.main, 0.08),
+          bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
           boxShadow: desktopItemFocusBoxShadow,
         },
       }}
@@ -187,7 +188,7 @@ function RunConfigApplyBar({
         py: 1,
         borderTop: 1,
         borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.warning.main, 0.08),
+        bgcolor: cssTint(tokenVar("status.warning.solid"), 0.08),
       }}
     >
       <Typography

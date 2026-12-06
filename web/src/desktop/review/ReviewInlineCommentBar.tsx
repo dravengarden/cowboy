@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { Close, DeleteOutline, EditOutlined, RateReviewOutlined, SendOutlined, UndoOutlined } from "@mui/icons-material";
-import { alpha, Box, Button, Chip, IconButton, InputBase, Popover, Stack, Typography } from "@mui/material";
+import { Box, Button, Chip, IconButton, InputBase, Popover, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { ENTER_LABEL, hasSendMod, MOD_LABEL } from "../../platform";
 import type { CodeDiffScope } from "../../review/codeApi";
@@ -121,7 +122,7 @@ export function ReviewInlineCommentBar({
       sx={(theme) => ({
         borderTop: 1,
         borderColor: "divider",
-        bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.08 : 0.04),
+        bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.08 : 0.04),
         px: 1.5,
         py: 1,
         flexShrink: 0,
@@ -223,10 +224,10 @@ function ReviewNotePopoverRow({
   return (
     <Box
       data-review-tray-note={item.id}
-      sx={(theme) => ({
+      sx={(_theme) => ({
         p: 0.75,
         borderRadius: "6px",
-        bgcolor: alpha(theme.palette.action.hover, 0.7),
+        bgcolor: cssTint(tokenVar("text.primary"), 0.7),
         display: "flex",
         alignItems: "flex-start",
         gap: 0.5,

@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Add } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Button,
   ButtonBase,
@@ -85,7 +85,7 @@ function SessionMovePickBanner({
         borderRadius: 1.25,
         border: 1.5,
         borderColor: "primary.main",
-        bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
+        bgcolor: cssTint(tokenVar("accent.solid"), 0.1),
       }}
     >
       <Typography variant="body2" noWrap sx={{ fontWeight: 700 }}>
@@ -141,7 +141,7 @@ function SessionListReorderBanner(): React.JSX.Element {
         borderColor: "primary.main",
         borderRadius: 1.25,
         color: "primary.main",
-        bgcolor: (theme) => alpha(theme.palette.primary.main, 0.055),
+        bgcolor: cssTint(tokenVar("accent.solid"), 0.055),
       }}
     >
       <Typography variant="caption" sx={{ fontWeight: 750, letterSpacing: "0.045em" }}>

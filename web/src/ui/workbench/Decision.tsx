@@ -84,7 +84,7 @@ export function Decision({
           px: uiSize(12),
           py: isTouch ? uiSize(10) : uiSize(8),
           borderRadius: `${String(UI_RADIUS.panel)}px`,
-          bgcolor: `color-mix(in srgb, ${warn.solid} ${tokens.mode === "dark" ? "5%" : "4%"}, ${tokens.surface.elevated})`,
+          bgcolor: `color-mix(in oklch, ${warn.solid} ${tokens.mode === "dark" ? "5%" : "4%"}, ${tokens.surface.elevated})`,
           border: `1px solid ${warn.border}`,
           boxShadow: tokens.shadow.panel,
         },

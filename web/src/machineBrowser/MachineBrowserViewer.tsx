@@ -100,7 +100,7 @@ export default function MachineBrowserViewer(props: MachineBrowserViewerProps): 
         minHeight: 0,
         position: "relative",
         overflow: "hidden",
-        bgcolor: "#141414",
+        bgcolor: "var(--cb-surface-inset)",
         touchAction: "none",
       }}
     >
@@ -116,7 +116,7 @@ export default function MachineBrowserViewer(props: MachineBrowserViewerProps): 
             inset: 0,
             display: "grid",
             placeItems: "center",
-            color: "#e0e0e0",
+            color: "var(--cb-text-secondary)",
             pointerEvents: "none",
             px: 2,
             textAlign: "center",

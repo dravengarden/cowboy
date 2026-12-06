@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Close, PushPin } from "@mui/icons-material";
 import {
   Box,
@@ -7,7 +8,7 @@ import {
   Menu,
   MenuItem,
 } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import { type ReactNode, useRef } from "react";
 import { HintTooltip } from "../HintTooltip";
 import { ShortcutKeycap } from "../ShortcutKeycap";
@@ -70,8 +71,8 @@ export function TabStripActionsButton({
           px: "0.625rem",
           bgcolor: (t: Theme) =>
             t.palette.mode === "dark"
-              ? alpha(t.palette.background.default, 0.92)
-              : alpha(t.palette.background.paper, 0.92),
+              ? cssTint(tokenVar("surface.canvas"), 0.92)
+              : cssTint(tokenVar("surface.panel"), 0.92),
           borderLeft: overflowRight ? 1 : 0,
           borderColor: "divider",
           "&:hover": { bgcolor: "action.hover" },
@@ -245,7 +246,7 @@ function DesktopTabPill({
           borderColor: selected
             ? (t: Theme) =>
                 t.palette.mode === "dark"
-                  ? alpha(t.palette.primary.main, 0.28)
+                  ? cssTint(tokenVar("accent.solid"), 0.28)
                   : t.palette.divider
             : "transparent",
           cursor: "pointer",
@@ -257,11 +258,11 @@ function DesktopTabPill({
           ...(selected && {
             bgcolor: (t: Theme) =>
               t.palette.mode === "dark"
-                ? alpha(t.palette.primary.main, 0.16)
+                ? cssTint(tokenVar("accent.solid"), 0.16)
                 : t.palette.background.default,
             fontWeight: 600,
             boxShadow: (t: Theme) =>
-              t.palette.mode === "dark" ? "none" : "0 1px 2px rgba(15, 23, 42, 0.06)",
+              t.palette.mode === "dark" ? "none" : "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 6%, transparent)",
           }),
           "&:hover [data-desktop-tab-close], &[aria-selected='true'] [data-desktop-tab-close]": {
             opacity: 1,

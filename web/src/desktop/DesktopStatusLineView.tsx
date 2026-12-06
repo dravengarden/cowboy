@@ -1,4 +1,5 @@
-import { alpha, Box, ButtonBase, Divider, Stack, Tooltip } from "@mui/material";
+import { cssTint, tokenVar } from "../ui/themes/variables";
+import { Box, ButtonBase, Divider, Stack, Tooltip } from "@mui/material";
 import type { Status } from "../protocol";
 import { desktopSize } from "../surface/desktopSize";
 import { DesktopKeycap, DesktopShortcut } from "./commands/DesktopKeycap";
@@ -253,7 +254,7 @@ export function DesktopStatusLineView({
         alignItems: "center",
         borderTop: 1,
         borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.background.paper, 0.56),
+        bgcolor: cssTint(tokenVar("surface.panel"), 0.56),
         color: "text.secondary",
         userSelect: "none",
         overflow: "hidden",
@@ -309,8 +310,7 @@ export function DesktopStatusLineView({
                     height: 6,
                     borderRadius: "50%",
                     bgcolor: "error.main",
-                    boxShadow: (theme) =>
-                      `0 0 0 3px ${alpha(theme.palette.error.main, 0.12)}`,
+                    boxShadow: `0 0 0 3px ${cssTint(tokenVar("status.error.solid"), 0.12)}`,
                   }}
                 />
                 <Box component="span">REC @{macro.register}</Box>

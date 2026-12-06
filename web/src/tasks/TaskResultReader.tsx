@@ -1,8 +1,9 @@
 // Result-first task reader shared by Desktop Work Pane Tasks and Mobile Reader.
 
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { alpha, Box, Button, Chip, CircularProgress, IconButton, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, Button, Chip, CircularProgress, IconButton, Stack, Tooltip, Typography } from "@mui/material";
 import { FormatQuoteOutlined, InfoOutlined, MyLocation, OpenInNew, StopCircleOutlined, SubjectOutlined, TerminalOutlined } from "@mui/icons-material";
 import { acknowledgeTask, originToolKey, type TaskSummary } from "../backgroundTasks";
 import { setActiveSessionId } from "../controlPlane";
@@ -44,7 +45,7 @@ function CallResultSummaryBody({
   return (
     <Stack spacing={1.25} data-task-result-body={task.key}>
       {call.error && (
-        <Box sx={(theme) => ({ p: 1.25, borderRadius: 1.5, border: 1, borderColor: alpha(theme.palette.error.main, 0.35), bgcolor: alpha(theme.palette.error.main, theme.palette.mode === "dark" ? 0.14 : 0.06) })}>
+        <Box sx={(theme) => ({ p: 1.25, borderRadius: 1.5, border: 1, borderColor: cssTint(tokenVar("status.error.solid"), 0.35), bgcolor: cssTint(tokenVar("status.error.solid"), theme.palette.mode === "dark" ? 0.14 : 0.06) })}>
           <Typography variant="caption" color="error" sx={{ fontWeight: 700, display: "block" }}>
             Failure: {call.error.code.replaceAll("_", " ")}
           </Typography>
@@ -107,7 +108,7 @@ function TaskReaderHeader({
   const verdict = task.call ? callVerdictLabel(task.call) : null;
   const modelMeta = task.call ? callModelLabel(task.call) : task.subagent?.model ?? null;
   return (
-    <Box data-task-reader-header sx={(theme) => ({ px: desktop ? 1.5 : 1.75, py: desktop ? 0.85 : 1, borderBottom: 1, borderColor: "divider", flexShrink: 0, display: "flex", alignItems: "center", gap: 1, minWidth: 0, ...(!desktop ? { bgcolor: alpha(theme.palette.background.paper, theme.palette.mode === "dark" ? 0.8 : 0.86), backdropFilter: "blur(20px) saturate(180%)", WebkitBackdropFilter: "blur(20px) saturate(180%)", zIndex: 1 } : {}) })}>
+    <Box data-task-reader-header sx={(theme) => ({ px: desktop ? 1.5 : 1.75, py: desktop ? 0.85 : 1, borderBottom: 1, borderColor: "divider", flexShrink: 0, display: "flex", alignItems: "center", gap: 1, minWidth: 0, ...(!desktop ? { bgcolor: cssTint(tokenVar("surface.panel"), theme.palette.mode === "dark" ? 0.8 : 0.86), backdropFilter: "blur(20px) saturate(180%)", WebkitBackdropFilter: "blur(20px) saturate(180%)", zIndex: 1 } : {}) })}>
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
           <Typography variant={desktop ? "subtitle2" : "subtitle1"} noWrap sx={{ fontWeight: 700, minWidth: 0 }}>{task.title}</Typography>
@@ -189,7 +190,7 @@ function TaskReaderSummaryBody({
   return (
     <Stack spacing={1.5} data-task-detail={task.key}>
       {(task.source === "approval" || task.group === "needs_you") && (
-        <Box sx={(theme) => ({ p: 1.5, borderRadius: 2, border: 1, borderColor: alpha(theme.palette.warning.main, 0.45), bgcolor: alpha(theme.palette.warning.main, theme.palette.mode === "dark" ? 0.14 : 0.08) })}>
+        <Box sx={(theme) => ({ p: 1.5, borderRadius: 2, border: 1, borderColor: cssTint(tokenVar("status.warning.solid"), 0.45), bgcolor: cssTint(tokenVar("status.warning.solid"), theme.palette.mode === "dark" ? 0.14 : 0.08) })}>
           <Typography variant="subtitle2" color="warning.main" sx={{ fontWeight: 700 }}>
             {task.source === "approval" ? "Call approval needed" : `${String(task.pendingRequests)} pending request${task.pendingRequests === 1 ? "" : "s"}`}
           </Typography>

@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
-import { alpha, Box } from "@mui/material";
+import { Box } from "@mui/material";
 import { attachmentTrayForSurface } from "../composer/attachmentPresentation";
 import { useComposerFileDrop } from "../composer/composerFileDrop";
 import {
@@ -227,7 +228,7 @@ function DesktopPendingBufferView({
             border: 2,
             borderStyle: "dashed",
             borderColor: "primary.main",
-            bgcolor: (t) => alpha(t.palette.primary.main, 0.08),
+            bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
             color: "primary.main",
             typography: "body2",
             fontWeight: 600,

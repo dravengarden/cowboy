@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import Schedule from "@mui/icons-material/Schedule";
 import Upgrade from "@mui/icons-material/Upgrade";
-import { alpha, Box, Button, Stack, Typography } from "@mui/material";
+import { Box, Button, Stack, Typography } from "@mui/material";
 import { useContext, useEffect, useState } from "react";
 import { desktopSize } from "./surface/desktopSize";
 import { SurfaceContext } from "./surface/SurfaceProfile";
@@ -59,8 +60,8 @@ export function ProviderUpdateCard({
         py: 1.25,
         borderRadius: 2,
         border: 1,
-        borderColor: (theme) => alpha(theme.palette.info.main, 0.35),
-        bgcolor: (theme) => alpha(theme.palette.info.main, 0.08),
+        borderColor: cssTint(tokenVar("status.info.solid"), 0.35),
+        bgcolor: cssTint(tokenVar("status.info.solid"), 0.08),
       }}
     >
       <Stack direction="row" spacing={1.25} alignItems="center">

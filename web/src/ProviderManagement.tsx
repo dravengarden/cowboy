@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import {
   installMachineProviderPlugin,
   logoutProviderServiceAuth,
@@ -14,7 +15,7 @@ import {
   resolveProviderAuthenticationPresentation,
 } from "@cowboy/provider-ui";
 import { Alert, Box, Chip, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { withoutNamedOnly } from "./accountControls.ts";
 import { copyText } from "./clipboard";
@@ -495,11 +496,11 @@ function ProviderManagement({
           letterSpacing: "0.035em",
         },
         "& .MuiButton-outlinedPrimary": {
-          backgroundColor: alpha(theme.palette.primary.main, 0.055),
+          backgroundColor: cssTint(tokenVar("accent.solid"), 0.055),
           boxShadow: theme.shadows[1],
         },
         "& .MuiButton-outlinedError": {
-          backgroundColor: alpha(theme.palette.error.main, 0.045),
+          backgroundColor: cssTint(tokenVar("status.error.solid"), 0.045),
           boxShadow: theme.shadows[1],
         },
       })}

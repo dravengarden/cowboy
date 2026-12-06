@@ -140,8 +140,8 @@ function TabStripTab({
   const relation = word === "fork" || word === "spawned";
   const activeBg =
     tokens.mode === "dark"
-      ? `color-mix(in srgb, ${tokens.accent.main} 12%, ${tokens.surface.elevated})`
-      : `color-mix(in srgb, ${tokens.accent.main} 8%, ${tokens.surface.elevated})`;
+      ? `color-mix(in oklch, ${tokens.accent.main} 12%, ${tokens.surface.elevated})`
+      : `color-mix(in oklch, ${tokens.accent.main} 8%, ${tokens.surface.elevated})`;
   // Only the selected (active) tab displays inline close `×`, saving horizontal
   // space across inactive tabs. Inactive tabs remain closeable via middle-click
   // or the overflow menu.

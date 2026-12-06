@@ -1,4 +1,5 @@
-import { alpha, Box, Tooltip, type TooltipProps } from "@mui/material";
+import { cssTint, rimVar } from "./ui/themes/variables";
+import { Box, Tooltip, type TooltipProps } from "@mui/material";
 import {
   cloneElement,
   type PointerEvent as ReactPointerEvent,
@@ -158,8 +159,8 @@ function TooltipKeycap({ label }: { label: string }): React.JSX.Element {
         px: "0.25rem",
         borderRadius: "0.35rem",
         border: 1,
-        borderColor: (theme) => alpha(theme.palette.common.white, 0.3),
-        bgcolor: (theme) => alpha(theme.palette.common.white, 0.1),
+        borderColor: (theme) => cssTint(rimVar(theme.palette.mode), 0.3),
+        bgcolor: (theme) => cssTint(rimVar(theme.palette.mode), 0.1),
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
         fontSize: "0.625rem",
         fontWeight: 750,

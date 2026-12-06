@@ -1,6 +1,7 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { type ReactNode, useEffect, useReducer, useState } from "react";
-import { alpha, Box, ButtonBase, Stack, Typography } from "@mui/material";
+import { Box, ButtonBase, Stack, Typography } from "@mui/material";
 import { ShortcutKeycap } from "../../ShortcutKeycap";
 import { HintTooltip } from "../../HintTooltip";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
@@ -365,7 +366,7 @@ export function DesktopLeaderMenuView({
         borderRadius: 2,
         border: 1,
         borderColor: "divider",
-        bgcolor: (theme) => alpha(theme.palette.background.paper, 0.96),
+        bgcolor: cssTint(tokenVar("surface.panel"), 0.96),
         backdropFilter: "blur(16px)",
         boxShadow: 8,
         animation: "cowboyLeaderMenuIn 120ms ease-out",

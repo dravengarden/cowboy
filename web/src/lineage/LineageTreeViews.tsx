@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import ChevronRightRounded from "@mui/icons-material/ChevronRightRounded";
 import SwapHorizRounded from "@mui/icons-material/SwapHorizRounded";
 import VisibilityOutlined from "@mui/icons-material/VisibilityOutlined";
@@ -11,7 +12,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import type { LineageBranch, LineageHop } from "../ancestorHistory";
 import { GitForkIcon } from "../GitForkIcon";
 import { providerPresentation } from "../providerPresentation";
@@ -117,7 +118,7 @@ export function EntryBadge({ label, active }: { label: string; active: boolean }
         fontWeight: active ? 600 : 500,
         color: active ? "primary.main" : "text.secondary",
         bgcolor: active
-          ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.22 : 0.12)
+          ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.22 : 0.12)
           : theme.palette.action.hover,
       })}
     >
@@ -158,7 +159,7 @@ export function LineageNodeRail({
             top: -4,
             bottom: "50%",
             width: "1.5px",
-            bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.16 : 0.12),
+            bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.16 : 0.12),
           })}
         />
       )}
@@ -169,7 +170,7 @@ export function LineageNodeRail({
             top: "50%",
             bottom: -4,
             width: "1.5px",
-            bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.16 : 0.12),
+            bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.16 : 0.12),
           })}
         />
       )}
@@ -183,7 +184,7 @@ export function LineageNodeRail({
           display: "grid",
           placeItems: "center",
           bgcolor: isCurrent
-            ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.24 : 0.14)
+            ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.24 : 0.14)
             : theme.palette.background.paper,
           border: isCurrent ? "none" : `1px solid ${theme.palette.divider}`,
         })}
@@ -267,18 +268,18 @@ export function BranchRow({
       sx={(theme) => ({
         borderRadius: "12px",
         bgcolor: keyboardSelected
-          ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.09)
+          ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.16 : 0.09)
           : isCurrent
-            ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.13 : 0.07)
+            ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.13 : 0.07)
             : "transparent",
         boxShadow: keyboardSelected
-          ? `inset 0 0 0 1px ${alpha(theme.palette.primary.main, 0.38)}`
+          ? `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.38)}`
           : "none",
         transition: "background-color 120ms ease",
         ...(interactive && desktop
           ? {
               "&:hover": {
-                bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.14 : 0.07),
+                bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.14 : 0.07),
               },
             }
           : {}),
@@ -375,9 +376,9 @@ export function BranchListBody({
             textTransform: "none",
             fontWeight: 600,
             color: "primary.main",
-            bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.14 : 0.08),
+            bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.14 : 0.08),
             "&:hover": {
-              bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.13),
+              bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.2 : 0.13),
             },
           })}
         >

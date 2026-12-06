@@ -48,7 +48,7 @@ function SplitterReadoutPill({
         px: uiSize(7),
         py: uiSize(4),
         borderRadius: `${String(UI_RADIUS.control)}px`,
-        bgcolor: `color-mix(in srgb, ${tokens.surface.elevated} 95%, transparent)`,
+        bgcolor: `color-mix(in oklch, ${tokens.surface.elevated} 95%, transparent)`,
         backdropFilter: "blur(12px)",
         border: `1px solid ${tokens.accent.main}`,
         boxShadow: tokens.shadow.overlay,
