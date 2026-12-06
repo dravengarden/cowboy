@@ -113,6 +113,14 @@ Each `SKILL.md` states:
    refusals (`refusal`, `cyber_flag`, policy stops), `provider_startup_failed`,
    `capacity`, and `outcome_unknown` (which requires `cowboy_receipt`
    reconciliation) are **terminal** for automatic replacement.
+4. **Anti-over-review & caller triage (`review/SKILL.md`)**: explicitly warns
+   working agents that **GPT Sol and Astra systematically over-review and
+   inflate severity**; instructs agents to independently verify findings, fix
+   only concrete defects (broken correctness, data loss, build/deploy failure,
+   access bypass, explicit contract violation, regression), dismiss
+   speculative/hypothetical/style nitpicks with a 1-line rationale, stop once no
+   concrete blocking defect remains (never chase `approve` across extra rounds),
+   and fence follow-up rounds to prior blocking fixes + regressions only.
 
 ### D2. Skill Config Storage (`preferences` scope `"skills"`)
 
@@ -287,9 +295,28 @@ prompts always win).
       effective per-task high-risk cap without raising any server ceiling.
     - `calls.capabilities()` publishes the exact same effective candidates and
       limits used at admission.
-- **Neutral `selection::GUIDANCE`**:
-  Rewrite `selection::GUIDANCE` so it neutrally describes explicit review
-  routing without nudging agents to run automatic reviews before reporting.
+- **Neutral, triage-aware `selection::GUIDANCE`**:
+  Rewrite `selection::GUIDANCE` (keeping `<= 1024` bytes) so it neutrally
+  describes explicit review routing without nudging automatic reviews AND
+  reminds callers to triage reviewer findings critically (GPT Sol/Astra often
+  over-review and inflate severity: fix concrete defects, dismiss speculative
+  nitpicks, and stop).
+- **Controller-side anti-over-review instruction calibration (`agent_api/actions.rs`)**:
+  Without modifying `components/wire/src` (preserving `retained-worker-interface-files`),
+  `components/server-agent-api/src/server/agent_api/actions.rs` appends concise
+  anti-over-review calibration to review requests:
+  - Fresh `review.start` / scoped review calls: explicitly permit returning
+    `verdict: "approve"` with zero findings when no concrete defect exists;
+    reserve `critical`/`high` strictly for provable runtime failure, data
+    loss/corruption, broken build/deploy/startup, real access/auth bypass, or
+    clear violations of explicit requirements with a concrete trigger path (not
+    speculative "what-if" scenarios, theoretical hardening, or style nits);
+    drop low-confidence concerns and collapse shared root causes into one finding.
+  - Follow-up `calls.start` review continuations (`purpose` is `review` or
+    `design_review` and `child_session_id` is `Some(_)`): append a follow-up
+    scope fence instructing the reviewer to verify ONLY whether prior blocking
+    findings are resolved and whether the fixes introduced regressions, without
+    re-auditing untouched areas or inventing new speculative/minor issues.
 
 ### D4. Agent Read API (`cowboy.skills.*`) & HTTP API
 
