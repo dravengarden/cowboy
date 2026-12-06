@@ -296,6 +296,8 @@
           ./src/legacy_provider_release.rs
           ./src/agent_mcp.rs
           ./src/agent_mcp
+          ./src/cowboy_skills_catalog.rs
+          ./src/cowboy_skills_catalog
           ./components/store/src/managed_calls.rs
           ./components/store/src/managed_calls
           ./src/component_proof.rs

@@ -113,6 +113,7 @@ pub struct McpArgs {
 }
 
 mod binding;
+mod skills;
 
 fn tools(actions: bool, v2_compact: bool) -> Value {
     let read_desc = if v2_compact {
@@ -196,10 +197,10 @@ impl From<bool> for Surface {
 /// Discovery is not authorization. A new parent's gateway is reconciled only
 /// after its worker is ready, which can depend on MCP initialization finishing.
 /// Do not freeze a temporary absence into an empty tool set or wait for that
-/// cycle here. Explicitly unsupported peers still advertise nothing; a bound
+/// cycle here. Invalid local descriptors advertise nothing; a bound
 /// parent keeps the stable surface through startup/reconnect and each call
 /// re-reads its context and is authorized by the Controller.
-async fn available() -> Surface {
+fn available() -> Surface {
     let Some(path) = std::env::var_os(crate::execution_protocol::CALL_CONTEXT_ENV) else {
         return Surface::default();
     };
@@ -210,21 +211,15 @@ async fn available() -> Surface {
     if !launch_profile.validate_shim_version() {
         return Surface::default();
     }
-    let context = match wiring() {
-        Ok(context) => context,
-        Err("context_unavailable") => {
-            let mut s = Surface::from(true);
-            s.launch_profile = launch_profile;
-            return s;
-        }
-        Err(_) => return Surface::default(),
-    };
-    let reply = exchange(context, Action::AgentStatus {}, 0).await;
-    let mut s = startup_surface(&reply);
-    s.launch_profile = launch_profile;
-    s
+    if !matches!(wiring(), Ok(_) | Err("context_unavailable")) {
+        return Surface::default();
+    }
+    let mut surface = Surface::from(true);
+    surface.launch_profile = launch_profile;
+    surface
 }
 
+#[cfg(test)]
 fn startup_surface(reply: &Value) -> Surface {
     if reply["state"] == "ok" {
         Surface {
@@ -440,17 +435,24 @@ async fn handle(
                     "catalog_digest": launch_profile.catalog_digest,
                 });
             }
+            let mut capabilities = json!({
+                "tools": {}, "resources": {}, "experimental": experimental,
+            });
+            if enabled {
+                capabilities["prompts"] = json!({});
+                capabilities["extensions"] = json!({"io.modelcontextprotocol/skills": {}});
+            }
             Ok(json!({
                 "protocolVersion": version,
-                "capabilities": {
-                    "tools": {},
-                    "resources": {},
-                    "experimental": experimental,
-                },
+                "capabilities": capabilities,
                 "serverInfo": {"name": "cowboy", "version": env!("CARGO_PKG_VERSION")},
                 "instructions": instructions,
             }))
         }
+        "skills/list" | "skills/get" | "prompts/list" | "prompts/get" => {
+            skills::discover(method, params, enabled)
+        }
+
         "ping" => Ok(json!({})),
         "tools/list" => {
             Ok(json!({"tools": if enabled { tools(actions, v2_compact) } else { json!([]) }}))
@@ -462,7 +464,8 @@ async fn handle(
         }})),
         "resources/templates/list" => Ok(json!({"resourceTemplates":[]})),
         "resources/read" => {
-            if enabled && params.get("uri").and_then(Value::as_str) == Some(SDK_URI) {
+            let uri = skills::uri(params)?;
+            if enabled && uri == SDK_URI {
                 let reply = discover(&json!({"help":"read"})).await;
                 let types = reply
                     .pointer("/value/types")
@@ -472,7 +475,7 @@ async fn handle(
                     json!({"contents": [{"uri": SDK_URI, "mimeType": "text/typescript", "text": types}]}),
                 )
             } else {
-                Err((-32002, "resource not found".into()))
+                skills::read(uri, enabled).await
             }
         }
         "tools/call" => {
@@ -666,7 +669,7 @@ pub async fn serve(args: McpArgs) -> anyhow::Result<()> {
     if let Some(path) = args.binding {
         return binding::serve(&path).await;
     }
-    serve_io(tokio::io::stdin(), tokio::io::stdout(), available().await).await
+    serve_io(tokio::io::stdin(), tokio::io::stdout(), available()).await
 }
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
