@@ -714,11 +714,18 @@ fn workspace_base(
     let Ok((machine_id, _, project)) = fork::placement(source) else {
         return Ok(None);
     };
+    let colocated = source
+        .execution_binding
+        .as_ref()
+        .and_then(|binding| binding.colocated());
+    if colocated
+        .as_ref()
+        .is_some_and(|binding| !binding.mode.is_worktree())
+    {
+        return Ok(None);
+    }
     let has_workspace = state.hub.agent_session_id_for_resume(&source.id).is_some()
-        || source
-            .execution_binding
-            .as_ref()
-            .is_some_and(|binding| binding.colocated().is_some());
+        || colocated.is_some();
     if machine_id != target.machine_id || project != target.cwd || !has_workspace {
         return Ok(None);
     }
@@ -1320,12 +1327,44 @@ mod tests {
             workspace_base(state, &colocated, &other).unwrap(),
             Some(colocated.id.clone())
         );
-        other = target;
+        other = target.clone();
         other.runtime_machine_id = Some("ovh".into());
         assert_eq!(
             workspace_base(state, &ordinary, &other).unwrap(),
             Some(ordinary.id)
         );
+
+        // An in-place non-Git colocated session has no Git worktree to branch
+        // from, so automatic continuation returns None even when it has a
+        // resumable native conversation.
+        let _current_in_place = connect(crate::machine_protocol::COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION);
+        let in_place_pending =
+            registration_intent(state, "in-place", "hawk", &workspace, account)
+                .unwrap()
+                .colocated_pending()
+                .unwrap();
+        let in_place_finalized = in_place_pending
+            .finalize_with_mode(
+                crate::execution_environment::WorkspaceLocation {
+                    id: workspace.id.clone(),
+                    worktree_id: "in-place".into(),
+                    source_path: workspace.canonical_path.clone(),
+                    cwd: workspace.canonical_path.clone(),
+                },
+                "fedcba9876543210fedcba9876543210".into(),
+                crate::execution_environment::ColocatedWorkspaceMode::InPlaceNonGit,
+            )
+            .unwrap();
+        let mut in_place = colocated.clone();
+        in_place.id = "in-place".into();
+        in_place.cwd.clone_from(&workspace.canonical_path);
+        in_place.agent_session_id = Some("native-in-place".into());
+        in_place.execution_binding =
+            Some(crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(&in_place_finalized).unwrap(),
+            ));
+        assert!(state.hub.project_persisted_session(in_place.clone()));
+        assert_eq!(workspace_base(state, &in_place, &target).unwrap(), None);
     }
 
     #[tokio::test]

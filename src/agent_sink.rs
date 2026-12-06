@@ -24,6 +24,11 @@ pub trait AgentSink: Send + Sync + 'static {
     fn raw_wrap_up_launch_eligible(&self, _session_id: &str) -> bool {
         false
     }
+    /// Whether this worker's broker-verified signed launch satisfies Antigravity
+    /// native mid-turn steering (`>= 0.2.79` with non-empty generation digest).
+    fn raw_native_steering_launch_eligible(&self, _session_id: &str) -> bool {
+        false
+    }
     /// Whether `target` matches this worker's live active turn and wrap-up capability.
     fn wrap_up_target_matches(
         &self,

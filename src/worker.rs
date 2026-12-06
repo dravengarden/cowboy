@@ -323,13 +323,39 @@ impl Shared {
         self.raw_wrap_up_launch_eligible_inner(&snapshot)
     }
 
+    pub(super) fn raw_native_steering_launch_eligible_inner(
+        &self,
+        snapshot: &WorkerSnapshot,
+    ) -> bool {
+        !snapshot_is_managed_read_only(snapshot)
+            && snapshot.launch.as_ref().is_some_and(|launch| {
+                crate::wrap_up::is_antigravity_provider(&launch.provider)
+                    && crate::wrap_up::semver_at_least(
+                        &launch.provider_version,
+                        crate::wrap_up::ANTIGRAVITY_NATIVE_STEERING_MIN_PROVIDER_VERSION,
+                    )
+                    && !launch.provider_generation_digest.trim().is_empty()
+            })
+    }
+
+    pub(super) fn raw_native_steering_launch_eligible(&self) -> bool {
+        let snapshot = self.snapshot.lock();
+        self.raw_native_steering_launch_eligible_inner(&snapshot)
+    }
+
     fn apply_effective_wrap_up(&self, snapshot: &mut WorkerSnapshot) {
         let provider = snapshot
             .launch
             .as_ref()
             .map(|launch| launch.provider.as_str());
-        crate::wrap_up::clamp_delivery_capabilities_for_provider(
+        let provider_version = snapshot
+            .launch
+            .as_ref()
+            .filter(|launch| !launch.provider_generation_digest.trim().is_empty())
+            .map(|launch| launch.provider_version.as_str());
+        crate::wrap_up::clamp_delivery_capabilities_for_provider_version(
             provider,
+            provider_version,
             &mut snapshot.supports_current_turn,
             &mut snapshot.delivery_controls.next_checkpoint,
         );

@@ -902,8 +902,14 @@ pub(super) fn sanitize_snapshot_for_controller(
         .as_ref()
         .map(|launch| launch.provider.as_str())
         .or(declared_provider);
-    crate::wrap_up::clamp_delivery_capabilities_for_provider(
+    let provider_version = snapshot
+        .launch
+        .as_ref()
+        .filter(|launch| !launch.provider_generation_digest.trim().is_empty())
+        .map(|launch| launch.provider_version.as_str());
+    crate::wrap_up::clamp_delivery_capabilities_for_provider_version(
         provider,
+        provider_version,
         &mut snapshot.supports_current_turn,
         &mut snapshot.delivery_controls.next_checkpoint,
     );

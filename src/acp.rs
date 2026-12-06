@@ -3888,6 +3888,7 @@ async fn run_session(
         initialize_meta.as_ref(),
         state.sink.session_is_managed_read_only(&session_id),
         state.sink.raw_wrap_up_launch_eligible(&session_id),
+        state.sink.raw_native_steering_launch_eligible(&session_id),
     );
     let supports_current_turn = cap_update["currentTurn"].as_bool().unwrap_or(false);
     let supports_next_checkpoint = cap_update["nextCheckpoint"].as_bool().unwrap_or(false);
