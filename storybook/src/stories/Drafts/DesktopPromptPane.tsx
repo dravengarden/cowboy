@@ -1,91 +1,127 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
 import {
   AlternateEmailOutlined,
-  CallSplitOutlined,
-  MergeTypeOutlined,
-  ArrowBackOutlined,
   AttachFileOutlined,
+  AutoAwesomeOutlined,
+  CallSplitOutlined,
   ChecklistOutlined,
   CleaningServicesOutlined,
+  CloseRounded,
   CodeOutlined,
   DataObjectOutlined,
-  DeleteOutlineOutlined,
-  DescriptionOutlined,
-  DragIndicatorOutlined,
   EditNoteOutlined,
-  FullscreenExitOutlined,
-  FullscreenOutlined,
   FormatBoldOutlined,
   FormatItalicOutlined,
   FormatListBulletedOutlined,
   FormatQuoteOutlined,
-  KeyboardArrowDownOutlined,
+  FullscreenExitOutlined,
+  FullscreenOutlined,
+  KeyboardArrowDownRounded,
   LinkOutlined,
-  LockOpenOutlined,
   LockOutlined,
+  LockOpenOutlined,
+  MoreHorizRounded,
   NotesOutlined,
-  PlaylistAddRounded,
   PlaylistPlayRounded,
-  OpenInNewOutlined,
   QuickreplyOutlined,
   RefreshOutlined,
+  ReplyRounded,
   SaveOutlined,
   ScheduleOutlined,
   SendRounded,
+  SkipNextRounded,
   StopRounded,
   TitleOutlined,
-  VerticalSplitOutlined,
   TuneOutlined,
   UndoOutlined,
+  VerticalSplitOutlined,
+  WrapTextRounded,
+  PauseRounded,
+  PlaylistAddRounded,
+  DeleteOutlineOutlined,
+  SubdirectoryArrowRightRounded,
 } from "@mui/icons-material";
 import {
-  Action,
+  CacheImpactConfirm,
   ChoiceMenu,
   ChromeAction,
-  Divider,
   Keycap,
+  LoadingMark,
   PaneHeader,
   Progress,
   RunConfigStrip,
-  Stack,
   StatusBadge,
   StatusDot,
   Surface,
   SurfaceHost,
   Text,
+  Stack,
   UI_FONT_FAMILY,
-  UI_MOTION,
   UI_RADIUS,
+  UI_TYPE,
+  uiSize,
   useUiTokens,
   type RunConfigSummaryItem,
-  uiSize,
-  FirstLineGlyph,
-  UI_TYPE,
 } from "@cowboy/web/ui";
+import type { Attachment } from "@cowboy/web/attachments";
+import type { Delivery } from "@cowboy/web/protocol";
 import {
   INITIAL_PLAN_STEPS,
   type PendingPromptItem,
   type PlanStepItem,
   type PromptTarget,
 } from "./cockpitFixtures";
-import { DND_SESSION_DRAFT } from "./DesktopWorkspaceSidebar";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
-import { ShortcutTooltip } from "./ShortcutTooltip";
-
-const DND_PENDING_ITEM = "application/x-cowboy-pending-item";
+import { targetSessionId } from "./desktopCockpitData";
+import { isDemoProvider } from "../../fixtures/providerFacts";
+import {
+  DELEGATED_INPUTS,
+  DELIVERY_CHOICES,
+  SESSION_CACHE,
+  SKILL_HEAD_REVISION,
+  pastedImageAttachment,
+  queueRowSeed,
+  utcClock,
+  type DeliveryChoiceId,
+  type QueueRowState,
+  type SlashEntry,
+} from "./desktopPromptFixtures";
+import {
+  CornerKey,
+  PromptChip,
+  PromptMenu,
+  optionalBelow,
+  tightChipsBelow,
+  type PromptMenuItem,
+} from "./DesktopPromptControls";
+import { PromptPicker, type PromptPickerHandle, type PromptPickerMode } from "./DesktopSlashPicker";
+import { DesktopDraftList, DesktopQueueList, QueueStatusGlyph } from "./DesktopQueueList";
+import { SchedulePopover, SessionActionConfirm } from "./DesktopPromptPopovers";
 
 /** Names live in the tooltip; the chip itself is icon + count + key. */
 const COMPANION_HINT = {
-  plan: "Plan — steps done / total (␣L)",
-  queue: "Queue — prompts waiting to send (␣Q)",
-  drafts: "Drafts — saved, not queued (␣D)",
+  plan: "Plan — steps done / total",
+  queue: "Queue — prompts waiting to send",
+  drafts: "Drafts — saved, not queued",
 } as const;
 
 type ActivePromptBuffer =
   | { kind: "prompt" }
   | { kind: "queued"; item: PendingPromptItem }
   | { kind: "draft"; item: PendingPromptItem };
+
+/** Leader keys the cockpit forwards to the Prompt canvas (`␣/ ␣F ␣A ␣H ␣J ␣M`, `⌘⇧.`, `⌘⇧L`). */
+export type PromptRequestAction =
+  | "slash"
+  | "reference"
+  | "attach"
+  | "schedule"
+  | "run-next"
+  | "format"
+  | "more"
+  | "compact"
+  | "clear";
 
 export interface PromptTargetOption {
   readonly id: PromptTarget;
@@ -121,6 +157,8 @@ export interface DesktopPromptPaneProps {
   onToggleBtw?: (() => void) | undefined;
   /** `␣L` / `␣Q` / `␣D` from the cockpit leader: open that panel and focus its list. */
   companionRequest?: { tab: "plan" | "queue" | "drafts"; seq: number } | undefined;
+  /** Prompt-canvas leader keys forwarded by the cockpit. */
+  promptRequest?: { action: PromptRequestAction; seq: number } | undefined;
   /** Prompt target menu (`␣WT`), opened by the cockpit's leader handler. */
   targetMenuOpen: boolean;
   onTargetMenuOpenChange: (open: boolean) => void;
@@ -139,12 +177,53 @@ export interface DesktopPromptPaneProps {
   onNotify: (msg: string) => void;
 }
 
+type Popover =
+  | { kind: "picker"; mode: PromptPickerMode; inlineFrom?: number | undefined }
+  | { kind: "delivery"; item?: PendingPromptItem | undefined }
+  | { kind: "schedule"; item?: PendingPromptItem | undefined }
+  | { kind: "format" }
+  | { kind: "more" }
+  | { kind: "compact" }
+  | { kind: "clear" }
+  | { kind: "reload" };
+
+interface Chips {
+  invocation: SlashEntry | null;
+  references: string[];
+  attachments: Attachment[];
+}
+
+const EMPTY_CHIPS: Chips = { invocation: null, references: [], attachments: [] };
+
+const FORMATS = [
+  { id: "bold", title: "Bold", key: "B", chord: "⌘B", icon: <FormatBoldOutlined />, wrap: ["**", "**", "bold"] },
+  { id: "italic", title: "Italic", key: "I", chord: "⌘I", icon: <FormatItalicOutlined />, wrap: ["*", "*", "italic"] },
+  { id: "code", title: "Inline code", key: "E", chord: "⌘⇧E", icon: <CodeOutlined />, wrap: ["`", "`", "code"] },
+  { id: "link", title: "Link", key: "K", chord: "⌘⇧K", icon: <LinkOutlined />, wrap: ["[", "](https://)", "label"] },
+  { id: "list", title: "Bullet list", key: "8", chord: "⌘⇧8", icon: <FormatListBulletedOutlined />, wrap: ["\n- ", "", "item"] },
+  { id: "codeblock", title: "Code block", key: "C", chord: "⌘⇧C", icon: <DataObjectOutlined />, wrap: ["\n```rust\n", "\n```\n", "// snippet"] },
+  { id: "quote", title: "Blockquote", key: "9", chord: "⌘⇧9", icon: <FormatQuoteOutlined />, wrap: ["\n> ", "", "quote"] },
+  { id: "heading", title: "Heading", key: "1", chord: "⌘⌥1", icon: <TitleOutlined />, wrap: ["\n## ", "", "Section"] },
+] as const;
+
+/** Quick formatting disclosed while the insert bar is roomy (all of it lives in `␣M`). */
+const QUICK_FORMATS = FORMATS.slice(0, 4);
+
 /**
- * Frameless Desktop Prompt Workbench (strictly per-conversation):
- * - Draft text, RunConfig, Plan, Queue, Drafts, Context %, Delivery mode, and Stop/Running
- *   all track the active target conversation independently.
- * - Single-row Rich-Text toolbar (never wraps `Rich [␣M]` onto an orphan second line).
- * - Unified 2-row footer with fixed bottom-right `Stop [⌘.]` (disabled when idle) and `Send [⌘↵]`.
+ * Desktop Prompt workbench (v4). One canvas per conversation: the New Prompt,
+ * a queued prompt or a Session draft is edited in the same frameless editor.
+ *
+ * - Insert bar: Slash `␣/`, Reference `␣F`, Attach `␣A`, quick formatting
+ *   (disclosed by width), More formatting `␣M`.
+ * - Delivery row: Draft `⌘S`, Schedule `␣H`, Run next `␣J` · Compact `⌘⇧.`,
+ *   Clear `⌘⇧L`, More `␣E` … Stop `⌘.`, Send `⌘↵` + Delivery `⌥↵`.
+ *   Groups wrap instead of overlapping; tight chips trade inline keycaps for
+ *   corner badges (L51) so no slot ever disappears.
+ * - Inline: `/` at a line start and `@` at a word start open the anchored
+ *   pickers while typing; picks become chips above the text.
+ * - Normal (Esc): `i`/`Enter` insert, `ZZ` save / `ZQ` discard a queued or
+ *   draft buffer, `[q`/`]q` walk send order, `k`/`↑` on an empty New Prompt
+ *   recalls the last queued prompt. Insert: `⌥K` arms the Prompt leader.
  */
 export function DesktopPromptPane({
   focused,
@@ -171,6 +250,7 @@ export function DesktopPromptPane({
   targetMenuOpen,
   onTargetMenuOpenChange,
   companionRequest,
+  promptRequest,
   btwOpen = false,
   onFork,
   onToggleBtw,
@@ -182,7 +262,6 @@ export function DesktopPromptPane({
   onStopTurn,
   onCompact,
   onClearConversation,
-  onSchedule,
   onReloadSession,
   onOpenPlanSurface,
   onOpenRunConfig,
@@ -191,88 +270,54 @@ export function DesktopPromptPane({
   const tokens = useUiTokens();
   const internalRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalEditorRef ?? internalRef;
-  const { metas, mock } = useDesktopCockpitData();
+  const canvasRef = useRef<HTMLDivElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
+  const pickerRef = useRef<PromptPickerHandle | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const { metas, mock, rootId, snapshot } = useDesktopCockpitData();
   const targetMeta = metas[promptTarget];
-  const activeOption = targetOptions.find((o) => o.id === promptTarget);
+  const sessionId = targetSessionId(promptTarget, rootId);
+  const session = snapshot.sessions.find((s) => s.id === sessionId);
+  const provider = isDemoProvider(targetMeta.provider) ? targetMeta.provider : "antigravity";
 
   const [companionTab, setCompanionTab] = useState<"plan" | "queue" | "drafts" | null>("queue");
   const [activeBuffer, setActiveBuffer] = useState<ActivePromptBuffer>({ kind: "prompt" });
   const [bufferDraft, setBufferDraft] = useState("");
   const [sourceMode, setSourceMode] = useState(false);
   const [localDeliveryMode, setLocalDeliveryMode] = useState<"Steer" | "Queue">("Steer");
-  const [dragHoverTarget, setDragHoverTarget] = useState<
-    "queue" | "drafts" | "editor" | string | null
-  >(null);
+  const [chipsByBuffer, setChipsByBuffer] = useState<Record<string, Chips>>({});
+  const [popover, setPopover] = useState<Popover | null>(null);
+  const [rowOverrides, setRowOverrides] = useState<Record<string, QueueRowState>>({});
+  const [autoDrainByTarget, setAutoDrainByTarget] = useState<Partial<Record<PromptTarget, boolean>>>({});
+  const [insertLeader, setInsertLeader] = useState(false);
+  const [caret, setCaret] = useState(0);
+  const [editorFocused, setEditorFocused] = useState(false);
+  const pasteSeq = useRef(1);
+  const normalSeq = useRef<string | null>(null);
+  const onSendRef = useRef(onSend);
+  onSendRef.current = onSend;
 
   const deliveryMode = controlledDeliveryMode ?? localDeliveryMode;
-  const setDeliveryMode = (next: "Steer" | "Queue") => {
-    setLocalDeliveryMode(next);
-    onChangeDeliveryMode?.(next);
-  };
-  const setVimMode = (next: "INSERT" | "NORMAL") => {
-    onVimModeChange?.(next);
-  };
+  const autoDrain = autoDrainByTarget[promptTarget] ?? true;
+  const setAutoDrain = (next: boolean) =>
+    setAutoDrainByTarget((prev) => ({ ...prev, [promptTarget]: next }));
+  const setVimMode = (next: "INSERT" | "NORMAL") => onVimModeChange?.(next);
+
+  const bufferKey =
+    activeBuffer.kind === "prompt" ? `prompt:${promptTarget}` : `${activeBuffer.kind}:${activeBuffer.item.id}`;
+  const chips = chipsByBuffer[bufferKey] ?? EMPTY_CHIPS;
+  const setChips = (updater: (prev: Chips) => Chips) =>
+    setChipsByBuffer((prev) => ({ ...prev, [bufferKey]: updater(prev[bufferKey] ?? EMPTY_CHIPS) }));
+  const chipCount = (chips.invocation ? 1 : 0) + chips.references.length + chips.attachments.length;
+
+  const rowState = (id: string): QueueRowState => rowOverrides[id] ?? queueRowSeed(id);
+  const patchRow = (id: string, patch: Partial<QueueRowState>) =>
+    setRowOverrides((prev) => ({ ...prev, [id]: { ...(prev[id] ?? queueRowSeed(id)), ...patch } }));
 
   useEffect(() => {
     setActiveBuffer({ kind: "prompt" });
+    setPopover(null);
   }, [promptTarget]);
-
-  const movePendingBetweenLists = (
-    payload: { kind: "queued" | "draft"; id: string },
-    dest: "queue" | "drafts",
-    beforeId?: string,
-  ) => {
-    if (payload.kind === "queued" && dest === "queue") {
-      if (!beforeId || beforeId === payload.id) return;
-      setQueueItems((prev) => {
-        const idx = prev.findIndex((q) => q.id === payload.id);
-        const targetIdx = prev.findIndex((q) => q.id === beforeId);
-        if (idx < 0 || targetIdx < 0) return prev;
-        const copy = [...prev];
-        const [moved] = copy.splice(idx, 1);
-        if (!moved) return prev;
-        copy.splice(targetIdx, 0, moved);
-        return copy;
-      });
-      onNotify("Reordered Prompt Queue execution order");
-      return;
-    }
-    if (payload.kind === "draft" && dest === "queue") {
-      const found = draftItems.find((d) => d.id === payload.id);
-      if (!found) return;
-      setDraftItems((prev) => prev.filter((d) => d.id !== payload.id));
-      setQueueItems((prev) => [
-        ...prev,
-        { ...found, kind: "queued", meta: "Enqueued from Drafts" },
-      ]);
-      setCompanionTab("queue");
-      onNotify("Moved Session Draft → Queue");
-      return;
-    }
-    if (payload.kind === "queued" && dest === "drafts") {
-      const found = queueItems.find((q) => q.id === payload.id);
-      if (!found) return;
-      setQueueItems((prev) => prev.filter((q) => q.id !== payload.id));
-      setDraftItems((prev) => [
-        { ...found, kind: "draft", meta: "Demoted from Queue (safe)" },
-        ...prev,
-      ]);
-      setCompanionTab("drafts");
-      onNotify("Demoted Queue item → Drafts (auto-send cancelled)");
-    }
-  };
-
-  const parsePendingDrop = (
-    e: React.DragEvent,
-  ): { kind: "queued" | "draft"; id: string } | null => {
-    const raw = e.dataTransfer.getData(DND_PENDING_ITEM);
-    if (!raw) return null;
-    try {
-      return JSON.parse(raw) as { kind: "queued" | "draft"; id: string };
-    } catch {
-      return null;
-    }
-  };
 
   const editorValue = activeBuffer.kind === "prompt" ? draftText : bufferDraft;
   const setEditorValue = (val: string) => {
@@ -280,18 +325,459 @@ export function DesktopPromptPane({
     else setBufferDraft(val);
   };
 
-  // Queue / Drafts list grammar (FOCUS.md "Queue and Draft"): J/K move, gg/G
-  // ends, L/Enter/I open, R return to Drafts (Queue), Q enqueue (Drafts),
-  // X remove, H/Esc back to the editor. Hints paint only on the cursor row.
-  const listRef = useRef<HTMLDivElement | null>(null);
-  const [listFocused, setListFocused] = useState(false);
-  const [listCursor, setListCursor] = useState<string | null>(null);
-  const pendingG = useRef(false);
-  const listItems =
-    companionTab === "queue" ? queueItems : companionTab === "drafts" ? draftItems : [];
-  const cursorId = listItems.some((i) => i.id === listCursor)
-    ? listCursor
-    : (listItems[0]?.id ?? null);
+  const focusEditor = (atEnd = false) =>
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      if (!el) return;
+      el.focus();
+      if (atEnd) el.setSelectionRange(el.value.length, el.value.length);
+    });
+  const toNormal = () => {
+    setVimMode("NORMAL");
+    canvasRef.current?.focus();
+  };
+
+  // -------------------------------------------------------------------------
+  // Buffers: queued / draft editing, recall, send order
+  // -------------------------------------------------------------------------
+
+  const openPendingBuffer = (item: PendingPromptItem, mode: "insert" | "normal" = "insert") => {
+    setActiveBuffer({ kind: item.kind, item });
+    setBufferDraft(item.text);
+    const seeded = rowState(item.id);
+    if (item.kind === "queued" && (seeded.skill || seeded.attachments || seeded.references)) {
+      setChipsByBuffer((prev) => ({
+        ...prev,
+        [`queued:${item.id}`]: prev[`queued:${item.id}`] ?? {
+          invocation: seeded.skill
+            ? {
+                name: seeded.skill.name,
+                description: "Locked when queued",
+                group: "skill",
+                revision: seeded.skill.revision,
+                lastUsedAt: 0,
+              }
+            : null,
+          references: [...(seeded.references ?? [])],
+          attachments: [...(seeded.attachments ?? [])],
+        },
+      }));
+    }
+    setCompanionTab(item.kind === "queued" ? "queue" : "drafts");
+    if (mode === "insert") {
+      setVimMode("INSERT");
+      focusEditor(true);
+    } else toNormal();
+  };
+
+  const saveBuffer = (closeAfter = true): void => {
+    if (activeBuffer.kind === "queued") {
+      setQueueItems((prev) =>
+        prev.map((q) => (q.id === activeBuffer.item.id ? { ...q, text: bufferDraft } : q)),
+      );
+      onNotify("Saved queued prompt · auto-drain hold released");
+    } else if (activeBuffer.kind === "draft") {
+      setDraftItems((prev) =>
+        prev.map((d) =>
+          d.id === activeBuffer.item.id ? { ...d, text: bufferDraft, meta: "Saved just now" } : d,
+        ),
+      );
+      onNotify("Saved Session draft");
+    }
+    if (closeAfter) setActiveBuffer({ kind: "prompt" });
+  };
+
+  const discardBuffer = () => {
+    if (activeBuffer.kind === "prompt") return;
+    setChipsByBuffer((prev) => {
+      const next = { ...prev };
+      delete next[bufferKey];
+      return next;
+    });
+    setActiveBuffer({ kind: "prompt" });
+    onNotify(`Discarded edits to the ${activeBuffer.kind === "queued" ? "queued prompt" : "draft"}`);
+  };
+
+  /** `[q` / `]q`: editable Queue rows in order, New Prompt at the tail. */
+  const walkSendOrder = (delta: -1 | 1) => {
+    const editable = queueItems.filter((q) => {
+      const s = rowState(q.id).status;
+      return s === "queued" || s === "held";
+    });
+    const slots: (PendingPromptItem | null)[] = [...editable, null];
+    let idx = slots.length - 1;
+    if (activeBuffer.kind === "queued") {
+      const found = editable.findIndex((q) => q.id === activeBuffer.item.id);
+      if (found >= 0) idx = found;
+    }
+    const next = idx + delta;
+    if (next < 0 || next >= slots.length) {
+      onNotify(delta < 0 ? "Already at the head of the queue" : "Already at New Prompt");
+      return;
+    }
+    if (activeBuffer.kind !== "prompt") saveBuffer(false);
+    const slot = slots[next];
+    if (slot) openPendingBuffer(slot, "normal");
+    else {
+      setActiveBuffer({ kind: "prompt" });
+      toNormal();
+    }
+  };
+
+  const recallLast = () => {
+    const last = [...queueItems].reverse().find((q) => rowState(q.id).status === "queued");
+    if (!last) return false;
+    openPendingBuffer(last, "insert");
+    onNotify("Recalled the last queued prompt · auto-drain held while editing");
+    return true;
+  };
+
+  // -------------------------------------------------------------------------
+  // Sending & delivery
+  // -------------------------------------------------------------------------
+
+  const composeText = (body: string, c: Chips): string =>
+    [
+      c.invocation ? `/${c.invocation.name}` : "",
+      body.trim(),
+      ...c.references.map((p) => `@${p}`),
+    ]
+      .filter(Boolean)
+      .join(" ")
+      .trim();
+
+  const newPendingItem = (kind: "queued" | "draft", text: string, meta: string): PendingPromptItem => ({
+    id: mock.nextPreviewId(kind === "queued" ? "queued" : "draft"),
+    kind,
+    text,
+    meta,
+  });
+
+  const clearNewPrompt = () => {
+    onChangeDraftText("");
+    onClearCitation();
+    setChipsByBuffer((prev) => ({ ...prev, [`prompt:${promptTarget}`]: EMPTY_CHIPS }));
+  };
+
+  const sendNewPrompt = () => {
+    const body = [stagedCitation, draftText.trim()].filter(Boolean).join("\n\n");
+    if (chipCount === 0) {
+      onSend();
+      setChipsByBuffer((prev) => ({ ...prev, [`prompt:${promptTarget}`]: EMPTY_CHIPS }));
+      return;
+    }
+    const text = composeText(body, chips);
+    if (!text) return;
+    mock.submitPreviewPrompt(sessionId, text, deliveryMode === "Queue");
+    clearNewPrompt();
+    onNotify(
+      `${isRunning && deliveryMode === "Steer" ? "Steered" : "Sent"} → ${targetMeta.shortLabel}${chips.attachments.length ? ` with ${String(chips.attachments.length)} attachment(s)` : ""}`,
+    );
+  };
+
+  const enqueueNewPrompt = (position: "first" | "last") => {
+    const text = composeText([stagedCitation, draftText].filter(Boolean).join("\n\n"), chips);
+    if (!text) {
+      onNotify("Nothing to queue — the prompt is empty");
+      return;
+    }
+    const item = newPendingItem("queued", text, position === "first" ? "Queue first" : "Next turn");
+    if (chips.invocation?.revision || chips.attachments.length || chips.references.length) {
+      patchRow(item.id, {
+        status: "queued",
+        skill: chips.invocation?.revision
+          ? { name: chips.invocation.name, revision: chips.invocation.revision }
+          : undefined,
+        attachments: chips.attachments,
+        references: chips.references,
+      });
+    }
+    setQueueItems((prev) => (position === "first" ? [item, ...prev] : [...prev, item]));
+    clearNewPrompt();
+    setCompanionTab("queue");
+    return item;
+  };
+
+  const moveQueued = (item: PendingPromptItem, to: "first" | "last" | -1 | 1) => {
+    setQueueItems((prev) => {
+      const idx = prev.findIndex((q) => q.id === item.id);
+      if (idx < 0) return prev;
+      const copy = [...prev];
+      const [moved] = copy.splice(idx, 1);
+      if (!moved) return prev;
+      const dest =
+        to === "first" ? 0 : to === "last" ? copy.length : Math.max(0, Math.min(copy.length, idx + to));
+      copy.splice(dest, 0, moved);
+      return copy;
+    });
+  };
+
+  /** Simulated delivery of a queued row: sending glyph, then it leaves the queue. */
+  const sendQueuedNow = (item: PendingPromptItem, steer: boolean) => {
+    patchRow(item.id, { status: "sending" });
+    globalThis.setTimeout(() => {
+      mock.submitPreviewPrompt(sessionId, item.text, false);
+      setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
+      onNotify(`${steer ? "Steered into the running turn" : "Sent"} → ${targetMeta.shortLabel}`);
+    }, 900);
+    if (activeBuffer.kind === "queued" && activeBuffer.item.id === item.id) setActiveBuffer({ kind: "prompt" });
+  };
+
+  const deliver = (choice: DeliveryChoiceId, item?: PendingPromptItem) => {
+    setPopover(null);
+    if (!item) {
+      if (choice === "steer") {
+        if (!isRunning) {
+          sendNewPrompt();
+          return;
+        }
+        onChangeDeliveryMode?.("Steer");
+        setLocalDeliveryMode("Steer");
+        sendNewPrompt();
+      } else if (choice === "queue-first" || choice === "wrap-up") {
+        if (enqueueNewPrompt("first"))
+          onNotify(choice === "wrap-up" ? "Asked agent to wrap up — runs next" : "Queued first · runs when the current turn ends");
+      } else if (choice === "queue-last") {
+        if (enqueueNewPrompt("last")) onNotify("Queued · next turn");
+      } else if (choice === "send-pause") {
+        if (enqueueNewPrompt("last")) {
+          setAutoDrain(false);
+          onNotify("Queued and paused auto-drain · the current turn continues");
+        }
+      }
+      focusEditor();
+      return;
+    }
+    if (activeBuffer.kind === "queued" && activeBuffer.item.id === item.id) saveBuffer(true);
+    if (choice === "steer") sendQueuedNow(item, isRunning);
+    else if (choice === "queue-first" || choice === "wrap-up") {
+      moveQueued(item, "first");
+      patchRow(item.id, { status: "queued" });
+      onNotify(choice === "wrap-up" ? "Asked agent to wrap up — this runs next" : "Moved to the head of the queue");
+    } else if (choice === "queue-last") {
+      moveQueued(item, "last");
+      onNotify("Moved to the end of the queue");
+    } else if (choice === "send-pause") {
+      moveQueued(item, "first");
+      patchRow(item.id, { status: "queued" });
+      setAutoDrain(false);
+      onNotify("Moved first and paused auto-drain · the current turn continues");
+    }
+  };
+
+  const saveNewPromptAsDraft = () => {
+    const text = composeText(draftText, chips);
+    if (!text) return;
+    setDraftItems((prev) => [newPendingItem("draft", text, "Saved just now"), ...prev]);
+    clearNewPrompt();
+    setCompanionTab("drafts");
+    onNotify(`Saved prompt to ${targetMeta.shortLabel} Drafts`);
+  };
+
+  const scheduleCurrent = (fireAtMs: number, delivery: Delivery, item?: PendingPromptItem) => {
+    setPopover(null);
+    const at = utcClock(fireAtMs);
+    const base = item ?? (activeBuffer.kind === "draft" ? activeBuffer.item : undefined);
+    if (base) {
+      const text = activeBuffer.kind === "draft" && activeBuffer.item.id === base.id ? bufferDraft : base.text;
+      setDraftItems((prev) =>
+        prev.map((d) =>
+          d.id === base.id
+            ? {
+                ...d,
+                text,
+                wire: {
+                  id: d.id,
+                  text,
+                  content: [{ type: "text", text }],
+                  schedule: { fire_at_ms: fireAtMs, delivery },
+                },
+              }
+            : d,
+        ),
+      );
+      if (activeBuffer.kind === "draft") setActiveBuffer({ kind: "prompt" });
+      onNotify(`Draft fires ${at} → ${delivery === "front" ? "queue first" : "queue last"}`);
+      return;
+    }
+    const text =
+      composeText(activeBuffer.kind === "prompt" ? draftText : bufferDraft, chips) ||
+      `Scheduled check for ${targetMeta.shortLabel}`;
+    const id = mock.nextPreviewId("scheduled");
+    setDraftItems((prev) => [
+      {
+        id,
+        kind: "draft",
+        text,
+        meta: `Scheduled · ${at}`,
+        wire: { id, text, content: [{ type: "text", text }], schedule: { fire_at_ms: fireAtMs, delivery } },
+      },
+      ...prev,
+    ]);
+    if (activeBuffer.kind === "prompt") clearNewPrompt();
+    setCompanionTab("drafts");
+    onNotify(`Scheduled for ${at} · fires into the queue (${delivery === "front" ? "first" : "last"})`);
+  };
+
+  /** `␣J` Run next: the open buffer (or the New Prompt) goes to the head of the queue. */
+  const runNext = () => {
+    if (activeBuffer.kind === "queued") {
+      const item = activeBuffer.item;
+      saveBuffer(true);
+      moveQueued(item, "first");
+      onNotify("Runs next · moved to the head of the queue");
+    } else if (activeBuffer.kind === "draft") {
+      const draft = activeBuffer.item;
+      setDraftItems((prev) => prev.filter((d) => d.id !== draft.id));
+      setQueueItems((prev) => [{ ...draft, kind: "queued", text: bufferDraft, meta: "Queue first" }, ...prev]);
+      setActiveBuffer({ kind: "prompt" });
+      setCompanionTab("queue");
+      onNotify("Draft runs next · queued first");
+    } else if (enqueueNewPrompt("first")) {
+      onNotify(isRunning ? "Runs next · after the running turn" : "Runs next");
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // Chips & pickers
+  // -------------------------------------------------------------------------
+
+  const openPicker = (mode: PromptPickerMode) => {
+    setInsertLeader(false);
+    setPopover({ kind: "picker", mode });
+  };
+
+  const inlineQuery =
+    popover?.kind === "picker" && popover.inlineFrom !== undefined
+      ? editorValue.slice(popover.inlineFrom + 1, caret)
+      : undefined;
+
+  const removeInlineToken = (): void => {
+    if (popover?.kind !== "picker" || popover.inlineFrom === undefined) return;
+    const from = popover.inlineFrom;
+    setEditorValue(`${editorValue.slice(0, from)}${editorValue.slice(caret)}`);
+    requestAnimationFrame(() => {
+      const el = textareaRef.current;
+      el?.focus();
+      el?.setSelectionRange(from, from);
+      setCaret(from);
+    });
+  };
+
+  const onPickerPick = (result: Parameters<React.ComponentProps<typeof PromptPicker>["onPick"]>[0]) => {
+    const wasInline = popover?.kind === "picker" && popover.inlineFrom !== undefined;
+    removeInlineToken();
+    setPopover(null);
+    if (result.kind === "slash") {
+      if (result.entry.group === "cowboy") {
+        // Cowboy commands act on the client instead of becoming text.
+        if (result.entry.name === "clear") setPopover({ kind: "clear" });
+        else if (result.entry.name === "schedule") setPopover({ kind: "schedule" });
+        else if (result.entry.name === "btw") onToggleBtw?.();
+        else if (result.entry.name === "fork") (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel}`)))();
+        return;
+      }
+      setChips((prev) => ({ ...prev, invocation: result.entry }));
+    } else if (result.kind === "reference") {
+      setChips((prev) =>
+        prev.references.includes(result.path) ? prev : { ...prev, references: [...prev.references, result.path] },
+      );
+    } else if (result.kind === "attach") {
+      setChips((prev) =>
+        prev.attachments.some((a) => a.id === result.attachment.id)
+          ? prev
+          : { ...prev, attachments: [...prev.attachments, result.attachment] },
+      );
+    } else {
+      fileInputRef.current?.click();
+    }
+    if (!wasInline) focusEditor();
+  };
+
+  const addFiles = (files: readonly File[]) => {
+    for (const file of files) {
+      const seq = pasteSeq.current++;
+      const isImage = file.type.startsWith("image/");
+      const base = isImage
+        ? { ...pastedImageAttachment(seq), name: file.name || `pasted-image-${String(seq)}.png`, pending: true }
+        : {
+            id: `att-file-${String(seq)}`,
+            name: file.name,
+            mimeType: file.type || "application/octet-stream",
+            isImage: false,
+            block: { type: "resource_link", uri: `file:///${file.name}`, name: file.name },
+          };
+      setChips((prev) => ({ ...prev, attachments: [...prev.attachments, base] }));
+      if (isImage) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const url = typeof reader.result === "string" ? reader.result : undefined;
+          globalThis.setTimeout(() => {
+            setChips((prev) => ({
+              ...prev,
+              attachments: prev.attachments.map((a) =>
+                a.id === base.id ? { ...a, pending: false, ...(url ? { previewUrl: url } : {}) } : a,
+              ),
+            }));
+          }, 450);
+        };
+        reader.readAsDataURL(file);
+      }
+    }
+  };
+
+  const removeLastChip = (): boolean => {
+    if (chips.attachments.length) {
+      setChips((prev) => ({ ...prev, attachments: prev.attachments.slice(0, -1) }));
+      return true;
+    }
+    if (chips.references.length) {
+      setChips((prev) => ({ ...prev, references: prev.references.slice(0, -1) }));
+      return true;
+    }
+    if (chips.invocation) {
+      setChips((prev) => ({ ...prev, invocation: null }));
+      return true;
+    }
+    return false;
+  };
+
+  const applyFormat = (prefix: string, suffix = "", fallback = "text") => {
+    const el = textareaRef.current;
+    const start = el?.selectionStart ?? editorValue.length;
+    const end = el?.selectionEnd ?? editorValue.length;
+    const selected = editorValue.slice(start, end) || fallback;
+    setEditorValue(`${editorValue.slice(0, start)}${prefix}${selected}${suffix}${editorValue.slice(end)}`);
+    requestAnimationFrame(() => {
+      el?.focus();
+      const cursor = start + prefix.length + selected.length;
+      el?.setSelectionRange(cursor, cursor);
+    });
+  };
+
+  // -------------------------------------------------------------------------
+  // Leader requests from the cockpit, companion requests
+  // -------------------------------------------------------------------------
+
+  const runPromptAction = (action: PromptRequestAction) => {
+    setInsertLeader(false);
+    if (action === "slash") openPicker("slash");
+    else if (action === "reference") openPicker("reference");
+    else if (action === "attach") openPicker("attach");
+    else if (action === "schedule") setPopover({ kind: "schedule" });
+    else if (action === "run-next") runNext();
+    else if (action === "format") setPopover({ kind: "format" });
+    else if (action === "more") setPopover({ kind: "more" });
+    else if (action === "compact") setPopover({ kind: "compact" });
+    else if (action === "clear") setPopover({ kind: "clear" });
+  };
+
+  useEffect(() => {
+    if (!promptRequest) return;
+    onActivate();
+    runPromptAction(promptRequest.action);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [promptRequest?.seq]);
 
   useEffect(() => {
     if (!companionRequest) return;
@@ -302,170 +788,70 @@ export function DesktopPromptPane({
     });
   }, [companionRequest]);
 
-  const removePending = (item: PendingPromptItem) => {
-    if (item.kind === "queued") setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
-    else setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
-    onNotify(`Removed ${item.kind === "queued" ? "queued prompt" : "draft"}`);
+  /** L56: a runtime reload re-sends the conversation; confirm while the cache is warm. */
+  const reload = () =>
+    onReloadSession ? onReloadSession() : onNotify(`Reloaded runtime for ${targetMeta.shortLabel}`);
+  const requestReload = () => {
+    if (SESSION_CACHE[promptTarget].state === "cold") reload();
+    else setPopover({ kind: "reload" });
   };
 
-  const onListKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (e.nativeEvent.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
-    const idx = Math.max(
-      0,
-      listItems.findIndex((i) => i.id === cursorId),
-    );
-    const item = listItems[idx];
-    const key = e.key;
-    if (key !== "g") pendingG.current = false;
-    let handled = true;
-    if (key === "j" || key === "ArrowDown")
-      setListCursor(listItems[Math.min(listItems.length - 1, idx + 1)]?.id ?? null);
-    else if (key === "k" || key === "ArrowUp")
-      setListCursor(listItems[Math.max(0, idx - 1)]?.id ?? null);
-    else if (key === "G") setListCursor(listItems[listItems.length - 1]?.id ?? null);
-    else if (key === "g") {
-      if (pendingG.current) setListCursor(listItems[0]?.id ?? null);
-      pendingG.current = !pendingG.current;
-    } else if ((key === "Enter" || key === "l" || key === "i") && item) openPendingBuffer(item);
-    else if (key === "r" && item?.kind === "queued")
-      movePendingBetweenLists({ kind: "queued", id: item.id }, "drafts");
-    else if (key === "q" && item?.kind === "draft")
-      movePendingBetweenLists({ kind: "draft", id: item.id }, "queue");
-    else if (key === "x" && item) removePending(item);
-    else if (key === "Escape" || key === "h") textareaRef.current?.focus();
-    else handled = false;
-    if (handled) {
-      e.preventDefault();
-      e.stopPropagation();
-    }
+  const closePopover = () => {
+    setPopover(null);
+    if (activeBuffer.kind !== "prompt" || editorFocused || popover?.kind === "picker") focusEditor();
+    else canvasRef.current?.focus();
   };
 
-  const openPendingBuffer = (item: PendingPromptItem) => {
-    setActiveBuffer({ kind: item.kind, item });
-    setBufferDraft(item.text);
-    setVimMode("INSERT");
-    textareaRef.current?.focus();
-  };
-
-  const saveAndCloseBuffer = () => {
-    if (activeBuffer.kind === "queued") {
-      setQueueItems((prev) =>
-        prev.map((q) => (q.id === activeBuffer.item.id ? { ...q, text: bufferDraft } : q)),
-      );
-      onNotify("Saved Queue item edits & released hold");
-    } else if (activeBuffer.kind === "draft") {
-      setDraftItems((prev) =>
-        prev.map((d) =>
-          d.id === activeBuffer.item.id ? { ...d, text: bufferDraft, meta: "Saved just now" } : d,
-        ),
-      );
-      onNotify("Saved Session Draft");
-    }
-    setActiveBuffer({ kind: "prompt" });
-  };
-
-  const applyFormat = (prefix: string, suffix = "", fallback = "text") => {
-    const el = textareaRef.current;
-    if (!el) {
-      setEditorValue(`${editorValue}${prefix}${fallback}${suffix}`);
-      return;
-    }
-    const start = el.selectionStart ?? editorValue.length;
-    const end = el.selectionEnd ?? editorValue.length;
-    const selected = editorValue.slice(start, end) || fallback;
-    const next = `${editorValue.slice(0, start)}${prefix}${selected}${suffix}${editorValue.slice(end)}`;
-    setEditorValue(next);
-    requestAnimationFrame(() => {
-      el.focus();
-      const cursor = start + prefix.length + selected.length;
-      el.setSelectionRange(cursor, cursor);
-    });
-  };
+  // -------------------------------------------------------------------------
+  // Derived
+  // -------------------------------------------------------------------------
 
   const doneCount = planSteps.filter((s) => s.done).length;
+  const scheduledDrafts = draftItems.filter((d) => d.wire?.schedule);
+  const editingQueuedId = activeBuffer.kind === "queued" ? activeBuffer.item.id : null;
+  const contextSize = session?.context_size ?? 1_048_576;
+  const contextTokens = Math.round((contextSize * contextPct) / 100);
+  const compactCommand = useMemo(() => {
+    if (provider === "antigravity") return "/summarize";
+    return "/compact";
+  }, [provider]);
+  const leaderState = insertLeader ? ("active" as const) : undefined;
+  const delegated = promptTarget === "conv" ? DELEGATED_INPUTS : [];
+  const caretAtStart = caret === 0;
 
-  const secondaryFooterBtnSx = (height: 24 | 28) => ({
-    display: "inline-flex",
-    alignItems: "center",
-    justifyContent: "center",
-    height: uiSize(height),
-    px: height === 28 ? uiSize(8) : uiSize(7),
-    gap: uiSize(5),
-    borderRadius: `${String(height === 28 ? UI_RADIUS.control : UI_RADIUS.inset)}px`,
-    bgcolor: tokens.surface.panel,
-    border: `1px solid ${tokens.border.subtle}`,
-    color: tokens.text.secondary,
-    fontSize: UI_TYPE.sm,
-    fontWeight: 580,
-    lineHeight: 1,
-    whiteSpace: "nowrap",
-    flexShrink: 0,
-    transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
-    "&:hover": {
-      bgcolor: tokens.surface.hover,
-      borderColor: tokens.border.strong,
-      color: tokens.text.primary,
-    },
-  });
+  const deliveryItems: PromptMenuItem<DeliveryChoiceId>[] = DELIVERY_CHOICES.map((c) => ({
+    id: c.id,
+    key: c.key,
+    title: c.id === "steer" && !isRunning ? "Send now" : c.title,
+    detail: c.id === "steer" && !isRunning ? "No turn running — starts one" : c.detail,
+    icon:
+      c.id === "steer" ? (
+        <CallSplitOutlined />
+      ) : c.id === "queue-first" ? (
+        <SkipNextRounded />
+      ) : c.id === "queue-last" ? (
+        <PlaylistPlayRounded />
+      ) : c.id === "send-pause" ? (
+        <PauseRounded />
+      ) : (
+        <WrapTextRounded />
+      ),
+    disabled: c.id === "wrap-up" && !isRunning,
+    disabledReason: "Only while a turn runs",
+  }));
 
-  const formatButtons = [
-    {
-      id: "bold",
-      label: "Bold",
-      shortcut: "⌘B",
-      icon: <FormatBoldOutlined sx={{ fontSize: uiSize(13.5) }} />,
-      run: () => applyFormat("**", "**", "bold"),
-    },
-    {
-      id: "italic",
-      label: "Italic",
-      shortcut: "⌘I",
-      icon: <FormatItalicOutlined sx={{ fontSize: uiSize(13.5) }} />,
-      run: () => applyFormat("*", "*", "italic"),
-    },
-    {
-      id: "code",
-      label: "Inline code",
-      shortcut: "⌘⇧E",
-      icon: <CodeOutlined sx={{ fontSize: uiSize(13.5) }} />,
-      run: () => applyFormat("`", "`", "code"),
-    },
-    {
-      id: "codeblock",
-      label: "Code block",
-      shortcut: "⌘⇧C",
-      icon: <DataObjectOutlined sx={{ fontSize: uiSize(13.5) }} />,
-      run: () => applyFormat("\n```rust\n", "\n```\n", "// snippet"),
-    },
-    {
-      id: "link",
-      label: "Link",
-      shortcut: "⌘⇧K",
-      icon: <LinkOutlined sx={{ fontSize: uiSize(13.5) }} />,
-      run: () => applyFormat("[", "](https://)", "label"),
-    },
-    {
-      id: "list",
-      label: "Bullet list",
-      shortcut: "⌘⇧8",
-      icon: <FormatListBulletedOutlined sx={{ fontSize: uiSize(13.5) }} />,
-      run: () => applyFormat("\n- ", "", "item"),
-    },
-    {
-      id: "quote",
-      label: "Blockquote",
-      shortcut: "⌘⇧9",
-      icon: <FormatQuoteOutlined sx={{ fontSize: uiSize(13.5) }} />,
-      run: () => applyFormat("\n> ", "", "quote"),
-    },
-    {
-      id: "heading",
-      label: "Heading",
-      shortcut: "⌘⌥1",
-      icon: <TitleOutlined sx={{ fontSize: uiSize(13.5) }} />,
-      run: () => applyFormat("\n## ", "", "Section"),
-    },
-  ];
+  // -------------------------------------------------------------------------
+  // Render
+  // -------------------------------------------------------------------------
+
+  const bufferLabel =
+    activeBuffer.kind === "queued"
+      ? "Editing queued prompt · auto-drain held"
+      : activeBuffer.kind === "draft"
+        ? activeBuffer.item.wire?.schedule
+          ? `Editing scheduled draft · fires ${utcClock(activeBuffer.item.wire.schedule.fire_at_ms)} (timer protected)`
+          : "Editing Session draft"
+        : "";
 
   return (
     <SurfaceHost
@@ -493,9 +879,7 @@ export function DesktopPromptPane({
                     const meta = metas[opt.id];
                     return {
                       id: opt.id,
-                      title: opt.slotNumber
-                        ? `[${String(opt.slotNumber)}] ${meta.label}`
-                        : meta.label,
+                      title: opt.slotNumber ? `[${String(opt.slotNumber)}] ${meta.label}` : meta.label,
                       short: `${opt.slotNumber ? `[${String(opt.slotNumber)}] ` : ""}→ ${meta.shortLabel}`,
                       icon: (
                         <StatusDot
@@ -536,11 +920,7 @@ export function DesktopPromptPane({
                 label="Reload session runtime"
                 icon={<RefreshOutlined sx={{ fontSize: uiSize(13.5) }} />}
                 shortcut="␣TL"
-                onClick={() =>
-                  onReloadSession
-                    ? onReloadSession()
-                    : onNotify(`Reloaded runtime for ${targetMeta.shortLabel}`)
-                }
+                onClick={requestReload}
               />
               <ChromeAction
                 label={zoomed ? "Unzoom Prompt" : "Zoom Prompt"}
@@ -562,314 +942,253 @@ export function DesktopPromptPane({
       }
       footer={
         <Box
+          data-ui-prompt-footer="true"
           sx={{ borderTop: `1px solid ${tokens.border.subtle}`, bgcolor: tokens.surface.subtle }}
         >
-          {/* Row 1: Single-Row Rich-Text Toolbar (never wraps Rich/Raw onto an orphan 2nd line) */}
+          {/* Row 1 — insert bar: Slash / Reference / Attach, quick formatting, More formatting. */}
           <Box
-            data-ui-rich-text-toolbar="true"
+            data-ui-prompt-insert-bar="true"
             sx={{
               display: "flex",
               alignItems: "center",
               flexWrap: "nowrap",
-              height: uiSize(32),
-              gap: uiSize(4),
-              px: uiSize(6),
-              borderBottom: `1px solid ${tokens.border.subtle}`,
-              overflow: "hidden",
-            }}
-          >
-            <Box
-              sx={{
-                display: "flex",
-                alignItems: "center",
-                flexWrap: "nowrap",
-                gap: "1px",
-                flex: 1,
-                minWidth: 0,
-                overflowX: "auto",
-                scrollbarWidth: "none",
-                "&::-webkit-scrollbar": { display: "none" },
-              }}
-            >
-              {formatButtons.map((btn) => (
-                <ShortcutTooltip key={btn.id} label={btn.label} shortcut={btn.shortcut}>
-                  <ButtonBase
-                    data-ui-format-btn={btn.id}
-                    aria-label={`${btn.label} (${btn.shortcut})`}
-                    onClick={btn.run}
-                    sx={{
-                      width: uiSize(22),
-                      height: uiSize(24),
-                      flexShrink: 0,
-                      borderRadius: `${String(UI_RADIUS.inset)}px`,
-                      color: tokens.text.secondary,
-                      transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
-                      "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                    }}
-                  >
-                    {btn.icon}
-                  </ButtonBase>
-                </ShortcutTooltip>
-              ))}
-
-              <Box
-                sx={{
-                  width: "1px",
-                  height: uiSize(13),
-                  bgcolor: tokens.border.subtle,
-                  mx: uiSize(3),
-                  flexShrink: 0,
-                }}
-              />
-
-              <ShortcutTooltip label="Mention file or symbol" shortcut="@">
-                <ButtonBase
-                  data-ui-format-btn="mention"
-                  aria-label="Mention file or symbol (@)"
-                  onClick={() => applyFormat("@", " ", "crates/cardea-proto/src/v3.rs")}
-                  sx={{
-                    width: uiSize(22),
-                    height: uiSize(24),
-                    flexShrink: 0,
-                    borderRadius: `${String(UI_RADIUS.inset)}px`,
-                    color: tokens.text.secondary,
-                    "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                  }}
-                >
-                  <AlternateEmailOutlined sx={{ fontSize: uiSize(12.5) }} />
-                </ButtonBase>
-              </ShortcutTooltip>
-              <ShortcutTooltip label="Attach file or image" shortcut="⌘U">
-                <ButtonBase
-                  data-ui-format-btn="attach"
-                  aria-label="Attach file or image (⌘U)"
-                  onClick={() => onNotify("Opened attachment picker")}
-                  sx={{
-                    width: uiSize(22),
-                    height: uiSize(24),
-                    flexShrink: 0,
-                    borderRadius: `${String(UI_RADIUS.inset)}px`,
-                    color: tokens.text.secondary,
-                    "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                  }}
-                >
-                  <AttachFileOutlined sx={{ fontSize: uiSize(12.5) }} />
-                </ButtonBase>
-              </ShortcutTooltip>
-            </Box>
-
-            <Box
-              sx={{
-                width: "1px",
-                height: uiSize(13),
-                bgcolor: tokens.border.subtle,
-                flexShrink: 0,
-              }}
-            />
-
-            <ChromeAction
-              label={
-                sourceMode
-                  ? "Raw Markdown (switch to rich text)"
-                  : "Rich text (switch to raw Markdown)"
-              }
-              icon={
-                sourceMode ? (
-                  <CodeOutlined sx={{ fontSize: uiSize(13.5) }} />
-                ) : (
-                  <NotesOutlined sx={{ fontSize: uiSize(13.5) }} />
-                )
-              }
-              shortcut="␣M"
-              active={sourceMode}
-              onClick={() => setSourceMode((v) => !v)}
-            />
-          </Box>
-
-          {/* Row 2: Unified Session Utility Strip (Compact · Clear | Delivery) — zero redundant NORMAL badge */}
-          <Box
-            data-ui-prompt-utility-row="true"
-            sx={{
-              px: uiSize(10),
-              height: uiSize(34),
-              display: "flex",
-              alignItems: "center",
-              justifyContent: "space-between",
               gap: uiSize(6),
-              flexWrap: "nowrap",
+              minHeight: uiSize(34),
+              px: uiSize(8),
+              pt: uiSize(2),
               borderBottom: `1px solid ${tokens.border.subtle}`,
+              ...tightChipsBelow(250),
+              ...optionalBelow([460, 420, 380, 340]),
             }}
           >
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5), minWidth: 0 }}>
-              <ShortcutTooltip
-                label="Compact conversation"
-                shortcut="⌘⇧."
-                detail={`${String(contextPct)}% context used (${String(Math.round(contextPct * 2))}k / 200k tokens)`}
+            <PromptChip
+              label="Slash commands & skills"
+              icon={<Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 800, fontSize: UI_TYPE.base, lineHeight: 1, px: "1px" }}>/</Box>}
+              shortcut="␣/"
+              keyState={leaderState}
+              active={popover?.kind === "picker" && popover.mode === "slash"}
+              onClick={() => openPicker("slash")}
+              dataId="slash"
+            />
+            <PromptChip
+              label="Reference a worktree file"
+              icon={<AlternateEmailOutlined sx={{ fontSize: uiSize(13.5) }} />}
+              shortcut="␣F"
+              keyState={leaderState}
+              active={popover?.kind === "picker" && popover.mode === "reference"}
+              onClick={() => openPicker("reference")}
+              dataId="reference"
+            />
+            <PromptChip
+              label="Attach a file or image (paste ⌘V)"
+              icon={<AttachFileOutlined sx={{ fontSize: uiSize(13.5) }} />}
+              shortcut="␣A"
+              keyState={leaderState}
+              active={popover?.kind === "picker" && popover.mode === "attach"}
+              onClick={() => openPicker("attach")}
+              dataId="attach"
+            />
+            <Box sx={{ width: "1px", height: uiSize(14), bgcolor: tokens.border.subtle, flexShrink: 0 }} data-bar-optional="4" />
+            {QUICK_FORMATS.map((f, idx) => (
+              <ButtonBase
+                key={f.id}
+                data-bar-optional={String(Math.min(4, QUICK_FORMATS.length - idx))}
+                data-ui-format-btn={f.id}
+                aria-label={`${f.title} (${f.chord})`}
+                title={`${f.title} · ${f.chord}`}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => applyFormat(f.wrap[0], f.wrap[1], f.wrap[2])}
+                sx={{
+                  position: "relative",
+                  width: uiSize(24),
+                  height: uiSize(24),
+                  flexShrink: 0,
+                  borderRadius: `${String(UI_RADIUS.inset)}px`,
+                  color: tokens.text.secondary,
+                  "& svg": { fontSize: uiSize(13.5) },
+                  "& [data-chip-key='corner']": { display: "inline-flex", top: uiSize(-4), right: uiSize(-4) },
+                  "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+                }}
               >
-                <ButtonBase
-                  data-ui-compact-btn="true"
-                  aria-label={`Compact conversation (${String(contextPct)}% · ⌘⇧.)`}
-                  onClick={() =>
-                    onCompact ? onCompact() : onNotify("Compacted conversation context")
-                  }
-                  sx={secondaryFooterBtnSx(24)}
-                >
-                  <Progress variant="ring" value={contextPct} showPercent size={14} />
-                  <Keycap keys="⌘⇧." size="xs" />
-                </ButtonBase>
-              </ShortcutTooltip>
-
-              <ChromeAction
-                label="Clear conversation (reversible with Undo)"
-                icon={<CleaningServicesOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                shortcut="⌘⇧L"
-                onClick={() =>
-                  onClearConversation
-                    ? onClearConversation()
-                    : onNotify("Cleared active turn context")
-                }
-              />
-
-              <ChromeAction
-                label={`Fork ${targetMeta.shortLabel} into a side session`}
-                icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                shortcut="␣TF"
-                onClick={() =>
-                  onFork ? onFork() : onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)
-                }
-              />
-            </Box>
-
-            <ChromeAction
-              label={
-                deliveryMode === "Steer"
-                  ? "Delivery: Steer — joins the running turn (⌥↵ to queue instead)"
-                  : "Delivery: Queue — waits for the next turn (⌥↵ to steer instead)"
-              }
-              icon={
-                deliveryMode === "Steer" ? (
-                  <MergeTypeOutlined sx={{ fontSize: uiSize(13.5) }} />
-                ) : (
-                  <PlaylistPlayRounded sx={{ fontSize: uiSize(13.5) }} />
-                )
-              }
-              shortcut="⌥↵"
-              active={deliveryMode === "Steer"}
-              onClick={() => {
-                const next = deliveryMode === "Steer" ? "Queue" : "Steer";
-                setDeliveryMode(next);
-                onNotify(`Delivery mode → ${next}`);
-              }}
+                {f.icon}
+                <CornerKey keys={f.chord.replace("⌘", "").replace("⇧", "⇧")} />
+              </ButtonBase>
+            ))}
+            <Box sx={{ flex: 1 }} />
+            <PromptChip
+              label={`More formatting${sourceMode ? " (Source mode on)" : ""}`}
+              icon={sourceMode ? <CodeOutlined sx={{ fontSize: uiSize(13.5) }} /> : <NotesOutlined sx={{ fontSize: uiSize(13.5) }} />}
+              shortcut="␣M"
+              keyState={leaderState}
+              active={popover?.kind === "format"}
+              onClick={() => setPopover({ kind: "format" })}
+              dataId="format"
             />
           </Box>
 
-          {/* Row 3: Fixed Action Bar (Draft + Schedule left | Fixed Stop [⌘.] + Send [⌘↵] pinned far right) */}
+          {/* Row 2 — delivery row. Groups wrap as whole groups; Stop + Send stay right. */}
           <Box
             data-ui-prompt-action-row="true"
             sx={{
-              px: uiSize(10),
-              height: uiSize(40),
               display: "flex",
               alignItems: "center",
-              justifyContent: "space-between",
-              gap: uiSize(6),
-              flexWrap: "nowrap",
+              flexWrap: "wrap",
+              columnGap: uiSize(10),
+              rowGap: uiSize(8),
+              px: uiSize(8),
+              py: uiSize(8),
+              ...tightChipsBelow(430),
             }}
           >
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5), minWidth: 0 }}>
+            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6) }}>
               {activeBuffer.kind === "prompt" ? (
-                <>
-                  {/* Tight toolbar: stacked controls keep every key visible in ~34px each. */}
-                  <ChromeAction
-                    label="Save as Draft"
-                    icon={<EditNoteOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                    shortcut="⌘S"
-                    onClick={() => {
-                      if (!draftText.trim()) return;
-                      setDraftItems((prev) => [
-                        {
-                          id: mock.nextPreviewId("draft"),
-                          kind: "draft",
-                          text: draftText.trim(),
-                          meta: "Saved just now",
-                        },
-                        ...prev,
-                      ]);
-                      onChangeDraftText("");
-                      setCompanionTab("drafts");
-                      onNotify(`Saved prompt to ${targetMeta.shortLabel} Drafts`);
-                    }}
-                  />
-                  <ChromeAction
-                    label="Schedule send"
-                    icon={<ScheduleOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                    shortcut="␣H"
-                    onClick={() =>
-                      onSchedule ? onSchedule() : onNotify("Scheduled prompt for 09:00 UTC")
-                    }
-                  />
-                  {onToggleBtw ? (
-                    <ChromeAction
-                      label={`Side question about ${targetMeta.shortLabel} (never enters the transcript)`}
-                      icon={<QuickreplyOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                      shortcut="␣?"
-                      active={btwOpen}
-                      onClick={onToggleBtw}
-                    />
-                  ) : null}
-                </>
+                <PromptChip
+                  label="Save as Session draft"
+                  icon={<EditNoteOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                  shortcut="⌘S"
+                  disabled={!draftText.trim() && chipCount === 0}
+                  onClick={saveNewPromptAsDraft}
+                  dataId="draft"
+                />
               ) : (
-                <ButtonBase
-                  aria-label="Return to prompt (Esc)"
-                  onClick={() => setActiveBuffer({ kind: "prompt" })}
-                  sx={secondaryFooterBtnSx(28)}
-                >
-                  <ArrowBackOutlined sx={{ fontSize: uiSize(12.5) }} />
-                  <span>Back</span>
-                  <Keycap keys="Esc" size="xs" />
-                </ButtonBase>
+                <PromptChip
+                  label="Save and return to New Prompt (ZZ)"
+                  icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                  shortcut="⌘S"
+                  onClick={() => saveBuffer(true)}
+                  dataId="save-buffer"
+                />
               )}
+              <PromptChip
+                label="Schedule — fires into the queue later"
+                icon={<ScheduleOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                shortcut="␣H"
+                keyState={leaderState}
+                active={popover?.kind === "schedule"}
+                onClick={() => setPopover({ kind: "schedule" })}
+                dataId="schedule"
+              />
+              <PromptChip
+                label="Run next — put this at the head of the queue"
+                icon={<SkipNextRounded sx={{ fontSize: uiSize(13.5) }} />}
+                shortcut="␣J"
+                keyState={leaderState}
+                onClick={runNext}
+                dataId="run-next"
+              />
             </Box>
-
-            <Box
-              sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flexShrink: 0 }}
-            >
-              {/* Same chip as every chrome control: only tone differs (FOCUS.md). */}
-              <ChromeAction
-                label={
-                  isRunning
-                    ? `Stop the running turn on ${targetMeta.shortLabel}`
-                    : `${targetMeta.shortLabel} is idle`
-                }
+            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6) }}>
+              <PromptChip
+                label={`Compact conversation — ${String(contextPct)}% context used`}
+                icon={<Progress variant="ring" value={contextPct} size={14} />}
+                reading={`${String(contextPct)}%`}
+                shortcut="⌘⇧."
+                tone={contextPct >= 80 ? "warning" : "neutral"}
+                active={popover?.kind === "compact"}
+                keyState={focused ? undefined : "inactive"}
+                onClick={() => setPopover({ kind: "compact" })}
+                dataId="compact"
+              />
+              <PromptChip
+                label="Clear conversation"
+                icon={<CleaningServicesOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                shortcut="⌘⇧L"
+                active={popover?.kind === "clear"}
+                keyState={focused ? undefined : "inactive"}
+                onClick={() => setPopover({ kind: "clear" })}
+                dataId="clear"
+              />
+              <PromptChip
+                label="More — fork, side question"
+                icon={<MoreHorizRounded sx={{ fontSize: uiSize(13.5) }} />}
+                shortcut="␣E"
+                keyState={leaderState}
+                active={popover?.kind === "more" || btwOpen}
+                onClick={() => setPopover({ kind: "more" })}
+                dataId="more"
+              />
+            </Box>
+            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), ml: "auto" }}>
+              <PromptChip
+                label={isRunning ? `Stop the running turn on ${targetMeta.shortLabel}` : `${targetMeta.shortLabel} is idle`}
                 icon={<StopRounded sx={{ fontSize: uiSize(13.5) }} />}
                 shortcut="⌘."
                 tone={isRunning ? "danger" : "neutral"}
                 disabled={!isRunning}
                 onClick={() => onStopTurn?.()}
+                dataId="stop"
               />
-              {activeBuffer.kind === "prompt" ? (
-                <ChromeAction
-                  label={`Send to ${targetMeta.shortLabel}`}
-                  icon={<SendRounded sx={{ fontSize: uiSize(13.5) }} />}
-                  shortcut="⌘↵"
+              <Box sx={{ display: "inline-flex" }}>
+                {activeBuffer.kind === "queued" ? (
+                  <PromptChip
+                    label="Deliver this queued prompt — choose how"
+                    icon={<SendRounded sx={{ fontSize: uiSize(13.5) }} />}
+                    text="Deliver…"
+                    shortcut="⌘↵"
+                    tone="primary"
+                    join="left"
+                    onClick={() => setPopover({ kind: "delivery", item: activeBuffer.item })}
+                    dataId="send"
+                  />
+                ) : (
+                  <PromptChip
+                    label={
+                      activeBuffer.kind === "draft"
+                        ? `Send this draft to ${targetMeta.shortLabel}`
+                        : isRunning
+                          ? deliveryMode === "Steer"
+                            ? `Steer into the running turn on ${targetMeta.shortLabel}`
+                            : `Queue for ${targetMeta.shortLabel}'s next turn`
+                          : `Send to ${targetMeta.shortLabel}`
+                    }
+                    icon={
+                      isRunning && deliveryMode === "Steer" && activeBuffer.kind === "prompt" ? (
+                        <CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />
+                      ) : isRunning && deliveryMode === "Queue" && activeBuffer.kind === "prompt" ? (
+                        <PlaylistPlayRounded sx={{ fontSize: uiSize(13.5) }} />
+                      ) : (
+                        <SendRounded sx={{ fontSize: uiSize(13.5) }} />
+                      )
+                    }
+                    text={
+                      activeBuffer.kind === "prompt" && isRunning
+                        ? deliveryMode === "Steer"
+                          ? "Steer"
+                          : "Queue"
+                        : "Send"
+                    }
+                    shortcut="⌘↵"
+                    tone="primary"
+                    join="left"
+                    onClick={() => {
+                      if (activeBuffer.kind === "draft") sendDraft(activeBuffer.item, bufferDraft);
+                      else sendNewPrompt();
+                    }}
+                    dataId="send"
+                  />
+                )}
+                <PromptChip
+                  label="Choose delivery: steer, queue first / last, send & pause"
+                  icon={<KeyboardArrowDownRounded sx={{ fontSize: uiSize(13.5) }} />}
+                  shortcut="⌥↵"
                   tone="primary"
-                  onClick={onSend}
+                  join="right"
+                  active={popover?.kind === "delivery"}
+                  onClick={() =>
+                    setPopover({
+                      kind: "delivery",
+                      item: activeBuffer.kind === "queued" ? activeBuffer.item : undefined,
+                    })
+                  }
+                  dataId="delivery"
                 />
-              ) : (
-                <ChromeAction
-                  label="Save this buffer"
-                  icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                  shortcut="⌘S"
-                  tone="primary"
-                  onClick={saveAndCloseBuffer}
-                />
-              )}
+              </Box>
             </Box>
           </Box>
         </Box>
       }
     >
-      {/* Session-Scoped Run Configuration Strip (tracks active Prompt target: Main vs Fork #1) */}
+      {/* Run configuration summary (tracks the Prompt target). */}
       <Box
         sx={{
           px: uiSize(8),
@@ -888,117 +1207,72 @@ export function DesktopPromptPane({
         />
       </Box>
 
-      {/* Top Companion Stack: Plan · Queue · Drafts */}
+      {/* Delegated inputs: children blocked on the owner. */}
+      {delegated.length ? (
+        <Box
+          data-ui-delegated-inputs="true"
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: uiSize(6),
+            px: uiSize(10),
+            minHeight: uiSize(30),
+            borderBottom: `1px solid ${tokens.tones.warning.border}`,
+            bgcolor: tokens.tones.warning.bg,
+            flexShrink: 0,
+            ...tightChipsBelow(300),
+          }}
+        >
+          <SubdirectoryArrowRightRounded sx={{ fontSize: uiSize(13.5), color: tokens.tones.warning.fg }} />
+          <Text role="micro" tone="warning" weight={620} truncate sx={{ flex: 1, minWidth: 0 }}>
+            {`${String(delegated.length)} child questions waiting · ${delegated.map((d) => d.childTitle).join(", ")}`}
+          </Text>
+          <PromptChip
+            label="Answer delegated questions in Run configuration"
+            icon={<ReplyRounded sx={{ fontSize: uiSize(13.5) }} />}
+            text="Answer"
+            shortcut="␣TR"
+            tone="warning"
+            onClick={onOpenRunConfig}
+            dataId="answer-delegated"
+          />
+        </Box>
+      ) : null}
+
+      {/* Companion: Plan · Queue · Drafts. */}
       <Box
         data-ui-prompt-companion="true"
-        sx={{
-          borderBottom: `1px solid ${tokens.border.subtle}`,
-          bgcolor: tokens.surface.subtle,
-          flexShrink: 0,
-        }}
+        sx={{ borderBottom: `1px solid ${tokens.border.subtle}`, bgcolor: tokens.surface.subtle, flexShrink: 0 }}
       >
         <Box
           sx={{
             display: "flex",
             alignItems: "center",
-            justifyContent: "space-between",
-            gap: uiSize(4),
+            gap: uiSize(6),
             px: uiSize(8),
-            py: uiSize(5),
+            py: uiSize(7),
+            ...tightChipsBelow(300),
           }}
         >
-          <Stack direction="row" gap="xs" align="center" sx={{ flexWrap: "nowrap", minWidth: 0 }}>
-            {(
-              [
-                [
-                  "plan",
-                  `Plan ${String(doneCount)}/${String(planSteps.length)}`,
-                  <ChecklistOutlined key="p" sx={{ fontSize: uiSize(12.5) }} />,
-                ],
-                [
-                  "queue",
-                  `Queue ${String(queueItems.length)}`,
-                  <PlaylistPlayRounded key="q" sx={{ fontSize: uiSize(12.5) }} />,
-                ],
-                [
-                  "drafts",
-                  `Drafts ${String(draftItems.length)}`,
-                  <EditNoteOutlined key="d" sx={{ fontSize: uiSize(12.5) }} />,
-                ],
-              ] as const
-            ).map(([id, label, icon]) => {
-              const active = companionTab === id;
-              const isDropTarget = (id === "queue" || id === "drafts") && dragHoverTarget === id;
-              return (
-                <ButtonBase
-                  key={id}
-                  data-ui-companion-tab={id}
-                  aria-pressed={active}
-                  aria-label={COMPANION_HINT[id]}
-                  title={COMPANION_HINT[id]}
-                  onClick={() => setCompanionTab((prev) => (prev === id ? null : id))}
-                  onDragOver={(e) => {
-                    if (id !== "queue" && id !== "drafts") return;
-                    if (!Array.from(e.dataTransfer.types).includes(DND_PENDING_ITEM)) return;
-                    e.preventDefault();
-                    setDragHoverTarget(id);
-                  }}
-                  onDragLeave={() => setDragHoverTarget((t) => (t === id ? null : t))}
-                  onDrop={(e) => {
-                    if (id !== "queue" && id !== "drafts") return;
-                    e.preventDefault();
-                    setDragHoverTarget(null);
-                    const p = parsePendingDrop(e);
-                    if (p) movePendingBetweenLists(p, id);
-                  }}
-                  sx={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: uiSize(4),
-                    whiteSpace: "nowrap",
-                    flexShrink: 0,
-                    height: uiSize(22),
-                    px: uiSize(7),
-                    borderRadius: `${String(UI_RADIUS.inset)}px`,
-                    bgcolor: isDropTarget
-                      ? tokens.tones.warning.bg
-                      : active
-                        ? tokens.accent.softBg
-                        : "transparent",
-                    border: `1px solid ${
-                      isDropTarget
-                        ? tokens.tones.warning.border
-                        : active
-                          ? tokens.accent.softBorder
-                          : tokens.border.subtle
-                    }`,
-                    color: isDropTarget
-                      ? tokens.tones.warning.fg
-                      : active
-                        ? tokens.accent.main
-                        : tokens.text.secondary,
-                    fontSize: UI_TYPE.sm,
-                    fontWeight: active || isDropTarget ? 650 : 540,
-                  }}
-                >
-                  {icon}
-                  <span>
-                    {isDropTarget
-                      ? id === "queue"
-                        ? "Drop → Queue"
-                        : "Drop → Drafts"
-                      : label.split(" ")[1]}
-                  </span>
-                  <Keycap
-                    keys={id === "plan" ? "␣L" : id === "queue" ? "␣Q" : "␣D"}
-                    size="xs"
-                    state={active ? "active" : "available"}
-                  />
-                </ButtonBase>
-              );
-            })}
-          </Stack>
-
+          {(
+            [
+              ["plan", `${String(doneCount)}/${String(planSteps.length)}`, <ChecklistOutlined key="p" sx={{ fontSize: uiSize(13.5) }} />, "␣L"],
+              ["queue", String(queueItems.length), <PlaylistPlayRounded key="q" sx={{ fontSize: uiSize(13.5) }} />, "␣Q"],
+              ["drafts", String(draftItems.length), <EditNoteOutlined key="d" sx={{ fontSize: uiSize(13.5) }} />, "␣D"],
+            ] as const
+          ).map(([id, reading, icon, key]) => (
+            <PromptChip
+              key={id}
+              label={COMPANION_HINT[id]}
+              icon={icon}
+              shortcut={key}
+              active={companionTab === id}
+              reading={id === "queue" && !autoDrain ? `${reading} ⏸` : reading}
+              onClick={() => setCompanionTab((prev) => (prev === id ? null : id))}
+              dataId={`companion-${id}`}
+            />
+          ))}
+          <Box sx={{ flex: 1 }} />
           <ChromeAction
             label="Open Plan as a work-pane tab"
             icon={<VerticalSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
@@ -1009,32 +1283,15 @@ export function DesktopPromptPane({
         </Box>
 
         {companionTab === "plan" ? (
-          <Box
-            sx={{
-              px: uiSize(10),
-              pb: uiSize(8),
-              display: "flex",
-              flexDirection: "column",
-              gap: uiSize(3),
-            }}
-          >
+          <Box sx={{ px: uiSize(10), pb: uiSize(8), display: "flex", flexDirection: "column", gap: uiSize(3) }}>
             {planSteps.map((step) => (
-              <Box
-                key={step.id}
-                sx={{ display: "flex", alignItems: "center", gap: uiSize(7), py: "1px" }}
-              >
-                <StatusDot
-                  tone={step.done ? "success" : step.active ? "accent" : "neutral"}
-                  size={6}
-                />
+              <Box key={step.id} sx={{ display: "flex", alignItems: "center", gap: uiSize(7), py: "1px" }}>
+                <StatusDot tone={step.done ? "success" : step.active ? "accent" : "neutral"} size={6} />
                 <Text
                   role="caption"
                   tone={step.done ? "muted" : "primary"}
                   truncate
-                  sx={{
-                    textDecoration: step.done ? "line-through" : "none",
-                    fontSize: UI_TYPE.sm,
-                  }}
+                  sx={{ textDecoration: step.done ? "line-through" : "none", fontSize: UI_TYPE.sm }}
                 >
                   {step.label}
                 </Text>
@@ -1042,425 +1299,145 @@ export function DesktopPromptPane({
             ))}
           </Box>
         ) : companionTab === "queue" ? (
-          <Box
-            data-ui-queue-list="true"
-            ref={listRef}
-            tabIndex={0}
-            onFocus={() => setListFocused(true)}
-            onBlur={() => setListFocused(false)}
-            onKeyDown={onListKeyDown}
-            onDragOver={(e) => {
-              if (!Array.from(e.dataTransfer.types).includes(DND_PENDING_ITEM)) return;
-              e.preventDefault();
+          <DesktopQueueList
+            items={queueItems}
+            scheduled={scheduledDrafts}
+            rowState={rowState}
+            editingId={editingQueuedId}
+            autoDrain={autoDrain}
+            isRunning={isRunning}
+            targetLabel={targetMeta.shortLabel}
+            listRef={listRef}
+            onToggleAutoDrain={() => {
+              setAutoDrain(!autoDrain);
+              onNotify(autoDrain ? "Auto-drain paused · queued prompts wait" : "Auto-drain resumed");
             }}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragHoverTarget(null);
-              const p = parsePendingDrop(e);
-              if (p) movePendingBetweenLists(p, "queue");
+            onOpen={openPendingBuffer}
+            onSendNow={(item) => sendQueuedNow(item, isRunning)}
+            onDeliveryMenu={(item) => setPopover({ kind: "delivery", item })}
+            onToggleHold={(item) => {
+              const held = rowState(item.id).status === "held";
+              patchRow(item.id, { status: held ? "queued" : "held" });
+              onNotify(held ? "Released · auto-drain will send it in order" : "Held · auto-drain skips it");
             }}
-            sx={{
-              px: uiSize(8),
-              pb: uiSize(8),
-              display: "flex",
-              flexDirection: "column",
-              gap: uiSize(3),
-              outline: "none",
+            onRetry={(item) => {
+              patchRow(item.id, { status: "sending", failure: undefined });
+              globalThis.setTimeout(() => {
+                patchRow(item.id, { status: "queued", attempts: (rowState(item.id).attempts ?? 0) + 1 });
+                onNotify("Retried · accepted by the Hub, back in order");
+              }, 900);
             }}
-          >
-            {queueItems.length === 0 ? (
-              <Box sx={{ px: uiSize(6), py: uiSize(5) }}>
-                <Text
-                  role="micro"
-                  tone="muted"
-                >{`No queued prompts for ${targetMeta.shortLabel} · drag a Draft here or press ⌥↵ to queue`}</Text>
-              </Box>
-            ) : null}
-            {queueItems.map((q, idx) => (
-              <Box
-                key={q.id}
-                data-ui-queue-item={q.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(
-                    DND_PENDING_ITEM,
-                    JSON.stringify({ kind: "queued", id: q.id }),
-                  );
-                  e.dataTransfer.effectAllowed = "move";
-                }}
-                onDragEnd={() => setDragHoverTarget(null)}
-                onDragOver={(e) => {
-                  if (!Array.from(e.dataTransfer.types).includes(DND_PENDING_ITEM)) return;
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDragHoverTarget(q.id);
-                }}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setDragHoverTarget(null);
-                  const p = parsePendingDrop(e);
-                  if (p) movePendingBetweenLists(p, "queue", q.id);
-                }}
-                sx={{
-                  position: "relative",
-                  display: "flex",
-                  alignItems: "center",
-                  gap: uiSize(6),
-                  px: uiSize(7),
-                  py: uiSize(5),
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor:
-                    activeBuffer.kind === "queued" && activeBuffer.item.id === q.id
-                      ? tokens.accent.softBg
-                      : listFocused && cursorId === q.id
-                        ? tokens.surface.selected
-                        : tokens.surface.panel,
-                  border: `1px solid ${tokens.border.subtle}`,
-                  "& [data-row-action]": { opacity: listFocused && cursorId === q.id ? 1 : 0 },
-                  "&:hover [data-row-action]": { opacity: 1 },
-                  "&::before":
-                    dragHoverTarget === q.id
-                      ? {
-                          content: '""',
-                          position: "absolute",
-                          top: "-2px",
-                          left: uiSize(4),
-                          right: uiSize(4),
-                          height: "2px",
-                          bgcolor: tokens.accent.main,
-                        }
-                      : undefined,
-                }}
-              >
-                <FirstLineGlyph>
-                  <DragIndicatorOutlined
-                    sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, cursor: "grab" }}
-                  />
-                </FirstLineGlyph>
-                <ButtonBase
-                  onClick={() => openPendingBuffer(q)}
-                  sx={{
-                    minWidth: 0,
-                    flex: 1,
-                    textAlign: "left",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "flex-start",
-                  }}
-                >
-                  <Text
-                    role="caption"
-                    as="div"
-                    truncate
-                    sx={{ width: "100%" }}
-                  >{`#${String(idx + 1)} ${q.text}`}</Text>
-                  <Text role="micro" tone="muted">
-                    {q.meta}
-                  </Text>
-                </ButtonBase>
-                <ButtonBase
-                  data-row-action=""
-                  aria-label="Return to Drafts (R)"
-                  onClick={() => movePendingBetweenLists({ kind: "queued", id: q.id }, "drafts")}
-                  sx={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: uiSize(4),
-                    px: uiSize(5),
-                    height: uiSize(20),
-                    borderRadius: `${String(UI_RADIUS.tail)}px`,
-                    color: tokens.text.muted,
-                    fontSize: UI_TYPE.xs,
-                    "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                  }}
-                >
-                  <EditNoteOutlined sx={{ fontSize: uiSize(12.5) }} />
-                  {listFocused && cursorId === q.id ? <Keycap keys="R" size="xs" /> : null}
-                </ButtonBase>
-                {listFocused && cursorId === q.id ? (
-                  <Keycap keys="↵" size="xs" state="active" />
-                ) : null}
-              </Box>
-            ))}
-          </Box>
+            onReturnToDrafts={(item) => {
+              setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
+              setDraftItems((prev) => [{ ...item, kind: "draft", meta: "Returned from Queue" }, ...prev]);
+              onNotify("Returned to Drafts · will not auto-send");
+            }}
+            onRemove={(item) => {
+              setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
+              onNotify("Removed queued prompt");
+            }}
+            onMove={(item, delta) => moveQueued(item, delta)}
+            onBack={() => focusEditor()}
+          />
         ) : companionTab === "drafts" ? (
-          <Box
-            data-ui-draft-list="true"
-            ref={listRef}
-            tabIndex={0}
-            onFocus={() => setListFocused(true)}
-            onBlur={() => setListFocused(false)}
-            onKeyDown={onListKeyDown}
-            onDragOver={(e) => {
-              if (!Array.from(e.dataTransfer.types).includes(DND_PENDING_ITEM)) return;
-              e.preventDefault();
+          <DesktopDraftList
+            items={draftItems}
+            editingId={activeBuffer.kind === "draft" ? activeBuffer.item.id : null}
+            listRef={listRef}
+            onOpen={openPendingBuffer}
+            onEnqueue={(item) => {
+              setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
+              setQueueItems((prev) => [...prev, { ...item, kind: "queued", meta: "Enqueued from Drafts" }]);
+              setCompanionTab("queue");
+              onNotify("Draft → Queue (next turn)");
             }}
-            onDrop={(e) => {
-              e.preventDefault();
-              setDragHoverTarget(null);
-              const p = parsePendingDrop(e);
-              if (p) movePendingBetweenLists(p, "drafts");
+            onSend={(item) => sendDraft(item, item.text)}
+            onSchedule={(item) => setPopover({ kind: "schedule", item })}
+            onRemove={(item) => {
+              setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
+              onNotify("Removed draft · ⌘Z restores");
             }}
-            sx={{
-              px: uiSize(8),
-              pb: uiSize(8),
-              display: "flex",
-              flexDirection: "column",
-              gap: uiSize(3),
-              outline: "none",
+            onNew={() => {
+              const item = newPendingItem("draft", "", "New draft");
+              setDraftItems((prev) => [item, ...prev]);
+              openPendingBuffer(item, "insert");
             }}
-          >
-            {draftItems.map((d) => (
-              <Box
-                key={d.id}
-                data-ui-draft-item={d.id}
-                draggable
-                onDragStart={(e) => {
-                  e.dataTransfer.setData(
-                    DND_PENDING_ITEM,
-                    JSON.stringify({ kind: "draft", id: d.id }),
-                  );
-                  e.dataTransfer.setData(
-                    DND_SESSION_DRAFT,
-                    JSON.stringify({ id: d.id, text: d.text }),
-                  );
-                  e.dataTransfer.effectAllowed = "copyMove";
-                }}
-                onDragEnd={() => setDragHoverTarget(null)}
-                sx={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: uiSize(6),
-                  px: uiSize(7),
-                  py: uiSize(5),
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  bgcolor:
-                    activeBuffer.kind === "draft" && activeBuffer.item.id === d.id
-                      ? tokens.accent.softBg
-                      : listFocused && cursorId === d.id
-                        ? tokens.surface.selected
-                        : tokens.surface.panel,
-                  border: `1px solid ${tokens.border.subtle}`,
-                  "& [data-row-action]": { opacity: listFocused && cursorId === d.id ? 1 : 0 },
-                  "&:hover [data-row-action]": { opacity: 1 },
-                }}
-              >
-                <FirstLineGlyph>
-                  <DragIndicatorOutlined
-                    sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, cursor: "grab" }}
-                  />
-                </FirstLineGlyph>
-                <ButtonBase
-                  onClick={() => openPendingBuffer(d)}
-                  sx={{
-                    minWidth: 0,
-                    flex: 1,
-                    textAlign: "left",
-                    display: "flex",
-                    flexDirection: "column",
-                    alignItems: "flex-start",
-                  }}
-                >
-                  <Text role="caption" as="div" truncate sx={{ width: "100%" }}>
-                    {d.text}
-                  </Text>
-                  <Text
-                    role="micro"
-                    tone="muted"
-                  >{`${d.meta} · drag to Queue, Editor, or Workspace`}</Text>
-                </ButtonBase>
-                <ButtonBase
-                  data-row-action=""
-                  aria-label="Move to Queue (Q)"
-                  onClick={() => movePendingBetweenLists({ kind: "draft", id: d.id }, "queue")}
-                  sx={{
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: uiSize(4),
-                    px: uiSize(5),
-                    height: uiSize(20),
-                    borderRadius: `${String(UI_RADIUS.tail)}px`,
-                    color: tokens.accent.main,
-                    fontSize: UI_TYPE.xs,
-                    fontWeight: 620,
-                    "&:hover": { bgcolor: tokens.accent.softBg },
-                  }}
-                >
-                  <PlaylistAddRounded sx={{ fontSize: uiSize(12.5) }} />
-                  {listFocused && cursorId === d.id ? <Keycap keys="Q" size="xs" /> : null}
-                </ButtonBase>
-                {listFocused && cursorId === d.id ? (
-                  <Keycap keys="↵" size="xs" state="active" />
-                ) : null}
-              </Box>
-            ))}
-          </Box>
+            onBack={() => focusEditor()}
+          />
         ) : null}
       </Box>
 
-      {/* In-place Buffer Bar when editing a Queue or Draft item inside the same frameless editor */}
+      {/* Buffer bar: editing a queued prompt or a draft in the same canvas. */}
       {activeBuffer.kind !== "prompt" ? (
         <Box
           data-ui-buffer-edit-bar="true"
           sx={{
             display: "flex",
             alignItems: "center",
-            justifyContent: "space-between",
+            flexWrap: "wrap",
             gap: uiSize(6),
             px: uiSize(10),
-            py: uiSize(5),
-            bgcolor: tokens.tones.warning.bg,
-            borderBottom: `1px solid ${tokens.tones.warning.border}`,
+            py: uiSize(6),
+            bgcolor: tokens.accent.focusFill,
+            borderBottom: `1px solid ${tokens.border.subtle}`,
             flexShrink: 0,
-            flexWrap: "wrap",
+            ...tightChipsBelow(360),
           }}
         >
-          <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
-            <StatusBadge
-              label={
-                activeBuffer.kind === "queued"
-                  ? "Editing Queue · Hold active"
-                  : "Editing Draft · Auto-saved"
-              }
-              tone={activeBuffer.kind === "queued" ? "warning" : "info"}
-              size="xs"
-            />
-          </Stack>
-          <Stack direction="row" gap="xs" align="center" sx={{ flexShrink: 0 }}>
+          <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flex: 1, minWidth: uiSize(140) }}>
+            <QueueStatusGlyph status={activeBuffer.kind === "draft" && activeBuffer.item.wire?.schedule ? "scheduled" : "editing"} />
+            <Text role="micro" tone="secondary" weight={620}>
+              {bufferLabel}
+            </Text>
+          </Box>
+          <Box sx={{ display: "inline-flex", gap: uiSize(6), flexWrap: "wrap" }}>
             {activeBuffer.kind === "queued" ? (
-              <ButtonBase
-                data-ui-buffer-action="demote"
-                aria-label="Demote to Drafts (u)"
-                title="Demote to Drafts (u)"
+              <PromptChip
+                label="Return to Drafts (stops auto-send)"
+                icon={<UndoOutlined sx={{ fontSize: uiSize(13.5) }} />}
+                shortcut="␣D"
                 onClick={() => {
                   const moved = activeBuffer.item;
                   setQueueItems((prev) => prev.filter((x) => x.id !== moved.id));
-                  setDraftItems((prev) => [
-                    { ...moved, kind: "draft", text: bufferDraft, meta: "Demoted from Queue" },
-                    ...prev,
-                  ]);
+                  setDraftItems((prev) => [{ ...moved, kind: "draft", text: bufferDraft, meta: "Returned from Queue" }, ...prev]);
                   setActiveBuffer({ kind: "prompt" });
                   setCompanionTab("drafts");
                 }}
-                sx={{
-                  height: uiSize(22),
-                  px: uiSize(6),
-                  gap: uiSize(4),
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  border: `1px solid ${tokens.border.subtle}`,
-                  bgcolor: tokens.surface.panel,
-                  color: tokens.text.secondary,
-                  fontSize: UI_TYPE.xs,
-                  fontWeight: 600,
-                  "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
-                }}
-              >
-                <UndoOutlined sx={{ fontSize: uiSize(11.5) }} />
-                <span>Drafts</span>
-                <Keycap keys="u" size="xs" />
-              </ButtonBase>
-            ) : (
-              <ButtonBase
-                data-ui-buffer-action="promote"
-                aria-label="Promote to Workspace Document (p)"
-                title="Promote to Workspace Document (p)"
-                onClick={() => {
-                  onNotify("Promoted Draft to independent Workspace Document");
-                  setActiveBuffer({ kind: "prompt" });
-                }}
-                sx={{
-                  height: uiSize(22),
-                  px: uiSize(6),
-                  gap: uiSize(4),
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  border: `1px solid ${tokens.border.subtle}`,
-                  bgcolor: tokens.surface.panel,
-                  color: tokens.text.secondary,
-                  fontSize: UI_TYPE.xs,
-                  fontWeight: 600,
-                  "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
-                }}
-              >
-                <DescriptionOutlined sx={{ fontSize: uiSize(11.5) }} />
-                <span>Promote</span>
-                <Keycap keys="p" size="xs" />
-              </ButtonBase>
-            )}
-            <ButtonBase
-              data-ui-buffer-action="discard"
-              aria-label="Discard edits (⌘⌫)"
-              title="Discard unsaved edits (⌘⌫)"
-              onClick={() => {
-                setActiveBuffer({ kind: "prompt" });
-                onNotify("Discarded unsaved buffer edits");
-              }}
-              sx={{
-                height: uiSize(22),
-                px: uiSize(6),
-                gap: uiSize(4),
-                borderRadius: `${String(UI_RADIUS.inset)}px`,
-                border: `1px solid ${tokens.tones.error.border}`,
-                bgcolor: tokens.tones.error.bg,
-                color: tokens.tones.error.fg,
-                fontSize: UI_TYPE.xs,
-                fontWeight: 600,
-                "&:hover": { filter: "brightness(1.08)" },
-              }}
-            >
-              <DeleteOutlineOutlined sx={{ fontSize: uiSize(11.5) }} />
-              <span>Discard</span>
-              <Keycap keys="⌘⌫" size="xs" />
-            </ButtonBase>
-            <ButtonBase
-              data-ui-buffer-action="back"
-              aria-label="Return to new prompt (Esc)"
-              title="Back to prompt (Esc)"
-              onClick={() => setActiveBuffer({ kind: "prompt" })}
-              sx={{
-                height: uiSize(22),
-                px: uiSize(6),
-                gap: uiSize(4),
-                borderRadius: `${String(UI_RADIUS.inset)}px`,
-                border: `1px solid ${tokens.border.subtle}`,
-                bgcolor: tokens.surface.panel,
-                color: tokens.text.secondary,
-                fontSize: UI_TYPE.xs,
-                fontWeight: 600,
-                "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
-              }}
-            >
-              <ArrowBackOutlined sx={{ fontSize: uiSize(11.5) }} />
-              <span>Back</span>
-              <Keycap keys="Esc" size="xs" />
-            </ButtonBase>
-          </Stack>
+                dataId="to-drafts"
+              />
+            ) : null}
+            <PromptChip
+              label="Save and close"
+              icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
+              text="Save"
+              shortcut="ZZ"
+              onClick={() => saveBuffer(true)}
+              dataId="zz"
+            />
+            <PromptChip
+              label="Discard edits"
+              icon={<DeleteOutlineOutlined sx={{ fontSize: uiSize(13.5) }} />}
+              text="Discard"
+              shortcut="ZQ"
+              tone="danger"
+              onClick={discardBuffer}
+              dataId="zq"
+            />
+          </Box>
         </Box>
       ) : null}
 
       {stagedCitation ? (
         <Box sx={{ px: uiSize(12), pt: uiSize(6), flexShrink: 0 }}>
-          <Surface
-            variant="subtle"
-            radius="control"
-            padding="sm"
-            sx={{ borderColor: tokens.accent.softBorder }}
-          >
+          <Surface variant="subtle" radius="control" padding="sm" sx={{ borderColor: tokens.accent.softBorder }}>
             <Stack gap="xxs">
               <Stack direction="row" justify="space-between" align="center">
                 <StatusBadge label="AgentBridge · Staged Context" tone="accent" size="xs" />
-                <ButtonBase
-                  onClick={onClearCitation}
-                  sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}
-                >
+                <ButtonBase onClick={onClearCitation} sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}>
                   Clear
                 </ButtonBase>
               </Stack>
-              <Text
-                role="mono"
-                tone="secondary"
-                sx={{ fontSize: UI_TYPE.sm, whiteSpace: "pre-wrap" }}
-              >
+              <Text role="mono" tone="secondary" sx={{ fontSize: UI_TYPE.sm, whiteSpace: "pre-wrap" }}>
                 {stagedCitation}
               </Text>
             </Stack>
@@ -1468,27 +1445,36 @@ export function DesktopPromptPane({
         </Box>
       ) : null}
 
-      {/* Frameless full-bleed editor canvas — ZERO inner border! (Also accepts Track 3 drop to edit in-place) */}
+      {/* Canvas: Normal mode owns this wrapper; Insert owns the textarea. */}
       <Box
-        data-ui-editor-dropzone={dragHoverTarget === "editor" ? "active" : "idle"}
-        onDragOver={(e) => {
-          if (!Array.from(e.dataTransfer.types).includes(DND_PENDING_ITEM)) return;
-          e.preventDefault();
-          setDragHoverTarget("editor");
-        }}
-        onDragLeave={() => setDragHoverTarget((t) => (t === "editor" ? null : t))}
-        onDrop={(e) => {
-          e.preventDefault();
-          setDragHoverTarget(null);
-          const p = parsePendingDrop(e);
-          if (!p) return;
-          const found =
-            p.kind === "queued"
-              ? queueItems.find((q) => q.id === p.id)
-              : draftItems.find((d) => d.id === p.id);
-          if (found) {
-            openPendingBuffer(found);
-            onNotify(`Opened ${p.kind === "queued" ? "Queue item" : "Session Draft"} in-place`);
+        ref={canvasRef}
+        tabIndex={-1}
+        data-desktop-region="composer"
+        data-ui-prompt-canvas="true"
+        onKeyDown={(e) => {
+          if (e.target !== canvasRef.current || e.nativeEvent.isComposing) return;
+          const k = e.key;
+          const prev = normalSeq.current;
+          normalSeq.current = null;
+          let handled = true;
+          if (prev === "Z" && (k === "Z" || k === "Q")) {
+            if (k === "Z") saveBuffer(true);
+            else discardBuffer();
+          } else if ((prev === "[" || prev === "]") && k === "q") walkSendOrder(prev === "[" ? -1 : 1);
+          else if (k === "Z" || k === "[" || k === "]") normalSeq.current = k;
+          else if (k === "i" || k === "a" || k === "Enter") {
+            setVimMode("INSERT");
+            focusEditor(k === "a");
+          } else if ((k === "k" || k === "ArrowUp") && activeBuffer.kind === "prompt" && !draftText.trim()) {
+            if (!recallLast()) handled = false;
+          } else if (k === "Escape" && activeBuffer.kind !== "prompt") {
+            if (bufferDraft !== activeBuffer.item.text && activeBuffer.kind === "queued")
+              onNotify("Unsaved queued edits · ZZ saves, ZQ discards");
+            else setActiveBuffer({ kind: "prompt" });
+          } else handled = false;
+          if (handled) {
+            e.preventDefault();
+            e.stopPropagation();
           }
         }}
         sx={{
@@ -1497,143 +1483,245 @@ export function DesktopPromptPane({
           display: "flex",
           flexDirection: "column",
           position: "relative",
-          bgcolor: dragHoverTarget === "editor" ? tokens.accent.focusFill : "transparent",
-          boxShadow:
-            dragHoverTarget === "editor" ? `inset 0 0 0 1px ${tokens.accent.softBorder}` : "none",
+          outline: "none",
         }}
       >
-        {dragHoverTarget === "editor" ? (
+        {chipCount ? (
           <Box
+            data-ui-prompt-chips="true"
             sx={{
-              position: "absolute",
-              top: uiSize(8),
-              right: uiSize(10),
-              pointerEvents: "none",
-              zIndex: 2,
+              display: "flex",
+              flexWrap: "nowrap",
+              gap: uiSize(6),
+              px: uiSize(12),
+              pt: uiSize(10),
+              pb: uiSize(2),
+              flexShrink: 0,
+              overflowX: "auto",
+              scrollbarWidth: "thin",
+              "& > *": { flexShrink: 0 },
             }}
           >
-            <StatusBadge label="Drop to edit in-place" tone="accent" size="xs" />
+            {chips.invocation ? (
+              <TokenChip
+                tone="accent"
+                icon={chips.invocation.group === "skill" ? <AutoAwesomeOutlined /> : null}
+                title={
+                  chips.invocation.revision
+                    ? `Skill /${chips.invocation.name} ${chips.invocation.revision}${activeBuffer.kind === "queued" ? " — locked when queued" : " — the queue locks this revision"}`
+                    : `/${chips.invocation.name} — ${chips.invocation.description}`
+                }
+                onRemove={() => setChips((p) => ({ ...p, invocation: null }))}
+                removeKey={chips.references.length + chips.attachments.length === 0 && caretAtStart && editorFocused ? "⌫" : undefined}
+              >
+                <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>{`/${chips.invocation.name}`}</Box>
+                {chips.invocation.revision ? (
+                  <Box
+                    component="span"
+                    sx={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      gap: "2px",
+                      fontFamily: UI_FONT_FAMILY.mono,
+                      fontSize: UI_TYPE.xs,
+                      opacity: 0.85,
+                      "& svg": { fontSize: uiSize(10) },
+                    }}
+                  >
+                    {activeBuffer.kind === "queued" ? <LockOutlined /> : null}
+                    {chips.invocation.revision}
+                    {activeBuffer.kind === "queued" &&
+                    SKILL_HEAD_REVISION[chips.invocation.name] &&
+                    SKILL_HEAD_REVISION[chips.invocation.name] !== chips.invocation.revision
+                      ? ` · ${SKILL_HEAD_REVISION[chips.invocation.name] ?? ""} new`
+                      : null}
+                  </Box>
+                ) : null}
+              </TokenChip>
+            ) : null}
+            {chips.references.map((path, idx) => (
+              <TokenChip
+                key={path}
+                icon={<AlternateEmailOutlined />}
+                title={path}
+                onRemove={() => setChips((p) => ({ ...p, references: p.references.filter((r) => r !== path) }))}
+                removeKey={
+                  idx === chips.references.length - 1 && chips.attachments.length === 0 && caretAtStart && editorFocused
+                    ? "⌫"
+                    : undefined
+                }
+              >
+                <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>{path.split("/").at(-1)}</Box>
+              </TokenChip>
+            ))}
+            {chips.attachments.map((att, idx) => (
+              <TokenChip
+                key={att.id}
+                thumb={att.isImage ? att.previewUrl : undefined}
+                icon={att.isImage ? null : <AttachFileOutlined />}
+                pending={att.pending}
+                title={`${att.name}${att.pending ? " · encoding…" : ""}`}
+                onRemove={() => setChips((p) => ({ ...p, attachments: p.attachments.filter((a) => a.id !== att.id) }))}
+                removeKey={idx === chips.attachments.length - 1 && caretAtStart && editorFocused ? "⌫" : undefined}
+              >
+                <Box component="span" sx={{ maxWidth: uiSize(120), overflow: "hidden", textOverflow: "ellipsis" }}>
+                  {att.name}
+                </Box>
+              </TokenChip>
+            ))}
           </Box>
         ) : null}
+
         <textarea
           ref={textareaRef}
           data-ui-frameless-editor="true"
           value={editorValue}
           onFocus={() => {
             onActivate();
+            setEditorFocused(true);
             setVimMode("INSERT");
           }}
-          onBlur={() => setVimMode("NORMAL")}
-          onChange={(e) => setEditorValue(e.target.value)}
+          onBlur={() => {
+            setEditorFocused(false);
+            setInsertLeader(false);
+          }}
+          onSelect={(e) => setCaret(e.currentTarget.selectionStart ?? 0)}
+          onPaste={(e) => {
+            const files = Array.from(e.clipboardData.files);
+            if (files.length) {
+              e.preventDefault();
+              addFiles(files);
+            }
+          }}
+          onChange={(e) => {
+            const next = e.target.value;
+            const pos = e.target.selectionStart ?? next.length;
+            setEditorValue(next);
+            setCaret(pos);
+            const typed = next[pos - 1];
+            const before = pos >= 2 ? next[pos - 2] : undefined;
+            const grew = next.length > editorValue.length;
+            if (grew && typed === "/" && (before === undefined || before === "\n")) {
+              setPopover({ kind: "picker", mode: "slash", inlineFrom: pos - 1 });
+            } else if (grew && typed === "@" && (before === undefined || /\s/.test(before))) {
+              setPopover({ kind: "picker", mode: "reference", inlineFrom: pos - 1 });
+            } else if (popover?.kind === "picker" && popover.inlineFrom !== undefined) {
+              const token = next.slice(popover.inlineFrom + 1, pos);
+              if (pos <= popover.inlineFrom || /\s/.test(token) || (popover.mode === "slash" && token.includes("/")))
+                setPopover(null);
+            }
+          }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
+            if (popover?.kind === "picker" && popover.inlineFrom !== undefined && pickerRef.current?.handleKey(e)) return;
             const mod = e.metaKey || e.ctrlKey;
             const lk = e.key.toLowerCase();
-            if (e.altKey && !mod && e.key === "Enter") {
+            const stop = () => {
               e.preventDefault();
-              const next = deliveryMode === "Steer" ? "Queue" : "Steer";
-              setDeliveryMode(next);
-              onNotify(`Delivery mode → ${next}`);
+              e.stopPropagation();
+            };
+            // ⌥K arms the Prompt leader from Insert (Space must type here).
+            if (insertLeader) {
+              stop();
+              setInsertLeader(false);
+              const map: Record<string, PromptRequestAction> = {
+                "/": "slash",
+                f: "reference",
+                a: "attach",
+                h: "schedule",
+                j: "run-next",
+                m: "format",
+              };
+              const action = map[lk] ?? (lk === "e" ? "more" : undefined);
+              if (action) runPromptAction(action);
+              else if (lk === "q" || lk === "d" || lk === "l") {
+                setCompanionTab(lk === "q" ? "queue" : lk === "d" ? "drafts" : "plan");
+                if (lk !== "l") requestAnimationFrame(() => listRef.current?.focus());
+              }
+              return;
+            }
+            if (e.altKey && !mod && (lk === "k" || e.code === "KeyK")) {
+              stop();
+              setInsertLeader(true);
+              return;
+            }
+            if (e.altKey && !mod && e.key === "Enter") {
+              stop();
+              setPopover({ kind: "delivery", item: activeBuffer.kind === "queued" ? activeBuffer.item : undefined });
               return;
             }
             if (e.altKey && !mod && e.key >= "1" && e.key <= "4") {
               const target = targetOptions[Number(e.key) - 1];
               if (target) {
-                e.preventDefault();
+                stop();
                 onChangeTarget(target.id);
-                onNotify(`Prompt target → ${metas[target.id].shortLabel}`);
               }
               return;
             }
-            if (mod && !e.shiftKey && !e.altKey && lk === "b") {
-              e.preventDefault();
-              applyFormat("**", "**", "bold");
-              return;
-            }
-            if (mod && !e.shiftKey && !e.altKey && lk === "i") {
-              e.preventDefault();
-              applyFormat("*", "*", "italic");
-              return;
-            }
-            if (mod && e.shiftKey && lk === "e") {
-              e.preventDefault();
-              applyFormat("`", "`", "code");
-              return;
-            }
-            if (mod && e.shiftKey && lk === "c") {
-              e.preventDefault();
-              applyFormat("\n```rust\n", "\n```\n", "// snippet");
-              return;
-            }
-            if (mod && e.shiftKey && lk === "k") {
-              e.preventDefault();
-              applyFormat("[", "](https://)", "label");
-              return;
-            }
-            if (mod && e.shiftKey && e.key === "8") {
-              e.preventDefault();
-              applyFormat("\n- ", "", "item");
-              return;
-            }
-            if (mod && e.shiftKey && e.key === "9") {
-              e.preventDefault();
-              applyFormat("\n> ", "", "quote");
-              return;
-            }
-            if (mod && e.altKey && e.key === "1") {
-              e.preventDefault();
-              applyFormat("\n## ", "", "Section");
-              return;
-            }
-            if (mod && !e.shiftKey && lk === "u") {
-              e.preventDefault();
-              onNotify("Opened attachment picker");
+            const fmt = FORMATS.find((f) => {
+              const wantsShift = f.chord.includes("⇧");
+              const wantsAlt = f.chord.includes("⌥");
+              const key = f.chord.slice(-1).toLowerCase();
+              return mod && e.shiftKey === wantsShift && e.altKey === wantsAlt && (lk === key || e.key === key);
+            });
+            if (fmt) {
+              stop();
+              applyFormat(fmt.wrap[0], fmt.wrap[1], fmt.wrap[2]);
               return;
             }
             if (mod && !e.shiftKey && e.key === ".") {
-              e.preventDefault();
+              stop();
               if (isRunning) onStopTurn?.();
               return;
             }
             if (mod && e.shiftKey && (e.key === "." || e.key === ">")) {
-              e.preventDefault();
-              onCompact?.();
+              stop();
+              setPopover({ kind: "compact" });
               return;
             }
             if (mod && e.shiftKey && lk === "l") {
-              e.preventDefault();
-              onClearConversation?.();
+              stop();
+              setPopover({ kind: "clear" });
               return;
             }
             if (mod && e.key === "Enter") {
-              e.preventDefault();
-              if (activeBuffer.kind === "prompt") onSend();
-              else saveAndCloseBuffer();
-            } else if (mod && lk === "s") {
-              e.preventDefault();
-              if (activeBuffer.kind !== "prompt") saveAndCloseBuffer();
-            } else if (mod && e.key === "Backspace" && activeBuffer.kind !== "prompt") {
-              e.preventDefault();
-              setActiveBuffer({ kind: "prompt" });
-              onNotify("Discarded unsaved buffer edits");
-            } else if (e.key === "Escape") {
-              e.preventDefault();
-              if (activeBuffer.kind !== "prompt") {
-                setActiveBuffer({ kind: "prompt" });
-              }
-              setVimMode("NORMAL");
-              textareaRef.current?.blur();
+              stop();
+              if (activeBuffer.kind === "prompt") sendNewPrompt();
+              else if (activeBuffer.kind === "queued") setPopover({ kind: "delivery", item: activeBuffer.item });
+              else sendDraft(activeBuffer.item, bufferDraft);
+              return;
+            }
+            if (mod && lk === "s") {
+              stop();
+              if (activeBuffer.kind !== "prompt") saveBuffer(true);
+              else saveNewPromptAsDraft();
+              return;
+            }
+            if (e.key === "Backspace" && !mod && caretAtStart && e.currentTarget.selectionEnd === 0) {
+              if (removeLastChip()) stop();
+              return;
+            }
+            if (e.key === "ArrowUp" && activeBuffer.kind === "prompt" && !draftText.trim()) {
+              if (recallLast()) stop();
+              return;
+            }
+            if (e.key === "Escape") {
+              stop();
+              if (popover) setPopover(null);
+              else toNormal();
             }
           }}
           placeholder={
             activeBuffer.kind === "prompt"
-              ? `Write to ${targetMeta.label}… (⌥1–⌥4 switch target · ⌘↵ Send → ${targetMeta.shortLabel})`
-              : "Editing buffer in-place — same frameless experience as Prompt…"
+              ? chips.invocation?.hint
+                ? `${chips.invocation.hint} — arguments for /${chips.invocation.name}`
+                : `Write to ${targetMeta.label}…  / commands · @ files · ⌥↵ delivery`
+              : "Editing in place — ZZ saves, ZQ discards"
           }
           style={{
             flex: 1,
             width: "100%",
-            height: "100%",
+            minHeight: 0,
             boxSizing: "border-box",
             border: 0,
             outline: "none",
@@ -1642,11 +1730,307 @@ export function DesktopPromptPane({
             color: tokens.text.primary,
             fontFamily: sourceMode ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
             fontSize: sourceMode ? UI_TYPE.md : UI_TYPE.base,
-            lineHeight: 1.55,
+            lineHeight: 1.6,
             padding: `${uiSize(10)} ${uiSize(14)}`,
           }}
         />
+
+        {insertLeader ? (
+          <Box
+            sx={{
+              position: "absolute",
+              right: uiSize(10),
+              bottom: uiSize(8),
+              display: "inline-flex",
+              alignItems: "center",
+              gap: uiSize(4),
+              px: uiSize(6),
+              height: uiSize(22),
+              borderRadius: `${String(UI_RADIUS.control)}px`,
+              bgcolor: tokens.accent.softBg,
+              border: `1px solid ${tokens.accent.softBorder}`,
+            }}
+          >
+            <Keycap keys="␣" size="xs" state="active" />
+            <Text role="micro" tone="accent">
+              Prompt leader · / F A H J M E Q D
+            </Text>
+          </Box>
+        ) : null}
+
+        <input
+          ref={fileInputRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            addFiles(Array.from(e.target.files ?? []));
+            e.target.value = "";
+            focusEditor();
+          }}
+        />
+
+        {/* Anchored popovers live inside the canvas, right above the footer. */}
+        {popover?.kind === "picker" ? (
+          <PromptPicker
+            ref={pickerRef}
+            mode={popover.mode}
+            provider={provider}
+            inlineQuery={inlineQuery}
+            chord={popover.inlineFrom !== undefined ? (popover.mode === "slash" ? "/" : "@") : popover.mode === "slash" ? "␣/" : popover.mode === "reference" ? "␣F" : "␣A"}
+            onPick={onPickerPick}
+            onClose={closePopover}
+          />
+        ) : popover?.kind === "delivery" ? (
+          <PromptMenu
+            title={popover.item ? "Deliver queued prompt" : `Deliver → ${targetMeta.shortLabel}`}
+            chord="⌥↵"
+            items={deliveryItems}
+            onPick={(id) => deliver(id, popover.item)}
+            onClose={closePopover}
+            anchor={{ right: 8, bottom: 6 }}
+            note={
+              <Text role="micro" tone={autoDrain ? "muted" : "secondary"}>
+                {autoDrain
+                  ? isRunning
+                    ? `${targetMeta.shortLabel} is running · ${String(queueItems.length)} queued`
+                    : `${targetMeta.shortLabel} is idle · sends start a turn`
+                  : "Auto-drain is paused · queued choices wait for Resume (A in Queue)"}
+              </Text>
+            }
+          />
+        ) : popover?.kind === "schedule" ? (
+          <SchedulePopover
+            subject={
+              popover.item
+                ? popover.item.text
+                : composeText(activeBuffer.kind === "prompt" ? draftText : bufferDraft, chips) ||
+                  `Empty prompt — schedules a check-in for ${targetMeta.shortLabel}`
+            }
+            targetLabel={targetMeta.shortLabel}
+            initialFireAt={
+              (popover.item ?? (activeBuffer.kind === "draft" ? activeBuffer.item : undefined))?.wire?.schedule
+                ?.fire_at_ms
+            }
+            onConfirm={(at, delivery) => scheduleCurrent(at, delivery, popover.item)}
+            onClose={closePopover}
+          />
+        ) : popover?.kind === "format" ? (
+          <PromptMenu
+            title="More formatting"
+            chord="␣M"
+            width={280}
+            anchor={{ right: 8, bottom: 6 }}
+            items={[
+              ...FORMATS.map((f) => ({ id: f.id as string, key: f.key, title: f.title, detail: f.chord, icon: f.icon })),
+              {
+                id: "source",
+                key: "S",
+                title: sourceMode ? "Rich text" : "Source mode",
+                detail: "␣UE · raw Markdown in a monospace buffer",
+                icon: sourceMode ? <NotesOutlined /> : <CodeOutlined />,
+              },
+            ]}
+            onPick={(id) => {
+              setPopover(null);
+              if (id === "source") setSourceMode((v) => !v);
+              const f = FORMATS.find((x) => x.id === id);
+              if (f) applyFormat(f.wrap[0], f.wrap[1], f.wrap[2]);
+              else focusEditor();
+            }}
+            onClose={closePopover}
+          />
+        ) : popover?.kind === "more" ? (
+          <PromptMenu
+            title="More"
+            chord="␣E"
+            width={300}
+            anchor={{ left: 8, bottom: 6 }}
+            items={[
+              {
+                id: "fork",
+                key: "F",
+                title: `Fork ${targetMeta.shortLabel}`,
+                detail: "Side session with the same history · ␣TF",
+                icon: <CallSplitOutlined />,
+              },
+              {
+                id: "btw",
+                key: "?",
+                title: btwOpen ? "Close side question" : "Side question",
+                detail: "Ask about this session; never enters the transcript · ␣?",
+                icon: <QuickreplyOutlined />,
+              },
+              {
+                id: "drafts",
+                key: "N",
+                title: "New Session draft",
+                detail: "Empty draft in this session's Drafts",
+                icon: <PlaylistAddRounded />,
+              },
+            ]}
+            onPick={(id) => {
+              setPopover(null);
+              if (id === "fork") (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)))();
+              else if (id === "btw") onToggleBtw?.();
+              else {
+                const item = newPendingItem("draft", "", "New draft");
+                setDraftItems((prev) => [item, ...prev]);
+                openPendingBuffer(item, "insert");
+              }
+            }}
+            onClose={closePopover}
+          />
+        ) : popover?.kind === "compact" || popover?.kind === "clear" ? (
+          <SessionActionConfirm
+            action={popover.kind}
+            targetLabel={targetMeta.shortLabel}
+            command={compactCommand}
+            contextPct={contextPct}
+            contextTokens={contextTokens}
+            contextSize={contextSize}
+            queued={queueItems.length}
+            drafts={draftItems.length}
+            isRunning={isRunning}
+            cache={SESSION_CACHE[promptTarget]}
+            onCancel={closePopover}
+            onConfirm={() => {
+              const kind = popover.kind;
+              setPopover(null);
+              if (kind === "compact") (onCompact ?? (() => onNotify("Compacted conversation")))();
+              else (onClearConversation ?? (() => onNotify("Cleared conversation")))();
+              focusEditor();
+            }}
+          />
+        ) : null}
       </Box>
+      {popover?.kind === "reload" ? (
+        <CacheImpactConfirm
+          sessionLabel={targetMeta.label}
+          cache={SESSION_CACHE[promptTarget]}
+          changes={[
+            {
+              label: "Runtime",
+              from: `${targetMeta.model} · running worker`,
+              to: "Fresh worker, same session",
+              reason: "a restarted Provider process starts with an empty prompt cache",
+            },
+          ]}
+          onApply={() => {
+            setPopover(null);
+            reload();
+          }}
+          onFork={() => {
+            setPopover(null);
+            (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} on a fresh runtime`)))();
+          }}
+          onCancel={() => setPopover(null)}
+        />
+      ) : null}
     </SurfaceHost>
+  );
+
+  function sendDraft(item: PendingPromptItem, text: string) {
+    const body = text.trim();
+    if (!body) {
+      onNotify("The draft is empty");
+      return;
+    }
+    mock.submitPreviewPrompt(sessionId, composeText(body, chipsByBuffer[`draft:${item.id}`] ?? EMPTY_CHIPS), deliveryMode === "Queue");
+    setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
+    if (activeBuffer.kind === "draft" && activeBuffer.item.id === item.id) setActiveBuffer({ kind: "prompt" });
+    onNotify(`Sent draft → ${targetMeta.shortLabel}`);
+  }
+}
+
+/** A token inserted in the prompt: skill/command, file reference, attachment. */
+function TokenChip({
+  children,
+  icon,
+  thumb,
+  title,
+  tone,
+  pending,
+  removeKey,
+  onRemove,
+}: {
+  children: React.ReactNode;
+  icon?: React.ReactNode | undefined;
+  thumb?: string | undefined;
+  title: string;
+  tone?: "accent" | undefined;
+  pending?: boolean | undefined;
+  removeKey?: string | undefined;
+  onRemove: () => void;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  const accent = tone === "accent";
+  return (
+    <Box
+      title={title}
+      data-ui-token-chip=""
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: uiSize(5),
+        height: uiSize(thumb ? 30 : 24),
+        pl: thumb ? uiSize(3) : uiSize(6),
+        pr: uiSize(2),
+        maxWidth: "100%",
+        borderRadius: `${String(UI_RADIUS.control)}px`,
+        bgcolor: accent ? tokens.accent.softBg : tokens.surface.panel,
+        border: `1px solid ${accent ? tokens.accent.softBorder : tokens.border.subtle}`,
+        color: accent ? tokens.accent.main : tokens.text.primary,
+        fontSize: UI_TYPE.sm,
+        fontWeight: 600,
+        whiteSpace: "nowrap",
+        "& > svg, & > span > svg": { fontSize: uiSize(12.5) },
+      }}
+    >
+      {thumb ? (
+        <Box sx={{ position: "relative", display: "inline-flex" }}>
+          <Box
+            component="img"
+            src={thumb}
+            alt=""
+            sx={{
+              width: uiSize(36),
+              height: uiSize(24),
+              objectFit: "cover",
+              borderRadius: `${String(UI_RADIUS.inset)}px`,
+              opacity: pending ? 0.45 : 1,
+            }}
+          />
+          {pending ? (
+            <Box sx={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+              <LoadingMark tone="accent" size={11} label="Encoding" />
+            </Box>
+          ) : null}
+        </Box>
+      ) : icon ? (
+        <Box component="span" sx={{ display: "inline-flex", color: accent ? tokens.accent.main : tokens.text.muted }}>
+          {icon}
+        </Box>
+      ) : null}
+      {children}
+      <ButtonBase
+        aria-label={`Remove ${title}${removeKey ? ` (${removeKey})` : ""}`}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={onRemove}
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: "2px",
+          height: uiSize(18),
+          px: "2px",
+          borderRadius: `${String(UI_RADIUS.inset)}px`,
+          color: tokens.text.muted,
+          "& svg": { fontSize: uiSize(11.5) },
+          "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+        }}
+      >
+        {removeKey ? <Keycap keys={removeKey} size="xs" state="available" /> : <CloseRounded />}
+      </ButtonBase>
+    </Box>
   );
 }
