@@ -29,7 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 #[path = "acp_background_pins.rs"]
 mod background_pins;
-use background_pins::{SessionActivity, handle_native_background_tasks, report_background_tasks};
+use background_pins::{SessionActivity, report_background_tasks};
 #[path = "acp_direct_native.rs"]
 mod direct_native;
 
@@ -1388,7 +1388,7 @@ mod model_usage;
 
 #[path = "acp_background_tasks.rs"]
 mod background_tasks;
-use background_tasks::take_codex_background_tasks;
+use background_tasks::{handle_native_activity, update_native_cycle};
 
 #[path = "acp_prompt_finish.rs"]
 mod prompt_finish;
@@ -3180,7 +3180,7 @@ async fn agent_main(
         undispatched_prompts,
         recycle_notify: tokio::sync::Notify::new(),
         steering_gate: tokio::sync::Mutex::new(()),
-        activity: Mutex::new(direct_native::session_activity(spec)),
+        activity: Mutex::new(background_tasks::launch_activity(spec, &start)),
         native_cycle: Mutex::new(None),
         prompt_cancellation,
         codex_full_access: AtomicBool::new(false),
@@ -3585,76 +3585,6 @@ async fn await_prompt_with_idle_watchdog<R>(
     }
 }
 
-fn handle_native_activity(state: &ClientState, notif: &ClaudeSdkMessageNotification) {
-    if state.suppress_updates.load(Ordering::SeqCst)
-        || !crate::provider::uses_stable_preset_system_prompt(&state.provider_id)
-        || notif.message["type"] != "system"
-        || notif.message["session_id"] != notif.session_id
-    {
-        return;
-    }
-    match notif.message["subtype"].as_str() {
-        Some("session_state_changed") => handle_native_state(state, notif),
-        Some("background_tasks_changed") => handle_native_background_tasks(state, notif),
-        Some(NATIVE_CYCLE_SUBTYPE) => handle_native_cycle(state, notif),
-        Some("api_error") => handle_native_api_error(state, notif),
-        _ => {}
-    }
-}
-
-fn handle_native_api_error(state: &ClientState, notif: &ClaudeSdkMessageNotification) {
-    let model = state.model_label.lock().clone();
-    let Some(backoff) = parse_provider_backoff(&notif.message, model.as_deref(), Instant::now())
-    else {
-        return;
-    };
-    tracing::warn!(
-        session = %state.session_id,
-        reason = %backoff.reason,
-        "provider scheduled its own retry — the turn is waiting, not wedged"
-    );
-    *state.backoff.lock() = Some(backoff);
-}
-
-fn handle_native_state(state: &ClientState, notif: &ClaudeSdkMessageNotification) {
-    let native_busy = match notif.message["state"].as_str() {
-        Some("running" | "requires_action") => true,
-        Some("idle") => false,
-        _ => return,
-    };
-    let mut activity = state.activity.lock();
-    if activity.native_session_id.as_deref() != Some(notif.session_id.as_str()) {
-        return;
-    }
-    let previous = activity.status();
-    activity.native_busy = native_busy;
-    let status = activity.status();
-    if status != previous {
-        state.sink.set_status(&state.session_id, status, None);
-    }
-}
-
-/// The Claude plugin's adapter names each cycle Claude runs on its own (see
-/// `plugins/claude-code/runtime/native-cycle.mjs`). An older adapter never
-/// sends it, so such cycles stay unsteerable rather than guessed.
-const NATIVE_CYCLE_SUBTYPE: &str = "cowboy_native_cycle";
-
-fn handle_native_cycle(state: &ClientState, notif: &ClaudeSdkMessageNotification) {
-    let cycle = notif.message["cycle_id"]
-        .as_str()
-        .filter(|id| !id.is_empty() && id.len() <= 128);
-    update_native_cycle(state, cycle);
-}
-
-fn update_native_cycle(state: &ClientState, cycle: Option<&str>) {
-    let mut current = state.native_cycle.lock();
-    if current.as_deref() == cycle {
-        return;
-    }
-    *current = cycle.map(str::to_owned);
-    state.sink.set_native_cycle(&state.session_id, cycle);
-}
-
 fn visible_config_options(
     state: &ClientState,
     mut options: serde_json::Value,
@@ -3679,6 +3609,7 @@ fn handle_session_notification(state: &ClientState, notif: &SessionNotification)
     // During a `session/load` resume the agent replays prior turns; drop them
     // — cowboy already has this history persisted (see field docs).
     if state.suppress_updates.load(Ordering::SeqCst) {
+        background_tasks::observe_loading_goal(state, notif);
         return;
     }
     // Subagents first: a child's configuration, usage and messages are never
@@ -3745,9 +3676,7 @@ fn handle_session_notification(state: &ClientState, notif: &SessionNotification)
             return;
         }
     };
-    if matches!(notif.update, SessionUpdate::SessionInfoUpdate(_))
-        && take_codex_background_tasks(state, notif, &mut update)
-    {
+    if background_tasks::observe_codex_activity(state, notif, &mut update) {
         return;
     }
     if synthetic_empty_stream && is_empty_stream_message_update(&update) {
@@ -3990,15 +3919,7 @@ async fn run_session(
         SessionProtocol::V2(_, runtime) => Some(runtime),
         SessionProtocol::V1(_) => None,
     };
-    {
-        // Reset the previous worker's level when attaching the native session.
-        let mut activity = state.activity.lock();
-        activity.native_session_id = Some(acp_id.0.to_string());
-        if v2_session.is_none() {
-            activity.native_background_tasks = 0;
-        }
-        report_background_tasks(state, &mut activity);
-    }
+    background_tasks::attach_session(state, &cx, &acp_id, v2_session.is_none())?;
     startup_phase.send_replace(StartupPhase::Configure);
     if crate::provider::uses_config_full_access(provider_id) {
         state.codex_full_access.store(
@@ -4418,7 +4339,7 @@ async fn run_session(
                     if state.recycle_requested.load(Ordering::Acquire) {
                         return Ok(());
                     }
-                    let Some((raw_blocks, _peek_cmid, prompt_command_id, capture_completion)) =
+                    let Some((mut raw_blocks, peek_cmid, prompt_command_id, capture_completion)) =
                         state.undispatched_prompts.peek_dispatch_inputs(undispatched_seq)
                     else {
                         return Ok(());
@@ -4447,6 +4368,7 @@ async fn run_session(
                         prompt_finish::fail_unstarted_prompt(&state, sink.as_ref(), &sid, undispatched_seq, prompt_turn_id.as_deref(), detail, cancelled);
                         return Ok(());
                     }
+                    let delegation_goal = background_tasks::take_delegation_goal(&state, &mut raw_blocks, peek_cmid.as_deref(), v2_session.is_none());
                     let blocks = match &state.memory {
                         Some(memory) if !managed_meta.as_ref().is_ok_and(Option::is_some) => {
                             tokio::select! {
@@ -4483,11 +4405,12 @@ async fn run_session(
                         prompt_finish::salvage_rejected_batch(&state, sink.as_ref(), &sid, undispatched_seq, &reason);
                         return Ok(());
                     }
-                    let Some((raw_blocks, cmid, _prompt_command_id, completion)) =
+                    let Some((mut raw_blocks, cmid, _prompt_command_id, completion)) =
                         state.undispatched_prompts.take(undispatched_seq)
                     else {
                         return Ok(());
                     };
+                    background_tasks::prepare_goal_prompt(&state, &mut raw_blocks);
                     state.set_status(Status::Busy, None);
                     let prompt_compacting = echo_prompt_blocks(&state, &sid, &raw_blocks, cmid.as_deref());
                     let prompt = Arc::new(ActivePrompt::new(capture_completion, prompt_turn_id.clone(), prompt_compacting));
@@ -4544,7 +4467,7 @@ async fn run_session(
                         let (attempt_nonce, active_turn_nonce) = crate::acp_wrap_up::begin_attempt_for_diagnostics(&prompt.wrap_up, wrap_up_elig.0, wrap_up_elig.1);
                         sink.set_active_turn_nonce(&sid, active_turn_nonce);
                         let prompt_request = crate::acp_wrap_up::attach_prompt_meta(PromptRequest::new(acp.clone(), blocks.clone()), managed_meta.as_ref().ok().and_then(Option::as_ref), attempt_nonce.as_deref());
-                        let request = cx.send_request(prompt_request);
+                        let request = cx.send_request(background_tasks::goal_prompt_meta(prompt_request, delegation_goal.as_ref()));
                         drop(gate);
                         // `send_request` synchronously queues the JSON-RPC
                         // request. Recheck immediately afterwards: if Stop won
@@ -4615,6 +4538,11 @@ async fn run_session(
                             break response;
                         }
                     };
+                    let completed = response.as_ref().is_ok_and(|reply| reply.stop_reason == agent_client_protocol::v1::schema::StopReason::EndTurn);
+                    if delegation_goal.is_some() && !cancelled_during_retry && completed {
+                        cancelled_during_retry |= background_tasks::wait_delegated_goal(&state, &mut cancellation, cancellation_generation).await;
+                    }
+                    background_tasks::clear_finished_goal(&state, &cx, &acp, cancelled_during_retry || (delegation_goal.is_some() && !completed)).await;
                     prompt_finish::settle_prompt_response(
                         prompt_finish::PromptSettlementContext {
                             state: &state,
@@ -4684,9 +4612,16 @@ async fn run_session(
                                 .prompt_cancellation
                                 .send_modify(|generation| *generation = generation.wrapping_add(1));
                             if connection
-                                .send_notification(CancelNotification::new(acp_id))
+                                .send_notification(CancelNotification::new(acp_id.clone()))
                                 .is_ok()
                             {
+                                background_tasks::clear_active_goal(
+                                    &state,
+                                    &connection,
+                                    &acp_id,
+                                    false,
+                                )
+                                .await;
                                 "cancel_requested"
                             } else {
                                 "unknown"
@@ -4708,25 +4643,7 @@ async fn run_session(
                 })?;
             }
             AgentCommand::Cancel => {
-                if let Some(runtime) = &v2_session {
-                    runtime.mark_cancel_requested();
-                }
-                crate::acp_wrap_up::fence_cancel_session(
-                    state.current_prompt().as_ref().map(|p| &p.wrap_up),
-                    || state.sink.set_active_turn_nonce(&session_id, None),
-                );
-                state
-                    .prompt_cancellation
-                    .send_modify(|generation| *generation = generation.wrapping_add(1));
-                let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
-                // Stop means the whole session. With the subagents capability,
-                // claude-agent-acp keeps background subagents running after a
-                // parent cancel (Codex cascades on its own), so stop every
-                // child that may be stopped as well.
-                for child in state.subagents.lock().cancellable() {
-                    let _ = cx
-                        .send_notification(CancelNotification::new(SessionId::new(child.as_str())));
-                }
+                background_tasks::cancel_session(state, &cx, &acp_id, v2_session.as_deref()).await;
             }
             AgentCommand::CancelSubagent {
                 subagent_session_id,
@@ -4959,6 +4876,7 @@ async fn run_session(
             }
         }
     }
+    background_tasks::close_goal(state, &cx, &acp_id).await;
     let salvage_reason = if state.recycle_requested.load(Ordering::Acquire) {
         "agent recycling before prompt"
     } else {

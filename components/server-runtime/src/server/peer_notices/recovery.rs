@@ -429,7 +429,8 @@ async fn recover_active(
                 reconcile_age >= RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT,
             )
         });
-    let resolved = match resolve_prompt_progress(state, &record.target, &record.prompt).await {
+    let mut goal = pending::GoalWatch::new(state, record);
+    let resolved = match goal.resolve(state, record).await {
         Ok(resolved) => resolved,
         Err(error) => {
             tracing::warn!(target = %record.target, prompt = %record.prompt, %error,
@@ -550,6 +551,117 @@ mod tests {
             ActiveRecovery::Rearmed
         ));
         assert!(state.peer_watches.has_open_watch_for_target("queued"));
+    }
+
+    #[tokio::test]
+    async fn peer_watch_goal_recovery_uses_retained_durable_goal_and_native_turn_evidence() {
+        use crate::runtime_wire::delegation_goal::GOAL_EVIDENCE_UPDATE;
+        let fixture = fixtures::fixture().await;
+        fixture.add("planner", "codex", false).await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        for (target, terminal) in [("goal-running", false), ("goal-done", true)] {
+            fixture.add(target, "codex", false).await;
+            state.hub.set_setting(
+                format!(
+                    "{}{target}",
+                    crate::core::settings_keys::DELEGATION_TASK_PREFIX
+                ),
+                json!({"planner":"planner","task_id":"build","goal_mode":true}),
+            );
+            let goal = |status| json!({"sessionUpdate":GOAL_EVIDENCE_UPDATE,"_meta":{"cowboyGoal":{"status":status}}});
+            let boundary = |phase| json!({"sessionUpdate":GOAL_EVIDENCE_UPDATE,"_meta":{"cowboyGoalTurn":{"turnId":"second","phase":phase,"stopReason":"end_turn"}}});
+            let mut rows = fixtures::long_turn(target, true);
+            rows.insert(
+                1,
+                crate::core::Envelope {
+                    session_id: target.to_owned(),
+                    seq: 0,
+                    cmid: None,
+                    event: Event::Update {
+                        update: goal("active"),
+                    },
+                },
+            );
+            if terminal {
+                for update in [
+                    boundary("started"),
+                    json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Native final reply\nSTATUS: done\nEVIDENCE: abc"}}),
+                    goal("complete"),
+                    boundary("completed"),
+                ] {
+                    rows.push(crate::core::Envelope {
+                        session_id: target.to_owned(),
+                        seq: 0,
+                        cmid: None,
+                        event: Event::Update { update },
+                    });
+                }
+            }
+            for (seq, row) in rows.iter_mut().enumerate() {
+                row.seq = seq as u64;
+            }
+            store
+                .upsert_event_batch(
+                    &rows,
+                    &[(target.to_owned(), rows.last().unwrap().seq + 1)].into(),
+                )
+                .await
+                .unwrap();
+            store.update_status(target, Status::Running).await.unwrap();
+            let loaded = store
+                .load_all()
+                .await
+                .unwrap()
+                .into_iter()
+                .find(|row| row.meta.id == target)
+                .unwrap();
+            assert!(!loaded.reached_start);
+            fixtures::restore_loaded(&state.hub, loaded);
+            if !terminal {
+                // Restore has no surviving runtime until its Machine
+                // snapshot arrives; simulate that reconciliation here.
+                assert!(
+                    state
+                        .hub
+                        .accept_runtime_snapshot(&fixtures::worker(target, "running"))
+                );
+                state.hub.set_status(target, Status::Running, None);
+            }
+            let mut record = old_record(target);
+            record.kind = "create".into();
+            let evidence = pending::GoalWatch::new(state, &record)
+                .resolve(state, &record)
+                .await
+                .unwrap();
+            if terminal {
+                assert!(matches!(evidence.progress, PromptProgress::Finished { .. }));
+                assert_eq!(
+                    evidence.summary.unwrap().final_text,
+                    "Native final reply\nSTATUS: done\nEVIDENCE: abc"
+                );
+                let ActiveRecovery::Terminal(result) =
+                    recover_active(state, &record, RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT)
+                        .await
+                else {
+                    panic!("completed goal must settle after restart");
+                };
+                assert!(
+                    json!(result)["text"]
+                        .as_str()
+                        .unwrap()
+                        .contains("Native final reply")
+                );
+            } else {
+                assert_eq!(evidence.progress, PromptProgress::Running);
+                assert!(matches!(
+                    recover_active(state, &record, RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT)
+                        .await,
+                    ActiveRecovery::Rearmed
+                ));
+                assert!(state.peer_watches.has_open_watch_for_target(target));
+            }
+        }
     }
 
     #[tokio::test]

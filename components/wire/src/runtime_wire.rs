@@ -12,9 +12,8 @@
     clippy::must_use_candidate
 )]
 
-pub use crate::worker_task::{
-    self, background_tasks_count, background_tasks_update, worker_pins_count,
-};
+pub use crate::worker_task::{background_tasks_count, background_tasks_update, worker_pins_count};
+pub use crate::{delegation_goal, worker_task};
 
 use std::io;
 

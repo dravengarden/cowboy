@@ -1276,13 +1276,13 @@ async fn dispatch(
         &method.parse().map_err(|_| "unavailable")?,
         path.split('?').next().unwrap_or(&path),
     )?;
-    let request = product_request(
+    let request = delegate::delegated_product_request(
         method,
         &path,
         name,
         &input,
         auth,
-        delegation.is_some().then_some(parent),
+        delegation.as_ref().map(|setting| (parent, setting)),
     )?;
     let response = router.oneshot(request).await.map_err(|_| "unavailable")?;
     let mut result = response_value(response, spec.write).await?;
