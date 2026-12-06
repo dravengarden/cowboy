@@ -160,7 +160,7 @@ function MessageCard({ message }: { message: HeldMessage }) {
       sx={{
         bgcolor: tokens.surface.subtle,
         border: `1px solid ${tokens.border.subtle}`,
-        borderRadius: UI_RADIUS.control,
+        borderRadius: `${UI_RADIUS.control}px`,
         px: uiSize(10),
         py: uiSize(8),
       }}

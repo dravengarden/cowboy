@@ -1,10 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { retrySyncNow, useSyncStatus } from "./useDesktopStoreControllers";
-import {
-  presentedSyncPhase,
-  SYNC_PRESENTATION_DEBOUNCE_MS,
-  type SyncPhase,
-} from "../syncStatus";
+import { presentedSyncPhase, SYNC_PRESENTATION_DEBOUNCE_MS, type SyncPhase } from "../syncStatus";
 import { shellConnectionNotice } from "./shell/resilienceModel";
 import { ConnectionNoticeStrip } from "./ConnectionNoticeStrip";
 
@@ -21,21 +17,12 @@ export function DesktopConnectionNotice(): React.JSX.Element | null {
   const recoveredAtRef = useRef<number | undefined>(undefined);
   const wasLiveRef = useRef(status.phase === "live");
 
-  if (
-    status.phase === "live" && !wasLiveRef.current && shownRef.current !== null
-  ) {
+  if (status.phase === "live" && !wasLiveRef.current && shownRef.current !== null) {
     recoveredAtRef.current = Date.now();
   }
   wasLiveRef.current = status.phase === "live";
-  const presented = presentedSyncPhase(
-    status,
-    shownRef.current,
-    recoveredAtRef.current,
-    now,
-  );
-  shownRef.current = presented === null || presented === "recovered"
-    ? null
-    : presented;
+  const presented = presentedSyncPhase(status, shownRef.current, recoveredAtRef.current, now);
+  shownRef.current = presented === null || presented === "recovered" ? null : presented;
 
   // Tick for the debounce, the retry countdown and the recovery flash.
   const ticking = status.phase !== "live" || presented !== null;

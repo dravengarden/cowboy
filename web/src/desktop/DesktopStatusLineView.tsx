@@ -53,10 +53,7 @@ export function StatusLineSegment({
       {label}
     </ButtonBase>
   ) : (
-    <Box
-      component="span"
-      sx={{ ...sx, display: "inline-flex", alignItems: "center" }}
-    >
+    <Box component="span" sx={{ ...sx, display: "inline-flex", alignItems: "center" }}>
       {label}
     </Box>
   );
@@ -200,16 +197,40 @@ function StatusLineTrailingSegments({
               }}
             />
             <Box component="span">{syncLabel.toUpperCase()}</Box>
-            {!syncLive && <DesktopShortcut shortcut={fenced ? "Mod+R" : DESKTOP_SHORTCUTS.reconnect} quiet />}
+            {!syncLive && (
+              <DesktopShortcut shortcut={fenced ? "Mod+R" : DESKTOP_SHORTCUTS.reconnect} quiet />
+            )}
           </Stack>
         }
         color={syncColor}
         tooltip={syncTooltip}
         mono
-        {...(fenced ? { onClick: onReload } : syncLive || !onRetrySync ? {} : { onClick: onRetrySync })}
+        {...(fenced
+          ? { onClick: onReload }
+          : syncLive || !onRetrySync
+            ? {}
+            : { onClick: onRetrySync })}
       />
-      <StatusLineSegment label={<Stack direction="row" spacing={0.55} alignItems="center"><Box component="span">⌨</Box><DesktopKeycap keyLabel="␣" quiet /></Stack>} tooltip="Open the Desktop leader" onClick={leader ? () => leader.open() : onOpenCommands} />
-      <StatusLineSegment label={<Stack direction="row" spacing={0.55} alignItems="center"><DesktopShortcut shortcut={DESKTOP_SHORTCUTS.commands} quiet /><Box component="span">Commands</Box></Stack>} tooltip="Open the Desktop command palette" onClick={onOpenCommands} />
+      <StatusLineSegment
+        label={
+          <Stack direction="row" spacing={0.55} alignItems="center">
+            <Box component="span">⌨</Box>
+            <DesktopKeycap keyLabel="␣" quiet />
+          </Stack>
+        }
+        tooltip="Open the Desktop leader"
+        onClick={leader ? () => leader.open() : onOpenCommands}
+      />
+      <StatusLineSegment
+        label={
+          <Stack direction="row" spacing={0.55} alignItems="center">
+            <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.commands} quiet />
+            <Box component="span">Commands</Box>
+          </Stack>
+        }
+        tooltip="Open the Desktop command palette"
+        onClick={onOpenCommands}
+      />
       <StatusLineSegment
         label={
           <Stack direction="row" spacing={0.55} alignItems="center">
@@ -256,91 +277,97 @@ export function DesktopStatusLineView({
       component="footer"
       data-desktop-status-line
       aria-label="Desktop status line"
-      sx={{ order: 2, position: "relative", zIndex: 2, minWidth: 0 }}>
-      <ChromeBar edge="bottom" height={29} yieldSide="trailing" leading={
-      <Stack
-        direction="row"
-        alignItems="center"
-        divider={<Divider orientation="vertical" flexItem />}
-      >
-        <StatusLineSegment
-          label={modeLabel}
-          color={modeColor}
-          tooltip={modeTooltip}
-          mono
-        />
-        <StatusLineSegment
-          label={paneLabel}
-          tooltip="Focused workspace pane"
-          mono
-        />
-        {regionSegment && (
-          <StatusLineSegment
-            label={regionSegment}
-            tooltip={regionTooltip}
-            mono
-          />
-        )}
-        {bufferBadge && (
-          <StatusLineSegment
-            label={bufferBadge.label}
-            color={bufferBadge.color}
-            tooltip={bufferBadge.tooltip}
-            mono
-          />
-        )}
-        {imeBadge && (
-          <StatusLineSegment
-            label={imeBadge.label}
-            color={imeBadge.color}
-            tooltip={imeBadge.tooltip}
-            mono
-          />
-        )}
-        {macro && (
-          <StatusLineSegment
-            label={
-              <Stack direction="row" spacing={0.6} alignItems="center">
-                <Box
-                  component="span"
-                  sx={{
-                    width: 6,
-                    height: 6,
-                    borderRadius: "50%",
-                    bgcolor: "error.main",
-                    boxShadow: `0 0 0 3px ${cssTint(tokenVar("status.error.solid"), 0.12)}`,
-                  }}
-                />
-                <Box component="span">REC @{macro.register}</Box>
-                <DesktopKeycap keyLabel="Q" quiet />
-                <Box component="span" sx={{ color: "text.secondary" }}>
-                  Stop
-                </Box>
-              </Stack>
-            }
-            color="error.main"
-            tooltip={`Recording Vim macro into register ${macro.register}. Press Q or click to stop.`}
-            mono
-            onClick={macro.stop}
-          />
-        )}
-      </Stack>
-      } center={<StatusLineHints hints={hints} allHighPriority={allHighPriority} />} trailing={<>
-
-      {quota && quota.length > 0 ? <QuotaStrip accounts={quota} density="compact" frameless onInspect={onOpenUsage} sx={{ minWidth: 0, flexShrink: 1 }} /> : quotaLoading ? <StatusLineSegment label="Loading usage…" /> : null}
-      <StatusLineTrailingSegments
-        fenced={fenced}
-        onReload={onReload}
-        status={status}
-        syncLabel={syncLabel}
-        syncColor={syncColor}
-        syncTooltip={syncTooltip}
-        syncLive={syncLive}
-        onRetrySync={onRetrySync}
-        onOpenCommands={onOpenCommands}
-        onOpenShortcuts={onOpenShortcuts}
+      sx={{ order: 2, position: "relative", zIndex: 2, minWidth: 0 }}
+    >
+      <ChromeBar
+        edge="bottom"
+        height={29}
+        yieldSide="trailing"
+        leading={
+          <Stack
+            direction="row"
+            alignItems="center"
+            divider={<Divider orientation="vertical" flexItem />}
+          >
+            <StatusLineSegment label={modeLabel} color={modeColor} tooltip={modeTooltip} mono />
+            <StatusLineSegment label={paneLabel} tooltip="Focused workspace pane" mono />
+            {regionSegment && (
+              <StatusLineSegment label={regionSegment} tooltip={regionTooltip} mono />
+            )}
+            {bufferBadge && (
+              <StatusLineSegment
+                label={bufferBadge.label}
+                color={bufferBadge.color}
+                tooltip={bufferBadge.tooltip}
+                mono
+              />
+            )}
+            {imeBadge && (
+              <StatusLineSegment
+                label={imeBadge.label}
+                color={imeBadge.color}
+                tooltip={imeBadge.tooltip}
+                mono
+              />
+            )}
+            {macro && (
+              <StatusLineSegment
+                label={
+                  <Stack direction="row" spacing={0.6} alignItems="center">
+                    <Box
+                      component="span"
+                      sx={{
+                        width: 6,
+                        height: 6,
+                        borderRadius: "50%",
+                        bgcolor: "error.main",
+                        boxShadow: `0 0 0 3px ${cssTint(tokenVar("status.error.solid"), 0.12)}`,
+                      }}
+                    />
+                    <Box component="span">REC @{macro.register}</Box>
+                    <DesktopKeycap keyLabel="Q" quiet />
+                    <Box component="span" sx={{ color: "text.secondary" }}>
+                      Stop
+                    </Box>
+                  </Stack>
+                }
+                color="error.main"
+                tooltip={`Recording Vim macro into register ${macro.register}. Press Q or click to stop.`}
+                mono
+                onClick={macro.stop}
+              />
+            )}
+          </Stack>
+        }
+        center={<StatusLineHints hints={hints} allHighPriority={allHighPriority} />}
+        trailing={
+          <>
+            {quota && quota.length > 0 ? (
+              <QuotaStrip
+                accounts={quota}
+                density="compact"
+                frameless
+                onInspect={onOpenUsage}
+                sx={{ minWidth: 0, flexShrink: 1 }}
+              />
+            ) : quotaLoading ? (
+              <StatusLineSegment label="Loading usage…" />
+            ) : null}
+            <StatusLineTrailingSegments
+              fenced={fenced}
+              onReload={onReload}
+              status={status}
+              syncLabel={syncLabel}
+              syncColor={syncColor}
+              syncTooltip={syncTooltip}
+              syncLive={syncLive}
+              onRetrySync={onRetrySync}
+              onOpenCommands={onOpenCommands}
+              onOpenShortcuts={onOpenShortcuts}
+            />
+          </>
+        }
       />
-      </>} />
     </Box>
   );
 }

@@ -67,3 +67,9 @@ export type { ShellUpdate, UncertainEffect, HeldMessage } from "./shell/resilien
 
 export { useDesktopAccountRecoveryController } from "./shell/useDesktopAccountRecoveryController";
 export { useDesktopWebUpdateController } from "./shell/useDesktopWebUpdateController";
+export {
+  shellActionBinding,
+  resolveShellAction,
+  type ShellActionInputs,
+  type ShellActionKey,
+} from "./shell/shellActionBindings";

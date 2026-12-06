@@ -26,14 +26,21 @@ export function ConnectionNoticeStrip({
   onRetry: () => void;
 }): React.JSX.Element {
   const color = `${notice.tone}.main`;
-  const detail = notice.hint !== null || notice.meta !== null
-    ? (
+  const detail =
+    notice.hint !== null || notice.meta !== null ? (
       <>
-        {notice.hint !== null && <Box component="span" sx={{ display: "block" }}>{notice.hint}</Box>}
-        {notice.meta !== null && <Box component="span" sx={{ display: "block" }}>{notice.meta}</Box>}
+        {notice.hint !== null && (
+          <Box component="span" sx={{ display: "block" }}>
+            {notice.hint}
+          </Box>
+        )}
+        {notice.meta !== null && (
+          <Box component="span" sx={{ display: "block" }}>
+            {notice.meta}
+          </Box>
+        )}
       </>
-    )
-    : undefined;
+    ) : undefined;
   return (
     <Box
       role="status"
@@ -58,15 +65,17 @@ export function ConnectionNoticeStrip({
             display: "flex",
             alignItems: "center",
             gap: 0.75,
-            borderRadius: "var(--cb-radius-control, 4px)",
+            borderRadius: "6px",
             border: 1,
             borderColor: cssTint(paletteToneVar(notice.tone), 0.32),
             bgcolor: cssTint(paletteToneVar(notice.tone), 0.1),
           }}
         >
-          {notice.tone === "success"
-            ? <CheckIcon sx={{ fontSize: desktopSize(14), color, flexShrink: 0 }} />
-            : <CloudOffOutlinedIcon sx={{ fontSize: desktopSize(14), color, flexShrink: 0 }} />}
+          {notice.tone === "success" ? (
+            <CheckIcon sx={{ fontSize: desktopSize(14), color, flexShrink: 0 }} />
+          ) : (
+            <CloudOffOutlinedIcon sx={{ fontSize: desktopSize(14), color, flexShrink: 0 }} />
+          )}
           {/* The phase outranks the countdown when the column is narrow. */}
           <Typography
             variant="caption"
@@ -104,7 +113,7 @@ export function ConnectionNoticeStrip({
             flexShrink: 0,
             textTransform: "none",
             fontWeight: 600,
-            borderRadius: "var(--cb-radius-control, 4px)",
+            borderRadius: "6px",
             py: 0,
             minHeight: desktopSize(24),
             height: desktopSize(24),
