@@ -734,6 +734,50 @@ async fn check_checkout(
     Ok((gitdir, cwd))
 }
 
+/// Synchronous read-only entry check for an in-place non-Git colocated binding
+/// at Machine ingress (`reject_untrusted_workspace`). Full async launch
+/// verification (`verify_colocated_launch`) still runs before worker spawn and
+/// additionally checks ancestor `.git` via `git rev-parse`.
+pub fn verify_in_place_entry(
+    binding: &ColocatedBindingV1,
+    roots: &WorktreeRoots,
+    configured: &[MachineWorkspace],
+) -> bool {
+    if binding.mode != ColocatedWorkspaceMode::InPlaceNonGit || binding.validate().is_err() {
+        return false;
+    }
+    let pending = &binding.pending;
+    if validate_session_id(&pending.session_id).is_err() {
+        return false;
+    }
+    let source = PathBuf::from(&pending.source_path);
+    let cwd = PathBuf::from(&binding.workspace.cwd);
+    let Some(workspace) = configured
+        .iter()
+        .find(|workspace| workspace.id == pending.workspace_id)
+    else {
+        return false;
+    };
+    if Path::new(&workspace.canonical_path).canonicalize().ok() != Some(source.clone()) {
+        return false;
+    }
+    let Ok(metadata) = source.symlink_metadata() else {
+        return false;
+    };
+    if !metadata.is_dir()
+        || source.canonicalize().ok() != Some(source.clone())
+        || cwd != source
+        || ensure_no_git_entry(&source).is_err()
+    {
+        return false;
+    }
+    let Ok(Some((_, observed))) = find_in_place_marker(roots, &pending.session_id) else {
+        return false;
+    };
+    observed.matches(pending, metadata.ino())
+        && observed.worktree_incarnation == binding.worktree_incarnation
+}
+
 /// Read-only validation of the exact attestation before every fresh worker
 /// spawn, including replacement after a reset or a Machine restart.
 /// A missing/replaced worktree is not permission to create a new one.

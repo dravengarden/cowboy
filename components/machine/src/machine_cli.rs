@@ -3762,7 +3762,7 @@ fn reject_untrusted_workspace(
         return None;
     };
     let allowed = if session.execution_binding.is_some() {
-        execution.is_some_and(|manager| manager.owns_runtime_entry(session))
+        execution.is_some_and(|manager| manager.owns_runtime_entry(session, workspaces))
     } else {
         std::fs::canonicalize(&session.cwd)
             .ok()
