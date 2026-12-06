@@ -13,6 +13,7 @@ const patterns: [string, RegExp][] = [
   ["token", /\b(?:tokens|uiTokens|ui|t)\.(?:surface|text|tones|accent|accentSecondary|border)\.[\w.]+/g],
   ["variable", /\bvar\(\s*--[\w-]+/g],
   ["named", new RegExp(`(?:["']|:\\s*|=\\s*["'])\\b(?:${named.replaceAll(" ", "|")})\\b(?=["';,}\\s])`, "gi")],
+  ["named", new RegExp(`(?:\\(|,)\\s*\\b(?:${named.replaceAll(" ", "|")})\\b(?=[\\s,)])`, "gi")],
 ];
 function balanced(source: string, start: number): string {
   let depth = 0;
@@ -42,7 +43,7 @@ function area(file: string): string {
   if (/mobile/i.test(file)) return "mobile";
   return "shared/other";
 }
-function scan(file: string, source: string) {
+export function scanColorUsage(file: string, source: string) {
   // Preserve offsets and line numbers while blanking ordinary comments.
   const clean = source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, (s) => s.replace(/[^\n]/g, " "));
   const rows = [];
@@ -56,6 +57,7 @@ function scan(file: string, source: string) {
       if (kind === "named") {
         raw = raw.replace(/^[^a-z]+/i, "").toLowerCase();
         if (!/color|background|fill|stroke|shadow|border|gradient|palette|rgba?|transparent|currentcolor/i.test(context)) continue;
+        if (/^[,(]/.test(match[0]) && !/gradient\(|color-mix\(|shadow:/i.test(context)) continue;
       }
       if (["computed", "function"].includes(kind) && /function\s*$/.test(before)) continue;
       const enclosing = [...before.matchAll(/\b(?:function|class)\s+(\w+)|\bconst\s+([A-Z]\w*)\s*=/g)].at(-1);
@@ -67,19 +69,26 @@ function scan(file: string, source: string) {
   return rows.sort((a, b) => a.line - b.line || a.column - b.column || a.kind.localeCompare(b.kind));
 }
 
-const output = process.argv[2];
-if (!output) throw new Error("Usage: bun tools/color-usage-audit.ts OUTPUT.json");
-const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" }).split("\0").filter((file) =>
-  (/^(web\/src\/|storybook\/src\/stories\/Drafts\/)/.test(file) || /^web\/[^/]+\.html$/.test(file) || file.endsWith(".css")) &&
-  /\.(tsx?|jsx?|css|svg|html|json)$/.test(file) &&
-  !/(?:^|\/)(?:vendor|vendored|third_party|node_modules|dist|target|generated|__tests__)(?:\/|$)|\.(?:test|spec|fixture|generated)\.|BrowserConformance\.|\/fixtures\//i.test(file)
-).sort();
-const rows = files.flatMap((file) => scan(file, readFileSync(file, "utf8")));
+/** The audit and the source guard share lexical scanning and exclusions. */
+export function isColorSourceFile(file: string): boolean {
+  return (/^(web\/src\/|storybook\/src\/stories\/Drafts\/)/.test(file) || /^web\/[^/]+\.html$/.test(file) || file.endsWith(".css")) &&
+    /\.(tsx?|jsx?|css|svg|html|json)$/.test(file) &&
+    !/(?:^|\/)(?:vendor|vendored|third_party|node_modules|dist|target|generated|__tests__)(?:\/|$)|\.(?:test|spec|fixture|generated)\.|BrowserConformance\.|\/fixtures\//i.test(file);
+}
+
 function counts(values: string[]) {
   const result: Record<string, number> = {};
   for (const value of values) result[value] = (result[value] ?? 0) + 1;
   return Object.fromEntries(Object.entries(result).sort(([a], [b]) => a.localeCompare(b)));
 }
-const summary = { files: files.length, occurrences: rows.length, kinds: counts(rows.map((r) => r.kind)), areas: counts(rows.map((r) => r.area)) };
-writeFileSync(output, JSON.stringify({ summary, files, rows }, null, 2) + "\n");
-console.log(JSON.stringify(summary, null, 2));
+
+if (import.meta.main) {
+  const output = process.argv[2];
+  if (!output) throw new Error("Usage: bun tools/color-usage-audit.ts OUTPUT.json");
+  const files = execFileSync("git", ["ls-files", "-z"], { encoding: "utf8" })
+    .split("\0").filter(isColorSourceFile).sort();
+  const rows = files.flatMap((file) => scanColorUsage(file, readFileSync(file, "utf8")));
+  const summary = { files: files.length, occurrences: rows.length, kinds: counts(rows.map((r) => r.kind)), areas: counts(rows.map((r) => r.area)) };
+  writeFileSync(output, JSON.stringify({ summary, files, rows }, null, 2) + "\n");
+  console.log(JSON.stringify(summary, null, 2));
+}
