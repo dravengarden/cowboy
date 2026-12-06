@@ -1,3 +1,5 @@
+import type { SidebarView } from "./sidebar/sidebarViews";
+import { UI_WEIGHT } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
@@ -68,7 +70,7 @@ function GroupBadge({ group }: { group: RailGroup }): React.JSX.Element | null {
         placeItems: "center",
         borderRadius: 99,
         fontSize: desktopSize(9.5),
-        fontWeight: 750,
+        fontWeight: UI_WEIGHT.overline,
         lineHeight: 1,
         fontVariantNumeric: "tabular-nums",
         color: "common.white",
@@ -125,7 +127,7 @@ function RailGroupButton({
           gap: "3px",
           borderRadius: `${DESKTOP_INSET_RADIUS + 2}px`,
           color: group.current ? "primary.main" : "text.secondary",
-          bgcolor: open ? "action.selected" : "transparent",
+          bgcolor: open || group.current ? "action.selected" : "transparent",
           transition: "background-color 120ms ease, color 120ms ease",
           "&:hover": {
             bgcolor: open ? "action.selected" : "action.hover",
@@ -136,18 +138,6 @@ function RailGroupButton({
             bgcolor: open ? "action.selected" : "action.hover",
             boxShadow: `inset 0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.55)}`,
           },
-          ...(group.current && {
-            "&::before": {
-              content: '""',
-              position: "absolute",
-              left: -3,
-              top: 10,
-              height: 20,
-              width: 3,
-              borderRadius: 99,
-              bgcolor: "primary.main",
-            },
-          }),
         }}
       >
         <Box component="span" sx={{ position: "relative", display: "inline-flex" }}>
@@ -161,7 +151,7 @@ function RailGroupButton({
             textAlign: "center",
             fontSize: desktopSize(10.5),
             lineHeight: 1.15,
-            fontWeight: group.current ? 700 : 550,
+            fontWeight: group.current ? UI_WEIGHT.strong : UI_WEIGHT.medium,
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
@@ -235,7 +225,7 @@ function renderRailGroupSections({
             pl: 2 + section.depth * 1.5,
             bgcolor: "transparent",
             fontSize: desktopSize(12),
-            fontWeight: 650,
+            fontWeight: UI_WEIGHT.strong,
           }}
         >
           <FolderOutlined sx={{ fontSize: desktopSize(15) }} />
@@ -264,7 +254,7 @@ function renderRailGroupSections({
             "&.Mui-selected": {
               bgcolor: cssTint(tokenVar("accent.solid"), 0.13),
               color: "primary.main",
-              "& .MuiTypography-root": { fontWeight: 650 },
+              "& .MuiTypography-root": { fontWeight: UI_WEIGHT.strong },
             },
           }}
         >
@@ -371,7 +361,7 @@ function RailGroupMenu({
     >
       {group && (
         <Box sx={{ px: 2, pt: 0.75, pb: 0.75 }}>
-          <Typography variant="subtitle2" fontWeight={700} noWrap>
+          <Typography variant="subtitle2" fontWeight={UI_WEIGHT.heading} noWrap>
             {group.name}
           </Typography>
           <Typography variant="caption" color="text.secondary" noWrap display="block">
@@ -474,6 +464,8 @@ export interface DesktopSessionsRailViewProps {
   expandButton: React.ReactNode;
   renderStatus: (session: SessionMeta) => React.ReactNode;
   footer?: React.ReactNode;
+  /** Restore Workspace view when expanding from a folder tile. */
+  onViewChange?: (view: SidebarView) => void;
 }
 
 /** Pure presentational collapsed Sessions rail for production and Storybook. */
@@ -487,6 +479,7 @@ export function DesktopSessionsRailView({
   expandButton,
   renderStatus,
   footer,
+  onViewChange,
 }: DesktopSessionsRailViewProps): React.JSX.Element {
   const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -617,7 +610,7 @@ export function DesktopSessionsRailView({
           returnFocus.current = null;
         }}
         onPick={onPick}
-        onShowAll={onExpand}
+        onShowAll={() => { onViewChange?.("workspace"); onExpand(); }}
         renderStatus={renderStatus}
       />
     </Box>
@@ -634,6 +627,7 @@ export function DesktopSessionsRail({
   renderStatus,
   footer,
   expandButton,
+  onViewChange,
 }: {
   groups: readonly RailGroup[];
   activeId: string | null;
@@ -643,6 +637,7 @@ export function DesktopSessionsRail({
   renderStatus: (session: SessionMeta) => React.ReactNode;
   footer?: React.ReactNode;
   expandButton?: React.ReactNode;
+  onViewChange?: ((view: SidebarView) => void) | undefined;
 }): React.JSX.Element {
   const workspace = useDesktopWorkspace();
   return (
@@ -662,6 +657,7 @@ export function DesktopSessionsRail({
       expandButton={expandButton}
       renderStatus={renderStatus}
       footer={footer}
+      {...(onViewChange ? { onViewChange } : {})}
     />
   );
 }

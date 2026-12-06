@@ -1,13 +1,7 @@
+import { uiSize, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Close, PushPin } from "@mui/icons-material";
-import {
-  Box,
-  ButtonBase,
-  Divider,
-  ListItemText,
-  Menu,
-  MenuItem,
-} from "@mui/material";
+import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { type ReactNode, useRef } from "react";
 import { HintTooltip } from "../HintTooltip";
@@ -39,6 +33,7 @@ export interface TabStripMenuActions {
   close: (key: string | null, scope: DesktopTabCloseScope) => void;
   pin: (key: string | null) => void;
   keep: (key: string | null) => void;
+  move?: (key: string | null, delta: number) => void;
   reopen: () => void;
   canReopen: () => boolean;
 }
@@ -128,17 +123,14 @@ export function TabStripContextMenu({
       slotProps={{ list: { dense: true } }}
     >
       <MenuItem
-        disabled={items.length < 2}
+        disabled={items.length < 2 || menuItem.pinned}
         onClick={run(() => actions.close(menuKey, "one"))}
       >
         <ListItemText>Close</ListItemText>
         {slot(DESKTOP_TAB_KEYS.close)}
       </MenuItem>
       <MenuItem
-        disabled={
-          !unpinnedBeside(0, menuIndex) &&
-          !unpinnedBeside(menuIndex + 1, items.length)
-        }
+        disabled={!unpinnedBeside(0, menuIndex) && !unpinnedBeside(menuIndex + 1, items.length)}
         onClick={run(() => actions.close(menuKey, "others"))}
       >
         <ListItemText>Close Others</ListItemText>
@@ -179,13 +171,26 @@ export function TabStripContextMenu({
       <MenuItem disabled={!actions.canReopen()} onClick={run(actions.reopen)}>
         <ListItemText>Reopen Closed Tab</ListItemText>
         <ShortcutKeycap
-          keyLabel={desktopLeaderLabel(
-            `${DESKTOP_TAB_GROUP}${DESKTOP_TAB_KEYS.reopen}`,
-          )}
+          keyLabel={desktopLeaderLabel(`${DESKTOP_TAB_GROUP}${DESKTOP_TAB_KEYS.reopen}`)}
           variant="global"
           sx={{ ml: "1.5rem" }}
         />
       </MenuItem>
+      {actions.move && (
+        <MenuItem disabled={menuIndex === 0} onClick={run(() => actions.move?.(menuKey, -1))}>
+          <ListItemText>Move Left</ListItemText>
+          {slot(DESKTOP_TAB_KEYS.moveLeft)}
+        </MenuItem>
+      )}
+      {actions.move && (
+        <MenuItem
+          disabled={menuIndex === items.length - 1}
+          onClick={run(() => actions.move?.(menuKey, 1))}
+        >
+          <ListItemText>Move Right</ListItemText>
+          {slot(DESKTOP_TAB_KEYS.moveRight)}
+        </MenuItem>
+      )}
       {menuItem.kind === "session" && <Divider />}
       {menuItem.kind === "session" && (
         <MenuItem onClick={run(() => onRename(menuKey))}>
@@ -225,6 +230,7 @@ function DesktopTabPill({
         aria-selected={selected}
         tabIndex={-1}
         data-desktop-tab={item.key}
+        data-desktop-tab-digit={index < 10 ? String((index + 1) % 10) : undefined}
         data-desktop-tab-state={item.pinned ? "pinned" : item.preview ? "preview" : "kept"}
         onClick={(): void => {
           if (!selected) onOpen(item.key);
@@ -235,13 +241,13 @@ function DesktopTabPill({
           display: "flex",
           alignItems: "center",
           gap: "0.375rem",
-          height: "1.8125rem",
+          height: uiSize(28),
           flex: item.pinned ? "0 0 auto" : "1 1 11rem",
           minWidth: item.pinned ? 0 : "6.5rem",
           maxWidth: item.pinned ? "9.5rem" : "14rem",
           pl: "0.55rem",
           pr: "0.3rem",
-          borderRadius: "7px",
+          borderRadius: `${UI_RADIUS.control}px`,
           border: 1,
           borderColor: selected
             ? (t: Theme) =>
@@ -251,7 +257,7 @@ function DesktopTabPill({
             : "transparent",
           cursor: "pointer",
           userSelect: "none",
-          fontSize: "0.8125rem",
+          fontSize: UI_TYPE.md,
           color: selected ? "text.primary" : "text.secondary",
           transition: "background-color 120ms ease, color 120ms ease, border-color 120ms ease",
           "&:hover": { bgcolor: "action.hover", color: "text.primary" },
@@ -260,16 +266,18 @@ function DesktopTabPill({
               t.palette.mode === "dark"
                 ? cssTint(tokenVar("accent.solid"), 0.16)
                 : t.palette.background.default,
-            fontWeight: 600,
+            fontWeight: UI_WEIGHT.strong,
             boxShadow: (t: Theme) =>
-              t.palette.mode === "dark" ? "none" : "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 6%, transparent)",
+              t.palette.mode === "dark"
+                ? "none"
+                : "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 6%, transparent)",
           }),
           "&:hover [data-desktop-tab-close], &[aria-selected='true'] [data-desktop-tab-close]": {
             opacity: 1,
           },
         }}
       >
-        {index < 9 && leaderDigitsVisible && <LeaderKeycap leaderKey={String(index + 1)} />}
+        {index < 10 && leaderDigitsVisible && <LeaderKeycap leaderKey={String((index + 1) % 10)} />}
         <Box
           component="span"
           sx={{
@@ -295,7 +303,7 @@ function DesktopTabPill({
         >
           {item.title}
         </Box>
-        {(onClose || onTogglePin) && (
+        {(item.pinned ? onTogglePin : selected && onClose) && (
           <Box
             component="button"
             type="button"
@@ -320,7 +328,7 @@ function DesktopTabPill({
               bgcolor: "transparent",
               color: "inherit",
               cursor: "pointer",
-              opacity: item.pinned ? 0.7 : 0,
+              opacity: item.pinned ? 0.7 : 1,
               "&:hover": { bgcolor: "action.selected", opacity: 1 },
               "& .MuiSvgIcon-root": { fontSize: "0.875rem" },
             }}
@@ -337,7 +345,7 @@ function DesktopTabPill({
 export function DesktopTabStripView({
   items,
   currentKey,
-  leaderDigitsVisible = false,
+  leaderDigitsVisible = true,
   onOpen,
   onClose,
   onTogglePin,
@@ -380,7 +388,7 @@ export function DesktopTabStripView({
           selected={item.key === currentKey}
           leaderDigitsVisible={leaderDigitsVisible}
           onOpen={onOpen}
-          onClose={onClose}
+          onClose={items.length > 1 ? onClose : undefined}
           onTogglePin={onTogglePin}
           onKeep={onKeep}
         />

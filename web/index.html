@@ -181,26 +181,31 @@
            last answer and overrides them. */
         --boot-rail: none;
         --boot-nav: flex;
+        --boot-stage: flex;
       }
       @media (pointer: fine) and (hover: hover) {
         :root {
           --boot-rail: flex;
           --boot-nav: none;
+          --boot-stage: grid;
         }
       }
       @media (any-pointer: coarse) {
         :root {
           --boot-rail: none;
           --boot-nav: flex;
+          --boot-stage: flex;
         }
       }
       html.boot-desktop {
         --boot-rail: flex;
         --boot-nav: none;
+        --boot-stage: grid;
       }
       html.boot-touch {
         --boot-rail: none;
         --boot-nav: flex;
+        --boot-stage: flex;
       }
       @media (prefers-color-scheme: dark) {
         :root {
@@ -240,10 +245,10 @@
         display: var(--boot-rail);
         flex-direction: column;
         gap: 10px;
-        width: 300px;
+        width: 240px;
         flex-shrink: 0;
         box-sizing: border-box;
-        padding: 72px 12px 12px;
+        padding: 44px 12px 12px;
         border-right: 1px solid var(--boot-line);
       }
       .boot-rail .boot-bar {
@@ -251,10 +256,17 @@
         width: 100%;
         border-radius: 10px;
       }
+      .boot-tabs, .boot-status { display: var(--boot-rail); align-items: center; gap: 8px; padding: 0 10px; height: 32px; flex-shrink: 0; border-bottom: 1px solid var(--boot-line); }
+      .boot-tabs, .boot-status { grid-column: 1 / -1; }
+      .boot-tabs .boot-bar { width: 100px; height: 20px; border-radius: 4px; }
+      .boot-status { height: 28px; border-bottom: 0; border-top: 1px solid var(--boot-line); }
+      .boot-status .boot-bar { width: 60px; }
       .boot-main {
         flex: 1;
         min-width: 0;
-        display: flex;
+        display: var(--boot-stage);
+        grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+        grid-template-rows: 32px minmax(0, 1fr) 28px;
         flex-direction: column;
         box-sizing: border-box;
         padding-top: var(--cowboy-system-top-clearance);
@@ -352,6 +364,17 @@
         .boot-composer {
           margin: 0 max(24px, calc((100% - 860px) / 2)) 12px;
         }
+      }
+      html.boot-desktop .boot-feed {
+        padding: 12px;
+      }
+      html.boot-desktop .boot-composer {
+        grid-column: 2;
+        margin: 0;
+        justify-content: flex-end;
+        gap: 12px;
+        border-radius: 0;
+        border-width: 0 0 0 1px;
       }
       @keyframes boot-shimmer {
         to {
@@ -666,6 +689,7 @@
           <i class="boot-bar"></i><i class="boot-bar"></i><i class="boot-bar"></i>
         </div>
         <div class="boot-main">
+          <div class="boot-tabs" aria-hidden="true"><i class="boot-bar"></i><i class="boot-bar"></i><i class="boot-bar"></i></div>
           <div class="boot-feed">
             <i class="boot-card" style="--h: 88px"></i>
             <i class="boot-card boot-own" style="--h: 48px; --w: 62%"></i>
@@ -679,6 +703,7 @@
               <i class="boot-dot"></i><i class="boot-dot"></i><i class="boot-dot"></i>
             </div>
           </div>
+          <div class="boot-status" aria-hidden="true"><i class="boot-bar"></i><i class="boot-bar"></i></div>
           <div class="boot-nav">
             <i class="boot-dot"></i><i class="boot-dot" style="--d: 12px"></i>
             <i class="boot-bar" style="--w: 120px"></i><span class="boot-gap"></span>
