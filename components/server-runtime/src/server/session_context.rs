@@ -724,8 +724,8 @@ fn workspace_base(
     {
         return Ok(None);
     }
-    let has_workspace = state.hub.agent_session_id_for_resume(&source.id).is_some()
-        || colocated.is_some();
+    let has_workspace =
+        state.hub.agent_session_id_for_resume(&source.id).is_some() || colocated.is_some();
     if machine_id != target.machine_id || project != target.cwd || !has_workspace {
         return Ok(None);
     }
@@ -1337,12 +1337,12 @@ mod tests {
         // An in-place non-Git colocated session has no Git worktree to branch
         // from, so automatic continuation returns None even when it has a
         // resumable native conversation.
-        let _current_in_place = connect(crate::machine_protocol::COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION);
-        let in_place_pending =
-            registration_intent(state, "in-place", "hawk", &workspace, account)
-                .unwrap()
-                .colocated_pending()
-                .unwrap();
+        let _current_in_place =
+            connect(crate::machine_protocol::COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION);
+        let in_place_pending = registration_intent(state, "in-place", "hawk", &workspace, account)
+            .unwrap()
+            .colocated_pending()
+            .unwrap();
         let in_place_finalized = in_place_pending
             .finalize_with_mode(
                 crate::execution_environment::WorkspaceLocation {
