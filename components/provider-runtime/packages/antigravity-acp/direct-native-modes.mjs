@@ -130,14 +130,21 @@ export function notifyDirectNativeMode(proxy, sessionId) {
   }
 }
 
-// Only a confirmed native default/accept-edits can handle bypass without
-// a vendor round-trip. In particular, never pass the virtual mode to agy.
+export function preferredNativeWritableMode(proxy) {
+  return (proxy.directNativeAvailableModes ?? NATIVE_MODES).some(({ id }) => id === "auto")
+    ? "auto"
+    : "default";
+}
+
+// Never pass the virtual mode to agy.
 export function prepareDirectNativeModeSwitch(proxy, requested, forwarded) {
   requested.permissionMode = requested.mode;
   if (requested.mode !== BYPASS_PERMISSIONS) return false;
-  if (canSelectBypassLocally(proxy.effectiveMode(requested.sessionId))) return true;
-  requested.mode = "default";
-  if (forwarded.method === "session/set_mode") forwarded.params.modeId = "default";
-  else forwarded.params.value = "default";
+  const native = proxy.effectiveMode(requested.sessionId);
+  const preferred = preferredNativeWritableMode(proxy);
+  if (native === "auto" || (preferred === "default" && canSelectBypassLocally(native))) return true;
+  requested.mode = preferred;
+  if (forwarded.method === "session/set_mode") forwarded.params.modeId = preferred;
+  else forwarded.params.value = preferred;
   return false;
 }

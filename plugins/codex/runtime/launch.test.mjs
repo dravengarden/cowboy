@@ -120,13 +120,17 @@ test("ordinary sessions learn Cowboy calls without replacing user instructions",
   assert.match(AGENT_CALLS_PROMPT, /`cowboy review`/);
   assert.match(AGENT_CALLS_PROMPT, /`cowboy claude --help`/);
   assert.doesNotMatch(AGENT_CALLS_PROMPT, /cowboy codex/);
-  // The agent decides, skipping is the default, and the always-on text is a
+  // Reviews are opt-in, skipping is the default, and the always-on text is a
   // pointer rather than a manual.
   assert.match(AGENT_CALLS_PROMPT, /Skip it by default/);
   assert.match(
     AGENT_CALLS_PROMPT,
-    /durability, access settings, concurrency, persistence or migrations, deletion paths, billing limits/,
+    /read-only second opinion.*when requested or opted in by project guidance/,
   );
+  assert.doesNotMatch(AGENT_CALLS_PROMPT, /at most once per task|missed bug/);
+  assert.match(AGENT_CALLS_PROMPT, /`skipped:` line, or if the command is missing, say nothing/);
+  assert.match(AGENT_CALLS_PROMPT, /cowboy review --ask/);
+  assert.match(AGENT_CALLS_PROMPT, /Never run hidden `codex exec`, `codex review` or `claude -p`/);
   assert.ok(AGENT_CALLS_PROMPT.length < 900, AGENT_CALLS_PROMPT.length);
   assert.doesNotMatch(AGENT_CALLS_PROMPT, /capabilities|"schema"/);
   // The user's own developer instructions, or Cowboy's, are never replaced.

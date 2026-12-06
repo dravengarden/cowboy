@@ -1,5 +1,5 @@
 {
-  "servers": "docs,local-tools,org.docs,bad name,bad/name",
+  "servers": "docs,local-tools,org.docs,bad name,bad/name,ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss",
   "cases": [
     {
       "names": [
@@ -368,17 +368,63 @@
     },
     {
       "names": [
-        null,
+        "download_url",
+        "read_terminal",
+        "command_status",
+        "send_command_input",
+        "replace_file_content",
+        "multi_replace_file_content",
         "future_tool",
+        "plugin_tool",
+        "_private_tool",
+        "my-plugin.tool:run",
         "mcp_other_search",
         "mcp_docs_",
+        "mcp_cowboy_",
+        "mcp_matrix_a.b",
+        "mcp_docs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      ],
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      }
+    },
+    {
+      "names": [
+        "mcp_docs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "mcp_ssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssssss_tttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttttt"
+      ],
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "force_ask"
+      }
+    },
+    {
+      "names": [
+        null,
+        42,
+        "",
+        "   ",
+        "1tool",
+        "-tool",
+        ".tool",
+        ":tool",
+        "taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "mcp_docs_bad name",
         "mcp_docs_read\n",
         "mcp_bad name_read",
         "mcp_bad/name_read",
-        "mcp_docs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "mcp_cowboy_",
-        "mcp_matrix_a.b"
+        "read_file ",
+        "read\tfile",
+        "read_file\u0000",
+        "toolé",
+        "run_command;rm"
       ],
       "writable": {
         "decision": "deny",

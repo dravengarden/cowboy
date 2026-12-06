@@ -9,7 +9,7 @@ import { acknowledgeTask, originToolKey, type TaskSummary } from "../backgroundT
 import { setActiveSessionId } from "../controlPlane";
 import { desktopScrollbarSx } from "../desktop/desktopScrollbar";
 import { callConversationId, callModelLabel, type ManagedCallDetail, useManagedCall } from "../managedCalls";
-import { CallConversation, CallDetailView, ResultSection } from "../ManagedCallsDock";
+import { CallConversation, CallDetailView, ResultSection } from "../managedCalls/CallDetailViews";
 import { SubagentDetail, SubagentStopConfirm } from "../SubagentCard";
 import { SubagentConversation, type SubagentTranscriptState } from "../SubagentTranscript";
 import { TaskChip } from "../TaskRow";
@@ -233,7 +233,6 @@ function TaskReaderInfoPanel({
   callQuery,
   onOpenChild,
   onOpenOriginTool,
-  extraInfoFooter,
 }: {
   sessionId: string;
   task: TaskSummary;
@@ -242,7 +241,6 @@ function TaskReaderInfoPanel({
   callQuery: { detail: ManagedCallDetail | null; error: string | null };
   onOpenChild: () => void;
   onOpenOriginTool?: ((toolKey: string) => void) | undefined;
-  extraInfoFooter?: React.ReactNode;
 }): React.JSX.Element {
   return (
     <Box data-task-detail={task.key} data-task-info-panel sx={{ minWidth: 0 }}>
@@ -257,7 +255,6 @@ function TaskReaderInfoPanel({
         </Button>
       )}
       <TaskDiagnostics task={task} />
-      {extraInfoFooter}
     </Box>
   );
 }
@@ -278,11 +275,10 @@ export interface TaskResultReaderProps {
   onOpenChildSession?: ((childSessionId: string) => void) | undefined;
   stopTrigger?: { key: string; nonce: number } | null | undefined;
   onStopTriggerConsumed?: (() => void) | undefined;
-  extraInfoFooter?: React.ReactNode;
   bottomInset?: string | undefined;
 }
 
-export function TaskResultReader({ sessionId, task, background, subagentTranscript, desktop, mode, onModeChange, onAnswerApproval, onLocate, onOpenOriginTool, onQuoted, onQuoteRequest, onOpenChildSession, stopTrigger, onStopTriggerConsumed, extraInfoFooter, bottomInset }: TaskResultReaderProps): React.JSX.Element {
+export function TaskResultReader({ sessionId, task, background, subagentTranscript, desktop, mode, onModeChange, onAnswerApproval, onLocate, onOpenOriginTool, onQuoted, onQuoteRequest, onOpenChildSession, stopTrigger, onStopTriggerConsumed, bottomInset }: TaskResultReaderProps): React.JSX.Element {
   const hasConversation = task.source === "call" || (task.source === "subagent" && subagentTranscript.observed);
   const controlled = mode !== undefined;
   const [internalMode, setInternalMode] = useState<{ key: string; mode: TaskReaderViewMode }>(() => ({ key: task.key, mode: defaultReaderMode(task, subagentTranscript.observed) }));
@@ -388,7 +384,7 @@ export function TaskResultReader({ sessionId, task, background, subagentTranscri
       )}
       {activeMode === "info" && (
         <Box ref={infoScrollRef} data-task-reader-scroll="info" onScroll={(event): void => recordScroll("info", event.currentTarget.scrollTop)} sx={{ flex: 1, minHeight: 0, overflowY: "auto", px: 2, py: 1.5, pb: paneInset, ...desktopScrollbarSx }}>
-          <TaskReaderInfoPanel sessionId={sessionId} task={task} desktop={desktop} originKey={originKey} callQuery={callQuery} onOpenChild={openChild} onOpenOriginTool={onOpenOriginTool} extraInfoFooter={extraInfoFooter} />
+          <TaskReaderInfoPanel sessionId={sessionId} task={task} desktop={desktop} originKey={originKey} callQuery={callQuery} onOpenChild={openChild} onOpenOriginTool={onOpenOriginTool} />
           <ScrollEdges />
         </Box>
       )}

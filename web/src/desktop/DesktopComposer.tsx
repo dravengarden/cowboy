@@ -1,6 +1,6 @@
 import { ComposerWorkspace } from "../Composer";
 import type { ComposerWorkspaceProps } from "../composer/contracts";
-import { ManagedChildNotice } from "../ManagedCallsDock";
+import { ManagedChildNotice } from "../managedCalls/ManagedChildNotice";
 import { useDesktopManagedChildParent } from "./useDesktopStoreControllers";
 
 export function DesktopComposer({

@@ -1,6 +1,6 @@
 import { persisted, type Store } from "@cowboy/state-store";
 
-export type ComposerStackPanel = "plan" | "queued" | "draft" | "calls";
+export type ComposerStackPanel = "plan" | "queued" | "draft";
 
 const expandedPanel = persisted<ComposerStackPanel | null>(
   "cowboy:composer-stack-expanded",
@@ -9,7 +9,7 @@ const expandedPanel = persisted<ComposerStackPanel | null>(
     serialize: (value) => value ?? "",
     deserialize: (raw): ComposerStackPanel | null => {
       if (
-        raw === "plan" || raw === "queued" || raw === "draft" || raw === "calls"
+        raw === "plan" || raw === "queued" || raw === "draft"
       ) {
         return raw;
       }
@@ -23,7 +23,7 @@ export function composerStackExpandedStore(): Store<ComposerStackPanel | null> {
 }
 
 /** Tap an expanded panel to collapse it; tap a collapsed one to expand it
- *  and collapse the other two. */
+ *  and collapse the other panels. */
 export function nextComposerStackExpanded(
   current: ComposerStackPanel | null,
   tapped: ComposerStackPanel,

@@ -181,19 +181,523 @@ test("runtime mode refuses authentication, logout and unknown methods", async ()
     [2, "logout"],
     [3, "session/list"],
     [4, "session/close"],
-    [5, "_session/steering"],
-    [6, "fs/read_text_file"],
+    [5, "fs/read_text_file"],
   ]) {
     await proxy.fromClient(request(id, method));
   }
   assert.deepEqual(agent, []);
   assert.deepEqual(
     client.map((message) => [message.id, message.error.code]),
-    [1, 2, 3, 4, 5, 6].map((id) => [id, -32601]),
+    [1, 2, 3, 4, 5].map((id) => [id, -32601]),
   );
   await proxy.fromClient({ jsonrpc: "2.0", method: "authenticate", params: {} });
   await proxy.fromClient({ jsonrpc: "2.0", method: "$/cancel_request", params: {} });
   assert.deepEqual(agent, []);
+});
+
+const steer = (id, overrides = {}) =>
+  request(id, "_session/steering", {
+    sessionId: "s",
+    prompt: [{ type: "text", text: "change the direction" }],
+    ...overrides,
+  });
+const nativePromptReply = (id, usage, stopReason = "end_turn") => ({
+  jsonrpc: "2.0",
+  id,
+  result: { stopReason, ...(usage === undefined ? {} : { usage }) },
+});
+const steeringReply = (id, outcome) => ({ jsonrpc: "2.0", id, result: { outcome } });
+const STEER_USAGE = { totalTokens: 30, inputTokens: 25, outputTokens: 5 };
+
+async function steeringTurn(options = {}) {
+  const h = harness(options);
+  await h.proxy.fromClient(
+    request(1, "session/prompt", {
+      sessionId: "s",
+      prompt: [{ type: "text", text: "initial task" }],
+    }),
+  );
+  return { ...h, turn: h.proxy.turns.get("s") };
+}
+
+test("native steering transfers ownership synchronously without settling or stopping the running turn", async () => {
+  const windows = [];
+  const h = await steeringTurn({
+    backend: (_call, window) => {
+      windows.push(window);
+      return classify([]);
+    },
+  });
+  const { proxy, turn, agent, client, turns } = h;
+  const attempt = turn.attempt;
+  const finishedChildren = [];
+  const finishChildren = proxy.subagents.finish.bind(proxy.subagents);
+  proxy.subagents.finish = (sessionId) => {
+    finishedChildren.push(sessionId);
+    return finishChildren(sessionId);
+  };
+  const tool = (sessionUpdate, status) =>
+    proxy.fromAgent({
+      jsonrpc: "2.0",
+      method: "session/update",
+      params: {
+        sessionId: "s",
+        update: {
+          sessionUpdate,
+          toolCallId: "running-tool",
+          ...(sessionUpdate === "tool_call" ? { name: "mcp_cowboy_RunCommand" } : {}),
+          status,
+        },
+      },
+    });
+  await tool("tool_call", "in_progress");
+  assert.equal(turn.activeAgyId, 1);
+
+  // A different queued operation must not stall the steering RPC.
+  let unblock;
+  proxy.queue = new Promise((resolve) => {
+    unblock = resolve;
+  });
+  const frame = steer(2, {
+    _meta: { steering: { priority: "now", nativeCycle: "cycle-1" }, private: true },
+  });
+  const dispatch = proxy.fromClient(frame);
+  const a2 = agent.at(-1);
+  assert.match(a2.id, /^cowboy-steer-/);
+  assert.deepEqual(a2, {
+    jsonrpc: "2.0",
+    id: a2.id,
+    method: "session/prompt",
+    params: { sessionId: "s", prompt: frame.params.prompt },
+  });
+  unblock();
+  await dispatch;
+  assert.equal(proxy.pending.get(a2.id).replyId, 1);
+  assert.equal(proxy.pending.get(1).supersededBy, a2.id);
+  assert.equal(
+    client.some((message) => message.id === 2),
+    false,
+  );
+
+  await proxy.fromClient(steer(3));
+  assert.deepEqual(client.at(-1), steeringReply(3, "promptRequired"));
+  assert.equal(agent.length, 2, "only one handoff may be in flight");
+
+  const firstUsage = { ...STEER_USAGE, inputTokens: 15, cachedReadTokens: 10 };
+  await proxy.fromAgent(nativePromptReply(1, firstUsage));
+  assert.deepEqual(client.at(-1), steeringReply(2, "injected"));
+  assert.equal(
+    client.some((message) => message.id === 1),
+    false,
+  );
+  assert.equal(proxy.turns.get("s"), turn);
+  assert.equal(turn.activeAgyId, a2.id);
+  assert.equal(turn.pendingSteer, undefined);
+  assert.equal(proxy.pending.get(a2.id).steerFrom, undefined);
+  assert.equal(proxy.pending.get(a2.id).steerClientId, undefined);
+  assert.equal(turn.attempt, attempt);
+  assert.deepEqual(turn.attemptUsage, [firstUsage]);
+  assert.deepEqual(turns, [["begin", "s"]]);
+  assert.deepEqual(finishedChildren, []);
+  assert.deepEqual(windows, []);
+  assert.equal(proxy.settling.size, 0);
+  assert.equal(turn.tools.get("running-tool"), "mcp_cowboy_RunCommand");
+  // The original tool completes undisturbed under the new prompt RPC.
+  await tool("tool_call_update", "completed");
+  assert.equal(turn.violation, undefined);
+  assert.equal(client.at(-1).params.update.status, "completed");
+
+  await proxy.fromClient(steer(4)); // omitted priority is also current-turn
+  const a3 = agent.at(-1);
+  assert.match(a3.id, /^cowboy-steer-/);
+  assert.notEqual(a3.id, a2.id);
+  assert.equal(proxy.pending.get(a3.id).replyId, 1);
+  const secondUsage = { ...STEER_USAGE, cachedReadTokens: 12 };
+  await proxy.fromAgent(nativePromptReply(a2.id, secondUsage));
+  assert.deepEqual(client.at(-1), steeringReply(4, "injected"));
+  assert.equal(turn.activeAgyId, a3.id);
+  assert.deepEqual(turns, [["begin", "s"]]);
+  const final = nativePromptReply(a3.id, { ...STEER_USAGE, cachedReadTokens: 5 });
+  await proxy.fromAgent(final);
+  const reply = client.at(-1);
+  assert.equal(reply.id, 1);
+  const usage = { totalTokens: 90, inputTokens: 75, outputTokens: 15, cachedReadTokens: 27 };
+  assert.deepEqual(reply.result.usage, usage);
+  assert.deepEqual(reply.result._meta.cowboy.turn_usage, usage);
+  assert.deepEqual(windows, [{ cursor: 42, sessionId: "s", stopReason: "end_turn" }]);
+  assert.deepEqual(finishedChildren, ["s"]);
+  assert.deepEqual(turns, [
+    ["begin", "s"],
+    ["end", "s", false],
+  ]);
+  assert.equal(proxy.turns.has("s"), false);
+  assert.equal(proxy.pending.size, 0);
+  assert.equal(proxy.hasOpenPrompts(), false);
+  const length = client.length;
+  await proxy.fromAgent(nativePromptReply(1, firstUsage));
+  await proxy.fromAgent(final);
+  assert.equal(client.length, length, "late duplicates cannot answer either request again");
+});
+
+test("steering fails closed before a prompt is sent, for managed/child/closed turns, and on malformed requests", async () => {
+  const reject = async (h, frame) => {
+    const sent = h.agent.length;
+    await h.proxy.fromClient(frame);
+    assert.deepEqual(h.client.at(-1), steeringReply(frame.id, "promptRequired"));
+    assert.equal(h.agent.length, sent);
+  };
+  const idle = harness();
+  await reject(idle, steer(2));
+  await reject(idle, steer(3));
+  let releaseMark;
+  const reserved = harness({
+    mark: () =>
+      new Promise((resolve) => {
+        releaseMark = resolve;
+      }),
+  });
+  const opening = reserved.proxy.fromClient(request(1, "session/prompt", { sessionId: "s" }));
+  await reject(reserved, steer(2));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(reserved.proxy.reservedTurns.has("s"), true);
+  assert.equal(reserved.proxy.turns.has("s"), false);
+  await reject(reserved, steer(3));
+  releaseMark(42);
+  await opening;
+  assert.equal(reserved.agent.length, 1);
+
+  const active = await steeringTurn();
+  for (const overrides of [
+    { sessionId: undefined },
+    { sessionId: "" },
+    { sessionId: 12 },
+    { sessionId: "other" },
+    { prompt: undefined },
+    { prompt: "text" },
+    { prompt: [] },
+    { _meta: { steering: { priority: "next" } } },
+    { _meta: { steering: { priority: "unknown" } } },
+    { _meta: { steering: { priority: null } } },
+  ]) {
+    await reject(active, steer(2, overrides));
+  }
+  for (const [flag, value] of [
+    ["cancelled", true],
+    ["compacting", true],
+    ["structured", {}],
+    ["closed", true],
+    ["violation", "tool"],
+    ["uncertain", "process/start"],
+    ["activeAgyId", undefined],
+    ["activeAgyId", "missing-record"],
+  ]) {
+    const prior = active.turn[flag];
+    active.turn[flag] = value;
+    await reject(active, steer(2));
+    active.turn[flag] = prior;
+  }
+  active.proxy.pending.get(1).finalized = true;
+  await reject(active, steer(2));
+  active.proxy.pending.get(1).finalized = false;
+  active.proxy.subagents.children.set("s", { parent: "root" });
+  await reject(active, steer(2));
+  active.proxy.subagents.children.delete("s");
+  active.proxy.beginShutdown();
+  await reject(active, steer(2));
+
+  const compacting = harness();
+  await compacting.proxy.fromClient(
+    request(1, "session/prompt", {
+      sessionId: "s",
+      prompt: [{ type: "text", text: "/compact" }],
+    }),
+  );
+  await reject(compacting, steer(2));
+  const managed = harness({ managed: true });
+  await openedSession(managed.proxy);
+  await managed.proxy.fromClient(structuredTurn(1));
+  assert.ok(managed.proxy.turns.get("s")?.structured);
+  await reject(managed, steer(2));
+});
+
+test("a new native prompt replying before the old one rolls back only the steering request", async () => {
+  for (const response of [
+    { error: { code: -32603, message: "steering prompt refused" } },
+    { result: { stopReason: "end_turn" } },
+  ]) {
+    const { proxy, agent, client, turn, turns } = await steeringTurn();
+    await proxy.fromClient(steer(2));
+    const rejected = agent.at(-1).id;
+    await proxy.fromAgent({ jsonrpc: "2.0", id: rejected, ...response });
+    assert.deepEqual(client, [steeringReply(2, "promptRequired")]);
+    assert.equal(turn.pendingSteer, undefined);
+    assert.equal(turn.activeAgyId, 1);
+    assert.equal(proxy.pending.get(1).supersededBy, undefined);
+    assert.equal(proxy.pending.has(rejected), false);
+    assert.deepEqual(turn.attemptUsage, []);
+    assert.deepEqual(turns, [["begin", "s"]]);
+    // A subsequent steering request can still succeed on the original prompt.
+    await proxy.fromClient(steer(3));
+    const next = agent.at(-1).id;
+    assert.notEqual(next, rejected);
+    await proxy.fromAgent(nativePromptReply(1, STEER_USAGE));
+    await proxy.fromAgent(nativePromptReply(next, STEER_USAGE));
+    assert.deepEqual(client[1], steeringReply(3, "injected"));
+    assert.equal(client[2].id, 1);
+    assert.equal(client[2].result.usage.totalTokens, 60);
+    assert.equal(client.length, 3);
+    assert.equal(proxy.hasOpenPrompts(), false);
+  }
+});
+
+test("a terminal error after a confirmed handoff answers the original prompt with partial usage", async () => {
+  const { proxy, agent, client, turns } = await steeringTurn();
+  await proxy.fromClient(steer(2));
+  const next = agent.at(-1).id;
+  await proxy.fromAgent(nativePromptReply(1, STEER_USAGE));
+  await proxy.fromAgent({
+    jsonrpc: "2.0",
+    id: next,
+    error: { code: -32603, message: "turn failed" },
+  });
+  assert.deepEqual(client[0], steeringReply(2, "injected"));
+  assert.equal(client[1].id, 1);
+  assert.equal(client[1].error.data.cowboy.turn_usage, undefined);
+  assert.deepEqual(client[1].error.data.cowboy.partial_turn_usage, STEER_USAGE);
+  assert.equal(client.length, 2);
+  assert.deepEqual(turns, [
+    ["begin", "s"],
+    ["end", "s", false],
+  ]);
+  assert.equal(proxy.hasOpenPrompts(), false);
+});
+
+test("a missing or inconsistent native handoff usage report never becomes a whole-turn total", async () => {
+  for (const [earlier, final] of [
+    [undefined, STEER_USAGE],
+    [{ totalTokens: 20 }, STEER_USAGE],
+    [STEER_USAGE, undefined],
+  ]) {
+    const { proxy, agent, client } = await steeringTurn();
+    await proxy.fromClient(steer(2));
+    await proxy.fromAgent(nativePromptReply(1, earlier));
+    await proxy.fromAgent(nativePromptReply(agent.at(-1).id, final));
+    const result = client.at(-1).result;
+    assert.equal(result.usage, undefined);
+    assert.equal(result._meta.cowboy.turn_usage, undefined);
+    assert.deepEqual(result._meta.cowboy.partial_turn_usage, STEER_USAGE);
+  }
+});
+
+for (const cancelMethod of ["notification", "session/cancel", "_cowboy/cancelTurn"]) {
+  for (const firstReply of ["old", "new"]) {
+    test(`steering: ${cancelMethod} during handoff, ${firstReply} reply first`, async () => {
+      const { proxy, agent, client, turn, turns } = await steeringTurn({
+        agentDelivery: async () => "delivered",
+      });
+      await proxy.fromClient(steer(2));
+      const next = agent.at(-1).id;
+      const cancel =
+        cancelMethod === "notification"
+          ? { jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "s" } }
+          : request(3, cancelMethod, { sessionId: "s" });
+      const stopping = proxy.fromClient(cancel);
+      assert.deepEqual(client[0], steeringReply(2, "promptRequired"));
+      assert.equal(turn.pendingSteer, undefined);
+      assert.equal(turn.cancelled, true);
+      assert.equal(agent.at(-1).method, "session/cancel");
+      await stopping;
+      if (cancelMethod === "session/cancel") {
+        await proxy.fromAgent({ jsonrpc: "2.0", id: 3, result: {} });
+      } else if (cancelMethod === "_cowboy/cancelTurn") {
+        assert.deepEqual(client.at(-1), steeringReply(3, "delivered"));
+      }
+      const old = nativePromptReply(
+        1,
+        STEER_USAGE,
+        firstReply === "old" ? "end_turn" : "cancelled",
+      );
+      const newReply = nativePromptReply(next, STEER_USAGE, "cancelled");
+      const [first, second] = firstReply === "old" ? [old, newReply] : [newReply, old];
+      await proxy.fromAgent(first);
+      assert.equal(
+        client.some(({ id }) => id === 1),
+        false,
+      );
+      await proxy.fromAgent(second);
+      assert.equal(client.at(-1).id, 1);
+      assert.equal(client.at(-1).result.stopReason, "cancelled");
+      assert.equal(client.filter(({ id }) => id === 2).length, 1);
+      assert.equal(client.filter(({ id }) => id === 1).length, 1);
+      assert.deepEqual(turns, [
+        ["begin", "s"],
+        ["end", "s", true],
+      ]);
+      assert.equal(proxy.pending.size, 0);
+      assert.equal(proxy.settling.size, 0);
+      assert.equal(proxy.hasOpenPrompts(), false);
+    });
+  }
+}
+
+test("cancellation after confirmed steering preserves its injection receipt and ends only the active prompt", async () => {
+  const { proxy, agent, client, turns } = await steeringTurn();
+  await proxy.fromClient(steer(2));
+  const next = agent.at(-1).id;
+  await proxy.fromAgent(nativePromptReply(1, STEER_USAGE));
+  await proxy.fromClient({ jsonrpc: "2.0", method: "session/cancel", params: { sessionId: "s" } });
+  await proxy.fromAgent(nativePromptReply(next, STEER_USAGE, "cancelled"));
+  assert.deepEqual(client[0], steeringReply(2, "injected"));
+  assert.equal(client[1].id, 1);
+  assert.equal(client[1].result.stopReason, "cancelled");
+  assert.equal(client.length, 2);
+  assert.deepEqual(turns, [
+    ["begin", "s"],
+    ["end", "s", true],
+  ]);
+  assert.equal(proxy.hasOpenPrompts(), false);
+});
+
+test("an unavailable cancel writer settles steering without admitting another overlapping handoff", async () => {
+  const { proxy, agent, client, turn } = await steeringTurn();
+  await proxy.fromClient(steer(2));
+  const next = agent.at(-1).id;
+  await proxy.fromClient(request(3, "_cowboy/cancelTurn", { sessionId: "s" }));
+  assert.deepEqual(client, [steeringReply(2, "promptRequired"), steeringReply(3, "not_delivered")]);
+  assert.equal(turn.pendingSteer, undefined);
+  await proxy.fromClient(steer(4));
+  assert.deepEqual(client.at(-1), steeringReply(4, "promptRequired"));
+  assert.equal(agent.length, 2);
+  // The already-sent prompt still has to resolve its native ownership.
+  await proxy.fromAgent(nativePromptReply(1, STEER_USAGE));
+  await proxy.fromAgent(nativePromptReply(next, STEER_USAGE));
+  assert.equal(client.at(-1).id, 1);
+  assert.equal(client.filter(({ id }) => id === 1).length, 1);
+  assert.equal(client.filter(({ id }) => id === 2).length, 1);
+  assert.equal(proxy.hasOpenPrompts(), false);
+});
+
+test("a synchronous steering write failure restores ownership to the original prompt", async () => {
+  const { proxy, agent, client, turn } = await steeringTurn();
+  const write = proxy.agent;
+  proxy.agent = () => {
+    throw new Error("native write failed");
+  };
+  await proxy.fromClient(steer(2));
+  assert.deepEqual(client, [steeringReply(2, "promptRequired")]);
+  assert.equal(turn.pendingSteer, undefined);
+  assert.equal(proxy.pending.get(1).supersededBy, undefined);
+  assert.equal(proxy.pending.size, 1);
+  proxy.agent = write;
+  await proxy.fromClient(steer(3));
+  await proxy.fromAgent(nativePromptReply(1, STEER_USAGE));
+  await proxy.fromAgent(nativePromptReply(agent.at(-1).id, STEER_USAGE));
+  assert.deepEqual(client[1], steeringReply(3, "injected"));
+  assert.equal(client[2].id, 1);
+  assert.equal(proxy.hasOpenPrompts(), false);
+});
+
+test("steering refuses slash commands so compaction and command handling stay on the prompt path", async () => {
+  const { proxy, agent, client, turn } = await steeringTurn();
+  for (const [id, prompt] of [
+    [2, [{ type: "text", text: "/compact" }]],
+    [3, [{ type: "text", text: "  /plan" }]],
+    [
+      4,
+      [
+        { type: "text", text: "/comp" },
+        { type: "text", text: "act" },
+      ],
+    ],
+  ]) {
+    await proxy.fromClient(
+      request(id, "_session/steering", {
+        sessionId: "s",
+        prompt,
+        _meta: { steering: { idleBehavior: "promptRequired", priority: "now" } },
+      }),
+    );
+    assert.deepEqual(client.at(-1), steeringReply(id, "promptRequired"));
+  }
+  assert.equal(agent.length, 1);
+  assert.equal(turn.pendingSteer, undefined);
+});
+
+test("shutdown resolves pending steering once and accepts buffered native replies without double-ending", async () => {
+  for (const bufferedReply of ["none", "old-first", "new-first", "handed-off"]) {
+    const { proxy, agent, client, turn } = await steeringTurn();
+    await proxy.fromClient(steer(2));
+    const next = nativePromptReply(agent.at(-1).id, STEER_USAGE);
+    const old = nativePromptReply(1, STEER_USAGE);
+    if (bufferedReply === "handed-off") await proxy.fromAgent(old);
+    proxy.beginShutdown();
+    if (bufferedReply === "handed-off") {
+      assert.deepEqual(client[0], steeringReply(2, "injected"));
+      assert.equal(turn.pendingSteer, undefined);
+    } else {
+      assert.equal(client.length, 0);
+      assert.ok(turn.pendingSteer);
+    }
+    if (bufferedReply === "old-first" || bufferedReply === "new-first") {
+      await proxy.fromAgent(bufferedReply === "old-first" ? old : next);
+      assert.deepEqual(
+        client[0],
+        steeringReply(2, bufferedReply === "old-first" ? "injected" : "promptRequired"),
+      );
+      assert.equal(turn.pendingSteer, undefined);
+      assert.equal(client.length, 1);
+      await proxy.fromAgent(bufferedReply === "old-first" ? next : old);
+      assert.equal(client[1].result.usage.totalTokens, bufferedReply === "old-first" ? 60 : 30);
+    }
+    proxy.settleExit({ force: true });
+    if (bufferedReply === "none") {
+      assert.equal(client[0].id, 2);
+      assert.equal(client[0].error.code, TURN_ERROR_CODE);
+      assert.equal(client[0].error.message, "antigravity_steering_uncertain");
+      assert.equal(turn.pendingSteer, undefined);
+      assert.ok(client[1].error);
+    } else if (bufferedReply === "handed-off") {
+      assert.ok(client[1].error);
+      assert.deepEqual(client[1].error.data.cowboy.partial_turn_usage, STEER_USAGE);
+    }
+    assert.equal(client[1].id, 1);
+    assert.equal(proxy.pending.size, 0);
+    assert.equal(proxy.hasOpenPrompts(), false);
+    proxy.settleExit({ force: true });
+    await proxy.fromAgent(old);
+    await proxy.fromAgent(next);
+    assert.equal(client.length, 2);
+  }
+});
+
+test("steering cannot join a settling turn, including a handoff that races forced exit", async () => {
+  let completeEvidence;
+  const { proxy, agent, client, turns } = await steeringTurn({
+    backend: () =>
+      new Promise((resolve) => {
+        completeEvidence = resolve;
+      }),
+  });
+  await proxy.fromClient(steer(2));
+  const next = agent.at(-1).id;
+  await proxy.fromAgent(nativePromptReply(1, STEER_USAGE));
+  const ending = proxy.fromAgent(nativePromptReply(next, STEER_USAGE));
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(proxy.settling.has(1), true);
+  await proxy.fromClient(steer(3));
+  assert.deepEqual(client.at(-1), steeringReply(3, "promptRequired"));
+  assert.equal(agent.length, 2);
+  proxy.settleExit({ force: true });
+  assert.equal(client.filter(({ id }) => id === 1).length, 1);
+  assert.ok(client.find(({ id }) => id === 1).error);
+  completeEvidence(classify([]));
+  await ending;
+  assert.equal(client.filter(({ id }) => id === 1).length, 1);
+  assert.deepEqual(turns, [
+    ["begin", "s"],
+    ["end", "s", false],
+  ]);
+  assert.equal(proxy.hasOpenPrompts(), false);
 });
 
 test("initialize waits for readiness and never offers client fs or terminal", async () => {
@@ -2172,6 +2676,7 @@ test("a corrected turn reports every attempt's usage and backend evidence", asyn
     result: { stopReason: "end_turn", usage: usage(100) },
   });
   const retry = agent.at(-1).id;
+  assert.equal(proxy.turns.get("s").activeAgyId, retry);
   await proxy.fromAgent(
     agentText(
       nonced(agent.at(-1), '{"review_complete":true,"verdict":"approve","findings":[]}'),
@@ -3915,6 +4420,43 @@ test("transient 404 and 503 auto-continue in-turn, suppress recovery echo, and a
     outputTokens: 40,
     cachedReadTokens: 140,
   });
+});
+
+test("native steering can hand off a step-recovery RPC and keeps the original reply and accumulated usage", async () => {
+  const failure = classify(
+    parseRecords(
+      "E1202 05:17:44.577644 43281 errorreport.go:282] agent executor error: generating and executing: transport error (NotFound, HTTP 404): Requested entity was not found.",
+    ),
+  );
+  const { proxy, turn, agent, client, turns } = await steeringTurn({
+    backend: (call) => (call === 0 ? failure : classify([])),
+  });
+  await proxy.fromAgent(nativePromptReply(1, STEER_USAGE));
+  const retry = agent.at(-1).id;
+  assert.match(retry, /^cowboy-step-retry-/);
+  assert.equal(turn.activeAgyId, retry);
+  await proxy.fromClient(steer(2));
+  const next = agent.at(-1).id;
+  assert.match(next, /^cowboy-steer-/);
+  assert.equal(proxy.pending.get(next).steerFrom, retry);
+  assert.equal(proxy.pending.get(next).replyId, 1);
+  await proxy.fromAgent(nativePromptReply(retry, STEER_USAGE));
+  assert.deepEqual(client.at(-1), steeringReply(2, "injected"));
+  assert.equal(turn.activeAgyId, next);
+  await proxy.fromAgent(nativePromptReply(next, STEER_USAGE));
+  assert.equal(client.at(-1).id, 1);
+  assert.deepEqual(client.at(-1).result.usage, {
+    totalTokens: 90,
+    inputTokens: 75,
+    outputTokens: 15,
+  });
+  assert.deepEqual(turns, [
+    ["begin", "s"],
+    ["end", "s", false],
+    ["begin", "s"],
+    ["end", "s", false],
+  ]);
+  assert.equal(proxy.hasOpenPrompts(), false);
 });
 
 test("cancelling or shutting down during step-failure backoff aborts immediately without retrying", async () => {

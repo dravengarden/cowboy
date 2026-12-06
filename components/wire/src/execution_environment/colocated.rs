@@ -52,6 +52,20 @@ pub struct ColocatedPendingV1 {
     pub include_uncommitted: Option<bool>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColocatedWorkspaceMode {
+    #[default]
+    Worktree,
+    InPlaceNonGit,
+}
+
+impl ColocatedWorkspaceMode {
+    pub fn is_worktree(&self) -> bool {
+        matches!(self, Self::Worktree)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ColocatedBindingV1 {
@@ -60,6 +74,8 @@ pub struct ColocatedBindingV1 {
     pub pending: ColocatedPendingV1,
     pub workspace: WorkspaceLocation,
     pub worktree_incarnation: String,
+    #[serde(default, skip_serializing_if = "ColocatedWorkspaceMode::is_worktree")]
+    pub mode: ColocatedWorkspaceMode,
 }
 
 fn normalized_path(value: &str) -> bool {
@@ -103,12 +119,26 @@ impl ColocatedPendingV1 {
         workspace: WorkspaceLocation,
         worktree_incarnation: String,
     ) -> Result<ColocatedBindingV1, &'static str> {
+        self.finalize_with_mode(
+            workspace,
+            worktree_incarnation,
+            ColocatedWorkspaceMode::Worktree,
+        )
+    }
+
+    pub fn finalize_with_mode(
+        &self,
+        workspace: WorkspaceLocation,
+        worktree_incarnation: String,
+        mode: ColocatedWorkspaceMode,
+    ) -> Result<ColocatedBindingV1, &'static str> {
         let binding = ColocatedBindingV1 {
             schema: EXECUTION_BINDING_SCHEMA,
             phase: COLOCATED_PHASE.into(),
             pending: self.clone(),
             workspace,
             worktree_incarnation,
+            mode,
         };
         binding.validate()?;
         Ok(binding)
@@ -135,16 +165,26 @@ impl ColocatedBindingV1 {
     pub fn validate(&self) -> Result<(), &'static str> {
         self.pending.validate()?;
         let workspace = &self.workspace;
+        let mode_valid = match self.mode {
+            ColocatedWorkspaceMode::Worktree => {
+                workspace.is_isolated_for(&self.pending.session_id)
+                    && !workspace
+                        .source_path
+                        .strip_prefix(&workspace.cwd)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            }
+            ColocatedWorkspaceMode::InPlaceNonGit => {
+                self.pending.base_session_id.is_none()
+                    && workspace.worktree_id == self.pending.session_id
+                    && workspace.cwd == self.pending.source_path
+            }
+        };
         if self.schema != EXECUTION_BINDING_SCHEMA
             || self.phase != COLOCATED_PHASE
             || workspace.id != self.pending.workspace_id
             || workspace.source_path != self.pending.source_path
             || !normalized_path(&workspace.cwd)
-            || !workspace.is_isolated_for(&self.pending.session_id)
-            || workspace
-                .source_path
-                .strip_prefix(&workspace.cwd)
-                .is_some_and(|tail| tail.starts_with('/'))
+            || !mode_valid
             || !valid_id(&self.worktree_incarnation)
         {
             return Err("invalid colocated worktree binding");
@@ -211,4 +251,154 @@ fn colocated_pending_fork_fields_validate_and_omit_when_absent() {
     let mut orphan_mode = base;
     orphan_mode.include_uncommitted = Some(false);
     assert!(orphan_mode.validate().is_err());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn pending() -> ColocatedPendingV1 {
+        serde_json::from_value(json!({
+            "schema": 1, "phase": COLOCATED_PENDING_PHASE, "preparation_id": "prep",
+            "session_id": "session", "machine_id": "hawk", "workspace_id": "project",
+            "source_path": "/src/project", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+        }))
+        .unwrap()
+    }
+
+    fn workspace(cwd: &str) -> WorkspaceLocation {
+        WorkspaceLocation {
+            id: "project".into(),
+            worktree_id: "session".into(),
+            source_path: "/src/project".into(),
+            cwd: cwd.into(),
+        }
+    }
+
+    #[test]
+    fn colocated_legacy_worktree_binding_serialization_is_unchanged() {
+        let legacy = concat!(
+            r#"{"schema":1,"phase":"colocated_v1","pending":{"schema":1,"phase":"colocated_pending_v1","#,
+            r#""preparation_id":"prep","session_id":"session","machine_id":"hawk","workspace_id":"project","#,
+            r#""source_path":"/src/project","account_id":"86d71674-0063-4bb1-ada9-396e0c55bc7e"},"#,
+            r#""workspace":{"id":"project","worktree_id":"session","source_path":"/src/project","#,
+            r#""cwd":"/worktrees/session"},"worktree_incarnation":"incarnation"}"#,
+        );
+        let binding: ColocatedBindingV1 = serde_json::from_str(legacy).unwrap();
+        assert!(binding.mode.is_worktree());
+        assert_eq!(
+            pending()
+                .finalize(workspace("/worktrees/session"), "incarnation".into())
+                .unwrap(),
+            binding,
+        );
+        assert_eq!(serde_json::to_string(&binding).unwrap(), legacy);
+        assert!(binding.workspace.is_isolated_for("session"));
+        assert!(
+            pending()
+                .finalize(workspace("/src/project"), "incarnation".into())
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn colocated_in_place_is_finalized_but_not_an_isolated_or_split_workspace() {
+        let pending = pending();
+        let binding = pending
+            .finalize_with_mode(
+                workspace(&pending.source_path),
+                "incarnation".into(),
+                ColocatedWorkspaceMode::InPlaceNonGit,
+            )
+            .unwrap();
+        assert!(!binding.mode.is_worktree());
+        assert!(!binding.workspace.is_isolated_for("session"));
+        let record = serde_json::to_value(&binding).unwrap();
+        assert_eq!(record["mode"], "in_place_non_git");
+        let record = ExecutionBinding::from_record(record);
+        assert_eq!(record.colocated(), Some(binding.clone()));
+        assert!(record.colocated_pending().is_none());
+        assert!(record.decode().is_err());
+        assert!(record.managed().is_none());
+        assert!(binding.accepts_launch(
+            "antigravity",
+            "session",
+            &pending.account_id,
+            &pending.source_path
+        ));
+        assert!(!binding.accepts_launch(
+            "codex",
+            "session",
+            &pending.account_id,
+            &pending.source_path
+        ));
+        assert!(!binding.accepts_launch(
+            "antigravity",
+            "other",
+            &pending.account_id,
+            &pending.source_path
+        ));
+        assert!(!binding.accepts_launch(
+            "antigravity",
+            "session",
+            &ProviderAccountId::default(),
+            &pending.source_path
+        ));
+        assert!(!binding.accepts_launch(
+            "antigravity",
+            "session",
+            &pending.account_id,
+            "/worktrees/session"
+        ));
+    }
+
+    #[test]
+    fn colocated_in_place_validation_fails_closed_on_wrong_identity_or_mode() {
+        let binding = pending()
+            .finalize_with_mode(
+                workspace("/src/project"),
+                "incarnation".into(),
+                ColocatedWorkspaceMode::InPlaceNonGit,
+            )
+            .unwrap();
+        for (pointer, bad) in [
+            ("/schema", json!(2)),
+            ("/phase", json!(COLOCATED_PENDING_PHASE)),
+            ("/pending/schema", json!(2)),
+            ("/pending/session_id", json!("../escape")),
+            ("/pending/machine_id", json!("local")),
+            ("/workspace/id", json!("foreign")),
+            ("/workspace/source_path", json!("/other")),
+            ("/workspace/worktree_id", json!("foreign")),
+            ("/workspace/cwd", json!("/worktrees/session")),
+            ("/workspace/cwd", json!("/src/project/child")),
+            ("/workspace/cwd", json!("/src/project/")),
+            ("/workspace/cwd", json!("/src//project")),
+            ("/worktree_incarnation", json!("")),
+            ("/mode", json!("worktree")),
+            ("/mode", json!("future")),
+        ] {
+            let mut record = serde_json::to_value(&binding).unwrap();
+            *record.pointer_mut(pointer).unwrap() = bad;
+            assert!(
+                ExecutionBinding::from_record(record).colocated().is_none(),
+                "{pointer}"
+            );
+        }
+        let mut absent_mode = serde_json::to_value(&binding).unwrap();
+        absent_mode.as_object_mut().unwrap().remove("mode");
+        assert!(
+            ExecutionBinding::from_record(absent_mode)
+                .colocated()
+                .is_none()
+        );
+
+        let mut fork = binding;
+        fork.pending.base_session_id = Some("parent".into());
+        assert!(fork.validate().is_err());
+        fork.pending.base_session_id = None;
+        fork.pending.include_uncommitted = Some(false);
+        assert!(fork.validate().is_err());
+    }
 }

@@ -70,6 +70,19 @@ impl Placement {
             return Err("session_unavailable");
         }
         let (execution_machine, workspace) = match &meta.execution_binding {
+            Some(binding) if binding.is_colocated() => {
+                let colocated = binding.colocated().ok_or("invalid_execution_binding")?;
+                if !colocated.accepts_launch(
+                    &meta.provider,
+                    &meta.id,
+                    &meta.provider_account_id,
+                    &meta.cwd,
+                ) || colocated.pending.machine_id != meta.machine_id
+                {
+                    return Err("invalid_execution_binding");
+                }
+                (colocated.pending.machine_id, colocated.workspace.id)
+            }
             Some(binding) => {
                 let binding = binding.decode().map_err(|_| "invalid_execution_binding")?;
                 if binding.runtime.machine_id != meta.machine_id || binding.runtime.cwd != meta.cwd

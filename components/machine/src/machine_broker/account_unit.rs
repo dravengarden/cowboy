@@ -902,8 +902,14 @@ pub(super) fn sanitize_snapshot_for_controller(
         .as_ref()
         .map(|launch| launch.provider.as_str())
         .or(declared_provider);
-    crate::wrap_up::clamp_delivery_capabilities_for_provider(
+    let provider_version = snapshot
+        .launch
+        .as_ref()
+        .filter(|launch| !launch.provider_generation_digest.trim().is_empty())
+        .map(|launch| launch.provider_version.as_str());
+    crate::wrap_up::clamp_delivery_capabilities_for_provider_version(
         provider,
+        provider_version,
         &mut snapshot.supports_current_turn,
         &mut snapshot.delivery_controls.next_checkpoint,
     );
@@ -1204,9 +1210,11 @@ mod account_fence_tests {
             worker_environment: BTreeMap::new(),
             provider_store: Arc::new(store),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         view.attach(&broker);
 
@@ -1291,9 +1299,11 @@ mod account_fence_tests {
             worker_environment: BTreeMap::new(),
             provider_store: Arc::clone(&store),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let account: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();
@@ -1407,9 +1417,11 @@ mod account_fence_tests {
             worker_environment: BTreeMap::new(),
             provider_store: Arc::clone(&store),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let account: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();
@@ -1546,9 +1558,11 @@ mod account_fence_tests {
             worker_environment: BTreeMap::new(),
             provider_store: Arc::clone(&store),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let view = DurableStateView::default();
         let account: crate::provider_account::ProviderAccountId =
@@ -1634,9 +1648,11 @@ mod account_fence_tests {
             worker_environment: BTreeMap::new(),
             provider_store: Arc::clone(&store),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let view = DurableStateView::default();
         view.attach(&broker);
@@ -1754,9 +1770,11 @@ mod account_fence_tests {
             worker_environment: BTreeMap::new(),
             provider_store: Arc::clone(&store),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let view = DurableStateView::default();
         view.attach(&broker);
@@ -1925,9 +1943,11 @@ mod account_fence_tests {
             worker_environment: BTreeMap::new(),
             provider_store: Arc::clone(&store),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let account: crate::provider_account::ProviderAccountId =
             uuid::Uuid::new_v4().to_string().try_into().unwrap();

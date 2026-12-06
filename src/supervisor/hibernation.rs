@@ -123,6 +123,52 @@ impl Supervisor {
     where
         F: FnOnce(&ConnectionToken) -> bool,
     {
+        self.hibernate_idle_session_with(session_id, keepalive_proof, connection_is_current, || {
+            self.hub.admit_idle_hibernation(
+                session_id,
+                min_idle,
+                min_context_tokens,
+                expected_policy_epoch,
+                keepalive_proof.map(|bound| &bound.proof),
+            )
+        })
+    }
+
+    /// On-demand counterpart to the sweep: the dispatcher owns the next
+    /// prompt but has not handed it to the live, idle worker.
+    pub fn hibernate_idle_session_for_dispatch<F>(
+        &self,
+        session_id: &str,
+        min_idle: std::time::Duration,
+        min_context_tokens: u64,
+        expected_policy_epoch: u64,
+        keepalive_proof: Option<&KeepaliveRuntimeProof>,
+        connection_is_current: F,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&ConnectionToken) -> bool,
+    {
+        self.hibernate_idle_session_with(session_id, keepalive_proof, connection_is_current, || {
+            self.hub.admit_dispatch_rollover_hibernation(
+                session_id,
+                min_idle,
+                min_context_tokens,
+                expected_policy_epoch,
+                keepalive_proof.map(|bound| &bound.proof),
+            )
+        })
+    }
+
+    fn hibernate_idle_session_with<F>(
+        &self,
+        session_id: &str,
+        keepalive_proof: Option<&KeepaliveRuntimeProof>,
+        connection_is_current: F,
+        admit: impl FnOnce() -> Result<(), String>,
+    ) -> Result<(), String>
+    where
+        F: FnOnce(&ConnectionToken) -> bool,
+    {
         let _lifecycle = self.lifecycle.lock();
         let runtime = self.runtime_for_session(session_id)?;
         if runtime.hibernation_pending(session_id) {
@@ -145,13 +191,7 @@ impl Supervisor {
                 return Err("worker epoch changed after keepalive check".to_owned());
             }
         }
-        self.hub.admit_idle_hibernation(
-            session_id,
-            min_idle,
-            min_context_tokens,
-            expected_policy_epoch,
-            keepalive_proof.map(|bound| &bound.proof),
-        )?;
+        admit()?;
         runtime.hibernate_epoch(session_id, Some(snapshot.worker_epoch));
         Ok(())
     }

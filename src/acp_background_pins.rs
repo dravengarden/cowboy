@@ -91,10 +91,20 @@ enum PublishedPins {
     Reported(Option<u32>),
 }
 
+/// One bounded clear RPC can run at a time; a terminal goal turn can request
+/// it from the notification lane without blocking that lane on its own reply.
+#[derive(Default)]
+pub(super) struct GoalControl {
+    pub(super) notify: tokio::sync::Notify,
+    pub(super) changed: tokio::sync::Notify,
+    pub(super) rpc: tokio::sync::Mutex<()>,
+}
+
 /// A prompt response and native execution are independent lifetimes. Claude
 /// can finish the former, then resume the latter on a background shell result.
 /// Keep terminal/startup states authoritative and never end a pending prompt
 /// merely because an earlier SDK turn's trailing idle arrived late.
+#[allow(clippy::struct_excessive_bools)] // Independent prompt, native work and goal lifetimes.
 pub(super) struct SessionActivity {
     pub(super) direct_native: bool,
     pub(super) logged_unexpected_direct_native: Once,
@@ -107,6 +117,16 @@ pub(super) struct SessionActivity {
     pub(super) background_tasks: u32,
     /// The SDK's own level, before subagents are folded in.
     pub(super) native_background_tasks: u32,
+    /// A native goal can be active in the idle gap between autonomous turns.
+    pub(super) native_goal_active: bool,
+    pub(super) native_goal_turn: Option<String>,
+    pub(super) goal_reply: crate::runtime_wire::delegation_goal::GoalReply,
+    pub(super) goal_clear_requested: bool,
+    /// A terminal report remains terminal even if the goal/cleared frame
+    /// overtakes the next native turn's start.
+    pub(super) goal_terminal_reported: bool,
+    pub(super) goal_cancelled_turn: Option<String>,
+    pub(super) goal_control: std::sync::Arc<GoalControl>,
     /// Subagents whose work is in progress. A subagent can outlive the
     /// prompt that launched it; while it works, the session is not settled.
     pub(super) working_subagents: u32,
@@ -125,6 +145,13 @@ impl Default for SessionActivity {
             native_busy: false,
             background_tasks: 0,
             native_background_tasks: 0,
+            native_goal_active: false,
+            native_goal_turn: None,
+            goal_reply: crate::runtime_wire::delegation_goal::GoalReply::default(),
+            goal_clear_requested: false,
+            goal_terminal_reported: false,
+            goal_cancelled_turn: None,
+            goal_control: std::sync::Arc::default(),
             working_subagents: 0,
             pins: WorkerPins::default(),
             published_worker_pins: PublishedPins::Unpublished,
@@ -143,7 +170,9 @@ impl SessionActivity {
     /// The reported background level. The SDK may already count a
     /// subagent's task, so the two levels are not added.
     fn reported_background_tasks(&self) -> u32 {
-        self.native_background_tasks.max(self.working_subagents)
+        self.native_background_tasks
+            .max(self.working_subagents)
+            .saturating_add(u32::from(self.native_goal_active))
     }
 
     pub(super) fn status(&self) -> Status {
@@ -198,7 +227,10 @@ pub(super) fn publish_background_tasks(
     activity: &mut SessionActivity,
 ) {
     let count = activity.reported_background_tasks();
-    let worker_pins = activity.pins.total();
+    let worker_pins = activity
+        .pins
+        .total()
+        .map(|pins| pins.saturating_add(u32::from(activity.native_goal_active)));
     if activity.background_tasks != count
         || activity.published_worker_pins != PublishedPins::Reported(worker_pins)
     {
@@ -211,6 +243,31 @@ pub(super) fn publish_background_tasks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn active_goal_adds_one_worker_pin_without_releasing_other_sources() {
+        let (worker, _) = crate::worker::shared();
+        let sink = crate::worker::RemoteSink {
+            shared: worker.clone(),
+        };
+        let mut activity = SessionActivity::default();
+        activity
+            .pins
+            .observe("terminals", Source::NativeAcp, Some(2));
+        activity.native_background_tasks = 2;
+        activity.native_goal_active = true;
+        publish_background_tasks(&sink, "fixture", &mut activity);
+        assert_eq!(worker.snapshot().worker_pinned_background_tasks, Some(3));
+        activity.pins.observe("child", Source::TierASubagent, None);
+        publish_background_tasks(&sink, "fixture", &mut activity);
+        assert_eq!(worker.snapshot().worker_pinned_background_tasks, None);
+        activity.native_goal_active = false;
+        activity
+            .pins
+            .observe("child", Source::TierASubagent, Some(0));
+        publish_background_tasks(&sink, "fixture", &mut activity);
+        assert_eq!(worker.snapshot().worker_pinned_background_tasks, Some(2));
+    }
 
     #[test]
     fn an_empty_child_report_cannot_release_its_siblings_or_other_sources() {

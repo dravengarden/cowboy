@@ -22,7 +22,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::{
     ActivePrompt, AgentCommand, ClientState, Event, NativeStart, SessionProtocol, StartupPhase,
-    prompt_finish, requests,
+    background_tasks, prompt_finish, requests,
 };
 
 #[path = "acp_v2/keeper_tasks.rs"]
@@ -173,6 +173,7 @@ pub(super) async fn connect(
                 return Ok(());
             };
             runtime.keeper_tasks.negotiate(&state.provider_id, &init);
+            runtime.restore_goal_activity(state);
             let eof = cx.clone();
             let transport = Arc::clone(&runtime);
             tokio::select! {
@@ -519,15 +520,7 @@ impl ForegroundRuns {
             self.awaiting_current_snapshot = false;
         }
         if next.is_active() {
-            if self.run.as_ref().is_none_or(|run| run.settled) {
-                self.run = Some(OpenRun::autonomous(format!(
-                    "native-{}",
-                    uuid::Uuid::new_v4()
-                )));
-            }
-            if let Some(run) = &mut self.run {
-                run.observed_active = true;
-            }
+            self.ensure_active_run();
         } else if let schema::StateUpdate::Idle(idle) = update
             && let Some(run) = &mut self.run
             && !run.settled
@@ -536,6 +529,24 @@ impl ForegroundRuns {
         {
             run.settlement = Some(idle);
         }
+    }
+
+    fn ensure_active_run(&mut self) {
+        if self.run.as_ref().is_none_or(|run| run.settled) {
+            self.run = Some(OpenRun::autonomous(format!(
+                "native-{}",
+                uuid::Uuid::new_v4()
+            )));
+        }
+        if let Some(run) = &mut self.run {
+            run.observed_active = true;
+        }
+    }
+
+    fn is_active(&self) -> bool {
+        self.foreground.is_active()
+            || (self.foreground == Foreground::Unknown
+                && self.run.as_ref().is_some_and(|run| !run.settled))
     }
 
     pub(super) fn open(&mut self) -> Option<&mut OpenRun> {
@@ -578,6 +589,7 @@ pub(super) struct Session {
     terminals: Mutex<terminals::Assignments>,
     keeper_tasks: keeper_tasks::KeeperTasks,
     pending: Mutex<Option<PendingPrompt>>,
+    retained_goal: Mutex<Option<RetainedGoal>>,
     transport_closed: AtomicBool,
 }
 
@@ -596,9 +608,40 @@ pub(super) struct PendingPrompt {
     pub(super) cmid: Option<String>,
     pub(super) prompt: Arc<ActivePrompt>,
     pub(super) completion: Option<oneshot::Sender<Result<String, String>>>,
+    pub(super) delegated_goal: bool,
+    // A goal owns the Cowboy prompt after its first ACP foreground run has
+    // settled. Keep that receipt across continuation turns and reconnects.
+    pub(super) first_idle: Option<schema::IdleStateUpdate>,
+    pub(super) cancelled: bool,
+}
+
+struct RetainedGoal {
+    active: bool,
+    terminal_reported: bool,
 }
 
 impl Session {
+    pub(super) fn remember_goal_activity(&self, state: &ClientState) {
+        let activity = state.activity.lock();
+        *self.retained_goal.lock() = Some(RetainedGoal {
+            active: activity.native_goal_active,
+            terminal_reported: activity.goal_terminal_reported,
+        });
+    }
+
+    fn restore_goal_activity(&self, state: &ClientState) {
+        if let Some(goal) = self.retained_goal.lock().take() {
+            // Never replay the old turn marker: the resume snapshot and live
+            // updates establish current foreground work. Retain the goal pin
+            // until the adapter reports current authority, and keep a terminal
+            // report terminal even if the clear reply was lost.
+            let mut activity = state.activity.lock();
+            activity.native_goal_active = goal.active;
+            activity.goal_terminal_reported = goal.terminal_reported;
+            activity.goal_clear_requested = goal.active && goal.terminal_reported;
+        }
+    }
+
     pub(super) fn establish(&self, id: &schema::SessionId) {
         *self.native_id.lock() = Some(id.clone());
     }
@@ -624,7 +667,7 @@ impl Session {
                 Error::invalid_request().data("ACP v2 session/resume omitted current state")
             );
         }
-        Self::publish_foreground(state, &mut foreground);
+        self.publish_foreground(state, &mut foreground);
         drop(foreground);
         self.signal_progress();
         Ok(())
@@ -636,8 +679,15 @@ impl Session {
         session_id: &str,
     ) -> Option<(String, NativeStart)> {
         let native = self.native_id.lock().clone()?;
+        let pending = self
+            .pending
+            .lock()
+            .as_ref()
+            .map(|pending| pending.run_id.clone());
         let mut foreground = self.foreground.lock();
-        let run = foreground.open()?.id.clone();
+        // During a goal's idle gap there may be no current native run. During
+        // a continuation it has a different ID. Resume the original command.
+        let run = pending.or_else(|| foreground.open().map(|run| run.id.clone()))?;
         foreground.disconnected();
         drop(foreground);
         for report in self.terminals.lock().reset_connection() {
@@ -663,6 +713,14 @@ impl Session {
     }
 
     pub(super) fn mark_cancel_requested(&self) {
+        if let Some(pending) = self
+            .pending
+            .lock()
+            .as_mut()
+            .filter(|prompt| prompt.delegated_goal)
+        {
+            pending.cancelled = true;
+        }
         if let Some(run) = self.foreground.lock().open() {
             run.cancelled = true;
         }
@@ -734,10 +792,16 @@ impl Session {
                 };
                 for update in self.projection.lock().normalize(owner, update) {
                     match cast::<v1::SessionUpdate>(&update) {
-                        Ok(update) => super::handle_session_notification(
-                            state,
-                            &v1::SessionNotification::new(v1::SessionId::new(owner), update),
-                        ),
+                        Ok(update) => {
+                            let foreground =
+                                matches!(update, v1::SessionUpdate::SessionInfoUpdate(_))
+                                    .then(|| self.foreground.lock().is_active());
+                            super::handle_session_notification_with_foreground(
+                                state,
+                                &v1::SessionNotification::new(v1::SessionId::new(owner), update),
+                                foreground,
+                            );
+                        }
                         Err(error) => {
                             tracing::warn!(%error, "could not project ACP v2 update to ACP v1");
                             if root {
@@ -819,34 +883,57 @@ impl Session {
         if foreground.resuming.is_some() {
             return;
         }
-        Self::publish_foreground(state, &mut foreground);
+        self.publish_foreground(state, &mut foreground);
         drop(foreground);
         self.signal_progress();
     }
 
-    fn publish_foreground(state: &ClientState, foreground: &mut ForegroundRuns) {
+    fn publish_foreground(&self, state: &ClientState, foreground: &mut ForegroundRuns) {
+        self.capture_goal_prompt_idle(foreground);
         let autonomous = foreground
             .open()
             .is_some_and(|run| run.prompt_key.is_none());
-        let active = foreground.foreground.is_active()
-            || (foreground.foreground == Foreground::Unknown && foreground.open().is_some());
+        let active = foreground.is_active();
         {
             let mut activity = state.activity.lock();
             let previous = activity.status();
-            activity.native_busy = active;
+            let native_busy = active || activity.native_goal_turn.is_some();
+            if activity.native_busy != native_busy {
+                activity.native_busy = native_busy;
+                activity.goal_control.changed.notify_one();
+            }
             let status = activity.status();
             if previous != status {
                 state.sink.set_status(&state.session_id, status, None);
             }
         }
         if autonomous && active {
-            let cycle = foreground.open().map(|run| run.id.as_str());
-            super::update_native_cycle(state, cycle);
+            // A delegated continuation is still owned by the original Cowboy
+            // command, even though ACP accounts for its own foreground cycle.
+            if !self.has_pending() {
+                let cycle = foreground.open().map(|run| run.id.as_str());
+                super::update_native_cycle(state, cycle);
+            }
         } else if autonomous {
             let settlement = foreground.open().and_then(OpenRun::take_settlement);
             if let Some(idle) = settlement {
                 super::update_native_cycle(state, None);
                 super::prompt_finish::settle_v2_autonomous(state, &idle);
+            }
+        }
+    }
+
+    fn capture_goal_prompt_idle(&self, foreground: &mut ForegroundRuns) {
+        let mut pending = self.pending.lock();
+        if let Some(prompt) = pending
+            .as_mut()
+            .filter(|prompt| prompt.delegated_goal && prompt.first_idle.is_none())
+            && let Some(run) = foreground.open().filter(|run| run.id == prompt.run_id)
+            && let Some(idle) = run.take_settlement()
+        {
+            prompt.first_idle = Some(idle);
+            if foreground.foreground.is_active() {
+                foreground.ensure_active_run();
             }
         }
     }
@@ -904,6 +991,16 @@ impl Session {
         loop {
             let outcome = {
                 let mut foreground = self.foreground.lock();
+                self.capture_goal_prompt_idle(&mut foreground);
+                if let Some(idle) = self
+                    .pending
+                    .lock()
+                    .as_ref()
+                    .filter(|prompt| prompt.run_id == run_id)
+                    .and_then(|prompt| prompt.first_idle.clone())
+                {
+                    return Ok(idle);
+                }
                 let run = foreground
                     .open()
                     .filter(|run| run.id == run_id)
@@ -923,11 +1020,23 @@ impl Session {
         }
     }
 
-    pub(super) fn settle(
+    pub(super) async fn finish_prompt(
         &self,
         state: &ClientState,
-        result: super::PromptWait<Result<schema::IdleStateUpdate, Error>>,
+        cx: &ConnectionTo<Agent>,
+        id: &v1::SessionId,
+        mut result: super::PromptWait<Result<schema::IdleStateUpdate, Error>>,
+        cancellation: &mut watch::Receiver<u64>,
+        generation: u64,
     ) {
+        let (delegated_goal, previously_cancelled) = self
+            .pending
+            .lock()
+            .as_ref()
+            .map_or((false, false), |prompt| {
+                (prompt.delegated_goal, prompt.cancelled)
+            });
+        result.cancelled |= previously_cancelled || *cancellation.borrow_and_update() != generation;
         if result
             .response
             .as_ref()
@@ -935,8 +1044,40 @@ impl Session {
             .is_some_and(local_transport_loss)
             && !result.recycled
         {
+            if result.cancelled {
+                self.mark_cancel_requested();
+            }
+            // No clear or settlement on a lost transport: resume the same
+            // pending command, including its goal's autonomous continuations.
             return;
         }
+        let completed = result.response.as_ref().is_ok_and(|idle| {
+            matches!(idle.stop_reason, Some(schema::StopReason::EndTurn))
+                // A resumed idle snapshot intentionally omits stopReason.
+                // A still-active goal, not that omission, owns continuation.
+                || (idle.stop_reason.is_none() && state.activity.lock().native_goal_active)
+        });
+        if delegated_goal && !result.cancelled && !result.recycled && completed {
+            result.cancelled |=
+                background_tasks::wait_delegated_goal(state, cancellation, generation).await;
+        }
+        result.cancelled |= *cancellation.borrow_and_update() != generation;
+        background_tasks::clear_finished_goal(
+            state,
+            cx,
+            id,
+            result.cancelled || result.recycled || (delegated_goal && !completed),
+        )
+        .await;
+        result.cancelled |= *cancellation.borrow_and_update() != generation;
+        self.settle(state, result);
+    }
+
+    fn settle(
+        &self,
+        state: &ClientState,
+        result: super::PromptWait<Result<schema::IdleStateUpdate, Error>>,
+    ) {
         if let Some(pending) = self.pending.lock().take() {
             prompt_finish::settle_v2_response(
                 prompt_finish::PromptSettlementContext {
@@ -950,7 +1091,7 @@ impl Session {
                     cmid: pending.cmid.as_deref(),
                     completion: pending.completion,
                     retries: 0,
-                    cancelled_during_retry: false,
+                    cancelled_during_retry: pending.delegated_goal && result.cancelled,
                     recycled_by_watchdog: result.recycled,
                     backoff_failure: result.backoff,
                     usage_refresh: None,
@@ -961,13 +1102,55 @@ impl Session {
         self.signal_progress();
     }
 
-    pub(super) fn restore_prompt(&self, state: &ClientState) -> Option<String> {
-        let pending = self.pending.lock();
-        let context = pending.as_ref()?;
-        *state.active_prompt.lock() = Some(Arc::clone(&context.prompt));
+    pub(super) fn restore_prompt(
+        self: &Arc<Self>,
+        state: &Arc<ClientState>,
+        cx: &ConnectionTo<Agent>,
+        id: &v1::SessionId,
+    ) -> Result<(), Error> {
+        let (run_id, cancelled) = {
+            let pending = self.pending.lock();
+            let Some(context) = pending.as_ref() else {
+                state.set_status(crate::agent_model::Status::Running, None);
+                return Ok(());
+            };
+            *state.active_prompt.lock() = Some(Arc::clone(&context.prompt));
+            (context.run_id.clone(), context.cancelled)
+        };
         *state.last_progress.lock() = std::time::Instant::now();
         state.set_status(crate::agent_model::Status::Busy, None);
-        Some(context.run_id.clone())
+        let runtime = Arc::clone(self);
+        let state = Arc::clone(state);
+        let connection = cx.clone();
+        let id = id.clone();
+        let mut cancellation = state.prompt_cancellation.subscribe();
+        let generation = *cancellation.borrow_and_update();
+        cx.spawn(async move {
+            if cancelled {
+                background_tasks::cancel_session(&state, &connection, &id, Some(&runtime)).await;
+            }
+            let result = super::await_prompt_with_idle_watchdog(
+                runtime.wait_for_idle(&run_id),
+                &connection,
+                &id,
+                &state,
+                &mut cancellation,
+                generation,
+            )
+            .await;
+            runtime
+                .finish_prompt(
+                    &state,
+                    &connection,
+                    &id,
+                    result,
+                    &mut cancellation,
+                    generation,
+                )
+                .await;
+            Ok(())
+        })?;
+        Ok(())
     }
 }
 

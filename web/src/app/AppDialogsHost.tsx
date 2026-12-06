@@ -44,6 +44,7 @@ import type { ProviderAuthShortcut } from "../providerAuthShortcut";
 import type { ErrorNotice } from "../store/types";
 import { deleteSession, renameSession, stopAndTrashSession, trashItems } from "./appDialogActions";
 import { movedToTrash } from "../trashFeedback";
+import { sessionForPermanentDeleteFallback } from "../trashModel";
 import { UNDO_NOTICE_MS } from "../undoHistory";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import type { Mode as ThemeMode } from "../theme";
@@ -442,13 +443,19 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
           session={pendingDelete}
           onClose={(): void => setPendingDelete(null)}
           onStopAndTrash={(): void => {
-            if (pendingDelete)
+            if (pendingDelete) {
+              const target = pendingDelete;
               movedToTrash(
-                pendingDelete,
-                pendingDelete.status === "busy"
-                  ? stopAndTrashSession(pendingDelete.id)
-                  : trashItems({ sessions: [pendingDelete.id] }),
+                target,
+                target.status === "busy"
+                  ? stopAndTrashSession(target.id)
+                  : trashItems({ sessions: [target.id] }),
+                {
+                  onPinnedRefusal: () =>
+                    setPendingDelete(sessionForPermanentDeleteFallback(target)),
+                },
               );
+            }
             setPendingDelete(null);
           }}
           onDeletePermanently={(): void => {

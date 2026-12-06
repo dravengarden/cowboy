@@ -5,6 +5,7 @@
 // content). Only the forwarded copy changes: detection behind the gate
 // (`AcpProxy.observe`) reads `agy`'s own names first.
 import { posix } from "node:path";
+import { toolCallInput } from "./direct-native-policy.mjs";
 
 const PREFIX = "mcp_cowboy_";
 
@@ -474,6 +475,105 @@ export function parseDirectNativeMcpTool(name, mcpServers = "") {
   return undefined;
 }
 
+const NATIVE_READS = { read_file: "Read", view_file_outline: "Outline", view_code_item: "Inspect" };
+const NATIVE_EDITS = {
+  write_file: "Write",
+  edit_file: "Edit",
+  replace_file_content: "Edit",
+  multi_replace_file_content: "Edit",
+};
+const NATIVE_SEARCH = { grep_search: "Search", find_by_name: "Find", list_dir: "List" };
+const NATIVE_ACTIVITY = {
+  invoke_subagent: "Subagent",
+  define_subagent: "Define subagent",
+  manage_subagents: "Manage subagents",
+  send_message: "Send message",
+  swarm: "Swarm",
+  post_message: "Post message",
+  read_board: "Read board",
+  swarm_wait: "Wait for swarm",
+  run_workflow: "Run workflow",
+  schedule: "Schedule",
+  manage_task: "Manage task",
+  generate_image: "Generate image",
+  ask_question: "Ask question",
+  claim_next: "Claim next",
+  list_resources: "List resources",
+  read_resource: "Read resource",
+  update_steps: "Update plan",
+};
+
+function nativeDiffs(name, input, path) {
+  if (!path) return [];
+  if (name === "write_file") {
+    const newText = text(input.Content ?? input.content);
+    return newText === undefined ? [] : [{ type: "diff", path, oldText: null, newText }];
+  }
+  return (Array.isArray(input.Edits) ? input.Edits : [input]).flatMap((edit) => {
+    const oldText = text(edit?.Target ?? edit?.TargetContent);
+    const newText = text(edit?.Replacement ?? edit?.ReplacementContent);
+    return oldText === undefined || newText === undefined
+      ? []
+      : [{ type: "diff", path, oldText, newText }];
+  });
+}
+
+function presentNativeBuiltIn(call, name) {
+  const input = toolCallInput(call) ?? {};
+  const path = text(input.Path ?? input.TargetFile ?? input.path);
+  const read = Object.hasOwn(NATIVE_READS, name);
+  const edit = Object.hasOwn(NATIVE_EDITS, name);
+  if (read || edit) {
+    const shown = { ...call, kind: read ? "read" : "edit" };
+    if (path) {
+      shown.title = line(`${read ? NATIVE_READS[name] : NATIVE_EDITS[name]} ${path}`);
+      const start = input.StartLine ?? input.start_line;
+      if (call.locations === undefined)
+        shown.locations = [
+          { path, ...(read && Number.isInteger(start) && start > 0 ? { line: start } : {}) },
+        ];
+      if (edit && !call.content?.some?.((block) => block?.type === "diff")) {
+        const diffs = nativeDiffs(name, input, path);
+        if (diffs.length)
+          shown.content = [...diffs, ...(Array.isArray(call.content) ? call.content : [])];
+      }
+    }
+    return shown;
+  }
+  if (Object.hasOwn(NATIVE_SEARCH, name)) {
+    const query = text(
+      input.Query ??
+        input.query ??
+        input.Pattern ??
+        input.pattern ??
+        input.Directory ??
+        input.DirectoryPath ??
+        input.SearchDirectory ??
+        path,
+    );
+    return {
+      ...call,
+      kind: "read",
+      ...(query ? { title: line(`${NATIVE_SEARCH[name]} ${query}`) } : {}),
+    };
+  }
+  if (Object.hasOwn(NATIVE_ACTIVITY, name) && call.title === `Run ${name}`) {
+    const summary = [
+      input.Role,
+      input.TypeName,
+      input.action,
+      input.Action,
+      input.Description,
+      input.Prompt,
+    ].find((value) => typeof value === "string" && value.trim());
+    return {
+      ...call,
+      title: line(summary ? `${NATIVE_ACTIVITY[name]}: ${summary}` : NATIVE_ACTIVITY[name]),
+    };
+  }
+  return call;
+}
+
 /**
  * Normalize direct-native tool calls for Cowboy's transcript UI without
  * altering `agy`'s own built-in file/command semantics:
@@ -490,6 +590,11 @@ export function presentDirectNativeToolCall(
   if (!isObject(toolCall)) return toolCall;
   const rawName = typeof toolCall.name === "string" ? toolCall.name : known;
   if (typeof rawName !== "string") return toolCall;
+  const input = toolCallInput(toolCall);
+  // Only normalize the forwarded copy; policy observation uses the original update.
+  if (input !== undefined && toolCall.rawInput !== input) {
+    toolCall = { ...toolCall, rawInput: input };
+  }
   if (Object.hasOwn(WEB, rawName)) {
     return presentToolCall(toolCall, { known: rawName, includeDiff: false });
   }
@@ -502,11 +607,11 @@ export function presentDirectNativeToolCall(
     ) {
       shown.title = `${mcp.server} · ${mcp.tool}`;
     }
-    if (isObject(toolCall.rawInput)) {
+    if (input !== undefined) {
       if (preserveInput) {
-        shown.rawInput = { ...toolCall.rawInput };
+        shown.rawInput = { ...input };
       } else {
-        const { toolSummary: _summary, ...rest } = toolCall.rawInput;
+        const { toolSummary: _summary, ...rest } = input;
         shown.rawInput = rest;
       }
     }
@@ -514,17 +619,16 @@ export function presentDirectNativeToolCall(
   }
   if (
     rawName === "run_command" &&
-    isObject(toolCall.rawInput) &&
-    typeof toolCall.rawInput.toolSummary === "string" &&
-    toolCall.rawInput.toolSummary.trim() &&
-    toolCall.rawInput.description === undefined
+    typeof input?.toolSummary === "string" &&
+    input.toolSummary.trim() &&
+    input.description === undefined
   ) {
     return {
       ...toolCall,
-      rawInput: { ...toolCall.rawInput, description: toolCall.rawInput.toolSummary.trim() },
+      rawInput: { ...input, description: input.toolSummary.trim() },
     };
   }
-  return toolCall;
+  return presentNativeBuiltIn(toolCall, rawName);
 }
 
 /**

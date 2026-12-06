@@ -46,6 +46,10 @@ test("sameAppChromeSessions reacts to status, title, badge, order, or membership
     sameAppChromeSessions(base, [session({ id: "a", background_tasks: 2 }), session({ id: "b" })]),
     false,
   );
+  assertEquals(
+    sameAppChromeSessions(base, [session({ id: "a", worker_pinned: true }), session({ id: "b" })]),
+    false,
+  );
 });
 
 test("sameSessionQuotaInputs ignores sessions without named-account quota changes", () => {

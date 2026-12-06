@@ -20,6 +20,7 @@ fn derive_session_meta(
     now: i64,
 ) -> SessionMeta {
     let mut meta = session.meta.clone();
+    meta.worker_pinned = session.worker_background.worker_pinned();
     // Surface the soonest scheduled-draft fire so the session-row
     // clock badge can show it, without shipping the drafts here.
     meta.next_schedule_ms = session
@@ -274,11 +275,18 @@ impl Hub {
         let changed = {
             let mut sessions = self.inner.sessions.lock();
             match sessions.get_mut(session_id) {
-                Some(s) if s.meta.recoverable_live_worker != live => {
-                    s.meta.recoverable_live_worker = live;
-                    true
+                Some(s) => {
+                    let recoverable_changed =
+                        std::mem::replace(&mut s.meta.recoverable_live_worker, live) != live;
+                    if live {
+                        s.worker_background.set_live_worker(true);
+                    } else if s.meta.status == Status::Crashed {
+                        s.worker_background.set_live_worker(false);
+                    }
+                    let background_changed = s.refresh_background_state();
+                    recoverable_changed || background_changed
                 }
-                _ => false,
+                None => false,
             }
         };
         if changed {
@@ -286,9 +294,9 @@ impl Hub {
         }
     }
 
-    /// Clear `recoverable_live_worker` on sessions placed on `machine_id` (or
-    /// any session when `machine_id` is `None` in unbound test runtimes) whose
-    /// worker is absent from `live_ids`.
+    /// Clear `recoverable_live_worker` and live-worker pin state on sessions
+    /// placed on `machine_id` (or any session when `machine_id` is `None` in
+    /// unbound test runtimes) whose worker is absent from `live_ids`.
     pub fn clear_recoverable_live_workers_for_machine(
         &self,
         machine_id: Option<&str>,
@@ -300,11 +308,13 @@ impl Hub {
                 .iter_mut()
                 .filter_map(|(id, s)| {
                     if machine_id.is_none_or(|target| s.meta.machine_id == target)
-                        && s.meta.recoverable_live_worker
                         && !live_ids.contains(id)
                     {
-                        s.meta.recoverable_live_worker = false;
-                        Some(id.clone())
+                        let recoverable_changed =
+                            std::mem::replace(&mut s.meta.recoverable_live_worker, false);
+                        s.worker_background.set_live_worker(false);
+                        let background_changed = s.refresh_background_state();
+                        (recoverable_changed || background_changed).then(|| id.clone())
                     } else {
                         None
                     }
@@ -519,5 +529,86 @@ mod tests {
         ));
         assert!(hub.memory_stats().broadcast_last_bytes > 2_000);
         assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn worker_pinned_tracks_live_worker_pins_and_broadcasts_deltas() {
+        use crate::runtime_wire::WorkerState;
+
+        let hub = Hub::new();
+        register_owned(&hub, "s1", Some("u1"));
+        let mut rx = hub.subscribe();
+        assert!(!hub.session_info("s1").unwrap().meta.worker_pinned);
+        assert!(!hub.session_list_for_client(|_| true)[0].worker_pinned);
+
+        // Live worker reporting pins without an explicit zero pin (e.g.
+        // direct-native Antigravity active state while background_tasks == 0).
+        let mut snapshot = super::runtime_reconciliation_tests::worker_snapshot("s1", "epoch-1");
+        snapshot.state = WorkerState::Running;
+        snapshot.current_turn_id = None;
+        snapshot.background_tasks = Some(0);
+        snapshot.reports_worker_pins = true;
+        snapshot.worker_pinned_background_tasks = None;
+        hub.observe_worker_background_snapshot(&snapshot);
+
+        assert!(hub.session_info("s1").unwrap().meta.worker_pinned);
+        assert!(hub.session_list_for_client(|_| true)[0].worker_pinned);
+        let frame = rx.try_recv().expect("snapshot pin delta");
+        assert!(matches!(
+            frame.outbound(),
+            Outbound::SessionUpdated { session }
+                if session.id == "s1" && session.worker_pinned && session.background_tasks == 0
+        ));
+
+        // Clearing pins to Some(0) clears worker_pinned and broadcasts even
+        // though background_tasks stays 0.
+        hub.observe_worker_background_level("s1", 0, Some(Some(0)));
+        assert!(!hub.session_info("s1").unwrap().meta.worker_pinned);
+        let cleared = rx.try_recv().expect("unpin delta");
+        assert!(matches!(
+            cleared.outbound(),
+            Outbound::SessionUpdated { session }
+                if session.id == "s1" && !session.worker_pinned && session.background_tasks == 0
+        ));
+
+        // Re-pinning to unknown (Some(None)) sets worker_pinned and broadcasts.
+        hub.observe_worker_background_level("s1", 0, Some(None));
+        assert!(hub.session_info("s1").unwrap().meta.worker_pinned);
+        let repinned = rx.try_recv().expect("repin delta");
+        assert!(matches!(
+            repinned.outbound(),
+            Outbound::SessionUpdated { session }
+                if session.id == "s1" && session.worker_pinned && session.background_tasks == 0
+        ));
+
+        // Machine disconnect / absence clears live worker and worker_pinned.
+        hub.clear_recoverable_live_workers_for_machine(Some("hawk"), &HashSet::new());
+        assert!(!hub.session_info("s1").unwrap().meta.worker_pinned);
+        let disconnected = rx.try_recv().expect("disconnect clear delta");
+        assert!(matches!(
+            disconnected.outbound(),
+            Outbound::SessionUpdated { session } if session.id == "s1" && !session.worker_pinned
+        ));
+
+        // A broker placeholder (no connected owner) never marks worker_pinned.
+        let mut placeholder =
+            super::runtime_reconciliation_tests::worker_snapshot("s1", "broker-placeholder");
+        placeholder.state = WorkerState::Running;
+        placeholder.current_turn_id = None;
+        placeholder.generation = "broker".to_owned();
+        assert!(!placeholder.has_connected_owner());
+        hub.observe_worker_background_snapshot(&placeholder);
+        assert!(!hub.session_info("s1").unwrap().meta.worker_pinned);
+        assert!(rx.try_recv().is_err());
+
+        // A recoverable live worker hold keeps worker_pinned accurate when
+        // pinned, and clears it on worker exit.
+        hub.observe_worker_background_snapshot(&snapshot);
+        let _ = rx.try_recv().expect("live snapshot delta");
+        hub.set_status("s1", Status::Crashed, Some("recoverable".to_owned()));
+        hub.set_recoverable_live_worker("s1", true);
+        assert!(hub.session_info("s1").unwrap().meta.worker_pinned);
+        hub.set_status("s1", Status::Exited, None);
+        assert!(!hub.session_info("s1").unwrap().meta.worker_pinned);
     }
 }

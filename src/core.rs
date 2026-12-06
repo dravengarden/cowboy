@@ -2356,7 +2356,9 @@ impl Hub {
                 sessions_lock.insert(
                     id.clone(),
                     Session {
-                        worker_background: worker_background::WorkerBackground::restored(runtime),
+                        worker_background: worker_background::WorkerBackground::restored(
+                            runtime, &mut meta,
+                        ),
                         trash_pending: false,
                         pending_actions: session_attention::PendingActions::restored(
                             &log, runtime, &mut meta,
@@ -2666,8 +2668,10 @@ impl Hub {
     pub fn session_info(&self, session_id: &str) -> Option<SessionInfo> {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
+        let mut meta = s.meta.clone();
+        meta.worker_pinned = s.worker_background.worker_pinned();
         Some(SessionInfo {
-            meta: s.meta.clone(),
+            meta,
             event_count: s.event_count,
             queue_count: s.queue.len(),
             drafts_count: s.drafts.len(),
@@ -3023,6 +3027,7 @@ impl Hub {
             awaiting: None,
             attention: Default::default(),
             background_tasks: 0,
+            worker_pinned: false,
             supports_current_turn: false,
             wrap_up_steering: false,
             recoverable_live_worker: false,
@@ -3787,12 +3792,7 @@ impl Hub {
             }
             // Background work belongs to one live worker. A recoverable Crashed
             // hold keeps that worker, so only a restart or exit clears it.
-            if matches!(
-                status,
-                Status::Starting | Status::Exited | Status::Interrupted
-            ) {
-                s.reset_worker_background(status != Status::Starting);
-            }
+            s.sync_worker_background_for_status(status);
             let settled_update = (status != Status::Starting)
                 .then(|| s.meta.provider_update.take())
                 .flatten()

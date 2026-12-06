@@ -17,7 +17,6 @@ import { callConversationId } from "./managedCalls";
 import { useSubagentTranscript } from "./SubagentTranscript";
 import type { BackgroundTasks } from "./useBackgroundTasks";
 import { MobileTasksSheet } from "./tasks/MobileTasksSheet";
-import { LegacyCallsSwitch } from "./tasks/TaskDiagnostics";
 import { clearConsumedDeepLinks, consumeDeepLink, consumePendingLocateTask, consumePendingOpenTaskOriginTool, focusTaskApprovalSurface, isDeepLinkConsumed, LOCATE_TASK_EVENT, OPEN_TASK_ORIGIN_TOOL_EVENT, quoteTaskToPrompt, useDesktopTasksHostActive } from "./tasks/taskEvents";
 import { TaskResultReader } from "./tasks/TaskResultReader";
 import { TaskRoster } from "./tasks/TaskRoster";
@@ -66,7 +65,6 @@ function StandaloneDesktopTasksContent({
         <Box sx={{ minHeight: 0, overflowY: "auto", borderRight: 1, borderColor: "divider", display: "flex", flexDirection: "column", ...desktopScrollbarSx }}>
           <TaskRoster sessionId={sessionId} tasks={background.tasks} calls={background.calls} selectedKey={selectedKey} desktop hideEnded={hideEnded} onToggleHideEnded={onToggleHideEnded} collapsedKeys={collapsedKeys} onToggleFold={onToggleFold} onSelect={onSelect} onRefreshCalls={background.refreshCalls} />
           <Box sx={{ flex: 1 }} />
-          <LegacyCallsSwitch onSwitch={onClose} />
           <ScrollEdges />
         </Box>
         <Box sx={{ minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>

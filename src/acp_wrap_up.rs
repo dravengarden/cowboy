@@ -12,8 +12,10 @@ use tokio::sync::{Notify, oneshot};
 
 use crate::runtime_wire::{CURRENT_TURN_CAPABILITIES_UPDATE, DeliveryTarget};
 use crate::wrap_up::{
-    ATTEMPT_NONCE_META_KEY, POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY, WRAP_UP_STEERING_CAPABILITY_KEY,
-    clamp_delivery_capabilities_for_provider, is_antigravity_provider,
+    ANTIGRAVITY_NATIVE_STEERING_MIN_PROVIDER_VERSION, ATTEMPT_NONCE_META_KEY,
+    NATIVE_STEERING_CAPABILITY_KEY, POST_EDIT_DIAGNOSTICS_CAPABILITY_KEY,
+    WRAP_UP_STEERING_CAPABILITY_KEY, clamp_delivery_capabilities_for_provider_version,
+    is_antigravity_provider,
 };
 
 /// ACP `initialize` `_meta` capability negotiated with adapters that support
@@ -81,12 +83,14 @@ pub(crate) fn initialize_capabilities_and_diagnostics(
     initialize_meta: Option<&Map<String, Value>>,
     managed_read_only: bool,
     raw_wrap_up_launch_eligible: bool,
+    raw_native_steering_launch_eligible: bool,
 ) -> (serde_json::Value, (bool, bool)) {
-    let (cap_update, raw_wrap_up_eligible) = initialize_capabilities_update(
+    let (cap_update, raw_wrap_up_eligible) = initialize_capabilities_update_with_native_steering(
         provider_id,
         initialize_meta,
         managed_read_only,
         raw_wrap_up_launch_eligible,
+        raw_native_steering_launch_eligible,
     );
     let diagnostics_nonce_eligible = raw_wrap_up_eligible
         || initialize_diagnostics_nonce_eligible(initialize_meta, managed_read_only);
@@ -233,6 +237,25 @@ pub fn initialize_capabilities_update(
     managed_read_only: bool,
     launch_wrap_up_eligible: bool,
 ) -> (Value, bool) {
+    initialize_capabilities_update_with_native_steering(
+        provider_id,
+        initialize_meta,
+        managed_read_only,
+        launch_wrap_up_eligible,
+        false,
+    )
+}
+
+/// Parse ACP `initialize._meta` into the Cowboy capability update event with
+/// version-gated Antigravity native mid-turn steering verification.
+#[must_use]
+pub fn initialize_capabilities_update_with_native_steering(
+    provider_id: &str,
+    initialize_meta: Option<&Map<String, Value>>,
+    managed_read_only: bool,
+    launch_wrap_up_eligible: bool,
+    launch_native_steering_eligible: bool,
+) -> (Value, bool) {
     let mut supports_current_turn = !managed_read_only
         && initialize_meta
             .and_then(|meta| meta.get("steering"))
@@ -247,8 +270,21 @@ pub fn initialize_capabilities_update(
             .and_then(|steering| steering.get("priorities"))
             .and_then(Value::as_array)
             .is_some_and(|priorities| priorities.iter().any(|priority| priority == "next"));
-    clamp_delivery_capabilities_for_provider(
+    let verified_antigravity_native_steering = is_antigravity_provider(provider_id)
+        && !managed_read_only
+        && launch_native_steering_eligible
+        && initialize_meta
+            .and_then(|meta| meta.get(NATIVE_STEERING_CAPABILITY_KEY))
+            .is_some_and(|value| {
+                value.get("v").and_then(Value::as_u64) == Some(1)
+                    && value.get("adapter").and_then(Value::as_str)
+                        == Some("cowboy-antigravity-acp")
+            });
+    let effective_version = verified_antigravity_native_steering
+        .then_some(ANTIGRAVITY_NATIVE_STEERING_MIN_PROVIDER_VERSION);
+    clamp_delivery_capabilities_for_provider_version(
         Some(provider_id),
+        effective_version,
         &mut supports_current_turn,
         &mut next_checkpoint,
     );
@@ -768,6 +804,52 @@ mod tests {
             initialize_capabilities_update("antigravity", Some(&unversioned), false, true);
         assert_eq!(bad["wrapUpSteering"], false);
         assert!(!bad_eligible);
+
+        // Verified native steering (>= 0.2.79 + cowboy.dev/nativeSteering tag)
+        // admits currentTurn while keeping nextCheckpoint clamped to false.
+        let mut native_meta = meta.clone();
+        native_meta.insert(
+            NATIVE_STEERING_CAPABILITY_KEY.into(),
+            serde_json::json!({"v": 1, "adapter": "cowboy-antigravity-acp"}),
+        );
+        let (admitted, _) = initialize_capabilities_update_with_native_steering(
+            "antigravity",
+            Some(&native_meta),
+            false,
+            false,
+            true,
+        );
+        assert_eq!(admitted["currentTurn"], true);
+        assert_eq!(admitted["nextCheckpoint"], false);
+        assert_eq!(admitted["wrapUpSteering"], false);
+
+        // Missing adapter marker or ineligible launch stays fail-closed.
+        let (no_tag, _) = initialize_capabilities_update_with_native_steering(
+            "antigravity",
+            Some(&meta),
+            false,
+            true,
+            true,
+        );
+        assert_eq!(no_tag["currentTurn"], false);
+
+        let (ineligible, _) = initialize_capabilities_update_with_native_steering(
+            "antigravity",
+            Some(&native_meta),
+            false,
+            true,
+            false,
+        );
+        assert_eq!(ineligible["currentTurn"], false);
+
+        let (managed_native, _) = initialize_capabilities_update_with_native_steering(
+            "antigravity",
+            Some(&native_meta),
+            true,
+            true,
+            true,
+        );
+        assert_eq!(managed_native["currentTurn"], false);
     }
 
     #[test]

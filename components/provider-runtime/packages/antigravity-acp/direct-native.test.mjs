@@ -5,10 +5,21 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DirectNativeModeFile } from "./direct-native-mode-file.mjs";
-import { childConfinement } from "./direct-native-policy.mjs";
+import {
+  childConfinement,
+  directNativeDecision,
+  directNativeToolProvenance,
+  toolCallInput,
+  validDirectNativeToolName,
+} from "./direct-native-policy.mjs";
 import { decide } from "./hook.mjs";
 import { classify } from "./evidence.mjs";
-import { AcpProxy } from "./proxy.mjs";
+import {
+  AcpProxy,
+  ATTEMPT_NONCE_KEY,
+  NATIVE_STEERING_CAPABILITY_KEY,
+  WRAP_UP_CAPABILITY_KEY,
+} from "./proxy.mjs";
 
 const hooks = fileURLToPath(new URL("./hooks.json", import.meta.url));
 const hook = fileURLToPath(new URL("./hook.mjs", import.meta.url));
@@ -84,6 +95,58 @@ test("direct-native hook validates and reads live policy without overwriting arg
   }
   rmSync(file.path);
   assert.equal(check("manage_task", { action: "stop" }).reason, "plan_mode_refused");
+});
+
+test("direct-native writable mode denies only listed tools and malformed names", () => {
+  const decide = (name, writable) => directNativeDecision(name, { writable, args: {} }).decision;
+  for (const name of ["download_url", "read_terminal", "replace_file_content", "plugin.tool:run"]) {
+    assert.equal(validDirectNativeToolName(name), true, name);
+    assert.equal(decide(name, true), "allow", name);
+    assert.equal(decide(name, false), "deny", name);
+  }
+  for (const name of [undefined, null, 7, {}, [], ["read_file"], "", "a b", "x".repeat(129)]) {
+    assert.equal(validDirectNativeToolName(name), false, String(name));
+    assert.deepEqual(directNativeDecision(name, { writable: true }), {
+      decision: "deny",
+      reason: "unknown_tool_denied",
+    });
+  }
+  assert.equal(decide("browser_subagent", true), "deny");
+  assert.equal(decide("read_url_content", true), "deny");
+});
+
+test("native call input prefers plain rawInput, falls back to args, and never inherits across a fresh or changed tool", () => {
+  const rawInput = { action: "list" };
+  const args = { action: "status" };
+  assert.equal(toolCallInput({ rawInput, args }), rawInput);
+  assert.equal(toolCallInput({ rawInput: {}, args }).action, undefined);
+  for (const malformed of [null, [], 0, "text", new Date(0), undefined]) {
+    assert.equal(toolCallInput({ rawInput: malformed, args }), args);
+    assert.equal(toolCallInput({ rawInput: malformed, args: malformed }), undefined);
+  }
+  const previous = { name: "manage_task", rawInput };
+  const update = (fields) => ({ sessionUpdate: "tool_call_update", ...fields });
+  assert.deepEqual(directNativeToolProvenance(update({}), previous), previous);
+  assert.deepEqual(directNativeToolProvenance(update({ name: "manage_task" }), previous), previous);
+  assert.deepEqual(directNativeToolProvenance(update({ args }), previous), {
+    name: previous.name,
+    rawInput: args,
+  });
+  for (const fields of [{ rawInput: null }, { args: [] }, { rawInput: [], args: null }]) {
+    assert.deepEqual(directNativeToolProvenance(update(fields), previous), {
+      name: previous.name,
+      rawInput: undefined,
+    });
+  }
+  for (const announcement of [
+    update({ name: "manage_subagents" }),
+    { sessionUpdate: "tool_call", name: "manage_task" },
+  ]) {
+    assert.deepEqual(directNativeToolProvenance(announcement, previous), {
+      name: announcement.name,
+      rawInput: undefined,
+    });
+  }
 });
 
 async function proxyFixture(t, { urlFetchConfined = false } = {}) {
@@ -223,6 +286,93 @@ function expectOptions(result, mode) {
   }
 }
 
+test("direct-native advertises only native-now steering and does not latch unsupported wrap-up hints", async (t) => {
+  const f = await proxyFixture(t);
+  await f.client("initialize", "initialize", { protocolVersion: 1 });
+  const untrusted = {
+    steering: { supported: true, priorities: ["next"] },
+    [NATIVE_STEERING_CAPABILITY_KEY]: { v: 99, adapter: "upstream" },
+    [WRAP_UP_CAPABILITY_KEY]: { v: 1 },
+  };
+  await f.result("initialize", {
+    protocolVersion: 1,
+    _meta: { ...untrusted, other: "keep" },
+    agentCapabilities: { _meta: { ...untrusted, capOther: "keep" } },
+  });
+  const result = f.clientReply("initialize").result;
+  assert.deepEqual(result._meta, {
+    other: "keep",
+    steering: { supported: true, idleBehavior: "promptRequired", priorities: ["now"] },
+    [NATIVE_STEERING_CAPABILITY_KEY]: { v: 1, adapter: "cowboy-antigravity-acp" },
+  });
+  assert.deepEqual(result.agentCapabilities._meta, { capOther: "keep" });
+
+  await f.open("default");
+  await f.client("prompt", "session/prompt", {
+    sessionId: f.sessionId,
+    prompt: [{ type: "text", text: "hello" }],
+    _meta: { [ATTEMPT_NONCE_KEY]: "attempt" },
+  });
+  await f.proxy.fromClient({
+    jsonrpc: "2.0",
+    method: "cowboy/wrapUpHint",
+    params: { sessionId: f.sessionId, attemptNonce: "attempt" },
+  });
+  assert.equal(f.proxy.turns.get(f.sessionId).wrapUp.pending, false);
+  await f.result("prompt", { stopReason: "end_turn" });
+});
+
+test("direct-native steering hands off the live prompt without ending tools or pinning a synchronous turn", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  const steer = (id, priority) =>
+    f.client(id, "_session/steering", {
+      sessionId: f.sessionId,
+      prompt: [{ type: "text", text: "new direction" }],
+      _meta: { steering: { priority } },
+    });
+  await steer("idle", "now");
+  assert.equal(f.clientReply("idle").result.outcome, "promptRequired");
+  await f.prompt();
+  const turn = f.proxy.turns.get(f.sessionId);
+  await f.update("tool_call", {
+    name: "run_command",
+    toolCallId: "running-command",
+    status: "in_progress",
+    args: { CommandLine: "echo fixture", IsDaemon: false },
+  });
+  assert.equal(f.proxy.directNativeOpenTools.size, 1);
+  await steer("next", "next");
+  assert.equal(f.clientReply("next").result.outcome, "promptRequired");
+  await steer("steer", "now");
+  const native = f.wire.at(-1)[1];
+  assert.match(native.id, /^cowboy-steer-/);
+  assert.equal(native.method, "session/prompt");
+  assert.deepEqual(native.params, {
+    sessionId: f.sessionId,
+    prompt: [{ type: "text", text: "new direction" }],
+  });
+  const usage = { totalTokens: 20, inputTokens: 15, outputTokens: 5 };
+  await f.result("prompt", { stopReason: "end_turn", usage });
+  assert.equal(f.clientReply("steer").result.outcome, "injected");
+  assert.equal(f.clientReply("prompt"), undefined);
+  assert.equal(f.proxy.turns.get(f.sessionId), turn);
+  assert.equal(f.proxy.directNativeOpenTools.size, 1);
+  assert.equal(f.pins().length, 0);
+  await f.update("tool_call_update", { toolCallId: "running-command", status: "completed" });
+  assert.equal(f.proxy.directNativeOpenTools.size, 0);
+  await f.result(native.id, { stopReason: "end_turn", usage });
+  assert.deepEqual(f.clientReply("prompt").result.usage, {
+    totalTokens: 40,
+    inputTokens: 30,
+    outputTokens: 10,
+  });
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.proxy.hasOpenPrompts(), false);
+  assert.equal(f.proxy.turns.has(f.sessionId), false);
+  assert.equal(f.pins().length, 0);
+});
+
 test("new sessions default to bypass, only auto-approve live admitted tools, and forward questions", async (t) => {
   const f = await proxyFixture(t);
   assert.equal(f.state().mode, "plan");
@@ -242,6 +392,10 @@ test("new sessions default to bypass, only auto-approve live admitted tools, and
     ["cowboy", "mcp_cowboy_cowboy_execute", {}],
     ["matrix", "mcp_matrix_memory_put", {}],
     ["docs", "mcp_docs_search", {}],
+    ["download", "download_url", { Url: "https://example.org/a" }],
+    ["terminal", "read_terminal", {}],
+    ["replace", "multi_replace_file_content", {}],
+    ["plugin", "mcp_other_read", {}],
   ]) {
     await f.permission(id, name, args);
     assert.equal(f.replies(id)[0][1].result.outcome.optionId, "once");
@@ -259,7 +413,7 @@ test("new sessions default to bypass, only auto-approve live admitted tools, and
     ["orchestration", "browser_subagent", {}],
     ["invalid-url", "read_url_content", { Url: "file:///tmp/fixture" }],
     ["foreign", "read_file", {}, "another-session"],
-    ["unregistered", "mcp_other_read", {}],
+    ["malformed", "read file", {}],
   ]) {
     await f.permission(id, name, args, PERMISSION_OPTIONS, sid);
     assert.equal(f.replies(id)[0][1].result.outcome.optionId, "reject");
@@ -480,19 +634,22 @@ test("direct-native observes auto-approved native completions and public URL cal
 
   // Both announcements and updates can supply arguments. A later completion
   // omitting them must retain the most recent input for the same tool.
-  for (const supplyOnUpdate of [false, true]) {
-    const toolCallId = `url-${supplyOnUpdate}`;
-    const rawInput = { Url: "https://example.org" };
-    await update("tool_call", {
-      name: "read_url_content",
-      toolCallId,
-      status: "in_progress",
-      ...(supplyOnUpdate ? {} : { rawInput }),
-    });
-    if (supplyOnUpdate) await update("tool_call_update", { toolCallId, rawInput });
-    await update("tool_call_update", { toolCallId, status: "completed" });
-    assert.deepEqual(turn.tools.get(toolCallId), { name: "read_url_content", rawInput });
-    assert.equal(turn.violation, undefined);
+  for (const key of ["rawInput", "args"]) {
+    for (const supplyOnUpdate of [false, true]) {
+      const toolCallId = `url-${key}-${supplyOnUpdate}`;
+      const rawInput = { Url: "https://example.org" };
+      await update("tool_call", {
+        name: "read_url_content",
+        toolCallId,
+        status: "in_progress",
+        // A nameless args update must replace a previous announcement's input.
+        ...(supplyOnUpdate ? { rawInput: {} } : { [key]: rawInput }),
+      });
+      if (supplyOnUpdate) await update("tool_call_update", { toolCallId, [key]: rawInput });
+      await update("tool_call_update", { toolCallId, status: "completed" });
+      assert.deepEqual(turn.tools.get(toolCallId), { name: "read_url_content", rawInput });
+      assert.equal(turn.violation, undefined);
+    }
   }
   assert.equal(state().mode, "writable");
   assert.equal(
@@ -518,7 +675,7 @@ test("direct-native keeps stale replay input separate and denies actual plan-mod
   proxy.observeStaleReplayTool(sessionId, {
     sessionUpdate: "tool_call_update",
     toolCallId: "replay-url",
-    rawInput,
+    args: rawInput,
   });
   assert.deepEqual(proxy.staleReplayTools.get(turn).get("replay-url"), {
     name: "read_url_content",
@@ -559,6 +716,29 @@ test("direct-native keeps stale replay input separate and denies actual plan-mod
   assert.ok(wire.some(([side, frame]) => side === "agent" && frame.method === "session/cancel"));
 });
 
+test("direct-native provenance clears earlier input on malformed args or a fresh nameless announcement", async (t) => {
+  for (const fields of [
+    { sessionUpdate: "tool_call_update", args: [] },
+    { sessionUpdate: "tool_call" },
+  ]) {
+    const f = await proxyFixture(t);
+    await f.open("plan");
+    await f.prompt();
+    const turn = f.proxy.turns.get(f.sessionId);
+    await f.update("tool_call", {
+      name: "manage_task",
+      toolCallId: "task",
+      rawInput: { action: "status" },
+      status: "in_progress",
+    });
+    const { sessionUpdate, ...input } = fields;
+    await f.update(sessionUpdate, { toolCallId: "task", ...input });
+    assert.equal(turn.tools.get("task")?.rawInput, undefined);
+    await f.update("tool_call_update", { toolCallId: "task", status: "completed" });
+    assert.equal(turn.violation, sessionUpdate === "tool_call" ? "unknown" : "manage_task");
+  }
+});
+
 test("ordinary synchronous turns remain recyclable and project native update_steps", async (t) => {
   const f = await proxyFixture(t);
   await f.open("default");
@@ -586,7 +766,7 @@ test("ordinary synchronous turns remain recyclable and project native update_ste
     name: "update_steps",
     toolCallId: "steps",
     status: "in_progress",
-    rawInput: { steps },
+    args: { steps },
   });
   await f.update("tool_call_update", {
     toolCallId: "steps",
@@ -597,6 +777,13 @@ test("ordinary synchronous turns remain recyclable and project native update_ste
     ([side, frame]) => side === "client" && frame.params?.update?.sessionUpdate === "plan",
   );
   assert.equal(plans.length, 2);
+  assert.equal(
+    f.wire.some(
+      ([side, frame]) => side === "client" && frame.params?.update?.toolCallId === "steps",
+    ),
+    false,
+    "valid plans replace the raw tool cards",
+  );
   assert.deepEqual(
     plans
       .at(-1)[1]
@@ -621,6 +808,41 @@ test("ordinary synchronous turns remain recyclable and project native update_ste
   assert.equal(f.proxy.canRecycleWorker(), true);
 });
 
+test("direct-native shows update_steps without valid steps and keeps error cards rather than dropping them", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.update("tool_call", {
+    toolCallId: "invalid-steps",
+    name: "update_steps",
+    title: "Run update_steps",
+    args: { steps: [{ description: "invalid", status: "unexpected" }] },
+    status: "in_progress",
+  });
+  const invalid = f.wire.at(-1)[1].params.update;
+  assert.equal(invalid.title, "Update plan");
+  assert.equal(invalid.sessionUpdate, "tool_call");
+  await f.update("tool_call_update", {
+    toolCallId: "invalid-steps",
+    title: "Run update_steps",
+    status: "failed",
+    content: [{ type: "content", content: { type: "text", text: "Invalid steps" } }],
+  });
+  const failed = f.wire.at(-1)[1].params.update;
+  assert.equal(failed.title, "Update plan");
+  assert.equal(failed.status, "failed");
+  assert.equal(failed.content[0].content.text, "Invalid steps");
+  await f.update("tool_call", {
+    toolCallId: "clear-steps",
+    name: "update_steps",
+    title: "Run update_steps",
+    status: "completed",
+    rawInput: { steps: [] },
+    args: { steps: [{ step: "must not be used", status: "pending" }] },
+  });
+  assert.deepEqual(f.wire.at(-1)[1].params.update, { sessionUpdate: "plan", entries: [] });
+});
+
 for (const [kind, name, rawInput, complete] of [
   ["daemon", "run_command", { IsDaemon: true }, true],
   ["unfinished command", "run_command", { IsDaemon: false }, false],
@@ -633,7 +855,7 @@ for (const [kind, name, rawInput, complete] of [
     await f.update("tool_call", {
       name,
       toolCallId: "background",
-      rawInput,
+      args: rawInput,
       status: "in_progress",
     });
     assert.equal(f.pins().length, kind === "daemon" ? 1 : 0);
@@ -716,7 +938,7 @@ test("out-of-turn execution (not config, usage or replays) pins and failed close
   assert.equal(f.pins().length, 1);
 });
 
-test("unknown native mode requires a vendor default transition for both switch methods", async (t) => {
+test("unknown native mode prefers a vendor auto transition for both switch methods", async (t) => {
   for (const method of ["session/set_mode", "session/set_config_option"]) {
     const f = await proxyFixture(t);
     await f.client("load", "session/load", { sessionId: f.sessionId, cwd: "/repo" });
@@ -730,7 +952,7 @@ test("unknown native mode requires a vendor default transition for both switch m
     });
     assert.equal(
       f.replies("switch")[0][1].params.modeId ?? f.replies("switch")[0][1].params.value,
-      "default",
+      "auto",
     );
     await f.result("switch", {});
     assert.equal(f.state().mode, "writable");
@@ -851,4 +1073,91 @@ test("direct-native switches from native auto mode to bypassPermissions locally"
   assert.equal(f.replies("to-bypass").length, 0);
   assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
   assert.equal(f.state().mode, "writable");
+});
+
+test("late terminal updates release only the last tracked activity", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  for (const toolCallId of ["one", "two"]) {
+    await f.update("tool_call", { name: "run_command", toolCallId, status: "in_progress" });
+  }
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.update("tool_call_update", { toolCallId: "one", status: "completed" });
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.update("tool_call_update", { toolCallId: "two", status: "failed" });
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.pins().at(-1)[1].params.state, "idle");
+});
+
+test("swarm cleanup releases only its own persistent reason", async (t) => {
+  for (const daemon of [false, true]) {
+    const f = await proxyFixture(t);
+    await f.open("default");
+    await f.prompt();
+    await f.update("tool_call", {
+      name: "swarm",
+      toolCallId: "add",
+      status: "completed",
+      rawInput: { action: "add" },
+    });
+    if (daemon)
+      await f.update("tool_call", {
+        name: "run_command",
+        toolCallId: "daemon",
+        status: "completed",
+        rawInput: { IsDaemon: true },
+      });
+    await f.update("tool_call", {
+      name: "swarm",
+      toolCallId: "kill",
+      status: "completed",
+      rawInput: { action: "kill" },
+    });
+    await f.result("prompt", { stopReason: "end_turn" });
+    assert.equal(f.proxy.directNativePinned, daemon);
+  }
+});
+
+test("advertised auto is preferred from a confirmed default mode", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  f.proxy.directNativeAvailableModes = [...NATIVE_MODES, { id: "auto", name: "Auto" }];
+  await f.client("bypass", "session/set_mode", {
+    sessionId: f.sessionId,
+    modeId: "bypassPermissions",
+  });
+  assert.equal(f.replies("bypass")[0][1].params.modeId, "auto");
+  await f.result("bypass", {});
+  assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
+});
+
+test("subagent cleanup and later-turn completion defer idle until prompt settles", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.update("tool_call", {
+    name: "invoke_subagent",
+    toolCallId: "child",
+    status: "in_progress",
+  });
+  await f.update("tool_call", { name: "run_command", toolCallId: "cmd", status: "in_progress" });
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.client("next", "session/prompt", {
+    sessionId: f.sessionId,
+    prompt: [{ type: "text", text: "continue" }],
+  });
+  await f.update("tool_call", {
+    name: "manage_subagents",
+    toolCallId: "cleanup",
+    status: "in_progress",
+    rawInput: { action: "kill_all" },
+  });
+  await f.update("tool_call_update", { toolCallId: "cleanup", status: "completed" });
+  await f.update("tool_call_update", { toolCallId: "cmd", status: "completed" });
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.result("next", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
 });

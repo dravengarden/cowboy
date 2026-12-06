@@ -275,17 +275,59 @@ Use `sessions.delegate` to create an executor from a task brief. Give
 `preset` as `provider/preset`, a `title`, a `task_id`, and a `brief`. Optional
 `cwd` and `machine_id` override the caller's execution workspace and Machine.
 `owns` lists up to 32 repo-relative paths or globs. `base` can name a full commit
-SHA or a branch to merge before beginning the brief. Cowboy appends the v1
+SHA or a branch to merge before beginning the brief. Cowboy prepends the v3
 executor contract, forces notifications on, and returns the creation receipt
 with `task_id`. The child exposes the task metadata under `sessions.info`
 `delegation`. See [sessions.delegate v1](sessions-delegate.md#v1-scope).
+
+Codex executors (the `codex` Provider) default to native Goal Mode on ACP
+v1 and v2. The goal-mode v3 executor contract allows autonomous continuation
+across turns and reserves the terminal STATUS report for task completion or
+a blocker; non-goal delegations retain the one-turn contract.
+Pass `goal_mode:false` to keep ordinary one-turn behavior; other Providers
+default to false and reject `goal_mode:true` with `invalid_argument`.
+An enabled goal can take `goal_token_budget`, a positive integer at most
+9,007,199,254,740,991 (the exact integer range of the native adapter).
+A budget with Goal Mode disabled is invalid. For example:
+
+```js
+{ preset: "codex/sol-6-2-medium", task_id: "build", title: "Build",
+  brief: "Implement and verify the task.", owns: ["src/**"],
+  goal_mode: true, goal_token_budget: 40000 }
+```
+
+Cowboy sends the full initial brief, including the executor contract and base
+instructions, as Turn 1. It sets a separate concise native objective (at most
+1,500 characters) on that already-started turn; it never submits the goal as
+a second prompt. Retained adapters that cannot attach a goal, or an optional
+goal-set failure, leave the full prompt running normally. A goal's active
+status pins the worker across autonomous continuation turns. The detached
+Worker holds the creation command's execution ledger across those native
+turns, so the continuation can still use the target tools. Goal snapshots
+and native turn boundaries are retained as durable watch evidence (ordinary
+ACP session-info updates are transient).
+
+The creation watch stays open through an intermediate turn end while the
+goal is active and the executor has not reported an exact terminal line:
+`STATUS: done`, `STATUS: done_with_concerns`, `STATUS: blocked`, or
+`STATUS: needs_context`. It settles with the final completed reply when the
+goal becomes complete, blocked, limited, paused or cleared, or when such a
+terminal report ends a turn. The Worker makes a bounded best-effort native
+clear on terminal reports and Stop/shutdown, including cancellation, so
+finished or blocked executors do not keep auto-continuing. The ordinary
+attention, idle and maximum-watch limits still apply, including across
+Controller restart. The delegated initial prompt's progress endpoint uses the
+same goal evidence. A plain `sessions.create` or `queue.submit` watch remains
+scoped to its own prompt.
 
 Completion notices include an informational snapshot when the executor has
 pending calls, commands, subagents, workflows, scheduled wakeups or drafts.
 Use a new `notify:true` message if you need a later turn's result. Approval and
 question reminders go through the owner's existing Tasks and notification
-surfaces. A watched Machine offline for 15 minutes alerts the owner. The
-planner still receives the no-activity reminder. Open watches show the planner
+surfaces. A watched Machine offline for 15 minutes alerts the owner. A
+no-activity reminder goes to the owner rather than waking a dormant planner
+or one idle for at least 5 minutes (unless it is busy). Warm planners and
+inline wait windows still receive their reminders. Open watches show the planner
 as awaiting delegates in the Sessions list and transcript while its composer
 remains available.
 
@@ -319,12 +361,26 @@ handoff is unconfirmed by turn end, cancellation, disconnect or Controller
 restart, the notice can still arrive. It names the original operation so the
 caller can ignore a result it already saw.
 
-While a watched turn runs, the watch can queue a `[Cowboy] Reminder` into the
-sender after 30 minutes of unheld inactivity. A pause, resource wait, or
+While a watched turn runs, after 30 minutes of unheld inactivity the watch
+can queue a `[Cowboy] Reminder` into a warm sender, or record a deduplicated
+owner alert for a dormant/idle sender as above. A pause, resource wait, or
 pending human request stops that clock. A queued reminder is withdrawn if
 activity resumes or the watch ends. Approval and question reminders go to
 the owner after 2 minutes, with one reminder per request. These advisories
 leave the completion watch open.
+
+When a parent has parallel open watches, clean asynchronous `EndTurn`
+completions can wait for their siblings. The last completion, an urgent
+outcome (including refusal, interruption, `STATUS: blocked` or
+`STATUS: needs_context`), an approval/question reminder, a fresh owner prompt
+on the parent, or 15 minutes since the first held completion flushes the
+wave. A single result keeps its original notice id; multiple held results
+are sorted and combined in one bounded `session-notice:wave:…` prompt.
+An urgent completion joins the held results rather than waiting for other
+children. Inline handoffs keep their own delivery/fallback contract. Settled
+watches no longer count as open while their notices wait. This reduces
+independent cold planner turns without changing the watched prompt's own
+progress.
 
 The watch polls Hub state every 2 s for at most 24 h. Cowboy saves a restart
 record when the watch starts. After a Controller restart it rechecks ownership
@@ -338,7 +394,13 @@ Controller process. On replay or receipt read (`cowboy_receipt`,
 restart record exists and `notify:"lost"` once it is absent. Both receipt states
 offer a wait command. Cowboy waits for runtime reconciliation when prompt
 evidence is missing and retries terminal delivery until the sender's queue
-write is acknowledged or a worker echo is durable. On restart, restored
+write is acknowledged or a worker echo is durable. Held outcomes are saved
+before being retired from the open set; assigned waves save the batch id and
+membership in each terminal restart record before queueing. Recovery
+reconstructs even a partially tagged wave, checks for its durable echo, and
+retires its members without delivering the original individual notices.
+Held outcomes not yet assigned to a wave recover as ordinary completions.
+On restart, restored
 advisory reminders are withdrawn before their queues can drain, and their saved
 history still counts against the watch's reminder limit.
 `GET /api/sessions/{id}/prompts/{prompt}` is the authority: `state` is
@@ -730,6 +792,24 @@ unless the body names a `folder_id`, and accepts an optional `title` validated
 like `sessions.rename`; see [Sessions an agent
 creates](sessions-folders.md#sessions-an-agent-creates) for placement, folder
 defaults and the Trash and deleted-creator cases.
+
+When `sessions.create` omits the runtime and its directory has no runtime
+default field, an enrolled, non-system session tries the authenticated
+parent's eligible runtime (if any), then the Controller's Provider-specific
+preferred runtime order
+(`--provider-preferred-runtime-machine` or
+`COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`), then a sole permitted runtime
+from `--provider-runtime-machine` if project policy permits it, before the
+ordinary Service default/local placement. Explicit selections still win; preferences never
+override hard Provider restrictions or `project-placement.json`.
+`sessions.delegate` and fresh `calls.start` / `review.start` (including
+`calls.capabilities` discovery) likewise try the parent's runtime first
+for both same-Provider and cross-Provider requests, then the Provider
+preferences, then their remaining runtime candidates. The host owns this startup wiring; there
+is no agent writer for it. See [runtime policy](native-projects.md#runtime-policy)
+for readiness, precedence and rollback details. A remote caller still must
+name an allowed runtime for ordinary creation, and delegated placement stays
+within its existing Machine scope.
 
 Read through `control.read(name,input,selection)`. Its default is a shape
 description, not a full payload. Select a JSON pointer, a short string window or

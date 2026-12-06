@@ -5,6 +5,96 @@ use crate::mcp_binding::{ProcessProfile, RelayAction};
 use std::os::unix::fs::PermissionsExt as _;
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
 
+fn executable(path: &Path) {
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"fixture executable").unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn colocated_cli_uses_the_verified_configured_pin_or_canonical_worker_sibling() {
+    use sha2::{Digest as _, Sha256};
+    let root = tempfile::tempdir().unwrap();
+    let worker = root.path().join("worker/bin/cowboy-acp-worker");
+    let fallback = root.path().join("retained/bin/cowboy");
+    executable(&worker);
+    executable(&fallback);
+    std::os::unix::fs::symlink(&fallback, worker.with_file_name("cowboy")).unwrap();
+    assert_eq!(
+        resolve_local_cli(None, &worker),
+        Some(fallback.canonicalize().unwrap())
+    );
+    assert!(resolve_local_cli(None, Path::new("cowboy-acp-worker")).is_none());
+    assert!(resolve_local_cli(None, &root.path().join("absent/cowboy-acp-worker")).is_none());
+
+    let configured = root.path().join("configured/bin/cowboy");
+    executable(&configured);
+    let config_path = root.path().join("execution.json");
+    let mut config = json!({
+        "schema":1,"host_command":"/bin/host",
+        "executor":{"command":"/bin/executor","sha256":"a".repeat(64),"version":"1.0.0"},
+        "agent_cli":{"command":configured,"sha256":format!("{:x}",Sha256::digest(b"fixture executable")),"version":"1.0.0"}
+    });
+    let write_config =
+        |value: &Value| std::fs::write(&config_path, serde_json::to_vec(value).unwrap()).unwrap();
+    write_config(&config);
+    assert_eq!(
+        resolve_local_cli(Some(&config_path), &worker),
+        Some(configured.clone())
+    );
+    // A configured pin is not optional: a digest mismatch, invalid path, or
+    // missing executable must not silently fall back to the nearby worker CLI.
+    std::fs::write(&configured, b"changed").unwrap();
+    assert!(resolve_local_cli(Some(&config_path), &worker).is_none());
+    executable(&configured);
+    config["agent_cli"]["command"] = json!("cowboy");
+    write_config(&config);
+    assert!(resolve_local_cli(Some(&config_path), &worker).is_none());
+    config["agent_cli"]["command"] = json!(configured);
+    write_config(&config);
+    std::fs::set_permissions(&configured, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(resolve_local_cli(Some(&config_path), &worker).is_none());
+    std::fs::remove_file(&configured).unwrap();
+    assert!(resolve_local_cli(Some(&config_path), &worker).is_none());
+    config.as_object_mut().unwrap().remove("agent_cli");
+    write_config(&config);
+    assert_eq!(
+        resolve_local_cli(Some(&config_path), &worker),
+        Some(fallback.canonicalize().unwrap())
+    );
+}
+
+#[tokio::test]
+async fn colocated_prepare_emits_command_only_for_colocated_profiles() {
+    let root = tempfile::tempdir().unwrap();
+    let cli = root.path().join("cowboy");
+    executable(&cli);
+    let prepared =
+        json!({"handle":"native-fixture","path":"/private/suger.json","descriptor":{"schema":1}});
+    for path in [None, Some(cli.as_path())] {
+        let split = native_prepare_reply(false, path, std::future::ready(Ok(prepared.clone())))
+            .await
+            .unwrap();
+        assert_eq!(split, prepared);
+        assert!(split.get("command").is_none());
+    }
+    let colocated =
+        native_prepare_reply(true, Some(&cli), std::future::ready(Ok(prepared.clone())))
+            .await
+            .unwrap();
+    let mut expected = prepared.clone();
+    expected["command"] = json!(cli);
+    assert_eq!(colocated, expected);
+    std::fs::remove_file(&cli).unwrap();
+    for path in [None, Some(Path::new("cowboy")), Some(cli.as_path())] {
+        let rejected = native_prepare_reply(true, path, async {
+            panic!("must refuse before preparing a descriptor")
+        })
+        .await;
+        assert!(rejected.is_err());
+    }
+}
+
 struct Gateway {
     root: tempfile::TempDir,
     task: tokio::task::JoinHandle<()>,

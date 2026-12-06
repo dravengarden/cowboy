@@ -1,8 +1,8 @@
 //! Session completion notices (docs/agent-api.md, "Session completion
 //! notices"). A session that queues a prompt into another session with
 //! `notify:true`, or creates one with an `initial_prompt` and `notify:true`,
-//! gets one Cowboy notice when that prompt's own turn ends, so it can end its
-//! turn instead of polling. While the turn runs, a watch also sends at most
+//! gets one Cowboy notice when that prompt's own turn ends (or its delegated
+//! native goal settles), so it can end its turn instead of polling. While the turn runs, a watch also sends at most
 //! [`MAX_REMINDERS`] no-activity reminders to the sender. Human requests and
 //! Machine outages alert the owner; they never end the watch.
 //!
@@ -22,10 +22,12 @@ use crate::store::agent_api_operations::peer_watches::PeerWatch;
 use crate::store::agent_api_operations::prompt_evidence::DurablePromptBoundary;
 
 mod advisories;
+pub(super) mod goal_creation;
 mod inline;
 mod pending;
 mod recovery;
 mod registry;
+mod wave;
 
 pub use inline::{Wait, reply_handed_off};
 pub use recovery::recover;
@@ -46,6 +48,9 @@ const EXCERPT_CHARS: usize = 1200;
 const ATTENTION_REMINDER_AFTER: Duration = Duration::from_secs(2 * 60);
 /// A busy turn with no activity for this long is reported once.
 const IDLE_REMINDER_AFTER: Duration = Duration::from_secs(30 * 60);
+/// Do not start a planner turn merely to report a stalled peer after this
+/// much parent inactivity.
+const IDLE_PARENT_ALERT_AFTER: Duration = Duration::from_mins(5);
 const MAX_REMINDERS: usize = 3;
 /// How long a created session's first prompt may stay unobserved before the
 /// watch treats it as withdrawn (both creation paths queue it synchronously).
@@ -361,14 +366,28 @@ enum Outcome {
     Gone,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct TurnSummary {
     final_text: String,
     tool_calls: u32,
     usage: Option<crate::agent_model::TurnUsage>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+struct Settlement {
+    terminal: Terminal,
+    deferrable: bool,
+}
+
+impl From<Terminal> for Settlement {
+    fn from(terminal: Terminal) -> Self {
+        Self {
+            terminal,
+            deferrable: false,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedProgress {
     progress: PromptProgress,
     summary: Option<TurnSummary>,
@@ -559,10 +578,8 @@ fn spawn_watch(
 ) {
     let state = Arc::clone(state);
     tokio::spawn(async move {
-        let terminal =
-            watch_prompt(&state, &registration, &watch, deadline, ran, &mut inline).await;
-        registration.hide();
-        recovery::finish_live(&state, &watch.record, &terminal).await;
+        let settled = watch_prompt(&state, &registration, &watch, deadline, ran, &mut inline).await;
+        recovery::finish_live(&state, &registration, &watch.record, settled).await;
     });
 }
 
@@ -573,7 +590,7 @@ async fn watch_prompt(
     deadline: DeadlineClock,
     mut ran: bool,
     inline: &mut Option<inline::Window>,
-) -> Terminal {
+) -> Settlement {
     // Whether the prompt was ever observed (queued, running or echoed). Only
     // a never-observed first prompt of a created session gets the grace.
     let mut seen = false;
@@ -582,18 +599,13 @@ async fn watch_prompt(
         serde_json::from_str(&watch.record.reminders).unwrap_or_default();
     let mut reminders = Reminders::from_saved(&saved);
     let mut offline = advisories::Offline::default();
+    let mut goal = pending::GoalWatch::new(state, &watch.record);
     while inline::poll(deadline, inline).await {
         if state.hub.status(&watch.record.sender).is_none() {
-            return Terminal::Discard;
+            return Terminal::Discard.into();
         }
         let now = Instant::now();
-        let resolved = match resolve_prompt_progress(
-            state,
-            &watch.record.target,
-            &watch.record.prompt,
-        )
-        .await
-        {
+        let resolved = match goal.resolve(state, &watch.record).await {
             Ok(resolved) => resolved,
             Err(error) => {
                 tracing::warn!(target = %watch.record.target, prompt = %watch.record.prompt, %error,
@@ -640,7 +652,7 @@ async fn watch_prompt(
             }
             Err(now_ran) => ran = now_ran,
         }
-        let mut observed = observe_executor(state, &watch.record.target);
+        let mut observed = observe_executor(state, &watch.record.target, goal.pending());
         if machine_offline || progress != PromptProgress::Running {
             observed.idle = None;
         }
@@ -648,6 +660,7 @@ async fn watch_prompt(
         reminders.withdraw_resolved(&state.hub, &watch.record.sender, &observed);
         let last_reminder = match reminders.next(&observed, now) {
             Some((kind @ (Reminder::Approval | Reminder::Question), ids)) => {
+                state.peer_watches.flush_for_sender(&watch.record.sender);
                 let mut notified = false;
                 if watch.record.owner.is_some() {
                     for id in ids {
@@ -672,9 +685,9 @@ async fn watch_prompt(
                     }
                     continue;
                 }
-                match send_advisory(state, watch, &mut reminders, &mut saved, kind, ids).await {
+                match send_idle_advisory(state, watch, &mut reminders, &mut saved, ids).await {
                     Ok(reminder) => reminder,
-                    Err(()) => return Terminal::Discard,
+                    Err(()) => return Terminal::Discard.into(),
                 }
             }
             None => None,
@@ -692,7 +705,7 @@ async fn watch_prompt(
         );
     }
     reminders.withdraw_all(&state.hub, &watch.record.sender);
-    Terminal::Discard
+    Terminal::Discard.into()
 }
 
 async fn finish_watch(
@@ -702,7 +715,7 @@ async fn finish_watch(
     outcome: &Outcome,
     summary: Option<&TurnSummary>,
     inline: &mut Option<inline::Window>,
-) -> Terminal {
+) -> Settlement {
     let (terminal, result) = loop {
         match completion(state, watch, outcome, summary).await {
             Ok(completed) => break completed,
@@ -712,16 +725,17 @@ async fn finish_watch(
                 // if the Controller stops before its write succeeds.
                 tracing::warn!(%error, "executor outcome settlement will retry");
                 if *state.shutdown.borrow() {
-                    return Terminal::Discard;
+                    return Terminal::Discard.into();
                 }
                 tokio::time::sleep(POLL).await;
             }
         }
     };
-    registration.hide();
+    let deferrable = wave::is_wave_deferrable(outcome, &terminal, summary);
     match (inline.take(), result) {
         (Some(window), Some(result)) => {
-            window
+            let mut offered = false;
+            let terminal = window
                 .finish(
                     inline::Delivery {
                         hub: &state.hub,
@@ -732,14 +746,30 @@ async fn finish_watch(
                     watch,
                     terminal,
                     result,
+                    || {
+                        // Do not hold the executor's open slot while the
+                        // planner consumes an offered inline result.
+                        registration.hide();
+                        offered = true;
+                    },
                 )
-                .await
+                .await;
+            // A result which may have been delivered inline has its own
+            // immediate fallback. A window that never offered a result
+            // participates in the asynchronous barrier normally.
+            Settlement {
+                terminal,
+                deferrable: deferrable && !offered,
+            }
         }
-        _ => terminal,
+        _ => Settlement {
+            terminal,
+            deferrable,
+        },
     }
 }
 
-fn observe_executor(state: &AppState, target: &str) -> Observed {
+fn observe_executor(state: &AppState, target: &str, pending_goal: bool) -> Observed {
     state
         .hub
         .session_info(target)
@@ -767,6 +797,16 @@ fn observe_executor(state: &AppState, target: &str) -> Observed {
                 .session_last_activity(target)
                 .map_or(Duration::ZERO, |at| at.elapsed());
             let mut observed = Observed::of(&info.meta, approvals, questions, idle);
+            // A live native goal also owns the idle gap between its turns.
+            if pending_goal
+                && info.meta.status == Status::Running
+                && !info.meta.paused
+                && info.meta.resource_wait.is_none()
+                && observed.approvals.is_empty()
+                && observed.questions.is_empty()
+            {
+                observed.idle = Some(idle);
+            }
             if delegated {
                 if let Some(approval) = call_approval_input(state, &info.meta) {
                     // The call's own occurrence already notifies the owner.
@@ -861,6 +901,46 @@ async fn send_advisory(
         .submit_peer_notice(&watch.record.sender, &key, text);
     reminders.track(kind, ids, Some(cmid));
     Ok(admitted.then_some(kind))
+}
+
+async fn send_idle_advisory(
+    state: &AppState,
+    watch: &Watch,
+    reminders: &mut Reminders,
+    saved: &mut Vec<SavedReminder>,
+    ids: Vec<String>,
+) -> Result<Option<Reminder>, ()> {
+    let sender = &watch.record.sender;
+    let status = state.hub.status(sender);
+    let cold_parent = status == Some(Status::Exited)
+        || (status != Some(Status::Busy)
+            && state
+                .hub
+                .session_idle_for(sender)
+                .is_some_and(|idle| idle >= IDLE_PARENT_ALERT_AFTER));
+    if !cold_parent {
+        return send_advisory(state, watch, reminders, saved, Reminder::Idle, ids).await;
+    }
+    if !advisories::idle(state, &watch.record).await {
+        // A transient Store failure must not spend the only idle alert.
+        if watch.record.owner.is_some()
+            && state.store.is_some()
+            && deliverable_title(&state.hub, &watch.record).is_some()
+        {
+            reminders.idle_sent = false;
+            reminders.sent = reminders.sent.saturating_sub(1);
+        }
+        return Ok(None);
+    }
+    // Keep the spent reminder across restart too. Its id never enters the
+    // parent's queue; recovering/withdrawing it is therefore a no-op.
+    let key = format!(
+        "{}:{}:r{}",
+        watch.record.target, watch.record.prompt, reminders.sent
+    );
+    saved.push(SavedReminder::new(&key, Reminder::Idle, ids));
+    recovery::save_reminders(state, &watch.record, saved).await;
+    Ok(Some(Reminder::Idle))
 }
 
 async fn poll_before(deadline: DeadlineClock) -> bool {
@@ -1343,8 +1423,9 @@ async fn progress(
     Query(query): Query<ProgressQuery>,
 ) -> Response {
     let deadline = Instant::now() + Duration::from_millis(query.wait_ms.min(MAX_LONG_POLL_MS));
+    let mut goal = pending::GoalWatch::for_prompt(&state, &session_id, &prompt);
     let resolved = loop {
-        let resolved = match resolve_prompt_progress(&state, &session_id, &prompt).await {
+        let resolved = match goal.resolve_prompt(&state, &session_id, &prompt).await {
             Ok(resolved) => resolved,
             Err(error) => {
                 tracing::warn!(session = %session_id, %error, "prompt progress evidence unavailable");

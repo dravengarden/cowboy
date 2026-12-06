@@ -36,6 +36,8 @@ mod cleanups;
 mod core_overflow;
 mod crashed_drain;
 pub mod deletions;
+mod host_ipv4_only;
+pub use host_ipv4_only::{DEFAULT_HOST_IPV4_ONLY_SYSTEMCTL, HostIpv4OnlyEgressConfig};
 mod incarnations;
 pub mod liveness;
 mod liveness_counters;
@@ -278,6 +280,9 @@ async fn enforce_direct_worker_exit(
     wait_for_direct_worker_exit(&workers, &session_id, pid, kill_timeout).await
 }
 
+pub type WorkspaceSnapshotFn =
+    Arc<dyn Fn() -> Vec<crate::machine_protocol::MachineWorkspace> + Send + Sync>;
+
 #[derive(Clone)]
 pub struct MachineBrokerArgs {
     /// Stable endpoint advertised to workers and the controller.
@@ -294,6 +299,8 @@ pub struct MachineBrokerArgs {
     /// Roots containing Machine-owned session worktrees. Permanent session
     /// deletion may reclaim marked Cargo targets below these exact boundaries.
     pub worktree_root: crate::session_workspace::WorktreeRoots,
+    /// Live registry, required for in-place colocated launch admission.
+    pub configured_workspaces: Option<WorkspaceSnapshotFn>,
     pub worker_ready_timeout: Duration,
     /// Machine state directory whose `calls/sessions` holds managed-call
     /// contexts and `extensions/sessions` session-extension descriptors.
@@ -301,6 +308,11 @@ pub struct MachineBrokerArgs {
     pub call_context_root: Option<PathBuf>,
     /// Gives sessions memory on a Machine without a local backend.
     pub memory_relay: Option<Arc<crate::memory_relay::MemoryRelay>>,
+    /// Explicit host-operator opt-in declaring that PID 1 enforces
+    /// `IPAddressDeny=::/0` (with only loopback/ULA IPv6 exceptions) on
+    /// `user-<uid>.slice`. Validated live before omitting `RestrictAddressFamilies=`
+    /// on colocated `direct-native` workers; defaults to `None` (always unit seccomp).
+    pub host_ipv4_only_egress: Option<HostIpv4OnlyEgressConfig>,
 }
 
 #[derive(Clone)]
@@ -434,6 +446,7 @@ struct Broker {
     /// `WorkerState::Exited` before closing its socket (e.g. clean recycle).
     terminal_exits: Mutex<HashMap<String, String>>,
     launching: Mutex<HashSet<String>>,
+    preconnect_rolls: Mutex<HashSet<String>>,
     awaiting_reconnect: Mutex<HashSet<String>>,
     cancelled_sessions: Mutex<HashSet<String>>,
     /// Tombstoned by a reset whose old worker stop is unconfirmed, with whether
@@ -535,6 +548,7 @@ impl Broker {
             startup_failures: Mutex::new(HashMap::new()),
             terminal_exits: Mutex::new(HashMap::new()),
             launching: Mutex::new(HashSet::new()),
+            preconnect_rolls: Mutex::new(HashSet::new()),
             awaiting_reconnect: Mutex::new(HashSet::new()),
             cancelled_sessions: Mutex::new(HashSet::new()),
             reset_fenced_sessions: Mutex::new(HashMap::new()),
@@ -1303,16 +1317,6 @@ impl Broker {
                 commands.insert(generation.clone(), PathBuf::from(executable));
             }
         }
-        let pinned = self
-            .fallback_pins
-            .lock()
-            .get(&session_id)
-            .is_some_and(|pinned| pinned == &generation);
-        if !desired.is_empty() && generation != desired && !pinned {
-            self.previous_generation
-                .lock()
-                .get_or_insert_with(|| generation.clone());
-        }
         let mut workers = self.workers.lock();
         if let Some(account) = &named_account {
             self.args
@@ -1330,7 +1334,7 @@ impl Broker {
                 existing.epoch
             );
         }
-        let drain_requested = !desired.is_empty() && generation != desired && !pinned;
+        let drain_requested = self.registration_drain_requested(&session_id, &generation);
         let replaced = workers.insert(
             session_id.clone(),
             account_unit::new_registered_peer(
@@ -2211,7 +2215,7 @@ impl Broker {
             && lease.replacement().unwrap_or(false)
             && let Err(error) = lease.stop_predecessor(&self.args.provider_store).await
         {
-            self.launching.lock().remove(&session.session_id);
+            self.finish_launch(&session.session_id, false);
             self.reject_admission_ensure(&session, ensure_seq, error);
             return;
         }
@@ -2231,7 +2235,7 @@ impl Broker {
                 broker.spawn_with_fallback(session.clone(), None),
             )
             .await;
-            broker.launching.lock().remove(&session.session_id);
+            broker.finish_launch(&session.session_id, result.is_ok());
             if let Err(error) = result {
                 let cancelled = broker.cancelled_sessions.lock();
                 if cancelled.contains(&session.session_id) {
@@ -3119,7 +3123,7 @@ impl Broker {
                 },
             )
             .await;
-            broker.launching.lock().remove(&session_id);
+            broker.finish_launch(&session_id, result.is_ok());
             match result {
                 Ok(()) => {
                     tracing::info!(session = %session_id, %old_generation, "worker generation cutover launched")
@@ -3245,8 +3249,14 @@ impl Broker {
                     "--property=Slice=cowboy-agents.slice",
                     &format!("--unit={unit}"),
                 ]);
-                if let Some(policy) = network {
-                    command.arg(worker_launch::network_property(policy));
+                if let Some(property) = worker_launch::resolve_worker_network_property(
+                    session,
+                    network,
+                    self.args.host_ipv4_only_egress.as_ref(),
+                )
+                .await
+                {
+                    command.arg(property);
                 }
                 // A unit starts from the user manager's environment, which a
                 // desktop login fills with its shell-initialization guards.
@@ -3646,6 +3656,24 @@ async fn run_broker(
         .await
         .context("joining account stop recovery read")??;
     let broker = Arc::new(Broker::new(args));
+    if let Some(host_ipv4_only) = broker.args.host_ipv4_only_egress.as_ref() {
+        match host_ipv4_only::verify_host_cgroup_ipv4_only(host_ipv4_only).await {
+            Ok(slice_unit) => {
+                tracing::info!(
+                    slice = %slice_unit,
+                    systemctl = %host_ipv4_only.systemctl_path.display(),
+                    "verified host cgroup IPv6 firewall for colocated direct-native ipv4_only_v1 workers"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    systemctl = %host_ipv4_only.systemctl_path.display(),
+                    "host cgroup IPv6 firewall check failed at startup; colocated ipv4_only_v1 workers will fall back to unit RestrictAddressFamilies="
+                );
+            }
+        }
+    }
     durable_state.attach(&broker);
     if let Some(store) = incarnations {
         *broker.incarnations.lock() = Some(store);
@@ -4626,9 +4654,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: root.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         // Replay while no worker exists must retain one original context.
         handle_core_command(&broker, command.clone()).await;
@@ -4861,9 +4891,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             "sess-heartbeat-reset".to_owned(),
@@ -4947,9 +4979,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: ready_timeout,
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             session_id.to_owned(),
@@ -5175,9 +5209,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let session = StartSession {
             session_id: "sess-fast-failure".to_owned(),
@@ -5232,9 +5268,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         broker
@@ -5335,9 +5373,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         broker.sessions.lock().insert(
             "sess-1".to_owned(),
@@ -5444,9 +5484,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             "sess-1".to_owned(),
@@ -5521,9 +5563,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let slots = broker.cutover_launches.available_permits();
         assert!((2..=8).contains(&slots));
@@ -5602,9 +5646,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let mut sockets = Vec::new();
         for (connection_id, session_id) in [(1, "sess-silent"), (2, "sess-lagging")] {
@@ -5704,9 +5750,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let (tx, rx) = mpsc::unbounded_channel();
         broker
@@ -5794,9 +5842,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let launch = StartSession {
             session_id: "sess-launch".to_owned(),
@@ -8272,9 +8322,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let (tx, mut rx) = mpsc::unbounded_channel();
         broker
@@ -8314,9 +8366,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         for (session_id, provider) in [("sess-codex", "codex"), ("sess-claude", "claude-code")] {
             broker.sessions.lock().insert(
@@ -8478,9 +8532,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         broker.sessions.lock().insert(
             "sess-ready".to_owned(),
@@ -8590,9 +8646,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         broker
             .healthy_generations
@@ -8623,9 +8681,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let launch = StartSession {
             session_id: "sess-1".to_owned(),
@@ -8692,9 +8752,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .ensure_session(StartSession {
@@ -8742,9 +8804,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
         broker
@@ -8843,9 +8907,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
         broker
@@ -8923,9 +8989,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (worker_tx, mut worker_rx) = mpsc::unbounded_channel();
         broker
@@ -8994,9 +9062,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .cancelled_sessions
@@ -9084,9 +9154,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: worktree_root.clone().into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             "sess-reset-race".to_owned(),
@@ -9180,9 +9252,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         broker
             .cancelled_sessions
@@ -9220,9 +9294,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .cancelled_sessions
@@ -9284,9 +9360,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let session: StartSession = serde_json::from_value(serde_json::json!({
             "session_id": "named", "provider": "claude-code", "cwd": "/work",
@@ -9343,9 +9421,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
         broker
@@ -9437,9 +9517,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (peer_tx, mut peer_rx) = mpsc::unbounded_channel();
         broker
@@ -9569,9 +9651,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let mut command = Command::new("sh");
         command.arg("-c").arg("sleep 60");
@@ -9655,9 +9739,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         });
         let mut old_command = Command::new("sh");
         old_command.arg("-c").arg("sleep 0.2");
@@ -9747,9 +9833,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: managed.clone().into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .deleted_session_owner_collected
@@ -9845,9 +9933,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: roots,
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .deleted_session_owner_collected
@@ -9939,9 +10029,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: worktree_root.clone().into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.sessions.lock().insert(
             "sess-connected-delete".to_owned(),
@@ -10024,9 +10116,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: root.join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .deleted_session_owner_collected
@@ -10401,9 +10495,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker
             .cancelled_sessions
@@ -10467,9 +10563,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         *broker.previous_generation.lock() = Some("gen-machine".to_owned());
         let named = StartSession {
@@ -10541,9 +10639,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         broker.unhealthy_generations.lock().insert(
             ("gen-2".to_owned(), "codex".to_owned()),
@@ -10580,9 +10680,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: test_provider_store(),
             worktree_root: PathBuf::from("/tmp/unused-worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(100),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         for _ in 0..100 {
             if socket.exists() {
@@ -10757,9 +10859,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store,
             worktree_root: root.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (controller_tx, _controller_rx) = mpsc::unbounded_channel();
         broker.install_controller(controller_tx);
@@ -11127,9 +11231,11 @@ mod tests {
             worker_environment: BTreeMap::new(),
             provider_store: Arc::clone(&store),
             worktree_root: root.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: Duration::from_millis(10),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (controller_tx, mut controller_rx) = mpsc::unbounded_channel();
         broker.install_controller(controller_tx);
@@ -11864,6 +11970,73 @@ mod tests {
         );
         let after_start = broker.snapshots().into_iter().next().expect("worker");
         assert_eq!(after_start.pending_prompt_count, 1);
+    }
+
+    #[tokio::test]
+    async fn rollout_cutover_waits_for_launch_readiness() {
+        let (broker, launch, mut rx) = reconnecting_worker_fixture();
+        let id = &launch.session_id;
+        *broker.desired_generation.lock() = launch.generation.clone();
+        broker.launching.lock().insert(id.clone());
+        let mut snapshot = broker.snapshots().pop().unwrap();
+        snapshot.state = WorkerState::Starting;
+        snapshot.current_turn_id = None;
+        snapshot.pending_prompt_count = 0;
+        assert!(broker.update_snapshot(snapshot, 1));
+
+        broker.roll_provider(&launch.provider, None, false);
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Frame::WorkerCommand {
+                command: WorkerCommand::Drain,
+                ..
+            }
+        ));
+        for state in [WorkerState::Running, WorkerState::Draining] {
+            let mut snapshot = broker.snapshots().pop().unwrap();
+            snapshot.state = state;
+            assert!(broker.update_snapshot(snapshot, 1));
+            broker.maybe_cutover(id);
+            assert!(!broker.replacing.lock().contains_key(id));
+            assert!(rx.try_recv().is_err());
+        }
+
+        let (_exit_tx, exit_rx) = oneshot::channel();
+        broker.wait_worker_ready(&launch, exit_rx).await.unwrap();
+        broker.finish_launch(id, true);
+        assert!(broker.replacing.lock().contains_key(id));
+        assert!(matches!(
+            rx.try_recv().unwrap(),
+            Frame::WorkerCommand {
+                command: WorkerCommand::Stop { .. },
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn rollout_cutover_preserves_preconnect_provider_roll() {
+        let (broker, launch, _) = reconnecting_worker_fixture();
+        let id = &launch.session_id;
+        broker.workers.lock().remove(id);
+        *broker.desired_generation.lock() = launch.generation.clone();
+        broker.launching.lock().insert(id.clone());
+        broker.roll_provider(&launch.provider, None, false);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        broker
+            .register_worker(WorkerRegistration {
+                session_id: id.clone(),
+                epoch: "replacement".into(),
+                generation: launch.generation.clone(),
+                executable: None,
+                fallback_for: None,
+                connection_id: 2,
+                tx,
+            })
+            .unwrap();
+        assert!(broker.snapshots().pop().unwrap().drain_requested);
+        broker.finish_launch(id, false);
+        assert!(!broker.preconnect_rolls.lock().contains(id));
     }
 
     #[test]

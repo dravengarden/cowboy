@@ -144,7 +144,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     "& [data-desktop-region='prompt.queued'][data-desktop-focused='true'], & [data-desktop-region='prompt.draft'][data-desktop-focused='true']": {
       bgcolor: desktopAuxRegionFocusBg,
     },
-    "& [data-desktop-region='prompt.calls'][data-desktop-focused='true'] > [data-desktop-calls-surface], & [data-desktop-region='prompt.plan'][data-desktop-focused='true'] > [data-desktop-plan-surface]": {
+    "& [data-desktop-region='prompt.plan'][data-desktop-focused='true'] > [data-desktop-plan-surface]": {
       bgcolor: desktopAuxRegionFocusBg,
     },
     // The full-height Composer delegates its perimeter focus cue to the shared

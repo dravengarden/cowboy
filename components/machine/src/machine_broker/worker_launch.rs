@@ -11,6 +11,19 @@ use std::os::unix::fs::DirBuilderExt as _;
 pub(super) type WorkerExit = oneshot::Receiver<Result<std::process::ExitStatus>>;
 
 impl Broker {
+    /// Release launch ownership only after readiness has been observed. A drain
+    /// status received during startup could not admit its own cutover.
+    pub(super) fn finish_launch(&self, session_id: &str, ready: bool) {
+        {
+            let mut launching = self.launching.lock();
+            self.preconnect_rolls.lock().remove(session_id);
+            launching.remove(session_id);
+        }
+        if ready {
+            self.maybe_cutover(session_id);
+        }
+    }
+
     /// A credential roll is session-local, not a reason to quarantine or fall
     /// back to another worker generation. Re-resolve all launch inputs after a
     /// confirmed refusal, but bound retries if credentials keep changing.
@@ -413,9 +426,15 @@ impl Broker {
                     == Some(&binding.pending.machine_id),
                 "colocated binding names another Machine"
             );
+            let configured = self
+                .args
+                .configured_workspaces
+                .as_ref()
+                .map(|snapshot| snapshot());
             crate::session_workspace::colocated::verify_colocated_launch(
                 &binding,
                 &self.args.worktree_root,
+                configured.as_deref(),
             )
             .await?;
         }
@@ -554,7 +573,6 @@ pub(super) fn colocated_launch(
                     .is_some_and(|generation| generation > 0)
                 && !session.system
                 && session.native_fork.is_none()
-                && session.mcp_plan.is_none()
                 && session.subagent_policy.is_none()
                 && session.swarm_policy.is_none()
                 && session.workflow_agent_policy.is_none()
@@ -595,6 +613,13 @@ fn validate_colocated_launch(
             && crate::execution_environment::supports_direct_native(&package.manifest.runtime),
         "Provider generation has no signed direct-native launch profile"
     );
+    if let Some(plan) = &session.mcp_plan {
+        plan.validate()?;
+        ensure!(
+            session.extensions.is_some() && installed.mcp_bindings,
+            "MCP launch requires session extensions and a capable signed Provider"
+        );
+    }
     Ok(())
 }
 
@@ -613,18 +638,23 @@ pub(super) fn validate_launch_placement(
             "session Provider behavior does not match the installed generation"
         );
     }
-    super::mcp_launch::validate(session, provider.as_ref())?;
+    let colocated = session
+        .execution_binding
+        .as_ref()
+        .is_some_and(|binding| binding.is_colocated());
+    // The split validator requires a keeper-backed BindingV1. The direct-native
+    // validator below instead checks the finalized colocated declaration and
+    // its signed MCP capability, without an execution keeper.
+    if !colocated {
+        super::mcp_launch::validate(session, provider.as_ref())?;
+    }
     if let Some(installed) = &provider {
         ensure!(
             session.provider_version == installed.version,
             "session Provider version does not match the installed generation"
         );
     }
-    if session
-        .execution_binding
-        .as_ref()
-        .is_some_and(|binding| binding.is_colocated())
-    {
+    if colocated {
         return validate_colocated_launch(session, provider.as_ref());
     }
     let managed_child = session
@@ -733,14 +763,200 @@ pub(super) fn network_property(policy: cowboy_provider_sdk::RuntimeNetworkPolicy
     }
 }
 
+/// Resolve the `systemd-run` network-confinement property for `session`.
+///
+/// Always applies unit-level `RestrictAddressFamilies=` unless `policy` is
+/// `Ipv4OnlyV1`, the session has validated finalized colocated `direct-native`
+/// admission (`colocated_launch`), the host explicitly opted into
+/// `host_ipv4_only_egress`, and live verification of PID 1's `user-<euid>.slice`
+/// cgroup v2 eBPF IPv6 firewall succeeds. Any verification failure fails closed
+/// back to unit-level `RestrictAddressFamilies=`.
+pub(super) async fn resolve_worker_network_property(
+    session: &StartSession,
+    policy: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+    host_ipv4_only_egress: Option<&super::host_ipv4_only::HostIpv4OnlyEgressConfig>,
+) -> Option<&'static str> {
+    resolve_worker_network_property_with(
+        session,
+        policy,
+        host_ipv4_only_egress,
+        super::host_ipv4_only::verify_host_cgroup_ipv4_only,
+    )
+    .await
+}
+
+async fn resolve_worker_network_property_with<'a, F, Fut>(
+    session: &StartSession,
+    policy: Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+    host_ipv4_only_egress: Option<&'a super::host_ipv4_only::HostIpv4OnlyEgressConfig>,
+    verify: F,
+) -> Option<&'static str>
+where
+    F: FnOnce(&'a super::host_ipv4_only::HostIpv4OnlyEgressConfig) -> Fut,
+    Fut: std::future::Future<Output = Result<String>>,
+{
+    let policy = policy?;
+    match policy {
+        cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1 => {
+            let Some(host_config) = host_ipv4_only_egress else {
+                return Some(network_property(policy));
+            };
+            if colocated_launch(session).is_none() {
+                return Some(network_property(policy));
+            }
+            match verify(host_config).await {
+                Ok(slice_unit) => {
+                    tracing::info!(
+                        session = %session.session_id,
+                        provider = %session.provider,
+                        slice = %slice_unit,
+                        "satisfying ipv4_only_v1 via verified host cgroup IPv6 firewall (omitting RestrictAddressFamilies so setuid sudo works)"
+                    );
+                    None
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        session = %session.session_id,
+                        provider = %session.provider,
+                        %error,
+                        "host cgroup IPv6 firewall verification failed; failing closed to unit RestrictAddressFamilies="
+                    );
+                    Some(network_property(policy))
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod network_policy_tests {
+    use super::*;
+
+    fn colocated_antigravity_session() -> StartSession {
+        let pending: crate::execution_environment::ColocatedPendingV1 =
+            serde_json::from_value(serde_json::json!({
+                "schema": 1,
+                "phase": "colocated_pending_v1",
+                "preparation_id": "prepare-1",
+                "session_id": "sess-colocated-1",
+                "machine_id": "hawk",
+                "workspace_id": "repo",
+                "source_path": "/source/repo",
+                "account_id": "5f5f8e08-c104-4982-be58-717f0be79f01"
+            }))
+            .unwrap();
+        let binding = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "repo".into(),
+                    worktree_id: "sess-colocated-1".into(),
+                    source_path: "/source/repo".into(),
+                    cwd: "/worktrees/sess-colocated-1".into(),
+                },
+                "incarnation-1".into(),
+            )
+            .unwrap();
+        let mut session: StartSession = serde_json::from_value(serde_json::json!({
+            "session_id": "sess-colocated-1",
+            "provider": "antigravity",
+            "provider_account_id": "5f5f8e08-c104-4982-be58-717f0be79f01",
+            "provider_version": "0.2.77",
+            "provider_generation_digest": "sha256:abc",
+            "provider_auth_generation": 1,
+            "cwd": "/worktrees/sess-colocated-1",
+            "generation": "worker-gen-1"
+        }))
+        .unwrap();
+        session.execution_binding =
+            Some(crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(binding).unwrap(),
+            ));
+        session
+    }
+
     #[test]
     fn ipv4_only_policy_excludes_ipv6_sockets() {
         let property =
             super::network_property(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1);
         assert!(property.contains("AF_INET "));
         assert!(!property.contains("AF_INET6"));
+    }
+
+    #[tokio::test]
+    async fn resolve_network_property_enforces_colocated_admission_and_verifier_result() {
+        let policy = Some(cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1);
+        let expected = Some(network_property(
+            cowboy_provider_sdk::RuntimeNetworkPolicy::Ipv4OnlyV1,
+        ));
+        let host_cfg = super::super::host_ipv4_only::HostIpv4OnlyEgressConfig::new(
+            std::path::PathBuf::from("/nonexistent/systemctl"),
+        );
+
+        let colocated = colocated_antigravity_session();
+        assert!(
+            colocated_launch(&colocated).is_some(),
+            "test fixture must satisfy finalized colocated admission"
+        );
+
+        // 1. Without host opt-in -> always unit RestrictAddressFamilies=
+        assert_eq!(
+            resolve_worker_network_property_with(&colocated, policy, None, |_| async {
+                panic!("verifier must not run without host opt-in")
+            })
+            .await,
+            expected
+        );
+
+        // 2. With host opt-in + passing verifier -> omit RestrictAddressFamilies=
+        assert_eq!(
+            resolve_worker_network_property_with(&colocated, policy, Some(&host_cfg), |_| async {
+                Ok("user-1000.slice".to_owned())
+            })
+            .await,
+            None
+        );
+
+        // 3. With host opt-in + failing verifier -> fail closed to RestrictAddressFamilies=
+        assert_eq!(
+            resolve_worker_network_property_with(&colocated, policy, Some(&host_cfg), |_| async {
+                anyhow::bail!("simulated BPF check failure")
+            })
+            .await,
+            expected
+        );
+
+        // 4. Real verifier against nonexistent systemctl also fails closed
+        assert_eq!(
+            resolve_worker_network_property(&colocated, policy, Some(&host_cfg)).await,
+            expected
+        );
+
+        // 5. Unbound session -> verifier must not run; always unit RestrictAddressFamilies=
+        let mut unbound = colocated_antigravity_session();
+        unbound.execution_binding = None;
+        assert!(colocated_launch(&unbound).is_none());
+        assert_eq!(
+            resolve_worker_network_property_with(&unbound, policy, Some(&host_cfg), |_| async {
+                panic!("verifier must not run for unbound session")
+            })
+            .await,
+            expected
+        );
+
+        // 6. System session -> verifier must not run; always unit RestrictAddressFamilies=
+        let mut system_session = colocated_antigravity_session();
+        system_session.system = true;
+        assert!(colocated_launch(&system_session).is_none());
+        assert_eq!(
+            resolve_worker_network_property_with(
+                &system_session,
+                policy,
+                Some(&host_cfg),
+                |_| async { panic!("verifier must not run for system session") }
+            )
+            .await,
+            expected
+        );
     }
 }
 
@@ -840,7 +1056,7 @@ mod managed_resume_tests {
 
 #[cfg(test)]
 #[test]
-fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
+fn colocated_native_launch_accepts_only_finalized_matching_antigravity_declarations() {
     let pending: crate::execution_environment::ColocatedPendingV1 =
         serde_json::from_value(serde_json::json!({
             "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
@@ -852,7 +1068,9 @@ fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
         "session_id": "s", "provider": "antigravity", "provider_version": "1.0.0",
         "provider_generation_digest": "signed", "provider_auth_generation": 1,
         "provider_account_id": pending.account_id, "cwd": "/source/repo",
-        "generation": "worker", "execution_binding": pending
+        "generation": "worker", "execution_binding": pending,
+        "mcp_plan": {"schema":1,"command":"/local/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]},
+        "extensions": {"schema":1,"memory_tools":true,"memory_recall":false}
     }))
     .unwrap();
     assert!(invalid_execution_binding(&session));
@@ -874,6 +1092,52 @@ fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
     session.cwd = "/worktrees/s".into();
     assert!(!invalid_execution_binding(&session));
     assert!(validate_colocated_launch(&session, None).is_err());
+    for fault in ["account", "system", "fork", "subagent", "swarm", "workflow"] {
+        let mut changed = session.clone();
+        match fault {
+            "account" => changed.provider_account_id = Default::default(),
+            "system" => changed.system = true,
+            "fork" => {
+                changed.native_fork = Some(Box::new(crate::runtime_wire::NativeFork {
+                    agent_session_id: "native-parent".into(),
+                    message_id: None,
+                }))
+            }
+            "subagent" => {
+                changed.subagent_policy = Some(crate::runtime_wire::SubagentLaunchPolicy {
+                    parent_session_id: "parent".into(),
+                    enable_write_tools: true,
+                    enable_mcp_tools: true,
+                })
+            }
+            "swarm" => {
+                changed.swarm_policy = Some(Box::new(crate::runtime_wire::SwarmLaunchPolicy {
+                    swarm_id: "swarm".into(),
+                    coordinator_session_id: "parent".into(),
+                    member_id: "member".into(),
+                    member_name: "member".into(),
+                    depth: 1,
+                    enable_write_tools: true,
+                    enable_mcp_tools: true,
+                }))
+            }
+            "workflow" => {
+                changed.workflow_agent_policy =
+                    Some(Box::new(crate::runtime_wire::WorkflowAgentLaunchPolicy {
+                        workflow_id: "workflow".into(),
+                        agent_id: "agent".into(),
+                        parent_session_id: "parent".into(),
+                        role: None,
+                        type_name: "executor".into(),
+                        enable_write_tools: true,
+                        enable_mcp_tools: true,
+                        system_prompt: None,
+                    }))
+            }
+            _ => unreachable!(),
+        }
+        assert!(invalid_execution_binding(&changed), "{fault}");
+    }
     let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
         "../../../../plugins/antigravity/provider.json"
     ))
@@ -882,6 +1146,38 @@ fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
     assert!(crate::execution_environment::supports_direct_native(
         &manifest.runtime
     ));
+    let package = cowboy_provider_sdk::build_package(manifest.clone()).unwrap();
+    let root = tempfile::tempdir().unwrap();
+    let package_path = root.path().join("provider.json");
+    std::fs::write(&package_path, package.canonical_bytes().unwrap()).unwrap();
+    let behavior = package.manifest.runtime.behavior.clone();
+    session.provider_version = package.manifest.version.clone();
+    let installed = ProviderLaunchContext {
+        package_path,
+        command: "/local/bin/agy".into(),
+        version: session.provider_version.clone(),
+        behavior: behavior.clone(),
+        environment: Default::default(),
+        remove_environment: Default::default(),
+        remove_environment_prefixes: Default::default(),
+        home: Some(root.path().into()),
+        execution_jsonrpc: false, // direct native requires no keeper
+        mcp_bindings: true,
+        network: None,
+        managed_continue_profiles: Default::default(),
+        portable_auth_evidence: None,
+        native_donor_auth_evidence: None,
+    };
+    assert!(validate_launch_placement(&session, &Some(installed.clone()), &behavior).is_ok());
+    let mut incapable = installed.clone();
+    incapable.mcp_bindings = false;
+    assert!(validate_launch_placement(&session, &Some(incapable), &behavior).is_err());
+    let mut changed = session.clone();
+    changed.extensions = None;
+    assert!(validate_launch_placement(&changed, &Some(installed.clone()), &behavior).is_err());
+    changed = session.clone();
+    changed.mcp_plan.as_mut().unwrap().command = "relative/cowboy".into();
+    assert!(validate_launch_placement(&changed, &Some(installed), &behavior).is_err());
     manifest
         .runtime
         .environment
@@ -891,4 +1187,190 @@ fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
     ));
     session.provider = "claude-code".into();
     assert!(invalid_execution_binding(&session));
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn colocated_in_place_broker_launch_rechecks_registry_and_permanent_deletion_keeps_source() {
+    use crate::execution_environment::{
+        ColocatedPendingV1, ColocatedWorkspaceMode, ExecutionBinding,
+    };
+    use crate::machine_protocol::{MachineWorkspace, colocated::Outcome};
+    use crate::session_workspace::{WorktreeRoots, colocated::prepare_colocated_with_in_place};
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().canonicalize().unwrap().join("project");
+    std::fs::create_dir_all(source.join("target")).unwrap();
+    // Even marked Cargo caches in the shared source are not owned by a
+    // colocated Session's deletion cleanup.
+    std::fs::write(source.join("target/.rustc_info.json"), b"{}").unwrap();
+    std::fs::write(
+        source.join("target/CACHEDIR.TAG"),
+        b"Signature: 8a477f597d28d172789f06886806bc55\n",
+    )
+    .unwrap();
+    std::fs::write(source.join("shared.txt"), b"keep").unwrap();
+    let roots = WorktreeRoots::single(root.path().join("worktrees"));
+    let workspace = MachineWorkspace {
+        id: "project".into(),
+        display_name: "Project".into(),
+        canonical_path: source.to_str().unwrap().into(),
+    };
+    let pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep",
+        "session_id": "in-place", "machine_id": "hawk", "workspace_id": "project",
+        "source_path": source, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+    }))
+    .unwrap();
+    let Outcome::Prepared {
+        workspace: location,
+        worktree_incarnation,
+        mode: ColocatedWorkspaceMode::InPlaceNonGit,
+    } = prepare_colocated_with_in_place(&pending, &roots, std::slice::from_ref(&workspace), true)
+        .await
+    else {
+        panic!("expected attested in-place workspace");
+    };
+    let binding = pending
+        .finalize_with_mode(
+            location,
+            worktree_incarnation,
+            ColocatedWorkspaceMode::InPlaceNonGit,
+        )
+        .unwrap();
+    let provider_source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+        include_str!("../../../../plugins/antigravity/provider.json"),
+    )
+    .unwrap();
+    let package = cowboy_provider_sdk::build_package(provider_source.compile().unwrap()).unwrap();
+    let package_path = root.path().join("provider.json");
+    std::fs::write(&package_path, package.canonical_bytes().unwrap()).unwrap();
+    let behavior = package.manifest.runtime.behavior.clone();
+    let session: StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": pending.session_id, "provider": "antigravity", "provider_version": package.manifest.version,
+        "provider_generation_digest": "signed", "provider_auth_generation": 1,
+        "provider_account_id": pending.account_id, "cwd": pending.source_path,
+        "generation": "worker", "execution_binding": binding
+    })).unwrap();
+    let installed = Some(ProviderLaunchContext {
+        package_path,
+        command: "/local/bin/agy".into(),
+        version: session.provider_version.clone(),
+        behavior,
+        environment: Default::default(),
+        remove_environment: Default::default(),
+        remove_environment_prefixes: Default::default(),
+        home: Some(root.path().into()),
+        execution_jsonrpc: false,
+        mcp_bindings: true,
+        network: None,
+        managed_continue_profiles: Default::default(),
+        portable_auth_evidence: None,
+        native_donor_auth_evidence: None,
+    });
+    let registry = Arc::new(Mutex::new(vec![workspace.clone()]));
+    let broker = Arc::new(Broker::new(MachineBrokerArgs {
+        socket: root.path().join("broker.sock"),
+        worker_command: PathBuf::from("/bin/false"),
+        desired_generation: "worker".into(),
+        spawn_mode: SpawnMode::Direct,
+        worker_environment: BTreeMap::from([("COWBOY_LOGS_MACHINE_ID".into(), "hawk".into())]),
+        provider_store: Arc::new(
+            crate::machine_plugins::MachinePluginStore::new(
+                &root.path().join("plugins"),
+                crate::machine_protocol::Platform::Linux,
+                "x86_64".into(),
+            )
+            .unwrap(),
+        ),
+        worktree_root: roots.clone(),
+        configured_workspaces: Some(Arc::new({
+            let registry = registry.clone();
+            move || registry.lock().clone()
+        })),
+        worker_ready_timeout: Duration::from_secs(2),
+        call_context_root: None,
+        memory_relay: None,
+        host_ipv4_only_egress: None,
+    }));
+    let unavailable = Broker::new(MachineBrokerArgs {
+        configured_workspaces: None,
+        ..broker.args.clone()
+    });
+    assert!(
+        unavailable
+            .prepare_launch_environment(&session, &installed)
+            .await
+            .is_err()
+    );
+    assert!(uses_native_workspace(&session));
+    let environment = broker
+        .prepare_launch_environment(&session, &installed)
+        .await
+        .unwrap();
+    assert!(
+        !environment
+            .iter()
+            .any(|(key, _)| *key == crate::execution_relay::EXECUTION_LEDGER_ENV)
+    );
+
+    registry.lock().clear();
+    assert!(
+        broker
+            .prepare_launch_environment(&session, &installed)
+            .await
+            .is_err()
+    );
+    registry.lock().push(workspace);
+    assert!(
+        broker
+            .prepare_launch_environment(&session, &installed)
+            .await
+            .is_ok()
+    );
+    let mut wrong = session.clone();
+    wrong.cwd = "/worktrees/in-place".into();
+    assert!(
+        broker
+            .prepare_launch_environment(&wrong, &installed)
+            .await
+            .is_err()
+    );
+    let mut malformed = serde_json::to_value(binding).unwrap();
+    malformed["mode"] = serde_json::json!("worktree");
+    wrong = session.clone();
+    wrong.execution_binding = Some(ExecutionBinding::from_record(malformed));
+    assert!(
+        broker
+            .prepare_launch_environment(&wrong, &installed)
+            .await
+            .is_err()
+    );
+
+    let marker = roots.primary().join(".colocated-in-place/in-place.json");
+    assert!(marker.is_file());
+    broker
+        .sessions
+        .lock()
+        .insert(session.session_id.clone(), session.clone());
+    broker
+        .handle_owner_stop(session.session_id.clone(), "delete".into())
+        .await;
+    assert!(
+        broker
+            .permanently_deleted_sessions
+            .lock()
+            .contains(&session.session_id)
+    );
+    assert!(!marker.exists());
+    assert!(broker.deleted_session_workspaces.lock().is_empty());
+    assert_eq!(std::fs::read(source.join("shared.txt")).unwrap(), b"keep");
+    assert!(source.join("target/.rustc_info.json").is_file());
+    assert!(source.join("target/CACHEDIR.TAG").is_file());
+    assert!(
+        broker
+            .prepare_launch_environment(&session, &installed)
+            .await
+            .is_err()
+    );
 }

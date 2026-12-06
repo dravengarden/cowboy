@@ -42,6 +42,7 @@ if (
   suite !== "draft-documents" &&
   suite !== "editor-plugin-sandbox" &&
   suite !== "managed-calls" &&
+  suite !== "background-tasks" &&
   suite !== "session-maintenance" &&
   suite !== "dormant-session" &&
   suite !== "outgoing-delivery" &&
@@ -55,75 +56,78 @@ if (
   throw new Error("unknown suite");
 }
 const legacyEntry =
-  suite === "session-context"
-    ? "runSessionContextBrowserConformance"
-    : suite === "subscriptions"
-      ? "runSubscriptionsBrowserConformance"
-      : suite === "review-context"
-        ? "runReviewContextBrowserConformance"
-        : suite === "review-compare"
-          ? "runReviewCompareBrowserConformance"
-          : suite === "info-metrics"
-            ? "runInfoMetricsBrowserConformance"
-            : suite === "outgoing-delivery"
-              ? "runOutgoingDeliveryBrowserConformance"
-              : suite === "dormant-session"
-                ? "runDormantSessionBrowserConformance"
-                : suite === "about-layout"
-                  ? "runAboutLayoutBrowserConformance"
-                  : suite === "session-maintenance"
-                    ? "runSessionMaintenanceBrowserConformance"
-                    : suite === "managed-calls"
-                      ? "runManagedCallsBrowserConformance"
-                      : suite === "editor-plugin-sandbox"
-                        ? "runEditorPluginSandboxBrowserConformance"
-                        : suite === "draft-documents"
-                          ? "runDraftDocumentsBrowserConformance"
-                          : suite === "session-fold"
-                            ? "runSessionFoldBrowserConformance"
-                            : suite === "session-move"
-                              ? "runSessionMoveBrowserConformance"
-                              : suite === "desktop-composer"
-                                ? "runDesktopComposerBrowserConformance"
-                                : suite === "sign-in"
-                                  ? "runSignInBrowserConformance"
-                                  : suite === "idb"
-                                    ? "runIdbBrowserConformance"
-                                    : suite === "project-placement"
-                                      ? "runProjectPlacementBrowserConformance"
-                                      : suite === "workspace-picker"
-                                        ? "runWorkspacePickerBrowserConformance"
-                                        : suite === "sheet-keyboard"
-                                          ? "runCoverKeyboardBrowserConformance"
-                                          : suite === "workspace-extensions"
-                                            ? "runWorkspaceExtensionsBrowserConformance"
-                                            : suite === "idb-outbox"
-                                              ? "runIdbOutboxBrowserConformance"
-                                              : suite === "provider-ui"
-                                                ? "runProviderUiBrowserConformance"
-                                                : suite === "plugin-lifecycle"
-                                                  ? "runPluginLifecycleBrowserConformance"
-                                                  : suite === "settings-recovery"
-                                                    ? "runSettingsRecoveryBrowserConformance"
-                                                    : suite === "code-buffers"
-                                                      ? "runCodeBufferBrowserConformance"
-                                                      : suite === "code-buffer-context"
-                                                        ? "runCodeBufferContextBrowserConformance"
-                                                        : suite === "code-buffer-cleanup"
-                                                          ? "runCodeBufferCleanupBrowserConformance"
-                                                          : suite === "code-buffer-sync"
-                                                            ? "runCodeBufferSynchronizationBrowserConformance"
-                                                            : suite === "review-code"
-                                                              ? "runReviewCodeBrowserConformance"
-                                                              : suite === "review-document-refresh"
-                                                                ? "runReviewDocumentRefreshBrowserConformance"
-                                                                : suite === "review-diff"
-                                                                  ? "runReviewDiffBrowserConformance"
-                                                                  : suite === "review-destination"
-                                                                    ? "runReviewDestinationBrowserConformance"
-                                                                    : suite === "review-recovery"
-                                                                      ? "runReviewRecoveryBrowserConformance"
-                                                                      : "runProviderManagementBrowserConformance";
+  suite === "background-tasks"
+    ? "runBackgroundTasksBrowserConformance"
+    : suite === "session-context"
+      ? "runSessionContextBrowserConformance"
+      : suite === "subscriptions"
+        ? "runSubscriptionsBrowserConformance"
+        : suite === "review-context"
+          ? "runReviewContextBrowserConformance"
+          : suite === "review-compare"
+            ? "runReviewCompareBrowserConformance"
+            : suite === "info-metrics"
+              ? "runInfoMetricsBrowserConformance"
+              : suite === "outgoing-delivery"
+                ? "runOutgoingDeliveryBrowserConformance"
+                : suite === "dormant-session"
+                  ? "runDormantSessionBrowserConformance"
+                  : suite === "about-layout"
+                    ? "runAboutLayoutBrowserConformance"
+                    : suite === "session-maintenance"
+                      ? "runSessionMaintenanceBrowserConformance"
+                      : suite === "managed-calls"
+                        ? "runManagedCallsBrowserConformance"
+                        : suite === "editor-plugin-sandbox"
+                          ? "runEditorPluginSandboxBrowserConformance"
+                          : suite === "draft-documents"
+                            ? "runDraftDocumentsBrowserConformance"
+                            : suite === "session-fold"
+                              ? "runSessionFoldBrowserConformance"
+                              : suite === "session-move"
+                                ? "runSessionMoveBrowserConformance"
+                                : suite === "desktop-composer"
+                                  ? "runDesktopComposerBrowserConformance"
+                                  : suite === "sign-in"
+                                    ? "runSignInBrowserConformance"
+                                    : suite === "idb"
+                                      ? "runIdbBrowserConformance"
+                                      : suite === "project-placement"
+                                        ? "runProjectPlacementBrowserConformance"
+                                        : suite === "workspace-picker"
+                                          ? "runWorkspacePickerBrowserConformance"
+                                          : suite === "sheet-keyboard"
+                                            ? "runCoverKeyboardBrowserConformance"
+                                            : suite === "workspace-extensions"
+                                              ? "runWorkspaceExtensionsBrowserConformance"
+                                              : suite === "idb-outbox"
+                                                ? "runIdbOutboxBrowserConformance"
+                                                : suite === "provider-ui"
+                                                  ? "runProviderUiBrowserConformance"
+                                                  : suite === "plugin-lifecycle"
+                                                    ? "runPluginLifecycleBrowserConformance"
+                                                    : suite === "settings-recovery"
+                                                      ? "runSettingsRecoveryBrowserConformance"
+                                                      : suite === "code-buffers"
+                                                        ? "runCodeBufferBrowserConformance"
+                                                        : suite === "code-buffer-context"
+                                                          ? "runCodeBufferContextBrowserConformance"
+                                                          : suite === "code-buffer-cleanup"
+                                                            ? "runCodeBufferCleanupBrowserConformance"
+                                                            : suite === "code-buffer-sync"
+                                                              ? "runCodeBufferSynchronizationBrowserConformance"
+                                                              : suite === "review-code"
+                                                                ? "runReviewCodeBrowserConformance"
+                                                                : suite ===
+                                                                    "review-document-refresh"
+                                                                  ? "runReviewDocumentRefreshBrowserConformance"
+                                                                  : suite === "review-diff"
+                                                                    ? "runReviewDiffBrowserConformance"
+                                                                    : suite === "review-destination"
+                                                                      ? "runReviewDestinationBrowserConformance"
+                                                                      : suite === "review-recovery"
+                                                                        ? "runReviewRecoveryBrowserConformance"
+                                                                        : "runProviderManagementBrowserConformance";
 const entry = suite === "delegation" ? "runDelegationBrowserConformance" : legacyEntry;
 if (!browser?.startsWith("/nix/store/") || (!browser.endsWith("/bin/firefox") && !chromium)) {
   throw new Error("pass an absolute pinned /nix/store browser /bin/firefox or /bin/chromium path");
@@ -288,67 +292,69 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
     !("tests" in result) ||
     !Array.isArray(result.tests) ||
     result.tests.length !==
-      (suite === "review-diff"
-        ? 8
-        : suite === "session-context"
-          ? 146
-          : suite === "sign-in"
-            ? 5
-            : suite === "session-move" || suite === "editor-plugin-sandbox"
-              ? 4
-              : suite === "outgoing-delivery"
-                ? 9
-                : suite === "dormant-session"
-                  ? 32
-                  : suite === "session-fold"
-                    ? 8
-                    : suite === "managed-calls"
-                      ? 22
-                      : suite === "info-metrics"
-                        ? 38
-                        : suite === "subscriptions"
-                          ? 155
-                          : suite === "about-layout"
-                            ? 15
-                            : suite === "session-maintenance"
-                              ? 8
-                              : suite === "project-placement"
-                                ? 15
-                                : suite === "workspace-picker"
-                                  ? 11
-                                  : suite === "sheet-keyboard"
-                                    ? 4
-                                    : suite === "workspace-extensions"
-                                      ? 25
-                                      : suite === "review-destination"
-                                        ? 10
-                                        : suite === "settings-recovery"
-                                          ? 9
-                                          : suite === "draft-documents"
-                                            ? 12
-                                            : suite === "desktop-composer"
-                                              ? 19
-                                              : suite === "code-buffer-cleanup"
-                                                ? 7
-                                                : suite === "code-buffers"
-                                                  ? 24
-                                                  : suite === "code-buffer-sync"
-                                                    ? 9
-                                                    : suite === "idb"
-                                                      ? 8
-                                                      : suite === "idb-outbox"
-                                                        ? 16
-                                                        : suite === "review-document-refresh"
-                                                          ? 5
-                                                          : suite === "review-context"
-                                                            ? 8
-                                                            : suite === "review-compare"
-                                                              ? 4
-                                                              : suite === "review-recovery"
-                                                                ? 17
-                                                                : suite === "delegation"
+      (suite === "background-tasks"
+        ? 14
+        : suite === "review-diff"
+          ? 8
+          : suite === "session-context"
+            ? 146
+            : suite === "sign-in"
+              ? 5
+              : suite === "session-move" || suite === "editor-plugin-sandbox"
+                ? 4
+                : suite === "outgoing-delivery"
+                  ? 9
+                  : suite === "dormant-session"
+                    ? 32
+                    : suite === "session-fold"
+                      ? 8
+                      : suite === "managed-calls"
+                        ? 16
+                        : suite === "info-metrics"
+                          ? 38
+                          : suite === "subscriptions"
+                            ? 155
+                            : suite === "about-layout"
+                              ? 15
+                              : suite === "session-maintenance"
+                                ? 8
+                                : suite === "project-placement"
+                                  ? 15
+                                  : suite === "workspace-picker"
+                                    ? 11
+                                    : suite === "sheet-keyboard"
+                                      ? 4
+                                      : suite === "workspace-extensions"
+                                        ? 25
+                                        : suite === "review-destination"
+                                          ? 10
+                                          : suite === "settings-recovery"
+                                            ? 9
+                                            : suite === "draft-documents"
+                                              ? 12
+                                              : suite === "desktop-composer"
+                                                ? 19
+                                                : suite === "code-buffer-cleanup"
+                                                  ? 7
+                                                  : suite === "code-buffers"
+                                                    ? 24
+                                                    : suite === "code-buffer-sync"
+                                                      ? 9
+                                                      : suite === "idb"
+                                                        ? 8
+                                                        : suite === "idb-outbox"
+                                                          ? 16
+                                                          : suite === "review-document-refresh"
+                                                            ? 5
+                                                            : suite === "review-context"
+                                                              ? 8
+                                                              : suite === "review-compare"
+                                                                ? 4
+                                                                : suite === "review-recovery"
                                                                   ? 17
-                                                                  : 6) ||
+                                                                  : suite === "delegation"
+                                                                    ? 17
+                                                                    : 6) ||
     !result.tests.every((test) => typeof test === "string")
   ) {
     throw new Error(`browser conformance failed: ${JSON.stringify(result)}`);

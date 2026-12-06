@@ -1,8 +1,9 @@
 // Agy's stdio MCP transport for the session's Machine-local memory relay.
 // No credential in argv, or in the agy environment; the bridge reopens the
 // private session-extension descriptor just as the native memory client does.
+import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { sessionExtensions } from "@cowboy/memory-client";
 
 const MAX_BODY = 1024 * 1024;
@@ -175,6 +176,15 @@ export async function runMemoryMcp({
   return 0;
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+function isEntrypoint() {
+  if (!process.argv[1]) return false;
+  try {
+    return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return import.meta.url === pathToFileURL(process.argv[1]).href;
+  }
+}
+
+if (isEntrypoint()) {
   process.exitCode = await runMemoryMcp();
 }

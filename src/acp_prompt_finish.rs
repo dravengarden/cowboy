@@ -41,6 +41,7 @@ pub(super) fn settle_v2_response(
             }
             return settle_prompt_response(ctx, Err(error));
         }
+        _ if ctx.cancelled_during_retry => StopReason::Cancelled,
         _ => {
             let observed = PromptResponse::new(StopReason::EndTurn).meta(meta);
             finish_prompt_state(

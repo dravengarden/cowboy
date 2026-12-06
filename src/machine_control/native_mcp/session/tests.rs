@@ -166,17 +166,216 @@ async fn keeper_identity_precedes_descriptor_and_owner_retains_receipt() {
         },
     );
     let owner = task.await.unwrap().unwrap();
-    assert_eq!(owner.binding(), &expected);
+    assert_eq!(owner.binding(), Some(&expected));
     assert!(owner.is_current(&control, &expected));
     let mut changed = expected.clone();
     changed.environment.incarnation = "replacement".into();
     assert!(!owner.is_current(&control, &changed));
-    assert_eq!(owner.plan().command, owner.cli().command);
+    assert_eq!(owner.plan().command, owner.cli().unwrap().command);
     assert!(commands.try_recv().is_err());
     drop(owner);
     assert!(
         matches!(commands.try_recv().unwrap(), MachineCommand::McpTransport { request: TransportRequest::ReleaseNative { handle: released }, .. } if released == handle)
     );
+}
+
+fn colocated_fixture() -> (
+    Arc<MachineControl>,
+    ConnectionToken,
+    mpsc::UnboundedReceiver<MachineCommand>,
+    ColocatedBindingV1,
+    Vec<ProcessProfile>,
+) {
+    use crate::execution_environment::{
+        COLOCATED_PENDING_PHASE, ColocatedPendingV1, WorkspaceLocation,
+    };
+    let (control, connection, commands, _, mut profiles) = fixture();
+    let pending = ColocatedPendingV1 {
+        schema: 1,
+        phase: COLOCATED_PENDING_PHASE.into(),
+        preparation_id: "prepare".into(),
+        session_id: profiles[0].session_id.clone(),
+        machine_id: connection.machine_id().into(),
+        workspace_id: profiles[0].workspace_id.clone(),
+        source_path: "/sources/cowboy".into(),
+        account_id: "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap(),
+        base_session_id: None,
+        include_uncommitted: None,
+    };
+    let binding = pending
+        .finalize(
+            WorkspaceLocation {
+                id: pending.workspace_id.clone(),
+                worktree_id: pending.session_id.clone(),
+                source_path: pending.source_path.clone(),
+                cwd: "/worktrees/parent".into(),
+            },
+            "incarnation".into(),
+        )
+        .unwrap();
+    profiles[0].runtime_machine = pending.machine_id;
+    let mut second = profiles[0].clone();
+    second.binding.name = "second".into();
+    profiles.push(second);
+    (control, connection, commands, binding, profiles)
+}
+
+#[tokio::test]
+async fn colocated_preparation_refuses_mismatched_profiles_or_nonfinal_binding_before_sending() {
+    for fault in [
+        "service",
+        "session",
+        "runtime",
+        "execution",
+        "workspace",
+        "machine",
+        "binding",
+        "pending",
+        "stale",
+    ] {
+        let (control, connection, mut commands, mut binding, mut profiles) = colocated_fixture();
+        let mut replacement = None;
+        match fault {
+            "service" => profiles
+                .iter_mut()
+                .for_each(|p| p.service_id = format!("svc-{}", "d".repeat(32))),
+            "session" => profiles
+                .iter_mut()
+                .for_each(|p| p.session_id = "other".into()),
+            "runtime" => profiles
+                .iter_mut()
+                .for_each(|p| p.runtime_machine = "other".into()),
+            "execution" => profiles
+                .iter_mut()
+                .for_each(|p| p.execution_machine = "other".into()),
+            "workspace" => profiles
+                .iter_mut()
+                .for_each(|p| p.workspace_id = "other".into()),
+            "machine" => binding.pending.machine_id = "other".into(),
+            "binding" => binding.workspace.cwd = binding.workspace.source_path.clone(),
+            "pending" => {
+                binding.phase = crate::execution_environment::COLOCATED_PENDING_PHASE.into();
+            }
+            "stale" => {
+                let (tx, rx) = mpsc::unbounded_channel();
+                control.install(
+                    "hawk".into(),
+                    "epoch".into(),
+                    false,
+                    crate::machine_protocol::MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION,
+                    tx,
+                );
+                replacement = Some(rx);
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            control
+                .prepare_colocated_session_native_mcp(&connection, binding, profiles)
+                .await
+                .is_err(),
+            "{fault}"
+        );
+        assert!(commands.try_recv().is_err(), "{fault}");
+        if let Some(mut rx) = replacement {
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}
+
+#[tokio::test]
+async fn colocated_plan_owns_all_receipts_and_requires_the_exact_same_command() {
+    for same_command in [true, false] {
+        let (control, connection, mut commands, binding, profiles) = colocated_fixture();
+        let caller = Arc::clone(&control);
+        let target = connection.clone();
+        let expected = binding.clone();
+        let task = tokio::spawn(async move {
+            caller
+                .prepare_colocated_session_native_mcp(&target, binding, profiles)
+                .await
+        });
+        let mut prepares = Vec::new();
+        for _ in 0..2 {
+            let MachineCommand::McpTransport {
+                request_id,
+                request: TransportRequest::PrepareNative { profile },
+            } = commands.recv().await.unwrap()
+            else {
+                panic!("colocated preparation must not request a keeper")
+            };
+            prepares.push((request_id, profile));
+        }
+        // Deliberately return out of request order; the plan remains ordered.
+        for (index, (request_id, profile)) in prepares.into_iter().rev().enumerate() {
+            let command = if index == 0 || same_command {
+                "/local/bin/cowboy"
+            } else {
+                "/other/bin/cowboy"
+            };
+            let handle = format!("native-{:032x}", index + 1);
+            control.record_remote(&connection, MachineEvent::McpTransportResponse {
+                request_id,
+                response: json!({"handle":handle,"path":format!("/private/{}.json",profile.binding.name),"command":command,
+                    "descriptor":{"schema":1,"binding":profile.binding,"epoch":profile.epoch,"server_version":"1.0.0",
+                        "tools":[{"name":"fixture_read","description":"Read","inputSchema":{"type":"object"}}]}})
+            });
+            let MachineCommand::McpTransport {
+                request_id,
+                request: TransportRequest::ConfirmNative { handle: confirmed },
+            } = commands.recv().await.unwrap()
+            else {
+                panic!("confirmation expected")
+            };
+            assert_eq!(confirmed, handle);
+            control.record_remote(
+                &connection,
+                MachineEvent::McpTransportResponse {
+                    request_id,
+                    response: json!({"confirmed":true}),
+                },
+            );
+        }
+        let owner = task.await.unwrap();
+        if same_command {
+            let owner = owner.unwrap();
+            assert!(owner.is_current_colocated(&control, &expected));
+            assert!(!owner.is_current(
+                &control,
+                &crate::execution_environment::fixture().decode().unwrap()
+            ));
+            let mut changed = expected.clone();
+            changed.worktree_incarnation = "replacement".into();
+            assert!(!owner.is_current_colocated(&control, &changed));
+            assert!(owner.cli().is_none());
+            assert_eq!(
+                json!(owner.plan()),
+                json!({"schema":1,"command":"/local/bin/cowboy","bindings":[
+                {"name":"suger","descriptor":"/private/suger.json"},{"name":"second","descriptor":"/private/second.json"}]})
+            );
+            assert!(commands.try_recv().is_err());
+            drop(owner);
+        } else {
+            assert!(owner.is_err());
+        }
+        let mut released = Vec::new();
+        for _ in 0..2 {
+            let MachineCommand::McpTransport {
+                request: TransportRequest::ReleaseNative { handle },
+                ..
+            } = commands.try_recv().unwrap()
+            else {
+                panic!("release expected")
+            };
+            released.push(handle);
+        }
+        released.sort();
+        assert_eq!(
+            released,
+            [format!("native-{:032x}", 1), format!("native-{:032x}", 2)]
+        );
+        assert!(commands.try_recv().is_err());
+    }
 }
 
 #[tokio::test]

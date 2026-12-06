@@ -187,6 +187,7 @@ impl Window {
         watch: &Watch,
         terminal: Terminal,
         result: Value,
+        offered_inline: impl FnOnce(),
     ) -> Terminal {
         let Self {
             operation,
@@ -202,6 +203,8 @@ impl Window {
             text,
             outcome,
             detail,
+            batch_cmid,
+            batch_members,
         } = terminal
         else {
             return terminal;
@@ -215,6 +218,8 @@ impl Window {
                 text,
                 outcome,
                 detail,
+                batch_cmid,
+                batch_members,
             };
         }
         let record = &watch.record;
@@ -222,6 +227,8 @@ impl Window {
             key,
             outcome,
             detail,
+            batch_cmid,
+            batch_members,
             text: format!(
                 "{text}\nThis result may already have been returned inline to your call {operation}; ignore it if you saw it."
             ),
@@ -249,7 +256,7 @@ impl Window {
         // reports its flush, so the handoff authorizes this earlier baseline.
         let events = delivery.hub.subscribe();
         let baseline = delivery.hub.next_event_seq(&record.sender);
-        let confirmed = DeadlineClock::now() < deadline
+        let offered = DeadlineClock::now() < deadline
             && caller.as_ref().is_none_or(|caller| !caller.is_closed())
             && baseline.is_some()
             && reply
@@ -257,7 +264,14 @@ impl Window {
                     result: Some(result),
                     reminders,
                 })
-                .is_ok()
+                .is_ok();
+        // The fallback was saved before offering the result. Only an
+        // actual offer retires the open registration here; a closed/expired
+        // window must stay in the asynchronous completion barrier.
+        if offered {
+            offered_inline();
+        }
+        let confirmed = offered
             && confirmed(
                 delivery.hub,
                 delivery.shutdown,
@@ -597,6 +611,7 @@ mod tests {
                 &watch,
                 Terminal::notice(format!("peer:{prompt}"), "done".into()),
                 json!({"outcome":"finished"}),
+                || {},
             );
             let (_, terminal) = tokio::join!(caller, settlement);
             match terminal {
@@ -706,6 +721,7 @@ mod tests {
             &watch,
             terminal,
             result,
+            || {},
         );
         let (_, terminal) = tokio::join!(caller, settlement);
         assert_eq!(json!(terminal)["outcome"], "refused");
@@ -736,6 +752,7 @@ mod tests {
                 &watch,
                 Terminal::notice("peer:prompt".into(), "done".into()),
                 json!({"outcome":"finished"}),
+                || panic!("closed window must not offer a result"),
             )
             .await;
         assert!(
@@ -765,6 +782,7 @@ mod tests {
                 &watch,
                 Terminal::notice("peer:prompt".into(), "done".into()),
                 json!({"outcome":"finished"}),
+                || panic!("detached caller must not be offered a result"),
             )
             .await;
         wait.finish(&mut receipt).await;

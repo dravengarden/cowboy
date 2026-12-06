@@ -757,6 +757,26 @@ async fn resolve_duplicate_workspace(
     if copy_workspace == Some(false) {
         return Ok((None, None));
     }
+    let colocated = info
+        .meta
+        .execution_binding
+        .as_ref()
+        .and_then(|binding| binding.colocated());
+    let in_place_shared_root = colocated.as_ref().is_some_and(|binding| {
+        binding.mode == crate::execution_environment::ColocatedWorkspaceMode::InPlaceNonGit
+    }) || (colocated.is_none()
+        && info.meta.agent_session_id.is_some()
+        && !info.meta.awaits_workspace_preparation()
+        && !state.workspace_preparations.lock().contains(&info.meta.id)
+        && info.meta.status != Status::Starting
+        && info.meta.workspace_source_path.as_deref() == Some(info.meta.cwd.as_str()));
+    if in_place_shared_root {
+        return if copy_workspace == Some(true) {
+            Err("Cannot fork a worktree from an in-place non-Git workspace".into())
+        } else {
+            Ok((None, None))
+        };
+    }
     let machine_id = selection.machine_id.as_str();
     let has_fork_worktree = state
         .machine_control
@@ -1625,6 +1645,113 @@ mod tests {
                 .unwrap(),
             (None, None)
         );
+    }
+
+    #[tokio::test]
+    async fn colocated_in_place_duplicate_only_copies_the_conversation() {
+        use crate::execution_environment::{
+            ColocatedPendingV1, ColocatedWorkspaceMode, ExecutionBinding, WorkspaceLocation,
+        };
+        let fixture = super::super::super::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let mut info = source(&state.hub);
+        let pending: ColocatedPendingV1 = serde_json::from_value(serde_json::json!({
+            "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prep",
+            "session_id": info.meta.id, "machine_id": "hawk", "workspace_id": "columbus",
+            "source_path": info.meta.cwd, "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+        }))
+        .unwrap();
+        let binding = pending
+            .finalize_with_mode(
+                WorkspaceLocation {
+                    id: pending.workspace_id.clone(),
+                    worktree_id: pending.session_id.clone(),
+                    source_path: pending.source_path.clone(),
+                    cwd: pending.source_path.clone(),
+                },
+                "incarnation".into(),
+                ColocatedWorkspaceMode::InPlaceNonGit,
+            )
+            .unwrap();
+        info.meta.machine_id = "hawk".into();
+        info.meta.provider = "antigravity".into();
+        info.meta.provider_account_id = pending.account_id;
+        info.meta.execution_binding = Some(ExecutionBinding::from_record(
+            serde_json::to_value(binding).unwrap(),
+        ));
+        info.meta.status = Status::Exited;
+        info.meta.agent_session_id = Some("materialized-thread".into());
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        state.machine_control.install(
+            "hawk".into(),
+            "protocol-70".into(),
+            true,
+            crate::machine_protocol::COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION,
+            tx,
+        );
+        let mut selection: NextAgent = serde_json::from_value(serde_json::json!({
+            "provider": "antigravity", "provider_account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e",
+            "machine_id": "hawk", "cwd": "columbus"
+        })).unwrap();
+        assert_eq!(
+            placement(&info.meta),
+            Ok(("hawk".into(), None, "columbus".into()))
+        );
+        for provider in ["antigravity", "codex"] {
+            selection.provider = provider.into();
+            assert_eq!(
+                resolve_duplicate_workspace(state, &info, &selection, Some(true), Some(false))
+                    .await,
+                Err("Cannot fork a worktree from an in-place non-Git workspace".into())
+            );
+            for copy in [None, Some(false)] {
+                assert_eq!(
+                    resolve_duplicate_workspace(state, &info, &selection, copy, Some(true)).await,
+                    Ok((None, None))
+                );
+            }
+        }
+
+        // An ordinary (non-colocated) session that ran in a shared non-Git root
+        // (cwd == workspace_source_path) with a resumable conversation also has
+        // no isolated worktree to fork onto a colocated or ordinary target.
+        let mut ordinary_in_place = source(&state.hub);
+        ordinary_in_place.meta.machine_id = "hawk".into();
+        ordinary_in_place.meta.provider = "codex".into();
+        ordinary_in_place.meta.execution_binding = None;
+        ordinary_in_place.meta.status = Status::Exited;
+        ordinary_in_place.meta.agent_session_id = Some("ordinary-non-git-thread".into());
+        assert_eq!(
+            ordinary_in_place.meta.workspace_source_path.as_deref(),
+            Some(ordinary_in_place.meta.cwd.as_str())
+        );
+        for provider in ["antigravity", "codex"] {
+            selection.provider = provider.into();
+            assert_eq!(
+                resolve_duplicate_workspace(
+                    state,
+                    &ordinary_in_place,
+                    &selection,
+                    Some(true),
+                    Some(false),
+                )
+                .await,
+                Err("Cannot fork a worktree from an in-place non-Git workspace".into())
+            );
+            for copy in [None, Some(false)] {
+                assert_eq!(
+                    resolve_duplicate_workspace(
+                        state,
+                        &ordinary_in_place,
+                        &selection,
+                        copy,
+                        Some(true),
+                    )
+                    .await,
+                    Ok((None, None))
+                );
+            }
+        }
     }
 
     #[test]

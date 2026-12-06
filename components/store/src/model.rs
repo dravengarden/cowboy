@@ -415,6 +415,12 @@ pub struct SessionMeta {
     /// Transient live state restored from the worker snapshot on reconnect.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub background_tasks: u32,
+    /// True while this session has a live worker whose task pin count is not
+    /// known to be zero (`has_live_worker && worker_pins != Some(0)`). Moving
+    /// such a session to Trash is refused until it clears; clients offer
+    /// permanent deletion instead. Transient; never persisted.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub worker_pinned: bool,
     /// Live worker observation. Storage restores this as false until the
     /// owning runtime reports its capabilities again.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

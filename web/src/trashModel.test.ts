@@ -9,8 +9,11 @@ import {
   DAY_MS,
   folderDeletePlan,
   formatTrashRemaining,
+  isPinnedTrashRefusal,
   liveDrafts,
   liveFolderView,
+  sessionForPermanentDeleteFallback,
+  sessionIsWorking,
   splitTrashedSessions,
   TRASH_ROOT_KEY,
   trashRowKey,
@@ -144,4 +147,38 @@ test("trashed standalone and session drafts carry timestamps, origin labels, and
   assertEquals(tree.rows[1]?.trashedAt, 4_000);
   assertEquals(tree.rows[1]?.origin, "Global › LIVE");
   assertEquals(tree.soonest, 4_000 + 30 * DAY_MS);
+});
+
+test("pinned live workers count as working even when background_tasks is zero", () => {
+  const idle = session("idle", { status: "running", background_tasks: 0 });
+  const pinned = session("pinned", { status: "running", background_tasks: 0, worker_pinned: true });
+  assertEquals(sessionIsWorking(idle), false);
+  assertEquals(sessionIsWorking(pinned), true);
+
+  const tree: SessionFoldersValue = {
+    folders: [folder("f", null)],
+    placement: { idle: "f", pinned: "f" },
+  };
+  const plan = folderDeletePlan("f", [idle, pinned], tree, []);
+  assertEquals(plan.sessions.map((entry) => [entry.session.id, entry.working]), [
+    ["idle", false],
+    ["pinned", true],
+  ]);
+});
+
+test("pinned Trash refusal detection and permanent-delete fallback shape", () => {
+  assertEquals(
+    isPinnedTrashRefusal(
+      new Error("This session has background work or its worker has not reported task state."),
+    ),
+    true,
+  );
+  assertEquals(isPinnedTrashRefusal(new Error("has background work running; stop it first")), true);
+  assertEquals(isPinnedTrashRefusal(new Error("viewers cannot delete sessions")), false);
+  assertEquals(isPinnedTrashRefusal("not an error"), false);
+
+  const fallback = sessionForPermanentDeleteFallback(session("busy-pinned", { status: "busy" }));
+  assertEquals(fallback.status, "running");
+  assertEquals(fallback.worker_pinned, true);
+  assertEquals(sessionIsWorking(fallback), true);
 });

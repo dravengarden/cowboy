@@ -91,7 +91,9 @@ pub const ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION: u16 = 68;
 pub const NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION: u16 = 69;
 /// Protocol 69 also carries optional source-worktree intent for colocated sessions.
 pub const COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION: u16 = 69;
-pub const MACHINE_PROTOCOL_VERSION: u16 = COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION;
+/// Protocol 70 adds the opt-in non-Git in-place colocated workspace mode.
+pub const COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION: u16 = 70;
+pub const MACHINE_PROTOCOL_VERSION: u16 = COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 pub mod native_promotion;

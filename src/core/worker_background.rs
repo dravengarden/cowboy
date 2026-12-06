@@ -1,9 +1,10 @@
-use super::{Hub, Outbound, Session};
+use super::{Hub, Outbound, Session, Status};
 use crate::runtime_wire::{WorkerSnapshot, WorkerState};
 
 #[derive(Debug, Default)]
 pub(super) struct WorkerBackground {
     pub(super) level: Option<u32>,
+    live_worker: bool,
     reports_pins: bool,
     pins: Option<u32>,
     rows: u32,
@@ -12,15 +13,19 @@ pub(super) struct WorkerBackground {
 }
 
 impl WorkerBackground {
-    pub(super) fn restored(worker: Option<&WorkerSnapshot>) -> Self {
+    pub(super) fn restored(worker: Option<&WorkerSnapshot>, meta: &mut super::SessionMeta) -> Self {
         let mut background = Self::default();
         if let Some(worker) = worker {
             background.apply_snapshot(worker);
         }
+        meta.background_tasks = background.count();
+        meta.worker_pinned = background.worker_pinned();
         background
     }
 
     fn apply_snapshot(&mut self, worker: &WorkerSnapshot) {
+        self.live_worker = worker.has_connected_owner()
+            && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed);
         self.reports_pins = worker.reports_worker_pins;
         self.pins = worker.effective_worker_pins(worker.reports_worker_pins);
         if worker.state == WorkerState::Exited {
@@ -33,6 +38,14 @@ impl WorkerBackground {
 
     pub(super) fn worker_pins(&self) -> Option<u32> {
         self.pins
+    }
+
+    pub(super) fn worker_pinned(&self) -> bool {
+        self.live_worker && self.pins != Some(0)
+    }
+
+    pub(super) fn set_live_worker(&mut self, live: bool) {
+        self.live_worker = live;
     }
 
     fn count(&self) -> u32 {
@@ -48,12 +61,30 @@ impl Session {
     pub(super) fn reset_worker_background(&mut self, exited: bool) -> bool {
         self.worker_background.level = Some(0);
         self.worker_background.pins = exited.then_some(0);
-        self.refresh_background_count()
+        if exited {
+            self.worker_background.live_worker = false;
+        }
+        self.refresh_background_state()
     }
 
-    pub(super) fn refresh_background_count(&mut self) -> bool {
+    pub(super) fn sync_worker_background_for_status(&mut self, status: Status) -> bool {
+        match status {
+            Status::Starting => self.reset_worker_background(false),
+            Status::Exited | Status::Interrupted => self.reset_worker_background(true),
+            Status::Crashed => {
+                self.worker_background.set_live_worker(false);
+                self.refresh_background_state()
+            }
+            Status::Running | Status::Busy => false,
+        }
+    }
+
+    pub(super) fn refresh_background_state(&mut self) -> bool {
         let count = self.worker_background.count();
-        std::mem::replace(&mut self.meta.background_tasks, count) != count
+        let pinned = self.worker_background.worker_pinned();
+        let count_changed = std::mem::replace(&mut self.meta.background_tasks, count) != count;
+        let pinned_changed = std::mem::replace(&mut self.meta.worker_pinned, pinned) != pinned;
+        count_changed || pinned_changed
     }
 }
 
@@ -135,7 +166,7 @@ impl Hub {
                 background.watermark = background.watermark.saturating_add(1);
             }
             let watermark = background.watermark;
-            (watermark, session.refresh_background_count())
+            (watermark, session.refresh_background_state())
         };
         if count_changed {
             self.broadcast_session(session_id);
@@ -172,7 +203,7 @@ impl Hub {
             .get_mut(session_id)
             .is_some_and(|session| {
                 update(&mut session.worker_background);
-                session.refresh_background_count()
+                session.refresh_background_state()
             });
         if changed {
             self.broadcast_session(session_id);

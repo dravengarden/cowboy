@@ -18,6 +18,7 @@ mod delivery;
 mod hibernation;
 pub use hibernation::KeepaliveRuntimeProof;
 pub mod launch_gate;
+mod runtime_policy;
 mod session_lifecycle;
 use launch_gate::refuse_trashed;
 
@@ -70,6 +71,7 @@ pub struct Supervisor {
     counter: AtomicU64,
     lifecycle: Mutex<()>,
     runtime_restrictions: Arc<crate::project_placement::RuntimeRestrictions>,
+    runtime_preferences: Arc<crate::project_placement::RuntimePreferences>,
     /// Told the id of every dormant session a prompt woke, so the server can
     /// return its Device to capacity. Opening a session no longer wakes it.
     wake_listener: parking_lot::Mutex<Option<WakeListener>>,
@@ -140,6 +142,7 @@ impl Supervisor {
             counter: AtomicU64::new(initial),
             lifecycle: Mutex::new(()),
             runtime_restrictions: Arc::default(),
+            runtime_preferences: Arc::default(),
             wake_listener: parking_lot::Mutex::new(None),
             wake_admission: parking_lot::Mutex::new(None),
             recovery_admission: parking_lot::Mutex::new(None),
@@ -251,24 +254,6 @@ impl Supervisor {
                 && self
                     .runtime_for_session(session_id)
                     .is_ok_and(|runtime| !runtime.has_worker(session_id)))
-    }
-
-    #[must_use]
-    pub fn with_runtime_restrictions(
-        mut self,
-        restrictions: Arc<crate::project_placement::RuntimeRestrictions>,
-    ) -> Self {
-        self.runtime_restrictions = restrictions;
-        self
-    }
-
-    pub fn runtime_allowed(&self, provider: &str, machine: &str) -> bool {
-        self.runtime_restrictions.allows(provider, machine)
-    }
-    /// See `RuntimeRestrictions::allows_vendor_request` (fail closed for Claude and Antigravity).
-    pub fn vendor_request_allowed(&self, provider: &str, machine: &str) -> bool {
-        self.runtime_restrictions
-            .allows_vendor_request(provider, machine)
     }
 
     /// The configured root against which relative session paths resolve.

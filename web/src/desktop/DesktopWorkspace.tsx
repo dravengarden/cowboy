@@ -37,7 +37,6 @@ import { useDesktopPromptRailCounts } from "./useDesktopStoreControllers";
 import { useDesktopWorkView } from "./review/useDesktopWorkView";
 import { DesktopWorkViewTabs } from "./review/DesktopWorkViewTabs";
 import { TRANSCRIPT_HIDDEN_REASON } from "./review/conversationViewCommands";
-import { useCallsDockLegacy } from "../backgroundTasks";
 import { focusedSubagentStop, SUBAGENT_STOP_KEY } from "../subagents";
 import { DesktopTasksView } from "../tasks/DesktopTasksView";
 import { LOCATE_TASK_EVENT, OPEN_TASK_ORIGIN_TOOL_EVENT, useSessionTasksAvailability } from "../tasks/taskEvents";
@@ -239,8 +238,7 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
   const promptCollapsed = workspace.collapsedPanes.prompt;
   const conversationCollapsed = workspace.collapsedPanes.conversation;
   const { view, reviewMounted, selectView } = useDesktopWorkView(sessionId);
-  const callsDockLegacy = useCallsDockLegacy();
-  const tasksAvailability = useSessionTasksAvailability(callsDockLegacy ? null : sessionId);
+  const tasksAvailability = useSessionTasksAvailability(sessionId);
   const reviewShown = view === "review";
   const tasksShown = view === "tasks";
   const conversationShown = view === "conversation";
@@ -428,7 +426,7 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
             </>
           )}
         >
-          <DesktopWorkViewTabs view={view} onChange={selectView} tasks={callsDockLegacy ? undefined : tasksAvailability} />
+          <DesktopWorkViewTabs view={view} onChange={selectView} tasks={tasksAvailability} />
         </PaneHeader>
         <Box
           data-desktop-region="conversation.transcript"
@@ -450,16 +448,14 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
             <Suspense fallback={null}><DesktopReviewView active={reviewShown} /></Suspense>
           </Box>
         )}
-        {!callsDockLegacy && (
-          <Box
-            data-desktop-tasks
-            hidden={!tasksShown}
-            tabIndex={-1}
-            sx={{ flex: 1, minHeight: 0, display: tasksShown ? "flex" : "none", flexDirection: "column", "&:focus": { outline: "none" } }}
-          >
-            <DesktopTasksView key={sessionId} sessionId={sessionId} active={tasksShown} />
-          </Box>
-        )}
+        <Box
+          data-desktop-tasks
+          hidden={!tasksShown}
+          tabIndex={-1}
+          sx={{ flex: 1, minHeight: 0, display: tasksShown ? "flex" : "none", flexDirection: "column", "&:focus": { outline: "none" } }}
+        >
+          <DesktopTasksView key={sessionId} sessionId={sessionId} active={tasksShown} />
+        </Box>
         {
           /* The work pane answers a blocked agent under either view; a folded
             pane shows nothing, so the Composer keeps the answer

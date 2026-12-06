@@ -17,7 +17,7 @@ use crate::runtime_wire::{
     CoreCommand, DeliveryTarget, Frame, WRAP_UP_STEERING_RUNTIME_PROTOCOL_VERSION,
 };
 use crate::wrap_up::{
-    clamp_delivery_capabilities_for_provider, effective_wrap_up_steering,
+    clamp_delivery_capabilities_for_provider_version, effective_wrap_up_steering,
     wrap_up_hint_within_size_limit,
 };
 
@@ -63,8 +63,10 @@ impl WrapUpState {
         hub: &Hub,
     ) {
         let provider = resolved_provider(worker, hub);
-        clamp_delivery_capabilities_for_provider(
+        let provider_version = resolved_provider_version(worker, hub);
+        clamp_delivery_capabilities_for_provider_version(
             provider.as_deref(),
+            provider_version.as_deref(),
             &mut worker.supports_current_turn,
             &mut worker.delivery_controls.next_checkpoint,
         );
@@ -106,6 +108,7 @@ impl WrapUpState {
             .insert((session_id.to_owned(), worker.worker_epoch.clone()), raw);
         let provider = resolved_provider(worker, hub)
             .or_else(|| hub.session_info(session_id).map(|info| info.meta.provider));
+        let provider_version = resolved_provider_version(worker, hub);
         let effective = effective_wrap_up_steering(
             provider.as_deref(),
             raw,
@@ -113,8 +116,9 @@ impl WrapUpState {
             runtime_protocol,
             self.config_enabled(),
         );
-        clamp_delivery_capabilities_for_provider(
+        clamp_delivery_capabilities_for_provider_version(
             provider.as_deref(),
+            provider_version.as_deref(),
             &mut worker.supports_current_turn,
             &mut worker.delivery_controls.next_checkpoint,
         );
@@ -156,8 +160,10 @@ impl WrapUpState {
                         .copied()
                         .unwrap_or(false);
                     let provider = resolved_provider(worker, &shared.hub);
-                    clamp_delivery_capabilities_for_provider(
+                    let provider_version = resolved_provider_version(worker, &shared.hub);
+                    clamp_delivery_capabilities_for_provider_version(
                         provider.as_deref(),
+                        provider_version.as_deref(),
                         &mut worker.supports_current_turn,
                         &mut worker.delivery_controls.next_checkpoint,
                     );
@@ -269,6 +275,16 @@ fn resolved_provider(worker: &WorkerSnapshot, hub: &Hub) -> Option<String> {
         })
 }
 
+fn resolved_provider_version(worker: &WorkerSnapshot, hub: &Hub) -> Option<String> {
+    if let Some(launch) = worker.launch.as_ref() {
+        return (!launch.provider_generation_digest.trim().is_empty())
+            .then(|| launch.provider_version.clone());
+    }
+    hub.session_info(&worker.session_id)
+        .filter(|info| !info.meta.provider_generation_digest.trim().is_empty())
+        .map(|info| info.meta.provider_version)
+}
+
 impl super::RemoteRuntime {
     pub fn attach_wrap_up_hint_tx(&self, tx: mpsc::Sender<String>) {
         self.shared.wrap_up.attach_hint_tx(tx);
@@ -348,8 +364,18 @@ pub(super) fn apply_current_turn_capability_event(
 ) {
     let mut supported = crate::runtime_wire::current_turn_support(update).unwrap_or(false);
     let mut next_cp = false;
-    let provider = hub.session_info(session_id).map(|info| info.meta.provider);
-    clamp_delivery_capabilities_for_provider(provider.as_deref(), &mut supported, &mut next_cp);
+    let info = hub.session_info(session_id);
+    let provider = info.as_ref().map(|info| info.meta.provider.as_str());
+    let provider_version = info
+        .as_ref()
+        .filter(|info| !info.meta.provider_generation_digest.trim().is_empty())
+        .map(|info| info.meta.provider_version.as_str());
+    clamp_delivery_capabilities_for_provider_version(
+        provider,
+        provider_version,
+        &mut supported,
+        &mut next_cp,
+    );
     hub.set_current_turn_support(session_id, supported);
 }
 

@@ -1925,9 +1925,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (ctrl_tx, _ctrl_rx) = mpsc::unbounded_channel();
         let lease = broker.attach_controller_with_outer(8, Some(53), &ctrl_tx, None);
@@ -2068,9 +2070,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let session_id = "sess-hibernate-cleanup";
         let epoch = "epoch-1";
@@ -2298,9 +2302,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
         broker.attach_controller(
@@ -2459,9 +2465,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (w_tx, _w_rx) = mpsc::unbounded_channel();
         broker.workers.lock().insert(
@@ -2605,9 +2613,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
         broker.attach_controller(
@@ -2934,9 +2944,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
         *broker.controller.lock() = Some(super::super::Controller {
@@ -3042,9 +3054,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let mut running_snap = sample_snapshot(Some("antigravity"));
         running_snap.session_id = "s-depart-cache".into();
@@ -3205,9 +3219,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let mut decl = sample_snapshot(Some("codex")).launch.unwrap();
         decl.session_id = "s-exp-dormant".to_owned();
@@ -3347,9 +3363,11 @@ mod tests {
                 .unwrap(),
             ),
             worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
             worker_ready_timeout: std::time::Duration::from_secs(1),
             call_context_root: None,
             memory_relay: None,
+            host_ipv4_only_egress: None,
         }));
         let mut decl = sample_snapshot(Some("codex")).launch.unwrap();
         decl.session_id = "s-exp-legacy-reset".to_owned();

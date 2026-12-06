@@ -8,13 +8,11 @@ import { CircularProgress } from "@mui/material";
 import { memo, type ReactNode } from "react";
 import { Box, ButtonBase, Typography } from "@mui/material";
 import { ChevronRight } from "@mui/icons-material";
-import { barSummary, CALLS_DOCK_LEGACY_KEY, type TaskSummary } from "./backgroundTasks";
+import { barSummary, type TaskSummary } from "./backgroundTasks";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { desktopSize } from "./surface/desktopSize";
 import { mobileComposerPanelHeaderMinHeight } from "./mobileComposerPrimitives";
 import { useBackgroundTasks } from "./useBackgroundTasks";
-
-export { CALLS_DOCK_LEGACY_KEY };
 
 export const BackgroundTasksBar = memo(function BackgroundTasksBar({
   sessionId,

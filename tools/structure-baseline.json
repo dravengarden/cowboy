@@ -159,7 +159,6 @@
     "web/src/InfoSheet.tsx::ProviderUsageCardBody": 415,
     "web/src/InfoSheet.tsx::row": 174,
     "web/src/MachineProjects.tsx::MachineProjects": 379,
-    "web/src/ManagedCallsDock.tsx::ManagedCallsDock": 481,
     "web/src/MarkdownImpl.tsx::CodeBlock": 339,
     "web/src/MarkdownImpl.tsx::MarkdownImpl": 234,
     "web/src/MarkdownImpl.tsx::copyControl": 191,

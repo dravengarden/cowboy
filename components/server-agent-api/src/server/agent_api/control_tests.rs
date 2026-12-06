@@ -340,6 +340,25 @@ fn delegation_session(
     hub.session_info(id).unwrap().meta
 }
 
+#[test]
+fn delegate_with_inherited_mcp_can_choose_only_supported_colocated_runtime() {
+    for colocated in [false, true] {
+        for provider in ["antigravity", "codex", "claude-code", "claude-deepseek"] {
+            assert_eq!(
+                delegate::mcp_runtime_allowed(true, colocated, provider, "hawk", "hawk"),
+                colocated && provider == "antigravity",
+                "{provider}/{colocated}"
+            );
+            assert!(delegate::mcp_runtime_allowed(
+                true, colocated, provider, "ovh", "hawk"
+            ));
+            assert!(delegate::mcp_runtime_allowed(
+                false, colocated, provider, "hawk", "hawk"
+            ));
+        }
+    }
+}
+
 #[tokio::test]
 async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_preparation() {
     use crate::core::settings_keys::{AGENT_TOOLS_PREFIX, SESSION_CAPABILITIES_PREFIX};
@@ -554,6 +573,100 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
         state.execution_preparations.lock().is_empty(),
         "settings were applied before scheduling"
     );
+}
+
+#[tokio::test]
+async fn delegate_preserves_inherited_mcp_while_colocated_worktree_is_pending() {
+    use crate::core::settings_keys::{SESSION_MCP_BINDINGS_PREFIX, SESSION_MCP_DEFAULT_PREFIX};
+    use crate::execution_environment::{
+        COLOCATED_PENDING_PHASE, ColocatedPendingV1, ExecutionBinding, WorkspaceLocation,
+    };
+    use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+    let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+    let state = &fixture.state;
+    let hub = &state.hub;
+    let source = delegation_session(
+        hub,
+        "planner",
+        "claude-code",
+        crate::execution_environment::fixture(),
+    );
+    let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
+        "generation_digest":format!("sha256:{}", "b".repeat(64))},"tools":["suger_status"]}]);
+    hub.set_setting(
+        format!("{SESSION_MCP_DEFAULT_PREFIX}{}", source.id),
+        json!({"state":"pending","bindings":bindings}),
+    );
+    let pending = ColocatedPendingV1 {
+        schema: 1,
+        phase: COLOCATED_PENDING_PHASE.into(),
+        preparation_id: "prep".into(),
+        session_id: "colocated-executor".into(),
+        machine_id: "hawk".into(),
+        workspace_id: "cowboy".into(),
+        source_path: "/sources/cowboy".into(),
+        account_id: "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap(),
+        base_session_id: None,
+        include_uncommitted: None,
+    };
+    let mut target = source.clone();
+    target.id = pending.session_id.clone();
+    target.provider = "antigravity".into();
+    target.provider_account_id = pending.account_id.clone();
+    target.machine_id = pending.machine_id.clone();
+    target.cwd = pending.source_path.clone();
+    target.execution_binding = Some(ExecutionBinding::from_record(json!(pending)));
+    assert!(hub.project_persisted_session(target.clone()));
+    let principal = crate::product_auth::ProductPrincipal {
+        user_id: OWNER_ID.into(),
+        username: "owner".into(),
+        role: AdminRole::Owner,
+    };
+    let inheritance = web::SessionCreationInheritance {
+        source_session_id: source.id,
+        delegated: true,
+    };
+    web::apply_creation_settings(
+        state,
+        &principal,
+        &target.id,
+        None,
+        Default::default(),
+        Some(&inheritance),
+    )
+    .await
+    .unwrap();
+    let expected = json!({"state":"pending","bindings":bindings,"required":true});
+    assert_eq!(
+        web::mcp_bindings::defaults::observation(hub, &target.id),
+        expected
+    );
+    // No policy epoch or launch receipt can be committed against the source checkout.
+    web::mcp_bindings::defaults::apply(state, &target.id).await;
+    assert_eq!(
+        web::mcp_bindings::defaults::observation(hub, &target.id),
+        expected
+    );
+    assert!(
+        hub.setting(&format!("{SESSION_MCP_BINDINGS_PREFIX}{}", target.id))
+            .is_none()
+    );
+    assert!(web::launch_mcp(hub, &target).is_err());
+    let finalized = pending
+        .finalize(
+            WorkspaceLocation {
+                id: pending.workspace_id.clone(),
+                worktree_id: pending.session_id.clone(),
+                source_path: pending.source_path.clone(),
+                cwd: "/worktrees/colocated-executor".into(),
+            },
+            "incarnation".into(),
+        )
+        .unwrap();
+    hub.publish_colocated_workspace(&finalized).unwrap();
+    let meta = hub.session_info(&target.id).unwrap().meta;
+    assert!(web::mcp_bindings::defaults::requires_bound_execution(hub, &meta).unwrap());
+    assert!(web::launch_mcp(hub, &meta).is_err());
 }
 
 #[tokio::test]

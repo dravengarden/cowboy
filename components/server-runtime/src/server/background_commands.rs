@@ -632,9 +632,7 @@ async fn fetch_command_output(
             });
         }
         _ => {
-            return Err(CommandError::Uncertain {
-                message: "reading background command output timed out".into(),
-            });
+            return Err(read_reply_missing());
         }
     };
 
@@ -649,6 +647,23 @@ async fn fetch_command_output(
         },
         terminal,
     ))
+}
+
+// A lost read reply cannot imply an uncertain workspace mutation.
+fn read_reply_missing() -> CommandError {
+    CommandError::Refused {
+        code: "read_timeout".into(),
+        message: "reading background command output timed out".into(),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn missing_command_read_reply_is_refused() {
+    assert!(matches!(
+        read_reply_missing(),
+        CommandError::Refused { code, .. } if code == "read_timeout"
+    ));
 }
 
 /// Handle an unsolicited `MachineEvent::BackgroundCommandTerminal` or a

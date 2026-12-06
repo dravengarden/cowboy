@@ -55,8 +55,9 @@ peer, automation, or superagent prompt.
   request started, so a full TTL guarantees the cache is gone;
 - `context_used` is at least `min_context_tokens` (default 80k). Below that the
   fresh context's own system prompt and reads would cost about as much;
-- the session is dormant (`exited`, no worker or pending hibernation),
-  ordinary (not system, closing, a managed child or a native fork, whose
+- the session is dormant (`exited`, no worker or pending hibernation), or
+  can become dormant on dispatch as described below. It must be ordinary
+  (not system, closing, a managed child or a native fork, whose
   inherited history lives only in its native thread), has a resumable native
   id and no background work, and its context has no staged links, pending
   send or undelivered linked-context prompt. Anything else resumes normally.
@@ -64,7 +65,14 @@ peer, automation, or superagent prompt.
 A live worker idle past its policy is hibernated by a one-minute pass
 (`hibernate_idle_session`, which revalidates activity, queue state, and
 keepalive under the Supervisor lifecycle lock and is refused atomically by the
-Machine if work started), so its next prompt takes the dormant path. When a
+Machine if work started), so its next prompt takes the dormant path. If an
+eligible prompt beats the sweep, the dispatcher can request the same
+epoch-bound hibernation while owning the next prompt, provided the worker is
+still idle with no background work. It waits at most 3 seconds for confirmed
+dormancy, then rechecks eligibility and the native id before renewal. A
+refusal or timeout keeps the prompt and original context on the ordinary
+dispatch/retry path. Later queued prompts cannot overtake this preflight.
+When a
 DeepSeek session has explicit paid keepalive enabled alongside an idle renewal
 policy, the pass requires a Machine host that advertises epoch-bound hibernation
 (`x-cowboy-machine-hibernation-epoch: epoch-v1`, independent of the retained
@@ -154,7 +162,7 @@ the context is smaller.
 |---|---|---|
 | `cowboy.context_rollover.decision` | every authored prompt after ≥5 min idle | `cowboy.provider.id`, `cowboy.outcome` (`renewed`, `preferences_unavailable`, `no_preset`, `disabled`, `cache_warm`, `usage_unknown` (no usage reading but a native context to resume), `small_context`, `not_eligible`, `live_worker`, `context_pending`, `no_history`, `record_failed`, `raced`); a retry of the same prompt keeps its first decision, `cowboy.idle_ms`, `cowboy.context.used_tokens`, `cowboy.threshold_ms`, `cowboy.context.min_tokens` |
 | `cowboy.context_rollover.first_turn` | the turn that answers that prompt | `cowboy.context.renewed`, idle, context before, `gen_ai.usage.input_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `cowboy.usage.uncached_input_tokens`, `gen_ai.usage.output_tokens`, `cowboy.duration_ms` (dispatch → turn end, includes a fresh launch) |
-| `cowboy.context_rollover.hibernate` | a worker idle past its cache is hibernated | `cowboy.outcome` (`requested`/`refused`), idle, context |
+| `cowboy.context_rollover.hibernate` | a worker idle past its cache is hibernated | `cowboy.outcome` (`requested`/`refused`), idle, context, `trigger=before_dispatch` for the on-demand path |
 | `cowboy.context_rollover.digest` | a renewal is recorded | `cowboy.context.boundary_seq`, `cowboy.context.used_tokens`, `cowboy.context.preamble_bytes` (the reminder body handed over instead of the history), `cowboy.context.first_request` (`held`/`durable`/`durable_failed`/`absent`), `cowboy.context.first_request_bytes`, `cowboy.context.recent_requests`, `cowboy.context.recent_requests_bytes`, `cowboy.context.last_reply_bytes` |
 | `cowboy.context_rollover.history_read` | a renewed session reads its own history, refusals included (warn) | `cowboy.operation` (`history`/`search`/`event`), `cowboy.outcome` (`ok` or the refusal code), `cowboy.bytes` returned, `cowboy.context.boundary_seq`, `cowboy.read.depth` (events behind the boundary the read starts), request `cowboy.read.limit`/`chars`/`query_chars`/`kinds` (never the query text), result `cowboy.read.items`/`scanned`/`more`/`reached_start`/`source`, `cowboy.duration_ms` |
 | `cowboy.context_ask.export` | a context ask round exports its history | `cowboy.call.id`, `cowboy.ask.scopes`, `cowboy.bytes`, `cowboy.ask.records`, `cowboy.ask.omitted_scopes` (scopes cut by the export bound), `cowboy.duration_ms` |

@@ -20,8 +20,14 @@ pub const MAX_WRAP_UP_HINT_BYTES: usize = 512;
 /// Minimum signed Antigravity Plugin release that implements R1 dual metadata
 /// stripping, `attemptNonce` stripping, and root wrap-up hint attachment.
 pub const ANTIGRAVITY_WRAP_UP_MIN_PROVIDER_VERSION: &str = "0.2.35";
+/// Minimum signed Antigravity Plugin release that bridges `_session/steering`
+/// to `agy acp` concurrent `session/prompt` turn-ownership handoff.
+pub const ANTIGRAVITY_NATIVE_STEERING_MIN_PROVIDER_VERSION: &str = "0.2.79";
 /// Top-level ACP `initialize` `_meta` key stamped by P2 `agy-proxy`.
 pub const WRAP_UP_STEERING_CAPABILITY_KEY: &str = "cowboy.dev/wrapUpSteering";
+/// Top-level ACP `initialize` `_meta` key stamped by `agy-proxy` when it bridges
+/// `_session/steering` to `agy acp` native mid-turn prompt handoff.
+pub const NATIVE_STEERING_CAPABILITY_KEY: &str = "cowboy.dev/nativeSteering";
 /// Per-attempt nonce key injected into `session/prompt` `params._meta` only
 /// for verified P2 Antigravity launches.
 pub const ATTEMPT_NONCE_META_KEY: &str = "cowboy.dev/attemptNonce";
@@ -175,19 +181,47 @@ pub fn has_substantive_prompt_blocks(blocks: &[serde_json::Value]) -> bool {
     })
 }
 
-/// Hard-clamps native mid-turn delivery capabilities for Antigravity, which
-/// never supports native `current_turn` or `next_checkpoint` steering.
-/// Fail-closed delivery capability clamp: clears native current-turn and
-/// next-checkpoint steering whenever provider identity is missing (`None`) or
-/// is Antigravity.
+/// Fail-closed delivery capability clamp when no verified Provider version is
+/// supplied: clears native `current_turn` and `next_checkpoint` steering
+/// whenever provider identity is missing (`None`) or is Antigravity.
 pub fn clamp_delivery_capabilities_for_provider(
     provider: Option<&str>,
     supports_current_turn: &mut bool,
     next_checkpoint: &mut bool,
 ) {
-    if provider.is_none_or(is_antigravity_provider) {
+    clamp_delivery_capabilities_for_provider_version(
+        provider,
+        None,
+        supports_current_turn,
+        next_checkpoint,
+    );
+}
+
+/// Version-gated delivery capability clamp:
+/// - Missing provider identity (`None`) always clears both `current_turn` and
+///   `next_checkpoint`.
+/// - Antigravity always clears `next_checkpoint` (`agy acp` has no `"next"`
+///   checkpoint priority), and clears `supports_current_turn` unless a signed
+///   launch version `>= ANTIGRAVITY_NATIVE_STEERING_MIN_PROVIDER_VERSION` is
+///   verified.
+pub fn clamp_delivery_capabilities_for_provider_version(
+    provider: Option<&str>,
+    provider_version: Option<&str>,
+    supports_current_turn: &mut bool,
+    next_checkpoint: &mut bool,
+) {
+    let Some(provider) = provider else {
         *supports_current_turn = false;
         *next_checkpoint = false;
+        return;
+    };
+    if is_antigravity_provider(provider) {
+        *next_checkpoint = false;
+        if !provider_version.is_some_and(|version| {
+            semver_at_least(version, ANTIGRAVITY_NATIVE_STEERING_MIN_PROVIDER_VERSION)
+        }) {
+            *supports_current_turn = false;
+        }
     }
 }
 
@@ -384,5 +418,41 @@ mod tests {
             "command": {"command": "wrap_up_hint", "session_id": "s".repeat(600), "target": {"worker_epoch": "epoch-1", "turn_id": "turn-1"}}
         });
         assert!(!wrap_up_hint_within_size_limit(&huge));
+    }
+
+    #[test]
+    fn version_gated_clamp_admits_antigravity_native_steering_only_from_0_2_79() {
+        let mut current = true;
+        let mut next_cp = true;
+        clamp_delivery_capabilities_for_provider_version(
+            Some("antigravity"),
+            Some("0.2.78"),
+            &mut current,
+            &mut next_cp,
+        );
+        assert!(!current);
+        assert!(!next_cp);
+
+        let mut current_new = true;
+        let mut next_cp_new = true;
+        clamp_delivery_capabilities_for_provider_version(
+            Some("antigravity"),
+            Some(ANTIGRAVITY_NATIVE_STEERING_MIN_PROVIDER_VERSION),
+            &mut current_new,
+            &mut next_cp_new,
+        );
+        assert!(current_new);
+        assert!(!next_cp_new, "antigravity never supports next_checkpoint");
+
+        let mut current_none = true;
+        let mut next_cp_none = true;
+        clamp_delivery_capabilities_for_provider_version(
+            Some("antigravity"),
+            None,
+            &mut current_none,
+            &mut next_cp_none,
+        );
+        assert!(!current_none);
+        assert!(!next_cp_none);
     }
 }

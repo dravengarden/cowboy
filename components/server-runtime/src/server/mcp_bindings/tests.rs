@@ -44,6 +44,50 @@ pub(super) fn update(epoch: Option<String>, bindings: Vec<Binding>) -> Update {
     }
 }
 
+pub(super) fn set_colocated(
+    meta: &mut SessionMeta,
+) -> crate::execution_environment::ColocatedBindingV1 {
+    use crate::execution_environment::{
+        COLOCATED_PENDING_PHASE, ColocatedPendingV1, ExecutionBinding, WorkspaceLocation,
+    };
+    let pending = ColocatedPendingV1 {
+        schema: 1,
+        phase: COLOCATED_PENDING_PHASE.into(),
+        preparation_id: "prep-1".into(),
+        session_id: meta.id.clone(),
+        machine_id: "hawk".into(),
+        workspace_id: "cowboy".into(),
+        source_path: "/sources/cowboy".into(),
+        account_id: "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap(),
+        base_session_id: None,
+        include_uncommitted: None,
+    };
+    let colocated = pending
+        .finalize(
+            WorkspaceLocation {
+                id: pending.workspace_id.clone(),
+                worktree_id: meta.id.clone(),
+                source_path: pending.source_path.clone(),
+                cwd: format!("/worktrees/{}", meta.id),
+            },
+            "incarnation-1".into(),
+        )
+        .unwrap();
+    meta.provider = "antigravity".into();
+    meta.provider_version = "1.0.0".into();
+    meta.provider_generation_digest = format!("sha256:{}", "a".repeat(64));
+    meta.provider_auth_generation = Some(1);
+    meta.provider_account_id = pending.account_id;
+    meta.provider_behavior = Some(crate::provider::legacy_behavior("antigravity"));
+    meta.owner_user_id = Some("owner".into());
+    meta.machine_id = colocated.pending.machine_id.clone();
+    meta.cwd = colocated.workspace.cwd.clone();
+    meta.workspace_id = Some(colocated.workspace.id.clone());
+    meta.workspace_source_path = Some(colocated.workspace.source_path.clone());
+    meta.execution_binding = Some(ExecutionBinding::from_record(json!(colocated)));
+    colocated
+}
+
 #[tokio::test]
 async fn view_grants_are_owner_policy_with_their_own_epoch() {
     let (hub, meta, policies, store, _root) = fixture().await;
@@ -329,6 +373,69 @@ async fn remote_policy_pins_execution_placement_and_excludes_read_only_reviewers
         Placement::from_meta(&meta).unwrap_err(),
         "managed_session_denied"
     );
+}
+
+#[tokio::test]
+async fn colocated_policy_pins_finalized_placement_and_rejects_mismatched_identity() {
+    use crate::execution_environment::ExecutionBinding;
+    let (_, mut meta, policies, store, _root) = fixture().await;
+    let colocated = set_colocated(&mut meta);
+    let placement = Placement::from_meta(&meta).unwrap();
+    assert_eq!(placement.runtime_machine, "hawk");
+    assert_eq!(placement.execution_machine, "hawk");
+    assert_eq!(placement.workspace, "cowboy");
+    assert_eq!(placement.cwd, colocated.workspace.cwd);
+    let hub = Hub::new();
+    assert!(hub.project_persisted_session(meta.clone()));
+    let stored = policies
+        .replace(&hub, &store, &meta, update(None, vec![binding()]))
+        .await
+        .unwrap();
+    let admitted = policies
+        .admit(&hub, &meta.id, "hawk", &stored.epoch, "suger")
+        .unwrap();
+    let profile = admitted.profile("service");
+    assert_eq!(profile.execution_machine, "hawk");
+    assert_eq!(profile.runtime_machine, "hawk");
+    assert_eq!(profile.workspace_id, "cowboy");
+    for fault in [
+        "pending",
+        "machine",
+        "session",
+        "provider",
+        "account",
+        "cwd",
+        "workspace",
+    ] {
+        let mut moved = meta.clone();
+        match fault {
+            "pending" => {
+                moved.execution_binding =
+                    Some(ExecutionBinding::from_record(json!(colocated.pending)));
+                moved.cwd = colocated.pending.source_path.clone();
+            }
+            "machine" => moved.machine_id = "falcon".into(),
+            "session" => moved.id = "other-session".into(),
+            "provider" => moved.provider = "codex".into(),
+            "account" => moved.provider_account_id = Default::default(),
+            "cwd" => moved.cwd = colocated.pending.source_path.clone(),
+            "workspace" => {
+                let mut invalid = colocated.clone();
+                invalid.workspace.id = "other".into();
+                moved.execution_binding = Some(ExecutionBinding::from_record(json!(invalid)));
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(
+            Placement::from_meta(&moved).unwrap_err(),
+            "invalid_execution_binding",
+            "{fault}"
+        );
+        let changed = Hub::new();
+        assert!(changed.project_persisted_session(moved));
+        changed.load_settings(vec![(key(&meta.id), json!(stored))]);
+        assert!(admitted.current(&policies, &changed).is_err(), "{fault}");
+    }
 }
 
 #[tokio::test]

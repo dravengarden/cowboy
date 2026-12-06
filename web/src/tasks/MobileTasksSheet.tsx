@@ -18,7 +18,6 @@ import { countSwarmMembers, useSwarm } from "../useSwarm";
 import { countWorkflows, useWorkflows } from "../useWorkflows";
 import { SwarmPanel } from "./SwarmPanel";
 import { WorkflowPanel } from "./WorkflowPanel";
-import { LegacyCallsSwitch } from "./TaskDiagnostics";
 import { focusTaskApprovalSurface, quoteTaskToPrompt } from "./taskEvents";
 import { type TaskReaderViewMode, TaskResultReader } from "./TaskResultReader";
 import { TaskRoster } from "./TaskRoster";
@@ -346,7 +345,6 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
                       if (watch) nav.openChildSession(watch.target);
                       else nav.openWorkerFromPeek(key);
                     }} onRefreshCalls={refreshCalls} onReviewRequest={answerApproval} />
-                    <LegacyCallsSwitch onSwitch={nav.close} />
                   </>
                 )}
             </Stack>

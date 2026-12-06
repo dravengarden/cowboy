@@ -65,3 +65,8 @@ test("plan queue and draft share the exclusive stack accordion", () => {
     false,
   );
 });
+
+test("the retired Calls panel is not restored by the accordion", async () => {
+  const source = await readFile(new URL("./composerStackAccordion.ts", import.meta.url), "utf8");
+  assertEquals(source.includes('"calls"'), false);
+});
