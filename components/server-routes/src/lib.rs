@@ -24,6 +24,10 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route("/api/metrics", get(api_metrics))
         .route("/api/sync/dataset", get(sync_dataset::get_dataset))
         .route("/api/preferences/{scope}", get(preferences::read))
+        .route(
+            "/api/cowboy-integration/skills",
+            get(cowboy_skills::http_read),
+        )
         .route("/api/superagent/activity", get(superagent::activity))
         .route(
             "/api/preferences",

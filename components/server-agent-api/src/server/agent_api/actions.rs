@@ -271,6 +271,7 @@ struct CallBuildPolicy {
     allow_antigravity_auto: bool,
     continued_antigravity: bool,
     replayed_output: Option<crate::managed_calls::OutputFormat>,
+    replayed_instruction: Option<String>,
 }
 
 #[cfg(test)]
@@ -341,6 +342,49 @@ fn adopt_review_scope(action: &str, input: &mut CallInput) -> Result<bool, CallR
     input.design = input.purpose.as_deref() == Some("design_review");
     input.purpose = None;
     Ok(true)
+}
+
+const REVIEW_CALIBRATION: &str = "\n\nReview finding calibration: Return verdict \"approve\" with zero findings when no concrete defect exists. Reserve critical/high for demonstrable runtime failure, data loss/corruption, broken build/deploy/startup, actual access/auth bypass, or an explicit requirement violated on a concrete trigger path. Do not report speculative what-ifs, theoretical hardening or style nits as blockers. Drop low-confidence concerns and collapse findings with the same root cause into one finding.";
+const REVIEW_FOLLOWUP_FENCE: &str = "\n\nFollow-up review scope: Verify ONLY whether prior blocking findings were resolved and whether the fixes introduced concrete regressions. Do not re-audit untouched areas or invent new speculative/minor issues. Approve with zero findings if no concrete defect remains in that scope.";
+
+fn review_calibration(review: bool, purpose: &str, continuing: bool) -> &'static str {
+    if continuing && matches!(purpose, "review" | "design_review") {
+        REVIEW_FOLLOWUP_FENCE
+    } else if review {
+        REVIEW_CALIBRATION
+    } else {
+        ""
+    }
+}
+
+fn build_instruction(
+    input: &mut CallInput,
+    review: bool,
+    purpose: &str,
+    policy: &CallBuildPolicy,
+) -> Result<String, CallRefusal> {
+    let mut instruction = if review {
+        crate::managed_calls::review_instruction(
+            input.design,
+            input.focus.as_deref().unwrap_or(""),
+            input.base.as_deref(),
+        )
+    } else {
+        input
+            .instruction
+            .take()
+            .ok_or(refuse("calls.start needs instruction"))?
+    };
+    let calibration = review_calibration(review, purpose, input.child_session_id.is_some());
+    // A same-operation retry of a pre-calibration call must retain its exact
+    // accepted input. Only omit the new suffix if the raw instruction equals
+    // the recorded one; altered focus/instruction still conflicts on replay.
+    if !instruction.trim().is_empty()
+        && policy.replayed_instruction.as_deref() != Some(instruction.as_str())
+    {
+        instruction.push_str(calibration);
+    }
+    Ok(instruction)
 }
 
 fn call_action_from_input(
@@ -422,17 +466,7 @@ fn call_action_from_input(
         ));
     }
     let purpose = call_purpose(&input, review)?;
-    let instruction = if review {
-        crate::managed_calls::review_instruction(
-            input.design,
-            input.focus.as_deref().unwrap_or(""),
-            input.base.as_deref(),
-        )
-    } else {
-        input
-            .instruction
-            .ok_or(refuse("calls.start needs instruction"))?
-    };
+    let instruction = build_instruction(&mut input, review, &purpose, policy)?;
     let mut labels = std::collections::BTreeMap::new();
     if let Some(title) = input.title {
         labels.insert("title", display_label(&title));
@@ -798,33 +832,58 @@ async fn call_build_policy(
     } else {
         false
     };
-    let mut replayed_output = None;
-    if is_unbound_auto_review(action, input)
-        && let Some(original) = ledger.observe(operation).await.map_err(|_| "capacity")?
-        && original.selection.as_deref() == Some(super::super::agent_tools::AUTO)
-        && let Some(store) = state.store.as_ref()
-    {
-        let stored = store
-            .managed_call_input(&meta.id, &original.call_id)
-            .await
-            .map_err(|_| "capacity")?;
-        if let Some(stored) = stored {
-            replayed_output = match &stored.output {
-                crate::managed_calls::OutputFormat::Text {} => Some(stored.output),
-                crate::managed_calls::OutputFormat::JsonSchema { schema }
-                    if *schema == crate::managed_calls::review::output_schema() =>
-                {
-                    Some(stored.output)
-                }
-                _ => None,
-            };
-        }
-    }
+    let (replayed_output, replayed_instruction) =
+        replayed_review_input(state, meta, ledger, action, input, operation).await?;
     Ok(CallBuildPolicy {
         allow_antigravity_auto,
         continued_antigravity,
         replayed_output,
+        replayed_instruction,
     })
+}
+
+async fn replayed_review_input(
+    state: &AppState,
+    meta: &SessionMeta,
+    ledger: &Ledger,
+    action: &str,
+    input: &CallInput,
+    operation: &str,
+) -> Result<(Option<crate::managed_calls::OutputFormat>, Option<String>), &'static str> {
+    if action != "review.start"
+        && !matches!(input.purpose.as_deref(), Some("review" | "design_review"))
+    {
+        return Ok((None, None));
+    }
+    let Some(original) = ledger.observe(operation).await.map_err(|_| "capacity")? else {
+        return Ok((None, None));
+    };
+    let Some(store) = state.store.as_ref() else {
+        return Ok((None, None));
+    };
+    let Some(stored) = store
+        .managed_call_input(&meta.id, &original.call_id)
+        .await
+        .map_err(|_| "capacity")?
+    else {
+        return Ok((None, None));
+    };
+    let output = if is_unbound_auto_review(action, input)
+        && original.selection.as_deref() == Some(super::super::agent_tools::AUTO)
+    {
+        match &stored.output {
+            crate::managed_calls::OutputFormat::Text {} => Some(stored.output),
+            crate::managed_calls::OutputFormat::JsonSchema { schema }
+                if *schema == crate::managed_calls::review::output_schema() =>
+            {
+                Some(stored.output)
+            }
+            _ => None,
+        }
+    } else {
+        None
+    };
+    Ok((output, Some(stored.instruction)))
 }
 
 /// Start a call from MCP arguments: build the request, pin a context ask's
@@ -923,7 +982,7 @@ async fn preference_update(
     }
     let input: crate::store::preferences::PreferenceChange =
         serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    if input.scope == crate::store::preferences::DELEGATION_SCOPE {
+    if crate::store::preferences::person_only_scope(&input.scope) {
         return Err("owner_only_preference");
     }
     let owner = if input.scope == crate::superagent::SCOPE {
@@ -1444,6 +1503,100 @@ mod tests {
                 .await
                 .unwrap()
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn review_instructions_calibrate_fresh_and_fence_followups() {
+        let instruction = |action, args| {
+            let Action::Start { request, .. } = call_action(action, args, "op").unwrap() else {
+                panic!()
+            };
+            request.instruction
+        };
+        let fresh = instruction("review.start", json!({"focus":"concrete scope"}));
+        assert!(fresh.ends_with(REVIEW_CALIBRATION));
+        assert!(fresh.contains("concrete scope"));
+        assert!(fresh.contains("zero findings") && fresh.contains("same root cause"));
+        let scoped = instruction(
+            "calls.start",
+            json!({"purpose":"design_review","focus":"design scope"}),
+        );
+        assert!(scoped.ends_with(REVIEW_CALIBRATION));
+        for purpose in ["review", "design_review"] {
+            let followup = instruction(
+                "calls.start",
+                json!({"purpose":purpose,"child_session_id":"child","instruction":"verify fixes"}),
+            );
+            assert_eq!(followup, format!("verify fixes{REVIEW_FOLLOWUP_FENCE}"));
+            assert!(!followup.contains("Review finding calibration"));
+        }
+        assert_eq!(
+            instruction(
+                "calls.start",
+                json!({"purpose":"analysis","child_session_id":"child","instruction":"follow up"})
+            ),
+            "follow up"
+        );
+        assert!(
+            call_action(
+                "calls.start",
+                json!({"purpose":"review","child_session_id":"child","instruction":" "}),
+                "op"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn calibration_does_not_change_existing_review_replay_or_hide_changed_input() {
+        let original = crate::managed_calls::review_instruction(false, "check", None);
+        let policy = CallBuildPolicy {
+            replayed_instruction: Some(original.clone()),
+            ..Default::default()
+        };
+        let action = |focus| {
+            call_action_with_policy("review.start", json!({"focus":focus}), "op", &policy).unwrap()
+        };
+        let Action::Start { request, .. } = action("check") else {
+            panic!()
+        };
+        assert_eq!(request.instruction, original);
+        let Action::Start { request, .. } = action("changed") else {
+            panic!()
+        };
+        assert!(request.instruction.ends_with(REVIEW_CALIBRATION));
+        assert!(request.instruction.contains("changed"));
+    }
+
+    #[tokio::test]
+    async fn skills_scope_refuses_agents_at_both_write_layers() {
+        use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+        let state = &fixture.state;
+        let meta = fixture.add("parent", "claude-code", false).await;
+        let input = json!({"scope":"skills","expected_revision":0,"changes":{"review":null}});
+        assert_eq!(
+            preference_update(state, &meta, input.clone(), "agent-skills").await,
+            Err("owner_only_preference")
+        );
+        assert_eq!(
+            crate::server::preferences::update_value(
+                state,
+                OWNER_ID,
+                "agent-skills",
+                &serde_json::from_value(input).unwrap(),
+                Some(&meta)
+            )
+            .await,
+            Err("owner_only_preference")
+        );
+        assert_eq!(
+            crate::server::cowboy_skills::read_owner(state, OWNER_ID)
+                .await
+                .unwrap()
+                .revision,
+            0
         );
     }
 

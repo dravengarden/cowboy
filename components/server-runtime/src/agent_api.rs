@@ -89,6 +89,12 @@ pub const READ_OPERATIONS: &[&str] = &[
     "workflows.get",
     "preferences.schema",
     "preferences.get",
+    "skills.list",
+    "skills.get",
+    "skills.read",
+    "skills.config",
+    "skills.load",
+    "skills.prompt",
     "superagent.catalog",
     "superagent.document",
     "superagent.context",
@@ -373,6 +379,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "workflows",
     "automations",
     "preferences",
+    "skills",
     "superagent",
     "code",
     "control",
@@ -594,8 +601,8 @@ pub fn help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value> {
     let topic = match topic.split_once('.') {
         Some(("widgets", "json_render" | "json-render")) => "widgets.json_render",
         Some((
-            namespace @ ("accounts" | "preferences" | "superagent" | "commands" | "automations"
-            | "code" | "subagents" | "swarm" | "workflows"),
+            namespace @ ("accounts" | "preferences" | "skills" | "superagent" | "commands"
+            | "automations" | "code" | "subagents" | "swarm" | "workflows"),
             _,
         )) => namespace,
         Some(_) if INVOKE_OPERATIONS.contains(&topic) => "actions",
@@ -617,6 +624,7 @@ pub fn help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value> {
         "preferences" => Some(
             json!({"api":API_VERSION,"types":([PREFERENCES_READ_SDK,PREFERENCES_TYPES,PREFERENCES_SDK].concat())}),
         ),
+        "skills" => Some(json!({"api":API_VERSION,"types":SKILLS_SDK})),
         "superagent" => {
             Some(json!({"api":API_VERSION,"types":([SUPERAGENT_READ_SDK,SUPERAGENT_SDK].concat())}))
         }
@@ -703,6 +711,7 @@ pub fn revision() -> &'static str {
             CODE_READS_TYPES,
             CODE_EXTRAS_TYPES,
             REVIEW_COMPACT_SDK,
+            SKILLS_SDK,
         ] {
             hash.update(source.as_bytes());
         }
@@ -727,8 +736,8 @@ macro_rules! sdk {
 }
 
 sdk! {
-SDK_HEADER: r#"// cowboy-ts-v1. CODE: async ({cowboy})=>{ CODE }; module: export default async function({cowboy}).
-// JSON<=16KiB; <=16 calls; no network/files; errors: .code.
+SDK_HEADER: r#"// cowboy-ts-v1: async ({cowboy})=>{CODE}; module: export default async function({cowboy}).
+// JSON<=16KiB; <=16 calls; no net/files; errors: .code.
 export interface Cowboy {
   api: {
     help(topic: string):Promise<unknown>;
@@ -747,13 +756,13 @@ export type SessionView = {id:string;title:string;provider:string;provider_versi
   execution:{machine:string;workspace:string;cwd:string}|null;
   queued:number;drafts:number;events:number;background_tasks:number;context:{used:number;size:number;stale_after_compaction?:true}|null};
 export type SessionUsageView = {session_id:string;provider:string;account:string|null;context:SessionView["context"];usage:{used:number;size:number;observed_at_ms:number;raw:unknown}|null};
-// Session usage is context/cost reported by that exact Provider generation, not account quota.
+// Session usage is generation context/cost, not account quota.
 "#,
 SESSION_TYPES: r#"
 export type Seq = number;
 export type Message = { id: string; text: string; attachments: number; scheduled_at_ms?: number; range: TextRange };
 export type MessageQuery = {after?:string;limit?:number;chars?:number}; // queue order; last id resumes; default20/max100, chars default400/max4000
-// Lists: page_required -> {limit:20}; text_window_required -> {chars:400}.
+// page_required: {limit:20}; text_window_required: {chars:400}.
 export type EventKind = "user" | "agent" | "tool" | "plan" | "permission" | "turn_end" | "lifecycle";
 export type EventQuery = {
   after?: Seq; before?: Seq; // after: oldest first; else newest before `before`
@@ -769,13 +778,13 @@ export type EventDetailQuery = {path?:string;offset?:number;chars?:number;limit?
 export type EventDetail = {seq:Seq;source:"durable"|"memory";revision:string;page:{path:string;kind:string;data:unknown;range:TextRange}};
 export type SearchQuery = {query:string;before?:Seq;limit?:number;chars?:number};
 export type SearchPage = {matches:{seq:Seq;path:string;text:string;offset:number;revision:string}[];scanned:number;next_before:Seq|null;reached_start:boolean;source:string};
-// search: literal smart-case JSON strings (tools included), first hit/event, no cross-event match.
-// Scan<=4096 records/1.5s; hits default20/max64; excerpts default200/max1000 chars (>=query length).
-// Follow next_before even if empty. event: raw shape; select JSON pointer for content.
-// Strings: Unicode offset/chars default1000/max4000; object/array: offset/limit default50/max200.
+// search: literal smart-case JSON (including tools), first hit/event; no cross-event match.
+// Scan<=4096/1.5s; hits default20/max64, excerpts default200/max1000 (>=query length).
+// Follow next_before even if empty. event: raw JSON pointer.
+// Text offset/chars default1000/max4000; objects/arrays offset/limit default50/max200.
 // 32KiB/page; describe:true=shape. Continue with expected:detail.revision; conflict -> restart event.
-// Summary seq..to preserves raw blocks. Resume {...query,...page.next} even if empty.
-// Tool spans overlap: never page by item.to. Live pages.
+// Resume {...query,...page.next} even if empty; seq..to preserves raw blocks.
+// Overlapping tool spans: never page by item.to.
 "#,
 SESSION_SDK: r#"
 export interface Cowboy {
@@ -807,6 +816,8 @@ export type CallCapabilities = {
   capabilities:{id:string;enabled:boolean;providers:string[]}[];
   providers:{id:string;available:boolean;reason:string|null;presets:unknown[];review_candidates:string[];preset:string|null;options:Record<string,string>|null;quota_account:string|null}[];
   review_selection:string;review_preferences:{claude:string[];gpt:string[]};
+  routing_source?:"skills"|"legacy_tools";skills_revision?:number;round_budgets?:Record<string,number>;
+  auto_eligible?:Record<string,string[]>;auto_routing?:Record<string,{provider:string;preset:string|null}[]>;
   quota:{observed_now_ms?:number;accounts?:{account:string;status:string;observed_at_ms:number|null;stale:boolean;limits:unknown;needs_read:boolean}[];unavailable_accounts?:string[];status?:string};
   purposes:string[];limits:Record<string,number>;
 };
@@ -857,33 +868,33 @@ export interface Cowboy {
 // list: account ID order, default20/max100. read: quota by default; Provider JSON stays intact.
 // path is a JSON pointer. Object keys sort; arrays retain order. default50/max200 entries.
 // Use page.range.next as offset; pages are live, not snapshots. describe:true gives key/type/size only.
-// selection_too_large: use describe:true, then select a deeper path (32KiB/page).
-// observed_at_ms/refresh describe freshness; available:false is unknown, never zero or full quota.
-// In reported rateLimits buckets, usedPercent is USED; resetsAt is epoch seconds, windowDurationMins is minutes.
-// Activity history is separate from account limit windows. Select paths before returning data to the model.
+// selection_too_large: describe:true then deeper path (32KiB/page).
+// observed_at_ms/refresh: freshness; unavailable quota is unknown.
+// rateLimits: usedPercent is USED; resetsAt epoch seconds; windowDurationMins minutes.
+// Activity is not quota. Select paths before returning data.
 "#,
 OBSERVATION_TYPES: r#"
 export type Selection = {path?:string;offset?:number;limit?:number;chars?:number;describe?:boolean};
 export type Selected = {page:{path:string;kind:string;data:unknown;range:{offset:number;next:number|null;total:number}}};
-// Omitted path describes top-level shape. Select JSON pointers for values; describe:true for nested shape.
-// Objects/arrays: offset/limit, default50/max200 entries; strings: offset/chars, default1000/max4000 Unicode scalars.
-// selection_too_large -> deeper path or describe:true (32KiB/page). Live pages; no implicit refresh.
+// Omit path for top-level shape; JSON pointers for values; describe:true for shape.
+// Objects/arrays offset/limit default50/max200; text offset/chars default1000/max4000 scalars.
+// selection_too_large -> deeper path or describe:true (32KiB/page); no refresh.
 "#,
 MACHINES_SDK: r#"export interface Cowboy{machines: {list(q?:{after?:string;limit?:number}):Promise<{machines:{id:string;name:string;status:string;connected:boolean;schedulable:boolean;health:unknown;capacity:unknown;active_sessions:number;resources:unknown;plugins:number;workspaces:number}[];next:string|null}>;//ID order,default20/max100
 read(id:string,q?:Selection&{section?:"resources"|"plugins"|"workspaces"|"capabilities"}):Promise<Selected>}}
-// active_sessions=workers, not saved history. Resource observations carry timestamps; absence=unknown.
+// active_sessions=workers; timestamped observations; absent=unknown.
 "#,
 CONFIGURATION_SDK: r#"export interface Cowboy{configuration: {schema(scope:"service"|"device",q?:Selection):Promise<Selected>;//TOML registry,defaults/constraints/reload
 read(scope:"service"|"session"|"tools"|"mcp",q?:Selection&{session_id?:string}):Promise<Selected&{revision:string}>}}
-// service: config-file fields+sources. session: Provider options+DB prefs. tools: Tools policy. mcp: bindings+readiness.
-// Same-owner sessions only; no worker wake. Discover preferences for writes; never edit raw settings keys.
+// service: TOML+sources; session: options+prefs; tools: policy; mcp: bindings+readiness.
+// Same owner, no wake; typed prefs, not raw settings.
 "#,
 DOCUMENTS_SDK: r#"export type DocumentMeta={id:string;kind:"document"|"folder";title:string;parent_id:string|null;revision:number;body_revision:number;metadata_revision:number;updated_at_ms:number;deleted:boolean};
 export type Document=DocumentMeta&{body:string;attachments:number;range:TextRange};
 export interface Cowboy{documents: {//owner's Drafts;id order;last id resumes,default50/max200
 list(q?:{after?:string;limit?:number;include_deleted?:boolean}):Promise<DocumentMeta[]>;
 read(id:string,q?:TextWindow&{include_deleted?:boolean}):Promise<Document>}}
-// Text pages carry body_revision: restart if changed. page_required: pass {limit:50}; unpaged >50 fails.
+// body_revision change: restart paging; page_required: {limit:50}.
 "#,
 WIDGETS_SDK: r#"export interface Cowboy{widgets: {list(q?:any):CodeP;read(id:string,q?:TextWindow):CodeP}}//help("widgets")
 "#,
@@ -905,11 +916,38 @@ CODE_READS_SDK: r#"interface CodeApi{diagnostics(p:string[]):CodeP;hover(l:objec
 "#,
 CODE_EXTRAS_SDK: r#"interface CodeApi{search(q:string,o?:object):CodeP;outline(p:string):CodeP;symbols(q:string,o?:object):CodeP;checks():CodeP}
 "#,
-PREFERENCES_READ_SDK: r#"export interface Cowboy{preferences: {schema():CodeP;get(s:"code"|"about"|"superagent"):CodeP}}//help("preferences")
+PREFERENCES_READ_SDK: r#"export interface Cowboy{preferences: {schema():CodeP;get(s:"code"|"about"|"superagent"|"skills"):CodeP}}//help("preferences")
+"#,
+SKILLS_READ_SDK: r#"export interface Cowboy{skills: {list():CodeP;get(s:string):CodeP;read(s:string):CodeP;config(s:string):CodeP;load(s:string):CodeP;prompt(s:string,a?:object):CodeP}}//help("skills")
 "#,
 SUPERAGENT_READ_SDK: r#"export interface Cowboy{superagent: {catalog():CodeP;document(id:string,o?:object):CodeP;context(id:string,o?:object):CodeP}}//help("superagent")
 "#,
 }
+
+/// Detailed opt-in skill types; the aggregate read SDK stays compact.
+const SKILLS_SDK: &str = r#"
+export type SkillId="review"|"prepare-delegation"|"dispatch-plan";
+export type SkillGroup="review"|"delegation";
+export type Skill={uri:string;frontmatter:{name:SkillId;description:string};resources:{uri:string;digest:string;size:number}[]};
+export type SkillPromptMeta={name:SkillId;description:string;arguments:{name:string;description:string;required:boolean}[]};
+export type SkillCache={ttlMs:number;cacheScope:"private"};
+export type SkillCandidate={provider:"codex"|"claude-code"|"antigravity";family:string;effort:"default"|"low"|"medium"|"high"|"xhigh"|"max"|"*"};
+export type ReviewSkillConfig={tiers:Record<"routine"|"high"|"design"|"analysis",SkillCandidate[]>;quota_conserve_threshold_percent:number;quota_conserve_tiers:{routine:SkillCandidate[]};avoid_same_family:boolean;explicit_only:SkillCandidate[];availability_fallback_order:string[];rounds:{high_max:number};default_skip_categories:string[];default_high_risk_areas:string[]};
+export type DelegationSkillConfig={executors:Record<"simple"|"standard"|"complex",SkillCandidate[]>;explicit_only:SkillCandidate[];keep_in_planner:string[];quota_min_remaining_percent:number;default_max_parallel:number;availability_fallback:"switch_executor_then_planner"|"planner"|"stop";post_delivery_review:"off"|"routine"|"high_risk"};
+export type SkillConfig={group:SkillGroup;revision:number;migrated:boolean;routing_source:"skills"|"legacy_tools";config:ReviewSkillConfig|DelegationSkillConfig};
+export type SkillLoad={id:SkillId;slash_command:string;uri:string;digest:string;skill_md:string;config_group:SkillGroup;config_revision:number;migrated:boolean;routing_source:"skills"|"legacy_tools";config:SkillConfig["config"]};
+export interface Cowboy{skills:{
+  list():Promise<SkillCache&{skills:Skill[];prompts:SkillPromptMeta[]}>;
+  get(uriOrId:string):Promise<SkillCache&{skill:Skill}>;
+  read(uriOrId:string):Promise<{uri:string;mimeType:string;text:string}>;
+  config(groupOrId:SkillGroup|SkillId):Promise<SkillConfig>;
+  load(id:SkillId):Promise<SkillLoad>;
+  prompt(name:SkillId,args?:{request?:string}):Promise<{description:string;messages:{role:"user";content:{type:"text";text:string}}[]}>;
+}}
+// Explicit invocation only. load returns immutable skill text and live owner config together; reuse it.
+// If read loaded only Markdown, read config separately; preferences_unavailable means stop, not guess.
+// Config is owner-only through Settings > Cowboy Integration. Controller admission rules still apply.
+"#;
 
 /// Complete `automations` declarations and action signatures; discovered on demand.
 const AUTOMATIONS_TYPES: &str = r#"
@@ -992,6 +1030,7 @@ export interface Cowboy {
     get(scope: "code"): Promise<unknown>; // Review directory defaults: help("preferences")
     get(scope: "about"): Promise<{preferences:{scope:string;revision:number;values:Record<string,string[]>};choices:Record<string,{id:string;name:string}[]>}>;
     get(scope: "superagent"): Promise<unknown>; // project/session settings + source_catalog metadata, omits source bodies; help("superagent")
+    get(scope: "skills"): Promise<unknown>; // person-only skill defaults; use help("skills")
     get(scope: "context_rollover"): Promise<unknown>; // idle prompt-cache renewal defaults + per-Provider capabilities/recommendations
   };
 }
@@ -1277,6 +1316,7 @@ mod tests {
             ("actions.calls.start", "actions"),
             ("accounts.login_start", "accounts"),
             ("preferences.update", "preferences"),
+            ("skills.load", "skills"),
             ("sessions.history", "sessions"),
             ("calls.result", "calls"),
         ] {
@@ -1295,6 +1335,7 @@ mod tests {
             ("usage", "type UsageAccount", "documents: {"),
             ("machines", "type Selection", "session: {"),
             ("configuration", "type Selection", "usage: {"),
+            ("skills", "type SkillLoad", "calls: {"),
         ] {
             let help = help(topic).unwrap();
             let types = help["types"].as_str().unwrap();

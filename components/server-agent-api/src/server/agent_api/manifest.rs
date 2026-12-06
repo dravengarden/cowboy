@@ -104,6 +104,27 @@ fn action_meta(name: &str) -> (&'static str, bool, bool, bool) {
     }
 }
 
+/// Discovery of these small read operations is useful to callers without
+/// loading a workflow itself. All live configuration remains owner scoped.
+fn skill_read_input(name: &str) -> Option<Value> {
+    let (key, args) = match name {
+        "skills.list" => return Some(json!({"type":"object","additionalProperties":false})),
+        "skills.get" | "skills.read" => ("uri", false),
+        "skills.config" => ("group", false),
+        "skills.load" => ("id", false),
+        "skills.prompt" => ("name", true),
+        _ => return None,
+    };
+    let mut properties = json!({(key):{"type":"string"}});
+    if args {
+        properties["args"] = json!({"type":"object","additionalProperties":false,
+            "properties":{"request":{"type":"string"}}});
+    }
+    Some(
+        json!({"type":"object","additionalProperties":false,"properties":properties,"required":[key]}),
+    )
+}
+
 fn build_manifest(exposure: Option<&HelpExposure>) -> Manifest {
     let enabled = |name: &str| {
         exposure.is_none_or(|e| name != "code.post_edit" && disabled_topic(name, e).is_none())
@@ -120,13 +141,13 @@ fn build_manifest(exposure: Option<&HelpExposure>) -> Manifest {
             "name": name,
             "kind": "read",
             "summary": format!("Read Cowboy {name} state."),
-            "input": open_obj,
+            "input": skill_read_input(name).unwrap_or_else(|| open_obj.clone()),
             "output": open_obj,
             "numeric": {},
             "scope": {"resource": resource},
             "budgets": {
                 "max_rows": 2000,
-                "max_bytes": MAX_REPLY_BYTES as u64,
+                "max_bytes": if name == "skills.load" { crate::store::preferences::skills::catalog::MAX_LOAD_BYTES as u64 } else { MAX_REPLY_BYTES as u64 },
                 "timeout_ms": 60_000
             }
         }));

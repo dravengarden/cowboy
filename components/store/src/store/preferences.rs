@@ -3,7 +3,9 @@ use super::{StorageBackend, Store};
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+pub mod skills;
 mod superagent;
+pub use skills::SKILLS_SCOPE;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 pub struct Preferences {
@@ -52,6 +54,7 @@ pub fn defaults(scope: &str) -> Option<Preferences> {
     let values = match scope {
         "about" => json!({"usage_order":[],"machine_order":[],"usage_top_bar_hidden":[]}),
         DELEGATION_SCOPE => retired_delegation_values(),
+        SKILLS_SCOPE => json!({}),
         "trash" => json!({"retention_days": TRASH_RETENTION_DEFAULT_DAYS}),
         crate::superagent::SCOPE => json!({"configuration":crate::superagent::Settings::default()}),
         crate::context_rollover::PREFERENCE_SCOPE => crate::context_rollover::default_preferences(),
@@ -78,6 +81,10 @@ pub fn schema() -> Value {
                   "min_context_tokens":{"type":"integer","min":8_000,"max":2_000_000,"default":crate::context_rollover::DEFAULT_MIN_CONTEXT_TOKENS},
                   "idle_minutes":{"type":"provider_minutes_map","default":{},"values":"integer 1..10080, or null to never renew that Provider (host-policy-restricted Providers such as antigravity only accept null)","builtin":{"claude-code":60},"recommended":{"claude-code":60,"codex":240,"claude-deepseek":360,"codex-deepseek":360,"deepseek-harness":360}}},
         "semantics":"Default for renewing a session's agent context when its next message arrives after the Provider prompt cache expired: same session, worktree and settings; a fresh native context reads the earlier history on demand. Applies only when idle >= idle_minutes for the session's Provider and the context holds >= min_context_tokens. idle_minutes replaces the complete map; omitted Providers use the built-in preset (only claude-code renews by default; codex and DeepSeek Providers offer opt-in canary recommendations; antigravity is disabled by host policy). Per-session override: sessions.context_rollover_set."},
+        "skills":{"storage":"database","ownership":"current_user","write":"person_only",
+        "fields":{"review":{"type":"review_skill_config","default":"legacy_tools until present; null writes canonical skill defaults"},"delegation":{"type":"delegation_skill_config","default":"built-in workflow defaults; null removes override"}},
+        "discovery":"cowboy.api.help('skills'); cowboy.skills.config(group); GET /api/cowboy-integration/skills for choices/defaults",
+        "semantics":"Whole supplied groups replace atomically with a dataset-bound expected_revision; omitted groups stay unchanged. Owner UI only. Priorities never grant admission, and Agents cannot write this scope."},
         "delegation":{"storage":"database","ownership":"current_user","write":"retired",
         "fields":{"prefer_sol_for_new_sessions":{"type":"boolean","default":false},"retired":{"type":"boolean","default":true}},
         "semantics":"Retired read-only compatibility view. No new session opts in. Matching legacy owner operation receipts remain replayable; new writes are retired. Agents cannot write this scope (owner_only_preference)."},
@@ -92,7 +99,14 @@ pub fn schema() -> Value {
         "semantics":"Order fields: listed IDs first; unlisted items retain default order. usage_top_bar_hidden: listed IDs are hidden; new accounts are shown. Empty arrays restore defaults. Omitted fields are unchanged. A stored value written before a field existed reads without it; treat it as the default."}}})
 }
 
+pub fn person_only_scope(scope: &str) -> bool {
+    matches!(scope, DELEGATION_SCOPE | SKILLS_SCOPE)
+}
+
 fn valid(change: &PreferenceChange) -> bool {
+    if change.scope == SKILLS_SCOPE {
+        return change.expected_revision >= 0 && skills::valid_patch(&change.changes);
+    }
     if change.scope == crate::superagent::SCOPE {
         return change.expected_revision >= 0 && crate::superagent::patch_shape(&change.changes);
     }
@@ -164,6 +178,8 @@ impl Store {
             // Preserve the stored revision and document for old clients and
             // rollback, but do not expose a new-session opt-in any more.
             preferences.values = retired_delegation_values();
+        } else if scope == SKILLS_SCOPE {
+            skills::SkillsPreferences::decode(&preferences)?;
         }
         Ok(Some(preferences))
     }
@@ -246,8 +262,16 @@ impl Store {
             let value: Option<String> = sqlx::query_scalar("SELECT value FROM user_preferences WHERE owner_user_id=$1 AND scope=$2")
                 .bind(owner).bind(&change.scope).fetch_optional(&mut *tx).await?;
             let mut next: Preferences = value.map(|v| serde_json::from_str(&v)).transpose()?.unwrap_or_else(|| defaults(&change.scope).unwrap());
+            if change.scope == SKILLS_SCOPE && skills::SkillsPreferences::decode(&next).is_err() {
+                return Ok(PreferenceResult::Invalid("preferences_unavailable"));
+            }
             if next.revision != change.expected_revision { return Ok(PreferenceResult::Conflict(next)); }
-            if change.scope == crate::superagent::SCOPE {
+            if change.scope == SKILLS_SCOPE {
+                match skills::patch(&next, &change.changes) {
+                    Ok(values) => next.values = values,
+                    Err(code) => return Ok(PreferenceResult::Invalid(code)),
+                }
+            } else if change.scope == crate::superagent::SCOPE {
                 match crate::superagent::Settings::patch_value(&next.values["configuration"], &change.changes) {
                     Ok(configuration) => next.values["configuration"] = serde_json::to_value(configuration)?,
                     Err(code) => return Ok(PreferenceResult::Invalid(code)),
@@ -611,6 +635,7 @@ mod tests {
         store.migrate().await.unwrap();
         contract(&store).await;
         retired_delegation_contract(&store).await;
+        skills::tests::persistence_contract(&store).await;
     }
 
     #[tokio::test]
