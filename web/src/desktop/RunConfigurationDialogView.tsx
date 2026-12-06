@@ -17,7 +17,7 @@ import {
   DESKTOP_SURFACE_RADIUS,
   desktopItemFocusBoxShadow,
 } from "./DesktopEmbeddedControl";
-import { DesktopModal } from "./DesktopModal";
+import { RunConfigModal } from "./runConfig/RunConfigModal";
 import type { DesktopShortcutGroup } from "./DesktopShortcutBar";
 import {
   ConfigOptionControl,
@@ -271,10 +271,7 @@ function runConfigShortcutGroups({
           label: "Apply",
           availability: unsaved ? "available" : "inactive",
         },
-        {
-          shortcut: "Esc",
-          label: unsaved ? (discardArmed ? "Discard" : "Close…") : "Close",
-        },
+        ...(discardArmed ? [{ shortcut: "Esc", label: "Discard" }] : []),
       ],
     },
   ];
@@ -342,7 +339,7 @@ export function RunConfigurationDialogView({
     .filter((shortcut): shortcut is string => shortcut !== undefined);
   if (!open) return null;
   return (
-    <DesktopModal
+    <RunConfigModal
       open
       onClose={onClose}
       title="Run configuration"
@@ -433,6 +430,6 @@ export function RunConfigurationDialogView({
         </RunConfigPane>
         <ScrollEdges />
       </Box>
-    </DesktopModal>
+    </RunConfigModal>
   );
 }

@@ -15,6 +15,7 @@ import {
   modalRows,
   modalStops,
 } from "./commands/modalNavigation";
+import { isTopmostDialog } from "./commands/modalGuard";
 import { desktopImeOwnsKey } from "./commands/imeShortcut";
 import { regionMotionKey } from "./commands/regionNavigation";
 import { workspaceCommandKey } from "./commands/workspaceCommandKey";
@@ -57,14 +58,15 @@ function shown(element: HTMLElement): boolean {
 }
 
 function isSelected(choice: HTMLElement): boolean {
-  return choice.classList.contains("Mui-selected") ||
+  return (
+    choice.classList.contains("Mui-selected") ||
     choice.getAttribute("aria-selected") === "true" ||
-    choice.getAttribute("aria-pressed") === "true";
+    choice.getAttribute("aria-pressed") === "true"
+  );
 }
 
 export function configChoices(row: HTMLElement): HTMLElement[] {
-  return [...row.querySelectorAll<HTMLElement>("[data-config-choice]")]
-    .filter(usable);
+  return [...row.querySelectorAll<HTMLElement>("[data-config-choice]")].filter(usable);
 }
 
 function selectedChoice(choices: readonly HTMLElement[]): number {
@@ -96,9 +98,10 @@ export function paneFields(pane: HTMLElement): Field[] {
       .map((element) => ({ element, config: false })),
     // A tree's rows are not buttons; the tree is one stop at its roving row.
     ...[...pane.querySelectorAll<HTMLElement>("[role='tree']")]
-      .map((tree) =>
-        tree.querySelector<HTMLElement>("[role='treeitem'][tabindex='0']") ??
-          tree.querySelector<HTMLElement>("[role='treeitem']")
+      .map(
+        (tree) =>
+          tree.querySelector<HTMLElement>("[role='treeitem'][tabindex='0']") ??
+          tree.querySelector<HTMLElement>("[role='treeitem']"),
       )
       .filter((row): row is HTMLElement => row !== null && shown(row))
       .filter((row) => !modalStops(pane).includes(row))
@@ -106,24 +109,20 @@ export function paneFields(pane: HTMLElement): Field[] {
   ];
   const box = ({ element }: Item): DOMRect =>
     (isModalTextField(element)
-      ? element.closest<HTMLElement>(
-        ".MuiFormControl-root, .MuiInputBase-root",
-      ) ??
-        element
-      : element).getBoundingClientRect();
+      ? (element.closest<HTMLElement>(".MuiFormControl-root, .MuiInputBase-root") ?? element)
+      : element
+    ).getBoundingClientRect();
   return modalRows(items, box).flatMap((row): Field[] => {
-    const loose = row.filter((item) => !item.config).map((item) =>
-      item.element
-    );
+    const loose = row.filter((item) => !item.config).map((item) => item.element);
     return [
-      ...row.filter((item) => item.config).map((item) => ({
-        element: item.element,
-        stops: configChoices(item.element),
-        config: true,
-      })),
-      ...(loose.length > 0
-        ? [{ element: loose[0]!, stops: loose, config: false }]
-        : []),
+      ...row
+        .filter((item) => item.config)
+        .map((item) => ({
+          element: item.element,
+          stops: configChoices(item.element),
+          config: true,
+        })),
+      ...(loose.length > 0 ? [{ element: loose[0]!, stops: loose, config: false }] : []),
     ];
   });
 }
@@ -132,9 +131,12 @@ function fieldHolds(field: Field, active: Element | null): boolean {
   if (!active) return false;
   if (field.config) return field.element.contains(active);
   const region = active.closest(RUN_CONFIG_OWN_KEYS);
-  return field.stops.some((stop) =>
-    stop === active || stop.contains(active) || active.contains(stop) ||
-    (region !== null && region.contains(stop))
+  return field.stops.some(
+    (stop) =>
+      stop === active ||
+      stop.contains(active) ||
+      active.contains(stop) ||
+      (region !== null && region.contains(stop)),
   );
 }
 
@@ -149,11 +151,12 @@ function focusField(field: Field, from: HTMLElement | null): void {
     return;
   }
   const x = from ? centreX(from) : null;
-  const stop = x === null
-    ? field.stops[0]!
-    : field.stops.reduce((best, next) =>
-      Math.abs(centreX(next) - x) < Math.abs(centreX(best) - x) ? next : best
-    );
+  const stop =
+    x === null
+      ? field.stops[0]!
+      : field.stops.reduce((best, next) =>
+          Math.abs(centreX(next) - x) < Math.abs(centreX(best) - x) ? next : best,
+        );
   focusModalStop(stop);
 }
 
@@ -163,8 +166,10 @@ const paneCursor = new WeakMap<HTMLElement, HTMLElement>();
 function enterPane(pane: HTMLElement): void {
   const remembered = paneCursor.get(pane);
   if (
-    remembered?.isConnected && pane.contains(remembered) &&
-    shown(remembered) && usable(remembered)
+    remembered?.isConnected &&
+    pane.contains(remembered) &&
+    shown(remembered) &&
+    usable(remembered)
   ) {
     remembered.focus();
     return;
@@ -185,15 +190,10 @@ function switchState(element: HTMLElement): boolean | null {
 }
 
 /** `H/L` on a geometric row: set what the cursor is on, else move beside. */
-function changeLoose(
-  field: Field,
-  active: HTMLElement | null,
-  delta: -1 | 1,
-): void {
+function changeLoose(field: Field, active: HTMLElement | null, delta: -1 | 1): void {
   const current =
-    field.stops.find((stop) =>
-      active !== null && (stop === active || stop.contains(active))
-    ) ?? field.stops[0]!;
+    field.stops.find((stop) => active !== null && (stop === active || stop.contains(active))) ??
+    field.stops[0]!;
   const want = delta > 0;
   const checked = switchState(current);
   if (checked !== null && checked !== want) {
@@ -210,9 +210,7 @@ function changeLoose(
     return;
   }
   const index = field.stops.indexOf(current);
-  const next = field.stops[
-    Math.max(0, Math.min(field.stops.length - 1, index + delta))
-  ]!;
+  const next = field.stops[Math.max(0, Math.min(field.stops.length - 1, index + delta))]!;
   focusModalStop(next);
 }
 
@@ -232,9 +230,7 @@ function openSelect(display: HTMLElement): void {
 function changeConfig(row: HTMLElement, delta: -1 | 1, wrap: boolean): boolean {
   const choices = configChoices(row);
   if (choices.length === 0) return false;
-  const select = choices.find((choice) =>
-    choice.hasAttribute("data-config-select")
-  );
+  const select = choices.find((choice) => choice.hasAttribute("data-config-select"));
   if (select) {
     select.focus();
     const handled = !row.dispatchEvent(
@@ -246,9 +242,7 @@ function changeConfig(row: HTMLElement, delta: -1 | 1, wrap: boolean): boolean {
     if (!handled) openSelect(select);
     return true;
   }
-  const active = document.activeElement instanceof HTMLElement
-    ? document.activeElement
-    : null;
+  const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   const focused = active ? choices.indexOf(active) : -1;
   const current = focused >= 0 ? focused : selectedChoice(choices);
   const next = nextRunConfigChoiceIndex(choices.length, current, delta, wrap);
@@ -268,14 +262,9 @@ let lastCursor: HTMLElement | null = null;
 
 /** Follow the cursor inside the panel. The panel is read per event: a
  *  dialog portal mounts its content after the opening effect runs. */
-export function trackRunConfigCursor(
-  panel: () => HTMLElement | null,
-): () => void {
+export function trackRunConfigCursor(panel: () => HTMLElement | null): () => void {
   const track = (event: FocusEvent): void => {
-    if (
-      event.target instanceof HTMLElement &&
-      panel()?.contains(event.target) === true
-    ) {
+    if (event.target instanceof HTMLElement && panel()?.contains(event.target) === true) {
       lastCursor = event.target;
     }
   };
@@ -331,7 +320,8 @@ function popupOpen(): boolean {
     if (
       child.matches("[role='listbox'], [role='menu']") ||
       child.querySelector("[role='listbox'], [role='menu']") !== null
-    ) return true;
+    )
+      return true;
   }
   return false;
 }
@@ -341,9 +331,7 @@ function lastCursorIn(panel: HTMLElement): HTMLElement | null {
   if (!lastCursor) return null;
   if (lastCursor.isConnected && panel.contains(lastCursor)) return lastCursor;
   const label = lastCursor.getAttribute("aria-label");
-  return label
-    ? panel.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`)
-    : null;
+  return label ? panel.querySelector<HTMLElement>(`[aria-label="${CSS.escape(label)}"]`) : null;
 }
 
 function cursorIn(panel: HTMLElement): HTMLElement | null {
@@ -357,10 +345,7 @@ function cursorIn(panel: HTMLElement): HTMLElement | null {
 }
 
 /** Run one resolved key on the panel. Returns true when it was consumed. */
-export function runConfigKey(
-  panel: HTMLElement,
-  action: RunConfigKeyAction,
-): boolean {
+export function runConfigKey(panel: HTMLElement, action: RunConfigKeyAction): boolean {
   if (action.type !== "go") goPending = false;
   const panes = runConfigPanes(panel);
   if (panes.length === 0) return false;
@@ -417,9 +402,12 @@ export function runConfigKey(
   }
   const index = fields.findIndex((field) => fieldHolds(field, active));
   if (action.type === "field") {
-    const next = index < 0
-      ? (action.delta > 0 ? fields[0]! : fields.at(-1)!)
-      : fields[Math.max(0, Math.min(fields.length - 1, index + action.delta))]!;
+    const next =
+      index < 0
+        ? action.delta > 0
+          ? fields[0]!
+          : fields.at(-1)!
+        : fields[Math.max(0, Math.min(fields.length - 1, index + action.delta))]!;
     focusField(next, active);
     return true;
   }
@@ -431,7 +419,7 @@ export function runConfigKey(
 
 function watchInitialRunConfigCursor(
   panelRef: RefObject<HTMLDivElement | null>,
-  start: "first" | "new_from" | "cache",
+  start: "first" | "new_from" | "cache" | "questions",
 ): { settle: () => void; cleanup: () => void } {
   let settled = false;
   let focusFirst = 0;
@@ -464,7 +452,13 @@ function watchInitialRunConfigCursor(
         attributeFilter: ["disabled", "aria-disabled", "aria-pressed", "aria-selected"],
       });
     }
-    if (start === "new_from") {
+    if (start === "questions") {
+      const context = panel.querySelector<HTMLElement>('[data-config-pane="context"]');
+      const questions = context?.querySelector<HTMLElement>("[data-run-config-questions]");
+      const stop = questions && modalStops(questions)[0];
+      if (stop) focusModalStop(stop);
+      else context?.focus();
+    } else if (start === "new_from") {
       const form = panel.querySelector<HTMLElement>("[data-new-session-editor]");
       if (form && !form.contains(document.activeElement)) {
         const stop = modalStops(form)[0];
@@ -489,11 +483,14 @@ function watchInitialRunConfigCursor(
     const panel = panelRef.current;
     const target = event.target;
     if (!settled && panel && target instanceof Node) {
-      const selector = start === "new_from"
-        ? "[data-new-session-editor]"
-        : start === "cache"
-        ? "[data-prompt-cache-card]"
-        : "[data-config-row]";
+      const selector =
+        start === "questions"
+          ? "[data-config-pane='context']"
+          : start === "new_from"
+            ? "[data-new-session-editor]"
+            : start === "cache"
+              ? "[data-prompt-cache-card]"
+              : "[data-config-row]";
       const want = panel.querySelector<HTMLElement>(selector);
       if (want && !want.contains(target)) schedule();
     }
@@ -523,7 +520,7 @@ function watchInitialRunConfigCursor(
 export function useRunConfigKeyboard(
   open: boolean,
   panelRef: RefObject<HTMLDivElement | null>,
-  start: "first" | "new_from" | "cache" = "first",
+  start: "first" | "new_from" | "cache" | "questions" = "first",
 ): void {
   useEffect(() => {
     if (!open) return undefined;
@@ -534,7 +531,7 @@ export function useRunConfigKeyboard(
       settle();
       if (desktopImeOwnsKey(event)) return;
       const panel = panelRef.current;
-      if (!panel) return;
+      if (!panel || !isTopmostDialog(panel)) return;
       // A picker, menu or nested dialog above the panel keeps its own keys.
       if (popupOpen()) return;
       const target = event.target instanceof HTMLElement ? event.target : null;
@@ -547,18 +544,24 @@ export function useRunConfigKeyboard(
       // every key but the pane motions that leave it.
       const region = target?.closest<HTMLElement>(RUN_CONFIG_OWN_KEYS);
       if (
-        target && region && panel.contains(region) &&
+        target &&
+        region &&
+        panel.contains(region) &&
         // The Normal cursor on a text field sits on its box, not inside.
         !target.hasAttribute("data-desktop-field-cursor")
       ) {
         const regionMotion = regionMotionKey(event);
         const key = workspaceCommandKey(event);
-        const leave = regionMotion !== null
-          ? runConfigMotionAction(regionMotion)
-          : !isModalTextField(target) && !event.metaKey && !event.ctrlKey &&
-              !event.altKey && (key === "[" || key === "]")
-          ? runConfigKeyAction(key)
-          : null;
+        const leave =
+          regionMotion !== null
+            ? runConfigMotionAction(regionMotion)
+            : !isModalTextField(target) &&
+                !event.metaKey &&
+                !event.ctrlKey &&
+                !event.altKey &&
+                (key === "[" || key === "]")
+              ? runConfigKeyAction(key)
+              : null;
         if (leave === null || !runConfigKey(panel, leave)) return;
         event.preventDefault();
         event.stopPropagation();
@@ -566,8 +569,12 @@ export function useRunConfigKeyboard(
       }
       // Insert: a text field owns every key; Esc leaves it for Normal.
       if (target && isModalTextField(target)) {
-        const escape = (event.key === "Escape" && !event.ctrlKey &&
-          !event.metaKey && !event.altKey && !event.shiftKey) ||
+        const escape =
+          (event.key === "Escape" &&
+            !event.ctrlKey &&
+            !event.metaKey &&
+            !event.altKey &&
+            !event.shiftKey) ||
           (event.ctrlKey && event.code === "BracketLeft");
         if (!escape) return;
         enterModalNormal(target);
@@ -576,8 +583,11 @@ export function useRunConfigKeyboard(
         return;
       }
       if (
-        event.code === "Enter" && !event.metaKey && !event.ctrlKey &&
-        !event.altKey && target instanceof HTMLInputElement &&
+        event.code === "Enter" &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        target instanceof HTMLInputElement &&
         target.type === "checkbox"
       ) {
         target.click();
@@ -589,9 +599,10 @@ export function useRunConfigKeyboard(
       if (motion === null && (event.metaKey || event.ctrlKey || event.altKey)) {
         return;
       }
-      const action = motion !== null
-        ? runConfigMotionAction(motion)
-        : runConfigKeyAction(workspaceCommandKey(event));
+      const action =
+        motion !== null
+          ? runConfigMotionAction(motion)
+          : runConfigKeyAction(workspaceCommandKey(event));
       if (action === null || !runConfigKey(panel, action)) return;
       event.preventDefault();
       event.stopPropagation();

@@ -1,3 +1,5 @@
+import { CacheImpactMark } from "../ui/workbench/CacheImpact";
+import { classifyCacheImpact } from "./cacheImpactPolicy";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { createContext, type HTMLAttributes, useContext, useEffect, useRef } from "react";
 import {
@@ -101,7 +103,13 @@ const choiceButtonSx: SxProps<Theme> = {
 };
 
 /** "was Opus 5.5": the agent's value under a field the draft changes. */
-function UnsavedFrom({ name, title }: { name: string; title?: string | undefined }): React.JSX.Element {
+function UnsavedFrom({
+  name,
+  title,
+}: {
+  name: string;
+  title?: string | undefined;
+}): React.JSX.Element {
   return (
     <Typography
       variant="caption"
@@ -117,6 +125,7 @@ function UnsavedFrom({ name, title }: { name: string; title?: string | undefined
 
 export function ConfigOptionControl({
   option,
+  presentation,
   disabled,
   savedName,
   savedTitle,
@@ -137,9 +146,7 @@ export function ConfigOptionControl({
   const shortcut = optionShortcut(option);
   const rowRef = useRef<HTMLDivElement>(null);
   const setValue = (value: string): void => {
-    const selected = option.options.find((candidate) =>
-      String(candidate.value) === value
-    );
+    const selected = option.options.find((candidate) => String(candidate.value) === value);
     if (!selected) return;
     onChange(option.id, selected.value);
   };
@@ -148,15 +155,10 @@ export function ConfigOptionControl({
   const stepRef = useRef<(delta: -1 | 1) => void>(() => undefined);
   stepRef.current = (delta): void => {
     if (disabled) return;
-    const current = option.options.findIndex((candidate) =>
-      String(candidate.value) === String(option.currentValue)
+    const current = option.options.findIndex(
+      (candidate) => String(candidate.value) === String(option.currentValue),
     );
-    const next = nextRunConfigChoiceIndex(
-      option.options.length,
-      current,
-      delta,
-      false,
-    );
+    const next = nextRunConfigChoiceIndex(option.options.length, current, delta, false);
     const choice = option.options[next];
     if (choice && next !== current) setValue(String(choice.value));
   };
@@ -199,6 +201,9 @@ export function ConfigOptionControl({
             >
               {label}
             </Typography>
+            {classifyCacheImpact(option.id, {
+              configuration: { options: presentation ? [presentation] : [] },
+            }) === "breaks_cache" && <CacheImpactMark />}
             {shortcut && (
               <Kbd
                 keys={shortcut}
@@ -207,57 +212,55 @@ export function ConfigOptionControl({
             )}
           </Stack>
         </Tooltip>
-        {savedName !== undefined && <UnsavedFrom name={savedName} title={savedTitle?.(savedName)} />}
+        {savedName !== undefined && (
+          <UnsavedFrom name={savedName} title={savedTitle?.(savedName)} />
+        )}
       </Box>
-      {label === "Model"
-        ? (
-          <FormControl fullWidth size="small">
-            <Select
-              disabled={disabled}
-              value={String(option.currentValue)}
-              SelectDisplayProps={{
+      {label === "Model" ? (
+        <FormControl fullWidth size="small">
+          <Select
+            disabled={disabled}
+            value={String(option.currentValue)}
+            SelectDisplayProps={
+              {
                 "data-config-choice": "true",
                 "data-config-select": "true",
-              } as HTMLAttributes<HTMLDivElement>}
-              onChange={(event): void => setValue(String(event.target.value))}
-              aria-label="Model"
-              sx={modelSelectSx}
-            >
-              {option.options.map((candidate) => (
-                <MenuItem
-                  key={String(candidate.value)}
-                  value={String(candidate.value)}
-                  dense
-                >
-                  {candidate.name}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-        )
-        : (
-          <ToggleButtonGroup
-            disabled={disabled}
-            exclusive
-            size="small"
-            value={String(option.currentValue)}
-            onChange={(_event, value: string | null): void => {
-              if (value !== null) setValue(value);
-            }}
-            sx={choiceGroupSx}
+              } as HTMLAttributes<HTMLDivElement>
+            }
+            onChange={(event): void => setValue(String(event.target.value))}
+            aria-label="Model"
+            sx={modelSelectSx}
           >
             {option.options.map((candidate) => (
-              <ToggleButton
-                data-config-choice
-                key={String(candidate.value)}
-                value={String(candidate.value)}
-                sx={choiceButtonSx}
-              >
+              <MenuItem key={String(candidate.value)} value={String(candidate.value)} dense>
                 {candidate.name}
-              </ToggleButton>
+              </MenuItem>
             ))}
-          </ToggleButtonGroup>
-        )}
+          </Select>
+        </FormControl>
+      ) : (
+        <ToggleButtonGroup
+          disabled={disabled}
+          exclusive
+          size="small"
+          value={String(option.currentValue)}
+          onChange={(_event, value: string | null): void => {
+            if (value !== null) setValue(value);
+          }}
+          sx={choiceGroupSx}
+        >
+          {option.options.map((candidate) => (
+            <ToggleButton
+              data-config-choice
+              key={String(candidate.value)}
+              value={String(candidate.value)}
+              sx={choiceButtonSx}
+            >
+              {candidate.name}
+            </ToggleButton>
+          ))}
+        </ToggleButtonGroup>
+      )}
     </Box>
   );
 }
@@ -326,12 +329,7 @@ export function RecommendedPresetControls({
               }}
             >
               <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Stack
-                  direction="row"
-                  spacing={0.65}
-                  alignItems="center"
-                  sx={{ minWidth: 0 }}
-                >
+                <Stack direction="row" spacing={0.65} alignItems="center" sx={{ minWidth: 0 }}>
                   <HintTooltip title={preset.name}>
                     <Typography
                       variant="caption"
@@ -368,10 +366,7 @@ export function RecommendedPresetControls({
                   </Typography>
                 </HintTooltip>
               </Box>
-              <Kbd
-                keys={String(index + 1)}
-                availability={paneActive ? "available" : "inactive"}
-              />
+              <Kbd keys={String(index + 1)} availability={paneActive ? "available" : "inactive"} />
             </ButtonBase>
           );
         })}
