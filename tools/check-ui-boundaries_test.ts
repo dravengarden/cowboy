@@ -223,4 +223,44 @@ describe("check-ui-boundaries", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+  test("semantic theme math is L0, but its runtime and MUI adapters cannot leak into pure tokens", () => {
+    const dir = makeFixture({
+      "web/src/ui/themes/types.ts": 'export const KEYS = ["surface.canvas"];',
+      "web/src/ui/themes/resolve.ts":
+        'import { KEYS } from "./types"; export const resolved = KEYS;',
+      "web/src/ui/themes/community/index.ts":
+        'import { resolved } from "../resolve"; export const THEMES = resolved;',
+      "web/src/ui/themes/registry.ts":
+        'import { THEMES } from "./community"; export const themes = THEMES;',
+      "web/src/ui/themes/variables.ts":
+        'import { themes } from "./registry"; export const refs = themes;',
+      "web/src/ui/themes/runtime.ts":
+        'import { useState } from "react"; export const runtime = useState;',
+      "web/src/ui/themes/muiPalette.ts":
+        'import { createTheme } from "@mui/material"; export const mui = createTheme;',
+      "web/src/ui/tokens/palette.ts":
+        'import { refs } from "../themes/variables"; export const tokens = refs;',
+      "web/src/ui/primitives/Action.tsx":
+        'import { refs } from "../themes/variables"; export const Action = () => refs;',
+      "web/src/ui/tokens/badRuntime.ts":
+        'import { runtime } from "../themes/runtime"; export const bad = runtime;',
+      "web/src/ui/themes/color.ts": 'import { mui } from "./muiPalette"; export const bad = mui;',
+      "web/src/ui/themes/community/bad.ts":
+        'import { useState } from "react"; export const bad = useState;',
+    });
+    try {
+      const errors = evaluateUiBoundaries(scanUiBoundaries(dir), {
+        version: 1,
+        tsxStoreImports: [],
+        tsxApiImports: [],
+      }).errors;
+      expect(errors.length).toBe(3);
+      expect(errors.every((error) => error.includes("[ui-layer-direction]"))).toBe(true);
+      for (const path of ["badRuntime.ts", "themes/color.ts", "community/bad.ts"]) {
+        expect(errors.some((error) => error.includes(path))).toBe(true);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });

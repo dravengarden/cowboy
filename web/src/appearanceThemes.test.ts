@@ -25,4 +25,3 @@ test("default migration preserves deliberate and archived custom styles", () => 
   );
   assertEquals(resolveIconPreference("../../external", null), DEFAULT_APP_ICON);
 });
-
