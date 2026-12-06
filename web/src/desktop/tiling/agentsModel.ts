@@ -1,0 +1,161 @@
+import type { TaskSummary } from "../../backgroundTasks";
+import { callConversationId, managedChildParent } from "../../managedCalls";
+import type { SessionMeta } from "../../protocol";
+import type { StageSurface } from "../stage/tilingStore";
+import { attachedAgentSession, sessionAvailable } from "./stageModel";
+
+export type AgentSection = "needs" | "running" | "done";
+export interface StageAgent {
+  key: string;
+  title: string;
+  detail: string;
+  section: AgentSection;
+  state: string;
+  surface: StageSurface;
+  sessionId?: string;
+  task?: TaskSummary;
+  /** Only observed terminal records may be cleared from this presentation.
+   * A resumed operation has a different marker and becomes visible again. */
+  finishedMarker?: string;
+}
+
+export const AGENT_SECTIONS: readonly { id: AgentSection; title: string }[] = [
+  { id: "needs", title: "Needs you" },
+  { id: "running", title: "Running" },
+  { id: "done", title: "Done" },
+];
+
+function taskSection(task: TaskSummary): AgentSection {
+  if (task.attention !== "none" || task.group === "needs_you") return "needs";
+  return ["done", "failed", "stopped", "ended"].includes(task.group) ? "done" : "running";
+}
+
+function sessionSection(session: SessionMeta): AgentSection {
+  if (
+    (session.attention?.approvals ?? 0) +
+      (session.attention?.questions ?? 0) +
+      (session.attention?.other ?? 0) >
+      0 ||
+    session.status === "crashed"
+  )
+    return "needs";
+  return session.status === "starting" ||
+    session.status === "busy" ||
+    (session.background_tasks ?? 0) > 0
+    ? "running"
+    : "done";
+}
+
+function sessionAgent(session: SessionMeta, watch?: TaskSummary): StageAgent {
+  const relation = session.forked_from
+    ? "Fork"
+    : session.parent_relation === "delegation"
+      ? "Delegation"
+      : "Worker";
+  const section = watch ? taskSection(watch) : sessionSection(session);
+  return {
+    key: `session:${session.id}`,
+    title: session.title,
+    detail: [relation, session.provider, watch?.subtitle].filter(Boolean).join(" · "),
+    section,
+    state: watch?.chip ?? session.status,
+    surface: { kind: "session", sessionId: session.id },
+    sessionId: session.id,
+    ...(section === "done"
+      ? {
+          finishedMarker: JSON.stringify([
+            session.status,
+            session.agent_session_id,
+            watch?.sortAt,
+            watch?.diag.sourceRevision,
+          ]),
+        }
+      : {}),
+  };
+}
+
+function taskAgent(parent: string, task: TaskSummary): StageAgent {
+  const section = taskSection(task);
+  return {
+    key: `task:${parent}:${task.key}`,
+    title: task.title,
+    detail: task.subtitle,
+    section,
+    state: task.chip,
+    surface: {
+      kind: task.source === "call" ? "call" : "tasks",
+      sessionId: parent,
+      itemId: task.key,
+    },
+    task,
+    ...(section === "done"
+      ? {
+          finishedMarker: JSON.stringify([
+            task.group,
+            task.sortAt,
+            task.diag.sourceRevision,
+            task.call?.updated_at_ms,
+          ]),
+        }
+      : {}),
+  };
+}
+
+/** Merge real task authority (managed calls/reviews/subagents/watch rows)
+ * with attached session provenance. A watch or managed child is not a
+ * second copy of the ledger row. No synthetic activity. */
+export function projectAgents(
+  parent: string,
+  sessions: readonly SessionMeta[],
+  tasks: readonly TaskSummary[],
+): StageAgent[] {
+  const bySession = new Map(
+    sessions.filter(sessionAvailable).map((session) => [session.id, session]),
+  );
+  const accounted = new Set<string>();
+  const rows: StageAgent[] = [];
+  for (const task of tasks) {
+    const watched =
+      task.watch?.target ??
+      (task.source !== "call" ? (task.unified?.child_session_id ?? undefined) : undefined);
+    const session = watched ? bySession.get(watched) : undefined;
+    if (session && managedChildParent(session) === null) {
+      if (accounted.has(session.id) || session.sidebar_detached) continue;
+      accounted.add(session.id);
+      rows.push(sessionAgent(session, task));
+      continue;
+    }
+    const child = task.call ? callConversationId(task.call) : task.unified?.child_session_id;
+    if (child) accounted.add(child);
+    rows.push(taskAgent(parent, task));
+  }
+  for (const session of sessions) {
+    if (
+      !sessionAvailable(session) ||
+      session.sidebar_detached ||
+      session.id === parent ||
+      accounted.has(session.id) ||
+      managedChildParent(session) !== null
+    )
+      continue;
+    if (attachedAgentSession(session, parent)) rows.push(sessionAgent(session));
+  }
+  return AGENT_SECTIONS.flatMap(({ id }) => rows.filter((row) => row.section === id));
+}
+
+export function visibleAgents(rows: readonly StageAgent[], cleared: ReadonlyMap<string, string>) {
+  return rows.filter(
+    (row) => row.finishedMarker === undefined || cleared.get(row.key) !== row.finishedMarker,
+  );
+}
+
+export function stepAgent(
+  rows: readonly StageAgent[],
+  key: string | null,
+  dir: -1 | 1,
+): StageAgent | undefined {
+  const index = rows.findIndex((row) => row.key === key);
+  return rows[
+    index < 0 ? (dir === 1 ? 0 : rows.length - 1) : (index + dir + rows.length) % rows.length
+  ];
+}

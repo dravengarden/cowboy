@@ -1,3 +1,7 @@
+import type { SessionMeta } from "../protocol";
+import { useShellActions, runShellAction } from "./tiling/useStageResilience";
+import { useOptionalStage } from "./tiling/stageContext";
+import { useDesktopCommandActions, type DesktopCommand } from "./commands/DesktopCommandProvider";
 import { ExpandMore, Tune } from "@mui/icons-material";
 import { Box, Button, ButtonBase, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -26,7 +30,6 @@ import { desktopSize } from "../surface/desktopSize";
 import { registeredUsageAccounts, sameSessionQuotaInputs } from "../usageAccounts";
 import { relativeUpdateTime, usageRefreshing } from "../usageLimits";
 import { refreshAllUsage } from "../usageRefresh";
-import { type DesktopCommand, useDesktopCommand } from "./commands/DesktopCommandProvider";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
 import { modalHandlerShouldSkip } from "./commands/modalGuard";
 import { workspaceCommandKey } from "./commands/workspaceCommandKey";
@@ -79,6 +82,119 @@ const CONFIG_MAX_WIDTH_PX = 560;
 /** Same cadence as the session quota notice (ProviderQuotaStatus). */
 const USAGE_POLL_MS = 60_000;
 
+function useCockpitTopBarCommands(sessionId: string, session: SessionMeta | undefined) {
+  const shell = useShellActions();
+  const stage = useOptionalStage();
+  const shellRef = useRef({ shell, stage });
+  shellRef.current = { shell, stage };
+  const topbarCommands = useMemo<DesktopCommand[]>(
+    () => [
+      {
+        id: "topbar.runConfiguration",
+        title: "Open Run Configuration",
+        group: "Top Bar",
+        shortcut: "R",
+        // `␣TR` from anywhere; bare `R` while the bar owns focus.
+        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "R"],
+        regions: ["topbar.controls"],
+        leaderAnywhere: true,
+        when: () =>
+          document.querySelector("[data-desktop-topbar-action='config']:not(:disabled)") !== null,
+        run: () => runShellAction(shellRef.current.shell, "␣TR", () =>
+          document.querySelector<HTMLButtonElement>("[data-desktop-topbar-action='config']")?.click()),
+      },
+      {
+        id: "session.replaceOrFork",
+        title: "Replace or Fork Session",
+        description: "Switch this session to another agent or fork a new branch",
+        group: "Session",
+        sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.sessionsReplaceOrFork),
+        surface: "session",
+        when: () => session !== undefined && !session.system,
+        run: () => requestNewFrom(sessionId),
+      },
+      {
+        id: "topbar.usage",
+        title: "Open Usage Limits",
+        group: "Top Bar",
+        shortcut: "U",
+        // `␣TU` from anywhere; bare `U` while the bar owns focus.
+        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "U"],
+        regions: ["topbar.controls"],
+        leaderAnywhere: true,
+        run: () => runShellAction(shellRef.current.shell, "␣TU", () =>
+          document.querySelector<HTMLButtonElement>("[data-desktop-topbar-action='usage']")?.click()),
+      },
+      {
+        id: "topbar.reauthenticate",
+        title: "Verify Product Session",
+        group: "Top Bar",
+        shortcut: "A",
+        // `␣TA` from anywhere; bare `A` while the bar owns focus.
+        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "A"],
+        regions: ["topbar.controls"],
+        leaderAnywhere: true,
+        when: () =>
+          document.querySelector("[data-desktop-topbar-action='reauth']:not(:disabled)") !== null,
+        run: () => runShellAction(shellRef.current.shell, "␣TA", () =>
+          document.querySelector<HTMLButtonElement>("[data-desktop-topbar-action='reauth']")?.click()),
+      },
+      {
+        id: "topbar.providerUpdate",
+        title: "Update Provider",
+        group: "Top Bar",
+        shortcut: "N",
+        // `␣TN` (new release) from anywhere; bare `N` while the bar owns focus.
+        // Not `P`: the bar sits inside the conversation context, where `P` is
+        // the Page Index. Present only while a newer compatible release is
+        // installed for this session.
+        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "N"],
+        regions: ["topbar.controls"],
+        leaderAnywhere: true,
+        when: () =>
+          document.querySelector("[data-desktop-topbar-action='update']:not(:disabled)") !== null,
+        run: () =>
+          document
+            .querySelector<HTMLButtonElement>("[data-desktop-topbar-action='update']")
+            ?.click(),
+      },
+      {
+        id: "topbar.reload",
+        title: "Reload Session Runtime",
+        group: "Top Bar",
+        shortcut: "L",
+        // `␣TL` from anywhere; bare `L` while the bar owns focus.
+        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "L"],
+        regions: ["topbar.controls"],
+        leaderAnywhere: true,
+        when: () => {
+          const stage = shellRef.current.stage;
+          if (stage) {
+            const sid = stage.focusedTab?.surface.sessionId;
+            return !!sid && stage.sessions.has(sid) && !stage.sessions.get(sid)?.system;
+          }
+          return document.querySelector("[data-desktop-topbar-action='reload']:not(:disabled)") !== null;
+        },
+        run: () => {
+          const stage = shellRef.current.stage;
+          if (stage) stage.reloadPane();
+          else document.querySelector<HTMLButtonElement>("[data-desktop-topbar-action='reload']")?.click();
+        },
+      },
+    ],
+    [sessionId, session?.system, session !== undefined],
+  );
+  const { register } = useDesktopCommandActions();
+  const cockpit = stage !== null;
+  useEffect(() => {
+    const releases = topbarCommands
+      .filter((command) => !cockpit || (command.id !== "topbar.reload" && command.id !== "topbar.reauthenticate"))
+      .map(register);
+    return () => releases.forEach((release) => release());
+  }, [topbarCommands, register, cockpit]);
+}
+
+
 export const DesktopTopBarControls = memo(function DesktopTopBarControls({
   sessionId,
   status,
@@ -87,6 +203,7 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
   status: Status;
 }): React.JSX.Element {
   const { rawOptions, session, snapshot, sessions, connected } = useDesktopTopBarStore(sessionId, sameSessionQuotaInputs);
+
   const [openSurface, setOpenSurface] = useState<"config" | "usage" | "update" | "reload" | null>(
     null,
   );
@@ -257,107 +374,8 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
   const layoutValues = layout.data?.preferences.values ?? DEFAULT_ABOUT_VALUES;
   const widgetProviders = topBarWidgetProviders(usageAccounts, layoutValues);
   const updatedAgo = relativeUpdateTime(snapshot?.refreshed_at_ms ?? 0, clock);
-  const topbarCommands = useMemo<DesktopCommand[]>(
-    () => [
-      {
-        id: "topbar.runConfiguration",
-        title: "Open Run Configuration",
-        group: "Top Bar",
-        shortcut: "R",
-        // `␣TR` from anywhere; bare `R` while the bar owns focus.
-        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "R"],
-        regions: ["topbar.controls"],
-        leaderAnywhere: true,
-        when: () =>
-          document.querySelector("[data-desktop-topbar-action='config']:not(:disabled)") !== null,
-        run: () =>
-          document
-            .querySelector<HTMLButtonElement>("[data-desktop-topbar-action='config']")
-            ?.click(),
-      },
-      {
-        id: "session.replaceOrFork",
-        title: "Replace or Fork Session",
-        description: "Switch this session to another agent or fork a new branch",
-        group: "Session",
-        sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.sessionsReplaceOrFork),
-        surface: "session",
-        when: () => session !== undefined && !session.system,
-        run: () => requestNewFrom(sessionId),
-      },
-      {
-        id: "topbar.usage",
-        title: "Open Usage Limits",
-        group: "Top Bar",
-        shortcut: "U",
-        // `␣TU` from anywhere; bare `U` while the bar owns focus.
-        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "U"],
-        regions: ["topbar.controls"],
-        leaderAnywhere: true,
-        run: () =>
-          document
-            .querySelector<HTMLButtonElement>("[data-desktop-topbar-action='usage']")
-            ?.click(),
-      },
-      {
-        id: "topbar.reauthenticate",
-        title: "Verify Product Session",
-        group: "Top Bar",
-        shortcut: "A",
-        // `␣TA` from anywhere; bare `A` while the bar owns focus.
-        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "A"],
-        regions: ["topbar.controls"],
-        leaderAnywhere: true,
-        when: () =>
-          document.querySelector("[data-desktop-topbar-action='reauth']:not(:disabled)") !== null,
-        run: () =>
-          document
-            .querySelector<HTMLButtonElement>("[data-desktop-topbar-action='reauth']")
-            ?.click(),
-      },
-      {
-        id: "topbar.providerUpdate",
-        title: "Update Provider",
-        group: "Top Bar",
-        shortcut: "N",
-        // `␣TN` (new release) from anywhere; bare `N` while the bar owns focus.
-        // Not `P`: the bar sits inside the conversation context, where `P` is
-        // the Page Index. Present only while a newer compatible release is
-        // installed for this session.
-        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "N"],
-        regions: ["topbar.controls"],
-        leaderAnywhere: true,
-        when: () =>
-          document.querySelector("[data-desktop-topbar-action='update']:not(:disabled)") !== null,
-        run: () =>
-          document
-            .querySelector<HTMLButtonElement>("[data-desktop-topbar-action='update']")
-            ?.click(),
-      },
-      {
-        id: "topbar.reload",
-        title: "Reload Session Runtime",
-        group: "Top Bar",
-        shortcut: "L",
-        // `␣TL` from anywhere; bare `L` while the bar owns focus.
-        sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "L"],
-        regions: ["topbar.controls"],
-        leaderAnywhere: true,
-        when: () =>
-          document.querySelector("[data-desktop-topbar-action='reload']:not(:disabled)") !== null,
-        run: () =>
-          document
-            .querySelector<HTMLButtonElement>("[data-desktop-topbar-action='reload']")
-            ?.click(),
-      },
-    ],
-    [],
-  );
-  useDesktopCommand(topbarCommands[0] as DesktopCommand);
-  useDesktopCommand(topbarCommands[1] as DesktopCommand);
-  useDesktopCommand(topbarCommands[2] as DesktopCommand);
-  useDesktopCommand(topbarCommands[3] as DesktopCommand);
-  useDesktopCommand(topbarCommands[4] as DesktopCommand);
+  useCockpitTopBarCommands(sessionId, session);
+  const cockpit = useOptionalStage();
   // Lower bound for the complete session-control strip. Provider summaries own
   // their intrinsic compact width, and run configuration / session actions keep
   // their full touch targets. Auto margin restores the spacious, trailing
@@ -597,6 +615,7 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
         updateTooltip={updateTooltip}
         updateOpen={updateTarget !== null}
         reloadOpen={reloadTarget !== null}
+        showReload={cockpit === null}
         density={density}
         onOpenUpdate={(): void => setOpenSurface("update")}
         onOpenReload={(): void => {

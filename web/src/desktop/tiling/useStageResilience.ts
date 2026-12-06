@@ -1,0 +1,143 @@
+import { createContext, useContext, useState, useRef } from "react";
+import { markDesktopUpdateSwapping } from "../../app/AppWorkspacePrimitives";
+import type { ClientUpdateMode } from "../../clientUpdatePreferences";
+import {
+  discardQueued,
+  heldDeliveryDetails,
+  notify,
+  retryQueued,
+  retrySyncNow,
+  saveHeldDeliveryAsDraft,
+  useHeldDeliveries,
+  useSyncStatus,
+} from "../../store";
+import type { SettingsTab, ProviderSettingsTarget } from "../../SettingsShell";
+import { openSessionSettings } from "../../sessionSettingsOpen";
+import { useDesktopAccountRecoveryController } from "../shell/useDesktopAccountRecoveryController";
+import { useDesktopWebUpdateController } from "../shell/useDesktopWebUpdateController";
+import {
+  resolveShellAction,
+  type ShellActionInputs,
+  type ShellActionKey,
+} from "../shell/shellActionBindings";
+import { useDesktopStage } from "./stageContext";
+import { useDesktopAttention } from "../attention";
+import { useDesktopLeaderOptional } from "../commands/leaderContext";
+import { isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
+
+export const ShellActionContext = createContext<ShellActionInputs>({});
+export function useShellActions() {
+  return useContext(ShellActionContext);
+}
+
+export function useStageResilience(
+  updateSettings: { mode: ClientUpdateMode; countdownSecs: number },
+  openSettings: (tab: SettingsTab, section?: undefined, target?: ProviderSettingsTarget) => void,
+) {
+  const stage = useDesktopStage();
+  const session = stage.prompt.bound
+    ? stage.sessions.get(stage.prompt.bound.sessionId)
+    : stage.prompt.state.pinned
+      ? undefined
+      : stage.root;
+  const update = useDesktopWebUpdateController({
+    automatic: updateSettings.mode === "automatic",
+    countdownSecs: updateSettings.countdownSecs,
+    beforeReload: markDesktopUpdateSwapping,
+  });
+  const account = useDesktopAccountRecoveryController(
+    session?.id ?? "",
+    session?.provider ?? "",
+    () => openSettings("settings"),
+    () => {
+      if (session) openSessionSettings("agent", session.id);
+    },
+  );
+  const sync = useSyncStatus();
+  const input: ShellActionInputs = {
+    ...account,
+    ...(update ? { update: { update } } : {}),
+    ...(sync.phase !== "live" && sync.phase !== "fenced" ? { retrySync: retrySyncNow } : {}),
+    fenced: sync.phase === "fenced",
+  };
+  return input;
+}
+
+/** One row owns its own delivery actions. No actions are inferred from the
+ * current top-level session; confirm against the exact originating cmid. */
+export function useHeldPromptRows(sessionId: string) {
+  const held = useHeldDeliveries();
+  const [discard, setDiscard] = useState<string | null>(null);
+  const rows = held.sessions.some((session) => session.id === sessionId)
+    ? heldDeliveryDetails(sessionId).filter((row) => row.canSaveDraft)
+    : [];
+  const live = (id: string) => heldDeliveryDetails(sessionId).some((row) => row.id === id);
+  const act = (operation: Promise<void>) => {
+    void operation.catch((error) => notify(String(error), "warning"));
+  };
+  return {
+    rows,
+    discard,
+    retry: (id: string) => {
+      if (live(id)) retryQueued(sessionId, id);
+    },
+    returnToDraft: (id: string) => {
+      if (live(id)) act(saveHeldDeliveryAsDraft(sessionId, id));
+    },
+    askDiscard: (id: string) => {
+      if (live(id)) setDiscard(id);
+    },
+    cancelDiscard: () => setDiscard(null),
+    confirmDiscard: () => {
+      if (discard && live(discard)) act(discardQueued(sessionId, discard));
+      setDiscard(null);
+    },
+  };
+}
+
+export function runShellAction(
+  input: ShellActionInputs,
+  key: ShellActionKey,
+  fallback: () => void,
+) {
+  const result = resolveShellAction(input, key);
+  if (result.owned) result.action?.();
+  else fallback();
+}
+
+/** Only the visible work area owns the countdown's bare Escape, and only
+ * while Peek is not using it. Use the hub's explicit regional claim rather
+ * than register a second app-level Escape or a window event handler. */
+export function useUpdatePauseKeys(input: ShellActionInputs) {
+  const owner = useRef<HTMLDivElement>(null);
+  const attention = useDesktopAttention();
+  const leader = useDesktopLeaderOptional();
+  const active =
+    input.update?.update.phase === "countdown" &&
+    !!input.update.update.pause &&
+    !input.uncertain &&
+    !attention?.partition.peek &&
+    !leader?.armed;
+  return {
+    ref: owner,
+    "data-desktop-claims": active ? "Esc" : undefined,
+    onKeyDownCapture: (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (
+        !active ||
+        event.key !== "Escape" ||
+        event.shiftKey ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.defaultPrevented ||
+        isKeyOwnedElsewhere(event.nativeEvent, { owner: owner.current, appLevelKey: "Esc" })
+      )
+        return;
+      const resolved = resolveShellAction(input, "Esc");
+      if (!resolved.owned) return;
+      event.preventDefault();
+      event.stopPropagation();
+      resolved.action?.();
+    },
+  };
+}

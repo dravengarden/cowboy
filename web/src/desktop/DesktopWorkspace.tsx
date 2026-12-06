@@ -1,3 +1,7 @@
+import { useDesktopStage } from "./tiling/stageContext";
+import { DesktopStagePrompt } from "./tiling/DesktopStagePrompt";
+import { DesktopStageSplitter } from "./tiling/DesktopStageSplitter";
+import { DesktopTilingWorkStage } from "./tiling/DesktopTilingWorkStage";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { desktopSize } from "../surface/desktopSize";
 import { Box, Typography } from "@mui/material";
@@ -473,3 +477,17 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
     </Box>
   );
 });
+
+// The production Cockpit mounts this single stage; the original one-pane
+// DesktopWorkspace above remains the isolated browser-fixture adapter until
+// the Wave 5 conformance migration.
+export function DesktopCockpitWorkspace(): React.JSX.Element {
+  const stage = useDesktopStage();
+  return (
+    <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", overflow: "hidden" }}>
+      <DesktopStagePrompt />
+      {stage.geometry.promptW > 0 && <DesktopStageSplitter id="prompt" />}
+      <DesktopTilingWorkStage />
+    </Box>
+  );
+}

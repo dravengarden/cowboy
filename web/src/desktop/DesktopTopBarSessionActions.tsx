@@ -81,6 +81,7 @@ export function DesktopTopBarSessionActions({
   density,
   onOpenUpdate,
   onOpenReload,
+  showReload = true,
 }: {
   sessionId: string;
   session: { id: string } | undefined;
@@ -91,6 +92,7 @@ export function DesktopTopBarSessionActions({
   density: TopBarDensity;
   onOpenUpdate: () => void;
   onOpenReload: () => void;
+  showReload?: boolean;
 }): React.JSX.Element {
   return (
     <Stack
@@ -150,7 +152,7 @@ export function DesktopTopBarSessionActions({
       )}
 
       {session !== undefined && <DesktopBranchSwitcherTrigger sessionId={sessionId} />}
-      <Tooltip title="Reload session runtime · keep history, queue, drafts, and configuration">
+      {showReload && <Tooltip title="Reload session runtime · keep history, queue, drafts, and configuration">
         <span>
           <Button
             data-desktop-item="topbar-reload"
@@ -179,7 +181,7 @@ export function DesktopTopBarSessionActions({
             />
           </Button>
         </span>
-      </Tooltip>
+      </Tooltip>}
     </Stack>
   );
 }

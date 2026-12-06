@@ -1,0 +1,456 @@
+import { focusedSubagentStop, SUBAGENT_STOP_KEY } from "../../subagents";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useDesktopCommandActions, type DesktopCommand } from "../commands/DesktopCommandProvider";
+import { useDesktopLeaderOptional } from "../commands/leaderContext";
+import { buildWorkspaceCommands, type CommandHostState } from "../commands/workspaceCommands";
+import {
+  buildJumplistCommands,
+  buildStageShortcutCommands,
+} from "../commands/stageShortcutCommands";
+import { desktopLeaderSequence, DESKTOP_WORKSPACE_KEYS } from "../commands/workspaceShortcuts";
+import { navigatorViewCommands } from "../sidebar/navigatorViewCommands";
+import { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { useDesktopInsertCommand } from "../editorInsert";
+import { useDesktopAttention } from "../attention";
+import type { DesktopRecentItem } from "../sessionVisits";
+import { desktopJumplist } from "../sessionVisits";
+import { useDesktopStage } from "./stageContext";
+import { useOptionalAgentsGroup } from "./agentsContext";
+import { useStageLegacyRoutes } from "./useStageLegacyRoutes";
+import { detachableSession, useStageDetach } from "./useAgentsGroupController";
+import { activeTab, childKeyOf, mainTab, agentPinned } from "./stageModel";
+import { focusStageSplitter } from "./useStageSplitter";
+import { runShellAction, useShellActions } from "./useStageResilience";
+import { resolveShellAction } from "../shell/shellActionBindings";
+import { useAgentStepKeys } from "./useAgentStepKeys";
+
+const REPLACED = new Set([
+  "session.new",
+  "sessions.view.workspace",
+  "sessions.view.automations",
+  "sessions.view.trash",
+  "workspace.focusSessions",
+  "workspace.focusPrompt",
+  "workspace.focusConversation",
+  "workspace.toggleSessions",
+  "workspace.togglePrompt",
+  "workspace.toggleConversation",
+  "workspace.toggleZoom",
+  "workspace.expandAllPanes",
+  "workspace.enterResize",
+  "prompt.focusCalls",
+  "conversation.toggleFollow",
+  "jumplist.back",
+  "jumplist.forward",
+  "sync.retry",
+  "update.reload",
+  "settings.open",
+]);
+
+export interface CockpitCommandOptions {
+  onNewSession: () => void;
+  onOpenSettings: () => void;
+  recent: readonly DesktopRecentItem[];
+  onRenameSession?: (() => void) | undefined;
+}
+
+export function useCockpitCommands(options: CockpitCommandOptions) {
+  const { register } = useDesktopCommandActions();
+  const stage = useDesktopStage();
+  const workspace = useDesktopWorkspace();
+  const attention = useDesktopAttention();
+  const agents = useOptionalAgentsGroup();
+  const routes = useStageLegacyRoutes();
+  const detach = useStageDetach(stage);
+  const shell = useShellActions();
+  const leader = useDesktopLeaderOptional();
+  const steps = useAgentStepKeys(agents);
+  const [paletteScope, setPaletteScope] = useState<"all" | "sessions" | null>(null);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [recentOpen, setRecentOpen] = useState(false);
+  const pick = (key: string) => {
+    attention?.cancelAutoReturn();
+    stage.nav.pick(key);
+  };
+  const focusPrompt = () => {
+    stage.revealPrompt();
+    requestAnimationFrame(() => workspace.focusRegion("prompt.composer"));
+  };
+  useDesktopInsertCommand(stage.standalone, focusPrompt);
+  const host: CommandHostState = {
+    workspace,
+    draftOpen: stage.standalone,
+    onNewSession: options.onNewSession,
+    onOpenSettings: options.onOpenSettings,
+    recent: options.recent,
+    onOpenRecent: pick,
+    onRenameSession: options.onRenameSession,
+    leader,
+    openPalette: (scope = "all") => setPaletteScope(scope),
+    openShortcuts: () => setShortcutsOpen(true),
+    openRecentDialog: () => setRecentOpen(true),
+    openRecent: pick,
+  };
+  const hostRef = useRef(host);
+  hostRef.current = host;
+  const live = useRef({ stage, workspace, attention, agents, shell, routes, detach, focusPrompt });
+  live.current = { stage, workspace, attention, agents, shell, routes, detach, focusPrompt };
+  const commands = useMemo(
+    () => [
+      ...buildWorkspaceCommands(hostRef).filter((command) => !REPLACED.has(command.id)),
+      ...buildCockpitCommands(live, hostRef),
+    ],
+    [stage.standalone],
+  );
+  useEffect(() => {
+    const releases = commands.map(register);
+    return () => releases.forEach((release) => release());
+  }, [commands, register]);
+  return {
+    steps,
+    pick,
+    paletteScope,
+    setPaletteScope,
+    shortcutsOpen,
+    setShortcutsOpen,
+    recentOpen,
+    setRecentOpen,
+  };
+}
+
+type Live = React.MutableRefObject<{
+  stage: ReturnType<typeof useDesktopStage>;
+  workspace: ReturnType<typeof useDesktopWorkspace>;
+  attention: ReturnType<typeof useDesktopAttention>;
+  agents: ReturnType<typeof useOptionalAgentsGroup>;
+  shell: ReturnType<typeof useShellActions>;
+  routes: ReturnType<typeof useStageLegacyRoutes>;
+  detach: ReturnType<typeof useStageDetach>;
+  focusPrompt: () => void;
+}>;
+
+function leaderCommand(
+  id: string,
+  title: string,
+  path: string,
+  run: () => void,
+  when?: () => boolean,
+): DesktopCommand {
+  return {
+    id,
+    title,
+    group: "Workspace",
+    sequence: desktopLeaderSequence(path),
+    leaderAnywhere: true,
+    run,
+    ...(when ? { when } : {}),
+  };
+}
+
+function tilingCommands(live: Live): DesktopCommand[] {
+  const s = () => live.current.stage;
+  const session = () => !!s().root && !s().root?.system;
+  const cancel = () => live.current.attention?.cancelAutoReturn();
+  const manual = (run: () => void) => () => {
+    cancel();
+    run();
+  };
+  return buildStageShortcutCommands({
+    wl1: { when: session, run: manual(() => s().setLayout("1")) },
+    wl2: { when: session, run: manual(() => s().setLayout("1x2")) },
+    wl3: { when: session, run: manual(() => s().setLayout("2x1")) },
+    wl4: { when: session, run: manual(() => s().setLayout("1+2")) },
+    wl5: { when: session, run: manual(() => s().setLayout("2x2")) },
+    wz: { when: session, run: manual(() => s().toggleZoom()) },
+    wm: { when: () => s().visiblePanes.length > 1, run: manual(() => s().swapPane()) },
+    wx: { when: session, run: manual(() => s().closePane()) },
+    wd: {
+      when: () => !live.current.detach.busy && !!detachableSession(s()),
+      run: () => {
+        const child = detachableSession(s());
+        if (child) {
+          cancel();
+          void live.current.detach.detach(child.id);
+        }
+      },
+    },
+    wn: { when: session, run: () => s().setNewTabPane(s().state.focusedPaneId) },
+    wp: {
+      when: session,
+      run: manual(() => {
+        const owner = s().focusedTab?.surface.sessionId ?? s().root!.id;
+        s().showTab(s().state.focusedPaneId, {
+          id: `plan:${owner}`,
+          surface: { kind: "plan", sessionId: owner, itemId: "plan" },
+        });
+      }),
+    },
+    wt: {
+      when: () => s().prompt.targets.length > 1 || s().prompt.state.pinned,
+      run: () => {
+        s().revealPrompt();
+        s().setMenu("target");
+      },
+    },
+    uz: { run: manual(() => s().toggleZen()) },
+  });
+}
+
+function buildCockpitCommands(
+  live: Live,
+  host: React.MutableRefObject<CommandHostState>,
+): DesktopCommand[] {
+  const s = () => live.current.stage;
+  const session = () => !!s().root && !s().root?.system;
+  const cancel = () => live.current.attention?.cancelAutoReturn();
+  const manual = (run: () => void) => () => {
+    cancel();
+    run();
+  };
+  return [
+    ...tilingCommands(live),
+    leaderCommand("session.new", "Create", DESKTOP_WORKSPACE_KEYS.newSession, () => {
+      const button = document.querySelector<HTMLElement>(
+        '[data-cockpit-navigator] [data-ui-choice-menu="Create"]',
+      );
+      if (button && s().geometry.sidebarW > 0) button.click();
+      else host.current.onNewSession();
+    }),
+    ...navigatorViewCommands((view) => s().revealSidebar(view)),
+    ...buildJumplistCommands(
+      {
+        when: () => desktopJumplist().get().back.length > 0,
+        run: () => {
+          cancel();
+          s().nav.jump(-1);
+        },
+      },
+      {
+        when: () => desktopJumplist().get().forward.length > 0,
+        run: () => {
+          cancel();
+          s().nav.jump(1);
+        },
+      },
+    ),
+    leaderCommand(
+      "stage.layoutZen",
+      "Stage Zen",
+      "WLZ",
+      manual(() => s().toggleZen()),
+    ),
+    leaderCommand(
+      "workspace.focusSessions",
+      "Focus Sessions",
+      DESKTOP_WORKSPACE_KEYS.focusSessions,
+      () => s().revealSidebar(),
+    ),
+    leaderCommand(
+      "workspace.focusPrompt",
+      "Focus Prompt / Draft",
+      DESKTOP_WORKSPACE_KEYS.focusPrompt,
+      () => live.current.focusPrompt(),
+      () => s().hasPrompt || s().standalone,
+    ),
+    leaderCommand(
+      "workspace.focusConversation",
+      "Show Main conversation",
+      DESKTOP_WORKSPACE_KEYS.focusConversation,
+      manual(() => {
+        if (s().root) s().showTab(s().state.focusedPaneId, mainTab(s().root!.id));
+      }),
+      () => !!s().root,
+    ),
+    leaderCommand(
+      "workspace.toggleSessions",
+      "Fold / expand Sessions",
+      DESKTOP_WORKSPACE_KEYS.toggleSessions,
+      manual(() => s().toggleSidebar()),
+    ),
+    leaderCommand(
+      "workspace.togglePrompt",
+      "Fold / expand Prompt",
+      DESKTOP_WORKSPACE_KEYS.togglePrompt,
+      () => {
+        if (s().geometry.promptW > 0) s().togglePrompt();
+        else live.current.focusPrompt();
+      },
+      () => s().hasPrompt,
+    ),
+    leaderCommand(
+      "workspace.toggleConversation",
+      "Zoom Work Stage",
+      DESKTOP_WORKSPACE_KEYS.toggleConversation,
+      manual(() => s().toggleZoom()),
+      session,
+    ),
+    leaderCommand(
+      "workspace.expandAllPanes",
+      "Restore shell chrome",
+      DESKTOP_WORKSPACE_KEYS.expandAllPanes,
+      () => s().expandChrome(),
+    ),
+    leaderCommand("workspace.enterResize", "Resize layout", DESKTOP_WORKSPACE_KEYS.resize, () =>
+      focusStageSplitter(
+        live.current.workspace.focusedPane === "sessions"
+          ? "sidebar"
+          : live.current.workspace.focusedPane === "prompt"
+            ? "prompt"
+            : "columns",
+      ),
+    ),
+    leaderCommand(
+      "prompt.focusCalls",
+      "Open Agents",
+      DESKTOP_WORKSPACE_KEYS.focusCalls,
+      () => s().setAgentsPane(s().state.focusedPaneId),
+      session,
+    ),
+    leaderCommand(
+      "agents.return",
+      "Return pinned agent to Agents",
+      "GP",
+      () => {
+        const key = childKeyOf(activeTab(s().tiling.get()));
+        const agent = live.current.agents?.all.find((row) => row.key === key);
+        if (agent) live.current.agents?.togglePin(s().state.focusedPaneId, agent);
+      },
+      () => {
+        const key = childKeyOf(s().focusedTab);
+        return key !== null && agentPinned(s().state, key);
+      },
+    ),
+    leaderCommand(
+      "review.open",
+      "Review code",
+      DESKTOP_WORKSPACE_KEYS.review,
+      () => live.current.routes.showReview(),
+      session,
+    ),
+    leaderCommand(
+      "review.focus",
+      "Focus Review",
+      DESKTOP_WORKSPACE_KEYS.focusReview,
+      () => live.current.workspace.focusRegion("review.document"),
+      () => s().focusedTab?.surface.kind === "review",
+    ),
+    ...shellCommands(live, host),
+    ...readerCommands(live),
+  ];
+}
+
+function click(selector: string) {
+  document.querySelector<HTMLElement>(selector)?.click();
+}
+
+function shellCommands(
+  live: Live,
+  host: React.MutableRefObject<CommandHostState>,
+): DesktopCommand[] {
+  const shell = () => live.current.shell;
+  return [
+    {
+      id: "topbar.reload",
+      title: "Reload focused session runtime",
+      group: "Top Bar",
+      shortcut: "L",
+      sequence: desktopLeaderSequence("TL"),
+      regions: ["topbar.controls"],
+      leaderAnywhere: true,
+      when: () => {
+        const stage = live.current.stage;
+        const id = activeTab(stage.tiling.get())?.surface.sessionId;
+        return !!id && stage.sessions.has(id) && !stage.sessions.get(id)?.system;
+      },
+      run: () => live.current.stage.reloadPane(),
+    },
+    {
+      id: "topbar.reauthenticate",
+      title: "Verify Product Session",
+      group: "Top Bar",
+      shortcut: "A",
+      sequence: desktopLeaderSequence("TA"),
+      regions: ["topbar.controls"],
+      leaderAnywhere: true,
+      when: () => !!document.querySelector("[data-desktop-topbar-action='reauth']:not(:disabled)"),
+      run: () =>
+        runShellAction(shell(), "␣TA", () => click("[data-desktop-topbar-action='reauth']")),
+    },
+
+    leaderCommand(
+      "sync.retry",
+      "Retry sync or held delivery",
+      ".",
+      () => {
+        const row = document.activeElement?.closest("[data-cockpit-held-row]");
+        const button = row?.querySelector<HTMLButtonElement>("button");
+        if (button && !shell().fenced) {
+          button.click();
+          return;
+        }
+        runShellAction(shell(), "␣.", () => click("[data-desktop-sync-retry]"));
+      },
+      () =>
+        !!document.activeElement?.closest("[data-cockpit-held-row]") ||
+        resolveShellAction(shell(), "␣.").owned ||
+        !!document.querySelector("[data-desktop-sync-retry]"),
+    ),
+    {
+      id: "update.reload",
+      title: "Reload into the new version",
+      group: "Connection",
+      shortcut: "Mod+R",
+      allowInEditor: true,
+      when: () => !!shell().update,
+      run: () => runShellAction(shell(), "⌘R", () => click("[data-update-action]")),
+    },
+    leaderCommand("settings.open", "Open Settings", ",", () =>
+      runShellAction(shell(), "␣,", host.current.onOpenSettings),
+    ),
+    leaderCommand(
+      "stage.acknowledgeEffect",
+      "Review uncertain effect",
+      "A",
+      () => runShellAction(shell(), "␣A", () => {}),
+      () => !live.current.attention?.partition.target && !!resolveShellAction(shell(), "␣A").action,
+    ),
+  ];
+}
+
+function readerCommands(live: Live): DesktopCommand[] {
+  const pane = () => live.current.stage.state.focusedPaneId;
+  const transcript = () => live.current.stage.focusedTab?.surface.kind === "session";
+  return [
+    {
+      id: "conversation.stopSubagent",
+      title: "Stop the focused subagent",
+      group: "Conversation",
+      shortcut: SUBAGENT_STOP_KEY,
+      contexts: ["conversation"],
+      regions: ["conversation.transcript"],
+      when: () => transcript() && focusedSubagentStop() !== null,
+      run: () => focusedSubagentStop()?.click(),
+    },
+    {
+      id: "conversation.toggleProjection",
+      title: "History / Explore",
+      group: "Conversation",
+      shortcut: "V",
+      contexts: ["conversation"],
+      when: transcript,
+      run: () =>
+        click(
+          `[data-desktop-stage-pane="${pane()}"] [data-desktop-conversation-projection] button[aria-pressed="false"]`,
+        ),
+    },
+    {
+      id: "conversation.toggleFollow",
+      title: "Toggle Following",
+      group: "Conversation",
+      shortcut: "F",
+      contexts: ["conversation"],
+      when: transcript,
+      run: () => click(`[data-cockpit-follow="${pane()}"] button`),
+    },
+  ];
+}

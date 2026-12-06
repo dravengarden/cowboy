@@ -1,0 +1,93 @@
+import { test } from "bun:test";
+import { strict as assert } from "node:assert";
+import type { SessionMeta } from "../../protocol";
+import type { TaskSummary } from "../../backgroundTasks";
+import { projectAgents, stepAgent, visibleAgents } from "./agentsModel";
+
+function session(id: string, extra: Partial<SessionMeta> = {}): SessionMeta {
+  return { id, provider: "codex", cwd: "/workspace", title: id, status: "running", ...extra };
+}
+
+function task(key: string, extra: Partial<TaskSummary> = {}): TaskSummary {
+  return {
+    key,
+    source: "observed",
+    title: key,
+    subtitle: "Observed task",
+    group: "done",
+    chip: "Done",
+    attention: "none",
+    parentKey: null,
+    childAttention: 0,
+    childCount: 0,
+    canStop: false,
+    anchorSeq: null,
+    health: null,
+    pendingRequests: 0,
+    sortAt: 1,
+    diag: {
+      source: "observed",
+      entity: key,
+      execution: null,
+      incarnation: null,
+      sourceRevision: "1",
+      observedSeq: null,
+      anchorSeq: null,
+      reconciledBy: null,
+      reconciledAt: null,
+    },
+    ...extra,
+  };
+}
+
+test("Agents projects observed tasks and attached descendants once, in attention order", () => {
+  const rows = projectAgents(
+    "root",
+    [
+      session("root"),
+      session("fork", { forked_from: "root", status: "busy" }),
+      session("delegated", { parent_session_id: "root", parent_relation: "delegation" }),
+      session("needs", { parent_session_id: "root", attention: { approvals: 1, questions: 0 } }),
+      session("detached", { forked_from: "root", sidebar_detached: true }),
+      session("managed", {
+        parent_session_id: "root",
+        execution_binding: { schema: 1, phase: "managed_child", parent_session_id: "root" },
+      }),
+      session("elsewhere"),
+    ],
+    [
+      task("watch:delegated", {
+        source: "watch",
+        watch: {
+          target: "delegated",
+          provider: "codex",
+          startedAt: 1,
+          providerVersion: undefined,
+          providerDigest: undefined,
+        },
+      }),
+      task("native-result"),
+    ],
+  );
+  assert.deepEqual(
+    rows.map((row) => [row.key, row.section]),
+    [
+      ["session:needs", "needs"],
+      ["session:fork", "running"],
+      ["session:delegated", "done"],
+      ["task:root:native-result", "done"],
+    ],
+  );
+  assert.equal(stepAgent(rows, rows[0]!.key, -1), rows.at(-1));
+  assert.equal(stepAgent(rows, rows.at(-1)!.key, 1), rows[0]);
+});
+
+test("clear markers suppress only the observed completed result, never a resumed or revised task", () => {
+  const first = projectAgents("root", [], [task("native-result")])[0]!;
+  const cleared = new Map([[first.key, first.finishedMarker!]]);
+  assert.deepEqual(visibleAgents([first], cleared), []);
+  const running = projectAgents("root", [], [task("native-result", { group: "active" })]);
+  assert.deepEqual(visibleAgents(running, cleared), running);
+  const revised = projectAgents("root", [], [task("native-result", { sortAt: 2 })]);
+  assert.deepEqual(visibleAgents(revised, cleared), revised);
+});
