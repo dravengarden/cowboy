@@ -232,6 +232,16 @@ fn scoped_targets(
 /// binding this Controller cannot read, which never widens authority.
 fn execution_machine(meta: &SessionMeta) -> Option<String> {
     match &meta.execution_binding {
+        Some(binding) if binding.is_colocated() => {
+            let colocated = binding.colocated()?;
+            (colocated.accepts_launch(
+                &meta.provider,
+                &meta.id,
+                &meta.provider_account_id,
+                &meta.cwd,
+            ) && colocated.pending.machine_id == meta.machine_id)
+                .then_some(colocated.pending.machine_id)
+        }
         Some(binding) => binding
             .decode()
             .ok()

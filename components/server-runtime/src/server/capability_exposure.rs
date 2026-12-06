@@ -33,7 +33,11 @@ pub enum RunMode {
 
 impl RunMode {
     pub fn of(meta: &SessionMeta) -> Self {
-        if meta.execution_binding.is_some() {
+        if meta
+            .execution_binding
+            .as_ref()
+            .is_some_and(|binding| !binding.is_colocated())
+        {
             Self::Remote
         } else {
             Self::Native
@@ -586,4 +590,37 @@ fn capability_exposure_code_checks_refusal() {
             "Cowboy code checks are disabled for this session."
         )
     );
+}
+
+#[cfg(test)]
+#[test]
+fn capability_exposure_treats_colocated_binding_as_native() {
+    let hub = Hub::new();
+    let mut meta = test_support::register(&hub, "colocated-ag", "antigravity", true);
+    assert_eq!(RunMode::of(&meta), RunMode::Remote);
+    let pending = crate::execution_environment::ColocatedPendingV1 {
+        schema: 1,
+        phase: crate::execution_environment::COLOCATED_PENDING_PHASE.into(),
+        preparation_id: "prep-1".into(),
+        session_id: "colocated-ag".into(),
+        machine_id: "hawk".into(),
+        workspace_id: "columbus".into(),
+        source_path: "/source/columbus".into(),
+        account_id: "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap(),
+    };
+    let finalized = pending
+        .finalize(
+            crate::execution_environment::WorkspaceLocation {
+                id: "columbus".into(),
+                worktree_id: "colocated-ag".into(),
+                source_path: "/source/columbus".into(),
+                cwd: "/worktrees/colocated-ag".into(),
+            },
+            "incarnation-1".into(),
+        )
+        .unwrap();
+    meta.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+        serde_json::to_value(&finalized).unwrap(),
+    ));
+    assert_eq!(RunMode::of(&meta), RunMode::Native);
 }

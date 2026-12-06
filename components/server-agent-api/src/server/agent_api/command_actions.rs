@@ -45,6 +45,24 @@ fn target_context(meta: &SessionMeta) -> Result<TargetContext, &'static str> {
         if binding.managed().is_some() {
             return Err("permission_denied");
         }
+        if binding.is_colocated() {
+            let colocated = binding.colocated().ok_or("unavailable")?;
+            if !colocated.accepts_launch(
+                &meta.provider,
+                &meta.id,
+                &meta.provider_account_id,
+                &meta.cwd,
+            ) || colocated.pending.machine_id != meta.machine_id
+            {
+                return Err("unavailable");
+            }
+            return Ok(TargetContext {
+                target_machine_id: colocated.pending.machine_id,
+                workspace_root: colocated.workspace.cwd,
+                source_path: (!colocated.workspace.source_path.is_empty())
+                    .then_some(colocated.workspace.source_path),
+            });
+        }
         let decoded = binding.decode().map_err(|_| "unavailable")?;
         return Ok(TargetContext {
             target_machine_id: decoded.environment.machine_id,
@@ -848,5 +866,66 @@ mod tests {
         assert!(overridden.get("commands").is_none());
         assert!(overridden.get("subagents").is_none());
         assert_eq!(overridden["swarm"], json!({"enabled":true}));
+    }
+
+    #[test]
+    fn target_context_accepts_finalized_colocated_and_rejects_pending() {
+        let account: crate::provider_account::ProviderAccountId =
+            "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap();
+        let pending = crate::execution_environment::ColocatedPendingV1 {
+            schema: 1,
+            phase: crate::execution_environment::COLOCATED_PENDING_PHASE.into(),
+            preparation_id: "prep-1".into(),
+            session_id: "colocated-cmd".into(),
+            machine_id: "hawk".into(),
+            workspace_id: "columbus".into(),
+            source_path: "/source/columbus".into(),
+            account_id: account.clone(),
+        };
+        let finalized = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "columbus".into(),
+                    worktree_id: "colocated-cmd".into(),
+                    source_path: "/source/columbus".into(),
+                    cwd: "/worktrees/colocated-cmd".into(),
+                },
+                "incarnation-1".into(),
+            )
+            .unwrap();
+        let hub = Hub::new();
+        hub.create_session(crate::core::SessionRegistration {
+            id: "colocated-cmd".into(),
+            provider: "antigravity".into(),
+            provider_account_id: account,
+            provider_version: "0.2.74".into(),
+            provider_generation_digest: "sha256:gen".into(),
+            provider_auth_generation: Some(17),
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: Some("columbus".into()),
+            workspace_name: None,
+            workspace_source_path: Some("/source/columbus".into()),
+            execution_binding: Some(crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(&pending).unwrap(),
+            )),
+            cwd: "/source/columbus".into(),
+            title: "Colocated".into(),
+            origin: crate::core::SessionOrigin::Web,
+            system: false,
+            owner_user_id: Some("owner".into()),
+            owner_username: None,
+        });
+        let mut meta = hub.session_info("colocated-cmd").unwrap().meta;
+        assert!(target_context(&meta).is_err());
+
+        meta.cwd = "/worktrees/colocated-cmd".into();
+        meta.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(&finalized).unwrap(),
+        ));
+        let ctx = target_context(&meta).unwrap();
+        assert_eq!(ctx.target_machine_id, "hawk");
+        assert_eq!(ctx.workspace_root, "/worktrees/colocated-cmd");
+        assert_eq!(ctx.source_path.as_deref(), Some("/source/columbus"));
     }
 }

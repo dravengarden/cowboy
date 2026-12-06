@@ -108,18 +108,17 @@ impl Delegate {
         }
         let own_machine = execution_machine(parent).ok_or("machine_scope_denied")?;
         let machine = request.machine_id.as_deref().unwrap_or(&own_machine);
-        let binding = parent
-            .execution_binding
-            .as_ref()
-            .and_then(|binding| binding.decode().ok());
+        let bound_workspace = parent.execution_binding.as_ref().and_then(|binding| {
+            if binding.is_colocated() {
+                binding.colocated().map(|colocated| colocated.workspace.id)
+            } else {
+                binding.decode().ok().map(|binding| binding.workspace.id)
+            }
+        });
         let cwd = request
             .cwd
             .as_deref()
-            .or_else(|| {
-                binding
-                    .as_ref()
-                    .map(|binding| binding.workspace.id.as_str())
-            })
+            .or(bound_workspace.as_deref())
             .or(parent.workspace_id.as_deref());
         let paths = if request.owns.is_empty() {
             "as stated below".into()
