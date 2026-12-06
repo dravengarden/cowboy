@@ -690,14 +690,47 @@ pub async fn api_new_session(
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
     Json(req): Json<NewSessionRequest>,
 ) -> Response {
-    api_new_session_with_inheritance(State(state), Extension(authenticated), None, Json(req)).await
+    api_new_session_with_inheritance(
+        State(state),
+        Extension(authenticated),
+        None,
+        None,
+        Json(req),
+    )
+    .await
 }
 
 pub async fn api_new_session_with_inheritance(
     State(state): State<Arc<AppState>>,
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
     inheritance: Option<Extension<SessionCreationInheritance>>,
-    Json(mut req): Json<NewSessionRequest>,
+    delegation_goal: Option<Extension<crate::runtime_wire::delegation_goal::DelegationGoal>>,
+    Json(req): Json<NewSessionRequest>,
+) -> Response {
+    let scoped = match delegation_goal {
+        Some(Extension(goal)) => match peer_notices::goal_creation::CreationGoal::new(
+            goal,
+            &req,
+            &authenticated.caller,
+            inheritance.as_deref(),
+        ) {
+            Ok(scoped) => Some(scoped),
+            Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
+        },
+        None => None,
+    };
+    let create = create_new_session(state, authenticated, inheritance, req);
+    match scoped {
+        Some(scoped) => scoped.scope(create).await,
+        None => create.await,
+    }
+}
+
+async fn create_new_session(
+    state: Arc<AppState>,
+    authenticated: AuthenticatedProductRequest,
+    inheritance: Option<Extension<SessionCreationInheritance>>,
+    mut req: NewSessionRequest,
 ) -> Response {
     let principal = authenticated.principal.clone();
     if !principal.role.at_least(crate::admin::AdminRole::Operator) {
@@ -859,7 +892,9 @@ pub async fn apply_creation_settings(
             .set_status(session_id, Status::Crashed, Some(error.clone()));
         return Err(error);
     }
-    defaults
+    defaults?;
+    peer_notices::goal_creation::queue_remote(&state.hub, session_id, inheritance);
+    Ok(())
 }
 
 /// Inherit an already authorized planner's effective settings. This is
@@ -1042,6 +1077,12 @@ async fn resolve_new_session_defaults(
     Ok((provider_account_id, runtime))
 }
 
+fn creation_prompt_id(session: &str, prompt: Option<&str>) -> Option<String> {
+    prompt
+        .filter(|text| !text.trim().is_empty())
+        .map(|_| format!("initial:{session}"))
+}
+
 /// Registers a session whose Provider runs on an enrolled Machine and
 /// schedules its workspace preparation.
 pub(super) async fn create_machine_session(
@@ -1128,10 +1169,7 @@ pub(super) async fn create_machine_session(
         principal,
         &session_id,
         req.context_sources,
-        req.initial_prompt
-            .as_ref()
-            .filter(|text| !text.trim().is_empty())
-            .map(|_| format!("initial:{session_id}")),
+        creation_prompt_id(&session_id, req.initial_prompt.as_deref()),
         req.initial_prompt.as_deref(),
     )
     .await
@@ -1163,12 +1201,12 @@ pub(super) async fn create_machine_session(
     {
         return (StatusCode::BAD_REQUEST, error).into_response();
     }
-    let initial_prompt_id = session_maintenance::queue_initial_prompt(
+    let initial_prompt_id = peer_notices::goal_creation::queue_initial(
         &state.hub,
         &session_id,
         req.initial_prompt,
-        format!("initial:{session_id}"),
         &authenticated.caller,
+        inheritance,
     );
     if let Err(error) = session_context::initialized(state, &session_id).await {
         return (StatusCode::CONFLICT, error).into_response();
@@ -1215,21 +1253,14 @@ async fn create_local_session(
         principal,
         &session_id,
         req.context_sources,
-        req.initial_prompt
-            .as_ref()
-            .filter(|text| !text.trim().is_empty())
-            .map(|_| format!("initial:{session_id}")),
+        creation_prompt_id(&session_id, req.initial_prompt.as_deref()),
         req.initial_prompt.as_deref(),
     )
     .await
     {
         return (StatusCode::CONFLICT, error).into_response();
     }
-    let initial_prompt_id = req
-        .initial_prompt
-        .as_ref()
-        .filter(|text| !text.trim().is_empty())
-        .map(|_| format!("initial:{session_id}"));
+    let initial_prompt_id = creation_prompt_id(&session_id, req.initial_prompt.as_deref());
     match state.supervisor.register_session_on_with_id(
         &session_id,
         &req.provider,
@@ -1293,7 +1324,11 @@ async fn create_local_session(
                 }
                 if let Err(message) = state.supervisor.send(
                     &session_id,
-                    AgentCommand::Prompt(vec![ContentBlock::from(prompt)], Some(cmid), None),
+                    AgentCommand::Prompt(
+                        peer_notices::goal_creation::prompt_blocks(prompt, inheritance),
+                        Some(cmid),
+                        None,
+                    ),
                 ) {
                     state.hub.set_status(
                         &session_id,

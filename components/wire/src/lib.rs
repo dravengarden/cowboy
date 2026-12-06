@@ -6,6 +6,7 @@
 
 pub mod agent_api;
 pub mod automations;
+pub mod delegation_goal;
 pub mod execution_environment;
 pub mod execution_protocol;
 pub mod experiment_wire;

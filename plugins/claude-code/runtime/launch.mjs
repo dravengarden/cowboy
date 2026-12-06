@@ -1042,6 +1042,14 @@ export function nativeCommand(prompt, skills) {
   if (skills.entries.some((entry) => entry.name === typed)) {
     return skills.prefix + typed;
   }
+  if (/^cowboy:[a-z][a-z0-9-]*$/.test(typed)) return typed;
+  if (/^[a-z][a-z0-9-]*:[a-z][a-z0-9-]*$/i.test(typed)) {
+    if (
+      (typed.startsWith(skills.prefix) || skills.bundled.includes(typed)) &&
+      exposedCommand(typed, skills) !== undefined
+    )
+      return typed;
+  }
   if (!/^[a-z][a-z0-9-]*$/i.test(typed)) return undefined;
   if (exposedCommand(typed, skills) === undefined) {
     throw new Error("This command is unavailable in an execution session");

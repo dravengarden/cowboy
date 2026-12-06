@@ -5,14 +5,19 @@ import { AGENT_CALLS_PROMPT, agentCallsPrompt } from "./agent-calls.mjs";
 
 test("the agent-calls prompt routes reviews through Cowboy", () => {
   assert.match(AGENT_CALLS_PROMPT, /`cowboy review`/);
-  assert.match(AGENT_CALLS_PROMPT, /Never run `codex exec`/);
+  assert.match(AGENT_CALLS_PROMPT, /Never run hidden `codex exec`, `codex review` or `claude -p`/);
   // A Claude agent never calls its own family.
   assert.doesNotMatch(AGENT_CALLS_PROMPT, /cowboy claude/);
   // A pointer, not a manual: it rides every turn's system prompt.
   assert.ok(AGENT_CALLS_PROMPT.length < 900, AGENT_CALLS_PROMPT.length);
-  // The agent decides, and skipping is the default.
+  // Reviews are opt-in, and skipping is the default.
   assert.match(AGENT_CALLS_PROMPT, /Skip it by default/);
-  assert.match(AGENT_CALLS_PROMPT, /at most once per task/);
+  assert.match(
+    AGENT_CALLS_PROMPT,
+    /read-only second opinion.*when requested or opted in by project guidance/,
+  );
+  assert.doesNotMatch(AGENT_CALLS_PROMPT, /at most once per task|missed bug/);
+  assert.match(AGENT_CALLS_PROMPT, /`skipped:` line, or if the command is missing, say nothing/);
   assert.match(AGENT_CALLS_PROMPT, /say nothing/);
   assert.match(AGENT_CALLS_PROMPT, /cowboy review --ask/);
   // No capability dump or JSON template on every turn.

@@ -722,7 +722,8 @@ mod tests {
         state
             .hub
             .push("plain", permission("p", json!({"title":"Shell"})));
-        let observed = observe_executor(state, "plain").into_watch(WatchState::Running, false);
+        let observed =
+            observe_executor(state, "plain", false).into_watch(WatchState::Running, false);
         assert!(observed.attention == Some(Attention::Approval));
         assert!(observed.inputs.is_empty());
     }
@@ -919,7 +920,7 @@ mod tests {
             // The poll uses this exact observation and registration, without
             // adding events to or starting a turn of the sender.
             reg.observe(
-                observe_executor(state, "target").into_watch(WatchState::Running, false),
+                observe_executor(state, "target", false).into_watch(WatchState::Running, false),
                 None,
             );
             let rows = state.peer_watches.snapshot("sender", Some(OWNER_ID));

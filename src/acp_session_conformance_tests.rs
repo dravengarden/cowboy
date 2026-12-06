@@ -3102,3 +3102,336 @@ async fn retired_or_failed_config_never_blocks_later_prompts() {
             .unwrap();
     assert!(result.is_ok(), "{result:?}");
 }
+
+fn goal_wire(meta: Value) -> Value {
+    let mut wire = json!({"jsonrpc":"2.0","method":"session/update","params":{
+        "sessionId":NATIVE,"update":{"sessionUpdate":"session_info_update"}
+    }});
+    wire["params"]["update"]["_meta"] = meta;
+    wire
+}
+
+fn goal_snapshot(status: &str) -> Value {
+    json!({"cowboyGoal":{"status":status,"objective":"Finish the initial brief","tokenBudget":1000}})
+}
+
+fn goal_boundary(id: &str, phase: &str) -> Value {
+    json!({"cowboyGoalTurn":{"turnId":id,"phase":phase,"stopReason":"end_turn"}})
+}
+
+#[test]
+fn codex_goal_pins_are_owner_scoped_and_independent_of_live_terminals() {
+    use crate::runtime_wire::delegation_goal::{GOAL_EVIDENCE_UPDATE, GoalStatus, goal_status};
+    for provider in ["codex", "codex-custom", "claude-code"] {
+        let (state, sink) = activity_fixture(provider);
+        let notify = |native: &str, meta: Value| {
+            let mut wire = goal_wire(meta);
+            wire["params"]["sessionId"] = json!(native);
+            let notif = serde_json::from_value(wire["params"].take()).unwrap();
+            handle_session_notification(&state, &notif);
+        };
+        notify(NATIVE, json!({"cowboyBackgroundTasks":{"count":2}}));
+        notify(NATIVE, goal_snapshot("active"));
+        let expected = if provider == "claude-code" { 0 } else { 3 };
+        assert_eq!(observed_background_tasks(&sink), expected);
+        notify("other-thread", goal_snapshot("complete"));
+        notify(NATIVE, goal_snapshot("unknown"));
+        assert_eq!(observed_background_tasks(&sink), expected);
+        for status in ["paused", "blocked", "limited", "complete", "cleared"] {
+            notify(NATIVE, goal_snapshot(status));
+            assert_eq!(observed_background_tasks(&sink), expected.saturating_sub(1));
+            notify(NATIVE, goal_snapshot("active"));
+            assert_eq!(observed_background_tasks(&sink), expected);
+        }
+        if provider != "claude-code" {
+            notify(NATIVE, json!({"cowboyBackgroundTasks":{"count":0}}));
+            assert_eq!(observed_background_tasks(&sink), 1);
+        }
+        let events = sink.hub.snapshot(SESSION).unwrap().0;
+        let states: Vec<_> = events
+            .iter()
+            .filter_map(|event| match &event.event {
+                Event::Update { update } if update["sessionUpdate"] == GOAL_EVIDENCE_UPDATE => {
+                    goal_status(update)
+                }
+                _ => None,
+            })
+            .collect();
+        if provider == "claude-code" {
+            assert!(states.is_empty());
+        } else {
+            assert_eq!(states.last(), Some(&GoalStatus::Active));
+            assert_eq!(states.len(), 11);
+        }
+    }
+}
+
+async fn read_goal_request<R: tokio::io::AsyncBufRead + Unpin>(
+    lines: &mut tokio::io::Lines<R>,
+) -> Value {
+    serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap()
+}
+
+async fn reply_goal_request(
+    writer: &mut (impl AsyncWrite + Unpin),
+    request: &Value,
+    result: Value,
+) {
+    send_json(
+        writer,
+        json!({"jsonrpc":"2.0","id":request["id"],"result":result}),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // The interleaved native goal and prompted turn share one wire.
+async fn codex_delegation_goal_keeps_ledger_turn_open_and_clears_on_terminal_report() {
+    use crate::runtime_wire::delegation_goal::DelegationGoal;
+    let (state, sink) = activity_fixture("codex");
+    let (client_io, peer_io) = tokio::io::duplex(128 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let (observed_tx, mut observed_rx) = watch::channel(0_usize);
+    let notifications = state.clone();
+    let main_state = state.clone();
+    let client = Client
+        .v1()
+        .on_receive_notification(
+            async move |notif: SessionNotification, _: ConnectionTo<Agent>| -> Result<(), Error> {
+                handle_session_notification(&notifications, &notif);
+                observed_tx.send_modify(|count| *count += 1);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_with(
+            ByteStreams::new(client_write.compat_write(), client_read.compat()),
+            async move |cx: ConnectionTo<Agent>| {
+                run_session(
+                    &main_state,
+                    cx,
+                    None.into(),
+                    PathBuf::from(CWD),
+                    &mut command_rx,
+                    "codex",
+                    &startup,
+                )
+                .await
+            },
+        );
+    let peer = async {
+        let (reader, mut writer) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(reader).lines();
+        let initialize = read_goal_request(&mut lines).await;
+        assert_eq!(initialize["method"], "initialize");
+        reply_goal_request(
+            &mut writer,
+            &initialize,
+            json!({"protocolVersion":1,"agentCapabilities":{}}),
+        )
+        .await;
+        let new = read_goal_request(&mut lines).await;
+        assert_eq!(new["method"], "session/new");
+        reply_goal_request(&mut writer, &new, json!({"sessionId":NATIVE})).await;
+        phase
+            .wait_for(|phase| *phase == StartupPhase::Ready)
+            .await
+            .unwrap();
+        let goal = DelegationGoal {
+            objective: "Finish the initial brief".into(),
+            token_budget: Some(1000),
+        };
+        let brief = "x".repeat(64 * 1024);
+        command_tx
+            .send(AgentCommand::Prompt(
+                vec![goal.initial_block(brief.clone())],
+                Some(format!("initial:{SESSION}")),
+                None,
+            ))
+            .unwrap();
+        let prompt = read_goal_request(&mut lines).await;
+        assert_eq!(prompt["method"], "session/prompt");
+        assert_eq!(prompt["params"]["_meta"]["cowboyGoal"], json!(goal));
+        assert_eq!(
+            prompt["params"]["prompt"],
+            json!([{"type":"text","text":brief}])
+        );
+
+        for (index, update) in [
+            goal_wire(goal_snapshot("active")),
+            goal_wire(goal_boundary("native-1", "started")),
+            notification(NATIVE, "agent_message_chunk", "Still implementing"),
+            goal_wire(goal_boundary("native-1", "completed")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            send_json(&mut writer, update).await;
+            observed_rx.wait_for(|count| *count > index).await.unwrap();
+        }
+        reply_goal_request(&mut writer, &prompt, json!({"stopReason":"end_turn"})).await;
+        // The first native turn ended, but the goal still owns the original
+        // command's execution ledger, never a second prompt command.
+        tokio::task::yield_now().await;
+        assert!(sink.prompt_completions.lock().is_empty());
+        assert_eq!(observed_background_tasks(&sink), 1);
+        assert_eq!(observed_status(&sink), Status::Busy);
+
+        for (index, update) in [
+            goal_wire(goal_boundary("native-2", "started")),
+            notification(NATIVE, "agent_message_chunk", "Cannot continue.\nSTA"),
+            notification(
+                NATIVE,
+                "agent_message_chunk",
+                "TUS: needs_context\nQUESTION: choose",
+            ),
+            goal_wire(goal_boundary("native-2", "completed")),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            send_json(&mut writer, update).await;
+            observed_rx
+                .wait_for(|count| *count > index + 4)
+                .await
+                .unwrap();
+        }
+        let clear = read_goal_request(&mut lines).await;
+        assert_eq!(clear["method"], "_session/goal");
+        assert_eq!(
+            clear["params"],
+            json!({"sessionId":NATIVE,"action":"clear"})
+        );
+        // Codex's scheduler may already have started another continuation
+        // before the clear round trip. It must not spin after the report.
+        send_json(&mut writer, goal_wire(goal_boundary("late", "started"))).await;
+        observed_rx.wait_for(|count| *count == 9).await.unwrap();
+        reply_goal_request(&mut writer, &clear, json!({})).await;
+        let cancel = read_goal_request(&mut lines).await;
+        assert_eq!(cancel["method"], "session/cancel");
+        send_json(&mut writer, goal_wire(goal_boundary("late", "completed"))).await;
+        observed_rx.wait_for(|count| *count == 10).await.unwrap();
+        while sink.prompt_completions.lock().is_empty() {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(sink.prompt_starts.lock().len(), 1);
+        assert_eq!(sink.prompt_completions.lock().len(), 1);
+        assert_eq!(observed_background_tasks(&sink), 0);
+        assert!(!state.activity.lock().native_goal_active);
+        let events = sink.hub.snapshot(SESSION).unwrap().0;
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| matches!(event.event, Event::TurnEnd { .. }))
+                .count(),
+            1
+        );
+        let echo = events
+            .iter()
+            .find_map(|event| match &event.event {
+                Event::Update { update } if update["sessionUpdate"] == "user_message_chunk" => {
+                    Some(update)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(echo["content"]["text"], brief);
+        assert!(echo["content"]["_meta"]["cowboyDelegationGoal"].is_null());
+        drop(command_tx);
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client, peer) })
+            .await
+            .expect("goal lifecycle completed");
+    result.unwrap();
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn codex_goal_is_cleared_on_cancel_and_connection_close() {
+    let (state, sink) = activity_fixture("codex");
+    let (client_io, peer_io) = tokio::io::duplex(64 * 1024);
+    let (client_read, client_write) = tokio::io::split(client_io);
+    let (command_tx, mut command_rx) = mpsc::unbounded_channel();
+    let (startup, mut phase) = watch::channel(StartupPhase::Initialize);
+    let (observed_tx, mut observed_rx) = watch::channel(0_usize);
+    let notifications = state.clone();
+    let main_state = state.clone();
+    let client = Client
+        .v1()
+        .on_receive_notification(
+            async move |notif: SessionNotification, _: ConnectionTo<Agent>| -> Result<(), Error> {
+                handle_session_notification(&notifications, &notif);
+                observed_tx.send_modify(|count| *count += 1);
+                Ok(())
+            },
+            agent_client_protocol::on_receive_notification!(),
+        )
+        .connect_with(
+            ByteStreams::new(client_write.compat_write(), client_read.compat()),
+            async move |cx: ConnectionTo<Agent>| {
+                run_session(
+                    &main_state,
+                    cx,
+                    None.into(),
+                    PathBuf::from(CWD),
+                    &mut command_rx,
+                    "codex",
+                    &startup,
+                )
+                .await
+            },
+        );
+    let peer = async {
+        let (reader, mut writer) = tokio::io::split(peer_io);
+        let mut lines = BufReader::new(reader).lines();
+        let initialize = read_goal_request(&mut lines).await;
+        reply_goal_request(
+            &mut writer,
+            &initialize,
+            json!({"protocolVersion":1,"agentCapabilities":{}}),
+        )
+        .await;
+        let new = read_goal_request(&mut lines).await;
+        reply_goal_request(&mut writer, &new, json!({"sessionId":NATIVE})).await;
+        phase
+            .wait_for(|phase| *phase == StartupPhase::Ready)
+            .await
+            .unwrap();
+        send_json(&mut writer, goal_wire(goal_snapshot("active"))).await;
+        observed_rx.wait_for(|count| *count == 1).await.unwrap();
+        assert_eq!(observed_background_tasks(&sink), 1);
+        command_tx.send(AgentCommand::Cancel).unwrap();
+        let cancel = read_goal_request(&mut lines).await;
+        assert_eq!(cancel["method"], "session/cancel");
+        let clear = read_goal_request(&mut lines).await;
+        assert_eq!(clear["method"], "_session/goal");
+        assert_eq!(
+            clear["params"],
+            json!({"sessionId":NATIVE,"action":"clear"})
+        );
+        reply_goal_request(&mut writer, &clear, json!({})).await;
+        while state.activity.lock().native_goal_active {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(observed_background_tasks(&sink), 0);
+        send_json(&mut writer, goal_wire(goal_snapshot("active"))).await;
+        observed_rx.wait_for(|count| *count == 2).await.unwrap();
+        drop(command_tx); // Shutdown/hibernation also clears, even without Cancel.
+        let clear = read_goal_request(&mut lines).await;
+        assert_eq!(clear["method"], "_session/goal");
+        reply_goal_request(&mut writer, &clear, json!({})).await;
+        while state.activity.lock().native_goal_active {
+            tokio::task::yield_now().await;
+        }
+    };
+    let (result, ()) =
+        tokio::time::timeout(Duration::from_secs(8), async { tokio::join!(client, peer) })
+            .await
+            .expect("goal shutdown completed");
+    result.unwrap();
+    assert!(!state.activity.lock().native_goal_active);
+    assert_eq!(observed_background_tasks(&sink), 0);
+}

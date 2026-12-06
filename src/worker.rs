@@ -2813,6 +2813,39 @@ mod tests {
     }
 
     #[test]
+    fn delegation_goal_survives_worker_prompt_command_admission() {
+        use crate::runtime_wire::delegation_goal::DelegationGoal;
+        let (shared, _rx) = shared();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut tx = Some(tx);
+        let goal = DelegationGoal {
+            objective: "Ship the task".into(),
+            token_budget: Some(123),
+        };
+        let cmid = format!("execution-initial:{}", shared.session_id);
+        let command: WorkerCommand = serde_json::from_value(serde_json::json!({
+            "command":"prompt","command_id":"goal-cmd","turn_id":"goal-turn",
+            "cmid":cmid,"content":[goal.initial_block("original brief".into())],
+        }))
+        .unwrap();
+        assert!(matches!(
+            handle_command(&shared, &mut tx, command),
+            Frame::CommandAck { accepted: true, .. }
+        ));
+        let AgentCommand::TurnPrompt {
+            mut blocks,
+            cmid: received,
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("worker prompt");
+        };
+        assert_eq!(received.as_deref(), Some(cmid.as_str()));
+        assert_eq!(DelegationGoal::take(&mut blocks, true), Some(goal));
+        assert_eq!(blocks, vec![ContentBlock::from("original brief")]);
+    }
+
+    #[test]
     fn prompt_turn_start_defers_until_acp_begins_turn_and_binds_explicit_turn_id() {
         let (shared, _rx) = shared();
         let (tx, mut rx) = mpsc::unbounded_channel();

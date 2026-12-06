@@ -1,8 +1,8 @@
 //! Session completion notices (docs/agent-api.md, "Session completion
 //! notices"). A session that queues a prompt into another session with
 //! `notify:true`, or creates one with an `initial_prompt` and `notify:true`,
-//! gets one Cowboy notice when that prompt's own turn ends, so it can end its
-//! turn instead of polling. While the turn runs, a watch also sends at most
+//! gets one Cowboy notice when that prompt's own turn ends (or its delegated
+//! native goal settles), so it can end its turn instead of polling. While the turn runs, a watch also sends at most
 //! [`MAX_REMINDERS`] no-activity reminders to the sender. Human requests and
 //! Machine outages alert the owner; they never end the watch.
 //!
@@ -22,6 +22,7 @@ use crate::store::agent_api_operations::peer_watches::PeerWatch;
 use crate::store::agent_api_operations::prompt_evidence::DurablePromptBoundary;
 
 mod advisories;
+pub(super) mod goal_creation;
 mod inline;
 mod pending;
 mod recovery;
@@ -361,14 +362,14 @@ enum Outcome {
     Gone,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct TurnSummary {
     final_text: String,
     tool_calls: u32,
     usage: Option<crate::agent_model::TurnUsage>,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct ResolvedProgress {
     progress: PromptProgress,
     summary: Option<TurnSummary>,
@@ -582,18 +583,13 @@ async fn watch_prompt(
         serde_json::from_str(&watch.record.reminders).unwrap_or_default();
     let mut reminders = Reminders::from_saved(&saved);
     let mut offline = advisories::Offline::default();
+    let mut goal = pending::GoalWatch::new(state, &watch.record);
     while inline::poll(deadline, inline).await {
         if state.hub.status(&watch.record.sender).is_none() {
             return Terminal::Discard;
         }
         let now = Instant::now();
-        let resolved = match resolve_prompt_progress(
-            state,
-            &watch.record.target,
-            &watch.record.prompt,
-        )
-        .await
-        {
+        let resolved = match goal.resolve(state, &watch.record).await {
             Ok(resolved) => resolved,
             Err(error) => {
                 tracing::warn!(target = %watch.record.target, prompt = %watch.record.prompt, %error,
@@ -640,7 +636,7 @@ async fn watch_prompt(
             }
             Err(now_ran) => ran = now_ran,
         }
-        let mut observed = observe_executor(state, &watch.record.target);
+        let mut observed = observe_executor(state, &watch.record.target, goal.pending());
         if machine_offline || progress != PromptProgress::Running {
             observed.idle = None;
         }
@@ -739,7 +735,7 @@ async fn finish_watch(
     }
 }
 
-fn observe_executor(state: &AppState, target: &str) -> Observed {
+fn observe_executor(state: &AppState, target: &str, pending_goal: bool) -> Observed {
     state
         .hub
         .session_info(target)
@@ -767,6 +763,16 @@ fn observe_executor(state: &AppState, target: &str) -> Observed {
                 .session_last_activity(target)
                 .map_or(Duration::ZERO, |at| at.elapsed());
             let mut observed = Observed::of(&info.meta, approvals, questions, idle);
+            // A live native goal also owns the idle gap between its turns.
+            if pending_goal
+                && info.meta.status == Status::Running
+                && !info.meta.paused
+                && info.meta.resource_wait.is_none()
+                && observed.approvals.is_empty()
+                && observed.questions.is_empty()
+            {
+                observed.idle = Some(idle);
+            }
             if delegated {
                 if let Some(approval) = call_approval_input(state, &info.meta) {
                     // The call's own occurrence already notifies the owner.
@@ -1343,8 +1349,9 @@ async fn progress(
     Query(query): Query<ProgressQuery>,
 ) -> Response {
     let deadline = Instant::now() + Duration::from_millis(query.wait_ms.min(MAX_LONG_POLL_MS));
+    let mut goal = pending::GoalWatch::for_prompt(&state, &session_id, &prompt);
     let resolved = loop {
-        let resolved = match resolve_prompt_progress(&state, &session_id, &prompt).await {
+        let resolved = match goal.resolve_prompt(&state, &session_id, &prompt).await {
             Ok(resolved) => resolved,
             Err(error) => {
                 tracing::warn!(session = %session_id, %error, "prompt progress evidence unavailable");
