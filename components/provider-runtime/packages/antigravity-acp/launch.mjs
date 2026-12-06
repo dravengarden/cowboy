@@ -34,6 +34,7 @@ import {
 import { DirectNativeModeFile, DIRECT_NATIVE_MODE_FILE_ENV } from "./direct-native-mode-file.mjs";
 import {
   nativeDevelopmentEnvironment,
+  stageNativeGeminiConfig,
   nativeRealHome,
   nativeRuntime,
   nativeWorktree,
@@ -1199,6 +1200,7 @@ export async function runProxy({
     let directNativeExtensions;
     if (mode === DIRECT_NATIVE) {
       try {
+        stageNativeGeminiConfig(env.HOME, realHome);
         directNativeExtensions = await prepareNativeExtensions({
           cwd: worktree,
           home: env.HOME,

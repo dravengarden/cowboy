@@ -82,7 +82,6 @@ fn select_colocated_profile(args: &WorkerArgs, spec: &mut LaunchSpec) -> Result<
                 .is_some_and(|generation| generation > 0)
             && !args.system
             && args.native_fork.is_none()
-            && args.mcp_plan.is_none()
             && args.subagent_policy.is_none()
             && args.swarm_policy.is_none()
             && args.workflow_agent_policy.is_none(),
@@ -471,57 +470,58 @@ impl super::Shared {
 }
 
 #[cfg(test)]
+pub(super) fn colocated_worker_args() -> WorkerArgs {
+    let pending: crate::execution_environment::ColocatedPendingV1 =
+        serde_json::from_value(serde_json::json!({
+            "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
+            "session_id": "s", "machine_id": "hawk", "workspace_id": "repo",
+            "source_path": "/source/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+        }))
+        .unwrap();
+    let binding = pending
+        .finalize(
+            crate::execution_environment::WorkspaceLocation {
+                id: "repo".into(),
+                worktree_id: "s".into(),
+                source_path: "/source/repo".into(),
+                cwd: "/worktrees/s".into(),
+            },
+            "incarnation".into(),
+        )
+        .unwrap();
+    WorkerArgs {
+        session_id: "s".into(),
+        provider: "antigravity".into(),
+        provider_version: "1.0.0".into(),
+        provider_generation_digest: "signed".into(),
+        provider_auth_generation: Some(1),
+        provider_credential_auth_generation: None,
+        provider_account_id: pending.account_id,
+        cwd: binding.workspace.cwd.clone().into(),
+        socket: "/run/test".into(),
+        resume: None,
+        native_fork: None,
+        system: false,
+        generation: "worker".into(),
+        worker_epoch: None,
+        fallback_for: None,
+        execution_binding: Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(&binding).unwrap(),
+        )),
+        mcp_plan: None,
+        subagent_policy: None,
+        swarm_policy: None,
+        workflow_agent_policy: None,
+    }
+}
+
+#[cfg(test)]
 mod colocated_tests {
     use super::*;
     use crate::execution_environment::{
         DIRECT_NATIVE_ARGUMENT, DIRECT_NATIVE_ARGUMENT_ENV, SPLIT_EXECUTION_ARGUMENT,
     };
     use crate::provider::remote_generation;
-
-    fn args_with_binding() -> WorkerArgs {
-        let pending: crate::execution_environment::ColocatedPendingV1 =
-            serde_json::from_value(serde_json::json!({
-                "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
-                "session_id": "s", "machine_id": "hawk", "workspace_id": "repo",
-                "source_path": "/source/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
-            }))
-            .unwrap();
-        let binding = pending
-            .finalize(
-                crate::execution_environment::WorkspaceLocation {
-                    id: "repo".into(),
-                    worktree_id: "s".into(),
-                    source_path: "/source/repo".into(),
-                    cwd: "/worktrees/s".into(),
-                },
-                "incarnation".into(),
-            )
-            .unwrap();
-        WorkerArgs {
-            session_id: "s".into(),
-            provider: "antigravity".into(),
-            provider_version: "1.0.0".into(),
-            provider_generation_digest: "signed".into(),
-            provider_auth_generation: Some(1),
-            provider_credential_auth_generation: None,
-            provider_account_id: pending.account_id,
-            cwd: binding.workspace.cwd.clone().into(),
-            socket: "/run/test".into(),
-            resume: None,
-            native_fork: None,
-            system: false,
-            generation: "worker".into(),
-            worker_epoch: None,
-            fallback_for: None,
-            execution_binding: Some(crate::execution_environment::ExecutionBinding::from_record(
-                serde_json::to_value(&binding).unwrap(),
-            )),
-            mcp_plan: None,
-            subagent_policy: None,
-            swarm_policy: None,
-            workflow_agent_policy: None,
-        }
-    }
 
     fn signed_spec() -> LaunchSpec {
         let mut spec = remote_generation("antigravity").unwrap();
@@ -539,7 +539,15 @@ mod colocated_tests {
 
     #[test]
     fn colocated_profile_is_selected_from_signed_arguments_only() {
-        let mut args = args_with_binding();
+        let mut args = colocated_worker_args();
+        args.mcp_plan = Some(Box::new(crate::mcp_binding::NativeLaunchPlan {
+            schema: 1,
+            command: "/local/bin/cowboy".into(),
+            bindings: vec![crate::mcp_binding::NativeLaunchBinding {
+                name: "suger".into(),
+                descriptor: "/private/suger.json".into(),
+            }],
+        }));
         let mut spec = signed_spec();
         assert!(select_colocated_profile(&args, &mut spec).unwrap());
         assert_eq!(
@@ -553,6 +561,25 @@ mod colocated_tests {
         let mut duplicated = signed_spec();
         duplicated.args.push(SPLIT_EXECUTION_ARGUMENT.into());
         assert!(select_colocated_profile(&args, &mut duplicated).is_err());
+        args.system = true;
+        assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.system = false;
+        args.native_fork = Some(crate::runtime_wire::NativeFork {
+            agent_session_id: "native-parent".into(),
+            message_id: None,
+        });
+        assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.native_fork = None;
+        args.subagent_policy = Some(crate::runtime_wire::SubagentLaunchPolicy {
+            parent_session_id: "parent".into(),
+            enable_write_tools: true,
+            enable_mcp_tools: true,
+        });
+        assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.subagent_policy = None;
+        let account = std::mem::take(&mut args.provider_account_id);
+        assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
+        args.provider_account_id = account;
         args.cwd = "/source/repo".into();
         assert!(select_colocated_profile(&args, &mut signed_spec()).is_err());
 

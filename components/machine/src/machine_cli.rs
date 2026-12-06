@@ -70,6 +70,7 @@ mod preflight_tests;
 
 struct ControllerConfig {
     memory_relay: Option<Arc<crate::memory_relay::MemoryRelay>>,
+    mcp_cli: Option<PathBuf>,
     execution: Arc<execution::Manager>,
     background_commands: Arc<crate::background_commands::Manager>,
     workflows: Arc<crate::workflows::Manager>,
@@ -556,6 +557,8 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     );
     let worker_command =
         active_acp.map_or_else(|| args.worker_command.clone(), |(_, executable)| executable);
+    let (execution_config_path, mcp_cli) =
+        connection_extensions::execution_paths(&args, &worker_command);
     providers.set_worker_command(worker_command.clone());
     let log_directory = crate::logs::directory(&args.state_dir);
     let mut log_context = crate::logs::Context::new("cowboy-machine");
@@ -667,11 +670,6 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     let provider_usage = crate::provider_usage_spool::ProviderUsageSpool::open(
         &args.state_dir.join("provider-usage.sqlite3"),
     )?;
-    let execution_config_path = args.execution_config.clone().or_else(|| {
-        args.service_id
-            .as_ref()
-            .and_then(|_| std::env::var_os("COWBOY_DEFAULT_EXECUTION_CONFIG").map(PathBuf::from))
-    });
     let durable_state = crate::machine_broker::DurableStateView::default();
     let (execution, background_commands, workflows) =
         command_sessions::start_execution_and_background(command_sessions::ExecutionStartup {
@@ -694,6 +692,7 @@ async fn run_args(args: Args) -> anyhow::Result<()> {
     let deletion_service_id = args.service_id.clone();
     let controller = reconnect::run(ControllerConfig {
         memory_relay,
+        mcp_cli,
         execution,
         background_commands,
         workflows,
@@ -1384,11 +1383,7 @@ async fn controller_connection(config: &ControllerConfig, retry: &mut Backoff) -
         &event_tx,
     );
     command_plugins::spawn_post_welcome_inventory_publish(&config.providers, &event_tx);
-    let plugin_execution = Arc::new(PluginExecutionScope::new(
-        config.service_id.as_deref(),
-        &config.machine_id,
-    ));
-    let mcp_link = connection_extensions::McpLink::new(&plugin_execution);
+    let (plugin_execution, mcp_link) = connection_extensions::McpLink::attach(config);
     // Gateway actions travel only over a negotiated connection.
     let _call_uplink = (protocol >= crate::machine_protocol::MANAGED_CALL_PROTOCOL_VERSION)
         .then(|| config.execution.calls())

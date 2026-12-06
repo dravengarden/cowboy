@@ -649,6 +649,8 @@ export class AcpProxy {
     if (this.directNative) {
       resetDirectNativeMode(this);
       this.directNativePinned = false;
+      this.directNativeOpenTools = new Map();
+      this.directNativePinReasons = new Set();
     }
     this.agent = agent;
     this.agentDelivery = agentDelivery;
@@ -4297,12 +4299,12 @@ export class AcpProxy {
     }
     if (turn?.structured) this.sealed.add(record.sessionId);
     const backend = withChildren(turn, attempts(turn, settled));
-    if (this.directNative) settleDirectNativeActivity(this, record.sessionId, turn);
     if (this.turns.get(record.sessionId) === turn) {
       this.planGate.clearTurn(record.sessionId, turn);
       this.clearStaleReplayTools(record.sessionId, turn);
       this.turns.delete(record.sessionId);
     }
+    if (this.directNative) settleDirectNativeActivity(this, record.sessionId);
     await this.settleMemory(turn);
     const finishPrompt = (reply, recycleNow = false) => {
       this.endPrompt(record, reply);

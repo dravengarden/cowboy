@@ -1,4 +1,5 @@
-//! Preparation using the exact keeper's observed identity, never a caller's CLI.
+//! Preparation using the exact keeper's or colocated Machine's observed
+//! CLI identity, never a caller's command.
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, ensure};
@@ -7,7 +8,7 @@ use super::{
     ConnectionToken, MachineControl, NativeMcpLaunchPlan, NativeMcpLaunchPreparation,
     ProcessProfile,
 };
-use crate::execution_environment::BindingV1;
+use crate::execution_environment::{BindingV1, ColocatedBindingV1};
 use crate::execution_protocol::{
     AGENT_CLI_INITIALIZATION_KEY, Command, Executor, Response as KeeperResponse, Scope,
 };
@@ -15,24 +16,43 @@ use crate::machine_protocol::execution::{Action, Request, Response};
 
 pub struct NativeMcpSessionPreparation {
     launch: NativeMcpLaunchPreparation,
-    binding: BindingV1,
-    cli: Executor,
+    identity: ExecutionIdentity,
     connection: ConnectionToken,
+}
+
+enum ExecutionIdentity {
+    Split { binding: BindingV1, cli: Executor },
+    Colocated(ColocatedBindingV1),
 }
 
 impl NativeMcpSessionPreparation {
     pub fn plan(&self) -> &NativeMcpLaunchPlan {
         self.launch.plan()
     }
-    pub fn binding(&self) -> &BindingV1 {
-        &self.binding
+    pub fn binding(&self) -> Option<&BindingV1> {
+        match &self.identity {
+            ExecutionIdentity::Split { binding, .. } => Some(binding),
+            ExecutionIdentity::Colocated(_) => None,
+        }
     }
-    pub fn cli(&self) -> &Executor {
-        &self.cli
+    pub fn cli(&self) -> Option<&Executor> {
+        match &self.identity {
+            ExecutionIdentity::Split { cli, .. } => Some(cli),
+            ExecutionIdentity::Colocated(_) => None,
+        }
     }
     /// This checks execution identity only; it never substitutes for live policy.
     pub fn is_current(&self, control: &MachineControl, binding: &BindingV1) -> bool {
-        self.binding == *binding && control.is_current(&self.connection)
+        self.binding() == Some(binding) && control.is_current(&self.connection)
+    }
+
+    pub fn is_current_colocated(
+        &self,
+        control: &MachineControl,
+        binding: &ColocatedBindingV1,
+    ) -> bool {
+        matches!(&self.identity, ExecutionIdentity::Colocated(current) if current == binding)
+            && control.is_current(&self.connection)
     }
 }
 
@@ -82,8 +102,39 @@ impl MachineControl {
         );
         Ok(NativeMcpSessionPreparation {
             launch,
-            binding,
-            cli,
+            identity: ExecutionIdentity::Split { binding, cli },
+            connection: connection.clone(),
+        })
+    }
+
+    pub async fn prepare_colocated_session_native_mcp(
+        self: &Arc<Self>,
+        connection: &ConnectionToken,
+        binding: ColocatedBindingV1,
+        profiles: Vec<ProcessProfile>,
+    ) -> Result<NativeMcpSessionPreparation> {
+        binding.validate().map_err(anyhow::Error::msg)?;
+        super::plan::validate_profiles(connection, &profiles)?;
+        for profile in &profiles {
+            ensure!(
+                profile.service_id == self.service.as_str()
+                    && profile.session_id == binding.pending.session_id
+                    && profile.runtime_machine == binding.pending.machine_id
+                    && profile.execution_machine == binding.pending.machine_id
+                    && profile.workspace_id == binding.workspace.id,
+                "MCP policy and colocated execution identity differ"
+            );
+        }
+        let launch = self
+            .prepare_colocated_native_mcp_plan(connection, profiles)
+            .await?;
+        ensure!(
+            self.is_current(connection),
+            "MCP execution connection changed"
+        );
+        Ok(NativeMcpSessionPreparation {
+            launch,
+            identity: ExecutionIdentity::Colocated(binding),
             connection: connection.clone(),
         })
     }

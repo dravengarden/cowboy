@@ -1,5 +1,6 @@
 use super::*;
 use crate::provider_account::ProviderAccountId;
+use crate::runtime_wire::delegation_goal::{DelegationGoal, MAX_GOAL_TOKEN_BUDGET};
 use web::sol_delegation::gate;
 
 /// Version 2 (2026-12-05): executors wait for background commands they started
@@ -27,6 +28,8 @@ pub(super) struct Delegate {
     base: Option<Value>,
     brief: String,
     wait_ms_before_async: Option<u64>,
+    goal_mode: Option<bool>,
+    goal_token_budget: Option<u64>,
     // Accepted for old clients, but no longer affects routing or admission.
     #[serde(default, rename = "owner_requested")]
     _owner_requested: Option<bool>,
@@ -77,7 +80,51 @@ fn base_command(base: &Value) -> Result<String, &'static str> {
     Err("invalid_base")
 }
 
+fn compact_field(text: &str, limit: usize) -> String {
+    let mut chars = text.chars();
+    let mut field: String = chars.by_ref().take(limit).collect();
+    if chars.next().is_some() {
+        field.push('…');
+    }
+    field
+}
+
 impl Delegate {
+    fn goal(
+        &self,
+        provider: &str,
+        task: &str,
+        paths: &str,
+    ) -> Result<Option<DelegationGoal>, &'static str> {
+        let enabled = self.goal_mode.unwrap_or(provider == "codex");
+        if (enabled && provider != "codex")
+            || self
+                .goal_token_budget
+                .is_some_and(|budget| !enabled || !(1..=MAX_GOAL_TOKEN_BUDGET).contains(&budget))
+        {
+            return Err("invalid_argument");
+        }
+        if !enabled {
+            return Ok(None);
+        }
+        // The full brief and exact ownership/base instructions stay in Turn 1.
+        // A bounded native objective must not truncate the stopping contract.
+        let title = compact_field(&self.title, 160);
+        let paths = compact_field(paths, 650);
+        let objective = format!(
+            "Complete Cowboy delegation {task}: {title}. Owned paths: {paths} (follow the exact initial brief). \
+             Implement only the brief, test and run its verification, integrate the latest default branch, re-run verification, and commit on this session's branch. \
+             Report once with a terminal STATUS: done or STATUS: done_with_concerns and EVIDENCE. \
+             If externally blocked or human input/approval is required, stop with STATUS: blocked or STATUS: needs_context, QUESTION and EVIDENCE for the planner; do not ask the human or start approval/login/reviews. Wait for your background commands."
+        );
+        let goal = DelegationGoal {
+            objective,
+            token_budget: self.goal_token_budget,
+        };
+        debug_assert!(goal.valid());
+        Ok(Some(goal))
+    }
+
     pub(super) fn prepare(
         hub: &crate::core::Hub,
         actor: &crate::session_folders::FolderActor,
@@ -126,6 +173,7 @@ impl Delegate {
         } else {
             request.owns.join(", ")
         };
+        let goal = request.goal(provider, task, &paths)?;
         let mut prompt = format!(
             "{EXECUTOR_CONTRACT_V3}\n\n[Cowboy delegation] task {task} from {} ({}); owned paths: {paths}\n\n",
             parent.id,
@@ -149,12 +197,45 @@ impl Delegate {
         if let Some(wait) = request.wait_ms_before_async {
             create["wait_ms_before_async"] = json!(wait);
         }
-        Ok((
-            create,
-            json!({"task_id":task,"owns":request.owns,"planner":parent.id,
-            "base":request.base,"contract":"v3","preset":preset}),
-        ))
+        let mut setting = json!({"task_id":task,"owns":request.owns,"planner":parent.id,
+            "base":request.base,"contract":"v3","preset":preset,"goal_mode":goal.is_some()});
+        if let Some(goal) = goal {
+            setting["delegation_goal"] = json!(goal);
+        }
+        Ok((create, setting))
     }
+}
+
+pub(super) fn delegated_product_request(
+    method: &str,
+    path: &str,
+    name: &str,
+    input: &Value,
+    auth: &web::AuthenticatedProductRequest,
+    delegation_source: Option<(&SessionMeta, &Value)>,
+) -> Result<Request<Body>, &'static str> {
+    let mut request = super::product_request(
+        method,
+        path,
+        name,
+        input,
+        auth,
+        delegation_source.map(|(parent, _)| parent),
+    )?;
+    if let Some((_, setting)) = delegation_source {
+        let goal: Option<DelegationGoal> = setting
+            .get("delegation_goal")
+            .cloned()
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|_| "invalid_argument")?;
+        // A separate internal typed extension keeps compatibility with the
+        // inherited-settings contract and cannot be supplied by HTTP JSON.
+        if let Some(goal) = goal {
+            request.extensions_mut().insert(goal);
+        }
+    }
+    Ok(request)
 }
 
 /// Only an admitted, new operation gets here. Reserve its policy slot,
@@ -266,7 +347,13 @@ async fn resolve_runtime(
         candidates,
         body["preset"].as_str(),
         move |runtime| async move {
-            if requires_bound_execution && runtime == target {
+            if !mcp_runtime_allowed(
+                requires_bound_execution,
+                colocated,
+                provider,
+                runtime,
+                target,
+            ) {
                 return Err("mcp_bindings_require_bound_execution");
             }
             if !policy.allows(runtime, target)
@@ -328,6 +415,18 @@ async fn resolve_runtime(
 
 fn refuse(code: &str) -> Value {
     json!({"status":"rejected","error":code})
+}
+
+/// Inherited MCP bindings need a bound execution environment. Only
+/// Antigravity's colocated direct-native sessions have one without a keeper.
+pub(super) fn mcp_runtime_allowed(
+    requires_bound_execution: bool,
+    colocated: bool,
+    provider: &str,
+    runtime: &str,
+    target: &str,
+) -> bool {
+    !requires_bound_execution || runtime != target || (colocated && provider == "antigravity")
 }
 
 fn runtime_candidates<'a>(
@@ -549,11 +648,21 @@ mod tests {
                 .0,
             create
         );
+        let mut without_goal = setting.clone();
+        let goal = without_goal
+            .as_object_mut()
+            .unwrap()
+            .remove("delegation_goal")
+            .unwrap();
         assert_eq!(
-            setting,
+            without_goal,
             json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v3","base":null,
-                "preset":"codex/sol-max"})
+                "preset":"codex/sol-max","goal_mode":true})
         );
+        let goal: DelegationGoal = serde_json::from_value(goal).unwrap();
+        assert!(goal.valid());
+        assert!(goal.objective.contains("t3: Execute"));
+        assert!(goal.objective.contains("src/core.rs"));
         let mut explicit = input.clone();
         explicit["owner_requested"] = json!(true);
         let (explicit_create, explicit_setting) =
@@ -596,6 +705,90 @@ mod tests {
             Delegate::prepare(&hub, &actor, &parent, input),
             Err("invalid_preset")
         );
+    }
+
+    #[test]
+    fn delegate_goal_defaults_opt_out_and_budget_validation() {
+        let input = json!({"preset":"codex/sol-max","title":"Build","task_id":"t","brief":"brief"});
+        let goal = |overrides: Value, provider: &str| {
+            let mut value = input.clone();
+            value
+                .as_object_mut()
+                .unwrap()
+                .extend(overrides.as_object().unwrap().clone());
+            let request: Delegate =
+                serde_json::from_value(value).map_err(|_| "invalid_argument")?;
+            request.goal(provider, "t", "src/**")
+        };
+        assert!(goal(json!({}), "codex").unwrap().is_some());
+        for provider in ["claude-code", "antigravity", "codex-deepseek"] {
+            assert_eq!(goal(json!({}), provider), Ok(None));
+            assert_eq!(
+                goal(json!({"goal_mode":true}), provider),
+                Err("invalid_argument")
+            );
+        }
+        assert_eq!(goal(json!({"goal_mode":false}), "codex"), Ok(None));
+        assert_eq!(
+            goal(json!({"goal_mode":false,"goal_token_budget":100}), "codex"),
+            Err("invalid_argument")
+        );
+        assert_eq!(
+            goal(json!({"goal_token_budget":MAX_GOAL_TOKEN_BUDGET}), "codex")
+                .unwrap()
+                .unwrap()
+                .token_budget,
+            Some(MAX_GOAL_TOKEN_BUDGET)
+        );
+        for invalid in [
+            json!(0),
+            json!(-1),
+            json!(2.5),
+            json!("100"),
+            json!(MAX_GOAL_TOKEN_BUDGET + 1),
+        ] {
+            assert_eq!(
+                goal(json!({"goal_token_budget":invalid}), "codex"),
+                Err("invalid_argument")
+            );
+        }
+    }
+
+    #[test]
+    fn delegate_goal_objective_is_bounded_but_the_complete_brief_is_preserved() {
+        let hub = crate::core::Hub::new();
+        let parent: SessionMeta = serde_json::from_value(json!({
+            "id":"planner","provider":"codex","cwd":"/worktree","title":"Plan","status":"running",
+            "machine_id":"hawk","workspace_id":"cowboy"
+        }))
+        .unwrap();
+        assert!(hub.project_persisted_session(parent.clone()));
+        let actor = crate::session_folders::FolderActor::local();
+        let brief = "x".repeat(64 * 1024);
+        let (create, setting) = Delegate::prepare(&hub, &actor, &parent, json!({
+            "preset":"codex/sol-max","task_id":"t".repeat(64),"title":"界".repeat(2000),
+            "owns":["src/".to_owned() + &"界".repeat(2000)],"brief":brief,"goal_token_budget":123,
+        })).unwrap();
+        assert!(
+            create["body"]["initial_prompt"]
+                .as_str()
+                .unwrap()
+                .ends_with(&brief)
+        );
+        let goal: DelegationGoal =
+            serde_json::from_value(setting["delegation_goal"].clone()).unwrap();
+        assert!(goal.valid());
+        assert_eq!(goal.token_budget, Some(123));
+        for text in [
+            "Owned paths:",
+            "re-run verification",
+            "commit",
+            "STATUS: blocked",
+            "STATUS: needs_context",
+            "EVIDENCE",
+        ] {
+            assert!(goal.objective.contains(text), "missing contract: {text}");
+        }
     }
 
     #[test]

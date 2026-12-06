@@ -275,10 +275,47 @@ Use `sessions.delegate` to create an executor from a task brief. Give
 `preset` as `provider/preset`, a `title`, a `task_id`, and a `brief`. Optional
 `cwd` and `machine_id` override the caller's execution workspace and Machine.
 `owns` lists up to 32 repo-relative paths or globs. `base` can name a full commit
-SHA or a branch to merge before beginning the brief. Cowboy appends the v1
+SHA or a branch to merge before beginning the brief. Cowboy prepends the v3
 executor contract, forces notifications on, and returns the creation receipt
 with `task_id`. The child exposes the task metadata under `sessions.info`
 `delegation`. See [sessions.delegate v1](sessions-delegate.md#v1-scope).
+
+Codex executors (the `codex` Provider) default to native Goal Mode.
+Pass `goal_mode:false` to keep ordinary one-turn behavior; other Providers
+default to false and reject `goal_mode:true` with `invalid_argument`.
+An enabled goal can take `goal_token_budget`, a positive integer at most
+9,007,199,254,740,991 (the exact integer range of the native adapter).
+A budget with Goal Mode disabled is invalid. For example:
+
+```js
+{ preset: "codex/sol-6-2-medium", task_id: "build", title: "Build",
+  brief: "Implement and verify the task.", owns: ["src/**"],
+  goal_mode: true, goal_token_budget: 40000 }
+```
+
+Cowboy sends the full initial brief, including the executor contract and base
+instructions, as Turn 1. It sets a separate concise native objective (at most
+1,500 characters) on that already-started turn; it never submits the goal as
+a second prompt. Retained adapters that cannot attach a goal, or an optional
+goal-set failure, leave the full prompt running normally. A goal's active
+status pins the worker across autonomous continuation turns. The detached
+Worker holds the creation command's execution ledger across those native
+turns, so the continuation can still use the target tools. Goal snapshots
+and native turn boundaries are retained as durable watch evidence (ordinary
+ACP session-info updates are transient).
+
+The creation watch stays open through an intermediate turn end while the
+goal is active and the executor has not reported an exact terminal line:
+`STATUS: done`, `STATUS: done_with_concerns`, `STATUS: blocked`, or
+`STATUS: needs_context`. It settles with the final completed reply when the
+goal becomes complete, blocked, limited, paused or cleared, or when such a
+terminal report ends a turn. The Worker makes a bounded best-effort native
+clear on terminal reports and Stop/shutdown, including cancellation, so
+finished or blocked executors do not keep auto-continuing. The ordinary
+attention, idle and maximum-watch limits still apply, including across
+Controller restart. The delegated initial prompt's progress endpoint uses the
+same goal evidence. A plain `sessions.create` or `queue.submit` watch remains
+scoped to its own prompt.
 
 Completion notices include an informational snapshot when the executor has
 pending calls, commands, subagents, workflows, scheduled wakeups or drafts.

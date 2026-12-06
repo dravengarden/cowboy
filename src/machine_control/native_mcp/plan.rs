@@ -3,7 +3,7 @@
 use super::{ConnectionToken, MachineControl, NativeMcpPreparation, ProcessProfile};
 use crate::mcp_binding::NativeLaunchBinding as NativeMcpLaunchBinding;
 pub use crate::mcp_binding::NativeLaunchPlan as NativeMcpLaunchPlan;
-use anyhow::{Result, ensure};
+use anyhow::{Context as _, Result, ensure};
 use std::sync::Arc;
 
 pub struct NativeMcpLaunchPreparation {
@@ -14,6 +14,25 @@ pub struct NativeMcpLaunchPreparation {
 impl NativeMcpLaunchPreparation {
     pub fn plan(&self) -> &NativeMcpLaunchPlan {
         &self.plan
+    }
+
+    fn from_receipts(command: String, receipts: Vec<NativeMcpPreparation>) -> Result<Self> {
+        let plan = NativeMcpLaunchPlan {
+            schema: 1,
+            command,
+            bindings: receipts
+                .iter()
+                .map(|receipt| NativeMcpLaunchBinding {
+                    name: receipt.descriptor.binding.name.clone(),
+                    descriptor: receipt.path().to_string_lossy().into_owned(),
+                })
+                .collect(),
+        };
+        plan.validate()?;
+        Ok(Self {
+            plan,
+            _receipts: receipts,
+        })
     }
 }
 
@@ -27,6 +46,40 @@ impl MachineControl {
         profiles: Vec<ProcessProfile>,
     ) -> Result<NativeMcpLaunchPreparation> {
         crate::execution_protocol::agent_cli_directory(cli).map_err(anyhow::Error::msg)?;
+        let receipts = self
+            .prepare_native_mcp_receipts(connection, profiles)
+            .await?;
+        NativeMcpLaunchPreparation::from_receipts(cli.command.clone(), receipts)
+    }
+
+    /// There is no execution keeper for a colocated worktree. Every receipt
+    /// must name the same verified CLI from this exact Machine connection.
+    pub(super) async fn prepare_colocated_native_mcp_plan(
+        self: &Arc<Self>,
+        connection: &ConnectionToken,
+        profiles: Vec<ProcessProfile>,
+    ) -> Result<NativeMcpLaunchPreparation> {
+        let receipts = self
+            .prepare_native_mcp_receipts(connection, profiles)
+            .await?;
+        let command = receipts
+            .first()
+            .and_then(NativeMcpPreparation::command)
+            .context("colocated MCP preparation missing local CLI")?;
+        ensure!(
+            receipts
+                .iter()
+                .all(|receipt| receipt.command() == Some(command)),
+            "colocated MCP preparations disagree on local CLI"
+        );
+        NativeMcpLaunchPreparation::from_receipts(command.to_owned(), receipts)
+    }
+
+    async fn prepare_native_mcp_receipts(
+        self: &Arc<Self>,
+        connection: &ConnectionToken,
+        profiles: Vec<ProcessProfile>,
+    ) -> Result<Vec<NativeMcpPreparation>> {
         validate_profiles(connection, &profiles)?;
         // At most MAX_BINDINGS operations; a failure drops completed owners and
         // cancels the rest, whose unknown pending receipts expire on the Machine.
@@ -37,21 +90,7 @@ impl MachineControl {
         )
         .await?;
         ensure!(self.is_current(connection), "MCP launch connection changed");
-        let plan = NativeMcpLaunchPlan {
-            schema: 1,
-            command: cli.command.clone(),
-            bindings: receipts
-                .iter()
-                .map(|receipt| NativeMcpLaunchBinding {
-                    name: receipt.descriptor.binding.name.clone(),
-                    descriptor: receipt.path().to_string_lossy().into_owned(),
-                })
-                .collect(),
-        };
-        Ok(NativeMcpLaunchPreparation {
-            plan,
-            _receipts: receipts,
-        })
+        Ok(receipts)
     }
 }
 

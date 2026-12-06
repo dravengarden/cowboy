@@ -8,6 +8,7 @@ import {
   isRetryAgyNotice,
   planUpdate,
   presentExtension,
+  presentDirectNativeToolCall,
   presentedTool,
   presentToolCall,
   resultContent,
@@ -354,4 +355,60 @@ test("a multi-line command is titled by its first line", () => {
     root,
   });
   assert.equal(run.title, "node -e ' …");
+});
+
+test("native file cards retain inputs and existing diff and location metadata", () => {
+  for (const [name, title] of [
+    ["read_file", "Read"],
+    ["view_file_outline", "Outline"],
+    ["view_code_item", "Inspect"],
+  ]) {
+    const input = { Path: "/repo/file", StartLine: 7 };
+    const shown = presentDirectNativeToolCall(call(name, input));
+    assert.equal(shown.kind, "read");
+    assert.equal(shown.title, title + " /repo/file");
+    assert.deepEqual(shown.locations, [{ path: "/repo/file", line: 7 }]);
+    assert.equal(shown.rawInput, input);
+  }
+  for (const name of [
+    "write_file",
+    "edit_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+  ]) {
+    const input =
+      name === "write_file"
+        ? { Path: "/repo/file", Content: "new" }
+        : { TargetFile: "/repo/file", Edits: [{ Target: "old", Replacement: "new" }] };
+    const shown = presentDirectNativeToolCall(call(name, input));
+    assert.equal(shown.kind, "edit");
+    assert.deepEqual(shown.content, [
+      {
+        type: "diff",
+        path: "/repo/file",
+        oldText: name === "write_file" ? null : "old",
+        newText: "new",
+      },
+    ]);
+    assert.equal(shown.rawInput, input);
+    const original = call(name, input, { content: shown.content, locations: [{ path: "/other" }] });
+    const preserved = presentDirectNativeToolCall(original);
+    assert.equal(preserved.content, original.content);
+    assert.equal(preserved.locations, original.locations);
+  }
+});
+
+test("native search and activity cards have concise titles", () => {
+  for (const [name, input, title] of [
+    ["grep_search", { Query: "needle" }, "Search needle"],
+    ["find_by_name", { Pattern: "*.js" }, "Find *.js"],
+    ["list_dir", { path: "/repo" }, "List /repo"],
+    ["invoke_subagent", { TypeName: "worker" }, "Subagent: worker"],
+    ["manage_task", { action: "list" }, "Manage task: list"],
+    ["generate_image", { Prompt: "a tree" }, "Generate image: a tree"],
+  ]) {
+    const shown = presentDirectNativeToolCall(call(name, input));
+    assert.equal(shown.title, title);
+    assert.equal(shown.rawInput, input);
+  }
 });
