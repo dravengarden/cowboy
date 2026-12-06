@@ -18,10 +18,36 @@ pub const CLIENT_MARGIN_MS: u64 = GATEWAY_MARGIN_MS + 3_000;
 
 fn with_margin(action: &Action, margin: u64) -> u64 {
     let wait = action.peer_reply_budget_ms().map_or_else(
-        || action.wait_ms(),
+        || action_wait_ms(action),
         |budget| budget - super::protocol::PEER_WAIT_MARGIN_MS,
     );
     wait + margin
+}
+
+// These Agent API reads long-poll inside the Controller. Keep their limits
+// aligned with command_actions and subagent_actions without changing the wire.
+fn action_wait_ms(action: &Action) -> u64 {
+    if let Action::AgentInvoke {
+        action: name,
+        arguments,
+        ..
+    } = action
+    {
+        let seconds = arguments["wait_seconds"].as_u64();
+        match name.as_str() {
+            "commands.read" => {
+                let wait = seconds.map_or_else(
+                    || arguments["wait_ms"].as_u64().unwrap_or(0),
+                    |secs| secs.saturating_mul(1_000),
+                );
+                // The Controller also allows ten seconds for the Machine RPC.
+                return wait.min(30_000) + 10_000;
+            }
+            "subagents.read" => return seconds.unwrap_or(0).min(30) * 1_000,
+            _ => {}
+        }
+    }
+    action.wait_ms()
 }
 
 pub fn host_ms(action: &Action) -> u64 {
@@ -40,6 +66,31 @@ pub fn client_ms(action: &Action) -> u64 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn agent_read_reply_budgets_outlast_controller_waits() {
+        for (name, args, controller_ms) in [
+            ("commands.read", json!({}), 10_000),
+            ("commands.read", json!({"wait_seconds": 20}), 30_000),
+            ("commands.read", json!({"wait_seconds": 60}), 40_000),
+            ("commands.read", json!({"wait_seconds": u64::MAX}), 40_000),
+            ("commands.read", json!({"wait_ms": 12_345}), 22_345),
+            ("commands.read", json!({"wait_ms": 60_000}), 40_000),
+            ("subagents.read", json!({}), 0),
+            ("subagents.read", json!({"wait_seconds": 20}), 20_000),
+            ("subagents.read", json!({"wait_seconds": 60}), 30_000),
+        ] {
+            let action: Action = serde_json::from_value(json!({
+                "kind": "agent_invoke", "action": name, "arguments": args,
+                "operation": "op"
+            }))
+            .unwrap();
+            assert_eq!(host_ms(&action), controller_ms + HOST_MARGIN_MS);
+            assert!(host_ms(&action) > controller_ms);
+            assert!(gateway_ms(&action) > host_ms(&action));
+            assert!(client_ms(&action) > gateway_ms(&action));
+        }
+    }
 
     #[test]
     fn peer_wait_deadline_round_trips_only_for_the_opted_in_action() {
