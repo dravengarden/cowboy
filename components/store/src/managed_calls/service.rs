@@ -570,9 +570,11 @@ mod tests {
             "cwd": "/source/columbus",
             "title": "Colocated",
             "status": "running",
+            "owner_user_id": "owner",
             "execution_binding": pending
         }))
         .unwrap();
+        parent.provider_behavior = Some(crate::provider_behavior::legacy_behavior("antigravity"));
         assert!(resolve_placement("service-test", &parent).is_err());
 
         let finalized = pending
