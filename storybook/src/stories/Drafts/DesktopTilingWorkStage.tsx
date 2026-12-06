@@ -72,9 +72,27 @@ import {
   type AnswerKind,
   providerPermissionChoices,
   type ApprovalWaiting,
-  type DockRequest,
 } from "./DesktopApprovalDockDraft";
 import { DEMO_PROVIDERS, isDemoProvider } from "../../fixtures/providerFacts";
+import { COCKPIT_IDS } from "../../runtime/cockpitWireFixtures";
+import { DEMO_NOW } from "../../runtime/mockCowboyFixtures";
+import { DesktopAttentionBanner } from "./DesktopAttentionBanner";
+import {
+  APPROVAL_GROUP_EVENT,
+  ATTENTION_NAV_LETTERS,
+  OTHER_SESSION_REQUESTS,
+  getAttentionState,
+  isSnoozed,
+  jumpBack,
+  jumpForward,
+  pushJump,
+  snooze,
+  updateAttention,
+  useAttentionState,
+  type AttentionRequest,
+  type JumpLocation,
+} from "./desktopAttention";
+import { getAttentionReturn } from "./attentionReturn";
 
 export interface WorkPaneSlot {
   readonly id: "pane-1" | "pane-2" | "pane-3" | "pane-4";
@@ -146,6 +164,8 @@ export interface DesktopTilingWorkStageProps {
   onNotifyWithUndo?: ((msg: string, undo?: () => void) => void) | undefined;
   /** Reports the oldest waiting approval so the hub can label `␣A` (L64). */
   onApprovalWaitingChange?: ((waiting: ApprovalWaiting | null) => void) | undefined;
+  /** Opens another session as the root (attention banner `␣AG`, jumplist, L78). */
+  onOpenSession?: ((sessionId: string) => void) | undefined;
 }
 
 /**
@@ -205,6 +225,7 @@ export function DesktopTilingWorkStage({
   onNotify,
   onNotifyWithUndo,
   onApprovalWaitingChange,
+  onOpenSession,
 }: DesktopTilingWorkStageProps): React.JSX.Element {
   const tokens = useUiTokens();
   const { metas, snapshot, rootId, mock, selectedCallId, selectCall } = useDesktopCockpitData();
@@ -445,7 +466,10 @@ export function DesktopTilingWorkStage({
     if (next) openChild(pane.id, next);
   };
 
-  // ── Approval dock (FOCUS.md "Approvals") ────────────────────────────────
+  // ── Approval dock + attention banner (FOCUS.md "Approvals", L71, L78) ───
+  // A request is drawn once: in the dock of the pane that shows its session
+  // (or child), otherwise in the one attention banner under the first pane's
+  // tab strip. `␣A` answers the oldest waiting request wherever it is.
   const DELEGATION_KIND: Record<"once" | "session" | "decline", AnswerKind> = {
     once: "allow_once",
     session: "allow_always",
@@ -459,65 +483,167 @@ export function DesktopTilingWorkStage({
         )?.[0];
     return id && isDemoProvider(id) ? <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={14} /> : undefined;
   };
-  const dockRequests: DockRequest[] = [
-    ...approvals.map(
-      (a): DockRequest => ({
-        key: `perm:${a.requestId}`,
+  const attention = useAttentionState();
+  const [, setSnoozeTick] = useState(0);
+  useEffect(() => {
+    // Snoozed requests come back to the banner when their snooze ends.
+    const now = Date.now();
+    const ends = Object.values(attention.snoozed).filter((t) => t > now);
+    if (ends.length === 0) return undefined;
+    const timer = window.setTimeout(() => setSnoozeTick((n) => n + 1), Math.min(...ends) - now + 50);
+    return () => window.clearTimeout(timer);
+  }, [attention.snoozed]);
+
+  const sessionTitle = (id: string): string => snapshot.sessions.find((s) => s.id === id)?.title ?? id;
+  const providerDisplay = (id: string): string =>
+    isDemoProvider(id) ? DEMO_PROVIDERS[id].manifest.display.name : id;
+  const permRequestsOf = (sessionId: string): AttentionRequest[] => {
+    const session = snapshot.sessions.find((s) => s.id === sessionId);
+    const provider = session?.provider ?? "";
+    const name = providerDisplay(provider);
+    const title = session?.title ?? sessionId;
+    return projectApprovals(snapshot, sessionId).map(
+      (a, i): AttentionRequest => ({
+        key: `perm:${sessionId}:${a.requestId}`,
         kind: "permission",
-        title: `${mainProviderName} wants to run a command`,
-        agent: mainProviderName,
-        where: "hawk · this worktree",
-        mark: markFor(mainProvider),
+        title: `${name} wants to run a command`,
+        agent: name,
+        where: `${session?.machine_id ?? "hawk"} · ${sessionId === rootId ? "this worktree" : title}`,
+        mark: markFor(provider),
         subject: a.title,
-        choices: providerPermissionChoices(mainProvider),
+        choices: providerPermissionChoices(provider),
+        owner: { kind: "session", sessionId },
+        source: { type: "perm", sessionId, requestId: a.requestId },
+        who: `${name} · ${title}`,
+        sessionLabel: title,
+        sinceMs: DEMO_NOW - 30_000 + i,
+      }),
+    );
+  };
+  /** Main's children stay reachable (in the banner) while another session is the root. */
+  const mainChildren = useMemo(
+    () =>
+      rootId === COCKPIT_IDS.main
+        ? []
+        : projectAgentChildren(snapshot, COCKPIT_IDS.main, metas, runningByTarget),
+    [snapshot, rootId, metas, runningByTarget],
+  );
+  const childRequest = (c: AgentChild, parentId: string): AttentionRequest => {
+    const parentTitle = sessionTitle(parentId);
+    return {
+      key: `call:${c.id}`,
+      kind: "call",
+      title: `Delegate: ${c.title}`,
+      summary: `Delegate: ${c.title}`,
+      agent: [c.provider, c.model].filter(Boolean).join(" · "),
+      where: `child of ${parentTitle}`,
+      mark: markFor(c.provider),
+      subject: c.approval?.subject ?? c.title,
+      choices: (c.approval?.choices ?? []).map((choice, i) => ({
+        id: choice,
+        label: APPROVAL_CHOICE_LABEL[choice],
+        kind: DELEGATION_KIND[choice],
+        primary: i === 0,
+        reject: choice === "decline",
+      })),
+      owner: { kind: "child", childId: c.id, parentId },
+      source: { type: "child", childId: c.id },
+      who: `${[c.provider, c.model].filter(Boolean).join(" ")} · child of ${parentTitle}`,
+      sessionLabel: c.shortTitle,
+      sinceMs: c.startedAtMs,
+    };
+  };
+  const allRequests: AttentionRequest[] = [
+    ...(showApproval ? permRequestsOf(rootId) : []),
+    ...(rootId === COCKPIT_IDS.main ? [] : permRequestsOf(COCKPIT_IDS.main)),
+    ...children.filter((c) => c.state === "approval" && c.approval).map((c) => childRequest(c, rootId)),
+    ...applyAgentsUi(mainChildren, agentsUi)
+      .filter((c) => c.state === "approval" && c.approval)
+      .map((c) => childRequest(c, COCKPIT_IDS.main)),
+    ...OTHER_SESSION_REQUESTS.filter(
+      (r) =>
+        !attention.answered.includes(r.key) &&
+        r.owner.kind === "session" &&
+        snapshot.sessions.some((s) => s.id === (r.owner as { sessionId: string }).sessionId),
+    ).map(
+      ({ provider, ...r }): AttentionRequest => ({
+        ...r,
+        mark: markFor(provider),
+        choices: providerPermissionChoices(provider),
       }),
     ),
-    ...children
-      .filter((c) => c.state === "approval" && c.approval)
-      .map(
-        (c): DockRequest => ({
-          key: `call:${c.id}`,
-          kind: "call",
-          title: `Main wants to delegate: ${c.title} (${[c.provider, c.model].filter(Boolean).join(" · ")})`,
-          summary: `Delegate: ${c.title}`,
-          agent: [c.provider, c.model].filter(Boolean).join(" · "),
-          mark: markFor(c.provider),
-          subject: c.approval?.subject ?? c.title,
-          choices: (c.approval?.choices ?? []).map((choice, i) => ({
-            id: choice,
-            label: APPROVAL_CHOICE_LABEL[choice],
-            kind: DELEGATION_KIND[choice],
-            primary: i === 0,
-            reject: choice === "decline",
-          })),
-        }),
-      ),
-  ];
+  ].sort((a, b) => a.sinceMs - b.sinceMs);
+
+  /** Ownership (L78): a pane's dock holds only the requests of what it shows. */
+  const requestVisibleIn = (pane: WorkPaneSlot, r: AttentionRequest): boolean => {
+    const viewed = viewedChildOf(pane);
+    if (r.owner.kind === "child") return r.owner.parentId === rootId && viewed?.id === r.owner.childId;
+    return r.owner.sessionId === rootId && !viewed && pane.surface === "conv";
+  };
+  const dockOf = (pane: WorkPaneSlot): AttentionRequest[] =>
+    allRequests.filter((r) => requestVisibleIn(pane, r));
+  const onScreen = new Set(visiblePanes.flatMap((p) => dockOf(p).map((r) => r.key)));
+  const nowMs = Date.now();
+  const elsewhereAll = allRequests.filter((r) => !onScreen.has(r.key));
+  const bannerQueue = elsewhereAll.filter((r) => !isSnoozed(attention, r.key, nowMs));
+  const [bannerKey, setBannerKey] = useState<string | null>(null);
+  const [peekOpen, setPeekOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const bannerRequest = bannerQueue.find((r) => r.key === bannerKey) ?? bannerQueue[0] ?? null;
+  const bannerPaneId = visiblePanes[0]?.id;
+  const peek = peekOpen && bannerRequest !== null;
+
   const [dockFocusKey, setDockFocusKey] = useState<string | null>(null);
   const [dockFlash, setDockFlash] = useState(false);
   const [taken, setTaken] = useState<{ key: string; choiceId: string } | null>(null);
-  const shownDock = dockRequests.find((r) => r.key === dockFocusKey) ?? dockRequests[0] ?? null;
-  const dockPaneId: WorkPaneSlot["id"] | undefined =
-    visiblePanes.find((p) => p.surface === "conv" && !viewedChildOf(p))?.id ?? visiblePanes[0]?.id;
-  /** The dock is drawn (and `␣A` live) only while something waits for it. */
-  const dockLive = shownDock !== null && (showApproval || shownDock.kind === "call");
-  const waitingKey = dockLive
-    ? `${String(dockRequests.length)}|${shownDock.title}|${shownDock.choices.map((c) => c.label).join("§")}`
-    : "";
+  const shownDockOf = (pane: WorkPaneSlot): AttentionRequest | null => {
+    const list = dockOf(pane);
+    return list.find((r) => r.key === dockFocusKey) ?? list[0] ?? null;
+  };
+  const dockPane =
+    visiblePanes.find((p) => p.id === agentPaneId && dockOf(p).length > 0) ??
+    visiblePanes.find((p) => dockOf(p).length > 0);
+  const dockTarget = dockPane ? shownDockOf(dockPane) : null;
+  const oldestSnoozed = elsewhereAll.find((r) => isSnoozed(attention, r.key, nowMs)) ?? null;
+  /** `␣A` lands here: an open Peek, else the oldest of dock and banner. */
+  const answerTarget: { where: "dock" | "banner"; request: AttentionRequest } | null =
+    peek && bannerRequest
+      ? { where: "banner", request: bannerRequest }
+      : dockTarget && (!bannerRequest || dockTarget.sinceMs <= bannerRequest.sinceMs)
+        ? { where: "dock", request: dockTarget }
+        : bannerRequest
+          ? { where: "banner", request: bannerRequest }
+          : oldestSnoozed
+            ? { where: "banner", request: oldestSnoozed }
+            : null;
+  const waitingKey = answerTarget
+    ? [
+        allRequests.length,
+        answerTarget.where,
+        answerTarget.request.key,
+        elsewhereAll.length,
+        bannerRequest?.key ?? "",
+        answerTarget.request.choices.map((c) => c.label).join("§"),
+      ].join("|")
+    : `none|${String(allRequests.length)}`;
   useEffect(() => {
     if (!onApprovalWaitingChange) return;
-    onApprovalWaitingChange(
-      dockLive && shownDock
-        ? {
-            count: dockRequests.length,
-            title: shownDock.title,
-            choices: answerLetters(shownDock.choices).map((letter, i) => ({
-              letter,
-              label: shownDock.choices[i]?.label ?? "",
-            })),
-          }
-        : null,
-    );
+    if (!answerTarget) {
+      onApprovalWaitingChange(null);
+      return;
+    }
+    const r = answerTarget.request;
+    onApprovalWaitingChange({
+      count: allRequests.length,
+      title: answerTarget.where === "banner" ? `${r.who} — ${r.summary ?? r.title}` : r.title,
+      choices: answerLetters(r.choices).map((letter, i) => ({
+        letter,
+        label: r.choices[i]?.label ?? "",
+      })),
+      target: answerTarget.where,
+      elsewhere: elsewhereAll.length,
+      elsewhereLabel: (bannerRequest ?? oldestSnoozed)?.sessionLabel,
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [waitingKey]);
   useEffect(
@@ -526,34 +652,187 @@ export function DesktopTilingWorkStage({
     [],
   );
 
+  // ── Jumplist (`␣AG`, `⌃O` / `⌃I`) ──────────────────────────────────────
+  const scrollersIn = (paneId: string): HTMLElement[] => {
+    const root = stageRef.current?.querySelector(`[data-ui-work-pane="${paneId}"]`);
+    if (!root) return [];
+    return Array.from(root.querySelectorAll<HTMLElement>("*")).filter(
+      (el) => el.scrollHeight > el.clientHeight + 4 && /(auto|scroll)/.test(getComputedStyle(el).overflowY),
+    );
+  };
+  const here = (): JumpLocation => {
+    const pane = visiblePanes.find((p) => p.id === agentPaneId) ?? visiblePanes[0] ?? panes[0];
+    const paneId = pane?.id ?? "pane-1";
+    const viewed = pane ? viewedChildOf(pane) : null;
+    return {
+      rootId,
+      paneId,
+      surface: pane?.surface ?? "conv",
+      childId: viewed?.id ?? null,
+      scroll: scrollersIn(paneId).map((el) => el.scrollTop),
+      label: viewed ? viewed.shortTitle : sessionTitle(rootId),
+    };
+  };
+  const restoreScroll = (paneId: string, scroll: readonly number[]) => {
+    const apply = () =>
+      scrollersIn(paneId).forEach((el, i) => {
+        const top = scroll[i];
+        if (top !== undefined) el.scrollTop = top;
+      });
+    requestAnimationFrame(() => requestAnimationFrame(apply));
+    window.setTimeout(apply, 320);
+  };
+  const applyNav = (loc: JumpLocation) => {
+    const paneId = visiblePanes.some((p) => p.id === loc.paneId) ? loc.paneId : (agentPaneId ?? loc.paneId);
+    const pane = panes.find((p) => p.id === paneId);
+    const child = loc.childId ? children.find((c) => c.id === loc.childId) : null;
+    if (child) openChild(paneId, child);
+    else {
+      clearOverride(paneId);
+      if (pane?.surface !== loc.surface) onSelectPaneSurface(paneId, loc.surface);
+      onFocusPane(paneId);
+    }
+    if (loc.scroll.length > 0) restoreScroll(paneId, loc.scroll);
+  };
+  /** Another session first switches the root; the pane follows on the next render. */
+  const [pendingNav, setPendingNav] = useState<JumpLocation | null>(null);
+  const navigateTo = (loc: JumpLocation) => {
+    if (loc.rootId !== rootId) {
+      if (!onOpenSession) return;
+      onOpenSession(loc.rootId);
+      setPendingNav(loc);
+    } else applyNav(loc);
+  };
+  useEffect(() => {
+    if (pendingNav && pendingNav.rootId === rootId) {
+      setPendingNav(null);
+      applyNav(pendingNav);
+    }
+  });
+  const [jumpToast, setJumpToast] = useState<string | null>(null);
+  const navRef = useRef<{ here: () => JumpLocation; navigateTo: (loc: JumpLocation) => void } | null>(null);
+  navRef.current = { here, navigateTo };
+  const jump = (dir: -1 | 1) => {
+    updateAttention((s) => (s.pendingReturn ? { ...s, pendingReturn: null } : s));
+    const loc = dir < 0 ? jumpBack(here()) : jumpForward();
+    if (loc) navigateTo(loc);
+    else onNotify(dir < 0 ? "Jumplist: nothing earlier (⌃O)" : "Jumplist: nothing later (⌃I)");
+  };
+
+  /** `␣AG`: remember where you are, open the request's session, focus its dock. */
+  const goTo = (request: AttentionRequest) => {
+    const paneId = agentPaneId ?? "pane-1";
+    pushJump(here());
+    updateAttention((s) => ({ ...s, pendingReturn: { key: request.key, seen: false } }));
+    setPeekOpen(false);
+    setMoreOpen(false);
+    setCourseKey(null);
+    setDockFocusKey(request.key);
+    navigateTo(
+      request.owner.kind === "child"
+        ? {
+            rootId: request.owner.parentId,
+            paneId,
+            surface: panes.find((p) => p.id === paneId)?.surface ?? "conv",
+            childId: request.owner.childId,
+            scroll: [],
+            label: request.sessionLabel,
+          }
+        : { rootId: request.owner.sessionId, paneId, surface: "conv", childId: null, scroll: [], label: request.sessionLabel },
+    );
+  };
+  // Leaving the request's session before answering cancels the automatic return.
+  useEffect(() => {
+    const pr = attention.pendingReturn;
+    if (!pr || pendingNav) return;
+    if (!allRequests.some((r) => r.key === pr.key)) return; // answered or gone
+    const visible = onScreen.has(pr.key);
+    if (visible && !pr.seen)
+      updateAttention((s) => (s.pendingReturn ? { ...s, pendingReturn: { ...s.pendingReturn, seen: true } } : s));
+    else if (!visible && pr.seen && taken?.key !== pr.key)
+      updateAttention((s) => ({ ...s, pendingReturn: null }));
+  });
+  /** After the answer is confirmed where `␣AG` went: return (setting) with a snackbar. */
+  const finishReturn = (request: AttentionRequest) => {
+    if (getAttentionState().pendingReturn?.key !== request.key) return;
+    updateAttention((s) => ({ ...s, pendingReturn: null }));
+    if (getAttentionReturn() === "stay") return;
+    const nav = navRef.current;
+    if (!nav) return;
+    const back = jumpBack(nav.here());
+    if (!back) return;
+    nav.navigateTo(back);
+    const msg = `Answered · back in ${back.label}`;
+    setJumpToast(msg);
+    onNotify(msg);
+  };
+
+  const snoozeRequest = (request: AttentionRequest) => {
+    snooze(request.key, Date.now());
+    setPeekOpen(false);
+    setMoreOpen(false);
+    onNotify(`Snoozed 10 min · ${request.sessionLabel} (still counted in Answer ␣A)`);
+  };
+  const cycleBanner = (dir: -1 | 1) => {
+    if (bannerQueue.length === 0) return;
+    const idx = bannerRequest ? bannerQueue.indexOf(bannerRequest) : 0;
+    const next = bannerQueue[(idx + dir + bannerQueue.length) % bannerQueue.length];
+    if (next) setBannerKey(next.key);
+    setCourseKey(null);
+  };
+  /** `⋯` → Open in new pane: a child of this root opens beside the conversation. */
+  const openInNewPane = (request: AttentionRequest): (() => void) | undefined => {
+    if (request.owner.kind !== "child" || request.owner.parentId !== rootId) return undefined;
+    const childId = request.owner.childId;
+    return () => {
+      const child = children.find((c) => c.id === childId);
+      if (!child) return;
+      setMoreOpen(false);
+      setPeekOpen(false);
+      setDockFocusKey(request.key);
+      const other = visiblePanes.find((p) => p.id !== agentPaneId);
+      if (other) {
+        openChild(other.id, child);
+        return;
+      }
+      const from = agentPaneId ?? "pane-1";
+      if (child.surface) onDropTabOnPane(from, child.surface, "right");
+      else {
+        onDropTabOnPane(from, "conv", "right");
+        setPaneOverride((prev) => ({ ...prev, "pane-2": { childId, host: "conv" } }));
+      }
+    };
+  };
+
   /** Change course (`␣AC`): the dock asks what to do instead before declining. */
   const [courseKey, setCourseKey] = useState<string | null>(null);
-  const answerDock = (choiceId: string, course?: string) => {
-    const request = shownDock;
-    if (!request || taken) return;
+  const answerRequest = (request: AttentionRequest, choiceId: string, course?: string) => {
+    if (taken) return;
     const choice = request.choices.find((c) => c.id === choiceId);
     if (!choice) return;
     if (choice.kind === "change_course" && course === undefined) {
       setCourseKey(request.key);
       return;
     }
+    const fromBanner = !onScreen.has(request.key);
     setCourseKey(null);
     setTaken({ key: request.key, choiceId });
     // The answer shows as taken until the session confirms it.
     window.setTimeout(() => {
       setTaken(null);
       setDockFocusKey(null);
-      if (request.kind === "permission") {
-        const requestId = request.key.slice("perm:".length);
-        if (choiceId === "allow_once" || choiceId === "reject_once") onDismissApproval(choiceId);
+      const src = request.source;
+      if (src.type === "perm") {
+        if (src.sessionId === rootId && (choiceId === "allow_once" || choiceId === "reject_once"))
+          onDismissApproval(choiceId);
         else {
-          mock.resolvePreviewPermission(rootId, requestId, choiceId);
+          mock.resolvePreviewPermission(src.sessionId, src.requestId, choiceId);
           onNotify(`${choice.label} · ${request.subject.split("\n")[0] ?? ""}`);
         }
         // Change course: the instruction is the news, not the bare denial.
         if (course) onNotify(`Declined · told the agent: “${course}”`);
-      } else {
-        const childId = request.key.slice("call:".length);
+      } else if (src.type === "child") {
+        const childId = src.childId;
         const answer = choiceId as "once" | "session" | "decline";
         setAgentsUi((prev) => ({ ...prev, answers: { ...prev.answers, [childId]: answer } }));
         notifyUndo(`${choice.label} · delegation`, () =>
@@ -563,15 +842,22 @@ export function DesktopTilingWorkStage({
             return { ...prev, answers };
           }),
         );
+      } else {
+        updateAttention((s) => ({ ...s, answered: [...s.answered, request.key] }));
+        onNotify(course ? `Declined · told the agent: “${course}”` : `${choice.label} · ${request.sessionLabel}`);
       }
+      if (fromBanner) setPeekOpen(false);
+      finishReturn(request);
     }, 650);
   };
 
   const requestApproval = (childId: string) => {
+    // The request belongs to the child (L78): open it, its dock is at the foot.
     closeFlyout();
+    const child = children.find((c) => c.id === childId);
+    const paneId = agentPaneId;
+    if (child && paneId) openChild(paneId, child);
     setDockFocusKey(`call:${childId}`);
-    const hasConvPane = visiblePanes.some((p) => p.surface === "conv" && !viewedChildOf(p));
-    if (!hasConvPane && agentPaneId) selectStripTab(agentPaneId, STRIP_ID_MAIN);
     setDockFlash(true);
     window.setTimeout(() => setDockFlash(false), 1600);
   };
@@ -616,6 +902,10 @@ export function DesktopTilingWorkStage({
     step: (dir: -1 | 1) => void;
     hasChildren: boolean;
     answerLetter: (letter: string) => void;
+    openAnswerGroup: () => void;
+    peekOpen: boolean;
+    closePeek: () => void;
+    jump: (dir: -1 | 1) => void;
   } | null>(null);
 
   const focusedPane = visiblePanes.find((p) => p.id === agentPaneId);
@@ -712,11 +1002,55 @@ export function DesktopTilingWorkStage({
     step: stepChild,
     hasChildren: ordered.length > 0,
     answerLetter: (letter) => {
-      if (!dockLive || !shownDock) return;
-      const index = answerLetters(shownDock.choices).indexOf(letter.toUpperCase());
-      const choice = shownDock.choices[index];
-      if (choice) answerDock(choice.id);
+      const upper = letter.toUpperCase();
+      // Banner navigation inside the `␣A` layer (L78).
+      if (upper === ATTENTION_NAV_LETTERS.go) {
+        if (bannerRequest) goTo(bannerRequest);
+        return;
+      }
+      if (upper === ATTENTION_NAV_LETTERS.next || upper === ATTENTION_NAV_LETTERS.previous) {
+        cycleBanner(upper === ATTENTION_NAV_LETTERS.next ? 1 : -1);
+        return;
+      }
+      if (upper === ATTENTION_NAV_LETTERS.snooze) {
+        if (bannerRequest) snoozeRequest(bannerRequest);
+        return;
+      }
+      if (upper === ATTENTION_NAV_LETTERS.more) {
+        if (bannerRequest) setMoreOpen(true);
+        return;
+      }
+      if (!answerTarget) return;
+      const request = answerTarget.request;
+      const index = answerLetters(request.choices).indexOf(upper);
+      const choice = request.choices[index];
+      if (!choice) return;
+      if (answerTarget.where === "banner") {
+        // Answered in place: show the card being answered.
+        setBannerKey(request.key);
+        setPeekOpen(true);
+      }
+      answerRequest(request, choice.id);
     },
+    openAnswerGroup: () => {
+      if (answerTarget?.where !== "banner") return;
+      const key = answerTarget.request.key;
+      if (isSnoozed(getAttentionState(), key, Date.now()))
+        updateAttention((s) => {
+          const snoozed = { ...s.snoozed };
+          delete snoozed[key];
+          return { ...s, snoozed };
+        });
+      setBannerKey(key);
+      setPeekOpen(true);
+    },
+    peekOpen: peek,
+    closePeek: () => {
+      setPeekOpen(false);
+      setMoreOpen(false);
+      setCourseKey(null);
+    },
+    jump,
   };
 
   useEffect(() => {
@@ -724,8 +1058,13 @@ export function DesktopTilingWorkStage({
       const letter = (e as CustomEvent<{ letter?: string }>).detail?.letter;
       if (typeof letter === "string") latest.current?.answerLetter(letter);
     };
+    const onGroup = () => latest.current?.openAnswerGroup();
     window.addEventListener(APPROVAL_ANSWER_EVENT, onAnswer);
-    return () => window.removeEventListener(APPROVAL_ANSWER_EVENT, onAnswer);
+    window.addEventListener(APPROVAL_GROUP_EVENT, onGroup);
+    return () => {
+      window.removeEventListener(APPROVAL_ANSWER_EVENT, onAnswer);
+      window.removeEventListener(APPROVAL_GROUP_EVENT, onGroup);
+    };
   }, []);
 
   useEffect(() => {
@@ -787,6 +1126,32 @@ export function DesktopTilingWorkStage({
       }
       if (inField(e.target)) {
         leaderArmed = false;
+        return;
+      }
+      // Jumplist (L78, Vim): from any focus but a text field in Insert.
+      if (
+        e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        !e.shiftKey &&
+        (lk === "o" || lk === "i") &&
+        !exclusiveOpen()
+      ) {
+        swallow(e);
+        leaderArmed = false;
+        L.jump(lk === "o" ? -1 : 1);
+        return;
+      }
+      // An open Peek owns Esc (KeyClaim, L74) once the leader is closed.
+      if (
+        k === "Escape" &&
+        L.peekOpen &&
+        !mods &&
+        !exclusiveOpen() &&
+        document.documentElement.dataset.desktopLeader !== "armed"
+      ) {
+        swallow(e);
+        L.closePeek();
         return;
       }
       if (pendingB) {
@@ -1102,6 +1467,32 @@ export function DesktopTilingWorkStage({
           }
         >
           <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+            {/* Attention banner (L78): under the tab strip, pushes content, never overlaps. */}
+            {pane.id === bannerPaneId && bannerRequest ? (
+              <DesktopAttentionBanner
+                request={bannerRequest}
+                position={bannerQueue.indexOf(bannerRequest) + 1}
+                total={bannerQueue.length}
+                peek={peek}
+                takenId={taken?.key === bannerRequest.key ? taken.choiceId : null}
+                courseOpen={courseKey === bannerRequest.key}
+                moreOpen={moreOpen}
+                onMoreOpenChange={setMoreOpen}
+                onTogglePeek={() => {
+                  setCourseKey(null);
+                  setPeekOpen((v) => !v);
+                }}
+                onGo={() => goTo(bannerRequest)}
+                onSnooze={() => snoozeRequest(bannerRequest)}
+                onOpenInPane={openInNewPane(bannerRequest)}
+                onAnswer={(id) => answerRequest(bannerRequest, id)}
+                onSendCourse={(text) => {
+                  const choice = bannerRequest.choices.find((c) => c.kind === "change_course");
+                  if (choice) answerRequest(bannerRequest, choice.id, text);
+                }}
+                onCancelCourse={() => setCourseKey(null)}
+              />
+            ) : null}
             <Box
               data-ui-work-stage-drop={pane.id}
               onDragOver={(e) => {
@@ -1172,29 +1563,6 @@ export function DesktopTilingWorkStage({
                 </Box>
               ) : null}
 
-              {idx === 0 && toast ? (
-                <Box sx={{ px: uiSize(12), pt: uiSize(8) }}>
-                  <Notice
-                    tone="info"
-                    compact
-                    action={
-                      <Stack direction="row" gap="xs">
-                        {undoHandler ? (
-                          <Action variant="subtle" shortcut="⌘Z" onClick={() => undoHandler()}>
-                            Undo
-                          </Action>
-                        ) : null}
-                        <Action variant="ghost" shortcut="Esc" onClick={onDismissToast}>
-                          Dismiss
-                        </Action>
-                      </Stack>
-                    }
-                  >
-                    {toast}
-                  </Notice>
-                </Box>
-              ) : null}
-
               {viewed && !viewed.surface ? (
                 <AgentChildDetail
                   child={viewed}
@@ -1228,24 +1596,71 @@ export function DesktopTilingWorkStage({
               )}
             </Box>
 
-            {/* Approval dock: under the transcript, outside the scroller (FOCUS.md "Approvals"). */}
-            {pane.id === dockPaneId && shownDock && dockLive ? (
-              <ConversationApprovalDock
-                key={`${shownDock.key}:${String(approvalSeq)}`}
-                request={shownDock}
-                position={dockRequests.indexOf(shownDock) + 1}
-                total={dockRequests.length}
-                takenId={taken?.key === shownDock.key ? taken.choiceId : null}
-                focused={dockFlash}
-                courseOpen={courseKey === shownDock.key}
-                onAnswer={(id) => answerDock(id)}
-                onSendCourse={(text) => {
-                  const choice = shownDock.choices.find((c) => c.kind === "change_course");
-                  if (choice) answerDock(choice.id, text);
-                }}
-                onCancelCourse={() => setCourseKey(null)}
-              />
+            {/* Snackbar (L78 §2): bottom right of the first pane, above its dock,
+                outside the scroller so it is seen whatever the scroll. */}
+            {idx === 0 && toast ? (
+              <Box sx={{ position: "relative", height: 0, flexShrink: 0, zIndex: 6 }}>
+                <Box
+                  data-desktop-snackbar=""
+                  sx={{
+                    position: "absolute",
+                    right: uiSize(12),
+                    bottom: uiSize(8),
+                    maxWidth: `calc(100% - ${uiSize(24)})`,
+                    boxShadow: tokens.shadow.overlay,
+                    borderRadius: `${String(UI_RADIUS.panel)}px`,
+                  }}
+                >
+                  <Notice
+                    tone="info"
+                    compact
+                    action={
+                      <Stack direction="row" gap="xs">
+                        {jumpToast !== null && jumpToast === toast ? (
+                          <Action variant="subtle" shortcut="⌃I" onClick={() => jump(1)}>
+                            Back again
+                          </Action>
+                        ) : null}
+                        {undoHandler ? (
+                          <Action variant="subtle" shortcut="⌘Z" onClick={() => undoHandler()}>
+                            Undo
+                          </Action>
+                        ) : null}
+                        <Action variant="ghost" shortcut="Esc" onClick={onDismissToast}>
+                          Dismiss
+                        </Action>
+                      </Stack>
+                    }
+                  >
+                    {toast}
+                  </Notice>
+                </Box>
+              </Box>
             ) : null}
+            {/* Approval dock: under the transcript, outside the scroller (FOCUS.md "Approvals").
+                Only the requests of what this pane shows (L78). */}
+            {(() => {
+              const shown = shownDockOf(pane);
+              if (!shown) return null;
+              const list = dockOf(pane);
+              return (
+                <ConversationApprovalDock
+                  key={`${shown.key}:${String(approvalSeq)}`}
+                  request={shown}
+                  position={list.indexOf(shown) + 1}
+                  total={list.length}
+                  takenId={taken?.key === shown.key ? taken.choiceId : null}
+                  focused={dockFlash || attention.pendingReturn?.key === shown.key}
+                  courseOpen={courseKey === shown.key}
+                  onAnswer={(id) => answerRequest(shown, id)}
+                  onSendCourse={(text) => {
+                    const choice = shown.choices.find((c) => c.kind === "change_course");
+                    if (choice) answerRequest(shown, choice.id, text);
+                  }}
+                  onCancelCourse={() => setCourseKey(null)}
+                />
+              );
+            })()}
           </Box>
         </SurfaceHost>
       </Box>

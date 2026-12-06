@@ -29,6 +29,7 @@ import {
   FrontHandOutlined,
 } from "@mui/icons-material";
 import { APPROVAL_ANSWER_EVENT, type ApprovalWaiting } from "./DesktopApprovalDockDraft";
+import { APPROVAL_GROUP_EVENT } from "./desktopAttention";
 import { WebAssetOutlined } from "@mui/icons-material";
 import preview from "../../../.storybook/preview";
 import { type ConversationEmptyKind } from "@cowboy/web/components";
@@ -611,6 +612,12 @@ function DesktopCockpitInner({
   // `␣A` answer group (L64): the stage reports what waits; which-key shows the layer.
   const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(null);
   const [approvalGroupOpen, setApprovalGroupOpen] = useState(false);
+  /** Opens the `␣A` layer; the stage opens Peek when it lands in the banner (L78). */
+  const openApprovalGroup = () => {
+    pendingChordRef.current = "a";
+    setApprovalGroupOpen(true);
+    window.dispatchEvent(new CustomEvent(APPROVAL_GROUP_EVENT));
+  };
   useEffect(() => {
     if (!leaderOpen) setApprovalGroupOpen(false);
   }, [leaderOpen]);
@@ -1697,8 +1704,7 @@ function DesktopCockpitInner({
         }
         if (k === "a" && approvalWaiting) {
           // A group opens only while one of its commands can run (FOCUS.md "Leader").
-          pendingChordRef.current = "a";
-          setApprovalGroupOpen(true);
+          openApprovalGroup();
           return;
         }
         if (k === "s") {
@@ -2529,6 +2535,15 @@ function DesktopCockpitInner({
                   onNotify={(msg) => notifyWithUndo(msg)}
                   onNotifyWithUndo={notifyWithUndo}
                   onApprovalWaitingChange={setApprovalWaiting}
+                  onOpenSession={(sessionId) => {
+                    // Attention banner `␣AG` and the jumplist (L78): the session
+                    // becomes the root; the stage restores the pane and scroll.
+                    if (!snapshot.sessions.some((s) => s.id === sessionId)) return;
+                    setRootId(sessionId);
+                    setActiveT1(sessionId);
+                    setNavCursorId(sessionId);
+                    setClosedT1Ids((prev) => prev.filter((id) => id !== sessionId));
+                  }}
                 />
               </OpenDraftContext.Provider>
             ) : null}
@@ -2614,9 +2629,8 @@ function DesktopCockpitInner({
                     shortcut="␣A"
                     active={approvalGroupOpen}
                     onClick={() => {
-                      pendingChordRef.current = "a";
                       setLeaderOpen(true);
-                      setApprovalGroupOpen(true);
+                      openApprovalGroup();
                     }}
                   />
                 ) : null}
@@ -2659,10 +2673,7 @@ function DesktopCockpitInner({
             onClose={() => setLeaderOpen(false)}
             approval={approvalWaiting}
             approvalGroupOpen={approvalGroupOpen}
-            onOpenApprovalGroup={() => {
-              pendingChordRef.current = "a";
-              setApprovalGroupOpen(true);
-            }}
+            onOpenApprovalGroup={openApprovalGroup}
             onAnswer={(letter) => {
               pendingChordRef.current = null;
               setLeaderOpen(false);

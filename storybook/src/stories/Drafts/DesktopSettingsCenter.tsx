@@ -66,6 +66,7 @@ import {
   KeyOutlined,
   KeyboardOutlined,
   KeyboardTabOutlined,
+  KeyboardReturnOutlined,
   LabelOutlined,
   LaptopMacOutlined,
   LightModeOutlined,
@@ -169,6 +170,13 @@ import {
   useLeaderPanelPlacement,
   type LeaderPanelPlacement,
 } from "./leaderPanelPlacement";
+import {
+  ATTENTION_RETURN_OPTIONS,
+  getAttentionReturn,
+  setAttentionReturn,
+  useAttentionReturn,
+  type AttentionReturn,
+} from "./attentionReturn";
 import {
   DEMO_PROVIDERS,
   DEMO_PROVIDER_IDS,
@@ -632,6 +640,7 @@ export function DesktopWorkspaceModal({
   const tokens = useUiTokens();
   const [ownPickerSlot, setOwnPickerSlot] = useState<"dark" | "light" | null>(null);
   useLeaderPanelPlacement();
+  useAttentionReturn();
   const theme = useTheme();
   const isDark = theme.palette.mode === "dark";
   const { snapshot } = useDesktopCockpitData();
@@ -891,6 +900,14 @@ export function DesktopWorkspaceModal({
           { id: "fd", label: "fd" },
           { id: "none", label: "Esc only" },
         ], "jj", { disabled: local("editor.vim", true) ? undefined : "Needs Vim keybindings" }),
+      choice("editor.attentionReturn", "After answering elsewhere", "After ␣AG and an answer in that session: come back (⌃I goes there again) or stay", <KeyboardReturnOutlined sx={g14} />,
+        ATTENTION_RETURN_OPTIONS.map((o) => ({ id: o.id, label: o.label })),
+        "return",
+        {
+          keywords: "attention banner jump return jumplist approval go ␣AG ⌃O ⌃I",
+          read: () => getAttentionReturn(),
+          write: (v) => setAttentionReturn(String(v) as AttentionReturn),
+        }),
       {
         id: "editor.vimConfig",
         label: "Vim config",

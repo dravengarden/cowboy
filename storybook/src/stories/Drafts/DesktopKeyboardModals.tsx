@@ -174,11 +174,30 @@ export function DesktopLeaderHud({
   const inApprovalGroup = approvalGroupOpen && Boolean(approval);
   const entries: readonly (LeaderEntry & { run?: (() => void) | undefined; attention?: boolean })[] =
     inApprovalGroup && approval
-      ? approval.choices.map((choice) => ({
-          keys: choice.letter,
-          label: choice.label,
-          run: () => onAnswer?.(choice.letter),
-        }))
+      ? [
+          ...approval.choices.map((choice) => ({
+            keys: choice.letter,
+            label: choice.label,
+            run: () => onAnswer?.(choice.letter),
+          })),
+          // Attention banner (L78): requests waiting in other sessions.
+          ...((approval.elsewhere ?? 0) > 0
+            ? [
+                {
+                  keys: "G",
+                  label: `Go to ${approval.elsewhereLabel ?? "its session"} · return after`,
+                  run: () => onAnswer?.("G"),
+                },
+                ...((approval.elsewhere ?? 0) > 1
+                  ? [
+                      { keys: "J", label: "Next waiting", run: () => onAnswer?.("J") },
+                      { keys: "K", label: "Previous waiting", run: () => onAnswer?.("K") },
+                    ]
+                  : []),
+                { keys: "Z", label: "Snooze 10 min", run: () => onAnswer?.("Z") },
+              ]
+            : []),
+        ]
       : [
           ...(approval
             ? [
@@ -214,7 +233,7 @@ export function DesktopLeaderHud({
             <Keycap keys={inApprovalGroup ? "␣A" : "␣"} size="xs" state="active" />
             <Text role="caption" tone="secondary" truncate>
               {inApprovalGroup && approval
-                ? `Answer: ${approval.title} · Backspace back`
+                ? `${approval.target === "banner" ? "Peek" : "Answer"}: ${approval.title} · Backspace back`
                 : "Press a chord key or click an entry"}
             </Text>
           </Stack>

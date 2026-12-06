@@ -17,6 +17,7 @@ import {
   uiSize,
   useUiTokens,
   type CowboyUiTokens,
+  UI_WEIGHT,
 } from "@cowboy/web/ui";
 
 /*
@@ -84,8 +85,9 @@ export function answerLetters(
     }
     return null;
   });
-  // `E` expands a compact request (L71); it is never an answer.
-  used.add(EXPAND_LETTER);
+  // `E` expands a compact request (L71); G J K Z M navigate the attention
+  // banner (L78). None of them is ever an answer.
+  for (const reserved of [EXPAND_LETTER, "G", "J", "K", "Z", "M"]) used.add(reserved);
   return out.map((letter, i) => {
     if (letter) return letter;
     const label = (choices[i]?.label ?? "").toUpperCase().replace(/[^A-Z]/g, "");
@@ -97,9 +99,16 @@ export function answerLetters(
 
 /** What the hub needs to label `␣A` in which-key and the status line. */
 export interface ApprovalWaiting {
+  /** Every waiting request, snoozed ones included (status-bar chip). */
   readonly count: number;
   readonly title: string;
   readonly choices: readonly { readonly letter: string; readonly label: string }[];
+  /** Where `␣A` lands (L78): the visible session's dock, or Peek in the banner. */
+  readonly target?: "dock" | "banner" | undefined;
+  /** Requests in the banner (not snoozed); enables `␣AG` `␣AJ` `␣AK` `␣AZ`. */
+  readonly elsewhere?: number | undefined;
+  /** Session the banner's request belongs to, for `␣AG`'s label. */
+  readonly elsewhereLabel?: string | undefined;
 }
 
 export type ApprovalRisk = "read" | "write" | "production";
@@ -117,7 +126,7 @@ export function classifyApprovalRisk(subject: string): ApprovalRisk {
   return "write";
 }
 
-function riskMeta(risk: ApprovalRisk, tokens: CowboyUiTokens) {
+export function riskMeta(risk: ApprovalRisk, tokens: CowboyUiTokens) {
   if (risk === "read")
     return { label: "Read-only", tone: tokens.tones.success, Icon: ShieldOutlined };
   if (risk === "write") return { label: "Writes", tone: tokens.tones.warning, Icon: GppMaybeOutlined };
@@ -199,6 +208,7 @@ export function ConversationApprovalDock({
   onAnswer,
   onSendCourse,
   onCancelCourse,
+  framing = "dock",
 }: {
   request: DockRequest;
   /** 1-based index of the shown request in the waiting queue. */
@@ -212,7 +222,13 @@ export function ConversationApprovalDock({
   onAnswer: (choiceId: string) => void;
   onSendCourse: (text: string) => void;
   onCancelCourse: () => void;
+  /**
+   * `peek`: the attention banner expanded in place (L78). Always the full
+   * card (never the read-only row), no `␣AE`, flush inside the banner.
+   */
+  framing?: "dock" | "peek" | undefined;
 }): React.JSX.Element {
+  const peek = framing === "peek";
   const tokens = useUiTokens();
   const busy = takenId !== null;
   const letters = answerLetters(request.choices);
@@ -229,7 +245,7 @@ export function ConversationApprovalDock({
   const outerRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
   const subjectRef = useRef<HTMLSpanElement | null>(null);
-  const compact = risk === "read" && !expanded && !courseOpen && rowTooTightAt === null;
+  const compact = !peek && risk === "read" && !expanded && !courseOpen && rowTooTightAt === null;
   useLayoutEffect(() => {
     const outer = outerRef.current;
     if (!outer || risk !== "read") return;
@@ -258,13 +274,14 @@ export function ConversationApprovalDock({
     if (courseOpen) courseRef.current?.focus();
   }, [courseOpen]);
   useEffect(() => {
+    if (peek) return undefined;
     const onKey = (e: Event) => {
       const letter = (e as CustomEvent<{ letter?: string }>).detail?.letter;
       if (letter?.toUpperCase() === EXPAND_LETTER) setExpanded((v) => !v);
     };
     window.addEventListener(APPROVAL_ANSWER_EVENT, onKey);
     return () => window.removeEventListener(APPROVAL_ANSWER_EVENT, onKey);
-  }, []);
+  }, [peek]);
 
   const waiting = total > 1 ? `${String(position)} of ${String(total)} waiting` : null;
   const frameSx = {
@@ -274,8 +291,10 @@ export function ConversationApprovalDock({
     border: `1px solid ${focused ? tokens.accent.main : tokens.border.strong}`,
     borderRadius: `${String(UI_RADIUS.panel)}px`,
     boxShadow: focused
-      ? `0 0 0 3px ${tokens.accent.focusHalo}, ${tokens.shadow.panel}`
-      : tokens.shadow.panel,
+      ? `0 0 0 3px ${tokens.accent.focusHalo}, ${peek ? "none" : tokens.shadow.panel}`
+      : peek
+        ? "none"
+        : tokens.shadow.panel,
     transition: "box-shadow 240ms ease, border-color 240ms ease",
   } as const;
 
@@ -312,7 +331,7 @@ export function ConversationApprovalDock({
               : tokens.text.primary,
           fontFamily: UI_FONT_FAMILY.ui,
           fontSize: size === "row" ? UI_TYPE.sm : UI_TYPE.base,
-          fontWeight: primary ? 680 : negative ? 600 : 560,
+          fontWeight: primary ? UI_WEIGHT.heading : negative ? UI_WEIGHT.strong : UI_WEIGHT.medium,
           whiteSpace: "nowrap",
           opacity: busy && !taken ? 0.5 : 1,
           transition: "filter 120ms ease, background-color 120ms ease",
@@ -363,7 +382,11 @@ export function ConversationApprovalDock({
   );
 
   const shell = (children: React.ReactNode) => (
-    <Box ref={outerRef} sx={{ flexShrink: 0, minWidth: 0, px: uiSize(8), pb: uiSize(8), pt: uiSize(4) }}>
+    <Box
+      ref={outerRef}
+      data-desktop-approval-framing={framing}
+      sx={{ flexShrink: 0, minWidth: 0, px: uiSize(8), pb: uiSize(8), pt: uiSize(peek ? 0 : 4) }}
+    >
       {children}
     </Box>
   );
@@ -502,7 +525,7 @@ export function ConversationApprovalDock({
                 {`${metaLine} ·`}
               </Text>
             ) : null}
-            <Text role="micro" weight={650} sx={{ color: meta.tone.fg, flexShrink: 0, whiteSpace: "nowrap" }}>
+            <Text role="micro" weight={UI_WEIGHT.strong} sx={{ color: meta.tone.fg, flexShrink: 0, whiteSpace: "nowrap" }}>
               {meta.label}
             </Text>
             <Box sx={{ flex: 1 }} />
@@ -611,6 +634,8 @@ export function ConversationApprovalDock({
                 color: tokens.text.primary,
                 fontFamily: UI_FONT_FAMILY.ui,
                 fontSize: UI_TYPE.base,
+                // Same weight as every non-primary approval choice.
+                fontWeight: UI_WEIGHT.medium,
                 "&:hover": { bgcolor: tokens.surface.hover },
               }}
             >
@@ -630,7 +655,7 @@ export function ConversationApprovalDock({
                 color: tokens.accent.contrastText,
                 fontFamily: UI_FONT_FAMILY.ui,
                 fontSize: UI_TYPE.base,
-                fontWeight: 680,
+                fontWeight: UI_WEIGHT.heading,
                 opacity: course.trim() ? 1 : 0.5,
               }}
             >

@@ -314,7 +314,8 @@ export function projectAgentChildren(
     });
   }
 
-  if (has(COCKPIT_IDS.logs)) {
+  // The delegation is Main's child: other roots do not inherit it (L78 ownership).
+  if (rootId === COCKPIT_IDS.main && has(COCKPIT_IDS.logs)) {
     const facts = sessionFacts(snapshot, COCKPIT_IDS.logs);
     out.push({
       id: "agent-delegation-logs",
@@ -1031,7 +1032,7 @@ export function AgentChildDetail({
             color: tokens.text.secondary,
           }}
         >
-          Waiting in Main's approval dock — answer with
+          Waiting for you in the approval dock below — answer with
           {child.approval.choices.map((choice) => (
             <Keycap key={choice} keys={`␣A${DELEGATION_LETTER[choice]}`} size="xs" />
           ))}

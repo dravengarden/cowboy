@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { useOpenDraft } from "./draftDocContext";
-import { DesktopDocReview } from "./DesktopDocReview";
+import { PlanArtifactSurface } from "./DesktopArtifactBrowser";
 import { DesktopCodeReview } from "./DesktopCodeReview";
 import { Box, ButtonBase } from "@mui/material";
 import {
@@ -40,7 +40,6 @@ import {
 } from "@cowboy/web/ui";
 import { PROVIDER_MANIFESTS } from "../../fixtures/providers";
 import {
-  PLAN_PARAGRAPHS,
   type DesktopSurfaceId,
   type PlanParagraph,
   type PromptTarget,
@@ -114,7 +113,6 @@ export function DesktopSurfaceContent({
   const [draftTarget, setDraftTarget] = useState<PlanParagraph | null>(null);
   const [draftComment, setDraftComment] = useState("");
 
-  const pendingAnnotations = annotations.filter((a) => a.status === "draft");
   const recipientName = metas[promptTarget].label;
 
   if (activeT2 === "draft") {
@@ -123,28 +121,16 @@ export function DesktopSurfaceContent({
 
   if (activeT2 === "plan") {
     return (
-      <DesktopDocReview
-        path="work-items/active/cardea-v3/decision.md"
-        revision="sha256:a8f3c1"
-        title="Cardea v3 CBOR Protocol & APNs Outbox Cutover"
-        subtitle="Lasso Work Item · Updated 3m ago by Codex Astra Max"
-        paragraphs={PLAN_PARAGRAPHS}
+      // L75: the Plan tab opens the artifact directory, not one Markdown page.
+      <PlanArtifactSurface
         annotations={annotations}
         targetLabel={recipientName}
         onAddAnnotation={onAddAnnotation}
         onResolveAnnotation={onResolveAnnotation}
         onRemoveAnnotation={onRemoveAnnotation}
         newId={() => mock.nextPreviewId("annotation")}
-        onStageText={(text) => {
-          onStageCitation(text);
-          onNotify(
-            `Staged ${String(pendingAnnotations.length)} comments into ${recipientName}'s Prompt`,
-          );
-        }}
-        onCopyText={(text) => {
-          void navigator.clipboard?.writeText(text).catch(() => undefined);
-          onNotify("Copied the review as Markdown");
-        }}
+        onStageText={onStageCitation}
+        onNotify={onNotify}
         onApprove={() => onNotify("Approved decision.md @ sha256:a8f3c1")}
       />
     );
