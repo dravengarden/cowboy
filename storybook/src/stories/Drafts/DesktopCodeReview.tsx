@@ -1651,7 +1651,7 @@ export function DesktopCodeReview({
         <Text role="micro" tone="secondary" truncate sx={{ flex: 1, fontFamily: UI_FONT_FAMILY.mono }}>
           {`${activePath}:L${String(lineOfRow(rows[composing.from]))}${composing.to !== composing.from ? `–L${String(lineOfRow(rows[composing.to]))}` : ""}`}
         </Text>
-        <ChromeAction label="Ask to revert" icon={<LowPriorityOutlined fontSize="inherit" />} shortcut="⌘R" onClick={() => saveNote("Please revert this change.")} />
+        <ChromeAction label="Ask to revert" icon={<LowPriorityOutlined fontSize="inherit" />} shortcut="⌥⌘Z" onClick={() => saveNote("Please revert this change.")} />
       </Box>
       <InputBase
         inputRef={noteRef}
@@ -1674,7 +1674,8 @@ export function DesktopCodeReview({
           } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
             e.preventDefault();
             saveNote(noteDraft);
-          } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "r") {
+          } else if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === "KeyZ") {
+            // ⌥⌘Z, physical key (⌥ changes the character on macOS); never ⌘R, which reloads.
             e.preventDefault();
             saveNote("Please revert this change.");
           }

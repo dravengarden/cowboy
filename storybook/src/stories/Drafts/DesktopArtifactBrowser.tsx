@@ -1238,6 +1238,7 @@ export function DesktopArtifactBrowser({
           shortcut="m"
           inScope={region === "files" || (folded && paneFocused)}
           active={moreOpen}
+          dropdown={moreOpen ? "open" : true}
           onClick={() => (moreOpen ? setMoreOpen(false) : openMore())}
         />
       </ChromeGroup>
