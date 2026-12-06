@@ -1014,7 +1014,10 @@ test("direct runProxy isolates agy process cwd, handles colliding target cwd, an
   const created = await call("session/new", { cwd: target, mcpServers: [] });
   assert.equal(created.error, undefined);
   assert.notEqual(created.result.seen.params.cwd, target);
-  assert.ok(created.result.seen.params.cwd.endsWith("/workspace"));
+  assert.equal(
+    created.result.seen.params.cwd,
+    join(home, ".gemini", "antigravity-cli", "empty-workspace"),
+  );
   assert.match(
     created.result.seen.params._meta.antigravity.systemPrompt.append,
     new RegExp(`Working directory: ${target.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`),
@@ -1049,6 +1052,97 @@ test("direct runProxy isolates agy process cwd, handles colliding target cwd, an
   });
   assert.equal(exitCode, 1);
   assert.deepEqual(readdirSync(tmp), []);
+});
+
+/** Replace the layout's agy with one that records its working directory first. */
+function recordAgyCwd(setup) {
+  const record = join(setup.base, "agy-cwd.log");
+  writeFileSync(
+    setup.paths.agy,
+    [
+      "#!/bin/sh",
+      `pwd -P >> ${JSON.stringify(record)}`,
+      `exec ${JSON.stringify(process.execPath)} ${JSON.stringify(join(here, "testdata/fake-agy.mjs"))} "$@"`,
+      "",
+    ].join("\n"),
+    { mode: 0o755 },
+  );
+  return () => readFileSync(record, "utf8").trim().split("\n");
+}
+
+/** One split launch that opens a session at `cwd` and returns its fence, then exits. */
+async function launchFence(t, setup, cwd = setup.runtimeCwd) {
+  const { call, close } = session(t, setup);
+  const initialized = await call("initialize", { protocolVersion: 1 });
+  assert.equal(initialized.error, undefined);
+  const created = await call("session/new", { cwd, mcpServers: [] });
+  assert.equal(created.error, undefined);
+  const append = created.result.seen.params._meta.antigravity.systemPrompt.append;
+  await close();
+  const fences = new Set(append.match(/COWBOY_UNTRUSTED_[0-9a-f]{32}/g));
+  assert.equal(fences.size, 1);
+  return [...fences][0];
+}
+
+test("split launches of one session keep its fence; another session directory gets another", async (t) => {
+  const setup = layout(t);
+  writeFileSync(join(setup.target, "AGENTS.md"), "TARGET_GUIDANCE\n");
+  // Not a repository, so each session directory shows only its own guidance.
+  mkdirSync(join(setup.target, "sub"));
+  writeFileSync(join(setup.target, "sub", "AGENTS.md"), "SUB_GUIDANCE\n");
+  const endpoint = await fakeEndpoint(setup.socket, setup.target, { virtual: setup.virtual });
+  t.after(() => endpoint.close());
+  const first = await launchFence(t, setup);
+  const keyPath = join(setup.home, ".gemini", "antigravity-cli", ".cowboy-fence-key");
+  const key = lstatSync(keyPath);
+  assert.ok(key.isFile());
+  assert.equal(key.mode & 0o777, 0o600);
+  assert.equal(key.size, 32);
+  const keyBytes = readFileSync(keyPath);
+  // A restart (session/load or session/resume) emits the same prompt prefix.
+  assert.equal(await launchFence(t, setup), first);
+  assert.deepEqual(readFileSync(keyPath), keyBytes, "the key is created once");
+  const other = await launchFence(t, setup, join(setup.virtual, "sub"));
+  assert.notEqual(other, first);
+  // A symlinked key is refused; the launch still works with a key in memory.
+  rmSync(keyPath);
+  symlinkSync(join(setup.base, "elsewhere"), keyPath);
+  writeFileSync(join(setup.base, "elsewhere"), keyBytes, { mode: 0o600 });
+  const unlinked = await launchFence(t, setup);
+  assert.notEqual(unlinked, first);
+  assert.ok(lstatSync(keyPath).isSymbolicLink());
+});
+
+test("split launches run agy in the account's stable empty workspace, or a private fresh one", async (t) => {
+  const setup = layout(t);
+  const endpoint = await fakeEndpoint(setup.socket, setup.target, { virtual: setup.virtual });
+  t.after(() => endpoint.close());
+  const recorded = recordAgyCwd(setup);
+  const stable = join(setup.home, ".gemini", "antigravity-cli", "empty-workspace");
+  const launch = async () => {
+    const { call, close } = session(t, setup);
+    assert.equal((await call("initialize", { protocolVersion: 1 })).error, undefined);
+    await close();
+    return recorded().at(-1);
+  };
+  assert.equal(await launch(), stable);
+  assert.equal(await launch(), stable, "the same directory after a restart");
+  const info = lstatSync(stable);
+  assert.ok(info.isDirectory());
+  assert.equal(info.mode & 0o777, 0o700);
+  assert.deepEqual(readdirSync(stable), []);
+  const isFresh = (cwd) =>
+    cwd.startsWith(join(setup.tmp, "cowboy-agy-")) && cwd.endsWith("/workspace");
+  // A non-empty directory is never used.
+  writeFileSync(join(stable, "stray.txt"), "stray\n");
+  assert.ok(isFresh(await launch()));
+  // Nor is a symlink, even to an empty directory.
+  rmSync(stable, { recursive: true });
+  mkdirSync(join(setup.base, "empty-elsewhere"), { mode: 0o700 });
+  symlinkSync(join(setup.base, "empty-elsewhere"), stable);
+  assert.ok(isFresh(await launch()));
+  // Each fresh one is removed with its runtime directory.
+  assert.deepEqual(readdirSync(setup.tmp), []);
 });
 
 test("dropPreloadedAllocator strips host jemalloc vars and agyEnvironment never forwards them", () => {

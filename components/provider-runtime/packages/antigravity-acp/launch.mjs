@@ -4,14 +4,16 @@
 // starting agy. Before answering initialize it also checks the target profile,
 // facade tools, hooks and workspace projection.
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHmac, randomBytes, randomUUID } from "node:crypto";
 import { constants, existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import {
   access,
   chmod,
+  link,
   lstat,
   mkdir,
   mkdtemp,
+  open,
   readdir,
   readFile,
   rename,
@@ -641,6 +643,129 @@ export function resolveDirectAgentCwd(cwd, { emptyDir, avoidRoots = [] } = {}) {
   }
 }
 
+/** The per-account secret that keys session fences, beside `agy`'s own state. */
+export const FENCE_KEY_NAME = ".cowboy-fence-key";
+const FENCE_KEY_BYTES = 32;
+/** The stable empty directory `agy` runs in when it has no worktree. */
+export const EMPTY_WORKSPACE_NAME = "empty-workspace";
+
+function antigravityStateDir(home) {
+  return typeof home === "string" && isAbsolute(home)
+    ? join(home, ".gemini", "antigravity-cli")
+    : undefined;
+}
+
+/**
+ * Read an existing fence key without following a symlink: a 32-byte regular
+ * `0600` file owned by this user. `undefined` when there is none.
+ */
+async function readFenceKey(path) {
+  let handle;
+  try {
+    handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if (error?.code === "ENOENT") return undefined;
+    throw error;
+  }
+  try {
+    const stat = await handle.stat();
+    const uid = process.getuid?.();
+    if (
+      !stat.isFile() ||
+      stat.size !== FENCE_KEY_BYTES ||
+      (stat.mode & 0o777) !== 0o600 ||
+      (uid !== undefined && stat.uid !== uid)
+    ) {
+      throw new Error(`fence key ${path} is not a private ${FENCE_KEY_BYTES}-byte file`);
+    }
+    const key = Buffer.alloc(FENCE_KEY_BYTES);
+    const { bytesRead } = await handle.read(key, 0, FENCE_KEY_BYTES, 0);
+    if (bytesRead !== FENCE_KEY_BYTES) throw new Error(`fence key ${path} is short`);
+    return key;
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * The account's fence key: loaded, or created once atomically (a private
+ * temporary file linked into place, so a concurrent launch's key is never
+ * replaced). Repository content cannot read the account home, so it cannot
+ * predict a fence. Without a usable home the key lives only in memory, and
+ * the fence then changes with every launch, as it did before.
+ */
+export async function loadFenceKey(home) {
+  const directory = antigravityStateDir(home);
+  if (!directory) return randomBytes(FENCE_KEY_BYTES);
+  const path = join(directory, FENCE_KEY_NAME);
+  try {
+    const existing = await readFenceKey(path);
+    if (existing) return existing;
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    const temporary = join(directory, `${FENCE_KEY_NAME}.${randomUUID()}.tmp`);
+    try {
+      await writeFile(temporary, randomBytes(FENCE_KEY_BYTES), { mode: 0o600, flag: "wx" });
+      await chmod(temporary, 0o600);
+      await link(temporary, path).catch((error) => {
+        if (error?.code !== "EEXIST") return rename(temporary, path);
+      });
+    } finally {
+      await unlink(temporary).catch(() => {});
+    }
+    const key = await readFenceKey(path);
+    if (!key) throw new Error(`fence key ${path} was not created`);
+    return key;
+  } catch {
+    return randomBytes(FENCE_KEY_BYTES);
+  }
+}
+
+/**
+ * The untrusted-content fence of one Cowboy session: stable for the same
+ * worker directory and session directory under the same account key, so
+ * `session/new`, `session/load` and `session/resume` emit the same prompt
+ * prefix.
+ */
+export function sessionFence(key, runtimeCwd, cwd) {
+  const digest = createHmac("sha256", key)
+    .update(`${runtimeCwd ?? ""}\0${cwd}`)
+    .digest("hex")
+    .slice(0, 32);
+  return `COWBOY_UNTRUSTED_${digest}`;
+}
+
+/**
+ * The stable empty `0700` directory `agy` runs in, so the workspace it
+ * records in its prompt is the same on every launch. `undefined` when it
+ * cannot be created or is not a private, empty, real directory; the caller
+ * then uses a fresh one in its runtime directory.
+ */
+export async function stableEmptyWorkspace(home) {
+  const parent = antigravityStateDir(home);
+  if (!parent) return undefined;
+  const directory = join(parent, EMPTY_WORKSPACE_NAME);
+  try {
+    await mkdir(parent, { recursive: true, mode: 0o700 });
+    const created = await mkdir(directory, { mode: 0o700 }).then(
+      () => true,
+      (error) => {
+        if (error?.code === "EEXIST") return false;
+        throw error;
+      },
+    );
+    if (created) await chmod(directory, 0o700);
+    const stat = await lstat(directory);
+    const uid = process.getuid?.();
+    if (!stat.isDirectory() || stat.isSymbolicLink()) return undefined;
+    if (uid !== undefined && stat.uid !== uid) return undefined;
+    if ((stat.mode & 0o777) !== 0o700) return undefined;
+    if ((await readdir(directory)).length !== 0) return undefined;
+    return directory;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Serve the facade to relays over a socket in the private runtime directory. */
 async function listen(facade, temporary) {
   const directory = await mkdtemp(join(temporary, "cowboy-facade-"));
@@ -885,6 +1010,7 @@ async function connectedRuntime({
     at: Date.now(),
   };
   const useNativeRelay = await isExecutable(paths.nativeRelay);
+  const fenceKey = await loadFenceKey(home);
   const { server, socketPath, channels, channelSockets } = await listen(facade, temporary);
   const runtime = {
     facade,
@@ -938,6 +1064,7 @@ async function connectedRuntime({
         ...projecting,
         workflowsEnabled,
         probe,
+        fence: sessionFence(fenceKey, descriptor.binding.runtime?.cwd, cwd),
         onSkills: (skills) => {
           runtime.skills = skills;
         },
@@ -1224,8 +1351,11 @@ export async function runProxy({
         return await refuseAll({ input, output, error, status: 64 });
       }
     }
-    const workspaceDir = worktree ?? join(temporary, "workspace");
-    if (!worktree) {
+    // A stable empty directory keeps `agy`'s recorded workspace (and so its
+    // prompt prefix) the same across restarts; a private fresh one otherwise.
+    let workspaceDir = worktree ?? (await stableEmptyWorkspace(env.HOME));
+    if (!workspaceDir) {
+      workspaceDir = join(temporary, "workspace");
       await mkdir(workspaceDir, { mode: 0o700 });
       await chmod(workspaceDir, 0o700);
     }

@@ -737,6 +737,35 @@ test("projection fences repository guidance and bounds Git status", async (t) =>
   });
 });
 
+test("projection uses a caller's well-formed fence and an unpredictable one otherwise", async (t) => {
+  const { root, facade } = await fixture(t);
+  writeFileSync(join(root, "AGENTS.md"), "ROOT_GUIDANCE\n");
+  const given = `COWBOY_UNTRUSTED_${"0123456789abcdef".repeat(2)}`;
+  const fences = (projection) => projection.match(/COWBOY_UNTRUSTED_[a-f0-9]{32}/g);
+  const first = await buildProjection(facade, root, { fence: given });
+  const second = await buildProjection(facade, root, { fence: given });
+  assert.equal(first, second, "the same fence keeps the projection byte-stable");
+  assert.deepEqual(new Set(fences(first)), new Set([given]));
+  assert.match(first.split(given)[2], /ROOT_GUIDANCE/);
+  const random = new Set();
+  for (const fence of [
+    undefined,
+    "",
+    given.toUpperCase(),
+    `${given}0`,
+    `COWBOY_UNTRUSTED_${"g".repeat(32)}`,
+    42,
+  ]) {
+    const projection = await buildProjection(facade, root, { fence });
+    const used = new Set(fences(projection));
+    assert.equal(used.size, 1);
+    const [only] = used;
+    assert.notEqual(only, given);
+    random.add(only);
+  }
+  assert.equal(random.size, 6, "each fallback fence is fresh");
+});
+
 /** A target home beside the workspace, its guidance symlinked into a store. */
 function homeFixture(base) {
   const home = join(base, "home");

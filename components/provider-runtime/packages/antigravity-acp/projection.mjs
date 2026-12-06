@@ -21,6 +21,8 @@ export const PROJECTION_LIMITS = Object.freeze({
   // Guidance files read at once (and as many skill reads beside them).
   concurrency: 3,
 });
+/** The shape of an untrusted-content fence: a fixed prefix and 128 bits of hex. */
+export const FENCE_PATTERN = /^COWBOY_UNTRUSTED_[0-9a-f]{32}$/;
 /** Maximum age of an initialize-time readiness probe reused by the first session open. */
 export const STARTUP_PROBE_TTL_MS = 30_000;
 const GUIDANCE_NAMES = ["AGENTS.md", "GEMINI.md"];
@@ -274,6 +276,7 @@ export async function buildProjection(
     skills: listSkills = true,
     home: useHome = true,
     probe: cachedProbe,
+    fence: requestedFence,
   } = {},
 ) {
   const effectiveRouting = routing ?? routingText({ urlFetchConfined, workflowsEnabled });
@@ -288,7 +291,12 @@ export async function buildProjection(
   // and never run again (`git status` can refresh the index).
   const incomplete = probe.forgotten || probe.timedOut;
   const git = incomplete ? { top: undefined, status: [] } : parseGit(probe.stdout);
-  const fence = `COWBOY_UNTRUSTED_${randomUUID().replaceAll("-", "")}`;
+  // The caller's per-session fence keeps the prompt prefix byte-stable across
+  // restarts (prompt caching); anything else gets an unpredictable one.
+  const fence =
+    typeof requestedFence === "string" && FENCE_PATTERN.test(requestedFence)
+      ? requestedFence
+      : `COWBOY_UNTRUSTED_${randomUUID().replaceAll("-", "")}`;
   const environment = [
     `Working directory: ${cwd}`,
     `OS: ${info.platformOs}`,
