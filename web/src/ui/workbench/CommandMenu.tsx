@@ -1,0 +1,216 @@
+import { Box, type SxProps, type Theme } from "@mui/material";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { UI_RADIUS, uiSize } from "../tokens/designTokens";
+import { Field } from "../primitives/Field";
+import { Keycap } from "../primitives/Keycap";
+import { Divider, Surface, Text } from "../primitives/layout";
+import { Row } from "../primitives/Row";
+import { useUiTokens } from "../primitives/useUiTokens";
+
+export interface CommandMenuItem {
+  readonly id: string;
+  readonly group: string;
+  readonly title: string;
+  readonly subtitle?: string | undefined;
+  readonly icon?: ReactNode | undefined;
+  readonly shortcut?: string | undefined;
+  readonly disabledReason?: string | undefined;
+}
+
+export interface CommandMenuProps {
+  items: readonly CommandMenuItem[];
+  placeholder?: string | undefined;
+  onRun: (item: CommandMenuItem) => void;
+  onClose?: (() => void) | undefined;
+  sx?: SxProps<Theme> | undefined;
+}
+
+function CommandMenuFooter({ count }: { count: number }): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        px: uiSize(12),
+        py: uiSize(7),
+        bgcolor: tokens.surface.subtle,
+        borderRadius: `0 0 ${String(UI_RADIUS.panel)}px ${String(UI_RADIUS.panel)}px`,
+      }}
+    >
+      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(10) }}>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
+          <Keycap keys="j/k" size="xs" />
+          <Keycap keys="↑↓" size="xs" />
+          <Text role="micro" tone="muted">
+            Move
+          </Text>
+        </Box>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
+          <Keycap keys="l / ↵" size="xs" />
+          <Text role="micro" tone="muted">
+            Run
+          </Text>
+        </Box>
+        <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4) }}>
+          <Keycap keys="Esc" size="xs" />
+          <Text role="micro" tone="muted">
+            Close
+          </Text>
+        </Box>
+      </Box>
+      <Text role="micro" tone="muted" tabular>
+        {`${String(count)} commands`}
+      </Text>
+    </Box>
+  );
+}
+
+/**
+ * Keyboard-first Vim Command Palette / Searchable Picker.
+ * Highlights the first item by default, supports `j/k` (when query is empty or
+ * via Ctrl+J/K), arrows, `Enter` to invoke, and `Esc` to close.
+ */
+export function CommandMenu({
+  items,
+  placeholder = "Type a command, surface, or session…",
+  onRun,
+  onClose,
+  sx,
+}: CommandMenuProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  const [query, setQuery] = useState("");
+  const [activeIndex, setActiveIndex] = useState(0);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter(
+      (item) =>
+        item.title.toLowerCase().includes(q) ||
+        item.group.toLowerCase().includes(q) ||
+        (item.subtitle?.toLowerCase().includes(q) ?? false),
+    );
+  }, [items, query]);
+
+  useEffect(() => {
+    setActiveIndex(0);
+  }, [query]);
+
+  const handleKeyDown = (
+    event: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>,
+  ): void => {
+    if (event.nativeEvent.isComposing) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      onClose?.();
+      return;
+    }
+    if (filtered.length === 0) return;
+    const emptyQuery = query.length === 0 && !event.metaKey && !event.altKey;
+    if (
+      event.key === "ArrowDown" ||
+      (event.ctrlKey && event.key === "j") ||
+      (emptyQuery && event.key === "j")
+    ) {
+      event.preventDefault();
+      setActiveIndex((prev) => Math.min(filtered.length - 1, prev + 1));
+    } else if (
+      event.key === "ArrowUp" ||
+      (event.ctrlKey && event.key === "k") ||
+      (emptyQuery && event.key === "k")
+    ) {
+      event.preventDefault();
+      setActiveIndex((prev) => Math.max(0, prev - 1));
+    } else if (emptyQuery && event.key === "G") {
+      event.preventDefault();
+      setActiveIndex(filtered.length - 1);
+    } else if (event.key === "Enter" || (emptyQuery && event.key === "l")) {
+      const target = filtered[activeIndex];
+      if (target && !target.disabledReason) {
+        event.preventDefault();
+        onRun(target);
+      }
+    }
+  };
+
+  let lastGroup = "";
+
+  return (
+    <Surface
+      variant="elevated"
+      radius="panel"
+      sx={[
+        {
+          display: "flex",
+          flexDirection: "column",
+          width: "100%",
+          maxWidth: uiSize(740),
+          overflow: "hidden",
+          boxShadow: tokens.shadow.overlay,
+        },
+        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+      ]}
+    >
+      <Box sx={{ p: uiSize(10) }}>
+        <Field
+          value={query}
+          onChange={setQuery}
+          placeholder={placeholder}
+          onKeyDown={handleKeyDown}
+          trailing={<Keycap keys="Esc" size="xs" />}
+        />
+      </Box>
+      <Divider />
+      <Box sx={{ maxHeight: "min(460px, 60vh)", overflowY: "auto", p: uiSize(6) }}>
+        {filtered.length === 0 ? (
+          <Box sx={{ py: uiSize(20), textAlign: "center" }}>
+            <Text role="caption" tone="muted">
+              No matching commands
+            </Text>
+          </Box>
+        ) : (
+          filtered.map((item, idx) => {
+            const showGroup = item.group !== lastGroup;
+            lastGroup = item.group;
+            const focused = idx === activeIndex;
+            return (
+              <Box key={item.id}>
+                {showGroup ? (
+                  <Box sx={{ px: uiSize(10), pt: idx === 0 ? "2px" : uiSize(8), pb: uiSize(3) }}>
+                    <Text role="overline" tone="muted">
+                      {item.group}
+                    </Text>
+                  </Box>
+                ) : null}
+                <Row
+                  leading={item.icon}
+                  title={item.title}
+                  subtitle={item.disabledReason ?? item.subtitle}
+                  focused={focused}
+                  selected={focused}
+                  disabled={Boolean(item.disabledReason)}
+                  trailing={
+                    item.shortcut ? (
+                      <Keycap
+                        keys={item.shortcut}
+                        size="xs"
+                        state={focused ? "active" : "available"}
+                      />
+                    ) : undefined
+                  }
+                  onClick={() => {
+                    if (!item.disabledReason) onRun(item);
+                  }}
+                />
+              </Box>
+            );
+          })
+        )}
+      </Box>
+      <Divider />
+      <CommandMenuFooter count={filtered.length} />
+    </Surface>
+  );
+}

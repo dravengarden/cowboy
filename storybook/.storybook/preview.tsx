@@ -4,23 +4,29 @@ import addonA11y from "@storybook/addon-a11y";
 import addonDocs from "@storybook/addon-docs";
 import addonAppleDevice from "@columbus/storybook-addon-apple-device";
 import { getReviewDevice, isReviewMode } from "@columbus/storybook-addon-apple-device/review";
-import { Box, CssBaseline, ThemeProvider } from "@mui/material";
+import { Box, CssBaseline, GlobalStyles, ThemeProvider } from "@mui/material";
 import { CowboyThemeProvider } from "@cowboy/web/components";
 import { DEFAULT_FONT_ID, FONT_PRESETS, getFontPreset } from "@cowboy/web/fonts";
 import {
   FONT_SCALE_DEFAULT,
   FONT_SCALE_PRESETS,
   LINE_HEIGHT_DEFAULT,
-  LINE_HEIGHT_PRESETS,
   PADDING_DEFAULT,
   PADDING_PRESETS,
   setFontScale,
   setFontVariant,
-  setLineHeight,
   setPadding,
+  useGlobalFontScale,
+  useReadingFontFaces,
 } from "@cowboy/web/readingSettings";
 import { ServicesProvider } from "@cowboy/web/services";
 import { SurfaceScope, type SurfaceProfile } from "@cowboy/web/surface/SurfaceProfile";
+import {
+  CURATED_ACCENT_THEMES,
+  DEFAULT_ACCENT_THEME_ID,
+  buildUnifiedScrollbarStyles,
+  useUiTokens,
+} from "@cowboy/web/ui";
 import { useThemeMode } from "@cowboy/web/theme";
 import { installStorybookRuntime } from "../src/runtime/storybookRuntime";
 
@@ -77,7 +83,6 @@ function CowboyReadingSettingsBridge({
     setFontScale(fontScale);
     setFontVariant(fontVariant);
     setPadding(padding);
-    setLineHeight(lineHeight);
 
     const preset = getFontPreset(fontVariant);
     root.dataset.appOwnsFontScale = "true";
@@ -99,6 +104,11 @@ function CowboyReadingSettingsBridge({
   }, [fontScale, fontVariant, padding, lineHeight, surfaceKind]);
 
   return <>{children}</>;
+}
+
+function UnifiedScrollbarBridge(): React.JSX.Element {
+  const tokens = useUiTokens();
+  return <GlobalStyles styles={buildUnifiedScrollbarStyles(tokens)} />;
 }
 
 /**
@@ -126,6 +136,11 @@ function ReviewAppSettings({
 }) {
   // Same theme source as the production root (web/src/main.tsx).
   const { theme } = useThemeMode();
+  // Same root font scale, line height and reading font as the production root
+  // (useAppLayoutHooks). Drafts do not mount the app, so without this the root
+  // stays at the browser's 16px and every rem-sized surface renders at 154%.
+  useReadingFontFaces();
+  useGlobalFontScale();
   useLayoutEffect(() => {
     // Surface geometry, not a Setting: mirrors SurfaceProvider.
     globalThis.document?.documentElement.style.setProperty(
@@ -203,32 +218,16 @@ const preview = definePreview({
         })),
       },
     },
-    cowboyLineHeight: {
-      name: "Leading",
-      description: "Cowboy reading line-height (--cowboy-reading-line-height; default 1.6)",
-      toolbar: {
-        icon: "listunordered",
-        dynamicTitle: true,
-        items: LINE_HEIGHT_PRESETS.map((lh) => ({
-          value: String(lh),
-          title: lh === LINE_HEIGHT_DEFAULT ? `LH ${lh} (Default)` : `LH ${lh}`,
-        })),
-      },
-    },
     cowboyAppearance: {
-      name: "Curlseal",
-      description: "Cowboy Curlseal brand colorway (accent only; semantic colors stay invariant)",
+      name: "Theme",
+      description: "Cowboy curated accent colorway (12 community-benchmarked Curlseal presets; neutral surfaces & status colors stay invariant)",
       toolbar: {
         icon: "paintbrush",
         dynamicTitle: true,
-        items: [
-          { value: "curlseal-026", title: "26 · Lilac Flow (Default)" },
-          { value: "curlseal-001", title: "01 · Cobalt Flat" },
-          { value: "curlseal-008", title: "08 · Forest Flat" },
-          { value: "curlseal-016", title: "16 · Amber Flat" },
-          { value: "curlseal-033", title: "33 · Tide Flow" },
-          { value: "curlseal-042", title: "42 · Ember Flow" },
-        ],
+        items: CURATED_ACCENT_THEMES.map((preset) => ({
+          value: preset.id,
+          title: preset.isDefault ? `${preset.name} (Default)` : preset.name,
+        })),
       },
     },
   },
@@ -236,8 +235,7 @@ const preview = definePreview({
     cowboyFontScale: String(FONT_SCALE_DEFAULT),
     cowboyFontVariant: DEFAULT_FONT_ID,
     cowboyPadding: String(PADDING_DEFAULT),
-    cowboyLineHeight: String(LINE_HEIGHT_DEFAULT),
-    cowboyAppearance: "curlseal-026",
+    cowboyAppearance: DEFAULT_ACCENT_THEME_ID,
   },
   parameters: {
     layout: "fullscreen",
@@ -264,7 +262,10 @@ const preview = definePreview({
         return (
           <SurfaceScope profile={profile}>
             <ServicesProvider services={{ clock: FIXED_STORY_CLOCK }}>
-              <ReviewAppSettings surfaceKind={profile.kind}>{storyStage(Story)}</ReviewAppSettings>
+              <ReviewAppSettings surfaceKind={profile.kind}>
+                <UnifiedScrollbarBridge />
+                {storyStage(Story)}
+              </ReviewAppSettings>
             </ServicesProvider>
           </SurfaceScope>
         );
@@ -288,11 +289,7 @@ const preview = definePreview({
         Number.isFinite(parsedPadding) && parsedPadding >= 0 && parsedPadding <= 96
           ? parsedPadding
           : PADDING_DEFAULT;
-      const parsedLineHeight = Number(context.globals.cowboyLineHeight);
-      const lineHeight =
-        Number.isFinite(parsedLineHeight) && parsedLineHeight >= 1 && parsedLineHeight <= 2.5
-          ? parsedLineHeight
-          : LINE_HEIGHT_DEFAULT;
+      const lineHeight = LINE_HEIGHT_DEFAULT;
 
       const viewportValue = (context.globals.viewport as { value?: string } | undefined)?.value;
       const surfaceProfile: SurfaceProfile =
@@ -318,6 +315,7 @@ const preview = definePreview({
                 appearance={appearance}
                 baseFontSize={baseFontSize}
               >
+                <UnifiedScrollbarBridge />
                 {storyStage(Story)}
               </CowboyThemeProvider>
             </ServicesProvider>

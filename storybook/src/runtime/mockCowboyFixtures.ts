@@ -16,6 +16,11 @@ import type {
 } from "@cowboy/web/review/codeApi";
 import type { UsageSnapshot } from "@cowboy/web/usageLimits";
 import type { CallApproval } from "@cowboy/web/callApproval";
+import type { ManagedCallDetail } from "@cowboy/web/managedCalls";
+import {
+  DEMO_PROVIDERS, DEMO_PROVIDER_IDS, demoConfigOptions, isDemoProvider,
+  type DemoProviderId,
+} from "../fixtures/providerFacts";
 
 export type LiveScenarioId = "workspace" | "approval" | "empty";
 
@@ -46,6 +51,7 @@ export interface LiveScenarioState {
   configOptions: Map<string, ConfigOption[]>;
   queues: Map<string, MockQueueWire>;
   callApprovals: Map<string, CallApproval | null>;
+  managedCalls?: ManagedCallDetail[];
   usage: UsageSnapshot;
   codeFiles: Map<string, MockCodeFile>;
   activeSessionId: string;
@@ -59,7 +65,8 @@ const BOOT_HEX = Array.from({ length: 16 }, (_, i) =>
 ).join("");
 export const STORYBOOK_DATASET_ID = `dataset-${BOOT_HEX}`;
 
-const NOW = Date.UTC(2026, 11, 2, 9, 30, 0);
+export const DEMO_NOW = Date.UTC(2026, 11, 3, 7, 55, 0);
+const NOW = DEMO_NOW;
 
 function installedPlugin(id: string, version: string, digestByte: string): MachinePluginInventory {
   return {
@@ -76,156 +83,118 @@ function installedPlugin(id: string, version: string, digestByte: string): Machi
   };
 }
 
+/** Stable source roots, shared by the full-app harness and draft cockpit. */
+export const DEMO_WORKSPACES = {
+  cowboy: { id: "ws-cowboy", display_name: "cowboy", canonical_path: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11" },
+  columbus: { id: "ws-columbus", display_name: "columbus", canonical_path: "/srv/storage/fast0/projects/columbus" },
+  marketplace: { id: "ws-suger", display_name: "marketplace-service", canonical_path: "/srv/storage/fast0/workspaces/suger/projects/marketplace-service" },
+  ios: { id: "ws-ios", display_name: "cowboy-ios", canonical_path: "/Users/demo/src/cowboy-ios" },
+  cardea: { id: "ws-cardea", display_name: "Cardea", canonical_path: "/srv/storage/fast0/projects/columbus/cardea" },
+  cardeaMac: { id: "ws-cardea", display_name: "Cardea", canonical_path: "/Users/demo/src/columbus/cardea" },
+  garden: { id: "ws-garden", display_name: "Garden", canonical_path: "/Users/demo/src/garden" },
+  stormbird: { id: "ws-stormbird", display_name: "Stormbird", canonical_path: "/opt/workspaces/stormbird" },
+} as const;
+
+function demoMachine(
+  id: "hawk" | "falcon" | "ovh",
+  providerIds: readonly DemoProviderId[],
+  workspaces: MachineSummary["workspaces"],
+  resources: NonNullable<MachineSummary["resources"]>,
+  capacity: number,
+): MachineSummary {
+  return {
+    id,
+    display_name: id,
+    platform: id === "falcon" ? "macos" : "linux",
+    architecture: id === "falcon" ? "aarch64" : "x86_64",
+    status: "online",
+    local: id === "hawk",
+    connected: true,
+    schedulable: true,
+    workspaces,
+    workspace_revision: "rev-2026-12-03",
+    workspace_owner: "cowboy",
+    components: providerIds.map((provider) => ({
+      id: { kind: "provider", slot: provider },
+      state: "ready",
+      version: DEMO_PROVIDERS[provider].manifest.version,
+      generation: `gen-${provider}-20261203`,
+      active_leases: 0,
+      auth: "authenticated",
+    })),
+    plugins: providerIds.map((provider) => installedPlugin(
+      provider, DEMO_PROVIDERS[provider].manifest.version,
+      (DEMO_PROVIDER_IDS.indexOf(provider) + 10).toString(16),
+    )),
+    capacity: { max_sessions: capacity, draining: false },
+    active_sessions: 0,
+    resources,
+    capabilities: { hibernation: true, native_fork: true, fork_workspace_mode: true },
+    plugin_lifecycle: "managed",
+  };
+}
+
 export function createDemoMachines(): MachineSummary[] {
+  const GiB = 1024 ** 3;
   return [
-    {
-      id: "hawk",
-      display_name: "hawk",
-      platform: "linux",
-      architecture: "x86_64",
-      status: "online",
-      local: true,
-      connected: true,
-      schedulable: true,
-      fingerprint: "SHA256:hawk-nixos-01",
-      workspaces: [
-        {
-          id: "ws-cowboy",
-          display_name: "cowboy",
-          canonical_path: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11",
-        },
-        {
-          id: "ws-columbus",
-          display_name: "columbus",
-          canonical_path: "/home/draven/columbus",
-        },
-        {
-          id: "ws-suger",
-          display_name: "marketplace-service",
-          canonical_path: "/srv/storage/fast0/workspaces/suger/projects/marketplace-service",
-        },
-      ],
-      workspace_revision: "rev-2026-12-02",
-      workspace_owner: "cowboy",
-      components: [
-        {
-          id: { kind: "provider", slot: "claude-code" },
-          state: "ready",
-          version: "2.1.48",
-          generation: "gen-claude-20261202",
-          active_leases: 2,
-          auth: "authenticated",
-        },
-        {
-          id: { kind: "provider", slot: "codex" },
-          state: "ready",
-          version: "0.42.0",
-          generation: "gen-codex-20261202",
-          active_leases: 1,
-          auth: "authenticated",
-        },
-        {
-          id: { kind: "provider", slot: "antigravity" },
-          state: "ready",
-          version: "2.4.1",
-          generation: "gen-agy-20261202",
-          active_leases: 1,
-          auth: "authenticated",
-        },
-        {
-          id: { kind: "provider", slot: "gemini" },
-          state: "ready",
-          version: "1.9.3",
-          generation: "gen-gemini-20261202",
-          active_leases: 1,
-          auth: "authenticated",
-        },
-      ],
-      plugins: [
-        installedPlugin("claude-code", "2.1.48", "a"),
-        installedPlugin("codex", "0.42.0", "b"),
-        installedPlugin("antigravity", "2.4.1", "c"),
-        installedPlugin("gemini", "1.9.3", "d"),
-      ],
-      capacity: { max_sessions: 24, draining: false },
-      active_sessions: 3,
-      resources: {
-        observed_at_ms: NOW,
-        cpu_count: 32,
-        load_1m_milli: 3120,
-        memory_total_bytes: 137_438_953_472,
-        memory_available_bytes: 94_200_000_000,
-        swap_total_bytes: 17_179_869_184,
-        swap_free_bytes: 16_900_000_000,
-        disk_total_bytes: 1_600_000_000_000,
-        disk_available_bytes: 420_000_000_000,
+    demoMachine("hawk", DEMO_PROVIDER_IDS,
+      [DEMO_WORKSPACES.cowboy, DEMO_WORKSPACES.columbus, DEMO_WORKSPACES.marketplace, DEMO_WORKSPACES.cardea],
+      {
+        observed_at_ms: NOW, cpu_count: 32, load_1m_milli: 3120,
+        memory_total_bytes: 128 * GiB, memory_available_bytes: 89 * GiB,
+        swap_total_bytes: 16 * GiB, swap_free_bytes: Math.round(15.7 * GiB),
+        disk_total_bytes: 1_600_000_000_000, disk_available_bytes: 420_000_000_000,
         uptime_seconds: 412_800,
-      },
-      capabilities: { hibernation: true, native_fork: true, fork_workspace_mode: true },
-      plugin_lifecycle: "managed",
-    },
-    {
-      id: "falcon",
-      display_name: "falcon",
-      platform: "macos",
-      architecture: "aarch64",
-      status: "online",
-      local: false,
-      connected: true,
-      schedulable: true,
-      fingerprint: "SHA256:falcon-m4-02",
-      workspaces: [
-        {
-          id: "ws-ios",
-          display_name: "cowboy-ios",
-          canonical_path: "/Users/draven/src/cowboy-ios",
-        },
-      ],
-      workspace_revision: "rev-2026-12-02",
-      workspace_owner: "cowboy",
-      components: [
-        {
-          id: { kind: "provider", slot: "claude-code" },
-          state: "ready",
-          version: "2.1.48",
-          generation: "gen-claude-20261202",
-          active_leases: 1,
-          auth: "authenticated",
-        },
-        {
-          id: { kind: "provider", slot: "antigravity" },
-          state: "ready",
-          version: "2.4.1",
-          generation: "gen-agy-20261202",
-          active_leases: 1,
-          auth: "authenticated",
-        },
-      ],
-      plugins: [
-        installedPlugin("claude-code", "2.1.48", "a"),
-        installedPlugin("antigravity", "2.4.1", "c"),
-      ],
-      capacity: { max_sessions: 12, draining: false },
-      active_sessions: 1,
-      resources: {
-        observed_at_ms: NOW,
-        cpu_count: 14,
-        load_1m_milli: 1450,
-        memory_total_bytes: 68_719_476_736,
-        memory_available_bytes: 48_100_000_000,
-        swap_total_bytes: 8_589_934_592,
-        swap_free_bytes: 8_400_000_000,
-        disk_total_bytes: 2_000_000_000_000,
-        disk_available_bytes: 1_120_000_000_000,
+      }, 24),
+    demoMachine("falcon", ["codex", "claude-code", "antigravity", "deepseek-harness"],
+      [DEMO_WORKSPACES.ios, DEMO_WORKSPACES.cardeaMac, DEMO_WORKSPACES.garden],
+      {
+        observed_at_ms: NOW, cpu_count: 14, load_1m_milli: 1450,
+        memory_total_bytes: 64 * GiB, memory_available_bytes: Math.round(44.8 * GiB),
+        swap_total_bytes: 8 * GiB, swap_free_bytes: Math.round(7.8 * GiB),
+        disk_total_bytes: 2_000_000_000_000, disk_available_bytes: 1_120_000_000_000,
         uptime_seconds: 189_200,
-      },
-      capabilities: { hibernation: true, native_fork: true, fork_workspace_mode: true },
-      plugin_lifecycle: "managed",
-    },
+      }, 12),
+    demoMachine("ovh", ["grok", "deepseek-harness", "codex"],
+      [DEMO_WORKSPACES.stormbird],
+      {
+        observed_at_ms: NOW, cpu_count: 8, load_1m_milli: 620,
+        memory_total_bytes: 32 * GiB, memory_available_bytes: Math.round(23.5 * GiB),
+        swap_total_bytes: 4 * GiB, swap_free_bytes: 4 * GiB,
+        disk_total_bytes: 400_000_000_000, disk_available_bytes: 282_000_000_000,
+        uptime_seconds: 1_382_400,
+      }, 8),
   ];
 }
 
+/** Count leased live workers, not trashed or stopped conversations. */
+export function machinesWithSessions(machines: MachineSummary[], sessions: readonly SessionMeta[]): MachineSummary[] {
+  return machines.map((machine) => {
+    const live = sessions.filter((s) => s.machine_id === machine.id &&
+      s.trashed_at_ms === undefined && ["starting", "running", "busy"].includes(s.status));
+    return {
+      ...machine,
+      active_sessions: live.length,
+      plugins: (machine.plugins as MachinePluginInventory[]).map((plugin) => ({ ...plugin, active_session_leases: live.filter((s) => s.provider === plugin.plugin_id).length })),
+      components: machine.components.map((component) => ({
+        ...component,
+        active_leases: live.filter((s) => s.provider === component.id.slot).length,
+      })),
+    };
+  });
+}
+
 export function defaultConfigOptionsFor(provider: string): ConfigOption[] {
+  if (isDemoProvider(provider)) {
+    return [...demoConfigOptions(provider), {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select",
+      currentValue: "code",
+      options: [ { value: "code", name: "Code" }, { value: "plan", name: "Plan" }, { value: "ask", name: "Ask" } ],
+    }];
+  }
   const models: Record<string, { current: string; options: { value: string; name: string }[] }> = {
     "claude-code": {
       current: "claude-opus-4-6",
@@ -429,46 +398,42 @@ index 0000000..903f12a
 }
 
 export function createDemoUsageSnapshot(): UsageSnapshot {
+  const reset = (minutes: number) => Math.floor((NOW + minutes * 60_000) / 1000);
+  const bucket = (used5h: number, usedWeek: number, minutes5h: number, minutesWeek: number) => ({
+    primary: { usedPercent: used5h, windowDurationMins: 300, resetsAt: reset(minutes5h) },
+    secondary: { usedPercent: usedWeek, windowDurationMins: 10_080, resetsAt: reset(minutesWeek) },
+  });
+  const observations: Record<DemoProviderId, NonNullable<UsageSnapshot["providers"][number]["rate_limits"]>> = {
+    antigravity: { rateLimitsByLimitId: {
+      gemini: { limitName: "Gemini", ...bucket(26, 77, 53, 7380) },
+      claude: { limitName: "Claude/GPT", ...bucket(8, 13, 193, 7380) },
+    } },
+    "claude-code": { rateLimits: bucket(34, 48, 120, 6240) },
+    codex: { rateLimits: bucket(21, 11, 180, 8620) },
+    // Metered API account has a balance rather than invented 5h/weekly quotas.
+    "deepseek-harness": {},
+    grok: { rateLimits: bucket(61, 27, 38, 5480) },
+  };
   return {
-    updated_at_ms: NOW,
-    refreshing: false,
-    providers: [
-      {
-        provider: "claude-code",
-        label: "Claude Code",
-        account_label: "Draven · Max 20x",
-        plan_tier: "Ultra",
-        windows: [
-          {
-            id: "session-5h",
-            label: "5h window",
-            utilization: 0.34,
-            resets_at_ms: NOW + 2 * 3600_000,
-          },
-          {
-            id: "weekly-7d",
-            label: "7d window",
-            utilization: 0.48,
-            resets_at_ms: NOW + 4 * 86_400_000,
-          },
-        ],
-      },
-      {
-        provider: "codex",
-        label: "Codex",
-        account_label: "Draven · Pro",
-        plan_tier: "Pro",
-        windows: [
-          {
-            id: "session-5h",
-            label: "5h window",
-            utilization: 0.21,
-            resets_at_ms: NOW + 3 * 3600_000,
-          },
-        ],
-      },
-    ],
-  } as unknown as UsageSnapshot;
+    refreshed_at_ms: NOW - 42_000,
+    next_refresh_at_ms: NOW + 258_000,
+    refresh_interval_ms: 300_000,
+    providers: DEMO_PROVIDER_IDS.map((provider) => {
+      const info = DEMO_PROVIDERS[provider];
+      return {
+        provider: info.usageProvider,
+        status: "available",
+        source: "storybook-collector",
+        observed_at_ms: NOW - 42_000,
+        account: {
+          account_id: info.account,
+          label: info.accountLabel,
+          ...(provider === "deepseek-harness" ? { balanceInfos: [{ currency: "USD", total_balance: "18.42" }] } : {}),
+        },
+        rate_limits: observations[provider],
+      };
+    }),
+  };
 }
 
 function buildWorkspaceTimeline(sessionId: string): Envelope[] {
@@ -760,7 +725,8 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
     {
       id: "sess-live-ui",
       provider: "claude-code",
-      provider_version: "2.1.48",
+      provider_version: DEMO_PROVIDERS["claude-code"].manifest.version,
+      provider_account_id: DEMO_PROVIDERS["claude-code"].account,
       machine_id: "hawk",
       workspace_id: "ws-cowboy",
       workspace_name: "cowboy",
@@ -775,11 +741,12 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
     {
       id: "sess-live-review",
       provider: "codex",
-      provider_version: "0.42.0",
+      provider_version: DEMO_PROVIDERS["codex"].manifest.version,
+      provider_account_id: DEMO_PROVIDERS["codex"].account,
       machine_id: "hawk",
       workspace_id: "ws-columbus",
       workspace_name: "columbus",
-      cwd: "/home/draven/columbus",
+      cwd: DEMO_WORKSPACES.columbus.canonical_path,
       title: "4-Layer UI Boundary Review",
       status: "running",
       origin: "web",
@@ -790,11 +757,12 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
     {
       id: approvalSessionId,
       provider: "antigravity",
-      provider_version: "2.4.1",
+      provider_version: DEMO_PROVIDERS["antigravity"].manifest.version,
+      provider_account_id: DEMO_PROVIDERS["antigravity"].account,
       machine_id: "falcon",
       workspace_id: "ws-ios",
       workspace_name: "cowboy-ios",
-      cwd: "/Users/draven/src/cowboy-ios",
+      cwd: DEMO_WORKSPACES.ios.canonical_path,
       title: "iOS Shell & Preview Route",
       status: pendingApproval ? "busy" : "running",
       origin: "web",
@@ -805,8 +773,9 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
     },
     {
       id: "sess-live-trashed",
-      provider: "gemini",
-      provider_version: "1.9.3",
+      provider: "grok",
+      provider_version: DEMO_PROVIDERS.grok.manifest.version,
+      provider_account_id: DEMO_PROVIDERS.grok.account,
       machine_id: "hawk",
       workspace_id: "ws-cowboy",
       workspace_name: "cowboy",
@@ -854,7 +823,7 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
     ["sess-live-ui", defaultConfigOptionsFor("claude-code")],
     ["sess-live-review", defaultConfigOptionsFor("codex")],
     [approvalSessionId, defaultConfigOptionsFor("antigravity")],
-    ["sess-live-trashed", defaultConfigOptionsFor("gemini")],
+    ["sess-live-trashed", defaultConfigOptionsFor("grok")],
   ]);
 
   const queues = new Map<string, MockQueueWire>([
@@ -872,7 +841,7 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
                 text: "After checking Dark mode, toggle Light mode in the Apple Device toolbar and inspect the Code Review split view.",
               },
             ],
-          } as unknown as WireQueued,
+          },
         ],
         editing: null,
       },
@@ -884,7 +853,7 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
   const orderedSessions = pendingApproval ? [sessions[2]!, sessions[0]!, sessions[1]!, sessions[3]!] : sessions;
   return {
     scenario,
-    machines,
+    machines: machinesWithSessions(machines, orderedSessions),
     sessions: orderedSessions,
     folders,
     titles: {},

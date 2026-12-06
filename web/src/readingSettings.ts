@@ -11,7 +11,6 @@ import { persisted, useStore } from "@cowboy/state-store";
 
 const FONT_KEY = "cowboy:font-scale";
 const PAD_KEY = "cowboy:reading-pad";
-const LINE_KEY = "cowboy:reading-line-height";
 const VARIANT_KEY = "cowboy:font-variant";
 
 // The reading font-family is one of the FONT_PRESETS in ./fonts (the full
@@ -32,13 +31,10 @@ export const FONT_SCALE_PRESETS: number[] = [
   0.85,
   0.9,
   1,
-  1.1,
-  1.25,
 ];
 export const PADDING_PRESETS: number[] = [8, 12, 16, 20, 24, 32, 48];
 // Line-height of the reading prose (paragraphs/lists). Headings + code keep
 // their own fixed leading; this drives the body text's line spacing.
-export const LINE_HEIGHT_PRESETS: number[] = [1.3, 1.4, 1.5, 1.6, 1.8, 2];
 
 export const FONT_SCALE_DEFAULT = 0.65;
 const LEGACY_FONT_SCALE_DEFAULTS = new Set([0.55, 1]);
@@ -102,9 +98,9 @@ function migrateLegacyDefaultFontScale(): void {
 }
 
 migrateLegacyDefaultFontScale();
-const fontScaleStore = numPref(FONT_KEY, 0.5, 2, FONT_SCALE_DEFAULT);
+// 100% is the ceiling: chrome is designed for 50%–100% (default 65%).
+const fontScaleStore = numPref(FONT_KEY, 0.5, 1, FONT_SCALE_DEFAULT);
 const paddingStore = numPref(PAD_KEY, 0, 96, PADDING_DEFAULT);
-const lineHeightStore = numPref(LINE_KEY, 1, 2.5, LINE_HEIGHT_DEFAULT);
 // The variant store keeps the raw id but resolves unknown/missing ids to the
 // default preset on read (so the dropdown always has a valid selection).
 const fontVariantStore = persisted(VARIANT_KEY, DEFAULT_FONT_ID, {
@@ -119,7 +115,8 @@ export function useReadingSettings(): ReadingSettings {
   return {
     fontScale: useStore(fontScaleStore),
     padding: useStore(paddingStore),
-    lineHeight: useStore(lineHeightStore),
+    // Fixed by design (not a Setting): reading prose and the Prompt use 1.6.
+    lineHeight: LINE_HEIGHT_DEFAULT,
     fontVariant: useStore(fontVariantStore),
   };
 }
@@ -130,10 +127,6 @@ export function setFontScale(scale: number): void {
 
 export function setPadding(px: number): void {
   paddingStore.set(px);
-}
-
-export function setLineHeight(value: number): void {
-  lineHeightStore.set(value);
 }
 
 export function setFontVariant(id: string): void {

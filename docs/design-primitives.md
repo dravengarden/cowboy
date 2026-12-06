@@ -125,8 +125,13 @@ down for passive beginners.
   - `Sessions` rail (`272px` default), `Prompt` workbench (`420px` default,
     maximizable), and `Conversation` reader (primary pane).
   - Every pane can be hidden, restored, or maximized (`␣ [` / `]` / `\`).
-  - Controls expand from real container width — never hidden by a coarse
-    viewport breakpoint.
+  - Controls adapt from real container width — never hidden by a coarse
+    viewport breakpoint and never allowed to crush or overlap siblings when a
+    pane or split narrows (see `docs/ux-principles.md#tight-space-and-overflow-adaptation-mandatory`).
+  - Tab strips and activity rails keep `flex-shrink: 0` items inside a bounded
+    scroll rail with soft edge fades, active-tab auto-scroll, and an automatic
+    `+N` overflow menu; telemetry strips (`QuotaStrip`, `RunConfigStrip`) shed
+    density progressively by container width.
 - **Three-level focus hierarchy**: `pane` → `region` → `item`
   (`data-desktop-pane`, `data-desktop-region`, `data-desktop-item`). Top Bar is
   a workspace region, not a fourth pane.

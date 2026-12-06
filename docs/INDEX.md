@@ -15,10 +15,15 @@ primary phone/desktop product path.
 
 ## Reading order
 
+- [`design/color-usage-audit.md`](design/color-usage-audit.md) — Static colour inventory and semantic-role migration candidates
+
 - [`workspace-documents.md`](workspace-documents.md) — Unified Draft/Session navigation, shared directories, content ownership, migration and Undo
 - [`editor-plugins.md`](editor-plugins.md) — Installable sandboxed editor plugins (manifest, API, lifecycle, isolation) and Desktop editing parity with Obsidian 1.13.7
 
 - [`architecture/00-overview.md`](architecture/00-overview.md) — Control plane, Machines, workers, storage, and client topology
+- [`architecture/extensible-engine-and-ui-system.md`](architecture/extensible-engine-and-ui-system.md) — Target architecture: Cowboy microkernel vs bundled/installable extensions, `WorkspaceView` T1/T2 & Prompt binding, Side Session unification, `DocReviewSurface` (Plan/Reply/Lasso), 4-state fullscreen/capture, and shared `web/src/ui/` 24-primitive design system
+- [`desktop-cockpit-v4-requirements.md`](desktop-cockpit-v4-requirements.md) — Living requirements and decision log for the Desktop Cockpit v4 redesign reviewed in Storybook Canvas
+- [`desktop-cockpit-v4-parity.md`](desktop-cockpit-v4-parity.md) — Desktop production capability and shortcut parity audit against v4
 - [`configuration.md`](configuration.md) — Unified Service/Device configuration files, `cowboy config` CLI, reload classes, rolling-update pre-flight, and how to decide config file vs database vs wiring
 - [`antigravity-provider-plan.md`](antigravity-provider-plan.md) — Proposed Antigravity CLI Provider: consumer-subscription account-risk boundary, feasibility spike and phases; not implemented
 - [`antigravity-real-accounts-design.md`](antigravity-real-accounts-design.md) — Antigravity real accounts on OVH — design (account sandbox identities, split execution, controls)
@@ -46,6 +51,7 @@ primary phone/desktop product path.
 - [`durable-session-notices.md`](durable-session-notices.md) — Durable session notices design (Step B draft, not implemented; open prerequisites listed): restart-safe `queue.submit`/`sessions.create` `notify:true` watches settled from committed evidence, tracked `session-notice:` notice kind with recovery, bounded approval/question/no-progress reminders, planner/executor policy in skills
 - [`session-heartbeat.md`](session-heartbeat.md) — Planner prompt-cache keep-warm design (revision 3): phase A wait-on-spawn, attempt-level cache evidence, effective TTL, wake classification, shadow heartbeat accounting, recurring audit and Claude refresh feasibility spike; phase B heartbeat sending gated on proof
 - [`sessions-delegate.md`](sessions-delegate.md) — `sessions.delegate` design: validated thin wrapper over `sessions.create` (preset/workspace checks, base merge step, versioned executor contract, task metadata, read-only shared managed-call results for the executor)
+- [`design/color-system.md`](design/color-system.md) — Strict semantic colour tokens, theme definition and derivation, contrast matrix, Provider brand marks, the Draven Garden default and community IDE themes, and the keyboard-first theme picker
 - [`design/delegation-reliability-plan.md`](design/delegation-reliability-plan.md) — Delegation and review reliability: durable restart-safe completion watches, Codex request telemetry, MCP startup wait, delegation settings parity, turn facts and idle executor hibernation, workspace fetch retries, gate admission wait, Cargo cache GC, and neutral prompt wording
 - [`design/native-first-capability-exposure-plan.md`](design/native-first-capability-exposure-plan.md) — Native-first capability exposure (`Provider × RunMode` + per-session override), Codex `unified_exec`/subagent verification, `code.*` shadow-mode measurement, cross-provider delegation reliability/two-verb convergence, and delegation delivery/notice-coalescing plan
 - [`design/sol-delegation-preference.md`](design/sol-delegation-preference.md) — Opt-in Sol delegation for Opus, Fable, Neon and Astra sessions: per-session setting, new-session-only owner default, cache-safe delivery, routing rules, Codex quota gate and cyber-safety handling

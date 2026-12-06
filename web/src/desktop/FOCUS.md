@@ -40,6 +40,14 @@ These rules are the canonical Desktop-mode primitive contract. New controls,
 modals, product modes, and shortcut hints must reuse them rather than creating
 component-local keyboard semantics.
 
+**Keyboard first.** Desktop is designed from the keyboard outward: every
+button, toggle, choice and menu entry has a keyboard path from one of the
+primitives below, and its slot is drawn on the control (see "Shortcut slots
+and bars"). A control whose keyboard path is not designed yet is not done.
+Pointer affordances are a second way in, never the only one. When chrome is
+tight, collapse a control family into one keyboard-reachable control (a
+"Choice menu", below) rather than dropping its keys or its slot.
+
 ### The primitive set
 
 Every Desktop surface is built from the same six primitives. Learning them is
@@ -104,7 +112,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣⇥` | Previous Session or Draft (Alt-Tab) |
 | `␣O` | Recent: the jump list of opened Sessions and Drafts (see "Recent") |
 | `␣[` `␣]` | Previous, next tab (see "Tabs") |
-| `␣1`…`␣9` | Open the nth tab (a pending approval takes the digits; see "Tabs") |
+| `␣1`…`␣9`, `␣0` | Open the nth tab, `␣0` the tenth (a pending approval takes the digits; see "Tabs") |
 | `␣B` + `D/O/R/L/A` `P/K/U` `<` `>` | Tabs group: close this, others, right, left, all; pin, keep, reopen; move |
 | `␣R` | Rename the current Session (on a Draft: cursor to the inline title) |
 | `␣N` | Create (Session / Draft / Folder) |
@@ -112,12 +120,14 @@ and in a queued-message editor), and the focused one runs.
 | `␣P` | Focus the Prompt canvas as it was (active buffer, Vim mode, and caret kept) |
 | `␣I` | Return to New Prompt in Insert at its caret, ready to type (Vim's `i`; without Vim, focus) |
 | `␣C` | Focus Conversation |
+| `␣S` + `1/2/3` | Sidebar views: Workspace, Automations, Trash (focuses the sidebar) |
 | `␣S` + `S/Z/N/M/P/U` | Sessions group: focus the sidebar, fold (the button beside Create), new folder, move session, organize by project; `U` is Undo history, this device's undoable changes from the last 24 hours (LazyVim's `<leader>su`) |
-| `␣T` + `R/U/A/N/L/T` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar |
+| `␣T` + `R/U/A/N/L/T/F` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar; `F` forks the Prompt target into a side session |
 | `␣L` `␣Q` `␣D` | Toggle/focus Plan, Queue, Drafts (`␣L`, `␣Q`, and `␣D` toggle their panel open/closed symmetrically; `␣D` starts a new draft when empty) |
 | `␣V` | Show the code Review in the work pane and focus it; while Review is shown, `␣V` is the Review group (`␣VV` focuses Review) |
 | `␣G` | Open Background tasks: the subagents and calls this session started (with the previous Calls panel restored: open or close Calls) |
 | `␣W` + `W/R` | Window group: cycle regions, Resize mode |
+| `␣W` + `N/L/T/P` | New work-pane tab, layout menu, Prompt target menu, Plan as tab |
 | `␣Z` + `S/P/C/Z/A` | Fold group: fold Sessions / Prompt / Conversation, Zoom/restore focused pane, expand all panes |
 | `␣,` | Settings |
 | `␣X` | Extensions: the installed Plugins' resources for the open session (VS Code's Ctrl+Shift+X) |
@@ -468,6 +478,14 @@ labels never disable a shortcut there.
 
 ### Modals
 
+Every global Desktop modal — pickers, the Command Palette, inspectors, forms
+and confirmations — is centred on both axes of the workbench by the single
+`ModalLayer` (scrim + placement). A modal never positions itself and never
+wraps its `Overlay` in a sizing box: `Overlay` owns the size tier
+(`compact`/`wide`/`workspace`), `ModalLayer` owns placement, so nothing can
+drift off-centre. Non-modal floating panels (the leader which-key panel, a BTW
+side question) are not modals and keep their anchored placement.
+
 Every Desktop dialog runs one grammar, implemented once in
 `commands/modalNavigation.ts` and read from the dialog's DOM, so a new dialog
 needs no keyboard code. It is Vim's two modes:
@@ -505,6 +523,14 @@ the highlight, `Enter` runs and a single `Esc` closes, as in every
 command palette.
 
 ### Create
+
+**Desktop entry points.** The sidebar header carries a command-menu chip
+`[+ ␣N]` (no caret) next to Filter. `␣N` (or a click) opens "New in <folder>": Session
+`S`, Draft `D`, Folder `F`, Remote browser `B` — an unordered set, so
+mnemonic letters, and `␣NS` is one motion. The new item lands in the folder
+under the sidebar cursor, else the focused folder, else the first. Each
+folder header also has a ghost row action `+` (new session in that folder),
+shown on hover and while the cursor is inside the folder.
 
 Create is the reference dialog for the grammar above. It opens in the title
 field (Insert). `Esc` puts the Normal cursor on the title; `1` `2` `3` pick
@@ -578,6 +604,121 @@ it. Do not advertise browser defaults, reference-only examples, or a command
 handled by a layer underneath the current modal. Its groups should follow task
 order—Navigate, Page, Jump, Commit/Close—and may scroll horizontally instead of
 wrapping into a second toolbar.
+
+**One chrome control family.** A key never floats apart from what it runs:
+every chrome action is a `ChromeAction` — icon and keycap inside one visible
+chip (quiet panel fill, hairline border, control radius), the same chip as a
+`ChoiceMenu` trigger and the Plan/Queue/Drafts tabs. Active = accent tint.
+This covers pane headers (Reload `␣TL`, Zoom `␣WZ`, Swap `␣WM`, Detach `␣WD`,
+Close `␣WX`), the top bar (Settings `␣,`), list headers (Filter `/`), and
+panel actions (Plan as tab `␣WP`). Text buttons and icon buttons never mix
+within one bar. In repeated pane headers the keycap is `available` only in
+the focused pane and `inactive` elsewhere. A solid primary button keeps its
+keycap visible with `Keycap surface="onSolid"` (Send `⌘↵`).
+
+**Keyed controls carry no text.** A control that shows its keycap does not
+also spell its name: icon + keycap (+ a count or reading when the control
+reports data, e.g. Plan `2/5`, Queue `2`, context `38%`). The name and a
+one-line explanation live in the hover tooltip and the accessible name. Each
+icon must be distinct enough to learn (Plan checklist, Queue stack, Drafts
+note, Schedule clock, Steer fork-arrow vs Queue stack). Text stays only where
+there is no key and no recognisable glyph.
+
+**Anything that runs is a chip.** Every clickable control in chrome —
+including status-line controls (the quota strip `␣TU`, Leader `␣`) and
+per-row header actions — draws the chip frame. Plain unframed text is
+reserved for read-only status (`NORMAL`, `LIVE`, `GRID:1`).
+
+**Row actions are the exception.** Actions repeated on every row of a list
+(folder `+`, folder focus ⛶, a row's edit) never form a standing column of
+chips: they are ghost glyphs (no frame, 24px hit area), hidden until the row
+is hovered or holds the keyboard cursor. The only persistent row glyph is a
+state the user set (the focused folder keeps its tinted exit glyph).
+
+**One state, one glyph pair.** A control that toggles between two states
+uses the same glyph family everywhere and swaps glyph with state: enter /
+exit focus (pane Zoom, workspace Focus, Zen) is ⛶ / ⛶-exit; expand /
+collapse is ⌄ / ⌃. Never invent a second icon for the same idea.
+
+**Tight toolbars shed text, never keys.** When a bar runs out of width,
+drop optional text first (Send is an icon + `⌘↵`, not "Send"); never stack
+the keycap under the icon and never hide the key. Every control of a bar —
+including Stop (`danger` tone) and Send (`primary` tone, solid accent) — is
+the same `ChromeAction` chip: same 24px height, control radius and padding;
+only colour changes.
+
+**Icons identify, never repeat.** Within one list, menu, palette or toolbar,
+an icon belongs to exactly one item. If several items would share a glyph,
+give each its own (layouts use their wireframe) or move the shared glyph to
+the group header and leave the rows without one. A generic icon repeated
+down a list is noise, not information.
+
+**Status is a glyph.** Status words (`Doing`, `Done`, `Failed`, `Fork`,
+`Spawned`, `← TARGET`) never take a pill in tabs, pane headers, rows or
+menus. One `StatusGlyph` carries the state — a spinning mark while running,
+a coloured check / error / pause / hourglass otherwise, a tinted kind icon
+for relationships (fork, spawned worker), a target mark for the Prompt
+target (a lock when pinned) — and the word lives in the tooltip and the
+accessible name. Counts stay as a quiet number without a box. Facts in rows are glyph badges (see "Row badges").
+
+**Row badge rule.** List rows (pickers, menus, settings lists) render their
+badge through `RowLeadingGlyph` / `RowTrailingBadge`: exactly one leading
+glyph (the kind icon, or the status glyph when the row has no kind); a status
+word becomes a `StatusGlyph` and is not repeated trailing; a `␣…` shortcut
+becomes a keycap; only data (versions, counts) keeps a compact pill.
+
+**Top tabs.** Every visible top tab shows its digit: `␣1`…`␣9`, `␣0` for the
+tenth. Compact inactive tabs draw the bare digit; the active tab the full
+slot.
+
+**Splitters.** A pane boundary is a 1px line with no grip bump; it lights up
+as an accent rule after a short hover delay, and shows its readout only
+while dragging or in Resize mode (`␣WR`).
+
+**Sidebar views.** The sidebar has no separate activity row: its section
+title *is* the view switcher — a `ChoiceMenu` chip (`[📁 Workspace ⌄ ␣S]`)
+whose menu lists Workspace, Automations and Trash with digits `1`–`3`, so
+`␣S1`…`␣S3` stay one motion. Rejected: subscript digits, stacked keycaps, a
+row of boxed buttons, a segmented bar.
+
+**Hit targets.** Desktop interactive rows and headers are at least 32px
+tall (MUI dense list) and the whole row is the target, not just its text;
+icon-only buttons are at least 28×28px. Disclosure uses the dropdown
+chevron (⌄ collapsed, ⌃ expanded).
+
+**Standalone items.** The Prompt exists only for sessions. A workspace item
+that is not a session and not attached to one — a draft document, a remote
+browser or desktop, a database — opens standalone: it takes the whole work
+stage, with no Prompt pane, no session tab strip and no `+` tab; the status
+line says `STANDALONE` instead of `PROMPT → …`. Moving the item under a
+session (attach) turns it into one of that session's work-pane tabs, next to
+its Prompt.
+
+**Sidebar rows.** Rows spend no width on chrome: no drag grip column (the
+whole row drags), the leading glyph sits in the folder chevron's column and
+the title aligns with the folder icon.
+
+**Pane minimums.** Sidebar ≥ 240px, Prompt ≥ 340px. Below that the work
+stage shrinks instead; a pane's bars never wrap and its row metadata is not
+cut to fragments.
+
+**Summaries are dense.** Wherever a session's configuration is summarised
+(run-config strip, sidebar rows, pane headers), show only the core: access ·
+model · effort. Model names drop the provider family the pane already shows
+and read "variant version" (`Gemini 4 Neon` → `Neon 4`, `GPT-6.2-Sol` →
+`Sol 6.2`, `DeepSeek V4.1 Flash` → `Flash 4.1`). Secondary switches appear
+only when they differ from their default (`Fast`, `Autonomous`,
+`No suggestions`); never spend width on "Default · Fast off · Suggestions on".
+
+**Quota telemetry.** The status line shows every account's windows as
+percentages, each with its small window label (`5h 74%  W 23%`); accounts
+with several groups prefix each group with its name (`Gemini …  Claude …`),
+never a single letter. Accounts are separated by a hairline rule with air on
+both sides. Reset times live in the tooltip and the `␣TU` inspector.
+
+**Updates.** A new Cowboy app version is announced by the update banner
+(app scope). A Provider runtime update is not an app update: it never takes a
+top-bar pill; it puts an attention dot on Settings and `␣TN` opens Providers.
 
 ### Sequential chords
 
@@ -958,6 +1099,33 @@ keep their own keys and never get labels.
 
 ## Menus
 
+### Choice menus
+
+A mutually exclusive choice of three or more options in chrome (work-stage
+layout, density, sort order) is one `ChoiceMenu` chip, not a segmented row of
+buttons. The chip shows only the current choice (glyph and a short label), a
+caret, and the leader slot that opens it (`␣WL` for the layout). Two-way
+choices stay a single toggle with one slot.
+
+- **Open:** the chip's leader slot, or a click.
+- **Inside:** the list grammar below (`j/k`, `gg/G`, `l`/`Enter` apply,
+  `h`/`Esc` close); the first row is highlighted on open and the current
+  choice carries a check.
+- **Stable keys:** every option owns a key drawn on its row that never
+  changes: `1`–`9` for an ordered set (layouts by pane count), a mnemonic
+  letter for an unordered set (Create: `S`/`D`/`F`/`B`). A command menu
+  (no current value) shows its glyph on the trigger and no check marks. Secondary commands of the same family sit below a divider
+  with their own letter (`Z` Zen in the layout menu) and their global chord,
+  if any, as an inactive slot.
+- **Muscle memory:** because option keys are stable, the whole chord is one
+  motion that never needs the menu: `␣WL4` selects Master + 2 stack.
+
+Stable option keys are the opposite of Labels (core law 5): labels name
+dynamic targets for one press and change with the list; option keys name a
+fixed vocabulary and never change.
+
+### Vim list grammar
+
 Every Desktop menu, listbox and Select popup speaks the Vim list grammar:
 `j/k` move, `gg/G` jump to the first/last row, `l` (or `Enter`) activates and
 `h` (or `Esc`) closes. The central dispatcher re-dispatches these as the native
@@ -1053,6 +1221,43 @@ established inline/fullscreen card flow.
 
 ## Visual hierarchy
 
+### One sizing unit
+
+Every Desktop chrome length — height, width, padding, gap, icon, keycap, dot —
+is authored in pixels **at the default font scale** (root 10.4px = 16 × 0.65)
+and emitted through `uiSize(px)`, which converts it to `rem`. Text, controls and
+glyphs therefore scale together with the user's global font size: a chip never
+outgrows its keycap, and text never floats in an oversized control. Borders,
+hairlines, radii and shadows stay in px. User-dragged pane widths stay in px.
+
+Text sizes are written as semantic tokens (`fontSize: UI_TYPE.md`), never as a
+number; `uiSize(n)` for text is reserved for parametric metrics. Icon glyph
+sizes may use `uiSize(n)`. `web/src/ui/designSystem.test.ts` fails on any
+hard-coded px/rem text size or fixed px chrome length in the design system.
+
+Type uses one scale, `UI_TYPE_STEPS` (9.5 · 10.5 · 11.5 · 12.5 · 13.5 · 15 · 18
+· 22 · 28 px at the default scale; `UI_TYPE.xs…display`). Nothing is smaller
+than 9.5px. Do not invent intermediate sizes; pick the nearest step.
+
+Every surface is checked at root sizes 10.4 / 13 / 15.6px and viewports 1280 /
+1512 / 1920: no clipping, no wrap inside fixed-height chrome, no horizontal
+overflow, one font family per role (native buttons inherit the app font).
+
+### Leading glyphs align to the first line
+
+In a multi-line row (title + meta, option + description, notice title + body)
+the leading glyph centres on the **first** text line (`FirstLineGlyph`), never
+on the whole block. Trailing actions and keycaps stay vertically centred.
+Avatar-sized tiles that span both lines (provider logos) may centre.
+
+### Tight headers shed keycaps
+
+Pane headers are container queries. When a header is narrower than ~420px
+(design width), its `ChromeAction` chips drop their keycaps — the shortcut stays
+in the tooltip and accessible name — and the title keeps a minimum width. The
+title never disappears behind actions; keycaps never stack. Any toolbar gets
+the same behaviour by spreading `shedKeycapsBelow(designPx)` into its `sx`.
+
 The main Prompt editor is a flat pane surface with no nested card outline,
 focus halo or outer reading-width gutter. The pane header and status line own
 focus indication. Its bottom editing and delivery groups stay outside the
@@ -1070,9 +1275,18 @@ and resumed states change labels/availability without replacing the editor.
 Quota exhaustion is an inline notice across the Desktop pane; Mobile keeps its
 existing card and keyboard geometry.
 
-Only the focused region gets the subtle accent rail/background. The focused
-item uses the MUI selected/focus-visible treatment. Avoid simultaneous heavy
-outlines at pane, region and item levels.
+Only the focused region gets the subtle accent perimeter/background. The
+focused item uses the MUI selected/focus-visible treatment. Avoid simultaneous
+heavy outlines at pane, region and item levels.
+
+**No edge stripes.** No surface marks state with a coloured leading (or any
+single-edge) border, rail or inset stripe — not selected rows, notices,
+toasts, quotes, failed rows or pending messages. State is carried by the
+whole shape: a tinted fill (current/selected), a full 1px outline (cursor,
+focus), a tone-tinted surface with a full hairline border and a leading
+status glyph (notices: info, success, warning, error), or a tinted inset
+block (quotes). Timeline connectors between transcript steps are structure,
+not state, and are allowed.
 
 Desktop geometry has two levels. First-level interactive surfaces—including
 Top Bar controls, Session rows, Queue rows, and Draft rows—always use
@@ -1081,11 +1295,34 @@ nested inside those surfaces use `DESKTOP_INSET_RADIUS`. Never apply the inset
 radius to a whole selectable row; changing geometry must happen in the shared
 Desktop primitive rather than in a component-local override.
 
-Session rows deliberately separate two states while Sessions owns focus: the
-currently open session uses a tinted fill, while the transient keyboard cursor
-uses a crisp outline. When both states coincide, both signals remain visible.
-Do not add a heavy leading rail or reuse the same fill treatment for current
-state and J/K focus. When Conversation or Prompt owns focus, session rows stay
+Session rows deliberately separate two states while Sessions owns focus, with
+fill alone: the currently open session uses an accent tint, the transient
+keyboard cursor a neutral raised fill (`surface.selected`) plus its `↵` slot,
+and when both coincide a deeper accent tint. Rows never use outlines, leading
+rails or edge stripes for state; the focused region's perimeter is the only
+outline in the sidebar.
+
+**Row badges.** Badges are coloured glyphs, never words — a core rule of
+the design language. A `MicroBadge` is a 16px tone-tinted glyph, plus a
+number only when the number is the data (`↳2` workers, `⑂1` forks, `📝3`
+notes, `✋1` approvals). Its meaning — a short title and one sentence — lives
+in the tooltip and the accessible name ("Queue paused — queued prompts will
+not send until resumed"). Colour carries severity (warning = needs you,
+accent = available action, info/neutral = context, success = live).
+
+Dense-list row layout: **line 1** is the title, then the meta (machine ·
+model · account, or kind · detail) on the same line in quiet small type,
+right-aligned into a column; the meta yields first (the title keeps at least
+40%), and the full text is the row tooltip. **Line 2** exists only when the
+row has facts and holds just the glyph badges, attention first (up to eight,
+then `+n`). Quiet rows are a single line. Healthy states (Ready, Idle, Doc) get no badge — the leading glyph
+carries them. Version numbers, times and states are tooltip text, never
+badge text.
+
+**Sidebar activity bar.** The sidebar's views sit in one top row, VS Code
+style: icon plus leader slot only (`␣S1` Workspace first, `␣S2` Automations,
+`␣S3` Trash); the current view is a tinted fill and the panel below shows it.
+No bottom utility bar. When Conversation or Prompt owns focus, session rows stay
 unmarked so the tab or editor is the only highlighted selection; the live
 session remains identifiable from its status mark and the open transcript.
 
@@ -1157,6 +1394,32 @@ where `J/K` moves, `H/L` folds or walks the tree, `gg`/`G` jump, `/` returns to
 search and `L`/`Enter` chooses. `Esc` on the tree closes.
 
 ### Draft document
+
+**Draft vs Doc.** These are different item kinds with different glyphs. A
+**Draft** is a document you write, laid out like Obsidian: a quiet view
+header (breadcrumb `Folder › title` on the left; on the right the Source /
+Live preview toggle `␣UE` and the `⋯` document menu `␣M` — title `R`, copy
+to a session `Y`, history `H`, export `E`, width `W`); a frameless centred
+column with the inline title as the first line, a compact Properties block
+(icon · key · value: folder, tags, updated, sync) and the body in Markdown
+live preview; no toolbar and no bottom bar — a faint
+`Saved · N words · N chars` status floats bottom-right. The root keys `␣R`
+`␣Y` `␣H` `␣E` `␣UW` keep working without the menu. A **Doc** is
+a Markdown document rendered for reading and review: the document reader
+with section structure, diff against a previous version and annotations
+(e.g. a Lasso artifact). A Draft uses the edit-note glyph, a Doc the article
+glyph; neither has a Prompt unless attached to a session.
+
+**Doc review.** The reader owns its keys while focused
+(`data-desktop-keys="own"`; only the leader passes through): `j/k` `gg/G`
+move a section cursor (neutral fill, `c` slot), `c`/`Enter` comments on it
+(`⌘↵` save, `Esc` cancel), `n/N` walk notes, `r` resolves and `x` removes
+the focused note, `D` toggles the diff. A live key legend sits in the header.
+The set of annotations is always sendable text: `⌘↵` compiles it — a header
+naming the document and revision, then one numbered section per note quoting
+its passage — and stages it into the target session's Prompt for review
+(never a blind send; a standalone Doc switches to that session). `␣Y` copies
+the same text; `⌘⇧↵` approves. Diffs are glyph badges, never edge stripes.
 
 Independent Draft documents share the Prompt editor region, shared formatting
 row (`DesktopEditorFormatRow`), status line, and command host. They autosave;

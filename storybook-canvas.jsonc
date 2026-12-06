@@ -1,0 +1,17 @@
+// Storybook Canvas review: Cowboy new design (Cockpit v4 + UI system).
+{
+  "$schema": "/run/current-system/sw/share/storybook-canvas/review.schema.json",
+  "id": "cowboy-new-design",
+  "title": "Cowboy · new design (Cockpit v4)",
+  "storybook": "https://storybook-cowboy-new-design-canvas-d34875e0de.columbus.stormbird.xyz",
+  "description": "Desktop first: the keyboard-first tiling cockpit on the new Cowboy UI primitives. Mobile is deferred. Served from a gated static snapshot (CDP-checked, atomically promoted); the live dev server is for agent iteration only.",
+  "boards": [
+    {
+      "title": "Drafts/Desktop Cockpit v4 (Extensible Engine)",
+      "question": "Does the keyboard-first tiling cockpit work as Cowboy's desktop shell?",
+      "devices": ["desktop-1512"],
+    },
+    { "title": "Foundations/UI Primitives System" },
+    { "title": "Foundations/Design Tokens" },
+  ],
+}

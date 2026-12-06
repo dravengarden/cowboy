@@ -28,12 +28,10 @@ import { NotificationSettingsContent } from "../NotificationSettings";
 import { reportComposerDebugModeChanged } from "../composer/composerInputDebug";
 import {
   FONT_SCALE_PRESETS,
-  LINE_HEIGHT_PRESETS,
   nearestPreset,
   PADDING_PRESETS,
   setFontScale,
   setFontVariant,
-  setLineHeight,
   setPadding,
   type ReadingSettings,
 } from "../readingSettings";
@@ -245,31 +243,6 @@ function MobileReadingRouteContent({
           {PADDING_PRESETS.map((v) => (
             <MenuItem key={v} value={v}>
               {`${v}px`}
-            </MenuItem>
-          ))}
-        </Select>
-      </Stack>
-      <Stack
-        direction="row"
-        alignItems="center"
-        justifyContent="space-between"
-        spacing={2}
-      >
-        <Stack>
-          <Typography variant="body2">Line height</Typography>
-          <Typography variant="caption" color="text.secondary">
-            Spacing between lines of text
-          </Typography>
-        </Stack>
-        <Select
-          size="small"
-          value={nearestPreset(reading.lineHeight, LINE_HEIGHT_PRESETS)}
-          onChange={(e): void => setLineHeight(Number(e.target.value))}
-          sx={{ minWidth: 104 }}
-        >
-          {LINE_HEIGHT_PRESETS.map((v) => (
-            <MenuItem key={v} value={v}>
-              {v.toFixed(1)}
             </MenuItem>
           ))}
         </Select>

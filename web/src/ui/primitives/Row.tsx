@@ -1,0 +1,271 @@
+import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
+import type { ReactNode } from "react";
+import {
+  UI_MOTION,
+  UI_RADIUS,
+  UI_TOUCH_TARGET,
+  type CowboyUiTokens,
+  type UiDensity,
+  uiSize,
+  UI_TYPE,
+} from "../tokens/designTokens";
+import { useUiTokens } from "./useUiTokens";
+
+export type RowKind = "list" | "tree" | "kv";
+
+export interface RowProps {
+  kind?: RowKind | undefined;
+  density?: UiDensity | undefined;
+  leading?: ReactNode | undefined;
+  title: ReactNode;
+  subtitle?: ReactNode | undefined;
+  trailing?: ReactNode | undefined;
+  actions?: ReactNode | undefined;
+  depth?: number | undefined;
+  selected?: boolean | undefined;
+  focused?: boolean | undefined;
+  divided?: boolean | undefined;
+  disabled?: boolean | undefined;
+  onClick?: (() => void) | undefined;
+  ariaLabel?: string | undefined;
+  sx?: SxProps<Theme> | undefined;
+}
+
+function RowSlots({
+  tokens,
+  kind,
+  isTouch,
+  selected,
+  leading,
+  title,
+  subtitle,
+  trailing,
+}: {
+  tokens: CowboyUiTokens;
+  kind: RowKind;
+  isTouch: boolean;
+  selected: boolean;
+  leading: ReactNode | undefined;
+  title: ReactNode;
+  subtitle: ReactNode | undefined;
+  trailing: ReactNode | undefined;
+}): React.JSX.Element {
+  return (
+    <>
+      {leading ? (
+        <Box
+          component="span"
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            flexShrink: 0,
+            color: selected ? tokens.accent.main : tokens.text.secondary,
+          }}
+        >
+          {leading}
+        </Box>
+      ) : null}
+      <Box
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          display: "flex",
+          flexDirection: "column",
+          justifyContent: "center",
+          gap: "2px",
+          textAlign: "left",
+        }}
+      >
+        <Box
+          component="span"
+          sx={{
+            fontSize: isTouch ? UI_TYPE.lg : UI_TYPE.md,
+            fontWeight: selected ? 640 : 520,
+            color: selected
+              ? tokens.text.primary
+              : kind === "kv"
+                ? tokens.text.secondary
+                : tokens.text.primary,
+            lineHeight: 1.3,
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+          }}
+        >
+          {title}
+        </Box>
+        {subtitle ? (
+          <Box
+            component="span"
+            sx={{
+              fontSize: isTouch ? UI_TYPE.md : UI_TYPE.sm,
+              fontWeight: 450,
+              color: tokens.text.muted,
+              lineHeight: 1.25,
+              overflow: "hidden",
+              textOverflow: "ellipsis",
+              whiteSpace: "nowrap",
+            }}
+          >
+            {subtitle}
+          </Box>
+        ) : null}
+      </Box>
+      {trailing ? (
+        <Box
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: uiSize(6),
+            flexShrink: 0,
+            color: kind === "kv" ? tokens.text.primary : tokens.text.secondary,
+            fontSize: isTouch ? UI_TYPE.md : UI_TYPE.md,
+            fontVariantNumeric: "tabular-nums",
+          }}
+        >
+          {trailing}
+        </Box>
+      ) : null}
+    </>
+  );
+}
+
+/**
+ * Canonical composable Row primitive consolidating legacy InfoRow, DetailRow,
+ * DesktopSettingsRow, AgentToolsRow, CallRow, PendingCallRow, BranchRow, and
+ * Session rows while preserving distinct list, tree, and passive kv semantics.
+ */
+export function Row({
+  kind = "list",
+  density = "compact",
+  leading,
+  title,
+  subtitle,
+  trailing,
+  actions,
+  depth = 0,
+  selected = false,
+  focused = false,
+  divided = false,
+  disabled = false,
+  onClick,
+  ariaLabel,
+  sx,
+}: RowProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  const isTouch = density === "touch";
+  const isPassive = kind === "kv" || !onClick;
+  const padLeft = 10 + (kind === "tree" ? depth * 14 : 0);
+  const minHeight = isTouch
+    ? `${String(UI_TOUCH_TARGET.frequent)}px`
+    : density === "comfortable"
+      ? "2.75rem"
+      : subtitle
+        ? "2.5rem"
+        : "2rem";
+
+  const containerSx = {
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    gap: uiSize(8),
+    width: "100%",
+    minWidth: 0,
+    minHeight,
+    boxSizing: "border-box",
+    borderRadius: kind === "kv" ? `${String(UI_RADIUS.flush)}px` : `${String(UI_RADIUS.inset)}px`,
+    bgcolor: selected ? tokens.surface.selected : "transparent",
+    boxShadow: focused ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
+    borderBottom: divided ? `1px solid ${tokens.border.subtle}` : "none",
+    opacity: disabled ? 0.45 : 1,
+    transition: `background-color ${UI_MOTION.instant}, box-shadow ${UI_MOTION.instant}`,
+  };
+
+  const slots = (
+    <RowSlots
+      tokens={tokens}
+      kind={kind}
+      isTouch={isTouch}
+      selected={selected}
+      leading={leading}
+      title={title}
+      subtitle={subtitle}
+      trailing={trailing}
+    />
+  );
+
+  if (isPassive) {
+    return (
+      <Box
+        data-ui-row={kind}
+        sx={[
+          containerSx,
+          { pl: uiSize(padLeft), pr: uiSize(10), py: isTouch ? uiSize(8) : uiSize(5) },
+          ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+        ]}
+      >
+        {slots}
+        {actions ? (
+          <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(4), flexShrink: 0 }}>
+            {actions}
+          </Box>
+        ) : null}
+      </Box>
+    );
+  }
+
+  return (
+    <Box
+      data-ui-row={kind}
+      data-ui-selected={selected ? "true" : undefined}
+      data-ui-focused={focused ? "true" : undefined}
+      sx={[
+        containerSx,
+        {
+          "@media (hover: hover)": {
+            "&:hover": {
+              bgcolor: selected ? tokens.surface.selected : tokens.surface.hover,
+            },
+          },
+        },
+        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+      ]}
+    >
+      <ButtonBase
+        disabled={disabled}
+        aria-label={ariaLabel}
+        aria-current={selected ? "true" : undefined}
+        onClick={onClick}
+        sx={{
+          flex: 1,
+          minWidth: 0,
+          minHeight,
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "flex-start",
+          gap: uiSize(8),
+          pl: uiSize(padLeft),
+          pr: actions ? uiSize(4) : uiSize(10),
+          py: isTouch ? uiSize(8) : uiSize(5),
+          borderRadius: "inherit",
+        }}
+      >
+        {slots}
+      </ButtonBase>
+      {actions ? (
+        <Box
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: uiSize(4),
+            pr: uiSize(6),
+            flexShrink: 0,
+          }}
+        >
+          {actions}
+        </Box>
+      ) : null}
+    </Box>
+  );
+}
