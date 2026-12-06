@@ -58,6 +58,7 @@ import {
   Text,
   Stack,
   UI_FONT_FAMILY,
+  UI_MOTION,
   UI_RADIUS,
   UI_TYPE,
   uiSize,
@@ -88,16 +89,23 @@ import {
   type SlashEntry,
 } from "./desktopPromptFixtures";
 import {
-  CornerKey,
   PromptChip,
+  PromptFoldBar,
   PromptMenu,
-  optionalBelow,
-  tightChipsBelow,
+  shedTextBelow,
+  type FoldBarItem,
   type PromptMenuItem,
 } from "./DesktopPromptControls";
 import { PromptPicker, type PromptPickerHandle, type PromptPickerMode } from "./DesktopSlashPicker";
 import { DesktopDraftList, DesktopQueueList, QueueStatusGlyph } from "./DesktopQueueList";
-import { SchedulePopover, SessionActionConfirm } from "./DesktopPromptPopovers";
+import {
+  PromptConfirmLayer,
+  PromptInterruptConfirm,
+  REPEAT_CHORD,
+  SchedulePopover,
+  SessionActionConfirm,
+  useConfirmKeys,
+} from "./DesktopPromptPopovers";
 
 /** Names live in the tooltip; the chip itself is icon + count + key. */
 const COMPANION_HINT = {
@@ -111,7 +119,11 @@ type ActivePromptBuffer =
   | { kind: "queued"; item: PendingPromptItem }
   | { kind: "draft"; item: PendingPromptItem };
 
-/** Leader keys the cockpit forwards to the Prompt canvas (`␣/ ␣F ␣A ␣H ␣J ␣M`, `⌘⇧.`, `⌘⇧L`). */
+/**
+ * Leader keys the cockpit forwards to the Prompt canvas (`␣/ ␣F ␣H ␣J ␣M ␣E`,
+ * `⌘.`, `⌘⇧.`, `⌘⇧L`). `attach` opens the `␣F` file picker on its Attach tab
+ * (L64 moved Attach off `␣A`, which is now the Answer group).
+ */
 export type PromptRequestAction =
   | "slash"
   | "reference"
@@ -121,7 +133,8 @@ export type PromptRequestAction =
   | "format"
   | "more"
   | "compact"
-  | "clear";
+  | "clear"
+  | "stop";
 
 export interface PromptTargetOption {
   readonly id: PromptTarget;
@@ -185,7 +198,10 @@ type Popover =
   | { kind: "more" }
   | { kind: "compact" }
   | { kind: "clear" }
-  | { kind: "reload" };
+  | { kind: "reload" }
+  | { kind: "stop" }
+  | { kind: "discard" }
+  | { kind: "remove"; item: PendingPromptItem; list: "queue" | "drafts" };
 
 interface Chips {
   invocation: SlashEntry | null;
@@ -206,19 +222,18 @@ const FORMATS = [
   { id: "heading", title: "Heading", key: "1", chord: "⌘⌥1", icon: <TitleOutlined />, wrap: ["\n## ", "", "Section"] },
 ] as const;
 
-/** Quick formatting disclosed while the insert bar is roomy (all of it lives in `␣M`). */
-const QUICK_FORMATS = FORMATS.slice(0, 4);
 
 /**
  * Desktop Prompt workbench (v4). One canvas per conversation: the New Prompt,
  * a queued prompt or a Session draft is edited in the same frameless editor.
  *
- * - Insert bar: Slash `␣/`, Reference `␣F`, Attach `␣A`, quick formatting
- *   (disclosed by width), More formatting `␣M`.
+ * - Insert & format bar (no keycaps, L63 exception): Slash, Reference,
+ *   Attach, quick formatting (folds by width), `Insert & format ␣M` — the
+ *   row's one keycap; the menu lists every key of the row.
  * - Delivery row: Draft `⌘S`, Schedule `␣H`, Run next `␣J` · Compact `⌘⇧.`,
- *   Clear `⌘⇧L`, More `␣E` … Stop `⌘.`, Send `⌘↵` + Delivery `⌥↵`.
- *   Groups wrap instead of overlapping; tight chips trade inline keycaps for
- *   corner badges (L51) so no slot ever disappears.
+ *   Clear `⌘⇧L`, More `␣E` … Stop `⌘.`, Send `⌘↵` + Delivery `⌥↵`. One line;
+ *   every visible chip keeps its inline keycap and secondary actions fold
+ *   into `⋯ ␣E` by priority when the row runs out of room (L51/L63).
  * - Inline: `/` at a line start and `@` at a word start open the anchored
  *   pickers while typing; picks become chips above the text.
  * - Normal (Esc): `i`/`Enter` insert, `ZZ` save / `ZQ` discard a queued or
@@ -287,6 +302,8 @@ export function DesktopPromptPane({
   const [localDeliveryMode, setLocalDeliveryMode] = useState<"Steer" | "Queue">("Steer");
   const [chipsByBuffer, setChipsByBuffer] = useState<Record<string, Chips>>({});
   const [popover, setPopover] = useState<Popover | null>(null);
+  /** Delivery-row actions currently folded into `⋯ ␣E` (narrowest bar first). */
+  const [actionFolded, setActionFolded] = useState<readonly string[]>([]);
   const [rowOverrides, setRowOverrides] = useState<Record<string, QueueRowState>>({});
   const [autoDrainByTarget, setAutoDrainByTarget] = useState<Partial<Record<PromptTarget, boolean>>>({});
   const [insertLeader, setInsertLeader] = useState(false);
@@ -387,7 +404,12 @@ export function DesktopPromptPane({
     if (closeAfter) setActiveBuffer({ kind: "prompt" });
   };
 
+  /** L65: discarding edits confirms first (`ZQ` again confirms). */
   const discardBuffer = () => {
+    if (activeBuffer.kind === "prompt") return;
+    setPopover({ kind: "discard" });
+  };
+  const discardBufferNow = () => {
     if (activeBuffer.kind === "prompt") return;
     setChipsByBuffer((prev) => {
       const next = { ...prev };
@@ -770,6 +792,7 @@ export function DesktopPromptPane({
     else if (action === "more") setPopover({ kind: "more" });
     else if (action === "compact") setPopover({ kind: "compact" });
     else if (action === "clear") setPopover({ kind: "clear" });
+    else if (action === "stop") requestStop();
   };
 
   useEffect(() => {
@@ -791,9 +814,15 @@ export function DesktopPromptPane({
   /** L56: a runtime reload re-sends the conversation; confirm while the cache is warm. */
   const reload = () =>
     onReloadSession ? onReloadSession() : onNotify(`Reloaded runtime for ${targetMeta.shortLabel}`);
-  const requestReload = () => {
-    if (SESSION_CACHE[promptTarget].state === "cold") reload();
-    else setPopover({ kind: "reload" });
+  /** L65: a reload always confirms (warm cache → the L56 cache confirm). */
+  const requestReload = () => setPopover({ kind: "reload" });
+  /** L65: stopping a turn always confirms; `⌘.` again confirms. */
+  const requestStop = () => {
+    if (!isRunning) {
+      onNotify(`${targetMeta.shortLabel} is idle · nothing to stop`);
+      return;
+    }
+    setPopover({ kind: "stop" });
   };
 
   const closePopover = () => {
@@ -839,6 +868,370 @@ export function DesktopPromptPane({
     disabled: c.id === "wrap-up" && !isRunning,
     disabledReason: "Only while a turn runs",
   }));
+
+  // -------------------------------------------------------------------------
+  // Prompt bars (L63: space first, fold only when short)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Formatting bar — the original quiet toolbar (L63 exception): plain ghost
+   * icon buttons, no chip frames and no keycaps; every shortcut lives in the
+   * tooltip and the `␣M` menu. Formats fold from the end when the bar is short
+   * (Heading → Quote → Code block → List → Link → Inline code → Italic →
+   * Bold); Slash, Reference, Attach and the `␣M` trigger never fold.
+   */
+  const insertBarItems: FoldBarItem[] = [
+    ...FORMATS.map((f, idx) => ({
+      id: `format-${f.id}`,
+      foldRank: FORMATS.length - idx,
+      node: (
+        <FormatTool
+          label={f.title}
+          chord={f.chord}
+          icon={f.icon}
+          dataId={f.id}
+          onClick={() => applyFormat(f.wrap[0], f.wrap[1], f.wrap[2])}
+        />
+      ),
+    })),
+    {
+      id: "insert-divider",
+      node: <Box aria-hidden sx={{ width: "1px", height: uiSize(13), mx: uiSize(3), bgcolor: tokens.border.subtle }} />,
+    },
+    {
+      id: "slash",
+      node: (
+        <FormatTool
+          label="Slash commands & skills"
+          chord="␣/"
+          icon={<Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 800, fontSize: UI_TYPE.base, lineHeight: 1 }}>/</Box>}
+          active={popover?.kind === "picker" && popover.mode === "slash"}
+          dataId="slash"
+          onClick={() => openPicker("slash")}
+        />
+      ),
+    },
+    {
+      id: "reference",
+      node: (
+        <FormatTool
+          label="Reference a worktree file"
+          chord="␣F"
+          icon={<AlternateEmailOutlined />}
+          active={popover?.kind === "picker" && popover.mode === "reference"}
+          dataId="reference"
+          onClick={() => openPicker("reference")}
+        />
+      ),
+    },
+    {
+      id: "attach",
+      node: (
+        <FormatTool
+          label="Attach / upload a file or image (paste ⌘V)"
+          chord="␣F ⇥"
+          icon={<AttachFileOutlined />}
+          active={popover?.kind === "picker" && popover.mode === "attach"}
+          dataId="attach"
+          onClick={() => openPicker("attach")}
+        />
+      ),
+    },
+    {
+      id: "format-menu",
+      group: 1,
+      push: true,
+      node: (
+        <ButtonBase
+          data-ui-format-btn="menu"
+          aria-label={`Insert & format menu (␣M) · ${sourceMode ? "Raw Markdown" : "Rich text"}`}
+          aria-haspopup="menu"
+          aria-expanded={popover?.kind === "format"}
+          title={`Insert & format · ␣M — ${sourceMode ? "Raw Markdown (S switches to Rich)" : "Rich text (S switches to Raw)"}`}
+          onMouseDown={(e) => e.preventDefault()}
+          onClick={() => setPopover({ kind: "format" })}
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: uiSize(4),
+            height: uiSize(22),
+            px: uiSize(6),
+            flexShrink: 0,
+            borderRadius: `${String(UI_RADIUS.inset)}px`,
+            bgcolor: sourceMode || popover?.kind === "format" ? tokens.accent.softBg : "transparent",
+            border: `1px solid ${sourceMode || popover?.kind === "format" ? tokens.accent.softBorder : "transparent"}`,
+            color: sourceMode || popover?.kind === "format" ? tokens.accent.main : tokens.text.secondary,
+            "& svg": { fontSize: uiSize(13) },
+            "&:hover": { bgcolor: sourceMode ? tokens.accent.softBg : tokens.surface.hover, color: sourceMode ? tokens.accent.main : tokens.text.primary },
+          }}
+        >
+          {sourceMode ? <CodeOutlined /> : <NotesOutlined />}
+          <Text role="micro" weight={600} tone={sourceMode ? "accent" : "secondary"} sx={{ color: "inherit" }}>
+            {sourceMode ? "Raw" : "Rich"}
+          </Text>
+        </ButtonBase>
+      ),
+    },
+  ];
+
+  /** Secondary delivery-row actions, as listed in `⋯ ␣E` once folded. */
+  const foldableActions: Record<string, PromptMenuItem & { run: () => void }> = {
+    draft:
+      activeBuffer.kind === "prompt"
+        ? {
+            id: "draft",
+            key: "S",
+            title: "Save as Session draft",
+            chord: "⌘S",
+            icon: <EditNoteOutlined />,
+            disabled: !draftText.trim() && chipCount === 0,
+            disabledReason: "Nothing to save yet",
+            run: saveNewPromptAsDraft,
+          }
+        : {
+            id: "draft",
+            key: "S",
+            title: "Save and return to New Prompt",
+            chord: "⌘S",
+            detail: "or ZZ in Normal mode",
+            icon: <SaveOutlined />,
+            run: () => saveBuffer(true),
+          },
+    schedule: {
+      id: "schedule",
+      key: "H",
+      title: "Schedule",
+      chord: "␣H",
+      detail: "Fires into the queue later",
+      icon: <ScheduleOutlined />,
+      run: () => setPopover({ kind: "schedule" }),
+    },
+    "run-next": {
+      id: "run-next",
+      key: "J",
+      title: "Run next",
+      chord: "␣J",
+      detail: "Put this at the head of the queue",
+      icon: <SkipNextRounded />,
+      run: runNext,
+    },
+    compact: {
+      id: "compact",
+      key: "C",
+      title: "Compact conversation",
+      chord: "⌘⇧.",
+      detail: `${String(contextPct)}% context used`,
+      icon: <Progress variant="ring" value={contextPct} size={14} />,
+      run: () => setPopover({ kind: "compact" }),
+    },
+    clear: {
+      id: "clear",
+      key: "L",
+      title: "Clear conversation",
+      chord: "⌘⇧L",
+      icon: <CleaningServicesOutlined />,
+      run: () => setPopover({ kind: "clear" }),
+    },
+  };
+
+  const sendLabel =
+    activeBuffer.kind === "draft"
+      ? `Send this draft to ${targetMeta.shortLabel}`
+      : isRunning
+        ? deliveryMode === "Steer"
+          ? `Steer into the running turn on ${targetMeta.shortLabel}`
+          : `Queue for ${targetMeta.shortLabel}'s next turn`
+        : `Send to ${targetMeta.shortLabel}`;
+  const sendIcon =
+    isRunning && deliveryMode === "Steer" && activeBuffer.kind === "prompt" ? (
+      <CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />
+    ) : isRunning && deliveryMode === "Queue" && activeBuffer.kind === "prompt" ? (
+      <PlaylistPlayRounded sx={{ fontSize: uiSize(13.5) }} />
+    ) : (
+      <SendRounded sx={{ fontSize: uiSize(13.5) }} />
+    );
+  const sendText =
+    activeBuffer.kind === "queued"
+      ? "Deliver…"
+      : activeBuffer.kind === "prompt" && isRunning
+        ? deliveryMode === "Steer"
+          ? "Steer"
+          : "Queue"
+        : "Send";
+  const sendSplit = (withText: boolean) => (
+    <Box sx={{ display: "inline-flex" }}>
+      <PromptChip
+        label={activeBuffer.kind === "queued" ? "Deliver this queued prompt — choose how" : sendLabel}
+        icon={activeBuffer.kind === "queued" ? <SendRounded sx={{ fontSize: uiSize(13.5) }} /> : sendIcon}
+        text={withText ? sendText : undefined}
+        shortcut="⌘↵"
+        tone="primary"
+        join="left"
+        onClick={() => {
+          if (activeBuffer.kind === "queued") setPopover({ kind: "delivery", item: activeBuffer.item });
+          else if (activeBuffer.kind === "draft") sendDraft(activeBuffer.item, bufferDraft);
+          else sendNewPrompt();
+        }}
+        dataId="send"
+      />
+      <PromptChip
+        label="Choose delivery: steer, queue first / last, send & pause"
+        icon={<KeyboardArrowDownRounded sx={{ fontSize: uiSize(13.5) }} />}
+        shortcut="⌥↵"
+        tone="primary"
+        join="right"
+        active={popover?.kind === "delivery"}
+        onClick={() =>
+          setPopover({
+            kind: "delivery",
+            item: activeBuffer.kind === "queued" ? activeBuffer.item : undefined,
+          })
+        }
+        dataId="delivery"
+      />
+    </Box>
+  );
+  const compactChip = (withReading: boolean) => (
+    <PromptChip
+      label={`Compact conversation — ${String(contextPct)}% context used`}
+      icon={<Progress variant="ring" value={contextPct} size={14} />}
+      reading={withReading ? `${String(contextPct)}%` : undefined}
+      shortcut="⌘⇧."
+      tone={contextPct >= 80 ? "warning" : "neutral"}
+      active={popover?.kind === "compact"}
+      keyState={focused ? undefined : "inactive"}
+      onClick={() => setPopover({ kind: "compact" })}
+      dataId="compact"
+    />
+  );
+
+  /**
+   * Delivery row, one line. Steps in order (first applies first): shed the
+   * Send/Steer word → fold Clear → Run next → Schedule → Draft → shed the
+   * context reading (ring only) → fold Compact. Never folded: More `␣E` (it
+   * holds the folded actions), Stop `⌘.`, Send `⌘↵` + Delivery `⌥↵`.
+   */
+  const actionBarItems: FoldBarItem[] = [
+    {
+      id: "draft",
+      foldRank: 5,
+      node:
+        activeBuffer.kind === "prompt" ? (
+          <PromptChip
+            label="Save as Session draft"
+            icon={<EditNoteOutlined sx={{ fontSize: uiSize(13.5) }} />}
+            shortcut="⌘S"
+            disabled={!draftText.trim() && chipCount === 0}
+            onClick={saveNewPromptAsDraft}
+            dataId="draft"
+          />
+        ) : (
+          <PromptChip
+            label="Save and return to New Prompt (ZZ)"
+            icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
+            shortcut="⌘S"
+            onClick={() => saveBuffer(true)}
+            dataId="save-buffer"
+          />
+        ),
+    },
+    {
+      id: "schedule",
+      foldRank: 4,
+      node: (
+        <PromptChip
+          label="Schedule — fires into the queue later"
+          icon={<ScheduleOutlined sx={{ fontSize: uiSize(13.5) }} />}
+          shortcut="␣H"
+          keyState={leaderState}
+          active={popover?.kind === "schedule"}
+          onClick={() => setPopover({ kind: "schedule" })}
+          dataId="schedule"
+        />
+      ),
+    },
+    {
+      id: "run-next",
+      foldRank: 3,
+      node: (
+        <PromptChip
+          label="Run next — put this at the head of the queue"
+          icon={<SkipNextRounded sx={{ fontSize: uiSize(13.5) }} />}
+          shortcut="␣J"
+          keyState={leaderState}
+          onClick={runNext}
+          dataId="run-next"
+        />
+      ),
+    },
+    {
+      id: "compact",
+      group: 1,
+      foldRank: 7,
+      shedRank: 6,
+      node: compactChip(true),
+      compact: compactChip(false),
+    },
+    {
+      id: "clear",
+      group: 1,
+      foldRank: 2,
+      node: (
+        <PromptChip
+          label="Clear conversation"
+          icon={<CleaningServicesOutlined sx={{ fontSize: uiSize(13.5) }} />}
+          shortcut="⌘⇧L"
+          active={popover?.kind === "clear"}
+          keyState={focused ? undefined : "inactive"}
+          onClick={() => setPopover({ kind: "clear" })}
+          dataId="clear"
+        />
+      ),
+    },
+    {
+      id: "more",
+      group: 1,
+      node: (
+        <PromptChip
+          label={
+            actionFolded.length
+              ? `More — ${actionFolded.map((id) => foldableActions[id]?.title ?? id).join(", ")}, fork, side question`
+              : "More — fork, side question"
+          }
+          icon={<MoreHorizRounded sx={{ fontSize: uiSize(13.5) }} />}
+          shortcut="␣E"
+          keyState={leaderState}
+          active={popover?.kind === "more" || btwOpen}
+          onClick={() => setPopover({ kind: "more" })}
+          dataId="more"
+        />
+      ),
+    },
+    {
+      id: "stop",
+      group: 2,
+      push: true,
+      node: (
+        <PromptChip
+          label={isRunning ? `Stop the running turn on ${targetMeta.shortLabel}` : `${targetMeta.shortLabel} is idle`}
+          icon={<StopRounded sx={{ fontSize: uiSize(13.5) }} />}
+          shortcut="⌘."
+          tone={isRunning ? "danger" : "neutral"}
+          disabled={!isRunning}
+          active={popover?.kind === "stop"}
+          onClick={requestStop}
+          dataId="stop"
+        />
+      ),
+    },
+    {
+      id: "send",
+      group: 2,
+      shedRank: 1,
+      node: sendSplit(true),
+      compact: sendSplit(false),
+    },
+  ];
 
   // -------------------------------------------------------------------------
   // Render
@@ -945,246 +1338,26 @@ export function DesktopPromptPane({
           data-ui-prompt-footer="true"
           sx={{ borderTop: `1px solid ${tokens.border.subtle}`, bgcolor: tokens.surface.subtle }}
         >
-          {/* Row 1 — insert bar: Slash / Reference / Attach, quick formatting, More formatting. */}
-          <Box
-            data-ui-prompt-insert-bar="true"
+          {/* Row 1 — the original quiet formatting bar (L63 exception: no chips, no keycaps). */}
+          <PromptFoldBar
+            dataId="insert"
+            items={insertBarItems}
+            gap={1}
+            groupGap={6}
             sx={{
-              display: "flex",
-              alignItems: "center",
-              flexWrap: "nowrap",
-              gap: uiSize(6),
-              minHeight: uiSize(34),
-              px: uiSize(8),
-              pt: uiSize(2),
+              height: uiSize(32),
+              px: uiSize(6),
               borderBottom: `1px solid ${tokens.border.subtle}`,
-              ...tightChipsBelow(250),
-              ...optionalBelow([460, 420, 380, 340]),
             }}
-          >
-            <PromptChip
-              label="Slash commands & skills"
-              icon={<Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 800, fontSize: UI_TYPE.base, lineHeight: 1, px: "1px" }}>/</Box>}
-              shortcut="␣/"
-              keyState={leaderState}
-              active={popover?.kind === "picker" && popover.mode === "slash"}
-              onClick={() => openPicker("slash")}
-              dataId="slash"
-            />
-            <PromptChip
-              label="Reference a worktree file"
-              icon={<AlternateEmailOutlined sx={{ fontSize: uiSize(13.5) }} />}
-              shortcut="␣F"
-              keyState={leaderState}
-              active={popover?.kind === "picker" && popover.mode === "reference"}
-              onClick={() => openPicker("reference")}
-              dataId="reference"
-            />
-            <PromptChip
-              label="Attach a file or image (paste ⌘V)"
-              icon={<AttachFileOutlined sx={{ fontSize: uiSize(13.5) }} />}
-              shortcut="␣A"
-              keyState={leaderState}
-              active={popover?.kind === "picker" && popover.mode === "attach"}
-              onClick={() => openPicker("attach")}
-              dataId="attach"
-            />
-            <Box sx={{ width: "1px", height: uiSize(14), bgcolor: tokens.border.subtle, flexShrink: 0 }} data-bar-optional="4" />
-            {QUICK_FORMATS.map((f, idx) => (
-              <ButtonBase
-                key={f.id}
-                data-bar-optional={String(Math.min(4, QUICK_FORMATS.length - idx))}
-                data-ui-format-btn={f.id}
-                aria-label={`${f.title} (${f.chord})`}
-                title={`${f.title} · ${f.chord}`}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => applyFormat(f.wrap[0], f.wrap[1], f.wrap[2])}
-                sx={{
-                  position: "relative",
-                  width: uiSize(24),
-                  height: uiSize(24),
-                  flexShrink: 0,
-                  borderRadius: `${String(UI_RADIUS.inset)}px`,
-                  color: tokens.text.secondary,
-                  "& svg": { fontSize: uiSize(13.5) },
-                  "& [data-chip-key='corner']": { display: "inline-flex", top: uiSize(-4), right: uiSize(-4) },
-                  "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
-                }}
-              >
-                {f.icon}
-                <CornerKey keys={f.chord.replace("⌘", "").replace("⇧", "⇧")} />
-              </ButtonBase>
-            ))}
-            <Box sx={{ flex: 1 }} />
-            <PromptChip
-              label={`More formatting${sourceMode ? " (Source mode on)" : ""}`}
-              icon={sourceMode ? <CodeOutlined sx={{ fontSize: uiSize(13.5) }} /> : <NotesOutlined sx={{ fontSize: uiSize(13.5) }} />}
-              shortcut="␣M"
-              keyState={leaderState}
-              active={popover?.kind === "format"}
-              onClick={() => setPopover({ kind: "format" })}
-              dataId="format"
-            />
-          </Box>
+          />
 
-          {/* Row 2 — delivery row. Groups wrap as whole groups; Stop + Send stay right. */}
-          <Box
-            data-ui-prompt-action-row="true"
-            sx={{
-              display: "flex",
-              alignItems: "center",
-              flexWrap: "wrap",
-              columnGap: uiSize(10),
-              rowGap: uiSize(8),
-              px: uiSize(8),
-              py: uiSize(8),
-              ...tightChipsBelow(430),
-            }}
-          >
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6) }}>
-              {activeBuffer.kind === "prompt" ? (
-                <PromptChip
-                  label="Save as Session draft"
-                  icon={<EditNoteOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                  shortcut="⌘S"
-                  disabled={!draftText.trim() && chipCount === 0}
-                  onClick={saveNewPromptAsDraft}
-                  dataId="draft"
-                />
-              ) : (
-                <PromptChip
-                  label="Save and return to New Prompt (ZZ)"
-                  icon={<SaveOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                  shortcut="⌘S"
-                  onClick={() => saveBuffer(true)}
-                  dataId="save-buffer"
-                />
-              )}
-              <PromptChip
-                label="Schedule — fires into the queue later"
-                icon={<ScheduleOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                shortcut="␣H"
-                keyState={leaderState}
-                active={popover?.kind === "schedule"}
-                onClick={() => setPopover({ kind: "schedule" })}
-                dataId="schedule"
-              />
-              <PromptChip
-                label="Run next — put this at the head of the queue"
-                icon={<SkipNextRounded sx={{ fontSize: uiSize(13.5) }} />}
-                shortcut="␣J"
-                keyState={leaderState}
-                onClick={runNext}
-                dataId="run-next"
-              />
-            </Box>
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6) }}>
-              <PromptChip
-                label={`Compact conversation — ${String(contextPct)}% context used`}
-                icon={<Progress variant="ring" value={contextPct} size={14} />}
-                reading={`${String(contextPct)}%`}
-                shortcut="⌘⇧."
-                tone={contextPct >= 80 ? "warning" : "neutral"}
-                active={popover?.kind === "compact"}
-                keyState={focused ? undefined : "inactive"}
-                onClick={() => setPopover({ kind: "compact" })}
-                dataId="compact"
-              />
-              <PromptChip
-                label="Clear conversation"
-                icon={<CleaningServicesOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                shortcut="⌘⇧L"
-                active={popover?.kind === "clear"}
-                keyState={focused ? undefined : "inactive"}
-                onClick={() => setPopover({ kind: "clear" })}
-                dataId="clear"
-              />
-              <PromptChip
-                label="More — fork, side question"
-                icon={<MoreHorizRounded sx={{ fontSize: uiSize(13.5) }} />}
-                shortcut="␣E"
-                keyState={leaderState}
-                active={popover?.kind === "more" || btwOpen}
-                onClick={() => setPopover({ kind: "more" })}
-                dataId="more"
-              />
-            </Box>
-            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), ml: "auto" }}>
-              <PromptChip
-                label={isRunning ? `Stop the running turn on ${targetMeta.shortLabel}` : `${targetMeta.shortLabel} is idle`}
-                icon={<StopRounded sx={{ fontSize: uiSize(13.5) }} />}
-                shortcut="⌘."
-                tone={isRunning ? "danger" : "neutral"}
-                disabled={!isRunning}
-                onClick={() => onStopTurn?.()}
-                dataId="stop"
-              />
-              <Box sx={{ display: "inline-flex" }}>
-                {activeBuffer.kind === "queued" ? (
-                  <PromptChip
-                    label="Deliver this queued prompt — choose how"
-                    icon={<SendRounded sx={{ fontSize: uiSize(13.5) }} />}
-                    text="Deliver…"
-                    shortcut="⌘↵"
-                    tone="primary"
-                    join="left"
-                    onClick={() => setPopover({ kind: "delivery", item: activeBuffer.item })}
-                    dataId="send"
-                  />
-                ) : (
-                  <PromptChip
-                    label={
-                      activeBuffer.kind === "draft"
-                        ? `Send this draft to ${targetMeta.shortLabel}`
-                        : isRunning
-                          ? deliveryMode === "Steer"
-                            ? `Steer into the running turn on ${targetMeta.shortLabel}`
-                            : `Queue for ${targetMeta.shortLabel}'s next turn`
-                          : `Send to ${targetMeta.shortLabel}`
-                    }
-                    icon={
-                      isRunning && deliveryMode === "Steer" && activeBuffer.kind === "prompt" ? (
-                        <CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />
-                      ) : isRunning && deliveryMode === "Queue" && activeBuffer.kind === "prompt" ? (
-                        <PlaylistPlayRounded sx={{ fontSize: uiSize(13.5) }} />
-                      ) : (
-                        <SendRounded sx={{ fontSize: uiSize(13.5) }} />
-                      )
-                    }
-                    text={
-                      activeBuffer.kind === "prompt" && isRunning
-                        ? deliveryMode === "Steer"
-                          ? "Steer"
-                          : "Queue"
-                        : "Send"
-                    }
-                    shortcut="⌘↵"
-                    tone="primary"
-                    join="left"
-                    onClick={() => {
-                      if (activeBuffer.kind === "draft") sendDraft(activeBuffer.item, bufferDraft);
-                      else sendNewPrompt();
-                    }}
-                    dataId="send"
-                  />
-                )}
-                <PromptChip
-                  label="Choose delivery: steer, queue first / last, send & pause"
-                  icon={<KeyboardArrowDownRounded sx={{ fontSize: uiSize(13.5) }} />}
-                  shortcut="⌥↵"
-                  tone="primary"
-                  join="right"
-                  active={popover?.kind === "delivery"}
-                  onClick={() =>
-                    setPopover({
-                      kind: "delivery",
-                      item: activeBuffer.kind === "queued" ? activeBuffer.item : undefined,
-                    })
-                  }
-                  dataId="delivery"
-                />
-              </Box>
-            </Box>
-          </Box>
+          {/* Row 2 — delivery row: one line; secondary actions fold into ⋯ ␣E by priority. */}
+          <PromptFoldBar
+            dataId="action"
+            items={actionBarItems}
+            onFoldedChange={setActionFolded}
+            sx={{ px: uiSize(8), py: uiSize(8) }}
+          />
         </Box>
       }
     >
@@ -1220,7 +1393,7 @@ export function DesktopPromptPane({
             borderBottom: `1px solid ${tokens.tones.warning.border}`,
             bgcolor: tokens.tones.warning.bg,
             flexShrink: 0,
-            ...tightChipsBelow(300),
+            ...shedTextBelow(300),
           }}
         >
           <SubdirectoryArrowRightRounded sx={{ fontSize: uiSize(13.5), color: tokens.tones.warning.fg }} />
@@ -1251,7 +1424,7 @@ export function DesktopPromptPane({
             gap: uiSize(6),
             px: uiSize(8),
             py: uiSize(7),
-            ...tightChipsBelow(300),
+            ...shedTextBelow(300),
           }}
         >
           {(
@@ -1332,10 +1505,7 @@ export function DesktopPromptPane({
               setDraftItems((prev) => [{ ...item, kind: "draft", meta: "Returned from Queue" }, ...prev]);
               onNotify("Returned to Drafts · will not auto-send");
             }}
-            onRemove={(item) => {
-              setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
-              onNotify("Removed queued prompt");
-            }}
+            onRemove={(item) => setPopover({ kind: "remove", item, list: "queue" })}
             onMove={(item, delta) => moveQueued(item, delta)}
             onBack={() => focusEditor()}
           />
@@ -1353,10 +1523,7 @@ export function DesktopPromptPane({
             }}
             onSend={(item) => sendDraft(item, item.text)}
             onSchedule={(item) => setPopover({ kind: "schedule", item })}
-            onRemove={(item) => {
-              setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
-              onNotify("Removed draft · ⌘Z restores");
-            }}
+            onRemove={(item) => setPopover({ kind: "remove", item, list: "drafts" })}
             onNew={() => {
               const item = newPendingItem("draft", "", "New draft");
               setDraftItems((prev) => [item, ...prev]);
@@ -1381,7 +1548,7 @@ export function DesktopPromptPane({
             bgcolor: tokens.accent.focusFill,
             borderBottom: `1px solid ${tokens.border.subtle}`,
             flexShrink: 0,
-            ...tightChipsBelow(360),
+            ...shedTextBelow(360),
           }}
         >
           <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flex: 1, minWidth: uiSize(140) }}>
@@ -1627,7 +1794,6 @@ export function DesktopPromptPane({
               const map: Record<string, PromptRequestAction> = {
                 "/": "slash",
                 f: "reference",
-                a: "attach",
                 h: "schedule",
                 j: "run-next",
                 m: "format",
@@ -1671,7 +1837,7 @@ export function DesktopPromptPane({
             }
             if (mod && !e.shiftKey && e.key === ".") {
               stop();
-              if (isRunning) onStopTurn?.();
+              requestStop();
               return;
             }
             if (mod && e.shiftKey && (e.key === "." || e.key === ">")) {
@@ -1777,9 +1943,10 @@ export function DesktopPromptPane({
             mode={popover.mode}
             provider={provider}
             inlineQuery={inlineQuery}
-            chord={popover.inlineFrom !== undefined ? (popover.mode === "slash" ? "/" : "@") : popover.mode === "slash" ? "␣/" : popover.mode === "reference" ? "␣F" : "␣A"}
+            chord={popover.inlineFrom !== undefined ? (popover.mode === "slash" ? "/" : "@") : popover.mode === "slash" ? "␣/" : "␣F"}
             onPick={onPickerPick}
             onClose={closePopover}
+            onModeChange={(mode) => setPopover({ kind: "picker", mode })}
           />
         ) : popover?.kind === "delivery" ? (
           <PromptMenu
@@ -1817,22 +1984,30 @@ export function DesktopPromptPane({
           />
         ) : popover?.kind === "format" ? (
           <PromptMenu
-            title="More formatting"
+            title="Insert & format"
             chord="␣M"
             width={280}
             anchor={{ right: 8, bottom: 6 }}
             items={[
-              ...FORMATS.map((f) => ({ id: f.id as string, key: f.key, title: f.title, detail: f.chord, icon: f.icon })),
+              { id: "slash", key: "/", title: "Slash commands & skills", chord: "␣/", detail: "or / at a line start", icon: <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 800 }}>/</Box> },
+              { id: "reference", key: "@", title: "Reference a worktree file", chord: "␣F", detail: "or @ at a word start", icon: <AlternateEmailOutlined /> },
+              { id: "attach", key: "A", title: "Attach / upload", chord: "␣F", detail: "then Tab · or paste ⌘V", icon: <AttachFileOutlined /> },
+              ...FORMATS.map((f) => ({ id: f.id as string, key: f.key, title: f.title, chord: f.chord, icon: f.icon })),
               {
                 id: "source",
                 key: "S",
                 title: sourceMode ? "Rich text" : "Source mode",
-                detail: "␣UE · raw Markdown in a monospace buffer",
+                chord: "␣UE",
+                detail: "Raw Markdown in a monospace buffer",
                 icon: sourceMode ? <NotesOutlined /> : <CodeOutlined />,
               },
             ]}
             onPick={(id) => {
               setPopover(null);
+              if (id === "slash" || id === "reference" || id === "attach") {
+                openPicker(id);
+                return;
+              }
               if (id === "source") setSourceMode((v) => !v);
               const f = FORMATS.find((x) => x.id === id);
               if (f) applyFormat(f.wrap[0], f.wrap[1], f.wrap[2]);
@@ -1847,18 +2022,26 @@ export function DesktopPromptPane({
             width={300}
             anchor={{ left: 8, bottom: 6 }}
             items={[
+              ...actionFolded.flatMap((id) => {
+                const action = foldableActions[id];
+                if (!action) return [];
+                const { run: _run, ...item } = action;
+                return [item];
+              }),
               {
                 id: "fork",
                 key: "F",
                 title: `Fork ${targetMeta.shortLabel}`,
-                detail: "Side session with the same history · ␣TF",
+                chord: "␣TF",
+                detail: "Side session with the same history",
                 icon: <CallSplitOutlined />,
               },
               {
                 id: "btw",
                 key: "?",
                 title: btwOpen ? "Close side question" : "Side question",
-                detail: "Ask about this session; never enters the transcript · ␣?",
+                chord: "␣?",
+                detail: "Ask about this session; never enters the transcript",
                 icon: <QuickreplyOutlined />,
               },
               {
@@ -1870,6 +2053,12 @@ export function DesktopPromptPane({
               },
             ]}
             onPick={(id) => {
+              const folded = actionFolded.includes(id) ? foldableActions[id] : undefined;
+              if (folded) {
+                setPopover(null);
+                folded.run();
+                return;
+              }
               setPopover(null);
               if (id === "fork") (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)))();
               else if (id === "btw") onToggleBtw?.();
@@ -1880,6 +2069,86 @@ export function DesktopPromptPane({
               }
             }}
             onClose={closePopover}
+          />
+        ) : popover?.kind === "stop" ? (
+          <PromptInterruptConfirm
+            title={`Stop the running turn on ${targetMeta.shortLabel}?`}
+            subtitle={`${targetMeta.label} · ${targetMeta.model}`}
+            icon={<StopRounded />}
+            tone="danger"
+            summary="The agent stops where it is. Nothing already written to the transcript or the worktree is rolled back."
+            stops={["The running turn and its in-flight tool calls", "Streaming output not yet delivered"]}
+            lost={["The rest of this turn's answer (it is not resumed)"]}
+            keeps={[
+              "Transcript, worktree changes and run configuration",
+              autoDrain
+                ? `Queue (${String(queueItems.length)}) — auto-drain sends the next prompt`
+                : `Queue (${String(queueItems.length)}) — auto-drain is paused`,
+              `Drafts (${String(draftItems.length)}), background agents and forks`,
+            ]}
+            confirmLabel="Stop turn"
+            repeat={REPEAT_CHORD.stop}
+            onCancel={closePopover}
+            onConfirm={() => {
+              setPopover(null);
+              onStopTurn?.();
+              focusEditor();
+            }}
+          />
+        ) : popover?.kind === "discard" && activeBuffer.kind !== "prompt" ? (
+          <PromptInterruptConfirm
+            title={activeBuffer.kind === "queued" ? "Discard edits to the queued prompt?" : "Discard edits to this draft?"}
+            subtitle={bufferLabel}
+            icon={<DeleteOutlineOutlined />}
+            tone="danger"
+            summary="Your changes in this editor are thrown away and the canvas returns to the New Prompt."
+            lost={["Unsaved text and chips in this editor"]}
+            keeps={[
+              activeBuffer.kind === "queued"
+                ? "The queued prompt as it was — it stays in the Queue"
+                : "The draft as last saved",
+            ]}
+            confirmLabel="Discard"
+            repeat={REPEAT_CHORD.discard}
+            onCancel={closePopover}
+            onConfirm={() => {
+              setPopover(null);
+              discardBufferNow();
+              focusEditor();
+            }}
+          />
+        ) : popover?.kind === "remove" ? (
+          <PromptInterruptConfirm
+            title={popover.list === "queue" ? "Remove this queued prompt?" : "Delete this draft?"}
+            subtitle={popover.item.text.slice(0, 80)}
+            icon={<DeleteOutlineOutlined />}
+            tone="danger"
+            summary={
+              popover.list === "queue"
+                ? `It will not be sent to ${targetMeta.shortLabel}.`
+                : "The draft is deleted from this session's Drafts."
+            }
+            stops={popover.list === "queue" ? ["Its delivery — auto-drain skips to the next prompt"] : []}
+            lost={[popover.list === "queue" ? "The queued prompt and its delivery settings" : "The draft text and its schedule, if any"]}
+            keeps={[popover.list === "queue" ? "The running turn and every other queued prompt" : "Every other draft and the Queue"]}
+            confirmLabel={popover.list === "queue" ? "Remove" : "Delete"}
+            repeat={REPEAT_CHORD.remove}
+            onCancel={() => {
+              setPopover(null);
+              listRef.current?.focus();
+            }}
+            onConfirm={() => {
+              const { item, list } = popover;
+              setPopover(null);
+              if (list === "queue") {
+                setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
+                onNotify("Removed queued prompt");
+              } else {
+                setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
+                onNotify("Deleted draft");
+              }
+              listRef.current?.focus();
+            }}
           />
         ) : popover?.kind === "compact" || popover?.kind === "clear" ? (
           <SessionActionConfirm
@@ -1904,7 +2173,44 @@ export function DesktopPromptPane({
           />
         ) : null}
       </Box>
-      {popover?.kind === "reload" ? (
+      {popover?.kind === "reload" && SESSION_CACHE[promptTarget].state === "cold" ? (
+        <PromptInterruptConfirm
+          title={`Reload ${targetMeta.shortLabel}'s runtime?`}
+          subtitle={`${targetMeta.label} · ${targetMeta.model}`}
+          icon={<RefreshOutlined />}
+          tone="warning"
+          summary="Cowboy restarts the Provider worker for this session; the conversation continues on the fresh worker."
+          stops={[isRunning ? "The running turn and the current worker process" : "The current worker process"]}
+          lost={["Worker-local state (open tool processes, in-memory caches)"]}
+          keeps={["Transcript, worktree and run configuration", `Queue (${String(queueItems.length)}) and Drafts (${String(draftItems.length)})`]}
+          cache={SESSION_CACHE[promptTarget]}
+          confirmLabel="Reload"
+          repeat={REPEAT_CHORD.reload}
+          alternative={{
+            label: "Fork instead",
+            run: () => {
+              setPopover(null);
+              (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} on a fresh runtime`)))();
+            },
+          }}
+          onCancel={() => setPopover(null)}
+          onConfirm={() => {
+            setPopover(null);
+            reload();
+          }}
+        />
+      ) : popover?.kind === "reload" ? (
+        <ReloadCacheConfirm
+          onApply={() => {
+            setPopover(null);
+            reload();
+          }}
+          onFork={() => {
+            setPopover(null);
+            (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} on a fresh runtime`)))();
+          }}
+          onCancel={() => setPopover(null)}
+        >
         <CacheImpactConfirm
           sessionLabel={targetMeta.label}
           cache={SESSION_CACHE[promptTarget]}
@@ -1926,6 +2232,7 @@ export function DesktopPromptPane({
           }}
           onCancel={() => setPopover(null)}
         />
+        </ReloadCacheConfirm>
       ) : null}
     </SurfaceHost>
   );
@@ -2032,5 +2339,63 @@ function TokenChip({
         {removeKey ? <Keycap keys={removeKey} size="xs" state="available" /> : <CloseRounded />}
       </ButtonBase>
     </Box>
+  );
+}
+
+/** The L56 cache confirm with the L65 keyboard path (`⌘↵` apply, `⇧↵` fork, `Esc`). */
+function ReloadCacheConfirm({
+  onApply,
+  onFork,
+  onCancel,
+  children,
+}: {
+  onApply: () => void;
+  onFork: () => void;
+  onCancel: () => void;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  useConfirmKeys({ onConfirm: onApply, onCancel, alternative: onFork });
+  return <PromptConfirmLayer onDismiss={onCancel}>{children}</PromptConfirmLayer>;
+}
+
+/** One quiet formatting-bar tool (L63 exception): icon only, key in the tooltip. */
+function FormatTool({
+  label,
+  chord,
+  icon,
+  onClick,
+  active = false,
+  dataId,
+}: {
+  label: string;
+  chord: string;
+  icon: React.ReactNode;
+  onClick: () => void;
+  active?: boolean | undefined;
+  dataId: string;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <ButtonBase
+      data-ui-format-btn={dataId}
+      aria-label={`${label} (${chord})`}
+      aria-pressed={active || undefined}
+      title={`${label} · ${chord}`}
+      onMouseDown={(e) => e.preventDefault()}
+      onClick={onClick}
+      sx={{
+        width: uiSize(22),
+        height: uiSize(24),
+        flexShrink: 0,
+        borderRadius: `${String(UI_RADIUS.inset)}px`,
+        bgcolor: active ? tokens.accent.softBg : "transparent",
+        color: active ? tokens.accent.main : tokens.text.secondary,
+        transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
+        "& svg": { fontSize: uiSize(14) },
+        "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover, color: active ? tokens.accent.main : tokens.text.primary },
+      }}
+    >
+      {icon}
+    </ButtonBase>
   );
 }

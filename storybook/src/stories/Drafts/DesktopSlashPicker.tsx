@@ -180,23 +180,33 @@ export interface PromptPickerProps {
   chord: string;
   onPick: (result: PromptPickerResult) => void;
   onClose: () => void;
+  /** File picker tabs (`reference` ⇄ `attach`): `Tab` / `⇧Tab` switch. */
+  onModeChange?: ((mode: PromptPickerMode) => void) | undefined;
 }
 
 const TITLE: Record<PromptPickerMode, string> = {
   slash: "Slash commands & skills",
-  reference: "Reference a file",
-  attach: "Attach",
+  reference: "Files",
+  attach: "Files",
 };
+
+/** L64: the one file picker `␣F` has two tabs; `Tab` switches. */
+const FILE_TABS: readonly { mode: PromptPickerMode; title: string; icon: React.ReactNode }[] = [
+  { mode: "reference", title: "Worktree file", icon: <DescriptionOutlined /> },
+  { mode: "attach", title: "Attach / upload", icon: <AttachFileOutlined /> },
+];
 
 /**
  * Anchored picker above the Prompt's insert bar. Opened from the leader
- * (`␣/` `␣F` `␣A`) it owns a search field: it opens in Insert, `Esc` drops to
+ * (`␣/` commands, `␣F` files) it owns a search field. The file picker has two
+ * tabs — Worktree file (reference) and Attach / upload (paste, browse,
+ * recent captures) — and `Tab` / `⇧Tab` switch them. It: it opens in Insert, `Esc` drops to
  * Normal where `J/K` move and `Enter` inserts, a second `Esc` closes. Opened
  * inline (`/` at line start, `@` at a word start) the editor keeps typing and
  * forwards `↑/↓`, `Ctrl-N/P`, `Tab`/`Enter` and `Esc`.
  */
 export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(function PromptPicker(
-  { mode, provider, inlineQuery, chord, onPick, onClose },
+  { mode, provider, inlineQuery, chord, onPick, onClose, onModeChange },
   ref,
 ) {
   const tokens = useUiTokens();
@@ -240,7 +250,11 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
     const k = e.key;
     const down = k === "ArrowDown" || (e.ctrlKey && (k === "n" || k === "j"));
     const up = k === "ArrowUp" || (e.ctrlKey && (k === "p" || k === "k"));
-    if (down) setCursor((c) => Math.min(ranked.length - 1, c + 1));
+    const fileTabs = !inline && mode !== "slash" && onModeChange !== undefined;
+    if (fileTabs && k === "Tab") {
+      onModeChange(mode === "reference" ? "attach" : "reference");
+      inputRef.current?.focus();
+    } else if (down) setCursor((c) => Math.min(ranked.length - 1, c + 1));
     else if (up) setCursor((c) => Math.max(0, c - 1));
     else if (k === "Enter" || (inline && k === "Tab")) pick(cursor);
     else if (k === "Escape") {
@@ -292,6 +306,61 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
         onClose={onClose}
         subject={TITLE[mode]}
       />
+      {mode !== "slash" && !inline ? (
+        <Box
+          role="tablist"
+          aria-label="File source"
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            gap: uiSize(4),
+            px: uiSize(6),
+            py: uiSize(4),
+            borderBottom: `1px solid ${tokens.border.subtle}`,
+            flexShrink: 0,
+          }}
+        >
+          {FILE_TABS.map((tab) => {
+            const selected = tab.mode === mode;
+            return (
+              <ButtonBase
+                key={tab.mode}
+                role="tab"
+                aria-selected={selected}
+                data-ui-file-tab={tab.mode}
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  onModeChange?.(tab.mode);
+                  inputRef.current?.focus();
+                }}
+                sx={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: uiSize(5),
+                  height: uiSize(24),
+                  px: uiSize(8),
+                  flexShrink: 0,
+                  whiteSpace: "nowrap",
+                  borderRadius: `${String(UI_RADIUS.inset)}px`,
+                  bgcolor: selected ? tokens.accent.softBg : "transparent",
+                  color: selected ? tokens.accent.main : tokens.text.secondary,
+                  "& svg": { fontSize: uiSize(13) },
+                  "&:hover": { bgcolor: selected ? tokens.accent.softBg : tokens.surface.hover },
+                }}
+              >
+                {tab.icon}
+                <Text role="caption" weight={selected ? 650 : 560} tone={selected ? "accent" : "secondary"}>
+                  {tab.title}
+                </Text>
+              </ButtonBase>
+            );
+          })}
+          <Box sx={{ flex: 1, minWidth: uiSize(4) }} />
+          <Box title="Tab switches Worktree file ⇄ Attach / upload" sx={{ display: "inline-flex", flexShrink: 0 }}>
+            <Keycap keys="⇥" size="xs" state="available" />
+          </Box>
+        </Box>
+      ) : null}
       {inline ? null : (
         <Box
           sx={{
@@ -313,7 +382,7 @@ export const PromptPicker = forwardRef<PromptPickerHandle, PromptPickerProps>(fu
             onFocus={() => setFieldMode("insert")}
             onChange={(e: React.ChangeEvent<HTMLInputElement>) => setOwnQuery(e.target.value)}
             placeholder={
-              mode === "slash" ? "Filter commands and skills…" : mode === "reference" ? "Fuzzy path…" : "Filter recent captures…"
+              mode === "slash" ? "Filter commands and skills…" : mode === "reference" ? "Fuzzy worktree path…" : "Filter recent captures…"
             }
             aria-label={`${TITLE[mode]} filter`}
             sx={{

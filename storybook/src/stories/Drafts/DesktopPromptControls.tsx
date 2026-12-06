@@ -16,11 +16,12 @@ import {
 /**
  * Prompt chrome primitives for the v4 drafts.
  *
- * `PromptChip` is the `ChromeAction` chip plus the L51 law: a control's
- * keyboard slot never disappears. In a tight bar (`tightChipsBelow`) the
- * inline keycap and optional text collapse into a corner keycap badge that
- * carries the chord's last key; the full chord stays in the tooltip and the
- * accessible name, and the leader lights the badge like any slot.
+ * `PromptChip` is the `ChromeAction` chip. L51/L63: a visible control always
+ * shows its full inline keycap — there are no corner badges. When a bar runs
+ * out of room, `PromptFoldBar` folds whole secondary controls (lowest priority
+ * first) into the bar's `⋯` menu, which lists each folded action with its key.
+ * Rich-text formatting controls are the one exception (`keycap={false}`): icon
+ * only, the chord lives in the tooltip and the `␣M` menu.
  */
 
 export type PromptChipTone = "neutral" | "primary" | "danger" | "warning";
@@ -41,16 +42,9 @@ export interface PromptChipProps {
   keyState?: KeycapState | undefined;
   /** Grouped split-button edge: square the joined side. */
   join?: "left" | "right" | undefined;
+  /** L63 exception: rich-text formatting controls draw no keycap. */
+  keycap?: boolean | undefined;
   dataId?: string | undefined;
-}
-
-/** Last key of a chord, for the corner badge (`␣TF` → `F`, `⌘⇧.` → `.`). */
-export function badgeKey(shortcut: string): string {
-  const chars = Array.from(shortcut.replace(/\s+/g, ""));
-  if (shortcut === "⌘↵" || shortcut === "⌥↵") return shortcut;
-  // Vim sequences (`ZZ`, `ZQ`, `[q`) only make sense whole.
-  if (!/[␣⌘⌥⇧⌃]/.test(shortcut) && chars.length <= 2) return shortcut;
-  return chars.at(-1) ?? shortcut;
 }
 
 export function PromptChip({
@@ -65,6 +59,7 @@ export function PromptChip({
   disabled = false,
   keyState,
   join,
+  keycap = true,
   dataId,
 }: PromptChipProps): React.JSX.Element {
   const tokens = useUiTokens();
@@ -92,6 +87,7 @@ export function PromptChip({
       title={`${label} · ${shortcut}`}
       data-ui-prompt-chip={dataId ?? tone}
       data-ui-chrome-action={tone === "warning" ? "neutral" : tone}
+      data-chip-keycap={keycap ? "inline" : "none"}
       disabled={disabled}
       onMouseDown={(e) => e.preventDefault()}
       onClick={(event) => {
@@ -105,8 +101,9 @@ export function PromptChip({
         justifyContent: "center",
         gap: uiSize(4),
         height: uiSize(24),
-        pl: uiSize(6),
-        pr: uiSize(3),
+        minWidth: keycap ? undefined : uiSize(24),
+        pl: keycap ? uiSize(6) : uiSize(5),
+        pr: keycap ? uiSize(3) : uiSize(5),
         borderRadius:
           join === "left"
             ? `${radius} 0 0 ${radius}`
@@ -148,88 +145,236 @@ export function PromptChip({
           {text}
         </Box>
       ) : null}
-      <Box component="span" data-chip-key="inline" sx={{ display: "inline-flex" }}>
+      {keycap ? (
         <Keycap
           keys={shortcut}
           size="xs"
           surface={tone === "primary" ? "onSolid" : "default"}
           state={state}
         />
-      </Box>
-      <CornerKey keys={badgeKey(shortcut)} state={state} onSolid={tone === "primary"} />
+      ) : null}
     </ButtonBase>
   );
 }
 
-/** The L51 corner keycap badge (hidden until its bar is tight). */
-export function CornerKey({
-  keys,
-  state = "available",
-  onSolid = false,
-}: {
-  keys: string;
-  state?: KeycapState | undefined;
-  onSolid?: boolean | undefined;
-}): React.JSX.Element {
-  const tokens = useUiTokens();
-  const lit = state === "active";
-  return (
-    <Box
-      component="span"
-      data-chip-key="corner"
-      aria-hidden
-      sx={{
-        display: "none",
-        position: "absolute",
-        top: uiSize(-6),
-        right: uiSize(-5),
-        minWidth: uiSize(12),
-        height: uiSize(12),
-        px: "2px",
-        alignItems: "center",
-        justifyContent: "center",
-        borderRadius: "3px",
-        fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: UI_TYPE.xs,
-        fontWeight: 700,
-        lineHeight: 1,
-        pointerEvents: "none",
-        zIndex: 1,
-        bgcolor: lit ? tokens.accent.main : onSolid ? tokens.surface.panel : tokens.surface.elevated,
-        color: lit ? tokens.accent.contrastText : state === "inactive" ? tokens.text.muted : tokens.text.secondary,
-        border: `1px solid ${lit ? tokens.accent.main : tokens.border.strong}`,
-        boxShadow: `0 0 0 1px ${tokens.surface.subtle}`,
-      }}
-    >
-      {keys}
-    </Box>
-  );
-}
-
 /**
- * Spread into a bar's `sx`: below `designPx` of its own width (default font
- * scale; thresholds are rem so they track the font scale with the chips),
- * chips drop text and trade the inline keycap for the corner badge.
+ * Spread into a wrapping bar's `sx`: below `designPx` of its own width
+ * (thresholds are rem so they track the font scale with the chips) chips drop
+ * their optional text. Keycaps always stay inline.
  */
-export function tightChipsBelow(designPx: number): Record<string, unknown> {
+export function shedTextBelow(designPx: number): Record<string, unknown> {
   return {
     containerType: "inline-size",
     [`@container (max-width: ${uiSize(designPx)})`]: {
-      "& [data-chip-key='inline']": { display: "none" },
-      "& [data-chip-key='corner']": { display: "inline-flex" },
       "& [data-chip-text]": { display: "none" },
-      "& [data-ui-prompt-chip]": { pr: uiSize(6) },
     },
   };
 }
 
-/** Hide `[data-bar-optional="n"]` children below the matching widths. */
-export function optionalBelow(steps: readonly number[]): Record<string, unknown> {
-  return Object.fromEntries(
-    steps.map((px, idx) => [
-      `@container (max-width: ${uiSize(px)})`,
-      { [`& [data-bar-optional='${String(idx + 1)}']`]: { display: "none" } },
-    ]),
+// ---------------------------------------------------------------------------
+// Fold bar — space first, fold only when short (L63)
+// ---------------------------------------------------------------------------
+
+export interface FoldBarItem {
+  readonly id: string;
+  /** Full rendering. */
+  readonly node: React.ReactNode;
+  /** Lighter rendering (detail shed, e.g. no text) applied at `shedRank`. */
+  readonly compact?: React.ReactNode | undefined;
+  readonly shedRank?: number | undefined;
+  /** Fold priority: the lowest rank folds first; omitted = never folds. */
+  readonly foldRank?: number | undefined;
+  /** Visual group; a wider gap separates visible groups. */
+  readonly group?: number | undefined;
+  /** Push this item (and everything after it) to the trailing edge. */
+  readonly push?: boolean | undefined;
+}
+
+type FoldStep = { readonly rank: number; readonly id: string; readonly kind: "shed" | "fold" };
+
+/**
+ * A single-line bar that measures its items against its live width
+ * (`ResizeObserver`) and applies, in rank order, only as many steps as it
+ * needs: shed an item's detail, then fold whole items. Nothing folds while
+ * everything fits; nothing ever wraps, overlaps or clips. The owner renders
+ * folded items in its `⋯` menu via `onFoldedChange`.
+ */
+export function PromptFoldBar({
+  items,
+  gap = 6,
+  groupGap = 12,
+  onFoldedChange,
+  sx,
+  dataId,
+}: {
+  items: readonly FoldBarItem[];
+  /** Design px between items. */
+  gap?: number | undefined;
+  /** Design px between groups. */
+  groupGap?: number | undefined;
+  onFoldedChange?: ((folded: readonly string[]) => void) | undefined;
+  sx?: Record<string, unknown> | undefined;
+  dataId?: string | undefined;
+}): React.JSX.Element {
+  const barRef = useRef<HTMLDivElement | null>(null);
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const [level, setLevel] = useState(0);
+  const steps: FoldStep[] = [];
+  for (const item of items) {
+    if (item.compact !== undefined && item.shedRank !== undefined) {
+      steps.push({ rank: item.shedRank, id: item.id, kind: "shed" });
+    }
+    if (item.foldRank !== undefined) steps.push({ rank: item.foldRank, id: item.id, kind: "fold" });
+  }
+  steps.sort((a, b) => a.rank - b.rank);
+
+  const applied = steps.slice(0, Math.min(level, steps.length));
+  const folded = new Set(applied.filter((s) => s.kind === "fold").map((s) => s.id));
+  const shed = new Set(applied.filter((s) => s.kind === "shed").map((s) => s.id));
+  const visible = items.filter((i) => !folded.has(i.id));
+  const foldedKey = items
+    .filter((i) => folded.has(i.id))
+    .map((i) => i.id)
+    .join("|");
+
+  const measureNow = useRef<() => void>(() => undefined);
+  measureNow.current = () => {
+    const bar = barRef.current;
+    const probe = measureRef.current;
+    if (!bar || !probe) return;
+    const cs = getComputedStyle(bar);
+    const avail = bar.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+    const width = (sel: string) => probe.querySelector<HTMLElement>(sel)?.getBoundingClientRect().width ?? 0;
+    const gapPx = width("[data-fold-probe='gap']");
+    const groupPx = width("[data-fold-probe='group']");
+    const full = new Map<string, number>();
+    const lite = new Map<string, number>();
+    for (const item of items) {
+      full.set(item.id, width(`[data-fold-measure='${item.id}'][data-fold-variant='full']`));
+      if (item.compact !== undefined) {
+        lite.set(item.id, width(`[data-fold-measure='${item.id}'][data-fold-variant='compact']`));
+      }
+    }
+    const fits = (k: number) => {
+      const taken = steps.slice(0, k);
+      const f = new Set(taken.filter((s) => s.kind === "fold").map((s) => s.id));
+      const sh = new Set(taken.filter((s) => s.kind === "shed").map((s) => s.id));
+      let total = 0;
+      let prevGroup: number | undefined;
+      let count = 0;
+      for (const item of items) {
+        if (f.has(item.id)) continue;
+        total += sh.has(item.id) ? (lite.get(item.id) ?? 0) : (full.get(item.id) ?? 0);
+        if (count > 0) total += (item.group ?? 0) !== prevGroup ? groupPx : gapPx;
+        prevGroup = item.group ?? 0;
+        count += 1;
+      }
+      // Half a pixel of slack absorbs sub-pixel rounding.
+      return total <= avail + 0.5;
+    };
+    let next = steps.length;
+    for (let k = 0; k <= steps.length; k += 1) {
+      if (fits(k)) {
+        next = k;
+        break;
+      }
+    }
+    setLevel((prev) => (prev === next ? prev : next));
+  };
+
+  React.useLayoutEffect(() => {
+    measureNow.current();
+  });
+
+  useEffect(() => {
+    const bar = barRef.current;
+    const probe = measureRef.current;
+    if (!bar || !probe || typeof ResizeObserver === "undefined") return undefined;
+    const ro = new ResizeObserver(() => measureNow.current());
+    ro.observe(bar);
+    ro.observe(probe);
+    return () => ro.disconnect();
+  }, []);
+
+  const onFoldedRef = useRef(onFoldedChange);
+  onFoldedRef.current = onFoldedChange;
+  useEffect(() => {
+    onFoldedRef.current?.(foldedKey ? foldedKey.split("|") : []);
+  }, [foldedKey]);
+
+  let prevGroup: number | undefined;
+  return (
+    <Box
+      ref={barRef}
+      data-ui-fold-bar={dataId ?? "true"}
+      data-ui-fold-level={String(Math.min(level, steps.length))}
+      data-ui-folded={foldedKey}
+      sx={{
+        position: "relative",
+        display: "flex",
+        alignItems: "center",
+        flexWrap: "nowrap",
+        minWidth: 0,
+        overflow: "hidden",
+        ...sx,
+      }}
+    >
+      {visible.map((item, idx) => {
+        const group = item.group ?? 0;
+        const lead = idx === 0 ? 0 : group !== prevGroup ? groupGap : gap;
+        prevGroup = group;
+        return (
+          <Box
+            key={item.id}
+            component="span"
+            data-fold-item={item.id}
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              flexShrink: 0,
+              ml: item.push ? "auto" : idx === 0 ? 0 : uiSize(lead),
+              pl: item.push && idx > 0 ? uiSize(lead) : 0,
+            }}
+          >
+            {shed.has(item.id) && item.compact !== undefined ? item.compact : item.node}
+          </Box>
+        );
+      })}
+      {/* Off-screen measurer: every item in full and compact form. */}
+      <Box
+        ref={measureRef}
+        aria-hidden
+        inert
+        data-ui-fold-measurer=""
+        sx={{
+          position: "absolute",
+          left: 0,
+          top: 0,
+          display: "flex",
+          alignItems: "center",
+          width: "max-content",
+          height: 0,
+          overflow: "hidden",
+          visibility: "hidden",
+          pointerEvents: "none",
+        }}
+      >
+        <Box component="span" data-fold-probe="gap" sx={{ display: "inline-block", width: uiSize(gap), flexShrink: 0 }} />
+        <Box component="span" data-fold-probe="group" sx={{ display: "inline-block", width: uiSize(groupGap), flexShrink: 0 }} />
+        {items.map((item) => (
+          <React.Fragment key={item.id}>
+            <Box component="span" data-fold-measure={item.id} data-fold-variant="full" sx={{ display: "inline-flex", flexShrink: 0 }}>
+              {item.node}
+            </Box>
+            {item.compact !== undefined ? (
+              <Box component="span" data-fold-measure={item.id} data-fold-variant="compact" sx={{ display: "inline-flex", flexShrink: 0 }}>
+                {item.compact}
+              </Box>
+            ) : null}
+          </React.Fragment>
+        ))}
+      </Box>
+    </Box>
   );
 }
 
@@ -244,6 +389,8 @@ export interface PromptMenuItem<T extends string = string> {
   readonly icon?: React.ReactNode | undefined;
   /** Mnemonic letter or chord drawn as the row's keycap. */
   readonly key: string;
+  /** The action's global chord, drawn as a quiet keycap on the detail line. */
+  readonly chord?: string | undefined;
   readonly disabled?: boolean | undefined;
   readonly disabledReason?: string | undefined;
   readonly tone?: "danger" | undefined;
@@ -341,10 +488,15 @@ export function PromptMenu<T extends string>({
                 <Text role="body" as="div" weight={600} sx={{ fontSize: UI_TYPE.base, lineHeight: 1.45 }}>
                   {item.title}
                 </Text>
-                {item.detail || item.disabledReason ? (
-                  <Text role="micro" tone="muted" as="div">
-                    {item.disabled ? item.disabledReason : item.detail}
-                  </Text>
+                {item.detail || item.disabledReason || item.chord ? (
+                  <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(5), flexWrap: "wrap" }}>
+                    {item.chord ? <Keycap keys={item.chord} size="xs" state="inactive" /> : null}
+                    {item.detail || item.disabledReason ? (
+                      <Text role="micro" tone="muted" as="div">
+                        {item.disabled ? item.disabledReason : item.detail}
+                      </Text>
+                    ) : null}
+                  </Box>
                 ) : null}
               </Box>
               <Box sx={{ display: "inline-flex", alignItems: "center", height: `calc(${UI_TYPE.base} * 1.45)` }}>

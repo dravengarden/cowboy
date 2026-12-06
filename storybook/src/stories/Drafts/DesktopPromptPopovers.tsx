@@ -6,9 +6,14 @@ import {
   CompressRounded,
   ErrorOutlineRounded,
   InfoOutlined,
+  RemoveCircleOutlineRounded,
+  StopCircleOutlined,
 } from "@mui/icons-material";
 import {
+  Action,
   Keycap,
+  ModalLayer,
+  Overlay,
   Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
@@ -298,11 +303,228 @@ export interface SessionActionConfirmProps {
 }
 
 /**
- * The two session actions confirm in place, above the delivery row, with
- * their consequences and prompt-cache facts (L56) spelled out. `⌘↵` confirms,
- * `Esc` closes (the one `CloseAction`, L57).
- * Wording follows `agentCommands.ts` (Compact is an agent turn; Clear is a
- * Cowboy reset that cannot be undone).
+ * L65: interrupting or destructive Prompt actions always confirm in the shared
+ * confirm modal (`Overlay intent="confirm"`), clicked or keyed. The body says
+ * what stops, what is lost and what keeps running. `⌘↵` confirms, pressing
+ * the opening chord again confirms (`⌘.` `⌘.`), `Esc` cancels.
+ */
+export interface PromptInterruptConfirmProps {
+  title: string;
+  subtitle?: string | undefined;
+  icon: React.ReactNode;
+  tone: "danger" | "warning";
+  summary?: string | undefined;
+  stops?: readonly string[] | undefined;
+  lost?: readonly string[] | undefined;
+  keeps?: readonly string[] | undefined;
+  /** L56: actions that rebuild the prompt cache carry its facts. */
+  cache?: CacheImpactState | undefined;
+  confirmLabel: string;
+  /** The chord that opened the confirm; pressing it again confirms. */
+  repeat?: { keys: string; match: (e: KeyboardEvent) => boolean } | undefined;
+  /** Optional safer alternative (e.g. fork instead of reload), `⇧↵`. */
+  alternative?: { label: string; run: () => void } | undefined;
+  onConfirm: () => void;
+  onCancel: () => void;
+}
+
+const isMod = (e: KeyboardEvent) => e.metaKey || e.ctrlKey;
+
+/** Repeat-chord matchers for the Prompt's interrupting actions. */
+export const REPEAT_CHORD = {
+  stop: { keys: "⌘.", match: (e: KeyboardEvent) => isMod(e) && !e.shiftKey && e.key === "." },
+  compact: {
+    keys: "⌘⇧.",
+    match: (e: KeyboardEvent) => isMod(e) && e.shiftKey && (e.key === "." || e.key === ">"),
+  },
+  clear: { keys: "⌘⇧L", match: (e: KeyboardEvent) => isMod(e) && e.shiftKey && e.key.toLowerCase() === "l" },
+  remove: { keys: "X", match: (e: KeyboardEvent) => !isMod(e) && e.key.toLowerCase() === "x" },
+  discard: { keys: "ZQ", match: (e: KeyboardEvent) => !isMod(e) && e.key === "Q" },
+  reload: { keys: "␣TL", match: () => false },
+} as const;
+
+/**
+ * Confirm keys, captured on `window` so the confirm owns them before the
+ * Prompt or the cockpit: `⌘↵` confirms, the repeat chord confirms, `⇧↵` runs
+ * the alternative, `Esc` cancels.
+ */
+export function useConfirmKeys(handlers: {
+  onConfirm: () => void;
+  onCancel: () => void;
+  repeat?: { match: (e: KeyboardEvent) => boolean } | undefined;
+  alternative?: (() => void) | undefined;
+}): void {
+  const latest = useRef(handlers);
+  latest.current = handlers;
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.isComposing) return;
+      const cur = latest.current;
+      let run: (() => void) | undefined;
+      if (e.key === "Escape") run = cur.onCancel;
+      else if (e.key === "Enter" && isMod(e)) run = cur.onConfirm;
+      else if (e.key === "Enter" && e.shiftKey && cur.alternative) run = cur.alternative;
+      else if (cur.repeat?.match(e)) run = cur.onConfirm;
+      if (!run) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      run();
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+}
+
+/**
+ * L8: confirms are centred on the window, not the pane that opened them. The
+ * shell is exactly the window, so a fixed layer hosts the shared `ModalLayer`.
+ */
+export function PromptConfirmLayer({
+  onDismiss,
+  children,
+}: {
+  onDismiss: () => void;
+  children: React.ReactNode;
+}): React.JSX.Element {
+  return (
+    <Box data-ui-confirm-layer="" sx={{ position: "fixed", inset: 0, zIndex: 50 }}>
+      <ModalLayer zIndex={50} onDismiss={onDismiss}>
+        {children}
+      </ModalLayer>
+    </Box>
+  );
+}
+
+export function PromptInterruptConfirm({
+  title,
+  subtitle,
+  icon,
+  tone,
+  summary,
+  stops = [],
+  lost = [],
+  keeps = [],
+  cache,
+  confirmLabel,
+  repeat,
+  alternative,
+  onConfirm,
+  onCancel,
+}: PromptInterruptConfirmProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  useConfirmKeys({ onConfirm, onCancel, repeat, alternative: alternative?.run });
+  const sections: { id: string; label: string; items: readonly string[]; glyph: React.ReactNode; tone: "error" | "secondary" }[] = [
+    { id: "stops", label: "Stops", items: stops, glyph: <StopCircleOutlined />, tone: "error" },
+    { id: "lost", label: "Lost", items: lost, glyph: <RemoveCircleOutlineRounded />, tone: "error" },
+    { id: "keeps", label: "Keeps running / kept", items: keeps, glyph: <CheckRounded />, tone: "secondary" },
+  ];
+  return (
+    <PromptConfirmLayer onDismiss={onCancel}>
+    <Overlay
+      intent="confirm"
+      surface="desktop"
+      size="compact"
+      title={title}
+      subtitle={subtitle}
+      onClose={onCancel}
+      shortcuts={[
+        { keys: "⌘↵", label: confirmLabel },
+        ...(repeat && repeat.keys !== "␣TL" ? [{ keys: repeat.keys, label: "Again to confirm" }] : []),
+        ...(alternative ? [{ keys: "⇧↵", label: alternative.label }] : []),
+        { keys: "Esc", label: "Cancel" },
+      ]}
+      footer={
+        <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
+          <Action variant="secondary" shortcut="Esc" onClick={onCancel}>
+            Cancel
+          </Action>
+          {alternative ? (
+            <Action variant="secondary" shortcut="⇧↵" onClick={alternative.run}>
+              {alternative.label}
+            </Action>
+          ) : null}
+          <Action variant={tone === "danger" ? "danger" : "primary"} shortcut="⌘↵" onClick={onConfirm}>
+            {confirmLabel}
+          </Action>
+        </Box>
+      }
+    >
+      <Box data-ui-interrupt-confirm="" sx={{ display: "flex", flexDirection: "column", gap: uiSize(10), minWidth: 0 }}>
+        {summary ? (
+          <Box sx={{ display: "flex", alignItems: "flex-start", gap: uiSize(8) }}>
+            <Box
+              sx={{
+                display: "inline-flex",
+                alignItems: "center",
+                height: `calc(${UI_TYPE.base} * 1.48)`,
+                color: tone === "danger" ? tokens.tones.error.fg : tokens.tones.warning.fg,
+                "& svg": { fontSize: uiSize(15) },
+              }}
+            >
+              {icon}
+            </Box>
+            <Text role="body" tone="secondary">
+              {summary}
+            </Text>
+          </Box>
+        ) : null}
+        {cache ? (
+          <Box
+            data-ui-cache-facts=""
+            sx={{
+              display: "flex",
+              alignItems: "center",
+              gap: uiSize(6),
+              px: uiSize(8),
+              py: uiSize(5),
+              borderRadius: `${String(UI_RADIUS.inset)}px`,
+              bgcolor: cache.state === "cold" ? tokens.surface.subtle : tokens.tones.warning.bg,
+              border: `1px solid ${cache.state === "cold" ? tokens.border.subtle : tokens.tones.warning.border}`,
+            }}
+          >
+            <CacheImpactMark label="Rebuilds the prompt cache" />
+            <Text role="micro" tone="secondary" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>
+              {cache.state === "cold" ? cacheFactsLine(cache) : `Next turn re-sends without cache · ${cacheFactsLine(cache)}`}
+            </Text>
+          </Box>
+        ) : null}
+        {sections
+          .filter((sec) => sec.items.length > 0)
+          .map((sec) => (
+            <Box key={sec.id} data-ui-confirm-section={sec.id} sx={{ display: "flex", flexDirection: "column", gap: uiSize(4) }}>
+              <Text role="overline" tone="muted">
+                {sec.label}
+              </Text>
+              {sec.items.map((item) => (
+                <Box key={item} sx={{ display: "flex", alignItems: "flex-start", gap: uiSize(6) }}>
+                  <Box
+                    sx={{
+                      display: "inline-flex",
+                      alignItems: "center",
+                      height: `calc(${UI_TYPE.md} * 1.38)`,
+                      color: sec.id === "keeps" ? tokens.tones.success.fg : tokens.tones.error.fg,
+                      "& svg": { fontSize: uiSize(12.5) },
+                    }}
+                  >
+                    {sec.glyph}
+                  </Box>
+                  <Text role="caption" tone={sec.id === "keeps" ? "secondary" : "primary"}>
+                    {item}
+                  </Text>
+                </Box>
+              ))}
+            </Box>
+          ))}
+      </Box>
+    </Overlay>
+    </PromptConfirmLayer>
+  );
+}
+
+/**
+ * Compact / Clear in the shared interrupt confirm, with their consequences and
+ * prompt-cache facts (L56). Wording follows `agentCommands.ts` (Compact is an
+ * agent turn; Clear is a Cowboy reset that cannot be undone).
  */
 export function SessionActionConfirm({
   action,
@@ -318,132 +540,43 @@ export function SessionActionConfirm({
   onConfirm,
   onCancel,
 }: SessionActionConfirmProps): React.JSX.Element {
-  const tokens = useUiTokens();
-  const ref = useRef<HTMLDivElement | null>(null);
-  useEffect(() => ref.current?.focus(), []);
   const k = (n: number) => `${String(Math.round(n / 1000))}k`;
-  const clear = action === "clear";
-  const consequences: { tone: "info" | "error"; text: string }[] = clear
-    ? [
-        { tone: "info", text: `Drops ${k(contextTokens)} tokens of conversation; ${targetLabel} answers from a fresh context` },
-        { tone: "info", text: `Kept: run configuration, worktree, Queue (${String(queued)}) and Drafts (${String(drafts)})` },
-        ...(isRunning ? [{ tone: "info" as const, text: "Stops the running turn first" }] : []),
-        { tone: "error", text: "This can't be undone" },
-      ]
-    : [
-        {
-          tone: "info",
-          text: `Sends ${command ?? "/compact"} — ${String(contextPct)}% (${k(contextTokens)} / ${k(contextSize)}) condenses to a summary, est. ~${String(Math.max(8, Math.round(contextPct * 0.36)))}%`,
-        },
-        {
-          tone: "info",
-          text: isRunning
-            ? "Runs as the next turn, after the running turn (ahead of the Queue)"
-            : "Runs now as a turn; the transcript keeps the full history above the summary",
-        },
-      ];
-  return (
-    <PromptPopover
-      anchor={{ left: 8, bottom: 6 }}
-      width={360}
-      popoverRef={ref}
-      tone={clear ? "error" : "warning"}
-      label={clear ? "Clear conversation" : "Compact conversation"}
-      onKeyDown={(e) => {
-        if (e.nativeEvent.isComposing) return;
-        if (e.key === "Escape") onCancel();
-        else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) onConfirm();
-        else return;
-        e.preventDefault();
-        e.stopPropagation();
-      }}
-    >
-      <PopoverHeader
-        title={
-          <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6) }}>
-            {clear ? (
-              <CleaningServicesOutlined sx={{ fontSize: uiSize(13.5), color: tokens.tones.error.fg }} />
-            ) : (
-              <CompressRounded sx={{ fontSize: uiSize(13.5), color: tokens.tones.warning.fg }} />
-            )}
-            {clear ? `Clear ${targetLabel}?` : `Compact ${targetLabel}?`}
-          </Box>
-        }
-        onClose={onCancel}
-        subject={clear ? "Clear confirmation" : "Compact confirmation"}
+  if (action === "clear") {
+    return (
+      <PromptInterruptConfirm
+        title={`Clear ${targetLabel}?`}
+        subtitle="Cowboy reset · cannot be undone"
+        icon={<CleaningServicesOutlined />}
+        tone="danger"
+        summary="Clear this conversation and use a fresh context for your next message. Your settings and workspace are kept."
+        stops={isRunning ? ["The running turn (stopped first)"] : []}
+        lost={[`${k(contextTokens)} tokens of conversation context — ${targetLabel} answers from a fresh context`, "The warm prompt cache"]}
+        keeps={["Run configuration and worktree", `Queue (${String(queued)}) and Drafts (${String(drafts)})`, "Background agents and forks"]}
+        cache={cache}
+        confirmLabel="Clear"
+        repeat={REPEAT_CHORD.clear}
+        onConfirm={onConfirm}
+        onCancel={onCancel}
       />
-      <Box sx={{ px: uiSize(10), py: uiSize(8), display: "flex", flexDirection: "column", gap: uiSize(6) }}>
-        <Text role="caption" tone="secondary" as="div">
-          {clear
-            ? "Clear this conversation and use a fresh context for your next message. Your settings and workspace are kept."
-            : "Summarise the conversation so far into a shorter context. The agent keeps working, with the condensed history in place of the full transcript."}
-        </Text>
-        <Box
-          data-ui-cache-facts=""
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            gap: uiSize(6),
-            px: uiSize(8),
-            py: uiSize(5),
-            borderRadius: `${String(UI_RADIUS.inset)}px`,
-            bgcolor: cache.state === "cold" ? tokens.surface.subtle : tokens.tones.warning.bg,
-            border: `1px solid ${cache.state === "cold" ? tokens.border.subtle : tokens.tones.warning.border}`,
-          }}
-        >
-          <CacheImpactMark label="Rebuilds the prompt cache" />
-          <Text role="micro" tone="secondary" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>
-            {cache.state === "cold" ? cacheFactsLine(cache) : `Next turn re-sends without cache · ${cacheFactsLine(cache)}`}
-          </Text>
-        </Box>
-        <Box
-          sx={{
-            display: "flex",
-            flexDirection: "column",
-            gap: uiSize(4),
-            p: uiSize(8),
-            borderRadius: `${String(UI_RADIUS.inset)}px`,
-            bgcolor: tokens.surface.subtle,
-            border: `1px solid ${tokens.border.subtle}`,
-          }}
-        >
-          {consequences.map((c) => (
-            <Box key={c.text} sx={{ display: "flex", alignItems: "flex-start", gap: uiSize(6) }}>
-              <Box sx={{ display: "inline-flex", alignItems: "center", height: `calc(${UI_TYPE.sm} * 1.5)` }}>
-                {c.tone === "error" ? (
-                  <ErrorOutlineRounded sx={{ fontSize: uiSize(11.5), color: tokens.tones.error.fg }} />
-                ) : (
-                  <InfoOutlined sx={{ fontSize: uiSize(11.5), color: tokens.text.muted }} />
-                )}
-              </Box>
-              <Text role="micro" tone={c.tone === "error" ? "error" : "secondary"} weight={c.tone === "error" ? 650 : undefined}>
-                {c.text}
-              </Text>
-            </Box>
-          ))}
-        </Box>
-        <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
-          <ButtonBase
-            onClick={onConfirm}
-            data-ui-confirm={action}
-            sx={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: uiSize(4),
-              height: uiSize(24),
-              px: uiSize(7),
-              borderRadius: `${String(UI_RADIUS.control)}px`,
-              bgcolor: clear ? tokens.tones.error.solid : tokens.accent.main,
-              color: clear ? tokens.tones.error.solidText : tokens.accent.contrastText,
-              fontSize: UI_TYPE.sm,
-              fontWeight: 650,
-            }}
-          >
-            {clear ? "Clear" : "Compact"}
-            <Keycap keys="⌘↵" size="xs" surface="onSolid" />
-          </ButtonBase>
-        </Box>
-      </Box>
-    </PromptPopover>
+    );
+  }
+  return (
+    <PromptInterruptConfirm
+      title={`Compact ${targetLabel}?`}
+      subtitle={`Sends ${command ?? "/compact"} as an agent turn`}
+      icon={<CompressRounded />}
+      tone="warning"
+      summary={`Summarise the conversation so far: ${String(contextPct)}% (${k(contextTokens)} / ${k(contextSize)}) condenses to about ${String(Math.max(8, Math.round(contextPct * 0.36)))}%.`}
+      lost={["Verbatim history in the model's context (replaced by the summary)", "The warm prompt cache"]}
+      keeps={[
+        isRunning ? "The running turn — compact runs after it, ahead of the Queue" : "The transcript keeps the full history above the summary",
+        `Queue (${String(queued)}) and Drafts (${String(drafts)})`,
+      ]}
+      cache={cache}
+      confirmLabel="Compact"
+      repeat={REPEAT_CHORD.compact}
+      onConfirm={onConfirm}
+      onCancel={onCancel}
+    />
   );
 }

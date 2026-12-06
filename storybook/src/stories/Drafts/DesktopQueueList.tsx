@@ -278,7 +278,6 @@ export function DesktopQueueList({
   const tokens = useUiTokens();
   const [focused, setFocused] = useState(false);
   const [cursorId, setCursorId] = useState<string | null>(null);
-  const [confirmRemove, setConfirmRemove] = useState<string | null>(null);
   const pendingG = useRef(false);
   const cursor = items.find((i) => i.id === cursorId) ?? items[0];
   const cursorIdx = cursor ? items.indexOf(cursor) : -1;
@@ -297,7 +296,6 @@ export function DesktopQueueList({
     const k = e.key;
     const mod = e.metaKey || e.ctrlKey;
     if (k !== "g") pendingG.current = false;
-    if (confirmRemove && k !== "x" && k !== "X") setConfirmRemove(null);
     let handled = true;
     if (mod && k === "Enter" && cursor) onSendNow(cursor);
     else if (e.altKey && k === "Enter" && cursor) onDeliveryMenu(cursor);
@@ -319,15 +317,11 @@ export function DesktopQueueList({
       if (rowState(cursor.id).status === "failed") onRetry(cursor);
       else onReturnToDrafts(cursor);
     } else if ((k === "x" || k === "X") && cursor) {
-      if (confirmRemove === cursor.id) {
-        setConfirmRemove(null);
-        onRemove(cursor);
-      } else setConfirmRemove(cursor.id);
+      // L65: the owner opens the confirm modal; `X` again confirms there.
+      onRemove(cursor);
     } else if (k === "a" || k === "A") onToggleAutoDrain();
-    else if (k === "Escape" || k === "h" || k === "H") {
-      if (confirmRemove) setConfirmRemove(null);
-      else onBack();
-    } else handled = false;
+    else if (k === "Escape" || k === "h" || k === "H") onBack();
+    else handled = false;
     if (handled) {
       e.preventDefault();
       e.stopPropagation();
@@ -395,7 +389,6 @@ export function DesktopQueueList({
         const status: QueueRowStatus = editingId === q.id ? "editing" : state.status;
         const isCursor = cursor?.id === q.id;
         const showActions = isCursor && focused;
-        const removing = confirmRemove === q.id;
         const firstLive = items.findIndex((i) => rowState(i.id).status === "queued");
         const meta =
           status === "failed"
@@ -421,7 +414,7 @@ export function DesktopQueueList({
               listRef.current?.focus();
             }}
             onDoubleClick={() => onOpen(q, "insert")}
-            sx={rowSx(tokens, { cursor: isCursor, focused, editing: status === "editing", danger: removing })}
+            sx={rowSx(tokens, { cursor: isCursor, focused, editing: status === "editing", danger: false })}
           >
             <FirstLineGlyph>
               <QueueStatusGlyph status={status} />
@@ -432,14 +425,14 @@ export function DesktopQueueList({
               </Text>
               <Text
                 role="micro"
-                tone={status === "failed" || removing ? "error" : "muted"}
+                tone={status === "failed" ? "error" : "muted"}
                 as="div"
                 truncate={!showActions}
               >
-                {removing ? "Remove this queued prompt? X again to remove · Esc keeps it" : meta}
+                {meta}
               </Text>
               <RowFacts state={state} />
-              {showActions && !removing ? (
+              {showActions ? (
                 <Box
                   data-ui-row-actions=""
                   sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(2), mt: uiSize(4), ml: uiSize(-4) }}
@@ -471,7 +464,7 @@ export function DesktopQueueList({
                     label="Remove"
                     keys="X"
                     tone="danger"
-                    onClick={() => setConfirmRemove(q.id)}
+                    onClick={() => onRemove(q)}
                   />
                 </Box>
               ) : null}
