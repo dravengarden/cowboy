@@ -18,6 +18,7 @@ import { parseVimConfig } from "./vimConfig";
 import { getInsertEscapeConfig, ImeInsertEscapeTracker } from "./imeInsertEscape";
 import { isImeKeyEvent } from "../../imeKey";
 import { clearNativeCompositionHold } from "../commands/keyIntent";
+import { isBrowserChord } from "../commands/desktopKeyOwnership";
 import { DESKTOP_EDITOR_INSERT_EVENT } from "../editorInsert";
 
 /** `␣I` (editorInsert.ts): the first Vim editor of the region the leader
@@ -489,6 +490,8 @@ export function createImeAutoInsertVim(): {
       ) return;
       const region = this.view.dom.closest<HTMLElement>("[data-desktop-region]");
       if (region && region.dataset.desktopFocused !== "true") return;
+      // The global hub yields browser chords; the Normal sink must yield too.
+      if (isBrowserChord(event, { normal: true })) return;
       const key = vimCommandKey(event);
       if (!key) return;
       event.preventDefault();

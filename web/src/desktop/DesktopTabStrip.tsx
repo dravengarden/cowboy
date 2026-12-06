@@ -1,5 +1,5 @@
 import { tokenVar } from "../ui/themes/variables";
-import { uiSize, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
+import { UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
 import {
   type TabMenuAnchor as TabMenu,
   TabStripActionsButton,
@@ -331,7 +331,9 @@ function DesktopTab({
           display: "flex",
           alignItems: "center",
           gap: "0.375rem",
-          height: uiSize(28),
+          // Row 1 is shared with the Navigator header. Fit the tab within
+          // that row at every reading scale instead of clipping its top.
+          height: `calc(${DESKTOP_TOP_STRIP_HEIGHT} - 2px)`,
           flex: item.pinned ? "0 0 auto" : "1 1 11rem",
           minWidth: item.pinned ? 0 : "6.5rem",
           maxWidth: item.pinned ? "9.5rem" : "14rem",

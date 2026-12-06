@@ -5,7 +5,11 @@ import type { DesktopReviewContext } from "../useDesktopReviewContext";
 import { REVIEW_CONTEXT_GROUPS } from "../reviewContextOptions";
 import { useReviewContextOptions } from "./useReviewContextOptions";
 
-export function ReviewContextMenu({ context, openRequest, onChoose }: {
+export function ReviewContextMenu({
+  context,
+  openRequest,
+  onChoose,
+}: {
   context: DesktopReviewContext;
   openRequest: number;
   onChoose: (value: string) => void;
@@ -20,14 +24,19 @@ export function ReviewContextMenu({ context, openRequest, onChoose }: {
   const { session, options } = useReviewContextOptions(context);
   return (
     <Box data-review-context sx={{ px: 1, py: 0.5, minWidth: 0 }}>
-      <ChoiceMenu label="Review context" chord="␣VX" open={open} onOpenChange={setOpen}
+      <ChoiceMenu
+        label="Review context"
+        chord="␣VX"
+        open={open}
+        onOpenChange={setOpen}
         value={context.choice ?? "default"}
-        options={options.map(option => ({
+        options={options.map((option) => ({
           id: option.value ?? "default",
           title: option.title,
+          short: option.title,
           detail: [REVIEW_CONTEXT_GROUPS[option.group], option.detail].filter(Boolean).join(" · "),
         }))}
-        onChange={value => {
+        onChange={(value) => {
           setOpen(false);
           if (session) onChoose(value === "default" ? `session::${session.id}` : value);
         }}

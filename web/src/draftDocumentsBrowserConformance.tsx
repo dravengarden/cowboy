@@ -893,7 +893,10 @@ export async function runDraftDocumentsBrowserConformance(
       "Independent machine-free Draft mounts the actual shared editor under StrictMode and persists Unicode through IndexedDB",
     );
 
-    button("Editor extensions").click();
+    // L44: extensions are reached through the Draft header document menu.
+    button("Document menu").click();
+    await until(() => [...document.querySelectorAll('[role="menuitem"]')].some((item) => item.textContent?.includes("Editor extensions")), "Document menu offers editor extensions");
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Editor extensions"))!.click();
     await until(
       () =>
         [...document.querySelectorAll("[role=button]")].some((e) =>
@@ -1079,11 +1082,12 @@ export async function runDraftDocumentsBrowserConformance(
           );
         }
         const formatBar = container.querySelector<HTMLElement>(
-          "[data-draft-format-toolbar]",
+          "[data-desktop-draft-header-toolbar]",
         )!;
         check(
-          formatBar.scrollWidth <= formatBar.clientWidth + 1,
-          "Grouped formatting controls wrap within the available width",
+          formatBar && !container.querySelector("[data-draft-format-toolbar]") &&
+            formatBar.scrollWidth <= formatBar.clientWidth + 1,
+          "V4 Draft header controls wrap without the retired bottom format bar",
         );
         const editor = container.querySelector<HTMLElement>(".cm-editor")!;
         check(
@@ -1358,13 +1362,16 @@ export async function runDraftDocumentsBrowserConformance(
       document.documentElement.style.fontSize = `${size}px`;
       document.documentElement.style.setProperty("--cowboy-font-scale", String(size / 16));
       await tick();
-      // Create and fold are the Sessions title bar's own actions; the bar
-      // never widens the sidebar, whatever the root font.
-      const createSelector = "[data-desktop-sessions-header-actions] [data-desktop-new-session]";
-      await until(() => !!container.querySelector(createSelector), "Create sits in the Sessions title bar");
-      const create = container.querySelector<HTMLElement>(createSelector)!;
-      const header = create.closest<HTMLElement>("[data-desktop-pane-header]")!;
-      check(header.scrollWidth <= header.clientWidth + 1, `Sessions title bar fits at ${size}px`);
+      // V4's Navigator title ChoiceMenu is replaced by the compact rail
+      // under L82 when there is not room for a full sidebar.
+      const create = container.querySelector<HTMLElement>('[data-ui-choice-menu="Create"]');
+      const navigator = container.querySelector<HTMLElement>("[data-cockpit-navigator]");
+      if (navigator?.hidden) {
+        check(container.querySelector('button[aria-label^="Expand Sessions"]'), "Collapsed Navigator can reopen");
+      } else {
+        check(create && navigator, "Create sits in the Navigator title bar");
+        check(create.getBoundingClientRect().right <= navigator.getBoundingClientRect().right + 1, `Navigator Create fits at ${size}px`);
+      }
     }
     document.documentElement.style.fontSize = originalFont;
     if (originalScale) document.documentElement.style.setProperty("--cowboy-font-scale", originalScale);
@@ -1458,8 +1465,10 @@ export async function runDraftDocumentsBrowserConformance(
       () => copied.length === 0,
       "Undo removes the exact copied Session draft",
     );
-    // Desktop shows document actions once, in the bottom bar.
-    button("Copy to Session").click();
+    // L44: document actions live in the header menu, not a bottom bar.
+    button("Document menu").click();
+    await until(() => [...document.querySelectorAll('[role="menuitem"]')].some((item) => item.textContent?.includes("Copy to Session")), "Document menu offers Copy to Session");
+    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Copy to Session"))!.click();
     await until(
       () =>
         !!document.querySelector(
@@ -1483,6 +1492,7 @@ export async function runDraftDocumentsBrowserConformance(
       item,
     ) => item.textContent === "Undo")!.click();
     await until(() => copied.length === 0, "Tree copy has exact snackbar Undo");
+    await until(() => ![...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="menu"]')].some(layer => layer.getClientRects().length && !layer.closest("[aria-hidden=true],.MuiModal-hidden")), "Destination and menu layers settle before returning to the tree");
     // Leader: ␣ opens which-key, ␣␣ labels sessions, a label opens one.
     {
       const press = (target: Element, key: string, code: string) =>
@@ -1500,10 +1510,11 @@ export async function runDraftDocumentsBrowserConformance(
         '[data-desktop-item="integrated-session"]',
       )!;
       row.focus();
+      await tick();
       press(row, " ", "Space");
       await until(
         () => !!document.querySelector('[data-desktop-leader-menu="root"]'),
-        "Space opens the which-key leader panel",
+        `Space opens the which-key leader panel (leader=${document.documentElement.dataset.desktopLeader}, active=${document.activeElement?.outerHTML.slice(0,300)}, layers=${[...document.querySelectorAll('[data-ui-exclusive-layer],[role="dialog"],[role="menu"],[data-desktop-shortcut-scope="exclusive"]')].map(e=>e.outerHTML.slice(0,180)).join('|')})`,
       );
       check(
         document.querySelector('[data-leader-entry=" "]') &&
@@ -1551,6 +1562,10 @@ export async function runDraftDocumentsBrowserConformance(
             ...shortcutAudit(document),
             ...(await fontScaleAudit(document, () => tick(150))).map((item) => "font size: " + item),
           ];
+        // The trusted runner resizes to a full three-pane viewport for its
+        // spatial motion checks. The isolated Firefox fixture stays fixed.
+        container.style.width = "100vw";
+        container.style.height = "100dvh";
         await new Promise<void>(() => {});
       }
       const unreachable = shortcutAudit(document);
@@ -1564,8 +1579,7 @@ export async function runDraftDocumentsBrowserConformance(
         `Every visible Desktop control follows the global font size: ${unscaled.join("; ")}`,
       );
       check(
-        document.querySelector("[data-desktop-topbar-action='usage']")
-          ?.textContent?.includes("␣TU"),
+        document.querySelector("[data-desktop-topbar-action='usage'] kbd[aria-label='Space TU']"),
         "Top bar actions show one ␣T slot keycap",
       );
       row.focus();
@@ -1595,6 +1609,14 @@ export async function runDraftDocumentsBrowserConformance(
       // Sessions, Prompt, Conversation, and Top Bar share ONE paint-only ::after
       // perimeter frame with strict single-focus ownership and 0px layout drift.
       {
+        const navigator = container.querySelector<HTMLElement>("[data-cockpit-navigator]")!;
+        if (navigator.hidden) {
+          const expand = [...container.querySelectorAll<HTMLButtonElement>('button[aria-label^="Expand Sessions"]')].find(button => button.getClientRects().length)!;
+          check(expand, "Narrow v4 window offers explicit Navigator expansion");
+          expand.click();
+          await until(() => !navigator.hidden, "Navigator reopens for focus geometry");
+          await tick(150);
+        }
         const regions = ["sessions.list", "prompt.composer", "conversation.transcript", "topbar.controls"] as const;
         const measureAll = () => regions.map((r) => {
           const el = container.querySelector<HTMLElement>(`[data-desktop-region="${r}"]`)!;
@@ -1723,16 +1745,16 @@ export async function runDraftDocumentsBrowserConformance(
         await assertFocusInvariant("sessions.list");
         {
           const sessionRow = container.querySelector<HTMLElement>(
-            '[data-desktop-region="sessions.list"] [data-desktop-item]',
+            '[data-desktop-region="sessions.list"] [data-desktop-item="integrated-session"]',
           )!;
           const beforeRect = sessionRow.getBoundingClientRect();
           sessionRow.focus();
           await until(
             () => {
               const s = getComputedStyle(sessionRow).boxShadow;
-              return s.includes("0px 0px 0px 1px inset") && !s.includes("2px 0px 0px");
+              return s.includes("0px 0px 0px 1px") && s.includes("inset") && !s.includes("2px 0px 0px");
             },
-            "focused sessions.list row paints a symmetrical 1px inset perimeter border",
+            `focused sessions.list row paints a symmetrical 1px inset perimeter border (shadow=${getComputedStyle(sessionRow).boxShadow}, active=${document.activeElement === sessionRow})`,
           );
           const afterRect = sessionRow.getBoundingClientRect();
           check(
@@ -1777,27 +1799,20 @@ export async function runDraftDocumentsBrowserConformance(
             ?.dataset.desktopFoldAction;
         const before = foldAction();
         check(before, "Sessions offers a fold action");
-        const foldSelector = "[data-desktop-sessions-header-actions] [data-desktop-sessions-fold]";
-        await until(() => !!container.querySelector(foldSelector), "Fold sits in the Sessions title bar beside Create");
-        const fold = container.querySelector<HTMLElement>(foldSelector)!;
-        let slotOwner: HTMLElement | null = fold;
-        while (slotOwner && !slotOwner.textContent?.includes("␣SZ")) {
-          slotOwner = slotOwner.parentElement;
-          if (slotOwner?.hasAttribute("data-desktop-sessions-header-actions")) break;
-        }
+        const foldSelector = "[data-cockpit-navigator] kbd[aria-label='Space SZ']";
+        await until(() => !!container.querySelector(foldSelector), "Tree fold is in the v4 Navigator");
         check(
-          slotOwner?.textContent?.includes("␣SZ") &&
-            !slotOwner.hasAttribute("data-desktop-sessions-header-actions"),
+          container.querySelector(foldSelector)?.closest("button"),
           "The fold button shows its ␣SZ slot",
         );
         // The window's entries moved from the top bar to the Sessions
         // activity bar (Extensions beside the Sessions view, Settings at the
         // right end), each with its leader slot.
-        const sessionsBar = fold.closest<HTMLElement>("[data-desktop-pane-header]")!;
+        const sessionsBar = container.querySelector<HTMLElement>("[data-cockpit-navigator] > [data-desktop-pane-header]")!;
         check(
-          sessionsBar.querySelector("[data-desktop-sessions-activities] [data-desktop-global-action='extensions']") &&
-            sessionsBar.querySelector("[data-desktop-sessions-activity-bar] [data-desktop-global-action='settings']"),
-          "Extensions is an activity beside Sessions; Settings ends the activity bar",
+          sessionsBar.querySelector("[data-desktop-global-action='extensions']") &&
+            sessionsBar.querySelector("[data-desktop-global-action='settings']"),
+          "Extensions and Settings stay in the Navigator activity header",
         );
         for (const [action, slot] of [["extensions", "␣X"], ["settings", "␣,"]] as const) {
           const button = sessionsBar.querySelector<HTMLElement>(
@@ -1806,7 +1821,7 @@ export async function runDraftDocumentsBrowserConformance(
           check(button, `${action} sits in the Sessions bar`);
           check(
             button.getAttribute("aria-keyshortcuts")?.length &&
-              button.closest("span")?.parentElement?.textContent?.includes(slot),
+              button.querySelector(`kbd[aria-label="Space ${slot.slice(1)}"]`),
             `${action} shows its ${slot} slot`,
           );
         }
@@ -1837,8 +1852,7 @@ export async function runDraftDocumentsBrowserConformance(
           container.querySelector<HTMLInputElement>("input[aria-label='Draft title']");
         await until(() => !!titleField(), "Draft title field");
         check(
-          container.querySelector("[data-draft-title-shortcut]")?.textContent
-            ?.includes("␣R"),
+          container.querySelector("[data-draft-title-shortcut] kbd[aria-label='Space R']"),
           "The title shows its ␣R slot",
         );
         const leader = isMac ? { metaKey: true } : { altKey: true };
@@ -2018,9 +2032,11 @@ export async function runDraftDocumentsBrowserConformance(
         );
       prefix(row);
       press(row, "n", "KeyN");
+      await until(() => !!document.querySelector('[data-ui-choice-menu-popup="Create"]'), "␣N opens the v4 Create menu");
+      press(document.activeElement!, "s", "KeyS");
       await until(
         () => !!document.querySelector('[role="tab"][aria-label="Draft"]'),
-        "␣N opens Create",
+        "Create Session opens its form",
       );
       await tick(250);
       const title = document.activeElement!;

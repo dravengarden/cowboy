@@ -1,16 +1,126 @@
-/** Desktop v4 scale/layout evidence. Run through just v4-scale-audit. */
+/** Desktop v4 production scale/layout evidence. Run through just v4-scale-audit.
+ * Only CowboyLiveApp stories are measured, in a disposable browser context. */
 import { mkdir, writeFile, readFile } from "node:fs/promises";
+import { CdpSession, MOD } from "./cdp-v4-keyboard-client.ts";
 import { FONT_SCALE_DEFAULT, FONT_SCALE_PRESETS } from "../web/src/readingSettings.ts";
 
-type Item = { path: string; component: string; sizes: Record<string, number>; issues: string[] };
+type Item = {
+  path: string;
+  component: string;
+  sizes: Record<string, number>;
+  issues: string[];
+  example?: string;
+};
 type Control = { item: Item; element: Element; rect: DOMRect };
-type Finding = { rule: string; component: string; path: string; problem: string; cases: string[] };
+type Finding = {
+  rule: string;
+  component: string;
+  path: string;
+  problem: string;
+  cases: string[];
+  example?: string;
+};
 const findings = new Map<string, Finding>();
-function flag(rule: string, component: string, path: string, problem: string, context: string) {
+function flag(
+  rule: string,
+  component: string,
+  path: string,
+  problem: string,
+  context: string,
+  example?: string,
+) {
   const key = JSON.stringify([rule, component, path, problem]);
-  const entry = findings.get(key) ?? { rule, component, path, problem, cases: [] };
+  if (rule === "R2" && !findings.has(key))
+    console.error(`R2 ${context} ${component}: ${problem}`, example ?? path);
+  const entry = findings.get(key) ?? {
+    rule,
+    component,
+    path,
+    problem,
+    cases: [],
+    ...(example ? { example } : {}),
+  };
   if (!entry.cases.includes(context)) entry.cases.push(context);
   findings.set(key, entry);
+}
+
+function clipBounds(e: Element, r: DOMRect, allowTextClamp: boolean) {
+  let clipped = false;
+  // Fixed-position portal ancestors escape layout clipping. Scrollable
+  // viewports deliberately crop their contents and allow reaching them by
+  // scrolling. Hidden/non-scrolling bounds must not crop live controls.
+  let boundary = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
+  let visual = { left: r.left, right: r.right, top: r.top, bottom: r.bottom };
+  for (let p = e.parentElement; p; p = p.parentElement) {
+    const style = getComputedStyle(p);
+    const b = p.getBoundingClientRect();
+    if (/auto|scroll/.test(style.overflowX)) {
+      visual.left = Math.max(visual.left, b.left);
+      visual.right = Math.min(visual.right, b.right);
+    } else if (/hidden|clip/.test(style.overflowX) && b.width) {
+      boundary = {
+        ...boundary,
+        left: Math.max(boundary.left, b.left),
+        right: Math.min(boundary.right, b.right),
+      };
+    }
+    if (
+      /auto|scroll/.test(style.overflowY) ||
+      (allowTextClamp && Number.parseInt(style.webkitLineClamp, 10) > 0)
+    ) {
+      visual.top = Math.max(visual.top, b.top);
+      visual.bottom = Math.min(visual.bottom, b.bottom);
+    } else if (/hidden|clip/.test(style.overflowY) && b.height) {
+      boundary = {
+        ...boundary,
+        top: Math.max(boundary.top, b.top),
+        bottom: Math.min(boundary.bottom, b.bottom),
+      };
+    }
+    if (visual.right <= visual.left || visual.bottom <= visual.top) clipped = true;
+    if (style.position === "fixed") break;
+  }
+  return { clipped, boundary, visual };
+}
+
+function paintedRect(element: Element): DOMRect {
+  const r = element.getBoundingClientRect();
+  // The MUI circular progress indicator rotates a square SVG viewBox.
+  // Rotation expands that square's DOM bounding box, not the painted
+  // circular track. Measure the circle's actual layout diameter.
+  if (
+    element.matches("svg.MuiCircularProgress-svg") &&
+    element.clientWidth > 0 &&
+    element.clientWidth === element.clientHeight
+  ) {
+    const size = element.clientWidth;
+    return new DOMRect(r.x + (r.width - size) / 2, r.y + (r.height - size) / 2, size, size);
+  }
+  return r;
+}
+
+// ChromeAction/Action use pseudo-elements to extend the hit target. Those
+// increase scrollWidth without painting any clipped label or icon. Verify
+// actual text/child geometry before calling it a visual overflow.
+function contentOverflows(e: Element, r: DOMRect): boolean {
+  if (e.scrollWidth <= e.clientWidth + 2 || !e.clientWidth) return false;
+  const left = r.left + e.clientLeft;
+  const right = left + e.clientWidth;
+  const outside = (b: DOMRect) => b.width > 0 && (b.left < left - 2 || b.right > right + 2);
+  for (const node of e.childNodes) {
+    if (node instanceof Element) {
+      if (
+        !/absolute|fixed/.test(getComputedStyle(node).position) &&
+        outside(node.getBoundingClientRect())
+      )
+        return true;
+    } else if (node.nodeType === Node.TEXT_NODE && node.textContent?.trim()) {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      if ([...range.getClientRects()].some(outside)) return true;
+    }
+  }
+  return false;
 }
 
 // Serialized into the isolated page (no closure dependencies).
@@ -27,32 +137,25 @@ function measure(): Item[] {
   const controls: Control[] = [];
   for (const e of document.querySelectorAll("body *")) {
     if (e.parentElement?.closest("svg") || e.closest("script,style")) continue;
-    const r = e.getBoundingClientRect();
+    const r = paintedRect(e);
     const c = getComputedStyle(e);
-    if (!r.width || !r.height || c.visibility !== "visible" || e.closest("[hidden]")) continue;
-    let clipped = false;
-    let boundary = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
-    for (let p = e.parentElement; p; p = p.parentElement) {
-      const s = getComputedStyle(p);
-      const b = p.getBoundingClientRect();
-      // Intentional scroll regions are measured only in their visible slice.
-      if (/auto|scroll/.test(s.overflowY) && (r.bottom <= b.top || r.top >= b.bottom))
-        clipped = true;
-      if (/auto|scroll/.test(s.overflowX) && (r.right <= b.left || r.left >= b.right))
-        clipped = true;
-      if (/auto|scroll/.test(s.overflowX))
-        boundary = {
-          ...boundary,
-          left: Math.max(boundary.left, b.left),
-          right: Math.min(boundary.right, b.right),
-        };
-      if (/auto|scroll/.test(s.overflowY))
-        boundary = {
-          ...boundary,
-          top: Math.max(boundary.top, b.top),
-          bottom: Math.min(boundary.bottom, b.bottom),
-        };
-    }
+    if (
+      !r.width ||
+      !r.height ||
+      c.visibility !== "visible" ||
+      e.closest(
+        "[hidden],[inert],[data-ui-fold-measurer],[data-ui-strip-measure],.cm-announced,.MuiTouchRipple-root,.MuiModal-hidden,.cm-measure",
+      )
+    )
+      continue;
+    if (!e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
+    // A covered layer has no interactive geometry to inspect; measure the
+    // background at rest and the dialog when it is the topmost surface.
+    if (e.closest('[aria-hidden="true"]:not(svg):not([role="img"])')) continue;
+    const interactive = e.matches(
+      "button,a,input,textarea,select,[role=button],[role=tab],[role=menuitem],[role=combobox]",
+    );
+    const { clipped, boundary, visual } = clipBounds(e, r, !interactive);
     if (clipped) continue;
     const ownText = [...e.childNodes]
       .filter((n) => n.nodeType === 3)
@@ -65,9 +168,6 @@ function measure(): Item[] {
         !ownText &&
         c.borderRadius !== "0px" &&
         c.backgroundColor !== "rgba(0, 0, 0, 0)");
-    const interactive = e.matches(
-      "button,a,input,textarea,select,[role=button],[role=tab],[role=menuitem],[role=combobox]",
-    );
     const sizes: Record<string, number> = {};
     if (ownText || e.matches("input,textarea") || glyph) sizes.fontSize = parseFloat(c.fontSize);
     if (glyph) {
@@ -113,7 +213,8 @@ function measure(): Item[] {
     };
     const overflow = e.scrollWidth > e.clientWidth + 2;
     if (
-      overflow &&
+      (interactive || ownText) &&
+      contentOverflows(e, r) &&
       !/auto|scroll/.test(c.overflowX) &&
       c.textOverflow !== "ellipsis" &&
       e.clientWidth
@@ -133,18 +234,28 @@ function measure(): Item[] {
         glyph ||
         ownText ||
         e.matches("[data-ui-overlay],[role=dialog],[role=menu]")) &&
-      (r.left < boundary.left - 2 ||
-        r.right > boundary.right + 2 ||
-        (boundary.top === 0 && r.top < -2) ||
-        (boundary.bottom === innerHeight && r.bottom > innerHeight + 2))
+      (visual.left < boundary.left - 2 ||
+        visual.right > boundary.right + 2 ||
+        visual.top < boundary.top - 2 ||
+        visual.bottom > boundary.bottom + 2)
     )
-      item.issues.push("outside viewport or scroll region");
+      item.issues.push("clipped by a non-scrolling boundary");
     if (
       e.matches("[data-ui-overlay],[role=dialog],[role=menu]") &&
       (r.width > innerWidth + 2 || r.height > innerHeight + 2)
     )
       item.issues.push("overlay exceeds viewport");
-    if (interactive) controls.push({ item, element: e, rect: r });
+    if (interactive && !e.matches("[disabled],[aria-disabled=true]"))
+      controls.push({ item, element: e, rect: r });
+    if (item.issues.length)
+      item.example = JSON.stringify({
+        element: e.outerHTML.slice(0, 300),
+        rect: r.toJSON(),
+        boundary,
+        visual,
+        width: [e.clientWidth, e.scrollWidth],
+        text: ownText.slice(0, 120),
+      });
     if (Object.keys(sizes).length || item.issues.length || interactive) items.push(item);
   }
   checkOverlaps(controls);
@@ -167,14 +278,16 @@ function checkOverlaps(controls: Control[]) {
       const stack = document.elementsFromPoint(x + 1, y + 1);
       if (stack.some((e) => a.element.contains(e)) && stack.some((e) => b.element.contains(e))) {
         const layer = (e: Element) =>
-          e.closest("[data-ui-modal-layer],[data-ui-overlay],[role=menu],[data-ui-btw-overlay]");
+          e.closest(
+            "[data-ui-exclusive-layer],[data-ui-modal-layer],[data-ui-overlay],[data-desktop-leader-menu],.MuiModal-root,[role=menu],[role=dialog],[role=alertdialog],[data-ui-btw-overlay]",
+          );
         if (layer(a.element) === layer(b.element)) a.item.issues.push("overlaps " + b.item.path);
       }
     }
   }
 }
 
-const [endpoint, origin, output] = process.argv.slice(2);
+const [endpoint, origin, output, ...diagnostic] = process.argv.slice(2);
 if (!endpoint?.startsWith("http://127.0.0.1:") || !origin || !output?.startsWith("/"))
   throw new Error("usage: <loopback CDP endpoint> <storybook origin> <absolute out-dir>");
 await mkdir(output, { recursive: true });
@@ -182,76 +295,111 @@ const index = await (await fetch(origin + "/index.json")).json();
 const stories = Object.values(
   index.entries as Record<string, { id: string; title: string; type: string }>,
 )
-  .filter((s) => s.type === "story" && s.title === "Drafts/Desktop Cockpit v4 (Extensible Engine)")
+  .filter((s) => s.type === "story" && s.title === "App/Cowboy Live App")
   .sort((a, b) => a.id.localeCompare(b.id));
 if (!stories.length) throw new Error("No v4 stories");
-const version = await (await fetch(endpoint + "/json/version")).json();
-const ws = new WebSocket(version.webSocketDebuggerUrl);
-await new Promise<void>((resolve, reject) => {
-  ws.onopen = () => resolve();
-  ws.onerror = reject;
-});
-let next = 0;
-const pending = new Map<number, PromiseWithResolvers<any>>();
-let sessionId: string;
-let idle = false;
-ws.onmessage = (event) => {
-  const m = JSON.parse(event.data as string);
-  if (m.id) {
-    const p = pending.get(m.id);
-    pending.delete(m.id);
-    if (m.error) p?.reject(new Error(JSON.stringify(m.error)));
-    else p?.resolve(m.result);
-  } else if (
-    m.sessionId === sessionId &&
-    m.method === "Page.lifecycleEvent" &&
-    m.params.name === "networkIdle"
-  )
-    idle = true;
-};
-function send(method: string, params: object = {}, session?: string) {
-  const id = ++next,
-    p = Promise.withResolvers<any>();
-  pending.set(id, p);
-  ws.send(JSON.stringify({ id, method, params, sessionId: session }));
-  return p.promise;
-}
-const { browserContextId } = await send("Target.createBrowserContext", { disposeOnDetach: true });
-const page = (method: string, params: object = {}) => send(method, params, sessionId);
-async function evaluate<T>(expression: string): Promise<T> {
-  const r = await page("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-  if (r.exceptionDetails) throw new Error(r.exceptionDetails.text);
-  return r.result.value;
-}
-async function settle() {
-  await evaluate(
-    "document.fonts.ready.then(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>r(true)))))",
-  );
-}
-async function key(key: string, modifiers = 0) {
-  await page("Input.dispatchKeyEvent", { type: "keyDown", key, modifiers });
-  await page("Input.dispatchKeyEvent", { type: "keyUp", key, modifiers });
-  await settle();
-}
-async function click(selector: string): Promise<boolean> {
-  return evaluate(
-    `(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)return false;e.click();return true})()`,
-  );
-}
+const c = await CdpSession.connect(endpoint);
 const failures: string[] = [];
 const coverage: string[] = [];
 const bases = new Map<string, Map<string, Item>>();
+const WORKSPACE = "app-cowboy-live-app--desktop-live-workspace";
+const APPROVAL = "app-cowboy-live-app--desktop-pending-approval";
+const EMPTY = "app-cowboy-live-app--desktop-empty-workspace";
+const WORK = "[data-cowboy-live-app=desktop][data-cowboy-live-ready=true] [data-cockpit-shell]";
+const READY = `!!window.__cowboyMockServer && !!document.querySelector(${JSON.stringify(WORK)})`;
+const READER = "[data-ui-conversation-reader]";
+const PROMPT = '[data-desktop-region="prompt.composer"]';
+const ARTIFACT = "[data-artifact-browser]";
+const SETTINGS = "[data-desktop-settings-workbench]";
+const RUN_CONFIG = "[data-run-config-panel]";
+const OVERLAY = "[data-ui-overlay=confirm],[role=alertdialog]";
+const storyReady = (story: string) =>
+  story === EMPTY
+    ? READY
+    : `${READY} && !!document.querySelector(${JSON.stringify(READER)}) && !!document.querySelector("[data-cockpit-prompt-editor] .cm-content")`;
+const quoted = JSON.stringify;
+function selectorExpr(selector: string) {
+  return `document.querySelector(${quoted(selector)})`;
+}
+async function waitFor(expression: string) {
+  for (let t = 0; t < 4000; t += 100) {
+    if (await c.evaluate<boolean>(`!!(${expression})`).catch(() => false)) return;
+    await Bun.sleep(100);
+  }
+  throw new Error(`Missing state: ${expression}`);
+}
+async function clickExpr(expression: string) {
+  const hit = await c.evaluate<boolean>(
+    `(()=>{const e=${expression};if(!e)return false;e.scrollIntoView({block:"nearest",inline:"nearest"});e.focus?.();e.click();return true})()`,
+  );
+  if (!hit) throw new Error(`No trigger: ${expression}`);
+  await c.settle();
+}
+async function click(selector: string) {
+  await clickExpr(selectorExpr(selector));
+}
+async function focus(selector: string) {
+  await c.evaluate(`${selectorExpr(selector)}?.focus({preventScroll:true})`);
+  await c.settle();
+}
+async function leader(...keys: string[]) {
+  await focus(READER);
+  await c.keys([" ", ...keys]);
+}
+async function revealNavigator() {
+  const visible = selectorExpr("[data-cockpit-navigator]:not([hidden])");
+  if (!(await c.evaluate<boolean>(`!!${visible}`))) {
+    await leader("z", "s");
+    await waitFor(visible);
+    await c.settle(250);
+  }
+}
+async function openPromptMenu(key: string) {
+  await c.keys([" ", "p"]);
+  await c.key("Escape");
+  await c.keys([" ", key]);
+}
+async function load(story: string, width: number, height: number, scale: number) {
+  await c.open(
+    `${origin}/iframe.html?id=${story}&viewMode=story&sbr=1~desktop-1512~p~browser~d`,
+    {
+      width,
+      height,
+      mac: false,
+      localStorage: {},
+      initScript: `localStorage.clear();localStorage.setItem("cowboy:font-scale",${quoted(String(scale))});localStorage.setItem("cowboy:font-scale-migrated-v3","1");localStorage.setItem("cowboy:vim","1")`,
+    },
+    storyReady(story),
+  );
+  const size = await c.evaluate<number>(
+    "parseFloat(getComputedStyle(document.documentElement).fontSize)",
+  );
+  if (Math.abs(size - scale * 16) > 0.3)
+    throw new Error(`root font ${size}, expected ${scale * 16}`);
+  await c.settle(250);
+}
 async function capture(story: string, viewport: string, scale: number, stage: string) {
-  await settle();
+  await c.settle();
   const context = `${story}/${viewport}/${scale}/${stage}`;
-  const items = await evaluate<Item[]>(
-    "(() => {" + checkOverlaps.toString() + ";return (" + measure.toString() + ")()})()",
+  const items = await c.evaluate<Item[]>(
+    "(() => {" +
+      checkOverlaps.toString() +
+      ";" +
+      clipBounds.toString() +
+      ";" +
+      paintedRect.toString() +
+      ";" +
+      contentOverflows.toString() +
+      ";return (" +
+      measure.toString() +
+      ")()})()",
   );
   const baselineKey = `${story}/${viewport}/${stage}`;
   if (scale === FONT_SCALE_DEFAULT) bases.set(baselineKey, new Map(items.map((i) => [i.path, i])));
   const base = bases.get(baselineKey);
   for (const item of items) {
-    for (const problem of item.issues) flag("R2", item.component, item.path, problem, context);
+    for (const problem of item.issues)
+      flag("R2", item.component, item.path, problem, context, item.example);
     const before = base?.get(item.path);
     if (!before || before.component !== item.component) continue;
     for (const [prop, size] of Object.entries(item.sizes)) {
@@ -260,160 +408,191 @@ async function capture(story: string, viewport: string, scale: number, stage: st
         flag("R1", item.component, item.path, `${prop} does not scale`, context);
     }
   }
-  const { data } = await page("Page.captureScreenshot", { format: "png", optimizeForSpeed: true });
-  await writeFile(`${output}/${context.replaceAll("/", "--")}.png`, Buffer.from(data, "base64"));
+  await writeFile(`${output}/${context.replaceAll("/", "--")}.png`, await c.screenshot());
   coverage.push(context);
 }
-try {
-  const { targetId } = await send("Target.createTarget", { url: "about:blank", browserContextId });
-  ({ sessionId } = await send("Target.attachToTarget", { targetId, flatten: true }));
-  await page("Page.enable");
-  await page("Page.setLifecycleEventsEnabled", { enabled: true });
-  await page("Emulation.setFocusEmulationEnabled", { enabled: true });
-  for (const [width, height] of [
-    [1512, 945],
-    [1280, 800],
-  ] as const) {
-    await page("Emulation.setDeviceMetricsOverride", {
-      width,
-      height,
-      deviceScaleFactor: 2,
-      mobile: false,
-    });
-    for (const scale of [
-      FONT_SCALE_DEFAULT,
-      ...FONT_SCALE_PRESETS.filter((s) => s !== FONT_SCALE_DEFAULT),
-    ]) {
-      const viewport = `${width}x${height}`;
-      const { identifier } = await page("Page.addScriptToEvaluateOnNewDocument", {
-        source: `localStorage.setItem("cowboy:font-scale","${scale}");localStorage.setItem("cowboy:font-scale-migrated-v3","1");`,
-      });
-      for (const story of stories) {
-        const shot = (stage: string) => capture(story.id, viewport, scale, stage);
-        const load = async () => {
-          idle = false;
-          await page("Page.navigate", {
-            url: `${origin}/iframe.html?id=${story.id}&viewMode=story&sbr=1~desktop-1512~p~browser~d`,
-          });
-          for (let n = 0; n < 300 && !idle; n++) await Bun.sleep(100);
-          if (!idle) throw new Error("network idle timeout");
-          for (
-            let n = 0;
-            n < 100 && !(await evaluate("!!globalThis.__SBR_RUNTIME_REGISTRY__?.runtime"));
-            n++
-          )
-            await Bun.sleep(100);
-          await settle();
-          const root = await evaluate<number>(
-            "parseFloat(getComputedStyle(document.documentElement).fontSize)",
-          );
-          if (Math.abs(root - scale * 16) > 0.1)
-            throw new Error(`root font size ${root}, expected ${scale * 16}`);
-        };
-        await load();
-        await shot("initial");
-        // The registered review runtime is the Story Bar's actual stage binding.
-        const stageTo = async (stage: string) => {
-          await evaluate(
-            `globalThis.__SBR_RUNTIME_REGISTRY__.runtime.applySettings({stage:${JSON.stringify(stage)}})`,
-          );
-          await settle();
-        };
-        const checkShot = async (stage: string, selector: string) => {
-          if (await evaluate(`!!document.querySelector(${JSON.stringify(selector)})`))
-            await shot(stage);
-          else failures.push(`${story.id}/${viewport}/${scale}: ${stage} not opened`);
-        };
-        const choices = async (prefix: string) => {
-          const menus = await evaluate<string[]>(
-            "Array.from(document.querySelectorAll('[data-ui-choice-menu],[aria-haspopup=menu]'),e=>e.getAttribute('data-ui-choice-menu')||e.getAttribute('aria-label')).filter(Boolean)",
-          );
-          for (const label of [...new Set(menus)].sort()) {
-            const selector = `[data-ui-choice-menu=${JSON.stringify(label)}],[aria-label=${JSON.stringify(label)}]`;
-            if (await click(selector)) {
-              await settle();
-              await checkShot(
-                prefix + "-choice-" + label.replace(/[^a-z0-9]+/gi, "-"),
-                "[role=menu],[aria-expanded=true]",
-              );
-              await key("Escape");
-              if (
-                await evaluate(
-                  `document.querySelector(${JSON.stringify(selector)})?.getAttribute("aria-expanded")==="true"`,
-                )
-              )
-                await click(selector);
-            }
-          }
-        };
-        await stageTo("workspace");
-        for (const section of [
-          "appearance",
-          "editor",
-          "notifications",
-          "providers",
-          "machines",
-          "usage",
-          "account",
-        ]) {
-          if (await click(`[data-ui-settings-tab="${section}"]`)) {
-            await shot("settings-" + section);
-          } else failures.push(`${story.id}/${viewport}/${scale}: settings ${section}`);
-        }
-        for (const [stage, selector] of [
-          ["picker", "[data-ui-fuzzy-picker]"],
-          ["palette", "[data-ui-modal-layer]"],
-          ["runconfig", "[data-ui-run-config-modal]"],
-          ["confirm", "[data-ui-modal-layer]"],
-          ["usage", "[data-ui-settings-layout]"],
-        ]) {
-          await stageTo(stage!);
-          await checkShot(stage!, selector!);
-        }
-        await stageTo("none");
-        await choices("cockpit");
-        for (const [stage, keys, selector] of [
-          ["leader", [" "], "[data-ui-status-badge]"],
-          ["create", [" ", "n"], "[role=menu]"],
-          ["layout-menu", [" ", "w", "l"], "[role=menu]"],
-          ["target-menu", [" ", "w", "t"], "[role=menu]"],
-          ["btw", [" ", "?"], "[data-ui-btw-overlay]"],
-        ] as const) {
-          await key("Escape");
-          await evaluate("document.activeElement?.blur()");
-          for (const k of keys) await key(k);
-          await checkShot(stage, selector);
-          await key("Escape");
-        }
-        await stageTo("none");
-        if (await click("[data-desktop-widget-toggle=tool]")) {
-          await settle();
-          await checkShot("tool-inspector", "[data-ui-tool-inspector]");
-          await key("Escape");
-        } else failures.push(`${story.id}/${viewport}/${scale}: no tool inspector trigger`);
-        const docOpened = await evaluate<boolean>(
-          `(()=>{const e=[...document.querySelectorAll("button,[role=button]")].find(e=>e.textContent.includes("Open reply as Document"));if(!e)return false;e.click();return true})()`,
-        );
-        if (!docOpened || !(await evaluate("!!document.querySelector('[data-ui-doc-review]')"))) {
-          // The leader's WP opens the plan review in the work stage, even when
-          // the selected transcript fixture has no reply-doc action.
-          await key("Escape");
-          await evaluate("document.activeElement?.blur()");
-          for (const k of [" ", "w", "p"]) await key(k);
-        }
-        await checkShot("doc-review", "[data-ui-doc-review]");
-        console.log(story.id, viewport, scale);
+interface AuditContext {
+  shot(stage: string, selector?: string): Promise<void>;
+  reload(): Promise<void>;
+  attempt(stage: string, run: () => Promise<void>): Promise<void>;
+}
+async function workspaceStates(ctx: AuditContext) {
+  await ctx.shot("initial", READER);
+  await ctx.attempt("leader", async () => {
+    await leader();
+    await ctx.shot("leader", "[data-desktop-leader-menu]");
+    await c.key("Escape");
+  });
+  await ctx.attempt("layout", async () => {
+    await click('[data-ui-choice-menu="Layout"]');
+    await ctx.shot("layout", '[data-ui-choice-menu-popup="Layout"]');
+    await c.key("Escape");
+    await c.settle(250);
+  });
+  await ctx.attempt("create", async () => {
+    await revealNavigator();
+    await leader("n");
+    await ctx.shot("create", '[data-ui-choice-menu-popup="Create"]');
+    await c.key("Escape");
+    await c.settle(250);
+  });
+  await ctx.attempt("palette", async () => {
+    await leader("k");
+    await ctx.shot("palette", "[data-desktop-palette]");
+    await c.key("Escape");
+  });
+  await ctx.attempt("prompt-file", async () => {
+    await focus(READER);
+    await openPromptMenu("f");
+    await ctx.shot("prompt-file", "[role=menu]");
+    await c.key("Escape");
+  });
+  await ctx.attempt("prompt-queue", async () => {
+    await c.evaluate("__cowboyMockServer.setQueuedCount(3)");
+    await c.settle();
+    await click('[data-composer-action="companion-queue"]');
+    await ctx.shot("prompt-queue", '[data-desktop-region="prompt.queued"]:not([hidden])');
+    await click('[data-composer-action="companion-queue"]');
+  });
+  await ctx.attempt("plan", async () => {
+    await c.evaluate("__cowboyMockServer.setPlanSteps(3)");
+    await leader("w", "p");
+    await waitFor(
+      `${selectorExpr(`${ARTIFACT} [data-desktop-item="plan.md"]`)} && ${selectorExpr(ARTIFACT)}?.textContent.includes("Verify keyboard and layout")`,
+    );
+    await ctx.shot("plan", ARTIFACT);
+    await clickExpr(
+      '[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==="Live agent plan")',
+    );
+    await ctx.shot("doc-review", "[data-ui-doc-review]");
+    await c.keys([" ", "c"]);
+  });
+  await ctx.attempt("code", async () => {
+    await leader("v");
+    await ctx.shot("code", "[data-desktop-review-workbench]");
+    await c.keys([" ", "c"]);
+  });
+  await ctx.attempt("tool-inspector", async () => {
+    await click('[data-desktop-widget-toggle="tool"]');
+    await ctx.shot("tool-inspector", "[role=dialog]");
+    await c.key("Escape");
+  });
+}
+async function settingsStates(ctx: AuditContext) {
+  await ctx.attempt("settings", async () => {
+    await leader(",");
+    await waitFor(selectorExpr(SETTINGS));
+    for (let index = 0; index < 8; index++) {
+      await click(`${SETTINGS} nav button:nth-of-type(${index + 1})`);
+      await ctx.shot(`settings-${index + 1}`, SETTINGS);
+    }
+    await click(`${SETTINGS} nav button:first-of-type`);
+    await click('[data-settings-shortcut="b"] button[data-settings-choice]');
+    await waitFor(
+      '[...document.querySelectorAll("[role=dialog]")].some(e=>e.textContent.includes("Theme picker"))',
+    );
+    await ctx.shot("settings-theme", "[role=dialog]");
+  });
+  // A nested picker belongs to Settings. Start Run Config in a clean
+  // workspace instead of moving focus behind the still-open parent layer.
+  await ctx.reload();
+  await ctx.attempt("run-config", async () => {
+    await leader("t", "r");
+    await ctx.shot("run-config", RUN_CONFIG);
+    await c.key("Escape");
+  });
+  await ctx.attempt("confirm", async () => {
+    await c.evaluate("__cowboyMockServer.setRunState('running')");
+    await c.settle();
+    await c.key(".", MOD.ctrl);
+    await ctx.shot("confirm", OVERLAY);
+    await c.key("Escape");
+  });
+}
+
+async function audit(story: string, width: number, height: number, scale: number) {
+  const viewport = `${width}x${height}`;
+  const reload = () => load(story, width, height, scale);
+  const ctx: AuditContext = {
+    reload,
+    shot: async (stage, selector) => {
+      if (selector) await waitFor(selectorExpr(selector));
+      await capture(story, viewport, scale, stage);
+    },
+    attempt: async (stage, run) => {
+      try {
+        await run();
+      } catch (cause) {
+        const failure = `${story}/${viewport}/${scale}/${stage}: ${String(cause)}`;
+        failures.push(failure);
+        console.error(failure);
+        await reload();
       }
-      await page("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    },
+  };
+  await reload();
+  if (story === WORKSPACE) {
+    await workspaceStates(ctx);
+    await reload();
+    await settingsStates(ctx);
+  } else if (story === APPROVAL) {
+    await ctx.shot("approval", "[data-desktop-approval-dock]");
+    await ctx.attempt("attention-peek", async () => {
+      await revealNavigator();
+      await focus('[data-cockpit-navigator] [data-desktop-item="sess-live-ui"]');
+      await c.key("Enter");
+      await ctx.shot("attention", "[data-desktop-attention-banner]");
+      await click('[data-desktop-attention-action="peek"]');
+      await ctx.shot("attention-peek", "[data-desktop-attention-peek]");
+    });
+  } else await ctx.shot("empty", WORK);
+  console.log(
+    story,
+    viewport,
+    scale,
+    "R2:",
+    [...findings.values()].filter((row) => row.rule === "R2").length,
+  );
+}
+
+try {
+  if (![WORKSPACE, APPROVAL, EMPTY].every((id) => stories.some((s) => s.id === id)))
+    throw new Error("Production LiveApp stories missing");
+  // The approved L50/L82 scale matrix: 10.4, 13, 15.6 CSS pixels.
+  const scales = [FONT_SCALE_DEFAULT, 13 / 16, 15.6 / 16];
+  const only = diagnostic[0];
+  if (only && !/^\d+x\d+@(?:0\.\d+|1)$/.test(only))
+    throw new Error("diagnostic case must be <width>x<height>@<scale>");
+  if (!FONT_SCALE_PRESETS.includes(FONT_SCALE_DEFAULT)) throw new Error("Invalid default scale");
+  for (const [width, height] of [
+    [1280, 800],
+    [1512, 945],
+    [1920, 1080],
+  ] as const) {
+    for (const scale of scales) {
+      if (only && only !== `${width}x${height}@${scale}`) continue;
+      for (const story of [WORKSPACE, APPROVAL, EMPTY]) {
+        try {
+          await audit(story, width, height, scale);
+        } catch (cause) {
+          failures.push(`${story}/${width}x${height}/${scale}: ${String(cause)}`);
+        }
+        // Keep partial evidence on an interrupted run without ever treating
+        // it as the complete matrix receipt written by the finally block.
+        await writeFile(
+          output + "/progress.json",
+          JSON.stringify(
+            { coverage, failures, findings: [...findings.values()].filter((r) => r.rule === "R2") },
+            null,
+            2,
+          ),
+        );
+      }
     }
   }
-} catch (error) {
-  failures.push(String(error));
-  throw error;
 } finally {
-  await send("Target.disposeBrowserContext", { browserContextId });
-  ws.close();
-  for (const dir of ["storybook/src/stories/Drafts", "web/src/ui"]) {
+  await c.close();
+  for (const dir of ["web/src/desktop", "web/src/ui"]) {
     for (const file of [...new Bun.Glob("**/*.{ts,tsx,css}").scanSync(dir)].sort()) {
       if (file.endsWith(".test.ts")) continue;
       const path = dir + "/" + file;
@@ -422,8 +601,9 @@ try {
           /\bfontSize\s*:\s*(?:["'`](?:[\d.]+(?:px|rem)|small|medium)["'`]|\d+(?:\.\d+)?\b)|font-size\s*:\s*[\d.]+(?:px|rem)|\b(?:width|height|minWidth|minHeight|maxWidth|maxHeight|gap)\s*:\s*["'`](?:[2-9]|\d{2,})(?:\.\d+)?px/.test(
             line,
           )
-        )
+        ) {
           flag("R1-static", file, path + ":" + (i + 1), line.trim(), "source");
+        }
       });
     }
   }
@@ -443,7 +623,7 @@ try {
   await writeFile(
     output + "/report.md",
     [
-      "# Desktop v4 scale audit",
+      "# Desktop v4 production scale audit",
       JSON.stringify(counts),
       `Captured ${coverage.length} states; ${failures.length} missing states.`,
       ...failures,
@@ -454,4 +634,5 @@ try {
     ].join("\n"),
   );
   console.log(counts, output);
+  if (failures.length || counts.R2) process.exitCode = 1;
 }

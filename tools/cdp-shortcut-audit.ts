@@ -90,7 +90,7 @@ try {
   };
   await press("k", "KeyK", 75, mac ? 4 : 1);
   await press("k", "KeyK", 75);
-  const palette = "document.querySelector('input[aria-label=\"Search commands\"]')";
+  const palette = "document.querySelector('[data-desktop-palette] input[aria-label=\"Search\"]')";
   await waitFor(`${palette} && document.activeElement === ${palette}`, "palette opens in its search");
   await press("Escape", "Escape", 27);
   await waitFor(`!${palette}`, "One Esc closes the palette");
@@ -113,20 +113,38 @@ try {
   await press("Escape", "Escape", 27);
   await waitFor("!document.querySelector('[data-move-pick-banner]')", "Esc leaves Move pick");
   console.log(JSON.stringify({ move_pick: "ok" }));
-  // Window motion (Vim off): Ctrl+H/J/K/L walk the regions by geometry.
+  // A wide viewport exposes all three regions (L82 may auto-fold the
+  // Navigator at the fixture's original 1200px width).
+  await page.send("Emulation.setDeviceMetricsOverride", {
+    width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false,
+  });
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  if (await page.evaluate<boolean>("document.querySelector('[data-cockpit-navigator]')?.hidden")) {
+    await press("k", "KeyK", 75, mac ? 4 : 1);
+    await press("z", "KeyZ", 90);
+    await press("s", "KeyS", 83);
+  }
+  await waitFor("!document.querySelector('[data-cockpit-navigator]')?.hidden", "Navigator is expanded");
+  // Window motion follows visible geometry. Linux reserves browser
+  // chords in Insert, so take motions from the Prompt region itself.
   const regionNow = "document.activeElement?.closest('[data-desktop-region]')?.dataset.desktopRegion";
   await press("k", "KeyK", 75, mac ? 4 : 1);
   await press("p", "KeyP", 80);
   await waitFor(`${regionNow} === 'prompt.composer'`, "␣P focuses the Prompt");
+  await press("k", "KeyK", 75, mac ? 4 : 1);
+  await press("c", "KeyC", 67);
+  await waitFor(`${regionNow} === 'conversation.transcript'`, "␣C focuses the reader");
   const hops: [string, string, number, string][] = [
-    ["l", "KeyL", 76, "conversation.transcript"],
     ["h", "KeyH", 72, "prompt.composer"],
     ["h", "KeyH", 72, "sessions.list"],
     ["l", "KeyL", 76, "prompt.composer"],
     ["k", "KeyK", 75, "topbar.controls"],
     ["j", "KeyJ", 74, "prompt.composer"],
+    ["l", "KeyL", 76, "conversation.transcript"],
   ];
   for (const [key, code, keyCode, region] of hops) {
+    if (await page.evaluate<string>(regionNow) === "prompt.composer")
+      await page.evaluate("document.querySelector('[data-desktop-region=\"prompt.composer\"]').focus()");
     await press(key, code, keyCode, 2);
     await waitFor(`${regionNow} === '${region}'`, `Ctrl+${key.toUpperCase()} reaches ${region}`);
   }
@@ -266,24 +284,31 @@ try {
       };
     })()`);
     const fail = (message: string) => { throw new Error(`${message}: ${JSON.stringify(style)}`); };
-    if (Number(style.strong[0]) < 700 || style.strong[1] === style.body[1] || style.strong[2] === "0px") fail("bold is not distinct");
+    // Draven Garden uses full ink for ordinary prose too. Emphasis is
+    // distinguished by weight/stroke, not by dimming all unbolded words.
+    if (Number(style.strong[0]) < 700 || Number(style.strong[0]) <= Number(style.body[0]) || style.strong[1] !== style.code[0] || style.strong[2] === "0px") fail("bold is not distinct");
     if (style.code[1] === "rgba(0, 0, 0, 0)" || style.code[0] === style.link) fail("inline code is not a body-coloured chip");
     if (parseFloat(style.h1) <= parseFloat(style.body[2])) fail("H1 is not larger than the body");
     const shot = await page.send("Page.captureScreenshot", { format: "png" });
     await writeFile(`${output}/rich-text.png`, Uint8Array.from(atob(shot.data), (c) => c.charCodeAt(0)));
     console.log(JSON.stringify({ rich_text: style }));
   }
-  // Ctrl+H/J/K/L from Vim Insert: no mode change first, nothing deleted.
+  // L82: Linux's browser chords are overridden only in Normal; macOS
+  // Ctrl motions do not conflict with the browser. Neither may edit text.
   {
     await press("i", "KeyI", 73);
     await waitFor(`document.activeElement === ${content}`, "Insert again");
     const before = await page.evaluate<string>(`${content}.textContent`);
-    await press("h", "KeyH", 72, 2);
-    await waitFor(`${regionNow} === 'sessions.list'`, "Ctrl+H from Vim Insert reaches Sessions");
-    if (await page.evaluate<string>(`${content}.textContent`) !== before) {
-      throw new Error("Ctrl+H from Insert edited the Composer");
+    if (!mac) {
+      await press("Escape", "Escape", 27);
+      await waitFor("document.activeElement?.hasAttribute('data-vim-command-sink')", "Linux browser overrides require Normal");
     }
-    console.log(JSON.stringify({ window_motion_insert: "ok" }));
+    await press("h", "KeyH", 72, 2);
+    await waitFor(`${regionNow} === 'sessions.list'`, "Ctrl+H from Prompt reaches Sessions");
+    if (await page.evaluate<string>(`${content}.textContent`) !== before) {
+      throw new Error("Ctrl+H edited the Composer");
+    }
+    console.log(JSON.stringify({ window_motion: mac ? "Insert" : "Normal (Linux L82)" }));
   }
   // Vim view motions in the Sessions list: zM / zR fold every folder,
   // Ctrl-D moves the cursor down half a page.
@@ -335,10 +360,10 @@ try {
     await press("k", "KeyK", 75, mac ? 4 : 1);
     await press("p", "KeyP", 80);
     await waitFor(`${regionNow} === 'prompt.composer'`, "␣P focuses the Prompt for the palette probe");
-    const follow = "document.querySelector('[data-desktop-conversation-follow]')";
-    const pressed = `${follow}?.getAttribute('aria-pressed')`;
-    const before = await page.evaluate<string | null>(pressed);
-    if (before === null) throw new Error("the Session page shows no Follow control");
+    const follow = "document.querySelector('[data-cockpit-follow]')";
+    const following = `${follow}?.textContent.startsWith('Following')`;
+    const before = await page.evaluate<boolean | undefined>(following);
+    if (before === undefined) throw new Error("the Session page shows no Follow control");
     await press("k", "KeyK", 75, mac ? 4 : 1);
     await press("k", "KeyK", 75);
     await waitFor(`${palette} && document.activeElement === ${palette}`, "the palette opens for Toggle Following");
@@ -349,8 +374,8 @@ try {
     );
     await press("Enter", "Enter", 13);
     await waitFor(`!${palette}`, "Enter runs the Conversation command and closes the palette");
-    await waitFor(`${pressed} !== ${JSON.stringify(before)}`, "Toggle Following changed the Follow control");
-    console.log(JSON.stringify({ palette_any_scope: `following ${before} → ${await page.evaluate<string>(pressed)}` }));
+    await waitFor(`${following} !== ${JSON.stringify(before)}`, "Toggle Following changed the Follow control");
+    console.log(JSON.stringify({ palette_any_scope: `following ${before} → ${await page.evaluate<boolean>(following)}` }));
   }
 } finally {
   await page.close();

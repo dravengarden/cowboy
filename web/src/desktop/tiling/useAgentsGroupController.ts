@@ -78,7 +78,7 @@ export function useAgentsGroupController(parentId: string) {
   const stage = useDesktopStage();
   const attention = useDesktopAttention();
   const background = useBackgroundTasks(parentId);
-  useEffect(() => registerDesktopTasksHost(parentId), [parentId]);
+  useEffect(() => (parentId ? registerDesktopTasksHost(parentId) : undefined), [parentId]);
   const [clearedByParent, setClearedByParent] = useState(
     new Map<string, ReadonlyMap<string, string>>(),
   );

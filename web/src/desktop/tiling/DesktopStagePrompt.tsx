@@ -8,17 +8,16 @@ import { DESKTOP_FOCUS_PROMPT_SHORTCUT } from "../commands/workspaceShortcuts";
 import { useDesktopStage } from "./stageContext";
 import { DesktopPromptTargetMenu } from "./DesktopStageMenus";
 import { DesktopHeldPromptRows } from "./DesktopHeldPromptRows";
-import { useRestorePromptCaret } from "./usePromptBinding";
 import type { SessionMeta } from "../../protocol";
 
 function PromptEditor({ session }: { session: SessionMeta }) {
   const stage = useDesktopStage();
-  useRestorePromptCaret(stage.prompt.store, session.id);
   return (
     <DesktopComposer
       key={session.id}
       sessionId={session.id}
       status={session.status}
+      targetStore={stage.prompt.store}
       variant="column"
     />
   );
@@ -103,8 +102,8 @@ export function DesktopStagePrompt() {
             <Box sx={{ px: uiSize(7), flexShrink: 0, minWidth: 0 }}>
               <DesktopConnectionNotice />
             </Box>
-            <DesktopHeldPromptRows key={target.id} sessionId={target.id} />
-            <PromptEditor key={target.id} session={target} />
+            <DesktopHeldPromptRows key={`held:${target.id}`} sessionId={target.id} />
+            <PromptEditor key={`editor:${target.id}`} session={target} />
           </Box>
         ) : (
           <Notice tone="warning" title="Prompt target unavailable">

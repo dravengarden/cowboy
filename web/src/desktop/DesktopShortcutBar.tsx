@@ -32,6 +32,7 @@ export function DesktopShortcutBar({
     <Box
       component="footer"
       data-desktop-shortcut-bar
+      data-shortcut-reference
       sx={{
         ...(sticky && { position: "sticky", bottom: 0, zIndex: 5 }),
         minHeight: desktopSize(42),

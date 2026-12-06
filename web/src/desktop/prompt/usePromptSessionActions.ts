@@ -9,6 +9,7 @@ import {
 } from "../../contextUsageRecord";
 import { importantHaptic } from "../../haptic";
 import type { Status } from "../../protocol";
+import { useProviderCatalog } from "../../providerCatalog";
 import { cancelTurn, currentSessions, notify, resetSession, submitPrompt } from "../../store";
 import { useCompactionContext } from "../../useCompactionContext";
 import { describeCacheImpact } from "../cacheImpactPolicy";
@@ -23,6 +24,9 @@ export function requestPromptStop(sessionId: string): void {
 }
 
 export function usePromptSessionActions(sessionId: string, status: Status) {
+  // Lifecycle actions depend on the exact signed catalog entry. Re-resolve
+  // when that asynchronously loaded entry changes, not on the next turn.
+  useProviderCatalog();
   const session = useDesktopSessionById(sessionId);
   const timeline = useDesktopTopBarTimeline(sessionId);
   const [open, setOpen] = useState<ActionKind | null>(null);

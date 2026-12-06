@@ -1,7 +1,7 @@
 /**
  * Desktop Cockpit v4 keyboard conformance (`just v4-key-audit`).
  *
- * Drives the v4 Storybook drafts in Hawk Chrome (anonymous, isolated
+ * Drives the real CowboyLiveApp DesktopApp in Hawk Chrome (anonymous, isolated
  * BrowserContext) with real `Input.dispatchKeyEvent` keys through a scripted
  * set of states, at each reading scale, and asserts the keyboard-ownership
  * rules of docs/desktop-cockpit-v4-requirements.md:
@@ -24,8 +24,9 @@
  * Exit 1 when I1–I5 fail anywhere. Writes report.json and failing-state
  * screenshots under the output directory.
  */
-import { mkdir, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { Command } from "./lib/command.ts";
 import { CdpSession, MOD } from "./cdp-v4-keyboard-client.ts";
 
 // ---------------------------------------------------------------------------
@@ -34,20 +35,20 @@ import { CdpSession, MOD } from "./cdp-v4-keyboard-client.ts";
 
 const USAGE = `usage: bun tools/cdp-v4-keyboard-conformance.ts [options]
   --url <origin>       Storybook origin (dev server or static snapshot)
-                       default https://cowboy-new-design-dev.columbus.stormbird.xyz
+                       default: build and serve this checkout locally
   --cdp <endpoint>     loopback CDP endpoint (default http://127.0.0.1:9222)
   --out <dir>          absolute output dir (default $TMPDIR/v4-key-audit/<timestamp>)
   --scales <a,b>       font scales (default 0.65,1)
-  --platform mac|linux mac: emulate macOS (⌘ = Meta); linux: Ctrl chords
+  --platform mac|linux|both (default both)
   --only <regex>       run only states whose id matches`;
 
 function parseArgs(argv: string[]) {
   const opts = {
-    url: "https://cowboy-new-design-dev.columbus.stormbird.xyz",
+    url: "",
     cdp: "http://127.0.0.1:9222",
     out: "",
     scales: [0.65, 1],
-    platform: "mac" as "mac" | "linux",
+    platform: "both" as "mac" | "linux" | "both",
     only: null as RegExp | null,
   };
   for (let i = 0; i < argv.length; i++) {
@@ -60,8 +61,12 @@ function parseArgs(argv: string[]) {
     else if (flag === "--cdp") opts.cdp = value();
     else if (flag === "--out") opts.out = value();
     else if (flag === "--scales") opts.scales = value().split(",").map(Number);
-    else if (flag === "--platform") opts.platform = value() === "linux" ? "linux" : "mac";
-    else if (flag === "--only") opts.only = new RegExp(value());
+    else if (flag === "--platform") {
+      const platform = value();
+      if (platform !== "mac" && platform !== "linux" && platform !== "both")
+        throw new Error("invalid --platform");
+      opts.platform = platform;
+    } else if (flag === "--only") opts.only = new RegExp(value());
     else if (flag === "--help" || flag === "-h") {
       console.log(USAGE);
       process.exit(0);
@@ -83,6 +88,60 @@ function parseArgs(argv: string[]) {
 }
 
 const opts = parseArgs(process.argv.slice(2));
+// Audit the exact task checkout, not a deployment of another branch. Build
+// once for both platforms. The child always receives an explicit origin so
+// it never builds recursively. No product account or persistent Chrome tab.
+if (!opts.url || opts.platform === "both") {
+  let directory: string | undefined;
+  let server: ReturnType<typeof Bun.serve> | undefined;
+  try {
+    let url = opts.url;
+    if (!url) {
+      directory = await mkdtemp(join(process.env.TMPDIR ?? "/tmp", "cowboy-v4-key-"));
+      const build = new Command("npm", {
+        args: ["--prefix", "storybook", "run", "build-storybook", "--", "-o", directory],
+      }).spawn();
+      const { code } = await build.status;
+      if (code !== 0) throw new Error(`Storybook build exited ${code}`);
+      const root = directory;
+      server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch(request) {
+          return new Response(Bun.file(root + new URL(request.url).pathname));
+        },
+      });
+      url = `http://127.0.0.1:${server.port}`;
+    }
+    let exit = 0;
+    for (const platform of opts.platform === "both" ? ["mac", "linux"] : [opts.platform]) {
+      const out = opts.platform === "both" ? join(opts.out, platform) : opts.out;
+      const child = new Command(process.execPath, {
+        args: [
+          import.meta.path,
+          "--url",
+          url,
+          "--cdp",
+          opts.cdp,
+          "--out",
+          out,
+          "--platform",
+          platform,
+          "--scales",
+          opts.scales.join(","),
+          ...(opts.only ? ["--only", opts.only.source] : []),
+        ],
+      }).spawn();
+      const { code: status } = await child.status;
+      if (status !== 0) exit = status;
+    }
+    process.exitCode = exit;
+  } finally {
+    server?.stop(true);
+    if (directory) await rm(directory, { recursive: true, force: true });
+  }
+  process.exit(process.exitCode ?? 0);
+}
 /** The platform's primary modifier: ⌘ on macOS, Ctrl elsewhere. */
 const PRIMARY = opts.platform === "mac" ? MOD.meta : MOD.ctrl;
 const PRIMARY_LABEL = opts.platform === "mac" ? "⌘" : "Ctrl+";
@@ -142,17 +201,18 @@ function pageHelpers() {
         !l.closest("[hidden], .MuiModal-hidden") &&
         (l.hasAttribute("data-ui-exclusive-layer") || layerVisible(l)),
     );
-  /**
-   * Stable layer descriptors: no list index and no "top" flag, so closing one
-   * layer does not rename the others (duplicates get an occurrence suffix).
-   */
+  // MUI temporarily aria-hides a parent dialog under a nested Dialog. Track
+  // actual element identity so revealing the parent cannot masquerade as
+  // the still-open child when they have identical descriptors.
+  const layerIdentity = new WeakMap<Element, string>();
+  let nextLayerId = 0;
   const layerIds = (all: Element[]): string[] => {
-    const seen = new Map<string, number>();
     return all.map((l) => {
-      const d = "layer:" + describe(l).replaceAll(" top]", "]");
-      const n = (seen.get(d) ?? 0) + 1;
-      seen.set(d, n);
-      return n > 1 ? `${d}#${n}` : d;
+      const known = layerIdentity.get(l);
+      if (known) return known;
+      const id = `layer:${describe(l).replaceAll(" top]", "]")}#${++nextLayerId}`;
+      layerIdentity.set(l, id);
+      return id;
     });
   };
   /** The topmost open exclusive layer root (outermost element of that layer). */
@@ -207,11 +267,15 @@ function pageHelpers() {
       const sig = layerIds(layers());
       if (document.documentElement.dataset.desktopLeader === "armed") sig.push("mode:leader-armed");
       if (document.querySelector("[data-desktop-attention-peek]")) sig.push("mode:peek");
-      if (document.activeElement?.closest("[data-reader-widget=interactive]"))
+      if (document.activeElement?.closest("[data-desktop-widget-toggle]"))
         sig.push("mode:widget-entered");
       // Esc-able modes inside a layer or pane (a field's Esc, Vim Insert).
       const a = document.activeElement as HTMLElement | null;
-      if (a && (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName)))
+      if (
+        a &&
+        !a.matches("[data-vim-input-mode=normal],[readonly]") &&
+        (a.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName))
+      )
         sig.push(`mode:editing@${a.closest(LAYER) ? "layer" : "background"}`);
       if (document.querySelector("[data-ui-fuzzy-mode-badge=insert]"))
         sig.push("mode:fuzzy-insert@layer");
@@ -227,16 +291,54 @@ function pageHelpers() {
       );
     },
     background() {
-      const cursor = document.querySelector("[data-ui-sidebar-pane] [data-ui-cursor=true]");
+      const cursor =
+        document.querySelector("[data-cockpit-navigator] [data-desktop-item]:focus") ??
+        document.querySelector("[data-cockpit-navigator] [data-desktop-current=true]");
       const trash = [
-        ...document.querySelectorAll("[data-ui-overlay=confirm],[role=alertdialog]"),
-      ].filter((e) => visible(e) && /trash|delete/i.test(e.textContent ?? "")).length;
+        ...document.querySelectorAll("[data-ui-overlay=confirm],[role=alertdialog],[role=dialog]"),
+      ].filter((e) => {
+        const title = e.getAttribute("aria-labelledby");
+        const heading =
+          (title && document.getElementById(title)) ||
+          e.querySelector("h1,h2,h3,[data-ui-overlay-title]");
+        return (
+          visible(e) &&
+          (/trash|delete/i.test(heading?.textContent ?? "") ||
+            !!e.querySelector("[data-delete-session-name],[data-delete-folder-item]"))
+        );
+      }).length;
+      // FOCUS.md gives Run Configuration its own modal label mode. The
+      // dispatcher uses the same html "armed" marker for that mode, but
+      // it must not expose a workspace which-key group or label anything
+      // outside the focused dialogue.
+      const dialog = document.activeElement?.closest("[role=dialog]");
+      const dialogBox = dialog?.getBoundingClientRect();
+      const menus = [...document.querySelectorAll("[data-desktop-leader-menu]")];
+      const hints = [...document.querySelectorAll("[data-desktop-hint]")]
+        .map((e) => e.getBoundingClientRect())
+        .filter((r) => r.width > 0 && r.height > 0);
+      const modalLabels =
+        !!dialogBox &&
+        menus.length === 1 &&
+        menus[0]?.getAttribute("data-desktop-leader-menu") === "modal" &&
+        hints.length > 0 &&
+        hints.every((r) => {
+          const x = r.left + r.width / 2;
+          const y = r.top + r.height / 2;
+          return (
+            x >= dialogBox.left - 12 &&
+            x <= dialogBox.right + 12 &&
+            y >= dialogBox.top - 12 &&
+            y <= dialogBox.bottom + 12
+          );
+        });
       return {
         cursor: cursor
           ? describe(cursor) + "|" + (cursor.textContent ?? "").trim().slice(0, 30)
           : null,
         trash,
         leader: document.documentElement.dataset.desktopLeader ?? null,
+        modalLabels,
       };
     },
     /** Capture listeners on background pane roots (outside the top layer). */
@@ -245,7 +347,7 @@ function pageHelpers() {
       const top = topLayer();
       const roots = [
         ...document.querySelectorAll(
-          "[data-ui-sidebar-pane],[data-ui-work-pane],[data-ui-prompt-container],[data-ui-top-tabs]",
+          "[data-cockpit-navigator],[data-desktop-stage-pane],[data-desktop-pane=prompt],[data-desktop-tabs]",
         ),
       ].filter((r) => !top || (!r.contains(top) && !top.contains(r)));
       for (const root of roots) {
@@ -380,9 +482,8 @@ function pageHelpers() {
 // States
 // ---------------------------------------------------------------------------
 
-const COCKPIT = "drafts-desktop-cockpit-v4-extensible-engine--interactive-cockpit";
-const FUZZY_STORY = "drafts-desktop-cockpit-v4-extensible-engine--global-fuzzy-picker";
-
+const COCKPIT = "app-cowboy-live-app--desktop-live-workspace";
+const APPROVAL = "app-cowboy-live-app--desktop-pending-approval";
 type Ctx = { c: CdpSession; notes: string[] };
 interface StateDef {
   id: string;
@@ -430,149 +531,266 @@ async function waitFor(c: CdpSession, expr: string, ms = 1500) {
   }
   return evalTrue(c, expr);
 }
+const node = (selector: string) => `document.querySelector(${js(selector)})`;
+const visibleNode = (selector: string) =>
+  `[...document.querySelectorAll(${js(selector)})].find(e=>__kc.visible(e))`;
+async function focus(c: CdpSession, selector: string) {
+  await c.evaluate(`(${visibleNode(selector)})?.focus({preventScroll:true})`);
+  await c.settle();
+}
+const SIDEBAR = "[data-cockpit-navigator]";
+const PROMPT = '[data-desktop-region="prompt.composer"]';
+const READER = '[data-desktop-region="conversation.transcript"]';
 const focusSidebar = async ({ c }: Ctx) => {
-  // A plain click on the selected row focuses the Navigator without navigating.
-  await click(
+  await focus(
     c,
-    `document.querySelector("[data-ui-sidebar-pane] [data-ui-workspace-item][data-ui-selected=true]")||document.querySelector("[data-ui-sidebar-pane] [data-ui-workspace-item]")`,
+    `${SIDEBAR} [data-desktop-item="sess-live-ui"], ${SIDEBAR} [data-desktop-item="sess-live-approval-pending"], ${SIDEBAR} [data-desktop-item]:not([data-desktop-folder-row=true])`,
   );
 };
+const focusPrompt = async ({ c }: Ctx) => {
+  await focus(c, READER);
+  await c.keys([" ", "p"]);
+  await c.key("Escape");
+  await c.settle();
+};
+const focusReader = async ({ c }: Ctx) => focus(c, READER);
 const leaderKeys =
   (...keys: string[]) =>
   async (ctx: Ctx) => {
     await focusSidebar(ctx);
     await ctx.c.keys([" ", ...keys]);
   };
-const CMD_MENU = `document.querySelector("[data-ui-command-menu]")`;
-const SIDEBAR_FOCUSED = `document.querySelector("[data-ui-sidebar-pane] [data-ui-focus-frame=focused], [data-ui-sidebar-pane][data-ui-focus-frame=focused]")`;
+const promptKeys =
+  (...keys: string[]) =>
+  async (ctx: Ctx) => {
+    await focusPrompt(ctx);
+    await ctx.c.keys([" ", ...keys]);
+  };
+const CMD_MENU = node("[data-desktop-palette]");
+const CONFIRM = node("[data-ui-overlay=confirm], [role=alertdialog]");
+const SETTINGS = node("[data-desktop-settings-workbench]");
+const RUN_CONFIG = node("[data-run-config-panel]");
+const ARTIFACT = "[data-artifact-browser]";
+const SIDEBAR_FOCUSED = `document.activeElement?.closest(${js(SIDEBAR)})`;
+const currentDialog = (text: string) =>
+  `[...document.querySelectorAll('[role=dialog]')].find(e=>__kc.visible(e)&&e.textContent.includes(${js(text)}))`;
 
-/** Show a work surface: its visible tab, else its leader chord (folded tab strip). */
-async function openWorkSurface(c: CdpSession, tab: string, ready: string, chord: string[]) {
-  const shown = `document.querySelector(${js(ready)})`;
-  await click(
-    c,
-    `[...document.querySelectorAll('[data-ui-work-tab="${tab}"] [role=tab]')].find(e=>__kc.visible(e))`,
-  );
-  if (!(await waitFor(c, shown, 800))) await c.keys([" ", ...chord]);
-  if (!(await waitFor(c, shown, 1500))) throw new StateLost(`${tab} surface did not open`);
+async function requireState(c: CdpSession, expr: string, label: string) {
+  if (!(await waitFor(c, expr, 4000))) throw new StateLost(label);
 }
 
-async function enterReaderWidget(c: CdpSession) {
-  await c.evaluate(`document.querySelector("[data-ui-conversation-reader]")?.focus()`);
-  await c.settle();
-  const ok = await c.evaluate<boolean>(`(()=>{
-    const w=document.querySelector('[data-ui-conversation-reader] [data-reader-widget="interactive"]');
-    if(!w) return false; w.scrollIntoView({block:"center"});
-    const f=w.querySelector('button,[tabindex]:not([tabindex="-1"]),input,textarea,a[href]')||w;
-    if(!f.hasAttribute("tabindex")&&f===w) w.setAttribute("tabindex","-1");
-    f.focus(); return w.contains(document.activeElement);
-  })()`);
-  await c.settle();
-  if (!ok) {
-    // Keyboard path: Tab selects a widget, ↵ enters an interactive one.
-    await c.key("Tab");
-    await c.key("Enter");
-  }
+async function enterPlan(ctx: Ctx) {
+  await leaderKeys("w", "p")(ctx);
+  await requireState(
+    ctx.c,
+    `${node(`${ARTIFACT} [data-desktop-item="plan.md"]`)} && ${node(ARTIFACT)}?.textContent.includes("Verify keyboard and layout")`,
+    "Plan directory or file preview did not load",
+  );
+  await focus(ctx.c, ARTIFACT);
 }
 
 async function enterPeek(ctx: Ctx) {
-  await ctx.c.keys([" ", "a"]);
-  if (!(await evalTrue(ctx.c, `document.querySelector("[data-desktop-attention-peek]")`))) {
-    ctx.notes.push(
-      "␣A did not open Peek (oldest request is in view); opened by the banner Peek chip",
-    );
-    await ctx.c.key("Escape");
-    await click(ctx.c, `document.querySelector('[data-desktop-attention-action="peek"]')`);
-  }
-  // ␣A leaves the answer group armed over Peek; one Esc must close only it.
-  if (await evalTrue(ctx.c, `document.documentElement.dataset.desktopLeader==="armed"`)) {
-    await ctx.c.key("Escape");
-    if (!(await evalTrue(ctx.c, `document.querySelector("[data-desktop-attention-peek]")`)))
-      ctx.notes.push("Esc that closed the ␣A group also closed Peek");
-  }
+  await focus(ctx.c, '[data-cockpit-navigator] [data-desktop-item="sess-live-ui"]');
+  await ctx.c.key("Enter");
+  await requireState(
+    ctx.c,
+    node("[data-desktop-attention-banner]"),
+    "Foreign waiting request did not appear",
+  );
+  await click(ctx.c, node('[data-desktop-attention-action="peek"]'));
 }
 
+async function cacheConfirm(ctx: Ctx) {
+  await leaderKeys("t", "r")(ctx);
+  await requireState(ctx.c, RUN_CONFIG, "Run Config did not mount");
+  // Change an actual staged Provider choice, then Apply. The mock returns
+  // the real warm-cache facts; no mock-only popup or shortcut.
+  await click(
+    ctx.c,
+    `[...document.querySelectorAll('[data-config-preset]')].find(e=>!e.disabled&&e.getAttribute("aria-pressed")==="false")`,
+  );
+  if (!(await evalTrue(ctx.c, node("[data-config-apply-bar]")))) {
+    await click(
+      ctx.c,
+      `[...document.querySelectorAll('[data-config-option] [data-config-choice]')].find(e=>e.matches('button')&&!e.disabled&&e.getAttribute("aria-pressed")==="false")`,
+    );
+  }
+  await requireState(
+    ctx.c,
+    node("[data-config-apply-bar] button[data-leader-key]"),
+    "No changed Provider option",
+  );
+  await click(ctx.c, node("[data-config-apply-bar] button[data-leader-key]"));
+}
+
+/** The production stage, not a store-only simulation: a distinct sibling
+ * draft must survive focus changes and an explicit pin must keep delivery
+ * attached to its own session. The receipt is observed on the mock wire. */
+async function enterPinnedPrompt(ctx: Ctx) {
+  const { c } = ctx;
+  const target = (id: string) => node(`[data-cockpit-prompt-session="${id}"] .cm-content`);
+  const reader = (slot: number) => `[data-desktop-stage-pane="${slot}"] ${READER}`;
+  await leaderKeys("w", "l", "2")(ctx);
+  await requireState(c, node('[data-cockpit-layout="1x2"]'), "Split layout did not mount");
+  await click(c, node('[data-desktop-stage-pane="2"] [data-ui-choice-menu="New work tab"]'));
+  await requireState(
+    c,
+    node('[data-ui-choice-menu-popup="New work tab"]'),
+    "Second-slot work tab picker did not open",
+  );
+  await click(
+    c,
+    `[...document.querySelectorAll('[data-ui-choice-menu-popup="New work tab"] [role=menuitem]')].find(e=>e.textContent.includes("4-Layer UI Boundary Review"))`,
+  );
+  await requireState(
+    c,
+    target("sess-live-review"),
+    "Prompt did not follow the second writable session",
+  );
+  await focus(c, '[data-cockpit-prompt-session="sess-live-review"] .cm-content');
+  if (await evalTrue(c, 'document.activeElement?.matches("[data-vim-command-sink]")'))
+    await c.key("i");
+  const text = "Pinned sibling fixture";
+  await c.page("Input.insertText", { text });
+  await c.settle();
+  await requireState(
+    c,
+    `${target("sess-live-review")}?.textContent.includes(${js(text)})`,
+    "Sibling draft was not typed",
+  );
+  await c.key("Escape");
+  await focus(c, reader(1));
+  await requireState(c, target("sess-live-ui"), "Prompt did not follow the main reader");
+  if (await evalTrue(c, `${target("sess-live-ui")}?.textContent.includes(${js(text)})`))
+    throw new StateLost("Sibling draft leaked into main");
+  await focus(c, reader(2));
+  await requireState(
+    c,
+    `${target("sess-live-review")}?.textContent.includes(${js(text)})`,
+    "Sibling draft was lost after a target swap",
+  );
+  await click(c, node('[data-ui-choice-menu="Prompt target"]'));
+  await requireState(
+    c,
+    node('[data-ui-choice-menu-popup="Prompt target"]'),
+    "Prompt target menu missing",
+  );
+  await click(
+    c,
+    `[...document.querySelectorAll('[data-ui-choice-menu-popup="Prompt target"] [role=menuitem]')].find(e=>e.textContent.includes("Pin target"))`,
+  );
+  await focus(c, reader(1));
+  await requireState(
+    c,
+    `${target("sess-live-review")}?.textContent.includes(${js(text)}) && document.querySelector("[data-cockpit-status]")?.textContent.includes("(PIN)")`,
+    "Pin changed after focusing main",
+  );
+  await c.keys([" ", "p"]);
+  await c.key("Enter", PRIMARY);
+  const echoed = (id: string) =>
+    `__cowboyMockServer.snapshotPreview().timelines.get(${js(id)})?.some(e=>e.kind==="update"&&e.update.sessionUpdate==="user_message_chunk"&&e.update.content?.text?.includes(${js(text)}))`;
+  await requireState(
+    c,
+    echoed("sess-live-review"),
+    "Pinned sibling did not receive the actual send",
+  );
+  if (await evalTrue(c, echoed("sess-live-ui")))
+    throw new StateLost("Pinned send was delivered to main");
+  await focus(c, reader(1));
+  ctx.notes.push(
+    "Sibling draft restored after A→B→A; the mock received the pinned send only on the sibling.",
+  );
+}
+
+// All states drive the live product's DOM and command dispatcher. BTW is
+// intentionally absent in v4.0 (D-02); these are reachable production states.
 const STATES: StateDef[] = [
   {
-    id: "rest",
-    label: "Interactive cockpit at rest",
+    id: "rest-sidebar",
+    label: "Navigator at rest",
     story: COCKPIT,
-    enter: async () => {},
-    expect: `document.documentElement.dataset.desktopLeader==="idle" && !__kc.topLayer()`,
+    enter: focusSidebar,
+    expect: `${SIDEBAR_FOCUSED} && !__kc.topLayer() && document.documentElement.dataset.desktopLeader!=="armed"`,
+    leader: true,
+    control: true,
+    clip: true,
+  },
+  {
+    id: "rest-prompt",
+    label: "Prompt Normal focus",
+    story: COCKPIT,
+    enter: focusPrompt,
+    expect: `document.activeElement?.closest(${js(PROMPT)}) && !__kc.topLayer()`,
     leader: true,
     clip: true,
   },
   {
-    id: "rest-sidebar",
-    label: "Navigator focused",
+    id: "rest-reader",
+    label: "Conversation reader focused",
     story: COCKPIT,
-    enter: focusSidebar,
-    expect: `${SIDEBAR_FOCUSED} && !__kc.topLayer()`,
+    enter: focusReader,
+    expect: `document.activeElement?.closest(${js(READER)}) && !__kc.topLayer()`,
     leader: true,
-    control: true,
   },
   {
     id: "leader",
-    label: "Leader armed (␣)",
+    label: "Leader armed",
     story: COCKPIT,
-    enter: async ({ c }) => c.keys([" "]),
-    expect: `document.documentElement.dataset.desktopLeader==="armed"`,
+    enter: leaderKeys(),
+    expect: node('[data-desktop-leader-menu="root"]'),
     esc: true,
     escModes: ["mode:leader-armed"],
   },
   {
     id: "leader-group",
-    label: "Leader group (␣T)",
+    label: "Top bar group",
     story: COCKPIT,
-    enter: async ({ c }) => c.keys([" ", "t"]),
-    expect: `document.documentElement.dataset.desktopLeader==="armed"`,
+    enter: leaderKeys("t"),
+    expect: node('[data-desktop-leader-menu="group:t"]'),
     esc: true,
-    escModes: ["mode:leader-armed"],
-  },
-  {
-    id: "which-key",
-    label: "Which-key panel (Leader chip)",
-    story: COCKPIT,
-    enter: async ({ c }) => {
-      await click(c, `document.querySelector('[aria-label^="Leader"]')`);
-    },
-    expect: `document.querySelector("[data-desktop-leader-layer]")`,
-    layer: true,
-    passesLeader: true,
-    esc: true,
-    escTop: `document.querySelector("[data-desktop-leader-layer]")`,
     escModes: ["mode:leader-armed"],
   },
   {
     id: "choice-menu",
-    label: "ChoiceMenu Layout (␣WL)",
+    label: "Layout dropdown",
     story: COCKPIT,
-    enter: leaderKeys("w", "l"),
-    expect: `document.querySelector("[data-ui-choice-menu-popup]")`,
+    enter: async ({ c }) => {
+      await click(c, node('[data-ui-choice-menu="Layout"]'));
+    },
+    expect: node('[data-ui-choice-menu-popup="Layout"]'),
+    layer: true,
+    esc: true,
+  },
+  {
+    id: "create-menu",
+    label: "Create dropdown",
+    story: COCKPIT,
+    enter: leaderKeys("n"),
+    expect: node('[data-ui-choice-menu-popup="Create"]'),
+    layer: true,
+    esc: true,
+  },
+  {
+    id: "prompt-file",
+    label: "Reference / Attach file",
+    story: COCKPIT,
+    enter: promptKeys("f"),
+    expect: `${node("[role=menu]")}?.textContent.includes("Attach / upload local file")`,
     layer: true,
     esc: true,
   },
   {
     id: "prompt-more",
-    label: "PromptPopover More (␣E)",
+    label: "Prompt action overflow",
     story: COCKPIT,
-    enter: leaderKeys("e"),
-    expect: `document.querySelector('[role=menu][aria-label="More"]')`,
-    layer: true,
-    esc: true,
-  },
-  {
-    id: "btw",
-    label: "BTW side question (␣?)",
-    story: COCKPIT,
-    enter: leaderKeys("?"),
-    expect: `document.querySelector("[data-ui-btw-overlay=open]")`,
+    enter: promptKeys("e"),
+    expect: `${node("[role=menu]")}?.textContent.includes("Choose delivery mode")`,
     layer: true,
     esc: true,
   },
   {
     id: "command-menu",
-    label: "CommandMenu (␣K)",
+    label: "Global fuzzy command palette",
     story: COCKPIT,
     enter: leaderKeys("k"),
     expect: CMD_MENU,
@@ -581,191 +799,192 @@ const STATES: StateDef[] = [
   },
   {
     id: "space-space",
-    label: "␣␣ in the cockpit (FuzzyPicker or sidebar Jump)",
+    label: "Visible-row session jump",
     story: COCKPIT,
-    enter: async (ctx) => {
-      await leaderKeys(" ")(ctx);
-      const what = await ctx.c.evaluate<string>(
-        `document.querySelector("[data-ui-fuzzy-picker]")?"FuzzyPicker":document.querySelector("[data-ui-sidebar-layer=jump]")?"sidebar Jump layer":"nothing"`,
-      );
-      ctx.notes.push(`␣␣ opened: ${what}`);
-    },
-    expect: `document.querySelector("[data-ui-fuzzy-picker],[data-ui-sidebar-layer]")`,
-    layer: true,
+    enter: leaderKeys(" "),
+    expect: node(
+      '[data-desktop-leader-menu="sessions"],[data-desktop-hint-layer],[data-desktop-palette]',
+    ),
     esc: true,
-    // The Jump marker is an empty `display: contents` node; its pick banner
-    // and hints live in the Navigator, so the whole Jump mode is the sidebar's.
-    escTop: `document.querySelector("[data-ui-fuzzy-picker]") ? __kc.topLayer() : [document.querySelector("[data-ui-sidebar-layer]"), document.querySelector("[data-ui-sidebar-pane]")]`,
-  },
-  {
-    id: "fuzzy-picker",
-    label: "FuzzyPicker (Global Fuzzy Picker story)",
-    story: FUZZY_STORY,
-    enter: async ({ c }) => {
-      if (!(await waitFor(c, `document.querySelector("[data-ui-fuzzy-picker]")`, 800)))
-        await c.keys([" ", " "]);
-    },
-    expect: `document.querySelector("[data-ui-fuzzy-picker]")`,
-    layer: true,
-    esc: true,
+    escModes: ["mode:leader-armed"],
   },
   {
     id: "settings",
-    label: "Settings modal (␣,)",
+    label: "Settings center",
     story: COCKPIT,
     enter: leaderKeys(","),
-    expect: `document.querySelector("[data-ui-settings-layout]")`,
+    expect: SETTINGS,
     layer: true,
     esc: true,
   },
   {
     id: "settings-theme",
-    label: "Settings + Theme Picker",
+    label: "Settings + theme picker",
     story: COCKPIT,
     enter: async (ctx) => {
       await leaderKeys(",")(ctx);
-      await click(ctx.c, `document.querySelector('[data-ui-settings-tab="appearance"]')`);
-      // The Dark theme slot row opens the picker (click, else its button, else ↵).
-      const row = `document.querySelector('[data-settings-row="appearance.theme.dark"]')`;
-      const opened = `document.querySelector('[aria-label="Themes"]')`;
-      await click(ctx.c, row);
-      if (!(await waitFor(ctx.c, opened, 600)))
-        await click(ctx.c, `${row}?.querySelector("button")`);
-      if (!(await waitFor(ctx.c, opened, 600))) {
-        await ctx.c.evaluate(`${row}?.focus()`);
-        await ctx.c.key("Enter");
-      }
-      await waitFor(ctx.c, opened);
+      await requireState(ctx.c, SETTINGS, "Settings did not mount");
+      await click(ctx.c, node('[data-settings-shortcut="b"] button[data-settings-choice]'));
     },
-    expect: `document.querySelector('[aria-label="Themes"]') && document.querySelector("[data-ui-settings-layout]")`,
+    expect: `${SETTINGS} && ${currentDialog("Theme picker")}`,
     layer: true,
     esc: true,
   },
   {
     id: "confirm-stop",
-    label: "Stop confirm (⌘.)",
-    story: COCKPIT,
+    label: "Stop confirm (busy mock session)",
+    story: APPROVAL,
     enter: async ({ c }) => c.key(".", PRIMARY),
-    expect: `document.querySelector("[data-ui-overlay=confirm]")`,
+    expect: CONFIRM,
     layer: true,
     esc: true,
   },
   {
     id: "confirm-compact",
-    label: "Compact confirm (⌘⇧. in the Prompt)",
+    label: "Compact confirmation",
     story: COCKPIT,
-    enter: async ({ c }) => {
-      await click(
-        c,
-        `document.querySelector("[data-ui-prompt-container] textarea, [data-ui-prompt-container] [contenteditable=true]")`,
-      );
-      await c.key(">", PRIMARY | MOD.shift);
+    enter: async (ctx) => {
+      await focusPrompt(ctx);
+      await ctx.c.key(">", PRIMARY | MOD.shift);
     },
-    expect: `document.querySelector("[data-ui-overlay=confirm]")`,
+    expect: CONFIRM,
     layer: true,
     esc: true,
   },
   {
     id: "confirm-trash",
-    label: "Trash confirm (x on a sidebar row)",
+    label: "Trash confirm on session cursor",
     story: COCKPIT,
     enter: async (ctx) => {
       await focusSidebar(ctx);
       await ctx.c.key("x");
     },
-    expect: `document.querySelector("[data-ui-overlay=confirm]")`,
+    expect: `${CONFIRM} || ${currentDialog("Trash")}`,
     layer: true,
-    // `x` again confirms (L65): the layer's own key, not a background key.
     probeKeys: ["j", " "],
     esc: true,
   },
   {
     id: "run-config",
-    label: "Run Config (␣TR)",
+    label: "Run configuration",
     story: COCKPIT,
     enter: leaderKeys("t", "r"),
-    expect: `document.querySelector("[data-ui-run-config-root]")`,
+    expect: RUN_CONFIG,
     layer: true,
+    passesLeader: true,
     esc: true,
   },
   {
     id: "run-config-cache",
-    label: "Run Config + cache confirm",
+    label: "Run Config + warm-cache confirm",
     story: COCKPIT,
-    enter: async (ctx) => {
-      await leaderKeys("t", "r")(ctx);
-      await waitFor(ctx.c, `document.querySelector("[data-ui-run-config-root]")`);
-      // Toggle tools until one would discard the warm cache (CacheImpactConfirm).
-      for (let i = 0; i < 12; i++) {
-        if (await evalTrue(ctx.c, `document.querySelectorAll("[data-ui-modal-layer]").length>=2`))
-          break;
-        await click(
-          ctx.c,
-          `[...document.querySelectorAll("[data-ui-run-config-root] button")].filter(b=>/^(Off|On)$/.test(b.textContent.trim()))[${i}]`,
-        );
-      }
-    },
-    expect: `document.querySelectorAll("[data-ui-modal-layer]").length>=2 && document.querySelector("[data-ui-run-config-root]")`,
+    enter: cacheConfirm,
+    expect: `${RUN_CONFIG} && ${node("[data-ui-cache-impact-confirm]")}`,
     layer: true,
     esc: true,
   },
   {
-    id: "pane-plan",
-    label: "Plan · Lasso artifact browser focused",
+    id: "pinned-target",
+    label: "Split stage, single pinned Prompt and wire receipt",
     story: COCKPIT,
-    enter: async ({ c }) => {
-      await openWorkSurface(c, "plan", "[data-artifact-browser]", ["w", "p"]);
-      // The files tree (or, folded, the viewer) is the browser's focus target.
-      await c.evaluate(
-        `(document.querySelector("[data-artifact-browser] [role=tree]")||document.querySelector("[data-artifact-browser] [tabindex]"))?.focus()`,
+    enter: enterPinnedPrompt,
+    expect: `${node('[data-cockpit-layout="1x2"]')} && ${node('[data-cockpit-prompt-session="sess-live-review"]')} && document.querySelector("[data-cockpit-status]")?.textContent.includes("(PIN)") && !__kc.topLayer()`,
+    leader: true,
+  },
+  {
+    id: "pane-plan",
+    label: "Artifact directory / Plan tab focused",
+    story: COCKPIT,
+    enter: enterPlan,
+    expect: `document.activeElement?.closest(${js(ARTIFACT)}) && ${node(`${ARTIFACT} [data-desktop-item="plan.md"]`)} && !__kc.topLayer()`,
+    leader: true,
+  },
+  {
+    id: "pane-doc",
+    label: "Document review of live ACP plan",
+    story: COCKPIT,
+    enter: async (ctx) => {
+      await ctx.c.evaluate("__cowboyMockServer.setPlanSteps(3)");
+      await enterPlan(ctx);
+      await click(
+        ctx.c,
+        `[...document.querySelectorAll("button")].find(e=>e.textContent.trim()==="Live agent plan")`,
       );
-      await c.settle();
+      await focus(ctx.c, "[data-ui-doc-review]");
     },
-    expect: `document.activeElement?.closest("[data-artifact-browser]") && !__kc.topLayer()`,
+    expect: `document.activeElement?.closest("[data-ui-doc-review]") && !__kc.topLayer()`,
+    leader: true,
+  },
+  {
+    id: "pane-reply",
+    label: "Conversation reply opens a real document review",
+    story: COCKPIT,
+    enter: async (ctx) => {
+      await focusReader(ctx);
+      await ctx.c.key("L", MOD.shift);
+      await focus(ctx.c, "[data-ui-doc-review]");
+    },
+    expect: `document.activeElement?.closest("[data-ui-doc-review]") && document.querySelector("[data-ui-doc-review]")?.textContent.includes("reply:") && !__kc.topLayer()`,
     leader: true,
   },
   {
     id: "pane-code-review",
-    label: "Code Review focused",
+    label: "Production Code Review focused",
     story: COCKPIT,
-    enter: async ({ c }) => {
-      await openWorkSurface(c, "review", "[data-ui-code-review]", ["v"]);
-      await c.evaluate(`document.querySelector("[data-ui-code-review]")?.focus()`);
-      await c.settle();
+    enter: async (ctx) => {
+      await leaderKeys("v")(ctx);
+      await requireState(
+        ctx.c,
+        node("[data-desktop-review-workbench]"),
+        "Code Review did not mount",
+      );
+      await focus(ctx.c, '[data-desktop-region="review.document"]');
     },
-    expect: `document.activeElement?.closest("[data-ui-code-review]") && !__kc.topLayer()`,
+    expect: `document.activeElement?.closest("[data-desktop-review-workbench]") && !__kc.topLayer()`,
     leader: true,
   },
   {
-    id: "pane-reader-widget",
-    label: "Conversation reader, widget entered",
+    id: "tool-inspector",
+    label: "Conversation tool inspector",
     story: COCKPIT,
-    enter: async ({ c }) => enterReaderWidget(c),
-    expect: `document.activeElement?.closest('[data-reader-widget="interactive"]') && !__kc.topLayer()`,
-    leader: true,
+    enter: async (ctx) => {
+      await focusReader(ctx);
+      await click(ctx.c, visibleNode('[data-desktop-widget-toggle="tool"]'));
+    },
+    expect: `__kc.topLayer()`,
+    layer: true,
     esc: true,
-    escModes: ["mode:widget-entered"],
+  },
+  {
+    id: "approval-dock",
+    label: "Semantic approval choices in conversation",
+    story: APPROVAL,
+    enter: focusReader,
+    expect: `${node("[data-desktop-approval-dock]")} && !__kc.topLayer()`,
+    leader: true,
+    clip: true,
   },
   {
     id: "peek",
-    label: "Attention banner Peek (␣A)",
-    story: COCKPIT,
+    label: "Foreign approval shown once in Peek",
+    story: APPROVAL,
     enter: enterPeek,
-    expect: `document.querySelector("[data-desktop-attention-peek]") && document.documentElement.dataset.desktopLeader!=="armed"`,
+    expect: `${node("[data-desktop-attention-peek]")} && document.documentElement.dataset.desktopLeader!=="armed"`,
     esc: true,
     escModes: ["mode:peek"],
   },
   {
-    id: "peek-widget",
-    label: "Peek open + reader widget entered (Esc steps out, Peek stays)",
-    story: COCKPIT,
+    id: "peek-reader",
+    label: "Peek alongside reader focus",
+    story: APPROVAL,
     enter: async (ctx) => {
       await enterPeek(ctx);
-      await enterReaderWidget(ctx.c);
+      await focusReader(ctx);
     },
-    expect: `document.querySelector("[data-desktop-attention-peek]") && document.activeElement?.closest('[data-reader-widget="interactive"]')`,
+    expect: `${node("[data-desktop-attention-peek]")} && document.activeElement?.closest(${js(READER)})`,
     esc: true,
-    escModes: ["mode:widget-entered"],
+    escModes: ["mode:peek"],
+    leader: true,
   },
 ];
 
@@ -813,7 +1032,7 @@ const chords =
     : CHORDS;
 const PROBE_KEYS = ["x", "j", " "];
 
-const READY = `(document.querySelector("#storybook-root")?.innerHTML.length||0)>100 && !!window.__kc`;
+const READY = `!!window.__kc && !!window.__cowboyMockServer && !!document.querySelector("[data-cowboy-live-app=desktop][data-cowboy-live-ready=true] [data-cockpit-shell] [data-ui-conversation-reader]") && !!document.querySelector("[data-cockpit-prompt-editor] .cm-content")`;
 
 class StateLost extends Error {}
 
@@ -825,8 +1044,8 @@ async function load(c: CdpSession, story: string, scale: number) {
       width: 1512,
       height: 945,
       mac: opts.platform === "mac",
-      localStorage: { "cowboy:font-scale": String(scale), "cowboy:font-scale-migrated-v3": "1" },
-      initScript: `(${pageHelpers.toString()})();`,
+      localStorage: {},
+      initScript: `localStorage.clear();localStorage.setItem("cowboy:font-scale",${js(String(scale))});localStorage.setItem("cowboy:font-scale-migrated-v3","1");localStorage.setItem("cowboy:vim","1");(${pageHelpers.toString()})();`,
     },
     READY,
   );
@@ -835,14 +1054,12 @@ async function load(c: CdpSession, story: string, scale: number) {
   );
   if (Math.abs(root - scale * 16) > 0.3)
     throw new Error(`root font ${root}px, expected ${scale * 16}px`);
-  // The cockpit hub mounts its window routers after hydration.
-  await waitFor(
-    c,
-    `document.documentElement.dataset.desktopLeader || ${js(story)} !== ${js(COCKPIT)}`,
-    5000,
-  );
-  await Bun.sleep(600);
+  await Bun.sleep(150);
   await c.settle();
+}
+
+function stateExpression(state: StateDef): string {
+  return `(${state.expect})${state.layer ? " && !!__kc.topLayer()" : ""}`;
 }
 
 async function enterState(c: CdpSession, state: StateDef, scale: number, notes: string[]) {
@@ -850,12 +1067,14 @@ async function enterState(c: CdpSession, state: StateDef, scale: number, notes: 
     await load(c, state.story, scale);
     const local: string[] = [];
     await state.enter({ c, notes: local });
-    if (await waitFor(c, state.expect, 1500)) {
+    if (await waitFor(c, stateExpression(state), 2200)) {
       notes.push(...local.filter((n) => !notes.includes(n)));
       return;
     }
   }
-  throw new StateLost(`state not reached: ${state.expect}`);
+  throw new StateLost(
+    `state not reached: ${state.expect}; active=${await c.evaluate("document.activeElement?.outerHTML.slice(0,180)")}`,
+  );
 }
 
 async function run(c: CdpSession, state: StateDef, scale: number, result: StateResult) {
@@ -871,8 +1090,19 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
   };
   /** Re-enter the state if a key, chord or hot reload took it away. */
   const ensure = async () => {
-    if (!(await evalTrue(c, `window.__kc && (${state.expect})`)))
-      await enterState(c, state, scale, notes);
+    if (await evalTrue(c, `window.__kc && (${stateExpression(state)})`)) return;
+    if (
+      (state.layer || ["leader", "leader-group", "space-space"].includes(state.id)) &&
+      (await evalTrue(c, "window.__kc && !__kc.topLayer()"))
+    ) {
+      try {
+        await state.enter({ c, notes });
+        if (await waitFor(c, stateExpression(state), 800)) return;
+      } catch {
+        // Stateful layers may need a fresh scenario to be re-entered.
+      }
+    }
+    await enterState(c, state, scale, notes);
   };
 
   await enterState(c, state, scale, notes);
@@ -934,6 +1164,7 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
     let verdict: "PASS" | "FAIL" = "FAIL";
     for (let press = 1; press <= 2; press++) {
       await c.key("Escape");
+      await c.settle(230);
       const after = await c.evaluate<string[]>("__kc.signature()");
       const removed = before.filter((d) => !after.includes(d));
       const extra = removed.filter((d) => !top.has(d) && !layerMode(d));
@@ -975,13 +1206,18 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
         cursor: string | null;
         trash: number;
         leader: string | null;
+        modalLabels: boolean;
       }>("__kc.background()");
       const roots = await c.evaluate<string[]>("__kc.armBackground()");
       await c.key(k);
+      // Allow for the modal which-key menu's display delay before deciding
+      // whether this is a legitimate local label mode.
+      if (state.passesLeader && k === " ") await c.settle(350);
       const after = await c.evaluate<{
         cursor: string | null;
         trash: number;
         leader: string | null;
+        modalLabels: boolean;
       }>("__kc.background()");
       const bg = await c.evaluate<{ key: string; root: string; target: string }[]>("__kc.bg");
       await c.evaluate("__kc.disarmBackground()");
@@ -999,11 +1235,14 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
           `${name} moved the sidebar cursor behind the layer`,
           `${before.cursor} → ${after.cursor}`,
         ]);
-      if (!state.passesLeader && before.leader !== "armed" && after.leader === "armed")
+      const localLabels = state.passesLeader && k === " " && stillOpen && after.modalLabels;
+      if (before.leader !== "armed" && after.leader === "armed" && !localLabels)
         problems.push([
           `${name} armed the cockpit leader behind the layer`,
           "html[data-desktop-leader=armed]",
         ]);
+      if (state.passesLeader && k === " " && (!localLabels || after.leader !== "armed"))
+        problems.push(["Space did not arm only the modal's own control labels", undefined]);
       if (!roots.length) info("I2", "no background pane root found for the capture listener");
       if (!stillOpen && !problems.length)
         notes.push(`I2: ${name} was consumed by the layer (it closed)`);
@@ -1040,7 +1279,8 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
     // I3 control: the app's own ⌘. (Stop, L65) is prevented, so the probe sees
     // preventDefault() when it happens.
     await ensure();
-    await c.evaluate("__kc.armBubble()");
+    await c.evaluate("__cowboyMockServer.setRunState('running');__kc.armBubble()");
+    await c.settle();
     await c.key(".", PRIMARY);
     const stop = await c.evaluate<{ dp: boolean | null; n: number }>(
       "({dp: __kc.last ? __kc.last.defaultPrevented : null, n: __kc.prevented.length})",
@@ -1061,7 +1301,7 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
     const focus = await c.evaluate<string>("__kc.describe(document.activeElement)");
     await c.key(" ");
     await c.key("k");
-    const opened = await waitFor(c, CMD_MENU, 600);
+    const opened = await waitFor(c, CMD_MENU, 2000);
     mark("I4", opened ? "PASS" : "FAIL");
     if (!opened) {
       const leader = await c.evaluate<string>(
@@ -1071,6 +1311,7 @@ async function run(c: CdpSession, state: StateDef, scale: number, result: StateR
       await shot("I4");
     } else {
       await c.key("Escape");
+      await c.settle(230);
       if (await evalTrue(c, CMD_MENU)) notes.push("I4: CommandMenu did not close on Esc");
     }
   } else mark("I4", "-");
@@ -1152,8 +1393,8 @@ try {
           // Hot reloads / context loss: retry the state up to twice.
           if (
             attempt < 3 &&
-            (error instanceof StateLost ||
-              /context|navigat|Target|detached|closed|timeout/i.test(msg))
+            /context|navigat|Target|detached|closed|timeout/i.test(msg) &&
+            !msg.includes("state not reached")
           ) {
             console.error(`  retry ${state.id}@${scale}: ${msg}`);
             continue;
@@ -1175,6 +1416,8 @@ try {
       console.error(
         `${state.id.padEnd(20)} @${String(Math.round(scale * 100)).padStart(3)}%  ${v}`,
       );
+      for (const finding of result.findings)
+        console.error(`  ${finding.invariant}: ${finding.detail} ${finding.element ?? ""}`);
     }
   }
 } finally {

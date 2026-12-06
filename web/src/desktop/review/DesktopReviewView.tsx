@@ -360,6 +360,7 @@ function ReviewDocumentRegion({
   return (
     <Box
       data-desktop-region={REVIEW_DOCUMENT_REGION}
+      data-desktop-focus-default
       tabIndex={-1}
       onFocus={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -471,7 +472,7 @@ function ReviewNavigatorShell({
     <>
       {!navigatorShown && (
         <Box sx={{ width: desktopSize(36), flexShrink: 0, borderRight: 1, borderColor: "divider", display: "flex", flexDirection: "column", alignItems: "center", pt: 0.5, gap: 0.5 }}>
-            <IconButton size="small" aria-label="Show the Navigator" data-review-navigator-rail onClick={onShow}><MenuOpen fontSize="small" sx={{ transform: "scaleX(-1)" }} /></IconButton>
+            <IconButton size="small" aria-label="Show the Navigator" data-review-navigator-rail onClick={onShow} sx={{ width: "100%", p: 0, minHeight: desktopSize(30) }}><MenuOpen fontSize="small" sx={{ transform: "scaleX(-1)" }} /></IconButton>
           <LeaderKeycap leaderKey="VC" />
 
         </Box>

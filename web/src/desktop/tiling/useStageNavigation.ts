@@ -83,8 +83,12 @@ export function focusWorkSlot(
   );
   const region =
     regions.find((candidate) => candidate.hasAttribute("data-desktop-focus-default")) ?? regions[0];
-  if (region?.dataset.desktopRegion) focusRegion(region.dataset.desktopRegion, slot);
-  else pane?.focus({ preventScroll: true });
+  if (region?.dataset.desktopRegion) {
+    focusRegion(region.dataset.desktopRegion, slot);
+    return true;
+  }
+  pane?.focus({ preventScroll: true });
+  return false;
 }
 
 function sameItem(a: JumpLocation | null, b: JumpLocation | null): boolean {
@@ -141,11 +145,31 @@ export function useStageNavigation(options: StageNavigationOptions) {
     manualUpdate((state) => focusStagePane(state, paneId));
   }
   function focusSlot(paneId: PaneSlotId) {
-    // Focus only the exact slot after its selected tab has committed.
-    requestAnimationFrame(() => {
-      if (live.current.tiling.get().focusedPaneId !== paneId) return;
-      focusWorkSlot(paneId, workspaceRef.current.focusRegion);
-    });
+    // A lazy Code or document reader may commit after the first frame.
+    // Keep the exact tab/slot intent, and never steal a later user focus.
+    const expected = capture(live.current);
+    const generation = epoch.current;
+    const origin = document.activeElement;
+    const focus = (remaining: number) => {
+      const current = live.current;
+      if (
+        generation !== epoch.current ||
+        current.tiling.get().focusedPaneId !== paneId ||
+        !sameItem(expected, capture(current))
+      )
+        return;
+      const active = document.activeElement;
+      if (
+        remaining < 60 &&
+        active !== origin &&
+        active !== document.body &&
+        !paneElement(paneId)?.contains(active)
+      )
+        return;
+      if (!focusWorkSlot(paneId, workspaceRef.current.focusRegion) && remaining > 0)
+        requestAnimationFrame(() => focus(remaining - 1));
+    };
+    requestAnimationFrame(() => focus(60));
   }
   async function navigateTop(key: string, prepare?: () => void): Promise<boolean> {
     const current = live.current;

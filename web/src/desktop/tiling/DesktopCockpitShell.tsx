@@ -42,9 +42,13 @@ type ShellProps = {
   dialogs: ReactNode;
 };
 
-function AgentsHost({ parent, children }: { parent: string; children: ReactNode }) {
-  const agents = useAgentsGroupController(parent);
-  return <AgentsGroupContext.Provider value={agents}>{children}</AgentsGroupContext.Provider>;
+function AgentsHost({ parent, children }: { parent: string | undefined; children: ReactNode }) {
+  const agents = useAgentsGroupController(parent ?? "");
+  return (
+    <AgentsGroupContext.Provider value={parent ? agents : null}>
+      {children}
+    </AgentsGroupContext.Provider>
+  );
 }
 
 function WorkArea(props: ShellProps) {
@@ -180,13 +184,12 @@ export function DesktopCockpitShell(props: ShellProps) {
           visiblePanes={stage.visibleAttentionPanes}
           navigation={stage.nav.navigation}
         >
-          {stage.root ? (
-            <AgentsHost parent={stage.root.id}>
-              <CockpitContent {...props} />
-            </AgentsHost>
-          ) : (
+          {/* Keep the Navigator and shell mounted when crossing between a
+              standalone Draft and a session. Its folds and focus are local
+              workbench state, not part of the session's Agent roster. */}
+          <AgentsHost parent={stage.root?.id}>
             <CockpitContent {...props} />
-          )}
+          </AgentsHost>
         </DesktopAttentionProvider>
       </DesktopStageContext.Provider>
     </Box>

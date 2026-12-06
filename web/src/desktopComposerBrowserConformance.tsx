@@ -1,7 +1,11 @@
+import { runPromptBrowserConformance } from "./desktop/prompt/promptBrowserConformance";
 import { checkInputVim } from "./desktop/inputVimBrowserConformance";
 import { checkImeShortcutChrome } from "./desktop/imeShortcutBrowserConformance";
 import { checkDeliveryPicker } from "./deliveryPickerBrowserConformance";
-import { checkNativeMarkdownLinks, checkUnavailableMarkdownImage } from "./nativeMarkdownLinksBrowserConformance";
+import {
+  checkNativeMarkdownLinks,
+  checkUnavailableMarkdownImage,
+} from "./nativeMarkdownLinksBrowserConformance";
 import { checkComposerDraftPersistence } from "./composer/composerDraftBrowserConformance";
 import { checkDraftKeyboard } from "./desktop/draftKeyboardBrowserConformance";
 import { checkDraftDestinationDialog } from "./desktop/draftDestinationBrowserConformance";
@@ -39,14 +43,50 @@ import { clearImeStatus, setImeComposing } from "./desktop/vim/imeStatusStore";
 import { isMac } from "./platform";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 35));
+async function waitForMenuClose(): Promise<void> {
+  for (let attempt = 0; attempt < 60 && document.querySelector("[role='menu']"); attempt++)
+    await tick();
+  check(!document.querySelector("[role='menu']"), "File/menu layer settled");
+}
 function check(value: unknown, message: string): asserts value {
   if (!value) throw new Error(message);
 }
 
+function laidOutControl(item: HTMLElement): boolean {
+  return (
+    item.getClientRects().length > 0 &&
+    getComputedStyle(item).visibility === "visible" &&
+    !item.closest("[inert],[aria-hidden=true]")
+  );
+}
+
+/** L50 permits a mandatory strip to scroll once no secondary chip remains
+ * to fold. A reachable chip must still fit whole within that scrollport. */
+function reachableControl(item: HTMLElement, bounds: DOMRect): boolean {
+  const rect = item.getBoundingClientRect();
+  for (let parent = item.parentElement; parent; parent = parent.parentElement) {
+    if (!/auto|scroll/.test(getComputedStyle(parent).overflowX)) continue;
+    const port = parent.getBoundingClientRect();
+    if (rect.left >= port.left - 1 && rect.right <= port.right + 1) continue;
+    if (parent.clientWidth < rect.width - 1) return false;
+    const saved = parent.scrollLeft;
+    parent.scrollLeft += rect.right > port.right ? rect.right - port.right : rect.left - port.left;
+    const reached = item.getBoundingClientRect();
+    parent.scrollLeft = saved;
+    return (
+      reached.left >= bounds.left - 1 &&
+      reached.right <= bounds.right + 1 &&
+      reached.left >= port.left - 1 &&
+      reached.right <= port.right + 1
+    );
+  }
+  return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+}
+
 /** Real toolbar, CodeMirror, command dispatcher and product theme; no account. */
-export async function runDesktopComposerBrowserConformance(observe?: () => Promise<void>): Promise<
-  string[]
-> {
+export async function runDesktopComposerBrowserConformance(
+  observe?: () => Promise<void>,
+): Promise<string[]> {
   const container = document.createElement("div");
   container.style.width = "960px";
   document.body.append(container);
@@ -60,9 +100,7 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
   function Harness() {
     workspace = useDesktopWorkspace();
     commands = useDesktopCommands();
-    const [options, update] = useState<Partial<DesktopComposerToolbarProps>>(
-      {},
-    );
+    const [options, update] = useState<Partial<DesktopComposerToolbarProps>>({});
     setOptions = update;
     return (
       <Box
@@ -178,17 +216,11 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
     );
   }
   const button = (id: string): HTMLButtonElement => {
-    const element = container.querySelector<HTMLButtonElement>(
-      `[data-composer-action="${id}"]`,
-    );
+    const element = container.querySelector<HTMLButtonElement>(`[data-composer-action="${id}"]`);
     check(element, `Missing ${id}`);
     return element;
   };
-  const key = (
-    key: string,
-    code: string,
-    modifiers: Partial<KeyboardEventInit> = {},
-  ): void => {
+  const key = (key: string, code: string, modifiers: Partial<KeyboardEventInit> = {}): void => {
     flushSync(() =>
       (document.activeElement ?? globalThis).dispatchEvent(
         new KeyboardEvent("keydown", {
@@ -198,19 +230,15 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
           cancelable: true,
           ...modifiers,
         }),
-      )
+      ),
     );
   };
-  const prefix = (): void =>
-    key("k", "KeyK", isMac ? { metaKey: true } : { altKey: true });
+  const prefix = (): void => key("k", "KeyK", isMac ? { metaKey: true } : { altKey: true });
   // A leader path: one key at the root (`A`) or a group and its key (`MB`).
   const sequence = (path: string): void => {
     prefix();
     for (const letter of path) {
-      key(
-        letter.toLowerCase(),
-        letter === "/" ? "Slash" : `Key${letter.toUpperCase()}`,
-      );
+      key(letter.toLowerCase(), letter === "/" ? "Slash" : `Key${letter.toUpperCase()}`);
     }
   };
   const click = (id: string): void => flushSync(() => button(id).click());
@@ -231,7 +259,7 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
             </BrowserProductTheme>
           </SurfaceProvider>
         </StrictMode>,
-      )
+      ),
     );
     await tick();
     check(editorRef.current, "Real editor mounted");
@@ -244,67 +272,61 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
       for (const width of [320, 400, 420, 480, 540, 600, 760, 960, 1560]) {
         container.style.width = `${width}px`;
         await tick();
-        const toolbar = container.querySelector<HTMLElement>(
-          "[data-desktop-composer-toolbar]",
-        )!;
+        const toolbar = container.querySelector<HTMLElement>("[data-desktop-composer-toolbar]")!;
         const bounds = toolbar.getBoundingClientRect();
         check(
           toolbar.scrollWidth <= toolbar.clientWidth + 1,
           `No toolbar overflow at ${width}/${font}`,
         );
-        const visible = [
-          ...toolbar.querySelectorAll<HTMLButtonElement>("button"),
-        ].filter((item) => item.getClientRects().length > 0);
+        const visible = [...toolbar.querySelectorAll<HTMLButtonElement>("button")].filter(
+          laidOutControl,
+        );
         for (const item of visible) {
-          const rect = item.getBoundingClientRect();
+          check(reachableControl(item, bounds), `${item.ariaLabel} inside ${width}/${font}`);
+        }
+        const folded =
+          toolbar.querySelector("[data-ui-fold-bar]")?.getAttribute("data-ui-folded")?.split("|") ??
+          [];
+        for (const id of ["draft", "schedule", "run-next", "compact", "clear"]) {
+          const control = toolbar.querySelector(`[data-composer-action="${id}"]`);
           check(
-            rect.left >= bounds.left && rect.right <= bounds.right + 1,
-            `${item.ariaLabel} inside ${width}/${font}`,
+            control?.getClientRects().length || folded.includes(id),
+            `${id} visible or folded at ${width}/${font}`,
           );
         }
-        for (
-          const id of [
-            "slash",
-            "reference",
-            "attach",
-            "draft",
-            "schedule",
-            "stop",
-            "send",
-            "source",
-            "more",
-          ]
-        ) {
+        for (const id of ["attach", "send", "overflow", "more"]) {
           check(
             button(id).getClientRects().length > 0,
             `${id} remains visible at ${width}/${font}`,
           );
         }
         check(
-          button("send").textContent?.includes("Send"),
-          "Send always retains a label",
+          !toolbar.querySelector('[data-composer-action="reference"]'),
+          "One shared file picker",
         );
-        // Idle Stop holds its slot invisibly so the row never moves; Send
-        // keeps the edge beside it.
+        check(
+          button("send").querySelector("svg") &&
+            button("send").querySelector("kbd") &&
+            !button("send").textContent?.includes("Send") &&
+            button("send").ariaLabel === "Send message",
+          "Send uses the paper plane and keycap, with an accessible label",
+        );
         check(
           button("stop").disabled &&
             getComputedStyle(button("stop")).visibility === "hidden" &&
-            button("stop").getBoundingClientRect().right <=
-              button("send").getBoundingClientRect().left,
+            Boolean(
+              button("stop").compareDocumentPosition(button("send")) &
+                Node.DOCUMENT_POSITION_FOLLOWING,
+            ),
           `Idle Stop holds its slot before Send at ${width}/${font}`,
         );
-        // The context reading stays visible, inline or on the folded menu.
-        const contextHost = button("compact").getClientRects().length > 0
-          ? button("compact")
-          : button("conversation");
+        const compact = toolbar.querySelector<HTMLElement>('[data-composer-action="compact"]');
         check(
-          contextHost.getClientRects().length > 0 &&
-            contextHost.textContent?.includes("51%") &&
-            contextHost.querySelector(".context-gauge-track")?.getClientRects().length,
-          `Context gauge and reading stay visible at ${width}/${font}`,
+          folded.includes("compact") || compact?.textContent?.includes("51%"),
+          `Context reading stays inline or folds into More at ${width}/${font}`,
         );
         for (const id of ["compact", "clear"]) {
-          if (button(id).getClientRects().length === 0) continue;
+          if (!toolbar.querySelector(`[data-composer-action="${id}"]`)) continue;
           const keycap = button(id).querySelector("kbd");
           check(
             keycap !== null && keycap.getClientRects().length > 0,
@@ -313,34 +335,27 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
         }
         // Delivery is one line: actions fold into menus before they wrap.
         const delivery = [
-          ...toolbar.querySelectorAll<HTMLElement>(
-            "[data-composer-delivery] button",
-          ),
-        ].filter((item) => item.getClientRects().length > 0);
-        const tops = delivery.map((item) =>
-          Math.round(item.getBoundingClientRect().bottom)
-        );
-        // Below 20rem (a 320px pane at 22px) secondary actions may wrap;
-        // they stay visible and Send keeps the edge.
+          ...toolbar.querySelectorAll<HTMLElement>("[data-composer-delivery] button"),
+        ].filter(laidOutControl);
+        const tops = delivery.map((item) => Math.round(item.getBoundingClientRect().bottom));
+        // L63 folds complete secondary chips; the visible delivery row
+        // stays aligned even when the mandatory strip must scroll.
         check(
-          width / font < 20 || Math.max(...tops) - Math.min(...tops) <= 6,
-          `Delivery row stays on one line at ${width}/${font}: ${
-            delivery.map((item) =>
-              `${item.dataset.composerAction}@${Math.round(item.getBoundingClientRect().bottom)}`
-            ).join(" ")
-          }`,
+          Math.max(...tops) - Math.min(...tops) <= 6,
+          `Delivery row stays on one line at ${width}/${font}: ${delivery
+            .map(
+              (item) =>
+                `${item.dataset.composerAction}@${Math.round(item.getBoundingClientRect().bottom)}`,
+            )
+            .join(" ")}`,
         );
         check(
-          button("send").getBoundingClientRect().right >= bounds.right - 10,
+          button("send").getBoundingClientRect().right >= bounds.right - (10 * font) / 10.4,
           "Send remains at right edge",
         );
+        check(container.querySelector(".cm-content") === editorNode, "Resize retains editor DOM");
         check(
-          container.querySelector(".cm-content") === editorNode,
-          "Resize retains editor DOM",
-        );
-        check(
-          JSON.stringify(editorRef.current.getSelection()) ===
-            JSON.stringify(selection),
+          JSON.stringify(editorRef.current.getSelection()) === JSON.stringify(selection),
           "Resize retains selection",
         );
       }
@@ -353,22 +368,24 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
       "320–1560px panes and enlarged text retain visible delivery controls, right-edge Send, editor and selection",
     );
 
-    for (
-      const [letter, call] of [["A", "attach"], ["H", "schedule"], [
-        "J",
-        "next",
-      ]]
-    ) {
+    for (const [letter, call] of [
+      ["F", "attach"],
+      ["H", "schedule"],
+      ["J", "next"],
+    ]) {
       sequence(letter!);
+      if (letter === "F") {
+        await tick();
+        check(document.querySelector("[role=menu]"), "␣F opens the shared file picker");
+        key("a", "KeyA");
+        await waitForMenuClose();
+      }
       check(calls.at(-1) === call, `${letter} dispatches ${call}`);
     }
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
     check(calls.at(-1) === "draft", "Native save chord saves draft");
     key("Enter", "Enter", { altKey: true });
-    check(
-      calls.at(-1) === "force",
-      "Force shortcut opens confirmation callback",
-    );
+    check(calls.at(-1) === "force", "Force shortcut opens confirmation callback");
     // Space leader (FOCUS.md "Leader"): armed only where Cowboy owns the
     // key, lights every live slot, and leaves typed spaces alone.
     {
@@ -386,9 +403,7 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
         flushSync(() => target.dispatchEvent(event));
         return event;
       };
-      const typed = space(
-        container.querySelector("[contenteditable=true], textarea")!,
-      );
+      const typed = space(container.querySelector("[contenteditable=true], textarea")!);
       check(
         !typed.defaultPrevented && workspace.mode === "normal",
         "Space in a text editor stays text",
@@ -416,23 +431,25 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
       await tick();
       check(
         button("attach").querySelector("[data-shortcut-state='active']") &&
-          button("attach").textContent?.includes("␣A"),
-        "Armed leader lights the Attach slot as one ␣A keycap",
+          button("attach").querySelector('kbd[aria-label="Space F"]'),
+        "Armed leader lights the Attach slot as one ␣F keycap",
       );
       flushSync(() =>
         region.dispatchEvent(
           new KeyboardEvent("keydown", {
-            key: "a",
-            code: "KeyA",
+            key: "f",
+            code: "KeyF",
             bubbles: true,
             cancelable: true,
           }),
-        )
+        ),
       );
-      check(
-        calls.at(-1) === "attach" && workspace.mode === "normal",
-        "␣A runs Attach and closes the leader",
-      );
+      await tick();
+      check(document.querySelector("[role=menu]"), "␣F opens Files and closes the leader");
+      key("a", "KeyA");
+      await waitForMenuClose();
+      check(calls.at(-1) === "attach" && workspace.mode === "normal", "File picker A attaches");
+
       space(region);
       flushSync(() =>
         region.dispatchEvent(
@@ -442,18 +459,16 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
             bubbles: true,
             cancelable: true,
           }),
-        )
+        ),
       );
       check(workspace.mode === "normal", "Esc closes the leader");
       space(region);
       flushSync(() =>
-        document.body.dispatchEvent(
-          new PointerEvent("pointerdown", { bubbles: true }),
-        )
+        document.body.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })),
       );
       check(workspace.mode === "normal", "A pointer press closes the leader");
       results.push(
-        "Space leader arms only on Cowboy-owned focus (not text, IME or repeat), swallows its keyup, lights ␣ slots, runs ␣A and closes on Esc/pointer",
+        "Space leader arms only on Cowboy-owned focus (not text, IME or repeat), swallows its keyup, lights ␣ slots, runs ␣F and closes on Esc/pointer",
       );
     }
     check(
@@ -462,15 +477,24 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
     );
     for (const id of ["attach", "draft", "schedule", "send"]) {
       click(id);
+      if (id === "attach") {
+        await tick();
+        key("a", "KeyA");
+        await waitForMenuClose();
+      }
       check(calls.at(-1) === id, `${id} click shares action`);
     }
     // Rich text is direct chords, never the leader.
     for (const [id, chord] of Object.entries(DESKTOP_COMPOSER_FORMAT_CHORDS)) {
       check(
-        commands.list().some((command) =>
-          command.id === `composer.format.${id}` &&
-          command.shortcut === chord && !command.sequence
-        ),
+        commands
+          .list()
+          .some(
+            (command) =>
+              command.id === `composer.format.${id}` &&
+              command.shortcut === chord &&
+              !command.sequence,
+          ),
         `${id} is searchable with its chord`,
       );
     }
@@ -494,9 +518,9 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
       await tick();
       check(editor.getValue() !== bold && editor.getValue().includes("*"), "Mod+I toggles italic");
       check(
-        commands.list().some((command) =>
-          command.id === "composer.format.bold" && command.shortcut === "Mod+B"
-        ),
+        commands
+          .list()
+          .some((command) => command.id === "composer.format.bold" && command.shortcut === "Mod+B"),
         "Bold advertises Mod+B in the palette",
       );
       editor.insertText(original, { anchor: 0, head: editor.getValue().length });
@@ -512,76 +536,60 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
         canInsert: false,
         canForce: false,
         canJumpFront: false,
-      })
+      }),
     );
     const before = calls.length;
-    for (const letter of ["A", "H", "J"]) sequence(letter);
+    for (const letter of ["F", "H", "J"]) sequence(letter);
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
     key("Enter", "Enter", { altKey: true });
-    check(
-      calls.length === before,
-      "Unavailable actions never execute from keys",
-    );
-    for (
-      const id of [
-        "slash",
-        "reference",
-        "attach",
-        "draft",
-        "schedule",
-        "send",
-      ]
-    ) check(button(id).disabled, `${id} disabled truthfully`);
-    for (
-      const options of [
-        { pending: true, progress: true },
-        { sendLabel: "Queue" as const, canForce: false },
-        { sendLabel: "Queue" as const, canForce: true },
-        { sendLabel: "Send" as const },
-      ]
-    ) {
+    check(calls.length === before, "Unavailable actions never execute from keys");
+    for (const id of ["slash", "attach", "draft", "schedule", "send"])
+      check(button(id).disabled, `${id} disabled truthfully`);
+    for (const options of [
+      { pending: true, progress: true },
+      { sendLabel: "Queue" as const, sendDescription: "Queue for next turn", canForce: false },
+      { sendLabel: "Queue" as const, sendDescription: "Queue for next turn", canForce: true },
+      { sendLabel: "Send" as const, sendDescription: "Send message" },
+    ]) {
       flushSync(() => setOptions(options));
       check(
         button("send").disabled === Boolean(options.pending),
         "Pending submit blocks repeat click",
       );
       check(
-        button("send").textContent?.includes(options.sendLabel ?? "Send"),
-        "State has truthful Send/Queue label",
+        button("send").ariaLabel === (options.sendDescription ?? "Send message") &&
+          button("send").querySelector("svg"),
+        "State has truthful accessible Send/Queue label and invariant glyph",
       );
     }
-    flushSync(() => setOptions({ primaryAction: "save", sendLabel: "Save" }));
-    check(
-      !container.querySelector('[data-composer-action="draft"]'),
-      "Queue edit replaces duplicate Draft button with Deliver…",
+    flushSync(() =>
+      setOptions({
+        sendLabel: "Queue",
+        sendDescription: "Save changes · stays queued for the next turn",
+      }),
     );
     check(
-      button("send").textContent?.includes("Save") &&
-        button("send").querySelector("kbd")?.textContent?.includes("S"),
-      "Queue edit primary CTA is Save with Mod+S keycap",
+      button("draft").querySelector("kbd") && button("send").querySelector("kbd"),
+      "Save and next-turn send remain separate",
     );
-    check(
-      button("deliver").querySelector("kbd") !== null,
-      "Queue edit exposes Deliver… with Mod+Enter keycap",
-    );
+    click("draft");
+    check(calls.at(-1) === "draft", "Save edits without sending");
     click("send");
-    check(calls.at(-1) === "draft", "Queue Save primary button runs onSaveDraft");
-    click("deliver");
-    check(calls.at(-1) === "send", "Queue Deliver… button runs onSubmit");
+    check(calls.at(-1) === "send", "Send changes for next turn");
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
     check(calls.at(-1) === "draft", "Queue Mod+S runs save");
     key("Enter", "Enter", isMac ? { metaKey: true } : { ctrlKey: true });
-    check(calls.at(-1) === "send", "Queue Mod+Enter runs deliver");
+    check(calls.at(-1) === "send", "Queue Mod+Enter runs delivery");
     container.style.width = "320px";
     await tick();
-    const qRow = container.querySelector<HTMLElement>("[data-composer-delivery]")!;
+    const qRow = container.querySelector<HTMLElement>("[data-ui-fold-bar='prompt-actions']")!;
+    const qBounds = qRow.getBoundingClientRect();
     check(
-      qRow.scrollWidth <= qRow.clientWidth + 1 &&
-        Math.abs(
-          button("deliver").getBoundingClientRect().top -
-            button("send").getBoundingClientRect().top,
-        ) < 8,
-      "Queue edit delivery row stays single-line at 320px",
+      [...qRow.querySelectorAll<HTMLButtonElement>("button")]
+        .filter(laidOutControl)
+        .every((item) => reachableControl(item, qBounds)) &&
+        button("send").getBoundingClientRect().right <= qBounds.right + 1,
+      "Queue edit folds actions without clipping at 320px",
     );
     container.style.width = "720px";
     results.push(
@@ -596,7 +604,9 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
       "Mod+B bolds the current selection",
     );
     flushSync(() => {
-      commands.list().find((command) => command.id === "composer.format.undo")
+      commands
+        .list()
+        .find((command) => command.id === "composer.format.undo")
         ?.run();
     });
     editorRef.current.focusSelection({ anchor: 2, head: 8 });
@@ -606,7 +616,9 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
       `Mod+Shift+X strikes through (got ${editorRef.current.getValue()})`,
     );
     flushSync(() => {
-      commands.list().find((command) => command.id === "composer.format.undo")
+      commands
+        .list()
+        .find((command) => command.id === "composer.format.undo")
         ?.run();
     });
     editorRef.current.focusSelection({ anchor: 2, head: 8 });
@@ -614,7 +626,9 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
     // Undo stays with the editor (Mod+Z / Vim u) and the toolbar command; the
     // leader keeps Z for zoom.
     flushSync(() => {
-      commands.list().find((command) => command.id === "composer.format.undo")
+      commands
+        .list()
+        .find((command) => command.id === "composer.format.undo")
         ?.run();
     });
     check(
@@ -625,13 +639,9 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
     const originalSelection = editorRef.current.getSelection();
     sequence(DESKTOP_WORKSPACE_KEYS.toggleSourceMode);
     await tick();
+    check(editorRef.current.getValue() === originalText, "Source mode preserves document");
     check(
-      editorRef.current.getValue() === originalText,
-      "Source mode preserves document",
-    );
-    check(
-      JSON.stringify(editorRef.current.getSelection()) ===
-        JSON.stringify(originalSelection),
+      JSON.stringify(editorRef.current.getSelection()) === JSON.stringify(originalSelection),
       "Source mode preserves selection",
     );
     check(
@@ -651,15 +661,12 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
     key("Escape", "Escape");
     check(
       button("attach").querySelector("[data-shortcut-state='available']"),
-      "At rest the in-scope ␣A slot is available, not lit",
+      "At rest the in-scope ␣F slot is available, not lit",
     );
     flushSync(() => workspace.focusRegion("conversation.transcript"));
     const outside = calls.length;
-    sequence("A");
-    check(
-      calls.length === outside,
-      "Composer action cannot run in Conversation",
-    );
+    sequence("F");
+    check(calls.length === outside, "Composer action cannot run in Conversation");
     check(
       button("draft").querySelector("[data-shortcut-state='inactive']"),
       "Draft hint follows focus owner",
@@ -667,7 +674,7 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
     flushSync(() => workspace.focusRegion("prompt.composer"));
     flushSync(() => setImeComposing(false));
     prefix();
-    key("a", "KeyA", { isComposing: true });
+    key("f", "KeyF", { isComposing: true });
     check(calls.length === outside, "Composition owns keys");
     check(
       button("source").disabled && button("bold").disabled,
@@ -680,36 +687,17 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
 
     sequence(DESKTOP_WORKSPACE_KEYS.composerMore);
     await tick();
-    check(
-      document.querySelector("[role='menu']"),
-      "More formatting opens by shortcut",
-    );
-    check(
-      button("draft").querySelector("[data-shortcut-state='inactive']"),
-      "Menu owns shortcuts",
-    );
+    check(document.querySelector("[role='menu']"), "More formatting opens by shortcut");
+    check(button("draft").querySelector("[data-shortcut-state='inactive']"), "Menu owns shortcuts");
     const menuCalls = calls.length;
-    sequence("A");
-    check(
-      calls.length === menuCalls,
-      "Exclusive menu blocks underlying actions",
-    );
+    sequence("F");
+    check(calls.length === menuCalls, "Exclusive menu blocks underlying actions");
     key("Escape", "Escape");
-    for (
-      let attempt = 0;
-      attempt < 60 && document.querySelector("[role='menu']");
-      attempt++
-    ) {
+    for (let attempt = 0; attempt < 60 && document.querySelector("[role='menu']"); attempt++) {
       await tick();
     }
-    check(
-      !document.querySelector("[role='menu']"),
-      "Escape closes only the menu",
-    );
-    check(
-      container.querySelector(".cm-content") === editorNode,
-      "Menu retained editor instance",
-    );
+    check(!document.querySelector("[role='menu']"), "Escape closes only the menu");
+    check(container.querySelector(".cm-content") === editorNode, "Menu retained editor instance");
     results.push(
       "Formatting menu and Escape respect exclusive shortcut scope and preserve the editor",
     );
@@ -726,13 +714,13 @@ export async function runDesktopComposerBrowserConformance(observe?: () => Promi
     results.push(await checkDraftKeyboard());
     results.push(await checkInputVim());
     results.push(await checkPromptSuggestion());
+    results.push(...(await runPromptBrowserConformance()));
     return results;
   } finally {
     clearImeStatus();
     document.documentElement.style.fontSize = originalFont;
     if (new URL(location.href).searchParams.has("preview")) {
-      container.style.width =
-        new URL(location.href).searchParams.get("width") ?? "600px";
+      container.style.width = new URL(location.href).searchParams.get("width") ?? "600px";
     } else {
       root.unmount();
       container.remove();

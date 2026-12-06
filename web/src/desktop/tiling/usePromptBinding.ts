@@ -1,4 +1,3 @@
-import { EditorView } from "@codemirror/view";
 import {
   useCallback,
   useLayoutEffect,
@@ -8,14 +7,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { SessionMeta } from "../../protocol";
-import { getDraft } from "../../draftStore";
+import { readBoundPromptSnapshot } from "../prompt/usePromptBinding";
 import { desktopCompositionActive } from "../commands/keyIntent";
 import type { StageStore } from "../stage/deviceLocalStore";
 import {
   boundPromptTarget,
   createPromptTargetStore,
-  promptDraft,
-  promptEditorBinding,
   setWritableTargets,
   swapPromptTarget,
   togglePromptPin,
@@ -36,51 +33,25 @@ function sameTargets(previous: readonly PromptTarget[], next: readonly PromptTar
   );
 }
 
-function promptEditor(sessionId: string): EditorView | null {
-  const host = document.querySelector(`[data-cockpit-prompt-session="${CSS.escape(sessionId)}"]`);
-  // The parked New Prompt editor is mounted alongside an active Queue/Draft
-  // edit. Read its caret, never the other buffer's selection.
-  const editor =
-    host?.querySelector<HTMLElement>(
-      "[data-cockpit-prompt-editor] .cm-editor, [data-desktop-new-prompt] .cm-editor",
-    ) ?? host?.querySelector<HTMLElement>(".cm-editor");
-  return editor ? EditorView.findFromDOM(editor) : null;
-}
-
-function snapshotOutgoing(state: PromptTargetState): PromptTargetState {
-  const binding = promptEditorBinding(state);
-  if (!binding) return state;
-  const saved = getDraft(binding.sessionId);
-  const editor = promptEditor(binding.sessionId);
-  const previous = promptDraft(state, binding.sessionId);
-  const selection = editor?.state.selection.main ?? previous.caret;
-  return writePromptDraft(state, binding, previous.draftRevision, {
-    text: saved.text,
-    attachments: saved.attachments,
-    caret: { anchor: selection.anchor, head: selection.head },
-    composing: false,
-  });
-}
-
-function chooseTarget(
+/** Capture the mounted editor, then swap binding and snapshot atomically.
+ * The composer owns the draft text and attachments; the stage never reads a
+ * different (e.g. parked Queue) editor from the DOM. */
+export function chooseTarget(
   store: StageStore<PromptTargetState>,
   target: PromptTarget,
   explicit: boolean,
 ) {
-  if (desktopCompositionActive() || promptEditor(store.get().target?.sessionId ?? "")?.composing)
-    return false;
-  store.update((state) => {
-    // Existing Composer owns the durable per-session draft and attachment
-    // handoff. Save its exact outgoing caret before the keyed mount changes.
-    const saved = snapshotOutgoing(state);
-    return swapPromptTarget(saved, target, { explicit }).state;
+  if (desktopCompositionActive()) return false;
+  const outgoing = readBoundPromptSnapshot(store);
+  const result = swapPromptTarget(store.get(), target, {
+    explicit,
+    ...(outgoing ? { outgoing } : {}),
   });
+  if (result.status === "composing" || result.status === "stale") return false;
+  store.update(() => result.state);
   return true;
 }
 
-/** One explicit binding, independently of the shell's activeSessionId. The
- * legacy Composer's immutable sessionId continues to own send/queue/etc;
- * T3.2 plugs its send-envelope capture into this same binding store. */
 export function usePromptBinding(
   rootKey: string,
   stage: TilingState,
@@ -166,9 +137,19 @@ export function usePromptBinding(
       pending.current = { store, target: wanted, explicit: false };
   }, [store, wanted]);
   const snapshot = () => {
-    if (desktopCompositionActive() || promptEditor(store.get().target?.sessionId ?? "")?.composing)
+    if (desktopCompositionActive()) return false;
+    const outgoing = readBoundPromptSnapshot(store);
+    if (!outgoing) return true; // No mounted editor.
+    if (outgoing.draft.composing) return false;
+    const { binding, draft } = outgoing;
+    const current = store.get();
+    if (
+      current.bindingRevision !== binding.bindingRevision ||
+      current.target?.sessionId !== binding.sessionId ||
+      (current.drafts.get(binding.sessionId)?.draftRevision ?? 0) !== draft.draftRevision
+    )
       return false;
-    store.update(snapshotOutgoing);
+    store.update((state) => writePromptDraft(state, binding, draft.draftRevision, draft));
     return true;
   };
   // Re-check against the current facts in render, not the previous effect's
@@ -185,30 +166,4 @@ export function usePromptBinding(
     togglePin,
     snapshot,
   };
-}
-
-/** A binding change remounts only the Prompt. Its persisted text/attachments
- * are seeded by Composer; restore the saved selection after CM6 is ready. */
-export function useRestorePromptCaret(store: StageStore<PromptTargetState>, sessionId: string) {
-  useLayoutEffect(() => {
-    const saved = store.get().drafts.get(sessionId);
-    if (!saved) return;
-    let frame = 0;
-    const restore = (tries: number) => {
-      const editor = promptEditor(sessionId);
-      if (editor) {
-        if (editor.state.doc.toString() === saved.text && !editor.composing) {
-          const limit = editor.state.doc.length;
-          editor.dispatch({
-            selection: {
-              anchor: Math.min(saved.caret.anchor, limit),
-              head: Math.min(saved.caret.head, limit),
-            },
-          });
-        }
-      } else if (tries > 0) frame = requestAnimationFrame(() => restore(tries - 1));
-    };
-    restore(60);
-    return () => cancelAnimationFrame(frame);
-  }, [sessionId, store]);
 }

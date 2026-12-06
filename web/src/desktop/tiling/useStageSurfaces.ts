@@ -1,21 +1,13 @@
-import { useEffect, useRef, useState } from "react";
-import {
-  fetchArtifactFile,
-  fetchArtifactTree,
-  type ArtifactFileResponse,
-  type ArtifactTreeResponse,
-} from "../../api/artifactBrowserApi";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { fetchArtifactFile, type ArtifactFileResponse } from "../../api/artifactBrowserApi";
+import { derive } from "../../derive";
 import { composerTimelineSlice, sameComposerTimelineSlice } from "../../composerTimelineSlice";
 import { useStoreSelector } from "../../store";
 import { useDraftDocument } from "../../documents/store";
 import {
   captureTranscriptViewportAnchor,
-  followExploreTail,
   setTranscriptProjection,
-  useExploreAtTail,
-  useExploreSessionState,
 } from "../../explore/exploreStore";
-import { requestStickToBottom, setSticky, useSticky } from "../../stickyStore";
 import { useSubagentTranscript } from "../../SubagentTranscript";
 import { useBackgroundTasks } from "../../useBackgroundTasks";
 import {
@@ -40,36 +32,6 @@ export function usePlanSurface(sessionId: string) {
 
 export function toggleTranscriptProjection(sessionId: string, projection: "history" | "explore") {
   setTranscriptProjection(sessionId, projection, captureTranscriptViewportAnchor(sessionId));
-}
-
-export function useStageTranscriptController(sessionId: string, paneId: PaneSlotId) {
-  const { projection } = useExploreSessionState(sessionId);
-  const following = useSticky(sessionId);
-  const exploreAtTail = useExploreAtTail(sessionId);
-  const follows = following && (projection === "history" || exploreAtTail);
-  return {
-    projection,
-    setProjection: (next: "history" | "explore") => toggleTranscriptProjection(sessionId, next),
-    following: follows,
-    toggleFollow: () => {
-      if (projection === "explore" && !follows) {
-        followExploreTail(sessionId);
-        requestStickToBottom(sessionId);
-        return;
-      }
-      const scroller = document.querySelector<HTMLElement>(
-        `[data-desktop-stage-pane="${paneId}"] [data-desktop-transcript-scroller]`,
-      );
-      if (scroller)
-        scroller.dispatchEvent(
-          new CustomEvent("cowboy:desktop-transcript-nav", {
-            detail: { action: "toggle-following" },
-          }),
-        );
-      else if (follows) setSticky(sessionId, false);
-      else requestStickToBottom(sessionId);
-    },
-  };
 }
 
 /** Task detail is bound to its own parent/session, even when the Prompt is
@@ -151,30 +113,26 @@ function useArtifactRead<T>(key: string, read: (signal: AbortSignal) => Promise<
   return outcome?.key === key ? outcome : null;
 }
 
-export function useStageArtifactController(sessionId: string, initialRoot: string) {
-  const [directory, setDirectory] = useState(initialRoot);
-  const [file, setFile] = useState<string | null>(null);
-  const [retry, setRetry] = useState(0);
-  const tree = useArtifactRead<ArtifactTreeResponse>(
-    JSON.stringify([sessionId, directory]),
-    (signal) => fetchArtifactTree(sessionId, directory, signal),
-    retry,
+export function useStageDocumentFile(sessionId: string, path: string) {
+  return useArtifactRead<ArtifactFileResponse>(
+    JSON.stringify([sessionId, path]),
+    (signal) => fetchArtifactFile(sessionId, path, 512 * 1024, signal),
+    0,
   );
-  const preview = useArtifactRead<ArtifactFileResponse>(
-    file ? JSON.stringify([sessionId, file]) : "",
-    (signal) => fetchArtifactFile(sessionId, file!, 512 * 1024, signal),
-    retry,
-  );
-  return {
-    directory,
-    file,
-    tree,
-    preview,
-    selectDirectory: (path: string) => {
-      setDirectory(path);
-      setFile(null);
-    },
-    selectFile: setFile,
-    retry: () => setRetry((value) => value + 1),
-  };
+}
+
+/** A reply tab persists identity only, and observes the actual originating
+ * timeline. Never pass reply text as a path into the artifact API. */
+export function useStageMessageDoc(sessionId: string, messageId: string) {
+  const timeline = useStoreSelector((snapshot) => snapshot.timelines.get(sessionId));
+  return useMemo(() => {
+    const item =
+      timeline &&
+      derive(timeline).find(
+        (row) => row.kind === "message" && `${sessionId}:${row.key}` === messageId,
+      );
+    return item?.kind === "message"
+      ? item.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join("")
+      : null;
+  }, [timeline, messageId, sessionId]);
 }

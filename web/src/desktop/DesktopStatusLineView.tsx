@@ -74,12 +74,16 @@ export function StatusLineHints({
       spacing={1.25}
       alignItems="center"
       aria-label="Focused region shortcuts"
+      data-shortcut-reference
       sx={{
         ml: 0.75,
         mr: 1,
         minWidth: 0,
         // Hints yield space; the connection segment on the right must not.
-        overflow: "hidden",
+        overflowX: "auto",
+        overflowY: "hidden",
+        scrollbarWidth: "none",
+        maxWidth: "100%",
         color: "text.disabled",
         "@media (max-width: 640px)": { display: "none" },
       }}

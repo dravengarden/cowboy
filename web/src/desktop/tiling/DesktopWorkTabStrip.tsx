@@ -57,7 +57,7 @@ function labelForTab(
     case "artifact":
       return "Artifacts";
     case "doc":
-      return surface.itemId;
+      return surface.itemId.startsWith("message:") ? "Reply" : surface.itemId;
     case "browser":
       return "Browser";
   }
@@ -162,7 +162,12 @@ export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
         bgcolor: tokens.surface.subtle,
         overflowX: "auto",
         overflowY: "hidden",
-        "& [data-ui-tab-strip='t2']": { minWidth: items.length ? uiSize(84) : 0 },
+        // Reserve the adaptive strip's active-tab floor plus its +N menu.
+        // If the entire work-tab row is tighter, scroll that row rather
+        // than clipping a tab's title or its close button inside the strip.
+        "& [data-ui-tab-strip='t2']": {
+          minWidth: items.length > 1 ? uiSize(194) : items.length ? uiSize(132) : 0,
+        },
       }}
     >
       <ChromeAction

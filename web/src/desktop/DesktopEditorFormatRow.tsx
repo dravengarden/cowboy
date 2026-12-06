@@ -14,6 +14,7 @@ import {
 import { desktopToolbarActionSx } from "./desktopToolbarAction";
 import { PromptChip } from "./prompt/PromptChip";
 import { uiSize } from "../ui";
+import { isMac } from "../platform";
 
 export const DESKTOP_QUICK_FORMATS = ["bold", "italic", "code", "link", "bulletList"] as const;
 
@@ -89,6 +90,7 @@ export function DesktopToolbarActionButton({
         <Button
           data-composer-action={id}
           aria-label={title}
+          aria-keyshortcuts={hideKeycap && shortcut ? shortcut.replace(/\bMod\b/g, isMac ? "Meta" : "Control") : undefined}
           aria-pressed={pressed}
           disabled={disabled || held}
           tabIndex={held ? -1 : undefined}
@@ -490,6 +492,7 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
           <Button
             ref={moreRef}
             aria-label="More formatting"
+            aria-keyshortcuts={desktopWorkspaceSequence("M")}
             aria-haspopup="menu"
             aria-controls={moreAnchor ? menuId : undefined}
             aria-expanded={moreAnchor ? "true" : undefined}

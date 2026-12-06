@@ -85,7 +85,7 @@ test("a leader Space's keyup is swallowed, never one the remote viewer received"
 });
 
 test("desktopOverlayOwnsShortcuts detects all open canonical/legacy layers, not hidden ones", () => {
-  const active = { closest: () => null };
+  const active = { closest: () => null, matches: () => false };
   const hidden = { closest: () => ({}) };
   const root = (layers: unknown[]) => ({
     querySelector: () => null,

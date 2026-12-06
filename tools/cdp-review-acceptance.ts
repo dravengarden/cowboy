@@ -65,19 +65,6 @@ const activeTab = `document.querySelector("[data-review-file-tab][aria-selected=
 const mac = (await page.evaluate<string>("navigator.platform")).toLowerCase().includes("mac");
 // The leader from a text field: Cmd+K on macOS, Alt+K elsewhere.
 const prefix = () => key("k", mac ? 4 : 1);
-const click = async (selector: string) => {
-  const point = await page.evaluate<{ x: number; y: number } | null>(`(() => {
-    const node = document.querySelector(${JSON.stringify(selector)});
-    if (!node) return null;
-    const r = node.getBoundingClientRect();
-    return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-  })()`);
-  check(point, `Missing ${selector}`);
-  for (const type of ["mousePressed", "mouseReleased"]) {
-    await page.send("Input.dispatchMouseEvent", { type, button: "left", clickCount: 1, ...point });
-  }
-  await sleep(150);
-};
 const viewport = (width: number, height: number) =>
   page.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
 
@@ -343,25 +330,35 @@ try {
 
   await keys(" ", "v", "w");
   await until(`document.querySelector("[data-review-worktree]")`, "␣VW lists the worktrees");
+  const contextOptions = "[data-ui-choice-menu-popup='Review context'] [role='menuitemradio']";
+  const contextRows = () => page.evaluate<{ title: string; checked: boolean }[]>(
+    `[...document.querySelectorAll(${JSON.stringify(contextOptions)})].map(row => ({
+      title: row.textContent.trim(), checked: row.getAttribute("aria-checked") === "true"
+    }))`,
+  );
   await keys(" ", "v", "x");
-  await until(`document.querySelector("[data-review-context-option='default']")`, "␣VX opens the context menu");
-  const option = await page.evaluate<string>(`[...document.querySelectorAll("[data-review-context-option]")].map((n) => n.dataset.reviewContextOption).find((v) => v !== "default") ?? ""`);
-  check(option, "the context menu offers another context");
+  await until(`document.querySelector(${JSON.stringify(contextOptions)})`, "␣VX opens the v4 context ChoiceMenu");
+  const options = await contextRows();
+  check(options[0]?.title.startsWith("This session") && options[0].checked, "This session is the selected default");
+  const option = options[1];
+  check(option && !option.checked, "the context menu offers another context");
   await shot("5-context");
   const before = await text("[data-review-context]");
-  await click(`[data-review-context-option="${option}"]`);
-  await until(`document.querySelector("[data-review-context]")?.textContent.includes("chosen here")`, "choosing a context marks it chosen");
-  check((await text("[data-review-context]")) !== before, "the context control names the chosen context");
+  await key("2");
+  await until(`!document.querySelector("[data-ui-choice-menu-popup='Review context']")`, "choosing another context closes the menu");
+  await until(`document.querySelector("[data-review-context]")?.textContent !== ${JSON.stringify(before)}`, "the context control names the chosen context");
   await until(`document.querySelector("[data-review-progress]")?.textContent.includes("reviewed")`, "the chosen context's changes load");
   await until(`!document.querySelector("[role=menu]")`, "the menu closes");
   await until(focusIn("review.navigator"), "focus lands in the new context's Navigator");
   await keys(" ", "v", "x");
-  await until(`document.querySelector("[data-review-context-option='default']")`, "␣VX reopens the menu");
-  await click(`[data-review-context-option="default"]`);
-  await until(`!document.querySelector("[data-review-context]")?.textContent.includes("chosen here")`, "This session restores the default");
+  await until(`document.querySelector(${JSON.stringify(contextOptions)})`, "␣VX reopens the menu");
+  const chosen = await contextRows();
+  check(chosen[1]?.checked && !chosen[0]?.checked, "the chosen context owns the selected radio row");
+  await key("1");
+  await until(`document.querySelector("[data-review-context]")?.textContent === ${JSON.stringify(before)}`, "This session restores the default");
   await until(`!document.querySelector("[role=menu]")`, "the menu closes again");
   await until(focusIn("review.navigator"), "focus returns to the Navigator");
-  results.push(`Worktrees list; ␣VX switches Review to ${option} and back to This session`);
+  results.push(`Worktrees list; ␣VX switches Review to ${option.title} and back to This session`);
 
   await keys(" ", "v", ",");
   await until(`[...document.querySelectorAll("[role=dialog]")].some((d) => d.textContent.includes("Review settings"))`, "␣V, opens Review settings");

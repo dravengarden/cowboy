@@ -1,4 +1,4 @@
-import React, { Suspense, useEffect, useRef, useState } from "react";
+import React, { Suspense, useEffect, useLayoutEffect, useRef, useState } from "react";
 import preview from "../../../.storybook/preview";
 import { Box, useTheme } from "@mui/material";
 import { getReviewDevice, isReviewMode } from "@columbus/storybook-addon-apple-device/review";
@@ -11,15 +11,14 @@ import { DocumentNotifications } from "@cowboy/web/documents/DocumentNotificatio
 import { EditorExtensionsDialog } from "@cowboy/web/editorExtensions/EditorExtensionsDialog";
 import { MobileApp } from "@cowboy/web/mobile/MobileApp";
 import { SessionActionWaitDialog } from "@cowboy/web/SessionActionWaitDialog";
-import {
-  SurfaceScope,
-  type SurfaceProfile,
-} from "@cowboy/web/surface/SurfaceProfile";
+import { SurfaceScope, type SurfaceProfile } from "@cowboy/web/surface/SurfaceProfile";
 import { useThemeMode, type Mode as ThemeMode } from "@cowboy/web/theme";
 import { UndoHistoryHost } from "@cowboy/web/UndoHistorySheet";
 import { useStoreSelector } from "@cowboy/web/store";
+import { loadProviderCatalog } from "@cowboy/web/providerCatalogRegistry";
 import { activateScenario, focusScenarioSession } from "../../runtime/activateScenario";
 import type { LiveScenarioId } from "../../runtime/mockCowboyFixtures";
+import { installDesktopLiveCatalog } from "../../runtime/mockCowboyServer";
 import { registerCowboyReviewRuntime } from "../../runtime/reviewRuntime";
 
 initializeAppIcons();
@@ -123,12 +122,34 @@ function CowboyLiveAppHost({
 
   const effectiveSurface = (REVIEW_MODE ? reviewSurface() : null) ?? surface;
   const isDesktop = effectiveSurface === "desktop";
+  const [desktopCatalogReady, setDesktopCatalogReady] = useState(false);
+  useLayoutEffect(() => {
+    if (!isDesktop) return undefined;
+    const restore = installDesktopLiveCatalog();
+    let disposed = false;
+    setDesktopCatalogReady(false);
+    void loadProviderCatalog(true).then(
+      () => {
+        if (!disposed) setDesktopCatalogReady(true);
+      },
+      (error) => {
+        if (!disposed) console.error("Desktop LiveApp catalog fixture invalid", error);
+      },
+    );
+    return () => {
+      disposed = true;
+      restore();
+    };
+  }, [isDesktop]);
 
   return (
     <SurfaceScope profile={profileFor(effectiveSurface)}>
       <Box
         data-cowboy-live-app={effectiveSurface}
         data-cowboy-live-scenario={scenario}
+        data-cowboy-live-ready={
+          isDesktop && sessionsLoaded && desktopCatalogReady ? "true" : undefined
+        }
         sx={{
           height: "100dvh",
           width: "100%",
@@ -142,7 +163,11 @@ function CowboyLiveAppHost({
         <ProductAuthGate>
           <Suspense fallback={<BootSkeleton />}>
             {isDesktop ? (
-              <DesktopApp themeMode={themeMode} onSetThemeMode={setThemeMode} />
+              desktopCatalogReady ? (
+                <DesktopApp themeMode={themeMode} onSetThemeMode={setThemeMode} />
+              ) : (
+                <BootSkeleton />
+              )
             ) : (
               <MobileApp themeMode={themeMode} onSetThemeMode={setThemeMode} />
             )}
@@ -186,12 +211,37 @@ const meta = preview.meta({
             "disconnect",
           ],
         },
-        { id: "scenario", type: "Select", label: "Scenario", bind: "settings.scenario", priority: 1 },
-        { id: "runState", type: "Select", label: "Run state", bind: "settings.runState", priority: 3 },
-        { id: "connection", type: "Select", label: "Connection", bind: "settings.connection", priority: 1 },
+        {
+          id: "scenario",
+          type: "Select",
+          label: "Scenario",
+          bind: "settings.scenario",
+          priority: 1,
+        },
+        {
+          id: "runState",
+          type: "Select",
+          label: "Run state",
+          bind: "settings.runState",
+          priority: 3,
+        },
+        {
+          id: "connection",
+          type: "Select",
+          label: "Connection",
+          bind: "settings.connection",
+          priority: 1,
+        },
         { id: "d1", type: "Divider" },
         { id: "play", type: "Action", label: "Play", action: "play", icon: "play", priority: 1 },
-        { id: "pause", type: "Action", label: "Pause", action: "pause", icon: "pause", priority: 2 },
+        {
+          id: "pause",
+          type: "Action",
+          label: "Pause",
+          action: "pause",
+          icon: "pause",
+          priority: 2,
+        },
         { id: "step", type: "Action", label: "Step", action: "step", icon: "step", priority: 4 },
         {
           id: "inject",
@@ -205,10 +255,28 @@ const meta = preview.meta({
         { id: "injToolError", type: "Action", label: "Tool error", action: "toolError" },
         { id: "injTurnError", type: "Action", label: "Turn error", action: "turnError" },
         { id: "d2", type: "Divider" },
-        { id: "streamSpeed", type: "Segmented", label: "Stream speed", bind: "settings.streamSpeed", pin: "menu" },
-        { id: "queued", type: "Select", label: "Queued items", bind: "settings.queued", pin: "menu" },
+        {
+          id: "streamSpeed",
+          type: "Segmented",
+          label: "Stream speed",
+          bind: "settings.streamSpeed",
+          pin: "menu",
+        },
+        {
+          id: "queued",
+          type: "Select",
+          label: "Queued items",
+          bind: "settings.queued",
+          pin: "menu",
+        },
         { id: "drafts", type: "Select", label: "Drafts", bind: "settings.drafts", pin: "menu" },
-        { id: "planSteps", type: "Select", label: "Plan steps", bind: "settings.planSteps", pin: "menu" },
+        {
+          id: "planSteps",
+          type: "Select",
+          label: "Plan steps",
+          bind: "settings.planSteps",
+          pin: "menu",
+        },
         {
           id: "disconnect",
           type: "Action",

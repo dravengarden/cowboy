@@ -4,6 +4,7 @@ import {
   canonicalKeyName,
   desktopClaims,
   DESKTOP_EXCLUSIVE_LAYER_SELECTOR,
+  exclusiveLayers,
   isBrowserChord,
   isKeyOwnedElsewhere,
   layerAbove,
@@ -13,6 +14,7 @@ import {
 // Minimal local DOM doubles: preserve the other suites' globals.
 class TestElement {
   parentElement: TestElement | null = null;
+  readonly children: TestElement[] = [];
   readonly attrs = new Map<string, string>();
   constructor(
     readonly index: number,
@@ -23,6 +25,14 @@ class TestElement {
   }
   closest(selector: string): TestElement | null {
     return this.matches(selector) ? this : (this.parentElement?.closest(selector) ?? null);
+  }
+  querySelector(selector: string): TestElement | null {
+    for (const child of this.children) {
+      if (child.matches(selector)) return child;
+      const nested = child.querySelector(selector);
+      if (nested) return nested;
+    }
+    return null;
   }
   getAttribute(key: string): string | null {
     return this.attrs.get(key) ?? null;
@@ -163,6 +173,40 @@ test("exclusive layer ownership: lower modal, top modal, own nested popup and hi
       }),
       false,
     );
+  });
+});
+
+test("covered dialogs and inline menu lists do not shadow the active modal", () => {
+  const covered = new TestElement(1, ["[role='dialog']", "[aria-hidden='true']"]);
+  const dialog = new TestElement(2, ["[role='dialog']"]);
+  const inline = new TestElement(3, ["[role='menu']"]);
+  inline.parentElement = dialog;
+  const popupRoot = new TestElement(4, [".MuiPopover-root"]);
+  const menu = new TestElement(5, ["[role='menu']"]);
+  menu.parentElement = popupRoot;
+  withDom([covered, dialog, inline], () => {
+    assert.deepEqual(exclusiveLayers(), [dialog]);
+    assert.equal(layerAbove(dialog as unknown as Element), false);
+  });
+  withDom([covered, dialog, inline, popupRoot, menu], () => {
+    assert.deepEqual(exclusiveLayers(), [dialog, popupRoot, menu]);
+    assert.equal(layerAbove(dialog as unknown as Element), true);
+  });
+});
+
+test("Ctrl-[ ends a legacy dialog's field edit but preserves workspace history keys", () => {
+  const dialog = new TestElement(1, ["[role='dialog']"]);
+  const field = new TestElement(2, ["input"]);
+  const own = new TestElement(3, ["[data-desktop-modal-keys='own']"]);
+  field.parentElement = dialog;
+  dialog.children.push(field);
+  const ctrlBracket = event("[", field, { code: "BracketLeft", ctrlKey: true });
+  withDom([], () => {
+    assert.equal(isBrowserChord(ctrlBracket, { mac: false }), false);
+    dialog.children.push(own);
+    assert.equal(isBrowserChord(ctrlBracket, { mac: false }), true);
+    field.parentElement = null;
+    assert.equal(isBrowserChord(ctrlBracket, { mac: false }), true);
   });
 });
 

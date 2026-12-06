@@ -1,4 +1,5 @@
 import { createContext, useContext, useState, useRef } from "react";
+import { useComposerQueue } from "../../composer/useComposerDraftController";
 import { markDesktopUpdateSwapping } from "../../app/AppWorkspacePrimitives";
 import type { ClientUpdateMode } from "../../clientUpdatePreferences";
 import {
@@ -67,9 +68,19 @@ export function useStageResilience(
  * current top-level session; confirm against the exact originating cmid. */
 export function useHeldPromptRows(sessionId: string) {
   const held = useHeldDeliveries();
+  const queue = useComposerQueue(sessionId);
   const [discard, setDiscard] = useState<string | null>(null);
   const rows = held.sessions.some((session) => session.id === sessionId)
-    ? heldDeliveryDetails(sessionId).filter((row) => row.canSaveDraft)
+    ? heldDeliveryDetails(sessionId).filter(
+        (row) =>
+          row.canSaveDraft &&
+          !queue.some(
+            (item) =>
+              item.status === "failed" &&
+              !item.currentTurn &&
+              (item.id === row.id || item.id === `opt-${row.id}` || item.cmid === row.id),
+          ),
+      )
     : [];
   const live = (id: string) => heldDeliveryDetails(sessionId).some((row) => row.id === id);
   const act = (operation: Promise<void>) => {

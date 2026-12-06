@@ -1,99 +1,261 @@
 import { Box, Stack, ButtonBase, TextField, Menu, MenuItem } from "@mui/material";
 import { FolderOutlined, DescriptionOutlined, MoreHoriz } from "@mui/icons-material";
-import { useRef, useState } from "react";
-import { Action, Keycap, Text, Notice, useUiTokens, uiSize } from "../../ui";
-import { useReviewCommands } from "../docReview/useReviewCommands";
-import { compileArtifactNotes } from "./artifactModel";
+import {
+  Action,
+  Keycap,
+  KeyScope,
+  DropdownCaret,
+  Text,
+  Notice,
+  useUiTokens,
+  uiSize,
+} from "../../ui";
 import { ArtifactViewer } from "./ArtifactViewers";
-import { useArtifactBrowserController } from "./useArtifactBrowserController";
+import { useArtifactPaneController } from "./useArtifactPaneController";
 
-export function DesktopArtifactBrowser({ sessionId, root }: { sessionId: string; root: string }) {
-  const c = useArtifactBrowserController(sessionId, root);
-  const tokens = useUiTokens();
-  const files = useRef<HTMLDivElement>(null);
-  const viewer = useRef<HTMLDivElement>(null);
-  const chord = useRef("");
-  const [switcher, setSwitcher] = useState(false);
-  const [more, setMore] = useState<HTMLElement | null>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const [filter, setFilter] = useState("");
-  const [comment, setComment] = useState<string | null>(null);
-  const compiled = compileArtifactNotes(c.notes);
-  const entries = c.entries.filter(e => e.name.toLowerCase().includes(filter.toLowerCase()));
-  const file = c.preview?.value;
-  function step(direction: number) {
-    const list = c.entries.filter(e => e.kind === "file");
-    const index = list.findIndex(e => e.path === c.path);
-    const next = list[Math.max(0, Math.min(list.length - 1, index + direction))];
-    if (next) c.selectFile(next.path);
-  }
-  const reveal = () => { setSwitcher(true); requestAnimationFrame(() => files.current?.focus()); };
-  useReviewCommands("cockpit.artifact", { files: reveal, copy: () => { if (compiled) c.target.copy(compiled); } });
-  const rows = entries.map(e => <ButtonBase key={e.path} data-desktop-item={e.path}
-    data-desktop-current={e.path === c.path ? "true" : undefined}
-    onClick={() => { if (e.kind === "dir") c.selectDirectory(e.path); else { c.selectFile(e.path); setSwitcher(false); } }}
-    sx={{ display: "flex", justifyContent: "start", gap: uiSize(6), px: 1, py: 0.75, bgcolor: e.path === c.path ? tokens.accent.softBg : undefined }}>
-    {e.kind === "dir" ? <FolderOutlined fontSize="small" /> : <DescriptionOutlined fontSize="small" />}
-    <Text truncate>{e.name}</Text><Box sx={{ flex: 1 }} />
-    <Text tone="muted">{c.notes[e.path]?.notes.length ? `${c.notes[e.path]?.notes.length} ✎` : e.size === null ? "" : e.size}</Text>
-  </ButtonBase>);
-  return <Stack data-desktop-region="cockpit.artifact" data-desktop-focus-default tabIndex={0}
-    sx={{ flex: 1, minHeight: 0, minWidth: 0, overflow: "hidden", containerType: "inline-size" }}
-    onKeyDown={e => {
-      if (e.defaultPrevented || e.nativeEvent.isComposing || e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
-      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") { e.preventDefault(); c.target.stage(compiled); return; }
-      if (e.metaKey || e.ctrlKey || e.altKey) return;
-      const inFiles = files.current?.contains(e.target as Node);
-      if (e.key === "Tab") { e.preventDefault(); if (inFiles) viewer.current?.focus(); else reveal(); }
-      else if (e.key === "[") chord.current = "[";
-      else if (e.key === "]") chord.current = "]";
-      else if (e.key === "f" && chord.current) { step(chord.current === "[" ? -1 : 1); chord.current = ""; }
-      else if (e.key === "-") reveal();
-      else if (e.key === "m" && inFiles) setMore(moreRef.current);
-      else if (e.key === "c" && !inFiles) setComment("");
-      else if (e.key === "j" && inFiles) step(1);
-      else if (e.key === "k" && inFiles) step(-1);
-      else { chord.current = ""; return; }
-      e.preventDefault(); e.stopPropagation();
-    }}>
-    <Stack direction="row" gap={1} alignItems="center" sx={{ p: 1, borderBottom: 1, borderColor: "divider" }}>
-      <Text truncate>{c.directory || "Workspace"}</Text><Action onClick={reveal}>{file?.name ?? "Files"} ▾ <Keycap keys="␣F" /></Action>
-      <Box sx={{ flex: 1 }} />
-      <Action onClick={c.parent}>Parent</Action>
-      <Action onClick={c.retry}>Refresh</Action>
-      <ButtonBase ref={moreRef} aria-label="More artifact actions" onClick={e => setMore(e.currentTarget)}><MoreHoriz /><Keycap keys="m" /></ButtonBase>
-      <Menu anchorEl={more} open={Boolean(more)} onClose={() => setMore(null)}>
-        <MenuItem onClick={() => { c.target.copy(c.path || c.directory); setMore(null); }}>Copy path</MenuItem>
-        <MenuItem onClick={() => { c.retry(); setMore(null); }}>Refresh</MenuItem>
+type Controller = ReturnType<typeof useArtifactPaneController>;
+
+function ArtifactHeader({ c }: { c: Controller }) {
+  return (
+    <Stack
+      direction="row"
+      gap={uiSize(4)}
+      alignItems="center"
+      sx={{ p: uiSize(6), flexWrap: "wrap", borderBottom: 1, borderColor: "divider", minWidth: 0 }}
+    >
+      <Text truncate sx={{ flex: "1 1 60px", minWidth: 0 }}>
+        {c.browser.directory || "Workspace"}
+      </Text>
+      <Action onClick={c.reveal} sx={{ maxWidth: "100%", minWidth: 0 }}>
+        <Text truncate>{c.file?.name ?? "Files"}</Text>
+        <DropdownCaret open={c.switcher} />
+        <Keycap keys="␣F" />
+      </Action>
+      <Action disabled={!c.browser.directory} onClick={c.browser.parent}>
+        Parent
+      </Action>
+      <Action onClick={c.browser.retry}>Refresh</Action>
+      <ButtonBase
+        ref={c.moreRef}
+        aria-label="More artifact actions"
+        onClick={(e) => c.setMore(e.currentTarget)}
+      >
+        <MoreHoriz />
+        <Keycap keys="m" />
+      </ButtonBase>
+      <Menu anchorEl={c.more} open={Boolean(c.more)} onClose={() => c.setMore(null)}>
+        <MenuItem
+          onClick={() => {
+            c.browser.target.copy(c.browser.path || c.browser.directory);
+            c.setMore(null);
+          }}
+        >
+          Copy path
+        </MenuItem>
+        <MenuItem
+          onClick={() => {
+            c.browser.retry();
+            c.setMore(null);
+          }}
+        >
+          Refresh
+        </MenuItem>
       </Menu>
     </Stack>
-    <Stack direction="row" sx={{ flex: 1, minHeight: 0, position: "relative" }}>
-      <Stack ref={files} tabIndex={0} sx={{ width: "24%", minWidth: uiSize(220), maxWidth: uiSize(360), borderRight: 1, borderColor: "divider", overflow: "auto",
-        "@container (max-width: 45rem)": { display: switcher ? "flex" : "none", position: "absolute", inset: "0 auto 0 0", zIndex: 2, width: "100%", maxWidth: "100%", bgcolor: tokens.surface.panel } }}>
-        <TextField size="small" placeholder="Filter files" value={filter} onChange={e => setFilter(e.target.value)} />
-        {c.tree?.error && <Notice tone="error">{c.tree.error}</Notice>}
-        {rows}
-        {c.tree?.value?.truncated && <Text tone="muted">More files not shown{c.tree.value.total_count === null ? "" : ` · ${c.tree.value.total_count} total`}</Text>}
-        {switcher && <Action onClick={() => { setSwitcher(false); viewer.current?.focus(); }}>Close files</Action>}
-      </Stack>
-      <Box ref={viewer} tabIndex={0} sx={{ flex: 1, minWidth: 0, overflow: "auto", p: 1 }}>
-        {c.preview?.error ? <Notice tone="error">{c.preview.error}</Notice> : !file ? <Text tone="muted">{c.path ? "Loading file…" : "Choose a file to read"}</Text> : <>
+  );
+}
+
+function ArtifactFiles({ c }: { c: Controller }) {
+  const tokens = useUiTokens();
+  return (
+    <Stack
+      ref={c.files}
+      tabIndex={0}
+      aria-label="Artifact files"
+      sx={{
+        width: "24%",
+        minWidth: uiSize(220),
+        maxWidth: uiSize(360),
+        borderRight: 1,
+        borderColor: "divider",
+        overflow: "auto",
+        "@container (max-width: 45rem)": {
+          display: c.switcher ? "flex" : "none",
+          position: "absolute",
+          inset: "0 auto 0 0",
+          zIndex: 2,
+          width: "100%",
+          maxWidth: "100%",
+          minWidth: 0,
+          bgcolor: tokens.surface.panel,
+        },
+      }}
+    >
+      <TextField
+        size="small"
+        placeholder="Filter files"
+        value={c.filter}
+        onChange={(e) => c.setFilter(e.target.value)}
+      />
+      {c.browser.tree?.error && <Notice tone="error">{c.browser.tree.error}</Notice>}
+      {!c.browser.tree && <Text tone="muted">Loading directory…</Text>}
+      {c.entries.map((entry) => (
+        <ButtonBase
+          key={entry.path}
+          data-desktop-item={entry.path}
+          data-desktop-current={entry.path === c.browser.path ? "true" : undefined}
+          onClick={() => c.select(entry)}
+          sx={{
+            display: "flex",
+            justifyContent: "start",
+            gap: uiSize(6),
+            px: 1,
+            py: 0.75,
+            minWidth: 0,
+            flexShrink: 0,
+            bgcolor: entry.path === c.browser.path ? tokens.accent.softBg : undefined,
+          }}
+        >
+          {entry.kind === "dir" ? (
+            <FolderOutlined fontSize="small" />
+          ) : (
+            <DescriptionOutlined fontSize="small" />
+          )}
+          <Text truncate>{entry.name}</Text>
+          <Box sx={{ flex: 1 }} />
+          <Text tone="muted">
+            {c.browser.notes[entry.path]?.notes.length
+              ? `${c.browser.notes[entry.path]?.notes.length} ✎`
+              : entry.size === null
+                ? ""
+                : entry.size}
+          </Text>
+        </ButtonBase>
+      ))}
+      {c.browser.tree?.value?.truncated && (
+        <Text tone="muted">
+          More files not shown
+          {c.browser.tree.value.total_count === null
+            ? ""
+            : ` · ${c.browser.tree.value.total_count} total`}
+        </Text>
+      )}
+      {c.switcher && <Action onClick={c.closeFiles}>Close files</Action>}
+    </Stack>
+  );
+}
+
+function ArtifactPreview({ c }: { c: Controller }) {
+  const file = c.file;
+  return (
+    <Box
+      ref={c.viewer}
+      data-cockpit-reader-scroll
+      tabIndex={0}
+      aria-label="Artifact preview"
+      sx={{ flex: 1, minWidth: 0, overflow: "auto", p: 1 }}
+    >
+      {c.browser.preview?.error ? (
+        <Notice tone="error">{c.browser.preview.error}</Notice>
+      ) : !file ? (
+        <Text tone="muted">{c.browser.path ? "Loading file…" : "Choose a file to read"}</Text>
+      ) : (
+        <>
           {file.truncated && <Notice tone="warning">Preview truncated</Notice>}
           <ArtifactViewer key={file.path} file={file} />
-        </>}
-      </Box>
-    </Stack>
-    {comment !== null && <Stack direction="row" gap={1} sx={{ p: 1 }}>
-      <TextField autoFocus fullWidth label="Note" value={comment} onChange={e => setComment(e.target.value)} />
-      <Action onClick={() => { c.addNote(file?.name ?? "", file?.encoding === "utf8" ? file.text.slice(0, 1000) : file?.name ?? "", comment); setComment(null); }}>Add note</Action>
-      <Action onClick={() => setComment(null)}>Cancel</Action>
-    </Stack>}
-    <Stack direction="row" alignItems="center" flexWrap="wrap" gap={1} sx={{ p: 1, borderTop: 1, borderColor: "divider" }}>
-      <Action disabled={!file} onClick={() => setComment("")}>Comment <Keycap keys="c" /></Action>
-      <Text tone="muted">{Object.values(c.notes).reduce((sum, n) => sum + n.notes.length, 0)} pending notes</Text>
-      <Box sx={{ flex: 1 }} />
-      <Action disabled={!compiled} onClick={() => c.target.copy(compiled)}>Copy <Keycap keys="␣Y" /></Action>
-      <Action disabled={!compiled || !c.target.target} onClick={() => c.target.stage(compiled)}>Stage <Keycap keys="⌘↵" /></Action>
-    </Stack>
-  </Stack>;
+        </>
+      )}
+    </Box>
+  );
+}
+
+function ArtifactNotesBar({ c }: { c: Controller }) {
+  return (
+    <>
+      {c.comment !== null && (
+        <Stack direction="row" gap={1} sx={{ p: 1 }}>
+          <TextField
+            autoFocus
+            fullWidth
+            label="Note"
+            value={c.comment}
+            onChange={(e) => c.setComment(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                c.setComment(null);
+              } else if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                event.preventDefault();
+                event.stopPropagation();
+                c.addNote();
+              }
+            }}
+          />
+          <Action onClick={c.addNote}>Add note</Action>
+          <Action onClick={() => c.setComment(null)}>Cancel</Action>
+        </Stack>
+      )}
+      <Stack
+        direction="row"
+        alignItems="center"
+        flexWrap="wrap"
+        gap={1}
+        sx={{ p: 1, borderTop: 1, borderColor: "divider" }}
+      >
+        <Action disabled={!c.file} onClick={() => c.setComment("")}>
+          Comment <Keycap keys="c" />
+        </Action>
+        <Text tone="muted">
+          {Object.values(c.browser.notes).reduce((sum, n) => sum + n.notes.length, 0)} pending notes
+        </Text>
+        <Box sx={{ flex: 1 }} />
+        <Action disabled={!c.compiled} onClick={c.copy}>
+          Copy <Keycap keys="␣Y" />
+        </Action>
+        <Action disabled={!c.compiled || !c.browser.target.target} onClick={c.stage}>
+          Stage <Keycap keys="⌘↵" />
+        </Action>
+      </Stack>
+    </>
+  );
+}
+
+export function DesktopArtifactBrowser({
+  sessionId,
+  root,
+  focused = true,
+}: {
+  sessionId: string;
+  root: string;
+  focused?: boolean;
+}) {
+  const c = useArtifactPaneController(sessionId, root, focused);
+  return (
+    <KeyScope focused={c.inScope}>
+      <Stack
+        data-artifact-browser
+        data-desktop-region="cockpit.artifact"
+        data-desktop-keys="own"
+        data-desktop-claims="[ ] Tab"
+        data-desktop-focus-default
+        tabIndex={0}
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          overflow: "hidden",
+          containerType: "inline-size",
+        }}
+        onKeyDown={c.onKeyDown}
+      >
+        <ArtifactHeader c={c} />
+        <Stack direction="row" sx={{ flex: 1, minHeight: 0, position: "relative" }}>
+          <ArtifactFiles c={c} />
+          <ArtifactPreview c={c} />
+        </Stack>
+        <ArtifactNotesBar c={c} />
+      </Stack>
+    </KeyScope>
+  );
 }

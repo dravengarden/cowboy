@@ -47,6 +47,7 @@ export function PromptFoldRow({
     resize.observe(probe.current);
     return () => resize.disconnect();
   }, []);
+  const send = specs.find((spec) => spec.id === "send");
   return (
     <Box sx={{ position: "relative", minWidth: 0, px: uiSize(8), py: uiSize(5) }}>
       <Box
@@ -58,28 +59,35 @@ export function PromptFoldRow({
           minWidth: 0,
           alignItems: "center",
           gap: uiSize(4),
-          overflowX: "auto",
-          overflowY: "hidden",
-          flexWrap: "nowrap",
-          "& [data-composer-action='stop']": { ml: "auto" },
         }}
       >
-        {specs
-          .filter((s) => !folded.includes(s.id))
-          .map((spec) =>
-            spec.id === "send" ? (
-              <Box key={spec.id} sx={{ display: "flex", flexShrink: 0 }}>
-                {renderSend(spec)}
-              </Box>
-            ) : (
+        {/* The primary Send action never disappears behind the scrolling
+            strip when the Prompt is forced below its normal minimum. */}
+        <Box
+          sx={{
+            display: "flex",
+            flex: 1,
+            minWidth: 0,
+            alignItems: "center",
+            gap: uiSize(4),
+            overflowX: "auto",
+            overflowY: "hidden",
+            scrollbarWidth: "none",
+            "& [data-composer-action='stop']": { ml: "auto" },
+          }}
+        >
+          {specs
+            .filter((s) => s.id !== "send" && !folded.includes(s.id))
+            .map((spec) => (
               <PromptChip
                 key={spec.id}
                 spec={spec}
                 inScope={spec.id === "stop" ? stopInScope : inScope}
                 ref={spec.id === "overflow" ? moreRef : undefined}
               />
-            ),
-          )}
+            ))}
+        </Box>
+        {send && <Box sx={{ display: "flex", flexShrink: 0 }}>{renderSend(send)}</Box>}
       </Box>
       <Box
         ref={probe}

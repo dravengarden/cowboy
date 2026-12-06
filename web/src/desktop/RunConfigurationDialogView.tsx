@@ -12,6 +12,7 @@ import {
   type ProviderConfigOptionPresentation,
 } from "../providerConfigOptions";
 import { type RunConfigDraft, runConfigPresets } from "../runConfigPresets";
+import { uiSize } from "../ui/tokens/designTokens";
 import {
   DESKTOP_INSET_RADIUS,
   DESKTOP_SURFACE_RADIUS,
@@ -48,7 +49,9 @@ const runConfigPanelSx = {
   "@media (min-width: 980px)": {
     overflow: "hidden",
     gridTemplateColumns: "minmax(0, 1fr) minmax(0, 1fr)",
-    gridTemplateRows: "max-content minmax(0, 1fr)",
+    // Agent options may exceed the viewport at a larger reading scale.
+    // Let that pane scroll too; never squeeze Tools below its own header.
+    gridTemplateRows: `minmax(0, max-content) minmax(${uiSize(112)}, 1fr)`,
     gridTemplateAreas: '"agent context" "tools context"',
     // Replace or fork open: the new agent's form and the session tree share
     // the Context pane, so it takes the larger share of the window.

@@ -237,6 +237,20 @@ export function handleOverlayKeyDown(ctx: LeaderKeydownContext): void {
   } = ctx;
   clearPendingJumpChord();
   const modal = popupOwnsKeys() ? null : topmostModal();
+  // Settings, tool inspectors and destructive receipts own their complete
+  // keymap. Run Configuration owns its field motions but uses the shared
+  // modal label mode (FOCUS.md).
+  if (
+    modal &&
+    ((modal.matches("[data-desktop-shortcut-scope='exclusive']") &&
+      !modal.matches("[data-run-config-panel]")) ||
+      modal.querySelector(
+        "[data-desktop-modal-keys='own'], [data-delete-session-name], [data-delete-folder-item]",
+      ))
+  ) {
+    if (leaderArmed.current) clearWorkspaceCommand();
+    return;
+  }
   if (modal) {
     const armedHere = leaderArmed.current && leaderLayerRef.current === "modal";
     if (!armedHere) {

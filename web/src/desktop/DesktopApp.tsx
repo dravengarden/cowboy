@@ -1,4 +1,4 @@
-import { Box, Stack, Typography, useMediaQuery } from "@mui/material";
+import { Box, GlobalStyles, Stack, Typography, useMediaQuery } from "@mui/material";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { App } from "../App";
@@ -222,6 +222,17 @@ export function DesktopApp({
   return (
     <DesktopWorkspaceProvider>
       <DesktopCommandProvider>
+        {/* Legacy Machine inventory rows use a fixed-width label. Keep that
+            shared panel unchanged for touch, but let labels fit the Desktop
+            Settings Center's scaled typography. */}
+        <GlobalStyles
+          styles={{
+            '[data-desktop-settings-workbench] [data-settings-scroll][aria-label="Machines & Placement"] .MuiTypography-overline':
+              {
+                minWidth: "max-content",
+              },
+          }}
+        />
         <DesktopAccountCommands />
         <DesktopSessionGuardBridge />
         {!settingsShellOwnsThemeHost && <DesktopThemeShortcutHost />}

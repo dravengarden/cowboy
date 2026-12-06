@@ -1,9 +1,9 @@
 import { Box, Stack } from "@mui/material";
-import { lazy, Suspense } from "react";
-import { PushPinOutlined, SouthOutlined } from "@mui/icons-material";
-import { Notice, StatusGlyph, ChromeAction, Text, uiSize, useUiTokens } from "../../ui";
-import { StoreTranscript } from "../../app/AppWorkspacePrimitives";
-import { DesktopProjectionToggle } from "../../explore/ProjectionToggle";
+import { lazy, memo, Suspense } from "react";
+import { Notice, ChromeAction, Text, uiSize, useUiTokens } from "../../ui";
+import { ComposerRecovery } from "../../PutBackButton";
+import { DesktopConversationReader } from "../reader";
+import { useStageReaderProps } from "../reader/useStageReaderProps";
 import { useDesktopAttention } from "../attention/attentionContext";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { DesktopApprovalDock } from "../DesktopApprovalDock";
@@ -17,121 +17,44 @@ import { PaneHeaderChrome } from "./PaneHeaderChrome";
 import { DesktopStageSplitter } from "./DesktopStageSplitter";
 import { StageArtifactPane, StageDraftReader } from "./StageArtifactPane";
 import { StageTaskPane } from "./StageTaskPane";
-import { usePlanSurface, useStageTranscriptController } from "./useStageSurfaces";
 
 const DesktopReviewView = lazy(async () => {
   const module = await import("../review/DesktopReviewView");
   return { default: module.DesktopReviewView };
 });
 
-function SessionTile({ session, paneId }: { session: SessionMeta; paneId: PaneSlotId }) {
+const StageReader = memo(function StageReader({
+  session,
+  paneId,
+}: {
+  session: SessionMeta;
+  paneId: PaneSlotId;
+}) {
+  const props = useStageReaderProps(session);
   const stage = useDesktopStage();
-  const reader = useStageTranscriptController(session.id, paneId);
-  const focused = paneId === stage.state.focusedPaneId;
+  return (
+    <ComposerRecovery.Provider value={!session.system}>
+      <DesktopConversationReader
+        {...props}
+        paneId={paneId}
+        onOpenReply={(id) =>
+          stage.showTab(paneId, {
+            id: `reply:${id}`,
+            surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
+          })
+        }
+      />
+    </ComposerRecovery.Provider>
+  );
+});
+
+function SessionTile({ session, paneId }: { session: SessionMeta; paneId: PaneSlotId }) {
   return (
     <>
       {session.system && <DesktopReadOnlySystemSession />}
-      <Stack
-        direction="row"
-        alignItems="center"
-        gap={uiSize(5)}
-        sx={{
-          px: uiSize(6),
-          py: uiSize(3),
-          borderBottom: 1,
-          borderColor: "divider",
-          minWidth: 0,
-          flexShrink: 0,
-          overflowX: "auto",
-        }}
-      >
-        <DesktopProjectionToggle
-          projection={reader.projection}
-          onChange={reader.setProjection}
-          shortcutActive={focused}
-        />
-        <Text role="caption" tone="muted" sx={{ whiteSpace: "nowrap" }}>
-          {reader.following ? "Following" : "Held"}
-        </Text>
-        <Box sx={{ flex: 1 }} />
-        <Box data-cockpit-follow={paneId}>
-          <ChromeAction
-            icon={reader.following ? <PushPinOutlined /> : <SouthOutlined />}
-            label={reader.following ? "Stay here" : "Latest"}
-            shortcut="F"
-            inScope={focused}
-            onClick={reader.toggleFollow}
-          />
-        </Box>
-      </Stack>
-      <Box
-        data-desktop-region="conversation.transcript"
-        data-desktop-navigation="scroll"
-        data-desktop-focus-default
-        tabIndex={-1}
-        sx={{
-          display: "flex",
-          flex: 1,
-          minWidth: 0,
-          minHeight: 0,
-          flexDirection: "column",
-          overflow: "hidden",
-        }}
-      >
-        <StoreTranscript
-          desktopNavigation
-          sessionId={session.id}
-          status={session.status}
-          provider={session.provider}
-          cwd={session.cwd}
-          topInset="0px"
-          bottomInset="0px"
-        />
-      </Box>
+      <StageReader session={session} paneId={paneId} />
       <DesktopApprovalDock sessionId={session.id} paneId={paneId} />
     </>
-  );
-}
-
-function PlanTile({ sessionId }: { sessionId: string }) {
-  const plan = usePlanSurface(sessionId);
-  return (
-    <Box
-      data-desktop-region="cockpit.plan"
-      data-desktop-focus-default
-      data-cockpit-reader-scroll
-      tabIndex={-1}
-      sx={{ flex: 1, overflow: "auto", p: uiSize(12) }}
-    >
-      <Text role="section">Plan</Text>
-      {!plan ? (
-        <Text as="p" tone="muted">
-          The agent has not published a plan.
-        </Text>
-      ) : (
-        plan.entries.map((entry, i) => (
-          <Stack
-            key={`${i}:${entry.content}`}
-            direction="row"
-            alignItems="flex-start"
-            gap={uiSize(7)}
-            sx={{ py: uiSize(6) }}
-          >
-            <StatusGlyph
-              status={
-                entry.status === "completed"
-                  ? "done"
-                  : entry.status === "in_progress"
-                    ? "running"
-                    : "waiting"
-              }
-              label={entry.status ?? "Pending"}
-            />
-            <Text>{entry.content}</Text>
-          </Stack>
-        ))
-      )}
-    </Box>
   );
 }
 
@@ -159,7 +82,7 @@ function TileContent({ pane }: { pane: PaneSlot }) {
         />
       </Stack>
     );
-  if (surface.kind === "draft") return <StageDraftReader id={surface.itemId} />;
+  if (surface.kind === "draft") return <StageDraftReader id={surface.itemId} paneId={pane.id} />;
   if (!session) return <Notice tone="warning">This session is no longer available.</Notice>;
   switch (surface.kind) {
     case "session":
@@ -175,13 +98,15 @@ function TileContent({ pane }: { pane: PaneSlot }) {
         <Notice tone="neutral">Open this session as a top-level tab for Code Review.</Notice>
       );
     case "plan":
-      return <PlanTile sessionId={session.id} />;
+      return <StageArtifactPane sessionId={session.id} paneId={pane.id} root="" plan />;
     case "artifact":
     case "doc":
       return (
         <StageArtifactPane
           sessionId={session.id}
+          paneId={pane.id}
           root={surface.itemId === "workspace" ? "" : surface.itemId}
+          document={surface.kind === "doc"}
         />
       );
     case "tasks":

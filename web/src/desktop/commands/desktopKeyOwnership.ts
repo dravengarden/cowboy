@@ -55,7 +55,21 @@ export function nativeToggleOwnsSpace(target: EventTarget | null): boolean {
 }
 
 function layerVisible(layer: Element): boolean {
-  if (layer.closest("[hidden], .MuiModal-hidden, [data-ui-modal-top='false']")) return false;
+  if (
+    layer.closest(
+      "[hidden], [inert], [aria-hidden='true'], .MuiModal-hidden, [data-ui-modal-top='false']",
+    )
+  )
+    return false;
+  // A MUI MenuList inside a form (e.g. folder defaults) is an in-place
+  // choice region, not a new popup above its search field. Actual menus
+  // identify their popup or exclusive-layer ancestors.
+  if (
+    layer.matches("[role='menu']") &&
+    layer.closest("[role='dialog']") &&
+    !layer.closest("[data-ui-exclusive-layer], .MuiPopover-root, .MuiMenu-root")
+  )
+    return false;
   if (typeof getComputedStyle === "function") {
     const style = getComputedStyle(layer);
     if (style.visibility === "hidden" || style.display === "none") return false;
@@ -226,6 +240,29 @@ export function isBrowserChord(
   )
     return false;
   const key = physicalCommandKey(event).toLowerCase();
+  // FOCUS.md's legacy modal form Insert → field cursor transition also
+  // accepts Ctrl-[. Chrome's Mod+[ history binding is reserved globally,
+  // but this exact native field mode must be allowed to end its own edit.
+  // Settings and v4 exclusive layers keep their component-owned keymaps.
+  if (
+    !mac &&
+    !normal &&
+    key === "[" &&
+    event.ctrlKey &&
+    !event.metaKey &&
+    !event.altKey &&
+    !event.shiftKey &&
+    isEditableTarget(event.target)
+  ) {
+    const field = elementOf(event.target);
+    const dialog = field?.closest("[role='dialog']");
+    if (
+      dialog &&
+      !dialog.querySelector("[data-desktop-modal-keys='own']") &&
+      !field?.closest("[data-ui-exclusive-layer],[data-desktop-shortcut-scope='exclusive']")
+    )
+      return false;
+  }
   // Most unmodified keys cannot be browser/OS chords. Avoid filling the
   // shortcut parser cache with arbitrary inserted Unicode text.
   if (isBareKey(event) && !/^f(?:[1-9]|1[0-2])$/.test(key) && !(event.shiftKey && key === "escape"))

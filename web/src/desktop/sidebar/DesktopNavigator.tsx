@@ -79,7 +79,6 @@ function buildSessionListSx({
     },
     ...(desktop && {
       "& [data-desktop-item]:focus-visible": {
-        boxShadow: "none !important",
         outline: "none",
         bgcolor: "action.hover",
       },

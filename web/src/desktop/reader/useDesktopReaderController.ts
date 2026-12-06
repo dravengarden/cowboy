@@ -1,13 +1,20 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { derive } from "../../derive";
 import {
   captureTranscriptViewportAnchor,
+  followExploreTail,
+  resolveProjectionAnchor,
+  useExploreAtTail,
   setTranscriptProjection,
   useExploreSessionState,
 } from "../../explore/exploreStore";
-import { useSticky } from "../../stickyStore";
+import { requestStickToBottom, setSticky, useSticky } from "../../stickyStore";
 import type { TranscriptProps } from "../../Transcript";
-import { useDesktopCommand } from "../commands/DesktopCommandProvider";
+import { DesktopCommandContext } from "../commands/commandRegistryStore";
+import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
+import { useOptionalStage } from "../tiling/stageContext";
+import type { PaneSlotId } from "../stage/tilingStore";
+import type { DesktopCommand } from "../commands/desktopCommandHelpers";
 import { resolveTranscriptCopyId } from "../transcriptYank";
 import { invokeRegisteredMessageCopy } from "../../messageCopyRegistry";
 
@@ -16,10 +23,18 @@ export type ReaderMessageAction = "y" | "Y" | "B" | "L" | "o";
 export function useDesktopReaderController(
   props: TranscriptProps,
   onMessageAction?: (id: string, action: "L" | "o") => void,
+  paneId?: PaneSlotId,
+  onOpenReply?: (id: string) => void,
 ) {
   const root = useRef<HTMLDivElement>(null);
-  const following = useSticky(props.sessionId);
-  const { projection } = useExploreSessionState(props.sessionId);
+  const stage = useOptionalStage();
+  const focused = !stage || stage.state.focusedPaneId === paneId;
+  const workspace = useOptionalDesktopWorkspace();
+  const inScope = focused && (!workspace || workspace.focusedRegion === "conversation.transcript");
+  const sticky = useSticky(props.sessionId);
+  const exploreAtTail = useExploreAtTail(props.sessionId);
+  const { projection, transitionAnchorKey } = useExploreSessionState(props.sessionId);
+  const following = sticky && (projection === "history" || exploreAtTail);
   const messages = useMemo(
     () => derive(props.timeline).filter((item) => item.kind === "message"),
     [props.timeline],
@@ -34,7 +49,10 @@ export function useDesktopReaderController(
   }, [following, messages]);
   useEffect(() => {
     const el = root.current;
-    if (!el) return;
+    if (!inScope || !el) {
+      setCursor(null);
+      return;
+    }
     let frame = 0;
     const update = () => {
       cancelAnimationFrame(frame);
@@ -67,25 +85,27 @@ export function useDesktopReaderController(
       el.removeEventListener("scroll", update, true);
       el.removeEventListener("focusin", update);
     };
-  }, [props.sessionId, projection, messages]);
-  const navigate = (action: string) =>
-    root.current
-      ?.querySelector("[data-desktop-transcript-scroller]")
-      ?.dispatchEvent(new CustomEvent("cowboy:desktop-transcript-nav", { detail: { action } }));
+  }, [props.sessionId, projection, messages, inScope]);
+  const navigate = (action: string) => {
+    if (projection === "explore" && action === "latest") {
+      followExploreTail(props.sessionId);
+      requestStickToBottom(props.sessionId);
+      return;
+    }
+    const scroller = root.current?.querySelector("[data-desktop-transcript-scroller]");
+    if (scroller)
+      scroller.dispatchEvent(
+        new CustomEvent("cowboy:desktop-transcript-nav", { detail: { action } }),
+      );
+    else if (action === "toggle-following") setSticky(props.sessionId, !following);
+    else if (action === "latest") requestStickToBottom(props.sessionId);
+  };
   const changeProjection = (next: "history" | "explore") =>
     setTranscriptProjection(
       props.sessionId,
       next,
       captureTranscriptViewportAnchor(props.sessionId),
     );
-  useDesktopCommand({
-    id: "conversation.toggleProjection",
-    title: "Switch History / Explore",
-    group: "Conversation",
-    contexts: ["conversation"],
-    shortcut: "V",
-    run: () => changeProjection(projection === "history" ? "explore" : "history"),
-  });
   const act = (action: ReaderMessageAction) => {
     if (!cursor) return;
     if (action === "y" || action === "Y") {
@@ -100,7 +120,8 @@ export function useDesktopReaderController(
         .find((row) => row.dataset.messageCopyId === cursor.id)
         ?.querySelector<HTMLElement>("[data-transcript-image-frame] img, [data-widget-image]")
         ?.click();
-    } else if (onMessageAction) onMessageAction(cursor.id, action);
+    } else if (action === "L" && onOpenReply) onOpenReply(cursor.id);
+    else if (onMessageAction) onMessageAction(cursor.id, action);
     else if (action === "L") {
       const message = messages.find((item) => `${props.sessionId}:${item.key}` === cursor.id);
       if (message)
@@ -109,43 +130,57 @@ export function useDesktopReaderController(
         );
     }
   };
-  useDesktopCommand({
-    id: "conversation.readerFork",
-    title: "Fork message",
-    group: "Conversation",
-    contexts: ["conversation"],
-    shortcut: "Shift+B",
-    when: () => cursor !== null,
-    run: () => act("B"),
-  });
-  useDesktopCommand({
-    id: "conversation.readerDocument",
-    title: "Open reply",
-    group: "Conversation",
-    contexts: ["conversation"],
-    shortcut: "Shift+L",
-    when: () => cursor !== null,
-    run: () => act("L"),
-  });
-  useDesktopCommand({
-    id: "conversation.readerResource",
-    title: "Open resource",
-    group: "Conversation",
-    contexts: ["conversation"],
-    shortcut: "o",
-    when: () => cursor !== null,
-    run: () => act("o"),
-  });
+  useReaderCommands(focused, cursor !== null, act);
   return {
     root,
     following,
     newCount,
     cursor,
     projection,
+    transitionAnchorKey,
+    anchorRestored: () => resolveProjectionAnchor(props.sessionId),
+    focused,
+    inScope,
+    // The visible stage top bar owns ␣SB for its session. When Zen hides
+    // it, only the selected reader can supply the lineage command.
+    showLineage: !stage || (!stage.state.chrome.topTabs && focused),
     changeProjection,
     navigate,
     act,
     reply,
     closeReply: () => setReply(null),
   };
+}
+
+// The registry enforces one owner for each binding. Only the selected stage
+// slot registers reader verbs, and the callbacks read that reader's cursor.
+function useReaderCommands(
+  focused: boolean,
+  hasCursor: boolean,
+  act: (action: ReaderMessageAction) => void,
+) {
+  const register = useContext(DesktopCommandContext)?.register;
+  const live = useRef({ hasCursor, act });
+  live.current = { hasCursor, act };
+  useEffect(() => {
+    if (!focused || !register) return;
+    const verbs: readonly [ReaderMessageAction, string, string][] = [
+      ["B", "Shift+B", "Fork message"],
+      ["L", "Shift+L", "Open reply"],
+      ["o", "o", "Open resource"],
+    ];
+    const releases = verbs.map(([action, shortcut, title]) =>
+      register({
+        id: `conversation.reader.${action}`,
+        title,
+        shortcut,
+        group: "Conversation",
+        contexts: ["conversation"],
+        regions: ["conversation.transcript"],
+        when: () => live.current.hasCursor,
+        run: () => live.current.act(action),
+      } satisfies DesktopCommand),
+    );
+    return () => releases.forEach((release) => release());
+  }, [focused, register]);
 }
