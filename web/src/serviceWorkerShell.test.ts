@@ -77,9 +77,10 @@ function shellHtml(entry: string, boot: readonly string[]): string {
 interface Worker {
   readonly caches: FakeCaches;
   readonly fetched: string[];
+  readonly intercepted: string[];
   network: (url: string) => Promise<Response>;
   navigate(url: string): { response: Promise<Response>; settled: () => Promise<unknown> };
-  get(url: string): Promise<Response>;
+  get(url: string, headers?: HeadersInit): Promise<Response>;
   /** Everything the reply port received, settling message last. */
   message(data: unknown): Promise<unknown[]>;
 }
@@ -88,9 +89,11 @@ function startWorker(): Worker {
   const listeners = new Map<string, (event: unknown) => void>();
   const caches = new FakeCaches();
   const fetched: string[] = [];
+  const intercepted: string[] = [];
   const worker: Worker = {
     caches,
     fetched,
+    intercepted,
     network: () => Promise.reject(new TypeError("offline")),
     navigate(url) {
       let response: Promise<Response> | undefined;
@@ -105,17 +108,20 @@ function startWorker(): Worker {
       if (response === undefined) throw new Error("the worker did not answer " + url);
       return { response, settled: () => Promise.all(waits) };
     },
-    get(url) {
+    get(url, headers) {
       let response: Promise<Response> | undefined;
       listeners.get("fetch")!({
-        request: { method: "GET", url: ORIGIN + url, mode: "cors" },
+        request: { method: "GET", url: ORIGIN + url, mode: "cors", headers: new Headers(headers) },
         respondWith: (value: Promise<Response> | Response) => {
+          intercepted.push(url);
           response = Promise.resolve(value);
         },
         waitUntil: () => undefined,
       });
-      if (response === undefined) throw new Error("the worker did not answer " + url);
-      return response;
+      // No respondWith means the browser takes its normal network path.
+      if (response !== undefined) return response;
+      fetched.push(url);
+      return worker.network(url);
     },
     message(data) {
       return new Promise((resolve) => {
@@ -471,4 +477,57 @@ test("admin, passkey and identity requests never touch the shell cache", async (
     assertEquals(await (await worker.navigate(url).response).text(), "network " + url);
   }
   assertEquals(await cachedText(worker.caches, SHELL, "/"), "cached shell");
+});
+
+test("the challenge and page-signed API reads bypass the worker and never fall back to a cache", async () => {
+  const worker = startWorker();
+  const challenge = "/api/auth/browser/challenge";
+  const signed = ["/api/auth/status", "/api/admin/status", "/api/usage", "/api/provider-accounts/usage"];
+  const cache = await worker.caches.open(ASSETS);
+  // Even an accidentally stored entry must not answer a session-specific GET.
+  for (const path of [challenge, ...signed]) await cache.put(path, basic("not a live response"));
+  const proof = { "x-cowboy-browser-proof": "already-signed" };
+  worker.network = () => Promise.reject(new TypeError("Load failed"));
+  for (const path of [challenge, ...signed]) {
+    assertEquals(await worker.get(path, path === challenge ? undefined : proof).then(() => "served a cache", () => "network failed"), "network failed");
+  }
+  assertEquals(worker.fetched, [challenge, ...signed]);
+  assertEquals(worker.intercepted, []);
+  worker.network = (path) => Promise.resolve(basic("network " + path));
+  for (const path of [challenge, ...signed]) {
+    assertEquals(await (await worker.get(path, path === challenge ? undefined : proof)).text(), "network " + path);
+    assertEquals(await cachedText(worker.caches, ASSETS, path), "not a live response");
+  }
+  assertEquals(worker.intercepted, []);
+});
+
+test("unsigned protected GETs still use the worker signer without auth/admin or ordinary API caching", async () => {
+  const worker = startWorker();
+  const unsigned = ["/api/auth/status", "/api/admin/users", "/api/artifacts/image.png", "/api/usage"];
+  worker.network = (path) => Promise.resolve(basic("network " + path));
+  for (const path of unsigned) {
+    assertEquals(await (await worker.get(path)).text(), "network " + path);
+    assertEquals(await worker.caches.match(path), undefined);
+  }
+  assertEquals(worker.intercepted, unsigned);
+  worker.network = () => Promise.reject(new TypeError("offline"));
+  for (const path of unsigned) {
+    assertEquals(await worker.get(path).then(() => "cached", () => "network failed"), "network failed");
+  }
+  assertEquals(worker.fetched, [...unsigned, ...unsigned]);
+});
+
+test("a page-signed immutable history read still owns its intentional history cache", async () => {
+  const worker = startWorker();
+  const page = "/api/history/session?before=1";
+  const response = new Response("complete page", { headers: { "x-cowboy-history": "complete" } });
+  Object.defineProperty(response, "type", { value: "basic" });
+  worker.network = () => Promise.resolve(response);
+  const headers = { "x-cowboy-browser-proof": "already-signed" };
+  assertEquals(await (await worker.get(page, headers)).text(), "complete page");
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  worker.network = () => Promise.reject(new TypeError("offline"));
+  assertEquals(await (await worker.get(page, headers)).text(), "complete page");
+  assertEquals(worker.fetched, [page]);
+  assertEquals(worker.intercepted, [page, page]);
 });

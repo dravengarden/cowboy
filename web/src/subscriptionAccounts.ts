@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { type ClientFailure, createRecoveringRead, readControllerJson } from "./networkRecovery";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { productSessionSignal } from "./productSessionEnd";
 import { productSyncPrincipal } from "./productSyncIdentity";
@@ -204,99 +205,73 @@ export function validSubscriptionSnapshot(value: unknown, owner: string | undefi
       (account.browser_enabled === undefined || typeof account.browser_enabled === "boolean"));
 }
 
-const empty: { data?: SubscriptionSnapshot; error: string } = { error: "" };
-const ERROR_RETRY_COOLDOWN_MS = 15_000;
+const empty: { data?: SubscriptionSnapshot; error: string; issue: ClientFailure | undefined } = {
+  error: "", issue: undefined,
+};
 let snapshot = empty;
 let snapshotOwner: string | undefined;
-let pending: Promise<void> | undefined;
-let invalidated = false;
-let lastFailureAt = 0;
-let retryTimer: ReturnType<typeof setTimeout> | undefined;
+let stopRecovery: (() => void) | undefined;
 const listeners = new Set<() => void>();
-function cancelRetry(): void {
-  if (retryTimer !== undefined) {
-    clearTimeout(retryTimer);
-    retryTimer = undefined;
-  }
-}
+
 function current() {
   return !productSessionSignal().aborted && snapshotOwner === productSyncPrincipal() ? snapshot : empty;
 }
 function publish() { for (const listener of listeners) listener(); }
 
-/** A single inventory request for the whole UI, including many session/call badges.
- * A preference event during a request schedules another read instead of losing it. */
-async function refresh(): Promise<void> {
-  if (productSessionSignal().aborted || !productSyncPrincipal()) return;
-  if (pending) return pending;
-  cancelRetry();
-  pending = (async () => {
-    do {
-      invalidated = false;
-      const owner = productSyncPrincipal();
-      const signal = productSessionSignal();
-      try {
-        const response = await fetch("/api/provider-accounts", { cache: "no-store", signal });
-        if (!response.ok) throw new Error("Could not load registered accounts.");
-        const value: unknown = await response.json();
-        if (signal.aborted || owner !== productSyncPrincipal()) return;
-        if (!validSubscriptionSnapshot(value, owner)) throw new Error("Account inventory changed. Reload to continue.");
-        lastFailureAt = 0;
-        const old = current().data;
-        if (!old || old.dataset.dataset_id !== value.dataset.dataset_id ||
-          value.registry.revision >= old.registry.revision
-        ) { snapshot = { data: withoutLegacyShareMembers(value), error: "" }; snapshotOwner = owner; }
-      } catch (cause) {
-        if (!signal.aborted && owner === productSyncPrincipal()) {
-          lastFailureAt = Date.now();
-          snapshot = { ...current(), error: cause instanceof Error ? cause.message : "Could not load registered accounts." };
-          snapshotOwner = owner;
-        }
-      }
-      publish();
-    } while (invalidated && !productSessionSignal().aborted);
-  })().finally(() => {
-    pending = undefined;
-    // A preference event can run after the loop's final check but before this
-    // continuation. Keep it in the same refresh promise instead of losing it.
-    if (invalidated && listeners.size > 0 && !productSessionSignal().aborted) return refresh();
-    if (!current().data && current().error && listeners.size > 0 && !productSessionSignal().aborted && retryTimer === undefined) {
-      retryTimer = setTimeout(() => {
-        retryTimer = undefined;
-        if (listeners.size > 0 && !productSessionSignal().aborted) void refresh();
-      }, ERROR_RETRY_COOLDOWN_MS);
-    }
-    return undefined;
-  });
-  return pending;
-}
-function reload(): Promise<void> { invalidated = true; return refresh(); }
+/** One inventory read for the whole UI, including session/call badges.
+ * Keep the last validated registry when a read fails, even during an outage
+ * after the first load. Only a real preference invalidation needs a trailing
+ * read; reconnect and manual read retries can join a pending request. */
+const reader = createRecoveringRead({
+  resource: "account_inventory",
+  fallback: "Could not load registered accounts.",
+  active: () => !productSessionSignal().aborted && !!productSyncPrincipal(),
+  async read() {
+    const owner = productSyncPrincipal();
+    const value = await readControllerJson<unknown>("/api/provider-accounts", "Could not load registered accounts");
+    if (!validSubscriptionSnapshot(value, owner)) throw new Error("Account inventory changed. Reload to continue.");
+    return withoutLegacyShareMembers(value);
+  },
+  accept(value) {
+    const old = current().data;
+    if (!old || old.dataset.dataset_id !== value.dataset.dataset_id ||
+      value.registry.revision >= old.registry.revision
+    ) snapshot = { ...current(), data: value };
+    snapshotOwner = value.dataset.user_id;
+  },
+  onFailure(issue) {
+    snapshot = { ...current(), error: issue?.message ?? "", issue };
+    snapshotOwner = productSyncPrincipal();
+    publish();
+  },
+});
+
 function changed(event: Event) {
   const scopes = (event as CustomEvent<Record<string, number> | undefined>).detail;
   if (!scopes || Object.hasOwn(scopes, "provider_accounts") || Object.hasOwn(scopes, "subscriptions")) {
-    invalidated = true;
-    void refresh();
+    void reader.invalidate();
   }
 }
 function subscribe(listener: () => void) {
   if (listeners.size === 0) {
     window.addEventListener(PREFERENCES_CHANGED, changed);
     productSessionSignal().addEventListener("abort", clear, { once: true });
+    stopRecovery = reader.watch();
   }
   listeners.add(listener);
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
-      invalidated = true;
-      cancelRetry();
+      stopRecovery?.();
+      stopRecovery = undefined;
       window.removeEventListener(PREFERENCES_CHANGED, changed);
       productSessionSignal().removeEventListener("abort", clear);
     }
   };
 }
-function clear() { cancelRetry(); lastFailureAt = 0; snapshot = empty; snapshotOwner = undefined; publish(); }
+function clear() { reader.reset(); snapshot = empty; snapshotOwner = undefined; publish(); }
 /** Browser fixtures share one page: start a surface from a first load. */
-export function resetSubscriptionAccountsForTest(): void { invalidated = false; clear(); }
+export function resetSubscriptionAccountsForTest(): void { clear(); }
 
 /** The shared inventory already loaded on this page, without a request. */
 export function peekSubscriptionAccounts(): SubscriptionSnapshot | undefined {
@@ -308,10 +283,8 @@ export function useSubscriptionAccounts(connected = true) {
   const value = useSyncExternalStore(subscribe, current, () => empty);
   const previous = useRef(connected);
   useEffect(() => {
-    const snap = current();
-    const retryAllowed = !snap.error || Date.now() - lastFailureAt >= ERROR_RETRY_COOLDOWN_MS;
-    if ((!snap.data && retryAllowed) || invalidated || (connected && !previous.current)) void refresh();
+    if (connected && !previous.current) void reader.recover("connection_ready");
     previous.current = connected;
   }, [connected]);
-  return { ...value, refresh: reload };
+  return { ...value, read: reader.load, refresh: reader.invalidate };
 }
