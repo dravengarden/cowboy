@@ -1,3 +1,4 @@
+import { KeyScope } from "./KeyScope";
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import { UI_MOTION, UI_RADIUS, type UiRadiusTokens } from "../tokens/designTokens";
@@ -71,7 +72,7 @@ export function FocusFrame({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {children}
+      <KeyScope focused={focused}>{children}</KeyScope>
     </Box>
   );
 }

@@ -133,9 +133,9 @@ and in a queued-message editor), and the focused one runs.
 | `␣X` | Extensions: the installed Plugins' resources for the open session (VS Code's Ctrl+Shift+X) |
 | `␣.` | Reconnect now (only while a Retry control is shown; `.` repeats) |
 | `⌘R` / `Ctrl+R` | Reload into a ready new version while the update bar offers it (also its Retry/Cancel); otherwise the browser reloads |
-| `␣1`…`␣9` | While an approval waits: answer it with that choice (see "Approvals") |
+| `␣A` + letter | While an approval waits: answer it (`Y` once, `A` always, `N` no, `C` change course, `X` never; see "Approvals") |
 | `␣U` + `E/W` | Interface group: Source / live preview, readable width (a Draft) |
-| `␣/` `␣F` `␣A` | Slash, reference file, attach in the Prompt canvas |
+| `␣/` `␣F` | Slash, reference or attach a file in the Prompt canvas (one file picker) |
 | `␣H` `␣J` | Schedule, run next (Composer; on a Draft `␣H` is History) |
 | `␣M` | More formatting menu (Composer and Draft) |
 | `␣R` `␣Y` `␣H` `␣E` | On a Draft: cursor to the title, yank (copy) to a Session, history, export Markdown |
@@ -309,11 +309,8 @@ close; only closing that one tab removes it.
 
 Keys follow LazyVim's buffers. `␣[` and `␣]` step to the previous and next
 tab and wrap (`[b` / `]b`). `␣1`…`␣9` open the nth tab, and each of the
-first nine tabs shows that slot. The digits are the tabs' resting meaning
-(`fallback` commands): while an approval waits they answer it instead, as
-before, and the tabs then show no digit, so every digit on screen does what
-it says. A leader armed before an approval appeared was aimed at a tab and
-cannot answer it; arm the leader again. `␣[` `␣]` still step meanwhile.
+first nine tabs shows that slot. The digits always mean tabs; approvals never borrow them
+(they answer under `␣A`, see "Approvals").
 `␣B` opens the Tabs group, whose slot ends the rail: `D` closes the
 current one (delete buffer), `O` the others, `R`/`L` those to its right or
 left, `A` all of them, `P` pins or unpins, `K` keeps the preview tab, `U`
@@ -525,7 +522,7 @@ command palette.
 ### Create
 
 **Desktop entry points.** The sidebar header carries a command-menu chip
-`[+ ␣N]` (no caret) next to Filter. `␣N` (or a click) opens "New in <folder>": Session
+`[+ ▾ ␣N]` (dropdown caret) next to Filter. `␣N` (or a click) opens "New in <folder>": Session
 `S`, Draft `D`, Folder `F`, Remote browser `B` — an unordered set, so
 mnemonic letters, and `␣NS` is one motion. The new item lands in the folder
 under the sidebar cursor, else the focused folder, else the first. Each
@@ -754,14 +751,21 @@ while output streams, and the subject (a shell command in monospace) is shown
 in full. While the Conversation pane is folded the Composer draws the same
 choices instead (`approvalDockStore`); exactly one surface owns the answer.
 
-The choices keep the Provider's order and wording and are numbered: `␣1`…`␣9`
-answers from any focus, the Composer's Insert mode included (`Cmd/Alt+K` then
-the digit). Each button carries its slot, which-key lists the choices by their
-own labels, and the status line shows `␣1 Answer` while an approval waits. A
-bare letter is deliberately not bound: the leader needs two keys, so a key
-already on its way down when the request arrives cannot approve it, and
-approval never depends on which pane has focus. Digits resolve from the
-physical key.
+The choices keep the Provider's order and wording and are answered under the
+`␣A` group with **semantic letters**, mapped from the option's kind so a letter
+means the same for every Provider: `␣AY` allow once, `␣AA` always / for this
+session, `␣AN` no, `␣AC` change course (decline and tell the agent what to do
+instead; opens a text field), `␣AX` never. An option outside these kinds takes
+the first free letter of its own label. This works from any focus, the
+Composer's Insert mode included (`Cmd/Alt+K` then the keys). Each button
+carries its slot, which-key lists the choices by their own labels, and the
+status line shows `␣A Answer` while an approval waits. A bare letter is
+deliberately not bound: the leader needs three keys, so a key already on its
+way down when the request arrives cannot approve it, and approval never
+depends on which pane has focus. Letters resolve from the physical key.
+Low-risk requests render as one compact row; risky ones (writes outside the
+workspace, pushes, deploys, migrations) as a card with the risk tier, the full
+command and the choices.
 
 Requests are answered oldest first; the header counts the rest (`1 of 3
 waiting`). An answer is shown as taken until the session confirms it: the
@@ -1250,13 +1254,28 @@ the leading glyph centres on the **first** text line (`FirstLineGlyph`), never
 on the whole block. Trailing actions and keycaps stay vertically centred.
 Avatar-sized tiles that span both lines (provider logos) may centre.
 
-### Tight headers shed keycaps
+### Tight headers fold, never shed keycaps
 
-Pane headers are container queries. When a header is narrower than ~420px
-(design width), its `ChromeAction` chips drop their keycaps — the shortcut stays
-in the tooltip and accessible name — and the title keeps a minimum width. The
-title never disappears behind actions; keycaps never stack. Any toolbar gets
-the same behaviour by spreading `shedKeycapsBelow(designPx)` into its `sx`.
+Pane headers use the room they have (space first, fold only when short). When a
+header runs out of room, whole controls fold into `⋯` (which keeps its own
+slot) and the remaining chips keep their full inline keycaps; the title keeps a
+minimum width and never disappears behind actions. Keycaps are never dropped
+from a visible chip and never become corner badges. (`shedKeycapsBelow` is
+legacy and must not be used in new chrome.)
+
+### Key scope
+
+A keycap whose key only fires while its region has focus (bare letters,
+`Enter`, `Esc`, arrows inside a pane, list or bar) renders in the inactive
+(disabled) style while that region is unfocused. Global chords (`␣…`, `⌘`,
+`⌃`, `⌥`, `⇧`+key) never dim. `FocusFrame` provides the scope; other regions
+wrap their content in `KeyScope focused={…}`; `Keycap` applies it.
+
+### Dropdown caret
+
+Every control that opens a dropdown in place shows the muted `DropdownCaret`
+(▾) before its keycap, also when a keycap is shown. Controls that open a modal,
+inspector or detail view end with `OpensChevron` (›) instead.
 
 The main Prompt editor is a flat pane surface with no nested card outline,
 focus halo or outer reading-width gutter. The pane header and status line own

@@ -1,8 +1,9 @@
 import React, { useCallback, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Box, ButtonBase, ClickAwayListener, Popper, Tooltip } from "@mui/material";
-import { KeyboardArrowDownOutlined, MoreHorizOutlined, PushPinOutlined } from "@mui/icons-material";
+import { FrontHandOutlined, MoreHorizOutlined, PushPinOutlined } from "@mui/icons-material";
 import {
   ChromeAction,
+  DropdownCaret,
   Keycap,
   LoadingMark,
   StatusDot,
@@ -14,78 +15,59 @@ import {
   useUiTokens,
   type TabStripItem,
 } from "@cowboy/web/ui";
-import { AgentKindGlyph, type AgentChild } from "./DesktopAgentsGroup";
+import { AgentKindGlyph, AgentStateGlyph, type AgentChild } from "./DesktopAgentsGroup";
 
 /*
- * Work-pane tab strip: `Main │ Agents ▾ n │ pinned children · artifact tabs │ +N ▾`.
+ * Work-pane tab strip: `[mark ␣C] │ [⬡ n ◌ · chips… ␣G] │ pinned children · artifact tabs │ +N`.
  *
- * Robustness (L50): every tab has a minimum readable width (glyph + ~8
- * characters of its title, measured in the live font so it follows the global
- * scale). Tabs shrink from their natural width down to that minimum; when the
- * strip still cannot fit, the rightmost overflowable tabs move into a `+N ▾`
- * menu (`␣WO`) — titles are never cut to stubs. The selected tab always stays
- * visible. When even Main and Agents are tight, their keycaps become corner
- * badges (L51) instead of disappearing.
+ * Space first, fold only when short (L63). Every visible tab keeps its full
+ * inline keycap; there are no corner keycap badges anywhere (L51 revised).
+ *
+ * - Artifact tabs shrink from their natural width to a minimum readable width
+ *   (glyph + ~8 characters, measured in the live font so it follows the global
+ *   scale, L50); when the strip still cannot fit, the rightmost ones fold into
+ *   `+N ␣WO`. Titles are never cut to stubs; the selected tab stays visible.
+ * - Leftover room goes to the Agents group, which expands inline (L53/L63):
+ *   sub-chips for the children that matter most (needs you → running → most
+ *   recent done) with `+n` for the rest, then counts in words, then the plain
+ *   `Agents 7`. Artifact tabs win the room first; Agents never pushes one into
+ *   `+N`.
+ * - Main and Agents carry no words: Main is the session's Provider mark + `␣C`;
+ *   Agents is one glyph cluster (hub glyph, attention dot, count, spinner)
+ *   + `␣G`. A viewed child shows `⬡ › <kind glyph> <name>`, and sheds the name
+ *   only when tight.
+ * - Last resort (far below the ~420px pane floor): the selected tab alone plus
+ *   `+N ␣WO`; Main and Agents fold into that menu, which lists every entry with
+ *   its own key (`␣C`, `␣G`). Folding whole controls keeps every visible keycap
+ *   whole, which a corner badge or a hidden key would not.
  */
 
 export const STRIP_ID_MAIN = "conv";
 export const STRIP_ID_AGENTS = "agents";
 export const pinStripId = (childId: string) => `pin:${childId}`;
 
-const isCount = (badge: string | undefined): badge is string => Boolean(badge && /^\d+$/.test(badge));
-
-/** Corner keycap badge: the last key of a chord on a tight control (L51). */
-export function CornerKey({ k, active }: { k: string; active?: boolean | undefined }): React.JSX.Element {
-  const tokens = useUiTokens();
-  return (
-    <Box
-      component="kbd"
-      data-ui-corner-key={k}
-      sx={{
-        position: "absolute",
-        right: uiSize(-3),
-        bottom: uiSize(-3),
-        minWidth: uiSize(11),
-        height: uiSize(11),
-        px: uiSize(2),
-        display: "inline-flex",
-        alignItems: "center",
-        justifyContent: "center",
-        boxSizing: "border-box",
-        borderRadius: `${String(UI_RADIUS.tail)}px`,
-        border: `1px solid ${active ? tokens.accent.softBorder : tokens.border.strong}`,
-        bgcolor: tokens.surface.elevated,
-        color: active ? tokens.accent.main : tokens.text.secondary,
-        fontFamily: UI_FONT_FAMILY.mono,
-        fontSize: UI_TYPE.xs,
-        fontWeight: 700,
-        lineHeight: 1,
-        pointerEvents: "none",
-      }}
-    >
-      {k}
-    </Box>
-  );
-}
+const isCount = (badge: string | undefined): badge is string =>
+  Boolean(badge && /^\d+$/.test(badge));
 
 /** Minimum readable title: ~8 characters plus the ellipsis (L50). */
 const MIN_LABEL_CHARS = 9;
 
-const lastKey = (chord: string) => chord.replace(/^␣/, "").slice(-1);
-
 interface TabSpec {
   readonly id: string;
+  /** Measurement key for this variant (defaults to `id`). */
+  readonly variant?: string | undefined;
   readonly glyph?: ReactNode;
   /** Non-shrinking text before the label (`Agents ›`). */
   readonly prefix?: string | undefined;
   readonly label: string;
+  /** Glyph only: the title lives in the tooltip (Main when tight). */
+  readonly iconOnly?: boolean | undefined;
   readonly title: string;
+  /** Inline content outside the tab button (Agents sub-chips: their own buttons). */
+  readonly inline?: ReactNode;
   readonly trailing?: ReactNode;
-  /** Trailing content for the compact variant (corner keys instead of keycaps). */
-  readonly trailingCompact?: ReactNode;
-  readonly cornerKey?: string | undefined;
-  /** Compact drops the title too (Main: its glyph and `C` are unambiguous). */
-  readonly compactIconOnly?: boolean | undefined;
+  /** The tab's own slot, listed in the `+N` menu when the tab folds. */
+  readonly shortcut?: string | undefined;
   readonly italic?: boolean | undefined;
   readonly closable?: boolean | undefined;
   readonly pinned?: boolean | undefined;
@@ -93,15 +75,13 @@ interface TabSpec {
   readonly draggable?: boolean | undefined;
 }
 
-type TabMode = "regular" | "compact" | "icon";
-const MODE_SUFFIX: Record<TabMode, string> = { regular: "", compact: "#c", icon: "#i" };
+const measureKeyOf = (spec: TabSpec) => spec.variant ?? spec.id;
 
 function TabBody({
   spec,
   active,
-  mode,
-  minWidthPx,
   measure,
+  minWidthPx,
   onClick,
   onClose,
   onUnpin,
@@ -110,10 +90,9 @@ function TabBody({
 }: {
   spec: TabSpec;
   active: boolean;
-  /** `compact`: keycaps become corner keys; `icon`: glyph only (title in the tooltip). */
-  mode: TabMode;
-  minWidthPx?: number | undefined;
   measure?: boolean | undefined;
+  /** Measured readable minimum (glyph, keys, ~8 characters of title). */
+  minWidthPx?: number | undefined;
   onClick?: ((el: HTMLElement) => void) | undefined;
   onClose?: (() => void) | undefined;
   onUnpin?: (() => void) | undefined;
@@ -125,16 +104,36 @@ function TabBody({
     tokens.mode === "dark"
       ? `color-mix(in srgb, ${tokens.accent.main} 12%, ${tokens.surface.elevated})`
       : `color-mix(in srgb, ${tokens.accent.main} 8%, ${tokens.surface.elevated})`;
-  const compact = mode !== "regular";
-  const iconOnly =
-    (mode === "icon" || (mode === "compact" && Boolean(spec.compactIconOnly))) && Boolean(spec.glyph);
+  const iconOnly = Boolean(spec.iconOnly) && Boolean(spec.glyph);
   const showClose = active && spec.closable && !spec.pinned && !iconOnly;
-  const trailing = compact && spec.trailingCompact !== undefined ? spec.trailingCompact : spec.trailing;
+  const split = spec.inline !== undefined && spec.inline !== null;
+  const buttonSx = {
+    minWidth: 0,
+    height: "100%",
+    display: "inline-flex",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    gap: uiSize(5),
+    borderRadius: "inherit",
+    color: active ? tokens.text.primary : tokens.text.secondary,
+    fontFamily: UI_FONT_FAMILY.ui,
+  } as const;
+  const trailingButton = split ? (
+    <ButtonBase
+      tabIndex={-1}
+      aria-hidden
+      title={spec.title}
+      onClick={(e) => onClick?.(e.currentTarget)}
+      sx={{ ...buttonSx, flexShrink: 0, pl: uiSize(2), pr: uiSize(5) }}
+    >
+      {spec.trailing}
+    </ButtonBase>
+  ) : null;
   return (
     <Box
       data-ui-work-tab={measure ? undefined : spec.id}
-      data-measure-tab={measure ? spec.id + MODE_SUFFIX[mode] : undefined}
-      data-ui-tab-mode={measure ? undefined : mode}
+      data-measure-tab={measure ? measureKeyOf(spec) : undefined}
+      data-ui-tab-variant={measure ? undefined : measureKeyOf(spec)}
       data-ui-active={active ? "true" : undefined}
       draggable={!measure && Boolean(onDragStart)}
       onDragStart={onDragStart}
@@ -160,7 +159,9 @@ function TabBody({
         boxShadow: active ? tokens.shadow.control : "none",
         transition: `background-color ${UI_MOTION.instant}`,
         boxSizing: "border-box",
-        "@media (hover: hover)": { "&:hover": { bgcolor: active ? activeBg : tokens.surface.hover } },
+        "@media (hover: hover)": {
+          "&:hover": { bgcolor: active ? activeBg : tokens.surface.hover },
+        },
       }}
     >
       <ButtonBase
@@ -171,18 +172,10 @@ function TabBody({
         title={spec.title}
         onClick={(e) => onClick?.(e.currentTarget)}
         sx={{
-          flex: 1,
-          minWidth: "auto",
-          height: "100%",
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "flex-start",
-          gap: uiSize(5),
+          ...buttonSx,
+          flex: split ? "0 1 auto" : 1,
           pl: uiSize(7),
-          pr: showClose || spec.pinned ? uiSize(2) : uiSize(7),
-          borderRadius: "inherit",
-          color: active ? tokens.text.primary : tokens.text.secondary,
-          fontFamily: UI_FONT_FAMILY.ui,
+          pr: split ? uiSize(4) : showClose || spec.pinned ? uiSize(2) : uiSize(7),
         }}
       >
         {spec.glyph ? (
@@ -234,7 +227,8 @@ function TabBody({
           hidden={iconOnly}
           sx={{
             flex: spec.label.length <= MIN_LABEL_CHARS ? "none" : "0 1 auto",
-            minWidth: spec.label.length <= MIN_LABEL_CHARS ? "auto" : `${String(MIN_LABEL_CHARS)}ch`,
+            minWidth:
+              spec.label.length <= MIN_LABEL_CHARS ? "auto" : `${String(MIN_LABEL_CHARS)}ch`,
             fontSize: UI_TYPE.md,
             fontWeight: active ? 640 : 500,
             fontStyle: spec.italic ? "italic" : "normal",
@@ -245,9 +239,14 @@ function TabBody({
         >
           {spec.label}
         </Box>
-        {trailing}
-        {compact && spec.cornerKey ? <CornerKey k={lastKey(spec.cornerKey)} active={active} /> : null}
+        {split ? null : spec.trailing}
       </ButtonBase>
+      {split ? (
+        <>
+          {spec.inline}
+          {trailingButton}
+        </>
+      ) : null}
       {spec.pinned ? (
         <Tooltip title="Return to Agents (␣BP)" disableInteractive>
           <ButtonBase
@@ -267,7 +266,6 @@ function TabBody({
             }}
           >
             <PushPinOutlined sx={{ fontSize: uiSize(11.5) }} />
-            {active ? <CornerKey k="P" active /> : null}
           </ButtonBase>
         </Tooltip>
       ) : showClose ? (
@@ -293,6 +291,82 @@ function TabBody({
   );
 }
 
+/** Agents sub-chip: kind glyph, short name, status glyph; click views the child. */
+function AgentSubChip({
+  child,
+  measure,
+  onOpen,
+}: {
+  child: AgentChild;
+  measure?: boolean | undefined;
+  onOpen?: ((childId: string) => void) | undefined;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  const needs = child.state === "approval" || child.state === "failed";
+  return (
+    <ButtonBase
+      data-ui-agent-chip={measure ? undefined : child.id}
+      data-ui-agent-chip-state={measure ? undefined : child.state}
+      tabIndex={-1}
+      title={`${child.title} · ${child.provider}${child.model ? ` · ${child.model}` : ""} — view it (␣G lists all)`}
+      onClick={(e) => {
+        e.stopPropagation();
+        onOpen?.(child.id);
+      }}
+      sx={{
+        flexShrink: 0,
+        display: "inline-flex",
+        alignItems: "center",
+        gap: uiSize(4),
+        height: uiSize(20),
+        pl: uiSize(5),
+        pr: uiSize(5),
+        ml: uiSize(3),
+        borderRadius: `${String(UI_RADIUS.tail)}px`,
+        border: `1px solid ${needs ? tokens.tones.warning.border : tokens.border.subtle}`,
+        bgcolor: tokens.surface.panel,
+        color: tokens.text.secondary,
+        fontFamily: UI_FONT_FAMILY.ui,
+        fontSize: UI_TYPE.sm,
+        fontWeight: 560,
+        "&:hover": {
+          color: tokens.text.primary,
+          borderColor: tokens.border.strong,
+          bgcolor: tokens.surface.hover,
+        },
+      }}
+    >
+      <AgentKindGlyph kind={child.kind} size={11.5} tone={tokens.text.muted} />
+      <Box
+        component="span"
+        sx={{
+          maxWidth: "16ch",
+          overflow: "hidden",
+          textOverflow: "ellipsis",
+          whiteSpace: "nowrap",
+        }}
+      >
+        {child.shortTitle}
+      </Box>
+      <AgentStateGlyph state={child.state} size={11} />
+    </ButtonBase>
+  );
+}
+
+/** Children worth a sub-chip, most important first: needs you, running, most recent done. */
+function chipOrder(children: readonly AgentChild[]): AgentChild[] {
+  const needs = children.filter((c) => c.state === "approval" || c.state === "failed");
+  const running = children.filter((c) => c.state === "running");
+  const done = children
+    .filter((c) => c.state === "done")
+    .slice()
+    .sort((x, y) => (y.finishedAtMs ?? y.startedAtMs) - (x.finishedAtMs ?? x.startedAtMs));
+  return [...needs, ...running, ...done];
+}
+
+/** Most sub-chips the Agents group ever shows inline; the rest are `+n`. */
+const MAX_AGENT_CHIPS = 4;
+
 function Separator({ measure }: { measure?: boolean }): React.JSX.Element {
   const tokens = useUiTokens();
   return (
@@ -315,6 +389,10 @@ export interface WorkTabStripProps {
   paneId: string;
   /** Main session tab (absent for standalone Draft/Plan panes). */
   main?: TabStripItem | undefined;
+  /** The Main session's Provider mark (identifies it better than a generic glyph). */
+  mainMark?: ReactNode;
+  /** The Main session's title, for the tooltip. */
+  mainTitle?: string | undefined;
   /** Agents group: children still in the group (pinned ones excluded). */
   agents?:
     | {
@@ -329,6 +407,8 @@ export interface WorkTabStripProps {
   inScope: boolean;
   onSelect: (id: string) => void;
   onToggleAgents: (anchor: HTMLElement) => void;
+  /** An Agents sub-chip was clicked: view that child in this pane. */
+  onOpenChild: (childId: string) => void;
   onAgentsAnchor: (paneId: string, el: HTMLElement | null) => void;
   onClose: (id: string) => void;
   onUnpin: (childId: string) => void;
@@ -358,14 +438,17 @@ function artifactSpec(item: TabStripItem, tokens: ReturnType<typeof useUiTokens>
     glyph,
     label: item.label,
     title: item.shortcut ? `${item.label} · ${item.shortcut}` : item.label,
+    shortcut: item.shortcut,
     italic: item.preview,
     closable: item.closable,
     draggable: true,
-    cornerKey: item.shortcut,
     trailing: (
       <>
         {item.dirty ? (
-          <Box component="span" sx={{ color: tokens.accent.main, fontWeight: 700, fontSize: UI_TYPE.sm }}>
+          <Box
+            component="span"
+            sx={{ color: tokens.accent.main, fontWeight: 700, fontSize: UI_TYPE.sm }}
+          >
             •
           </Box>
         ) : null}
@@ -373,7 +456,6 @@ function artifactSpec(item: TabStripItem, tokens: ReturnType<typeof useUiTokens>
         {item.shortcut ? <Keycap keys={item.shortcut} size="xs" /> : null}
       </>
     ),
-    trailingCompact: <>{isCount(item.badge) ? <Count n={item.badge} /> : null}</>,
   };
 }
 
@@ -396,18 +478,27 @@ function Count({ n }: { n: string }): React.JSX.Element {
   );
 }
 
+/** Main variants, richest first. */
+type MainVariant = "regular" | "compact";
+/** Agents variants, richest first: `chips4`…`chips1`, `counts`, `plain`, `compact`. */
+type AgentsVariant = `chips${number}` | "counts" | "plain" | "compact";
+
 interface StripLayout {
-  readonly mode: TabMode;
-  /** Fixed tabs (Main, Agents) still drawn; below every level only the active one. */
+  readonly main: MainVariant;
+  readonly agents: AgentsVariant;
+  /** Last resort: fixed tabs still drawn (only the active one, if fixed). */
   readonly fixedShown?: readonly string[] | undefined;
   readonly shown: readonly string[];
   readonly hidden: readonly string[];
+  /** Measured readable minimum per measurement key. */
   readonly mins: Readonly<Record<string, number>>;
 }
 
 export function WorkTabStrip({
   paneId,
   main,
+  mainMark,
+  mainTitle,
   agents,
   pinnedChildren,
   artifacts,
@@ -415,6 +506,7 @@ export function WorkTabStrip({
   inScope,
   onSelect,
   onToggleAgents,
+  onOpenChild,
   onAgentsAnchor,
   onClose,
   onUnpin,
@@ -430,63 +522,199 @@ export function WorkTabStrip({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const measureRef = useRef<HTMLDivElement | null>(null);
   const overflowBtnRef = useRef<HTMLButtonElement | null>(null);
+  const keyState = (on: boolean) => (on ? "active" : inScope ? "available" : "inactive");
 
-  // ── Specs ──
-  const fixed: TabSpec[] = [];
+  // ── Main: Provider mark + `␣C`, no word (the mark names the session) ──
+  const mainVariants: Partial<Record<MainVariant, TabSpec>> = {};
   if (main) {
-    fixed.push({
+    const slot = main.shortcut ?? "␣C";
+    const spec: TabSpec = {
       id: STRIP_ID_MAIN,
-      glyph: main.icon,
+      variant: `${STRIP_ID_MAIN}@regular`,
+      glyph: mainMark ?? main.icon,
       label: main.label,
-      title: `Main session · ${main.shortcut ?? "␣C"}`,
-      cornerKey: main.shortcut ?? "␣C",
-      compactIconOnly: true,
+      iconOnly: true,
+      title: `Main session${mainTitle ? ` · ${mainTitle}` : ""} (${slot})`,
+      shortcut: slot,
       draggable: true,
-      trailing: <Keycap keys={main.shortcut ?? "␣C"} size="xs" state={activeId === STRIP_ID_MAIN ? "active" : inScope ? "available" : "inactive"} />,
-      trailingCompact: null,
-    });
+      trailing: <Keycap keys={slot} size="xs" state={keyState(activeId === STRIP_ID_MAIN)} />,
+    };
+    mainVariants.regular = spec;
+    mainVariants.compact = { ...spec, variant: `${STRIP_ID_MAIN}@compact` };
   }
+
+  // ── Agents: glyph cluster, no word; space first (L63) ──
+  const agentsVariants: { key: AgentsVariant; spec: TabSpec }[] = [];
   if (agents) {
-    const running = agents.children.some((c) => c.state === "running");
-    const attention = agents.children.some((c) => c.state === "approval" || c.state === "failed");
+    const kids = agents.children;
     const viewed = agents.viewed;
-    const count = <Count n={String(agents.children.length)} />;
-    const spinner = running ? <LoadingMark size={10} label="An agent is running" /> : null;
-    const chevron = (
-      <KeyboardArrowDownOutlined
-        sx={{
-          fontSize: uiSize(12.5),
-          color: tokens.text.muted,
-          flexShrink: 0,
-          transform: agents.open ? "rotate(180deg)" : "none",
-          transition: `transform ${UI_MOTION.fast}`,
-        }}
-      />
+    const nRunning = kids.filter((c) => c.state === "running").length;
+    const nNeeds = kids.filter((c) => c.state === "approval" || c.state === "failed").length;
+    const others = chipOrder(kids.filter((c) => c.id !== viewed?.id));
+    // L68: the Agents group drops its list down in place → caret before the key.
+    const slot = (
+      <>
+        <DropdownCaret open={agents.open} />
+        <Keycap keys="␣G" size="xs" state={keyState(agents.open)} />
+      </>
     );
-    fixed.push({
+    const words = [
+      nRunning > 0 ? `${String(nRunning)} running` : null,
+      nNeeds > 0 ? `${String(nNeeds)} needs you` : null,
+    ].filter(Boolean);
+    /** Hub glyph + attention dot (top-right) + count numeral + spinner, one cluster. */
+    const cluster = (
+      <Box
+        component="span"
+        data-ui-agents-cluster=""
+        sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
+      >
+        <Box component="span" sx={{ position: "relative", display: "inline-flex", lineHeight: 0 }}>
+          <AgentKindGlyph kind="group" size={13} />
+          {nNeeds > 0 ? (
+            <Box
+              component="span"
+              data-ui-attention-dot=""
+              sx={{
+                position: "absolute",
+                top: uiSize(-2),
+                right: uiSize(-3),
+                width: uiSize(6),
+                height: uiSize(6),
+                borderRadius: "50%",
+                bgcolor: tokens.tones.warning.solid,
+                boxShadow: `0 0 0 1.5px ${tokens.surface.subtle}`,
+              }}
+            />
+          ) : null}
+        </Box>
+        <Box
+          component="span"
+          sx={{
+            fontFamily: UI_FONT_FAMILY.mono,
+            fontSize: UI_TYPE.xs,
+            fontWeight: 650,
+            fontVariantNumeric: "tabular-nums",
+            color: tokens.text.secondary,
+            lineHeight: 1,
+          }}
+        >
+          {String(kids.length)}
+        </Box>
+        {nRunning > 0 ? <LoadingMark size={10} label="An agent is running" /> : null}
+        {viewed ? (
+          <>
+            <Box
+              component="span"
+              sx={{ fontSize: UI_TYPE.md, color: tokens.text.muted, lineHeight: 1 }}
+            >
+              ›
+            </Box>
+            <AgentKindGlyph kind={viewed.kind} size={13} />
+          </>
+        ) : null}
+      </Box>
+    );
+    const base = {
       id: STRIP_ID_AGENTS,
-      glyph: <AgentKindGlyph kind={viewed ? viewed.kind : "group"} size={13} />,
-      prefix: viewed ? "Agents ›" : undefined,
+      glyph: cluster,
+      // A viewed child keeps its name; the group alone is its glyph cluster.
       label: viewed ? viewed.shortTitle : "Agents",
-      title: `${viewed ? `Agents › ${viewed.title}` : "Agents"} · ${String(agents.children.length)} children${running ? " · running" : ""}${attention ? " · needs you" : ""} · ␣G`,
-      attention,
-      cornerKey: "␣G",
-      trailing: (
-        <>
-          {count}
-          {spinner}
-          {chevron}
-          <Keycap keys="␣G" size="xs" state={agents.open ? "active" : inScope ? "available" : "inactive"} />
-        </>
-      ),
-      trailingCompact: (
-        <>
-          {count}
-          {spinner}
-        </>
-      ),
+      iconOnly: !viewed,
+      title: `${viewed ? `Agents › ${viewed.title}` : "Agents"} · ${String(kids.length)} children${
+        words.length > 0 ? ` · ${words.join(" · ")}` : ""
+      } (␣G)`,
+      shortcut: "␣G",
+    } satisfies TabSpec;
+    const muted = (text: string) => (
+      <Box
+        component="span"
+        sx={{ flexShrink: 0, fontSize: UI_TYPE.sm, color: tokens.text.muted, whiteSpace: "nowrap" }}
+      >
+        {text}
+      </Box>
+    );
+    for (let n = Math.min(MAX_AGENT_CHIPS, others.length); n >= 1; n -= 1) {
+      const rest = others.length - n;
+      agentsVariants.push({
+        key: `chips${String(n)}` as AgentsVariant,
+        spec: {
+          ...base,
+          variant: `${STRIP_ID_AGENTS}@chips${String(n)}`,
+          inline: (
+            <Box
+              component="span"
+              data-ui-agent-chips=""
+              sx={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}
+            >
+              {others.slice(0, n).map((c) => (
+                <AgentSubChip key={c.id} child={c} onOpen={onOpenChild} />
+              ))}
+            </Box>
+          ),
+          trailing: (
+            <>
+              {rest > 0 ? (
+                <Box
+                  component="span"
+                  title={`${String(rest)} more in Agents (␣G)`}
+                  sx={{
+                    flexShrink: 0,
+                    fontFamily: UI_FONT_FAMILY.mono,
+                    fontSize: UI_TYPE.xs,
+                    fontWeight: 650,
+                    color: tokens.text.muted,
+                  }}
+                >
+                  {`+${String(rest)}`}
+                </Box>
+              ) : null}
+              {slot}
+            </>
+          ),
+        },
+      });
+    }
+    if (words.length > 0)
+      agentsVariants.push({
+        key: "counts",
+        spec: {
+          ...base,
+          variant: `${STRIP_ID_AGENTS}@counts`,
+          trailing: (
+            <>
+              {nRunning > 0 ? (
+                <>
+                  {muted("·")}
+                  {muted(`${String(nRunning)} running`)}
+                </>
+              ) : null}
+              {nNeeds > 0 ? (
+                <>
+                  {muted("·")}
+                  <FrontHandOutlined
+                    sx={{ fontSize: uiSize(12), color: tokens.tones.warning.fg, flexShrink: 0 }}
+                  />
+                  {muted(`${String(nNeeds)} needs you`)}
+                </>
+              ) : null}
+              {slot}
+            </>
+          ),
+        },
+      });
+    agentsVariants.push({
+      key: "plain",
+      spec: { ...base, variant: `${STRIP_ID_AGENTS}@plain`, trailing: slot },
     });
+    // Only a viewed child has words left to shed (its name).
+    if (viewed)
+      agentsVariants.push({
+        key: "compact",
+        spec: { ...base, variant: `${STRIP_ID_AGENTS}@compact`, iconOnly: true, trailing: slot },
+      });
   }
+
   const overflowable: TabSpec[] = [
     ...pinnedChildren.map(
       (c): TabSpec => ({
@@ -501,12 +729,20 @@ export function WorkTabStrip({
     ),
     ...artifacts.map((a) => artifactSpec(a, tokens)),
   ];
-  const all = [...fixed, ...overflowable];
-  const specKey = all.map((s) => `${s.id}|${s.prefix ?? ""}|${s.label}`).join("§") + `|${activeId}`;
+  const fixedIds = [...(main ? [STRIP_ID_MAIN] : []), ...(agents ? [STRIP_ID_AGENTS] : [])];
+  const measureSpecs: TabSpec[] = [
+    ...Object.values(mainVariants),
+    ...agentsVariants.map((v) => v.spec),
+    ...overflowable,
+  ];
+  const specKey =
+    measureSpecs.map((s) => `${measureKeyOf(s)}|${s.prefix ?? ""}|${s.label}`).join("§") +
+    `|${activeId}|${agents?.children.map((c) => `${c.id}:${c.state}`).join(",") ?? ""}`;
 
   // ── Measurement → layout ──
   const [layout, setLayout] = useState<StripLayout>({
-    mode: "regular",
+    main: "regular",
+    agents: "plain",
     shown: overflowable.map((s) => s.id),
     hidden: [],
     mins: {},
@@ -520,72 +756,119 @@ export function WorkTabStrip({
     if (avail <= 0) return;
     const gap = parseFloat(getComputedStyle(root).columnGap || "0") || 0;
     const ch = (m.querySelector("[data-measure-ch]") as HTMLElement | null)?.offsetWidth ?? 60;
-    const sepW = ((m.querySelector("[data-measure-sep]") as HTMLElement | null)?.offsetWidth ?? 1) + gap;
-    const overflowW = ((m.querySelector("[data-measure-overflow]") as HTMLElement | null)?.offsetWidth ?? 40) + gap;
+    /** Outer width including horizontal margins. */
+    const outer = (el: HTMLElement | null, fallback: number) => {
+      if (!el) return fallback;
+      const cs = getComputedStyle(el);
+      return el.offsetWidth + (parseFloat(cs.marginLeft) || 0) + (parseFloat(cs.marginRight) || 0);
+    };
+    const sepW = outer(m.querySelector("[data-measure-sep]"), 1) + gap;
+    const overflowW = outer(m.querySelector("[data-measure-overflow]"), 40) + gap;
+    const widthCache = new Map<string, number>();
     const minOf = (key: string): number => {
+      const hit = widthCache.get(key);
+      if (hit !== undefined) return hit;
       const el = m.querySelector(`[data-measure-tab="${CSS.escape(key)}"]`) as HTMLElement | null;
       if (!el) return 0;
       const label = el.querySelector("[data-tab-label]") as HTMLElement | null;
       const lw = label?.offsetWidth ?? 0;
-      return Math.ceil(el.offsetWidth - lw + Math.min(lw, ch));
+      const w = Math.ceil(el.offsetWidth - lw + Math.min(lw, ch));
+      widthCache.set(key, w);
+      return w;
     };
-    const mins: Record<string, number> = {};
-    for (const s of all) {
-      mins[s.id] = minOf(s.id);
-      mins[`${s.id}#c`] = minOf(`${s.id}#c`);
-      mins[`${s.id}#i`] = minOf(`${s.id}#i`);
-    }
-    const seps = (fixed.length > 0 ? 1 : 0) + (fixed.length > 1 ? 1 : 0);
-    const fixedSum = (mode: TabMode) =>
-      fixed.reduce((n, s) => n + (mins[s.id + MODE_SUFFIX[mode]] ?? 0) + gap, 0) + seps * sepW;
+    const seps = (fixedIds.length > 0 ? 1 : 0) + (fixedIds.length > 1 ? 1 : 0);
+    const fixedW = (mv: MainVariant, av: AgentsVariant) =>
+      (main ? minOf(`${STRIP_ID_MAIN}@${mv}`) + gap : 0) +
+      (agents ? minOf(`${STRIP_ID_AGENTS}@${av}`) + gap : 0) +
+      seps * sepW;
     const activeIdx = overflowable.findIndex((s) => s.id === activeId);
     const pick = (k: number): string[] => {
       const ids = overflowable.slice(0, k).map((s) => s.id);
       if (activeIdx >= k && k > 0) ids[k - 1] = overflowable[activeIdx]!.id;
       return ids;
     };
-    const tryLayout = (mode: TabMode): StripLayout | null => {
-      const base = fixedSum(mode);
-      const tabSuffix = mode === "regular" ? "" : "#c";
+    /** Most artifact tabs that fit beside this Main/Agents pair, or -1. */
+    const fit = (mv: MainVariant, av: AgentsVariant): number => {
+      const base = fixedW(mv, av);
       for (let k = overflowable.length; k >= 0; k -= 1) {
-        const ids = pick(k);
         const need =
           base +
-          ids.reduce((n, id) => n + (mins[id + tabSuffix] ?? 0) + gap, 0) +
+          pick(k).reduce((n, id) => n + minOf(id) + gap, 0) +
           (k < overflowable.length ? overflowW : 0);
-        if (need <= avail) {
-          return {
-            mode,
-            shown: ids,
-            hidden: overflowable.map((s) => s.id).filter((id) => !ids.includes(id)),
-            mins,
-          };
-        }
+        if (need <= avail) return k;
       }
-      return null;
+      return -1;
     };
-    // Main and Agents keep their titles whenever they fit (corner keys are
-    // cheap, so compact wins only by showing more tabs); icon-only is for
-    // panes where even compact titles cannot fit.
-    const regular = tryLayout("regular");
-    const compact = tryLayout("compact");
-    let next: StripLayout | null =
-      regular && (!compact || regular.shown.length >= compact.shown.length) ? regular : compact;
-    next ??= tryLayout("icon");
-    // Last resort (far below the ~420px floor): the active tab alone, every
-    // other tab — Main and Agents included — in `+N`.
-    next ??= {
-      mode: "icon",
-      fixedShown: fixed.filter((s) => s.id === activeId).map((s) => s.id),
-      shown: overflowable.filter((s) => s.id === activeId).map((s) => s.id),
-      hidden: all.map((s) => s.id).filter((id) => id !== activeId),
-      mins,
+    // Rungs from widest to narrowest (ties keep the richer one first), so
+    // shedding is monotonic: fewer chips → counts → plain → compact.
+    const agentKeys = agentsVariants
+      .map((v, i) => ({ key: v.key, i, w: minOf(`${STRIP_ID_AGENTS}@${v.key}`) }))
+      .sort((x, y) => y.w - x.w || x.i - y.i)
+      .map((v) => v.key);
+    const done = (mv: MainVariant, av: AgentsVariant, k: number): StripLayout => {
+      const ids = pick(k);
+      return {
+        main: mv,
+        agents: av,
+        shown: ids,
+        hidden: overflowable.map((s) => s.id).filter((id) => !ids.includes(id)),
+        mins: {},
+      };
     };
-    const chosen = next;
+    // Artifact tabs claim the room first (shedding words before folding a
+    // tab, L27); the leftover goes to the richest Agents variant, then to
+    // Main's word. Agents never pushes another tab into `+N`.
+    const mainKeys: MainVariant[] = main ? ["regular", "compact"] : ["compact"];
+    const kBest = Math.max(-1, ...mainKeys.flatMap((mv) => agentKeys.map((av) => fit(mv, av))));
+    let next: StripLayout | null = null;
+    if (kBest >= 0)
+      outer: for (const av of agentKeys.length > 0 ? agentKeys : ["plain" as const])
+        for (const mv of mainKeys)
+          if (fit(mv, av) >= kBest) {
+            next = done(mv, av, kBest);
+            break outer;
+          }
+    if (!next) {
+      // Last resort: the selected tab alone; Main and Agents fold into `+N`
+      // with every other tab (each listed there with its own key). Below even
+      // that (a pane far under the ~420px floor), only `+N ␣WO` remains: its
+      // menu lists every tab, the selected one included, each with its key.
+      const narrowAgents = agentKeys[agentKeys.length - 1] ?? "plain";
+      const activeKey =
+        activeId === STRIP_ID_MAIN
+          ? `${STRIP_ID_MAIN}@compact`
+          : activeId === STRIP_ID_AGENTS
+            ? `${STRIP_ID_AGENTS}@${narrowAgents}`
+            : activeId;
+      const allIds = [...fixedIds, ...overflowable.map((s) => s.id)];
+      const fitsActive = minOf(activeKey) + gap + overflowW <= avail;
+      next = fitsActive
+        ? {
+            main: "compact",
+            agents: narrowAgents,
+            fixedShown: fixedIds.filter((id) => id === activeId),
+            shown: overflowable.filter((s) => s.id === activeId).map((s) => s.id),
+            hidden: allIds.filter((id) => id !== activeId),
+            mins: {},
+          }
+        : {
+            main: "compact",
+            agents: narrowAgents,
+            fixedShown: [],
+            shown: [],
+            hidden: allIds,
+            mins: {},
+          };
+    }
+    const mins: Record<string, number> = {};
+    for (const spec of measureSpecs) mins[measureKeyOf(spec)] = minOf(measureKeyOf(spec));
+    const chosen: StripLayout = { ...next, mins };
     setLayout((prev) =>
-      prev.mode === chosen.mode &&
+      prev.main === chosen.main &&
+      prev.agents === chosen.agents &&
       (prev.fixedShown ?? []).join() === (chosen.fixedShown ?? []).join() &&
       prev.shown.join() === chosen.shown.join() &&
+      prev.hidden.join() === chosen.hidden.join() &&
       JSON.stringify(prev.mins) === JSON.stringify(chosen.mins)
         ? prev
         : chosen,
@@ -617,7 +900,13 @@ export function WorkTabStrip({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paneId, hiddenKey]);
 
-  const specById = new Map(all.map((s) => [s.id, s]));
+  const mainSpec = mainVariants[layout.main] ?? mainVariants.regular;
+  const agentsSpec =
+    agentsVariants.find((v) => v.key === layout.agents)?.spec ??
+    agentsVariants.find((v) => v.key === "plain")?.spec ??
+    agentsVariants[agentsVariants.length - 1]?.spec;
+  const fixed: TabSpec[] = [...(mainSpec ? [mainSpec] : []), ...(agentsSpec ? [agentsSpec] : [])];
+  const specById = new Map([...fixed, ...overflowable].map((s) => [s.id, s]));
   const hiddenSpecs = layout.hidden.map((id) => specById.get(id)).filter(Boolean) as TabSpec[];
 
   const select = (id: string) => onSelect(id);
@@ -629,7 +918,7 @@ export function WorkTabStrip({
         key={spec.id}
         spec={spec}
         active={spec.id === activeId}
-        mode={fixed.includes(spec) ? layout.mode : layout.mode === "regular" ? "regular" : "compact"}
+        minWidthPx={layout.mins[measureKeyOf(spec)]}
         onClick={(el) => (spec.id === STRIP_ID_AGENTS ? onToggleAgents(el) : select(spec.id))}
         onClose={() => onClose(spec.id)}
         onUnpin={childId ? () => onUnpin(childId) : undefined}
@@ -648,7 +937,7 @@ export function WorkTabStrip({
       ref={rootRef}
       role="tablist"
       data-ui-work-tab-strip={paneId}
-      data-ui-strip-compact={layout.mode !== "regular" ? layout.mode : undefined}
+      data-ui-strip-level={`${layout.main}/${layout.agents}${layout.fixedShown ? "/last-resort" : ""}`}
       data-ui-strip-hidden={String(layout.hidden.length)}
       sx={{
         position: "relative",
@@ -657,7 +946,11 @@ export function WorkTabStrip({
         gap: uiSize(3),
         flex: 1,
         minWidth: 0,
-        overflow: "hidden",
+        // L50: a strip that still cannot fit scrolls (wheel), never clips a key.
+        overflowX: "auto",
+        overflowY: "hidden",
+        scrollbarWidth: "none",
+        "&::-webkit-scrollbar": { display: "none" },
       }}
     >
       {fixed
@@ -704,69 +997,70 @@ export function WorkTabStrip({
           }}
         >
           {`+${String(hiddenSpecs.length)}`}
-          {/* L51: the full slot whenever it fits; the corner badge only in the
-              last-resort layout. No caret: the keycap already says "menu". */}
-          {layout.fixedShown ? (
-            <CornerKey k="O" active={overflowOpen} />
-          ) : (
-            <Keycap keys="␣WO" size="xs" state={overflowOpen ? "active" : inScope ? "available" : "inactive"} />
-          )}
+          {/* The full slot, always (L63). No caret: the keycap already says "menu" (L62). */}
+          <DropdownCaret open={overflowOpen} />
+          <Keycap keys="␣WO" size="xs" state={keyState(overflowOpen)} />
         </ButtonBase>
       ) : null}
 
-      {/* Hidden measurement layer: natural and compact widths at the live scale. */}
+      {/* Hidden measurement layer: every variant's natural width at the live scale.
+          A zero-size clip keeps it out of the strip's scroll range. */}
       <Box
-        ref={measureRef}
         aria-hidden
-        data-ui-strip-measure=""
         sx={{
           position: "absolute",
           left: 0,
           top: 0,
-          width: "max-content",
+          width: 0,
           height: 0,
           overflow: "hidden",
-          visibility: "hidden",
           pointerEvents: "none",
-          display: "flex",
-          alignItems: "center",
         }}
       >
         <Box
-          component="span"
-          data-measure-ch=""
-          sx={{ display: "inline-block", width: "9ch", fontSize: UI_TYPE.md, flexShrink: 0 }}
-        />
-        <Separator measure />
-        <Box
-          component="span"
-          data-measure-overflow=""
+          ref={measureRef}
+          data-ui-strip-measure=""
           sx={{
-            display: "inline-flex",
+            width: "max-content",
+            height: 0,
+            overflow: "hidden",
+            visibility: "hidden",
+            pointerEvents: "none",
+            display: "flex",
             alignItems: "center",
-            gap: uiSize(4),
-            height: uiSize(24),
-            pl: uiSize(6),
-            pr: uiSize(4),
-            border: "1px solid transparent",
-            fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: UI_TYPE.sm,
-            fontWeight: 650,
-            mr: uiSize(3),
           }}
         >
-          +99
-          <Keycap keys="␣WO" size="xs" />
+          <Box
+            component="span"
+            data-measure-ch=""
+            sx={{ display: "inline-block", width: "9ch", fontSize: UI_TYPE.md, flexShrink: 0 }}
+          />
+          <Separator measure />
+          <Box
+            component="span"
+            data-measure-overflow=""
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: uiSize(4),
+              height: uiSize(24),
+              pl: uiSize(6),
+              pr: uiSize(4),
+              border: "1px solid transparent",
+              fontFamily: UI_FONT_FAMILY.mono,
+              fontSize: UI_TYPE.sm,
+              fontWeight: 650,
+              mr: uiSize(3),
+            }}
+          >
+            +99
+            <DropdownCaret />
+            <Keycap keys="␣WO" size="xs" />
+          </Box>
+          {measureSpecs.map((spec) => (
+            <TabBody key={measureKeyOf(spec)} spec={spec} active={spec.id === activeId} measure />
+          ))}
         </Box>
-        {all.map((spec) => (
-          <React.Fragment key={spec.id}>
-            <TabBody spec={spec} active={spec.id === activeId} mode="regular" measure />
-            <TabBody spec={spec} active={spec.id === activeId} mode="compact" measure />
-            {fixed.includes(spec) ? (
-              <TabBody spec={spec} active={spec.id === activeId} mode="icon" measure />
-            ) : null}
-          </React.Fragment>
-        ))}
       </Box>
 
       <Popper
@@ -782,6 +1076,7 @@ export function WorkTabStrip({
             data-ui-work-tab-overflow-menu={paneId}
             data-desktop-keys="own"
             sx={{
+              fontFamily: UI_FONT_FAMILY.ui,
               minWidth: uiSize(220),
               maxWidth: uiSize(320),
               p: uiSize(4),
@@ -814,6 +1109,7 @@ export function WorkTabStrip({
                     borderRadius: `${String(UI_RADIUS.inset)}px`,
                     bgcolor: cursor ? tokens.surface.selected : "transparent",
                     color: spec.id === activeId ? tokens.accent.main : tokens.text.primary,
+                    fontFamily: UI_FONT_FAMILY.ui,
                   }}
                 >
                   <Box component="span" sx={{ display: "inline-flex", color: tokens.text.muted }}>
@@ -836,6 +1132,7 @@ export function WorkTabStrip({
                   {spec.pinned ? (
                     <PushPinOutlined sx={{ fontSize: uiSize(11.5), color: tokens.text.muted }} />
                   ) : null}
+                  {spec.shortcut ? <Keycap keys={spec.shortcut} size="xs" /> : null}
                   {cursor ? <Keycap keys="↵" size="xs" state="active" /> : null}
                 </ButtonBase>
               );
@@ -862,7 +1159,7 @@ export function WorkTabStrip({
   );
 }
 
-// ── Pane-header actions (L51) ────────────────────────────────────────────────
+// ── Pane-header actions (L51 revised, L63) ───────────────────────────────────
 
 export interface PaneActionSpec {
   readonly id: string;
@@ -871,98 +1168,79 @@ export interface PaneActionSpec {
   readonly shortcut: string;
   readonly onClick: () => void;
   readonly active?: boolean | undefined;
-  /** Secondary actions collapse into `⋯` when the header is tight. */
+  /** Secondary actions fold into `⋯` first when the header is tight. */
   readonly secondary?: boolean | undefined;
 }
 
 /**
- * Pane-header actions. Wide: `ChromeAction` chips with full keycaps. Tight:
- * icon buttons with a corner keycap (last key of the chord; the chord in the
- * tooltip), and secondary actions inside `⋯`, whose slot is the Window group
- * `␣W` (every entry shows its own chord).
+ * Pane-header actions, space first (L63). Wide: every action is a
+ * `ChromeAction` chip with its full keycap. Tight: secondary actions fold into
+ * `⋯ ␣W` (the Window group, whose menu lists each entry with its own chord) and
+ * the primary ones stay full chips. Tighter (`fold="all"`): every action folds
+ * into `⋯ ␣W`. Never a corner keycap badge.
  */
 export function PaneHeaderActions({
   actions,
-  tight,
+  fold,
   inScope,
 }: {
   actions: readonly PaneActionSpec[];
-  tight: boolean;
+  fold: "none" | "secondary" | "all";
   inScope: boolean;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
-  if (!tight) {
-    return (
-      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(3), flexShrink: 0 }}>
-        {actions.map((a) => (
-          <ChromeAction
-            key={a.id}
-            label={a.label}
-            icon={a.icon}
-            shortcut={a.shortcut}
-            active={a.active}
-            inScope={inScope}
-            onClick={a.onClick}
-          />
-        ))}
-      </Box>
-    );
-  }
-  const primary = actions.filter((a) => !a.secondary);
-  const secondary = actions.filter((a) => a.secondary);
-  const iconButton = (
-    key: string,
-    label: string,
-    icon: ReactNode,
-    corner: string,
-    onClick: (el: HTMLElement) => void,
-    active?: boolean,
-  ) => (
-    <Tooltip key={key} title={label} disableInteractive>
-      <ButtonBase
-        aria-label={label}
-        data-ui-pane-action-tight={key}
-        onClick={(e) => {
-          e.stopPropagation();
-          onClick(e.currentTarget);
-        }}
-        sx={{
-          position: "relative",
-          width: uiSize(26),
-          height: uiSize(24),
-          borderRadius: `${String(UI_RADIUS.control)}px`,
-          border: `1px solid ${active ? tokens.accent.softBorder : tokens.border.subtle}`,
-          bgcolor: active ? tokens.accent.softBg : tokens.surface.panel,
-          color: active ? tokens.accent.main : tokens.text.secondary,
-          flexShrink: 0,
-          "&:hover": { color: tokens.text.primary, borderColor: tokens.border.strong },
-        }}
-      >
-        {icon}
-        <CornerKey k={corner} active={active || inScope} />
-      </ButtonBase>
-    </Tooltip>
-  );
+  const moreRef = useRef<HTMLSpanElement | null>(null);
+  const folded =
+    fold === "none" ? [] : fold === "all" ? actions : actions.filter((a) => a.secondary);
+  const inline = actions.filter((a) => !folded.includes(a));
   return (
-    <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(5), flexShrink: 0, pr: uiSize(3) }}>
-      {secondary.length > 0
-        ? iconButton(
-            "more",
-            `More pane actions (␣W): ${secondary.map((a) => `${a.label} ${a.shortcut}`).join(", ")}`,
-            <MoreHorizOutlined sx={{ fontSize: uiSize(13.5) }} />,
-            "W",
-            (el) => setMoreAnchor(el),
-            Boolean(moreAnchor),
-          )
-        : null}
-      {primary.map((a) =>
-        iconButton(a.id, `${a.label} · ${a.shortcut}`, a.icon, lastKey(a.shortcut), () => a.onClick(), a.active),
-      )}
-      <Popper open={Boolean(moreAnchor)} anchorEl={moreAnchor} placement="bottom-end" sx={{ zIndex: 1300 }}>
+    <Box
+      data-ui-pane-actions={fold}
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: uiSize(3),
+        flexShrink: 0,
+        // The shared PaneHeader still sheds ChromeAction keycaps below ~420px
+        // (L47, superseded): this header folds whole actions instead, so every
+        // chip it shows keeps its full keycap (L51, L63).
+        "& [data-ui-chrome-action] [data-ui-keycap]": { display: "flex !important" },
+      }}
+    >
+      {folded.length > 0 ? (
+        <Box component="span" ref={moreRef} sx={{ display: "inline-flex" }}>
+          <ChromeAction
+            label={`More pane actions: ${folded.map((a) => `${a.label} ${a.shortcut}`).join(", ")}`}
+            icon={<MoreHorizOutlined sx={{ fontSize: uiSize(13.5) }} />}
+            shortcut="␣W"
+            active={Boolean(moreAnchor)}
+            inScope={inScope}
+            onClick={() => setMoreAnchor((prev) => (prev ? null : moreRef.current))}
+          />
+        </Box>
+      ) : null}
+      {inline.map((a) => (
+        <ChromeAction
+          key={a.id}
+          label={a.label}
+          icon={a.icon}
+          shortcut={a.shortcut}
+          active={a.active}
+          inScope={inScope}
+          onClick={a.onClick}
+        />
+      ))}
+      <Popper
+        open={Boolean(moreAnchor)}
+        anchorEl={moreAnchor}
+        placement="bottom-end"
+        sx={{ zIndex: 1300 }}
+      >
         <ClickAwayListener onClickAway={() => setMoreAnchor(null)}>
           <Box
             role="menu"
+            data-ui-pane-actions-menu=""
             sx={{
               mt: uiSize(4),
               minWidth: uiSize(200),
@@ -971,9 +1249,10 @@ export function PaneHeaderActions({
               border: `1px solid ${tokens.border.strong}`,
               borderRadius: `${String(UI_RADIUS.panel)}px`,
               boxShadow: tokens.shadow.overlay,
+              fontFamily: UI_FONT_FAMILY.ui,
             }}
           >
-            {secondary.map((a) => (
+            {folded.map((a) => (
               <ButtonBase
                 key={a.id}
                 role="menuitem"
@@ -991,13 +1270,17 @@ export function PaneHeaderActions({
                   justifyContent: "flex-start",
                   borderRadius: `${String(UI_RADIUS.inset)}px`,
                   color: tokens.text.primary,
+                  fontFamily: UI_FONT_FAMILY.ui,
                   "&:hover": { bgcolor: tokens.surface.hover },
                 }}
               >
                 <Box component="span" sx={{ display: "inline-flex", color: tokens.text.muted }}>
                   {a.icon}
                 </Box>
-                <Box component="span" sx={{ flex: 1, textAlign: "left", fontSize: UI_TYPE.md }}>
+                <Box
+                  component="span"
+                  sx={{ flex: 1, textAlign: "left", fontSize: UI_TYPE.md, fontWeight: 500 }}
+                >
                   {a.label}
                 </Box>
                 <Keycap keys={a.shortcut} size="xs" />

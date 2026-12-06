@@ -51,9 +51,17 @@ import {
   type WidgetCheckItem,
 } from "./DesktopToolInspectorModal";
 
-import { DesktopTranscriptRows, type DesktopTranscriptData } from "./DesktopTranscriptRows";
+import {
+  DesktopTranscriptRows,
+  linkRowItem,
+  type DesktopTranscriptData,
+} from "./DesktopTranscriptRows";
 import { DesktopConversationReader } from "./DesktopConversationReader";
-import { DesktopEmptyConversation, DesktopTranscriptSkeleton, ScrollbackRow } from "./DesktopTranscriptStates";
+import {
+  DesktopEmptyConversation,
+  DesktopTranscriptSkeleton,
+  ScrollbackRow,
+} from "./DesktopTranscriptStates";
 import { derive } from "@cowboy/web/derive";
 import type { CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
 
@@ -210,10 +218,13 @@ export function RealTranscriptFeed({
               // code); snap them to the nearest UI_TYPE step (FOCUS.md "One sizing unit").
               "& .MuiTypography-caption": { fontSize: UI_TYPE.sm },
               "& .MuiTypography-body2": { fontSize: UI_TYPE.md },
-              "& [data-thought-state], & [data-thought-state] .MuiBox-root": { fontSize: UI_TYPE.md },
-              "& [data-tool-status] [data-tool-title-lines], & [data-tool-status] [data-tool-title-lines] *": {
+              "& [data-thought-state], & [data-thought-state] .MuiBox-root": {
                 fontSize: UI_TYPE.md,
               },
+              "& [data-tool-status] [data-tool-title-lines], & [data-tool-status] [data-tool-title-lines] *":
+                {
+                  fontSize: UI_TYPE.md,
+                },
               "& h1": { fontSize: UI_TYPE["2xl"] },
               "& h2, & h3": { fontSize: UI_TYPE.xl },
               "& h4, & h5, & h6": { fontSize: UI_TYPE.lg },
@@ -233,7 +244,16 @@ export function RealTranscriptFeed({
           markdownOf={(key) => {
             const row = derive(desktopWire.timeline).find((item) => item.key === key);
             return row?.kind === "message"
-              ? row.chunks.map((chunk) => (chunk.type === "text" ? chunk.text : chunk.type === "image" ? `![${chunk.alt ?? "image"}](${chunk.src.slice(0, 32)}…)` : "")).filter(Boolean).join("\n\n")
+              ? row.chunks
+                  .map((chunk) =>
+                    chunk.type === "text"
+                      ? chunk.text
+                      : chunk.type === "image"
+                        ? `![${chunk.alt ?? "image"}](${chunk.src.slice(0, 32)}…)`
+                        : "",
+                  )
+                  .filter(Boolean)
+                  .join("\n\n")
               : "";
           }}
           onOpenDoc={(key) => {
@@ -386,24 +406,28 @@ export function RealTranscriptFeed({
           />
 
           {onOpenSideCall ? (
-            <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), flexWrap: "wrap" }}>
-              <Action
-                variant="subtle"
-                icon={<TerminalOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                onClick={onOpenSideCall}
-              >
-                Inspect Call · Astra (Done)
-              </Action>
-              {onOpenSideFork ? (
-                <Action
-                  variant="subtle"
-                  icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                  onClick={onOpenSideFork}
-                >
-                  Open Fork #1 (Writable)
-                </Action>
-              ) : null}
-            </Box>
+            <ToolCard
+              item={linkRowItem({
+                key: "call-astra",
+                title: "Review call · Astra",
+                status: "completed",
+              })}
+              desktop={desktop}
+              selected={false}
+              onOpen={() => onOpenSideCall()}
+            />
+          ) : null}
+          {onOpenSideFork ? (
+            <ToolCard
+              item={linkRowItem({
+                key: "fork-1",
+                title: "Fork #1 · writable",
+                status: "completed",
+              })}
+              desktop={desktop}
+              selected={false}
+              onOpen={() => onOpenSideFork()}
+            />
           ) : null}
 
           {isRunning ? (

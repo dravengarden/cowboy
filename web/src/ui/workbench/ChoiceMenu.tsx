@@ -1,8 +1,9 @@
 import { Box, ButtonBase, ClickAwayListener, Popper } from "@mui/material";
-import { CheckRounded, KeyboardArrowDownRounded } from "@mui/icons-material";
+import { CheckRounded } from "@mui/icons-material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { UI_FONT_FAMILY, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
+import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -251,12 +252,10 @@ export function ChoiceMenu<T extends string>({
           </Box>
         ) : null}
         {status}
-        {/* A command menu (no current value) is just glyph + key: no caret. */}
-        {current && appearance !== "title" ? (
-          <KeyboardArrowDownRounded
-            sx={{ fontSize: UI_TYPE.lg, color: tokens.text.muted, ml: "-2px" }}
-          />
-        ) : null}
+        {/* L68: every trigger that drops a list down in place carries the caret
+            (choice menus, command menus, the view title alike); › is for
+            controls that open a modal. The caret sits before the keycap. */}
+        <DropdownCaret open={open} />
         <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />
       </ButtonBase>
       <Popper

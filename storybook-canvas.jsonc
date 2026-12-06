@@ -12,6 +12,11 @@
       "devices": ["desktop-1512"],
     },
     {
+      "title": "Drafts/Approval Dock Directions",
+      "question": "Final dock (top rows): risk card for writes/production, one row for read-only that folds into the card when narrow. A/B/C kept below for comparison.",
+      "devices": ["desktop-1512"],
+    },
+    {
       "title": "Foundations/Leader Spotlight",
       "question": "When a shortcut is reachable, should its whole control light up like this (rest / armed / narrowed / answer / hit)?",
       "devices": ["desktop-1512"],

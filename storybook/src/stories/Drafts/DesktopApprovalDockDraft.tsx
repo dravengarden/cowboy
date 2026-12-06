@@ -1,14 +1,22 @@
-import React from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Box, ButtonBase } from "@mui/material";
-import { ForwardToInboxOutlined, GppMaybeOutlined } from "@mui/icons-material";
+import {
+  UnfoldLessRounded,
+  UnfoldMoreRounded,
+  GppMaybeOutlined,
+  ShieldOutlined,
+  WarningAmberRounded,
+} from "@mui/icons-material";
 import {
   Keycap,
   LoadingMark,
+  Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
   UI_TYPE,
   uiSize,
   useUiTokens,
+  type CowboyUiTokens,
 } from "@cowboy/web/ui";
 
 /*
@@ -16,14 +24,111 @@ import {
  * primitives. It mirrors production `DesktopApprovalDockView`: docked under
  * the transcript at the pane's full width, outside the scroller (it never
  * scrolls away or moves while output streams), the subject in full monospace,
- * choices in the Provider's order and wording numbered `␣1`…`␣9`, the queue
- * counted in the header, and an answer shown as taken (choices disabled, the
- * chosen one spins) until the session confirms it.
+ * choices in the Provider's order and wording, each keyed by a semantic letter
+ * under the answer group `␣A` (L64: `␣AY` allow once, `␣AA` always / for this
+ * session, `␣AN` no, `␣AC` change course, `␣AX` never; never the tab digits),
+ * the queue counted in the header, and an answer shown as taken (choices
+ * disabled, the chosen one spins) until the session confirms it. Change
+ * course declines and opens a text field for what to do instead (`⌘↵` sends).
+ *
+ * Look (L71, owner: "UX-optimal", the B card + A keys mix):
+ * - A request that writes or touches production is a decision card: a risk
+ *   tile and the plain-language summary first, then who · where · risk and
+ *   the queue on one meta line, the command as evidence in a shell well
+ *   (`$`, lines kept, long lines scroll), and an answer footer: the primary
+ *   allow solid accent on the left, other allows beside it, the declines in
+ *   the error tone on the right. Every choice carries its full `␣A`+letter.
+ * - A read-only request is one compact row (risk glyph, Provider mark, the
+ *   command on one line, the choices); `␣AE` (or the caret) expands it into
+ *   the card. Change course always expands.
+ * Draven Garden surfaces only: elevated panel, hairline border, no tinted
+ * fill and no edge stripe.
  */
+
+/**
+ * `␣A` + letter answers the oldest waiting approval from any focus. The hub
+ * owns the leader (and the which-key `␣A` layer) and dispatches this event; the
+ * work stage, which owns the dock, answers. `detail.letter` is upper case.
+ */
+export const APPROVAL_ANSWER_EVENT = "cowboy:approval-answer";
+
+/** `␣AE` expands a compact (read-only) request into the full card. */
+export const EXPAND_LETTER = "E";
+
+/** Provider option kinds with a fixed answer letter (L64). */
+export type AnswerKind = "allow_once" | "allow_always" | "reject_once" | "change_course" | "reject_always";
+
+/** The same letter means the same thing for every Provider. */
+export const ANSWER_KIND_LETTER: Record<AnswerKind, string> = {
+  allow_once: "Y",
+  allow_always: "A",
+  reject_once: "N",
+  change_course: "C",
+  reject_always: "X",
+};
+
+/**
+ * Letters for a request's choices, in order: a known kind takes its fixed
+ * letter; any other option takes the first free letter of its own label
+ * (then the first free letter of the alphabet).
+ */
+export function answerLetters(
+  choices: readonly { readonly label: string; readonly kind?: AnswerKind | undefined }[],
+): string[] {
+  const used = new Set<string>();
+  const out: (string | null)[] = choices.map((c) => {
+    const letter = c.kind ? ANSWER_KIND_LETTER[c.kind] : null;
+    if (letter && !used.has(letter)) {
+      used.add(letter);
+      return letter;
+    }
+    return null;
+  });
+  // `E` expands a compact request (L71); it is never an answer.
+  used.add(EXPAND_LETTER);
+  return out.map((letter, i) => {
+    if (letter) return letter;
+    const label = (choices[i]?.label ?? "").toUpperCase().replace(/[^A-Z]/g, "");
+    const free = [...label, ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].find((ch) => !used.has(ch)) ?? "?";
+    used.add(free);
+    return free;
+  });
+}
+
+/** What the hub needs to label `␣A` in which-key and the status line. */
+export interface ApprovalWaiting {
+  readonly count: number;
+  readonly title: string;
+  readonly choices: readonly { readonly letter: string; readonly label: string }[];
+}
+
+export type ApprovalRisk = "read" | "write" | "production";
+
+/**
+ * Coarse risk tier from the subject. Production wins over write, write over
+ * read; anything unrecognised is a write (never under-warn).
+ */
+export function classifyApprovalRisk(subject: string): ApprovalRisk {
+  const s = subject.toLowerCase();
+  if (/\b(prod|production)\b|--remote\b|\bdeploy\b|\bmigrat|terraform apply|kubectl (apply|delete)|sys-activate/.test(s))
+    return "production";
+  if (/--tools read-only|^\s*(cat|ls|rg|grep|head|tail|wc|find|journalctl|git (status|diff|log|show))\b/.test(s))
+    return "read";
+  return "write";
+}
+
+function riskMeta(risk: ApprovalRisk, tokens: CowboyUiTokens) {
+  if (risk === "read")
+    return { label: "Read-only", tone: tokens.tones.success, Icon: ShieldOutlined };
+  if (risk === "write") return { label: "Writes", tone: tokens.tones.warning, Icon: GppMaybeOutlined };
+  return { label: "Production", tone: tokens.tones.error, Icon: WarningAmberRounded };
+}
 
 export interface DockChoice {
   readonly id: string;
   readonly label: string;
+  /** Provider option kind; picks the answer letter (L64). */
+  readonly kind?: AnswerKind | undefined;
   readonly primary?: boolean | undefined;
   readonly reject?: boolean | undefined;
 }
@@ -32,8 +137,17 @@ export interface DockRequest {
   readonly key: string;
   readonly kind: "permission" | "call";
   readonly title: string;
-  /** Shell command or delegation request, shown in full and wrapped. */
+  /** Provider brand mark (keeps its colours in every theme, L59). */
+  readonly mark?: React.ReactNode | undefined;
+  /** Shell command or delegation request, shown in full. */
   readonly subject: string;
+  /** Plain-language summary; falls back to the title. */
+  readonly summary?: string | undefined;
+  /** Agent name and where it runs, for the meta line. */
+  readonly agent?: string | undefined;
+  readonly where?: string | undefined;
+  /** Risk tier; classified from the subject when absent. */
+  readonly risk?: ApprovalRisk | undefined;
   readonly choices: readonly DockChoice[];
 }
 
@@ -46,26 +160,31 @@ export function providerPermissionChoices(provider: string): DockChoice[] {
   switch (provider) {
     case "claude-code":
       return [
-        { id: "allow_once", label: "Yes", primary: true },
-        { id: "allow_always", label: "Yes, and don't ask again for this command" },
-        { id: "reject_once", label: "No, tell Claude what to do differently", reject: true },
+        { id: "allow_once", kind: "allow_once", label: "Yes", primary: true },
+        { id: "allow_always", kind: "allow_always", label: "Yes, and don't ask again for this command" },
+        {
+          id: "reject_once",
+          kind: "change_course",
+          label: "No, tell Claude what to do differently",
+          reject: true,
+        },
       ];
     case "codex":
       return [
-        { id: "allow_once", label: "Approve once", primary: true },
-        { id: "allow_always", label: "Approve for session" },
-        { id: "reject_once", label: "Deny", reject: true },
+        { id: "allow_once", kind: "allow_once", label: "Approve once", primary: true },
+        { id: "allow_always", kind: "allow_always", label: "Approve for session" },
+        { id: "reject_once", kind: "reject_once", label: "Deny", reject: true },
       ];
     case "antigravity":
       return [
-        { id: "allow_once", label: "Allow once", primary: true },
-        { id: "allow_always", label: "Always allow in this conversation" },
-        { id: "reject_once", label: "Deny", reject: true },
+        { id: "allow_once", kind: "allow_once", label: "Allow once", primary: true },
+        { id: "allow_always", kind: "allow_always", label: "Always allow in this conversation" },
+        { id: "reject_once", kind: "reject_once", label: "Deny", reject: true },
       ];
     default:
       return [
-        { id: "allow_once", label: "Allow once", primary: true },
-        { id: "reject_once", label: "Deny", reject: true },
+        { id: "allow_once", kind: "allow_once", label: "Allow once", primary: true },
+        { id: "reject_once", kind: "reject_once", label: "Deny", reject: true },
       ];
   }
 }
@@ -76,7 +195,10 @@ export function ConversationApprovalDock({
   total,
   takenId,
   focused,
+  courseOpen,
   onAnswer,
+  onSendCourse,
+  onCancelCourse,
 }: {
   request: DockRequest;
   /** 1-based index of the shown request in the waiting queue. */
@@ -85,132 +207,445 @@ export function ConversationApprovalDock({
   takenId: string | null;
   /** Briefly highlighted when `A` in the Agents list brought it forward. */
   focused: boolean;
+  /** Change course picked: the dock asks what to do instead. */
+  courseOpen: boolean;
   onAnswer: (choiceId: string) => void;
+  onSendCourse: (text: string) => void;
+  onCancelCourse: () => void;
 }): React.JSX.Element {
   const tokens = useUiTokens();
-  const tone = request.kind === "permission" ? tokens.tones.warning : tokens.tones.info;
   const busy = takenId !== null;
-  return (
-    <Box
-      role="group"
-      aria-label={request.title}
-      data-desktop-approval-dock={request.kind}
-      data-approval-request={request.key}
-      data-approval-focused={focused ? "true" : undefined}
+  const letters = answerLetters(request.choices);
+  const risk = request.risk ?? classifyApprovalRisk(request.subject);
+  const meta = riskMeta(risk, tokens);
+  const [expanded, setExpanded] = useState(false);
+  /**
+   * Space first, fold only when short (L63): the row is used while it fits;
+   * once its content overflows (the command would drop under ~10 characters
+   * or a choice would clip) the request draws as the card instead, and tries
+   * the row again once the dock is wider than where it overflowed.
+   */
+  const [rowTooTightAt, setRowTooTightAt] = useState<number | null>(null);
+  const outerRef = useRef<HTMLDivElement | null>(null);
+  const rowRef = useRef<HTMLDivElement | null>(null);
+  const subjectRef = useRef<HTMLSpanElement | null>(null);
+  const compact = risk === "read" && !expanded && !courseOpen && rowTooTightAt === null;
+  useLayoutEffect(() => {
+    const outer = outerRef.current;
+    if (!outer || risk !== "read") return;
+    const check = () => {
+      const width = outer.clientWidth;
+      if (rowTooTightAt !== null) {
+        if (width > rowTooTightAt + 24) setRowTooTightAt(null);
+        return;
+      }
+      const row = rowRef.current;
+      const subject = subjectRef.current;
+      if (!row) return;
+      const em = parseFloat(getComputedStyle(row).fontSize) || 10;
+      const clipped = row.scrollWidth > row.clientWidth + 1;
+      const squeezed = subject !== null && subject.clientWidth < em * 10;
+      if (clipped || squeezed) setRowTooTightAt(width);
+    };
+    check();
+    const ro = new ResizeObserver(check);
+    ro.observe(outer);
+    return () => ro.disconnect();
+  }, [risk, rowTooTightAt, compact]);
+  const [course, setCourse] = useState("");
+  const courseRef = useRef<HTMLTextAreaElement | null>(null);
+  useEffect(() => {
+    if (courseOpen) courseRef.current?.focus();
+  }, [courseOpen]);
+  useEffect(() => {
+    const onKey = (e: Event) => {
+      const letter = (e as CustomEvent<{ letter?: string }>).detail?.letter;
+      if (letter?.toUpperCase() === EXPAND_LETTER) setExpanded((v) => !v);
+    };
+    window.addEventListener(APPROVAL_ANSWER_EVENT, onKey);
+    return () => window.removeEventListener(APPROVAL_ANSWER_EVENT, onKey);
+  }, []);
+
+  const waiting = total > 1 ? `${String(position)} of ${String(total)} waiting` : null;
+  const frameSx = {
+    fontFamily: UI_FONT_FAMILY.ui,
+    minWidth: 0,
+    bgcolor: tokens.surface.elevated,
+    border: `1px solid ${focused ? tokens.accent.main : tokens.border.strong}`,
+    borderRadius: `${String(UI_RADIUS.panel)}px`,
+    boxShadow: focused
+      ? `0 0 0 3px ${tokens.accent.focusHalo}, ${tokens.shadow.panel}`
+      : tokens.shadow.panel,
+    transition: "box-shadow 240ms ease, border-color 240ms ease",
+  } as const;
+
+  const choiceButton = (choice: DockChoice, index: number, size: "row" | "card") => {
+    const taken = takenId === choice.id;
+    const primary = Boolean(choice.primary) && !choice.reject;
+    const negative = Boolean(choice.reject);
+    const letter = letters[index] ?? "";
+    return (
+      <ButtonBase
+        key={choice.id}
+        title={choice.label}
+        data-desktop-approval-choice={letter}
+        data-desktop-approval-kind={choice.kind}
+        disabled={busy || courseOpen}
+        onClick={() => onAnswer(choice.id)}
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(6),
+          flexShrink: size === "row" ? 0 : 1,
+          minWidth: 0,
+          maxWidth: "100%",
+          height: uiSize(size === "row" ? 24 : 28),
+          pl: uiSize(primary ? 10 : 8),
+          pr: uiSize(4),
+          borderRadius: `${String(UI_RADIUS.control)}px`,
+          border: `1px solid ${primary ? tokens.accent.main : "transparent"}`,
+          bgcolor: primary ? tokens.accent.main : "transparent",
+          color: primary
+            ? tokens.accent.contrastText
+            : negative
+              ? tokens.tones.error.fg
+              : tokens.text.primary,
+          fontFamily: UI_FONT_FAMILY.ui,
+          fontSize: size === "row" ? UI_TYPE.sm : UI_TYPE.base,
+          fontWeight: primary ? 680 : negative ? 600 : 560,
+          whiteSpace: "nowrap",
+          opacity: busy && !taken ? 0.5 : 1,
+          transition: "filter 120ms ease, background-color 120ms ease",
+          "&:hover": primary
+            ? { filter: "brightness(1.08)" }
+            : { bgcolor: negative ? tokens.tones.error.bg : tokens.surface.hover },
+        }}
+      >
+        {taken ? <LoadingMark size={11} label="Answer sent, waiting for the session" /> : null}
+        <Box component="span" sx={{ minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+          {choice.label}
+        </Box>
+        <Keycap
+          keys={`␣A${letter}`}
+          size="xs"
+          surface={primary ? "onSolid" : "default"}
+          state={busy ? "inactive" : "available"}
+        />
+      </ButtonBase>
+    );
+  };
+
+  const expandButton = (
+    <ButtonBase
+      aria-label={expanded ? "Collapse request" : "Show the full request"}
+      aria-expanded={!compact}
+      onClick={() => setExpanded((v) => !v)}
       sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        gap: uiSize(4),
         flexShrink: 0,
-        minWidth: 0,
-        px: uiSize(12),
-        py: uiSize(9),
-        display: "flex",
-        flexDirection: "column",
-        gap: uiSize(7),
-        borderTop: `1px solid ${tone.border}`,
-        bgcolor: tone.bg,
-        boxShadow: focused ? `inset 0 0 0 1px ${tone.fg}` : "none",
-        transition: "box-shadow 240ms ease",
+        height: uiSize(24),
+        px: uiSize(4),
+        borderRadius: `${String(UI_RADIUS.control)}px`,
+        color: tokens.text.muted,
+        "&:hover": { bgcolor: tokens.surface.hover },
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(6), minWidth: 0, color: tone.fg }}>
-        {request.kind === "permission" ? (
-          <GppMaybeOutlined sx={{ fontSize: uiSize(14) }} />
-        ) : (
-          <ForwardToInboxOutlined sx={{ fontSize: uiSize(14) }} />
-        )}
+      {/* Expand in place is not a dropdown (L68): unfold, never ▾. */}
+      {compact ? (
+        <UnfoldMoreRounded sx={{ fontSize: uiSize(14) }} />
+      ) : (
+        <UnfoldLessRounded sx={{ fontSize: uiSize(14) }} />
+      )}
+      <Keycap keys={`␣A${EXPAND_LETTER}`} size="xs" />
+    </ButtonBase>
+  );
+
+  const shell = (children: React.ReactNode) => (
+    <Box ref={outerRef} sx={{ flexShrink: 0, minWidth: 0, px: uiSize(8), pb: uiSize(8), pt: uiSize(4) }}>
+      {children}
+    </Box>
+  );
+
+  if (compact) {
+    const oneLine = request.subject
+      .split("\n")
+      .map((l) => l.trim().replace(/\\$/, "").trim())
+      .join(" ");
+    return shell(
+      <Box
+        ref={rowRef}
+        role="group"
+        aria-label={request.summary ?? request.title}
+        data-desktop-approval-dock={request.kind}
+        data-desktop-approval-risk={risk}
+        data-desktop-approval-layout="row"
+        data-approval-request={request.key}
+        data-approval-focused={focused ? "true" : undefined}
+        sx={{
+          ...frameSx,
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(8),
+          height: uiSize(38),
+          pl: uiSize(10),
+          pr: uiSize(5),
+          overflow: "hidden",
+        }}
+      >
         <Box
           component="span"
+          role="img"
+          aria-label={meta.label}
+          title={meta.label}
+          sx={{ display: "inline-flex", flexShrink: 0, color: meta.tone.fg, lineHeight: 0 }}
+        >
+          <meta.Icon sx={{ fontSize: uiSize(14) }} />
+        </Box>
+        {request.mark ? (
+          <Box component="span" sx={{ display: "inline-flex", flexShrink: 0, lineHeight: 0 }}>
+            {request.mark}
+          </Box>
+        ) : null}
+        <Box
+          ref={subjectRef}
+          component="span"
+          data-desktop-approval-subject=""
+          title={request.subject}
           sx={{
             flex: 1,
-            minWidth: 0,
+            minWidth: uiSize(80),
+            fontFamily: UI_FONT_FAMILY.mono,
             fontSize: UI_TYPE.md,
-            fontWeight: 700,
+            color: tokens.text.primary,
             overflow: "hidden",
             textOverflow: "ellipsis",
             whiteSpace: "nowrap",
           }}
         >
-          {request.title}
+          {oneLine}
         </Box>
-        {total > 1 ? (
-          <Box
-            component="span"
-            data-desktop-approval-waiting=""
-            sx={{ flexShrink: 0, fontSize: UI_TYPE.sm, color: tokens.text.secondary }}
-          >
-            {`${String(position)} of ${String(total)} waiting`}
-          </Box>
+        {waiting ? (
+          <Text role="micro" tone="muted" sx={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
+            {`${String(position)}/${String(total)}`}
+          </Text>
         ) : null}
+        {expandButton}
+        <Box sx={{ width: "1px", alignSelf: "stretch", my: uiSize(8), bgcolor: tokens.border.subtle, flexShrink: 0 }} />
+        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(2), flexShrink: 0 }}>
+          {request.choices.map((c, i) => choiceButton(c, i, "row"))}
+        </Box>
+      </Box>,
+    );
+  }
+
+  const allows = request.choices
+    .map((c, i) => ({ c, i }))
+    .filter(({ c }) => !c.reject);
+  const declines = request.choices
+    .map((c, i) => ({ c, i }))
+    .filter(({ c }) => Boolean(c.reject));
+  const metaLine = [request.agent, request.where].filter(Boolean).join(" · ");
+
+  return shell(
+    <Box
+      role="group"
+      aria-label={request.summary ?? request.title}
+      data-desktop-approval-dock={request.kind}
+      data-desktop-approval-risk={risk}
+      data-desktop-approval-layout="card"
+      data-approval-request={request.key}
+      data-approval-focused={focused ? "true" : undefined}
+      sx={{ ...frameSx, overflow: "hidden" }}
+    >
+      <Box sx={{ display: "flex", gap: uiSize(10), px: uiSize(12), pt: uiSize(11), pb: uiSize(9), minWidth: 0 }}>
+        <Box
+          aria-hidden="true"
+          sx={{
+            width: uiSize(28),
+            height: uiSize(28),
+            flexShrink: 0,
+            borderRadius: `${String(UI_RADIUS.control)}px`,
+            bgcolor: meta.tone.bg,
+            color: meta.tone.fg,
+            display: "grid",
+            placeItems: "center",
+          }}
+        >
+          <meta.Icon sx={{ fontSize: uiSize(15) }} />
+        </Box>
+        <Box sx={{ minWidth: 0, flex: 1, display: "flex", flexDirection: "column", gap: uiSize(3) }}>
+          <Box sx={{ display: "flex", alignItems: "baseline", gap: uiSize(8), minWidth: 0 }}>
+            <Text role="section" sx={{ flex: 1, minWidth: 0 }}>
+              {request.summary ?? request.title}
+            </Text>
+            {waiting ? (
+              <Text
+                role="micro"
+                tone="muted"
+                data-desktop-approval-waiting=""
+                sx={{ flexShrink: 0, whiteSpace: "nowrap", fontVariantNumeric: "tabular-nums" }}
+              >
+                {waiting}
+              </Text>
+            ) : null}
+          </Box>
+          <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(5), minWidth: 0 }}>
+            {request.mark ? (
+              <Box component="span" sx={{ display: "inline-flex", flexShrink: 0, lineHeight: 0 }}>
+                {request.mark}
+              </Box>
+            ) : null}
+            {metaLine ? (
+              <Text role="micro" tone="muted" truncate sx={{ minWidth: 0 }}>
+                {`${metaLine} ·`}
+              </Text>
+            ) : null}
+            <Text role="micro" weight={650} sx={{ color: meta.tone.fg, flexShrink: 0, whiteSpace: "nowrap" }}>
+              {meta.label}
+            </Text>
+            <Box sx={{ flex: 1 }} />
+            {risk === "read" && !courseOpen && expanded ? expandButton : null}
+          </Box>
+        </Box>
       </Box>
+      <Box sx={{ px: uiSize(12), pb: uiSize(10) }}>
+        <Box
+          component="pre"
+          data-desktop-approval-subject=""
+          sx={{
+            m: 0,
+            px: uiSize(10),
+            py: uiSize(7),
+            borderRadius: `${String(UI_RADIUS.inset)}px`,
+            bgcolor: tokens.surface.canvas,
+            border: `1px solid ${tokens.border.subtle}`,
+            fontFamily: UI_FONT_FAMILY.mono,
+            fontSize: UI_TYPE.md,
+            lineHeight: 1.55,
+            color: tokens.text.primary,
+            // Shell lines keep their own breaks; a long line scrolls.
+            whiteSpace: "pre",
+            overflowX: "auto",
+            maxHeight: "40vh",
+            overflowY: "auto",
+            scrollbarWidth: "thin",
+            scrollbarColor: `${tokens.border.strong} transparent`,
+          }}
+        >
+          <Box component="span" sx={{ color: tokens.text.muted, userSelect: "none" }}>
+            {request.kind === "permission" ? "$ " : "› "}
+          </Box>
+          {request.subject}
+        </Box>
+      </Box>
+      {courseOpen ? (
+        <Box
+          data-desktop-approval-course=""
+          sx={{ display: "flex", flexDirection: "column", gap: uiSize(6), minWidth: 0, px: uiSize(12), pb: uiSize(10) }}
+        >
+          <Box
+            component="textarea"
+            ref={courseRef}
+            rows={2}
+            value={course}
+            placeholder="Tell the agent what to do instead"
+            aria-label="Tell the agent what to do instead"
+            onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => setCourse(e.target.value)}
+            onKeyDown={(e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+                e.preventDefault();
+                e.stopPropagation();
+                if (course.trim()) onSendCourse(course.trim());
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                e.stopPropagation();
+                onCancelCourse();
+              }
+            }}
+            sx={{
+              resize: "vertical",
+              minHeight: uiSize(44),
+              px: uiSize(9),
+              py: uiSize(7),
+              fontFamily: UI_FONT_FAMILY.ui,
+              fontSize: UI_TYPE.md,
+              lineHeight: 1.5,
+              color: tokens.text.primary,
+              bgcolor: tokens.surface.panel,
+              border: `1px solid ${tokens.accent.softBorder}`,
+              borderRadius: `${String(UI_RADIUS.inset)}px`,
+              outline: "none",
+              "&:focus": { borderColor: tokens.accent.main },
+              "&::placeholder": { color: tokens.text.muted },
+            }}
+          />
+        </Box>
+      ) : null}
       <Box
-        component="pre"
         sx={{
-          m: 0,
-          p: uiSize(8),
-          fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: UI_TYPE.md,
-          lineHeight: 1.5,
-          color: tokens.text.primary,
-          bgcolor: tokens.surface.panel,
-          border: `1px solid ${tokens.border.subtle}`,
-          borderRadius: `${String(UI_RADIUS.inset)}px`,
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-word",
-          maxHeight: "40vh",
-          overflowY: "auto",
+          display: "flex",
+          alignItems: "center",
+          flexWrap: "wrap",
+          rowGap: uiSize(4),
+          columnGap: uiSize(6),
+          minWidth: 0,
+          px: uiSize(10),
+          py: uiSize(7),
+          bgcolor: tokens.surface.subtle,
+          borderTop: `1px solid ${tokens.border.subtle}`,
         }}
       >
-        {request.subject}
-      </Box>
-      <Box sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(6), minWidth: 0 }}>
-        {request.choices.map((choice, index) => {
-          const taken = takenId === choice.id;
-          const fg = choice.reject
-            ? tokens.tones.error.fg
-            : choice.primary
-              ? tokens.accent.contrastText
-              : tokens.text.primary;
-          return (
+        {courseOpen ? (
+          <>
+            <Box sx={{ flex: 1 }} />
             <ButtonBase
-              key={choice.id}
-              data-desktop-approval-choice={String(index + 1)}
-              disabled={busy}
-              onClick={() => onAnswer(choice.id)}
+              onClick={onCancelCourse}
               sx={{
                 gap: uiSize(6),
-                minHeight: uiSize(26),
-                px: uiSize(9),
-                py: uiSize(2),
-                maxWidth: "100%",
+                height: uiSize(28),
+                pl: uiSize(8),
+                pr: uiSize(4),
                 borderRadius: `${String(UI_RADIUS.control)}px`,
-                border: `1px solid ${
-                  choice.reject
-                    ? tokens.tones.error.border
-                    : choice.primary
-                      ? tokens.accent.main
-                      : tokens.border.strong
-                }`,
-                bgcolor: choice.primary ? tokens.accent.main : tokens.surface.elevated,
-                color: fg,
-                fontSize: UI_TYPE.md,
-                fontWeight: choice.primary ? 650 : 520,
-                textAlign: "left",
-                opacity: busy && !taken ? 0.5 : 1,
+                color: tokens.text.primary,
+                fontFamily: UI_FONT_FAMILY.ui,
+                fontSize: UI_TYPE.base,
+                "&:hover": { bgcolor: tokens.surface.hover },
               }}
             >
-              {taken ? <LoadingMark size={11} label="Answer sent, waiting for the session" /> : null}
-              <Box component="span" sx={{ minWidth: 0 }}>
-                {choice.label}
-              </Box>
-              <Keycap
-                keys={`␣${String(index + 1)}`}
-                size="xs"
-                surface={choice.primary ? "onSolid" : "default"}
-                state={busy ? "inactive" : "available"}
-              />
+              Back
+              <Keycap keys="Esc" size="xs" />
             </ButtonBase>
-          );
-        })}
+            <ButtonBase
+              disabled={!course.trim()}
+              onClick={() => onSendCourse(course.trim())}
+              sx={{
+                gap: uiSize(6),
+                height: uiSize(28),
+                pl: uiSize(10),
+                pr: uiSize(4),
+                borderRadius: `${String(UI_RADIUS.control)}px`,
+                bgcolor: tokens.accent.main,
+                color: tokens.accent.contrastText,
+                fontFamily: UI_FONT_FAMILY.ui,
+                fontSize: UI_TYPE.base,
+                fontWeight: 680,
+                opacity: course.trim() ? 1 : 0.5,
+              }}
+            >
+              Decline and send
+              <Keycap keys="⌘↵" size="xs" surface="onSolid" />
+            </ButtonBase>
+          </>
+        ) : (
+          <>
+            {allows.map(({ c, i }) => choiceButton(c, i, "card"))}
+            <Box sx={{ flex: 1, minWidth: uiSize(8) }} />
+            {declines.map(({ c, i }) => choiceButton(c, i, "card"))}
+          </>
+        )}
       </Box>
-    </Box>
+    </Box>,
   );
 }

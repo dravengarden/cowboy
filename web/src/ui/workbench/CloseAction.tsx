@@ -1,5 +1,5 @@
 import { CloseRounded } from "@mui/icons-material";
-import { ChromeAction } from "../workbench/ChromeAction";
+import { ChromeAction } from "./ChromeAction";
 
 export interface CloseActionProps {
   onClick: () => void;

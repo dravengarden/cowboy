@@ -4,13 +4,13 @@ import {
   ArticleOutlined,
   CloseRounded,
   EditNoteOutlined,
-  ExpandMoreOutlined,
   LanguageOutlined,
   PushPinOutlined,
   StorageOutlined,
   TabOutlined,
 } from "@mui/icons-material";
 import {
+  DropdownCaret,
   Keycap,
   LoadingMark,
   StatusDot,
@@ -59,7 +59,13 @@ const TAB_MENU: readonly {
   { id: "right", label: () => "Close to the Right", key: "R", slot: "␣BR" },
   { id: "left", label: () => "Close to the Left", key: "L", slot: "␣BL" },
   { id: "all", label: () => "Close All", key: "A", slot: "␣BA" },
-  { id: "pin", label: (t) => (t.pinned ? "Unpin" : "Pin"), key: "P", slot: "␣BP", dividerBefore: true },
+  {
+    id: "pin",
+    label: (t) => (t.pinned ? "Unpin" : "Pin"),
+    key: "P",
+    slot: "␣BP",
+    dividerBefore: true,
+  },
   { id: "keep", label: () => "Keep Open", key: "K", slot: "␣BK" },
   { id: "reopen", label: () => "Reopen Closed Tab", key: "U", slot: "␣BU" },
   { id: "move", label: () => "Move…", key: "M", slot: "␣SM", dividerBefore: true },
@@ -78,7 +84,15 @@ function TabGlyph({ tab }: { tab: TopTabView }): React.JSX.Element {
   if (tab.kind === "session") {
     if (tab.running) return <LoadingMark tone="accent" size={11} />;
     return (
-      <Box component="span" sx={{ display: "inline-flex", width: uiSize(12.5), justifyContent: "center", flexShrink: 0 }}>
+      <Box
+        component="span"
+        sx={{
+          display: "inline-flex",
+          width: uiSize(12.5),
+          justifyContent: "center",
+          flexShrink: 0,
+        }}
+      >
         <StatusDot tone={tab.attention ? "warning" : (tab.tone ?? "neutral")} size={7} />
       </Box>
     );
@@ -93,8 +107,6 @@ function TabGlyph({ tab }: { tab: TopTabView }): React.JSX.Element {
 export interface DesktopTopTabStripProps {
   tabs: readonly TopTabView[];
   activeId: string;
-  /** False while an approval owns `␣1…␣9`: the tabs then show no digit. */
-  digitsEnabled: boolean;
   canReopen: boolean;
   groupArmed: boolean;
   onSelect: (id: string) => void;
@@ -105,7 +117,9 @@ export interface DesktopTopTabStripProps {
   onOpenGroup: () => void;
   onVisibleChange: (visibleIds: readonly string[]) => void;
   /** Move pick: letters for gaps, keyed by full-list gap index. */
-  pick?: { gapLabels: ReadonlyMap<number, string>; typed: string; movingId?: string | undefined } | undefined;
+  pick?:
+    | { gapLabels: ReadonlyMap<number, string>; typed: string; movingId?: string | undefined }
+    | undefined;
   overflowOpen: boolean;
   onOverflowOpenChange: (open: boolean) => void;
   menuKeyRef: KeyHandlerRef;
@@ -114,13 +128,13 @@ export interface DesktopTopTabStripProps {
 /**
  * The top tab strip (FOCUS.md "Tabs"): a recessed rail of the Sessions and
  * Drafts kept open on this device. Pinned tabs lead and are narrower; the
- * preview tab is italic; `␣1…␣9` show on the first nine; tabs keep a readable
+ * preview tab is italic; `␣1…␣9` show on the first nine and always mean the
+ * tabs (approvals answer with `␣A` + a letter, L64); tabs keep a readable
  * minimum width and the rest fold into a `+N` menu; the `␣B` slot ends it.
  */
 export function DesktopTopTabStrip({
   tabs,
   activeId,
-  digitsEnabled,
   canReopen,
   groupArmed,
   onSelect,
@@ -140,7 +154,9 @@ export function DesktopTopTabStrip({
   const overflowRef = useRef<HTMLButtonElement | null>(null);
   const [width, setWidth] = useState(0);
   const [rootPx, setRootPx] = useState(10.4);
-  const [menu, setMenu] = useState<{ id: string; x: number; y: number; index: number } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; x: number; y: number; index: number } | null>(
+    null,
+  );
   const [overflowIndex, setOverflowIndex] = useState(0);
   const [drop, setDrop] = useState<{ id: string; gap: number } | null>(null);
   const dragId = useRef<string | null>(null);
@@ -167,7 +183,8 @@ export function DesktopTopTabStrip({
   const capacity = Math.max(1, Math.floor(free / (px(TAB_MIN) + gapW + 2)));
   let shown = unpinned.slice(0, capacity);
   const active = unpinned.find((t) => t.id === activeId);
-  if (active && !shown.includes(active)) shown = [...shown.slice(0, Math.max(0, capacity - 1)), active];
+  if (active && !shown.includes(active))
+    shown = [...shown.slice(0, Math.max(0, capacity - 1)), active];
   const visible = [...pinned, ...shown];
   const overflow = unpinned.filter((t) => !shown.includes(t));
   const visibleKey = visible.map((t) => t.id).join("|");
@@ -180,7 +197,10 @@ export function DesktopTopTabStrip({
   const menuItems = menuTab
     ? TAB_MENU.filter((m) => (m.id === "keep" ? menuTab.preview : true)).map((m) => ({
         ...m,
-        disabled: m.id === "reopen" ? !canReopen : tabs.length < 2 && m.id !== "pin" && m.id !== "move" && m.id !== "rename",
+        disabled:
+          m.id === "reopen"
+            ? !canReopen
+            : tabs.length < 2 && m.id !== "pin" && m.id !== "move" && m.id !== "rename",
       }))
     : [];
 
@@ -190,11 +210,14 @@ export function DesktopTopTabStrip({
       menuKeyRef.current = (e) => {
         const k = e.key;
         const lk = k.toLowerCase();
-        if (k === "Escape" || k === "h") return setMenu(null), true;
+        if (k === "Escape" || k === "h") return (setMenu(null), true);
         if (k === "j" || k === "ArrowDown")
-          return setMenu((m) => (m ? { ...m, index: Math.min(menuItems.length - 1, m.index + 1) } : m)), true;
+          return (
+            setMenu((m) => (m ? { ...m, index: Math.min(menuItems.length - 1, m.index + 1) } : m)),
+            true
+          );
         if (k === "k" || k === "ArrowUp")
-          return setMenu((m) => (m ? { ...m, index: Math.max(0, m.index - 1) } : m)), true;
+          return (setMenu((m) => (m ? { ...m, index: Math.max(0, m.index - 1) } : m)), true);
         const run = (i: number) => {
           const item = menuItems[i];
           if (item && !item.disabled) {
@@ -202,9 +225,9 @@ export function DesktopTopTabStrip({
             onMenuAction(menu.id, item.id);
           }
         };
-        if (k === "Enter" || k === "l") return run(menu.index), true;
+        if (k === "Enter" || k === "l") return (run(menu.index), true);
         const byKey = menuItems.findIndex((m) => m.key.toLowerCase() === lk);
-        if (byKey >= 0) return run(byKey), true;
+        if (byKey >= 0) return (run(byKey), true);
         return true;
       };
       return () => {
@@ -214,9 +237,11 @@ export function DesktopTopTabStrip({
     if (overflowOpen) {
       menuKeyRef.current = (e) => {
         const k = e.key;
-        if (k === "Escape" || k === "h") return onOverflowOpenChange(false), true;
-        if (k === "j" || k === "ArrowDown") return setOverflowIndex((i) => Math.min(overflow.length - 1, i + 1)), true;
-        if (k === "k" || k === "ArrowUp") return setOverflowIndex((i) => Math.max(0, i - 1)), true;
+        if (k === "Escape" || k === "h") return (onOverflowOpenChange(false), true);
+        if (k === "j" || k === "ArrowDown")
+          return (setOverflowIndex((i) => Math.min(overflow.length - 1, i + 1)), true);
+        if (k === "k" || k === "ArrowUp")
+          return (setOverflowIndex((i) => Math.max(0, i - 1)), true);
         if (k === "Enter" || k === "l") {
           const t = overflow[overflowIndex];
           if (t) onSelect(t.id);
@@ -246,7 +271,13 @@ export function DesktopTopTabStrip({
         <Box
           key={`gap-${String(gap)}`}
           data-ui-tab-gap={gap}
-          sx={{ display: "inline-flex", alignItems: "center", justifyContent: "center", width: uiSize(26), flexShrink: 0 }}
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            justifyContent: "center",
+            width: uiSize(26),
+            flexShrink: 0,
+          }}
         >
           <PickLabel label={label} typed={pick?.typed} />
         </Box>
@@ -256,7 +287,14 @@ export function DesktopTopTabStrip({
       return (
         <Box
           key={`gap-${String(gap)}`}
-          sx={{ width: "2px", alignSelf: "stretch", my: uiSize(5), bgcolor: tokens.accent.main, borderRadius: "1px", flexShrink: 0 }}
+          sx={{
+            width: "2px",
+            alignSelf: "stretch",
+            my: uiSize(5),
+            bgcolor: tokens.accent.main,
+            borderRadius: "1px",
+            flexShrink: 0,
+          }}
         />
       );
     }
@@ -269,7 +307,15 @@ export function DesktopTopTabStrip({
       data-ui-top-tabs="true"
       role="tablist"
       aria-label="Open Sessions and Drafts"
-      sx={{ flex: 1, minWidth: 0, height: "100%", display: "flex", alignItems: "center", gap: "2px", overflow: "hidden" }}
+      sx={{
+        flex: 1,
+        minWidth: 0,
+        height: "100%",
+        display: "flex",
+        alignItems: "center",
+        gap: "2px",
+        overflow: "hidden",
+      }}
     >
       {visible.map((tab, vi) => {
         const idx = fullIndex(tab.id);
@@ -363,8 +409,12 @@ export function DesktopTopTabStrip({
                 >
                   {tab.title}
                 </Text>
-                {digitsEnabled && digit ? (
-                  <Keycap keys={`␣${digit}`} size="xs" state={groupArmed ? "active" : selected ? "available" : "inactive"} />
+                {digit ? (
+                  <Keycap
+                    keys={`␣${digit}`}
+                    size="xs"
+                    state={groupArmed ? "active" : selected ? "available" : "inactive"}
+                  />
                 ) : null}
                 <Box
                   component="span"
@@ -401,7 +451,11 @@ export function DesktopTopTabStrip({
       })}
 
       {overflow.length > 0 ? (
-        <Tooltip title={`${String(overflow.length)} more tabs (␣BB)`} placement="bottom" disableInteractive>
+        <Tooltip
+          title={`${String(overflow.length)} more tabs (␣BB)`}
+          placement="bottom"
+          disableInteractive
+        >
           <ButtonBase
             ref={overflowRef}
             data-ui-tab-overflow={overflow.length}
@@ -426,14 +480,18 @@ export function DesktopTopTabStrip({
             }}
           >
             {`+${String(overflow.length)}`}
-            <ExpandMoreOutlined sx={{ fontSize: uiSize(12.5) }} />
+            <DropdownCaret open={overflowOpen} />
             <Keycap keys="␣BB" size="xs" state={groupArmed ? "active" : "available"} />
           </ButtonBase>
         </Tooltip>
       ) : null}
 
       <Box sx={{ flex: overflow.length > 0 ? "0 0 auto" : "1 1 auto" }} />
-      <Tooltip title="Tabs — close, pin, keep, reopen, move (␣B)" placement="bottom" disableInteractive>
+      <Tooltip
+        title="Tabs — close, pin, keep, reopen, move (␣B)"
+        placement="bottom"
+        disableInteractive
+      >
         <ButtonBase
           data-ui-tabs-group-slot="true"
           aria-label="Tabs group (␣B)"
@@ -464,7 +522,18 @@ export function DesktopTopTabStrip({
         anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
         disableAutoFocus
         disableEnforceFocus
-        slotProps={{ paper: { sx: { mt: uiSize(4), bgcolor: tokens.surface.elevated, border: `1px solid ${tokens.border.strong}`, borderRadius: `${String(UI_RADIUS.control)}px`, minWidth: uiSize(260), maxWidth: uiSize(380) } } }}
+        slotProps={{
+          paper: {
+            sx: {
+              mt: uiSize(4),
+              bgcolor: tokens.surface.elevated,
+              border: `1px solid ${tokens.border.strong}`,
+              borderRadius: `${String(UI_RADIUS.control)}px`,
+              minWidth: uiSize(260),
+              maxWidth: uiSize(380),
+            },
+          },
+        }}
       >
         <Box role="listbox" aria-label="More tabs" sx={{ py: uiSize(4) }}>
           {overflow.map((t, i) => {
@@ -489,16 +558,39 @@ export function DesktopTopTabStrip({
                 }}
               >
                 <TabGlyph tab={t} />
-                <Text role="caption" truncate sx={{ flex: 1, minWidth: 0, textAlign: "left", fontStyle: t.preview ? "italic" : "normal" }}>
+                <Text
+                  role="caption"
+                  truncate
+                  sx={{
+                    flex: 1,
+                    minWidth: 0,
+                    textAlign: "left",
+                    fontStyle: t.preview ? "italic" : "normal",
+                  }}
+                >
                   {t.title}
                 </Text>
-                {digitsEnabled && idx < 10 ? (
-                  <Keycap keys={`␣${idx === 9 ? "0" : String(idx + 1)}`} size="xs" state="available" />
+                {idx < 10 ? (
+                  <Keycap
+                    keys={`␣${idx === 9 ? "0" : String(idx + 1)}`}
+                    size="xs"
+                    state="available"
+                  />
                 ) : null}
               </ButtonBase>
             );
           })}
-          <Box sx={{ display: "flex", gap: uiSize(8), px: uiSize(10), pt: uiSize(6), pb: uiSize(2), borderTop: `1px solid ${tokens.border.subtle}`, mt: uiSize(4) }}>
+          <Box
+            sx={{
+              display: "flex",
+              gap: uiSize(8),
+              px: uiSize(10),
+              pt: uiSize(6),
+              pb: uiSize(2),
+              borderTop: `1px solid ${tokens.border.subtle}`,
+              mt: uiSize(4),
+            }}
+          >
             {[
               ["J K", "move"],
               ["↵", "open"],
@@ -522,12 +614,23 @@ export function DesktopTopTabStrip({
         onClose={() => setMenu(null)}
         disableAutoFocus
         disableEnforceFocus
-        slotProps={{ paper: { sx: { bgcolor: tokens.surface.elevated, border: `1px solid ${tokens.border.strong}`, borderRadius: `${String(UI_RADIUS.control)}px`, minWidth: uiSize(232) } } }}
+        slotProps={{
+          paper: {
+            sx: {
+              bgcolor: tokens.surface.elevated,
+              border: `1px solid ${tokens.border.strong}`,
+              borderRadius: `${String(UI_RADIUS.control)}px`,
+              minWidth: uiSize(232),
+            },
+          },
+        }}
       >
         <Box role="menu" aria-label="Tab" data-ui-tab-menu={menu?.id} sx={{ py: uiSize(4) }}>
           {menuItems.map((m, i) => (
             <React.Fragment key={m.id}>
-              {m.dividerBefore ? <Box sx={{ my: uiSize(4), height: "1px", bgcolor: tokens.border.subtle }} /> : null}
+              {m.dividerBefore ? (
+                <Box sx={{ my: uiSize(4), height: "1px", bgcolor: tokens.border.subtle }} />
+              ) : null}
               <ButtonBase
                 role="menuitem"
                 disabled={m.disabled}
@@ -555,7 +658,11 @@ export function DesktopTopTabStrip({
                 </Text>
                 <Text role="caption">{menuTab ? m.label(menuTab) : ""}</Text>
                 {/* The ␣B slots show only when the menu acts on the current tab. */}
-                {menuTab && menuTab.id === activeId ? <Keycap keys={m.slot} size="xs" state="available" /> : <span />}
+                {menuTab && menuTab.id === activeId ? (
+                  <Keycap keys={m.slot} size="xs" state="available" />
+                ) : (
+                  <span />
+                )}
               </ButtonBase>
             </React.Fragment>
           ))}

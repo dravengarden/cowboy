@@ -1,5 +1,7 @@
 export { Action, type ActionProps, type ActionVariant } from "./Action";
-export { CloseAction, type CloseActionProps } from "./CloseAction";
+export { OpensChevron } from "./OpensChevron";
+export { DropdownCaret } from "./DropdownCaret";
+export { isGlobalKey, KeyScope, useKeyScope } from "./KeyScope";
 export {
   LeaderSpotlightProvider,
   slotSpotlight,

@@ -7,10 +7,11 @@ import {
   OpenInNewOutlined,
   SwapHorizOutlined,
 } from "@mui/icons-material";
-import type { ConversationEmptyKind } from "@cowboy/web/components";
+import { ProviderMark, type ConversationEmptyKind } from "@cowboy/web/components";
 import {
   Action,
   CacheImpactConfirm,
+  ModalLayer,
   needsCacheConfirm,
   Notice,
   PaneHeader,
@@ -46,6 +47,9 @@ import {
   AgentChildDetail,
   AgentsFlyout,
   INITIAL_AGENTS_UI,
+  InterruptConfirm,
+  cancelFacts,
+  rerunStopFacts,
   agentLabelFor,
   applyAgentsUi,
   orderAgentChildren,
@@ -62,8 +66,12 @@ import {
   type PaneActionSpec,
 } from "./DesktopWorkTabStrip";
 import {
+  APPROVAL_ANSWER_EVENT,
   ConversationApprovalDock,
+  answerLetters,
+  type AnswerKind,
   providerPermissionChoices,
+  type ApprovalWaiting,
   type DockRequest,
 } from "./DesktopApprovalDockDraft";
 import { DEMO_PROVIDERS, isDemoProvider } from "../../fixtures/providerFacts";
@@ -136,6 +144,8 @@ export interface DesktopTilingWorkStageProps {
   onNotify: (msg: string) => void;
   /** Toast with `⌘Z` undo (Agents `X` clear, approvals); falls back to `onNotify`. */
   onNotifyWithUndo?: ((msg: string, undo?: () => void) => void) | undefined;
+  /** Reports the oldest waiting approval so the hub can label `␣A` (L64). */
+  onApprovalWaitingChange?: ((waiting: ApprovalWaiting | null) => void) | undefined;
 }
 
 /**
@@ -194,6 +204,7 @@ export function DesktopTilingWorkStage({
   onDismissToast,
   onNotify,
   onNotifyWithUndo,
+  onApprovalWaitingChange,
 }: DesktopTilingWorkStageProps): React.JSX.Element {
   const tokens = useUiTokens();
   const { metas, snapshot, rootId, mock, selectedCallId, selectCall } = useDesktopCockpitData();
@@ -249,7 +260,8 @@ export function DesktopTilingWorkStage({
   );
   const [cursorId, setCursorId] = useState<string | null>(null);
   const [labelsArmed, setLabelsArmed] = useState(false);
-  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  /** L65: an interrupting Agents action waiting for its confirm modal. */
+  const [interrupt, setInterrupt] = useState<{ kind: "cancel" | "rerun"; childId: string } | null>(null);
   const lastUndoRef = useRef<(() => void) | null>(null);
   const agentsAnchors = useRef(new Map<string, HTMLElement>());
   const overflowAnchors = useRef(new Map<string, HTMLElement>());
@@ -324,14 +336,12 @@ export function DesktopTilingWorkStage({
     const viewed = pane ? viewedChildOf(pane) : null;
     setCursorId(viewed?.id ?? ordered[0]?.id ?? null);
     setLabelsArmed(false);
-    setConfirmCancelId(null);
     setOverflow(null);
     setFlyout({ paneId, anchor });
   };
   const closeFlyout = () => {
     setFlyout(null);
     setLabelsArmed(false);
-    setConfirmCancelId(null);
   };
 
   const togglePin = (childId: string) =>
@@ -366,7 +376,7 @@ export function DesktopTilingWorkStage({
 
   const cancelChild = (childId: string) => {
     const child = children.find((c) => c.id === childId);
-    setConfirmCancelId(null);
+    setInterrupt(null);
     if (!child?.cancellable) return;
     setAgentsUi((prev) => ({ ...prev, cancelled: [...prev.cancelled, childId] }));
     onNotify(`Cancelled ${child.shortTitle}`);
@@ -389,15 +399,37 @@ export function DesktopTilingWorkStage({
         : `Re-running ${child.shortTitle} on ${child.rerun.target}`,
     );
   };
-  const requestRerun = (childId: string) => {
+  const requestRerun = (childId: string, stopConfirmed = false) => {
     const child = children.find((c) => c.id === childId);
     if (!child?.rerun) return;
+    // A re-run that would stop the run in progress is confirmed first (L65).
+    if (child.state === "running" && !stopConfirmed) {
+      closeFlyout();
+      setInterrupt({ kind: "rerun", childId });
+      return;
+    }
     if (needsCacheConfirm(child.rerun.changes, child.rerun.cache)) {
       closeFlyout();
       setCacheConfirmId(childId);
     } else applyRerun(childId, "apply");
   };
   const cacheConfirmChild = children.find((c) => c.id === cacheConfirmId) ?? null;
+
+  const interruptChild = interrupt ? (children.find((c) => c.id === interrupt.childId) ?? null) : null;
+  const interruptFacts =
+    interrupt && interruptChild
+      ? interrupt.kind === "cancel"
+        ? cancelFacts(interruptChild)
+        : rerunStopFacts(interruptChild, interruptChild.rerun?.target ?? "its new target")
+      : null;
+  const confirmInterrupt = () => {
+    if (!interrupt) return;
+    if (interrupt.kind === "cancel") cancelChild(interrupt.childId);
+    else {
+      setInterrupt(null);
+      requestRerun(interrupt.childId, true);
+    }
+  };
 
   const stepChild = (dir: -1 | 1) => {
     const pane = visiblePanes.find((p) => p.id === agentPaneId);
@@ -414,12 +446,28 @@ export function DesktopTilingWorkStage({
   };
 
   // ── Approval dock (FOCUS.md "Approvals") ────────────────────────────────
+  const DELEGATION_KIND: Record<"once" | "session" | "decline", AnswerKind> = {
+    once: "allow_once",
+    session: "allow_always",
+    decline: "reject_once",
+  };
+  const markFor = (providerIdOrName: string): React.ReactNode => {
+    const id = isDemoProvider(providerIdOrName)
+      ? providerIdOrName
+      : Object.entries(DEMO_PROVIDERS).find(
+          ([, p]) => p.manifest.display.name.toLowerCase() === providerIdOrName.toLowerCase(),
+        )?.[0];
+    return id && isDemoProvider(id) ? <ProviderMark manifest={DEMO_PROVIDERS[id].manifest} size={14} /> : undefined;
+  };
   const dockRequests: DockRequest[] = [
     ...approvals.map(
       (a): DockRequest => ({
         key: `perm:${a.requestId}`,
         kind: "permission",
         title: `${mainProviderName} wants to run a command`,
+        agent: mainProviderName,
+        where: "hawk · this worktree",
+        mark: markFor(mainProvider),
         subject: a.title,
         choices: providerPermissionChoices(mainProvider),
       }),
@@ -431,10 +479,14 @@ export function DesktopTilingWorkStage({
           key: `call:${c.id}`,
           kind: "call",
           title: `Main wants to delegate: ${c.title} (${[c.provider, c.model].filter(Boolean).join(" · ")})`,
+          summary: `Delegate: ${c.title}`,
+          agent: [c.provider, c.model].filter(Boolean).join(" · "),
+          mark: markFor(c.provider),
           subject: c.approval?.subject ?? c.title,
           choices: (c.approval?.choices ?? []).map((choice, i) => ({
             id: choice,
             label: APPROVAL_CHOICE_LABEL[choice],
+            kind: DELEGATION_KIND[choice],
             primary: i === 0,
             reject: choice === "decline",
           })),
@@ -447,12 +499,45 @@ export function DesktopTilingWorkStage({
   const shownDock = dockRequests.find((r) => r.key === dockFocusKey) ?? dockRequests[0] ?? null;
   const dockPaneId: WorkPaneSlot["id"] | undefined =
     visiblePanes.find((p) => p.surface === "conv" && !viewedChildOf(p))?.id ?? visiblePanes[0]?.id;
+  /** The dock is drawn (and `␣A` live) only while something waits for it. */
+  const dockLive = shownDock !== null && (showApproval || shownDock.kind === "call");
+  const waitingKey = dockLive
+    ? `${String(dockRequests.length)}|${shownDock.title}|${shownDock.choices.map((c) => c.label).join("§")}`
+    : "";
+  useEffect(() => {
+    if (!onApprovalWaitingChange) return;
+    onApprovalWaitingChange(
+      dockLive && shownDock
+        ? {
+            count: dockRequests.length,
+            title: shownDock.title,
+            choices: answerLetters(shownDock.choices).map((letter, i) => ({
+              letter,
+              label: shownDock.choices[i]?.label ?? "",
+            })),
+          }
+        : null,
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [waitingKey]);
+  useEffect(
+    () => () => onApprovalWaitingChange?.(null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
 
-  const answerDock = (choiceId: string) => {
+  /** Change course (`␣AC`): the dock asks what to do instead before declining. */
+  const [courseKey, setCourseKey] = useState<string | null>(null);
+  const answerDock = (choiceId: string, course?: string) => {
     const request = shownDock;
     if (!request || taken) return;
     const choice = request.choices.find((c) => c.id === choiceId);
     if (!choice) return;
+    if (choice.kind === "change_course" && course === undefined) {
+      setCourseKey(request.key);
+      return;
+    }
+    setCourseKey(null);
     setTaken({ key: request.key, choiceId });
     // The answer shows as taken until the session confirms it.
     window.setTimeout(() => {
@@ -465,6 +550,8 @@ export function DesktopTilingWorkStage({
           mock.resolvePreviewPermission(rootId, requestId, choiceId);
           onNotify(`${choice.label} · ${request.subject.split("\n")[0] ?? ""}`);
         }
+        // Change course: the instruction is the news, not the bare denial.
+        if (course) onNotify(`Declined · told the agent: “${course}”`);
       } else {
         const childId = request.key.slice("call:".length);
         const answer = choiceId as "once" | "session" | "decline";
@@ -510,12 +597,15 @@ export function DesktopTilingWorkStage({
     return () => ro.disconnect();
   }, [visibleKey]);
 
-  // ── Key layer: ␣G, [g ]g, ␣BP, ␣WO, ␣1…␣9 (approval), flyout and +N menu ─
+  // ── Key layer: ␣G, [g ]g, ␣BP, ␣WO, flyout and +N menu ─────────────────
+  // `␣AY` `␣AA` `␣AN` `␣AC` `␣AX` (answers) arrive from the hub's leader as APPROVAL_ANSWER_EVENT.
   const latest = useRef<{
     flyoutOpen: boolean;
     overflowOpen: boolean;
     cacheConfirmOpen: boolean;
     cacheConfirmKey: (e: KeyboardEvent) => void;
+    interruptOpen: boolean;
+    interruptKey: (e: KeyboardEvent) => void;
     flyoutKey: (e: KeyboardEvent) => void;
     overflowKey: (e: KeyboardEvent) => void;
     openFlyoutKeyboard: () => void;
@@ -525,8 +615,7 @@ export function DesktopTilingWorkStage({
     unpin: (id: string) => void;
     step: (dir: -1 | 1) => void;
     hasChildren: boolean;
-    dockCount: number;
-    answerDigit: (n: number) => void;
+    answerLetter: (letter: string) => void;
   } | null>(null);
 
   const focusedPane = visiblePanes.find((p) => p.id === agentPaneId);
@@ -537,11 +626,6 @@ export function DesktopTilingWorkStage({
     flyoutKey: (e) => {
       const k = e.key;
       const lk = k.length === 1 ? k.toLowerCase() : k;
-      if (confirmCancelId) {
-        if (k === "Enter") cancelChild(confirmCancelId);
-        else if (k === "Escape") setConfirmCancelId(null);
-        return;
-      }
       if (labelsArmed) {
         setLabelsArmed(false);
         const idx = ordered.findIndex((_, i) => agentLabelFor(i) === lk);
@@ -569,9 +653,21 @@ export function DesktopTilingWorkStage({
       else if (k === "'") setLabelsArmed(true);
       else if (lk === "p" && cursor) togglePin(cursor.id);
       else if (lk === "x") clearFinished();
-      else if (lk === "c" && cursor?.cancellable) setConfirmCancelId(cursor.id);
+      else if (lk === "c" && cursor?.cancellable) {
+        closeFlyout();
+        setInterrupt({ kind: "cancel", childId: cursor.id });
+      }
       else if (lk === "a" && cursor?.approval) requestApproval(cursor.id);
       else if (lk === "r" && cursor?.rerun) requestRerun(cursor.id);
+    },
+    interruptOpen: interruptFacts !== null,
+    interruptKey: (e) => {
+      if (!interruptFacts) return;
+      const mods = e.metaKey || e.ctrlKey || e.altKey;
+      if (e.key === "Escape") setInterrupt(null);
+      else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) confirmInterrupt();
+      else if (!mods && !e.repeat && e.key.toLowerCase() === interruptFacts.triggerKey.toLowerCase())
+        confirmInterrupt();
     },
     cacheConfirmOpen: cacheConfirmId !== null,
     cacheConfirmKey: (e) => {
@@ -615,27 +711,44 @@ export function DesktopTilingWorkStage({
     unpin: (id) => setAgentsUi((prev) => ({ ...prev, pinned: prev.pinned.filter((x) => x !== id) })),
     step: stepChild,
     hasChildren: ordered.length > 0,
-    dockCount: shownDock?.choices.length ?? 0,
-    answerDigit: (n) => {
-      const choice = shownDock?.choices[n - 1];
+    answerLetter: (letter) => {
+      if (!dockLive || !shownDock) return;
+      const index = answerLetters(shownDock.choices).indexOf(letter.toUpperCase());
+      const choice = shownDock.choices[index];
       if (choice) answerDock(choice.id);
     },
   };
 
   useEffect(() => {
+    const onAnswer = (e: Event) => {
+      const letter = (e as CustomEvent<{ letter?: string }>).detail?.letter;
+      if (typeof letter === "string") latest.current?.answerLetter(letter);
+    };
+    window.addEventListener(APPROVAL_ANSWER_EVENT, onAnswer);
+    return () => window.removeEventListener(APPROVAL_ANSWER_EVENT, onAnswer);
+  }, []);
+
+  useEffect(() => {
     let leaderArmed = false;
     let pendingB = false;
     let pendingW = false;
-    let pendingBracket: { key: string; timer: number } | null = null;
+    let pendingBracket: { key: string; timer: number; target: EventTarget | null } | null = null;
     let replaying = false;
-    const replay = (key: string) => {
+    /** Re-dispatches a held key; a bracket goes back to the element it was aimed at. */
+    const replay = (key: string, target?: EventTarget | null) => {
       replaying = true;
       try {
-        window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+        const init = { key, bubbles: true, cancelable: true, composed: true };
+        const el = target instanceof Element && target.isConnected ? target : null;
+        if (el) el.dispatchEvent(new KeyboardEvent("keydown", init));
+        else window.dispatchEvent(new KeyboardEvent("keydown", init));
       } finally {
         replaying = false;
       }
     };
+    /** A region with its own keymap (Code Review, lists) keeps bare keys. */
+    const inOwnKeys = (t: EventTarget | null) =>
+      t instanceof Element && t.closest("[data-desktop-keys='own']") !== null;
     const swallow = (e: KeyboardEvent) => {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -652,6 +765,11 @@ export function DesktopTilingWorkStage({
       const k = e.key;
       const lk = k.length === 1 ? k.toLowerCase() : k;
       const mods = e.metaKey || e.ctrlKey || e.altKey;
+      if (L.interruptOpen) {
+        swallow(e);
+        L.interruptKey(e);
+        return;
+      }
       if (L.cacheConfirmOpen) {
         swallow(e);
         L.cacheConfirmKey(e);
@@ -700,13 +818,6 @@ export function DesktopTilingWorkStage({
           L.openFlyoutKeyboard();
           return;
         }
-        if (/^[1-9]$/.test(k) && L.dockCount > 0) {
-          // While an approval waits, `␣1`…`␣9` answer it (FOCUS.md "Approvals").
-          swallow(e);
-          replay("Escape");
-          L.answerDigit(Number(k));
-          return;
-        }
         if (lk === "b" && L.pinnedActiveChildId) {
           swallow(e);
           pendingB = true;
@@ -726,18 +837,28 @@ export function DesktopTilingWorkStage({
           L.step(br.key === "[" ? -1 : 1);
           return;
         }
-        replay(br.key);
+        // Not `[g`/`]g`: hand the bracket back to its target, then let this key run.
+        replay(br.key, br.target);
         return;
       }
-      if ((k === "[" || k === "]") && !mods && L.hasChildren && !exclusiveOpen()) {
+      if (
+        (k === "[" || k === "]") &&
+        !mods &&
+        L.hasChildren &&
+        !exclusiveOpen() &&
+        !inOwnKeys(e.target) &&
+        !inOwnKeys(document.activeElement)
+      ) {
         swallow(e);
         const key = k;
+        const target = e.target;
         pendingBracket = {
           key,
+          target,
           timer: window.setTimeout(() => {
             if (pendingBracket?.key === key) {
               pendingBracket = null;
-              replay(key);
+              replay(key, target);
             }
           }, 1000), // Vim's default timeoutlen
         };
@@ -831,9 +952,18 @@ export function DesktopTilingWorkStage({
           ]
         : []),
     ];
-    // Full chips cost ~62 design px each; the strip keeps at least ~380 (Main,
-    // Agents › child, +N) before the header goes tight (L51).
-    const tightActions = designW - actions.length * 62 - (isMultiPane ? 30 : 0) < 380;
+    // Space first (L63): full chips cost ~62 design px each and the strip keeps
+    // at least ~380 (Main, Agents › child, +N). Short of that, secondary actions
+    // fold into `⋯ ␣W`; shorter still, every action does. No corner badges.
+    const stripRoom = (inlineChips: number) => designW - inlineChips * 62 - (isMultiPane ? 30 : 0);
+    const primaryCount = actions.filter((a) => !a.secondary).length;
+    const hasSecondary = primaryCount < actions.length;
+    const headerFold: "none" | "secondary" | "all" =
+      stripRoom(actions.length) >= 380
+        ? "none"
+        : stripRoom(primaryCount + (hasSecondary ? 1 : 0)) >= 380
+          ? "secondary"
+          : "all";
 
     return (
       <Box
@@ -896,6 +1026,8 @@ export function DesktopTilingWorkStage({
                   <WorkTabStrip
                     paneId={pane.id}
                     main={mainItem}
+                    mainMark={markFor(mainProvider)}
+                    mainTitle={metas.conv.label}
                     agents={
                       showAgents
                         ? {
@@ -917,6 +1049,12 @@ export function DesktopTilingWorkStage({
                       onFocusPane(pane.id);
                       if (flyout?.paneId === pane.id) closeFlyout();
                       else openFlyout(pane.id, anchor);
+                    }}
+                    onOpenChild={(childId) => {
+                      const child = children.find((c) => c.id === childId);
+                      if (!child) return;
+                      closeFlyout();
+                      openChild(pane.id, child);
                     }}
                     onAgentsAnchor={(id, el) => {
                       if (el) agentsAnchors.current.set(id, el);
@@ -959,7 +1097,7 @@ export function DesktopTilingWorkStage({
                   ) : null}
                 </Stack>
               }
-              actions={<PaneHeaderActions actions={actions} tight={tightActions} inScope={isFocused} />}
+              actions={<PaneHeaderActions actions={actions} fold={headerFold} inScope={isFocused} />}
             />
           }
         >
@@ -1060,7 +1198,7 @@ export function DesktopTilingWorkStage({
               {viewed && !viewed.surface ? (
                 <AgentChildDetail
                   child={viewed}
-                  onCancel={() => cancelChild(viewed.id)}
+                  onCancel={() => setInterrupt({ kind: "cancel", childId: viewed.id })}
                   onBackToMain={() => selectStripTab(pane.id, STRIP_ID_MAIN)}
                 />
               ) : (
@@ -1091,7 +1229,7 @@ export function DesktopTilingWorkStage({
             </Box>
 
             {/* Approval dock: under the transcript, outside the scroller (FOCUS.md "Approvals"). */}
-            {pane.id === dockPaneId && shownDock && (showApproval || shownDock.kind === "call") ? (
+            {pane.id === dockPaneId && shownDock && dockLive ? (
               <ConversationApprovalDock
                 key={`${shownDock.key}:${String(approvalSeq)}`}
                 request={shownDock}
@@ -1099,7 +1237,13 @@ export function DesktopTilingWorkStage({
                 total={dockRequests.length}
                 takenId={taken?.key === shownDock.key ? taken.choiceId : null}
                 focused={dockFlash}
-                onAnswer={answerDock}
+                courseOpen={courseKey === shownDock.key}
+                onAnswer={(id) => answerDock(id)}
+                onSendCourse={(text) => {
+                  const choice = shownDock.choices.find((c) => c.kind === "change_course");
+                  if (choice) answerDock(choice.id, text);
+                }}
+                onCancelCourse={() => setCourseKey(null)}
               />
             ) : null}
           </Box>
@@ -1220,7 +1364,6 @@ export function DesktopTilingWorkStage({
           return pane ? (viewedChildOf(pane)?.id ?? null) : null;
         })()}
         labelsArmed={labelsArmed}
-        confirmCancelId={confirmCancelId}
         pinned={agentsUi.pinned}
         onHoverRow={setCursorId}
         onOpenRow={(id) => {
@@ -1228,11 +1371,15 @@ export function DesktopTilingWorkStage({
           if (child && flyout) openChild(flyout.paneId, child);
           closeFlyout();
         }}
-        onConfirmCancel={cancelChild}
-        onAbortCancel={() => setConfirmCancelId(null)}
         onClose={closeFlyout}
       />
+      {interruptFacts ? (
+        <ModalLayer zIndex={45} onDismiss={() => setInterrupt(null)}>
+          <InterruptConfirm facts={interruptFacts} onConfirm={confirmInterrupt} onCancel={() => setInterrupt(null)} />
+        </ModalLayer>
+      ) : null}
       {cacheConfirmChild?.rerun ? (
+        <ModalLayer zIndex={45} onDismiss={() => setCacheConfirmId(null)}>
         <CacheImpactConfirm
           changes={cacheConfirmChild.rerun.changes}
           cache={cacheConfirmChild.rerun.cache}
@@ -1241,6 +1388,7 @@ export function DesktopTilingWorkStage({
           onFork={() => applyRerun(cacheConfirmChild.id, "fork")}
           onCancel={() => setCacheConfirmId(null)}
         />
+        </ModalLayer>
       ) : null}
     </Box>
   );

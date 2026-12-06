@@ -38,3 +38,14 @@ describe("slotSpotlight", () => {
     expect(slotSpotlight("␣TU", { armed: false, typed: "", hit: "␣TR" }).hit).toBe(false);
   });
 });
+
+import { isGlobalKey } from "./KeyScope";
+
+describe("isGlobalKey", () => {
+  test("leader slots and modifier chords are global", () => {
+    for (const k of ["␣TR", "␣1", "⌘↵", "⌃U", "⌥↵", "⇧↵"]) expect(isGlobalKey(k)).toBe(true);
+  });
+  test("bare keys belong to their region", () => {
+    for (const k of ["/", "Esc", "J/K", "F", "y", "↵", "Tab"]) expect(isGlobalKey(k)).toBe(false);
+  });
+});

@@ -290,8 +290,10 @@ export function MessageBubble({
 const ASSISTANT_BUBBLE_SX = (theme: Theme) => ({
   p: { xs: 1.15, sm: 1.4 }, ...messageBubbleLayoutSx("assistant"), ...messageBubbleSurfaceSx("assistant", theme),
 });
+// Desktop transcript blocks share one padding model with the tool rows and
+// agent cards (7px block / 10px inline); mobile keeps its touch padding.
 const USER_BUBBLE_SX = (theme: Theme) => ({
-  p: { xs: 1, sm: 1.25 }, ...messageBubbleLayoutSx("user"), ...messageBubbleSurfaceSx("user", theme),
+  py: { xs: 1, sm: 0.875 }, px: { xs: 1, sm: 1.25 }, ...messageBubbleLayoutSx("user"), ...messageBubbleSurfaceSx("user", theme),
 });
 
 /** Lifecycle notes (recovered, interrupted, crashed) are caption text with a

@@ -11,13 +11,16 @@ import {
   TerminalOutlined,
 } from "@mui/icons-material";
 import {
+  Action,
   CacheImpactMark,
   CloseAction,
   FirstLineGlyph,
   Keycap,
   LoadingMark,
+  Overlay,
   RowLeadingGlyph,
   StatusGlyph,
+  Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
   UI_TYPE,
@@ -95,6 +98,13 @@ export const AGENT_SURFACES: readonly DesktopSurfaceId[] = [
   "fork1",
   "call-astra",
 ];
+
+/** Delegation choices keep the answer letters of their kinds (L64). */
+export const DELEGATION_LETTER: Record<"once" | "session" | "decline", string> = {
+  once: "Y",
+  session: "A",
+  decline: "N",
+};
 
 export const APPROVAL_CHOICE_LABEL: Record<"once" | "session" | "decline", string> = {
   once: "Allow once",
@@ -493,13 +503,9 @@ export interface AgentsFlyoutProps {
   cursorId: string | null;
   viewedId: string | null;
   labelsArmed: boolean;
-  /** Row id waiting for the `C` confirmation. */
-  confirmCancelId: string | null;
   pinned: readonly string[];
   onHoverRow: (id: string) => void;
   onOpenRow: (id: string) => void;
-  onConfirmCancel: (id: string) => void;
-  onAbortCancel: () => void;
   onClose: () => void;
 }
 
@@ -528,12 +534,9 @@ export function AgentsFlyout({
   cursorId,
   viewedId,
   labelsArmed,
-  confirmCancelId,
   pinned,
   onHoverRow,
   onOpenRow,
-  onConfirmCancel,
-  onAbortCancel,
   onClose,
 }: AgentsFlyoutProps): React.JSX.Element {
   const tokens = useUiTokens();
@@ -653,7 +656,6 @@ export function AgentsFlyout({
                     const isCursor = child.id === cursorId;
                     const isViewed = child.id === viewedId;
                     const isPinned = pinned.includes(child.id);
-                    const confirming = confirmCancelId === child.id;
                     const bg = isCursor && isViewed
                       ? tokens.accent.focusFill
                       : isViewed
@@ -827,14 +829,7 @@ export function AgentsFlyout({
                             ) : null}
                           </Box>
                         </ButtonBase>
-                        {confirming ? (
-                          <InlineConfirm
-                            text={`Cancel “${child.shortTitle}”? Partial output stays in the call log.`}
-                            confirmWord="Cancel call"
-                            onConfirm={() => onConfirmCancel(child.id)}
-                            onAbort={onAbortCancel}
-                          />
-                        ) : null}
+
                       </Box>
                     );
                   })}
@@ -869,69 +864,112 @@ export function AgentsFlyout({
   );
 }
 
-function InlineConfirm({
-  text,
-  confirmWord,
+// ── Interrupt confirm (L65) ─────────────────────────────────────────────────
+
+export interface InterruptFacts {
+  readonly title: string;
+  readonly subject: string;
+  /** What stops. */
+  readonly stops: string;
+  /** What is lost. */
+  readonly lost: string;
+  /** What keeps running. */
+  readonly keeps: string;
+  readonly confirmLabel: string;
+  /** The key that asked for it; pressing it again also confirms (`C` `C`). */
+  readonly triggerKey: string;
+}
+
+/** Facts for cancelling a running call / review / delegation / subagent. */
+export function cancelFacts(child: AgentChild): InterruptFacts {
+  const who = [child.provider, child.model].filter(Boolean).join(" · ");
+  return {
+    title: `Cancel ${child.shortTitle}?`,
+    subject: `${KIND_WORD[child.kind]}${who ? ` · ${who}` : ""} · running ${formatAgentTime(child)}`,
+    stops: `${child.title} stops now; its turn in progress is abandoned.`,
+    lost: "Anything it has not returned yet. Partial output stays in the call log.",
+    keeps: "Main and every other agent keep running.",
+    confirmLabel: `Cancel ${KIND_WORD[child.kind].toLowerCase()}`,
+    triggerKey: "C",
+  };
+}
+
+/** Facts for a re-run that would stop the run in progress. */
+export function rerunStopFacts(child: AgentChild, target: string): InterruptFacts {
+  return {
+    title: `Stop ${child.shortTitle} and re-run?`,
+    subject: `${KIND_WORD[child.kind]} · re-run on ${target}`,
+    stops: `The run in progress stops and starts again on ${target}.`,
+    lost: "The current run's unfinished turn and any result it has not returned.",
+    keeps: "Main and every other agent keep running.",
+    confirmLabel: "Stop and re-run",
+    triggerKey: "R",
+  };
+}
+
+/**
+ * One confirm for every interrupting Agents action (L65): what stops, what is
+ * lost, what keeps running. `⌘↵` confirms, the triggering key again confirms,
+ * `Esc` cancels. Keys are routed by the work stage's key layer.
+ */
+export function InterruptConfirm({
+  facts,
   onConfirm,
-  onAbort,
+  onCancel,
 }: {
-  text: string;
-  confirmWord: string;
+  facts: InterruptFacts;
   onConfirm: () => void;
-  onAbort: () => void;
+  onCancel: () => void;
 }): React.JSX.Element {
   const tokens = useUiTokens();
+  const rows: readonly [string, string, string][] = [
+    ["Stops", facts.stops, tokens.tones.error.fg],
+    ["Lost", facts.lost, tokens.tones.warning.fg],
+    ["Keeps running", facts.keeps, tokens.tones.success.fg],
+  ];
   return (
-    <Box
-      data-agent-confirm=""
-      sx={{
-        mx: uiSize(8),
-        my: uiSize(4),
-        p: uiSize(8),
-        display: "flex",
-        flexWrap: "wrap",
-        alignItems: "center",
-        gap: uiSize(8),
-        borderRadius: `${String(UI_RADIUS.inset)}px`,
-        bgcolor: tokens.tones.error.bg,
-        border: `1px solid ${tokens.tones.error.border}`,
-      }}
+    <Overlay
+      intent="confirm"
+      size="compact"
+      title={facts.title}
+      subtitle={facts.subject}
+      onClose={onCancel}
+      shortcuts={[
+        { keys: "⌘↵", label: facts.confirmLabel },
+        { keys: facts.triggerKey, label: "Again confirms" },
+        { keys: "Esc", label: "Keep it" },
+      ]}
+      footer={
+        <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
+          <Action variant="secondary" shortcut="Esc" onClick={onCancel}>
+            Keep running
+          </Action>
+          <Action variant="danger" shortcut="⌘↵" onClick={onConfirm}>
+            {facts.confirmLabel}
+          </Action>
+        </Box>
+      }
     >
-      <Box component="span" sx={{ flex: "1 1 12rem", fontSize: UI_TYPE.md, color: tokens.text.primary }}>
-        {text}
+      <Box
+        data-agent-interrupt-confirm=""
+        sx={{
+          display: "grid",
+          gridTemplateColumns: `max-content minmax(0, 1fr)`,
+          columnGap: uiSize(12),
+          rowGap: uiSize(8),
+          alignItems: "baseline",
+        }}
+      >
+        {rows.map(([label, text, tone]) => (
+          <React.Fragment key={label}>
+            <Text role="caption" weight={650} sx={{ color: tone }}>
+              {label}
+            </Text>
+            <Text role="body">{text}</Text>
+          </React.Fragment>
+        ))}
       </Box>
-      <ButtonBase
-        onClick={onConfirm}
-        sx={{
-          gap: uiSize(5),
-          height: uiSize(24),
-          px: uiSize(8),
-          borderRadius: `${String(UI_RADIUS.control)}px`,
-          bgcolor: tokens.tones.error.solid,
-          color: tokens.tones.error.solidText,
-          fontSize: UI_TYPE.md,
-          fontWeight: 650,
-        }}
-      >
-        {confirmWord}
-        <Keycap keys="↵" size="xs" surface="onSolid" />
-      </ButtonBase>
-      <ButtonBase
-        onClick={onAbort}
-        sx={{
-          gap: uiSize(5),
-          height: uiSize(24),
-          px: uiSize(8),
-          borderRadius: `${String(UI_RADIUS.control)}px`,
-          border: `1px solid ${tokens.border.subtle}`,
-          color: tokens.text.secondary,
-          fontSize: UI_TYPE.md,
-        }}
-      >
-        Keep
-        <Keycap keys="Esc" size="xs" />
-      </ButtonBase>
-    </Box>
+    </Overlay>
   );
 }
 
@@ -994,8 +1032,9 @@ export function AgentChildDetail({
           }}
         >
           Waiting in Main's approval dock — answer with
-          <Keycap keys="␣1" size="xs" />…
-          <Keycap keys={`␣${String(child.approval.choices.length)}`} size="xs" />
+          {child.approval.choices.map((choice) => (
+            <Keycap key={choice} keys={`␣A${DELEGATION_LETTER[choice]}`} size="xs" />
+          ))}
         </Box>
       ) : null}
       <Box sx={{ display: "flex", flexWrap: "wrap", gap: uiSize(8) }}>

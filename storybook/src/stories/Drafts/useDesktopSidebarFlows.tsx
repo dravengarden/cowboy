@@ -84,7 +84,6 @@ export interface SidebarFlowsInput {
   /** A hub modal, BTW, inspector or Resize mode owns the keys. */
   blocked: boolean;
   createMenuOpen: boolean;
-  approvalPending: boolean;
   notifyWithUndo: (msg: string, undo?: () => void) => void;
   onRestoreTrashItem: (item: TrashItemFixture) => void;
 }
@@ -758,7 +757,8 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
         } else if (lk === "b") setTabsGroupOpen(true);
         else if (lk === "r") startRename(input.focusedPaneId === "nav" && cursorRow ? cursorRow.id : input.activeItemId);
         else if (k === "[" || k === "]") stepTab(k === "[" ? -1 : 1);
-        else if (/^[0-9]$/.test(k) && !input.approvalPending) {
+        else if (/^[0-9]$/.test(k)) {
+          // `␣1…␣9`, `␣0` are always the tabs; approvals use `␣A` + a letter (L64).
           const t = liveTabs[k === "0" ? 9 : Number(k) - 1];
           if (t) open(t.id);
         } else return;
@@ -830,7 +830,6 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     <DesktopTopTabStrip
       tabs={tabViews}
       activeId={input.activeItemId}
-      digitsEnabled={!input.approvalPending}
       canReopen={closedStack.length > 0}
       groupArmed={tabsGroupOpen || input.leaderOpen}
       onSelect={(id) => open(id)}

@@ -4,7 +4,6 @@ import { UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
-import { shedKeycapsBelow } from "./ChromeAction";
 
 export interface PaneHeaderProps {
   title: ReactNode;
@@ -46,7 +45,6 @@ export function PaneHeader({
           flexShrink: 0,
           minWidth: 0,
           overflow: "hidden",
-          ...shedKeycapsBelow(420),
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}

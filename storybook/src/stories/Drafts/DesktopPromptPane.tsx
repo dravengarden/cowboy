@@ -43,6 +43,7 @@ import {
   SubdirectoryArrowRightRounded,
 } from "@mui/icons-material";
 import {
+  DropdownCaret,
   CacheImpactConfirm,
   ChoiceMenu,
   ChromeAction,
@@ -212,16 +213,71 @@ interface Chips {
 const EMPTY_CHIPS: Chips = { invocation: null, references: [], attachments: [] };
 
 const FORMATS = [
-  { id: "bold", title: "Bold", key: "B", chord: "⌘B", icon: <FormatBoldOutlined />, wrap: ["**", "**", "bold"] },
-  { id: "italic", title: "Italic", key: "I", chord: "⌘I", icon: <FormatItalicOutlined />, wrap: ["*", "*", "italic"] },
-  { id: "code", title: "Inline code", key: "E", chord: "⌘⇧E", icon: <CodeOutlined />, wrap: ["`", "`", "code"] },
-  { id: "link", title: "Link", key: "K", chord: "⌘⇧K", icon: <LinkOutlined />, wrap: ["[", "](https://)", "label"] },
-  { id: "list", title: "Bullet list", key: "8", chord: "⌘⇧8", icon: <FormatListBulletedOutlined />, wrap: ["\n- ", "", "item"] },
-  { id: "codeblock", title: "Code block", key: "C", chord: "⌘⇧C", icon: <DataObjectOutlined />, wrap: ["\n```rust\n", "\n```\n", "// snippet"] },
-  { id: "quote", title: "Blockquote", key: "9", chord: "⌘⇧9", icon: <FormatQuoteOutlined />, wrap: ["\n> ", "", "quote"] },
-  { id: "heading", title: "Heading", key: "1", chord: "⌘⌥1", icon: <TitleOutlined />, wrap: ["\n## ", "", "Section"] },
+  {
+    id: "bold",
+    title: "Bold",
+    key: "B",
+    chord: "⌘B",
+    icon: <FormatBoldOutlined />,
+    wrap: ["**", "**", "bold"],
+  },
+  {
+    id: "italic",
+    title: "Italic",
+    key: "I",
+    chord: "⌘I",
+    icon: <FormatItalicOutlined />,
+    wrap: ["*", "*", "italic"],
+  },
+  {
+    id: "code",
+    title: "Inline code",
+    key: "E",
+    chord: "⌘⇧E",
+    icon: <CodeOutlined />,
+    wrap: ["`", "`", "code"],
+  },
+  {
+    id: "link",
+    title: "Link",
+    key: "K",
+    chord: "⌘⇧K",
+    icon: <LinkOutlined />,
+    wrap: ["[", "](https://)", "label"],
+  },
+  {
+    id: "list",
+    title: "Bullet list",
+    key: "8",
+    chord: "⌘⇧8",
+    icon: <FormatListBulletedOutlined />,
+    wrap: ["\n- ", "", "item"],
+  },
+  {
+    id: "codeblock",
+    title: "Code block",
+    key: "C",
+    chord: "⌘⇧C",
+    icon: <DataObjectOutlined />,
+    wrap: ["\n```rust\n", "\n```\n", "// snippet"],
+  },
+  {
+    id: "quote",
+    title: "Blockquote",
+    key: "9",
+    chord: "⌘⇧9",
+    icon: <FormatQuoteOutlined />,
+    wrap: ["\n> ", "", "quote"],
+  },
+  {
+    id: "heading",
+    title: "Heading",
+    key: "1",
+    chord: "⌘⌥1",
+    icon: <TitleOutlined />,
+    wrap: ["\n## ", "", "Section"],
+  },
 ] as const;
-
 
 /**
  * Desktop Prompt workbench (v4). One canvas per conversation: the New Prompt,
@@ -305,7 +361,9 @@ export function DesktopPromptPane({
   /** Delivery-row actions currently folded into `⋯ ␣E` (narrowest bar first). */
   const [actionFolded, setActionFolded] = useState<readonly string[]>([]);
   const [rowOverrides, setRowOverrides] = useState<Record<string, QueueRowState>>({});
-  const [autoDrainByTarget, setAutoDrainByTarget] = useState<Partial<Record<PromptTarget, boolean>>>({});
+  const [autoDrainByTarget, setAutoDrainByTarget] = useState<
+    Partial<Record<PromptTarget, boolean>>
+  >({});
   const [insertLeader, setInsertLeader] = useState(false);
   const [caret, setCaret] = useState(0);
   const [editorFocused, setEditorFocused] = useState(false);
@@ -321,7 +379,9 @@ export function DesktopPromptPane({
   const setVimMode = (next: "INSERT" | "NORMAL") => onVimModeChange?.(next);
 
   const bufferKey =
-    activeBuffer.kind === "prompt" ? `prompt:${promptTarget}` : `${activeBuffer.kind}:${activeBuffer.item.id}`;
+    activeBuffer.kind === "prompt"
+      ? `prompt:${promptTarget}`
+      : `${activeBuffer.kind}:${activeBuffer.item.id}`;
   const chips = chipsByBuffer[bufferKey] ?? EMPTY_CHIPS;
   const setChips = (updater: (prev: Chips) => Chips) =>
     setChipsByBuffer((prev) => ({ ...prev, [bufferKey]: updater(prev[bufferKey] ?? EMPTY_CHIPS) }));
@@ -417,7 +477,9 @@ export function DesktopPromptPane({
       return next;
     });
     setActiveBuffer({ kind: "prompt" });
-    onNotify(`Discarded edits to the ${activeBuffer.kind === "queued" ? "queued prompt" : "draft"}`);
+    onNotify(
+      `Discarded edits to the ${activeBuffer.kind === "queued" ? "queued prompt" : "draft"}`,
+    );
   };
 
   /** `[q` / `]q`: editable Queue rows in order, New Prompt at the tail. */
@@ -459,16 +521,16 @@ export function DesktopPromptPane({
   // -------------------------------------------------------------------------
 
   const composeText = (body: string, c: Chips): string =>
-    [
-      c.invocation ? `/${c.invocation.name}` : "",
-      body.trim(),
-      ...c.references.map((p) => `@${p}`),
-    ]
+    [c.invocation ? `/${c.invocation.name}` : "", body.trim(), ...c.references.map((p) => `@${p}`)]
       .filter(Boolean)
       .join(" ")
       .trim();
 
-  const newPendingItem = (kind: "queued" | "draft", text: string, meta: string): PendingPromptItem => ({
+  const newPendingItem = (
+    kind: "queued" | "draft",
+    text: string,
+    meta: string,
+  ): PendingPromptItem => ({
     id: mock.nextPreviewId(kind === "queued" ? "queued" : "draft"),
     kind,
     text,
@@ -528,7 +590,11 @@ export function DesktopPromptPane({
       const [moved] = copy.splice(idx, 1);
       if (!moved) return prev;
       const dest =
-        to === "first" ? 0 : to === "last" ? copy.length : Math.max(0, Math.min(copy.length, idx + to));
+        to === "first"
+          ? 0
+          : to === "last"
+            ? copy.length
+            : Math.max(0, Math.min(copy.length, idx + to));
       copy.splice(dest, 0, moved);
       return copy;
     });
@@ -542,7 +608,8 @@ export function DesktopPromptPane({
       setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
       onNotify(`${steer ? "Steered into the running turn" : "Sent"} → ${targetMeta.shortLabel}`);
     }, 900);
-    if (activeBuffer.kind === "queued" && activeBuffer.item.id === item.id) setActiveBuffer({ kind: "prompt" });
+    if (activeBuffer.kind === "queued" && activeBuffer.item.id === item.id)
+      setActiveBuffer({ kind: "prompt" });
   };
 
   const deliver = (choice: DeliveryChoiceId, item?: PendingPromptItem) => {
@@ -558,7 +625,11 @@ export function DesktopPromptPane({
         sendNewPrompt();
       } else if (choice === "queue-first" || choice === "wrap-up") {
         if (enqueueNewPrompt("first"))
-          onNotify(choice === "wrap-up" ? "Asked agent to wrap up — runs next" : "Queued first · runs when the current turn ends");
+          onNotify(
+            choice === "wrap-up"
+              ? "Asked agent to wrap up — runs next"
+              : "Queued first · runs when the current turn ends",
+          );
       } else if (choice === "queue-last") {
         if (enqueueNewPrompt("last")) onNotify("Queued · next turn");
       } else if (choice === "send-pause") {
@@ -575,7 +646,11 @@ export function DesktopPromptPane({
     else if (choice === "queue-first" || choice === "wrap-up") {
       moveQueued(item, "first");
       patchRow(item.id, { status: "queued" });
-      onNotify(choice === "wrap-up" ? "Asked agent to wrap up — this runs next" : "Moved to the head of the queue");
+      onNotify(
+        choice === "wrap-up"
+          ? "Asked agent to wrap up — this runs next"
+          : "Moved to the head of the queue",
+      );
     } else if (choice === "queue-last") {
       moveQueued(item, "last");
       onNotify("Moved to the end of the queue");
@@ -601,7 +676,8 @@ export function DesktopPromptPane({
     const at = utcClock(fireAtMs);
     const base = item ?? (activeBuffer.kind === "draft" ? activeBuffer.item : undefined);
     if (base) {
-      const text = activeBuffer.kind === "draft" && activeBuffer.item.id === base.id ? bufferDraft : base.text;
+      const text =
+        activeBuffer.kind === "draft" && activeBuffer.item.id === base.id ? bufferDraft : base.text;
       setDraftItems((prev) =>
         prev.map((d) =>
           d.id === base.id
@@ -632,13 +708,20 @@ export function DesktopPromptPane({
         kind: "draft",
         text,
         meta: `Scheduled · ${at}`,
-        wire: { id, text, content: [{ type: "text", text }], schedule: { fire_at_ms: fireAtMs, delivery } },
+        wire: {
+          id,
+          text,
+          content: [{ type: "text", text }],
+          schedule: { fire_at_ms: fireAtMs, delivery },
+        },
       },
       ...prev,
     ]);
     if (activeBuffer.kind === "prompt") clearNewPrompt();
     setCompanionTab("drafts");
-    onNotify(`Scheduled for ${at} · fires into the queue (${delivery === "front" ? "first" : "last"})`);
+    onNotify(
+      `Scheduled for ${at} · fires into the queue (${delivery === "front" ? "first" : "last"})`,
+    );
   };
 
   /** `␣J` Run next: the open buffer (or the New Prompt) goes to the head of the queue. */
@@ -651,7 +734,10 @@ export function DesktopPromptPane({
     } else if (activeBuffer.kind === "draft") {
       const draft = activeBuffer.item;
       setDraftItems((prev) => prev.filter((d) => d.id !== draft.id));
-      setQueueItems((prev) => [{ ...draft, kind: "queued", text: bufferDraft, meta: "Queue first" }, ...prev]);
+      setQueueItems((prev) => [
+        { ...draft, kind: "queued", text: bufferDraft, meta: "Queue first" },
+        ...prev,
+      ]);
       setActiveBuffer({ kind: "prompt" });
       setCompanionTab("queue");
       onNotify("Draft runs next · queued first");
@@ -686,7 +772,9 @@ export function DesktopPromptPane({
     });
   };
 
-  const onPickerPick = (result: Parameters<React.ComponentProps<typeof PromptPicker>["onPick"]>[0]) => {
+  const onPickerPick = (
+    result: Parameters<React.ComponentProps<typeof PromptPicker>["onPick"]>[0],
+  ) => {
     const wasInline = popover?.kind === "picker" && popover.inlineFrom !== undefined;
     removeInlineToken();
     setPopover(null);
@@ -696,13 +784,16 @@ export function DesktopPromptPane({
         if (result.entry.name === "clear") setPopover({ kind: "clear" });
         else if (result.entry.name === "schedule") setPopover({ kind: "schedule" });
         else if (result.entry.name === "btw") onToggleBtw?.();
-        else if (result.entry.name === "fork") (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel}`)))();
+        else if (result.entry.name === "fork")
+          (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel}`)))();
         return;
       }
       setChips((prev) => ({ ...prev, invocation: result.entry }));
     } else if (result.kind === "reference") {
       setChips((prev) =>
-        prev.references.includes(result.path) ? prev : { ...prev, references: [...prev.references, result.path] },
+        prev.references.includes(result.path)
+          ? prev
+          : { ...prev, references: [...prev.references, result.path] },
       );
     } else if (result.kind === "attach") {
       setChips((prev) =>
@@ -721,7 +812,11 @@ export function DesktopPromptPane({
       const seq = pasteSeq.current++;
       const isImage = file.type.startsWith("image/");
       const base = isImage
-        ? { ...pastedImageAttachment(seq), name: file.name || `pasted-image-${String(seq)}.png`, pending: true }
+        ? {
+            ...pastedImageAttachment(seq),
+            name: file.name || `pasted-image-${String(seq)}.png`,
+            pending: true,
+          }
         : {
             id: `att-file-${String(seq)}`,
             name: file.name,
@@ -738,7 +833,9 @@ export function DesktopPromptPane({
             setChips((prev) => ({
               ...prev,
               attachments: prev.attachments.map((a) =>
-                a.id === base.id ? { ...a, pending: false, ...(url ? { previewUrl: url } : {}) } : a,
+                a.id === base.id
+                  ? { ...a, pending: false, ...(url ? { previewUrl: url } : {}) }
+                  : a,
               ),
             }));
           }, 450);
@@ -769,7 +866,9 @@ export function DesktopPromptPane({
     const start = el?.selectionStart ?? editorValue.length;
     const end = el?.selectionEnd ?? editorValue.length;
     const selected = editorValue.slice(start, end) || fallback;
-    setEditorValue(`${editorValue.slice(0, start)}${prefix}${selected}${suffix}${editorValue.slice(end)}`);
+    setEditorValue(
+      `${editorValue.slice(0, start)}${prefix}${selected}${suffix}${editorValue.slice(end)}`,
+    );
     requestAnimationFrame(() => {
       el?.focus();
       const cursor = start + prefix.length + selected.length;
@@ -827,7 +926,8 @@ export function DesktopPromptPane({
 
   const closePopover = () => {
     setPopover(null);
-    if (activeBuffer.kind !== "prompt" || editorFocused || popover?.kind === "picker") focusEditor();
+    if (activeBuffer.kind !== "prompt" || editorFocused || popover?.kind === "picker")
+      focusEditor();
     else canvasRef.current?.focus();
   };
 
@@ -896,7 +996,12 @@ export function DesktopPromptPane({
     })),
     {
       id: "insert-divider",
-      node: <Box aria-hidden sx={{ width: "1px", height: uiSize(13), mx: uiSize(3), bgcolor: tokens.border.subtle }} />,
+      node: (
+        <Box
+          aria-hidden
+          sx={{ width: "1px", height: uiSize(13), mx: uiSize(3), bgcolor: tokens.border.subtle }}
+        />
+      ),
     },
     {
       id: "slash",
@@ -904,7 +1009,19 @@ export function DesktopPromptPane({
         <FormatTool
           label="Slash commands & skills"
           chord="␣/"
-          icon={<Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 800, fontSize: UI_TYPE.base, lineHeight: 1 }}>/</Box>}
+          icon={
+            <Box
+              component="span"
+              sx={{
+                fontFamily: UI_FONT_FAMILY.mono,
+                fontWeight: 800,
+                fontSize: UI_TYPE.base,
+                lineHeight: 1,
+              }}
+            >
+              /
+            </Box>
+          }
           active={popover?.kind === "picker" && popover.mode === "slash"}
           dataId="slash"
           onClick={() => openPicker("slash")}
@@ -958,17 +1075,28 @@ export function DesktopPromptPane({
             px: uiSize(6),
             flexShrink: 0,
             borderRadius: `${String(UI_RADIUS.inset)}px`,
-            bgcolor: sourceMode || popover?.kind === "format" ? tokens.accent.softBg : "transparent",
+            bgcolor:
+              sourceMode || popover?.kind === "format" ? tokens.accent.softBg : "transparent",
             border: `1px solid ${sourceMode || popover?.kind === "format" ? tokens.accent.softBorder : "transparent"}`,
-            color: sourceMode || popover?.kind === "format" ? tokens.accent.main : tokens.text.secondary,
+            color:
+              sourceMode || popover?.kind === "format" ? tokens.accent.main : tokens.text.secondary,
             "& svg": { fontSize: uiSize(13) },
-            "&:hover": { bgcolor: sourceMode ? tokens.accent.softBg : tokens.surface.hover, color: sourceMode ? tokens.accent.main : tokens.text.primary },
+            "&:hover": {
+              bgcolor: sourceMode ? tokens.accent.softBg : tokens.surface.hover,
+              color: sourceMode ? tokens.accent.main : tokens.text.primary,
+            },
           }}
         >
           {sourceMode ? <CodeOutlined /> : <NotesOutlined />}
-          <Text role="micro" weight={600} tone={sourceMode ? "accent" : "secondary"} sx={{ color: "inherit" }}>
+          <Text
+            role="micro"
+            weight={600}
+            tone={sourceMode ? "accent" : "secondary"}
+            sx={{ color: "inherit" }}
+          >
             {sourceMode ? "Raw" : "Rich"}
           </Text>
+          <DropdownCaret open={popover?.kind === "format"} />
         </ButtonBase>
       ),
     },
@@ -1061,14 +1189,23 @@ export function DesktopPromptPane({
   const sendSplit = (withText: boolean) => (
     <Box sx={{ display: "inline-flex" }}>
       <PromptChip
-        label={activeBuffer.kind === "queued" ? "Deliver this queued prompt — choose how" : sendLabel}
-        icon={activeBuffer.kind === "queued" ? <SendRounded sx={{ fontSize: uiSize(13.5) }} /> : sendIcon}
+        label={
+          activeBuffer.kind === "queued" ? "Deliver this queued prompt — choose how" : sendLabel
+        }
+        icon={
+          activeBuffer.kind === "queued" ? (
+            <SendRounded sx={{ fontSize: uiSize(13.5) }} />
+          ) : (
+            sendIcon
+          )
+        }
         text={withText ? sendText : undefined}
         shortcut="⌘↵"
         tone="primary"
         join="left"
         onClick={() => {
-          if (activeBuffer.kind === "queued") setPopover({ kind: "delivery", item: activeBuffer.item });
+          if (activeBuffer.kind === "queued")
+            setPopover({ kind: "delivery", item: activeBuffer.item });
           else if (activeBuffer.kind === "draft") sendDraft(activeBuffer.item, bufferDraft);
           else sendNewPrompt();
         }}
@@ -1213,7 +1350,11 @@ export function DesktopPromptPane({
       push: true,
       node: (
         <PromptChip
-          label={isRunning ? `Stop the running turn on ${targetMeta.shortLabel}` : `${targetMeta.shortLabel} is idle`}
+          label={
+            isRunning
+              ? `Stop the running turn on ${targetMeta.shortLabel}`
+              : `${targetMeta.shortLabel} is idle`
+          }
           icon={<StopRounded sx={{ fontSize: uiSize(13.5) }} />}
           shortcut="⌘."
           tone={isRunning ? "danger" : "neutral"}
@@ -1272,7 +1413,9 @@ export function DesktopPromptPane({
                     const meta = metas[opt.id];
                     return {
                       id: opt.id,
-                      title: opt.slotNumber ? `[${String(opt.slotNumber)}] ${meta.label}` : meta.label,
+                      title: opt.slotNumber
+                        ? `[${String(opt.slotNumber)}] ${meta.label}`
+                        : meta.label,
                       short: `${opt.slotNumber ? `[${String(opt.slotNumber)}] ` : ""}→ ${meta.shortLabel}`,
                       icon: (
                         <StatusDot
@@ -1396,7 +1539,9 @@ export function DesktopPromptPane({
             ...shedTextBelow(300),
           }}
         >
-          <SubdirectoryArrowRightRounded sx={{ fontSize: uiSize(13.5), color: tokens.tones.warning.fg }} />
+          <SubdirectoryArrowRightRounded
+            sx={{ fontSize: uiSize(13.5), color: tokens.tones.warning.fg }}
+          />
           <Text role="micro" tone="warning" weight={620} truncate sx={{ flex: 1, minWidth: 0 }}>
             {`${String(delegated.length)} child questions waiting · ${delegated.map((d) => d.childTitle).join(", ")}`}
           </Text>
@@ -1415,7 +1560,11 @@ export function DesktopPromptPane({
       {/* Companion: Plan · Queue · Drafts. */}
       <Box
         data-ui-prompt-companion="true"
-        sx={{ borderBottom: `1px solid ${tokens.border.subtle}`, bgcolor: tokens.surface.subtle, flexShrink: 0 }}
+        sx={{
+          borderBottom: `1px solid ${tokens.border.subtle}`,
+          bgcolor: tokens.surface.subtle,
+          flexShrink: 0,
+        }}
       >
         <Box
           sx={{
@@ -1429,9 +1578,24 @@ export function DesktopPromptPane({
         >
           {(
             [
-              ["plan", `${String(doneCount)}/${String(planSteps.length)}`, <ChecklistOutlined key="p" sx={{ fontSize: uiSize(13.5) }} />, "␣L"],
-              ["queue", String(queueItems.length), <PlaylistPlayRounded key="q" sx={{ fontSize: uiSize(13.5) }} />, "␣Q"],
-              ["drafts", String(draftItems.length), <EditNoteOutlined key="d" sx={{ fontSize: uiSize(13.5) }} />, "␣D"],
+              [
+                "plan",
+                `${String(doneCount)}/${String(planSteps.length)}`,
+                <ChecklistOutlined key="p" sx={{ fontSize: uiSize(13.5) }} />,
+                "␣L",
+              ],
+              [
+                "queue",
+                String(queueItems.length),
+                <PlaylistPlayRounded key="q" sx={{ fontSize: uiSize(13.5) }} />,
+                "␣Q",
+              ],
+              [
+                "drafts",
+                String(draftItems.length),
+                <EditNoteOutlined key="d" sx={{ fontSize: uiSize(13.5) }} />,
+                "␣D",
+              ],
             ] as const
           ).map(([id, reading, icon, key]) => (
             <PromptChip
@@ -1456,10 +1620,24 @@ export function DesktopPromptPane({
         </Box>
 
         {companionTab === "plan" ? (
-          <Box sx={{ px: uiSize(10), pb: uiSize(8), display: "flex", flexDirection: "column", gap: uiSize(3) }}>
+          <Box
+            sx={{
+              px: uiSize(10),
+              pb: uiSize(8),
+              display: "flex",
+              flexDirection: "column",
+              gap: uiSize(3),
+            }}
+          >
             {planSteps.map((step) => (
-              <Box key={step.id} sx={{ display: "flex", alignItems: "center", gap: uiSize(7), py: "1px" }}>
-                <StatusDot tone={step.done ? "success" : step.active ? "accent" : "neutral"} size={6} />
+              <Box
+                key={step.id}
+                sx={{ display: "flex", alignItems: "center", gap: uiSize(7), py: "1px" }}
+              >
+                <StatusDot
+                  tone={step.done ? "success" : step.active ? "accent" : "neutral"}
+                  size={6}
+                />
                 <Text
                   role="caption"
                   tone={step.done ? "muted" : "primary"}
@@ -1483,7 +1661,9 @@ export function DesktopPromptPane({
             listRef={listRef}
             onToggleAutoDrain={() => {
               setAutoDrain(!autoDrain);
-              onNotify(autoDrain ? "Auto-drain paused · queued prompts wait" : "Auto-drain resumed");
+              onNotify(
+                autoDrain ? "Auto-drain paused · queued prompts wait" : "Auto-drain resumed",
+              );
             }}
             onOpen={openPendingBuffer}
             onSendNow={(item) => sendQueuedNow(item, isRunning)}
@@ -1491,18 +1671,26 @@ export function DesktopPromptPane({
             onToggleHold={(item) => {
               const held = rowState(item.id).status === "held";
               patchRow(item.id, { status: held ? "queued" : "held" });
-              onNotify(held ? "Released · auto-drain will send it in order" : "Held · auto-drain skips it");
+              onNotify(
+                held ? "Released · auto-drain will send it in order" : "Held · auto-drain skips it",
+              );
             }}
             onRetry={(item) => {
               patchRow(item.id, { status: "sending", failure: undefined });
               globalThis.setTimeout(() => {
-                patchRow(item.id, { status: "queued", attempts: (rowState(item.id).attempts ?? 0) + 1 });
+                patchRow(item.id, {
+                  status: "queued",
+                  attempts: (rowState(item.id).attempts ?? 0) + 1,
+                });
                 onNotify("Retried · accepted by the Hub, back in order");
               }, 900);
             }}
             onReturnToDrafts={(item) => {
               setQueueItems((prev) => prev.filter((q) => q.id !== item.id));
-              setDraftItems((prev) => [{ ...item, kind: "draft", meta: "Returned from Queue" }, ...prev]);
+              setDraftItems((prev) => [
+                { ...item, kind: "draft", meta: "Returned from Queue" },
+                ...prev,
+              ]);
               onNotify("Returned to Drafts · will not auto-send");
             }}
             onRemove={(item) => setPopover({ kind: "remove", item, list: "queue" })}
@@ -1517,7 +1705,10 @@ export function DesktopPromptPane({
             onOpen={openPendingBuffer}
             onEnqueue={(item) => {
               setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
-              setQueueItems((prev) => [...prev, { ...item, kind: "queued", meta: "Enqueued from Drafts" }]);
+              setQueueItems((prev) => [
+                ...prev,
+                { ...item, kind: "queued", meta: "Enqueued from Drafts" },
+              ]);
               setCompanionTab("queue");
               onNotify("Draft → Queue (next turn)");
             }}
@@ -1551,8 +1742,22 @@ export function DesktopPromptPane({
             ...shedTextBelow(360),
           }}
         >
-          <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(6), flex: 1, minWidth: uiSize(140) }}>
-            <QueueStatusGlyph status={activeBuffer.kind === "draft" && activeBuffer.item.wire?.schedule ? "scheduled" : "editing"} />
+          <Box
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: uiSize(6),
+              flex: 1,
+              minWidth: uiSize(140),
+            }}
+          >
+            <QueueStatusGlyph
+              status={
+                activeBuffer.kind === "draft" && activeBuffer.item.wire?.schedule
+                  ? "scheduled"
+                  : "editing"
+              }
+            />
             <Text role="micro" tone="secondary" weight={620}>
               {bufferLabel}
             </Text>
@@ -1566,7 +1771,10 @@ export function DesktopPromptPane({
                 onClick={() => {
                   const moved = activeBuffer.item;
                   setQueueItems((prev) => prev.filter((x) => x.id !== moved.id));
-                  setDraftItems((prev) => [{ ...moved, kind: "draft", text: bufferDraft, meta: "Returned from Queue" }, ...prev]);
+                  setDraftItems((prev) => [
+                    { ...moved, kind: "draft", text: bufferDraft, meta: "Returned from Queue" },
+                    ...prev,
+                  ]);
                   setActiveBuffer({ kind: "prompt" });
                   setCompanionTab("drafts");
                 }}
@@ -1596,15 +1804,27 @@ export function DesktopPromptPane({
 
       {stagedCitation ? (
         <Box sx={{ px: uiSize(12), pt: uiSize(6), flexShrink: 0 }}>
-          <Surface variant="subtle" radius="control" padding="sm" sx={{ borderColor: tokens.accent.softBorder }}>
+          <Surface
+            variant="subtle"
+            radius="control"
+            padding="sm"
+            sx={{ borderColor: tokens.accent.softBorder }}
+          >
             <Stack gap="xxs">
               <Stack direction="row" justify="space-between" align="center">
                 <StatusBadge label="AgentBridge · Staged Context" tone="accent" size="xs" />
-                <ButtonBase onClick={onClearCitation} sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}>
+                <ButtonBase
+                  onClick={onClearCitation}
+                  sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}
+                >
                   Clear
                 </ButtonBase>
               </Stack>
-              <Text role="mono" tone="secondary" sx={{ fontSize: UI_TYPE.sm, whiteSpace: "pre-wrap" }}>
+              <Text
+                role="mono"
+                tone="secondary"
+                sx={{ fontSize: UI_TYPE.sm, whiteSpace: "pre-wrap" }}
+              >
                 {stagedCitation}
               </Text>
             </Stack>
@@ -1627,12 +1847,17 @@ export function DesktopPromptPane({
           if (prev === "Z" && (k === "Z" || k === "Q")) {
             if (k === "Z") saveBuffer(true);
             else discardBuffer();
-          } else if ((prev === "[" || prev === "]") && k === "q") walkSendOrder(prev === "[" ? -1 : 1);
+          } else if ((prev === "[" || prev === "]") && k === "q")
+            walkSendOrder(prev === "[" ? -1 : 1);
           else if (k === "Z" || k === "[" || k === "]") normalSeq.current = k;
           else if (k === "i" || k === "a" || k === "Enter") {
             setVimMode("INSERT");
             focusEditor(k === "a");
-          } else if ((k === "k" || k === "ArrowUp") && activeBuffer.kind === "prompt" && !draftText.trim()) {
+          } else if (
+            (k === "k" || k === "ArrowUp") &&
+            activeBuffer.kind === "prompt" &&
+            !draftText.trim()
+          ) {
             if (!recallLast()) handled = false;
           } else if (k === "Escape" && activeBuffer.kind !== "prompt") {
             if (bufferDraft !== activeBuffer.item.text && activeBuffer.kind === "queued")
@@ -1679,9 +1904,18 @@ export function DesktopPromptPane({
                     : `/${chips.invocation.name} — ${chips.invocation.description}`
                 }
                 onRemove={() => setChips((p) => ({ ...p, invocation: null }))}
-                removeKey={chips.references.length + chips.attachments.length === 0 && caretAtStart && editorFocused ? "⌫" : undefined}
+                removeKey={
+                  chips.references.length + chips.attachments.length === 0 &&
+                  caretAtStart &&
+                  editorFocused
+                    ? "⌫"
+                    : undefined
+                }
               >
-                <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>{`/${chips.invocation.name}`}</Box>
+                <Box
+                  component="span"
+                  sx={{ fontFamily: UI_FONT_FAMILY.mono }}
+                >{`/${chips.invocation.name}`}</Box>
                 {chips.invocation.revision ? (
                   <Box
                     component="span"
@@ -1711,14 +1945,21 @@ export function DesktopPromptPane({
                 key={path}
                 icon={<AlternateEmailOutlined />}
                 title={path}
-                onRemove={() => setChips((p) => ({ ...p, references: p.references.filter((r) => r !== path) }))}
+                onRemove={() =>
+                  setChips((p) => ({ ...p, references: p.references.filter((r) => r !== path) }))
+                }
                 removeKey={
-                  idx === chips.references.length - 1 && chips.attachments.length === 0 && caretAtStart && editorFocused
+                  idx === chips.references.length - 1 &&
+                  chips.attachments.length === 0 &&
+                  caretAtStart &&
+                  editorFocused
                     ? "⌫"
                     : undefined
                 }
               >
-                <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>{path.split("/").at(-1)}</Box>
+                <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono }}>
+                  {path.split("/").at(-1)}
+                </Box>
               </TokenChip>
             ))}
             {chips.attachments.map((att, idx) => (
@@ -1728,10 +1969,22 @@ export function DesktopPromptPane({
                 icon={att.isImage ? null : <AttachFileOutlined />}
                 pending={att.pending}
                 title={`${att.name}${att.pending ? " · encoding…" : ""}`}
-                onRemove={() => setChips((p) => ({ ...p, attachments: p.attachments.filter((a) => a.id !== att.id) }))}
-                removeKey={idx === chips.attachments.length - 1 && caretAtStart && editorFocused ? "⌫" : undefined}
+                onRemove={() =>
+                  setChips((p) => ({
+                    ...p,
+                    attachments: p.attachments.filter((a) => a.id !== att.id),
+                  }))
+                }
+                removeKey={
+                  idx === chips.attachments.length - 1 && caretAtStart && editorFocused
+                    ? "⌫"
+                    : undefined
+                }
               >
-                <Box component="span" sx={{ maxWidth: uiSize(120), overflow: "hidden", textOverflow: "ellipsis" }}>
+                <Box
+                  component="span"
+                  sx={{ maxWidth: uiSize(120), overflow: "hidden", textOverflow: "ellipsis" }}
+                >
                   {att.name}
                 </Box>
               </TokenChip>
@@ -1774,13 +2027,22 @@ export function DesktopPromptPane({
               setPopover({ kind: "picker", mode: "reference", inlineFrom: pos - 1 });
             } else if (popover?.kind === "picker" && popover.inlineFrom !== undefined) {
               const token = next.slice(popover.inlineFrom + 1, pos);
-              if (pos <= popover.inlineFrom || /\s/.test(token) || (popover.mode === "slash" && token.includes("/")))
+              if (
+                pos <= popover.inlineFrom ||
+                /\s/.test(token) ||
+                (popover.mode === "slash" && token.includes("/"))
+              )
                 setPopover(null);
             }
           }}
           onKeyDown={(e) => {
             if (e.nativeEvent.isComposing) return;
-            if (popover?.kind === "picker" && popover.inlineFrom !== undefined && pickerRef.current?.handleKey(e)) return;
+            if (
+              popover?.kind === "picker" &&
+              popover.inlineFrom !== undefined &&
+              pickerRef.current?.handleKey(e)
+            )
+              return;
             const mod = e.metaKey || e.ctrlKey;
             const lk = e.key.toLowerCase();
             const stop = () => {
@@ -1813,7 +2075,10 @@ export function DesktopPromptPane({
             }
             if (e.altKey && !mod && e.key === "Enter") {
               stop();
-              setPopover({ kind: "delivery", item: activeBuffer.kind === "queued" ? activeBuffer.item : undefined });
+              setPopover({
+                kind: "delivery",
+                item: activeBuffer.kind === "queued" ? activeBuffer.item : undefined,
+              });
               return;
             }
             if (e.altKey && !mod && e.key >= "1" && e.key <= "4") {
@@ -1828,7 +2093,12 @@ export function DesktopPromptPane({
               const wantsShift = f.chord.includes("⇧");
               const wantsAlt = f.chord.includes("⌥");
               const key = f.chord.slice(-1).toLowerCase();
-              return mod && e.shiftKey === wantsShift && e.altKey === wantsAlt && (lk === key || e.key === key);
+              return (
+                mod &&
+                e.shiftKey === wantsShift &&
+                e.altKey === wantsAlt &&
+                (lk === key || e.key === key)
+              );
             });
             if (fmt) {
               stop();
@@ -1853,7 +2123,8 @@ export function DesktopPromptPane({
             if (mod && e.key === "Enter") {
               stop();
               if (activeBuffer.kind === "prompt") sendNewPrompt();
-              else if (activeBuffer.kind === "queued") setPopover({ kind: "delivery", item: activeBuffer.item });
+              else if (activeBuffer.kind === "queued")
+                setPopover({ kind: "delivery", item: activeBuffer.item });
               else sendDraft(activeBuffer.item, bufferDraft);
               return;
             }
@@ -1863,7 +2134,12 @@ export function DesktopPromptPane({
               else saveNewPromptAsDraft();
               return;
             }
-            if (e.key === "Backspace" && !mod && caretAtStart && e.currentTarget.selectionEnd === 0) {
+            if (
+              e.key === "Backspace" &&
+              !mod &&
+              caretAtStart &&
+              e.currentTarget.selectionEnd === 0
+            ) {
               if (removeLastChip()) stop();
               return;
             }
@@ -1943,7 +2219,15 @@ export function DesktopPromptPane({
             mode={popover.mode}
             provider={provider}
             inlineQuery={inlineQuery}
-            chord={popover.inlineFrom !== undefined ? (popover.mode === "slash" ? "/" : "@") : popover.mode === "slash" ? "␣/" : "␣F"}
+            chord={
+              popover.inlineFrom !== undefined
+                ? popover.mode === "slash"
+                  ? "/"
+                  : "@"
+                : popover.mode === "slash"
+                  ? "␣/"
+                  : "␣F"
+            }
             onPick={onPickerPick}
             onClose={closePopover}
             onModeChange={(mode) => setPopover({ kind: "picker", mode })}
@@ -1976,8 +2260,8 @@ export function DesktopPromptPane({
             }
             targetLabel={targetMeta.shortLabel}
             initialFireAt={
-              (popover.item ?? (activeBuffer.kind === "draft" ? activeBuffer.item : undefined))?.wire?.schedule
-                ?.fire_at_ms
+              (popover.item ?? (activeBuffer.kind === "draft" ? activeBuffer.item : undefined))
+                ?.wire?.schedule?.fire_at_ms
             }
             onConfirm={(at, delivery) => scheduleCurrent(at, delivery, popover.item)}
             onClose={closePopover}
@@ -1989,10 +2273,41 @@ export function DesktopPromptPane({
             width={280}
             anchor={{ right: 8, bottom: 6 }}
             items={[
-              { id: "slash", key: "/", title: "Slash commands & skills", chord: "␣/", detail: "or / at a line start", icon: <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 800 }}>/</Box> },
-              { id: "reference", key: "@", title: "Reference a worktree file", chord: "␣F", detail: "or @ at a word start", icon: <AlternateEmailOutlined /> },
-              { id: "attach", key: "A", title: "Attach / upload", chord: "␣F", detail: "then Tab · or paste ⌘V", icon: <AttachFileOutlined /> },
-              ...FORMATS.map((f) => ({ id: f.id as string, key: f.key, title: f.title, chord: f.chord, icon: f.icon })),
+              {
+                id: "slash",
+                key: "/",
+                title: "Slash commands & skills",
+                chord: "␣/",
+                detail: "or / at a line start",
+                icon: (
+                  <Box component="span" sx={{ fontFamily: UI_FONT_FAMILY.mono, fontWeight: 800 }}>
+                    /
+                  </Box>
+                ),
+              },
+              {
+                id: "reference",
+                key: "@",
+                title: "Reference a worktree file",
+                chord: "␣F",
+                detail: "or @ at a word start",
+                icon: <AlternateEmailOutlined />,
+              },
+              {
+                id: "attach",
+                key: "A",
+                title: "Attach / upload",
+                chord: "␣F",
+                detail: "then Tab · or paste ⌘V",
+                icon: <AttachFileOutlined />,
+              },
+              ...FORMATS.map((f) => ({
+                id: f.id as string,
+                key: f.key,
+                title: f.title,
+                chord: f.chord,
+                icon: f.icon,
+              })),
               {
                 id: "source",
                 key: "S",
@@ -2060,7 +2375,8 @@ export function DesktopPromptPane({
                 return;
               }
               setPopover(null);
-              if (id === "fork") (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)))();
+              if (id === "fork")
+                (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} → Fork #2`)))();
               else if (id === "btw") onToggleBtw?.();
               else {
                 const item = newPendingItem("draft", "", "New draft");
@@ -2077,7 +2393,10 @@ export function DesktopPromptPane({
             icon={<StopRounded />}
             tone="danger"
             summary="The agent stops where it is. Nothing already written to the transcript or the worktree is rolled back."
-            stops={["The running turn and its in-flight tool calls", "Streaming output not yet delivered"]}
+            stops={[
+              "The running turn and its in-flight tool calls",
+              "Streaming output not yet delivered",
+            ]}
             lost={["The rest of this turn's answer (it is not resumed)"]}
             keeps={[
               "Transcript, worktree changes and run configuration",
@@ -2097,7 +2416,11 @@ export function DesktopPromptPane({
           />
         ) : popover?.kind === "discard" && activeBuffer.kind !== "prompt" ? (
           <PromptInterruptConfirm
-            title={activeBuffer.kind === "queued" ? "Discard edits to the queued prompt?" : "Discard edits to this draft?"}
+            title={
+              activeBuffer.kind === "queued"
+                ? "Discard edits to the queued prompt?"
+                : "Discard edits to this draft?"
+            }
             subtitle={bufferLabel}
             icon={<DeleteOutlineOutlined />}
             tone="danger"
@@ -2128,9 +2451,19 @@ export function DesktopPromptPane({
                 ? `It will not be sent to ${targetMeta.shortLabel}.`
                 : "The draft is deleted from this session's Drafts."
             }
-            stops={popover.list === "queue" ? ["Its delivery — auto-drain skips to the next prompt"] : []}
-            lost={[popover.list === "queue" ? "The queued prompt and its delivery settings" : "The draft text and its schedule, if any"]}
-            keeps={[popover.list === "queue" ? "The running turn and every other queued prompt" : "Every other draft and the Queue"]}
+            stops={
+              popover.list === "queue" ? ["Its delivery — auto-drain skips to the next prompt"] : []
+            }
+            lost={[
+              popover.list === "queue"
+                ? "The queued prompt and its delivery settings"
+                : "The draft text and its schedule, if any",
+            ]}
+            keeps={[
+              popover.list === "queue"
+                ? "The running turn and every other queued prompt"
+                : "Every other draft and the Queue",
+            ]}
             confirmLabel={popover.list === "queue" ? "Remove" : "Delete"}
             repeat={REPEAT_CHORD.remove}
             onCancel={() => {
@@ -2180,9 +2513,16 @@ export function DesktopPromptPane({
           icon={<RefreshOutlined />}
           tone="warning"
           summary="Cowboy restarts the Provider worker for this session; the conversation continues on the fresh worker."
-          stops={[isRunning ? "The running turn and the current worker process" : "The current worker process"]}
+          stops={[
+            isRunning
+              ? "The running turn and the current worker process"
+              : "The current worker process",
+          ]}
           lost={["Worker-local state (open tool processes, in-memory caches)"]}
-          keeps={["Transcript, worktree and run configuration", `Queue (${String(queueItems.length)}) and Drafts (${String(draftItems.length)})`]}
+          keeps={[
+            "Transcript, worktree and run configuration",
+            `Queue (${String(queueItems.length)}) and Drafts (${String(draftItems.length)})`,
+          ]}
           cache={SESSION_CACHE[promptTarget]}
           confirmLabel="Reload"
           repeat={REPEAT_CHORD.reload}
@@ -2211,27 +2551,27 @@ export function DesktopPromptPane({
           }}
           onCancel={() => setPopover(null)}
         >
-        <CacheImpactConfirm
-          sessionLabel={targetMeta.label}
-          cache={SESSION_CACHE[promptTarget]}
-          changes={[
-            {
-              label: "Runtime",
-              from: `${targetMeta.model} · running worker`,
-              to: "Fresh worker, same session",
-              reason: "a restarted Provider process starts with an empty prompt cache",
-            },
-          ]}
-          onApply={() => {
-            setPopover(null);
-            reload();
-          }}
-          onFork={() => {
-            setPopover(null);
-            (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} on a fresh runtime`)))();
-          }}
-          onCancel={() => setPopover(null)}
-        />
+          <CacheImpactConfirm
+            sessionLabel={targetMeta.label}
+            cache={SESSION_CACHE[promptTarget]}
+            changes={[
+              {
+                label: "Runtime",
+                from: `${targetMeta.model} · running worker`,
+                to: "Fresh worker, same session",
+                reason: "a restarted Provider process starts with an empty prompt cache",
+              },
+            ]}
+            onApply={() => {
+              setPopover(null);
+              reload();
+            }}
+            onFork={() => {
+              setPopover(null);
+              (onFork ?? (() => onNotify(`Forked ${targetMeta.shortLabel} on a fresh runtime`)))();
+            }}
+            onCancel={() => setPopover(null)}
+          />
         </ReloadCacheConfirm>
       ) : null}
     </SurfaceHost>
@@ -2243,9 +2583,14 @@ export function DesktopPromptPane({
       onNotify("The draft is empty");
       return;
     }
-    mock.submitPreviewPrompt(sessionId, composeText(body, chipsByBuffer[`draft:${item.id}`] ?? EMPTY_CHIPS), deliveryMode === "Queue");
+    mock.submitPreviewPrompt(
+      sessionId,
+      composeText(body, chipsByBuffer[`draft:${item.id}`] ?? EMPTY_CHIPS),
+      deliveryMode === "Queue",
+    );
     setDraftItems((prev) => prev.filter((d) => d.id !== item.id));
-    if (activeBuffer.kind === "draft" && activeBuffer.item.id === item.id) setActiveBuffer({ kind: "prompt" });
+    if (activeBuffer.kind === "draft" && activeBuffer.item.id === item.id)
+      setActiveBuffer({ kind: "prompt" });
     onNotify(`Sent draft → ${targetMeta.shortLabel}`);
   }
 }
@@ -2309,13 +2654,24 @@ function TokenChip({
             }}
           />
           {pending ? (
-            <Box sx={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center" }}>
+            <Box
+              sx={{
+                position: "absolute",
+                inset: 0,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
               <LoadingMark tone="accent" size={11} label="Encoding" />
             </Box>
           ) : null}
         </Box>
       ) : icon ? (
-        <Box component="span" sx={{ display: "inline-flex", color: accent ? tokens.accent.main : tokens.text.muted }}>
+        <Box
+          component="span"
+          sx={{ display: "inline-flex", color: accent ? tokens.accent.main : tokens.text.muted }}
+        >
           {icon}
         </Box>
       ) : null}
@@ -2392,7 +2748,10 @@ function FormatTool({
         color: active ? tokens.accent.main : tokens.text.secondary,
         transition: `background-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}`,
         "& svg": { fontSize: uiSize(14) },
-        "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover, color: active ? tokens.accent.main : tokens.text.primary },
+        "&:hover": {
+          bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
+          color: active ? tokens.accent.main : tokens.text.primary,
+        },
       }}
     >
       {icon}

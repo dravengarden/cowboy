@@ -386,7 +386,8 @@ function useQuotaFit(
     if (el && fit < 3 && el.scrollWidth > el.clientWidth + 1) setFit((fit + 1) as QuotaFit);
   });
   useEffect(() => {
-    const host = ref.current?.closest<HTMLElement>("[data-ui-chrome-bar]") ?? ref.current?.parentElement;
+    const host =
+      ref.current?.closest<HTMLElement>("[data-ui-chrome-bar]") ?? ref.current?.parentElement;
     if (!host || typeof ResizeObserver === "undefined") return undefined;
     let width = host.clientWidth;
     const observer = new ResizeObserver(() => {

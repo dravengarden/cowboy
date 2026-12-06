@@ -1,5 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { isGlobalKey, useKeyScope } from "./KeyScope";
 import { slotSpotlight, useLeaderSpotlight } from "./LeaderSpotlight";
 import { useUiTokens } from "./useUiTokens";
 
@@ -21,10 +22,10 @@ export interface KeycapProps {
 }
 
 /**
- * The leader key drawn as a miniature space bar: an outlined key the width of
- * one glyph, centred on the x-height. The `␣` character sits on the baseline
- * and reads as a bracket at keycap size; a raised `␣` reads as "U", `SPC`
- * costs three characters per cap, and a bar reads as a minus sign.
+ * The leader key drawn as a centred dot (requirements L61, revised): a small
+ * filled circle on the x-height, the lightest mark that still reads as "the
+ * leader" — the baseline `␣` read as a bracket and the miniature space key
+ * was too heavy beside one or two letters.
  */
 function SpaceGlyph({ trailing }: { trailing: boolean }): React.JSX.Element {
   return (
@@ -34,13 +35,12 @@ function SpaceGlyph({ trailing }: { trailing: boolean }): React.JSX.Element {
       data-ui-keycap-space=""
       sx={{
         display: "inline-block",
-        width: "0.82em",
-        height: "0.44em",
-        border: "1px solid currentColor",
-        borderRadius: "0.14em",
-        boxSizing: "border-box",
-        opacity: 0.85,
-        mr: trailing ? "0.18em" : 0,
+        width: "0.32em",
+        height: "0.32em",
+        borderRadius: "50%",
+        bgcolor: "currentColor",
+        opacity: 0.7,
+        mr: trailing ? "0.22em" : 0,
         flexShrink: 0,
       }}
     />
@@ -107,9 +107,13 @@ export function Keycap({
   // reachable slot is active, anything else inactive. An explicitly inactive
   // cap (its scope lacks focus) stays inactive.
   const spot = slotSpotlight(keys, useLeaderSpotlight());
+  // L70: a region's own key is unusable while the region lacks focus.
+  const scope = useKeyScope();
+  const scoped = scope !== null && !scope.focused && !isGlobalKey(keys) && state !== "active";
+  const resting: KeycapState = scoped ? "inactive" : state;
   const effective: KeycapState =
-    spot.reach === null || state === "inactive"
-      ? state
+    spot.reach === null || resting === "inactive"
+      ? resting
       : spot.reach === "reachable"
         ? "active"
         : "inactive";

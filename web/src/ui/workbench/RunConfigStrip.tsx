@@ -9,6 +9,7 @@ import {
   UI_TYPE,
 } from "../tokens/designTokens";
 import { Keycap } from "../primitives/Keycap";
+import { OpensChevron } from "../primitives/OpensChevron";
 import { StatusDot } from "../primitives/StatusBadge";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -89,9 +90,7 @@ function RunConfigPill({
       >
         {brief.map((i) => i.value).join(" · ")}
       </Box>
-      <Box component="span" sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted, flexShrink: 0 }}>
-        ▾
-      </Box>
+      <OpensChevron />
     </ButtonBase>
   );
 }
@@ -279,9 +278,7 @@ export function RunConfigStrip({
         {shortcut ? (
           <Keycap keys={shortcut} size="xs" state={dirty ? "active" : "available"} />
         ) : null}
-        <Box component="span" sx={{ fontSize: UI_TYPE.sm, color: tokens.text.muted }}>
-          ▾
-        </Box>
+        <OpensChevron />
       </Box>
     </ButtonBase>
   );

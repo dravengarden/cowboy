@@ -33,6 +33,7 @@ import {
 } from "@mui/icons-material";
 import {
   ChromeAction,
+  ChromeGroup,
   CloseAction,
   Keycap,
   ModalLayer,
@@ -461,6 +462,10 @@ export function DesktopConversationReader({
           following={following}
           newCount={newCount}
           owns={owns}
+          cursor={cursorKey ? readerCursorMeta(cursorKey) : null}
+          onMessageAction={(action) => {
+            if (cursorKey) runMessageAction(action, cursorKey);
+          }}
           onFollow={() => {
             follow();
             focusReader();
@@ -486,16 +491,39 @@ export function DesktopConversationReader({
   );
 }
 
+/** Position and capabilities of the cursor message, read from the DOM. */
+function readerCursorMeta(
+  key: string,
+): { index: number; total: number; hasImages: boolean } | null {
+  const all = [...document.querySelectorAll<HTMLElement>("[data-reader-message]")];
+  const at = all.findIndex((el) => el.dataset.readerMessage === key);
+  if (at < 0) return null;
+  return {
+    index: at + 1,
+    total: all.length,
+    hasImages: all[at]?.dataset.readerHasImages === "true",
+  };
+}
+
+/**
+ * The reader's one floating bar (status left, actions right). With a message
+ * cursor it carries that message's actions — the cursor ring says which
+ * message — so no toolbar ever covers a bubble; otherwise it is the follow bar.
+ */
 function FollowBar({
   following,
   newCount,
   owns,
+  cursor,
+  onMessageAction,
   onFollow,
   onPause,
 }: {
   following: boolean;
   newCount: number;
   owns: boolean;
+  cursor: { index: number; total: number; hasImages: boolean } | null;
+  onMessageAction: (action: MessageAction) => void;
   onFollow: () => void;
   onPause: () => void;
 }): React.JSX.Element {
@@ -520,54 +548,91 @@ function FollowBar({
         opacity: following && !owns ? 0.78 : 1,
       }}
     >
-      {/* State is read-only text (no fill, no hover); the action is the one
+      {cursor ? (
+        <>
+          <Box
+            component="span"
+            role="status"
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: uiSize(5),
+              pl: uiSize(8),
+              pr: uiSize(2),
+              fontSize: UI_TYPE.sm,
+              color: tokens.text.muted,
+              whiteSpace: "nowrap",
+              userSelect: "none",
+            }}
+          >
+            {`Message ${String(cursor.index)} / ${String(cursor.total)}`}
+          </Box>
+          <ChromeGroup label="Message actions">
+            {messageActionsFor(cursor.hasImages).map((a) => (
+              <ChromeAction
+                key={a.action}
+                label={a.label}
+                icon={a.icon}
+                shortcut={a.key}
+                inScope={owns}
+                onClick={() => onMessageAction(a.action)}
+              />
+            ))}
+          </ChromeGroup>
+        </>
+      ) : null}
+      {cursor ? null : (
+        <>
+          {/* State is read-only text (no fill, no hover); the action is the one
           standard chrome chip beside it, so nothing looks clickable that isn't. */}
-      <Box
-        component="span"
-        role="status"
-        sx={{
-          display: "inline-flex",
-          alignItems: "center",
-          gap: uiSize(5),
-          pl: uiSize(8),
-          pr: uiSize(2),
-          fontSize: UI_TYPE.sm,
-          color: tokens.text.muted,
-          whiteSpace: "nowrap",
-          userSelect: "none",
-        }}
-      >
-        {following ? (
-          <>
-            <StatusGlyph status="running" label="Following" size={11} />
-            Following
-          </>
-        ) : (
-          <>
-            <PauseOutlined sx={{ fontSize: uiSize(12) }} />
-            {newCount ? `Paused · ${String(newCount)} new` : "Paused"}
-          </>
-        )}
-      </Box>
-      {following ? (
-        <ChromeAction
-          label="Pause following"
-          text="Pause"
-          icon={<PauseOutlined fontSize="inherit" />}
-          shortcut="F"
-          inScope={owns}
-          onClick={onPause}
-        />
-      ) : (
-        <ChromeAction
-          label="Jump to the latest output and follow"
-          text="Latest"
-          icon={<ArrowDownwardOutlined fontSize="inherit" />}
-          shortcut="G"
-          active
-          inScope={owns}
-          onClick={onFollow}
-        />
+          <Box
+            component="span"
+            role="status"
+            sx={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: uiSize(5),
+              pl: uiSize(8),
+              pr: uiSize(2),
+              fontSize: UI_TYPE.sm,
+              color: tokens.text.muted,
+              whiteSpace: "nowrap",
+              userSelect: "none",
+            }}
+          >
+            {following ? (
+              <>
+                <StatusGlyph status="running" label="Following" size={11} />
+                Following
+              </>
+            ) : (
+              <>
+                <PauseOutlined sx={{ fontSize: uiSize(12) }} />
+                {newCount ? `Paused · ${String(newCount)} new` : "Paused"}
+              </>
+            )}
+          </Box>
+          {following ? (
+            <ChromeAction
+              label="Pause following"
+              text="Pause"
+              icon={<PauseOutlined fontSize="inherit" />}
+              shortcut="F"
+              inScope={owns}
+              onClick={onPause}
+            />
+          ) : (
+            <ChromeAction
+              label="Jump to the latest output and follow"
+              text="Latest"
+              icon={<ArrowDownwardOutlined fontSize="inherit" />}
+              shortcut="G"
+              active
+              inScope={owns}
+              onClick={onFollow}
+            />
+          )}
+        </>
       )}
     </Box>
   );
@@ -610,6 +675,53 @@ export function OlderTurnsRow({ hidden }: { hidden: number }): React.JSX.Element
   );
 }
 
+type MessageActionSpec = {
+  action: MessageAction;
+  label: string;
+  key: string;
+  icon: React.ReactNode;
+};
+
+/** The message cursor's actions (shown in the reader bar, not on the bubble). */
+function messageActionsFor(hasImages: boolean): MessageActionSpec[] {
+  return ([] = [
+    {
+      action: "copy" as const,
+      label: "Copy rich text",
+      key: "y",
+      icon: <ContentCopyOutlined fontSize="inherit" />,
+    },
+    {
+      action: "markdown" as const,
+      label: "Copy as Markdown",
+      key: "Y",
+      icon: <DataObjectOutlined fontSize="inherit" />,
+    },
+    {
+      action: "fork" as const,
+      label: "Fork from here",
+      key: "B",
+      icon: <CallSplitOutlined fontSize="inherit" />,
+    },
+    {
+      action: "doc" as const,
+      label: "Open as Doc",
+      key: "L",
+      icon: <DescriptionOutlined fontSize="inherit" />,
+    },
+    ...(hasImages
+      ? [
+          {
+            action: "image" as const,
+            label: "Open images",
+            key: "o",
+            icon: <ImageOutlined fontSize="inherit" />,
+          },
+        ]
+      : []),
+  ]);
+}
+
 /** One transcript message under the reader: cursor ring and its actions. */
 export function ReaderMessage({
   messageKey,
@@ -627,57 +739,17 @@ export function ReaderMessage({
   const isCursor = reader?.cursorKey === messageKey;
   const live = Boolean(reader?.owns && isCursor);
   if (!reader) return <>{children}</>;
-  const actions: { action: MessageAction; label: string; key: string; icon: React.ReactNode }[] = [
-    {
-      action: "copy",
-      label: "Copy rich text",
-      key: "y",
-      icon: <ContentCopyOutlined fontSize="inherit" />,
-    },
-    {
-      action: "markdown",
-      label: "Copy as Markdown",
-      key: "Y",
-      icon: <DataObjectOutlined fontSize="inherit" />,
-    },
-    {
-      action: "fork",
-      label: "Fork from here",
-      key: "B",
-      icon: <CallSplitOutlined fontSize="inherit" />,
-    },
-    {
-      action: "doc",
-      label: "Open as Doc",
-      key: "L",
-      icon: <DescriptionOutlined fontSize="inherit" />,
-    },
-    ...(hasImages
-      ? [
-          {
-            action: "image" as const,
-            label: "Open images",
-            key: "o",
-            icon: <ImageOutlined fontSize="inherit" />,
-          },
-        ]
-      : []),
-  ];
   return (
     <Box
       data-reader-message={messageKey}
       data-reader-role={role}
+      data-reader-has-images={hasImages ? "true" : undefined}
       onMouseDown={() => reader.setCursorKey(messageKey)}
       sx={{
         position: "relative",
         display: "flex",
         flexDirection: "column",
         minWidth: 0,
-        "&:hover [data-reader-actions]": {
-          opacity: 1,
-          visibility: "visible",
-          pointerEvents: "auto",
-        },
         // The cursor ring hugs the bubble itself (fill-free, full outline: L9).
         "& > [data-reader-body] > *": {
           outline: isCursor
@@ -687,43 +759,6 @@ export function ReaderMessage({
         },
       }}
     >
-      {/* Sticky zero-height rail: the actions straddle the message's top edge
-          and stay pinned in view while a long message scrolls under them. */}
-      <Box sx={{ position: "sticky", top: uiSize(16), height: 0, zIndex: 2 }}>
-        <Box
-          data-reader-actions=""
-          role="toolbar"
-          aria-label="Message actions"
-          sx={{
-            position: "absolute",
-            top: uiSize(-13),
-            right: uiSize(6),
-            zIndex: 2,
-            display: "flex",
-            gap: uiSize(3),
-            p: "2px",
-            borderRadius: `${String(UI_RADIUS.control)}px`,
-            bgcolor: tokens.surface.elevated,
-            border: `1px solid ${tokens.border.subtle}`,
-            boxShadow: tokens.shadow.control,
-            opacity: isCursor ? 1 : 0,
-            visibility: isCursor ? "visible" : "hidden",
-            pointerEvents: isCursor ? "auto" : "none",
-            transition: "opacity 120ms ease-out, visibility 120ms",
-          }}
-        >
-          {actions.map((a) => (
-            <ChromeAction
-              key={a.action}
-              label={a.label}
-              icon={a.icon}
-              shortcut={a.key}
-              inScope={live}
-              onClick={() => reader.runMessageAction(a.action, messageKey)}
-            />
-          ))}
-        </Box>
-      </Box>
       <Box data-reader-body="" sx={{ display: "flex", flexDirection: "column", minWidth: 0 }}>
         {children}
       </Box>

@@ -48,6 +48,32 @@ type Props = {
 /** Data-only adapter of ACP render items into the existing Cockpit transcript
  * primitives. It uses the same message/tool/permission/inspector presentation
  * as the handcrafted feed; it does not introduce a new transcript design. */
+/**
+ * A call, fork or other linked surface drawn exactly like a tool row (the
+ * production ToolCard): leading glyph, title, status glyph and the trailing
+ * chevron that opens its detail — not a free-floating full-width button.
+ */
+export function linkRowItem({
+  key,
+  title,
+  status,
+}: {
+  key: string;
+  title: string;
+  status: "completed" | "failed" | "in_progress";
+}): Extract<RenderItem, { kind: "tool" }> {
+  return {
+    kind: "tool",
+    key,
+    id: key,
+    toolName: "Call",
+    toolKind: "other",
+    title,
+    status,
+    rawInput: { link: key },
+  } as Extract<RenderItem, { kind: "tool" }>;
+}
+
 export function DesktopTranscriptRows({
   data,
   activeCase,
@@ -91,10 +117,18 @@ export function DesktopTranscriptRows({
   const allRows = selected.length ? selected : items;
   // History paging: the reader shows the latest turns; older ones page in at the top.
   const turnStarts = allRows
-    .map((item, index) => (item.kind === "message" && item.role === "user" && (!item.origin || item.origin.actor === "human") ? index : -1))
+    .map((item, index) =>
+      item.kind === "message" &&
+      item.role === "user" &&
+      (!item.origin || item.origin.actor === "human")
+        ? index
+        : -1,
+    )
     .filter((index) => index >= 0);
   const paged =
-    reader !== null && (activeCase === "full" || activeCase === "short") && reader.shownTurns < turnStarts.length;
+    reader !== null &&
+    (activeCase === "full" || activeCase === "short") &&
+    reader.shownTurns < turnStarts.length;
   const hiddenTurns = paged ? turnStarts.length - reader.shownTurns : 0;
   const rows = paged ? allRows.slice(turnStarts[hiddenTurns]) : allRows;
   const inspectTool = (key: string) =>
@@ -187,17 +221,27 @@ export function DesktopTranscriptRows({
         );
       case "call": {
         const call = calls?.find((candidate) => candidate.call_id === item.callId);
-        return call && onOpenSideCall ? (
-          <Action
+        if (!call || !onOpenSideCall) return null;
+        const who = call.preset === "astra-max" ? "Astra" : "Opus";
+        const state =
+          call.state === "completed"
+            ? "completed"
+            : call.state === "failed"
+              ? "failed"
+              : "in_progress";
+        return (
+          <ToolCard
             key={item.key}
-            variant="subtle"
-            icon={<TerminalOutlined sx={{ fontSize: uiSize(13.5) }} />}
-            onClick={() => onOpenSideCall(call.call_id)}
-          >
-            Inspect Call · {call.preset === "astra-max" ? "Astra" : "Opus"} (
-            {call.state === "completed" ? "Done" : call.state})
-          </Action>
-        ) : null;
+            item={linkRowItem({
+              key: item.key,
+              title: `Review call · ${who}${state === "failed" ? " — failed" : ""}`,
+              status: state,
+            })}
+            desktop
+            selected={false}
+            onOpen={() => onOpenSideCall(call.call_id)}
+          />
+        );
       }
       case "forked":
         return (
@@ -233,24 +277,24 @@ export function DesktopTranscriptRows({
           }));
           return (
             <Box key={item.key} data-reader-widget="inspect">
-            <RedesignedWidgetCard
-              title={document.title}
-              summary={document.summary ?? ""}
-              handle={widget.handle}
-              age="just now"
-              open={false}
-              checks={checks}
-              onToggleOpen={() =>
-                onInspect({
-                  kind: "widget",
-                  title: document.title,
-                  summary: document.summary ?? "",
-                  handle: widget.handle,
-                  age: "just now",
-                  checks,
-                })
-              }
-            />
+              <RedesignedWidgetCard
+                title={document.title}
+                summary={document.summary ?? ""}
+                handle={widget.handle}
+                age="just now"
+                open={false}
+                checks={checks}
+                onToggleOpen={() =>
+                  onInspect({
+                    kind: "widget",
+                    title: document.title,
+                    summary: document.summary ?? "",
+                    handle: widget.handle,
+                    age: "just now",
+                    checks,
+                  })
+                }
+              />
             </Box>
           );
         }
@@ -321,28 +365,14 @@ export function DesktopTranscriptRows({
         </Text>
       ) : null}
       {content}
-      {onOpenReplyDoc &&
-      rows.some((item) => item.kind === "message" && item.role === "assistant") ? (
-        <Box sx={{ display: "flex", justifyContent: "flex-end" }}>
-          <Action
-            variant="ghost"
-            icon={<DescriptionOutlined sx={{ fontSize: uiSize(12.5) }} />}
-            onClick={onOpenReplyDoc}
-          >
-            Open reply as Document
-          </Action>
-        </Box>
-      ) : null}
+      {/* "Open reply as Document" is the message bar's L action (reader). */}
       {onOpenSideFork && calls?.length ? (
-        <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), flexWrap: "wrap" }}>
-          <Action
-            variant="subtle"
-            icon={<CallSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
-            onClick={onOpenSideFork}
-          >
-            Open Fork #1 (Writable)
-          </Action>
-        </Box>
+        <ToolCard
+          item={linkRowItem({ key: "fork-1", title: "Fork #1 · writable", status: "completed" })}
+          desktop
+          selected={false}
+          onOpen={() => onOpenSideFork()}
+        />
       ) : null}
       {busy && !session.attention?.approvals ? (
         <ProviderThinkingIndicator

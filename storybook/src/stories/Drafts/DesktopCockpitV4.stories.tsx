@@ -26,7 +26,9 @@ import {
   TerminalOutlined,
   TuneOutlined,
   ViewSidebarOutlined,
+  FrontHandOutlined,
 } from "@mui/icons-material";
+import { APPROVAL_ANSWER_EVENT, type ApprovalWaiting } from "./DesktopApprovalDockDraft";
 import preview from "../../../.storybook/preview";
 import { CowboyThemeProvider, type ConversationEmptyKind } from "@cowboy/web/components";
 import {
@@ -491,7 +493,7 @@ function DesktopCockpitInner({
   };
 
   const promptEditorRef = useRef<HTMLTextAreaElement | null>(null);
-  const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | "v" | null>(null);
+  const pendingChordRef = useRef<"g" | "s" | "w" | "t" | "u" | "v" | "a" | null>(null);
 
   const [workspaceLayout, setWorkspaces] = useState<WorkspaceGroup[]>(() =>
     projectWorkspaces(snapshot),
@@ -600,6 +602,12 @@ function DesktopCockpitInner({
   const approvalSeq = approval?.seq ?? 0;
   const [activeModal, setActiveModal] = useState<DesktopModalKind>(initialModal);
   const [leaderOpen, setLeaderOpen] = useState(false);
+  // `␣A` answer group (L64): the stage reports what waits; which-key shows the layer.
+  const [approvalWaiting, setApprovalWaiting] = useState<ApprovalWaiting | null>(null);
+  const [approvalGroupOpen, setApprovalGroupOpen] = useState(false);
+  useEffect(() => {
+    if (!leaderOpen) setApprovalGroupOpen(false);
+  }, [leaderOpen]);
   // Surfaces with their own keymap (Review, Conversation reader) read this to
   // leave the leader's keys alone (FOCUS.md "Leader").
   useEffect(() => {
@@ -1452,7 +1460,9 @@ function DesktopCockpitInner({
       }
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key === ".") {
         event.preventDefault();
-        handleStopTurn();
+        // L65: stopping a turn always confirms; the Prompt owns the confirm.
+        if (hasPrompt) requestPrompt("stop");
+        else handleStopTurn();
         return;
       }
       if (
@@ -1641,6 +1651,21 @@ function DesktopCockpitInner({
           window.dispatchEvent(new CustomEvent(REVIEW_LEADER_EVENT, { detail: { key: event.key } }));
           return;
         }
+        if (pendingChordRef.current === "a") {
+          // ␣AY ␣AA ␣AN ␣AC ␣AX answer the oldest waiting approval by semantic letter
+          // (L64, never digits); the letter comes from the physical key.
+          if (event.key === "Backspace") {
+            pendingChordRef.current = null;
+            setApprovalGroupOpen(false);
+            return;
+          }
+          pendingChordRef.current = null;
+          setLeaderOpen(false);
+          const letter = /^Key([A-Z])$/.exec(event.code)?.[1] ?? (/^[a-z]$/.test(k) ? k.toUpperCase() : null);
+          if (letter)
+            window.dispatchEvent(new CustomEvent(APPROVAL_ANSWER_EVENT, { detail: { letter } }));
+          return;
+        }
         if (pendingChordRef.current === "u") {
           pendingChordRef.current = null;
           setLeaderOpen(false);
@@ -1661,6 +1686,12 @@ function DesktopCockpitInner({
           pendingChordRef.current = "u";
           return;
         }
+        if (k === "a" && approvalWaiting) {
+          // A group opens only while one of its commands can run (FOCUS.md "Leader").
+          pendingChordRef.current = "a";
+          setApprovalGroupOpen(true);
+          return;
+        }
         if (k === "s") {
           pendingChordRef.current = "s";
           return;
@@ -1675,7 +1706,6 @@ function DesktopCockpitInner({
           requestPrompt(
             event.key === "/" ? "slash" : k === "f" ? "reference" : k === "j" ? "run-next" : k === "m" ? "format" : "more",
           );
-        else if (hasPrompt && k === "a" && focusedPaneId === "prompt") requestPrompt("attach");
         else if (k === "r") runLeaderAction("runconfig");
         else if (k === "p") runLeaderAction("prompt");
         else if (k === "n") {
@@ -1711,8 +1741,7 @@ function DesktopCockpitInner({
           openSurfaceSmart("conv");
           // After the surface switch commits, so a newly mounted reader takes focus.
           requestAnimationFrame(() => window.dispatchEvent(new CustomEvent(CONVERSATION_FOCUS_EVENT)));
-        } else if (k === "a") runLeaderAction("approval");
-        else if (k === ",") runLeaderAction("workspace");
+        } else if (k === ",") runLeaderAction("workspace");
         else if (k === "z") runLeaderAction("zen");
         else setLeaderOpen(false);
         return;
@@ -2080,7 +2109,6 @@ function DesktopCockpitInner({
     pendingChordRef,
     blocked: activeModal !== "none" || btwOpen || inspectorPayload !== null || activeSplitter !== null,
     createMenuOpen,
-    approvalPending: showApproval,
     notifyWithUndo,
     onRestoreTrashItem: handleRestoreTrashItem,
   });
@@ -2489,6 +2517,7 @@ function DesktopCockpitInner({
                   }}
                   onNotify={(msg) => notifyWithUndo(msg)}
                   onNotifyWithUndo={notifyWithUndo}
+                  onApprovalWaitingChange={setApprovalWaiting}
                 />
               </OpenDraftContext.Provider>
             ) : null}
@@ -2566,6 +2595,20 @@ function DesktopCockpitInner({
                     onInspect={() => setActiveModal("usage")}
                   />
                 ) : null}
+                {approvalWaiting ? (
+                  <ChromeAction
+                    label={`Answer: ${approvalWaiting.title}${approvalWaiting.count > 1 ? ` (${String(approvalWaiting.count)} waiting)` : ""}`}
+                    icon={<FrontHandOutlined sx={{ fontSize: uiSize(12.5) }} />}
+                    text="Answer"
+                    shortcut="␣A"
+                    active={approvalGroupOpen}
+                    onClick={() => {
+                      pendingChordRef.current = "a";
+                      setLeaderOpen(true);
+                      setApprovalGroupOpen(true);
+                    }}
+                  />
+                ) : null}
                 <StatusSegment
                   label="LIVE"
                   tone="success"
@@ -2600,7 +2643,21 @@ function DesktopCockpitInner({
         {sidebarFlows.overlays}
 
         {leaderOpen && activeModal === "none" ? (
-          <DesktopLeaderHud onSelect={runLeaderAction} onClose={() => setLeaderOpen(false)} />
+          <DesktopLeaderHud
+            onSelect={runLeaderAction}
+            onClose={() => setLeaderOpen(false)}
+            approval={approvalWaiting}
+            approvalGroupOpen={approvalGroupOpen}
+            onOpenApprovalGroup={() => {
+              pendingChordRef.current = "a";
+              setApprovalGroupOpen(true);
+            }}
+            onAnswer={(letter) => {
+              pendingChordRef.current = null;
+              setLeaderOpen(false);
+              window.dispatchEvent(new CustomEvent(APPROVAL_ANSWER_EVENT, { detail: { letter } }));
+            }}
+          />
         ) : null}
 
         {activeModal !== "none" ? (

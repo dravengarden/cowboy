@@ -13,6 +13,7 @@ import {
   useUiTokens,
   uiSize,
 } from "@cowboy/web/ui";
+import type { ApprovalWaiting } from "./DesktopApprovalDockDraft";
 
 export type DesktopModalKind =
   | "none"
@@ -92,42 +93,89 @@ export function DesktopConfirmModal({
   );
 }
 
+interface LeaderEntry {
+  readonly keys: string;
+  readonly label: string;
+  /** Hub action run on click; groups and direct slots without one are listed only. */
+  readonly action?: string | undefined;
+}
+
+/** Root entries (FOCUS.md "Leader"); groups list their key once. */
+const ROOT_ENTRIES: readonly LeaderEntry[] = [
+  { keys: "1–9", label: "Open the nth top tab (␣0 tenth)" },
+  { keys: "B", label: "Tabs group (close, pin, keep, reopen, move)" },
+  { keys: "BB", label: "More top tabs (+N)" },
+  { keys: "G", label: "Agents: forks, calls, reviews" },
+  { keys: "WO", label: "More work-pane tabs (+N)" },
+  { keys: "V", label: "Code Review (group while shown)" },
+  { keys: "?", label: "Side question (BTW)", action: "btw" },
+  { keys: "L", label: "Plan panel", action: "companion-plan" },
+  { keys: "Q", label: "Queue list", action: "companion-queue" },
+  { keys: "D", label: "Drafts list", action: "companion-drafts" },
+  { keys: "WL", label: "Layout menu", action: "layout-menu" },
+  { keys: "W=", label: "Cycle grid", action: "layout-cycle" },
+  { keys: "WV", label: "Split left / right", action: "split-v" },
+  { keys: "WS", label: "Split top / bottom", action: "split-h" },
+  { keys: "WN", label: "New work-pane tab", action: "new-tab" },
+  { keys: "WZ", label: "Zoom Focused Pane", action: "zoom" },
+  { keys: "WR", label: "Resize panes", action: "resize" },
+  { keys: "WT", label: "Prompt target", action: "target-menu" },
+  { keys: "TR", label: "Run Configuration", action: "runconfig" },
+  { keys: "TF", label: "Fork session", action: "fork" },
+  { keys: "TU", label: "Usage & Quotas", action: "usage" },
+  { keys: "TL", label: "Reload Runtime", action: "reload" },
+  { keys: "TN", label: "Provider Updates", action: "updates" },
+  { keys: "TT", label: "Top bar", action: "topbar" },
+  { keys: "F", label: "Files (reference · attach)" },
+  { keys: "H", label: "Schedule Send", action: "schedule" },
+  { keys: "N", label: "New…", action: "create" },
+  { keys: "S1", label: "Workspace view", action: "view-workspaces" },
+  { keys: "S2", label: "Automations view", action: "view-automations" },
+  { keys: "S3", label: "Trash view", action: "view-trash" },
+  { keys: "UZ", label: "Stage Zen", action: "zen" },
+  { keys: ",", label: "Settings & Control", action: "workspace" },
+];
+
 export function DesktopLeaderHud({
   onSelect,
   onClose,
+  approval,
+  approvalGroupOpen = false,
+  onOpenApprovalGroup,
+  onAnswer,
 }: {
   onSelect: (action: string) => void;
   onClose: () => void;
+  /** The oldest waiting approval: adds the `␣A` answer group (L64) to the root. */
+  approval?: ApprovalWaiting | null | undefined;
+  /** Inside the `␣A` layer: list the Provider's choices by their own labels. */
+  approvalGroupOpen?: boolean | undefined;
+  onOpenApprovalGroup?: (() => void) | undefined;
+  /** The choice's answer letter (`Y`, `A`, `N`, `C`, `X`, …). */
+  onAnswer?: ((letter: string) => void) | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
-  const entries = [
-    { keys: "?", label: "Side question (BTW)", action: "btw" },
-    { keys: "L", label: "Plan panel", action: "companion-plan" },
-    { keys: "Q", label: "Queue list", action: "companion-queue" },
-    { keys: "D", label: "Drafts list", action: "companion-drafts" },
-    { keys: "WL", label: "Layout menu", action: "layout-menu" },
-    { keys: "W=", label: "Cycle grid", action: "layout-cycle" },
-    { keys: "WV", label: "Split left / right", action: "split-v" },
-    { keys: "WS", label: "Split top / bottom", action: "split-h" },
-    { keys: "WN", label: "New work-pane tab", action: "new-tab" },
-    { keys: "WZ", label: "Zoom Focused Pane", action: "zoom" },
-    { keys: "WR", label: "Resize panes", action: "resize" },
-    { keys: "TR", label: "Run Configuration", action: "runconfig" },
-    { keys: "TF", label: "Fork session", action: "fork" },
-    { keys: "TU", label: "Usage & Quotas", action: "usage" },
-    { keys: "TL", label: "Reload Runtime", action: "reload" },
-    { keys: "TN", label: "Provider Updates", action: "updates" },
-    { keys: "H", label: "Schedule Send", action: "schedule" },
-    { keys: "WT", label: "Prompt target", action: "target-menu" },
-    { keys: "N", label: "New…", action: "create" },
-    { keys: "B", label: "Toggle Sidebar", action: "sidebar" },
-    { keys: "S1", label: "Workspace view", action: "view-workspaces" },
-    { keys: "S2", label: "Automations view", action: "view-automations" },
-    { keys: "S3", label: "Trash view", action: "view-trash" },
-    { keys: "TT", label: "Toggle TopBar", action: "topbar" },
-    { keys: "UZ", label: "Stage Zen", action: "zen" },
-    { keys: ",", label: "Settings & Control", action: "workspace" },
-  ];
+  const inApprovalGroup = approvalGroupOpen && Boolean(approval);
+  const entries: readonly (LeaderEntry & { run?: (() => void) | undefined; attention?: boolean })[] =
+    inApprovalGroup && approval
+      ? approval.choices.map((choice) => ({
+          keys: choice.letter,
+          label: choice.label,
+          run: () => onAnswer?.(choice.letter),
+        }))
+      : [
+          ...(approval
+            ? [
+                {
+                  keys: "A",
+                  label: `Answer approval${approval.count > 1 ? ` (${String(approval.count)} waiting)` : ""}`,
+                  run: onOpenApprovalGroup,
+                  attention: true,
+                },
+              ]
+            : []),
+          ...ROOT_ENTRIES.map((e) => ({ ...e, run: e.action ? () => onSelect(e.action ?? "") : undefined })),
+        ];
 
   return (
     <Surface
@@ -147,11 +195,13 @@ export function DesktopLeaderHud({
     >
       <Stack gap="xs">
         <Stack direction="row" justify="space-between" align="center">
-          <Stack direction="row" gap="xs" align="center">
+          <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
             <StatusBadge label="LEADER ARMED" tone="accent" size="xs" />
-            <Keycap keys="␣" size="xs" state="active" />
-            <Text role="caption" tone="secondary">
-              Press a chord key or click an entry
+            <Keycap keys={inApprovalGroup ? "␣A" : "␣"} size="xs" state="active" />
+            <Text role="caption" tone="secondary" truncate>
+              {inApprovalGroup && approval
+                ? `Answer: ${approval.title} · Backspace back`
+                : "Press a chord key or click an entry"}
             </Text>
           </Stack>
           <Action variant="ghost" shortcut="Esc" onClick={onClose}>
@@ -159,39 +209,55 @@ export function DesktopLeaderHud({
           </Action>
         </Stack>
         <Box
+          data-desktop-leader-layer={inApprovalGroup ? "a" : "root"}
           sx={{
             display: "grid",
             gridTemplateColumns: `repeat(auto-fill, minmax(${uiSize(168)}, 1fr))`,
             gap: uiSize(4),
           }}
         >
-          {entries.map((entry) => (
-            <ButtonBase
-              key={entry.action}
-              onClick={() => onSelect(entry.action)}
-              sx={{
-                // Fixed keycap column: every label starts on the same x.
-                display: "grid",
-                gridTemplateColumns: `${uiSize(26)} minmax(0, 1fr)`,
-                alignItems: "center",
-                justifyItems: "start",
-                gap: uiSize(8),
-                px: uiSize(8),
-                py: uiSize(5),
-                textAlign: "left",
-                borderRadius: `${String(UI_RADIUS.inset)}px`,
-                bgcolor: tokens.surface.subtle,
-                border: `1px solid ${tokens.border.subtle}`,
-                justifyContent: "flex-start",
-                "&:hover": { bgcolor: tokens.accent.softBg, borderColor: tokens.accent.softBorder },
-              }}
-            >
-              <Keycap keys={entry.keys} size="xs" state="active" />
-              <Text role="caption" truncate sx={{ width: "100%" }}>
-                {entry.label}
-              </Text>
-            </ButtonBase>
-          ))}
+          {entries.map((entry) => {
+            const rowSx = {
+              // Fixed keycap column: every label starts on the same x.
+              display: "grid",
+              gridTemplateColumns: `${uiSize(30)} minmax(0, 1fr)`,
+              alignItems: "center",
+              justifyItems: "start",
+              gap: uiSize(8),
+              px: uiSize(8),
+              py: uiSize(5),
+              textAlign: "left",
+              borderRadius: `${String(UI_RADIUS.inset)}px`,
+              bgcolor: tokens.surface.subtle,
+              border: `1px solid ${entry.attention ? tokens.tones.warning.border : tokens.border.subtle}`,
+              justifyContent: "flex-start",
+            } as const;
+            const content = (
+              <>
+                <Keycap keys={entry.keys} size="xs" state="active" />
+                <Text role="caption" truncate sx={{ width: "100%" }}>
+                  {entry.label}
+                </Text>
+              </>
+            );
+            return entry.run ? (
+              <ButtonBase
+                key={entry.keys}
+                data-desktop-leader-entry={entry.keys}
+                onClick={entry.run}
+                sx={{
+                  ...rowSx,
+                  "&:hover": { bgcolor: tokens.accent.softBg, borderColor: tokens.accent.softBorder },
+                }}
+              >
+                {content}
+              </ButtonBase>
+            ) : (
+              <Box key={entry.keys} data-desktop-leader-entry={entry.keys} sx={rowSx}>
+                {content}
+              </Box>
+            );
+          })}
         </Box>
       </Stack>
     </Surface>
