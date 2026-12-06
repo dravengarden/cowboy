@@ -4,6 +4,7 @@ import { derive, type RenderItem } from "@cowboy/web/derive";
 import type { ConfigOption, SessionMeta, WireQueued } from "@cowboy/web/protocol";
 import { latestPlan, pendingPermissions } from "@cowboy/web/deriveTailSelectors";
 import { usageLimits } from "@cowboy/web/usageLimits";
+import { formatCompactCurrency } from "@cowboy/web/usageWidget";
 import type { QuotaAccountReading } from "@cowboy/web/ui";
 import {
   DEMO_PROVIDERS,
@@ -433,23 +434,37 @@ function resetIn(seconds: number | undefined): string | undefined {
 }
 
 export function projectQuotas(snapshot: LiveScenarioState): QuotaAccountReading[] {
-  return snapshot.usage.providers.flatMap((usage) => {
+  return snapshot.usage.providers.flatMap((usage): QuotaAccountReading[] => {
     const provider = DEMO_PROVIDER_IDS.find(
       (id) => DEMO_PROVIDERS[id].usageProvider === usage.provider,
     );
     if (!provider) return [];
     const info = DEMO_PROVIDERS[provider];
     const limits = usageLimits(usage);
-    // A metered API account has no quota % to display. Its credit balance
-    // belongs in the account inspector, not a fabricated capacity ring.
-    if (!limits.length) return [];
+    // A metered API account has no quota windows; show its credit balance.
+    if (!limits.length) {
+      // Production resolves the balance shape from plugin overlays, which
+      // Storybook does not load; read the account's reported balance directly.
+      const reported = (usage.account as { balanceInfos?: { currency: string; total_balance: string | number }[] } | undefined)?.balanceInfos?.[0];
+      const amount = reported ? Number(reported.total_balance) : Number.NaN;
+      const balance = reported && Number.isFinite(amount) ? { currency: reported.currency, balance: amount } : undefined;
+      return balance
+        ? [
+            {
+              id: info.account,
+              accountName: info.brand,
+              balance: formatCompactCurrency(balance.balance, balance.currency),
+            },
+          ]
+        : [];
+    }
     const groups = new Map<
       string,
       { windowLabel: string; remaining: number; resetIn?: string }[]
     >();
     for (const limit of limits) {
       const parts = limit.label.split(" · ");
-      const label = parts.length > 1 ? parts[0]! : info.manifest.display.name;
+      const label = parts.length > 1 ? parts[0]! : info.brand;
       const windowLabel = parts.at(-1) === "Weekly" ? "W" : parts.at(-1)!;
       const reset = resetIn(limit.resetsAt);
       const windows = groups.get(label) ?? [];
@@ -463,7 +478,7 @@ export function projectQuotas(snapshot: LiveScenarioState): QuotaAccountReading[
     return [
       {
         id: info.account,
-        accountName: info.accountLabel.split(" · ")[0]!,
+        accountName: info.brand,
         groups: [...groups].map(([label, windows]) => ({ label, windows })),
       },
     ];

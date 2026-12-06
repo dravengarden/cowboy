@@ -9,6 +9,12 @@ export interface ChromeBarProps {
   leading?: ReactNode | undefined;
   center?: ReactNode | undefined;
   trailing?: ReactNode | undefined;
+  /**
+   * Which side gives way when the bar is tight. `leading` (default) suits tab
+   * strips; a status bar keeps its mode segments whole and lets trailing
+   * telemetry shed detail instead (`trailing`).
+   */
+  yieldSide?: "leading" | "trailing" | undefined;
   sx?: SxProps<Theme> | undefined;
 }
 
@@ -22,6 +28,7 @@ export function ChromeBar({
   leading,
   center,
   trailing,
+  yieldSide = "leading",
   sx,
 }: ChromeBarProps): React.JSX.Element {
   const tokens = useUiTokens();
@@ -57,7 +64,7 @@ export function ChromeBar({
           alignItems: "center",
           gap: uiSize(6),
           minWidth: 0,
-          flex: 1,
+          flex: yieldSide === "leading" ? 1 : "1 0 auto",
           overflow: "hidden",
         }}
       >
@@ -79,7 +86,15 @@ export function ChromeBar({
         </Box>
       ) : null}
       <Box
-        sx={{ display: "flex", alignItems: "center", gap: uiSize(8), minWidth: 0, flexShrink: 0 }}
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          gap: uiSize(8),
+          minWidth: 0,
+          flexShrink: yieldSide === "trailing" ? 1 : 0,
+          overflow: yieldSide === "trailing" ? "hidden" : undefined,
+        }}
       >
         {trailing}
       </Box>

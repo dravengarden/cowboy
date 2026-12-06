@@ -11,12 +11,10 @@ import {
   FONT_SCALE_DEFAULT,
   FONT_SCALE_PRESETS,
   LINE_HEIGHT_DEFAULT,
-  LINE_HEIGHT_PRESETS,
   PADDING_DEFAULT,
   PADDING_PRESETS,
   setFontScale,
   setFontVariant,
-  setLineHeight,
   setPadding,
   useGlobalFontScale,
   useReadingFontFaces,
@@ -85,7 +83,6 @@ function CowboyReadingSettingsBridge({
     setFontScale(fontScale);
     setFontVariant(fontVariant);
     setPadding(padding);
-    setLineHeight(lineHeight);
 
     const preset = getFontPreset(fontVariant);
     root.dataset.appOwnsFontScale = "true";
@@ -221,18 +218,6 @@ const preview = definePreview({
         })),
       },
     },
-    cowboyLineHeight: {
-      name: "Leading",
-      description: "Cowboy reading line-height (--cowboy-reading-line-height; default 1.6)",
-      toolbar: {
-        icon: "listunordered",
-        dynamicTitle: true,
-        items: LINE_HEIGHT_PRESETS.map((lh) => ({
-          value: String(lh),
-          title: lh === LINE_HEIGHT_DEFAULT ? `LH ${lh} (Default)` : `LH ${lh}`,
-        })),
-      },
-    },
     cowboyAppearance: {
       name: "Theme",
       description: "Cowboy curated accent colorway (12 community-benchmarked Curlseal presets; neutral surfaces & status colors stay invariant)",
@@ -250,7 +235,6 @@ const preview = definePreview({
     cowboyFontScale: String(FONT_SCALE_DEFAULT),
     cowboyFontVariant: DEFAULT_FONT_ID,
     cowboyPadding: String(PADDING_DEFAULT),
-    cowboyLineHeight: String(LINE_HEIGHT_DEFAULT),
     cowboyAppearance: DEFAULT_ACCENT_THEME_ID,
   },
   parameters: {
@@ -305,11 +289,7 @@ const preview = definePreview({
         Number.isFinite(parsedPadding) && parsedPadding >= 0 && parsedPadding <= 96
           ? parsedPadding
           : PADDING_DEFAULT;
-      const parsedLineHeight = Number(context.globals.cowboyLineHeight);
-      const lineHeight =
-        Number.isFinite(parsedLineHeight) && parsedLineHeight >= 1 && parsedLineHeight <= 2.5
-          ? parsedLineHeight
-          : LINE_HEIGHT_DEFAULT;
+      const lineHeight = LINE_HEIGHT_DEFAULT;
 
       const viewportValue = (context.globals.viewport as { value?: string } | undefined)?.value;
       const surfaceProfile: SurfaceProfile =

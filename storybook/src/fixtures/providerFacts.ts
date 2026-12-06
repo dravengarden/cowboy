@@ -10,6 +10,8 @@ export const DEMO_PROVIDERS = {
     manifest: PROVIDER_MANIFESTS.antigravity,
     account: "acc-agy-primary",
     accountLabel: "Husky · Google AI Ultra",
+    /** Model-vendor brand shown where accounts are compared (quota strip). */
+    brand: "Gemini",
     usageProvider: "antigravity",
     preset: "gemini-neon-high",
     contextSize: 1_048_576,
@@ -18,6 +20,8 @@ export const DEMO_PROVIDERS = {
     manifest: PROVIDER_MANIFESTS.claudeCode,
     account: "acc-claude-max",
     accountLabel: "Lark · Max 20x",
+    /** Model-vendor brand shown where accounts are compared (quota strip). */
+    brand: "Claude",
     usageProvider: "anthropic",
     preset: "opus-high",
     contextSize: 1_000_000,
@@ -26,6 +30,8 @@ export const DEMO_PROVIDERS = {
     manifest: PROVIDER_MANIFESTS.codex,
     account: "acc-codex-pro",
     accountLabel: "Pika · Pro",
+    /** Model-vendor brand shown where accounts are compared (quota strip). */
+    brand: "OpenAI",
     usageProvider: "openai",
     preset: "sol-6-2-max",
     contextSize: 272_000,
@@ -34,6 +40,8 @@ export const DEMO_PROVIDERS = {
     manifest: PROVIDER_MANIFESTS.deepseek,
     account: "acc-deepseek-lab",
     accountLabel: "Kite · API",
+    /** Model-vendor brand shown where accounts are compared (quota strip). */
+    brand: "DeepSeek",
     usageProvider: "deepseek",
     preset: "deepseek-flash-max",
     contextSize: 131_072,
@@ -42,6 +50,8 @@ export const DEMO_PROVIDERS = {
     manifest: PROVIDER_MANIFESTS.grok,
     account: "acc-grok-premium",
     accountLabel: "Finch · SuperGrok",
+    /** Model-vendor brand shown where accounts are compared (quota strip). */
+    brand: "Grok",
     usageProvider: "xai",
     preset: "grok-high",
     contextSize: 256_000,

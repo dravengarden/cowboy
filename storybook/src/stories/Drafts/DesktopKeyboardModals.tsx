@@ -14,12 +14,12 @@ import {
 import { appearancePalette } from "@cowboy/web/appearanceThemes";
 import {
   FONT_SCALE_PRESETS,
-  LINE_HEIGHT_PRESETS,
   nearestPreset,
   setFontScale,
-  setLineHeight,
+  setFontVariant,
   useReadingSettings,
 } from "@cowboy/web/readingSettings";
+import { FONT_PRESETS, getFontPreset } from "@cowboy/web/fonts";
 import { ProviderMark } from "@cowboy/web/components";
 import {
   Action,
@@ -252,13 +252,10 @@ export function DesktopWorkspaceModal({
   const [internalThemeId, setInternalThemeId] = useState<string>(DEFAULT_ACCENT_THEME_ID);
   const [selectedCallIdx, setSelectedCallIdx] = useState(0);
 
-  const [readingFont, setReadingFont] = useState<"inter" | "serif" | "atkinson" | "plex">("serif");
-  // Font size and line height are the app's real persisted reading settings
+  // Font size is the app's real persisted reading setting
   // (the same store production Settings write), so the whole cockpit rescales.
   const reading = useReadingSettings();
   const fontScaleValue = String(nearestPreset(reading.fontScale, FONT_SCALE_PRESETS));
-  const lineHeightValue = String(nearestPreset(reading.lineHeight, LINE_HEIGHT_PRESETS));
-  const [autoCompact, setAutoCompact] = useState<"75%" | "85%" | "Off">("85%");
   const [clientReloaded, setClientReloaded] = useState(false);
 
   const [vimEnabled, setVimEnabled] = useState(true);
@@ -570,7 +567,7 @@ export function DesktopWorkspaceModal({
               <Text role="section">{CONTROL_SECTIONS[sectionIdx]?.title}</Text>
               <Text role="caption" tone="muted">
                 {activeSection === "appearance"
-                  ? "Colorway, reading typography, context thresholds, and web client build status."
+                  ? "Colorway, reading font, font size, and web client build status."
                   : activeSection === "editor"
                     ? "Vim keybindings, custom .vimrc, default composer behavior, and full shortcut grammar."
                     : activeSection === "notifications"
@@ -620,17 +617,15 @@ export function DesktopWorkspaceModal({
                   subtitle="Used in Assistant replies, Plan docs, and Reply Docs"
                   trailing={
                     <SegmentedChoice
-                      value={readingFont}
-                      onChange={(v) => {
-                        setReadingFont(v);
-                        onNotify(`Reading font → ${v}`);
+                      value={getFontPreset(reading.fontVariant).id}
+                      onChange={(id) => {
+                        setFontVariant(id);
+                        onNotify(`Reading font → ${getFontPreset(id).label}`);
                       }}
-                      options={[
-                        { value: "inter", label: "Inter" },
-                        { value: "serif", label: "Source Serif 4" },
-                        { value: "atkinson", label: "Atkinson" },
-                        { value: "plex", label: "IBM Plex" },
-                      ]}
+                      options={FONT_PRESETS.map((preset) => ({
+                        value: preset.id,
+                        label: preset.label,
+                      }))}
                     />
                   }
                 />
@@ -650,42 +645,6 @@ export function DesktopWorkspaceModal({
                         value: String(scale),
                         label: `${String(Math.round(scale * 100))}%`,
                       }))}
-                    />
-                  }
-                />
-                <Row
-                  kind="kv"
-                  divided
-                  title="Line Height"
-                  subtitle="Leading of reading prose and the Prompt"
-                  trailing={
-                    <SegmentedChoice
-                      value={lineHeightValue}
-                      onChange={(v) => setLineHeight(Number(v))}
-                      options={LINE_HEIGHT_PRESETS.map((value) => ({
-                        value: String(value),
-                        label: value.toFixed(1),
-                      }))}
-                    />
-                  }
-                />
-                <Row
-                  kind="kv"
-                  divided
-                  title="Auto-Compact Context Threshold"
-                  subtitle="Triggers background summary before hitting model limit"
-                  trailing={
-                    <SegmentedChoice
-                      value={autoCompact}
-                      onChange={(v) => {
-                        setAutoCompact(v);
-                        onNotify(`Auto-compact threshold → ${v}`);
-                      }}
-                      options={[
-                        { value: "75%", label: "75%" },
-                        { value: "85%", label: "85%" },
-                        { value: "Off", label: "Off" },
-                      ]}
                     />
                   }
                 />

@@ -38,12 +38,10 @@ import { DelayedNetworkProgress } from "../NetworkActionFeedback";
 import type { MachineSummary } from "../protocol";
 import {
   FONT_SCALE_PRESETS,
-  LINE_HEIGHT_PRESETS,
   nearestPreset,
   PADDING_PRESETS,
   setFontScale,
   setFontVariant,
-  setLineHeight,
   setPadding,
   useReadingSettings,
 } from "../readingSettings";
@@ -435,11 +433,6 @@ export function DesktopSettingsContent({
                 <DesktopSettingsRow shortcut="P" shortcutAvailable={shortcutsAvailable} label="Padding" description="Transcript and composer side gutter">
                     <Box sx={{ display: "grid", gridTemplateColumns: "repeat(4, minmax(0, 1fr))", gap: 0.75 }}>
                         {PADDING_PRESETS.map((value) => <DesktopSettingsChoice key={value} active={nearestPreset(reading.padding, PADDING_PRESETS) === value} onClick={() => setPadding(value)} ariaLabel={`${value} pixel padding`}>{value}px</DesktopSettingsChoice>)}
-                    </Box>
-                </DesktopSettingsRow>
-                <DesktopSettingsRow shortcut="R" shortcutAvailable={shortcutsAvailable} label="Line height" description="Vertical rhythm for long output">
-                    <Box sx={{ display: "grid", gridTemplateColumns: "repeat(3, minmax(0, 1fr))", gap: 0.75 }}>
-                        {LINE_HEIGHT_PRESETS.map((value) => <DesktopSettingsChoice key={value} active={nearestPreset(reading.lineHeight, LINE_HEIGHT_PRESETS) === value} onClick={() => setLineHeight(value)} ariaLabel={`${value.toFixed(1)} line height`}>{value.toFixed(1)}</DesktopSettingsChoice>)}
                     </Box>
                 </DesktopSettingsRow>
             </DesktopPanel>

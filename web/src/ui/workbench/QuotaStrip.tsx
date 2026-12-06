@@ -1,5 +1,5 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   UI_FONT_FAMILY,
   UI_MOTION,
@@ -31,8 +31,10 @@ export interface QuotaAccountReading {
   readonly accountName: string;
   /** Stacked multi-provider rows (e.g. Husky → Gemini + Claude/GPT). */
   readonly groups?: readonly QuotaGroupReading[] | undefined;
-  /** Single summary window (e.g. Lark 90% · Weekly · 5d7h). */
+  /** Single summary window (e.g. Claude 90% · Weekly · 5d7h). */
   readonly summary?: QuotaWindowReading | undefined;
+  /** Metered API account: remaining credit (e.g. `$18.42`) instead of windows. */
+  readonly balance?: string | undefined;
 }
 
 export interface QuotaStripProps {
@@ -339,7 +341,60 @@ function accountBreakdown(acc: QuotaAccountReading): string {
     ({ group, window: w }) =>
       `${group ? `${group} · ` : ""}${windowName(w.windowLabel)}: ${String(w.remaining)}% left${w.resetIn ? ` · resets in ${w.resetIn}` : ""}`,
   );
-  return [acc.accountName, ...rows].join("\n");
+  return [acc.accountName, ...(acc.balance ? [`Balance: ${acc.balance}`] : []), ...rows].join("\n");
+}
+
+/**
+ * How much the compact strip sheds to fit its width, without ever clipping:
+ * 0 everything · 1 drop reset times · 2 tightest window per group ·
+ * 3 tightest window per account. The full breakdown stays in the tooltip.
+ */
+type QuotaFit = 0 | 1 | 2 | 3;
+
+function tightest(windows: readonly QuotaWindowReading[]): QuotaWindowReading[] {
+  const min = windows.reduce<QuotaWindowReading | undefined>(
+    (best, w) => (best === undefined || w.remaining < best.remaining ? w : best),
+    undefined,
+  );
+  return min ? [min] : [];
+}
+
+function fittedGroups(acc: QuotaAccountReading, fit: QuotaFit): QuotaGroupReading[] {
+  const groups = acc.groups ?? (acc.summary ? [{ label: "", windows: [acc.summary] }] : []);
+  if (fit >= 3) {
+    const all = groups.flatMap((g) => g.windows);
+    return all.length ? [{ label: "", windows: tightest(all) }] : [];
+  }
+  if (fit >= 2) return groups.map((g) => ({ label: g.label, windows: tightest(g.windows) }));
+  return [...groups];
+}
+
+/** Steps `fit` up until the strip no longer overflows; restarts when the bar grows. */
+function useQuotaFit(
+  ref: React.RefObject<HTMLButtonElement | null>,
+  accounts: readonly QuotaAccountReading[],
+): QuotaFit {
+  const [fit, setFit] = useState<QuotaFit>(0);
+  useLayoutEffect(() => {
+    setFit(0);
+  }, [accounts]);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && fit < 3 && el.scrollWidth > el.clientWidth + 1) setFit((fit + 1) as QuotaFit);
+  });
+  useEffect(() => {
+    const host = ref.current?.closest<HTMLElement>("[data-ui-chrome-bar]") ?? ref.current?.parentElement;
+    if (!host || typeof ResizeObserver === "undefined") return undefined;
+    let width = host.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const next = host.clientWidth;
+      if (next > width + 1) setFit(0);
+      width = next;
+    });
+    observer.observe(host);
+    return () => observer.disconnect();
+  }, [ref]);
+  return fit;
 }
 
 function CompactQuotaButton({
@@ -359,11 +414,13 @@ function CompactQuotaButton({
   sx?: SxProps<Theme> | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
+  const fit = useQuotaFit(rootRef, accounts);
 
   return (
     <ButtonBase
       ref={rootRef}
       data-ui-quota-strip="compact"
+      data-ui-quota-fit={fit}
       aria-label="Inspect account quotas"
       onClick={onInspect}
       sx={[
@@ -378,7 +435,11 @@ function CompactQuotaButton({
           border: frameless ? "1px solid transparent" : `1px solid ${tokens.border.subtle}`,
           color: tokens.text.secondary,
           whiteSpace: "nowrap",
-          flexShrink: 0,
+          // The strip yields to the status line: it shrinks, measures its own
+          // overflow and sheds detail (useQuotaFit) instead of clipping.
+          flexShrink: 1,
+          minWidth: 0,
+          overflow: "hidden",
           transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}`,
           "&:hover": {
             bgcolor: tokens.surface.hover,
@@ -389,8 +450,8 @@ function CompactQuotaButton({
       ]}
     >
       {accounts.map((acc, accIdx) => {
-        const groups = acc.groups ?? (acc.summary ? [{ label: "", windows: [acc.summary] }] : []);
-        if (groups.length === 0) return null;
+        const groups = fittedGroups(acc, fit);
+        if (groups.length === 0 && !acc.balance) return null;
         const multi = groups.length > 1;
         return (
           <Box
@@ -400,6 +461,7 @@ function CompactQuotaButton({
             data-ui-quota-account={acc.id}
             sx={{
               display: "inline-flex",
+              flexShrink: 0,
               alignItems: "baseline",
               gap: uiSize(6),
               // Accounts are separated by a hairline rule with air on both sides.
@@ -414,18 +476,32 @@ function CompactQuotaButton({
             >
               {acc.accountName}
             </Box>
+            {acc.balance ? (
+              <Box
+                component="span"
+                sx={{
+                  fontFamily: UI_FONT_FAMILY.mono,
+                  fontSize: UI_TYPE.xs,
+                  fontWeight: 700,
+                  fontVariantNumeric: "tabular-nums",
+                  color: tokens.text.secondary,
+                }}
+              >
+                {acc.balance}
+              </Box>
+            ) : null}
             {groups.map((g) => (
               <Box
                 key={g.label || "only"}
                 component="span"
                 sx={{ display: "inline-flex", alignItems: "baseline", gap: uiSize(4) }}
               >
-                {multi ? (
+                {multi && g.label !== acc.accountName ? (
                   <Box
                     component="span"
                     sx={{ fontSize: UI_TYPE.xs, fontWeight: 560, color: tokens.text.muted }}
                   >
-                    {g.label.split(/[ /]/)[0]}
+                    {g.label}
                   </Box>
                 ) : null}
                 {g.windows.map((w) => (
@@ -452,6 +528,21 @@ function CompactQuotaButton({
                     >
                       {`${String(w.remaining)}%`}
                     </Box>
+                    {w.resetIn && fit === 0 ? (
+                      <Box
+                        component="span"
+                        aria-label={`resets in ${w.resetIn}`}
+                        sx={{
+                          fontFamily: UI_FONT_FAMILY.mono,
+                          fontSize: UI_TYPE.xs,
+                          fontWeight: 500,
+                          fontVariantNumeric: "tabular-nums",
+                          color: tokens.text.muted,
+                        }}
+                      >
+                        {`·${w.resetIn}`}
+                      </Box>
+                    ) : null}
                   </Box>
                 ))}
               </Box>

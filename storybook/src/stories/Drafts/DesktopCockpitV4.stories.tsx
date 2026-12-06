@@ -2044,8 +2044,10 @@ function DesktopCockpitInner({
     >
       <Box
         sx={{
+          // The shell is exactly the window at every font scale; panes scroll
+          // inside it. A scaled min-height pushed the status bar off-screen.
           height: "100vh",
-          minHeight: uiSize(760),
+          minHeight: 0,
           display: "flex",
           flexDirection: "column",
           bgcolor: tokens.surface.canvas,
@@ -2420,6 +2422,7 @@ function DesktopCockpitInner({
         {effectiveBottomBar ? (
           <ChromeBar
             edge="bottom"
+            yieldSide="trailing"
             height={quotaPlacement === "bottom-full" ? 36 : 28}
             leading={
               <>
