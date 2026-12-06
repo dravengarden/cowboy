@@ -1,18 +1,17 @@
-import React, { useRef, useState } from "react";
-import { Box, ButtonBase, Menu, MenuItem } from "@mui/material";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Box } from "@mui/material";
 import {
   CloseOutlined,
   FullscreenExitOutlined,
   FullscreenOutlined,
-  KeyboardArrowDownOutlined,
   OpenInNewOutlined,
   SwapHorizOutlined,
 } from "@mui/icons-material";
 import type { ConversationEmptyKind } from "@cowboy/web/components";
 import {
   Action,
-  ChromeAction,
-  Decision,
+  CacheImpactConfirm,
+  needsCacheConfirm,
   Notice,
   PaneHeader,
   PaneSplitter,
@@ -20,9 +19,6 @@ import {
   StatusBadge,
   StatusGlyph,
   SurfaceHost,
-  glyphStatusFromWord,
-  TabStrip,
-  Text,
   UI_FONT_FAMILY,
   UI_RADIUS,
   useUiTokens,
@@ -44,6 +40,33 @@ import type { TranscriptProviderId } from "./transcriptRichFixtures";
 import type { CockpitTranscriptCase } from "../../runtime/cockpitWireFixtures";
 import { useDesktopCockpitData } from "./DesktopCockpitDataContext";
 import { projectApprovals } from "./desktopCockpitData";
+import {
+  AGENT_SURFACES,
+  APPROVAL_CHOICE_LABEL,
+  AgentChildDetail,
+  AgentsFlyout,
+  INITIAL_AGENTS_UI,
+  agentLabelFor,
+  applyAgentsUi,
+  orderAgentChildren,
+  projectAgentChildren,
+  type AgentChild,
+  type AgentsUiState,
+} from "./DesktopAgentsGroup";
+import {
+  PaneHeaderActions,
+  STRIP_ID_AGENTS,
+  STRIP_ID_MAIN,
+  WorkTabStrip,
+  pinStripId,
+  type PaneActionSpec,
+} from "./DesktopWorkTabStrip";
+import {
+  ConversationApprovalDock,
+  providerPermissionChoices,
+  type DockRequest,
+} from "./DesktopApprovalDockDraft";
+import { DEMO_PROVIDERS, isDemoProvider } from "../../fixtures/providerFacts";
 
 export interface WorkPaneSlot {
   readonly id: "pane-1" | "pane-2" | "pane-3" | "pane-4";
@@ -111,6 +134,8 @@ export interface DesktopTilingWorkStageProps {
   onDismissApproval: (optionId: "allow_once" | "reject_once") => void;
   onDismissToast: () => void;
   onNotify: (msg: string) => void;
+  /** Toast with `⌘Z` undo (Agents `X` clear, approvals); falls back to `onNotify`. */
+  onNotifyWithUndo?: ((msg: string, undo?: () => void) => void) | undefined;
 }
 
 /**
@@ -168,18 +193,19 @@ export function DesktopTilingWorkStage({
   onDismissApproval,
   onDismissToast,
   onNotify,
+  onNotifyWithUndo,
 }: DesktopTilingWorkStageProps): React.JSX.Element {
   const tokens = useUiTokens();
-  const { metas, snapshot, rootId } = useDesktopCockpitData();
-  const approval = projectApprovals(snapshot, rootId)[0];
+  const { metas, snapshot, rootId, mock, selectedCallId, selectCall } = useDesktopCockpitData();
+  const approvals = projectApprovals(snapshot, rootId);
+  const mainProvider = snapshot.sessions.find((s) => s.id === rootId)?.provider ?? "";
+  const mainProviderName = isDemoProvider(mainProvider)
+    ? DEMO_PROVIDERS[mainProvider].manifest.display.name
+    : mainProvider;
   const stageRef = useRef<HTMLDivElement | null>(null);
   const [dropState, setDropState] = useState<{
     paneId: string;
     edge: "center" | "right" | "bottom";
-  } | null>(null);
-  const [surfaceMenu, setSurfaceMenu] = useState<{
-    paneId: WorkPaneSlot["id"];
-    anchor: HTMLElement;
   } | null>(null);
 
   const activeCount = visiblePaneCountForLayout(layout);
@@ -200,6 +226,542 @@ export function DesktopTilingWorkStage({
     onDeltaRowRatio(deltaPx / Math.max(240, h));
   };
 
+  const notifyUndo = (msg: string, undo?: () => void) =>
+    onNotifyWithUndo ? onNotifyWithUndo(msg, undo) : onNotify(msg);
+
+  // ── Agents group (L53) ───────────────────────────────────────────────────
+  const [agentsUi, setAgentsUi] = useState<AgentsUiState>(INITIAL_AGENTS_UI);
+  const baseChildren = useMemo(
+    () => projectAgentChildren(snapshot, rootId, metas, runningByTarget),
+    [snapshot, rootId, metas, runningByTarget],
+  );
+  const children = applyAgentsUi(baseChildren, agentsUi);
+  const ordered = orderAgentChildren(children);
+  const pinnedChildren = agentsUi.pinned
+    .map((id) => children.find((c) => c.id === id))
+    .filter((c): c is AgentChild => Boolean(c));
+  /** A child without its own surface (delegation, draft-local call) shown in a pane. */
+  const [paneOverride, setPaneOverride] = useState<
+    Partial<Record<WorkPaneSlot["id"], { childId: string; host: DesktopSurfaceId }>>
+  >({});
+  const [flyout, setFlyout] = useState<{ paneId: WorkPaneSlot["id"]; anchor: HTMLElement } | null>(
+    null,
+  );
+  const [cursorId, setCursorId] = useState<string | null>(null);
+  const [labelsArmed, setLabelsArmed] = useState(false);
+  const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
+  const lastUndoRef = useRef<(() => void) | null>(null);
+  const agentsAnchors = useRef(new Map<string, HTMLElement>());
+  const overflowAnchors = useRef(new Map<string, HTMLElement>());
+  const overflowHidden = useRef(new Map<string, readonly string[]>());
+  const [overflow, setOverflow] = useState<{
+    paneId: WorkPaneSlot["id"];
+    anchor: HTMLElement;
+    cursor: number;
+  } | null>(null);
+
+  const agentPaneId: WorkPaneSlot["id"] | undefined = visiblePanes.some(
+    (p) => p.id === focusedPaneId,
+  )
+    ? (focusedPaneId as WorkPaneSlot["id"])
+    : visiblePanes[0]?.id;
+
+  const viewedChildOf = (pane: WorkPaneSlot): AgentChild | null => {
+    const ov = paneOverride[pane.id];
+    if (ov && ov.host === pane.surface) {
+      const c = children.find((x) => x.id === ov.childId);
+      if (c) return c;
+    }
+    if (!AGENT_SURFACES.includes(pane.surface)) return null;
+    if (pane.surface === "call-astra") {
+      const callId = selectedCallId ?? snapshot.managedCalls?.[0]?.call_id;
+      return children.find((c) => c.callId !== undefined && c.callId === callId) ?? null;
+    }
+    return children.find((c) => c.surface === pane.surface) ?? null;
+  };
+  const stripActiveIdOf = (pane: WorkPaneSlot, viewed: AgentChild | null): string =>
+    viewed
+      ? agentsUi.pinned.includes(viewed.id)
+        ? pinStripId(viewed.id)
+        : STRIP_ID_AGENTS
+      : AGENT_SURFACES.includes(pane.surface)
+        ? STRIP_ID_AGENTS
+        : pane.surface;
+
+  const clearOverride = (paneId: WorkPaneSlot["id"]) =>
+    setPaneOverride((prev) => {
+      if (!prev[paneId]) return prev;
+      const next = { ...prev };
+      delete next[paneId];
+      return next;
+    });
+
+  const openChild = (paneId: WorkPaneSlot["id"], child: AgentChild) => {
+    const pane = panes.find((p) => p.id === paneId);
+    if (!pane) return;
+    if (!child.surface) {
+      setPaneOverride((prev) => ({ ...prev, [paneId]: { childId: child.id, host: pane.surface } }));
+    } else {
+      clearOverride(paneId);
+      if (child.callId) selectCall(child.callId);
+      onSelectPaneSurface(paneId, child.surface);
+    }
+    onFocusPane(paneId);
+  };
+
+  const selectStripTab = (paneId: WorkPaneSlot["id"], id: string) => {
+    clearOverride(paneId);
+    if (id.startsWith("pin:")) {
+      const child = children.find((c) => c.id === id.slice(4));
+      if (child) openChild(paneId, child);
+      return;
+    }
+    onSelectPaneSurface(paneId, (id === STRIP_ID_MAIN ? "conv" : id) as DesktopSurfaceId);
+  };
+
+  const openFlyout = (paneId: WorkPaneSlot["id"], anchor: HTMLElement) => {
+    const pane = panes.find((p) => p.id === paneId);
+    const viewed = pane ? viewedChildOf(pane) : null;
+    setCursorId(viewed?.id ?? ordered[0]?.id ?? null);
+    setLabelsArmed(false);
+    setConfirmCancelId(null);
+    setOverflow(null);
+    setFlyout({ paneId, anchor });
+  };
+  const closeFlyout = () => {
+    setFlyout(null);
+    setLabelsArmed(false);
+    setConfirmCancelId(null);
+  };
+
+  const togglePin = (childId: string) =>
+    setAgentsUi((prev) => ({
+      ...prev,
+      pinned: prev.pinned.includes(childId)
+        ? prev.pinned.filter((id) => id !== childId)
+        : [...prev.pinned, childId],
+    }));
+
+  const clearFinished = () => {
+    const ids = children
+      .filter((c) => c.state === "done" && !agentsUi.pinned.includes(c.id))
+      .map((c) => c.id);
+    if (ids.length === 0) {
+      onNotify("Nothing finished to clear");
+      return;
+    }
+    const before = agentsUi;
+    setAgentsUi((prev) => ({ ...prev, cleared: [...prev.cleared, ...ids] }));
+    for (const pane of visiblePanes) {
+      const viewed = viewedChildOf(pane);
+      if (viewed && ids.includes(viewed.id)) {
+        clearOverride(pane.id);
+        onSelectPaneSurface(pane.id, "conv");
+      }
+    }
+    const undo = () => setAgentsUi(before);
+    lastUndoRef.current = undo;
+    notifyUndo(`Cleared ${String(ids.length)} finished agent${ids.length > 1 ? "s" : ""}`, undo);
+  };
+
+  const cancelChild = (childId: string) => {
+    const child = children.find((c) => c.id === childId);
+    setConfirmCancelId(null);
+    if (!child?.cancellable) return;
+    setAgentsUi((prev) => ({ ...prev, cancelled: [...prev.cancelled, childId] }));
+    onNotify(`Cancelled ${child.shortTitle}`);
+  };
+
+  const [cacheConfirmId, setCacheConfirmId] = useState<string | null>(null);
+  const applyRerun = (childId: string, mode: "apply" | "fork") => {
+    const child = children.find((c) => c.id === childId);
+    setCacheConfirmId(null);
+    if (!child?.rerun) return;
+    // Panes showing the call keep showing it (now a running re-run without a surface).
+    if (mode === "apply")
+      for (const pane of visiblePanes)
+        if (viewedChildOf(pane)?.id === childId)
+          setPaneOverride((prev) => ({ ...prev, [pane.id]: { childId, host: pane.surface } }));
+    setAgentsUi((prev) => ({ ...prev, reruns: { ...prev.reruns, [childId]: mode } }));
+    onNotify(
+      mode === "fork"
+        ? `Re-running ${child.shortTitle} on ${child.rerun.target} in a fork · cache kept`
+        : `Re-running ${child.shortTitle} on ${child.rerun.target}`,
+    );
+  };
+  const requestRerun = (childId: string) => {
+    const child = children.find((c) => c.id === childId);
+    if (!child?.rerun) return;
+    if (needsCacheConfirm(child.rerun.changes, child.rerun.cache)) {
+      closeFlyout();
+      setCacheConfirmId(childId);
+    } else applyRerun(childId, "apply");
+  };
+  const cacheConfirmChild = children.find((c) => c.id === cacheConfirmId) ?? null;
+
+  const stepChild = (dir: -1 | 1) => {
+    const pane = visiblePanes.find((p) => p.id === agentPaneId);
+    if (!pane || ordered.length === 0) return;
+    const viewed = viewedChildOf(pane);
+    const idx = viewed ? ordered.findIndex((c) => c.id === viewed.id) : -1;
+    const next =
+      idx < 0
+        ? dir > 0
+          ? ordered[0]
+          : ordered[ordered.length - 1]
+        : ordered[(idx + dir + ordered.length) % ordered.length];
+    if (next) openChild(pane.id, next);
+  };
+
+  // ── Approval dock (FOCUS.md "Approvals") ────────────────────────────────
+  const dockRequests: DockRequest[] = [
+    ...approvals.map(
+      (a): DockRequest => ({
+        key: `perm:${a.requestId}`,
+        kind: "permission",
+        title: `${mainProviderName} wants to run a command`,
+        subject: a.title,
+        choices: providerPermissionChoices(mainProvider),
+      }),
+    ),
+    ...children
+      .filter((c) => c.state === "approval" && c.approval)
+      .map(
+        (c): DockRequest => ({
+          key: `call:${c.id}`,
+          kind: "call",
+          title: `Main wants to delegate: ${c.title} (${[c.provider, c.model].filter(Boolean).join(" · ")})`,
+          subject: c.approval?.subject ?? c.title,
+          choices: (c.approval?.choices ?? []).map((choice, i) => ({
+            id: choice,
+            label: APPROVAL_CHOICE_LABEL[choice],
+            primary: i === 0,
+            reject: choice === "decline",
+          })),
+        }),
+      ),
+  ];
+  const [dockFocusKey, setDockFocusKey] = useState<string | null>(null);
+  const [dockFlash, setDockFlash] = useState(false);
+  const [taken, setTaken] = useState<{ key: string; choiceId: string } | null>(null);
+  const shownDock = dockRequests.find((r) => r.key === dockFocusKey) ?? dockRequests[0] ?? null;
+  const dockPaneId: WorkPaneSlot["id"] | undefined =
+    visiblePanes.find((p) => p.surface === "conv" && !viewedChildOf(p))?.id ?? visiblePanes[0]?.id;
+
+  const answerDock = (choiceId: string) => {
+    const request = shownDock;
+    if (!request || taken) return;
+    const choice = request.choices.find((c) => c.id === choiceId);
+    if (!choice) return;
+    setTaken({ key: request.key, choiceId });
+    // The answer shows as taken until the session confirms it.
+    window.setTimeout(() => {
+      setTaken(null);
+      setDockFocusKey(null);
+      if (request.kind === "permission") {
+        const requestId = request.key.slice("perm:".length);
+        if (choiceId === "allow_once" || choiceId === "reject_once") onDismissApproval(choiceId);
+        else {
+          mock.resolvePreviewPermission(rootId, requestId, choiceId);
+          onNotify(`${choice.label} · ${request.subject.split("\n")[0] ?? ""}`);
+        }
+      } else {
+        const childId = request.key.slice("call:".length);
+        const answer = choiceId as "once" | "session" | "decline";
+        setAgentsUi((prev) => ({ ...prev, answers: { ...prev.answers, [childId]: answer } }));
+        notifyUndo(`${choice.label} · delegation`, () =>
+          setAgentsUi((prev) => {
+            const answers = { ...prev.answers };
+            delete answers[childId];
+            return { ...prev, answers };
+          }),
+        );
+      }
+    }, 650);
+  };
+
+  const requestApproval = (childId: string) => {
+    closeFlyout();
+    setDockFocusKey(`call:${childId}`);
+    const hasConvPane = visiblePanes.some((p) => p.surface === "conv" && !viewedChildOf(p));
+    if (!hasConvPane && agentPaneId) selectStripTab(agentPaneId, STRIP_ID_MAIN);
+    setDockFlash(true);
+    window.setTimeout(() => setDockFlash(false), 1600);
+  };
+
+  // ── Pane widths (design px) for tight headers ───────────────────────────
+  const [paneDesignWidth, setPaneDesignWidth] = useState<Record<string, number>>({});
+  const visibleKey = visiblePanes.map((p) => p.id).join();
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage || typeof ResizeObserver === "undefined") return undefined;
+    const measure = () => {
+      const rootPx = parseFloat(getComputedStyle(document.documentElement).fontSize) || 10.4;
+      const next: Record<string, number> = {};
+      stage.querySelectorAll<HTMLElement>("[data-ui-work-pane]").forEach((el) => {
+        next[el.dataset.uiWorkPane ?? ""] = Math.round((el.clientWidth * 10.4) / rootPx);
+      });
+      setPaneDesignWidth((prev) => (JSON.stringify(prev) === JSON.stringify(next) ? prev : next));
+    };
+    measure();
+    const ro = new ResizeObserver(measure);
+    stage.querySelectorAll("[data-ui-work-pane]").forEach((el) => ro.observe(el));
+    ro.observe(document.documentElement);
+    return () => ro.disconnect();
+  }, [visibleKey]);
+
+  // ── Key layer: ␣G, [g ]g, ␣BP, ␣WO, ␣1…␣9 (approval), flyout and +N menu ─
+  const latest = useRef<{
+    flyoutOpen: boolean;
+    overflowOpen: boolean;
+    cacheConfirmOpen: boolean;
+    cacheConfirmKey: (e: KeyboardEvent) => void;
+    flyoutKey: (e: KeyboardEvent) => void;
+    overflowKey: (e: KeyboardEvent) => void;
+    openFlyoutKeyboard: () => void;
+    openOverflowKeyboard: () => boolean;
+    pinnedActiveChildId: string | null;
+    focusedHasOverflow: boolean;
+    unpin: (id: string) => void;
+    step: (dir: -1 | 1) => void;
+    hasChildren: boolean;
+    dockCount: number;
+    answerDigit: (n: number) => void;
+  } | null>(null);
+
+  const focusedPane = visiblePanes.find((p) => p.id === agentPaneId);
+  const focusedViewed = focusedPane ? viewedChildOf(focusedPane) : null;
+  latest.current = {
+    flyoutOpen: flyout !== null,
+    overflowOpen: overflow !== null,
+    flyoutKey: (e) => {
+      const k = e.key;
+      const lk = k.length === 1 ? k.toLowerCase() : k;
+      if (confirmCancelId) {
+        if (k === "Enter") cancelChild(confirmCancelId);
+        else if (k === "Escape") setConfirmCancelId(null);
+        return;
+      }
+      if (labelsArmed) {
+        setLabelsArmed(false);
+        const idx = ordered.findIndex((_, i) => agentLabelFor(i) === lk);
+        const target = ordered[idx];
+        if (target) setCursorId(target.id);
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && lk === "z") {
+        lastUndoRef.current?.();
+        lastUndoRef.current = null;
+        onDismissToast();
+        return;
+      }
+      if (e.metaKey || e.ctrlKey || e.altKey) return;
+      const idx = Math.max(0, ordered.findIndex((c) => c.id === cursorId));
+      const cursor = ordered[idx];
+      if (lk === "j" || k === "ArrowDown") setCursorId(ordered[Math.min(ordered.length - 1, idx + 1)]?.id ?? null);
+      else if (lk === "k" || k === "ArrowUp") setCursorId(ordered[Math.max(0, idx - 1)]?.id ?? null);
+      else if (k === "G" || k === "End") setCursorId(ordered[ordered.length - 1]?.id ?? null);
+      else if (k === "Home") setCursorId(ordered[0]?.id ?? null);
+      else if (k === "Enter" || lk === "l" || k === "ArrowRight") {
+        if (cursor && flyout) openChild(flyout.paneId, cursor);
+        closeFlyout();
+      } else if (k === "Escape" || lk === "h" || k === "ArrowLeft") closeFlyout();
+      else if (k === "'") setLabelsArmed(true);
+      else if (lk === "p" && cursor) togglePin(cursor.id);
+      else if (lk === "x") clearFinished();
+      else if (lk === "c" && cursor?.cancellable) setConfirmCancelId(cursor.id);
+      else if (lk === "a" && cursor?.approval) requestApproval(cursor.id);
+      else if (lk === "r" && cursor?.rerun) requestRerun(cursor.id);
+    },
+    cacheConfirmOpen: cacheConfirmId !== null,
+    cacheConfirmKey: (e) => {
+      if (!cacheConfirmId) return;
+      if (e.key === "Escape") setCacheConfirmId(null);
+      else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) applyRerun(cacheConfirmId, "apply");
+      else if (e.key === "Enter" && e.shiftKey) applyRerun(cacheConfirmId, "fork");
+    },
+    overflowKey: (e) => {
+      if (!overflow) return;
+      const hidden = overflowHidden.current.get(overflow.paneId) ?? [];
+      const k = e.key;
+      const lk = k.length === 1 ? k.toLowerCase() : k;
+      if (lk === "j" || k === "ArrowDown")
+        setOverflow({ ...overflow, cursor: Math.min(hidden.length - 1, overflow.cursor + 1) });
+      else if (lk === "k" || k === "ArrowUp")
+        setOverflow({ ...overflow, cursor: Math.max(0, overflow.cursor - 1) });
+      else if (k === "Enter" || lk === "l") {
+        const id = hidden[overflow.cursor];
+        setOverflow(null);
+        if (id === STRIP_ID_AGENTS) openFlyout(overflow.paneId, overflow.anchor);
+        else if (id) selectStripTab(overflow.paneId, id);
+      } else if (k === "Escape" || lk === "h") setOverflow(null);
+    },
+    openFlyoutKeyboard: () => {
+      if (!agentPaneId) return;
+      const anchor = agentsAnchors.current.get(agentPaneId);
+      if (anchor) openFlyout(agentPaneId, anchor);
+    },
+    openOverflowKeyboard: () => {
+      if (!agentPaneId) return false;
+      const anchor = overflowAnchors.current.get(agentPaneId);
+      if (!anchor) return false;
+      closeFlyout();
+      setOverflow({ paneId: agentPaneId, anchor, cursor: 0 });
+      return true;
+    },
+    pinnedActiveChildId:
+      focusedViewed && agentsUi.pinned.includes(focusedViewed.id) ? focusedViewed.id : null,
+    focusedHasOverflow: (overflowHidden.current.get(agentPaneId ?? "")?.length ?? 0) > 0,
+    unpin: (id) => setAgentsUi((prev) => ({ ...prev, pinned: prev.pinned.filter((x) => x !== id) })),
+    step: stepChild,
+    hasChildren: ordered.length > 0,
+    dockCount: shownDock?.choices.length ?? 0,
+    answerDigit: (n) => {
+      const choice = shownDock?.choices[n - 1];
+      if (choice) answerDock(choice.id);
+    },
+  };
+
+  useEffect(() => {
+    let leaderArmed = false;
+    let pendingB = false;
+    let pendingW = false;
+    let pendingBracket: { key: string; timer: number } | null = null;
+    let replaying = false;
+    const replay = (key: string) => {
+      replaying = true;
+      try {
+        window.dispatchEvent(new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }));
+      } finally {
+        replaying = false;
+      }
+    };
+    const swallow = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    };
+    const inField = (t: EventTarget | null) => {
+      const el = t as HTMLElement | null;
+      return Boolean(el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable));
+    };
+    const exclusiveOpen = () => Boolean(document.querySelector(".MuiModal-root"));
+    const onKey = (e: KeyboardEvent) => {
+      if (replaying || e.isComposing) return;
+      const L = latest.current;
+      if (!L) return;
+      const k = e.key;
+      const lk = k.length === 1 ? k.toLowerCase() : k;
+      const mods = e.metaKey || e.ctrlKey || e.altKey;
+      if (L.cacheConfirmOpen) {
+        swallow(e);
+        L.cacheConfirmKey(e);
+        return;
+      }
+      if (L.flyoutOpen) {
+        swallow(e);
+        L.flyoutKey(e);
+        return;
+      }
+      if (L.overflowOpen) {
+        swallow(e);
+        L.overflowKey(e);
+        return;
+      }
+      if (inField(e.target)) {
+        leaderArmed = false;
+        return;
+      }
+      if (pendingB) {
+        // Inside the Tabs group (`␣B`) on a pinned child: P returns it to Agents.
+        pendingB = false;
+        swallow(e);
+        if (lk === "p" && L.pinnedActiveChildId) {
+          L.unpin(L.pinnedActiveChildId);
+          replay("Escape");
+        } else if (k === "Escape") replay("Escape");
+        else {
+          // Hand `␣B` and this key back to the hub's own meaning.
+          replay("b");
+          replay(k);
+        }
+        return;
+      }
+      if (pendingW) {
+        // `␣WO`: the hub's Window group leaves O unbound and closes its leader.
+        pendingW = false;
+        if (lk === "o" && !mods && L.focusedHasOverflow) L.openOverflowKeyboard();
+        return;
+      }
+      if (leaderArmed) {
+        leaderArmed = false;
+        if (mods) return;
+        if (lk === "g") {
+          // The hub has no root `G`, so it closes its leader on this key.
+          L.openFlyoutKeyboard();
+          return;
+        }
+        if (/^[1-9]$/.test(k) && L.dockCount > 0) {
+          // While an approval waits, `␣1`…`␣9` answer it (FOCUS.md "Approvals").
+          swallow(e);
+          replay("Escape");
+          L.answerDigit(Number(k));
+          return;
+        }
+        if (lk === "b" && L.pinnedActiveChildId) {
+          swallow(e);
+          pendingB = true;
+        } else if (lk === "w") pendingW = true;
+        return;
+      }
+      if (k === " " && !mods && !e.repeat && !exclusiveOpen()) {
+        leaderArmed = true;
+        return;
+      }
+      if (pendingBracket) {
+        const br = pendingBracket;
+        pendingBracket = null;
+        window.clearTimeout(br.timer);
+        if (lk === "g" && !mods) {
+          swallow(e);
+          L.step(br.key === "[" ? -1 : 1);
+          return;
+        }
+        replay(br.key);
+        return;
+      }
+      if ((k === "[" || k === "]") && !mods && L.hasChildren && !exclusiveOpen()) {
+        swallow(e);
+        const key = k;
+        pendingBracket = {
+          key,
+          timer: window.setTimeout(() => {
+            if (pendingBracket?.key === key) {
+              pendingBracket = null;
+              replay(key);
+            }
+          }, 1000), // Vim's default timeoutlen
+        };
+      }
+    };
+    const onPointer = () => {
+      leaderArmed = false;
+      pendingB = false;
+      pendingW = false;
+    };
+    window.addEventListener("keydown", onKey, true);
+    window.addEventListener("pointerdown", onPointer, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      window.removeEventListener("pointerdown", onPointer, true);
+      if (pendingBracket) window.clearTimeout(pendingBracket.timer);
+    };
+  }, []);
+
+  const mainItem = t2Items.find((t) => t.id === "conv");
+  const artifactItems = t2Items.filter(
+    (t) => t.id !== "conv" && !AGENT_SURFACES.includes(t.id as DesktopSurfaceId),
+  );
+
   const renderPane = (
     pane: WorkPaneSlot | undefined,
     idx: number,
@@ -208,11 +770,70 @@ export function DesktopTilingWorkStage({
     if (!pane) return null;
     const isFocused = focusedPaneId === pane.id;
     const isPromptTarget = pane.surface === promptTarget;
-    const writableMeta = isWritableSurface(pane.surface) ? metas[pane.surface] : null;
+    const viewed = viewedChildOf(pane);
+    const writableMeta = isWritableSurface(pane.surface) && !paneOverride[pane.id] ? metas[pane.surface] : null;
     const canDetach =
       writableMeta && writableMeta.relation !== "root" && !detachedIds.includes(writableMeta.id);
-    const currentTabMeta = t2Items.find((t) => t.id === pane.surface);
     const paneDrop = dropState?.paneId === pane.id ? dropState.edge : null;
+    const designW = paneDesignWidth[pane.id] ?? 1000;
+    const showAgents = Boolean(mainItem);
+
+    const actions: PaneActionSpec[] = [
+      ...(canDetach
+        ? [
+            {
+              id: "detach",
+              label: `Detach ${writableMeta.shortLabel} to a standalone Session`,
+              icon: <OpenInNewOutlined sx={{ fontSize: uiSize(13.5) }} />,
+              shortcut: "␣WD",
+              secondary: true,
+              onClick: () => onDetachSession(writableMeta.id),
+            },
+          ]
+        : []),
+      ...(isMultiPane && idx > 0
+        ? [
+            {
+              id: "swap",
+              label: `Swap Pane ${String(pane.slotNumber)} with Pane 1`,
+              icon: <SwapHorizOutlined sx={{ fontSize: uiSize(13.5) }} />,
+              shortcut: "␣WM",
+              secondary: true,
+              onClick: () => onSwapWithMaster(pane.id),
+            },
+          ]
+        : []),
+      {
+        id: "zoom",
+        // Narrow split panes fold Zoom into `⋯` too (its slot stays `␣WZ`), so the
+        // strip keeps `Main │ Agents › child │ +N` readable at the ~420px floor.
+        secondary: isMultiPane && designW < 460,
+        label: zoomedSlotId === pane.id ? "Unzoom pane" : "Zoom pane",
+        icon:
+          zoomedSlotId === pane.id ? (
+            <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
+          ) : (
+            <FullscreenOutlined sx={{ fontSize: uiSize(13.5) }} />
+          ),
+        shortcut: "␣WZ",
+        active: zoomedSlotId === pane.id,
+        onClick: () => onToggleZoomPane(pane.id),
+      },
+      ...(isMultiPane
+        ? [
+            {
+              id: "close",
+              label: `Close Pane ${String(pane.slotNumber)} (session keeps running)`,
+              icon: <CloseOutlined sx={{ fontSize: uiSize(13.5) }} />,
+              shortcut: "␣WX",
+              onClick: () => onClosePane(pane.id),
+            },
+          ]
+        : []),
+    ];
+    // Full chips cost ~62 design px each; the strip keeps at least ~380 (Main,
+    // Agents › child, +N) before the header goes tight (L51).
+    const tightActions = designW - actions.length * 62 - (isMultiPane ? 30 : 0) < 380;
 
     return (
       <Box
@@ -221,6 +842,7 @@ export function DesktopTilingWorkStage({
         data-ui-pane-slot={String(pane.slotNumber)}
         data-ui-pane-surface={pane.surface}
         data-ui-pane-target={isPromptTarget ? "true" : undefined}
+        data-ui-pane-child={viewed?.id}
         sx={{
           flex: `${String(flexWeight)} 1 0px`,
           minWidth: 0,
@@ -239,15 +861,15 @@ export function DesktopTilingWorkStage({
           header={
             <PaneHeader
               focused={isFocused}
+              sx={{ pl: uiSize(6), pr: uiSize(6), gap: uiSize(6) }}
               title={
-                isMultiPane ? (
-                  <Stack
-                    direction="row"
-                    gap="xs"
-                    align="center"
-                    sx={{ minWidth: 0, flex: 1, overflow: "hidden" }}
-                  >
-                    {/* Slot Number Badge (g1..g4) */}
+                <Stack
+                  direction="row"
+                  gap="xs"
+                  align="center"
+                  sx={{ minWidth: 0, flex: 1, overflow: "hidden" }}
+                >
+                  {isMultiPane ? (
                     <Box
                       component="span"
                       data-ui-slot-badge={String(pane.slotNumber)}
@@ -270,263 +892,216 @@ export function DesktopTilingWorkStage({
                     >
                       {String(pane.slotNumber)}
                     </Box>
-
-                    {/* Compact Switchable Surface Picker Button (draggable for Track 4 / Detach) */}
-                    <ButtonBase
-                      draggable
-                      data-ui-pane-surface-btn={pane.id}
-                      onDragStart={(e) => {
-                        e.dataTransfer.setData(DND_T2_TAB, pane.surface);
-                        e.dataTransfer.effectAllowed = "move";
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onFocusPane(pane.id);
-                        setSurfaceMenu({ paneId: pane.id, anchor: e.currentTarget });
-                      }}
-                      sx={{
-                        height: uiSize(24),
-                        px: uiSize(6),
-                        gap: uiSize(5),
-                        borderRadius: `${String(UI_RADIUS.inset)}px`,
-                        color: tokens.text.primary,
-                        fontSize: UI_TYPE.sm,
-                        fontWeight: 640,
-                        minWidth: 0,
-                        maxWidth: "100%",
-                        overflow: "hidden",
-                        "&:hover": { bgcolor: tokens.surface.hover },
-                      }}
-                    >
-                      {currentTabMeta?.icon ? (
-                        <Box
-                          component="span"
-                          sx={{ display: "inline-flex", color: tokens.accent.main, flexShrink: 0 }}
-                        >
-                          {currentTabMeta.icon}
-                        </Box>
-                      ) : null}
-                      <Box
-                        component="span"
-                        sx={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}
-                      >
-                        {currentTabMeta?.label ?? pane.surface}
-                      </Box>
-                      <KeyboardArrowDownOutlined
-                        sx={{ fontSize: UI_TYPE.base, color: tokens.text.muted, flexShrink: 0 }}
-                      />
-                    </ButtonBase>
-
-                    {writableMeta &&
-                    writableMeta.relation !== "root" &&
-                    !detachedIds.includes(writableMeta.id) ? (
-                      <StatusGlyph
-                        status={glyphStatusFromWord(writableMeta.relationTag) ?? "spawned"}
-                        label={writableMeta.relationTag}
-                      />
-                    ) : null}
-
-                    {isPromptTarget ? (
-                      <StatusGlyph
-                        status={promptPinned ? "target-pinned" : "target"}
-                        label={
-                          promptPinned ? "Prompt target · pinned (␣WT)" : "Prompt target (␣WT)"
-                        }
-                      />
-                    ) : null}
-                  </Stack>
-                ) : (
-                  <TabStrip
-                    level="t2"
-                    items={t2Items}
-                    activeId={pane.surface}
-                    onSelect={(id) => onSelectPaneSurface(pane.id, id as DesktopSurfaceId)}
+                  ) : null}
+                  <WorkTabStrip
+                    paneId={pane.id}
+                    main={mainItem}
+                    agents={
+                      showAgents
+                        ? {
+                            children: ordered,
+                            viewed: viewed && !agentsUi.pinned.includes(viewed.id) ? viewed : null,
+                            open: flyout?.paneId === pane.id,
+                          }
+                        : undefined
+                    }
+                    pinnedChildren={showAgents ? pinnedChildren : []}
+                    artifacts={artifactItems}
+                    activeId={stripActiveIdOf(pane, viewed)}
+                    inScope={isFocused}
+                    onSelect={(id) => {
+                      onFocusPane(pane.id);
+                      selectStripTab(pane.id, id);
+                    }}
+                    onToggleAgents={(anchor) => {
+                      onFocusPane(pane.id);
+                      if (flyout?.paneId === pane.id) closeFlyout();
+                      else openFlyout(pane.id, anchor);
+                    }}
+                    onAgentsAnchor={(id, el) => {
+                      if (el) agentsAnchors.current.set(id, el);
+                      else agentsAnchors.current.delete(id);
+                    }}
+                    onClose={onCloseTab}
+                    onUnpin={(childId) =>
+                      setAgentsUi((prev) => ({
+                        ...prev,
+                        pinned: prev.pinned.filter((x) => x !== childId),
+                      }))
+                    }
                     onTabDragStart={(id, e) => {
                       e.dataTransfer.setData(DND_T2_TAB, id);
                       e.dataTransfer.effectAllowed = "move";
                     }}
-                    onClose={onCloseTab}
-                    onAdd={onAddSurface}
+                    onOverflowChange={(id, hidden) => {
+                      overflowHidden.current.set(id, hidden);
+                    }}
+                    overflowOpen={overflow?.paneId === pane.id}
+                    overflowCursor={overflow?.paneId === pane.id ? overflow.cursor : -1}
+                    onToggleOverflow={(anchor) => {
+                      onFocusPane(pane.id);
+                      closeFlyout();
+                      setOverflow((prev) =>
+                        prev?.paneId === pane.id ? null : { paneId: pane.id, anchor, cursor: 0 },
+                      );
+                    }}
+                    onOverflowAnchor={(id, el) => {
+                      if (el) overflowAnchors.current.set(id, el);
+                      else overflowAnchors.current.delete(id);
+                    }}
+                    onCloseOverflow={() => setOverflow(null)}
                   />
-                )
-              }
-              actions={
-                <Stack direction="row" gap="xxs" align="center" sx={{ flexShrink: 0 }}>
-                  {canDetach ? (
-                    <ChromeAction
-                      label={`Detach ${writableMeta.shortLabel} to a standalone Session`}
-                      icon={<OpenInNewOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                      shortcut="␣WD"
-                      inScope={isFocused}
-                      onClick={() => onDetachSession(writableMeta.id)}
-                    />
-                  ) : null}
-                  {isMultiPane && idx > 0 ? (
-                    <ChromeAction
-                      label={`Swap Pane ${String(pane.slotNumber)} with Pane 1`}
-                      icon={<SwapHorizOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                      shortcut="␣WM"
-                      inScope={isFocused}
-                      onClick={() => onSwapWithMaster(pane.id)}
-                    />
-                  ) : null}
-                  <ChromeAction
-                    label={zoomedSlotId === pane.id ? "Unzoom pane" : "Zoom pane"}
-                    icon={
-                      zoomedSlotId === pane.id ? (
-                        <FullscreenExitOutlined sx={{ fontSize: uiSize(13.5) }} />
-                      ) : (
-                        <FullscreenOutlined sx={{ fontSize: uiSize(13.5) }} />
-                      )
-                    }
-                    shortcut="␣WZ"
-                    active={zoomedSlotId === pane.id}
-                    inScope={isFocused}
-                    onClick={() => onToggleZoomPane(pane.id)}
-                  />
-                  {isMultiPane ? (
-                    <ChromeAction
-                      label={`Close Pane ${String(pane.slotNumber)} (session keeps running)`}
-                      icon={<CloseOutlined sx={{ fontSize: uiSize(13.5) }} />}
-                      shortcut="␣WX"
-                      inScope={isFocused}
-                      onClick={() => onClosePane(pane.id)}
+                  {isPromptTarget && isMultiPane ? (
+                    <StatusGlyph
+                      status={promptPinned ? "target-pinned" : "target"}
+                      label={promptPinned ? "Prompt target · pinned (␣WT)" : "Prompt target (␣WT)"}
                     />
                   ) : null}
                 </Stack>
               }
+              actions={<PaneHeaderActions actions={actions} tight={tightActions} inScope={isFocused} />}
             />
           }
         >
-          <Box
-            data-ui-work-stage-drop={pane.id}
-            onDragOver={(e) => {
-              if (!Array.from(e.dataTransfer.types).includes(DND_T2_TAB)) return;
-              e.preventDefault();
-              const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
-              const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
-              const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
-              const edge: "center" | "right" | "bottom" =
-                !isMultiPane && rx > 0.65
-                  ? "right"
-                  : !isMultiPane && ry > 0.72
-                    ? "bottom"
-                    : "center";
-              setDropState({ paneId: pane.id, edge });
-            }}
-            onDragLeave={(e) => {
-              if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) {
-                setDropState((prev) => (prev?.paneId === pane.id ? null : prev));
-              }
-            }}
-            onDrop={(e) => {
-              const tabId = e.dataTransfer.getData(DND_T2_TAB) as DesktopSurfaceId;
-              const edge =
-                dropState?.paneId === pane.id ? dropState.edge : !isMultiPane ? "right" : "center";
-              setDropState(null);
-              if (!tabId) return;
-              e.preventDefault();
-              onDropTabOnPane(pane.id, tabId, edge);
-            }}
-            sx={{
-              position: "relative",
-              flex: 1,
-              minHeight: 0,
-              display: "flex",
-              flexDirection: "column",
-              overflowY: "auto",
-            }}
-          >
-            {paneDrop ? (
-              <Box
-                data-ui-split-dropzone={paneDrop}
-                sx={{
-                  position: "absolute",
-                  top: paneDrop === "bottom" ? "54%" : uiSize(8),
-                  bottom: uiSize(8),
-                  left: paneDrop === "right" ? "58%" : uiSize(8),
-                  right: uiSize(8),
-                  zIndex: 25,
-                  borderRadius: `${String(UI_RADIUS.panel)}px`,
-                  bgcolor: tokens.accent.focusFill,
-                  border: `2px dashed ${tokens.accent.main}`,
-                  display: "grid",
-                  placeItems: "center",
-                  pointerEvents: "none",
-                }}
-              >
-                <StatusBadge
-                  label={
-                    paneDrop === "right"
-                      ? "Drop to Split 1×2 (␣WV)"
-                      : paneDrop === "bottom"
-                        ? "Drop to Split 2×1 (␣WS)"
-                        : `Drop into Pane [${String(pane.slotNumber)}]`
-                  }
-                  tone="accent"
-                />
-              </Box>
-            ) : null}
-
-            {/* Render global approval / toast inside Pane 1 (or focused pane) cleanly */}
-            {idx === 0 && showApproval && approval ? (
-              <Box sx={{ p: uiSize(10), pb: 0 }}>
-                <Decision
-                  requestId={approval.requestId}
-                  sourceLabel={metas.conv.label + " · " + metas.conv.host}
-                  summary={approval.title}
-                  onDeny={() => onDismissApproval("reject_once")}
-                  onAllowOnce={() => onDismissApproval("allow_once")}
-                />
-              </Box>
-            ) : null}
-
-            {idx === 0 && toast ? (
-              <Box sx={{ px: uiSize(12), pt: uiSize(8) }}>
-                <Notice
-                  tone="info"
-                  compact
-                  action={
-                    <Stack direction="row" gap="xs">
-                      {undoHandler ? (
-                        <Action variant="subtle" shortcut="⌘Z" onClick={() => undoHandler()}>
-                          Undo
-                        </Action>
-                      ) : null}
-                      <Action variant="ghost" shortcut="Esc" onClick={onDismissToast}>
-                        Dismiss
-                      </Action>
-                    </Stack>
-                  }
+          <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+            <Box
+              data-ui-work-stage-drop={pane.id}
+              onDragOver={(e) => {
+                if (!Array.from(e.dataTransfer.types).includes(DND_T2_TAB)) return;
+                e.preventDefault();
+                const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+                const rx = (e.clientX - rect.left) / Math.max(1, rect.width);
+                const ry = (e.clientY - rect.top) / Math.max(1, rect.height);
+                const edge: "center" | "right" | "bottom" =
+                  !isMultiPane && rx > 0.65
+                    ? "right"
+                    : !isMultiPane && ry > 0.72
+                      ? "bottom"
+                      : "center";
+                setDropState({ paneId: pane.id, edge });
+              }}
+              onDragLeave={(e) => {
+                if (!(e.currentTarget as HTMLElement).contains(e.relatedTarget as Node | null)) {
+                  setDropState((prev) => (prev?.paneId === pane.id ? null : prev));
+                }
+              }}
+              onDrop={(e) => {
+                const tabId = e.dataTransfer.getData(DND_T2_TAB) as DesktopSurfaceId;
+                const edge =
+                  dropState?.paneId === pane.id ? dropState.edge : !isMultiPane ? "right" : "center";
+                setDropState(null);
+                if (!tabId) return;
+                e.preventDefault();
+                onDropTabOnPane(pane.id, tabId, edge);
+              }}
+              sx={{
+                position: "relative",
+                flex: 1,
+                minHeight: 0,
+                display: "flex",
+                flexDirection: "column",
+                overflowY: "auto",
+              }}
+            >
+              {paneDrop ? (
+                <Box
+                  data-ui-split-dropzone={paneDrop}
+                  sx={{
+                    position: "absolute",
+                    top: paneDrop === "bottom" ? "54%" : uiSize(8),
+                    bottom: uiSize(8),
+                    left: paneDrop === "right" ? "58%" : uiSize(8),
+                    right: uiSize(8),
+                    zIndex: 25,
+                    borderRadius: `${String(UI_RADIUS.panel)}px`,
+                    bgcolor: tokens.accent.focusFill,
+                    border: `2px dashed ${tokens.accent.main}`,
+                    display: "grid",
+                    placeItems: "center",
+                    pointerEvents: "none",
+                  }}
                 >
-                  {toast}
-                </Notice>
-              </Box>
-            ) : null}
+                  <StatusBadge
+                    label={
+                      paneDrop === "right"
+                        ? "Drop to Split 1×2 (␣WV)"
+                        : paneDrop === "bottom"
+                          ? "Drop to Split 2×1 (␣WS)"
+                          : `Drop into Pane [${String(pane.slotNumber)}]`
+                    }
+                    tone="accent"
+                  />
+                </Box>
+              ) : null}
 
-            <DesktopSurfaceContent
-              activeT2={pane.surface}
-              promptTarget={promptTarget}
-              transcriptCase={transcriptCase}
-              providerId={providerId}
-              emptyKind={emptyKind}
-              annotations={annotations}
-              onAddAnnotation={onAddAnnotation}
-              onResolveAnnotation={onResolveAnnotation}
-              onRemoveAnnotation={onRemoveAnnotation}
-              sentLog={sentLog}
-              runningByTarget={runningByTarget}
-              browserCaptured={browserCaptured}
-              onToggleCapture={onToggleCapture}
-              zenMode={zenMode}
-              onToggleZen={onToggleZen}
-              onSelectT2={(next) => onSelectPaneSurface(pane.id, next)}
-              onInspect={onInspect}
-              onOpenReplyDoc={onOpenReplyDoc}
-              onOpenRunConfig={onOpenRunConfig}
-              onStageCitation={onStageCitation}
-              onNotify={onNotify}
-            />
+              {idx === 0 && toast ? (
+                <Box sx={{ px: uiSize(12), pt: uiSize(8) }}>
+                  <Notice
+                    tone="info"
+                    compact
+                    action={
+                      <Stack direction="row" gap="xs">
+                        {undoHandler ? (
+                          <Action variant="subtle" shortcut="⌘Z" onClick={() => undoHandler()}>
+                            Undo
+                          </Action>
+                        ) : null}
+                        <Action variant="ghost" shortcut="Esc" onClick={onDismissToast}>
+                          Dismiss
+                        </Action>
+                      </Stack>
+                    }
+                  >
+                    {toast}
+                  </Notice>
+                </Box>
+              ) : null}
+
+              {viewed && !viewed.surface ? (
+                <AgentChildDetail
+                  child={viewed}
+                  onCancel={() => cancelChild(viewed.id)}
+                  onBackToMain={() => selectStripTab(pane.id, STRIP_ID_MAIN)}
+                />
+              ) : (
+                <DesktopSurfaceContent
+                  activeT2={pane.surface}
+                  promptTarget={promptTarget}
+                  transcriptCase={transcriptCase}
+                  providerId={providerId}
+                  emptyKind={emptyKind}
+                  annotations={annotations}
+                  onAddAnnotation={onAddAnnotation}
+                  onResolveAnnotation={onResolveAnnotation}
+                  onRemoveAnnotation={onRemoveAnnotation}
+                  sentLog={sentLog}
+                  runningByTarget={runningByTarget}
+                  browserCaptured={browserCaptured}
+                  onToggleCapture={onToggleCapture}
+                  zenMode={zenMode}
+                  onToggleZen={onToggleZen}
+                  onSelectT2={(next) => onSelectPaneSurface(pane.id, next)}
+                  onInspect={onInspect}
+                  onOpenReplyDoc={onOpenReplyDoc}
+                  onOpenRunConfig={onOpenRunConfig}
+                  onStageCitation={onStageCitation}
+                  onNotify={onNotify}
+                />
+              )}
+            </Box>
+
+            {/* Approval dock: under the transcript, outside the scroller (FOCUS.md "Approvals"). */}
+            {pane.id === dockPaneId && shownDock && (showApproval || shownDock.kind === "call") ? (
+              <ConversationApprovalDock
+                key={`${shownDock.key}:${String(approvalSeq)}`}
+                request={shownDock}
+                position={dockRequests.indexOf(shownDock) + 1}
+                total={dockRequests.length}
+                takenId={taken?.key === shownDock.key ? taken.choiceId : null}
+                focused={dockFlash}
+                onAnswer={answerDock}
+              />
+            ) : null}
           </Box>
         </SurfaceHost>
       </Box>
@@ -636,55 +1211,37 @@ export function DesktopTilingWorkStage({
         </>
       )}
 
-      {/* Per-pane Surface Switcher Menu for multi-pane headers */}
-      <Menu
-        open={Boolean(surfaceMenu)}
-        anchorEl={surfaceMenu?.anchor ?? null}
-        onClose={() => setSurfaceMenu(null)}
-        slotProps={{
-          paper: {
-            sx: {
-              minWidth: uiSize(210),
-              bgcolor: tokens.surface.elevated,
-              border: `1px solid ${tokens.border.strong}`,
-              borderRadius: `${String(UI_RADIUS.control)}px`,
-              backgroundImage: "none",
-            },
-          },
+      <AgentsFlyout
+        anchorEl={flyout?.anchor ?? null}
+        items={ordered}
+        cursorId={cursorId}
+        viewedId={(() => {
+          const pane = visiblePanes.find((p) => p.id === flyout?.paneId);
+          return pane ? (viewedChildOf(pane)?.id ?? null) : null;
+        })()}
+        labelsArmed={labelsArmed}
+        confirmCancelId={confirmCancelId}
+        pinned={agentsUi.pinned}
+        onHoverRow={setCursorId}
+        onOpenRow={(id) => {
+          const child = children.find((c) => c.id === id);
+          if (child && flyout) openChild(flyout.paneId, child);
+          closeFlyout();
         }}
-      >
-        {t2Items.map((item) => (
-          <MenuItem
-            key={item.id}
-            dense
-            onClick={() => {
-              if (surfaceMenu) {
-                onSelectPaneSurface(surfaceMenu.paneId, item.id as DesktopSurfaceId);
-              }
-              setSurfaceMenu(null);
-            }}
-            sx={{ gap: uiSize(8), fontSize: UI_TYPE.md }}
-          >
-            {item.icon ? (
-              <Box component="span" sx={{ display: "inline-flex", color: tokens.accent.main }}>
-                {item.icon}
-              </Box>
-            ) : null}
-            <Text role="caption" sx={{ flex: 1 }}>
-              {item.label}
-            </Text>
-            {item.running ? (
-              <StatusGlyph status="running" />
-            ) : glyphStatusFromWord(item.badge) ? (
-              <StatusGlyph status={glyphStatusFromWord(item.badge)!} label={item.badge} />
-            ) : item.badge ? (
-              <Text role="micro" tone="muted">
-                {item.badge}
-              </Text>
-            ) : null}
-          </MenuItem>
-        ))}
-      </Menu>
+        onConfirmCancel={cancelChild}
+        onAbortCancel={() => setConfirmCancelId(null)}
+        onClose={closeFlyout}
+      />
+      {cacheConfirmChild?.rerun ? (
+        <CacheImpactConfirm
+          changes={cacheConfirmChild.rerun.changes}
+          cache={cacheConfirmChild.rerun.cache}
+          sessionLabel={`${cacheConfirmChild.title} · re-run on ${cacheConfirmChild.rerun.target}`}
+          onApply={() => applyRerun(cacheConfirmChild.id, "apply")}
+          onFork={() => applyRerun(cacheConfirmChild.id, "fork")}
+          onCancel={() => setCacheConfirmId(null)}
+        />
+      ) : null}
     </Box>
   );
 }
