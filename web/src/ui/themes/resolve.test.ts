@@ -1,0 +1,48 @@
+import { test, expect } from "bun:test";
+import { deltaE, parseColor } from "./color";
+import { DRAVEN_GARDEN_DARK } from "./dravenGarden";
+import { THEMES } from "./registry";
+import { checkContrast, resolveTheme, TOKEN_KEYS } from "./resolve";
+
+// Allowlist is intentionally empty. For a community exception, record the
+// exact fg/bg/surface, measured ratio and rationale here; never waive a theme.
+test("every registered theme has every token, deterministically, and passes the contrast matrix", () => {
+  expect(new Set(THEMES.map((theme) => theme.id)).size).toBe(THEMES.length);
+  expect(new Set(TOKEN_KEYS).size).toBe(TOKEN_KEYS.length);
+  for (const def of THEMES) {
+    const theme = resolveTheme(def);
+    expect(Object.keys(theme.tokens).sort()).toEqual([...TOKEN_KEYS].sort());
+    expect(resolveTheme(def)).toEqual(theme);
+    for (const key of TOKEN_KEYS) {
+      const nested = key
+        .split(".")
+        .reduce<unknown>((node, part) => (node as Record<string, unknown>)[part], theme.nested);
+      expect(nested).toBe(theme.tokens[key]);
+      if (!key.startsWith("shadow.")) expect(() => parseColor(theme.tokens[key])).not.toThrow();
+    }
+    expect(checkContrast(theme), def.id).toEqual([]);
+    const { grid: _grid, axis: _axis, ...chart } = theme.nested.chart;
+    const series = Object.values(chart);
+    for (let i = 1; i < series.length; i++) {
+      for (const prev of series.slice(0, i))
+        expect(deltaE(prev, series[i]!)).toBeGreaterThanOrEqual(0.055);
+    }
+  }
+});
+
+test("overrides apply last to both views and the matrix validates the override", () => {
+  const theme = resolveTheme({
+    ...DRAVEN_GARDEN_DARK,
+    overrides: {
+      "syntax.keyword": "#000000",
+      "surface.subtle": "#1a1a22",
+      "shadow.panel": "none",
+    },
+  });
+  expect(theme.nested.syntax.keyword).toBe("#000000");
+  expect(theme.tokens["surface.subtle"]).toBe("#1a1a22");
+  expect(theme.nested.shadow.panel).toBe("none");
+  expect(checkContrast(theme)).toContainEqual(
+    expect.objectContaining({ fg: "syntax.keyword", bg: "editor.background", min: 4.5 }),
+  );
+});
