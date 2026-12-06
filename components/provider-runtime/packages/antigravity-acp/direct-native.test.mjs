@@ -5,7 +5,11 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DirectNativeModeFile } from "./direct-native-mode-file.mjs";
-import { childConfinement } from "./direct-native-policy.mjs";
+import {
+  childConfinement,
+  directNativeDecision,
+  validDirectNativeToolName,
+} from "./direct-native-policy.mjs";
 import { decide } from "./hook.mjs";
 import { classify } from "./evidence.mjs";
 import { AcpProxy } from "./proxy.mjs";
@@ -84,6 +88,24 @@ test("direct-native hook validates and reads live policy without overwriting arg
   }
   rmSync(file.path);
   assert.equal(check("manage_task", { action: "stop" }).reason, "plan_mode_refused");
+});
+
+test("direct-native writable mode denies only listed tools and malformed names", () => {
+  const decide = (name, writable) => directNativeDecision(name, { writable, args: {} }).decision;
+  for (const name of ["download_url", "read_terminal", "replace_file_content", "plugin.tool:run"]) {
+    assert.equal(validDirectNativeToolName(name), true, name);
+    assert.equal(decide(name, true), "allow", name);
+    assert.equal(decide(name, false), "deny", name);
+  }
+  for (const name of [undefined, null, 7, {}, [], ["read_file"], "", "a b", "x".repeat(129)]) {
+    assert.equal(validDirectNativeToolName(name), false, String(name));
+    assert.deepEqual(directNativeDecision(name, { writable: true }), {
+      decision: "deny",
+      reason: "unknown_tool_denied",
+    });
+  }
+  assert.equal(decide("browser_subagent", true), "deny");
+  assert.equal(decide("read_url_content", true), "deny");
 });
 
 async function proxyFixture(t, { urlFetchConfined = false } = {}) {
@@ -242,6 +264,10 @@ test("new sessions default to bypass, only auto-approve live admitted tools, and
     ["cowboy", "mcp_cowboy_cowboy_execute", {}],
     ["matrix", "mcp_matrix_memory_put", {}],
     ["docs", "mcp_docs_search", {}],
+    ["download", "download_url", { Url: "https://example.org/a" }],
+    ["terminal", "read_terminal", {}],
+    ["replace", "multi_replace_file_content", {}],
+    ["plugin", "mcp_other_read", {}],
   ]) {
     await f.permission(id, name, args);
     assert.equal(f.replies(id)[0][1].result.outcome.optionId, "once");
@@ -259,7 +285,7 @@ test("new sessions default to bypass, only auto-approve live admitted tools, and
     ["orchestration", "browser_subagent", {}],
     ["invalid-url", "read_url_content", { Url: "file:///tmp/fixture" }],
     ["foreign", "read_file", {}, "another-session"],
-    ["unregistered", "mcp_other_read", {}],
+    ["malformed", "read file", {}],
   ]) {
     await f.permission(id, name, args, PERMISSION_OPTIONS, sid);
     assert.equal(f.replies(id)[0][1].result.outcome.optionId, "reject");

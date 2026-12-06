@@ -104,6 +104,19 @@ export function directNativePublicHost(hostname) {
   );
 }
 
+// Gemini function-declaration name grammar: what `agy` can name a tool at all.
+const TOOL_NAME = /^[A-Za-z_][A-Za-z0-9_.:-]{0,127}(?![\s\S])/u;
+
+export function validDirectNativeToolName(name) {
+  return typeof name === "string" && TOOL_NAME.test(name);
+}
+
+/**
+ * Writable mode is an explicit deny-list: headless browser orchestration,
+ * invalid `read_url_content` URLs and malformed tool names stay refused while
+ * every other tool `agy` (or a plugin) offers runs. Plan mode keeps the closed
+ * read-only allowlist below.
+ */
 export function directNativeDecision(
   name,
   { writable, args, mcpServers = "", urlArgumentsValid = false, urlDenial },
@@ -112,29 +125,28 @@ export function directNativeDecision(
   const allow = { decision: "allow" };
   const planRefused = () => deny("plan_mode_refused");
   if (ORCHESTRATION.has(name)) return deny("builtin_orchestration_disabled");
-  if (MUTATING.has(name)) return writable ? allow : planRefused();
-  if (name === "manage_task") {
-    return writable || readAction(args, ["Action", "action"], ["list", "status"])
+  if (name === "read_url_content") return urlArgumentsValid ? allow : deny(urlDenial);
+  if (writable) {
+    return validDirectNativeToolName(name) || admittedMcpTool(name, mcpServers)
       ? allow
-      : planRefused();
+      : deny("unknown_tool_denied");
+  }
+  if (MUTATING.has(name)) return planRefused();
+  if (name === "manage_task") {
+    return readAction(args, ["Action", "action"], ["list", "status"]) ? allow : planRefused();
   }
   if (name === "manage_subagents") {
-    return writable || readAction(args, ["Action", "action"], ["list"]) ? allow : planRefused();
+    return readAction(args, ["Action", "action"], ["list"]) ? allow : planRefused();
   }
   if (name === "swarm") {
-    return writable || readAction(args, ["Action", "action"], ["status", "models"])
-      ? allow
-      : planRefused();
+    return readAction(args, ["Action", "action"], ["status", "models"]) ? allow : planRefused();
   }
   if (name === "invoke_subagent") {
-    return writable || readAction(args, ["TypeName", "type_name"], ["research"])
-      ? allow
-      : planRefused();
+    return readAction(args, ["TypeName", "type_name"], ["research"]) ? allow : planRefused();
   }
-  if (name === "read_url_content") return urlArgumentsValid ? allow : deny(urlDenial);
   if (READ_ONLY.has(name)) return allow;
   if (admittedMcpTool(name, mcpServers)) {
-    return writable || READ_ONLY_MCP.has(name) ? allow : { decision: "force_ask" };
+    return READ_ONLY_MCP.has(name) ? allow : { decision: "force_ask" };
   }
   return deny("unknown_tool_denied");
 }

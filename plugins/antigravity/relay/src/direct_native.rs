@@ -120,52 +120,88 @@ fn public_url_arguments(args: Option<&Value>) -> bool {
         })
 }
 
+// Gemini function-declaration name grammar: what `agy` can name a tool at all.
+fn valid_tool_name(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    (1..=128).contains(&bytes.len())
+        && (bytes[0].is_ascii_alphabetic() || bytes[0] == b'_')
+        && bytes
+            .iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b':' | b'-'))
+}
+
+fn deny(reason: &str) -> Value {
+    json!({ "decision": "deny", "reason": reason })
+}
+
+fn allow() -> Value {
+    json!({ "decision": "allow" })
+}
+
+/// Writable mode is an explicit deny-list: headless browser orchestration,
+/// invalid `read_url_content` URLs and malformed tool names stay refused while
+/// every other tool `agy` (or a plugin) offers runs. Plan mode keeps the closed
+/// read-only allowlist.
 fn decision(name: Option<&str>, args: Option<&Value>, writable: bool, servers: &str) -> Value {
-    let deny = |reason| json!({ "decision": "deny", "reason": reason });
-    let allow = || json!({ "decision": "allow" });
-    let if_writable = |read_only| {
-        if writable || read_only {
+    let Some(name) = name else {
+        return deny("unknown_tool_denied");
+    };
+    if BROWSER_TOOLS.contains(&name) {
+        return deny("builtin_orchestration_disabled");
+    }
+    if name == "read_url_content" {
+        let valid = if writable {
+            web_url_arguments(args)
+        } else {
+            public_url_arguments(args)
+        };
+        return if valid {
+            allow()
+        } else {
+            deny(URL_DENIAL_REASON)
+        };
+    }
+    if writable {
+        return if valid_tool_name(name) || admitted_mcp_tool(name, servers) {
+            allow()
+        } else {
+            deny("unknown_tool_denied")
+        };
+    }
+    plan_decision(name, args, servers)
+}
+
+fn plan_decision(name: &str, args: Option<&Value>, servers: &str) -> Value {
+    let read_only = |admitted| {
+        if admitted {
             allow()
         } else {
             deny("plan_mode_refused")
         }
     };
-    let Some(name) = name else {
-        return deny("unknown_tool_denied");
-    };
     match name {
         "write_file" | "edit_file" | "run_command" | "generate_image" | "define_subagent"
         | "send_message" | "run_workflow" | "schedule" | "post_message" | "swarm_wait"
-        | "claim_next" => if_writable(false),
-        "manage_task" => if_writable(read_action(
+        | "claim_next" => read_only(false),
+        "manage_task" => read_only(read_action(
             args,
             &["Action", "action"],
             &["list", "status"],
         )),
-        "manage_subagents" => if_writable(read_action(args, &["Action", "action"], &["list"])),
-        "swarm" => if_writable(read_action(
+        "manage_subagents" => read_only(read_action(args, &["Action", "action"], &["list"])),
+        "swarm" => read_only(read_action(
             args,
             &["Action", "action"],
             &["status", "models"],
         )),
         "invoke_subagent" => {
-            if_writable(read_action(args, &["TypeName", "type_name"], &["research"]))
-        }
-        name if BROWSER_TOOLS.contains(&name) => deny("builtin_orchestration_disabled"),
-        "read_url_content"
-            if !(if writable {
-                web_url_arguments(args)
-            } else {
-                public_url_arguments(args)
-            }) =>
-        {
-            deny(URL_DENIAL_REASON)
+            read_only(read_action(args, &["TypeName", "type_name"], &["research"]))
         }
         "read_file" | "grep_search" | "find_by_name" | "list_dir" | "view_file_outline"
         | "view_code_item" | "update_steps" | "ask_question" | "search_web" | "list_resources"
-        | "read_resource" | "view_content_chunk" | "read_board" | "read_url_content" => allow(),
+        | "read_resource" | "view_content_chunk" | "read_board" => allow(),
         name if admitted_mcp_tool(name, servers) => {
-            if writable || READ_ONLY_MCP.contains(&name) {
+            if READ_ONLY_MCP.contains(&name) {
                 allow()
             } else {
                 json!({ "decision": "force_ask" })
