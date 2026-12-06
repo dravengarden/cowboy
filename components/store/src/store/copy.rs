@@ -24,6 +24,7 @@ const TABLES: &[&str] = &[
     "provider_grant_routes",
     "provider_login_operations",
     "provider_native_generations",
+    "provider_native_login_renewals",
     "browser_placements",
     "provider_legacy_browsers",
     "provider_browser_shares",

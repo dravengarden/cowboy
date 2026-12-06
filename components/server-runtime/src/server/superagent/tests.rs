@@ -166,6 +166,49 @@ fn superagent_remote_editor_cannot_steer_another_machine_through_preferences() {
         files: Default::default(),
     });
     assert!(scope::editable(&hub, &colocated, &actor, &before, &after).is_err());
+
+    let account: crate::provider_account::ProviderAccountId =
+        "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap();
+    let pending = crate::execution_environment::ColocatedPendingV1 {
+        schema: 1,
+        phase: crate::execution_environment::COLOCATED_PENDING_PHASE.into(),
+        preparation_id: "prep-1".into(),
+        session_id: "colocated-hawk".into(),
+        machine_id: "hawk".into(),
+        workspace_id: "columbus".into(),
+        source_path: "/source/columbus".into(),
+        account_id: account.clone(),
+        base_session_id: None,
+        include_uncommitted: None,
+    };
+    let finalized = pending
+        .finalize(
+            crate::execution_environment::WorkspaceLocation {
+                id: "columbus".into(),
+                worktree_id: "colocated-hawk".into(),
+                source_path: "/source/columbus".into(),
+                cwd: "/worktrees/colocated-hawk".into(),
+            },
+            "incarnation-1".into(),
+        )
+        .unwrap();
+    let mut colocated_actor = add_session(&hub, "colocated-hawk", "owner", "hawk");
+    colocated_actor.provider = "antigravity".into();
+    colocated_actor.provider_account_id = account;
+    colocated_actor.execution_binding =
+        Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(&pending).unwrap(),
+        ));
+    assert_eq!(
+        scope::editable(&hub, &colocated, &colocated_actor, &before, &after),
+        Err("machine_scope_denied")
+    );
+    colocated_actor.cwd = "/worktrees/colocated-hawk".into();
+    colocated_actor.execution_binding =
+        Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(&finalized).unwrap(),
+        ));
+    assert!(scope::editable(&hub, &colocated, &colocated_actor, &before, &after).is_ok());
 }
 
 #[test]

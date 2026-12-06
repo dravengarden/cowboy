@@ -622,8 +622,13 @@ async fn admit_native_snapshot(
         return EventAdmission::DefinitiveDiscard;
     }
     let disconnected = AtomicBool::new(false);
-    match store
-        .with_native_session_release_binding(owner, operation, completion, meta, || async {
+    match Box::pin(store.with_native_session_snapshot_binding(
+        owner,
+        operation,
+        completion,
+        meta,
+        launch.provider_credential_auth_generation,
+        || async {
             let fenced = shared.projection_fence.lock();
             if *fenced || shared.shutdown.load(Ordering::Acquire) {
                 disconnected.store(true, Ordering::Release);
@@ -643,8 +648,9 @@ async fn admit_native_snapshot(
             );
             project();
             Ok(())
-        })
-        .await
+        },
+    ))
+    .await
     {
         Ok(()) => EventAdmission::Admitted,
         Err(_) if disconnected.load(Ordering::Acquire) => EventAdmission::Disconnected,
@@ -770,6 +776,9 @@ pub(super) enum SendOutcome {
 /// Atomically recheck shutdown, membership in `pending`, `fenced_commands`,
 /// and prompt send fences right before `write_broker_frame`, then mark
 /// `attempted_sends` with zero awaits between marking and writing (Round 2 #5).
+/// When a launch command carries a newly resolved `provider_credential_auth_generation`,
+/// updates `pending` and `declarations` atomically before write so snapshot ACK
+/// matching (`snapshot_satisfies_ensure`) expects the exact donor generation sent.
 /// Lock order: `config_startups` -> `recovery_fences` -> `pending` ->
 /// `attempted_sends` -> `fenced_commands`.
 fn reserve_for_write(
@@ -779,7 +788,7 @@ fn reserve_for_write(
 ) -> bool {
     let startups = shared.config_startups.lock();
     let recovery_fences = shared.recovery_fences.lock();
-    let pending = shared.pending.lock();
+    let mut pending = shared.pending.lock();
     if shared.shutdown.load(Ordering::Acquire) {
         return false;
     }
@@ -791,10 +800,31 @@ fn reserve_for_write(
         {
             return false;
         }
+        if matches!(
+            command,
+            CoreCommand::EnsureSession { .. } | CoreCommand::RecoverExecutionSession { .. }
+        ) {
+            let _ = pending.update_if_version(key, version, command.clone());
+        }
+        if let CoreCommand::EnsureSession { session } = command
+            && session.provider_credential_auth_generation.is_some()
+            && let Some(declared) = shared.declarations.lock().get_mut(&session.session_id)
+            && declared.provider_version == session.provider_version
+            && declared.provider_generation_digest == session.provider_generation_digest
+            && declared.provider_auth_generation == session.provider_auth_generation
+            && declared.provider_account_id == session.provider_account_id
+            && declared.cwd == session.cwd
+        {
+            declared.provider_credential_auth_generation =
+                session.provider_credential_auth_generation;
+        }
         if !shared.attempted_sends.lock().insert(key.to_owned()) {
             shared.retransmitted_sends.lock().insert(key.to_owned());
         }
     }
+    drop(pending);
+    drop(recovery_fences);
+    drop(startups);
     true
 }
 
@@ -1031,9 +1061,11 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
         return Ok(SendOutcome::Denied);
     }
     if matches!(
+        &command,
+        CoreCommand::StopSession { command_id, .. } if !command_id.starts_with("reset-")
+    ) || matches!(
         command,
-        CoreCommand::StopSession { .. }
-            | CoreCommand::Cancel { .. }
+        CoreCommand::Cancel { .. }
             | CoreCommand::CancelSubagent { .. }
             | CoreCommand::CancelAcpTerminal { .. }
             | CoreCommand::QuiesceAccountSession { .. }
@@ -1125,7 +1157,7 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
     let Binding::Native(operation, completion) = selection else {
         return send_portable(shared, writer, &store, owner, &meta, expected, command).await;
     };
-    send_native(
+    Box::pin(send_native(
         shared,
         writer,
         &store,
@@ -1135,8 +1167,112 @@ pub(super) async fn send<W: tokio::io::AsyncWrite + Unpin + Send>(
         &meta,
         expected,
         command,
-    )
+    ))
     .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn send_native_attempt<W: tokio::io::AsyncWrite + Unpin + Send>(
+    shared: &Shared,
+    writer: &mut W,
+    store: &crate::store::Store,
+    owner: &str,
+    operation: &str,
+    completion: &crate::store::provider_accounts::logins::NativeCompletion,
+    meta: &crate::core::SessionMeta,
+    expected: Option<(&str, u64)>,
+    mut command: CoreCommand,
+    resolve_donor: bool,
+    started: &AtomicBool,
+    skipped: &AtomicBool,
+    recycle_donor: &Mutex<Option<u64>>,
+) -> Result<()> {
+    if resolve_donor {
+        Box::pin(store.with_native_session_launch_binding(
+            owner,
+            operation,
+            completion,
+            meta,
+            |donor| async move {
+                if let Some(stale) =
+                    super::native_donor::apply_native_donor_to_command(shared, &mut command, donor)?
+                {
+                    if stale > 0 {
+                        // Clear departing worker's epoch on an unattempted prompt
+                        // if a login committed after preflight stamped it (M1).
+                        if let Some((key, version)) = expected
+                            && !shared.attempted_sends.lock().contains(key)
+                            && let CoreCommand::Prompt {
+                                mut expected_worker_epoch,
+                                ..
+                            } = command.clone()
+                            && expected_worker_epoch.take().is_some()
+                        {
+                            let mut cleared = command.clone();
+                            if let CoreCommand::Prompt {
+                                expected_worker_epoch: slot,
+                                ..
+                            } = &mut cleared
+                            {
+                                *slot = None;
+                            }
+                            let _ = shared
+                                .pending
+                                .lock()
+                                .update_if_version(key, version, cleared);
+                        }
+                        *recycle_donor.lock() = Some(stale);
+                    }
+                    skipped.store(true, Ordering::Release);
+                    anyhow::bail!("stale_native_worker_lineage");
+                }
+                validate_delivery(shared, meta, &command)?;
+                if !reserve_for_write(shared, expected, &command) {
+                    skipped.store(true, Ordering::Release);
+                    anyhow::bail!("send_skipped");
+                }
+                started.store(true, Ordering::Release);
+                write_broker_frame(writer, &Frame::CoreCommand { command }).await
+            },
+        ))
+        .await
+    } else {
+        let existing_donor = launch(&command)
+            .and_then(|session| session.provider_credential_auth_generation)
+            .or_else(|| match &command {
+                CoreCommand::StopSession {
+                    session_id,
+                    command_id,
+                } if command_id.starts_with("reset-") => shared
+                    .declarations
+                    .lock()
+                    .get(session_id)
+                    .and_then(|session| session.provider_credential_auth_generation),
+                _ => shared
+                    .workers
+                    .lock()
+                    .get(&meta.id)
+                    .and_then(|worker| worker.launch.as_ref())
+                    .and_then(|session| session.provider_credential_auth_generation),
+            });
+        Box::pin(store.with_native_session_snapshot_binding(
+            owner,
+            operation,
+            completion,
+            meta,
+            existing_donor,
+            || async {
+                validate_delivery(shared, meta, &command)?;
+                if !reserve_for_write(shared, expected, &command) {
+                    skipped.store(true, Ordering::Release);
+                    anyhow::bail!("send_skipped");
+                }
+                started.store(true, Ordering::Release);
+                write_broker_frame(writer, &Frame::CoreCommand { command }).await
+            },
+        ))
+        .await
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1172,24 +1308,46 @@ async fn send_native<W: tokio::io::AsyncWrite + Unpin + Send>(
     // the stored binding then still names the previous release. Give the
     // writer a moment instead of refusing the launch and stranding the
     // session in Starting.
+    let resolve_donor = match &command {
+        CoreCommand::EnsureSession { session } => !(expected.is_none() && session.adopt_only),
+        CoreCommand::RecoverExecutionSession { .. } | CoreCommand::Prompt { .. } => true,
+        _ => false,
+    };
     for attempt in 1..=BINDING_ATTEMPTS {
         let started = AtomicBool::new(false);
         let skipped = AtomicBool::new(false);
-        let command = command.clone();
-        let result = store
-            .with_native_session_release_binding(owner, operation, completion, meta, || async {
-                validate_delivery(shared, meta, &command)?;
-                if !reserve_for_write(shared, expected, &command) {
-                    skipped.store(true, Ordering::Release);
-                    anyhow::bail!("send_skipped");
-                }
-                started.store(true, Ordering::Release);
-                write_broker_frame(writer, &Frame::CoreCommand { command }).await
-            })
-            .await;
+        let recycle_donor = Mutex::new(None::<u64>);
+        let result = send_native_attempt(
+            shared,
+            writer,
+            store,
+            owner,
+            operation,
+            completion,
+            meta,
+            expected,
+            command.clone(),
+            resolve_donor,
+            &started,
+            &skipped,
+            &recycle_donor,
+        )
+        .await;
+        if let Some(donor) = *recycle_donor.lock() {
+            super::reset_lifecycle::reset_for_native_donor(shared, &meta.id, donor);
+            return Ok(SendOutcome::Skipped);
+        }
         match result {
             Ok(()) => return Ok(SendOutcome::Sent),
             Err(error) if started.load(Ordering::Acquire) => return Err(error),
+            Err(error)
+                if error
+                    .chain()
+                    .any(|cause| cause.to_string() == "native_login_pending") =>
+            {
+                schedule_reset_persistence_retry(shared, &meta.id);
+                return Ok(SendOutcome::Skipped);
+            }
             Err(_)
                 if skipped.load(Ordering::Acquire)
                     || send_superseded_or_disconnected(shared, expected) =>

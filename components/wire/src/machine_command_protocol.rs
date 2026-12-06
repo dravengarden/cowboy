@@ -10,6 +10,7 @@ impl MachineCommand {
     #[allow(clippy::too_many_lines)] // One exhaustive table keeps mixed-generation admission auditable.
     pub fn minimum_protocol(&self) -> u16 {
         match self {
+            Self::ExportNativeLogin { .. } => ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION,
             Self::QueryAccountAdmission { .. } | Self::StopAccountAdmission { .. } => {
                 SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION
             }
@@ -35,6 +36,18 @@ impl MachineCommand {
             | Self::QueryWorkerExit { .. }
             | Self::PrepareNativeBinding { .. }
             | Self::CancelLoginRequest { .. } => self.named_account_protocol(),
+            Self::ApplyProviderAuth { envelope, .. }
+                if envelope.provider_id == "antigravity" && !envelope.account_id.is_default() =>
+            {
+                ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
+            }
+            Self::BeginLogin {
+                provider,
+                account_id,
+                ..
+            } if provider == "antigravity" && !account_id.is_default() => {
+                ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
+            }
             Self::ApplyProviderAuth { envelope, .. }
                 if envelope.envelope_schema >= 2 || !envelope.account_id.is_default() =>
             {
@@ -159,6 +172,12 @@ impl MachineCommand {
             Self::CollectNativeUsage { .. } => NATIVE_USAGE_PROTOCOL_VERSION,
             // Only a Machine that enforces the two-start spacing.
             Self::ConsumeNativeReset { .. } => NATIVE_RESET_SPACING_PROTOCOL_VERSION,
+            Self::CollectPortableUsage { request, .. } if request.plugin_id == "antigravity" => {
+                ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
+            }
+            Self::RenewPortableCredential { request, .. } if request.plugin_id == "antigravity" => {
+                ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
+            }
             Self::CollectPortableUsage { .. } => PORTABLE_USAGE_PROTOCOL_VERSION,
             Self::ConsumePortableReset { .. } => portable_usage::PORTABLE_RESET_PROTOCOL_VERSION,
             Self::RenewPortableCredential { .. } => {
@@ -166,6 +185,11 @@ impl MachineCommand {
             }
             Self::AccountSandboxFence { .. } | Self::AccountSandboxRemove { .. } => {
                 ACCOUNT_FENCE_PROTOCOL_VERSION
+            }
+            Self::PrepareColocatedWorkspace { pending, .. }
+                if pending.base_session_id.is_some() =>
+            {
+                COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION
             }
             Self::PrepareColocatedWorkspace { .. } => COLOCATED_WORKSPACE_PROTOCOL_VERSION,
             Self::PurgeNativeConversation { .. } => NATIVE_CONVERSATION_PURGE_PROTOCOL_VERSION,

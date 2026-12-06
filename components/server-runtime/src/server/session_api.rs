@@ -3,6 +3,11 @@
 
 use super::*;
 
+mod creation_workspace;
+mod sidebar_detach;
+use creation_workspace::creation_workspace;
+pub use sidebar_detach::api_session_sidebar_detach;
+
 pub async fn api_session_info(
     State(state): State<Arc<AppState>>,
     Path(session_id): Path<String>,
@@ -47,7 +52,21 @@ pub async fn session_upgrade_target(
         return Err("a saved native session is required to load a new Provider version".to_owned());
     }
     if !meta.provider_account_id.is_default() {
-        return named_upgrade_target(state, meta).await;
+        let target = named_upgrade_target(state, meta).await?;
+        if meta
+            .execution_binding
+            .as_ref()
+            .is_some_and(|binding| binding.is_colocated())
+            && !super::colocated_preparation::supports_generation(
+                state,
+                &meta.machine_id,
+                &target.version,
+                &target.digest,
+            )
+        {
+            return Err("Provider generation has no signed direct-native launch profile".into());
+        }
+        return Ok(target);
     }
     installed_upgrade_target(
         state,
@@ -96,7 +115,7 @@ pub async fn api_session_reload(
     if info.meta.trashed_at_ms.is_some() {
         return (StatusCode::CONFLICT, session_trash::TRASHED_REFUSAL).into_response();
     }
-    if super::colocated_preparation::is_colocated(&state.hub, &session_id) {
+    if info.meta.require_colocated_admission().is_err() {
         if let Some(refusal) = provider_fence_key_for_session(&state.hub, &session_id)
             .as_ref()
             .and_then(|key| state.plugin_lifecycle_fences.read().get(key).copied())
@@ -104,14 +123,17 @@ pub async fn api_session_reload(
         {
             return (StatusCode::CONFLICT, refusal).into_response();
         }
-        let result = super::colocated_preparation::retry(&state, &session_id).await;
-        return (
-            StatusCode::CONFLICT,
-            result.err().unwrap_or_else(|| {
-                crate::core::SessionMeta::COLOCATED_ADMISSION_UNAVAILABLE.into()
-            }),
-        )
-            .into_response();
+        return match super::colocated_preparation::retry(&state, &session_id).await {
+            Ok(()) if super::colocated_preparation::pending(&state.hub, &session_id).is_some() => {
+                (StatusCode::ACCEPTED, "preparing the workspace").into_response()
+            }
+            Ok(()) => (
+                StatusCode::CONFLICT,
+                crate::core::SessionMeta::COLOCATED_ADMISSION_UNAVAILABLE,
+            )
+                .into_response(),
+            Err(error) => (StatusCode::CONFLICT, error).into_response(),
+        };
     }
     let maintenance = match session_maintenance::reload_lease(&state, &session_id) {
         Ok(lease) => lease,
@@ -908,12 +930,12 @@ pub(super) struct InheritancePreparation<'a> {
 }
 
 impl<'a> InheritancePreparation<'a> {
-    pub(super) fn hold(
+    pub(super) fn hold_required(
         slot: &'a parking_lot::Mutex<std::collections::HashSet<String>>,
         session_id: &'a str,
-        inheritance: Option<&SessionCreationInheritance>,
+        required: bool,
     ) -> Result<Option<Self>, &'static str> {
-        if inheritance.is_none() {
+        if !required {
             return Ok(None);
         }
         if !slot.lock().insert(session_id.to_owned()) {
@@ -1022,7 +1044,7 @@ async fn resolve_new_session_defaults(
 
 /// Registers a session whose Provider runs on an enrolled Machine and
 /// schedules its workspace preparation.
-async fn create_machine_session(
+pub(super) async fn create_machine_session(
     state: &Arc<AppState>,
     authenticated: &AuthenticatedProductRequest,
     req: NewSessionRequest,
@@ -1043,46 +1065,12 @@ async fn create_machine_session(
         )
             .into_response();
     }
-    let Some(store) = state.store.as_ref() else {
-        return (
-            StatusCode::SERVICE_UNAVAILABLE,
-            "machine registry unavailable",
-        )
-            .into_response();
+    let (machine, selected_workspace) = match creation_workspace(state, &req, cwd.as_deref()).await
+    {
+        Ok(workspace) => workspace,
+        Err(response) => return response,
     };
-    let machine = store.list_machines().await.ok().and_then(|machines| {
-        machines
-            .into_iter()
-            .find(|machine| machine.id == req.machine_id && !machine.revoked)
-    });
-    let Some(machine) = machine else {
-        return (StatusCode::NOT_FOUND, "unknown or revoked machine").into_response();
-    };
-    let workspaces: Vec<crate::machine_protocol::MachineWorkspace> = machine
-        .inventory
-        .get("workspaces")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
-    let workspace = if req.folder_id.is_some() {
-        folder_defaults::workspace(&workspaces, cwd.as_deref())
-    } else {
-        resolve_machine_workspace(&workspaces, cwd.as_deref())
-    };
-    let selected_workspace = match workspace {
-        Ok(workspace) => workspace.clone(),
-        Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
-    };
-    let source_path = selected_workspace.canonical_path.as_str();
-    let capacity: crate::machine_protocol::MachineCapacity = machine
-        .inventory
-        .get("capacity")
-        .cloned()
-        .and_then(|value| serde_json::from_value(value).ok())
-        .unwrap_or_default();
-    if capacity.draining {
-        return (StatusCode::CONFLICT, "Machine is draining").into_response();
-    }
+    let source_path = selected_workspace.canonical_path.clone();
     let providers = execution::sessions::providers(&machine);
     let mut provider_generation = match provider_accounts::registration::generation(
         &state.accounts,
@@ -1117,30 +1105,24 @@ async fn create_machine_session(
         Ok(values) => values,
         Err(error) => return (StatusCode::BAD_REQUEST, error).into_response(),
     };
-    let registration = state.supervisor.prepare_session_on_with_id(
+    let registration = match super::colocated_preparation::registration(
+        state,
+        &req,
         &session_id,
-        &req.provider,
-        Some(source_path.to_owned()),
-        req.origin,
-        req.system,
-        crate::supervisor::SessionPlacement {
-            machine_id: &req.machine_id,
-            workspace: Some(&selected_workspace),
-            execution_binding: None,
-        },
-        crate::supervisor::ProviderGeneration {
-            account_id: Some(&provider_account_id),
-            version: &provider_generation.version,
-            digest: &provider_generation.digest,
-            auth_generation: provider_generation.auth_generation,
-            behavior: Some(&provider_generation.behavior),
-        },
-        product_session_owner(state.product_auth_enabled, principal),
-    );
-    let registration = match registration {
+        selected_workspace,
+        &provider_account_id,
+        &provider_generation,
+        principal,
+    )
+    .await
+    {
         Ok(registration) => registration,
         Err(message) => return (StatusCode::BAD_REQUEST, message).into_response(),
     };
+    let colocated = registration
+        .execution_binding
+        .as_ref()
+        .and_then(|binding| binding.colocated_pending());
     if let Err(error) = session_context::initialize_with_prompt(
         state,
         principal,
@@ -1156,12 +1138,14 @@ async fn create_machine_session(
     {
         return (StatusCode::CONFLICT, error).into_response();
     }
-    let preparing =
-        match InheritancePreparation::hold(&state.workspace_preparations, &session_id, inheritance)
-        {
-            Ok(preparing) => preparing,
-            Err(error) => return (StatusCode::CONFLICT, error).into_response(),
-        };
+    let preparing = match InheritancePreparation::hold_required(
+        &state.workspace_preparations,
+        &session_id,
+        inheritance.is_some() || colocated.is_some() || authenticated.caller.is_person(),
+    ) {
+        Ok(preparing) => preparing,
+        Err(error) => return (StatusCode::CONFLICT, error).into_response(),
+    };
     use provider_accounts::registration::register;
     if let Err(error) = register(&state.accounts, registration, scheduling_generation).await {
         return (StatusCode::CONFLICT, error).into_response();
@@ -1190,7 +1174,17 @@ async fn create_machine_session(
         return (StatusCode::CONFLICT, error).into_response();
     }
     drop(preparing);
-    workspace_preparation::schedule(state, &session_id, &req.machine_id, source_path, req.system);
+    if let Some(pending) = colocated {
+        super::colocated_preparation::schedule(state, pending);
+    } else {
+        workspace_preparation::schedule(
+            state,
+            &session_id,
+            &req.machine_id,
+            &source_path,
+            req.system,
+        );
+    }
     (
         StatusCode::CREATED,
         Json(NewSessionResponse {

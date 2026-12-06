@@ -1,7 +1,7 @@
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Search } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   InputBase,
   List,
@@ -114,15 +114,14 @@ export function DesktopCommandPalette({
             alignItems: "center",
             gap: 1.25,
             border: 1,
-            borderColor: (theme) => alpha(theme.palette.primary.main, 0.3),
+            borderColor: cssTint(tokenVar("accent.solid"), 0.3),
             borderRadius: `${DESKTOP_INSET_RADIUS}px`,
-            bgcolor: (theme) => alpha(theme.palette.background.paper, 0.52),
+            bgcolor: cssTint(tokenVar("surface.panel"), 0.52),
             transition: "border-color 120ms ease, box-shadow 120ms ease, background-color 120ms ease",
             "&:focus-within": {
               borderColor: "primary.main",
               bgcolor: "background.paper",
-              boxShadow: (theme) =>
-                `0 0 0 2px ${alpha(theme.palette.primary.main, 0.16)}`,
+              boxShadow: `0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.16)}`,
             },
           }}
         >

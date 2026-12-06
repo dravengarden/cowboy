@@ -1,0 +1,71 @@
+[
+  {
+    "name": "permission",
+    "value": {
+      "title": "Shell",
+      "summary": "Shell\ncommand: test",
+      "options": [
+        {
+          "id": "yes",
+          "label": "Allow once",
+          "kind": "allow_once"
+        }
+      ],
+      "kind": "permission",
+      "child": "child",
+      "request_id": "permission-1"
+    }
+  },
+  {
+    "name": "question",
+    "value": {
+      "title": "Choose a value",
+      "summary": "Choose a value",
+      "options": [
+        {
+          "id": "yes",
+          "label": "Allow once",
+          "kind": "allow_once"
+        }
+      ],
+      "elicitation": {
+        "mode": "form",
+        "message": "Choose a value",
+        "requestedSchema": {
+          "type": "object",
+          "properties": {
+            "answer": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "kind": "question",
+      "child": "child",
+      "request_id": "question-1"
+    }
+  },
+  {
+    "name": "call_approval",
+    "value": {
+      "kind": "call_approval",
+      "child": "child",
+      "request_id": "apr-0123456789abcdef01234567",
+      "title": "Agent call approval",
+      "summary": "Review the pending agent calls.",
+      "request_ids": [
+        "apr-0123456789abcdef01234567"
+      ],
+      "prompt_revision": 1,
+      "reason": "policy_denied",
+      "items": [
+        {
+          "approval_request_id": "apr-0123456789abcdef01234567",
+          "agent": "codex",
+          "purpose": "review",
+          "summary": "Review the diff"
+        }
+      ]
+    }
+  }
+]

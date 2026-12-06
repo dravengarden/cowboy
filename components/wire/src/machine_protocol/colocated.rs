@@ -29,19 +29,32 @@ pub enum Outcome {
 #[cfg(test)]
 #[test]
 fn colocated_command_requires_its_protocol() {
-    let pending = serde_json::from_value(serde_json::json!({
-        "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "p",
-        "session_id": "s", "machine_id": "m", "workspace_id": "w",
-        "source_path": "/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
-    }))
-    .unwrap();
+    let pending: crate::execution_environment::ColocatedPendingV1 =
+        serde_json::from_value(serde_json::json!({
+            "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "p",
+            "session_id": "s", "machine_id": "m", "workspace_id": "w",
+            "source_path": "/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+        }))
+        .unwrap();
     let command = super::MachineCommand::PrepareColocatedWorkspace {
         request_id: "request".into(),
-        pending,
+        pending: pending.clone(),
     };
     assert_eq!(
         command.minimum_protocol(),
         super::COLOCATED_WORKSPACE_PROTOCOL_VERSION
+    );
+
+    let mut forked = pending;
+    forked.base_session_id = Some("source".into());
+    forked.include_uncommitted = Some(false);
+    let forked_command = super::MachineCommand::PrepareColocatedWorkspace {
+        request_id: "request-fork".into(),
+        pending: forked,
+    };
+    assert_eq!(
+        forked_command.minimum_protocol(),
+        super::COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION
     );
 }
 

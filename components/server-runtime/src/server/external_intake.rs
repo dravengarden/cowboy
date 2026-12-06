@@ -476,6 +476,8 @@ async fn start_intake_session(
         provider_account_id: None,
         folder_id: None,
         preset: None,
+        sol_delegation: None,
+        defer_sol_delegation_snapshot: false,
         runtime_machine_id: service
             .state
             .project_placement

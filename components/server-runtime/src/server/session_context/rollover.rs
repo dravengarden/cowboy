@@ -483,33 +483,61 @@ pub async fn observe(state: Arc<AppState>) {
     }
 }
 
-/// Renew the context if this prompt reaches a dormant session after its
-/// Provider cache expired. Never fails the prompt: anything short of a
-/// recorded, atomic renewal leaves the session to resume its old context.
-/// Authored prompts after [`MEASURED_IDLE`] and every renewal log their
-/// decision.
 fn is_command_or_compaction(_text: &str, content: &[serde_json::Value]) -> bool {
     crate::session_context::is_command_blocks(content)
         || crate::wrap_up::is_compaction_prompt_blocks(content)
 }
 
-/// Prompts eligible for idle context renewal: direct owner prompts and
+/// A Controller completion notice delivered to the session that started the
+/// work: a peer session's turn it prompted (`session-notice:`, not the
+/// advisory reminders), a managed call, a background command, a durable
+/// subagent or a workflow it started. Swarm wakeups coordinate participants
+/// rather than report work this session started, so they stay excluded. The
+/// row must come from a Cowboy producer; another origin reusing the id
+/// namespace is judged as that origin.
+fn is_completion_notice(
+    cmid: &str,
+    dispatch_origin: &crate::prompt_origin::DeliveryOrigin,
+) -> bool {
+    if !matches!(
+        dispatch_origin,
+        crate::prompt_origin::DeliveryOrigin::Cowboy { .. }
+    ) {
+        return false;
+    }
+    match crate::agent_model::NoticeKind::from_cmid(cmid) {
+        Some(crate::agent_model::NoticeKind::Swarm) => false,
+        Some(_) => true,
+        None => {
+            cmid.starts_with(crate::agent_model::PEER_NOTICE_PREFIX)
+                && !crate::agent_model::is_peer_reminder_cmid(cmid)
+        }
+    }
+}
+
+/// Prompts eligible for idle context renewal: direct owner prompts,
 /// scheduled drafts with verified Owner authorship (`origin == Some(Owner)` and
-/// `trigger == Cowboy("schedule_owner")`). Legacy persisted `"schedule"` rows
-/// (which predate `DraftSchedule.scheduled_by`), agent `ScheduleWakeup`s
-/// (`__wake__` / non-owner origin), legacy drafts with unknown authorship
-/// (`origin == None`), call notices (`call-notice:`), managed calls,
-/// superagent prompts, peer prompts, and automation API callers stay excluded.
+/// `trigger == Cowboy("schedule_owner")`), and completion notices
+/// ([`is_completion_notice`]) waking a dormant session, which would otherwise
+/// resume its whole context into an expired Provider cache. Legacy persisted
+/// `"schedule"` rows (which predate `DraftSchedule.scheduled_by`), agent
+/// `ScheduleWakeup`s (`__wake__` / non-owner origin), legacy drafts with
+/// unknown authorship (`origin == None`), peer reminders, swarm wakeups,
+/// managed-call prompts, superagent prompts, peer prompts, and automation API
+/// callers stay excluded.
 fn allows_rollover(
     origin: Option<&crate::prompt_origin::DeliveryOrigin>,
     trigger: &crate::prompt_origin::DeliveryOrigin,
     dispatch_origin: &crate::prompt_origin::DeliveryOrigin,
     cmid: &str,
 ) -> bool {
-    if crate::agent_model::is_tracked_notice_cmid(cmid)
-        || cmid.starts_with(crate::agent_model::WAKEUP_PREFIX)
-    {
+    if cmid.starts_with(crate::agent_model::WAKEUP_PREFIX) {
         return false;
+    }
+    if crate::agent_model::is_tracked_notice_cmid(cmid)
+        || cmid.starts_with(crate::agent_model::PEER_NOTICE_PREFIX)
+    {
+        return is_completion_notice(cmid, dispatch_origin);
     }
     if dispatch_origin.is_owner() {
         return true;
@@ -521,6 +549,11 @@ fn allows_rollover(
         )
 }
 
+/// Renew the context if this prompt reaches a dormant session after its
+/// Provider cache expired. Never fails the prompt: anything short of a
+/// recorded, atomic renewal leaves the session to resume its old context.
+/// Eligible prompts (owner prompts and completion notices) after
+/// [`MEASURED_IDLE`] and every renewal log their decision.
 #[allow(clippy::too_many_arguments)]
 pub async fn before_dispatch(
     state: &AppState,
@@ -532,23 +565,6 @@ pub async fn before_dispatch(
     trigger: &crate::prompt_origin::DeliveryOrigin,
     dispatch_origin: &crate::prompt_origin::DeliveryOrigin,
 ) {
-    if let Some(cmid) = cmid
-        && crate::agent_model::is_tracked_notice_cmid(cmid)
-        && let Some(info) = state.hub.session_info(id)
-    {
-        let used = state.hub.verified_context_usage(&info.meta);
-        observe_decision(
-            &info.meta,
-            cmid,
-            "notify_held",
-            "notify_held",
-            None,
-            None,
-            used,
-            None,
-        );
-        return;
-    }
     let Some(cmid) = cmid else {
         return;
     };
@@ -698,6 +714,9 @@ async fn commit_rollover(
         // A worker started meanwhile and keeps its context.
         return Err("raced");
     }
+    // Only a successful context renewal retires the legacy delivery and
+    // its admission marker. The normal renewal digest/preamble is unchanged.
+    state.hub.retire_sol_delegation_context(id);
     tracing::info!(
         session = id,
         idle_ms,
@@ -1008,6 +1027,76 @@ mod tests {
     use std::time::Duration;
 
     #[tokio::test]
+    async fn sol_delegation_delivery_only_committed_renewal_resets_state() {
+        use super::super::super::peer_notices::tests as fixtures;
+        use crate::core::Status;
+        use cowboy::sol_delegation_delivery::{self, Claim, DeliveryState};
+
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        let id = "parent";
+        fixture.add(id, "claude-code", false).await;
+        state.hub.set_agent_session_id(id, "native".into());
+        let key = sol_delegation_delivery::key(id);
+        let delivered = DeliveryState {
+            delivered: Some(true),
+            epoch: 4,
+            claimed: Some(Claim {
+                cmid: "legacy-off".into(),
+                target: false,
+                text: "legacy off".into(),
+            }),
+        };
+        let marker = sol_delegation_delivery::setting_key(id);
+        crate::server::sol_delegation::seed_legacy_setting(state, id, true).await;
+        state
+            .hub
+            .load_settings(vec![(key.clone(), serde_json::json!(delivered))]);
+        let runtime = crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![]);
+        state.runtime_router.install("hawk".into(), runtime);
+        state.hub.set_status(id, Status::Running, None);
+        let meta = state.hub.session_info(id).unwrap().meta;
+        let before = state.hub.next_event_seq(id).unwrap();
+        assert!(matches!(
+            super::commit_rollover(state, &meta, Default::default(), "native", before, 60_000)
+                .await,
+            Err("raced")
+        ));
+        assert_eq!(state.hub.setting(&key), Some(serde_json::json!(delivered)));
+        assert_eq!(state.hub.setting(&marker).unwrap()["enabled"], true);
+        assert!(crate::server::sol_delegation::has_legacy_context(
+            &state.hub, id
+        ));
+
+        state.hub.set_status(id, Status::Exited, None);
+        let meta = state.hub.session_info(id).unwrap().meta;
+        let before = state.hub.next_event_seq(id).unwrap();
+        super::commit_rollover(
+            state,
+            &meta,
+            crate::session_context::read(&state.hub, id).unwrap_or_default(),
+            "native",
+            before,
+            60_000,
+        )
+        .await
+        .unwrap();
+        let reset: DeliveryState =
+            serde_json::from_value(state.hub.setting(&key).unwrap()).unwrap();
+        assert_eq!(
+            reset,
+            DeliveryState {
+                epoch: 5,
+                ..DeliveryState::default()
+            }
+        );
+        assert_eq!(state.hub.setting(&marker).unwrap()["enabled"], false);
+        assert!(!crate::server::sol_delegation::has_legacy_context(
+            &state.hub, id
+        ));
+    }
+
+    #[tokio::test]
     async fn rollover_hibernates_idle_delegates_at_thirty_minutes_only_without_a_watch() {
         use super::super::super::peer_notices::tests as fixtures;
         use super::{DELEGATED_IDLE_HIBERNATE, evaluate_hibernate_candidate, override_key};
@@ -1095,7 +1184,7 @@ mod tests {
     }
 
     #[test]
-    fn rollover_allows_owner_and_verified_owner_scheduled_drafts_only() {
+    fn rollover_allows_owner_prompts_verified_owner_drafts_and_completion_notices_only() {
         let verified_schedule = DeliveryOrigin::cowboy("schedule_owner");
         let schedule = DeliveryOrigin::cowboy("schedule");
         let unverified_schedule = DeliveryOrigin::cowboy("schedule_unverified");
@@ -1146,18 +1235,47 @@ mod tests {
             &schedule,
             "sched-sess-1-legacy"
         ));
-        // Call notices: always denied.
+        // Completion notices from their Cowboy producer: allowed, so a
+        // dormant parent woken by a finished child renews instead of
+        // resuming its whole context into an expired cache.
+        for (cmid, source) in [
+            ("session-notice:child-1:agent-abc", "session_notice"),
+            ("call-notice:call-123", "managed_call"),
+            ("bg-command-notice:cmd-1", "background_command"),
+            ("subagent-notice:sub-1:3", "subagent"),
+            ("workflow-notice:wf-1", "workflow"),
+        ] {
+            let producer = DeliveryOrigin::cowboy(source);
+            assert!(
+                allows_rollover(Some(&producer), &producer, &producer, cmid),
+                "{cmid}"
+            );
+            // Another origin reusing the namespace is not a notice.
+            for other in [
+                DeliveryOrigin::Owner,
+                DeliveryOrigin::Automation,
+                DeliveryOrigin::peer("peer-sess"),
+            ] {
+                assert!(
+                    !allows_rollover(Some(&other), &other, &other, cmid),
+                    "{cmid} from {other:?}"
+                );
+            }
+        }
+        // Advisory peer reminders and swarm wakeups: denied.
+        let notice = DeliveryOrigin::cowboy("session_notice");
         assert!(!allows_rollover(
-            Some(&DeliveryOrigin::Owner),
-            &DeliveryOrigin::Owner,
-            &DeliveryOrigin::Owner,
-            "call-notice:call-123"
+            Some(&notice),
+            &notice,
+            &notice,
+            "session-notice:child-1:r1"
         ));
+        let swarm = DeliveryOrigin::cowboy("swarm");
         assert!(!allows_rollover(
-            Some(&DeliveryOrigin::Owner),
-            &schedule,
-            &schedule,
-            "call-notice:call-123"
+            Some(&swarm),
+            &swarm,
+            &swarm,
+            "swarm-notice:sw-1:p-1:2"
         ));
         // Non-owner origins (direct or scheduled): denied.
         for origin in [

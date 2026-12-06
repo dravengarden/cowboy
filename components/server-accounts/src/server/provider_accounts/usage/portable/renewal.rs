@@ -456,8 +456,43 @@ async fn follow_up(state: &Arc<AppState>, owner: &str, id: &ProviderAccountId, g
             _ => return,
         }
     };
+    state.usage.limiter.credentials_changed(&key(owner, id));
+    read_until_collected(state, owner, id, &target).await;
+}
+
+/// A named account's vault committed a new credential generation (sign-in,
+/// promotion of a native login, a session's refreshed token, a renewal). If
+/// the account was waiting out an authentication failure, the new credential
+/// supersedes it: release that backoff and read its usage once the ordinary
+/// budget allows, instead of leaving the card on "sign in again" until the
+/// long backoff lapses. The limiter releases only after a fresh failure, so
+/// repeated credential changes cannot bypass the Provider budget.
+pub fn credentials_changed(state: &Arc<AppState>, owner: &str, id: &ProviderAccountId) {
+    if !state.usage.limiter.credentials_changed(&key(owner, id)) {
+        return;
+    }
+    tracing::info!(
+        account_id = id.as_str(),
+        "new credentials released named usage authentication backoff"
+    );
+    let (state, owner, id) = (Arc::clone(state), owner.to_owned(), id.clone());
+    tokio::spawn(async move {
+        let Ok(Resolved::Portable(target)) = super::super::target(&state, &owner, &id).await else {
+            return;
+        };
+        read_until_collected(&state, &owner, &id, &target).await;
+    });
+}
+
+/// Read the account's usage once the budget allows, retrying only reads that
+/// never started their collector.
+async fn read_until_collected(
+    state: &Arc<AppState>,
+    owner: &str,
+    id: &ProviderAccountId,
+    target: &Target,
+) {
     let read_key = key(owner, id);
-    state.usage.limiter.credentials_changed(&read_key);
     let cache = state.usage.native.entry(owner, id.as_str());
     for _ in 0..FOLLOW_UPS {
         let now = now_ms();

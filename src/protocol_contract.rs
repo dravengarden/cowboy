@@ -125,6 +125,47 @@ fn session_meta_owner_fields_are_optional_on_the_wire() {
     assert!(source.contains("owner_username?: string;"));
 }
 
+#[test]
+fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
+    use crate::model::SessionParentRelation;
+
+    let mut meta = sample_session_meta();
+    let legacy = serde_json::to_value(&meta).unwrap();
+    for field in [
+        "parent_session_id",
+        "parent_relation",
+        "delegation_task_id",
+        "sidebar_detached",
+    ] {
+        assert!(legacy.get(field).is_none(), "{field}");
+    }
+    let restored: crate::model::SessionMeta = serde_json::from_value(legacy).unwrap();
+    assert!(restored.parent_session_id.is_none());
+    assert!(restored.parent_relation.is_none());
+    assert!(restored.delegation_task_id.is_none());
+    assert!(!restored.sidebar_detached);
+
+    meta.parent_session_id = Some("planner".into());
+    meta.parent_relation = Some(SessionParentRelation::Delegation);
+    meta.delegation_task_id = Some("t1".into());
+    meta.sidebar_detached = true;
+    meta.forked_from = Some("fork-source".into());
+    let wire = serde_json::to_value(meta.clone().for_client()).unwrap();
+    assert_eq!(wire["parent_session_id"], "planner");
+    assert_eq!(wire["parent_relation"], "delegation");
+    assert_eq!(wire["delegation_task_id"], "t1");
+    assert_eq!(wire["sidebar_detached"], true);
+    assert_eq!(wire["forked_from"], "fork-source");
+    let restored: crate::model::SessionMeta = serde_json::from_value(wire).unwrap();
+    assert_eq!(restored.parent_relation, meta.parent_relation);
+    assert!(restored.sidebar_detached);
+    meta.parent_relation = Some(SessionParentRelation::Spawned);
+    assert_eq!(
+        serde_json::to_value(meta).unwrap()["parent_relation"],
+        "spawned"
+    );
+}
+
 /// An unowned session as the Controller lists it.
 fn sample_session_meta() -> crate::model::SessionMeta {
     use crate::core::{SessionMeta, SessionOrigin, Status};
@@ -133,6 +174,10 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         continued_from: None,
         handoff_resumed: false,
         forked_from: None,
+        parent_session_id: None,
+        parent_relation: None,
+        delegation_task_id: None,
+        sidebar_detached: false,
         trigger: None,
         id: "sess-1".to_owned(),
         provider: "codex".to_owned(),
@@ -294,6 +339,12 @@ fn outbound_session_fixtures() -> Vec<(&'static str, crate::core::Outbound)> {
     let mut owned = sample_session_meta();
     owned.owner_user_id = Some("0123456789abcdef0123456789abcdef".to_owned());
     owned.owner_username = Some("draven".to_owned());
+    owned.awaiting = Some(crate::model::SessionAwaiting {
+        delegations: 2,
+        oldest_started_at_ms: 1_700_000_000_000,
+        needs_owner: true,
+        inputs: 3,
+    });
     vec![
         (
             "auth_session",

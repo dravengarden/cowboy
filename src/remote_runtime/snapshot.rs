@@ -169,6 +169,23 @@ pub(super) fn apply_snapshot(shared: &Shared, worker: &WorkerSnapshot) -> bool {
     // The hold is already projected. Re-emitting a terminal status would clear
     // the dispatch guard of an explicit prompt sent before this idle snapshot.
     if !preserves_refusal {
+        let was_already_crashed = shared
+            .hub
+            .session_info(&worker.session_id)
+            .is_some_and(|info| info.meta.status == Status::Crashed);
+        if !was_already_crashed
+            && worker.state == WorkerState::Crashed
+            && detail
+                .as_deref()
+                .is_some_and(crate::provider_behavior::is_provider_auth_required_error)
+        {
+            super::native_donor::notify_native_auth_expired_for_session(
+                shared,
+                &worker.session_id,
+                worker.launch.as_ref(),
+                None,
+            );
+        }
         shared
             .hub
             .project_runtime_status(&worker.session_id, status, detail);
@@ -1454,6 +1471,7 @@ mod crashed_drain_tests {
                 provider_generation_digest: "sha256:test".to_owned(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/tmp".to_owned(),
                 agent_session_id: None,

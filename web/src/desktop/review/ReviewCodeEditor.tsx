@@ -177,13 +177,14 @@ export function ReviewCodeEditor({
       }
     }),
     EditorView.theme({
-      "&": { height: "100%", fontSize: `${String(fontSize)}px` },
+      "&": { backgroundColor: "var(--cb-editor-background)", height: "100%", fontSize: `${String(fontSize)}px` },
       ".cm-scroller": { overflow: "auto", fontSize: `${String(fontSize)}px` },
       ".cm-content": { padding: "8px 0 40vh" },
       ".cm-line": { padding: "0 12px" },
       ".cm-gutters": {
-        backgroundColor: theme.palette.background.default,
-        borderRightColor: theme.palette.divider,
+        backgroundColor: "var(--cb-editor-gutter)",
+        color: "var(--cb-editor-lineNumber)",
+        borderRightColor: "var(--cb-border-subtle)",
       },
     }),
   ], [diagnostics, fontSize, kind, side, support, theme, wrap]);

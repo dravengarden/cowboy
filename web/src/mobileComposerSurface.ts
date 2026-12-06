@@ -1,4 +1,5 @@
-import { alpha, type Theme } from "@mui/material";
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
+import { type Theme } from "@mui/material";
 import { mobileComposerPanelFrameSx } from "./mobileComposerPrimitives";
 
 /** The focused Mobile writing material shared by the primary input and
@@ -13,8 +14,8 @@ export function mobileFocusedComposerFill(theme: Theme): string {
 /** Outer card stroke. Strong enough to read as the writing instrument's
  * silhouette, quiet enough not to compete with primary actions. */
 export function mobileComposerOutlineColor(theme: Theme): string {
-  return alpha(
-    theme.palette.primary.main,
+  return cssTint(
+    tokenVar("accent.solid"),
     theme.palette.mode === "dark" ? 0.5 : 0.42,
   );
 }
@@ -23,8 +24,8 @@ export function mobileComposerOutlineColor(theme: Theme): string {
  * outline, at a lower weight so the two-track dock still reads as one card
  * rather than a grid of gray scaffolding. */
 export function mobileComposerHairlineColor(theme: Theme): string {
-  return alpha(
-    theme.palette.primary.main,
+  return cssTint(
+    tokenVar("accent.solid"),
     theme.palette.mode === "dark" ? 0.36 : 0.28,
   );
 }
@@ -33,12 +34,12 @@ export function mobileComposerHairlineColor(theme: Theme): string {
  * bloom, then the existing lift. Inner descendants stay paint-only
  * (`border-color`) so the peek compositor does not grow extra shadow tiles. */
 export function mobileComposerOutlineGlow(theme: Theme): string {
-  const primary = theme.palette.primary.main;
+  const primary = tokenVar("accent.solid");
   const dark = theme.palette.mode === "dark";
   return [
-    `0 0 0 1px ${alpha(primary, dark ? 0.18 : 0.08)}`,
-    `0 0 ${dark ? 14 : 10}px ${alpha(primary, dark ? 0.26 : 0.14)}`,
-    `0 10px 28px ${alpha(theme.palette.common.black, dark ? 0.24 : 0.09)}`,
+    `0 0 0 1px ${cssTint(primary, dark ? 0.18 : 0.08)}`,
+    `0 0 ${dark ? 14 : 10}px ${cssTint(primary, dark ? 0.26 : 0.14)}`,
+    `0 10px 28px ${cssTint(shadeVar(theme.palette.mode), dark ? 0.24 : 0.09)}`,
   ].join(", ");
 }
 

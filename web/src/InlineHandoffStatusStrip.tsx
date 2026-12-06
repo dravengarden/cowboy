@@ -1,6 +1,7 @@
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { useState } from "react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import ErrorOutline from "@mui/icons-material/ErrorOutline";
 import { prettifyCrashDetail } from "./crashDetail";
@@ -105,8 +106,8 @@ export function InlineHandoffStatusStrip({
             border: "none",
             bgcolor: theme.palette.background.paper,
             boxShadow: dark
-              ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
-              : "0 2px 8px rgba(15, 23, 42, 0.04), 0 1px 2px rgba(15, 23, 42, 0.045)",
+              ? `0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)`
+              : "0 2px 8px color-mix(in oklch, var(--cb-text-primary) 4%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent)",
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
@@ -114,7 +115,7 @@ export function InlineHandoffStatusStrip({
             cursor: "text",
             transition: "background-color 180ms ease, box-shadow 180ms ease",
             "&:hover": {
-              bgcolor: `color-mix(in srgb, ${theme.palette.background.paper} ${dark ? 92 : 95}%, ${theme.palette.primary.main})`,
+              bgcolor: `color-mix(in oklch, ${tokenVar("surface.panel")} ${dark ? 92 : 95}%, ${tokenVar("accent.solid")})`,
             },
           };
         }}
@@ -141,8 +142,8 @@ export function InlineHandoffStatusStrip({
       data-handoff-status-strip={kind}
       sx={(theme) => {
         const dark = theme.palette.mode === "dark";
-        const fill = theme.palette.background.paper;
-        const accent = isBlocked ? theme.palette.error.main : theme.palette.primary.main;
+        const fill = tokenVar("surface.panel");
+        const accent = isBlocked ? tokenVar("status.error.solid") : tokenVar("accent.solid");
         return {
           position: "relative",
           overflow: "hidden",
@@ -151,14 +152,14 @@ export function InlineHandoffStatusStrip({
           py: 1.2,
           borderRadius: { xs: "12px", sm: "10px" },
           border: "none",
-          bgcolor: `color-mix(in srgb, ${fill} ${dark ? (isBlocked ? 88 : 87) : (isBlocked ? 94 : 90)}%, ${accent})`,
+          bgcolor: `color-mix(in oklch, ${fill} ${dark ? (isBlocked ? 88 : 87) : (isBlocked ? 94 : 90)}%, ${accent})`,
           boxShadow: isBlocked
             ? dark
-              ? `0 1px 4px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
-              : `0 2px 6px ${alpha(accent, 0.14)}, 0 1px 2px rgba(15, 23, 42, 0.04)`
+              ? `0 1px 4px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)`
+              : `0 2px 6px ${cssTint(accent, 0.14)}, 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)`
             : dark
-              ? `0 2px 12px ${alpha(accent, 0.22)}, inset 0 1px 0 rgba(255, 255, 255, 0.06)`
-              : `0 2px 10px ${alpha(accent, 0.12)}, 0 1px 3px rgba(15, 23, 42, 0.04)`,
+              ? `0 2px 12px ${cssTint(accent, 0.22)}, inset 0 1px 0 var(--cb-border-specular)`
+              : `0 2px 10px ${cssTint(accent, 0.12)}, 0 1px 3px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)`,
           ...(!isBlocked && {
             "&::after": bottomEdgeLoadingSx(
               theme.palette.primary.main,

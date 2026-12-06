@@ -45,6 +45,11 @@ fn marker_name(session: &str) -> String {
     format!("{:x}", Sha256::digest(session.as_bytes()))
 }
 
+#[cfg(test)]
+pub(super) fn marker_name_for_test(session: &str) -> String {
+    marker_name(session)
+}
+
 fn decode_marker(bytes: &[u8]) -> Result<(String, ProviderAccountId, Option<String>)> {
     #[derive(serde::Deserialize)]
     #[serde(untagged)]

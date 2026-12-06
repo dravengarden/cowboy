@@ -526,6 +526,7 @@ impl Supervisor {
             provider_generation_digest: meta.provider_generation_digest,
             provider_account_id: meta.provider_account_id.clone(),
             provider_auth_generation: meta.provider_auth_generation,
+            provider_credential_auth_generation: None,
             provider_behavior: meta.provider_behavior,
             cwd: cwd.display().to_string(),
             agent_session_id: resume,
@@ -1083,6 +1084,7 @@ impl Supervisor {
             provider_generation_digest: meta.provider_generation_digest,
             provider_account_id: meta.provider_account_id.clone(),
             provider_auth_generation: meta.provider_auth_generation,
+            provider_credential_auth_generation: None,
             provider_behavior: meta.provider_behavior,
             cwd: meta.cwd,
             agent_session_id,
@@ -1541,6 +1543,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: cwd.to_owned(),
                 agent_session_id: Some("codex-thread-1".to_owned()),
@@ -1614,6 +1617,80 @@ mod tests {
         let router = RuntimeRouter::new();
         router.install("hawk".to_owned(), runtime);
         Supervisor::new(hub, root, 0, router)
+    }
+
+    #[tokio::test]
+    async fn colocated_pending_never_launches_and_finalized_resumes_in_attested_cwd() {
+        let root = TestDir::new();
+        let hub = Hub::new();
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        runtime.connect_for_test();
+        let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+        let pending: crate::execution_environment::ColocatedPendingV1 =
+            serde_json::from_value(serde_json::json!({
+                "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
+                "session_id": "s", "machine_id": "hawk", "workspace_id": "repo",
+                "source_path": "/source/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+            }))
+            .unwrap();
+        let mut meta: crate::model::SessionMeta = serde_json::from_value(serde_json::json!({
+            "id": "s", "provider": "antigravity", "provider_version": "1.0.0",
+            "provider_generation_digest": "signed-generation", "provider_auth_generation": 1,
+            "provider_account_id": pending.account_id, "machine_id": "hawk", "workspace_id": "repo",
+            "workspace_source_path": pending.source_path, "cwd": pending.source_path, "title": "test",
+            "status": "starting", "origin": "web", "owner_user_id": "owner",
+            "execution_binding": pending
+        })).unwrap();
+        meta.provider_behavior = Some(crate::provider::legacy_behavior("antigravity"));
+        assert!(hub.project_persisted_session(meta));
+        assert!(hub.session_code_scope("s").is_none());
+        assert_eq!(
+            supervisor.start_session("s").unwrap_err(),
+            "colocated_admission_unavailable"
+        );
+        assert!(runtime.pending_for_test().is_empty());
+
+        let binding = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "repo".into(),
+                    worktree_id: "s".into(),
+                    source_path: "/source/repo".into(),
+                    cwd: "/worktrees/s".into(),
+                },
+                "incarnation".into(),
+            )
+            .unwrap();
+        supervisor
+            .finish_session_preparation("s", |hub| hub.publish_colocated_workspace(&binding))
+            .unwrap();
+        let info = hub.session_info("s").unwrap();
+        assert_eq!(info.meta.status, Status::Exited);
+        assert!(info.meta.require_runtime_launch().is_ok());
+        let scope = hub.session_code_scope("s").unwrap();
+        assert_eq!(scope.machine_id(), "hawk");
+        assert_eq!(scope.cwd(), "/worktrees/s");
+        let mut wrong = info.meta.clone();
+        wrong.cwd = "/source/repo".into();
+        assert!(wrong.require_runtime_launch().is_err());
+        wrong = info.meta.clone();
+        wrong.provider = "claude-code".into();
+        assert!(wrong.require_runtime_launch().is_err());
+        wrong = info.meta.clone();
+        wrong.machine_id = "ovh".into();
+        assert!(wrong.require_runtime_launch().is_err());
+
+        hub.set_agent_session_id("s", "native-thread".into());
+        hub.push("s", crate::agent_model::Event::Update { update: serde_json::json!({
+            "sessionUpdate": "user_message_chunk", "content": {"type": "text", "text": "first prompt"}
+        }) });
+        let launch = supervisor.start_session("s").unwrap();
+        assert_eq!(launch.cwd, binding.workspace.cwd);
+        assert_eq!(
+            launch.execution_binding.unwrap().colocated().unwrap(),
+            binding
+        );
+        assert_eq!(launch.agent_session_id.as_deref(), Some("native-thread"));
     }
 
     #[tokio::test]

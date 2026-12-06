@@ -62,7 +62,9 @@ pub async fn options_value(
         .map(|(_, protocol)| protocol);
     // A vault sign-in needs Machine protocol 47; a native-only Provider's
     // (Claude) native login needs the account protocol only.
-    let minimum = if crate::provider_account::native_only(&account.provider_id) {
+    let minimum = if account.provider_id == "antigravity" {
+        crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION
+    } else if crate::provider_account::native_only(&account.provider_id) {
         crate::machine_protocol::PROVIDER_ACCOUNT_PROTOCOL_VERSION
     } else {
         crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION
@@ -94,6 +96,13 @@ pub async fn options_value(
             package.is_some(),
             recipient,
         )
+    });
+    let reason = reason.or_else(|| {
+        (account.provider_id == "antigravity"
+            && installed
+                .as_ref()
+                .is_some_and(|plugin| !state.usage.idle_renewal(plugin)))
+        .then_some("release_update_required")
     });
     let methods: Vec<_> = package
         .iter()
@@ -131,12 +140,26 @@ pub async fn options_value(
                     .is_ok()
                 }) =>
         {
-            Some(json!({
+            let renewal = store
+                .native_login_renewal(owner, account_id, machine_id)
+                .await
+                .map_err(|_| "unavailable")?
+                .filter(|renewal| {
+                    renewal.generation == completion.profile.generation
+                        && renewal.request_id == completion.profile.request_id
+                });
+            let mut profile = json!({
                 "generation": completion.profile.generation,
                 "provider_version": completion.profile.provider_version,
                 "generation_digest": completion.profile.generation_digest,
                 "method": completion.profile.method,
-            }))
+            });
+            if let Some(renewal) = renewal {
+                profile["renewal_required"] = json!({
+                    "reason": renewal.reason,
+                });
+            }
+            Some(profile)
         }
         _ => None,
     };

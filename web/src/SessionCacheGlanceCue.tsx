@@ -1,5 +1,6 @@
+import { cssTint, paletteToneVar } from "./ui/themes/variables";
 import { useEffect, useMemo, useState } from "react";
-import { alpha, Box, Button, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, Button, Stack, Tooltip, Typography } from "@mui/material";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import {
   fetchSessionCacheMetrics,
@@ -123,12 +124,12 @@ export function DesktopCacheGlanceButton({
         onClick={(): void => openSessionSettings("cache", sessionId)}
         sx={[
           desktopToolbarActionSx,
-          (theme) =>
+          (_theme) =>
             attentionTone !== null
               ? {
                   color: `${attentionTone}.main`,
-                  bgcolor: alpha(theme.palette[attentionTone].main, 0.08),
-                  "&:hover": { bgcolor: alpha(theme.palette[attentionTone].main, 0.14) },
+                  bgcolor: cssTint(paletteToneVar(attentionTone), 0.08),
+                  "&:hover": { bgcolor: cssTint(paletteToneVar(attentionTone), 0.14) },
                 }
               : { color: "text.secondary" },
         ]}

@@ -475,13 +475,13 @@ uses the exact signed collector and native CLI in that account's private home,
 without a model prompt, credential export or sidecars. Its read-only reset
 credit, prepaid balance and plan-tier (Ultra) enrichment reads only that
 account's own `$HOME/.claude` credential, after the native CLI had its chance
-to refresh it; any other credential layout refuses the query. Antigravity accounts (0.2.10+) use the same path: their Machine asks
-the account-sandbox daemon for the account's own read-only quota report on its
-active Provider generation, so no collector runs outside the account's custody
-and a Provider upgrade needs no new sign-in. Owner, account, enrollment, login
+to refresh it; any other credential layout refuses the query. Historical native Antigravity accounts used the same per-Machine path. After
+the owner's 2026-12-05 custody change, new and promoted Antigravity accounts
+use the portable collector below. Owner, account, enrollment, login
 generation and connection are checked around dispatch and publication. Machine protocol 37 is required; older
 Machines report an update requirement instead of querying the Service account.
-Portable accounts (Codex subscriptions signed in once, and the DeepSeek API-key
+Portable accounts (Codex, Grok and Antigravity subscriptions signed in once,
+and the DeepSeek API-key
 account shared by `claude-deepseek`, `codex-deepseek` and `deepseek-harness`)
 keep their credential in the account's Service vault. Their usage is read-only:
 the same released signed collector as the Service account runs on one
@@ -489,7 +489,7 @@ connected Machine inside the account's own vault replica (the credential, home
 and checked sidecars a session on that account launches with), never with the
 Machine's Service credential and never on the Controller. Of the portable
 accounts only Codex (3.6.22, Machine protocol 51, a verified subscription
-identity) spends banked resets, immediately, on its usage Machine; Grok and
+identity) spends banked resets, immediately, on its usage Machine; Grok, Antigravity and
 DeepSeek have none (`resets_supported` is false). The command is enqueued under the
 owner's account lock after availability, the reserved identity and admission
 revision, and the exact vault generation are rechecked. Every participant (the
@@ -519,6 +519,12 @@ credentials runs only a collector release that declares it then reports
 authentication required instead (`collector/portable-account.json` with a
 `token_refresh_guard`; minimums Codex 3.6.22 and Grok 3.2.21, which reads usage
 without starting its CLI), otherwise `portable_usage_refresh_unsupported`.
+Antigravity's signed direct collector contract (Machine protocol 68) uses
+the same read-only quota summary and model catalogue logic without launching
+`agy` for the read. Explicit idle renewal runs its existing
+`agy-proxy --cowboy-usage` in the account's writable portable home; it is
+admitted and paced by the same renewal ledger, and any changed credentials
+leave through the ordinary CAS observation.
 Codex releases before 3.6.22 let the app-server refresh an expired access token
 on its own; 3.6.22 cannot reach a refresh endpoint for such a request (see
 [usage-execution](usage-execution.md#named-portable-accounts)). When a named
@@ -528,7 +534,7 @@ sign-in once in the account's session home (the CLI's own startup refresh)
 and the read reports `portable_usage_replica_pending` until the renewed
 credential is distributed. A named Codex
 account also spends banked resets immediately (`usage.account_reset`, Codex
-3.6.22, Machine protocol 51); Grok and DeepSeek named accounts have none. No
+3.6.22, Machine protocol 51); Grok, Antigravity and DeepSeek named accounts have none. No
 Machine speaking protocol 50 was ever released, so no further capability
 negotiation exists. Expired tokens are renewed by sessions. Activity
 attachments stay with the Service account because request telemetry has no
@@ -846,6 +852,26 @@ wait for restart. Use `configuration.read("service")` to observe effective
 values. Account preferences, session/Tools settings and folders retain their
 existing DB ownership.
 
+The deprecated Service `delegation.codex_min_remaining_percent` and
+`delegation.sol_max_active_per_parent` keys remain discoverable and accepted
+for pre-upgrade configuration and transition gating, but are owner-managed:
+`configuration.service_set` cannot change or clear them.
+
+`sessions.sol_delegation` returns the calling session's retired read-only
+view, including its legacy revision and gate observations, without waking the
+worker. New `sessions.sol_delegation_set` operations definitively reject with
+`operation_retired`; matching committed operation receipts (including old
+rejections) still replay unchanged. The corresponding HTTP session PUT returns
+410 Gone. No preference write enables or disables automatic delegation.
+
+Core `sessions.delegate` remains available for explicit delegation, with the
+same managed worktree, task attribution, completion watch and parent-side owner
+input projection. The legacy `owner_requested` boolean is accepted but ignored.
+Only Codex delegation from a session with a surviving legacy opt-in or
+delivery record retains the transition gate (quota, pause, active slots).
+Native forks inherit this state; confirmed Clear and context rollover retire
+it. Neither a model switch nor an unconfirmed legacy off claim retires it.
+
 Usage reads consume cached observations. `usage.refresh` enters the existing
 UsageService request path, with its persisted per-account cooldown and in-flight
 deduplication; it returns immediately and never starts a second polling loop.
@@ -977,10 +1003,10 @@ first member default in Provider-id order. Session admission rechecks that the
 account is available and its vault key is Ready at or after the session's
 generation. Agents never upload credentials (an owned identity exception).
 
-Named subscription accounts of Codex and Grok (Providers whose native sign-in
+Named subscription accounts of Codex, Grok and Antigravity (Providers whose native sign-in
 methods each have a portable twin and `refresh: compare_and_swap`) sign in once
 for every Machine. The login above still runs the Provider CLI on the one Machine
-the owner picks (Machine protocol 47), with the signed method that has a
+the owner picks (Machine protocol 47, or 68 for Antigravity), with the signed method that has a
 `native_identity` recipe, in a fresh candidate home. The Machine reads the
 identity with the recipe and exports the credential under the method's portable
 twin (for example `chatgpt-subscription` → `chatgpt`). Under the owner's account
@@ -988,14 +1014,43 @@ lock the Service binds that identity to the account (the first sign-in binds it;
 another identity is refused with `native_identity_mismatch`, an identity bound to
 another card with `native_identity_already_bound`) and commits the credential to
 the account's own Service vault, at a generation above every native profile
-generation the account ever had, then delivers it to every enrolled Machine.
+generation the account ever had, then delivers it to every admitted Machine.
 Machines propose refreshed credentials; the Service compare-and-swaps them on the
 account vault and redistributes the winner, while a loser is re-projected. A
-refreshed credential's identity evidence must match the account's. Session
-admission uses the vault and never falls back to the default account; a session
-registered on an older native profile keeps its native binding. An account signed
-in natively before needs one new sign-in to serve every Machine. Their quota is
+refreshed credential's identity evidence must match the account's. Antigravity
+keeps its signed owner-declared Google identity: the subject is the Cowboy
+account UUID, with no credential-derived vendor identity claim. Its new
+named logins use the `google-subscription` method and the vault stores the
+`google-account` twin; the default account remains unavailable.
+Session admission uses the vault and never falls back to the default account;
+a session registered on an older native profile keeps its native binding.
+Their quota is
 collected from the vault replica (see [Account usage and quota](#account-usage-and-quota)).
+
+**Promote a retained Antigravity native login:** the owner-only action
+`accounts.promote_native_login {account_id,machine_id}` takes a stable
+operation ID. The Controller validates the account's completed native binding
+on the selected admitted Machine, requests its signed portable bundle and
+non-mutating authentication probe, then commits the vault above all historical
+native generations. The native home and existing session bindings are
+untouched. No login, code, credential input or credential output is exposed.
+
+```sh
+cowboy account promote-native-login ACCOUNT_ID --machine MACHINE_ID --operation OPERATION_ID
+```
+
+HTTP: `POST /api/provider-accounts/{account_id}/promote-native-login` with
+`{machine_id,operation}`; repeat the identical request after uncertainty.
+MCP: `cowboy_execute({action:"accounts.promote_native_login",operation,arguments:{account_id,machine_id}})`
+and `cowboy_receipt({domain:"promotions",operation})`. A committed receipt
+includes the vault generation, not the credential. Reusing the operation with
+another account or Machine is refused. A definite pre-vault refusal is
+recorded as `not_started`; reusing its operation ID returns the same refusal.
+An unknown receipt is not a new dispatch grant. Delivery reconciles through the existing account vault path.
+The legacy history-preserving native logout control refuses a vault-backed
+Antigravity account instead of falsely reporting its vault signed out or
+performing the destructive account-revocation wipe. Block/unblock and explicit
+account revocation continue to use their own existing lifecycles.
 
 Claude named accounts stay native per Machine (`NATIVE_ONLY_PROVIDERS`): their
 credentials never enter a vault or reach another Machine, and native login,
@@ -1904,6 +1959,102 @@ intent. An uncertain write reuses identical input and operation, or queries
 WebSocket invalidations contain only scope/revision and reach only that user. UI
 writes bind the dataset observed by the editor; switching accounts cannot
 redirect an old proposal into the new account.
+
+#### Cowboy MCP Skills (explicit workflow invocation)
+
+Discover on demand with `cowboy_read({help:"skills"})`. These built-in skills
+are strategy and defaults, never a new permission or an automatic prompt
+injection. The user's explicit instructions override Skill Config defaults
+within the existing Controller admission rules.
+
+| ID | Prompt / slash command | Config group |
+| --- | --- | --- |
+| `review` | `/cowboy:review` | `review` |
+| `prepare-delegation` | `/cowboy:prepare-delegation` | `delegation` |
+| `dispatch-plan` | `/cowboy:dispatch-plan` | `delegation` |
+
+Read API (no side effects):
+
+- `cowboy.skills.list()` returns `{skills,prompts,ttlMs:300000,cacheScope:"private"}`.
+  `get(uri_or_id)` returns `{skill,ttlMs,cacheScope}`. Skill descriptors carry
+  `uri`, `frontmatter:{name,description}`, and `resources:[{uri,digest,size}]`.
+- `read(uri_or_id)` returns `{uri,mimeType,text}`. Immutable
+  `skill://<id>@<sha256-12>/SKILL.md` URIs and the unversioned alias
+  `skill://<id>/SKILL.md` resolve the embedded Markdown; a stale digest or
+  unknown skill is `skill_not_found`. The separate live
+  `cowboy://skills/<id>/config` resource contains the JSON config envelope.
+  Never cache owner configuration under an immutable skill URI.
+- `config(group_or_skill_id)` returns `{group,revision,migrated,routing_source,config}`.
+  `load(id)` returns `{id,slash_command,uri,digest,skill_md,config_group,
+  config_revision,migrated,routing_source,config}` in a single read (at most
+  14,336 encoded bytes). Reuse its config; request `config` separately only if
+  the Markdown was read alone. Owner config is live and reads fail closed on
+  corrupt or unavailable storage (`preferences_unavailable`).
+- `prompt(name,{request?})` returns `{description,messages}`, a user message
+  invoking one `skills.load` with optional explicit instructions.
+
+The owner-scoped `GET /api/cowboy-integration/skills` returns
+`{dataset,revision,migrated:{review,delegation},routing_source:{review},
+skills,configs,defaults,choices}` with `Cache-Control: no-store`. The editor
+directory includes each immutable Markdown body, id, slash command, description,
+config group, URI and digest. `dataset` is the dataset ID string (or null).
+Choices expose provider and effort vocabularies, purpose-specific families
+(`families.review|analysis|delegation[provider]`), availability-fallback and
+post-delivery review values; wildcard effort is allowed only in auto exclusions.
+
+Only a person may change these settings, through the owner HTTP preferences
+writer, not Agent API. Use `PUT /api/preferences` with
+`{scope:"skills",operation,dataset,expected_revision,changes:{review?,delegation?}}`.
+Each provided group replaces that complete group. The same revision, payload and
+operation must be reused on an uncertain retry. `dataset_changed` requires a new
+owner-scoped read; `revision_conflict` includes the current stored preferences.
+Unknown fields, invalid purpose/family/effort combinations, overlapping
+auto-tier/explicit-only entries, duplicates, bounds violations and an oversized
+encoded load are rejected before a receipt commits. A null delegation group
+removes the override; a null review group writes canonical defaults and activates
+Skills routing. Omitted groups retain their presence and values; null is never
+persisted. Old Controllers can ignore these new rows without changing the legacy
+Tools preferences or weakening hard admission rules.
+
+Until the review group is saved, `routing_source:"legacy_tools"` means the
+session's effective ReviewPreferences still route calls; saving delegation alone
+does not cut over review. `calls.capabilities()` publishes the actual effective
+routing source, skills revision, tier choices and round budgets. With active
+Skills review priorities, automatic fresh requests (no preset) rank runnable
+candidates within the existing Tools chooser's provider/target boundary, account
+quota, model family and runtime compatibility checks. `auto_eligible` identifies
+the Tools-admitted Auto providers by purpose; `auto_routing` lists the ordered
+ready choices for standard fresh worktree calls. Fixed Tools defaults and
+continuations are not rebound; custom analysis pins/options are preserved.
+Routine/design-routine automatic selection never exceeds the routine strength
+ceiling; high risk always requires a reason. The configured high-risk task/child
+limit is 1–3 rounds per owner turn and cannot raise the fixed per-turn/lifetime
+child caps or mandatory clean-stop. Explicit-only entries exclude automatic
+choices, not authorize a restricted explicit model. The caller's own reviewer
+family remains inadmissible even with `avoid_same_family:false`; that
+preference can also avoid same-family automatic analysis. Delegation config is
+workflow guidance, not a new Controller gate. On a policy, capacity, startup
+or unknown stop, do not switch executors automatically; only confirmed quota,
+rate or preset unavailability permits availability fallback within the existing
+Auto boundary.
+
+This Controller/full-root catalog is independent of native Machine MCP skill
+discovery. The Machine-only release uses a closed source selection, so the
+native discovery rollout must explicitly include the same catalog source and
+Markdown resources there (and enable its Machine-only root export); this
+Controller stage does not change the accepted worker source/pin.
+
+The old `delegation` preference scope is read-only and retired.
+`preferences.get("delegation")` and `GET /api/preferences/delegation`
+return `{prefer_sol_for_new_sessions:false,retired:true}` in the existing
+preferences envelope, preserving the stored revision. HTTP GET still includes
+the editor's dataset; new matching-scope PUT operations return HTTP 410
+`operation_retired`. An exact previously committed owner write replays
+its original receipt. Agents still cannot write this scope
+(`owner_only_preference`). Both creation request formats accept and ignore
+`sol_delegation`; neither an old owner default nor an explicit true creates
+legacy state in a new context. Only a native fork can inherit surviving
+legacy state. Continuations, linked copies and other new sessions do not.
 
 The authenticated CLI can use `cowboy api` against `GET /api/preferences/about`
 and `PUT /api/preferences`, supplying the returned dataset ID as the body field

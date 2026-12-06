@@ -1,6 +1,7 @@
 import { Box, GlobalStyles } from "@mui/material";
 import { createContext, type ReactNode, useContext } from "react";
 import { useUiTokens } from "./useUiTokens";
+import { cssTint } from "../themes/variables";
 
 /**
  * Leader spotlight (requirements L67): while the leader is armed, every
@@ -69,8 +70,10 @@ export function LeaderSpotlightProvider({
   children: ReactNode;
 }): React.JSX.Element {
   const tokens = useUiTokens();
-  const wash = (pct: number) =>
-    `linear-gradient(color-mix(in srgb, ${tokens.accent.main} ${String(pct)}%, transparent), color-mix(in srgb, ${tokens.accent.main} ${String(pct)}%, transparent))`;
+  const wash = (pct: number) => {
+    const tint = cssTint(tokens.accent.main, pct / 100);
+    return `linear-gradient(${tint}, ${tint})`;
+  };
   return (
     <LeaderSpotlightContext.Provider value={state}>
       <GlobalStyles

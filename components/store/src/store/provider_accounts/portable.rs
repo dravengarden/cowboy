@@ -25,6 +25,34 @@ macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
     receipt
 }}; }
 
+/// The durable kill switch is checked on the owner's transaction, never
+/// via a second Store connection (which could deadlock on SQLite).
+macro_rules! observe_account_admitted {
+    ($tx:expr, $account:expr, $provider:expr) => {{
+        let provider = $provider;
+        if crate::provider_account::supports_account_controls(provider) {
+            let state: Option<String> = sqlx::query_scalar(
+                "SELECT state FROM provider_account_controls WHERE account_id=$1",
+            )
+            .bind($account.as_str())
+            .fetch_optional(&mut *$tx)
+            .await?;
+            if let Some(state) = state {
+                let state = crate::account_controls::AccountState::parse(&state)
+                    .ok_or_else(|| anyhow::anyhow!("unavailable"))?;
+                ensure!(
+                    state != crate::account_controls::AccountState::Blocked,
+                    if provider == "antigravity" {
+                        "antigravity_account_blocked"
+                    } else {
+                        "account_blocked"
+                    }
+                );
+            }
+        }
+    }};
+}
+
 /// A Machine enrolled when the account vault was wiped. It may hold a replica.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -129,7 +157,9 @@ impl Store {
     ) -> Result<T> {
         let mut out: Option<T> = None;
         let slot = &mut out;
-        self.with_portable_account_inner(
+        // Keep the backend transaction futures out of every caller's
+        // async state (including session dispatch and worker admission).
+        Box::pin(self.with_portable_account_inner(
             owner,
             account,
             usage,
@@ -141,7 +171,7 @@ impl Store {
                     Ok(())
                 })
             }),
-        )
+        ))
         .await?;
         Ok(out.expect("with_portable_account completed without producing output"))
     }
@@ -168,13 +198,20 @@ impl Store {
         }
         match &usage {
             Use::Commit => self
-                .mark_portable(owner, account, None, serves, None, &mut || Ok(()))
+                .mark_portable(owner, account, None, serves, (None, None), &mut || Ok(()))
                 .await
                 .map(drop)?,
             Use::SignIn(identity) => {
-                self.mark_portable(owner, account, Some(identity), serves, None, &mut || Ok(()))
-                    .await
-                    .map(drop)?;
+                self.mark_portable(
+                    owner,
+                    account,
+                    Some(identity),
+                    serves,
+                    (None, None),
+                    &mut || Ok(()),
+                )
+                .await
+                .map(drop)?;
             }
             Use::Insert(_)
             | Use::InsertWithEnrollment(_, _, _)
@@ -223,7 +260,9 @@ impl Store {
                         *slot = enrolled;
                     }
                 }
-                Use::Observe => {}
+                Use::Observe => {
+                    observe_account_admitted!(tx, account, &registry.accounts[index].provider_id);
+                }
                 Use::Existing(m) => {
                     let row = sqlx::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
                         .bind(&m.id).bind(owner).bind(account.as_str()).bind(&m.machine_id).bind(&m.provider)

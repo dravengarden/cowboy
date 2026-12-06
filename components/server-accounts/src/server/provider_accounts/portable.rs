@@ -9,6 +9,7 @@ use crate::provider_account::ProviderAccountId;
 use crate::provider_service::{ProviderAuthService, ProviderAuthenticationStatus};
 use crate::store::provider_accounts::portable::Use;
 
+pub mod promotion;
 mod refresh;
 mod release;
 pub mod revocation;
@@ -241,10 +242,31 @@ pub async fn commit(
     )
 }
 
+/// An Antigravity Apply is sealed only to Machines admitted by the Provider
+/// runtime policy; a wipe must still reach every enrolled recipient.
+pub fn delivery_allowed(
+    state: &AppState,
+    machine: &str,
+    provider: &str,
+    account: &ProviderAccountId,
+) -> bool {
+    provider != "antigravity"
+        || scope(state, account, provider)
+            .and_then(|scope| scope.status(provider))
+            .is_some_and(|status| {
+                status.authentication_state
+                    == crate::provider_service::ServiceAuthenticationState::SignedOut
+            })
+        || state.supervisor.runtime_allowed(provider, machine)
+}
+
 /// Deliver every account-scope portable credential to one (re)connected
 /// Machine. Grants of native accounts are reconciled separately.
 pub async fn reconcile_machine(state: &Arc<AppState>, machine_id: &str) {
     for status in state.provider_auth.portable_account_statuses() {
+        if !delivery_allowed(state, machine_id, &status.provider_id, &status.account_id) {
+            continue;
+        }
         if let Err(error) = sync_provider_account_auth_to_machine(
             state,
             machine_id,

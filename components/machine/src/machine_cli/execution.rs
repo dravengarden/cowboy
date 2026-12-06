@@ -74,6 +74,35 @@ impl Manager {
     /// Neither an advertised source root nor a caller-supplied path substitutes
     /// for this marker, and checking it never creates or repairs an entry.
     pub(super) fn owns_runtime_entry(&self, session: &crate::runtime_wire::StartSession) -> bool {
+        if let Some(record) = session
+            .execution_binding
+            .as_ref()
+            .filter(|binding| binding.is_colocated())
+        {
+            return record.colocated().is_some_and(|binding| {
+                self.service_id.is_some()
+                    && binding.pending.machine_id == self.machine_id
+                    && binding.accepts_launch(
+                        &session.provider,
+                        &session.session_id,
+                        &session.provider_account_id,
+                        &session.cwd,
+                    )
+                    && self
+                        .worktrees
+                        .for_session(&session.session_id)
+                        .canonicalize()
+                        .is_ok_and(|root| {
+                            let checkout = root.join(&session.session_id);
+                            checkout
+                                .symlink_metadata()
+                                .is_ok_and(|metadata| metadata.is_dir())
+                                && Path::new(&session.cwd).canonicalize().is_ok_and(|cwd| {
+                                    cwd == Path::new(&session.cwd) && cwd.starts_with(&checkout)
+                                })
+                        })
+            });
+        }
         if let Some(child) = session
             .execution_binding
             .as_ref()

@@ -59,6 +59,16 @@ blinks out; …). Instead:
    reproduce iOS WebKit IME, the native caret, or the long-press menu. Those are
    the ones that bite. Use the iOS Simulator (AXe + simctl) or the user's device.
 
+## Semantic theme migration (colour only)
+
+Cowboy publishes complete theme tokens at the document root. The existing
+`cmTheme` and vendored `--atomic-editor-*` CSS seam now consume those tokens,
+including the native caret, selection and syntax colours. No extension
+inventory, focus/IME/paste handler, compositor geometry, widget or reveal
+policy changed. In particular, no retired PWA hacks were reintroduced.
+Browser colour conformance is not a physical iOS caret/IME verification;
+pitfall #69 remains open.
+
 ## Extension inventory (`composerExtensions.ts`) — what's in and WHY
 
 The shared `livePreviewExtensions()` is a deliberate port of atomic-editor's

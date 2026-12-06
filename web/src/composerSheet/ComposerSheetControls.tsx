@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Check, ExpandMore } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Button,
   ButtonBase,
@@ -149,10 +149,10 @@ export function RecommendedRunConfigPresetButton({
         borderRadius: 1,
         border: 1,
         borderColor: selected ? "primary.main" : "divider",
-        bgcolor: (theme) =>
+        bgcolor: (_theme) =>
           selected
-            ? alpha(theme.palette.primary.main, 0.13)
-            : alpha(theme.palette.background.default, 0.34),
+            ? cssTint(tokenVar("accent.solid"), 0.13)
+            : cssTint(tokenVar("surface.canvas"), 0.34),
         textAlign: "left",
         justifyContent: "flex-start",
         touchAction: "manipulation",

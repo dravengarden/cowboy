@@ -95,9 +95,11 @@ function runEndingAt(timeline: readonly Envelope[], last: number): Run {
     first -= 1;
   }
   const run = timeline.slice(first, last + 1) as UserChunk[];
-  const blocks = run.map((envelope, index) => {
+  // Only the tagged opening chunk carries the linked-session bootstrap; any
+  // text block may be Cowboy's trailing delegation reminder.
+  const blocks = run.map((envelope) => {
     const block = envelope.update.content as ContentBlock;
-    return index === 0 && block.type === "text" && typeof block.text === "string"
+    return block.type === "text" && typeof block.text === "string"
       ? { ...block, text: stripLinkedSessionContext(block.text, envelope.cmid) }
       : block;
   }).filter((block) => !(block.type === "text" && block.text === ""));

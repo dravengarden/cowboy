@@ -13,7 +13,34 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub(super) enum Terminal {
     Discard,
-    Notice { key: String, text: String },
+    Notice {
+        key: String,
+        text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outcome: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+}
+
+impl Terminal {
+    pub(super) fn notice(key: String, text: String) -> Self {
+        Self::Notice {
+            key,
+            text,
+            outcome: None,
+            detail: None,
+        }
+    }
+
+    pub(super) fn refused(key: String, text: String, detail: &str) -> Self {
+        Self::Notice {
+            key,
+            text,
+            outcome: Some("refused".into()),
+            detail: Some(detail.to_owned()),
+        }
+    }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -192,7 +219,7 @@ impl RecoveryJob {
             store
                 .save_peer_watch_terminal(&self.record, encoded)
                 .await?;
-            if let Terminal::Notice { key, text } = terminal {
+            if let Terminal::Notice { key, text, .. } = terminal {
                 enqueue_confirmed(state, store, &self.record, &key, &text).await?;
             }
             self.confirmed = true;
@@ -203,7 +230,7 @@ impl RecoveryJob {
 
 pub(super) async fn finish_live(state: &AppState, record: &PeerWatch, terminal: &Terminal) {
     let Some(store) = &state.store else {
-        if let Terminal::Notice { key, text } = terminal
+        if let Terminal::Notice { key, text, .. } = terminal
             && deliverable_title(&state.hub, record).is_some()
         {
             state
@@ -228,6 +255,34 @@ pub(super) async fn finish_live(state: &AppState, record: &PeerWatch, terminal: 
     }
 }
 
+/// The durable watches already occupy slots during the restart grace and
+/// runtime reconciliation. Only open, same-incarnation Codex executors of
+/// their original parent are held; terminal notification retries are not.
+pub(in crate::server) async fn recoverable_codex_watches(
+    state: &AppState,
+) -> anyhow::Result<Vec<PeerWatch>> {
+    let Some(store) = &state.store else {
+        return Ok(Vec::new());
+    };
+    let rows = store.peer_watches_before_generation(&GENERATION).await?;
+    let mut open = Vec::new();
+    for record in rows {
+        if record.terminal.is_none()
+            && gate::delegated_codex(
+                &state.hub,
+                &record.sender,
+                record.owner.as_deref(),
+                &record.target,
+            )
+            && deliverable_title(&state.hub, &record).is_some()
+            && same_recovered_sessions(store, &state.hub, &record).await?
+        {
+            open.push(record);
+        }
+    }
+    Ok(open)
+}
+
 pub async fn recover(state: Arc<AppState>) {
     let Some(store) = state.store.as_ref() else {
         return;
@@ -239,7 +294,11 @@ pub async fn recover(state: Arc<AppState>) {
         if *state.shutdown.borrow() {
             return;
         }
-        match store.peer_watches_before_generation(&GENERATION).await {
+        let scan = async {
+            gate::ensure_recovered(&state).await?;
+            store.peer_watches_before_generation(&GENERATION).await
+        };
+        match scan.await {
             Ok(rows) => break rows,
             Err(error) => tracing::warn!(%error, "peer watch recovery scan will retry"),
         }
@@ -306,13 +365,16 @@ async fn recover_one(
 ) -> Option<RecoveryJob> {
     match same_recovered_sessions(store, &state.hub, &job.record).await {
         Ok(true) => {}
-        Ok(false) => match store.delete_peer_watch(&job.record).await {
-            Ok(()) => return None,
-            Err(error) => {
-                tracing::warn!(sender = %job.record.sender, %error, "recycled peer watch retirement will retry");
-                return Some(job);
+        Ok(false) => {
+            gate::release_recovered(state, &job.record);
+            match store.delete_peer_watch(&job.record).await {
+                Ok(()) => return None,
+                Err(error) => {
+                    tracing::warn!(sender = %job.record.sender, %error, "recycled peer watch retirement will retry");
+                    return Some(job);
+                }
             }
-        },
+        }
         Err(error) => {
             tracing::warn!(sender = %job.record.sender, %error, "peer watch identity check will retry");
             return Some(job);
@@ -326,6 +388,7 @@ async fn recover_one(
         };
         job.prepare_terminal(&terminal);
     }
+    gate::release_recovered(state, &job.record);
     match job.settle(state, store).await {
         Ok(()) => None,
         Err(error) => {
@@ -386,7 +449,9 @@ async fn recover_active(
             let Ok(Some(slot)) = reserve() else {
                 return ActiveRecovery::Deferred;
             };
-            let registration = registry::Registration::new(Arc::clone(state), slot, &watch);
+            let registration = gate::register_recovered(state, record, || {
+                registry::Registration::new(Arc::clone(state), slot, &watch)
+            });
             spawn_watch(
                 state,
                 registration,
@@ -397,15 +462,19 @@ async fn recover_active(
             );
             ActiveRecovery::Rearmed
         }
-        RestartAction::Finished(outcome) => ActiveRecovery::Terminal(
-            completion(state, &watch, &outcome, resolved.summary.as_ref())
-                .await
-                .0,
-        ),
-        RestartAction::Unknown(progress) => ActiveRecovery::Terminal(Terminal::Notice {
-            key: format!("{}:{}:restart", record.target, record.prompt),
-            text: catch_up_text(record, &title, progress),
-        }),
+        RestartAction::Finished(outcome) => {
+            match completion(state, &watch, &outcome, resolved.summary.as_ref()).await {
+                Ok((terminal, _)) => ActiveRecovery::Terminal(terminal),
+                Err(error) => {
+                    tracing::warn!(%error, "recovered executor outcome will retry");
+                    ActiveRecovery::Deferred
+                }
+            }
+        }
+        RestartAction::Unknown(progress) => ActiveRecovery::Terminal(Terminal::notice(
+            format!("{}:{}:restart", record.target, record.prompt),
+            catch_up_text(record, &title, progress),
+        )),
     }
 }
 
@@ -483,8 +552,147 @@ mod tests {
         assert!(state.peer_watches.has_open_watch_for_target("queued"));
     }
 
+    #[tokio::test]
+    async fn sol_slots_restart_holds_three_open_watches_before_and_after_rearming() {
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        let parent = fixture.add("planner", "claude-code", false).await;
+        state
+            .hub
+            .set_config_preference("planner", "model".into(), json!("opus"))
+            .unwrap();
+        super::super::super::sol_delegation::seed_legacy_setting(state, "planner", true).await;
+        let store = state.store.as_ref().unwrap();
+        for target in ["executor-1", "executor-2", "executor-3"] {
+            fixture.add(target, "codex", false).await;
+            state.hub.set_setting(
+                format!(
+                    "{}{target}",
+                    crate::core::settings_keys::DELEGATION_TASK_PREFIX
+                ),
+                json!({"planner":"planner","task_id":target}),
+            );
+            state.hub.set_status(target, Status::Busy, None);
+            state.hub.submit(
+                target,
+                "brief".into(),
+                vec![],
+                Some("brief".into()),
+                &crate::prompt_origin::RequestCaller::Person,
+            );
+            store.insert_peer_watch(&old_record(target)).await.unwrap();
+        }
+        let fourth = || gate::reserve(state, &parent, "codex", "codex/sol-6-2-medium");
+        assert!(
+            matches!(fourth().await, Err(value) if value["error"] == "sol_executors_busy"),
+            "the startup grace must not expose false capacity"
+        );
+        let rows = store
+            .peer_watches_before_generation(&GENERATION)
+            .await
+            .unwrap();
+        for record in rows {
+            assert!(matches!(
+                recover_active(state, &record, RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT).await,
+                ActiveRecovery::Rearmed
+            ));
+            assert_eq!(
+                gate::view(state, &parent)["active"],
+                3,
+                "recovery hold transfers to the live watch without double-counting"
+            );
+        }
+        assert!(matches!(fourth().await, Err(value) if value["error"] == "sol_executors_busy"));
+    }
+
+    #[tokio::test]
+    async fn sol_refusal_recovery_classifies_the_full_cold_reply_and_its_own_turn_usage() {
+        let fixture = fixtures::fixture().await;
+        let state = &fixture.state;
+        let parent = fixture.add("planner", "claude-code", false).await;
+        super::super::super::sol_delegation::seed_legacy_setting(state, "planner", true).await;
+        let store = state.store.as_ref().unwrap();
+        let usage = crate::agent_model::TurnUsage {
+            total_tokens: 50,
+            input_tokens: 40,
+            output_tokens: 10,
+            cached_input_tokens: Some(20),
+            uncached_input_tokens: Some(20),
+            cache_write_tokens: None,
+            reasoning_tokens: Some(3),
+        };
+        for target in ["refused-1", "refused-2"] {
+            fixture.add(target, "codex", false).await;
+            state.hub.set_setting(
+                format!(
+                    "{}{target}",
+                    crate::core::settings_keys::DELEGATION_TASK_PREFIX
+                ),
+                json!({"planner":"planner","task_id":target}),
+            );
+            let mut rows = fixtures::long_turn(target, true);
+            let final_index = rows.len() - 2;
+            let final_text = format!(
+                "This content was flagged for possible cybersecurity risk.{}",
+                "x".repeat(1500)
+            );
+            rows[final_index].event = Event::Update {
+                update: json!({
+                    "sessionUpdate":"agent_message_chunk","content":{"type":"text","text":final_text}
+                }),
+            };
+            rows.last_mut().unwrap().event = Event::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: Some(usage),
+            };
+            store
+                .upsert_event_batch(
+                    &rows,
+                    &[(target.to_owned(), rows.last().unwrap().seq + 1)].into(),
+                )
+                .await
+                .unwrap();
+            let resolved = resolve_prompt_progress(state, target, "brief")
+                .await
+                .unwrap();
+            let summary = resolved.summary.as_ref().unwrap();
+            assert_eq!(summary.usage, Some(usage));
+            assert!(!tail(&summary.final_text).contains("flagged"));
+            let record = old_record(target);
+            let ActiveRecovery::Terminal(terminal) =
+                recover_active(state, &record, RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT).await
+            else {
+                panic!("finished refusal must recover");
+            };
+            let encoded = json!(terminal);
+            assert_eq!(encoded["outcome"], "refused");
+            assert_eq!(encoded["detail"], "cyber_flag");
+            let notice = encoded["text"].as_str().unwrap();
+            assert!(notice.contains("do not resend the refused task to Sol"));
+            assert_eq!(
+                notice.contains("paused policy delegation"),
+                target == "refused-2"
+            );
+            // Re-observing the same recovery result must never add a refusal.
+            assert!(matches!(
+                recover_active(state, &record, RUNTIME_RECONCILIATION_MACHINE_ABSENCE_LIMIT,).await,
+                ActiveRecovery::Terminal(_)
+            ));
+        }
+        let key = format!(
+            "{}planner",
+            crate::core::settings_keys::SESSION_SOL_DELEGATION_REFUSALS_PREFIX
+        );
+        let record = store.get_setting(&key).await.unwrap().unwrap();
+        assert_eq!(record["refusals"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            gate::view(state, &parent)["reason"],
+            "sol_delegation_paused"
+        );
+    }
+
     fn assert_durable_notice(terminal: Terminal) {
-        let Terminal::Notice { key, text } = terminal else {
+        let Terminal::Notice { key, text, .. } = terminal else {
             panic!("completion notice missing")
         };
         assert_eq!(key, "executor:brief");

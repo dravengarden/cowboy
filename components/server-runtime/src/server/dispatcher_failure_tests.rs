@@ -45,7 +45,9 @@ fn a_permanent_refusal_ends_an_earlier_retried_wait() {
     );
     assert!(hub.setting(&key).is_none());
     assert_eq!(hub.session_info("s").unwrap().queue_count, 1);
-    // A transient disconnect alone keeps relying on the reconnect edge.
+    // A transient disconnect retries even an automatic prompt: no reconnect
+    // edge drains every kind of row on a sleeping session.
+    assert!(hub.remove_queued_by_cmid("s", "c1"));
     retain_failed_dispatch(
         &hub,
         "s".into(),
@@ -57,7 +59,81 @@ fn a_permanent_refusal_ends_an_earlier_retried_wait() {
         "Machine is not connected",
         false,
     );
-    assert!(hub.setting(&key).is_none());
+    assert_eq!(
+        hub.setting(&key).unwrap()["reason"],
+        session_maintenance::MACHINE_CONNECTION_WAIT
+    );
+    assert!(!hub.explicit_wait("s"));
+}
+
+// A child's completion notice that woke a sleeping parent while its Machine
+// runtime was still reconnecting must not strand that parent's queue: the
+// returned row waits for maintenance, which revives the session once the
+// Machine is ready. Pause still holds an automatic row.
+#[tokio::test]
+async fn an_automatic_notice_returned_by_a_disconnect_is_retried_on_a_sleeping_session() {
+    let hub = Hub::new();
+    hub.create_local_session(
+        "parent".into(),
+        "claude-code".into(),
+        "/tmp".into(),
+        "test".into(),
+        crate::core::SessionOrigin::Web,
+        false,
+    );
+    let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+    hub.set_dispatch_tx(tx);
+    hub.set_status("parent", Status::Exited, None);
+    let key = format!(
+        "{}parent",
+        crate::core::settings_keys::SESSION_RESOURCE_WAIT_PREFIX
+    );
+    let notice = "session-notice:child:agent-1";
+    retain_failed_dispatch(
+        &hub,
+        "parent".into(),
+        "child finished".into(),
+        vec![],
+        Some(notice.into()),
+        None,
+        None,
+        "runtime is not connected",
+        false,
+    );
+    assert_eq!(hub.session_info("parent").unwrap().queue_count, 1);
+    assert!(hub.setting(&key).is_some(), "maintenance owns the retry");
+    assert!(!hub.explicit_wait("parent"));
+    let meta = hub.session_info("parent").unwrap().meta;
+    assert!(session_maintenance::retries_wait(&meta, false, false));
+    // An ordinary drain cannot revive the sleeping session...
+    hub.clear_in_flight("parent");
+    assert!(rx.try_recv().is_err());
+    // ...maintenance's connected retry does.
+    hub.retry_connected_wait("parent");
+    let req = rx.try_recv().expect("maintenance revives the parent");
+    assert_eq!(req.cmid.as_deref(), Some(notice));
+    assert!(!req.explicit);
+
+    // Returned again while the queue is paused: the wait remains, but
+    // maintenance leaves the automatic row alone until Resume.
+    retain_failed_dispatch(
+        &hub,
+        "parent".into(),
+        req.text,
+        req.content,
+        req.cmid,
+        req.origin,
+        req.initiator,
+        "runtime is not connected",
+        false,
+    );
+    hub.set_paused("parent", true);
+    let meta = hub.session_info("parent").unwrap().meta;
+    assert!(hub.setting(&key).is_some());
+    assert!(!session_maintenance::retries_wait(&meta, false, false));
+    hub.set_paused("parent", false);
+    let meta = hub.session_info("parent").unwrap().meta;
+    assert!(session_maintenance::retries_wait(&meta, false, false));
 }
 
 #[test]

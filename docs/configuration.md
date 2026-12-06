@@ -220,6 +220,8 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `capabilities.code_extras` | `[]` | live |
 | Service | `capabilities.post_edit_observe` | `["*:*"]` | live |
 | Service | `capabilities.post_edit_inject` | `[]` | live |
+| Service | `delegation.codex_min_remaining_percent` | `1` | live (deprecated) |
+| Service | `delegation.sol_max_active_per_parent` | `3` | live (deprecated) |
 | Service | `sessions.reclaim_on_capacity` | `false` | live |
 | Service | `sessions.reclaim_min_idle` | `"1h"` | live |
 | Service | `widgets.html_apps` | `false` | live |
@@ -296,6 +298,24 @@ and Workflow records remain readable and stoppable when their capability
 is turned off. Before rolling back to a Controller that predates these keys,
 remove any explicit `[capabilities]` settings and validate the configuration
 with the predecessor's `cowboy config check`.
+
+### Legacy Sol delegation transition
+
+The deprecated Service TOML `[delegation]` keys remain accepted:
+`codex_min_remaining_percent` is an integer from 0 to 100 (default 1);
+`sol_max_active_per_parent` is an integer from 1 to 16 (default 3).
+They affect only existing native contexts with surviving legacy Sol guidance
+or opt-in state, not new sessions or ordinary delegation. They remain live
+and owner-managed during the transition; agents cannot edit or reset them
+through `configuration.service_set`.
+
+The old owner `delegation` preference is no longer snapshotted, and new
+preference writes and session toggles are retired. The legacy read envelopes,
+stored revisions and committed operation receipts remain compatible with
+older clients. Clear and context rollover retire the admission marker and
+legacy delivery state; native forks alone inherit surviving context state.
+No new Sol reminders are appended to prompts, even when retrying a claim
+recorded by an older Controller.
 
 ## Project picker visibility
 

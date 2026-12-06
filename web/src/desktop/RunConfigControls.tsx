@@ -1,3 +1,4 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { createContext, type HTMLAttributes, useContext, useEffect, useRef } from "react";
 import {
   Box,
@@ -13,7 +14,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { desktopSize } from "../surface/desktopSize";
 import { Kbd } from "../Kbd";
 import { HintTooltip } from "../HintTooltip";
@@ -44,12 +45,12 @@ const modelSelectSx: SxProps<Theme> = {
   fontSize: "0.75rem",
   fontWeight: 650,
   "& .MuiSelect-select": { px: 1.2, py: 0.75 },
-  bgcolor: (theme) => alpha(theme.palette.background.default, 0.42),
+  bgcolor: cssTint(tokenVar("surface.canvas"), 0.42),
   "& .MuiOutlinedInput-notchedOutline": {
-    borderColor: (theme) => alpha(theme.palette.divider, 0.78),
+    borderColor: cssTint(tokenVar("text.primary"), 0.78),
   },
   "&:hover .MuiOutlinedInput-notchedOutline": {
-    borderColor: (theme) => alpha(theme.palette.primary.main, 0.42),
+    borderColor: cssTint(tokenVar("accent.solid"), 0.42),
   },
   "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
     borderWidth: 1,
@@ -64,21 +65,20 @@ const choiceGroupSx: SxProps<Theme> = {
   gap: 0.5,
   p: 0.5,
   borderRadius: 1.5,
-  bgcolor: (theme) => alpha(theme.palette.background.default, 0.48),
+  bgcolor: cssTint(tokenVar("surface.canvas"), 0.48),
   border: 1,
-  borderColor: (theme) => alpha(theme.palette.divider, 0.62),
+  borderColor: cssTint(tokenVar("text.primary"), 0.62),
   "& .MuiToggleButtonGroup-grouped": {
     borderRadius: 1.1,
     border: 0,
     color: "text.secondary",
     "&.Mui-selected": {
       color: "primary.main",
-      bgcolor: (theme) => alpha(theme.palette.primary.main, 0.14),
-      boxShadow: (theme) =>
-        `inset 0 0 0 1px ${alpha(theme.palette.primary.main, 0.28)}`,
+      bgcolor: cssTint(tokenVar("accent.solid"), 0.14),
+      boxShadow: `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.28)}`,
     },
     "&.Mui-selected:hover": {
-      bgcolor: (theme) => alpha(theme.palette.primary.main, 0.18),
+      bgcolor: cssTint(tokenVar("accent.solid"), 0.18),
     },
   },
 };
@@ -315,10 +315,10 @@ export function RecommendedPresetControls({
                 borderRadius: 1.25,
                 border: 1,
                 borderColor: selected ? "primary.main" : "divider",
-                bgcolor: (theme) =>
+                bgcolor: (_theme) =>
                   selected
-                    ? alpha(theme.palette.primary.main, 0.14)
-                    : alpha(theme.palette.background.default, 0.42),
+                    ? cssTint(tokenVar("accent.solid"), 0.14)
+                    : cssTint(tokenVar("surface.canvas"), 0.42),
                 justifyContent: "flex-start",
                 textAlign: "left",
                 "&:hover": { bgcolor: "action.hover" },

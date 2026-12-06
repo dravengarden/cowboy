@@ -916,6 +916,8 @@ pub async fn continue_run(
         provider_account_id: account_id,
         folder_id: None,
         preset: None,
+        sol_delegation: None,
+        defer_sol_delegation_snapshot: false,
         runtime_machine_id,
         machine_id: rev.execution_machine_id.clone(),
         cwd,

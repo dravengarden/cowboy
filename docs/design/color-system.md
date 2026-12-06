@@ -129,6 +129,8 @@ contrast matrix.
 | `terminal.ansi.*` (except black/bright black on dark, white on light) on `terminal.background` | 3:1 |
 | `selection.fg` on `selection.bg` | 4.5:1 |
 
+Derivation guarantees the text, diff and selection rows: `text.*`, `diff.*.fg` and `selection.fg` move in OKLCH lightness only, as little as needed, until they hold on every listed surface. A palette that already passes is unchanged (Draven Garden resolves identically). Community overrides apply last and are validated like any token, so an upstream colour that fails a row is dropped in favour of the derived one rather than waived; the allowlist stays empty.
+
 ## 5. Provider brand marks
 
 Claude (Anthropic clay), Gemini/Antigravity, OpenAI/Codex, Grok, DeepSeek

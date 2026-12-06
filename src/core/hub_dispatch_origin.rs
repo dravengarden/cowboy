@@ -422,7 +422,7 @@ impl Hub {
     pub fn last_user_prompt_cmid(&self, session_id: &str) -> Option<String> {
         let sessions = self.inner.sessions.lock();
         let s = sessions.get(session_id)?;
-        last_user_prompt(&s.log).cmid
+        last_user_prompt(&s.log, None).cmid
     }
 
     /// Like [`Self::newest_in_retained_log`], specialized for owner turns using

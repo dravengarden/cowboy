@@ -3,6 +3,7 @@
 // roving-tabindex keyboard commenting, fingerprint-verified Mark Reviewed, and
 // 1-click Open Tab.
 
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import {
   CheckCircle,
   CheckCircleOutline,
@@ -14,7 +15,7 @@ import {
   ViewDayOutlined,
   WarningAmberOutlined,
 } from "@mui/icons-material";
-import { alpha, Box, Button, CircularProgress, IconButton, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, Button, CircularProgress, IconButton, Stack, Tooltip, Typography } from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CodeApiError } from "../../review/codeApi";
 import type { GitReviewEntry } from "../../review/gitReviewModel";
@@ -190,12 +191,12 @@ function StreamDiffLines({
               }}
               sx={(theme) => ({
                 display: "flex", px: 1.25, cursor: canComment ? "pointer" : "default", whiteSpace: "pre", outline: "none",
-                bgcolor: isAdd ? alpha(theme.palette.success.main, theme.palette.mode === "dark" ? 0.14 : 0.09)
-                  : isDel ? alpha(theme.palette.error.main, theme.palette.mode === "dark" ? 0.14 : 0.09)
-                  : isHunk ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.1 : 0.05) : "transparent",
+                bgcolor: isAdd ? cssTint(tokenVar("status.success.solid"), theme.palette.mode === "dark" ? 0.14 : 0.09)
+                  : isDel ? cssTint(tokenVar("status.error.solid"), theme.palette.mode === "dark" ? 0.14 : 0.09)
+                  : isHunk ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.1 : 0.05) : "transparent",
                 color: isHunk ? "primary.main" : "text.primary",
-                "&:hover": canComment ? { bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.08) } : undefined,
-                "&:focus-visible": { bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.22 : 0.12), boxShadow: desktopItemFocusBoxShadow(theme) },
+                "&:hover": canComment ? { bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.16 : 0.08) } : undefined,
+                "&:focus-visible": { bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.22 : 0.12), boxShadow: desktopItemFocusBoxShadow(theme) },
               })}
             >
               <Box component="span" sx={{ width: 34, flexShrink: 0, color: "text.disabled", userSelect: "none", textAlign: "right", pr: 1 }}>{String(idx + 1)}</Box>
@@ -221,7 +222,7 @@ function StreamDiffLines({
 
 function StreamNoticeBanner({ path, kind, onOpenFile, onRetry }: { path: string; kind: "truncated" | "stale"; onOpenFile: () => void; onRetry: () => void }): React.JSX.Element {
   return (
-    <Stack direction="row" alignItems="center" spacing={0.75} data-review-stream-truncated={kind === "truncated" ? path : undefined} data-review-stream-stale={kind === "stale" ? path : undefined} sx={(theme) => ({ px: 1.25, py: 0.75, borderTop: 1, borderColor: "divider", bgcolor: alpha(theme.palette.warning.main, theme.palette.mode === "dark" ? 0.14 : 0.08) })}>
+    <Stack direction="row" alignItems="center" spacing={0.75} data-review-stream-truncated={kind === "truncated" ? path : undefined} data-review-stream-stale={kind === "stale" ? path : undefined} sx={(theme) => ({ px: 1.25, py: 0.75, borderTop: 1, borderColor: "divider", bgcolor: cssTint(tokenVar("status.warning.solid"), theme.palette.mode === "dark" ? 0.14 : 0.08) })}>
       <WarningAmberOutlined sx={{ fontSize: "0.95rem", color: "warning.main", flexShrink: 0 }} />
       <Typography variant="caption" sx={{ flex: 1 }}>
         {kind === "stale"
@@ -285,7 +286,7 @@ function StreamFileCard(props: {
   const removed = diff?.removed ?? entry.change.deletions;
   return (
     <Box data-review-stream-file={entry.change.path} data-review-stream-card-key={entryKey(entry)} sx={{ border: 1, borderColor: "divider", borderRadius: "8px", mb: 1.25, overflow: "hidden", opacity: reviewed ? 0.72 : 1 }}>
-      <Stack direction="row" alignItems="center" spacing={0.5} sx={(theme) => ({ position: "sticky", top: 0, zIndex: 2, px: 1, minHeight: desktopSize(34), bgcolor: theme.palette.mode === "dark" ? alpha(theme.palette.background.paper, 0.96) : alpha(theme.palette.background.default, 0.96), borderBottom: collapsed ? 0 : 1, borderColor: "divider" })}>
+      <Stack direction="row" alignItems="center" spacing={0.5} sx={(theme) => ({ position: "sticky", top: 0, zIndex: 2, px: 1, minHeight: desktopSize(34), bgcolor: theme.palette.mode === "dark" ? cssTint(tokenVar("surface.panel"), 0.96) : cssTint(tokenVar("surface.canvas"), 0.96), borderBottom: collapsed ? 0 : 1, borderColor: "divider" })}>
         <IconButton size="small" aria-label={collapsed ? "Expand file diff" : "Collapse file diff"} onClick={onToggleCollapse} sx={{ p: 0.25 }}>
           {collapsed ? <ExpandMore sx={{ fontSize: "1rem" }} /> : <ExpandLess sx={{ fontSize: "1rem" }} />}
         </IconButton>

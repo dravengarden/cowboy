@@ -13,6 +13,9 @@ pub struct ResolvedProviderGeneration {
     pub named_carry: Option<NamedReleaseMove>,
     /// The Service vault owns this credential lineage (no native sign-in).
     pub service_lineage: bool,
+    /// Lowest admissible retained generation of this vault lineage, never
+    /// a native profile generation from before promotion.
+    pub retention_minimum: u64,
 }
 
 /// A verified move of one named session to another release: the Hub proof
@@ -329,6 +332,7 @@ pub fn resolve_provider_generation_with_auth(
         behavior: package.manifest.runtime.behavior,
         named_carry: None,
         service_lineage,
+        retention_minimum: 0,
     })
 }
 
@@ -442,6 +446,24 @@ pub async fn distribute_and_mark_scope(
             }
         }
     }
+    // A named account's new credential supersedes its usage authentication
+    // failure (the Service accounts' path is `usage_credentials_changed`).
+    if !account.is_default()
+        && !replicas.is_empty()
+        && let Some(store) = state.store.as_ref()
+    {
+        match store.provider_account_owner(account).await {
+            Ok(Some(owner)) => {
+                crate::server::provider_accounts::usage::portable::renewal::credentials_changed(
+                    state, &owner, account,
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                tracing::warn!(%error, account = account.as_str(), "named usage release skipped: owner lookup failed");
+            }
+        }
+    }
     (next, replicas)
 }
 
@@ -470,6 +492,10 @@ async fn distribute_account_auth(
     };
     let mut outcome = ProviderDistributionOutcome::default();
     for (machine_id, _) in enrolled {
+        if !provider_accounts::portable::delivery_allowed(state, &machine_id, provider_id, account)
+        {
+            continue;
+        }
         if !connected.contains(&machine_id) {
             outcome.pending += 1;
             continue;
@@ -577,6 +603,14 @@ pub async fn sealed_auth_envelope_for_machine(
     if let Some(scope) = provider_accounts::portable::scope(state, account_id, provider_id) {
         if !provider_accounts::portable::machine_ready(state, machine_id, provider_id) {
             return Err("machine_update_required".into());
+        }
+        if !provider_accounts::portable::delivery_allowed(
+            state,
+            machine_id,
+            provider_id,
+            account_id,
+        ) {
+            return Err("machine_not_permitted".into());
         }
         return scope
             .seal_for_machine(provider_id, &public_key)

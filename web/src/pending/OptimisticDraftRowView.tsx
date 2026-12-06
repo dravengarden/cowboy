@@ -1,6 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Close, CloudUpload, Refresh, Send, Undo } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   CircularProgress,
   IconButton,
@@ -69,11 +69,11 @@ export function OptimisticDraftRowView({
         minHeight: mobilePendingRowMinHeight,
         gap: 0.5,
         bgcolor: failed
-          ? alpha(t.palette.error.main, 0.06)
+          ? cssTint(tokenVar("status.error.solid"), 0.06)
           : saving || sending
-            ? alpha(t.palette.primary.main, 0.05)
+            ? cssTint(tokenVar("accent.solid"), 0.05)
             : syncing
-              ? alpha(t.palette.info.main, 0.06)
+              ? cssTint(tokenVar("status.info.solid"), 0.06)
               : "background.paper",
         ...(failed && { borderLeft: `3px solid ${t.palette.error.main}` }),
       })}

@@ -960,6 +960,104 @@ mod machine_scope_and_tools {
         );
     }
 
+    #[test]
+    fn a_finalized_colocated_parent_resolves_its_machine_and_workspace_while_pending_fails_closed()
+    {
+        let (hub, _, _, colocated_machines) = fleet();
+        let account: crate::provider_account::ProviderAccountId =
+            "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap();
+        let pending = crate::execution_environment::ColocatedPendingV1 {
+            schema: 1,
+            phase: crate::execution_environment::COLOCATED_PENDING_PHASE.into(),
+            preparation_id: "prep-1".into(),
+            session_id: "colocated-ag".into(),
+            machine_id: "hawk".into(),
+            workspace_id: "columbus".into(),
+            source_path: "/source/columbus".into(),
+            account_id: account.clone(),
+            base_session_id: None,
+            include_uncommitted: None,
+        };
+        let finalized = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "columbus".into(),
+                    worktree_id: "colocated-ag".into(),
+                    source_path: "/source/columbus".into(),
+                    cwd: "/worktrees/colocated-ag".into(),
+                },
+                "incarnation-1".into(),
+            )
+            .unwrap();
+        let register_colocated = |id: &str, cwd: &str, record: Value| {
+            hub.create_session(crate::core::SessionRegistration {
+                id: id.into(),
+                provider: "antigravity".into(),
+                provider_account_id: account.clone(),
+                provider_version: "0.2.74".into(),
+                provider_generation_digest: "sha256:gen".into(),
+                provider_auth_generation: Some(17),
+                provider_behavior: None,
+                machine_id: "hawk".into(),
+                workspace_id: None,
+                workspace_name: None,
+                workspace_source_path: None,
+                execution_binding: Some(ExecutionBinding::from_record(record)),
+                cwd: cwd.into(),
+                title: "Colocated".into(),
+                origin: SessionOrigin::Web,
+                system: false,
+                owner_user_id: Some("owner".into()),
+                owner_username: None,
+            });
+            hub.session_info(id).unwrap().meta
+        };
+        let pending_meta = register_colocated(
+            "colocated-pending",
+            "/source/columbus",
+            serde_json::to_value(&pending).unwrap(),
+        );
+        assert_eq!(
+            scope(
+                (&hub, &colocated_machines),
+                &pending_meta,
+                "tools.defaults_set",
+                json!({})
+            ),
+            Err("machine_scope_denied")
+        );
+
+        let finalized_meta = register_colocated(
+            "colocated-ag",
+            "/worktrees/colocated-ag",
+            serde_json::to_value(&finalized).unwrap(),
+        );
+        assert_eq!(
+            scope(
+                (&hub, &colocated_machines),
+                &finalized_meta,
+                "tools.defaults_set",
+                json!({})
+            ),
+            Ok(())
+        );
+        let actor = crate::session_folders::FolderActor::local();
+        let (create, _) = super::delegate::Delegate::prepare(
+            &hub,
+            &actor,
+            &finalized_meta,
+            json!({
+                "preset": "codex/sol-6-2-max",
+                "title": "Fix bug",
+                "task_id": "t-colocated",
+                "brief": "Do work"
+            }),
+        )
+        .unwrap();
+        assert_eq!(create["body"]["machine_id"], "hawk");
+        assert_eq!(create["body"]["cwd"], "columbus");
+    }
+
     fn calls_off(hub: &Hub, id: &str) {
         hub.set_setting(
             format!("{}{id}", crate::core::settings_keys::SESSION_TOOLS_PREFIX),

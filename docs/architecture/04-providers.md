@@ -162,9 +162,13 @@ hooks that deny `schedule`, `swarm`, `run_workflow` and the subagent tools
 (only for an `acp` session; version probes never touch the HOME), and execs the sibling
 `provider_cli` component of the same generation. Login (`--cowboy-login`) and
 logout (`--cowboy-logout`, an ACP `logout` request to `agy`) run through the
-same launcher. Antigravity is native-only and named-only: every account is an
-owner-declared native login on one Machine, and the default account is refused
-(`named_only` in `components/wire/src/provider_account.rs`). Its manifest
+same launcher. Antigravity remains named-only (the default account is
+refused), but the owner's 2026-12-05 decision makes named credentials vault-backed. A signed
+native login or owner-only promotion of a retained Machine login commits
+its portable twin at account scope and above all historical native
+generations. Refreshes compare-and-swap that vault lineage. The signed
+owner-declared identity is the Cowboy account ID, and the source native
+home is never modified by promotion. Its manifest
 signs `provider.native-custody.v1` so older readers refuse it, legacy
 package-less `npx`/`PATH` launches and probes skip it, its scheduled drafts
 fire like any session's (owner-paced since 2026-11-22), and `accounts.antigravity_admitted` (account IDs, default empty)
@@ -176,12 +180,16 @@ switch that fences the account's daemon units on its Machines.
 
 Since Antigravity 0.2.44 (release 3.164.0), `account_sandbox_v1` and the
 `cowboy-account-sandbox` root daemon are retired. Each Antigravity session
-runs directly inside its Cowboy ACP worker's `systemd-run --user` unit under
-the account's persistent `<state-dir>/provider-auth/accounts/<id>/providers/antigravity/native/home`
-with `runtime.network: "ipv4_only_v1"` (`RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK`
+runs directly inside its Cowboy ACP worker's `systemd-run --user` unit.
+Historical native-bound sessions retain the account's persistent
+`<state-dir>/provider-auth/accounts/<id>/providers/antigravity/native/home`;
+vault-bound sessions run in their account's portable runtime projection, with
+`runtime.network: "ipv4_only_v1"` (`RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK`
 on Linux). Native login, logout (`credential_cleared`, `history_retained`),
-and direct quota collection (`agy-proxy --cowboy-usage`) run under the same
-`ipv4_only_v1` confinement without a root daemon; legacy packages declaring
+and direct quota collection run under the same
+`ipv4_only_v1` confinement. Portable reads do not start `agy`; explicit idle
+renewal runs `agy-proxy --cowboy-usage` in the writable portable home. All run
+without a root daemon; legacy packages declaring
 `account_sandbox_v1` are refused as retired. Account kill-switch fences
 persist a monotonic ordered disposition and effective fence state outside
 `native/` at `<state-dir>/provider-auth/account-controls/<account>/<provider>.json`
@@ -236,10 +244,35 @@ or omits a required account. Nothing automatically clears that requirement.
 Until policy activation is separately accepted, these are internal
 Machine/Controller commands; there is intentionally no MCP or UI policy
 writer.
-This does not alter Antigravity's currently deployed concurrent OVH profile,
-the owner-gated production acceptance, or the direct-native launch refusal.
+This does not alter Antigravity's currently deployed concurrent OVH profile.
+For the owner's 2026-12-05 single-account development-Machine trust decision,
+serialized admission remains off for the direct-native profile as well.
 
-An Antigravity session's execution binding uses the worker's loopback endpoint
+#### Colocated direct-native Antigravity
+
+When runtime and development Machine are the same, ordinary Antigravity
+creation registers `ColocatedPendingV1`, after resolving the project source
+on the owning Machine. It uses the existing attested worktree preparation
+driver, not the target keeper. Only a finalized matching binding plus the
+exact signed alternate launch argument
+(`runtime.environment.COWBOY_ANTIGRAVITY_COLOCATED_ARGUMENT`) admits the
+descriptorless native launch. The Machine verifies the worktree marker again
+on each spawn; the worker selects `--cowboy-execution-mode=direct-native`
+instead of the ordinary split argument and launches agy in that cwd, with
+the account's projected HOME and the Machine's normal command PATH.
+
+The live hook and mode-generation permission enforcement apply only to the
+direct-native mode; native write, edit and run requests require the owner.
+The process has the same Machine-user trust as native Codex/Claude, not a
+new isolated filesystem role. The worker keeps its unsynchronized
+direct-native activity pin through idle until stop/reap; a fully idle Stop or
+a prompt result does not prove all native tasks ended. See
+[Colocated workspace preparation](../execution-environments.md#colocated-workspace-preparation).
+The OVH split-execution and managed-read-only profiles and Claude Code
+placement retain their current routes.
+
+A split-execution or managed-read-only Antigravity session's execution binding
+uses the worker's loopback endpoint
 (`Endpoint::start_with_options`, bearer token, 14 MiB frames, carrying optional
 extension summaries and managed-continuation bindings). The endpoint keeps the
 trusted process ledger: every `process/start` is recorded under the current

@@ -1,4 +1,5 @@
-import { alpha, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
+import { cssTint, paletteToneVar } from "../ui/themes/variables";
+import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import type { ReactNode } from "react";
 import { desktopSize } from "../surface/desktopSize";
 import {
@@ -74,8 +75,8 @@ export function DesktopApprovalDockView({
         flexDirection: "column",
         gap: 0.75,
         borderTop: 1,
-        borderColor: alpha(theme.palette[tone].main, 0.45),
-        bgcolor: alpha(theme.palette[tone].main, theme.palette.mode === "dark" ? 0.12 : 0.07),
+        borderColor: cssTint(paletteToneVar(tone), 0.45),
+        bgcolor: cssTint(paletteToneVar(tone), theme.palette.mode === "dark" ? 0.12 : 0.07),
       })}
     >
       <DesktopApprovalCommands choices={choices} available={!busy} promptKey={promptKey} />

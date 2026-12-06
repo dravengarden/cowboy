@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { DirectNativeModeFile } from "./direct-native-mode-file.mjs";
 import { childConfinement } from "./direct-native-policy.mjs";
 import { decide } from "./hook.mjs";
+import { classify } from "./evidence.mjs";
 import { AcpProxy } from "./proxy.mjs";
 
 const hooks = fileURLToPath(new URL("./hooks.json", import.meta.url));
@@ -47,59 +48,34 @@ test("direct-native hook validates and reads live policy without overwriting arg
 
   file.validate(hooks, shim, env);
   file.write(true, 2);
-  for (const name of ["write_file", "edit_file", "run_command"]) {
-    assert.deepEqual(check(name, { content: "original" }), { decision: "force_ask" });
-  }
-  for (const name of [
-    "read_file",
-    "update_steps",
-    "ask_question",
-    "search_web",
-    "mcp_cowboy_ReadFile",
+  const fixture = JSON.parse(
+    readFileSync(
+      new URL(
+        "../../../../plugins/antigravity/relay/testdata/direct-native-policy.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  );
+  for (const [writable, expectation] of [
+    [true, "writable"],
+    [false, "plan"],
   ]) {
-    assert.deepEqual(check(name), { decision: "allow" });
+    file.write(writable, 3);
+    for (const item of fixture.cases) {
+      for (const name of item.names) {
+        assert.deepEqual(
+          decide(call(name, item.args), { ...options, mcpServers: fixture.servers }),
+          item[expectation],
+          `${name} ${JSON.stringify(item.args)} ${expectation}`,
+        );
+      }
+    }
   }
-  for (const name of [
-    "schedule",
-    "invoke_subagent",
-    "define_subagent",
-    "manage_subagents",
-    "send_message",
-    "swarm",
-    "post_message",
-    "read_board",
-    "swarm_wait",
-    "claim_next",
-    "run_workflow",
-    "browser_subagent",
-    "execute_url",
-    "open_browser_url",
-    "capture_browser_screenshot",
-  ]) {
-    assert.equal(check(name).reason, "builtin_orchestration_disabled");
-  }
-  assert.equal(check("manage_task", { action: "list" }).reason, "manage_task_mutation_denied");
-  assert.equal(check("mcp_cowboy_ReadFile\n").reason, "unknown_tool_denied");
-  assert.equal(check("future_tool").reason, "unknown_tool_denied");
   assert.equal(decide("{", options).decision, "deny");
   assert.equal(
     decide(call("read_file", { text: "é".repeat(1024 * 512) }), options).decision,
     "deny",
-  );
-  assert.equal(check("read_url_content", { url: "https://example.org" }).decision, "deny");
-  assert.equal(
-    decide(call("read_url_content", { url: "file:///test" }), {
-      ...options,
-      urlFetchConfined: true,
-    }).decision,
-    "deny",
-  );
-  assert.equal(
-    decide(call("read_url_content", { url: "https://example.org" }), {
-      ...options,
-      urlFetchConfined: true,
-    }).decision,
-    "allow",
   );
 
   for (const contents of ["{}", "{", '{"schema":1,"mode":"writable","generation":-1}']) {
@@ -118,13 +94,14 @@ async function proxyFixture(t, { urlFetchConfined = false } = {}) {
   const runtime = Promise.resolve({
     facade: { beginTurn() {}, async endTurn() {} },
     urlFetchConfined,
+    directNativeMcpServers: "docs",
     sessionCwd: (cwd) => cwd,
     projection: async () => "",
     checkMirror() {},
     newChannel: () => "channel",
     bindChannel() {},
     mcpServer: () => ({ name: "cowboy" }),
-    evidence: { mark: async () => 0 },
+    evidence: { mark: async () => 0, settle: async () => classify([]) },
   });
   const proxy = new AcpProxy({
     mode: "direct-native",
@@ -148,8 +125,12 @@ async function proxyFixture(t, { urlFetchConfined = false } = {}) {
   const replies = (id) => wire.filter(([side, frame]) => side === "agent" && frame.id === id);
 
   const open = async (mode) => {
-    await client("new", "session/new", { cwd: "/repo" });
-    await result("new", { sessionId, modes: { currentModeId: mode } });
+    const method = mode === "plan" ? "session/load" : "session/new";
+    await client("new", method, {
+      cwd: "/repo",
+      ...(method === "session/load" ? { sessionId } : {}),
+    });
+    await result("new", { sessionId, ...modeResult(mode) });
   };
   const prompt = () =>
     client("prompt", "session/prompt", { sessionId, prompt: [{ type: "text", text: "hello" }] });
@@ -166,103 +147,278 @@ async function proxyFixture(t, { urlFetchConfined = false } = {}) {
     replies,
     open,
     prompt,
+    clientReply: (id) =>
+      wire.findLast(([side, frame]) => side === "client" && frame.id === id && !frame.method)?.[1],
+    permission: (
+      id,
+      name = "write_file",
+      rawInput = {},
+      options = PERMISSION_OPTIONS,
+      sid = sessionId,
+    ) =>
+      proxy.fromAgent({
+        id,
+        method: "session/request_permission",
+        params: {
+          sessionId: sid,
+          toolCall: { name, rawInput },
+          options,
+        },
+      }),
+    answer: (id, optionId) =>
+      proxy.fromClient({ id, result: { outcome: { outcome: "selected", optionId } } }),
   };
 }
 
-test("direct-native proxy fences permissions by generation and pins execution outside replay", async (t) => {
-  const { proxy, wire, logs, state, sessionId, client, result, update, pins, replies } =
-    await proxyFixture(t);
-  assert.equal(state().mode, "plan");
-  await client("new", "session/new", { cwd: "/repo" });
-  await update("agent_message_chunk", { content: { type: "text", text: "replay" } });
-  assert.equal(pins().length, 0);
-  await result("new", { sessionId, modes: { currentModeId: "default" } });
-  assert.equal(state().mode, "writable");
-  await update("available_commands_update", { availableCommands: [] });
-  assert.equal(pins().length, 0);
-  await update("agent_thought_chunk", { content: { type: "text", text: "resumed" } });
-  assert.deepEqual(pins().at(-1)[1].params, { sessionId, state: "active" });
-
-  await client("load", "session/load", { cwd: "/repo", sessionId });
-  assert.equal(state().mode, "plan");
-  await update("tool_call", { name: "run_command", toolCallId: "replay" });
-  assert.equal(pins().length, 1);
-  await result("load", { modes: { currentModeId: "default" } });
-  assert.equal(state().mode, "writable");
-
-  const before = state();
-  await client("plan-mode", "session/set_mode", { sessionId, modeId: "plan" });
-  await client("plan-config", "session/set_config_option", {
-    sessionId,
-    configId: "mode",
-    value: "plan",
-  });
-  assert.deepEqual(state(), before);
-  for (const id of ["plan-mode", "plan-config"]) {
-    assert.equal(replies(id).length, 0);
-    assert.equal(
-      wire.find(([, frame]) => frame.id === id)[1].error.message,
-      "mode_switch_requires_confinement",
-    );
-  }
-
-  await client("prompt", "session/prompt", {
-    sessionId,
-    prompt: [{ type: "text", text: "hello" }],
-  });
-  assert.deepEqual(wire.at(-1).slice(0, 1), ["agent"]);
-  assert.equal(wire.at(-1)[1].method, "session/prompt");
-  assert.equal(wire.at(-2)[1].method, "_cowboy/direct_native_activity");
-  const promptPinCount = pins().length;
-  await update("agent_message_chunk", { content: { type: "text", text: "active" } });
-  assert.equal(pins().length, promptPinCount);
-
-  const permission = (id) =>
-    proxy.fromAgent({
-      id,
-      method: "session/request_permission",
-      params: {
-        sessionId,
-        toolCall: { name: "write_file", rawInput: { content: "original" } },
-        options: [
-          { kind: "allow_once", optionId: "once" },
-          { kind: "allow_always", optionId: "always" },
-        ],
+const PERMISSION_OPTIONS = [
+  { kind: "allow_always", optionId: "always" },
+  { kind: "allow_once", optionId: "once" },
+  { kind: "reject_once", optionId: "reject" },
+];
+const BYPASS = {
+  value: "bypassPermissions",
+  name: "Bypass permissions",
+  description: "Approve all edits, commands, and tools without asking.",
+};
+const NATIVE_MODES = [
+  { id: "default", name: "Default" },
+  { id: "accept-edits", name: "Accept edits" },
+  { id: "plan", name: "Plan" },
+];
+function modeResult(mode) {
+  return {
+    modes: { currentModeId: mode, availableModes: NATIVE_MODES },
+    configOptions: [
+      {
+        id: "model",
+        type: "select",
+        name: "Model",
+        currentValue: "m",
+        options: [{ value: "m", name: "Model" }],
       },
-    });
-  const answer = (id) =>
-    proxy.fromClient({ id, result: { outcome: { outcome: "selected", optionId: "once" } } });
-  await permission("native-1");
-  assert.equal(replies("native-1").length, 0);
-  const first = wire.at(-1)[1];
+      {
+        id: "mode",
+        type: "select",
+        name: "Mode",
+        currentValue: mode,
+        options: NATIVE_MODES.map(({ id, name }) => ({ value: id, name })),
+      },
+    ],
+  };
+}
+function expectOptions(result, mode) {
+  const option = result.configOptions.find(({ id }) => id === "mode");
+  assert.equal(option.currentValue, mode);
+  assert.deepEqual(option.options[0], BYPASS);
   assert.deepEqual(
-    first.params.options.map(({ optionId }) => optionId),
-    ["once"],
+    option.options.slice(1).map(({ value }) => value),
+    ["default", "accept-edits", "plan"],
   );
-  await answer(first.id);
-  await answer(first.id);
-  await permission("native-1");
-  assert.equal(replies("native-1").length, 1);
-  assert.equal(replies("native-1")[0][1].result.outcome.optionId, "once");
+  assert.equal(result.configOptions.find(({ id }) => id === "model").currentValue, "m");
+  if (result.modes) {
+    assert.equal(result.modes.currentModeId, mode);
+    const { value, ...rest } = BYPASS;
+    assert.deepEqual(result.modes.availableModes[0], { id: value, ...rest });
+    assert.deepEqual(result.modes.availableModes.slice(1), NATIVE_MODES);
+  }
+}
 
-  await permission("native-2");
-  const stale = wire.at(-1)[1];
-  await client("switch", "session/set_mode", { sessionId, modeId: "auto" });
-  assert.equal(state().mode, "plan");
-  assert.ok(state().generation > before.generation);
-  assert.ok(logs.includes("mode_generation_stale"));
-  await answer(stale.id);
-  assert.deepEqual(
-    replies("native-2").map(([, frame]) => frame.result),
-    [{ outcome: { outcome: "cancelled" } }],
+test("new sessions default to bypass, only auto-approve live admitted tools, and forward questions", async (t) => {
+  const f = await proxyFixture(t);
+  assert.equal(f.state().mode, "plan");
+  await f.client("new", "session/new", { cwd: "/repo" });
+  await f.update("agent_message_chunk", { content: { type: "text", text: "opening" } });
+  assert.equal(f.pins().length, 0);
+  await f.result("new", { sessionId: f.sessionId, ...modeResult("default") });
+  expectOptions(f.clientReply("new").result, "bypassPermissions");
+  assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
+  assert.equal(f.state().mode, "writable");
+  await f.prompt();
+  for (const [id, name, args] of [
+    ["edit", "write_file", { content: "fixture" }],
+    ["command", "run_command", { CommandLine: "echo fixture" }],
+    ["task", "manage_task", { Action: "list" }],
+    ["child", "invoke_subagent", { TypeName: "worker" }],
+    ["cowboy", "mcp_cowboy_cowboy_execute", {}],
+    ["matrix", "mcp_matrix_memory_put", {}],
+    ["docs", "mcp_docs_search", {}],
+  ]) {
+    await f.permission(id, name, args);
+    assert.equal(f.replies(id)[0][1].result.outcome.optionId, "once");
+  }
+  await f.permission(
+    "fallback",
+    "edit_file",
+    {},
+    PERMISSION_OPTIONS.filter(({ kind }) => kind !== "allow_once"),
   );
-  await permission("native-3");
-  assert.equal(replies("native-3")[0][1].result.outcome.outcome, "cancelled");
-  await result("switch", {});
-  assert.equal(state().mode, "writable");
-  await update("current_mode_update", { currentModeId: "auto" });
-  assert.equal(state().mode, "writable");
-  assert.ok(pins().every(([, frame]) => frame.params.state === "active"));
+  assert.equal(f.replies("fallback")[0][1].result.outcome.optionId, "always");
+  await f.permission("no-allow", "read_file", {}, []);
+  assert.equal(f.replies("no-allow")[0][1].result.outcome.outcome, "cancelled");
+  for (const [id, name, args, sid] of [
+    ["orchestration", "browser_subagent", {}],
+    ["invalid-url", "read_url_content", { Url: "file:///tmp/fixture" }],
+    ["foreign", "read_file", {}, "another-session"],
+    ["unregistered", "mcp_other_read", {}],
+  ]) {
+    await f.permission(id, name, args, PERMISSION_OPTIONS, sid);
+    assert.equal(f.replies(id)[0][1].result.outcome.optionId, "reject");
+  }
+  await f.permission("question", "ask_question");
+  assert.equal(f.replies("question").length, 0);
+  const question = f.wire.at(-1)[1];
+  assert.equal(question.method, "session/request_permission");
+  await f.answer(question.id, "once");
+  await f.answer(question.id, "always");
+  await f.permission("question", "ask_question");
+  assert.equal(f.replies("question").length, 1);
+  assert.equal(f.replies("question")[0][1].result.outcome.optionId, "once");
+
+  await f.update("current_mode_update", { currentModeId: "default" });
+  assert.equal(f.wire.at(-1)[1].params.update.currentModeId, "bypassPermissions");
+  await f.update("config_option_update", { configOptions: modeResult("default").configOptions });
+  expectOptions(f.wire.at(-1)[1].params.update, "bypassPermissions");
+  assert.equal(f.pins().length, 0);
+});
+
+test("new in native plan first establishes default before advertising bypass", async (t) => {
+  const f = await proxyFixture(t);
+  await f.client("new", "session/new", { cwd: "/repo" });
+  await f.result("new", { sessionId: f.sessionId, ...modeResult("plan") });
+  assert.equal(f.clientReply("new"), undefined);
+  const request = f.wire.at(-1)[1];
+  assert.equal(request.method, "session/set_mode");
+  assert.equal(request.params.modeId, "default");
+  assert.equal(f.state().mode, "plan");
+  await f.result(request.id, {});
+  expectOptions(f.clientReply("new").result, "bypassPermissions");
+  assert.equal(f.state().mode, "writable");
+});
+
+for (const method of ["session/set_mode", "session/set_config_option"]) {
+  test(`direct-native switches all permission modes through ${method}`, async (t) => {
+    const f = await proxyFixture(t);
+    await f.open("default");
+    await f.prompt();
+    let next = 0;
+    const switchMode = async (mode, { local = false, vendor = mode } = {}) => {
+      const id = `switch-${++next}`;
+      const before = f.state();
+      await f.client(id, method, {
+        sessionId: f.sessionId,
+        ...(method === "session/set_mode" ? { modeId: mode } : { configId: "mode", value: mode }),
+      });
+      assert.ok(f.state().generation > before.generation);
+      if (local) {
+        assert.equal(f.replies(id).length, 0);
+      } else {
+        const request = f.replies(id)[0][1];
+        assert.equal(request.params.modeId ?? request.params.value, vendor);
+        assert.equal(f.state().mode, "plan");
+        // A notification may arrive before the authoritative RPC result.
+        await f.update("current_mode_update", { currentModeId: vendor });
+        await f.result(
+          id,
+          method === "session/set_mode" ? {} : { configOptions: modeResult(vendor).configOptions },
+        );
+      }
+      if (method === "session/set_config_option") expectOptions(f.clientReply(id).result, mode);
+      else assert.deepEqual(f.clientReply(id).result, {});
+      expectOptions(f.wire.at(-1)[1].params.update, mode);
+      assert.equal(f.state().mode, mode === "plan" ? "plan" : "writable");
+      assert.equal(f.proxy.directNativePermissionMode, mode);
+    };
+
+    for (const mode of ["accept-edits", "default"]) {
+      await switchMode(mode);
+      await f.permission(`write-${mode}`);
+      const request = f.wire.at(-1)[1];
+      assert.equal(request.method, "session/request_permission");
+      assert.deepEqual(request.params.options, PERMISSION_OPTIONS);
+      await f.answer(request.id, "always");
+      assert.equal(f.replies(`write-${mode}`)[0][1].result.outcome.optionId, "always");
+    }
+    await f.permission("stale");
+    const stale = f.wire.at(-1)[1];
+    await switchMode("bypassPermissions", { local: true });
+    assert.deepEqual(f.replies("stale")[0][1].result.outcome, { outcome: "cancelled" });
+    await f.answer(stale.id, "always");
+    assert.equal(f.replies("stale").length, 1);
+    assert.ok(f.logs.includes("mode_generation_stale"));
+    await f.permission("write-bypass");
+    assert.equal(f.replies("write-bypass")[0][1].result.outcome.optionId, "once");
+
+    await switchMode("plan");
+    for (const [name, args] of [
+      ["write_file", {}],
+      ["run_command", {}],
+      ["manage_task", { Action: "start" }],
+      ["invoke_subagent", { TypeName: "worker" }],
+      ["send_message", {}],
+    ]) {
+      await f.permission(`forbidden-${name}`, name, args);
+      assert.equal(f.replies(`forbidden-${name}`)[0][1].result.outcome.optionId, "reject");
+    }
+    for (const name of ["ask_question", "mcp_cowboy_cowboy_execute", "mcp_docs_search"]) {
+      await f.permission(`plan-${name}`, name);
+      const request = f.wire.at(-1)[1];
+      assert.equal(request.method, "session/request_permission");
+      assert.deepEqual(
+        request.params.options.map(({ optionId }) => optionId),
+        ["once", "reject"],
+      );
+      await f.answer(request.id, "always");
+      assert.equal(f.replies(`plan-${name}`)[0][1].result.outcome.outcome, "cancelled");
+    }
+    await f.permission("stale-plan", "mcp_matrix_memory_put");
+    const stalePlan = f.wire.at(-1)[1];
+    await switchMode("bypassPermissions", { vendor: "default" });
+    await f.answer(stalePlan.id, "once");
+    assert.equal(f.replies("stale-plan")[0][1].result.outcome.outcome, "cancelled");
+    await f.permission("write-again");
+    assert.equal(f.replies("write-again")[0][1].result.outcome.optionId, "once");
+    await switchMode("accept-edits");
+    await switchMode("bypassPermissions", { local: true });
+  });
+}
+
+test("load/resume preserve native plan and explicit non-bypass choices", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  for (const method of ["session/load", "session/resume"]) {
+    await f.client(method, method, { sessionId: f.sessionId, cwd: "/repo" });
+    assert.equal(f.state().mode, "plan");
+    await f.update("tool_call", {
+      name: "run_command",
+      toolCallId: "historical",
+      status: "in_progress",
+    });
+    await f.result(method, modeResult("default"));
+    expectOptions(f.clientReply(method).result, "bypassPermissions");
+    assert.equal(f.state().mode, "writable");
+  }
+  assert.equal(f.pins().length, 0);
+  await f.client("default", "session/set_mode", { sessionId: f.sessionId, modeId: "default" });
+  await f.result("default", {});
+  await f.client("load", "session/load", { sessionId: f.sessionId, cwd: "/repo" });
+  await f.result("load", modeResult("default"));
+  expectOptions(f.clientReply("load").result, "default");
+  await f.client("resume", "session/resume", { sessionId: f.sessionId, cwd: "/repo" });
+  await f.result("resume", modeResult("plan"));
+  expectOptions(f.clientReply("resume").result, "plan");
+  assert.equal(f.state().mode, "plan");
+});
+
+test("a failed mode switch cannot leave bypass or a writable hook", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.client("switch", "session/set_mode", { sessionId: f.sessionId, modeId: "plan" });
+  assert.equal(f.state().mode, "plan");
+  await f.proxy.fromAgent({ id: "switch", error: { code: -32603, message: "failed" } });
+  assert.equal(f.state().mode, "plan");
+  assert.equal(f.proxy.directNativePermissionMode, "plan");
+  await f.permission("write");
+  assert.equal(f.replies("write")[0][1].result.outcome.optionId, "reject");
 });
 
 test("read-only children require separate confinement before creating work", async (t) => {
@@ -294,10 +450,8 @@ test("read-only children require separate confinement before creating work", asy
   );
 });
 
-test("direct-native observes approved native completions and confined URL calls", async (t) => {
-  const { proxy, wire, state, sessionId, update, replies, open, prompt } = await proxyFixture(t, {
-    urlFetchConfined: true,
-  });
+test("direct-native observes auto-approved native completions and public URL calls", async (t) => {
+  const { proxy, wire, state, sessionId, update, replies, open, prompt } = await proxyFixture(t);
   await open("default");
   await prompt();
   const turn = proxy.turns.get(sessionId);
@@ -317,12 +471,6 @@ test("direct-native observes approved native completions and confined URL calls"
         toolCall: { name, rawInput, toolCallId },
         options: [{ kind: "allow_once", optionId: "once" }],
       },
-    });
-    const ownerRequest = wire.at(-1)[1];
-    assert.equal(ownerRequest.method, "session/request_permission");
-    await proxy.fromClient({
-      id: ownerRequest.id,
-      result: { outcome: { outcome: "selected", optionId: "once" } },
     });
     assert.equal(replies(id)[0][1].result.outcome.optionId, "once");
     await update("tool_call_update", { toolCallId, status: "completed" });
@@ -411,43 +559,296 @@ test("direct-native keeps stale replay input separate and denies actual plan-mod
   assert.ok(wire.some(([side, frame]) => side === "agent" && frame.method === "session/cancel"));
 });
 
-test("direct-native closing session cannot re-enable writable mode via late notifications", async (t) => {
-  const { proxy, state, sessionId, client, result, update, replies, open } = await proxyFixture(t);
-  await open("default");
-  assert.equal(state().mode, "writable");
-  await client("close", "session/close", { sessionId });
-  assert.equal(replies("close")[0][1].method, "session/close");
-  assert.equal(proxy.directNativeModeFile.owner, undefined);
-  assert.equal(state().mode, "plan");
-  await update("current_mode_update", { currentModeId: "default" });
-  assert.equal(state().mode, "plan");
-  await result("close", {});
-  await update("config_option_update", { configOptions: [{ id: "mode", currentValue: "auto" }] });
-  assert.equal(state().mode, "plan");
+test("ordinary synchronous turns remain recyclable and project native update_steps", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.update("tool_call", {
+    name: "run_command",
+    toolCallId: "sync",
+    status: "in_progress",
+    rawInput: { CommandLine: "echo fixture" },
+  });
+  await f.update("tool_call_update", { toolCallId: "sync", status: "completed" });
+  await f.update("tool_call", {
+    name: "invoke_subagent",
+    toolCallId: "child",
+    status: "in_progress",
+  });
+  await f.update("tool_call_update", { toolCallId: "child", status: "completed" });
+  const steps = [
+    { description: "Implement", status: "done" },
+    { description: "Check", status: "in_progress" },
+    { description: "Optional", status: "skipped" },
+    { description: "Failed step", status: "failed" },
+  ];
+  await f.update("tool_call", {
+    name: "update_steps",
+    toolCallId: "steps",
+    status: "in_progress",
+    rawInput: { steps },
+  });
+  await f.update("tool_call_update", {
+    toolCallId: "steps",
+    status: "completed",
+    rawInput: { steps },
+  });
+  const plans = f.wire.filter(
+    ([side, frame]) => side === "client" && frame.params?.update?.sessionUpdate === "plan",
+  );
+  assert.equal(plans.length, 2);
+  assert.deepEqual(
+    plans
+      .at(-1)[1]
+      .params.update.entries.map((entry) => [
+        entry.content,
+        entry.status,
+        entry._meta.cowboy.step_status,
+      ]),
+    [
+      ["Implement", "completed", "completed"],
+      ["Check", "in_progress", "in_progress"],
+      ["[SKIPPED] Optional", "completed", "skipped"],
+      ["[FAILED] Failed step", "completed", "failed"],
+    ],
+  );
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.clientReply("prompt").result.stopReason, "end_turn");
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.pins().length, 0);
+  f.proxy.hostSupportsCleanRecycle = true;
+  f.proxy.staleModelCatalog = true;
+  assert.equal(f.proxy.canRecycleWorker(), true);
 });
 
-test("direct-native set_mode acknowledges empty successful replies, but empty config option replies stay restricted", async (t) => {
-  for (const precedingUpdate of [false, true]) {
-    const { state, sessionId, client, result, update, open } = await proxyFixture(t);
-    await open("plan");
-    await client("switch", "session/set_mode", { sessionId, modeId: "default" });
-    assert.equal(state().mode, "plan");
-    if (precedingUpdate) {
-      await update("current_mode_update", { currentModeId: "default" });
-      assert.equal(state().mode, "plan");
-    }
-    await result("switch", {});
-    assert.equal(state().mode, "writable");
-  }
-  const { state, sessionId, client, result, update, open } = await proxyFixture(t);
-  await open("plan");
-  await client("switch", "session/set_config_option", {
-    sessionId,
-    configId: "mode",
-    value: "default",
+for (const [kind, name, rawInput, complete] of [
+  ["daemon", "run_command", { IsDaemon: true }, true],
+  ["unfinished command", "run_command", { IsDaemon: false }, false],
+  ["unfinished native child", "invoke_subagent", { TypeName: "worker" }, false],
+]) {
+  test(`direct-native pins ${kind} across turn end until a clean close`, async (t) => {
+    const f = await proxyFixture(t);
+    await f.open("default");
+    await f.prompt();
+    await f.update("tool_call", {
+      name,
+      toolCallId: "background",
+      rawInput,
+      status: "in_progress",
+    });
+    assert.equal(f.pins().length, kind === "daemon" ? 1 : 0);
+    if (complete)
+      await f.update("tool_call_update", { toolCallId: "background", status: "completed" });
+    await f.result("prompt", { stopReason: "end_turn" });
+    assert.equal(f.proxy.directNativePinned, true);
+    assert.deepEqual(
+      f.pins().map(([, frame]) => frame.params),
+      [{ sessionId: f.sessionId, state: "active" }],
+    );
+    f.proxy.hostSupportsCleanRecycle = true;
+    f.proxy.staleModelCatalog = true;
+    assert.equal(f.proxy.canRecycleWorker(), false);
+
+    await f.client("close", "session/close", { sessionId: f.sessionId });
+    assert.equal(f.state().mode, "plan");
+    await f.update("current_mode_update", { currentModeId: "default" });
+    assert.equal(f.state().mode, "plan");
+    assert.equal(f.pins().length, 1);
+    await f.result("close", {});
+    assert.equal(f.proxy.directNativePinned, false);
+    assert.deepEqual(f.pins().at(-1)[1].params, { sessionId: f.sessionId, state: "idle" });
+    await f.update("agent_thought_chunk", { content: { type: "text", text: "late" } });
+    assert.equal(f.pins().length, 2);
   });
-  await update("current_mode_update", { currentModeId: "default" });
-  assert.equal(state().mode, "plan");
-  await result("switch", {});
-  assert.equal(state().mode, "plan");
+}
+
+test("native child updates use the root's prompt lifetime and pin autonomous work after it", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  const childUpdate = (update) =>
+    f.proxy.fromAgent({
+      method: "session/update",
+      params: { sessionId: "agy-native-child", update },
+    });
+  // Native child tool IDs are not the proxy's remote subagent IDs and
+  // can overlap the parent's; their synchronous completion is not a pin.
+  await f.update("tool_call", {
+    name: "run_command",
+    toolCallId: "shared-id",
+    status: "in_progress",
+    rawInput: { CommandLine: "echo fixture" },
+  });
+  await childUpdate({
+    sessionUpdate: "tool_call",
+    name: "run_command",
+    toolCallId: "shared-id",
+    status: "in_progress",
+    rawInput: { CommandLine: "echo child" },
+  });
+  await childUpdate({
+    sessionUpdate: "tool_call_update",
+    toolCallId: "shared-id",
+    status: "completed",
+  });
+  await f.update("tool_call_update", { toolCallId: "shared-id", status: "completed" });
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.pins().length, 0);
+  await childUpdate({
+    sessionUpdate: "agent_message_chunk",
+    content: { type: "text", text: "Background child activity" },
+  });
+  assert.deepEqual(f.pins().at(-1)[1].params, { sessionId: f.sessionId, state: "active" });
+});
+
+test("out-of-turn execution (not config, usage or replays) pins and failed close does not release", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.update("available_commands_update", { availableCommands: [] });
+  await f.update("usage_update", { used: 10 });
+  assert.equal(f.pins().length, 0);
+  await f.update("agent_thought_chunk", { content: { type: "text", text: "autonomous" } });
+  assert.deepEqual(f.pins().at(-1)[1].params, { sessionId: f.sessionId, state: "active" });
+  await f.client("close", "session/close", { sessionId: f.sessionId });
+  await f.proxy.fromAgent({ id: "close", error: { code: -32603, message: "failed" } });
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.pins().length, 1);
+});
+
+test("unknown native mode requires a vendor default transition for both switch methods", async (t) => {
+  for (const method of ["session/set_mode", "session/set_config_option"]) {
+    const f = await proxyFixture(t);
+    await f.client("load", "session/load", { sessionId: f.sessionId, cwd: "/repo" });
+    await f.result("load", {});
+    assert.equal(f.state().mode, "plan");
+    await f.client("switch", method, {
+      sessionId: f.sessionId,
+      ...(method === "session/set_mode"
+        ? { modeId: "bypassPermissions" }
+        : { configId: "mode", value: "bypassPermissions" }),
+    });
+    assert.equal(
+      f.replies("switch")[0][1].params.modeId ?? f.replies("switch")[0][1].params.value,
+      "default",
+    );
+    await f.result("switch", {});
+    assert.equal(f.state().mode, "writable");
+    assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
+  }
+});
+
+test("direct-native offers native swarm, workflow, schedule and learn commands while hiding browser", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.update("available_commands_update", {
+    availableCommands: [
+      { name: "compact" },
+      { name: "swarm" },
+      { name: "run-workflow" },
+      { name: "schedule" },
+      { name: "learn" },
+      { name: "browser" },
+      { name: "goal" },
+    ],
+  });
+  const offered = f.wire.at(-1)[1].params.update.availableCommands.map((command) => command.name);
+  assert.deepEqual(offered, ["compact", "swarm", "run-workflow", "schedule", "learn", "goal"]);
+});
+
+test("direct-native normalizes MCP, web, and run_command tool cards for Cowboy Web UI", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.update("tool_call", {
+    toolCallId: "mcp-1",
+    name: "mcp_cowboy_cowboy_status",
+    title: "Run mcp_cowboy_cowboy_status",
+    kind: "other",
+    rawInput: { toolSummary: "Check status", extra: true },
+    status: "in_progress",
+  });
+  let shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.name, "mcp__cowboy__cowboy_status");
+  assert.equal(shown.title, "cowboy · cowboy_status");
+  assert.deepEqual(shown.rawInput, { extra: true });
+
+  await f.update("tool_call_update", {
+    toolCallId: "mcp-1",
+    status: "completed",
+  });
+  shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.name, "mcp__cowboy__cowboy_status");
+
+  await f.update("tool_call", {
+    toolCallId: "web-1",
+    name: "search_web",
+    rawInput: { query: "Antigravity ACP" },
+    status: "in_progress",
+  });
+  shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.name, "WebSearch");
+  assert.equal(shown.kind, "search");
+  assert.equal(shown.title, "Antigravity ACP");
+
+  await f.update("tool_call", {
+    toolCallId: "cmd-1",
+    name: "run_command",
+    kind: "execute",
+    rawInput: { CommandLine: "pwd", toolSummary: "Print working directory" },
+    status: "in_progress",
+  });
+  shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.rawInput.description, "Print working directory");
+});
+
+test("direct-native pins background schedule, swarm add, and async run_workflow without pinning reads", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.update("tool_call", {
+    toolCallId: "swarm-status",
+    name: "swarm",
+    rawInput: { action: "status" },
+    status: "completed",
+  });
+  await f.update("tool_call", {
+    toolCallId: "wf-sync",
+    name: "run_workflow",
+    rawInput: { Script: "print(1)", WaitMsBeforeAsync: 5000 },
+    status: "completed",
+  });
+  assert.equal(f.pins().length, 0);
+
+  for (const [id, name, rawInput] of [
+    ["sched-1", "schedule", { DurationSeconds: 60, Prompt: "ping" }],
+    ["swarm-add", "swarm", { action: "add", name: "worker", brief: "do work" }],
+    ["wf-async", "run_workflow", { Script: "print(2)" }],
+  ]) {
+    const sub = await proxyFixture(t);
+    await sub.open("default");
+    await sub.prompt();
+    await sub.update("tool_call", {
+      toolCallId: id,
+      name,
+      rawInput,
+      status: "completed",
+    });
+    assert.deepEqual(sub.pins().at(-1)[1].params, { sessionId: sub.sessionId, state: "active" });
+  }
+});
+
+test("direct-native switches from native auto mode to bypassPermissions locally", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.client("to-auto", "session/set_mode", { sessionId: f.sessionId, modeId: "auto" });
+  await f.result("to-auto", {});
+  assert.equal(f.proxy.directNativePermissionMode, "auto");
+  await f.client("to-bypass", "session/set_mode", {
+    sessionId: f.sessionId,
+    modeId: "bypassPermissions",
+  });
+  assert.equal(f.replies("to-bypass").length, 0);
+  assert.equal(f.proxy.directNativePermissionMode, "bypassPermissions");
+  assert.equal(f.state().mode, "writable");
 });

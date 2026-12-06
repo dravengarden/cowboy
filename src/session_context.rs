@@ -171,6 +171,9 @@ pub fn without_preamble(
     cmid: Option<&str>,
     mut content: Vec<serde_json::Value>,
 ) -> Vec<serde_json::Value> {
+    if let Some(delivery) = claimed_sol_delivery(hub, id, cmid) {
+        crate::sol_delegation_delivery::strip_claimed(&mut content, &delivery);
+    }
     // Prefer exact dispatch-time generated preambles (survives source edits/deletion)
     // alongside live rollover/preamble reconstruction as fallback (Finding 11).
     let mut generated = cmid
@@ -203,6 +206,17 @@ pub fn without_preamble(
         content.remove(0);
     }
     content
+}
+
+fn claimed_sol_delivery(
+    hub: &crate::core::Hub,
+    id: &str,
+    cmid: Option<&str>,
+) -> Option<crate::sol_delegation_delivery::DeliveryState> {
+    let state: crate::sol_delegation_delivery::DeliveryState =
+        serde_json::from_value(hub.setting(&crate::sol_delegation_delivery::key(id))?).ok()?;
+    state.claim_for(cmid)?;
+    Some(state)
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -538,21 +552,27 @@ pub fn prompt_content(
     hub: &crate::core::Hub,
     id: &str,
     cmid: Option<&str>,
-    mut blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
+    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
 ) -> Result<Vec<serde_json::Value>, String> {
     let mut recorded_preambles = Vec::new();
-    // Honor any already-claimed pre-upgrade carrier preamble without stranding links.
-    if let Some(text) = preamble(hub, id, cmid)? {
-        recorded_preambles.push(text.clone());
-        blocks.insert(
-            0,
-            agent_client_protocol::v1::schema::ContentBlock::from(text),
-        );
-    }
     let mut json_blocks: Vec<serde_json::Value> = blocks
         .into_iter()
         .map(|block| serde_json::to_value(block).expect("ACP content serializes"))
         .collect();
+    if let Some(delivery) = claimed_sol_delivery(hub, id, cmid) {
+        // Strip the old generated suffix from a recovered payload, but
+        // never append a retired reminder again (even on the same cmid).
+        crate::sol_delegation_delivery::strip_claimed(&mut json_blocks, &delivery);
+    }
+    // Honor any already-claimed pre-upgrade carrier preamble without stranding links.
+    if let Some(text) = preamble(hub, id, cmid)? {
+        recorded_preambles.push(text.clone());
+        json_blocks.insert(
+            0,
+            serde_json::to_value(agent_client_protocol::v1::schema::ContentBlock::from(text))
+                .expect("ACP content serializes"),
+        );
+    }
     // A normalized slash command (including split-block `/compact`) addresses
     // the agent, not the conversation; the renewal waits for the next message.
     if !is_command_blocks(&json_blocks)
@@ -821,6 +841,36 @@ mod tests {
             without_preamble(&hub, "destination", Some("c-1"), content),
             vec![serde_json::json!({"type":"text","text":"hello"})]
         );
+        // A completion notice that woke the renewed session carries it too,
+        // and returns to the queue without it (its claim release included).
+        let notice_cmid = "session-notice:child:agent-1";
+        let notice = prompt_content(
+            &hub,
+            "destination",
+            Some(notice_cmid),
+            vec![text("child finished")],
+        )
+        .unwrap();
+        assert_eq!(notice[0]["text"], serde_json::json!(preamble));
+        hub.requeue_prompt(
+            "destination",
+            format!("{preamble}\nchild finished"),
+            notice,
+            Some(notice_cmid.into()),
+            None,
+            None,
+        );
+        let Some(crate::core::Outbound::SyncPatch { value, .. }) = hub.queue_resync("destination")
+        else {
+            panic!("the returned notice is queued");
+        };
+        assert_eq!(value["queue"][0]["cmid"], notice_cmid);
+        assert_eq!(value["queue"][0]["text"], "child finished");
+        assert_eq!(
+            value["queue"][0]["content"],
+            serde_json::json!([{"type":"text","text":"child finished"}])
+        );
+        assert!(hub.remove_queued_by_cmid("destination", notice_cmid));
         // A user echo alone (a withdrawn startup prompt) keeps it pending.
         hub.push(
             "destination",

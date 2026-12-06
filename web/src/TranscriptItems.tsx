@@ -1,3 +1,4 @@
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { MessageWithActions } from "./MessageActions";
 import type { TurnForkPoint } from "./turnForkPoints";
 import { NoticeRow } from "./NoticeRow";
@@ -5,7 +6,7 @@ import { ScrollEdges } from "@cowboy/app-shell";
 import { glyphSize } from "./surface/desktopSize";
 import { memo } from "react";
 import { Box, keyframes, Paper, Stack, Typography } from "@mui/material";
-import { alpha, type Theme } from "@mui/material/styles";
+import { type Theme } from "@mui/material/styles";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 import { shortcutKey } from "./desktop/commands/imeShortcut";
 import { CheckCircleOutline, ChevronRight, CleaningServices, ErrorOutline, ExpandMore, WarningAmberRounded } from "@mui/icons-material";
@@ -607,11 +608,11 @@ export const ItemView = memo(function ItemView({
             color: "text.secondary",
             bgcolor: theme.palette.background.paper,
             border: "none",
-            boxShadow: theme.palette.mode === "dark" ? `0 2px 8px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)` : "0 2px 8px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.04)",
+            boxShadow: theme.palette.mode === "dark" ? `0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)` : "0 2px 8px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)",
           })}
         >
           <Box
-            sx={(theme) => ({
+            sx={(_theme) => ({
               width: 22,
               height: 22,
               borderRadius: "50%",
@@ -619,7 +620,7 @@ export const ItemView = memo(function ItemView({
               alignItems: "center",
               justifyContent: "center",
               color: "primary.main",
-              bgcolor: alpha(theme.palette.primary.main, 0.09),
+              bgcolor: cssTint(tokenVar("accent.solid"), 0.09),
             })}
           >
             <CleaningServices sx={{ fontSize: glyphSize(13) }} />

@@ -42,6 +42,7 @@ mod liveness_counters;
 pub(crate) mod mcp_launch;
 mod namespace;
 mod post_edit;
+mod provider_roll;
 mod readmission;
 mod recycle;
 mod systemd_exit;
@@ -113,7 +114,11 @@ fn worker_generation_failure_allows_fallback(error: &anyhow::Error) -> bool {
     // Auth, missing native threads, and restore timeouts are session-local.
     // Retrying a previous worker generation hydrates the same thread and hides the real
     // failure behind "fallback after generation launch failed".
-    !crate::provider_behavior::is_provider_auth_required_error(&detail)
+    !crate::machine_plugins::MachinePluginStore::portable_launch_credentials_changed(error)
+        && !error
+            .downcast_ref::<systemd_exit::GateRefusal>()
+            .is_some_and(|refusal| !refusal.settled())
+        && !crate::provider_behavior::is_provider_auth_required_error(&detail)
         && !crate::provider_behavior::is_native_session_restore_timeout(&detail)
         // Older workers do not attach the ACP method to this diagnostic. A
         // missing ACP resource cannot be repaired by selecting an older
@@ -1062,15 +1067,13 @@ impl Broker {
         // Deletion takes the same cancelled -> sessions lock order.
         let cancelled = self.cancelled_sessions.lock();
         let mut sessions = self.sessions.lock();
-        if incoming.is_some_and(|binding| {
-            binding.decode().is_err()
-                && binding.managed_child().is_none()
-                && binding
-                    .automation_run()
-                    .is_none_or(|run| run.validate().is_err())
-        }) || launch
-            .as_ref()
-            .is_some_and(|launch| launch.session_id != session_id)
+        if self.snapshot_donor_binding_invalid(&session_id, launch.as_ref())
+            || launch
+                .as_ref()
+                .is_some_and(worker_launch::invalid_execution_binding)
+            || launch
+                .as_ref()
+                .is_some_and(|launch| launch.session_id != session_id)
             || sessions.get(&session_id).is_some_and(|declared| {
                 declared.execution_binding.as_ref() != incoming
                     || (launch.is_none() && mcp_launch::requires_launch(declared))
@@ -1960,7 +1963,46 @@ impl Broker {
     /// login carries over to. Adoption keeps a live worker's exact binding;
     /// only a `replacing` reload (an adopt-only declaration followed by a reset
     /// that stops that worker first) may move it.
-    async fn account_binding_matches(&self, session: &StartSession, replacing: bool) -> bool {
+    fn snapshot_donor_binding_invalid(
+        &self,
+        session_id: &str,
+        launch: Option<&StartSession>,
+    ) -> bool {
+        let Some(launch) = launch else {
+            return false;
+        };
+        if launch.provider_credential_auth_generation.is_some()
+            && (launch.provider_account_id.is_default()
+                || !crate::provider_account::native_only(&launch.provider))
+        {
+            return true;
+        }
+        if launch.provider_account_id.is_default() {
+            return false;
+        }
+        match self
+            .args
+            .provider_store
+            .durable_active_worker_binding(session_id)
+        {
+            Ok(Some((account, binding, active_donor))) => {
+                launch.provider_account_id != account
+                    || launch.provider_credential_auth_generation != active_donor
+                    || binding.is_some_and(|(provider, generation)| {
+                        launch.provider != provider
+                            || launch.provider_auth_generation != Some(generation)
+                    })
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+
+    async fn account_binding_matches(
+        &self,
+        session: &StartSession,
+        replacing: bool,
+    ) -> Result<bool> {
         account_worker::account_binding_matches_async(self, session, replacing).await
     }
 
@@ -1981,7 +2023,7 @@ impl Broker {
                 &session.session_id,
                 adopt_only,
                 ensure_seq,
-                error.to_string(),
+                format!("{error:#}"),
             );
             return false;
         }
@@ -2019,7 +2061,7 @@ impl Broker {
                 incumbent_epoch,
                 false,
                 true,
-                Some(error.to_string()),
+                Some(format!("{error:#}")),
             );
             return false;
         }
@@ -2081,7 +2123,7 @@ impl Broker {
                 &session.session_id,
                 session.adopt_only,
                 ensure_seq,
-                format!("Session deletion reader unavailable: {error}"),
+                format!("Session deletion reader unavailable: {error:#}"),
             );
             return;
         }
@@ -2122,7 +2164,7 @@ impl Broker {
                 &session.session_id,
                 session.adopt_only,
                 ensure_seq,
-                format!("durable Session incarnation was not confirmed: {error}"),
+                format!("durable Session incarnation was not confirmed: {error:#}"),
             );
             return;
         }
@@ -2212,12 +2254,8 @@ impl Broker {
                     );
                     return;
                 }
-                tracing::error!(session = %session.session_id, reason = crate::logs::failure_reason(&error), error = %error, "worker launch failed");
-                broker
-                    .startup_failures
-                    .lock()
-                    .insert(session.session_id.clone(), error.to_string());
-                broker.publish_session_state(&session.session_id, WorkerState::Crashed);
+                tracing::error!(session = %session.session_id, reason = crate::logs::failure_reason(&error), error = %format!("{error:#}"), "worker launch failed");
+                broker.record_launch_failure(&session.session_id, &error);
                 broker.reject_admission_command(
                     &session.session_id,
                     format!("ensure:{}", session.session_id),
@@ -2372,7 +2410,7 @@ impl Broker {
             self.command_rejected(
                 &session_id,
                 command_id,
-                format!("account stop persistence unconfirmed: {error}"),
+                format!("account stop persistence unconfirmed: {error:#}"),
             );
             return;
         }
@@ -2616,6 +2654,12 @@ impl Broker {
                     self.unpin_fallback(&selected.session_id);
                     return Err(error);
                 }
+                if self
+                    .check_worker_launch_allowed(&selected.session_id)
+                    .is_err()
+                {
+                    return Err(error);
+                }
                 {
                     let cancelled = self.cancelled_sessions.lock();
                     if cancelled.contains(&selected.session_id) {
@@ -2650,7 +2694,7 @@ impl Broker {
                         &session.generation,
                     );
                     self.spawn_and_wait_ready(&selected).await.with_context(|| {
-                        format!("fallback after generation launch failed: {error}")
+                        format!("fallback after generation launch failed: {error:#}")
                     })
                 } else {
                     Err(error)
@@ -2709,91 +2753,6 @@ impl Broker {
                     "{LAUNCH_REFUSED_FOR_MEMORY} after waiting {}s; retry once idle sessions hibernate",
                     LAUNCH_ADMISSION_WAIT.as_secs()
                 )
-            }
-        }
-    }
-
-    async fn spawn_and_wait_ready(&self, session: &StartSession) -> Result<()> {
-        ensure!(
-            !self.account_session_stopped(&session.session_id),
-            "account session is quiesced"
-        );
-        if self.cancelled_sessions.lock().contains(&session.session_id) {
-            anyhow::bail!("session {} was deleted during launch", session.session_id);
-        }
-        self.clear_terminal_exit_state(&session.session_id);
-        self.session_states
-            .lock()
-            .insert(session.session_id.clone(), WorkerState::Starting);
-        let _admission = self.admit_launch(&session.session_id).await?;
-        let mut worker_exit = self.spawn_worker(session).await?;
-        let deadline = tokio::time::Instant::now() + self.args.worker_ready_timeout;
-        loop {
-            if self.cancelled_sessions.lock().contains(&session.session_id) {
-                self.force_recycle_failed_start(&session.session_id).await;
-                anyhow::bail!("session {} was deleted during launch", session.session_id);
-            }
-            let state = self
-                .workers
-                .lock()
-                .get(&session.session_id)
-                .filter(|worker| worker.snapshot.generation == session.generation)
-                .map(|worker| worker.snapshot.state)
-                .or_else(|| self.session_states.lock().get(&session.session_id).copied());
-            match state {
-                Some(WorkerState::Running | WorkerState::Busy | WorkerState::Draining) => {
-                    return Ok(());
-                }
-                Some(WorkerState::Exited | WorkerState::Crashed) => {
-                    let detail = self.startup_failures.lock().remove(&session.session_id);
-                    self.force_recycle_failed_start(&session.session_id).await;
-                    if let Some(detail) = detail {
-                        anyhow::bail!(
-                            "worker {} entered {state:?} before readiness: {detail}",
-                            session.session_id
-                        );
-                    }
-                    anyhow::bail!(
-                        "worker {} entered {state:?} before readiness",
-                        session.session_id
-                    );
-                }
-                Some(WorkerState::Starting) | None => {}
-            }
-            if tokio::time::Instant::now() >= deadline {
-                self.force_recycle_failed_start(&session.session_id).await;
-                anyhow::bail!(
-                    "worker {} did not become ready within {:?}",
-                    session.session_id,
-                    self.args.worker_ready_timeout
-                );
-            }
-            tokio::select! {
-                exit = &mut worker_exit => {
-                    let detail = self.startup_failures.lock().remove(&session.session_id);
-                    self.force_recycle_failed_start(&session.session_id).await;
-                    if let Some(detail) = detail {
-                        anyhow::bail!(
-                            "worker {} exited before readiness: {detail}",
-                            session.session_id
-                        );
-                    }
-                    match exit {
-                        Ok(Ok(status)) => anyhow::bail!(
-                            "worker {} exited before readiness with {status}",
-                            session.session_id
-                        ),
-                        Ok(Err(error)) => anyhow::bail!(
-                            "waiting for worker {} failed before readiness: {error}",
-                            session.session_id
-                        ),
-                        Err(_) => anyhow::bail!(
-                            "worker {} exit monitor stopped before readiness",
-                            session.session_id
-                        ),
-                    }
-                }
-                () = tokio::time::sleep(Duration::from_millis(50)) => {}
             }
         }
     }
@@ -2884,20 +2843,27 @@ impl Broker {
                 tracing::info!(%previous, desired = %generation, "adopted live fallback generation");
             }
         }
-        let sessions: Vec<String> = self
-            .workers
-            .lock()
-            .values()
-            .filter(|worker| {
-                worker.snapshot.generation != generation
-                    && self
-                        .fallback_pins
-                        .lock()
-                        .get(&worker.snapshot.session_id)
-                        .is_none_or(|pinned| pinned != &worker.snapshot.generation)
-            })
-            .map(|worker| worker.snapshot.session_id.clone())
-            .collect();
+        let desired_supports_donor =
+            mcp_launch::generation_supports_donor_worker_sync(self, &generation);
+        let sessions: Vec<String> =
+            self.workers
+                .lock()
+                .values()
+                .filter(|worker| {
+                    let needs_donor =
+                        worker.snapshot.launch.as_ref().is_some_and(|launch| {
+                            launch.provider_credential_auth_generation.is_some()
+                        });
+                    (!needs_donor || desired_supports_donor)
+                        && worker.snapshot.generation != generation
+                        && self
+                            .fallback_pins
+                            .lock()
+                            .get(&worker.snapshot.session_id)
+                            .is_none_or(|pinned| pinned != &worker.snapshot.generation)
+                })
+                .map(|worker| worker.snapshot.session_id.clone())
+                .collect();
         for session_id in sessions {
             let snapshot = if let Some(worker) = self.workers.lock().get_mut(&session_id) {
                 worker.snapshot.drain_requested = true;
@@ -2911,44 +2877,6 @@ impl Broker {
                 });
             }
             self.route_worker(&session_id, WorkerCommand::Drain);
-        }
-    }
-
-    fn roll_provider(
-        &self,
-        provider: &str,
-        account_id: Option<&crate::provider_account::ProviderAccountId>,
-    ) {
-        let sessions: Vec<(String, StartSession)> = self
-            .sessions
-            .lock()
-            .iter()
-            .filter(|(_, session)| {
-                session.provider == provider
-                    && account_id.is_none_or(|id| &session.provider_account_id == id)
-            })
-            .map(|(session_id, session)| (session_id.clone(), session.clone()))
-            .collect();
-        tracing::info!(
-            provider,
-            sessions = sessions.len(),
-            "rolling Provider workers"
-        );
-        for (session_id, session) in sessions {
-            self.revoke_cache_protection(&session, &session_id, "provider_roll");
-            let snapshot = if let Some(worker) = self.workers.lock().get_mut(&session_id) {
-                worker.snapshot.drain_requested = true;
-                Some(worker.snapshot.clone())
-            } else {
-                None
-            };
-            if let Some(snapshot) = snapshot {
-                self.send_controller(Frame::Snapshot {
-                    worker: Box::new(snapshot),
-                });
-                self.route_worker(&session_id, WorkerCommand::Drain);
-                self.maybe_cutover(&session_id);
-            }
         }
     }
 
@@ -3198,21 +3126,15 @@ impl Broker {
                 }
                 Err(error) => {
                     let cancelled = broker.cancelled_sessions.lock();
-                    if cancelled.contains(&session_id) {
-                        tracing::debug!(session = %session_id, %error, "deleted session rollout stopped");
+                    if cancelled.contains(&session_id)
+                        || broker.resetting_sessions.lock().contains_key(&session_id)
+                    {
+                        tracing::debug!(session = %session_id, %error, "cancelled session rollout stopped");
                         return;
                     }
                     tracing::error!(session = %session_id, %old_generation, error = %format!("{error:#}"), "worker cutover and fallback failed");
-                    broker
-                        .startup_failures
-                        .lock()
-                        .insert(session_id.clone(), error.to_string());
-                    broker.publish_session_state(&session_id, WorkerState::Crashed);
-                    broker.command_rejected(
-                        &session_id,
-                        format!("rollout:{session_id}"),
-                        error.to_string(),
-                    );
+                    let detail = broker.record_launch_failure(&session_id, &error);
+                    broker.command_rejected(&session_id, format!("rollout:{session_id}"), detail);
                     drop(cancelled);
                 }
             }
@@ -3253,14 +3175,16 @@ impl Broker {
         }
     }
 
-    async fn spawn_worker(
-        &self,
-        session: &StartSession,
-    ) -> Result<oneshot::Receiver<std::result::Result<std::process::ExitStatus, String>>> {
+    async fn spawn_worker(&self, session: &StartSession) -> Result<worker_launch::WorkerExit> {
         let lease = self.worker_dispatch_admission(session)?;
         if let Some(lease) = &lease {
             lease.before_worker_spawn(&self.args.provider_store).await?;
         }
+        // Collect the preceding worker before resolving portable credentials.
+        // It may take seconds to stop and collect a transient unit.
+        self.check_worker_launch_allowed(&session.session_id)?;
+        self.await_previous_worker_exit(session).await?;
+        self.check_worker_launch_allowed(&session.session_id)?;
         let provider = self.resolve_launch_provider(session).await?;
         let session_environment = self.prepare_launch_environment(session, &provider).await?;
         let worker_command = self
@@ -3272,13 +3196,10 @@ impl Broker {
         if network.is_some() && self.args.spawn_mode != SpawnMode::SystemdUser {
             anyhow::bail!("Provider network policy requires the systemd user spawn mode");
         }
-        if self.args.spawn_mode == SpawnMode::Direct {
-            self.await_previous_direct_worker(session).await?;
-        }
         // A bound worker is only the runtime; its cwd may belong to another
         // Machine. The target Manager owns that binding's cache environment.
         // Only caller-owned local ACP workspaces use the broker's cwd here.
-        let storage_environment = if session.execution_binding.is_none() {
+        let storage_environment = if worker_launch::uses_native_workspace(session) {
             self.args
                 .worktree_root
                 .storage_environment(Path::new(&session.cwd))?
@@ -3311,19 +3232,6 @@ impl Broker {
             SpawnMode::SystemdUser => {
                 let mut command = Command::new("systemd-run");
                 let unit = worker_unit_name(&self.args.socket, &session.session_id);
-                prepare_transient_unit(&unit).await?;
-                if !session.provider_account_id.is_default() {
-                    // The stable unit is collected: prove the previous named
-                    // incarnation's tree exit before the journal admits this
-                    // launch (its own reaper is lost across a host restart).
-                    systemd_exit::confirm_replaced_unit(
-                        &self.args.provider_store,
-                        &session.session_id,
-                        &format!("{unit}.service"),
-                    )
-                    .await
-                    .context("previous named worker tree exit unconfirmed")?;
-                }
                 command.args([
                     "--user",
                     "--quiet",
@@ -4536,7 +4444,8 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
         CoreCommand::RollProvider {
             provider,
             account_id,
-        } => broker.roll_provider(&provider, account_id.as_ref()),
+            vault_only,
+        } => broker.roll_provider(&provider, account_id.as_ref(), vault_only),
     }
 }
 
@@ -4672,6 +4581,7 @@ mod tests {
     mod account_recovery;
     mod deletion_process;
     mod incarnation_process;
+    mod portable_launch;
 
     #[test]
     fn process_probe_refuses_to_treat_permission_failure_as_exit() {
@@ -4814,6 +4724,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: None,
@@ -4963,6 +4874,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/tmp".to_owned(),
                 agent_session_id: None,
@@ -5048,6 +4960,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/tmp".to_owned(),
                 agent_session_id: None,
@@ -5273,6 +5186,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/tmp".to_owned(),
             agent_session_id: None,
@@ -5434,6 +5348,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-1".to_owned()),
@@ -5484,18 +5399,19 @@ mod tests {
         broker.roll_provider(
             "codex",
             Some(&crate::provider_account::ProviderAccountId::default()),
+            false,
         );
         assert!(
             rx.try_recv().is_err(),
             "legacy login must not recycle a named account"
         );
         let other = uuid::Uuid::new_v4().to_string().try_into().unwrap();
-        broker.roll_provider("codex", Some(&other));
+        broker.roll_provider("codex", Some(&other), false);
         assert!(
             rx.try_recv().is_err(),
             "another account must not recycle this worker"
         );
-        broker.roll_provider("codex", Some(&account));
+        broker.roll_provider("codex", Some(&account), false);
 
         assert!(matches!(
             rx.try_recv(),
@@ -5541,6 +5457,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -5582,7 +5499,7 @@ mod tests {
             snapshot.background_tasks = Some(0);
         }
 
-        broker.roll_provider("claude-code", None);
+        broker.roll_provider("claude-code", None, false);
         let peer = broker.workers.lock().remove("sess-1").expect("worker");
         broker
             .worker_disconnected("sess-1".to_owned(), peer, None)
@@ -5712,6 +5629,7 @@ mod tests {
                     provider_generation_digest: String::new(),
                     provider_account_id: crate::provider_account::ProviderAccountId::default(),
                     provider_auth_generation: None,
+                    provider_credential_auth_generation: None,
                     provider_behavior: None,
                     cwd: "/tmp".to_owned(),
                     agent_session_id: None,
@@ -5809,6 +5727,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: Some("agent-1".to_owned()),
@@ -5886,6 +5805,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: None,
@@ -6224,7 +6144,12 @@ mod tests {
             assert!(matches!(rx.recv().await,
                 Some(Frame::CommandAck { accepted: false, reason: Some(reason), .. })
                     if reason.contains("subscription cannot change")));
-            assert!(broker.account_binding_matches(&launch, false).await);
+            assert!(
+                broker
+                    .account_binding_matches(&launch, false)
+                    .await
+                    .unwrap()
+            );
             assert!(broker.workers.lock().contains_key("sess-1"));
             assert!(!broker.cancelled_sessions.lock().contains("sess-1"));
             assert!(worker_rx.try_recv().is_err());
@@ -8403,6 +8328,7 @@ mod tests {
                     provider_generation_digest: String::new(),
                     provider_account_id: crate::provider_account::ProviderAccountId::default(),
                     provider_auth_generation: None,
+                    provider_credential_auth_generation: None,
                     provider_behavior: None,
                     cwd: "/work".to_owned(),
                     agent_session_id: None,
@@ -8474,6 +8400,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -8564,6 +8491,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -8592,6 +8520,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -8705,6 +8634,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: None,
@@ -8774,6 +8704,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-1".to_owned()),
@@ -8851,6 +8782,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-terminal".to_owned()),
@@ -8946,6 +8878,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-retired".to_owned()),
@@ -9022,6 +8955,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-dormant".to_owned()),
@@ -9089,6 +9023,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -9162,6 +9097,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: workspace.display().to_string(),
                 agent_session_id: None,
@@ -9750,6 +9686,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/tmp".to_owned(),
             agent_session_id: None,
@@ -9924,6 +9861,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: workspace.display().to_string(),
                 agent_session_id: None,
@@ -10014,6 +9952,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: workspace.display().to_string(),
                 agent_session_id: None,
@@ -10167,6 +10106,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: cwd.display().to_string(),
                 agent_session_id: None,
@@ -10479,6 +10419,7 @@ mod tests {
                     provider_generation_digest: String::new(),
                     provider_account_id: crate::provider_account::ProviderAccountId::default(),
                     provider_auth_generation: None,
+                    provider_credential_auth_generation: None,
                     provider_behavior: None,
                     cwd: "/work".to_owned(),
                     agent_session_id: None,
@@ -10538,6 +10479,7 @@ mod tests {
             provider_generation_digest: "digest".to_owned(),
             provider_account_id: uuid::Uuid::new_v4().to_string().try_into().unwrap(),
             provider_auth_generation: Some(7),
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: None,
@@ -10840,6 +10782,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: account_id,
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: Some(native_id.to_owned()),
@@ -11117,6 +11060,12 @@ mod tests {
                     signature: String::new(),
                 };
             if action == crate::machine_protocol::ProviderAuthAction::Apply {
+                let mut bundle = bundle.clone();
+                bundle.values.insert(
+                    "api_key".to_owned(),
+                    base64::engine::general_purpose::STANDARD
+                        .encode(format!("fixture-key-{auth_generation}")),
+                );
                 let pt = serde_json::to_vec(&bundle).unwrap();
                 let ct = XChaCha20Poly1305::new(Key::from_slice(&key))
                     .encrypt(
@@ -11149,6 +11098,7 @@ mod tests {
             provider_generation_digest: inv_old.generation_digest.clone(),
             provider_account_id: account.clone(),
             provider_auth_generation: Some(2),
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".into(),
             agent_session_id: Some("thread-1".into()),
@@ -11307,16 +11257,28 @@ mod tests {
             .unwrap()
             .launch_context(&pkg_new.manifest.id, &inv_new.generation_digest, Some(2))
             .unwrap();
-        let fresh_carry = store
-            .prepare_contained_account_worker_carry(&new_launch)
-            .unwrap()
-            .expect("fresh portable carry proof prepared");
         assert!(
             store
-                .begin_contained_account_worker_with_carry(&new_launch, None, Some(&fresh_carry))
-                .is_ok(),
-            "begin_contained_account_worker_with_carry must admit verified portable carry"
+                .prepare_contained_account_worker_carry(&new_launch)
+                .unwrap()
+                .is_some(),
+            "fresh portable carry proof prepared"
         );
+        portable_launch::assert_rotation_retries(
+            broker.args.clone(),
+            &new_launch,
+            root.path(),
+            |generation| {
+                seal(
+                    crate::machine_protocol::ProviderAuthAction::Apply,
+                    generation,
+                )
+            },
+        )
+        .await;
+        // The existing cross-release readmission must remain valid after the
+        // launch fixture has settled the fresh binding.
+        assert!(store.account_worker_binding_matches(&new_launch).unwrap());
     }
 
     #[tokio::test]

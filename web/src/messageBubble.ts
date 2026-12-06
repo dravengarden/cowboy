@@ -1,4 +1,5 @@
-import { alpha, type Theme } from "@mui/material";
+import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
+import { type Theme } from "@mui/material";
 
 /** Three corners match the transcript card family (12px). Only the bottom
  * corner on the speaker side is tighter — assistant bottom-left, user bottom-right. */
@@ -53,7 +54,7 @@ export function messageBubbleLayoutSx(role: "user" | "assistant"): {
  *  fade so dark-mode clamped prompts fade into the velvet surface cleanly. */
 export function userBubbleFadeColor(theme: Theme): string {
   if (theme.palette.mode === "dark") {
-    return `color-mix(in srgb, ${theme.palette.background.default} 84%, ${theme.palette.primary.main})`;
+    return `color-mix(in oklch, ${tokenVar("surface.canvas")} 84%, ${tokenVar("accent.solid")})`;
   }
   return theme.palette.primary.main;
 }
@@ -74,17 +75,17 @@ export function messageBubbleSurfaceSx(
       // glaring pastel slab and breaks `invert` white-on-dark markdown chips.
       // Mix `primary.main` deeply into the obsidian canvas so the user bubble
       // reads as rich velvet-tinted glass with crisp `text.primary` ink.
-      const canvas = theme.palette.background.default;
-      const primary = theme.palette.primary.main;
-      const top = `color-mix(in srgb, ${canvas} 78%, ${primary})`;
+      const canvas = tokenVar("surface.canvas");
+      const primary = tokenVar("accent.solid");
+      const top = `color-mix(in oklch, ${canvas} 78%, ${primary})`;
       const bottom = userBubbleFadeColor(theme);
       return {
         border: "1px solid",
-        borderColor: failed ? "error.main" : alpha(primary, 0.28),
+        borderColor: failed ? "error.main" : cssTint(primary, 0.28),
         borderRadius,
         bgcolor: bottom,
         backgroundImage: `linear-gradient(165deg, ${top} 0%, ${bottom} 100%)`,
-        boxShadow: `0 2px 10px ${alpha(theme.palette.common.black, 0.34)}`,
+        boxShadow: `0 2px 10px ${cssTint(shadeVar(theme.palette.mode), 0.34)}`,
         color: "text.primary",
         overflow: "hidden",
       };
@@ -95,8 +96,8 @@ export function messageBubbleSurfaceSx(
       borderRadius,
       bgcolor: "primary.main",
       backgroundImage:
-        "linear-gradient(155deg, rgba(255, 255, 255, 0.12) 0%, transparent 58%)",
-      boxShadow: `0 2px 10px ${alpha(theme.palette.primary.main, 0.20)}`,
+        "linear-gradient(155deg, color-mix(in oklch, var(--cb-accent-onSolid) 12%, transparent) 0%, transparent 58%)",
+      boxShadow: `0 2px 10px ${cssTint(tokenVar("accent.solid"), 0.20)}`,
       color: "primary.contrastText",
       overflow: "hidden",
     };
@@ -106,11 +107,11 @@ export function messageBubbleSurfaceSx(
     borderRadius,
     bgcolor: theme.palette.background.paper,
     backgroundImage: dark
-      ? "linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, transparent 45%)"
+      ? "linear-gradient(180deg, color-mix(in oklch, var(--cb-text-primary) 2.5%, transparent) 0%, transparent 45%)"
       : "none",
     boxShadow: dark
-      ? `0 2px 10px ${alpha(theme.palette.common.black, 0.30)}, inset 0 1px 0 rgba(255, 255, 255, 0.065)`
-      : "0 2px 10px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.92)",
+      ? `0 2px 10px ${cssTint(shadeVar(theme.palette.mode), 0.30)}, inset 0 1px 0 var(--cb-border-specular)`
+      : "0 2px 10px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent), inset 0 1px 0 var(--cb-border-specular)",
     color: "text.primary",
     overflow: "hidden",
   };

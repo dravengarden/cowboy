@@ -65,7 +65,11 @@ pub async fn dispatch_one(state: Arc<AppState>, req: DispatchReq) {
         );
         return;
     }
-    if super::super::colocated_preparation::is_colocated(&state.hub, &req.session_id) {
+    if state
+        .hub
+        .session_info(&req.session_id)
+        .is_some_and(|info| info.meta.require_colocated_admission().is_err())
+    {
         retain_failed_dispatch(
             &state.hub,
             req.session_id,
@@ -246,42 +250,48 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
                 return;
             }
         };
-    let dispatch_cmid =
-        match record_dispatch_provenance(&state, &session_id, cmid, dispatch_origin, trigger).await
-        {
-            Ok((dispatch_cmid, _)) => dispatch_cmid,
-            Err((retired_cmid, "prompt operation id was durably retired")) => {
-                managed_calls::after_notice_dispatch_error(
-                    &state,
-                    &session_id,
-                    Some(retired_cmid.as_str()),
-                    claim_token.as_ref(),
-                )
-                .await;
-                hub.confirm_durably_retired_cmid(&session_id, &retired_cmid);
-                hub.clear_in_flight(&session_id);
-                return;
-            }
-            Err((failed_cmid, reason)) => {
-                managed_calls::after_notice_dispatch_error(
-                    &state,
-                    &session_id,
-                    Some(failed_cmid.as_str()),
-                    claim_token.as_ref(),
-                )
-                .await;
-                retain(
-                    session_id,
-                    text,
-                    content,
-                    Some(failed_cmid),
-                    origin,
-                    initiator,
-                    reason,
-                );
-                return;
-            }
-        };
+    let (dispatch_cmid, legacy_order) = match prepare_dispatch_delivery(
+        &state,
+        &session_id,
+        cmid,
+        dispatch_origin,
+        trigger,
+    )
+    .await
+    {
+        Ok(delivery) => delivery,
+        Err((retired_cmid, "prompt operation id was durably retired")) => {
+            managed_calls::after_notice_dispatch_error(
+                &state,
+                &session_id,
+                Some(retired_cmid.as_str()),
+                claim_token.as_ref(),
+            )
+            .await;
+            hub.confirm_durably_retired_cmid(&session_id, &retired_cmid);
+            hub.clear_in_flight(&session_id);
+            return;
+        }
+        Err((failed_cmid, reason)) => {
+            managed_calls::after_notice_dispatch_error(
+                &state,
+                &session_id,
+                Some(failed_cmid.as_str()),
+                claim_token.as_ref(),
+            )
+            .await;
+            retain(
+                session_id,
+                text,
+                content,
+                Some(failed_cmid),
+                origin,
+                initiator,
+                reason,
+            );
+            return;
+        }
+    };
     let cmid = Some(dispatch_cmid);
     let explicit_command_id = claim_token.as_ref().map(|token| token.command_id.clone());
     let outcome = send_under_dispatch_fence(
@@ -295,6 +305,7 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         recovery,
         explicit_command_id,
     );
+    drop(legacy_order);
     finish_dispatch_outcome(
         &state,
         outcome,
@@ -310,6 +321,32 @@ async fn dispatch_admitted(state: Arc<AppState>, req: DispatchReq) {
         notice_rt,
     )
     .await;
+}
+
+/// Fix dispatch provenance as before. Reconcile only pre-existing legacy
+/// claims, retaining their Clear order through handoff; no new prompt delta.
+async fn prepare_dispatch_delivery(
+    state: &AppState,
+    session_id: &str,
+    cmid: Option<String>,
+    dispatch_origin: crate::prompt_origin::DeliveryOrigin,
+    trigger: crate::prompt_origin::DeliveryOrigin,
+) -> Result<
+    (
+        String,
+        Option<crate::store::session_widgets::order::ClearOrder>,
+    ),
+    (String, &'static str),
+> {
+    let (cmid, _) =
+        record_dispatch_provenance(state, session_id, cmid, dispatch_origin, trigger).await?;
+    let order = sol_delegation::delivery::reconcile(state, session_id)
+        .await
+        .map_err(|reason| {
+            state.hub.disarm_pending_echo(session_id, &cmid);
+            (cmid.clone(), reason)
+        })?;
+    Ok((cmid, order))
 }
 
 /// Persist Controller dispatch provenance before handoff. If a client-supplied
@@ -640,6 +677,9 @@ fn finish_deferred_dispatch(
     initiator: Option<crate::prompt_origin::DeliveryOrigin>,
     explicit: bool,
 ) {
+    // All return paths go through the Hub's requeue helper, which calls
+    // without_preamble (including the exact durable Sol delegation suffix).
+    // Do not strip it here as well: a second strip could remove authored text.
     match outcome {
         // Both return the prompt for a condition that clears by itself; an
         // explicit one keeps its intent on its row.
@@ -694,7 +734,8 @@ fn finish_deferred_dispatch(
 /// queue is paused or the session crashed while its host rebooted. Its wait
 /// is written first, then the row with its intent (and a held Send now's
 /// command) in one queue write, so a crash between them never leaves a
-/// paused row without the retry that would send it.
+/// paused row without the retry that would send it. An automatic prompt a
+/// Machine disconnect returned gets the same retry, under Pause.
 #[allow(clippy::too_many_arguments)]
 pub fn retain_failed_dispatch(
     hub: &Hub,
@@ -729,13 +770,16 @@ pub fn retain_failed_dispatch(
             error = %error,
             "queued dispatch deferred until Machine runtime is ready"
         );
-        if explicit {
-            session_maintenance::wait(
-                hub,
-                &session_id,
-                session_maintenance::MACHINE_CONNECTION_WAIT,
-            );
-        }
+        // Every returned prompt gets the maintenance retry, not only an
+        // explicit send: an automatic drain (a session or call notice, an
+        // ordinary queue drain) that revived a sleeping session has no other
+        // trigger once the Machine is ready, and a later notice queues behind
+        // it without draining. The retry still honours Pause unless explicit.
+        session_maintenance::wait(
+            hub,
+            &session_id,
+            session_maintenance::MACHINE_CONNECTION_WAIT,
+        );
         hub.requeue_dispatch(
             &session_id,
             text,
@@ -761,4 +805,156 @@ pub fn retain_failed_dispatch(
         format!("send failed: {error}")
     };
     hub.broadcast_error(Some(session_id), message);
+}
+
+#[cfg(test)]
+mod sol_delivery_tests {
+    use super::*;
+    use crate::prompt_origin::DeliveryOrigin;
+    use cowboy::sol_delegation_delivery::{self, Claim, DeliveryState};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn sol_delegation_dispatch_preserves_provenance_and_strips_only_old_suffix() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let id = "parent";
+        fixture.add(id, "claude-code", false).await;
+        sol_delegation::seed_legacy_setting(state, id, true).await;
+        let (old, _) = record_dispatch_provenance(
+            state,
+            id,
+            Some("collision".into()),
+            DeliveryOrigin::Owner,
+            DeliveryOrigin::Owner,
+        )
+        .await
+        .unwrap();
+        assert_eq!(old, "collision");
+        let peer = DeliveryOrigin::peer("another-session");
+        let (cmid, clear_order) =
+            prepare_dispatch_delivery(state, id, Some(old), peer.clone(), peer.clone())
+                .await
+                .unwrap();
+        assert_ne!(cmid, "collision");
+        assert!(clear_order.is_none());
+        let key = sol_delegation_delivery::key(id);
+        let store = state.store.as_ref().unwrap();
+        assert!(store.get_setting(&key).await.unwrap().is_none());
+        assert!(store.prompt_dispatch(id, &cmid).await.unwrap().is_some());
+
+        // Model a predecessor's already-claimed send, re-observed after
+        // upgrade. Dispatch keeps its provenance and exact claim, but does
+        // not append a delta to the recovered prompt again.
+        let claim = DeliveryState {
+            claimed: Some(Claim {
+                cmid: cmid.clone(),
+                target: true,
+                text: "<system-reminder>\nCowboy delegation: legacy suffix\n</system-reminder>"
+                    .into(),
+            }),
+            ..Default::default()
+        };
+        let reminder = &claim.claimed.as_ref().unwrap().text;
+        store.put_setting(&key, &json!(claim)).await.unwrap();
+        state.hub.load_settings(vec![(key.clone(), json!(claim))]);
+        let (retry, clear_order) =
+            prepare_dispatch_delivery(state, id, Some(cmid.clone()), peer.clone(), peer)
+                .await
+                .unwrap();
+        assert_eq!(retry, cmid);
+        assert!(clear_order.is_some());
+        let original = vec![json!({"type":"text","text":"plan this"})];
+        let sent = crate::session_context::prompt_content(
+            &state.hub,
+            id,
+            Some(&cmid),
+            vec![
+                ContentBlock::from("plan this".to_owned()),
+                ContentBlock::from(reminder.clone()),
+            ],
+        )
+        .unwrap();
+        assert_eq!(sent, original);
+        drop(clear_order);
+
+        let returned = vec![original[0].clone(), json!({"type":"text","text":reminder})];
+        finish_deferred_dispatch(
+            &state.hub,
+            SyncSendOutcome::RequeueByFence,
+            id.to_owned(),
+            format!("plan this\n{reminder}"),
+            returned,
+            Some(cmid.clone()),
+            None,
+            None,
+            true,
+        );
+        let (queue, _) = state.hub.queue_and_drafts(id, |_| true).unwrap();
+        assert_eq!(queue.len(), 1);
+        assert_eq!(queue[0].cmid.as_deref(), Some(cmid.as_str()));
+        assert_eq!(queue[0].content, original);
+        assert_eq!(queue[0].text, "plan this");
+        assert_eq!(state.hub.setting(&key), Some(json!(claim)));
+    }
+
+    #[tokio::test]
+    async fn sol_delegation_dispatch_recovers_confirmation_without_claiming_the_next_prompt() {
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let id = "parent";
+        fixture.add(id, "claude-code", false).await;
+        let (cmid, _) = record_dispatch_provenance(
+            state,
+            id,
+            Some("legacy".into()),
+            DeliveryOrigin::Owner,
+            DeliveryOrigin::Owner,
+        )
+        .await
+        .unwrap();
+        let claim = DeliveryState {
+            claimed: Some(Claim {
+                cmid: cmid.clone(),
+                target: true,
+                text: "legacy reminder".into(),
+            }),
+            ..Default::default()
+        };
+        let key = sol_delegation_delivery::key(id);
+        state.hub.set_pending_echo_blocks(id, &cmid, 2);
+        for (tag, text) in [(Some(cmid), "message"), (None, "legacy reminder")] {
+            state.hub.push_tagged_from_worker(id, Event::Update {
+                update: json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":text}}),
+            }, tag);
+        }
+        state.hub.push(id, Event::Update {
+            update: json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"answer"}}),
+        });
+        // Restore the legacy claim after its answer has landed, as at restart.
+        let store = state.store.as_ref().unwrap();
+        store.put_setting(&key, &json!(claim)).await.unwrap();
+        state.hub.load_settings(vec![(key.clone(), json!(claim))]);
+        let (next, order) = prepare_dispatch_delivery(
+            state,
+            id,
+            Some("next".into()),
+            DeliveryOrigin::Owner,
+            DeliveryOrigin::Owner,
+        )
+        .await
+        .unwrap();
+        drop(order);
+        assert_eq!(next, "next");
+        let confirmed = DeliveryState {
+            delivered: Some(true),
+            claimed: None,
+            ..claim
+        };
+        assert_eq!(state.hub.setting(&key), Some(json!(confirmed)));
+        assert_eq!(
+            store.get_setting(&key).await.unwrap(),
+            Some(json!(confirmed))
+        );
+    }
 }

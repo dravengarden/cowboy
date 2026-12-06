@@ -72,10 +72,14 @@ impl SessionCodeScope {
     }
 
     pub(super) fn observe(session: &Session) -> Option<Self> {
+        // A finalized colocated workspace is a Machine-local code scope, not
+        // a keeper scope. Pending, malformed or mismatched bindings stay inert.
+        session.meta.require_colocated_admission().ok()?;
         let execution_binding = session
             .meta
             .execution_binding
             .as_ref()
+            .filter(|binding| !binding.is_colocated())
             .map(|binding| binding.for_runtime(&session.meta.machine_id, &session.meta.cwd))
             .transpose()
             .ok()?;

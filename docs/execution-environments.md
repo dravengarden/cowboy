@@ -689,20 +689,68 @@ the executable for a disposable target probe.
 ## Colocated workspace preparation
 
 Colocated session records have a pending intent and a finalized binding.
-Production registration does not create either phase, and launch and native
-readmission refuse both with `colocated_admission_unavailable`.
+For ordinary Antigravity sessions the owner's 2026-12-05 decision
+([login-once plan, D3](antigravity-login-once-plan.md)) enables
+`direct-native` when the selected runtime Machine is also the development
+Machine. A split session continues to use the existing remote binding and
+keeper. Claude Code's placement and both remote Antigravity profiles are
+unchanged.
 
-A Controller that finds a pending intent on startup or Machine reconnect asks
-its owning Machine to attest an isolated session worktree. This requires Machine
-protocol 66. The Machine holds the normal per-session worktree lock and records
-the preparation ID and worktree incarnation in `cowboy-colocated.json` in the
-worktree's private Git directory. A replay can reuse that attestation. Worktrees
-with conflicting preparation IDs are retained.
+Creation resolves the configured workspace's source alias on the owning
+Machine, then durably registers a `ColocatedPendingV1` against the canonical
+source. A pending (or invalid or mismatched) binding is non-runnable. The
+Controller schedules the t1 driver, which also resumes pending intents on
+startup or Machine reconnect. The Machine must support protocol 66 and the
+selected Provider must declare the signed alternate direct-native argument.
+The Machine holds the normal per-session worktree lock and records the
+preparation ID and worktree incarnation in `cowboy-colocated.json` in the
+worktree's private Git directory. A replay can reuse that attestation.
+Worktrees with conflicting preparation IDs are retained.
 
 Finalization compares the durable intent and Provider and account generations
 before committing the working directory and binding together. The Controller
-publishes the committed directory, binding and a fresh Code incarnation together.
-Trash pauses preparation until Restore. Known failures persist until Retry,
-Reload or Send. Explicit retries durably record a fresh request ID so recovery
-can replay an unconfirmed request after reconnect or restart. Prompts
-remain queued during pending preparation.
+publishes the committed directory, binding and a fresh Code incarnation
+together; the session is dormant until a prompt or explicit open/reload needs
+a worker. Trash pauses preparation until Restore. Known failures persist until
+Retry, Reload or Send. Explicit retries durably record a fresh request ID so
+recovery can replay an unconfirmed request after reconnect or restart.
+Prompts remain queued during pending preparation.
+
+Only a finalized, matching Antigravity binding is admitted. Before a worker
+spawn (including replacement), the Machine verifies the exact worktree's
+Git registration and attestation without creating or repairing it. The
+worker selects the signed alternate argument from the exact installed
+Provider package; an old or unsupported release does not fall back to the
+split profile. The worker and `agy` both run in the attested cwd under the
+Machine user and authenticated account HOME; there is no remote execution
+descriptor, empty runtime mirror, facade or keeper. The Code scope is the
+ordinary Machine-local worktree. The existing account and runtime placement
+admission still apply.
+
+The direct-native proxy uses the t3 hook validation, fail-closed live mode
+file, owner permission flow and native activity notification. The t4 worker
+pin has unknown task count and lasts until worker stop/reap, not ACP prompt
+completion. A writable-to-plan switch and separately confined read-only
+children remain unavailable; native orchestration and task mutations remain
+denied. This is native Codex/Claude trust parity (one account, no additional
+OS isolation); serialized account admission is not activated. Continuations
+and linked copies that inherit a source worktree snapshot record optional
+`base_session_id` and `include_uncommitted` fields on `ColocatedPendingV1`
+(gated by Machine protocol 69); absent fields are omitted for fresh sessions
+on earlier Machines. A same-project continuation requiring a copy refuses
+with an upgrade message on older Machines. Linked copies keep the existing
+conversation-only fallback when a worktree copy was not explicitly requested.
+The base can be an ordinary or finalized colocated worktree, including one
+retained at a previous managed root; it must be a private Git registration
+of the same repository. The attestation records the exact fork intent so
+replaying a completed request never captures a newer source snapshot.
+Pre-existing branches, interrupted copies or unmarked destination worktrees
+fail closed with `worktree_conflict`; a proven clean rollback can be retried.
+Antigravity uses linked copies, not native ACP conversation forks. Remote-mode
+preparation, executor pins and concurrency are unchanged.
+
+Deploy the matching Controller, Machine/worker generation and signed
+Antigravity Provider on Hawk before enabling its runtime placement. The
+local/synthetic gates do not prove a signed-in native Google turn or its
+refresh; acceptance of the vault migration and a real Hawk/OVH session pair
+belongs to the dispatcher.

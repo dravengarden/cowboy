@@ -88,7 +88,12 @@ export function sessionsRailGroups(
     open = null;
   };
   for (const row of rows) {
-    if (row.kind === "empty") continue;
+    if (row.kind === "empty" || row.kind === "session-child-overflow") continue;
+    if (row.kind === "session-child" && row.folder === null) {
+      close();
+      unfiled.push(row.session);
+      continue;
+    }
     if (row.depth === 0) {
       close();
       if (row.kind === "folder") {

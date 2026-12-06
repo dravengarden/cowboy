@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
+import { useCallApprovalSessionIds } from "../callApproval";
 import { useDesktopLeaderOptional } from "../desktop/commands/leaderContext";
 import { publishSessionJumpTargets, sessionJumpLabels } from "../desktop/commands/sessionJump";
 import { documentNotice } from "../documents/DocumentNotifications";
@@ -12,7 +13,9 @@ import {
 } from "../explore/exploreStore";
 import type { SessionMeta } from "../protocol";
 import {
+  effectiveSessionFolder,
   folderAncestors,
+  projectFolderIndex,
   type SessionFolder,
   type SessionFoldersValue,
   sessionFolderById,
@@ -45,8 +48,10 @@ import {
   TRASH_URGENT_MS,
   type TrashRow,
 } from "../trashModel";
+import { groupSessionChildren } from "./sessionChildGroups";
 import type { MovePickSubject } from "./SessionListChrome";
 import type { FolderNamePrompt } from "./SessionListOverlays";
+import { useSessionChildFold } from "./useSessionChildFold";
 import { computeMoveTargets } from "./useSessionListCommands";
 
 export const NO_COLLAPSED_FOLDERS: ReadonlySet<string> = new Set();
@@ -296,6 +301,26 @@ function useSessionListTreeAndJump({
   }, [activeId, desktop, displayedSessions, jumpLabels]);
 
   const workspaceOrder = useStoreSelector((snapshot) => snapshot.workspaceOrder);
+  const callApprovalIdsJson = useCallApprovalSessionIds();
+  const callApprovalSessionIds = useMemo(
+    () => new Set<string>(JSON.parse(callApprovalIdsJson) as string[]),
+    [callApprovalIdsJson],
+  );
+  const preliminaryParentOf = useMemo(() => {
+    const projects = projectFolderIndex(sessionFolders);
+    const folderOf = new Map<string, string | null>();
+    for (const session of displayedSessions) {
+      folderOf.set(session.id, effectiveSessionFolder(session, sessionFolders, projects));
+    }
+    return groupSessionChildren(displayedSessions, folderOf, callApprovalSessionIds).parentOf;
+  }, [displayedSessions, sessionFolders, callApprovalSessionIds]);
+  const childFold = useSessionChildFold(preliminaryParentOf, activeId);
+  const detachChildSession = useCallback(
+    (sessionId: string): void => {
+      void childFold.detach(sessionId, true).catch((error: Error) => documentNotice(error.message));
+    },
+    [childFold.detach],
+  );
   const tree = useMemo(
     () =>
       buildSessionTree(
@@ -304,8 +329,25 @@ function useSessionListTreeAndJump({
         movePicking ? NO_COLLAPSED_FOLDERS : collapsed,
         treeDrafts,
         workspaceOrder,
+        {
+          expandedParents: childFold.expandedParentIds,
+          showAllParents: childFold.showAllParentIds,
+          activeId,
+          callApprovalSessionIds,
+        },
       ),
-    [collapsed, displayedSessions, sessionFolders, treeDrafts, workspaceOrder, movePicking],
+    [
+      collapsed,
+      displayedSessions,
+      sessionFolders,
+      treeDrafts,
+      workspaceOrder,
+      movePicking,
+      childFold.expandedParentIds,
+      childFold.showAllParentIds,
+      activeId,
+      callApprovalSessionIds,
+    ],
   );
   const listRows =
     movePicking && movePick
@@ -341,6 +383,10 @@ function useSessionListTreeAndJump({
     rowByKey,
     moveTargets,
     moveLabelOf,
+    expandedParentIds: childFold.expandedParentIds,
+    toggleChildExpanded: childFold.toggleExpanded,
+    toggleChildShowAll: childFold.toggleShowAll,
+    detachChildSession,
   };
 }
 
@@ -469,6 +515,10 @@ export function useSessionListState({
     rowByKey,
     moveTargets,
     moveLabelOf,
+    expandedParentIds,
+    toggleChildExpanded,
+    toggleChildShowAll,
+    detachChildSession,
   } = useSessionListTreeAndJump({
     sessions,
     drafts,
@@ -544,6 +594,10 @@ export function useSessionListState({
     rowKeys,
     rowByKey,
     moveLabelOf,
+    expandedParentIds,
+    toggleChildExpanded,
+    toggleChildShowAll,
+    detachChildSession,
     ...nav,
     startMovePick,
     performMove,

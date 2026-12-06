@@ -20,6 +20,7 @@ mod browser_routes;
 mod config_routes;
 mod context_routes;
 mod experiments_control;
+mod sol_delegation;
 mod spawn;
 pub(super) use apply::apply;
 #[cfg(test)]
@@ -178,6 +179,17 @@ fn scoped_targets(
     name: &str,
     input: &Value,
 ) -> Result<(), &'static str> {
+    // Preserve the old input contract for matching operation receipt replay.
+    // New operations definitively refuse without resolving the target.
+    if name == "sessions.sol_delegation_set" {
+        return sol_delegation::validate_input(input);
+    }
+    if name == "sessions.sol_delegation" {
+        only_keys(input, &["session_id"]).map_err(|_| "invalid_argument")?;
+        if arg_str(input, "session_id").map_err(|_| "invalid_argument")? != parent.id {
+            return Err("not_owner");
+        }
+    }
     target(hub, parent, input)?;
     if let Some(id) = input.get("to_session") {
         target(hub, parent, &json!({"session_id":id}))?;
@@ -218,6 +230,16 @@ fn scoped_targets(
 /// binding this Controller cannot read, which never widens authority.
 fn execution_machine(meta: &SessionMeta) -> Option<String> {
     match &meta.execution_binding {
+        Some(binding) if binding.is_colocated() => {
+            let colocated = binding.colocated()?;
+            (colocated.accepts_launch(
+                &meta.provider,
+                &meta.id,
+                &meta.provider_account_id,
+                &meta.cwd,
+            ) && colocated.pending.machine_id == meta.machine_id)
+                .then_some(colocated.pending.machine_id)
+        }
         Some(binding) => binding
             .decode()
             .ok()
@@ -275,6 +297,11 @@ fn machine_scope(
     input: &Value,
 ) -> Result<(), &'static str> {
     const DENIED: &str = "machine_scope_denied";
+    if name == "sessions.sol_delegation_set" {
+        // Its post-admission path only replays a receipt or refuses; it
+        // cannot act on any Machine or session.
+        return Ok(());
+    }
     let own = execution_machine(parent).ok_or(DENIED)?;
     if colocated.contains(&own) {
         return Ok(());
@@ -390,7 +417,9 @@ fn tools_widening(
         "tools.defaults_set" => Err(DENIED),
         "configuration.service_set"
             if input["changes"].as_object().is_some_and(|changes| {
-                changes.keys().any(|key| key.starts_with("capabilities."))
+                changes
+                    .keys()
+                    .any(|key| key.starts_with("capabilities.") || key.starts_with("delegation."))
             }) =>
         {
             Err(DENIED)
@@ -471,7 +500,9 @@ fn write_gate(
     tools_widening(&state.hub, parent, name, input)
 }
 
-fn tools_route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
+fn session_settings_route(
+    name: &str,
+) -> Option<(&'static str, &'static str, MethodRouter<Arc<AppState>>)> {
     Some(match name {
         "tools.defaults" => ("GET", "/api/agent-tools", get(web::agent_tools::list)),
         "tools.session" => (
@@ -498,6 +529,16 @@ fn tools_route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<A
             "PUT",
             "/api/sessions/{session_id}/capabilities",
             put(web::capability_exposure::configure_session),
+        ),
+        "sessions.sol_delegation" => (
+            "GET",
+            "/api/sessions/{session_id}/sol-delegation",
+            get(web::sol_delegation::session),
+        ),
+        "sessions.sol_delegation_set" => (
+            "PUT",
+            "/api/sessions/{session_id}/sol-delegation",
+            put(web::sol_delegation::configure_session),
         ),
         _ => return None,
     })
@@ -726,7 +767,7 @@ fn route(name: &str) -> Option<(&'static str, &'static str, MethodRouter<Arc<App
             get(web::draft_documents::history_snapshot),
         ),
         _ => {
-            return tools_route(name).or_else(|| context_routes::context_route(name));
+            return session_settings_route(name).or_else(|| context_routes::context_route(name));
         }
     })
 }
@@ -920,6 +961,75 @@ fn uri(pattern: &str, input: &Value) -> Result<String, &'static str> {
     Ok(path)
 }
 
+async fn dispatch_plugin_lifecycle(
+    state: &Arc<AppState>,
+    parent: &SessionMeta,
+    name: &str,
+    input: &Value,
+    operation: Option<&str>,
+    auth: &web::AuthenticatedProductRequest,
+) -> Result<Value, String> {
+    only_keys(input, &["machine", "plugin", "version", "digest", "body"])?;
+    let machine = arg_str(input, "machine")?.to_owned();
+    let plugin = arg_str(input, "plugin")?.to_owned();
+    if web::service_managed_refusal(&state.plugins, &machine).is_some() {
+        return Err("service_managed_membership".into());
+    }
+    let approval =
+        web::operator_approval::OperatorApproval::capture_agent(&state.service_id, parent, auth)
+            .map_err(|_| "permission_denied")?;
+    let response = match name {
+        "plugins.install" => {
+            only_keys(input, &["machine", "plugin", "version", "digest"])?;
+            let request = web::PluginInstallRequest {
+                operation_id: operation.ok_or("invalid_operation")?.to_owned(),
+                version: arg_str(input, "version")?.to_owned(),
+                digest: input["digest"]
+                    .as_str()
+                    .filter(|digest| {
+                        digest.strip_prefix("sha256:").is_some_and(|hash| {
+                            hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                    })
+                    .ok_or("invalid_argument")?
+                    .to_owned(),
+            };
+            web::plugin_install::confirmed_install(
+                Arc::clone(&state.plugins),
+                machine,
+                plugin,
+                request,
+                approval,
+            )
+            .await
+        }
+        "plugins.uninstall_plan" => {
+            only_keys(input, &["machine", "plugin"])?;
+            web::preview_machine_plugin_uninstall(
+                Arc::clone(&state.plugins),
+                machine,
+                plugin,
+                approval.actor().clone(),
+            )
+            .await
+        }
+        _ => {
+            only_keys(input, &["machine", "plugin", "body"])?;
+            let request =
+                serde_json::from_value(input["body"].clone()).map_err(|_| "invalid_argument")?;
+            web::plugin_uninstall::confirmed_uninstall(
+                Arc::clone(&state.plugins),
+                machine,
+                plugin,
+                request,
+                approval,
+            )
+            .await
+        }
+    };
+    response_value(response, true).await
+}
+
 async fn dispatch(
     state: &Arc<AppState>,
     parent: &SessionMeta,
@@ -936,6 +1046,9 @@ async fn dispatch(
     scoped_targets(&state.hub, parent, name, &input)?;
     if spec.write {
         write_gate(state, parent, name, &input, delegation.is_some())?;
+    }
+    if name == "sessions.sol_delegation_set" {
+        return Ok(sol_delegation::retired());
     }
     if input.get("to_session").is_some() {
         target(
@@ -994,68 +1107,7 @@ async fn dispatch(
         name,
         "plugins.install" | "plugins.uninstall_plan" | "plugins.uninstall"
     ) {
-        only_keys(&input, &["machine", "plugin", "version", "digest", "body"])?;
-        let machine = arg_str(&input, "machine")?.to_owned();
-        let plugin = arg_str(&input, "plugin")?.to_owned();
-        if web::service_managed_refusal(&state.plugins, &machine).is_some() {
-            return Err("service_managed_membership".into());
-        }
-        let approval = web::operator_approval::OperatorApproval::capture_agent(
-            &state.service_id,
-            parent,
-            auth,
-        )
-        .map_err(|_| "permission_denied")?;
-        let response = match name {
-            "plugins.install" => {
-                only_keys(&input, &["machine", "plugin", "version", "digest"])?;
-                let request = web::PluginInstallRequest {
-                    operation_id: operation.ok_or("invalid_operation")?.to_owned(),
-                    version: arg_str(&input, "version")?.to_owned(),
-                    digest: input["digest"]
-                        .as_str()
-                        .filter(|digest| {
-                            digest.strip_prefix("sha256:").is_some_and(|hash| {
-                                hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())
-                            })
-                        })
-                        .ok_or("invalid_argument")?
-                        .to_owned(),
-                };
-                web::plugin_install::confirmed_install(
-                    Arc::clone(&state.plugins),
-                    machine,
-                    plugin,
-                    request,
-                    approval,
-                )
-                .await
-            }
-            "plugins.uninstall_plan" => {
-                only_keys(&input, &["machine", "plugin"])?;
-                web::preview_machine_plugin_uninstall(
-                    Arc::clone(&state.plugins),
-                    machine,
-                    plugin,
-                    approval.actor().clone(),
-                )
-                .await
-            }
-            _ => {
-                only_keys(&input, &["machine", "plugin", "body"])?;
-                let request = serde_json::from_value(input["body"].clone())
-                    .map_err(|_| "invalid_argument")?;
-                web::plugin_uninstall::confirmed_uninstall(
-                    Arc::clone(&state.plugins),
-                    machine,
-                    plugin,
-                    request,
-                    approval,
-                )
-                .await
-            }
-        };
-        return response_value(response, true).await;
+        return dispatch_plugin_lifecycle(state, parent, name, &input, operation, auth).await;
     }
     if name == "queue.submit" && input["delivery"] == "session_default" {
         let session = arg_str(&input, "session_id")?;
@@ -1433,6 +1485,175 @@ mod contract_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn sol_delegation_retired_agent_operations_replay_and_never_write() {
+        use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("caller", "claude-code", false).await;
+        fixture.add("other", "claude-code", false).await;
+        state.hub.set_setting(
+            crate::admin::PERMISSIONS_SETTING.into(),
+            json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
+        );
+        state
+            .hub
+            .set_config_preference(&parent.id, "model".into(), json!("opus"))
+            .unwrap();
+        let marker_key = cowboy::sol_delegation_delivery::setting_key(&parent.id);
+        let marker = json!({"schema":1,"revision":3,"enabled":true});
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .put_setting(&marker_key, &marker)
+            .await
+            .unwrap();
+        state
+            .hub
+            .load_settings(vec![(marker_key.clone(), marker.clone())]);
+        let worker = serde_json::from_value(json!({
+            "session_id":parent.id, "worker_epoch":"worker-one", "generation":"worker-build",
+            "state":"running", "config_options":[{"id":"model","currentValue":"opus"}],
+            "launch":{
+                "session_id":parent.id, "provider":parent.provider,
+                "provider_version":parent.provider_version,
+                "provider_generation_digest":parent.provider_generation_digest,
+                "provider_behavior":parent.provider_behavior, "cwd":parent.cwd,
+                "generation":"worker-build",
+            }
+        }))
+        .unwrap();
+        let runtime =
+            crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![worker]);
+        runtime.connect_for_test();
+        runtime
+            .managed_call_authority(&state.service_id, &parent)
+            .unwrap();
+        state
+            .runtime_router
+            .install(parent.machine_id.clone(), runtime);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let _connection = state.machine_control.install(
+            parent.machine_id.clone(),
+            "connection".into(),
+            true,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        assert!(control_supported(state, &parent));
+        let name = "sessions.sol_delegation_set";
+        let own = "sessions.sol_delegation";
+        assert_eq!(
+            scoped_targets(&state.hub, &parent, own, &json!({"session_id":"other"})),
+            Err("not_owner")
+        );
+        assert_eq!(
+            scoped_targets(&state.hub, &parent, own, &json!({"session_id":parent.id})),
+            Ok(())
+        );
+        let store = state.store.as_ref().unwrap();
+        let legacy_request = json!({"name":name,"input":{"session_id":parent.id,"body":{"revision":1,"enabled":false}}});
+        let old_receipt = json!({
+            "status":"committed",
+            "result":{"revision":2,"enabled":false,"effective":false,"eligible":true,
+                "gate":{"available":null,"reason":"unknown","active":0,"max":3}},
+            "domain_operation":"legacy-domain-op",
+        });
+        assert_eq!(
+            store
+                .admit_agent_operation(
+                    OWNER_ID,
+                    &parent.id,
+                    "legacy",
+                    &operation_digest(legacy_request.clone())
+                )
+                .await
+                .unwrap(),
+            Admission::New
+        );
+        store
+            .finish_agent_operation(OWNER_ID, &parent.id, "legacy", &old_receipt)
+            .await
+            .unwrap();
+        assert_eq!(
+            apply(state, &parent, legacy_request.clone(), "legacy", (0, false))
+                .await
+                .unwrap(),
+            old_receipt
+        );
+        let mut altered = legacy_request;
+        altered["input"]["body"]["enabled"] = json!(true);
+        assert_eq!(
+            apply(state, &parent, altered, "legacy", (0, false)).await,
+            Err("operation_conflict")
+        );
+
+        for (operation, id, enabled) in [
+            ("widen", parent.id.as_str(), true),
+            ("narrow", parent.id.as_str(), false),
+            ("cross-session", "other", false),
+            ("absent-target", "missing", false),
+        ] {
+            let request = json!({"name":name,"input":{"session_id":id,"body":{"revision":3,"enabled":enabled}}});
+            let reply = apply(state, &parent, request.clone(), operation, (0, false))
+                .await
+                .unwrap();
+            let durable = tokio::time::timeout(Duration::from_secs(15), async {
+                loop {
+                    if let Some(Some(value)) = store
+                        .agent_operation_receipt(OWNER_ID, &parent.id, operation)
+                        .await
+                        .unwrap()
+                    {
+                        break value;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .unwrap();
+            assert_eq!(durable["status"], "rejected");
+            assert_eq!(durable["error"], "operation_retired");
+            assert!(
+                durable["reason"]
+                    .as_str()
+                    .is_some_and(|reason| !reason.is_empty())
+            );
+            assert!(durable.get("http_status").is_none());
+            assert!(reply == durable || reply["status"] == "pending");
+            assert_eq!(
+                apply(state, &parent, request, operation, (0, false))
+                    .await
+                    .unwrap(),
+                durable
+            );
+        }
+        assert_eq!(state.hub.setting(&marker_key), Some(marker.clone()));
+        assert_eq!(store.get_setting(&marker_key).await.unwrap(), Some(marker));
+        assert!(web::sol_delegation::has_legacy_context(
+            &state.hub, &parent.id
+        ));
+        assert!(web::sol_delegation::setting(&state.hub, "other").is_none());
+        for key in [
+            "delegation.codex_min_remaining_percent",
+            "delegation.sol_max_active_per_parent",
+        ] {
+            for value in [json!(1), Value::Null] {
+                assert_eq!(
+                    write_gate(
+                        state,
+                        &parent,
+                        "configuration.service_set",
+                        &json!({"changes":{(key):value}}),
+                        false
+                    ),
+                    Err("tools_widening_denied"),
+                );
+            }
+        }
+    }
 
     #[tokio::test]
     async fn capability_exposure_owner_writes_use_cas_and_agents_can_only_narrow_any_target() {

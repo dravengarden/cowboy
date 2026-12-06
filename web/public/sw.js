@@ -23,6 +23,14 @@
 const VERSION = "cowboy-v2108";
 importScripts("/device-proof.js");
 self.CowboyDeviceProof.install();
+// A protected element can need a challenge from the worker itself. Forward
+// its closed diagnostic codes to one page, not to every open client/tab.
+self.addEventListener("cowboy:device-challenge", (event) => {
+  void self.clients.matchAll({ type: "window" }).then((clients) => {
+    const client = clients.find((candidate) => candidate.visibilityState === "visible") ?? clients[0];
+    client?.postMessage({ type: "cowboy.device-challenge", detail: event.detail });
+  }).catch(() => {});
+});
 const ASSET_CACHE = `${VERSION}-assets`;
 // The app shell ("/" — index.html). Served from here first; see the header.
 // A redeploy is never pinned away: every launch refreshes this cache in the
@@ -92,6 +100,22 @@ const SAFE_RUN_ID = /^[A-Za-z0-9_-]{1,160}$/;
 const SAFE_TAG = /^cowboy-[A-Za-z0-9_-]{1,200}$/;
 const SAFE_TASK = /^(subagent|call):[^\s#&]{1,300}$/;
 
+/** A delegated request id is opaque (ACP also serializes string JSON-RPC
+ *  ids). Split off the child only and encode the whole fragment value. */
+function validNotificationInput(input) {
+  if (typeof input !== "string") return false;
+  const colon = input.indexOf(":");
+  if (colon < 1 || !SAFE_SESSION_ID.test(input.slice(0, colon))) return false;
+  const request = input.slice(colon + 1);
+  if (request.length === 0 || request.length > 512) return false;
+  for (const char of request) {
+    const code = char.codePointAt(0);
+    if (code < 32 || (code >= 127 && code <= 159) || (code >= 0xd800 && code <= 0xdfff))
+      return false;
+  }
+  return true;
+}
+
 function unicodeScalarCount(value) {
   let count = 0;
   for (const _ of value) count += 1;
@@ -118,14 +142,19 @@ function validNotificationMessage(message) {
     message.version === 1 &&
     NOTIFICATION_CATEGORIES.has(message.category) &&
     SAFE_SESSION_ID.test(message.sessionId ?? "") &&
+    (message.input == null ||
+      ((message.category === "permission" || message.category === "input") &&
+        validNotificationInput(message.input))) &&
     typeof message.title === "string" && unicodeScalarCount(message.title) <= 120 &&
     typeof message.body === "string" && unicodeScalarCount(message.body) <= 240
   );
 }
 
-/** `/?session=…`, with the task's details when the message names one. */
-function notificationUrl(sessionId, task) {
-  const hash = SAFE_TASK.test(task ?? "") ? `#task=${encodeURIComponent(task)}` : "";
+/** `/?session=…`, optionally focusing a delegated input or a task. */
+function notificationUrl(sessionId, task, input) {
+  const hash = validNotificationInput(input)
+    ? `#input=${encodeURIComponent(input)}`
+    : SAFE_TASK.test(task ?? "") ? `#task=${encodeURIComponent(task)}` : "";
   return `/?session=${encodeURIComponent(sessionId)}${hash}`;
 }
 
@@ -154,7 +183,7 @@ function showSessionNotification(message) {
       },
     });
   }
-  const url = message.test === true ? "/" : notificationUrl(message.sessionId, message.task);
+  const url = message.test === true ? "/" : notificationUrl(message.sessionId, message.task, message.input);
   const tag = SAFE_TAG.test(message.tag ?? "") ? message.tag : `cowboy-session-${message.sessionId}`;
   return self.registration.showNotification(message.title, {
     body: message.body,
@@ -167,6 +196,7 @@ function showSessionNotification(message) {
       url,
       sessionId: message.test === true ? null : message.sessionId,
       task: message.task ?? null,
+      input: message.input ?? null,
     },
   });
 }
@@ -421,7 +451,7 @@ self.addEventListener("notificationclick", (event) => {
     ? data.sessionId
     : null;
   if (!sessionId) return;
-  const target = new URL(notificationUrl(sessionId, data.task), self.location.origin).href;
+  const target = new URL(notificationUrl(sessionId, data.task, data.input), self.location.origin).href;
   event.waitUntil((async () => {
     const windows = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     const client = windows.find((candidate) => new URL(candidate.url).origin === self.location.origin);
@@ -440,17 +470,27 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
 
-  // Product identity is session-specific and must never be served from a SW
-  // cache (login/logout, activate 404/501, and HISTORY_CACHE isolation).
+  // The public challenge is already fetched with no-store by the page's
+  // signer. A second fetch through respondWith adds no value and in WebKit
+  // can turn a transient transport failure into a worker fetch error.
+  if (url.pathname === "/api/auth/browser/challenge") return;
+
+  // History is the only API cache. Ordinary page fetches already carry a
+  // device proof, so let the browser handle the network and its failures.
+  // In particular auth/admin GETs never consult a cache or get re-signed
+  // by a second realm. Elements without a proof (e.g. protected images)
+  // still use the worker signer. Navigations are handled by the server.
   if (url.pathname.startsWith("/api/auth/") || url.pathname.startsWith("/api/admin/")) {
-    event.respondWith(fetch(request));
+    if (request.mode !== "navigate" && !request.headers.has("x-cowboy-browser-proof")) {
+      event.respondWith(fetch(request));
+    }
     return;
   }
 
-  // Image/media elements cannot attach a device header themselves. Sign their
-  // same-origin protected fetches using the same persistent origin identity.
-  if (url.pathname.startsWith("/api/artifacts/")) {
-    event.respondWith(fetch(request));
+  if (url.pathname.startsWith("/api/") && !url.pathname.startsWith("/api/history/")) {
+    if (request.mode !== "navigate" && !request.headers.has("x-cowboy-browser-proof")) {
+      event.respondWith(fetch(request));
+    }
     return;
   }
 
@@ -570,10 +610,8 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Everything else — API and the unhashed root files (favicon, icons,
-  // manifest): network-first. A stale transcript or a pinned old icon is
-  // worse than an offline notice, so always try the network and fall back to
-  // cache only when offline.
+  // Everything else — unhashed root files (favicon, icons, manifest):
+  // network-first. Fall back to cache only when offline.
   event.respondWith(
     fetch(request).catch(async () => (await caches.match(request)) ?? Response.error()),
   );

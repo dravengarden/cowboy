@@ -1559,3 +1559,17 @@ replica paths remain capability-specific state, not an extension lifecycle.
 - `cowboy.provider-runtime` `1.3.37` (`cowboy-antigravity-acp` `1.0.31`): add content-free per-step backend timing and usage-update diagnostics in `evidence.mjs` and `proxy.mjs` for worker `wait_cache` projection.
 - `codex` `3.6.43`: opt into `COWBOY_PRIVATE_CODEX_REQUEST_OBSERVATION=codex-otlp-http-v1`, fail-closed effective OTel policy inspection across layers, and dynamic `otel.headers_helper`.
 - Companion agent providers pinning `cowboy.provider-runtime` advanced by one patch version.
+
+
+Release 3.192.0 records p2's attested colocated Antigravity native-session
+support: `cowboy.provider-runtime` 1.3.64, `cowboy-antigravity-acp` 1.0.54,
+`cowboy-antigravity-launch` 1.1.6 and Antigravity 0.2.71. Its immutable
+release entry is retained unchanged.
+
+Release 3.193.0 records the integrated `cowboy.provider-runtime` 1.3.65 and
+`cowboy-antigravity-acp` 1.0.55: in addition to the colocated launch support,
+the signed Antigravity auth probe and refresh-free portable quota read run in
+the account's projected home, without starting the vendor CLI or renewing
+credentials. Explicit idle renewal uses the existing native usage command.
+Antigravity 0.2.72 opts into this exact signed host contract; other Agent
+Plugins advance their shared component pin only.

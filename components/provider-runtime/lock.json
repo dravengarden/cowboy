@@ -191,7 +191,7 @@
     },
     "cowboy-antigravity-launch": {
       "kind": "owned_archive",
-      "version": "1.1.5",
+      "version": "1.1.6",
       "package_dir": "packages/antigravity-launch",
       "launcher": "launch.sh",
       "files": [
@@ -203,16 +203,20 @@
     },
     "cowboy-antigravity-acp": {
       "kind": "node_npm",
-      "version": "1.0.53",
+      "version": "1.0.58",
       "package_dir": "packages/antigravity-acp",
       "script": "cowboy-launch.mjs",
       "launcher": "packages/antigravity-acp/launch.mjs",
       "files": [
+        "auth-probe.mjs",
         "background-command-invocations.mjs",
         "compaction.mjs",
+        "direct-native-memory-mcp.mjs",
         "direct-native-mode-file.mjs",
+        "direct-native-modes.mjs",
         "direct-native-pins.mjs",
         "direct-native-policy.mjs",
+        "direct-native-runtime.mjs",
         "evidence.mjs",
         "extensions.mjs",
         "facade.mjs",
@@ -239,7 +243,8 @@
       "shared_files": [
         "execution-connection.mjs",
         "diagnostics-client.mjs",
-        "post-edit-notes.mjs"
+        "post-edit-notes.mjs",
+        "mcp-bindings.mjs"
       ],
       "component_modules": {
         "@cowboy/memory-client": "memory-client/index.mjs"
@@ -247,7 +252,7 @@
       "probe": [
         "--cowboy-probe"
       ],
-      "integrity": "sha256:fdc64c0963857d7698259d27d4147f76d5598cc1f67a947b764bc681ced13d14",
+      "integrity": "sha256:bfb16c9fa765ac8ef442e492422a299fe019af9dae47587e60bfacb736244ea8",
       "bundle_node": false
     }
   }

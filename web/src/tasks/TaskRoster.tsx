@@ -1,8 +1,8 @@
 // Real parentKey tree roster shared by Desktop Work Pane Tasks and Mobile Triage Peek.
 
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { useMemo } from "react";
 import {
-  alpha,
   Box,
   Button,
   ButtonBase,
@@ -180,8 +180,8 @@ function RosterRow({
           flexDirection: "column",
           borderRadius: desktop ? 1 : 1.5,
           border: desktop ? 0 : 1,
-          borderColor: selected ? "primary.main" : task.group === "needs_you" ? alpha(theme.palette.warning.main, 0.45) : task.attention === "failed_unseen" ? alpha(theme.palette.error.main, 0.4) : "divider",
-          bgcolor: selected ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.16 : 0.1) : cursor ? "action.hover" : desktop ? "transparent" : alpha(theme.palette.background.paper, theme.palette.mode === "dark" ? 0.52 : 0.72),
+          borderColor: selected ? "primary.main" : task.group === "needs_you" ? cssTint(tokenVar("status.warning.solid"), 0.45) : task.attention === "failed_unseen" ? cssTint(tokenVar("status.error.solid"), 0.4) : "divider",
+          bgcolor: selected ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.16 : 0.1) : cursor ? "action.hover" : desktop ? "transparent" : cssTint(tokenVar("surface.panel"), theme.palette.mode === "dark" ? 0.52 : 0.72),
           boxShadow: cursor && !selected ? desktopItemFocusBoxShadow(theme) : "none",
           outline: "none",
           transition: "background-color 100ms ease, box-shadow 100ms ease",

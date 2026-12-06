@@ -7,11 +7,19 @@ use super::*;
 /// Whether a Machine can hold this account credential. A subscription's
 /// account-scope replica needs a Machine that runs vault-bound sessions.
 pub fn machine_ready(state: &AppState, machine_id: &str, provider: &str) -> bool {
-    !subscription(state, provider)
-        || state.machine_control.machine_supports(
-            machine_id,
-            crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION,
-        )
+    minimum_protocol(provider, subscription(state, provider))
+        .is_none_or(|minimum| state.machine_control.machine_supports(machine_id, minimum))
+}
+
+/// The same capability boundary governs delivery and acknowledgement by absence.
+pub(super) fn minimum_protocol(provider: &str, subscription: bool) -> Option<u16> {
+    if provider == "antigravity" {
+        Some(crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION)
+    } else if subscription {
+        Some(crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION)
+    } else {
+        None
+    }
 }
 
 pub fn subscription(state: &AppState, provider: &str) -> bool {
@@ -147,8 +155,17 @@ pub async fn refresh(
 ) -> Result<(), String> {
     let provider = package.manifest.id.as_str();
     let vault = scope(state, account, provider).ok_or("account_credentials_unavailable")?;
-    // A subscription refresh must prove it is still the account's identity:
-    // without evidence it could carry another user's sign-in into the vault.
+    // A subscription refresh must prove it is still the account's identity.
+    // Antigravity's signed owner-declared recipe binds the account UUID,
+    // rather than a vendor subject read from the credential file.
+    if provider == "antigravity" {
+        super::super::named_only_admitted(state, provider, account).await?;
+        if !machine_ready(state, machine_id, provider)
+            || !state.supervisor.runtime_allowed(provider, machine_id)
+        {
+            return Err("machine_not_permitted".into());
+        }
+    }
     require_evidence(subscription(state, provider), identity)?;
     refresh_identity(package, account, bundle, identity)?;
     let owner = state
@@ -179,6 +196,13 @@ pub async fn refresh(
                         .any(|p| p.manifest.id == current.provider_id)
             },
             || {
+                if provider == "antigravity"
+                    && (!super::super::controls::admitted(state, account)
+                        || !state.supervisor.runtime_allowed(provider, machine_id)
+                        || !machine_ready(state, machine_id, provider))
+                {
+                    return std::future::ready(Err(anyhow::anyhow!("machine_not_permitted")));
+                }
                 result = Some(vault.compare_and_swap_refresh(
                     &packages,
                     bundle,

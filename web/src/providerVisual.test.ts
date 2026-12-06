@@ -6,10 +6,10 @@ import { applyVisualHostPlugins } from "./visualHostMap.ts";
 test("catalog-unavailable Providers use theme-safe generic visuals", () => {
   const dark = providerVisual("future-agent", "dark");
   const light = providerVisual("future-agent", "light");
-  assertEquals(dark.primary, "#A9B4C7");
-  assertEquals(light.primary, "#52606D");
+  assertEquals(dark.primary, "var(--cb-status-neutral-fg)");
+  assertEquals(light.primary, "var(--cb-status-neutral-fg)");
   assertNotEquals(dark.primary, dark.secondary);
-  assertNotEquals(dark.primary, light.primary);
+  assertEquals(dark, light); // the CSS references resolve to distinct live palettes
 });
 
 test("runtime host Providers keep distinct readable accents", () => {

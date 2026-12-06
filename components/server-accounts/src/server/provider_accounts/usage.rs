@@ -6,7 +6,7 @@ use crate::provider_account::ProviderAccountId;
 use crate::store::provider_accounts::logins::NativeCompletion;
 use crate::usage::native::Scope;
 
-mod portable;
+pub(crate) mod portable;
 pub use portable::renewal::launch_hold;
 
 pub mod reset;
@@ -136,6 +136,7 @@ async fn target_for(
     // A vault account's sessions run from its Service replica on any
     // Machine, whatever native login it may also have.
     if super::portable::provider(state, &account.provider_id) {
+        super::named_only_admitted(state, &account.provider_id, id).await?;
         let sign_in = store
             .latest_vault_sign_in(owner, id)
             .await
@@ -469,6 +470,12 @@ fn error_message(code: &str) -> &str {
         "native_usage_authentication_required" => {
             "This Machine's native login needs renewal. Sign in again to refresh usage."
         }
+        "antigravity_account_not_admitted" => {
+            "The Service has not admitted this Antigravity account."
+        }
+        "antigravity_account_blocked" | "account_blocked" => {
+            "The account is blocked; unblock it before querying usage."
+        }
         "account_busy" | "native_usage_busy" | "machine_usage_busy" => {
             "This Machine is busy. Cowboy will retry the usage query automatically."
         }
@@ -505,7 +512,7 @@ fn error_message(code: &str) -> &str {
         "portable_usage_busy" => {
             "This account's credentials are being updated. Cowboy will retry the usage query automatically."
         }
-        "portable_usage_throttled" => {
+        "native_usage_throttled" | "portable_usage_throttled" => {
             "The Provider asked Cowboy to slow down. Usage will refresh later."
         }
         "portable_usage_refresh_unsupported" => {
@@ -632,13 +639,25 @@ pub async fn read_one(
         value["reset_unavailable_reason"] = json!(code);
         value["reset_unavailable_message"] = json!(error_message(code));
     }
+    let durable_renewal = match &target {
+        Resolved::Native(native) => store
+            .native_login_renewal(owner, id, &native.completion.machine_id)
+            .await
+            .ok()
+            .flatten()
+            .filter(|renewal| {
+                renewal.generation == native.completion.profile.generation
+                    && renewal.request_id == native.completion.profile.request_id
+            }),
+        Resolved::Portable(_) => None,
+    };
     value["usage"] = json!(entry.usage);
     if value["usage"].is_object() {
         value["usage"]["refresh"] = json!({
             "last_attempt_at_ms":entry.last_attempt_at_ms,
             "manual_refresh_after_ms":retry_at_ms,
             "next_auto_refresh_at_ms":retry_at_ms,
-            "stale":stopped || entry.error.is_some(),
+            "stale":stopped || entry.error.is_some() || durable_renewal.is_some(),
         });
     }
     value["last_attempt_at_ms"] = json!(budget.last_attempt_ms);
@@ -646,7 +665,11 @@ pub async fn read_one(
     if let Some(code) = if stopped {
         Some("usage_admission_unavailable")
     } else {
-        current_error(entry.error, placed_now)
+        current_error(entry.error, placed_now).or_else(|| {
+            durable_renewal
+                .as_ref()
+                .map(|_| "native_usage_authentication_required")
+        })
     } {
         value["reason"] = json!(code);
         value["message"] = json!(error_message(code));
@@ -799,10 +822,81 @@ async fn refresh_owned(
     if !due {
         return Ok(());
     }
+    let attempt_started_at_ms = now_ms();
     state.hub.broadcast_account_usage_changed(owner);
     let result = collect(state, owner, &target).await;
     let outcome = collection_outcome(result.as_ref().err().copied());
     let succeeded = result.is_ok();
+    let mut outcome = outcome;
+    if let Some(store) = state.store.as_ref() {
+        let profile = &target.completion.profile;
+        match &result {
+            Ok(_) => {
+                if let Err(error) = store
+                    .clear_native_login_renewal(
+                        owner,
+                        id,
+                        &target.completion.machine_id,
+                        profile.generation,
+                        attempt_started_at_ms,
+                    )
+                    .await
+                {
+                    tracing::warn!(%error, account_id = id.as_str(), "clearing native login renewal failed");
+                }
+            }
+            Err("native_usage_authentication_required") => {
+                match store
+                    .record_native_login_renewal(
+                        owner,
+                        id,
+                        &target.completion.machine_id,
+                        profile.generation,
+                        &profile.request_id,
+                        "native_usage_authentication_required",
+                        attempt_started_at_ms,
+                    )
+                    .await
+                {
+                    Ok(true) => {
+                        let key = crate::usage::limiter::Limiter::account_key(owner, id.as_str());
+                        state.usage.limiter.note_native_auth_failure_scope(
+                            &key,
+                            &target.completion.machine_id,
+                            profile.generation,
+                        );
+                    }
+                    Ok(false) => {
+                        let superseded = store
+                            .native_login_for_session(owner, id, &target.completion.machine_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .is_some_and(|(_, current)| {
+                                current.profile.generation > profile.generation
+                            });
+                        if superseded {
+                            // Stale in-flight refresh on a superseded generation
+                            // must not reinstall auth backoff after renewal (M5).
+                            outcome = crate::usage::limiter::Outcome::Unused;
+                        } else {
+                            let key =
+                                crate::usage::limiter::Limiter::account_key(owner, id.as_str());
+                            state.usage.limiter.note_native_auth_failure_scope(
+                                &key,
+                                &target.completion.machine_id,
+                                profile.generation,
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, account_id = id.as_str(), "recording native login renewal failed");
+                    }
+                }
+            }
+            Err(_) => {}
+        }
+    }
     cache.data.lock().finish(&scope, result);
     if succeeded {
         state.usage.native.persist();
@@ -819,6 +913,67 @@ async fn refresh_owned(
     Ok(())
 }
 
+/// Persist an advisory renewal observation triggered by a live worker or
+/// pre-launch broker authentication failure on a named native-only account,
+/// then notify connected clients to refresh their login & usage metadata.
+pub fn handle_native_auth_expired(
+    state: &Arc<AppState>,
+    notification: cowboy::controller_hooks::NativeAuthExpiredNotification,
+) {
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        let Some(store) = state.store.as_ref() else {
+            return;
+        };
+        let Ok(Some((_, completion))) = store
+            .native_login_for_generation(
+                &notification.owner_user_id,
+                &notification.account_id,
+                &notification.machine_id,
+                notification.generation,
+            )
+            .await
+        else {
+            return;
+        };
+        let profile = &completion.profile;
+        match store
+            .record_native_login_renewal(
+                &notification.owner_user_id,
+                &notification.account_id,
+                &notification.machine_id,
+                profile.generation,
+                &profile.request_id,
+                "native_usage_authentication_required",
+                notification.observed_at_ms,
+            )
+            .await
+        {
+            Ok(true) => {
+                tracing::warn!(
+                    account_id = notification.account_id.as_str(),
+                    machine_id = notification.machine_id.as_str(),
+                    generation = profile.generation,
+                    "recorded advisory native login renewal from runtime authentication failure"
+                );
+                state
+                    .hub
+                    .broadcast_account_usage_changed(&notification.owner_user_id);
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    account_id = notification.account_id.as_str(),
+                    machine_id = notification.machine_id.as_str(),
+                    generation = profile.generation,
+                    "recording native login renewal from runtime authentication failure failed"
+                );
+            }
+        }
+    });
+}
+
 fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
     use crate::usage::limiter::Outcome;
     match error {
@@ -826,7 +981,7 @@ fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
         Some("native_usage_authentication_required" | "portable_usage_authentication_required") => {
             Outcome::Authentication
         }
-        Some("portable_usage_throttled") => Outcome::Throttled,
+        Some("portable_usage_throttled" | "native_usage_throttled") => Outcome::Throttled,
         // A vendor refusal for the account: never retry quickly.
         Some("native_usage_location_unsupported") => Outcome::Throttled,
         Some(
@@ -851,7 +1006,10 @@ fn collection_outcome(error: Option<&str>) -> crate::usage::limiter::Outcome {
             | "portable_usage_account_required"
             | "portable_usage_collector_unavailable"
             | "portable_usage_refresh_unsupported"
-            | "portable_usage_dispatch_failed",
+            | "portable_usage_dispatch_failed"
+            | "antigravity_account_not_admitted"
+            | "antigravity_account_blocked"
+            | "account_blocked",
         ) => Outcome::LocalFailure,
         Some(_) => Outcome::Failure,
     }

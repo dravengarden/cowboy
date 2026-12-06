@@ -5,6 +5,7 @@ import { answerKeyboardStackSx } from "../answerKeyboardFocus";
 import { CallApprovalOverlay } from "../CallApprovalOverlay";
 import type { useCallApproval } from "../callApproval";
 import type { ScheduleTarget, useComposerSurfaces } from "../composerSurfaces";
+import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { DESKTOP_FOCUS_CALLS_SHORTCUT } from "../desktop/commands/workspaceShortcuts";
 import { ManagedCallsDock } from "../ManagedCallsDock";
 import { mobileComposerKeyboardGap, mobileComposerStackGap } from "../mobileComposerPrimitives";
@@ -276,6 +277,9 @@ function ComposerStatusAndApprovals(props: ComposerLeadingSlotsProps): React.JSX
           onFocusComposer={(): void => editorRef.current?.focus()}
         />
       ) : null}
+      {/* Delegated executors waiting on the owner (design D11.3). Desktop
+          draws its strip above the prompt canvas instead. */}
+      {!desktop && <DelegatedInputsStrip sessionId={sessionId} desktop={false} />}
       {/* Agent plan: a pinned, collapsible progress summary above Pending and
           Composer. Hidden when there is no plan, when dismissed, or when a
           finished plan has been superseded by a new turn (see showPlan). */}

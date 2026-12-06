@@ -1,3 +1,4 @@
+import { cssTint } from "./ui/themes/variables";
 import { desktopSize } from "./surface/desktopSize";
 import {
   Box,
@@ -7,7 +8,7 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { LightbulbOutlined, TerminalRounded, TipsAndUpdatesOutlined } from "@mui/icons-material";
 import type {
   ProviderUiManifest,
@@ -54,12 +55,12 @@ function stepIndicatorColor(
 ): string {
   if (useThoughtBulb) return thoughtBulbColor(dark, current);
   if (current) return accent;
-  return variant === "signal" ? alpha(accent, 0.72) : "text.disabled";
+  return variant === "signal" ? cssTint(accent, 0.72) : "text.disabled";
 }
 
 function thoughtBulbColor(dark: boolean, current: boolean): string {
-  const tone = dark ? "#60a5fa" : "#3b82f6";
-  return current ? tone : alpha(tone, dark ? 0.8 : 0.78);
+  const tone = "var(--cb-status-info-fg)";
+  return current ? tone : cssTint(tone, dark ? 0.8 : 0.78);
 }
 
 function ThoughtBulbGlyph({
@@ -428,10 +429,7 @@ export function ProviderThoughtSteps({
                 : 0,
               borderRadius: current && currentSurface ? 1.25 : 0,
               bgcolor: current && currentSurface
-                ? presentation.variant === "workcell" ? "action.hover" : alpha(
-                  accent,
-                  theme.palette.mode === "dark" ? 0.13 : 0.07,
-                )
+                ? presentation.variant === "workcell" ? "action.hover" : "var(--cb-status-info-bg)"
                 : "transparent",
             }}
           >

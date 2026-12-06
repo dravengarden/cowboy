@@ -13,7 +13,7 @@ pub(super) fn abandoned(receipt: &Receipt) -> bool {
 /// The generation that admits new sessions: the latest reserved one, skipping
 /// newer abandoned replacements. A pending or unknown replacement still wins,
 /// so a login in progress is never raced by an older one.
-pub(super) fn effective_generation<'a>(
+pub(in crate::store::provider_accounts) fn effective_generation<'a>(
     receipts: impl IntoIterator<Item = &'a Receipt>,
     account: &ProviderAccountId,
     machine: &str,
@@ -141,6 +141,19 @@ impl Store {
             .iter()
             .filter_map(|value| serde_json::from_str(value).ok())
             .collect())
+    }
+
+    /// Look up one committed, bound native login completion by exact generation.
+    pub async fn native_login_for_generation(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+        machine: &str,
+        generation: u64,
+    ) -> Result<Option<(String, NativeCompletion)>> {
+        ensure!(generation > 0, "invalid_native_generation");
+        self.select_native_login(owner, account, machine, Some(i64::try_from(generation)?))
+            .await
     }
 
     /// Discovery for an existing durable session, never a fallback for creation.

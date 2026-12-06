@@ -1,3 +1,4 @@
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
   Alert,
@@ -7,7 +8,7 @@ import {
   TextField,
   Typography,
 } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import ArrowForwardRounded from "@mui/icons-material/ArrowForwardRounded";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { assessAdminPassword } from "../admin/adminPasswordPolicy.ts";
@@ -305,10 +306,10 @@ export function ProductLoginPage({
           p: { xs: 2.5, sm: 4.5 },
           bgcolor: "background.paper",
           border: "1px solid",
-          borderColor: (theme) => alpha(theme.palette.text.primary, 0.08),
+          borderColor: cssTint(tokenVar("text.primary"), 0.08),
           borderRadius: "20px",
           boxShadow: (theme) =>
-            `0 8px 32px ${alpha(theme.palette.common.black, 0.035)}`,
+            `0 8px 32px ${cssTint(shadeVar(theme.palette.mode), 0.035)}`,
           // The workspace's default text scale is 65%; keep sign-in legible
           // at that scale while still honoring larger accessibility sizes.
           "& .MuiAlert-message": {

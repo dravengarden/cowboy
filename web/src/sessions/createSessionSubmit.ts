@@ -66,3 +66,14 @@ export async function postCreateSession({
   if (!data.session_id) throw new Error("Session creation returned no id");
   return data as CreateSessionResponse;
 }
+
+/** Why Create failed, in place. Creating a session is live-only
+ *  (docs/offline-first-sync.md, class C): a network failure says so instead
+ *  of surfacing the browser's "Failed to fetch". */
+export function createSessionFailureMessage(error: unknown): string {
+  const unreachable = error instanceof TypeError || globalThis.navigator?.onLine === false;
+  if (unreachable) {
+    return "Needs a connection. A new session prepares its workspace on the Machine, so try again when Cowboy is reachable.";
+  }
+  return error instanceof Error ? error.message : "Session creation failed";
+}

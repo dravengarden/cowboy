@@ -8,6 +8,7 @@ import {
   deliveryStallMs,
   destinationForPrompt,
   firstDeliveryAttempt,
+  hasRecoveryDraftForSend,
   homeForOrigin,
   lateEchoRetiresRecoveryDraft,
   pendingSyncAppearance,
@@ -19,6 +20,8 @@ import {
   statusAfterExplicitSend,
   unconfirmedSendDisposition,
 } from "./localFirstDelivery.ts";
+import type { Attachment } from "./attachments.ts";
+import { retainDepartedOutgoing } from "./outgoingDelivery.ts";
 
 test("failed sends return to the list they left", () => {
   assertEquals(homeForOrigin("composer"), "draft");
@@ -214,4 +217,61 @@ test("recovery drafts map back to the parked send and match its echo", () => {
   assertEquals(recoveredSendId("recovery-"), null);
   assert(recoveryDraftMatchesEcho("hello\n world", "hello world"));
   assert(!recoveryDraftMatchesEcho("hello world, edited", "hello world"));
+});
+
+test("an anonymous server recovery draft already preserves the timed-out send", () => {
+  const row = { text: "按你建议做", attachments: [] };
+  const server = { ...row, id: "recovery-q8849" };
+  assert(hasRecoveryDraftForSend([server], "c-original", row));
+  assert(!hasRecoveryDraftForSend([{ ...server, id: "q8849" }], "c-original", row));
+  assert(!hasRecoveryDraftForSend([{ ...server, text: "a different message" }], "c-original", row));
+  assert(!hasRecoveryDraftForSend([{ ...server, cmid: "recovery-c-other" }], "c-original", row));
+  // The deterministic client recovery identity still wins over text edits.
+  assert(hasRecoveryDraftForSend([{
+    ...server, text: "edited", cmid: "recovery-c-original",
+  }], "c-original", row));
+});
+
+test("anonymous recovery matching compares attachment payloads and inline text blocks", () => {
+  const image: Attachment = {
+    id: "image-local",
+    name: "screenshot.png",
+    mimeType: "image/png",
+    isImage: true,
+    block: { type: "image", data: "YWJj", mimeType: "image/png" },
+  };
+  const original = { text: "before ![image](cowboy-att:image-local) after", attachments: [image] };
+  const server = {
+    id: "recovery-q1",
+    text: "before \n after",
+    attachments: [{ ...image, id: "reconstructed-image" }],
+    rawContent: [
+      { text: "before ", type: "text" },
+      { mimeType: "image/png", type: "image", data: "YWJj" },
+      { type: "text", text: " after" },
+    ],
+  };
+  assert(hasRecoveryDraftForSend([server], "c-original", original));
+  assert(!hasRecoveryDraftForSend([server], "c-original", {
+    ...original, attachments: [{ ...image, block: { ...image.block, data: "ZGVm" } }],
+  }));
+  assert(!hasRecoveryDraftForSend([server], "c-original", {
+    ...original, text: original.text.replace(" after", " elsewhere"),
+  }));
+});
+
+test("departed outgoing rows stop lingering when they have been parked", () => {
+  const row = { id: "q1", cmid: "c-original", text: "hello", attachments: [] };
+  const lingering = retainDepartedOutgoing([row], [], [], [], () => false, 100);
+  assertEquals(lingering.length, 1);
+  for (const draft of [
+    { id: "recovery-q2", text: row.text, attachments: [] },
+    { ...row, id: "q2", cmid: "recovery-c-original" },
+  ]) {
+    assertEquals(retainDepartedOutgoing([], lingering, [], [draft], () => false, 200), []);
+  }
+  // An unrelated normal draft with the same text must not hide an outgoing send.
+  assertEquals(retainDepartedOutgoing([], lingering, [], [
+    { id: "q2", text: row.text, attachments: [] },
+  ], () => false, 200).length, 1);
 });

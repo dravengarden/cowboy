@@ -733,6 +733,7 @@ pub fn machine_diagnostic_event_visible(event: &crate::machine_protocol::Machine
         | MachineEvent::ServiceAuthCandidate { .. }
         | MachineEvent::NativeProfileCompleted { .. }
         | MachineEvent::NativeProfileObserved { .. }
+        | MachineEvent::NativeLoginExported { .. }
         | MachineEvent::NativeLogoutObserved { .. }
         | MachineEvent::AccountAdmissionObserved { .. }
         | MachineEvent::LoginStopObserved { .. }

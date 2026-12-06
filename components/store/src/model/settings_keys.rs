@@ -48,6 +48,12 @@ pub const SESSION_CONTEXT_PAID_CONSENT_PREFIX: &str = "session_context_paid_cons
 pub const SESSION_DELIVERY_POLICY_PREFIX: &str = "session_delivery_policy:";
 /// A session's native-first capability override; the session id follows.
 pub const SESSION_CAPABILITIES_PREFIX: &str = "session_capabilities:";
+/// Per-session preference for Sol delegation.
+pub const SESSION_SOL_DELEGATION_PREFIX: &str = "session_sol_delegation:";
+/// Per-session delivery record for the delegation guidance.
+pub const SESSION_SOL_DELEGATION_DELIVERY_PREFIX: &str = "session_sol_delegation_delivery:";
+/// Per-session delegation refusal history.
+pub const SESSION_SOL_DELEGATION_REFUSALS_PREFIX: &str = "session_sol_delegation_refusals:";
 pub const SESSION_DELIVERY_HOLD_PREFIX: &str = "session_delivery_hold:";
 /// Active/uncertain steer reservations protecting source queue/draft rows across restarts.
 pub const SESSION_STEER_RESERVATIONS_PREFIX: &str = "session_steer_reservations:";
@@ -80,6 +86,8 @@ pub const SESSION_SPAWNED_FROM_PREFIX: &str = "session_spawned_from:";
 pub const SESSION_CREATED_BY_PREFIX: &str = "session_created_by:";
 /// The task brief metadata of a delegated executor, keyed by the child session.
 pub const DELEGATION_TASK_PREFIX: &str = "delegation_task:";
+/// Owner's presentation-only sidebar detach preference; the session id follows.
+pub const SESSION_SIDEBAR_DETACHED_PREFIX: &str = "session_sidebar_detached:";
 /// The creator's messages that started call-budget turns in this session,
 /// newest last; the session id follows.
 pub const SESSION_TURN_GRANTS_PREFIX: &str = "session_turn_grants:";
@@ -171,6 +179,9 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_CONTEXT_PAID_CONSENT_PREFIX,
     SESSION_DELIVERY_POLICY_PREFIX,
     SESSION_CAPABILITIES_PREFIX,
+    SESSION_SOL_DELEGATION_PREFIX,
+    SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
+    SESSION_SOL_DELEGATION_REFUSALS_PREFIX,
     SESSION_DELIVERY_HOLD_PREFIX,
     SESSION_STEER_RESERVATIONS_PREFIX,
     SESSION_UNCERTAIN_EFFECT_ACK_PREFIX,
@@ -184,6 +195,7 @@ pub const SESSION_STATE_PREFIXES: &[&str] = &[
     SESSION_SPAWNED_FROM_PREFIX,
     SESSION_CREATED_BY_PREFIX,
     DELEGATION_TASK_PREFIX,
+    SESSION_SIDEBAR_DETACHED_PREFIX,
     SESSION_TURN_GRANTS_PREFIX,
     SESSION_OWNER_TURN_LOST_PREFIX,
     SESSION_CONFIG_REVERT_PREFIX,
@@ -220,6 +232,9 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_CONTEXT_PAID_CONSENT_PREFIX,
             SESSION_DELIVERY_POLICY_PREFIX,
             SESSION_CAPABILITIES_PREFIX,
+            SESSION_SOL_DELEGATION_PREFIX,
+            SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
+            SESSION_SOL_DELEGATION_REFUSALS_PREFIX,
             SESSION_DELIVERY_HOLD_PREFIX,
             SESSION_STEER_RESERVATIONS_PREFIX,
             SESSION_UNCERTAIN_EFFECT_ACK_PREFIX,
@@ -233,6 +248,7 @@ pub fn is_persisted_setting_key(key: &str) -> bool {
             SESSION_SPAWNED_FROM_PREFIX,
             SESSION_CREATED_BY_PREFIX,
             DELEGATION_TASK_PREFIX,
+            SESSION_SIDEBAR_DETACHED_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
             SESSION_OWNER_TURN_LOST_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,
@@ -283,6 +299,9 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_QUEUE_PAUSED_PREFIX}sess-1"),
         format!("{SESSION_DELIVERY_POLICY_PREFIX}sess-1"),
         format!("{SESSION_CAPABILITIES_PREFIX}sess-1"),
+        format!("{SESSION_SOL_DELEGATION_PREFIX}sess-1"),
+        format!("{SESSION_SOL_DELEGATION_DELIVERY_PREFIX}sess-1"),
+        format!("{SESSION_SOL_DELEGATION_REFUSALS_PREFIX}sess-1"),
         format!("{SESSION_DELIVERY_HOLD_PREFIX}sess-1"),
         format!("{SESSION_STEER_RESERVATIONS_PREFIX}sess-1"),
         format!("{SESSION_UNCERTAIN_EFFECT_ACK_PREFIX}sess-1"),
@@ -296,6 +315,7 @@ pub fn examples() -> Vec<String> {
         format!("{SESSION_SPAWNED_FROM_PREFIX}sess-1"),
         format!("{SESSION_CREATED_BY_PREFIX}sess-1"),
         format!("{DELEGATION_TASK_PREFIX}sess-1"),
+        format!("{SESSION_SIDEBAR_DETACHED_PREFIX}sess-1"),
         format!("{SESSION_TURN_GRANTS_PREFIX}sess-1"),
         format!("{SESSION_OWNER_TURN_LOST_PREFIX}sess-1"),
         format!("{SESSION_PROVIDER_AUTO_UPDATE_PREFIX}sess-1"),
@@ -339,6 +359,7 @@ mod tests {
             SESSION_SPAWNED_FROM_PREFIX,
             SESSION_CREATED_BY_PREFIX,
             DELEGATION_TASK_PREFIX,
+            SESSION_SIDEBAR_DETACHED_PREFIX,
             SESSION_TURN_GRANTS_PREFIX,
             SESSION_OWNER_TURN_LOST_PREFIX,
             SESSION_PROVIDER_AUTO_UPDATE_PREFIX,
@@ -355,6 +376,9 @@ mod tests {
             SESSION_CONFIG_REVERT_PREFIX,
             SESSION_STEER_RESERVATIONS_PREFIX,
             SESSION_CAPABILITIES_PREFIX,
+            SESSION_SOL_DELEGATION_PREFIX,
+            SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
+            SESSION_SOL_DELEGATION_REFUSALS_PREFIX,
             SESSION_TRIGGER_PREFIX,
             SESSION_FAILURE_HOLD_PREFIX,
             SESSION_IN_FLIGHT_PROMPTS_PREFIX,
@@ -364,10 +388,36 @@ mod tests {
     }
 
     #[test]
+    fn sol_delegation_settings_are_session_owned() {
+        for prefix in [
+            SESSION_SOL_DELEGATION_PREFIX,
+            SESSION_SOL_DELEGATION_DELIVERY_PREFIX,
+            SESSION_SOL_DELEGATION_REFUSALS_PREFIX,
+        ] {
+            let key = format!("{prefix}sess-1");
+            assert!(examples().contains(&key));
+            assert!(is_persisted_setting_key(&key));
+            assert_eq!(session_setting_id(&key), Some("sess-1"));
+            assert!(SESSION_STATE_PREFIXES.contains(&prefix));
+            assert_eq!(session_setting_id(prefix), None);
+        }
+    }
+
+    #[test]
     fn capability_exposure_setting_is_session_owned() {
         let key = format!("{SESSION_CAPABILITIES_PREFIX}sess-1");
         assert!(is_persisted_setting_key(&key));
         assert_eq!(session_setting_id(&key), Some("sess-1"));
         assert!(SESSION_STATE_PREFIXES.contains(&SESSION_CAPABILITIES_PREFIX));
+    }
+
+    #[test]
+    fn sidebar_detach_setting_is_session_owned() {
+        let key = format!("{SESSION_SIDEBAR_DETACHED_PREFIX}sess-1");
+        assert!(examples().contains(&key));
+        assert!(is_persisted_setting_key(&key));
+        assert_eq!(session_setting_id(&key), Some("sess-1"));
+        assert!(SESSION_STATE_PREFIXES.contains(&SESSION_SIDEBAR_DETACHED_PREFIX));
+        assert_eq!(session_setting_id(SESSION_SIDEBAR_DETACHED_PREFIX), None);
     }
 }

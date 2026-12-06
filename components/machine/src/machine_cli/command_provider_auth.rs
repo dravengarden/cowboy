@@ -23,6 +23,7 @@ fn roll_owed_workers(
         command: crate::runtime_wire::CoreCommand::RollProvider {
             provider: provider.clone(),
             account_id: Some(envelope.account_id.clone()),
+            vault_only: envelope.action == crate::machine_protocol::ProviderAuthAction::Apply,
         },
     });
     if taken.is_ok()
@@ -98,6 +99,12 @@ pub(super) fn handle(
                 accepted: result.is_ok(),
                 detail: result.err().map(|error| format!("{error:#}")),
             });
+        }
+        MachineCommand::ExportNativeLogin {
+            request_id,
+            request,
+        } => {
+            export_native_login(protocol, events, providers, request_id, *request);
         }
         MachineCommand::QueryNativeProfile {
             request_id,
@@ -627,12 +634,54 @@ fn named_auth_refusal(
         return None;
     }
     (protocol < crate::machine_protocol::PROVIDER_ACCOUNT_PROTOCOL_VERSION
+        || (envelope.provider_id == "antigravity"
+            && protocol < crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION)
         || crate::provider_account::portable_credentials_allowed(
             &envelope.account_id,
             &envelope.provider_id,
         )
         .is_err())
     .then_some("Named Provider account runtime admission is not available")
+}
+
+/// The credential reply is private and correlated; all errors collapse to
+/// refusal without including the file path, probe output or bundle.
+fn export_native_login(
+    protocol: u16,
+    events: tokio::sync::mpsc::UnboundedSender<MachineEvent>,
+    providers: Arc<MachinePluginStore>,
+    request_id: String,
+    request: crate::machine_protocol::native_promotion::Request,
+) {
+    tokio::spawn(async move {
+        let bundle = if protocol >= crate::machine_protocol::ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION {
+            let lease = providers.admissions.reserve_for_protocol(
+                protocol,
+                &request.profile.provider_id,
+                &request.profile.account_id,
+                crate::machine_protocol::account_admission::HolderKind::Login,
+                &request_id,
+            );
+            match lease {
+                Ok(lease) => crate::account_admission::finite(
+                    lease,
+                    &providers,
+                    tokio::time::timeout(
+                        std::time::Duration::from_secs(20),
+                        providers.export_native_login(request),
+                    ),
+                )
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(Box::new),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+        let _ = events.send(MachineEvent::NativeLoginExported { request_id, bundle });
+    });
 }
 
 /// Answer `QueryNativeProfile`: a login interrupted by a Machine crash (for a
@@ -754,5 +803,35 @@ mod tests {
             named_auth_refusal(&envelope("claude-code", Default::default()), 0),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod protocol_tests {
+    use super::*;
+
+    #[test]
+    fn named_auth_refusal_antigravity_requires_protocol_68() {
+        let mut envelope: crate::machine_protocol::SealedProviderAuth =
+            serde_json::from_value(serde_json::json!({
+                "envelope_schema":2, "provider_id":"antigravity",
+                "account_id":uuid::Uuid::new_v4().to_string(), "auth_generation":1,
+                "auth_contract_fingerprint":"fixture", "projection_schema":"fixture",
+                "action":"apply", "ephemeral_public_key":"", "nonce":"", "ciphertext":"",
+                "service_public_key":"", "signature":"",
+            }))
+            .unwrap();
+        for action in [
+            crate::machine_protocol::ProviderAuthAction::Apply,
+            crate::machine_protocol::ProviderAuthAction::Wipe,
+        ] {
+            envelope.action = action;
+            assert!(named_auth_refusal(&envelope, 67).is_some());
+            assert!(named_auth_refusal(&envelope, 68).is_none());
+        }
+        envelope.provider_id = "claude-code".into();
+        assert!(named_auth_refusal(&envelope, 68).is_some());
+        envelope.provider_id = "codex".into();
+        assert!(named_auth_refusal(&envelope, 67).is_none());
     }
 }

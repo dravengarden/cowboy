@@ -288,7 +288,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
     !("tests" in result) ||
     !Array.isArray(result.tests) ||
     result.tests.length !==
-      (suite === "review-diff" || suite === "delegation"
+      (suite === "review-diff"
         ? 8
         : suite === "session-context"
           ? 146
@@ -346,7 +346,9 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
                                                               ? 4
                                                               : suite === "review-recovery"
                                                                 ? 17
-                                                                : 6) ||
+                                                                : suite === "delegation"
+                                                                  ? 17
+                                                                  : 6) ||
     !result.tests.every((test) => typeof test === "string")
   ) {
     throw new Error(`browser conformance failed: ${JSON.stringify(result)}`);

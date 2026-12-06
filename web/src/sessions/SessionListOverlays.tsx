@@ -42,6 +42,8 @@ export interface SessionListOverlaysProps {
   treeDrafts: readonly DraftMetadata[];
   sessionFolders: SessionFoldersValue;
   folderOf: ReadonlyMap<string, string | null>;
+  parentOf: ReadonlyMap<string, string>;
+  detachChildSession: (sessionId: string) => void;
   menuAnchor: { row: SessionMeta; el: HTMLElement } | null;
   setMenuAnchor: (next: { row: SessionMeta; el: HTMLElement } | null) => void;
   menuHandedOff: boolean;

@@ -9,12 +9,13 @@ impl Broker {
         provider: Option<&crate::machine_plugins::ProviderLaunchContext>,
         lease: Option<crate::account_admission::Lease>,
         dispatch_id: Option<uuid::Uuid>,
-    ) -> Result<oneshot::Receiver<std::result::Result<std::process::ExitStatus, String>>> {
+    ) -> Result<worker_launch::WorkerExit> {
         // Close the final race between the async owner check above and spawn:
         // two concurrent launch tasks must never overwrite each other's PID.
         // `Command::spawn` is synchronous, so this lock is not held across an
         // await point. Pre-verify any carried release off Tokio before taking locks.
         let launch_portable = provider.and_then(|p| p.portable_auth_evidence.as_ref());
+        let launch_native_donor = provider.and_then(|p| p.native_donor_auth_evidence.as_ref());
         let carry_proof = account_worker::prepare_carry_async(
             &self.args.provider_store,
             session,
@@ -24,6 +25,7 @@ impl Broker {
         let serialized_unit = self
             .serialized_worker_unit(session, lease.as_ref(), dispatch_id)
             .await?;
+        self.check_worker_launch_allowed(&session.session_id)?;
         let mut direct_workers = if self.args.spawn_mode == SpawnMode::Direct {
             let workers = self.direct_worker_pids.lock();
             ensure!(
@@ -72,7 +74,12 @@ impl Broker {
                 },
                 carry_proof.as_ref(),
                 launch_portable,
+                launch_native_donor,
             )
+            .context(match self.args.spawn_mode {
+                SpawnMode::Direct => "spawning worker process",
+                SpawnMode::SystemdUser => "starting transient worker unit",
+            })
         };
         let (child, contained_launch) = if let Some(lease) = &lease {
             let identity = containment
@@ -88,10 +95,7 @@ impl Broker {
                 spawn,
             )?
         } else {
-            spawn().with_context(|| match self.args.spawn_mode {
-                SpawnMode::Direct => "spawning worker process",
-                SpawnMode::SystemdUser => "starting transient worker unit",
-            })?
+            spawn()?
         };
         if let Some(lease) = &lease
             && let Err(error) = lease.note_worker_launch(contained_launch)
@@ -290,7 +294,7 @@ impl Broker {
             session_id: session.to_owned(),
             command_id: command,
             accepted: false,
-            reason: Some(error.to_string()),
+            reason: Some(format!("{error:#}")),
             busy: crate::account_admission::busy(error),
         });
     }
@@ -555,7 +559,7 @@ struct WorkerReaper {
     direct_worker_trees: Arc<Mutex<HashSet<String>>>,
     direct_pid: Option<u32>,
     lease: Option<crate::account_admission::Lease>,
-    exit_tx: oneshot::Sender<std::result::Result<std::process::ExitStatus, String>>,
+    exit_tx: oneshot::Sender<Result<std::process::ExitStatus>>,
 }
 
 async fn reap_admitted_worker(reaper: WorkerReaper) {
@@ -575,7 +579,7 @@ async fn reap_admitted_worker(reaper: WorkerReaper) {
     } = reaper;
     // Taking stdin gives this scope ownership on success, error and
     // cancellation. Dropping an incomplete token refuses startup.
-    let result = systemd_exit::wait_with_launch_gate(
+    let mut result = systemd_exit::wait_with_launch_gate(
         &provider_store,
         &session_id,
         systemd_unit.as_deref(),
@@ -584,7 +588,14 @@ async fn reap_admitted_worker(reaper: WorkerReaper) {
     )
     .await;
     if let Some(containment) = containment {
-        let tree_exited = containment.finish().await.is_ok();
+        let tree_exit = containment.finish().await;
+        if let Err(error) = &tree_exit
+            && let Err(wait_error) = &mut result
+            && let Some(refusal) = wait_error.downcast_mut::<systemd_exit::GateRefusal>()
+        {
+            refusal.note_cleanup_failure(format!("worker launcher containment: {error}"));
+        }
+        let tree_exited = tree_exit.is_ok();
         let recorded = tree_exited
             && result.is_ok()
             && (contained_launch.is_none()
@@ -619,7 +630,7 @@ async fn reap_admitted_worker(reaper: WorkerReaper) {
             tracing::info!(session = %session_id, %status, "worker process exited")
         }
         Err(error) => {
-            tracing::warn!(session = %session_id, %error, "waiting for worker failed")
+            tracing::warn!(session = %session_id, error = %format!("{error:#}"), "waiting for worker failed")
         }
     }
     if let Some(lease) = lease {

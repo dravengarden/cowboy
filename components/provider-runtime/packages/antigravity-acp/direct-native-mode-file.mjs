@@ -64,7 +64,6 @@ export class DirectNativeModeFile {
   constructor(directory) {
     this.path = join(directory, "direct-native-mode.json");
     this.owner = undefined;
-    this.lastWritableOwner = undefined;
     this.write(false, 0);
   }
 
@@ -80,14 +79,26 @@ export class DirectNativeModeFile {
     const probePath = `${this.path}.${randomUUID()}.probe`;
     try {
       verifyHookConfig(JSON.parse(readFileSync(hooksPath, "utf8")));
-      for (const [name, reason] of [
-        ["invoke_subagent", "builtin_orchestration_disabled"],
-        ["write_file", "plan_mode_refused"],
+      for (const [mode, name, args, expected] of [
+        [undefined, "write_file", {}, { decision: "deny", reason: "plan_mode_refused" }],
+        ["plan", "invoke_subagent", { TypeName: "research" }, { decision: "allow" }],
+        ["plan", "run_command", {}, { decision: "deny", reason: "plan_mode_refused" }],
+        ["plan", "schedule", {}, { decision: "deny", reason: "plan_mode_refused" }],
+        ["plan", "mcp_cowboy_cowboy_execute", {}, { decision: "force_ask" }],
+        ["writable", "write_file", {}, { decision: "allow" }],
+        ["writable", "invoke_subagent", {}, { decision: "allow" }],
+        ["writable", "schedule", {}, { decision: "allow" }],
+        [
+          "writable",
+          "browser_subagent",
+          {},
+          { decision: "deny", reason: "builtin_orchestration_disabled" },
+        ],
       ]) {
-        if (name === "write_file") replaceModeFile(probePath, "plan", 0);
+        if (mode) replaceModeFile(probePath, mode, 0);
         const result = spawnSync(shim, {
           env: { ...env, [DIRECT_NATIVE_MODE_FILE_ENV]: probePath },
-          input: JSON.stringify({ toolCall: { name, args: {} } }),
+          input: JSON.stringify({ toolCall: { name, args } }),
           encoding: "utf8",
           timeout: 5000,
           maxBuffer: 64 * 1024,
@@ -95,8 +106,8 @@ export class DirectNativeModeFile {
         if (result.status !== 0) throw new Error(`hook probe failed for ${name}`);
         const decision = JSON.parse(result.stdout);
         if (
-          decision?.decision !== "deny" ||
-          decision.reason !== reason ||
+          decision?.decision !== expected.decision ||
+          decision.reason !== expected.reason ||
           "overwrite" in decision
         ) {
           throw new Error(`unexpected hook decision for ${name}`);
@@ -124,12 +135,13 @@ export function syncDirectNativeMode(
     !proxy.closing &&
     typeof owner === "string" &&
     isUnrestrictedMode(proxy.effectiveMode(owner)) &&
+    (proxy.directNativePermissionMode === "bypassPermissions" ||
+      isUnrestrictedMode(proxy.directNativePermissionMode)) &&
     ![...proxy.pending.values()].some(({ method }) =>
       ["session/new", "session/load", "session/resume"].includes(method),
     );
   try {
     file.write(writable, generation);
-    if (writable) file.lastWritableOwner = owner;
   } catch (error) {
     try {
       rmSync(file.path, { force: true });

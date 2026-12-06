@@ -99,9 +99,16 @@ impl Hub {
     }
 
     pub(super) fn send_dispatch(&self, req: DispatchReq) {
-        if let Some(tx) = self.inner.dispatch_tx.lock().as_ref()
-            && let Err(error) = tx.try_send(req)
-        {
+        let rejected = {
+            let tx = self.inner.dispatch_tx.lock();
+            let Some(tx) = tx.as_ref() else {
+                return;
+            };
+            tx.try_send(req).err()
+        };
+        // Rejection of an already-parked prompt can drain the next head.
+        // Do not hold dispatch_tx across this callback.
+        if let Some(error) = rejected {
             self.retain_rejected_dispatch(error.into_inner());
         }
     }
@@ -645,58 +652,73 @@ impl Hub {
         } else {
             text
         };
-        let inserted = {
+        let (inserted, released_parked) = {
             let mut sessions = self.inner.sessions.lock();
             let Some(s) = sessions.get_mut(session_id) else {
                 return;
             };
-            if unconditional_clear {
-                // Direct caller owns the current dispatch attempt; release guard and
-                // drop any unhanded durable_handoff_head since the row is returning.
-                s.in_flight = false;
-                s.dispatch_pending = None;
-                Self::clear_durable_handoff_head_if_matching(s, None);
-                if let Some(c) = cmid.as_deref() {
-                    s.dispatched_cmids.retain(|seen| seen.cmid != c);
-                    hub_dispatch_origin::remove_pending_echo(s, c);
+            if let Some(cid) = cmid.as_deref().filter(|cid| {
+                Self::recovery_park_known(s, &self.inner.notice_claims.lock(), session_id, cid)
+            }) {
+                // A late return of the original command must not enqueue it
+                // after its client/runtime recovery draft has taken ownership.
+                // Release only the returning dispatch's guard, not a newer turn.
+                (
+                    true,
+                    Self::release_parked_dispatch(s, cid, expected_in_flight_epoch),
+                )
+            } else {
+                if unconditional_clear {
+                    // Direct caller owns the current dispatch attempt; release guard and
+                    // drop any unhanded durable_handoff_head since the row is returning.
+                    s.in_flight = false;
+                    s.dispatch_pending = None;
+                    Self::clear_durable_handoff_head_if_matching(s, None);
+                    if let Some(c) = cmid.as_deref() {
+                        s.dispatched_cmids.retain(|seen| seen.cmid != c);
+                        hub_dispatch_origin::remove_pending_echo(s, c);
+                    }
+                } else {
+                    Self::release_matching_in_flight_guard(
+                        s,
+                        cmid.as_deref(),
+                        expected_in_flight_epoch,
+                    );
                 }
-            } else {
-                Self::release_matching_in_flight_guard(
-                    s,
-                    cmid.as_deref(),
-                    expected_in_flight_epoch,
-                );
-            }
-            if let Some(index) = cmid
-                .as_deref()
-                .and_then(|c| s.queue.iter().position(|m| m.cmid.as_deref() == Some(c)))
-            {
-                let held = s.explicit_head();
-                s.restore_dispatch_intent(index, cmid.as_deref(), explicit);
-                held != s.explicit_head()
-            } else {
-                let index = usize::from(s.explicit_head());
-                let id = self.next_qid();
-                let restored = cmid.clone();
-                s.queue.insert(
-                    index,
-                    QueuedMessage {
-                        id,
-                        text,
-                        content,
-                        cmid,
-                        schedule: None,
-                        origin,
-                        initiator,
-                        explicit: None,
-                    },
-                );
-                s.restore_dispatch_intent(index, restored.as_deref(), explicit);
-                true
+                if let Some(index) = cmid
+                    .as_deref()
+                    .and_then(|c| s.queue.iter().position(|m| m.cmid.as_deref() == Some(c)))
+                {
+                    let held = s.explicit_head();
+                    s.restore_dispatch_intent(index, cmid.as_deref(), explicit);
+                    (held != s.explicit_head(), false)
+                } else {
+                    let index = usize::from(s.explicit_head());
+                    let id = self.next_qid();
+                    let restored = cmid.clone();
+                    s.queue.insert(
+                        index,
+                        QueuedMessage {
+                            id,
+                            text,
+                            content,
+                            cmid,
+                            schedule: None,
+                            origin,
+                            initiator,
+                            explicit: None,
+                        },
+                    );
+                    s.restore_dispatch_intent(index, restored.as_deref(), explicit);
+                    (true, false)
+                }
             }
         };
         if inserted || !released_claims.is_empty() {
             self.emit_pending_with_notice_ops(session_id, Vec::new(), released_claims);
+        }
+        if released_parked {
+            self.try_drain(session_id);
         }
     }
 

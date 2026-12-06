@@ -67,6 +67,7 @@ test("only presentation-critical html declarations are restorable", () => {
   assert(restorableHtmlStyle("font-size"));
   assert(restorableHtmlStyle("background-color"));
   assert(restorableHtmlStyle("--cowboy-font-scale"));
+  assert(restorableHtmlStyle("--cb-surface-canvas"));
   assert(restorableHtmlStyle("--vv-height"));
   assert(restorableHtmlStyle("--kb-inset"));
   assertFalse(restorableHtmlStyle("position"));
@@ -127,7 +128,7 @@ test("index.html's inline loader and this module agree", async () => {
   // resolves against the document root. Putting the captured viewport
   // variables there too would lay the booting app out against stale values.
   assert(html.includes(`name === "font-size" || name === "background-color"`));
-  assert(html.includes("^--(cowboy|vv|kb)-[\\w-]+$"));
+  assert(html.includes("^--(cowboy|vv|kb|cb)-[\\w-]+$"));
   assert(html.includes("host.style.setProperty(name, value)"));
   // The saved screen must not be shown in a face that is about to change:
   // the same text in a fallback has different metrics, so revealing it early

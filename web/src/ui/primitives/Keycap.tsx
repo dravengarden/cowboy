@@ -145,29 +145,17 @@ export function Keycap({
           whiteSpace: "nowrap",
           userSelect: "none",
           flexShrink: 0,
-          color: isActive
-            ? tokens.accent.main
-            : isInactive
-              ? tokens.text.muted
-              : tokens.text.secondary,
-          bgcolor: isActive
-            ? tokens.accent.softBg
-            : tokens.mode === "dark"
-              ? "rgba(255, 255, 255, 0.055)"
-              : "rgba(16, 16, 24, 0.045)",
-          border: `1px solid ${isActive ? tokens.accent.softBorder : tokens.border.strong}`,
-          boxShadow: isActive
-            ? `0 0 0 1px ${tokens.accent.focusHalo}`
-            : tokens.mode === "dark"
-              ? "inset 0 1px 0 rgba(255,255,255,0.06), 0 1px 0 rgba(0,0,0,0.45)"
-              : "0 1px 0 rgba(16,18,28,0.12)",
+          color: isActive ? tokens.keycap.activeFg : isInactive ? tokens.text.muted : tokens.keycap.fg,
+          bgcolor: isActive ? tokens.keycap.activeBg : tokens.keycap.bg,
+          border: `1px solid ${isActive ? tokens.keycap.activeBorder : tokens.keycap.border}`,
+          boxShadow: isActive ? `0 0 0 1px ${tokens.accent.focusHalo}` : tokens.shadow.control,
           opacity: isInactive ? 0.48 : 1,
           ...(surface === "onSolid"
             ? {
                 color: tokens.accent.contrastText,
-                bgcolor: "rgba(0, 0, 0, 0.16)",
-                border: "1px solid rgba(0, 0, 0, 0.18)",
-                boxShadow: "inset 0 1px 0 rgba(255,255,255,0.18)",
+                bgcolor: "color-mix(in oklch, var(--cb-accent-onSolid) 16%, transparent)",
+                border: "1px solid color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)",
+                boxShadow: "inset 0 1px 0 color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)",
                 opacity: 0.92,
               }
             : {}),

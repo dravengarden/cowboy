@@ -36,6 +36,7 @@ pub use review_defaults::LanguageServerTrust;
 mod session_continuation;
 mod session_fork;
 mod session_lineage;
+mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
 pub use session_lineage::{AuthParentEntry, AuthParentStatus, LineageCaptureGuard};
 mod hub_config;
@@ -237,8 +238,8 @@ pub use crate::model::{
     Delivery, DraftSchedule, Envelope, ExplicitSend, HISTORY_MAX_BYTES, HOT_TAIL,
     HOT_TAIL_MAX_BYTES, NON_ACTIVITY_SESSION_UPDATES_SQL, ProviderUpdate, ProviderUpdateAvailable,
     ProviderUpdateOffer, QuestionPageSummary, QueuedMessage, SessionMeta, SessionOrigin,
-    TriggerSessionMeta, bound_history_page, counts_as_activity, estimated_envelope_bytes,
-    merge_session_order, question_summary_title, settings_keys,
+    SessionParentRelation, TriggerSessionMeta, bound_history_page, counts_as_activity,
+    estimated_envelope_bytes, merge_session_order, question_summary_title, settings_keys,
 };
 #[cfg(test)]
 pub(crate) use crate::model::{HOT_TAIL_TRIM_BATCH, NON_ACTIVITY_SESSION_UPDATES};
@@ -278,7 +279,10 @@ struct LastUserPrompt {
 /// crash or restart — from its `user_message_chunk` group. The ACP worker echoes
 /// one chunk per content block, so the group is the maximal run of consecutive
 /// user chunks ending at the last one. Degrades to empty values.
-fn last_user_prompt(log: &[Envelope]) -> LastUserPrompt {
+fn last_user_prompt(
+    log: &[Envelope],
+    delivery: Option<&crate::sol_delegation_delivery::DeliveryState>,
+) -> LastUserPrompt {
     let user_block = |env: &Envelope| -> Option<serde_json::Value> {
         let Event::Update { update } = &env.event else {
             return None;
@@ -301,11 +305,17 @@ fn last_user_prompt(log: &[Envelope]) -> LastUserPrompt {
         .iter()
         .rposition(|env| user_block(env).is_none())
         .map_or(0, |index| index + 1);
-    let blocks: Vec<serde_json::Value> = log[start..=last]
+    let cmid = log[start..=last].iter().find_map(|env| env.cmid.clone());
+    let mut blocks: Vec<serde_json::Value> = log[start..=last]
         .iter()
         .filter_map(user_block)
         .filter(|block| !crate::context_rollover::is_renewal_block(block))
         .collect();
+    if let Some(delivery) =
+        delivery.filter(|delivery| delivery.claim_for(cmid.as_deref()).is_some())
+    {
+        crate::sol_delegation_delivery::strip_claimed(&mut blocks, delivery);
+    }
     let text: String = blocks
         .iter()
         .filter_map(|block| block.get("text").and_then(serde_json::Value::as_str))
@@ -319,7 +329,7 @@ fn last_user_prompt(log: &[Envelope]) -> LastUserPrompt {
     LastUserPrompt {
         text,
         content: if text_only { Vec::new() } else { blocks },
-        cmid: log[start..=last].iter().find_map(|env| env.cmid.clone()),
+        cmid,
     }
 }
 
@@ -1969,6 +1979,7 @@ impl Hub {
             session_id: session_id.to_owned(),
             approval,
         });
+        self.broadcast_sidebar_parent_inputs(session_id);
     }
 
     /// Publish the current account usage snapshot to every client.
@@ -2970,6 +2981,10 @@ impl Hub {
             continued_from: None,
             handoff_resumed: false,
             forked_from: None,
+            parent_session_id: None,
+            parent_relation: None,
+            delegation_task_id: None,
+            sidebar_detached: false,
             trigger: None,
             id: id.clone(),
             provider,

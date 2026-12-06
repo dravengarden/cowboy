@@ -221,6 +221,7 @@ pub(super) fn handle(
                         command: crate::runtime_wire::CoreCommand::RollProvider {
                             provider: provider.to_owned(),
                             account_id: None,
+                            vault_only: false,
                         },
                     });
                 }

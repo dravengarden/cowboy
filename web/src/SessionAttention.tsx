@@ -2,9 +2,13 @@ import { useMemo, useState } from "react";
 import { Box, Button, ListItemText, Menu, MenuItem, Tooltip } from "@mui/material";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
 import { useCallApproval, useCallApprovalSessionIds } from "./callApproval";
+import { useAwaitingLive } from "./delegation/useDelegatedInputs";
 import type { SessionMeta } from "./protocol";
-import { sessionAttentionLabel } from "./sessionAttentionModel";
+import { foldedPendingAttention, sessionAttentionLabel } from "./sessionAttentionModel";
 import { effectiveSessionFolder, folderAncestors, projectFolderIndex, type SessionFoldersValue } from "./sessionFolders";
+import { groupSessionChildren } from "./sessions/sessionChildGroups";
+
+const REVEAL_DELEGATED_INPUTS_EVENT = "cowboy:reveal-delegated-inputs";
 
 export function SessionActionBadgeView({ label }: { label: string | null }): React.JSX.Element | null {
   if (!label) return null;
@@ -16,9 +20,25 @@ export function SessionActionBadgeView({ label }: { label: string | null }): Rea
   </Tooltip>;
 }
 
-export function SessionActionBadge({ session }: { session: SessionMeta }): React.JSX.Element | null {
+export function SessionActionBadge({
+  session,
+  foldedChildren,
+}: {
+  session: SessionMeta;
+  foldedChildren?: readonly SessionMeta[] | undefined;
+}): React.JSX.Element | null {
   const call = useCallApproval(session.id);
-  return <SessionActionBadgeView label={sessionAttentionLabel(session, call !== null)} />;
+  const callsJson = useCallApprovalSessionIds();
+  const live = useAwaitingLive();
+  const inputs = useMemo(() => {
+    const children = foldedChildren ?? [];
+    if (children.length === 0) return live ? (session.awaiting?.inputs ?? 0) : 0;
+    const callIds = new Set<string>(JSON.parse(callsJson) as string[]);
+    const { awaiting: _awaiting, ...withoutAwaiting } = session;
+    const effective: SessionMeta = live ? session : withoutAwaiting;
+    return foldedPendingAttention(effective, children, callIds);
+  }, [session, foldedChildren, callsJson, live]);
+  return <SessionActionBadgeView label={sessionAttentionLabel(session, call !== null, inputs)} />;
 }
 
 /** The same persistent inbox is available globally and on a collapsed folder.
@@ -30,19 +50,40 @@ export function SessionAttentionMenu({ sessions, onPick, folder, folders }: {
   folders?: SessionFoldersValue;
 }): React.JSX.Element | null {
   const calls = useCallApprovalSessionIds();
+  const live = useAwaitingLive();
   const pending = useMemo(() => {
-    const ids = new Set<string>(JSON.parse(calls));
+    const ids = new Set<string>(JSON.parse(calls) as string[]);
     const projects = folders ? projectFolderIndex(folders) : undefined;
+    const folderOf = new Map<string, string | null>();
+    if (folders && projects) {
+      for (const session of sessions) {
+        folderOf.set(session.id, effectiveSessionFolder(session, folders, projects));
+      }
+    }
+    const { parentOf, childrenByParent } = groupSessionChildren(sessions, folderOf, ids);
     return sessions.flatMap((session) => {
-      const label = sessionAttentionLabel(session, ids.has(session.id));
-      if (!label) return [];
       if (folder && folders && projects) {
         const parent = effectiveSessionFolder(session, folders, projects);
         if (parent !== folder && !folderAncestors(folders, parent).includes(folder)) return [];
       }
-      return [{ session, label }];
+      const folded = childrenByParent.get(session.id) ?? [];
+      const watched = live ? (session.awaiting?.inputs ?? 0) : 0;
+      const foldedCount = folded.reduce(
+        (count, child) =>
+          count +
+          (child.attention?.approvals ?? 0) +
+          (child.attention?.questions ?? 0) +
+          (child.attention?.other ?? 0) +
+          Number(ids.has(child.id)),
+        0,
+      );
+      const inputs = folded.length > 0 ? Math.max(0, watched - foldedCount) : watched;
+      const label = sessionAttentionLabel(session, ids.has(session.id), inputs);
+      if (!label) return [];
+      const rootParentId = parentOf.get(session.id);
+      return [{ session, label, targetId: rootParentId ?? session.id, foldedUnderParent: rootParentId !== undefined }];
     });
-  }, [sessions, calls, folder, folders]);
+  }, [sessions, calls, folder, folders, live]);
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   if (pending.length === 0) return null;
   return <Box component="span" onClick={(event) => event.stopPropagation()} sx={{ flexShrink: 0 }}>
@@ -55,10 +96,20 @@ export function SessionAttentionMenu({ sessions, onPick, folder, folders }: {
       {pending.length} need action
     </Button>
     {anchor !== null && <Menu anchorEl={anchor} open onClose={() => setAnchor(null)}>
-      {pending.map(({ session, label }) => <MenuItem key={session.id} onClick={() => {
-        setAnchor(null);
-        onPick(session.id);
-      }}><ListItemText primary={session.title} secondary={label} /></MenuItem>)}
+      {pending.map(({ session, label, targetId, foldedUnderParent }) => <MenuItem
+        key={session.id}
+        data-session-attention-session={session.id}
+        data-session-attention-target={targetId}
+        onClick={() => {
+          setAnchor(null);
+          onPick(targetId);
+          if (foldedUnderParent) {
+            globalThis.dispatchEvent(
+              new CustomEvent(REVEAL_DELEGATED_INPUTS_EVENT, { detail: { sessionId: targetId } }),
+            );
+          }
+        }}
+      ><ListItemText primary={session.title} secondary={label} /></MenuItem>)}
     </Menu>}
   </Box>;
 }

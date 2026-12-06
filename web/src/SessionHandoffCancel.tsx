@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { Button, Stack, Typography } from "@mui/material";
-import { alpha } from "@mui/material/styles";
+
 import { useState } from "react";
 import { blocksToAttachments } from "./attachments";
 import { appendComposerDraft } from "./draftStore";
@@ -68,10 +69,10 @@ export function SessionHandoffCancel(
           whiteSpace: "nowrap",
           textTransform: "none",
           color: "text.secondary",
-          bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.08 : 0.06),
+          bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.08 : 0.06),
           "&:hover": {
             color: "text.primary",
-            bgcolor: alpha(theme.palette.text.primary, theme.palette.mode === "dark" ? 0.14 : 0.1),
+            bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.14 : 0.1),
           },
         })}
       >

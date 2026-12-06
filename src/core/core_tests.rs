@@ -2433,6 +2433,307 @@ fn replayed_add_draft_is_confirmed_not_duplicated() {
     assert_eq!(value["drafts"].as_array().unwrap().len(), 1);
 }
 
+const RECOVERY_TEXT: &str = "按你建议做";
+
+fn client_recovery_add(hub: &Hub, session: &str, original: &str) {
+    hub.add_draft(
+        session,
+        RECOVERY_TEXT.to_owned(),
+        vec![],
+        Some(format!("recovery-{original}")),
+        &crate::prompt_origin::RequestCaller::Person,
+    );
+}
+
+fn runtime_recovery_park(hub: &Hub, session: &str, original: &str) {
+    hub.park_recovery_draft(
+        session,
+        RECOVERY_TEXT.to_owned(),
+        vec![serde_json::json!({"type": "text", "text": RECOVERY_TEXT})],
+        Some(original.to_owned()),
+    );
+}
+
+fn assert_recovery_confirmation(live: &mut broadcast::Receiver<Arc<FanoutFrame>>, original: &str) {
+    let alias = format!("recovery-{original}");
+    assert!(
+        std::iter::from_fn(|| live.try_recv().ok()).any(|frame| {
+            matches!(frame.outbound(), Outbound::SyncPatch { confirmed, .. }
+                if confirmed.iter().any(|id| id == original) && confirmed.contains(&alias))
+        }),
+        "the original send and its recovery add both need a receipt"
+    );
+}
+
+#[tokio::test]
+async fn client_recovery_park_deduplicates_runtime_park_after_resend_and_drains_on_idle() {
+    let sid = "client-park";
+    let hub = hub_with_session(sid);
+    let (tx, mut rx) = mpsc::channel(4);
+    hub.set_dispatch_tx(tx);
+    hub.set_status(sid, Status::Running, None);
+    let caller = crate::prompt_origin::RequestCaller::Person;
+    let original = "c-original";
+    hub.submit(
+        sid,
+        RECOVERY_TEXT.into(),
+        vec![],
+        Some(original.into()),
+        &caller,
+    );
+    let dispatched = rx.try_recv().unwrap();
+    let old_epoch = dispatched.ownership.epoch();
+    drop(dispatched);
+    let owner = crate::prompt_origin::DeliveryOrigin::from_caller(&caller);
+    hub.record_prompt_dispatch(sid, original.into(), owner.clone(), owner, 1);
+    let mut live = hub.subscribe();
+
+    // The client's deadline parks first. The old prompt can still echo while
+    // its worker is live, but its outbox ID must never execute again.
+    client_recovery_add(&hub, sid, original);
+    assert_recovery_confirmation(&mut live, original);
+    assert!(hub.is_cmid_parked_or_fenced(sid, original));
+    assert!(
+        hub.prompt_dispatch_record(sid, original)
+            .unwrap()
+            .undelivered_retired
+    );
+    assert!(
+        hub.inner.sessions.lock()[sid]
+            .pending_echoes
+            .contains_key(original),
+        "a browser timeout is not proof the worker cannot echo"
+    );
+    let draft_id = hub.queue_and_drafts(sid, |_| true).unwrap().1[0].id.clone();
+
+    runtime_recovery_park(&hub, sid, original);
+    assert_recovery_confirmation(&mut live, original);
+    let (_, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].id, draft_id);
+    assert!(
+        !hub.inner.sessions.lock()[sid]
+            .pending_echoes
+            .contains_key(original)
+    );
+
+    // The owner explicitly resends with a fresh cmid. A second, late runtime
+    // park (or repeated browser recovery add) must not resurrect the draft.
+    hub.activate_draft(sid, &draft_id, Some("c-resend".into()), &caller);
+    runtime_recovery_park(&hub, sid, original);
+    client_recovery_add(&hub, sid, original);
+    let (queue, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+    assert!(drafts.is_empty());
+    assert_eq!(queue.len(), 1);
+    assert_eq!(queue[0].cmid.as_deref(), Some("c-resend"));
+    assert!(
+        rx.try_recv().is_err(),
+        "the old pending prompt still owns the guard"
+    );
+    assert_eq!(hub.current_in_flight_epoch(sid), Some(old_epoch));
+
+    // Only authoritative idle reconciliation settles the old handoff. The
+    // new queue row reaches the worker exactly once, with its new operation.
+    hub.reconcile_runtime_idle(sid, old_epoch);
+    let resent = rx.try_recv().expect("follow-up drains once idle");
+    assert_eq!(resent.cmid.as_deref(), Some("c-resend"));
+    let new_epoch = resent.ownership.epoch();
+    drop(resent);
+    hub.requeue_prompt_for_epoch(
+        sid,
+        RECOVERY_TEXT.into(),
+        vec![],
+        Some(original.into()),
+        None,
+        None,
+        Some(old_epoch),
+    );
+    assert_eq!(hub.current_in_flight_epoch(sid), Some(new_epoch));
+    let (queue, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+    assert!(queue.is_empty() && drafts.is_empty());
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn runtime_recovery_park_deduplicates_late_client_recovery_add() {
+    let sid = "runtime-park";
+    let hub = hub_with_session(sid);
+    let original = "c-original";
+    runtime_recovery_park(&hub, sid, original);
+    let mut live = hub.subscribe();
+    for _ in 0..2 {
+        client_recovery_add(&hub, sid, original);
+        assert_recovery_confirmation(&mut live, original);
+        let (queue, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+        assert!(queue.is_empty());
+        assert_eq!(drafts.len(), 1);
+        assert!(drafts[0].id.starts_with("recovery-"));
+        assert!(drafts[0].cmid.is_none());
+    }
+
+    // Equal text isn't an identity for any ordinary draft.
+    hub.add_draft(
+        sid,
+        RECOVERY_TEXT.into(),
+        vec![],
+        Some("c-manual".into()),
+        &crate::prompt_origin::RequestCaller::Person,
+    );
+    let (_, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+    assert_eq!(drafts.len(), 2);
+    assert!(
+        !hub.inner.notice_claims.lock().parked_recovery_cmids[sid]
+            .iter()
+            .any(|id| id == "c-manual")
+    );
+    assert!(hub.prompt_dispatch_record(sid, "c-manual").is_none());
+}
+
+#[tokio::test]
+async fn recovery_park_both_orders_commit_one_draft_and_exact_retirement_before_receipts() {
+    for client_first in [true, false] {
+        let sid = "durable-park";
+        let original = "c-original";
+        let (sink, mut writes) = StoreSink::channel(32, Arc::new(PersistenceHealth::default()));
+        let hub = Hub::with_store(Some(sink));
+        hub.create_local_session(
+            sid.into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            sid.into(),
+            SessionOrigin::Web,
+            false,
+        );
+        let owner = crate::prompt_origin::DeliveryOrigin::from_caller(
+            &crate::prompt_origin::RequestCaller::Person,
+        );
+        hub.record_prompt_dispatch(sid, original.into(), owner.clone(), owner, 1);
+        let acks = hub.store_ack_sink();
+        let mut live = hub.subscribe();
+        let mut pending_acks = Vec::new();
+        for from_client in [client_first, !client_first] {
+            if from_client {
+                client_recovery_add(&hub, sid, original);
+            } else {
+                runtime_recovery_park(&hub, sid, original);
+            }
+            let ack = loop {
+                if let StoreWrite::UpdatePending {
+                    ack_id: Some(id),
+                    queue,
+                    drafts,
+                    retired_dispatches,
+                    ..
+                } = tokio::time::timeout(std::time::Duration::from_secs(2), writes.recv())
+                    .await
+                    .unwrap()
+                    .unwrap()
+                {
+                    assert!(queue.is_empty());
+                    assert_eq!(drafts.len(), 1);
+                    assert_eq!(
+                        drafts[0].cmid.as_deref(),
+                        client_first.then_some("recovery-c-original")
+                    );
+                    assert_eq!(retired_dispatches, vec![original.to_owned()]);
+                    break id;
+                }
+            };
+            pending_acks.push(ack);
+        }
+        while let Ok(frame) = live.try_recv() {
+            if let Outbound::SyncPatch { confirmed, .. } = frame.outbound() {
+                assert!(
+                    confirmed.is_empty(),
+                    "retirement not yet committed: {confirmed:?}"
+                );
+            }
+        }
+        for ack in pending_acks {
+            acks.complete(ack, Ok(true));
+        }
+        hub.drain_teardown_requeues(std::time::Duration::from_secs(2))
+            .await;
+        assert_recovery_confirmation(&mut live, original);
+        assert!(
+            !hub.inner.sessions.lock()[sid]
+                .pending_echoes
+                .contains_key(original)
+        );
+        let retired = hub.prompt_dispatch_record(sid, original).unwrap();
+        assert!(retired.undelivered_retired);
+
+        // Even after the row is consumed and the Controller restarts, the
+        // persisted exact retirement prevents either side from recreating it.
+        let restored = hub_with_session(sid);
+        restored.hydrate_prompt_dispatches(vec![retired]);
+        let mut restored_live = restored.subscribe();
+        client_recovery_add(&restored, sid, original);
+        runtime_recovery_park(&restored, sid, original);
+        assert_recovery_confirmation(&mut restored_live, original);
+        assert!(
+            restored
+                .queue_and_drafts(sid, |_| true)
+                .unwrap()
+                .1
+                .is_empty()
+        );
+    }
+}
+
+#[tokio::test]
+async fn recovery_park_late_client_timeout_or_requeue_cannot_duplicate_queue_rows() {
+    let sid = "parked-return";
+    let hub = hub_with_session(sid);
+    let (tx, mut rx) = mpsc::channel(4);
+    hub.set_dispatch_tx(tx);
+    hub.set_status(sid, Status::Running, None);
+    let caller = crate::prompt_origin::RequestCaller::Person;
+    let original = "c-original";
+    hub.submit(
+        sid,
+        RECOVERY_TEXT.into(),
+        vec![],
+        Some(original.into()),
+        &caller,
+    );
+    let old = rx.try_recv().unwrap();
+    let epoch = old.ownership.epoch();
+    drop(old);
+    hub.submit(
+        sid,
+        RECOVERY_TEXT.into(),
+        vec![],
+        Some("c-distinct".into()),
+        &caller,
+    );
+
+    // A timeout which missed a normal queue receipt must not create a draft
+    // or retire that still-queued (different) operation.
+    client_recovery_add(&hub, sid, "c-distinct");
+    assert!(hub.queue_and_drafts(sid, |_| true).unwrap().1.is_empty());
+    assert!(!hub.is_cmid_parked_or_fenced(sid, "c-distinct"));
+
+    client_recovery_add(&hub, sid, original);
+    hub.requeue_prompt_for_epoch(
+        sid,
+        RECOVERY_TEXT.into(),
+        vec![],
+        Some(original.into()),
+        None,
+        None,
+        Some(epoch),
+    );
+    let next = rx
+        .try_recv()
+        .expect("authoritative return lets the next row drain");
+    assert_eq!(next.cmid.as_deref(), Some("c-distinct"));
+    let (queue, drafts) = hub.queue_and_drafts(sid, |_| true).unwrap();
+    assert!(queue.is_empty());
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].cmid.as_deref(), Some("recovery-c-original"));
+}
+
 // A duplicate sync delivery is confirmed again, so a client that missed the
 // original patch can retire its outbox entry.
 #[test]
@@ -4931,6 +5232,7 @@ fn provider_reload_reconciles_interrupted_reset_without_migrating_native_identit
         provider_generation_digest: "actual-digest".to_owned(),
         provider_account_id: before.provider_account_id.clone(),
         provider_auth_generation: before.provider_auth_generation,
+        provider_credential_auth_generation: None,
         provider_behavior: Some(behavior),
         cwd: before.cwd.clone(),
         agent_session_id: before.agent_session_id.clone(),

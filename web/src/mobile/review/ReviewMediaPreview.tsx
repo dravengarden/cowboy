@@ -61,7 +61,7 @@ export function ReviewMediaPreview({
           objectFit: "contain",
           visibility: loaded ? "visible" : "hidden",
           backgroundImage:
-            "linear-gradient(45deg, rgba(127,127,127,0.12) 25%, transparent 25%), linear-gradient(-45deg, rgba(127,127,127,0.12) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(127,127,127,0.12) 75%), linear-gradient(-45deg, transparent 75%, rgba(127,127,127,0.12) 75%)",
+            "linear-gradient(45deg, color-mix(in oklch, var(--cb-text-muted) 12%, transparent) 25%, transparent 25%), linear-gradient(-45deg, color-mix(in oklch, var(--cb-text-muted) 12%, transparent) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, color-mix(in oklch, var(--cb-text-muted) 12%, transparent) 75%), linear-gradient(-45deg, transparent 75%, color-mix(in oklch, var(--cb-text-muted) 12%, transparent) 75%)",
           backgroundSize: "16px 16px",
           backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0",
           borderRadius: 1,

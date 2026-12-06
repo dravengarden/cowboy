@@ -62,7 +62,7 @@ import { useProjectPlacement } from "../useProjectPlacement";
 import { newUuid } from "../uuid";
 import { WorkspacePicker } from "../WorkspacePicker";
 
-import { postCreateSession, type WorkspaceChoice, type WorkspaceWorkItem } from "./createSessionSubmit";
+import { createSessionFailureMessage, postCreateSession, type WorkspaceChoice, type WorkspaceWorkItem } from "./createSessionSubmit";
 export type { WorkspaceChoice, WorkspaceWorkItem };
 
 export const NO_SESSIONS: readonly SessionMeta[] = [];
@@ -363,18 +363,7 @@ export function CreateDialog({
                 created = true;
                 onClose();
             } catch (error) {
-                // Creating a session is live-only (docs/offline-first-sync.md,
-                // class C): a network failure says so in place instead of
-                // surfacing the browser's "Failed to fetch".
-                const unreachable = error instanceof TypeError ||
-                    globalThis.navigator?.onLine === false;
-                setCreateError(
-                    unreachable
-                        ? "Needs a connection. A new session prepares its workspace on the Machine, so try again when Cowboy is reachable."
-                        : error instanceof Error
-                        ? error.message
-                        : "Session creation failed",
-                );
+                setCreateError(createSessionFailureMessage(error));
             } finally {
                 // A created session keeps the sheet submitted while it closes;
                 // the next open resets it. Releasing here would let a second

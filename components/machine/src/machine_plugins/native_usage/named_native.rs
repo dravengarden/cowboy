@@ -225,7 +225,7 @@ impl MachinePluginStore {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     pub(super) async fn collect_named_native_usage(
         &self,
-        invocation: &Invocation,
+        invocation: &impl DirectUsageAdmission,
         command: &Path,
         args: &[String],
         home: &Path,
@@ -253,7 +253,7 @@ impl MachinePluginStore {
     #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
     async fn run_named_native_usage_command(
         &self,
-        invocation: &Invocation,
+        invocation: &impl DirectUsageAdmission,
         mut cmd: tokio::process::Command,
         mut unit_guard: UsageUnitGuard,
         observation: &tokio::sync::OwnedMutexGuard<()>,
@@ -263,7 +263,7 @@ impl MachinePluginStore {
         mut cancel_rx: tokio::sync::watch::Receiver<u64>,
     ) -> Result<Value> {
         let _cancel_tx = cancel_tx;
-        let account_id = &invocation.profile.account_id;
+        let account_id = invocation.account_id();
         // Reconcile any previously unconfirmed transient usage unit first.
         self.reconcile_direct_usage_unit_locked(account_id, observation)
             .await
@@ -300,6 +300,7 @@ impl MachinePluginStore {
             launcher_containment.as_ref(),
             &cancel_rx,
         )?;
+        invocation.process_started();
         if release_lifecycle_on_spawn {
             drop(lifecycle.take());
         }
@@ -366,6 +367,9 @@ impl MachinePluginStore {
         match interpret_antigravity_usage(status.code(), &output)? {
             DirectUsageOutcome::AuthenticationRequired => {
                 bail!("native_usage_authentication_required");
+            }
+            DirectUsageOutcome::Throttled => {
+                bail!("native_usage_throttled");
             }
             DirectUsageOutcome::LocationUnsupported => {
                 bail!("native_usage_location_unsupported");
@@ -506,10 +510,12 @@ fn direct_named_native_usage_command(
 enum DirectUsageOutcome {
     Available(Value),
     AuthenticationRequired,
+    Throttled,
     LocationUnsupported,
 }
 
 fn interpret_antigravity_usage(exit: Option<i32>, output: &[u8]) -> Result<DirectUsageOutcome> {
+    use crate::machine_protocol::portable_usage::{contains_http_status, provider_throttled};
     let text = String::from_utf8_lossy(output);
     let envelope = text
         .lines()
@@ -518,7 +524,14 @@ fn interpret_antigravity_usage(exit: Option<i32>, output: &[u8]) -> Result<Direc
         .filter(|line| line.starts_with('{'))
         .find_map(|line| serde_json::from_str::<serde_json::Map<String, Value>>(line).ok());
     let Some(envelope) = envelope else {
-        if text.contains("Authentication required") || text.contains("not logged in") {
+        if provider_throttled(&text) {
+            return Ok(DirectUsageOutcome::Throttled);
+        }
+        if text.contains("Authentication required")
+            || text.contains("not logged in")
+            || contains_http_status(&text, 401)
+            || contains_http_status(&text, 403)
+        {
             return Ok(DirectUsageOutcome::AuthenticationRequired);
         }
         bail!("native_usage_collector_failed");
@@ -533,15 +546,20 @@ fn interpret_antigravity_usage(exit: Option<i32>, output: &[u8]) -> Result<Direc
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_ascii_lowercase();
-        if [
-            "log in",
-            "logged in",
-            "authenticat",
-            "sign in",
-            "credential",
-        ]
-        .iter()
-        .any(|needle| error.contains(needle))
+        if provider_throttled(&error) {
+            return Ok(DirectUsageOutcome::Throttled);
+        }
+        if contains_http_status(&error, 401)
+            || contains_http_status(&error, 403)
+            || [
+                "log in",
+                "logged in",
+                "authenticat",
+                "sign in",
+                "credential",
+            ]
+            .iter()
+            .any(|needle| error.contains(needle))
         {
             return Ok(DirectUsageOutcome::AuthenticationRequired);
         }
@@ -825,13 +843,13 @@ impl crate::account_admission::ExitEvidence for MachinePluginStore {
 impl MachinePluginStore {
     fn spawn_named_native_usage(
         &self,
-        invocation: &Invocation,
+        invocation: &impl DirectUsageAdmission,
         cmd: &mut tokio::process::Command,
         unit_guard: &mut UsageUnitGuard,
         launcher_containment: Option<&crate::cgroup::Containment>,
         cancel_rx: &tokio::sync::watch::Receiver<u64>,
     ) -> Result<tokio::process::Child> {
-        let account_id = &invocation.profile.account_id;
+        let account_id = invocation.account_id();
         // Serialize cancel check, fence check, durable usage-unit + launcher
         // recording, and synchronous spawn under `auth_candidates` (R2-H2/M2, R3-H4).
         let unit_binding = unit_guard
@@ -843,8 +861,9 @@ impl MachinePluginStore {
                 !cancel_rx.has_changed().unwrap_or(true),
                 "native_usage_busy"
             );
-            self.ensure_named_account_not_fenced(account_id, &invocation.profile.provider_id)
+            self.ensure_named_account_not_fenced(account_id, invocation.provider_id())
                 .context("native_usage_busy")?;
+            invocation.remaining()?;
             if let Some((unit, cgroup)) = unit_guard.unit_binding() {
                 self.record_direct_usage_unit_locked(
                     account_id,
@@ -1047,6 +1066,18 @@ mod tests {
             interpret_antigravity_usage(Some(1), loc.to_string().as_bytes()).unwrap(),
             DirectUsageOutcome::LocationUnsupported
         );
+        for (error, outcome) in [
+            ("HTTP 401", DirectUsageOutcome::AuthenticationRequired),
+            ("HTTP 403", DirectUsageOutcome::AuthenticationRequired),
+            ("HTTP 429", DirectUsageOutcome::Throttled),
+            ("Rate limited", DirectUsageOutcome::Throttled),
+        ] {
+            let raw = serde_json::json!({"status":"ERROR","error":error}).to_string();
+            assert_eq!(
+                interpret_antigravity_usage(Some(1), raw.as_bytes()).unwrap(),
+                outcome
+            );
+        }
         assert!(interpret_antigravity_usage(Some(0), b"{}").is_err());
     }
 

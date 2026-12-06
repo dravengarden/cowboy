@@ -1,112 +1,42 @@
-import { describe, expect, test } from "bun:test";
-import { appearancePalette, colorContrast } from "../../appearanceThemes";
-import { CURATED_ACCENT_THEMES, DEFAULT_ACCENT_THEME_ID } from "./accentThemes";
-import {
-  resolveCowboyUiTokens,
-  serializeGuestTheme,
-  UI_RADIUS,
-  UI_TOUCH_TARGET,
-} from "./designTokens";
+import { test, expect } from "bun:test";
+import { resolvedTheme, themeForAppearance } from "../themes/registry";
+import { UI_RADIUS, UI_TOUCH_TARGET, serializeGuestTheme, uiTokenReferences } from "./designTokens";
 
-describe("web/src/ui/tokens/designTokens", () => {
-  test("derives distinct tonal surface steps in both dark and light modes", () => {
-    for (const dark of [true, false]) {
-      const palette = appearancePalette("curlseal-026", dark);
-      const tokens = resolveCowboyUiTokens({
-        mode: palette.mode,
-        canvas: palette.background.default,
-        paper: palette.background.paper,
-        primary: palette.primary.main,
-        secondary: palette.secondary.main,
-        primaryContrastText: palette.primary.contrastText,
-        textPrimary: palette.text.primary,
-        textSecondary: palette.text.secondary,
-      });
+test("legacy aliases and new semantic groups refer to the same CSS variables", () => {
+  const tokens = uiTokenReferences("dark");
+  expect(uiTokenReferences("dark")).toBe(tokens);
+  expect(tokens.surface.canvas).toBe("var(--cb-surface-canvas)");
+  expect(tokens.surface.hover).toBe(tokens.element.hover);
+  expect(tokens.accent.main).toBe(tokens.accent.solid);
+  expect(tokens.tones.error.fg).toBe(tokens.status.error.fg);
+  expect(tokens.syntax.keyword).toBe("var(--cb-syntax-keyword)");
+  expect(tokens.diff.added.gutter).toBe("var(--cb-diff-added-gutter)");
+  expect(tokens.terminal.ansi.brightBlue).toBe("var(--cb-terminal-ansi-brightBlue)");
+  expect(uiTokenReferences("light").surface).toEqual(tokens.surface);
+});
 
-      expect(tokens.surface.canvas).not.toBe(tokens.surface.subtle);
-      expect(tokens.surface.subtle).not.toBe(tokens.surface.elevated);
-      expect(tokens.border.focus).toContain("color-mix");
-      expect(tokens.tones.error.solid).not.toBe(tokens.tones.success.solid);
-    }
-  });
-
-  test("accent-only Curlseal switching keeps semantic status tones invariant", () => {
-    const lilac = appearancePalette("curlseal-026", true);
-    const ember = appearancePalette("curlseal-042", true);
-    const tA = resolveCowboyUiTokens({
-      mode: "dark",
-      canvas: lilac.background.default,
-      paper: lilac.background.paper,
-      primary: lilac.primary.main,
-      secondary: lilac.secondary.main,
-      primaryContrastText: lilac.primary.contrastText,
-      textPrimary: lilac.text.primary,
-      textSecondary: lilac.text.secondary,
-    });
-    const tB = resolveCowboyUiTokens({
-      mode: "dark",
-      canvas: ember.background.default,
-      paper: ember.background.paper,
-      primary: ember.primary.main,
-      secondary: ember.secondary.main,
-      primaryContrastText: ember.primary.contrastText,
-      textPrimary: ember.text.primary,
-      textSecondary: ember.text.secondary,
-    });
-
-    expect(tA.accent.main).not.toBe(tB.accent.main);
-    expect(tA.tones.error).toEqual(tB.tones.error);
-    expect(tA.tones.warning).toEqual(tB.tones.warning);
-    expect(tA.tones.success).toEqual(tB.tones.success);
-    expect(tA.tones.info).toEqual(tB.tones.info);
-  });
-
-  test("serializes a minimal plain-JSON guest theme and preserves ergonomic floors", () => {
-    const palette = appearancePalette("curlseal-026", true);
-    const tokens = resolveCowboyUiTokens({
-      mode: "dark",
-      canvas: palette.background.default,
-      paper: palette.background.paper,
-      primary: palette.primary.main,
-      secondary: palette.secondary.main,
-      primaryContrastText: palette.primary.contrastText,
-      textPrimary: palette.text.primary,
-      textSecondary: palette.text.secondary,
-    });
-    const guest = serializeGuestTheme(tokens);
-    expect(Object.keys(guest).sort()).toEqual([
-      "accent",
-      "border",
-      "canvas",
-      "error",
-      "info",
-      "mode",
-      "panel",
-      "success",
-      "text",
-      "textMuted",
-      "warning",
-    ]);
-    expect(UI_TOUCH_TARGET.frequent).toBeGreaterThanOrEqual(44);
-    expect(UI_TOUCH_TARGET.primary).toBeGreaterThanOrEqual(48);
-    expect(UI_RADIUS.inset).toBe(4);
-    expect(UI_RADIUS.control).toBe(6);
-    expect(UI_RADIUS.panel).toBe(8);
-    expect(UI_RADIUS.sheet).toBe(12);
-  });
-
-  test("curated community accent themes default to Lilac Flow and keep readable contrast", () => {
-    expect(CURATED_ACCENT_THEMES.length).toBe(12);
-    expect(CURATED_ACCENT_THEMES[0]?.id).toBe(DEFAULT_ACCENT_THEME_ID);
-    expect(CURATED_ACCENT_THEMES[0]?.isDefault).toBe(true);
-    const seenDark = new Set<string>();
-    for (const preset of CURATED_ACCENT_THEMES) {
-      for (const dark of [true, false]) {
-        const pal = appearancePalette(preset.id, dark);
-        expect(colorContrast(pal.primary.main, pal.background.paper)).toBeGreaterThanOrEqual(4.5);
-        if (dark) seenDark.add(pal.primary.main);
-      }
-    }
-    expect(seenDark.size).toBe(CURATED_ACCENT_THEMES.length);
-  });
+test("guest theme receives concrete colours and geometry keeps ergonomic floors", () => {
+  const theme = resolvedTheme(themeForAppearance("dark"));
+  const guest = serializeGuestTheme(theme);
+  expect(Object.keys(guest).sort()).toEqual([
+    "accent",
+    "border",
+    "canvas",
+    "error",
+    "info",
+    "mode",
+    "panel",
+    "success",
+    "text",
+    "textMuted",
+    "warning",
+  ]);
+  expect(guest.canvas).toBe(theme.nested.surface.canvas);
+  expect(Object.values(guest).some((value) => value.startsWith("var("))).toBe(false);
+  expect(UI_TOUCH_TARGET.frequent).toBeGreaterThanOrEqual(44);
+  expect(UI_TOUCH_TARGET.primary).toBeGreaterThanOrEqual(48);
+  expect(UI_RADIUS.inset).toBe(4);
+  expect(UI_RADIUS.control).toBe(6);
+  expect(UI_RADIUS.panel).toBe(8);
+  expect(UI_RADIUS.sheet).toBe(12);
 });

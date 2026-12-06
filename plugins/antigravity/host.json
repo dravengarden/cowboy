@@ -1,6 +1,10 @@
 {
   "schema_version": 1,
   "adapter_slot": "antigravity",
+  "cli_auth": "exit",
+  "cli_auth_argv": [
+    "--cowboy-auth-probe"
+  ],
   "visual": {
     "light": {
       "primary": "#1A73E8",

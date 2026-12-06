@@ -1,8 +1,9 @@
 // Non-modal Desktop Work Pane tab (`Conversation ␣C | Review ␣V | Tasks ␣G`).
 
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { alpha, Box, ButtonBase, Chip, Stack, Typography } from "@mui/material";
+import { Box, ButtonBase, Chip, Stack, Typography } from "@mui/material";
 import { FormatListBulleted } from "@mui/icons-material";
 import type { TaskSummary } from "../backgroundTasks";
 import { closeBackgroundTasks, inspectorState } from "../backgroundTaskInspectorState";
@@ -76,7 +77,7 @@ function DesktopTasksCompactStrip({
         const isSelected = !showRoster && selectedKey === task.key;
         const tone = taskTone(task.group);
         return (
-          <ButtonBase key={task.key} data-desktop-task-pill={task.key} aria-pressed={isSelected} title={`${task.title} · ${task.chip}`} onClick={(): void => onSelect(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 168, height: 24, px: 1, gap: 0.6, borderRadius: task.watch ? theme.shape.borderRadius : 999, fontSize: "0.75rem", fontWeight: isSelected ? 700 : 550, border: 1, borderColor: isSelected ? "primary.main" : "divider", bgcolor: isSelected ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.2 : 0.12) : "transparent", color: isSelected ? "text.primary" : "text.secondary", "&:hover": { bgcolor: "action.hover", color: "text.primary" } })}>
+          <ButtonBase key={task.key} data-desktop-task-pill={task.key} aria-pressed={isSelected} title={`${task.title} · ${task.chip}`} onClick={(): void => onSelect(task.key)} sx={(theme) => ({ flexShrink: 0, maxWidth: 168, height: 24, px: 1, gap: 0.6, borderRadius: task.watch ? theme.shape.borderRadius : 999, fontSize: "0.75rem", fontWeight: isSelected ? 700 : 550, border: 1, borderColor: isSelected ? "primary.main" : "divider", bgcolor: isSelected ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.2 : 0.12) : "transparent", color: isSelected ? "text.primary" : "text.secondary", "&:hover": { bgcolor: "action.hover", color: "text.primary" } })}>
             {task.watch && task.group === "active"
               ? <TaskStatusSlot task={task} desktop />
               : <Box component="span" sx={(theme) => ({ width: 6, height: 6, borderRadius: "50%", flexShrink: 0, bgcolor: taskToneColor(tone, theme) })} />}

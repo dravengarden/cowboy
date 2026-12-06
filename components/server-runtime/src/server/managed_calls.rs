@@ -22,6 +22,7 @@ pub use notice_delivery::{
     prepare_windowed_result, prune_settled_restored_notices, read_windowed_result,
     spawn_commit_windowed_result, wake_notices_for_machine,
 };
+pub(crate) use runner::outcome::provider_refusal;
 
 use super::{AppState, AuthenticatedProductRequest, session_is_visible};
 use axum::{

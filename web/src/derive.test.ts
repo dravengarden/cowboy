@@ -1084,3 +1084,57 @@ test("an Antigravity command shows its streamed output, then the result the prox
   if (done?.kind !== "tool") throw new Error("expected tool row");
   assertEquals([done.status, done.title, done.content], ["failed", "make", text("Exit code: 2\nbuilding\nerror")]);
 });
+
+test("terminal rows collapse into real tools in either order, retaining standalone terminals", () => {
+  const terminal = {
+    sessionUpdate: "tool_call",
+    toolCallId: "acp-terminal:call",
+    title: "Agent terminal",
+  };
+  const real = { sessionUpdate: "tool_call", toolCallId: "call", title: "printf hi" };
+  const standalone = {
+    sessionUpdate: "tool_call",
+    toolCallId: "acp-terminal:other",
+    title: "Agent terminal",
+  };
+  for (const updates of [
+    [terminal, real, standalone],
+    [real, terminal, standalone],
+  ]) {
+    const timeline: Envelope[] = updates.map((update, index) => ({
+      kind: "update",
+      session_id: "s",
+      seq: index + 1,
+      update,
+    }));
+    assertEquals(
+      derive(timeline).map((row) => (row.kind === "tool" ? row.id : row.kind)),
+      ["call", "acp-terminal:other"],
+    );
+  }
+});
+
+test("explicit terminal references collapse early rows without replacing the tool result", () => {
+  const timeline: Envelope[] = [
+    {
+      kind: "update", session_id: "s", seq: 1,
+      update: { sessionUpdate: "tool_call", toolCallId: "acp-terminal:terminal", title: "Agent terminal", status: "completed" },
+    },
+    {
+      kind: "update", session_id: "s", seq: 2,
+      update: { sessionUpdate: "tool_call", toolCallId: "call", title: "printf hi", status: "in_progress",
+        content: [{ type: "terminal", terminalId: "terminal" }] },
+    },
+    {
+      kind: "update", session_id: "s", seq: 3,
+      update: { sessionUpdate: "tool_call_update", toolCallId: "call", content: [{ type: "content", content: { type: "text", text: "hi" } }] },
+    },
+  ];
+  const rows = derive(timeline);
+  assertEquals(rows.length, 1);
+  const row = rows[0];
+  if (row?.kind !== "tool") throw new Error("expected tool");
+  assertEquals(row.id, "call");
+  assertEquals(row.status, "in_progress");
+  assertEquals(row.content, [{ type: "content", content: { type: "text", text: "hi" } }]);
+});

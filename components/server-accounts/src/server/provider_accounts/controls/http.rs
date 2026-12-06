@@ -117,6 +117,9 @@ pub async fn apply(
             if !requires_admission {
                 return Err("action_unsupported");
             }
+            if super::super::portable::scope(state, &id, &card.provider_id).is_some() {
+                return Err("portable_history_preserving_logout_unsupported");
+            }
             controls
                 .request_logout(&control, user, request.confirm)
                 .await?;

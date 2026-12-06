@@ -246,6 +246,7 @@ fn fallback_denied_session(
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: String::new(),
                 agent_session_id: None,

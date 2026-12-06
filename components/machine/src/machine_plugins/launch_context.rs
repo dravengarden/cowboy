@@ -29,11 +29,26 @@ pub struct ProviderLaunchContext {
     /// Exact portable Service-vault replica evidence that supplied the
     /// credentials projected into this launch's environment/home.
     pub portable_auth_evidence: Option<super::account_stop::PortableReplicaCarryEvidence>,
+    /// Exact native credential donor evidence when an older session home binds
+    /// a Controller-admitted newer same-account native login generation.
+    pub native_donor_auth_evidence: Option<super::NativeDonorCarryEvidence>,
+}
+
+/// Explicit credential-home selection policy for launch preparation. Host
+/// collectors (native usage/reset) always pass `ExactGenerationHost` and never
+/// resolve a donor; worker launches pass either `ExactGenerationWorker` or
+/// `AdmittedNativeDonor(donor)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum CredentialHomePolicy {
+    ExactGenerationHost,
+    ExactGenerationWorker,
+    AdmittedNativeDonor(u64),
 }
 
 pub(super) type LaunchAccountEnv = (
     Option<PathBuf>,
     Option<super::account_stop::PortableReplicaCarryEvidence>,
+    Option<super::NativeDonorCarryEvidence>,
     BTreeMap<String, String>,
 );
 
@@ -64,10 +79,12 @@ impl MachinePluginStore {
         auth_generation: Option<u64>,
         generation_digest: &str,
         admission: Option<&super::native_usage::HostAdmission>,
+        policy: CredentialHomePolicy,
     ) -> Result<LaunchAccountEnv> {
-        // Serialize portable replica reads + environment.json projection against
-        // concurrent `apply_scoped_auth_blocking` so the captured evidence
-        // matches the exact credentials read into the launch environment.
+        // Serialize portable replica reads, native donor validation,
+        // credential-directory binding, and environment.json projection under
+        // one `auth_candidates` lock so the captured evidence matches the exact
+        // credentials projected into the launch environment.
         let _auth_guard = self.auth_candidates.lock();
         let (home, portable_evidence) =
             self.launch_account(package, auth_generation, generation_digest, admission)?;
@@ -80,7 +97,15 @@ impl MachinePluginStore {
                 environment.extend(projected);
             }
         }
-        Ok((home, portable_evidence, environment))
+        let native_donor_evidence = self.apply_credential_directory_environment_locked(
+            package,
+            auth_generation,
+            home.as_deref(),
+            admission,
+            policy,
+            &mut environment,
+        )?;
+        Ok((home, portable_evidence, native_donor_evidence, environment))
     }
 
     pub(super) fn launch_account(
@@ -111,21 +136,64 @@ impl MachinePluginStore {
         Ok((Some(home), portable_evidence))
     }
 
-    pub(super) fn apply_credential_directory_environment(
+    fn apply_credential_directory_environment_locked(
         &self,
         package: &ProviderPackage,
         auth_generation: Option<u64>,
         home: Option<&Path>,
         admission: Option<&super::native_usage::HostAdmission>,
+        policy: CredentialHomePolicy,
         environment: &mut BTreeMap<String, String>,
-    ) -> Result<()> {
+    ) -> Result<Option<super::NativeDonorCarryEvidence>> {
         // One credential source is shared by every auth-generation runtime
         // home. Bind its directory so a Provider CLI locks and re-reads
         // rotations there instead of inside its private generation home.
         let native =
             auth_generation.is_some_and(|generation| self.native_session(package, generation));
-        let credential_directories =
-            self.credential_directories(package, native.then_some(home).flatten(), admission)?;
+        let (credential_directories, native_donor_evidence) = match policy {
+            CredentialHomePolicy::AdmittedNativeDonor(donor_generation) => {
+                anyhow::ensure!(
+                    native,
+                    "native credential donor requires a named native session"
+                );
+                let session_generation =
+                    auth_generation.context("session has no Provider auth generation")?;
+                let (directories, evidence) = self.resolve_native_donor_credentials_locked(
+                    package,
+                    session_generation,
+                    donor_generation,
+                )?;
+                (directories, Some(evidence))
+            }
+            CredentialHomePolicy::ExactGenerationWorker => {
+                if native
+                    && super::native_profile::package_supports_native_donor(package)
+                    && let Some(generation) = auth_generation
+                {
+                    anyhow::ensure!(
+                        !self.has_newer_active_native_generation_locked(
+                            &package.manifest.id,
+                            generation,
+                        )?,
+                        "a newer native sign-in supersedes this session auth generation"
+                    );
+                }
+                let directories = self.credential_directories(
+                    package,
+                    native.then_some(home).flatten(),
+                    admission,
+                )?;
+                (directories, None)
+            }
+            CredentialHomePolicy::ExactGenerationHost => {
+                let directories = self.credential_directories(
+                    package,
+                    native.then_some(home).flatten(),
+                    admission,
+                )?;
+                (directories, None)
+            }
+        };
         if !credential_directories.is_empty() {
             environment.insert(
                 crate::provider_behavior::CREDENTIAL_DIRECTORIES_ENV.to_owned(),
@@ -151,7 +219,7 @@ impl MachinePluginStore {
                 environment.insert(name.clone(), format!("{prefix}{directory}{suffix}"));
             }
         }
-        Ok(())
+        Ok(native_donor_evidence)
     }
 
     /// Directory of each projected credential file in the one runtime

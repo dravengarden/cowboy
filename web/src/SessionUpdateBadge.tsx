@@ -1,7 +1,8 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import Chip from "@mui/material/Chip";
 import Schedule from "@mui/icons-material/Schedule";
 import Upgrade from "@mui/icons-material/Upgrade";
-import { alpha } from "@mui/material/styles";
+
 import type { SessionMeta } from "./protocol";
 import { sessionProviderUpdate } from "./providerUpdateOffer";
 import { HintTooltip } from "./HintTooltip";
@@ -34,7 +35,7 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
           fontVariantNumeric: "tabular-nums",
           border: "1px solid transparent",
           color: "info.main",
-          bgcolor: (theme) => alpha(theme.palette.info.main, theme.palette.mode === "dark" ? 0.22 : 0.14),
+          bgcolor: (theme) => cssTint(tokenVar("status.info.solid"), theme.palette.mode === "dark" ? 0.22 : 0.14),
           "& .MuiChip-icon": { fontSize: "0.8125rem", ml: "0.3rem", mr: "-0.2rem", color: "inherit" },
           // A version is short and meaningless when cut; never ellipsize it.
           maxWidth: "none",

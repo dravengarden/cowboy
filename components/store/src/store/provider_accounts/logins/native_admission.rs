@@ -14,6 +14,13 @@ enum BindingUse<'a> {
     /// Session id and the exact release persisted on its row. A compatible
     /// later release may differ from the login's own (see `native_generation`).
     Existing(&'a str, &'a str, &'a str),
+    /// Existing session snapshot/event carrying a Controller-admitted native
+    /// credential donor generation.
+    ExistingWithDonor(&'a str, &'a str, &'a str, u64),
+    /// Existing session worker launch or turn-boundary prompt admission:
+    /// atomically resolves whether the session uses its exact login generation
+    /// (`None`) or a strictly newer compatible admitted donor (`Some(effective)`).
+    ExistingLaunch(&'a str, &'a str, &'a str),
     TransitionFinish(&'a str, &'a str),
     Transition(&'a str, &'a super::super::transitions::Intent),
     TransitionDispatch(&'a str, &'a super::super::transitions::Intent),
@@ -31,7 +38,161 @@ enum BindingUse<'a> {
 
 type BoxedUnitFuture<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>>;
-type BoxedAsyncAction<'a> = Box<dyn FnOnce() -> BoxedUnitFuture<'a> + Send + 'a>;
+type BoxedAsyncAction<'a> = Box<dyn FnOnce(Option<u64>) -> BoxedUnitFuture<'a> + Send + 'a>;
+
+fn existing_binding_target<'a>(
+    usage: &'a BindingUse<'a>,
+    profile: &'a crate::provider_account::NativeProfileReceipt,
+) -> Option<(&'a str, &'a str, &'a str)> {
+    match *usage {
+        BindingUse::Existing(id, version, digest)
+        | BindingUse::ExistingWithDonor(id, version, digest, _)
+        | BindingUse::ExistingLaunch(id, version, digest) => Some((id, version, digest)),
+        BindingUse::TransitionFinish(_, id) => Some((
+            id,
+            profile.provider_version.as_str(),
+            profile.generation_digest.as_str(),
+        )),
+        _ => None,
+    }
+}
+
+fn latest_committed_or_completed_generation(
+    receipts: &[Receipt],
+    account: &crate::provider_account::ProviderAccountId,
+    machine: &str,
+    session_generation: u64,
+    latest: u64,
+) -> u64 {
+    let mut best = session_generation;
+    for candidate in receipts {
+        if candidate.input.account_id != *account || candidate.input.machine_id != machine {
+            continue;
+        }
+        let Some(generation) = candidate.native_generation else {
+            continue;
+        };
+        if generation <= best || generation > latest {
+            continue;
+        }
+        if candidate.native_completion.is_some() || candidate.native_logout.is_some() {
+            best = generation;
+        }
+    }
+    best
+}
+
+fn resolve_donor_for_usage(
+    usage: &BindingUse<'_>,
+    receipts: &[Receipt],
+    registry: &Registry,
+    receipt: &Receipt,
+    completion: &NativeCompletion,
+    latest: u64,
+    _effective: u64,
+) -> Result<Option<u64>> {
+    let profile = &completion.profile;
+    match *usage {
+        BindingUse::ExistingWithDonor(_, _, _, donor) => {
+            anyhow::ensure!(donor <= latest, "native_donor_incompatible");
+            verify_compatible_native_donor(receipts, registry, receipt, completion, donor, false)?;
+            Ok(Some(donor))
+        }
+        BindingUse::ExistingLaunch(_, _, _) => {
+            if !crate::provider_account::native_only(&profile.provider_id)
+                || crate::account_controls::keeps_conversation_across_sign_ins(&profile.provider_id)
+            {
+                return Ok(None);
+            }
+            let target = latest_committed_or_completed_generation(
+                receipts,
+                &profile.account_id,
+                &completion.machine_id,
+                profile.generation,
+                latest,
+            );
+            if target == profile.generation {
+                Ok(None)
+            } else {
+                verify_compatible_native_donor(
+                    receipts, registry, receipt, completion, target, true,
+                )?;
+                Ok(Some(target))
+            }
+        }
+        _ => Ok(None),
+    }
+}
+
+fn verify_compatible_native_donor(
+    receipts: &[Receipt],
+    registry: &Registry,
+    session_receipt: &Receipt,
+    session_completion: &NativeCompletion,
+    donor_generation: u64,
+    allow_pending_code: bool,
+) -> Result<()> {
+    let profile = &session_completion.profile;
+    anyhow::ensure!(
+        donor_generation > profile.generation,
+        "native_donor_incompatible"
+    );
+    let mut matching = receipts.iter().filter(|candidate| {
+        candidate.input.account_id == profile.account_id
+            && candidate.input.machine_id == session_completion.machine_id
+            && candidate.native_generation == Some(donor_generation)
+            && !super::native_selection::abandoned(candidate)
+    });
+    let Some(donor_receipt) = matching.next() else {
+        anyhow::bail!(if allow_pending_code {
+            "native_login_pending"
+        } else {
+            "native_donor_incompatible"
+        });
+    };
+    anyhow::ensure!(matching.next().is_none(), "native_generation_ambiguous");
+    if donor_receipt.native_logout.is_some()
+        || donor_receipt.cancel_requested
+        || donor_receipt.dispatch_rejection.is_some()
+    {
+        anyhow::bail!("native_donor_incompatible");
+    }
+    let (Some(donor_rev), Some(donor_completion)) = (
+        donor_receipt.native_binding_revision,
+        donor_receipt.native_completion.as_ref(),
+    ) else {
+        anyhow::bail!(if allow_pending_code {
+            "native_login_pending"
+        } else {
+            "native_donor_incompatible"
+        });
+    };
+    let donor_profile = &donor_completion.profile;
+    let fingerprint = donor_profile
+        .identity
+        .fingerprint(&donor_profile.provider_id)
+        .map_err(anyhow::Error::msg)?;
+    let donor_admitted = registry.accounts.iter().any(|account| {
+        account.admits_binding(donor_rev, registry.revision)
+            && account.id == profile.account_id
+            && account.provider_id == profile.provider_id
+            && account.available()
+            && account.identity_fingerprint.as_ref() == Some(&fingerprint)
+    });
+    anyhow::ensure!(
+        donor_admitted
+            && donor_completion.machine_id == session_completion.machine_id
+            && donor_completion.recipient_fingerprint == session_completion.recipient_fingerprint
+            && donor_profile.account_id == profile.account_id
+            && donor_profile.provider_id == profile.provider_id
+            && donor_profile.generation == donor_generation
+            && donor_profile.identity == profile.identity
+            && donor_profile.auth_contract_fingerprint == profile.auth_contract_fingerprint
+            && donor_receipt.input.method == session_receipt.input.method,
+        "native_donor_incompatible"
+    );
+    Ok(())
+}
 
 // Postgres and SQLite insert the same record and enroll it under the caller's
 // existing native-binding transaction.
@@ -352,6 +513,67 @@ impl Store {
         .await
     }
 
+    /// Admit a worker snapshot or event for an existing native session,
+    /// verifying any reported `credential_auth_generation` donor inside the
+    /// same transaction against the committed login registry.
+    pub async fn with_native_session_snapshot_binding<
+        T: Send,
+        F: std::future::Future<Output = Result<T>> + Send,
+    >(
+        &self,
+        owner: &str,
+        operation: &str,
+        completion: &NativeCompletion,
+        session: &crate::model::SessionMeta,
+        credential_auth_generation: Option<u64>,
+        action: impl FnOnce() -> F + Send,
+    ) -> Result<T> {
+        let usage = match credential_auth_generation {
+            Some(donor) => BindingUse::ExistingWithDonor(
+                &session.id,
+                &session.provider_version,
+                &session.provider_generation_digest,
+                donor,
+            ),
+            None => BindingUse::Existing(
+                &session.id,
+                &session.provider_version,
+                &session.provider_generation_digest,
+            ),
+        };
+        self.native_binding_action(owner, operation, completion, usage, action)
+            .await
+    }
+
+    /// Admit a native worker launch or turn-boundary prompt, atomically
+    /// resolving inside the DB transaction whether the session uses its exact
+    /// login generation (`None`) or a compatible strictly newer admitted donor
+    /// (`Some(effective)`).
+    pub async fn with_native_session_launch_binding<
+        T: Send,
+        F: std::future::Future<Output = Result<T>> + Send,
+    >(
+        &self,
+        owner: &str,
+        operation: &str,
+        completion: &NativeCompletion,
+        session: &crate::model::SessionMeta,
+        action: impl FnOnce(Option<u64>) -> F + Send,
+    ) -> Result<T> {
+        self.native_binding_action_with_donor(
+            owner,
+            operation,
+            completion,
+            BindingUse::ExistingLaunch(
+                &session.id,
+                &session.provider_version,
+                &session.provider_generation_digest,
+            ),
+            action,
+        )
+        .await
+    }
+
     /// Persist before projecting into Hub or starting a worker. Revocation
     /// captures the row under the same owner lock, including after a crash.
     #[allow(dead_code, reason = "named session admission remains rollout gated")]
@@ -410,6 +632,21 @@ impl Store {
         usage: BindingUse<'_>,
         action: impl FnOnce() -> F + Send,
     ) -> Result<T> {
+        self.native_binding_action_with_donor(owner, operation, completion, usage, |_| action())
+            .await
+    }
+
+    async fn native_binding_action_with_donor<
+        T: Send,
+        F: std::future::Future<Output = Result<T>> + Send,
+    >(
+        &self,
+        owner: &str,
+        operation: &str,
+        completion: &NativeCompletion,
+        usage: BindingUse<'_>,
+        action: impl FnOnce(Option<u64>) -> F + Send,
+    ) -> Result<T> {
         let mut out: Option<T> = None;
         let slot = &mut out;
         self.native_binding_action_inner(
@@ -417,8 +654,8 @@ impl Store {
             operation,
             completion,
             usage,
-            Box::new(move || {
-                let fut = action();
+            Box::new(move |donor| {
+                let fut = action(donor);
                 Box::pin(async move {
                     *slot = Some(fut.await?);
                     Ok(())
@@ -454,7 +691,7 @@ impl Store {
                     .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
                 if let Some(old) = old {
                     anyhow::ensure!(serde_json::from_str::<super::super::transitions::BindingCommit>(&old)? == *commit, "transition_commit_conflict");
-                    let result = action().await?;
+                    let result = action(None).await?;
                     tx.commit().await?;
                     return Ok(result);
                 }
@@ -464,7 +701,7 @@ impl Store {
                     .bind(owner).bind(operation).fetch_optional(&mut *tx).await?;
                 if let Some(old) = old {
                     anyhow::ensure!(serde_json::from_str::<super::super::transitions::Intent>(&old)? == *intent, "operation_reused");
-                    let result = action().await?;
+                    let result = action(None).await?;
                     tx.commit().await?;
                     return Ok(result);
                 }
@@ -486,7 +723,7 @@ impl Store {
                 .bind(owner).fetch_all(&mut *tx).await?;
             let receipts: Vec<Receipt> = values.iter().filter_map(|value| serde_json::from_str(value).ok()).collect();
             let effective = super::native_selection::effective_generation(&receipts, &profile.account_id, &completion.machine_id, latest);
-            anyhow::ensure!(profile.generation > 0 && if matches!(usage, BindingUse::Existing(..) | BindingUse::TransitionFinish(..)) {
+            anyhow::ensure!(profile.generation > 0 && if matches!(usage, BindingUse::Existing(..) | BindingUse::ExistingWithDonor(..) | BindingUse::ExistingLaunch(..) | BindingUse::TransitionFinish(..)) {
                 profile.generation <= latest
             } else { profile.generation == effective }, "native_generation_superseded");
             let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
@@ -502,12 +739,10 @@ impl Store {
                 account.admits_binding(revision, registry.revision) &&
                 account.id == profile.account_id && account.provider_id == profile.provider_id && account.available()
                 && account.identity_fingerprint.as_ref() == Some(&fingerprint)), "native_binding_changed");
-            let existing = match usage {
-                BindingUse::Existing(id, version, digest) => Some((id, version, digest)),
-                BindingUse::TransitionFinish(_, id) => Some((id, profile.provider_version.as_str(), profile.generation_digest.as_str())),
-                _ => None,
-            };
-            if let Some((id, version, digest)) = existing {
+            let resolved_donor = resolve_donor_for_usage(
+                &usage, &receipts, &registry, &receipt, completion, latest, effective,
+            )?;
+            if let Some((id, version, digest)) = existing_binding_target(&usage, profile) {
                 // Lock the exact persisted binding, including against concurrent
                 // deletion or edits. A Hub snapshot alone cannot authorize reuse.
                 let row = sqlx::query("UPDATE sessions SET id=id WHERE id=$1 AND owner_user_id=$2 AND provider_account_id=$3 AND machine_id=$4 AND provider=$5 AND provider_version=$6 AND provider_generation_digest=$7 AND provider_auth_generation=$8")
@@ -559,7 +794,7 @@ impl Store {
                 }
             }
             insert_enrolled_native_session!(usage, profile, tx, $enroll_fn);
-            let result = action().await?;
+            let result = action(resolved_donor).await?;
             tx.commit().await?;
             result
         }}; }

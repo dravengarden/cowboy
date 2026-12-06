@@ -254,4 +254,57 @@ mod tests {
             "the vault stays owned by one instance"
         );
     }
+
+    #[test]
+    fn antigravity_portable_auth_is_named_and_refreshes_one_shared_generation() {
+        let root = tempfile::tempdir().unwrap();
+        let service = ProviderAuthService::open(root.path()).unwrap();
+        let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+            include_str!("../../../../plugins/antigravity/provider.json"),
+        )
+        .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let packages = std::slice::from_ref(&package);
+        let id: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let account = service.account(&id).unwrap();
+        let bundle = |value: &str| PortableCredentialBundle {
+            portable_schema: "antigravity-auth-v1".into(),
+            method_id: "google-account".into(),
+            values: BTreeMap::from([(
+                "oauth_token".into(),
+                base64::engine::general_purpose::STANDARD.encode(value),
+            )]),
+        };
+        let first = account
+            .commit_account(packages, &bundle("synthetic-first"), "antigravity", 12)
+            .unwrap();
+        assert_eq!(first[0].auth_generation, 13);
+        assert!(service.status("antigravity").is_none());
+        let winner = account
+            .compare_and_swap_refresh(packages, &bundle("synthetic-renewed"), "antigravity", 13)
+            .unwrap();
+        assert!(
+            matches!(winner, ProviderAuthRefreshResult::Updated(ref statuses) if statuses[0].auth_generation == 14)
+        );
+        assert_eq!(
+            account
+                .compare_and_swap_refresh(packages, &bundle("synthetic-stale"), "antigravity", 13)
+                .unwrap(),
+            ProviderAuthRefreshResult::Stale {
+                current_generation: 14
+            },
+        );
+        for seed in [3_u8, 4] {
+            let machine = PublicKey::from(&StaticSecret::from([seed; 32]));
+            let key = base64::engine::general_purpose::STANDARD.encode(machine.as_bytes());
+            let envelope = account.seal_for_machine("antigravity", &key).unwrap();
+            assert_eq!(envelope.account_id, id);
+            assert_eq!(envelope.auth_generation, 14);
+        }
+        assert!(
+            service
+                .commit_shared(packages, &bundle("synthetic"), None, "antigravity", None)
+                .is_err()
+        );
+    }
 }

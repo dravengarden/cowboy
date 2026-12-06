@@ -1,6 +1,9 @@
 //! A subscription sign-in binds the account identity under the owner lock.
 use super::*;
-use crate::store::provider_accounts::{Change, Mutation, MutationResult};
+use crate::store::provider_accounts::{
+    Change, Mutation, MutationResult, logins::DispatchRejection,
+};
+use crate::{account_controls::AccountState, store::account_controls::StateChange};
 
 const OWNER: &str = "0123456789abcdef0123456789abcdef";
 
@@ -356,4 +359,347 @@ async fn a_sign_in_binds_and_commits_only_for_its_admitted_live_request() {
     let registry = store.provider_accounts(OWNER).await.unwrap();
     let fox = registry.accounts.iter().find(|a| a.id == fenced).unwrap();
     assert!(fox.identity_fingerprint.is_none());
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)] // One durable native-to-vault lifecycle fixture.
+async fn antigravity_native_promotion_keeps_source_and_commits_once_above_all_native_generations() {
+    use crate::store::provider_accounts::logins::{DispatchScope, NativeCompletion, Request};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = store(root.path()).await;
+    let MutationResult::Applied(created) = store
+        .mutate_provider_accounts(
+            OWNER,
+            "create-agy",
+            &Mutation {
+                expected_revision: 0,
+                change: Change::Create {
+                    provider_id: "antigravity".into(),
+                    label: "Fixture".into(),
+                },
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("create")
+    };
+    let account = created.account_id;
+    let input = |machine: &str, method: &str| Request {
+        account_id: account.clone(),
+        machine_id: machine.into(),
+        provider_version: "1".into(),
+        generation_digest: "digest".into(),
+        method: method.into(),
+    };
+    let native = store
+        .claim_native_provider_login(OWNER, "native-ovh", &input("ovh", "google-subscription"))
+        .await
+        .unwrap();
+    for index in 0..3 {
+        store
+            .claim_native_provider_login(
+                OWNER,
+                &format!("native-other-{index}"),
+                &input("other", "google-subscription"),
+            )
+            .await
+            .unwrap();
+    }
+    let public = store
+        .machine_encryption_public_key("ovh")
+        .await
+        .unwrap()
+        .unwrap();
+    let recipient_fingerprint = crate::digest::hex_sha256(public.as_bytes());
+    let scope = DispatchScope {
+        registry_revision: created.registry.revision,
+        recipient_fingerprint: recipient_fingerprint.clone(),
+    };
+    store
+        .with_provider_login_dispatch(OWNER, "native-ovh", &native, &scope, || Ok(()))
+        .await
+        .unwrap();
+    let source = NativeCompletion {
+        machine_id: "ovh".into(),
+        recipient_fingerprint,
+        profile: crate::provider_account::NativeProfileReceipt {
+            account_id: account.clone(),
+            provider_id: "antigravity".into(),
+            request_id: native.receipt.request_id,
+            generation: 1,
+            provider_version: "1".into(),
+            generation_digest: "digest".into(),
+            method: "google-subscription".into(),
+            auth_contract_fingerprint: "contract".into(),
+            identity: crate::provider_account::NativeIdentity {
+                authority: "google".into(),
+                subject: account.as_str().to_owned(),
+                tenant: None,
+            },
+        },
+    };
+    store
+        .record_native_login_completion(OWNER, "native-ovh", &source)
+        .await
+        .unwrap();
+    store
+        .bind_native_login_identity(OWNER, "native-ovh", &source, created.registry.revision)
+        .await
+        .unwrap();
+    let old = store
+        .provider_login_receipt(OWNER, "native-ovh")
+        .await
+        .unwrap()
+        .unwrap();
+
+    let request = input("ovh", "google-account");
+    let claim = store
+        .claim_native_promotion(OWNER, "promote", &request)
+        .await
+        .unwrap();
+    assert!(claim.fresh && claim.receipt.native_generation.is_none());
+    let scope = DispatchScope {
+        registry_revision: store.provider_accounts(OWNER).await.unwrap().revision,
+        ..scope
+    };
+    store
+        .with_provider_login_dispatch(OWNER, "promote", &claim, &scope, || Ok(()))
+        .await
+        .unwrap();
+
+    // A stale source must fail before the revocation marker, even though
+    // the synthetic login itself was freshly dispatched.
+    let mut stale = source.clone();
+    stale.profile.generation = 999;
+    let refused = store
+        .claim_native_promotion(OWNER, "refused-promotion", &request)
+        .await
+        .unwrap();
+    store
+        .with_provider_login_dispatch(OWNER, "refused-promotion", &refused, &scope, || Ok(()))
+        .await
+        .unwrap();
+    let err = store
+        .commit_native_promotion::<()>(
+            OWNER,
+            &account,
+            (
+                SignInLogin {
+                    request_id: &refused.receipt.request_id,
+                    machine_id: "ovh",
+                },
+                &stale,
+            ),
+            || panic!("unadmitted source reached the precheck"),
+            |_| panic!("unadmitted source reached the vault"),
+        )
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("native_promotion_profile_changed"));
+    let registry = store.provider_accounts(OWNER).await.unwrap();
+    assert!(
+        !registry
+            .accounts
+            .iter()
+            .find(|a| a.id == account)
+            .unwrap()
+            .portable_credentials
+    );
+    let refusal = store
+        .reject_provider_login(
+            OWNER,
+            "refused-promotion",
+            &refused,
+            DispatchRejection::StartRejected,
+        )
+        .await
+        .unwrap();
+    let replay = store
+        .claim_native_promotion(OWNER, "refused-promotion", &request)
+        .await
+        .unwrap();
+    assert!(!replay.fresh);
+    assert_eq!(replay.receipt, refusal);
+    assert!(refusal.vault_generation.is_none());
+
+    let package: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
+        "../../../../../../plugins/antigravity/provider.json"
+    ))
+    .unwrap();
+    let package = cowboy_provider_sdk::build_package(package.compile().unwrap()).unwrap();
+    let vault = crate::provider_service::ProviderAuthService::open(root.path()).unwrap();
+    let vault = vault.account(&account).unwrap();
+    let bundle = crate::machine_protocol::PortableCredentialBundle {
+        portable_schema: "antigravity-auth-v1".into(),
+        method_id: "google-account".into(),
+        values: std::collections::BTreeMap::from([("oauth_token".into(), "c3ludGhldGlj".into())]),
+    };
+    let login = SignInLogin {
+        request_id: &claim.receipt.request_id,
+        machine_id: "ovh",
+    };
+    store
+        .commit_native_promotion(
+            OWNER,
+            &account,
+            (login, &source),
+            || Ok(()),
+            |floor| {
+                assert_eq!(floor, 3);
+                vault.commit_account(
+                    std::slice::from_ref(&package),
+                    &bundle,
+                    "antigravity",
+                    floor,
+                )?;
+                Ok(((), vault.status("antigravity").unwrap().auth_generation))
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        store.latest_vault_sign_in(OWNER, &account).await.unwrap(),
+        Some(4)
+    );
+    assert_eq!(
+        store.first_vault_sign_in(OWNER, &account).await.unwrap(),
+        Some(4)
+    );
+    assert_eq!(
+        store
+            .provider_login_receipt(OWNER, "native-ovh")
+            .await
+            .unwrap()
+            .unwrap(),
+        old
+    );
+    assert_eq!(
+        store
+            .native_login_for_session(OWNER, &account, "ovh")
+            .await
+            .unwrap()
+            .unwrap()
+            .1,
+        source
+    );
+    assert!(
+        !store
+            .claim_native_promotion(OWNER, "promote", &request)
+            .await
+            .unwrap()
+            .fresh
+    );
+    assert!(
+        store
+            .commit_native_promotion(
+                OWNER,
+                &account,
+                (login, &source),
+                || Ok(()),
+                |_| -> Result<((), u64)> { panic!("replayed vault write") }
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(vault.status("antigravity").unwrap().auth_generation, 4);
+    // A different owner cannot see or use this account or promotion.
+    assert!(
+        store
+            .provider_login_receipt("other-owner", "promote")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let registry = store.provider_accounts(OWNER).await.unwrap();
+    let MutationResult::Applied(revoking) = store
+        .mutate_provider_accounts(
+            OWNER,
+            "revoke-fixture",
+            &Mutation {
+                expected_revision: registry.revision,
+                change: Change::BeginRevocation {
+                    id: account.clone(),
+                },
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("revoke fixture")
+    };
+    let plan = revoking.revocation.unwrap();
+    assert!(plan.portable_credentials);
+    assert!(
+        plan.logins
+            .iter()
+            .any(|target| target.operation_id == "native-ovh")
+    );
+    assert!(
+        !plan
+            .logins
+            .iter()
+            .any(|target| target.operation_id == "promote")
+    );
+}
+
+#[tokio::test]
+async fn portable_observation_rechecks_antigravity_kill_switch_under_owner_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(root.path()).await;
+    let MutationResult::Applied(created) = store
+        .mutate_provider_accounts(
+            OWNER,
+            "create-observe",
+            &Mutation {
+                expected_revision: 0,
+                change: Change::Create {
+                    provider_id: "antigravity".into(),
+                    label: "Fixture".into(),
+                },
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("create")
+    };
+    let id = created.account_id;
+    let observe =
+        || store.with_portable_account(OWNER, &id, Use::Observe, |_| true, || async { Ok(7) });
+    assert_eq!(observe().await.unwrap(), 7);
+    let state = |state, revision| StateChange {
+        account_id: id.as_str(),
+        owner_user_id: OWNER,
+        provider_id: "antigravity",
+        state,
+        reason: "fixture",
+        until_ms: None,
+        expected_revision: Some(revision),
+        fence: None,
+        now_ms: 1,
+    };
+    store
+        .set_account_state(&state(AccountState::Blocked, 0))
+        .await
+        .unwrap()
+        .unwrap();
+    let refused = store
+        .with_portable_account::<(), _>(
+            OWNER,
+            &id,
+            Use::Observe,
+            |_| true,
+            || async { panic!("blocked observation reached dispatch") },
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.to_string(), "antigravity_account_blocked");
+    store
+        .set_account_state(&state(AccountState::Ok, 1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(observe().await.unwrap(), 7);
 }

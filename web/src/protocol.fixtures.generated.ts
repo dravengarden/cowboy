@@ -2,7 +2,7 @@
 // Do not edit. Each literal is Rust-serialized; `satisfies` makes the web
 // typecheck reject a field, tag or nullability the TypeScript types lack.
 
-import type { Event, Outbound } from "./protocol";
+import type { Event, Outbound, PeerWatchInput } from "./protocol";
 
 // contracts/protocol/event.json
 export const eventFixtures = {
@@ -24,7 +24,7 @@ export const eventFixtures = {
 export const outboundFixtures = {
   "auth_session": {"type":"auth_session","session":{"authenticated":true}},
   "client_capacity": {"type":"client_capacity","capacity":{"status":"waiting","position":2,"retry_after_ms":5000,"channel_limit":4}},
-  "sessions": {"type":"sessions","sessions":[{"id":"sess-1","provider":"codex","provider_account_id":"default","provider_version":"","provider_generation_digest":"","machine_id":"local","cwd":"/tmp","title":"owner stamp","status":"starting","origin":"web","agent_session_id":null,"paused":false,"system":false,"context_used":0,"context_size":0},{"id":"sess-1","provider":"codex","provider_account_id":"default","provider_version":"","provider_generation_digest":"","machine_id":"local","cwd":"/tmp","title":"owner stamp","status":"starting","origin":"web","agent_session_id":null,"paused":false,"system":false,"context_used":0,"context_size":0,"owner_user_id":"0123456789abcdef0123456789abcdef","owner_username":"draven"}]},
+  "sessions": {"type":"sessions","sessions":[{"id":"sess-1","provider":"codex","provider_account_id":"default","provider_version":"","provider_generation_digest":"","machine_id":"local","cwd":"/tmp","title":"owner stamp","status":"starting","origin":"web","agent_session_id":null,"paused":false,"system":false,"context_used":0,"context_size":0},{"awaiting":{"delegations":2,"oldest_started_at_ms":1700000000000,"needs_owner":true,"inputs":3},"id":"sess-1","provider":"codex","provider_account_id":"default","provider_version":"","provider_generation_digest":"","machine_id":"local","cwd":"/tmp","title":"owner stamp","status":"starting","origin":"web","agent_session_id":null,"paused":false,"system":false,"context_used":0,"context_size":0,"owner_user_id":"0123456789abcdef0123456789abcdef","owner_username":"draven"}]},
   "session_updated": {"type":"session_updated","session":{"id":"sess-1","provider":"codex","provider_account_id":"default","provider_version":"","provider_generation_digest":"","machine_id":"local","cwd":"/tmp","title":"owner stamp","status":"starting","origin":"web","agent_session_id":null,"paused":false,"system":false,"context_used":0,"context_size":0}},
   "session_removed": {"type":"session_removed","session_id":"sess-1"},
   "machines": {"type":"machines","revision":7,"machines":[],"resync":false},
@@ -45,3 +45,10 @@ export const outboundFixtures = {
   "error_global": {"type":"error","message":"bad inbound command"},
   "command_result": {"type":"command_result","session_id":"sess-1","cmid":"cmid-1","outcome":"stale","message":"row already left the queue"},
 } satisfies Record<string, Outbound>;
+
+// contracts/protocol/watch_inputs.json
+export const peerWatchInputFixtures = {
+  "permission": {"title":"Shell","summary":"Shell\ncommand: test","options":[{"id":"yes","label":"Allow once","kind":"allow_once"}],"kind":"permission","child":"child","request_id":"permission-1"},
+  "question": {"title":"Choose a value","summary":"Choose a value","options":[{"id":"yes","label":"Allow once","kind":"allow_once"}],"elicitation":{"mode":"form","message":"Choose a value","requestedSchema":{"type":"object","properties":{"answer":{"type":"string"}}}},"kind":"question","child":"child","request_id":"question-1"},
+  "call_approval": {"kind":"call_approval","child":"child","request_id":"apr-0123456789abcdef01234567","title":"Agent call approval","summary":"Review the pending agent calls.","request_ids":["apr-0123456789abcdef01234567"],"prompt_revision":1,"reason":"policy_denied","items":[{"approval_request_id":"apr-0123456789abcdef01234567","agent":"codex","purpose":"review","summary":"Review the diff"}]},
+} satisfies Record<string, PeerWatchInput>;

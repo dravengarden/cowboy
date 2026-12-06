@@ -40,6 +40,7 @@ pub use native_mcp::{
 };
 pub use native_purge::NativePurgeRpcError;
 pub use native_reset::NativeResetFailure;
+mod native_promotion;
 #[cfg(test)]
 mod projects_tests;
 mod reply;
@@ -1302,39 +1303,6 @@ impl MachineControl {
             Some(RequestBinding::Connection(connection)),
         )
         .await
-    }
-
-    pub async fn query_native_profile(
-        &self,
-        connection: &ConnectionToken,
-        login: &crate::store::provider_accounts::logins::Receipt,
-    ) -> Result<Option<crate::provider_account::NativeProfileReceipt>, String> {
-        let generation = login
-            .native_generation
-            .ok_or("native_generation_required")?;
-        let request_id = format!("native-observe-{}", uuid::Uuid::new_v4());
-        let command = MachineCommand::QueryNativeProfile {
-            request_id: request_id.clone(),
-            provider: login.provider_id.clone(),
-            account_id: login.input.account_id.clone(),
-            generation,
-            login_request_id: login.request_id.clone(),
-        };
-        let (rx, _pending) = self.begin_request(
-            &login.input.machine_id,
-            &request_id,
-            command,
-            ReplyKind::NativeProfile,
-            Some(RequestBinding::Connection(connection)),
-        )?;
-        let result = tokio::time::timeout(std::time::Duration::from_secs(5), rx).await;
-        if !self.is_current(connection) {
-            return Err("authentication_connection_changed".into());
-        }
-        match result {
-            Ok(Ok(Reply::NativeProfile(profile))) => Ok(profile.map(|profile| *profile)),
-            _ => Err("native_observation_unavailable".into()),
-        }
     }
 
     /// Enqueue under the owner's current native-login transaction. The returned

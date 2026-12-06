@@ -498,6 +498,23 @@ fn claude_sign_ins_stay_native_and_others_land_in_the_account_vault() {
         panic!("Codex sign-ins land in the account vault")
     };
     assert!(Arc::ptr_eq(&vault.scope, &root.account(&account).unwrap()));
+    let (None, Some(agy), 0) =
+        login_storage(&root, &account, "antigravity", true, "machine-b".into(), 7).unwrap()
+    else {
+        panic!("Antigravity sign-in lands in the named vault")
+    };
+    assert!(Arc::ptr_eq(&agy.scope, &vault.scope));
+    assert!(
+        login_storage(
+            &root,
+            &ProviderAccountId::default(),
+            "antigravity",
+            true,
+            "m".into(),
+            7
+        )
+        .is_err()
+    );
     assert!(
         login_storage(
             &root,

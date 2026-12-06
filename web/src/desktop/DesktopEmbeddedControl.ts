@@ -1,4 +1,5 @@
-import { alpha, type Theme } from "@mui/material";
+import { cssTint, tokenVar, shadeVar, rimVar } from "../ui/themes/variables";
+import { type Theme } from "@mui/material";
 import { desktopSize } from "../surface/desktopSize";
 import { desktopControlFocusRing, desktopFocusEdgeColor, desktopFocusHaloColor, desktopItemFocusBoxShadow } from "./desktopFocusPrimitives";
 export { desktopItemFocusBoxShadow };
@@ -45,24 +46,24 @@ export function desktopSurfaceSx({
     // focus is painted independently by `.Mui-focusVisible` below.
     borderColor: (theme: Theme) =>
       open
-        ? alpha(theme.palette.primary.main, 0.68)
+        ? cssTint(tokenVar("accent.solid"), 0.68)
         : active
-        ? alpha(theme.palette.primary.main, 0.5)
+        ? cssTint(tokenVar("accent.solid"), 0.5)
         : theme.palette.divider,
     borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
     bgcolor: (theme: Theme) =>
-      alpha(
-        theme.palette.background.paper,
+      cssTint(
+        tokenVar("surface.panel"),
         open ? (theme.palette.mode === "dark" ? 0.78 : 0.82) : 0.46,
       ),
     boxShadow: open
-      ? (theme: Theme) => `0 0 0 2px ${alpha(theme.palette.primary.main, 0.1)}`
+      ? (_theme: Theme) => `0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.1)}`
       : "none",
     transition:
       "background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
     ...(interactive && { "&:hover": {
-      borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.52),
-      bgcolor: (theme: Theme) => alpha(theme.palette.primary.main, 0.06),
+      borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.52),
+      bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.06),
     } }),
     "&.Mui-focusVisible": focus,
     ...(focusWithin && { "&:focus-within": focus }),
@@ -103,10 +104,10 @@ export function desktopSessionActionSx({
  * keyboard focus, and hover so long lists do not become a wall of capsules. */
 export function desktopListItemSx() {
   const selected = {
-    borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.34),
-    bgcolor: (theme: Theme) => alpha(theme.palette.primary.main, 0.065),
-    boxShadow: (theme: Theme) =>
-      `inset 0 0 0 1px ${alpha(theme.palette.primary.main, 0.07)}`,
+    borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.34),
+    bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.065),
+    boxShadow: (_theme: Theme) =>
+      `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.07)}`,
   };
   return {
     border: 1,
@@ -118,13 +119,13 @@ export function desktopListItemSx() {
     transition:
       "background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
     "&:hover": {
-      borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.18),
-      bgcolor: (theme: Theme) => alpha(theme.palette.primary.main, 0.045),
+      borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.18),
+      bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.045),
     },
     "&.Mui-selected, &[data-desktop-current='true'], &:focus-within": selected,
     "&.Mui-selected:hover": {
-      borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.44),
-      bgcolor: (theme: Theme) => alpha(theme.palette.primary.main, 0.09),
+      borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.44),
+      bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.09),
     },
     "&.Mui-focusVisible": {
       borderColor: (theme: Theme) => desktopFocusEdgeColor(theme),
@@ -143,20 +144,20 @@ export function desktopModalPaperSx() {
     overflow: "hidden",
     borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
     border: 1,
-    borderColor: (theme: Theme) => alpha(theme.palette.primary.main, 0.22),
-    bgcolor: (theme: Theme) => alpha(theme.palette.background.paper, 0.96),
+    borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.22),
+    bgcolor: (_theme: Theme) => cssTint(tokenVar("surface.panel"), 0.96),
     backgroundImage: (theme: Theme) =>
       `linear-gradient(145deg, ${
-        alpha(
-          theme.palette.common.white,
+        cssTint(
+          rimVar(theme.palette.mode),
           theme.palette.mode === "dark" ? 0.035 : 0.42,
         )
       }, transparent 48%)`,
     backdropFilter: "blur(28px) saturate(145%)",
     boxShadow: (theme: Theme) =>
       `0 28px 80px ${
-        alpha(
-          theme.palette.common.black,
+        cssTint(
+          shadeVar(theme.palette.mode),
           theme.palette.mode === "dark" ? 0.48 : 0.22,
         )
       }`,
@@ -168,8 +169,8 @@ export function desktopModalPaperSx() {
 export function desktopModalBackdropSx() {
   return {
     bgcolor: (theme: Theme) =>
-      alpha(
-        theme.palette.common.black,
+      cssTint(
+        shadeVar(theme.palette.mode),
         theme.palette.mode === "dark" ? 0.56 : 0.34,
       ),
     backdropFilter: "blur(3px)",
@@ -187,7 +188,7 @@ export function desktopModalBackdropSx() {
 export function desktopRowFocusSx() {
   return {
     outline: "none",
-    bgcolor: (theme: Theme) => alpha(theme.palette.primary.main, 0.08),
+    bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.08),
     boxShadow: desktopItemFocusBoxShadow,
   };
 }
@@ -208,10 +209,10 @@ export function desktopPanelSx() {
     borderColor: "divider",
     borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
     bgcolor: (theme: Theme) =>
-      alpha(
+      cssTint(
         theme.palette.mode === "dark"
-          ? theme.palette.common.white
-          : theme.palette.common.black,
+          ? rimVar(theme.palette.mode)
+          : shadeVar(theme.palette.mode),
         theme.palette.mode === "dark" ? 0.035 : 0.018,
       ),
   };
@@ -223,7 +224,7 @@ export function desktopPanelSx() {
 export function desktopActiveTabPillSx() {
   return {
     bgcolor: (theme: Theme) =>
-      alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.18 : 0.11),
+      cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.18 : 0.11),
     color: "text.primary",
     fontWeight: 650,
     boxShadow: "none",

@@ -7,5 +7,5 @@ export function BrowserProductTheme(
   { children }: { children: ReactNode },
 ): React.JSX.Element {
   const { theme } = useThemeMode();
-  return <ThemeProvider theme={theme}>{children}</ThemeProvider>;
+  return <ThemeProvider theme={theme} storageManager={null}>{children}</ThemeProvider>;
 }

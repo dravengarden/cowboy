@@ -88,5 +88,148 @@ export interface ThemeDefinition {
   readonly source?: ThemeSource | undefined;
   readonly palette: ThemePalette;
   /** Replace any derived token by its dotted key (`surface.subtle`). */
-  readonly overrides?: Readonly<Record<string, string>> | undefined;
+  readonly overrides?: Readonly<Partial<Record<TokenKey, string>>> | undefined;
+}
+
+/** Single source of truth for the strict semantic vocabulary (§2). */
+export const STATUS_KEYS = ["neutral", "info", "success", "warning", "error"] as const;
+export const DIFF_KEYS = ["added", "removed", "modified"] as const;
+export type StatusKey = (typeof STATUS_KEYS)[number];
+export type DiffKey = (typeof DIFF_KEYS)[number];
+
+export const TOKEN_KEYS = [
+  "surface.canvas",
+  "surface.subtle",
+  "surface.panel",
+  "surface.elevated",
+  "surface.inset",
+  "surface.scrim",
+  "element.hover",
+  "element.active",
+  "element.selected",
+  "element.selectedHover",
+  "element.disabled",
+  "border.subtle",
+  "border.default",
+  "border.strong",
+  "border.specular",
+  "border.focus",
+  "border.focusItem",
+  "text.primary",
+  "text.secondary",
+  "text.muted",
+  "text.disabled",
+  "text.placeholder",
+  "text.inverse",
+  "text.link",
+  "text.linkHover",
+  "accent.solid",
+  "accent.solidHover",
+  "accent.onSolid",
+  "accent.fg",
+  "accent.bg",
+  "accent.border",
+  "accent.focusFill",
+  "accent.focusHalo",
+  "focus.ring",
+  "selection.bg",
+  "selection.fg",
+  "highlight.match",
+  "highlight.matchActive",
+  "highlight.mention",
+  "editor.background",
+  "editor.gutter",
+  "editor.lineNumber",
+  "editor.lineNumberActive",
+  "editor.lineHighlight",
+  "editor.selection",
+  "editor.selectionInactive",
+  "editor.cursor",
+  "editor.indentGuide",
+  "editor.whitespace",
+  "editor.findMatch",
+  "editor.findMatchActive",
+  "editor.bracketMatch",
+  "terminal.background",
+  "terminal.foreground",
+  "terminal.cursor",
+  "terminal.selection",
+  "scrollbar.thumb",
+  "scrollbar.thumbHover",
+  "scrollbar.track",
+  "chart.series1",
+  "chart.series2",
+  "chart.series3",
+  "chart.series4",
+  "chart.series5",
+  "chart.series6",
+  "chart.series7",
+  "chart.series8",
+  "chart.grid",
+  "chart.axis",
+  "keycap.bg",
+  "keycap.border",
+  "keycap.fg",
+  "keycap.activeBg",
+  "keycap.activeBorder",
+  "keycap.activeFg",
+  "shadow.control",
+  "shadow.panel",
+  "shadow.overlay",
+  "status.neutral.fg",
+  "status.neutral.bg",
+  "status.neutral.border",
+  "status.neutral.solid",
+  "status.neutral.onSolid",
+  "status.info.fg",
+  "status.info.bg",
+  "status.info.border",
+  "status.info.solid",
+  "status.info.onSolid",
+  "status.success.fg",
+  "status.success.bg",
+  "status.success.border",
+  "status.success.solid",
+  "status.success.onSolid",
+  "status.warning.fg",
+  "status.warning.bg",
+  "status.warning.border",
+  "status.warning.solid",
+  "status.warning.onSolid",
+  "status.error.fg",
+  "status.error.bg",
+  "status.error.border",
+  "status.error.solid",
+  "status.error.onSolid",
+  "diff.added.bg",
+  "diff.added.fg",
+  "diff.added.gutter",
+  "diff.added.word",
+  "diff.removed.bg",
+  "diff.removed.fg",
+  "diff.removed.gutter",
+  "diff.removed.word",
+  "diff.modified.bg",
+  "diff.modified.fg",
+  "diff.modified.gutter",
+  "diff.modified.word",
+  ...SYNTAX_KEYS.map((key) => `syntax.${key}` as const),
+  ...ANSI_KEYS.map((key) => `terminal.ansi.${key}` as const),
+] as const;
+export type TokenKey = (typeof TOKEN_KEYS)[number];
+export type FlatTokens = Readonly<Record<TokenKey, string>>;
+
+/** A typed nested view derived from the same dotted-key vocabulary. */
+type Head<K extends string> = K extends `${infer First}.${string}` ? First : K;
+type Tail<K extends string, P extends string> = K extends `${P}.${infer Rest}` ? Rest : never;
+type Nested<K extends string> = {
+  readonly [P in Head<K>]: P extends K ? string : Nested<Tail<K, P>>;
+};
+export type ThemeTokens = Nested<TokenKey>;
+
+export interface ResolvedTheme {
+  readonly id: string;
+  readonly appearance: ThemeAppearance;
+  readonly tokens: FlatTokens;
+  readonly nested: ThemeTokens;
 }

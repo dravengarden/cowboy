@@ -224,6 +224,72 @@ function buildSessionListSx({
   };
 }
 
+function buildSessionListRowsContext(params: {
+  desktop: boolean;
+  mobileDrawer: boolean;
+  allowNewSession: boolean;
+  sessions: SessionMeta[];
+  activeId: string | null;
+  state: ReturnType<typeof useSessionListState>;
+  ordering: ReturnType<typeof useSessionListOrdering>;
+  fold: ReturnType<typeof useSessionFoldControl>;
+  styles: ReturnType<typeof buildSessionListRowStyles>;
+  rowLive: React.MutableRefObject<{
+    onPick: (id: string) => void;
+    onDraftCopy: (document: string, session: SessionMeta) => void;
+    onRequestInfo: (s: SessionMeta) => void;
+    activeId: string | null;
+  }>;
+  hoverPrefetchTimer: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
+  onPick: (id: string) => void;
+  onDraftAction: (action: WorkspaceDraftAction) => void;
+  onNewInFolder?: ((folder: string | null) => void) | undefined;
+}) {
+  const { state, ordering } = params;
+  return {
+    desktop: params.desktop,
+    mobileDrawer: params.mobileDrawer,
+    allowNewSession: params.allowNewSession,
+    sessions: params.sessions,
+    sessionFolders: state.sessionFolders,
+    activeId: params.activeId,
+    deletingSessionIds: state.deletingSessionIds,
+    handedOff: state.handedOff,
+    accounts: state.accounts,
+    pinned: state.pinned,
+    setPinned: state.setPinned,
+    movePicking: state.movePicking,
+    movePrefix: state.movePrefix,
+    moveLabelOf: state.moveLabelOf,
+    performMove: state.performMove,
+    sessionLabelsShown: state.sessionLabelsShown,
+    jumpLabels: state.jumpLabels,
+    sortable: ordering.sortable,
+    copyTarget: ordering.copyTarget,
+    dropFolderName: ordering.dropFolderName,
+    dropHighlight: ordering.dropHighlight,
+    fold: params.fold,
+    styles: params.styles,
+    menuAnchor: state.menuAnchor,
+    setMenuAnchor: state.setMenuAnchor,
+    folderMenu: state.folderMenu,
+    setFolderMenu: state.setFolderMenu,
+    setFolderCollapsed: state.setFolderCollapsed,
+    revealMovedRow: state.revealMovedRow,
+    rowLive: params.rowLive,
+    hoverPrefetchTimer: params.hoverPrefetchTimer,
+    onPick: params.onPick,
+    onDraftAction: params.onDraftAction,
+    onNewInFolder: params.onNewInFolder,
+    childrenByParent: state.tree.childrenByParent,
+    childSummaries: state.tree.childSummaries,
+    expandedParentIds: state.expandedParentIds,
+    toggleChildExpanded: state.toggleChildExpanded,
+    toggleChildShowAll: state.toggleChildShowAll,
+    detachChildSession: state.detachChildSession,
+  };
+}
+
 export function SessionList({
   sessions,
   drafts,
@@ -315,11 +381,14 @@ export function SessionList({
     byId: state.byId,
     sessionFolders: state.sessionFolders,
     collapsed: state.collapsed,
+    expandedParentIds: state.expandedParentIds,
     tree: state.tree,
     trashTree: state.trashTree,
     handedOff: state.handedOff,
     listRef,
     fold,
+    toggleChildExpanded: state.toggleChildExpanded,
+    toggleChildShowAll: state.toggleChildShowAll,
     toggleTrash: state.toggleTrash,
     setTrashMenu: state.setTrashMenu,
     setTrashRow: state.setTrashRow,
@@ -396,42 +465,22 @@ export function SessionList({
   });
 
   const styles = buildSessionListRowStyles(desktop, mobileDrawer);
-  const rowsCtx = {
+  const rowsCtx = buildSessionListRowsContext({
     desktop,
     mobileDrawer,
     allowNewSession,
     sessions,
-    sessionFolders: state.sessionFolders,
     activeId,
-    deletingSessionIds: state.deletingSessionIds,
-    handedOff: state.handedOff,
-    accounts: state.accounts,
-    pinned: state.pinned,
-    setPinned: state.setPinned,
-    movePicking: state.movePicking,
-    movePrefix: state.movePrefix,
-    moveLabelOf: state.moveLabelOf,
-    performMove: state.performMove,
-    sessionLabelsShown: state.sessionLabelsShown,
-    jumpLabels: state.jumpLabels,
-    sortable: ordering.sortable,
-    copyTarget: ordering.copyTarget,
-    dropFolderName: ordering.dropFolderName,
-    dropHighlight: ordering.dropHighlight,
+    state,
+    ordering,
     fold,
     styles,
-    menuAnchor: state.menuAnchor,
-    setMenuAnchor: state.setMenuAnchor,
-    folderMenu: state.folderMenu,
-    setFolderMenu: state.setFolderMenu,
-    setFolderCollapsed: state.setFolderCollapsed,
-    revealMovedRow: state.revealMovedRow,
     rowLive,
     hoverPrefetchTimer,
     onPick,
     onDraftAction,
     onNewInFolder,
-  };
+  });
 
   return (
     <Stack
@@ -544,6 +593,8 @@ export function SessionList({
         treeDrafts={state.treeDrafts}
         sessionFolders={state.sessionFolders}
         folderOf={state.tree.folderOf}
+        parentOf={state.tree.parentOf}
+        detachChildSession={state.detachChildSession}
         menuAnchor={state.menuAnchor}
         setMenuAnchor={state.setMenuAnchor}
         menuHandedOff={state.menuHandedOff}

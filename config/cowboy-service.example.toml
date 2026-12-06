@@ -43,6 +43,14 @@ schema = 1
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # post_edit_inject = []
 
+[delegation]
+# Deprecated: only surviving legacy Sol contexts require more than this percent remaining in every account-level Codex usage window. Agents cannot change this Service setting.
+# integer from 0 to 100; applies live.
+# codex_min_remaining_percent = 1
+# Deprecated: maximum active Codex executors per planning session with surviving legacy Sol context. Agents cannot change this Service setting.
+# integer from 1 to 16; applies live.
+# sol_max_active_per_parent = 3
+
 [telemetry]
 # Allow the opted-in browser frontend performance pilot.
 # The Controller stores these histograms locally and never exports them.

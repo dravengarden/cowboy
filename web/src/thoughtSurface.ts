@@ -1,4 +1,5 @@
-import { alpha, type Theme } from "@mui/material/styles";
+import { cssTint, shadeVar } from "./ui/themes/variables";
+import { type Theme } from "@mui/material/styles";
 import type { ProviderUiManifest, UiNode } from "@cowboy/provider-ui";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 
@@ -31,15 +32,15 @@ export function bottomEdgeLoadingSx(
   const height = options?.height ?? 16;
   const onSolid = options?.onSolidAccent ?? false;
   const beam = onSolid
-    ? "linear-gradient(90deg, transparent 35%, rgba(255, 255, 255, 0.24) 41%, rgba(255, 255, 255, 0.82) 46.5%, rgba(255, 255, 255, 0.98) 50%, rgba(255, 255, 255, 0.82) 53.5%, rgba(255, 255, 255, 0.24) 59%, transparent 65%)"
+    ? "linear-gradient(90deg, transparent 35%, color-mix(in oklch, var(--cb-accent-onSolid) 24%, transparent) 41%, color-mix(in oklch, var(--cb-accent-onSolid) 82%, transparent) 46.5%, color-mix(in oklch, var(--cb-accent-onSolid) 98%, transparent) 50%, color-mix(in oklch, var(--cb-accent-onSolid) 82%, transparent) 53.5%, color-mix(in oklch, var(--cb-accent-onSolid) 24%, transparent) 59%, transparent 65%)"
     : dark
-    ? `linear-gradient(90deg, transparent 35%, ${alpha(accent, 0.30)} 41%, ${alpha(accentLight, 0.90)} 46.5%, rgba(255, 255, 255, 0.96) 50%, ${alpha(accentLight, 0.90)} 53.5%, ${alpha(accent, 0.30)} 59%, transparent 65%)`
-    : `linear-gradient(90deg, transparent 35%, ${alpha(accent, 0.22)} 41%, ${alpha(accent, 0.74)} 46.5%, ${alpha(accent, 0.98)} 50%, ${alpha(accent, 0.74)} 53.5%, ${alpha(accent, 0.22)} 59%, transparent 65%)`;
+    ? `linear-gradient(90deg, transparent 35%, ${cssTint(accent, 0.30)} 41%, ${cssTint(accentLight, 0.90)} 46.5%, var(--cb-border-specular) 50%, ${cssTint(accentLight, 0.90)} 53.5%, ${cssTint(accent, 0.30)} 59%, transparent 65%)`
+    : `linear-gradient(90deg, transparent 35%, ${cssTint(accent, 0.22)} 41%, ${cssTint(accent, 0.74)} 46.5%, ${cssTint(accent, 0.98)} 50%, ${cssTint(accent, 0.74)} 53.5%, ${cssTint(accent, 0.22)} 59%, transparent 65%)`;
   const bloom = onSolid
-    ? "radial-gradient(ellipse 14% 92% at 50% 100%, rgba(255, 255, 255, 0.26) 0%, rgba(255, 255, 255, 0.08) 48%, transparent 100%)"
+    ? "radial-gradient(ellipse 14% 92% at 50% 100%, color-mix(in oklch, var(--cb-accent-onSolid) 26%, transparent) 0%, color-mix(in oklch, var(--cb-accent-onSolid) 8%, transparent) 48%, transparent 100%)"
     : dark
-    ? `radial-gradient(ellipse 14% 92% at 50% 100%, ${alpha(accentLight, 0.30)} 0%, ${alpha(accent, 0.12)} 48%, transparent 100%)`
-    : `radial-gradient(ellipse 14% 92% at 50% 100%, ${alpha(accent, 0.20)} 0%, ${alpha(accent, 0.07)} 48%, transparent 100%)`;
+    ? `radial-gradient(ellipse 14% 92% at 50% 100%, ${cssTint(accentLight, 0.30)} 0%, ${cssTint(accent, 0.12)} 48%, transparent 100%)`
+    : `radial-gradient(ellipse 14% 92% at 50% 100%, ${cssTint(accent, 0.20)} 0%, ${cssTint(accent, 0.07)} 48%, transparent 100%)`;
 
   return {
     content: '""',
@@ -71,7 +72,7 @@ export function compactingCardSurfaceSx(
   desktop: boolean,
 ): Record<string, unknown> {
   const dark = theme.palette.mode === "dark";
-  const fill = theme.palette.background.paper;
+  const fill = "var(--cb-surface-panel)";
   return {
     position: "relative",
     overflow: "hidden",
@@ -81,14 +82,14 @@ export function compactingCardSurfaceSx(
     py: desktop ? 0.5 : 0.625,
     borderRadius: desktop ? `${DESKTOP_INSET_RADIUS}px` : "12px",
     border: "none",
-    bgcolor: active ? `color-mix(in srgb, ${fill} ${dark ? 87 : 90}%, ${accent})` : fill,
+    bgcolor: active ? `color-mix(in oklch, ${fill} ${dark ? 87 : 90}%, ${accent})` : fill,
     boxShadow: active
       ? dark
-        ? `0 2px 10px ${alpha(accent, 0.22)}, inset 0 1px 0 rgba(255, 255, 255, 0.06)`
-        : `0 2px 8px ${alpha(accent, 0.12)}, 0 1px 2px rgba(15, 23, 42, 0.04)`
+        ? `0 2px 10px ${cssTint(accent, 0.22)}, inset 0 1px 0 var(--cb-border-specular)`
+        : `0 2px 8px ${cssTint(accent, 0.12)}, 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)`
       : dark
-      ? `0 1px 3px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, 0.055)`
-      : "0 2px 7px rgba(15, 23, 42, 0.032), 0 1px 2px rgba(15, 23, 42, 0.045)",
+      ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 var(--cb-border-specular)`
+      : "0 2px 7px color-mix(in oklch, var(--cb-text-primary) 3.2%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent)",
     transition: THOUGHT_SURFACE_TRANSITION,
     ...(active && {
       "&::after": bottomEdgeLoadingSx(accent, theme.palette.primary.light, dark, { height: 10 }),
@@ -115,8 +116,8 @@ export function manifestUsesLevitation(manifest?: ProviderUiManifest): boolean {
 
 // Calm cerulean-sky blue for thought surfaces so reasoning stays visually
 // distinct from neutral completed tool cards and plain assistant prose.
-const THOUGHT_BLUE = "#3b82f6";
-const THOUGHT_BLUE_LIGHT = "#60a5fa";
+const THOUGHT_TONE = "var(--cb-status-info-solid)";
+const THOUGHT_TONE_STRONG = "var(--cb-status-info-fg)";
 
 // Single-curve transition with identical 2-layer shadow parity across states
 // so streaming -> settled glides smoothly with 0px layout shift and zero flash.
@@ -134,7 +135,7 @@ export function thoughtCardSurfaceSx(
   theme: Theme,
   _levitate = false,
 ): Record<string, unknown> {
-  const fill = theme.palette.background.paper;
+  const fill = "var(--cb-surface-panel)";
   const dark = theme.palette.mode === "dark";
 
   const baseMotion = {
@@ -147,23 +148,23 @@ export function thoughtCardSurfaceSx(
   };
 
   if (streaming) {
-    const runningSurface = `color-mix(in srgb, ${fill} ${dark ? 86 : 88}%, ${THOUGHT_BLUE})`;
+    const runningSurface = `color-mix(in oklch, ${fill} ${dark ? 86 : 88}%, ${THOUGHT_TONE})`;
     const runningShadow = dark
-      ? "0 2px 12px rgba(59, 130, 246, 0.24), inset 0 1px 0 rgba(147, 197, 253, 0.10)"
-      : "0 2px 10px rgba(59, 130, 246, 0.14), 0 1px 3px rgba(59, 130, 246, 0.08)";
+      ? "0 2px 12px color-mix(in oklch, var(--cb-status-info-solid) 24%, transparent), inset 0 1px 0 color-mix(in oklch, var(--cb-status-info-fg) 10%, transparent)"
+      : "0 2px 10px color-mix(in oklch, var(--cb-status-info-solid) 14%, transparent), 0 1px 3px color-mix(in oklch, var(--cb-status-info-solid) 8%, transparent)";
 
     return {
       ...baseMotion,
       bgcolor: runningSurface,
       boxShadow: runningShadow,
-      "&::after": bottomEdgeLoadingSx(THOUGHT_BLUE, THOUGHT_BLUE_LIGHT, dark),
+      "&::after": bottomEdgeLoadingSx(THOUGHT_TONE, THOUGHT_TONE_STRONG, dark),
     };
   }
 
-  const settledBg = `color-mix(in srgb, ${fill} ${dark ? 91 : 94.5}%, ${THOUGHT_BLUE})`;
+  const settledBg = `color-mix(in oklch, ${fill} ${dark ? 91 : 94.5}%, ${THOUGHT_TONE})`;
   const settledShadow = dark
-    ? `0 1px 3px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(147, 197, 253, 0.08)`
-    : "0 2px 6px rgba(59, 130, 246, 0.055), 0 1px 2px rgba(15, 23, 42, 0.04)";
+    ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 color-mix(in oklch, var(--cb-status-info-fg) 8%, transparent)`
+    : "0 2px 6px color-mix(in oklch, var(--cb-status-info-solid) 5.5%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)";
 
   return {
     ...baseMotion,

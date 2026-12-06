@@ -23,6 +23,7 @@ import {
   isMonochromeVectorAsset,
   ProviderAssetGraphic,
   readableProviderMarkColor,
+  providerMarkNeedsPlate,
 } from "./ProviderMarks";
 
 // Seamless left-to-right text shimmer across a 340%-wide non-repeating
@@ -209,6 +210,7 @@ export function ProviderActivity({
   const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
   const primary = readableProviderMarkColor(manifest.display.accent, theme);
   const secondary = readableProviderMarkColor(manifest.display.secondary_accent, theme);
+  const needsPlate = providerMarkNeedsPlate(manifest.display.accent, theme.palette.background.paper);
   const [frameIndex, setFrameIndex] = useState(0);
   const [phraseIndex, setPhraseIndex] = useState(0);
   const frames = node.indicator.kind === "glyph_cycle" ? node.indicator.frames : [];
@@ -271,13 +273,14 @@ export function ProviderActivity({
           overflow: "visible",
           flexShrink: 0,
           lineHeight: 0,
+          ...(needsPlate ? { bgcolor: "var(--cb-status-neutral-bg)", borderRadius: 0.75 } : {}),
         }}
       >
         <ProviderActivityIndicator
           indicator={node.indicator}
           markBox={markBox}
-          primary={primary}
-          secondary={secondary}
+          primary={manifest.display.accent}
+          secondary={manifest.display.secondary_accent}
           reducedMotion={reducedMotion}
           frameIndex={frameIndex}
           assets={assets}

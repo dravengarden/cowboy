@@ -34,7 +34,7 @@ export function Notice({
   // Tone lives in a whole-surface tint, a full hairline ring and the leading
   // glyph — never in an edge stripe (design language: no left-border accents).
   const urgent = tone === "error" || tone === "warning";
-  const tintBg = `color-mix(in srgb, ${tokens.surface.panel} ${urgent ? 90 : 94}%, ${palette.solid})`;
+  const tintBg = `color-mix(in oklch, ${tokens.surface.panel} ${urgent ? 90 : 94}%, ${palette.solid})`;
 
   return (
     <Box
@@ -49,7 +49,7 @@ export function Notice({
           py: compact ? uiSize(6) : uiSize(9),
           borderRadius: `${String(UI_RADIUS.control)}px`,
           bgcolor: tintBg,
-          border: `1px solid ${urgent ? palette.border : `color-mix(in srgb, ${tokens.border.subtle} 60%, ${palette.solid})`}`,
+          border: `1px solid ${urgent ? palette.border : `color-mix(in oklch, ${tokens.border.subtle} 60%, ${palette.solid})`}`,
           color: tokens.text.primary,
           minWidth: 0,
         },

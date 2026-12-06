@@ -163,6 +163,12 @@ mod tests {
                 "xai-account",
                 true,
             ),
+            (
+                include_str!("../../../../plugins/antigravity/provider.json"),
+                "google-subscription",
+                "google-account",
+                false,
+            ),
         ] {
             let source: cowboy_provider_sdk::StandardProviderSource =
                 serde_json::from_str(source).unwrap();

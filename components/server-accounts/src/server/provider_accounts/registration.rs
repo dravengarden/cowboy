@@ -24,13 +24,26 @@ pub async fn generation(
         }
         // Never falls back to the default account or a native login.
         let status = portable::admitted_status(state, owner, account, provider).await?;
-        return resolve_provider_generation_with_auth(
+        let mut generation = resolve_provider_generation_with_auth(
             &state.provider_catalog,
             &state.plugin_catalog,
             inventory,
             provider,
             SchedulingAuthentication::Portable(&status),
-        );
+        )?;
+        if crate::provider_account::named_only(provider) {
+            // A native profile predates the first committed vault generation.
+            // If the first receipt is unknown, only retain the current one.
+            generation.retention_minimum = state
+                .store
+                .as_ref()
+                .ok_or("account_store_unavailable")?
+                .first_vault_sign_in(owner, account)
+                .await
+                .map_err(|_| "account_store_unavailable")?
+                .unwrap_or(status.auth_generation);
+        }
+        return Ok(generation);
     }
     let store = state.store.as_ref().ok_or("account_store_unavailable")?;
     let Some((operation, completion)) = store
@@ -101,15 +114,22 @@ pub fn retain_auth_generation(
     retained: u64,
 ) -> Result<(), String> {
     let service = account.is_default() || generation.service_lineage;
-    if !retainable(generation.auth_generation, service, retained) {
+    if !retainable(
+        generation.auth_generation,
+        service,
+        retained,
+        generation.retention_minimum,
+    ) {
         return Err(SIGNED_IN_AGAIN.into());
     }
     generation.auth_generation = Some(retained);
     Ok(())
 }
 
-fn retainable(current: Option<u64>, service_account: bool, retained: u64) -> bool {
-    current.is_some_and(|current| current == retained || (service_account && retained < current))
+fn retainable(current: Option<u64>, service_account: bool, retained: u64, first: u64) -> bool {
+    retained >= first
+        && current
+            .is_some_and(|current| current == retained || (service_account && retained < current))
 }
 
 /// Build live multi-endpoint readiness & experiment enrollment context for a
@@ -455,14 +475,17 @@ mod tests {
     #[test]
     fn a_fork_keeps_only_a_service_refresh_generation() {
         // Service (default) account: a token refresh advanced 76 -> 180.
-        assert!(super::retainable(Some(180), true, 76));
-        assert!(super::retainable(Some(76), true, 76));
+        assert!(super::retainable(Some(180), true, 76, 0));
+        assert!(super::retainable(Some(76), true, 76, 0));
         // Never ahead of the current generation, never without one.
-        assert!(!super::retainable(Some(76), true, 180));
-        assert!(!super::retainable(None, true, 76));
+        assert!(!super::retainable(Some(76), true, 180, 0));
+        assert!(!super::retainable(None, true, 76, 0));
         // A named subscription moves only on a real sign-in.
-        assert!(super::retainable(Some(6), false, 6));
-        assert!(!super::retainable(Some(7), false, 6));
+        assert!(super::retainable(Some(6), false, 6, 0));
+        assert!(!super::retainable(Some(7), false, 6, 0));
+        // Promotion started the vault at 77, above the source's native 76.
+        assert!(!super::retainable(Some(180), true, 76, 77));
+        assert!(super::retainable(Some(180), true, 77, 77));
     }
 
     #[test]

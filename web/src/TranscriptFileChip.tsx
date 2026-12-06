@@ -55,8 +55,8 @@ export function TranscriptFileChip({
           // Same corner as every transcript block (tool rows, bubbles).
           borderRadius: `${String(DESKTOP_INSET_RADIUS)}px`,
           border: 1,
-          borderColor: invert ? "rgba(255,255,255,0.28)" : "divider",
-          bgcolor: invert ? "rgba(255,255,255,0.14)" : "action.hover",
+          borderColor: invert ? "color-mix(in oklch, var(--cb-accent-onSolid) 28%, transparent)" : "divider",
+          bgcolor: invert ? "color-mix(in oklch, var(--cb-accent-onSolid) 14%, transparent)" : "action.hover",
           color: invert ? "inherit" : "text.primary",
         }}
       >
@@ -69,7 +69,7 @@ export function TranscriptFileChip({
             height: 26,
             flexShrink: 0,
             borderRadius: "4px",
-            bgcolor: invert ? "rgba(255,255,255,0.18)" : "background.paper",
+            bgcolor: invert ? "color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)" : "background.paper",
           }}
         >
           <Icon fontSize="small" />

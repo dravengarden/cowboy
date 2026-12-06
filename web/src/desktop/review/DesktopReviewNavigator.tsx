@@ -1,4 +1,5 @@
-import { alpha, Box, InputBase, Tab, Tabs, Tooltip } from "@mui/material";
+import { cssTint, tokenVar } from "../../ui/themes/variables";
+import { Box, InputBase, Tab, Tabs, Tooltip } from "@mui/material";
 import { useDesktopLeaderOptional } from "../commands/leaderContext";
 import { useEffect, useRef } from "react";
 import { desktopSize } from "../../surface/desktopSize";
@@ -89,7 +90,7 @@ function NavigatorTabs({ tab, onTab }: { tab: ReviewNavigatorTab; onTab: (tab: R
             "&.Mui-selected": {
               color: "text.primary",
               fontWeight: 650,
-              bgcolor: (theme) => alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.18 : 0.11),
+              bgcolor: (theme) => cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.18 : 0.11),
             },
             "& .MuiTab-icon": { m: 0 },
           }}

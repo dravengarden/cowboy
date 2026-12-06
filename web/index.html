@@ -14,10 +14,10 @@
     />
     <!-- Per-scheme so the FIRST paint (before React's applyThemeColor runs)
          already latches the status-bar colour that matches the OS scheme — the
-         app's actual background (#f7fdff light / #101014 dark), NOT the primary
+         Draven Garden canvas (#f6f8fc light / #101014 dark; boot-only literals), NOT the primary
          violet. After mount, theme.ts owns it (incl. a manual light/dark
          override + re-assert on resume). -->
-    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7fdff" />
+    <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f6f8fc" />
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101014" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
@@ -137,7 +137,7 @@
         align-items: center;
         justify-content: center;
         gap: 16px;
-        background: #f7fdff;
+        background: #f6f8fc;
         color: #665f74;
         font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans", sans-serif;
       }
@@ -170,7 +170,7 @@
          flashes between the document and the app. Colours follow the app's
          real canvas through --boot-* (set below from the persisted theme). */
       :root {
-        --boot-bg: #f7fdff;
+        --boot-bg: #f6f8fc;
         --boot-ink: #665f74;
         --boot-paper: rgba(102, 95, 116, 0.07);
         --boot-line: rgba(102, 95, 116, 0.16);
@@ -767,7 +767,7 @@
               for (const [name, value] of Array.isArray(snap.htmlStyle) ? snap.htmlStyle : []) {
                 if (typeof value !== "string" || /[;{}<>]/.test(value)) continue;
                 if (name === "font-size" || name === "background-color") root.style.setProperty(name, value);
-                else if (/^--(cowboy|vv|kb)-[\w-]+$/.test(name)) hostStyle.push([name, value]);
+                else if (/^--(cowboy|vv|kb|cb)-[\w-]+$/.test(name)) hostStyle.push([name, value]);
               }
               if (typeof snap.fontCss === "string" && snap.fontCss) {
                 // @font-face is ignored inside a shadow tree.
@@ -789,7 +789,7 @@
               // `opacity: 0` rather than `visibility: hidden`: the point of
               // mounting early is to make the browser fetch the faces, and
               // only content that is actually rendered does that.
-              host.style.cssText = "position:fixed;inset:0;z-index:10000;pointer-events:none;opacity:0;background:var(--boot-bg, #f7fdff);overflow:hidden";
+              host.style.cssText = "position:fixed;inset:0;z-index:10000;pointer-events:none;opacity:0;background:var(--boot-bg, #f6f8fc);overflow:hidden";
               for (const [name, value] of hostStyle) host.style.setProperty(name, value);
               const shadow = host.attachShadow({ mode: "closed" });
               const style = document.createElement("style");

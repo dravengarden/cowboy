@@ -24,6 +24,10 @@ pub fn platform_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route("/api/metrics", get(api_metrics))
         .route("/api/sync/dataset", get(sync_dataset::get_dataset))
         .route("/api/preferences/{scope}", get(preferences::read))
+        .route(
+            "/api/cowboy-integration/skills",
+            get(cowboy_skills::http_read),
+        )
         .route("/api/superagent/activity", get(superagent::activity))
         .route(
             "/api/preferences",
@@ -478,6 +482,10 @@ pub fn session_routes(state: &Arc<AppState>) -> Router<Arc<AppState>> {
         )
         .route("/api/sessions/{id}/hibernate", post(api_session_hibernate))
         .route(
+            "/api/sessions/{id}/sidebar-detach",
+            post(api_session_sidebar_detach),
+        )
+        .route(
             "/api/session-maintenance",
             get(session_maintenance::inventory),
         )
@@ -573,6 +581,10 @@ fn session_tool_routes(state: &AppState) -> Router<Arc<AppState>> {
         .route(
             "/api/sessions/{id}/capabilities",
             get(capability_exposure::session).put(capability_exposure::configure_session),
+        )
+        .route(
+            "/api/sessions/{id}/sol-delegation",
+            get(sol_delegation::session).put(sol_delegation::configure_session),
         )
         .merge(
             cowboy_server_accounts::server::routes::session_acknowledge_routes()

@@ -217,8 +217,6 @@ export const CATPPUCCIN_LATTE: ThemeDefinition = {
       brightWhite: "#bcc0cc",
     },
   },
-  overrides: {
-    // Upstream uses Subtext 1 for secondary text.
-    "text.secondary": "#5c5f77",
-  },
+  // Upstream secondary text fails 4.5:1 on panels; the engine derives it
+  // (OKLCH lightness only) instead of an override.
 };

@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { desktopSize } from "../surface/desktopSize";
-import { alpha, Box, Typography } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 import { lazy, memo, Suspense, useEffect, useMemo } from "react";
 import {
   type DesktopPane,
@@ -314,7 +315,7 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
           display: promptCollapsed ? "none" : "flex",
           flexDirection: "column",
           minHeight: 0,
-          bgcolor: (theme) => alpha(theme.palette.background.paper, 0.24),
+          bgcolor: cssTint(tokenVar("surface.panel"), 0.24),
           opacity: collapseIntent === "prompt" ? 0.38 : 1,
           transition: "opacity 120ms ease",
         }}

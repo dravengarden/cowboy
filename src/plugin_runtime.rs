@@ -607,6 +607,7 @@ fn build_activated_host(
     files: &BTreeMap<String, String>,
 ) -> Result<ActivatedHostPlugin> {
     validate_host_files(spec, files)?;
+    let refresh = refresh_free(plugin_id, spec, files);
     Ok(ActivatedHostPlugin {
         id: plugin_id.to_owned(),
         plugin_version: plugin_version.map(ToOwned::to_owned),
@@ -625,16 +626,20 @@ fn build_activated_host(
         rpc_argv: expand_plugin_argv(&spec.rpc_argv, generation),
         visual: spec.visual.clone(),
         native_capabilities: spec.native_capabilities.clone(),
-        refresh_free_collector: refresh_free(files).usage,
-        refresh_free_reset: refresh_free(files).reset,
-        idle_renewal: refresh_free(files).renewal,
+        refresh_free_collector: refresh.usage,
+        refresh_free_reset: refresh.reset,
+        idle_renewal: refresh.renewal,
     })
 }
 
 fn refresh_free(
+    plugin_id: &str,
+    spec: &PluginHostSpec,
     files: &BTreeMap<String, String>,
 ) -> crate::machine_protocol::portable_usage::RefreshFree {
-    crate::machine_protocol::portable_usage::RefreshFree::from_declaration(
+    crate::machine_protocol::portable_usage::RefreshFree::for_host(
+        plugin_id,
+        spec,
         files
             .get(crate::machine_protocol::portable_usage::REFRESH_FREE_DECLARATION)
             .map(String::as_str),

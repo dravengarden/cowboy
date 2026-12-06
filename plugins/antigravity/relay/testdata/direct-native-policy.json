@@ -1,0 +1,678 @@
+{
+  "servers": "docs,local-tools,org.docs,bad name,bad/name",
+  "cases": [
+    {
+      "names": [
+        "read_file",
+        "grep_search",
+        "find_by_name",
+        "list_dir",
+        "view_file_outline",
+        "view_code_item",
+        "update_steps",
+        "ask_question",
+        "search_web",
+        "list_resources",
+        "read_resource",
+        "view_content_chunk",
+        "read_board"
+      ],
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "write_file",
+        "edit_file",
+        "run_command",
+        "generate_image",
+        "define_subagent",
+        "send_message",
+        "run_workflow",
+        "schedule",
+        "post_message",
+        "swarm_wait",
+        "claim_next"
+      ],
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "manage_task",
+        "manage_subagents",
+        "invoke_subagent",
+        "swarm"
+      ],
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "swarm"
+      ],
+      "args": {
+        "action": "status"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "swarm"
+      ],
+      "args": {
+        "action": "models"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "swarm"
+      ],
+      "args": {
+        "action": "add"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "manage_task",
+        "manage_subagents"
+      ],
+      "args": {
+        "Action": "list"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "manage_task"
+      ],
+      "args": {
+        "Action": "status"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "manage_subagents"
+      ],
+      "args": {
+        "Action": "status"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "manage_task",
+        "manage_subagents"
+      ],
+      "args": {
+        "Action": "stop"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "manage_task",
+        "manage_subagents"
+      ],
+      "args": {
+        "action": "list"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "manage_task"
+      ],
+      "args": {
+        "action": "status"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "manage_subagents"
+      ],
+      "args": {
+        "action": "status"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "manage_task",
+        "manage_subagents"
+      ],
+      "args": {
+        "action": "stop"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "manage_task",
+        "manage_subagents"
+      ],
+      "args": {
+        "Action": "list",
+        "action": "start"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "invoke_subagent"
+      ],
+      "args": {
+        "TypeName": "research"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "invoke_subagent"
+      ],
+      "args": {
+        "TypeName": "worker"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "invoke_subagent"
+      ],
+      "args": {
+        "type_name": "research"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "invoke_subagent"
+      ],
+      "args": {
+        "type_name": "worker"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "invoke_subagent"
+      ],
+      "args": {
+        "TypeName": "research",
+        "type_name": "write"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "plan_mode_refused"
+      }
+    },
+    {
+      "names": [
+        "execute_url",
+        "browser_subagent",
+        "open_browser_url",
+        "capture_browser_screenshot"
+      ],
+      "writable": {
+        "decision": "deny",
+        "reason": "builtin_orchestration_disabled"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "builtin_orchestration_disabled"
+      }
+    },
+    {
+      "names": [
+        "mcp_cowboy_cowboy_status",
+        "mcp_cowboy_cowboy_read",
+        "mcp_cowboy_cowboy_receipt",
+        "mcp_matrix_memory_search",
+        "mcp_matrix_memory_get",
+        "mcp_matrix_memory_read",
+        "mcp_matrix_memory_receipt"
+      ],
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "mcp_cowboy_cowboy_execute",
+        "mcp_matrix_memory_put",
+        "mcp_matrix_memory_forget",
+        "mcp_matrix_memory_execute",
+        "mcp_cowboy_other",
+        "mcp_docs_search",
+        "mcp_local-tools_read",
+        "mcp_org.docs_read"
+      ],
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "force_ask"
+      }
+    },
+    {
+      "names": [
+        null,
+        "future_tool",
+        "mcp_other_search",
+        "mcp_docs_",
+        "mcp_docs_bad name",
+        "mcp_docs_read\n",
+        "mcp_bad name_read",
+        "mcp_bad/name_read",
+        "mcp_docs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "mcp_cowboy_",
+        "mcp_matrix_a.b"
+      ],
+      "writable": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "unknown_tool_denied"
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "Url": "https://example.org"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "Url": "http://example.com/a"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "Url": "http://8.8.8.8"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "Url": "https://[2606:4700::1111]"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "allow"
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "file:///tmp/fixture"
+      },
+      "writable": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "ftp://example.com"
+      },
+      "writable": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://localhost"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://foo.local"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://127.0.0.1"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://10.0.0.1"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://192.168.0.1"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://[::1]"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://[fc00::1]"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://[2001:db8::1]"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "http://169.254.1.1"
+      },
+      "writable": {
+        "decision": "allow"
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "url": "invalid"
+      },
+      "writable": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "query": "no URL parameter"
+      },
+      "writable": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "args": {
+        "Url": "https://example.org",
+        "otherUrl": "file:///tmp/fixture"
+      },
+      "writable": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    },
+    {
+      "names": [
+        "read_url_content"
+      ],
+      "writable": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      },
+      "plan": {
+        "decision": "deny",
+        "reason": "read_url_content reads only public http:// and https:// URLs in a Cowboy session."
+      }
+    }
+  ]
+}

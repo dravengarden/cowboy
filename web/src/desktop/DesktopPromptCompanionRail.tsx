@@ -8,6 +8,7 @@
 // layout toggle, or companion item count; placement switches purely with CSS
 // flexbox `flexDirection` + `order`, so live Prompt / Draft edits never remount.
 
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { persisted, useStore } from "@cowboy/state-store";
 import {
   AccountTreeOutlined,
@@ -16,7 +17,7 @@ import {
   SendOutlined,
   ViewSidebarOutlined,
 } from "@mui/icons-material";
-import { alpha, Box, Button, ButtonBase, Chip, IconButton, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, Chip, IconButton, Stack, Tooltip, Typography } from "@mui/material";
 import { type ReactNode, type RefObject, useLayoutEffect, useState } from "react";
 import { OPEN_BACKGROUND_TASKS_EVENT } from "../backgroundTaskInspectorState";
 import { desktopSize } from "../surface/desktopSize";
@@ -103,7 +104,7 @@ function ReviewCommentsTray({
           py: 0.5,
           borderBottom: 1,
           borderColor: "divider",
-          bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.08 : 0.04),
+          bgcolor: cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.08 : 0.04),
           flexShrink: 0,
         })}
       >
@@ -171,7 +172,7 @@ function ReviewCommentsTray({
                 px: 0.75,
                 py: 0.5,
                 borderRadius: "6px",
-                bgcolor: alpha(theme.palette.action.hover, theme.palette.mode === "dark" ? 0.45 : 0.7),
+                bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.45 : 0.7),
                 display: "flex",
                 alignItems: "flex-start",
                 gap: 0.5,
@@ -327,7 +328,7 @@ export function DesktopPromptCompanionLayout({
               width: "clamp(220px, 34%, 272px)",
               borderLeft: 1,
               borderColor: "divider",
-              bgcolor: alpha(theme.palette.common.black, theme.palette.mode === "dark" ? 0.14 : 0.015),
+              bgcolor: cssTint(shadeVar(theme.palette.mode), theme.palette.mode === "dark" ? 0.14 : 0.015),
               overflowY: "auto",
               ...desktopScrollbarSx,
             }

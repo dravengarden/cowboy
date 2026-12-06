@@ -76,6 +76,40 @@ macro_rules! login_admitted {
     }};
 }
 
+/// Native promotion retains the original, bound login. Recheck it under
+/// the same owner lock as the vault write, including a racing native logout
+/// or replacement. The synthetic promotion receipt is not launch authority.
+macro_rules! promotion_admitted {
+    ($tx:expr, $revoked:literal, $owner:expr, $account:expr, $source:expr, $current:expr, $registry:expr) => {{
+        let source = $source;
+        observe_account_admitted!($tx, $account, "antigravity");
+        let profile = &source.profile;
+        let login = SignInLogin { request_id: &profile.request_id, machine_id: &source.machine_id };
+        let machine = sqlx::query(concat!("UPDATE machines SET encryption_public_key=encryption_public_key WHERE id=$1 AND ", $revoked, " IS NULL"))
+            .bind(&source.machine_id).execute(&mut *$tx).await?;
+        ensure!(machine.rows_affected() == 1, "machine_enrollment_changed");
+        let receipt = login_admitted!($tx, $revoked, $owner, $account, &login, None::<&Account>);
+        ensure!(
+            profile.provider_id == "antigravity"
+                && &profile.account_id == $account
+                && receipt.provider_id == profile.provider_id
+                && receipt.native_completion.as_ref() == Some(source)
+                && receipt.native_generation == Some(profile.generation)
+                && receipt.native_logout.is_none()
+                && receipt.dispatch_recipient_fingerprint.as_ref() == Some(&source.recipient_fingerprint)
+                && receipt.native_binding_revision.is_some_and(|revision| $current.admits_binding(revision, $registry.revision)),
+            "native_promotion_profile_changed"
+        );
+        let latest: i64 = sqlx::query_scalar("SELECT generation FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2 AND machine_id=$3")
+            .bind($owner).bind($account.as_str()).bind(&source.machine_id).fetch_one(&mut *$tx).await?;
+        let values: Vec<String> = sqlx::query_scalar("SELECT value FROM provider_login_operations WHERE owner_user_id=$1")
+            .bind($owner).fetch_all(&mut *$tx).await?;
+        let receipts: Vec<super::super::logins::Receipt> = values.iter().map(|value| serde_json::from_str(value)).collect::<std::result::Result<_, _>>()?;
+        let effective = super::super::logins::effective_generation(&receipts, $account, &source.machine_id, u64::try_from(latest)?);
+        ensure!(effective == profile.generation, "native_generation_superseded");
+    }};
+}
+
 impl Store {
     /// Step 1: admit, then bind `identity` and mark the account durably.
     /// Returns the account's highest native generation (the vault floor).
@@ -85,7 +119,10 @@ impl Store {
         account: &ProviderAccountId,
         identity: Option<&NativeIdentity>,
         serves: &(dyn Fn(&Account) -> bool + Sync),
-        login: Option<&SignInLogin<'_>>,
+        (login, source): (
+            Option<&SignInLogin<'_>>,
+            Option<&super::super::logins::NativeCompletion>,
+        ),
         precheck: &mut (dyn FnMut() -> Result<()> + Send),
     ) -> Result<u64> {
         macro_rules! mark { ($db:expr, $revoked:literal) => {{
@@ -102,6 +139,15 @@ impl Store {
                 Some(login) => Some(login_admitted!(tx, $revoked, owner, account, login, Some(&registry.accounts[index]))),
                 None => None,
             };
+            // Even the durable revocation mark must not be set for an
+            // unadmitted, superseded, or already completed native promotion.
+            ensure!(admitted.as_ref().is_some_and(|receipt| receipt.is_native_promotion()) == source.is_some(),
+                "native_promotion_receipt_changed");
+            if let Some(source) = source {
+                ensure!(admitted.as_ref().is_some_and(|receipt| receipt.vault_generation.is_none()
+                    && receipt.input.machine_id == source.machine_id), "native_promotion_receipt_changed");
+                promotion_admitted!(tx, $revoked, owner, account, source, registry.accounts[index], registry);
+            }
             precheck()?;
             let (revision, marked) = (registry.revision, registry.accounts[index].portable_credentials);
             if let Some(identity) = identity {
@@ -148,6 +194,44 @@ impl Store {
         precheck: impl FnOnce() -> Result<()> + Send,
         write: impl FnOnce(u64) -> Result<(T, u64)> + Send,
     ) -> Result<T> {
+        self.commit_sign_in_with_source(owner, account, identity, (login, None), precheck, write)
+            .await
+    }
+
+    /// The read-only Machine export was taken from `source`. Commit through
+    /// the same sign-in journal as a new sign-in, without modifying that
+    /// source receipt or its existing sessions.
+    pub async fn commit_native_promotion<T: Send>(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+        (login, source): (SignInLogin<'_>, &super::super::logins::NativeCompletion),
+        precheck: impl FnOnce() -> Result<()> + Send,
+        write: impl FnOnce(u64) -> Result<(T, u64)> + Send,
+    ) -> Result<T> {
+        self.commit_sign_in_with_source(
+            owner,
+            account,
+            &source.profile.identity,
+            (login, Some(source)),
+            precheck,
+            write,
+        )
+        .await
+    }
+
+    async fn commit_sign_in_with_source<T: Send>(
+        &self,
+        owner: &str,
+        account: &ProviderAccountId,
+        identity: &NativeIdentity,
+        login: (
+            SignInLogin<'_>,
+            Option<&super::super::logins::NativeCompletion>,
+        ),
+        precheck: impl FnOnce() -> Result<()> + Send,
+        write: impl FnOnce(u64) -> Result<(T, u64)> + Send,
+    ) -> Result<T> {
         let mut precheck = Some(precheck);
         let mut run_precheck = || precheck.take().expect("precheck invoked once")();
         let mut write = Some(write);
@@ -174,7 +258,10 @@ impl Store {
         owner: &str,
         account: &ProviderAccountId,
         identity: &NativeIdentity,
-        login: SignInLogin<'_>,
+        (login, source): (
+            SignInLogin<'_>,
+            Option<&super::super::logins::NativeCompletion>,
+        ),
         precheck: &mut (dyn FnMut() -> Result<()> + Send),
         write: &mut (dyn FnMut(u64) -> Result<u64> + Send),
     ) -> Result<()> {
@@ -185,7 +272,7 @@ impl Store {
                 account,
                 Some(identity),
                 &serves,
-                Some(&login),
+                (Some(&login), source),
                 precheck,
             )
             .await?;
@@ -201,7 +288,16 @@ impl Store {
                 .ok_or_else(|| anyhow::anyhow!("account_unavailable"))?;
             let fingerprint = identity.fingerprint(&current.provider_id).map_err(|code| anyhow::anyhow!(code))?;
             ensure!(current.portable_credentials && current.identity_fingerprint.as_ref() == Some(&fingerprint), "native_identity_mismatch");
-            let mut receipt = login_admitted!(tx, $revoked, owner, account, login, None::<&Account>);
+            let mut receipt = login_admitted!(tx, $revoked, owner, account, login, source.map(|_| current));
+            ensure!(receipt.is_native_promotion() == source.is_some(), "native_promotion_receipt_changed");
+            let floor = if let Some(source) = source {
+                ensure!(receipt.vault_generation.is_none() && receipt.input.machine_id == source.machine_id,
+                    "native_promotion_receipt_changed");
+                promotion_admitted!(tx, $revoked, owner, account, source, current, registry);
+                let latest: Option<i64> = sqlx::query_scalar("SELECT MAX(generation) FROM provider_native_generations WHERE owner_user_id=$1 AND account_id=$2")
+                    .bind(owner).bind(account.as_str()).fetch_one(&mut *tx).await?;
+                floor.max(u64::try_from(latest.unwrap_or(0))?)
+            } else { floor };
             let generation = write(floor)?;
             receipt.vault_generation = Some(generation);
             sqlx::query("UPDATE provider_login_operations SET value=$1 WHERE owner_user_id=$2 AND request_id=$3")

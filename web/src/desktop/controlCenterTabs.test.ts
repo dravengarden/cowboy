@@ -21,6 +21,7 @@ test("control center numeric shortcuts select one stable tab", () => {
       ["6", "logs"],
       ["7", "account"],
       ["8", "experiments"],
+      ["9", "integration"],
     ],
   );
   assertEquals(controlCenterTabForShortcut("1"), "settings");
@@ -31,11 +32,11 @@ test("control center numeric shortcuts select one stable tab", () => {
 });
 
 test("control center bracket navigation wraps across tabs", () => {
-  assertEquals(adjacentControlCenterTab("settings", -1), "experiments");
+  assertEquals(adjacentControlCenterTab("settings", -1), "integration");
   assertEquals(adjacentControlCenterTab("settings", 1), "notifications");
   assertEquals(adjacentControlCenterTab("logs", 1), "account");
   assertEquals(adjacentControlCenterTab("account", 1), "experiments");
-  assertEquals(adjacentControlCenterTab("experiments", 1), "settings");
+  assertEquals(adjacentControlCenterTab("experiments", 1), "integration");
   assertEquals(adjacentControlCenterTab("account", -1), "logs");
 });
 
@@ -86,7 +87,7 @@ test("control center tab bar stays sticky on desktop", () => {
   // opaque paper fill, which printed a seam across the translucent dialog.
   assertEquals(
     appSource.includes(
-      "bgcolor: (theme) => alpha(theme.palette.background.paper, 0.94)",
+      "bgcolor: cssTint(tokenVar(\"surface.panel\"), 0.94)",
     ),
     true,
   );

@@ -14,6 +14,7 @@
 //! sessions' coordinated path. A collector without that declaration never
 //! starts.
 use super::*;
+mod antigravity;
 use crate::machine_protocol::portable_usage::{
     PortableRenewalRequest, PortableResetRequest, PortableUsageRequest, REFRESH_FREE_DECLARATION,
     RefreshFree, portable_usage_error_code,
@@ -59,7 +60,7 @@ impl HostAdmission {
         admission
     }
 
-    pub(in crate::machine_plugins) fn remaining(&self) -> Result<Duration> {
+    fn check_connected(&self) -> Result<()> {
         if let Some(lease) = crate::account_admission::current() {
             lease.check()?;
         }
@@ -67,6 +68,11 @@ impl HostAdmission {
             self.connected.load(Ordering::Acquire),
             "machine_connection_changed"
         );
+        Ok(())
+    }
+
+    pub(in crate::machine_plugins) fn remaining(&self) -> Result<Duration> {
+        self.check_connected()?;
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         ensure!(!remaining.is_zero(), "portable_usage_busy");
         if let Some(expires) = self.expires_at_unix_ms {
@@ -384,16 +390,12 @@ impl MachinePluginStore {
         {
             return Ok(());
         }
-        let host = verified_plugin_host_bundle(&plugin, &release, &content)
-            .ok()
-            .flatten();
-        let declared = RefreshFree::from_declaration(
+        let host = verified_plugin_host_bundle(&plugin, &release, &content)?;
+        ensure!(
             host.as_ref()
-                .and_then(|host| host.files.get(REFRESH_FREE_DECLARATION))
-                .map(String::as_str),
-        )
-        .usage;
-        ensure!(declared, "portable_usage_refresh_unsupported");
+                .is_some_and(|host| refresh_free_host(plugin_id, &host.files).usage),
+            "portable_usage_refresh_unsupported"
+        );
         Ok(())
     }
 
@@ -522,11 +524,9 @@ impl MachinePluginStore {
         let host = verified_plugin_host_bundle(&plugin, &release, &content)
             .ok()
             .flatten();
-        RefreshFree::from_declaration(
-            host.as_ref()
-                .and_then(|host| host.files.get(REFRESH_FREE_DECLARATION))
-                .map(String::as_str),
-        )
+        host.as_ref().map_or_else(RefreshFree::default, |host| {
+            refresh_free_host(plugin_id, &host.files)
+        })
     }
 
     /// Spend one owner-confirmed banked reset of a named portable account:
@@ -629,6 +629,7 @@ impl MachinePluginStore {
     /// compare-and-swap, which validates its identity; this reply carries only
     /// `renewed` (the session home now holds a credential the vault does not)
     /// or `unchanged`. Nothing starts after `expires_at_ms`.
+    #[allow(clippy::too_many_lines)] // One bounded credential renewal and resulting observation.
     pub async fn renew_portable_credential(
         &self,
         invocation: PortableRenewalInvocation,
@@ -682,21 +683,29 @@ impl MachinePluginStore {
         admission.remaining()?;
         // No sidecar and no private home: the session environment.
         admission.sidecars = Some(BTreeMap::new());
-        let (ran, _account_guard) = scoped
-            .invoke_executable_host_with_admission(
-                PluginHostRequest {
-                    plugin_id: request.plugin_id.clone(),
-                    plugin_version: request.plugin_version,
-                    generation_digest: request.generation_digest,
-                    auth_generation: Some(request.auth_generation),
-                    operation: PluginHostOperation::RenewCredential,
-                    payload: serde_json::json!({"token_refresh": "renew"}),
-                },
-                Some(&admission),
-                Some(guard),
-                protocol,
-            )
-            .await;
+        let (ran, _account_guard) = if request.plugin_id == "antigravity" {
+            let result = scoped
+                .collect_antigravity_portable(&usage, &admission, &guard, true)
+                .await
+                .map(|_| serde_json::json!({"renewal":"attempted"}));
+            (result, Some(guard))
+        } else {
+            scoped
+                .invoke_executable_host_with_admission(
+                    PluginHostRequest {
+                        plugin_id: request.plugin_id.clone(),
+                        plugin_version: request.plugin_version,
+                        generation_digest: request.generation_digest,
+                        auth_generation: Some(request.auth_generation),
+                        operation: PluginHostOperation::RenewCredential,
+                        payload: serde_json::json!({"token_refresh": "renew"}),
+                    },
+                    Some(&admission),
+                    Some(guard),
+                    protocol,
+                )
+                .await
+        };
         let ran = ran.map_err(|failure| PluginHostInvocationFailure {
             started: failure.started,
             error: anyhow::anyhow!(portable_usage_error_code(&format!("{:#}", failure.error))),
@@ -788,6 +797,14 @@ impl MachinePluginStore {
             .admit_portable(&request, &admission)
             .await
             .map_err(|error| anyhow::anyhow!(portable_usage_error_code(&format!("{error:#}"))))?;
+        if request.plugin_id == "antigravity" {
+            return scoped
+                .collect_antigravity_portable(&request, &admission, &guard, false)
+                .await
+                .map_err(|failure| {
+                    anyhow::anyhow!(portable_usage_error_code(&format!("{:#}", failure.error)))
+                });
+        }
         admission.sidecars = Some(
             request
                 .sidecars
@@ -828,6 +845,17 @@ impl MachinePluginStore {
                 }
             })
     }
+}
+
+fn refresh_free_host(plugin: &str, files: &BTreeMap<String, String>) -> RefreshFree {
+    let text = files.get(REFRESH_FREE_DECLARATION).map(String::as_str);
+    files
+        .get("host.json")
+        .and_then(|host| PluginHostSpec::from_json(host.as_bytes()).ok())
+        .map_or_else(
+            || RefreshFree::from_declaration(text),
+            |spec| RefreshFree::for_host(plugin, &spec, text),
+        )
 }
 
 /// The exact code of a reset that never started its spend: a native reset

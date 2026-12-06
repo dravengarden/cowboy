@@ -251,7 +251,7 @@ pub(in crate::server) async fn fixture_dispatched(store: &Store, provider: &str,
         .await
         .unwrap();
     let claim = store
-        .claim_provider_login(
+        .claim_native_provider_login(
             "owner",
             "login",
             &Request {

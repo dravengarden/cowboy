@@ -85,6 +85,8 @@ function shape(rows: ReturnType<typeof buildSessionTree>["rows"]): string[] {
       }(${row.sessionCount}${row.status ? `,${row.status}` : ""})`
       : row.kind === "empty"
       ? `${"  ".repeat(row.depth)}(empty)`
+      : row.kind === "session-child-overflow" ? `overflow:${row.hiddenCount}`
+      : row.kind === "draft" ? row.draft.id
       : `${"  ".repeat(row.depth)}${row.session.id}`
   );
 }
@@ -399,4 +401,18 @@ test("the fold button only locates when nothing can fold away", () => {
   const tree = buildSessionTree(sessions, flat, new Set());
   assertEquals(sessionFoldAction(tree, flat, new Set(), "s2", true), "locate");
   assertEquals(sessionFoldAction(tree, flat, new Set(), null, false), null);
+});
+
+test("folding reveals active children and keeps their folder activity", () => {
+  const parent = session("parent", "running", "cowboy");
+  const children = Array.from({ length: 7 }, (_, i) => ({
+    ...session(`child-${i}`, i === 0 ? "busy" : "running", "cowboy"),
+    parent_session_id: parent.id,
+  }));
+  const collapsed = buildSessionTree([parent, ...children], value, new Set(), [], [], {});
+  assertEquals(collapsed.rows.filter((row) => row.kind === "session-child").length, 0);
+  const expanded = buildSessionTree([parent, ...children], value, new Set(), [], [], { activeId: "child-6" });
+  assertEquals(expanded.rows.filter((row) => row.kind === "session-child").length, 6);
+  assertEquals(expanded.rows.find((row) => row.kind === "session-child-overflow")?.hiddenCount, 1);
+  assertEquals(expanded.rows.find((row) => row.kind === "folder")?.activity.working, 1);
 });

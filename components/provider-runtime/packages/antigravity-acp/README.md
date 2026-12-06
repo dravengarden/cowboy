@@ -1,5 +1,53 @@
 # cowboy-antigravity-acp
 
+## Colocated direct-native sessions
+
+For an ordinary Antigravity session whose runtime and project Machine are
+identical, Cowboy validates the finalized colocated worktree binding and the
+signed alternate launch argument before passing
+`--cowboy-execution-mode=direct-native`. The installed launcher then runs
+this same ACP proxy with no execution descriptor, and the proxy starts the
+bundled `agy` in the real, canonical session cwd with the Machine's command
+PATH. New, load and resume must name that cwd. There is no facade, empty
+mirror, remote projection, keeper or target-effect ledger in this mode.
+
+The account HOME remains the Machine's authenticated projection. The live
+mode file starts in plan, and the real hook is probed in both plan and
+writable states before agy starts. Ordinary direct-native sessions default to
+the proxy's virtual `bypassPermissions` mode: allowed native tool permission
+requests get single-use approval, except owner questions. The normal native
+default, accept-edits, auto and plan modes can be selected without restarting
+agy; mode changes fence outstanding approvals. The hook allows native file,
+search, command, task, subagent, swarm, workflow, schedule and image tools in
+writable mode, and read-only actions (or single-use owner-approved MCP actions)
+in plan mode. Browser orchestration stays disabled in favor of configured MCP
+browser servers. URL reads allow any HTTP(S) URL in writable mode and restrict
+plan mode to public HTTP(S) literal destinations.
+
+The colocated proxy attaches the session's native Cowboy stdio MCP server
+and optional Matrix memory client/stdio transport, along with the owner's
+configured local stdio MCP servers (`~/.claude.json`, `~/.gemini/config/mcp_config.json`,
+`~/.gemini/antigravity-cli/mcp_config.json`, and `<cwd>/.mcp.json`). It projects
+the real host's `AGENTS.md`, optional `~/.gemini/GEMINI.md`, and host/worktree
+skill descriptions, normalizes MCP/web/`run_command` tool cards for Cowboy's
+transcript UI, and keeps native `/swarm`, `/run-workflow`, `/schedule`, and
+`/learn` slash commands available; it never installs the split facade.
+The closed launch environment includes development toolchain configuration
+and existing real-home Git, Rust, SSH and GitHub configuration pointers,
+while still using the isolated account HOME.
+
+Ordinary synchronous turns do not pin the worker. Autonomous updates,
+daemon commands, native schedules, swarm worker additions, async workflows,
+and unfinished native command/subagent/workflow calls at turn settlement latch
+the background pin. Only a clean session close clears that observation; a
+prompt end is not proof that background processes exited. Native `update_steps`
+calls also project ACP checklist updates.
+
+This is the owner's 2026-12-05 same-user development Machine trust decision,
+not a new OS isolation boundary. OVH's existing split and managed profiles
+still require their descriptor, facade and original policies; their account
+home is on OVH. The remainder of this README describes those remote modes.
+
 `agy-proxy`, the ACP entry of an Antigravity account unit, with the Cowboy
 tool facade, its stdio relay and the `PreToolUse` hook. Design:
 [`docs/antigravity-real-accounts-design.md`](../../../../docs/antigravity-real-accounts-design.md)

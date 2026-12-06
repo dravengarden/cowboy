@@ -81,9 +81,20 @@ pub const MANAGED_PREFLIGHT_PROTOCOL_VERSION: u16 = 64;
 pub const BACKGROUND_COMMAND_PROGRESS_PROTOCOL_VERSION: u16 = 65;
 pub const COLOCATED_WORKSPACE_PROTOCOL_VERSION: u16 = 66;
 pub const SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION: u16 = 67;
-pub const MACHINE_PROTOCOL_VERSION: u16 = SERIALIZED_ACCOUNT_ADMISSION_PROTOCOL_VERSION;
+/// Antigravity named account vaults and the read-only promotion of an
+/// existing native sign-in. Older peers must not receive these credentials.
+pub const ANTIGRAVITY_PORTABLE_PROTOCOL_VERSION: u16 = 68;
+/// Machines speaking Machine 69+ accept `StartSession::provider_credential_auth_generation`
+/// to supply a newer Controller-admitted same-account native login generation's
+/// credential directory to an older session home while keeping its `HOME` and
+/// conversation history intact.
+pub const NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION: u16 = 69;
+/// Protocol 69 also carries optional source-worktree intent for colocated sessions.
+pub const COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION: u16 = 69;
+pub const MACHINE_PROTOCOL_VERSION: u16 = COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
+pub mod native_promotion;
 pub use crate::wrap_up::WRAP_UP_STEERING_PROTOCOL_VERSION;
 /// The conservative reading of a `PluginHostResponse` that omits `started`.
 const fn started_unless_proven() -> bool {
@@ -784,6 +795,11 @@ pub enum MachineCommand {
         generation: u64,
         login_request_id: String,
     },
+    /// Read a retained named login into an authenticated, correlated reply.
+    ExportNativeLogin {
+        request_id: String,
+        request: Box<native_promotion::Request>,
+    },
     CollectNativeUsage {
         request_id: String,
         profile: Box<crate::provider_account::NativeProfileReceipt>,
@@ -1272,6 +1288,11 @@ pub enum MachineEvent {
     NativeProfileObserved {
         request_id: String,
         profile: Option<Box<crate::provider_account::NativeProfileReceipt>>,
+    },
+    /// Private reply to the requesting Controller; never retained as an event.
+    NativeLoginExported {
+        request_id: String,
+        bundle: Option<Box<native_promotion::Bundle>>,
     },
     NativeLogoutObserved {
         #[serde(default, skip_serializing_if = "Option::is_none")]

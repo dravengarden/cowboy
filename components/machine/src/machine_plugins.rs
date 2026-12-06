@@ -392,6 +392,11 @@ pub struct MachinePluginStore {
             >,
         >,
     >,
+    launch_native_carry: std::sync::Arc<
+        parking_lot::Mutex<
+            std::collections::HashMap<(String, uuid::Uuid), native_profile::LaunchNativeEvidence>,
+        >,
+    >,
     #[cfg(test)]
     runtime_verifications: std::sync::Arc<AtomicU64>,
     #[cfg(test)]
@@ -414,6 +419,7 @@ mod account_stop;
 pub use account_stop::PortableReplicaCarryEvidence;
 pub use account_stop::SystemdWorker;
 pub use account_stop::VerifiedReleaseCarry;
+pub use native_profile::NativeDonorCarryEvidence;
 mod auth_candidate;
 #[cfg(test)]
 mod startup_tests;
@@ -474,6 +480,7 @@ impl MachinePluginStore {
             native_purge_fences: std::sync::Arc::default(),
             legacy_sandbox: std::sync::Arc::new(account_sandbox::LegacySandboxEnv::default()),
             launch_portable_carry: std::sync::Arc::default(),
+            launch_native_carry: std::sync::Arc::default(),
             #[cfg(test)]
             runtime_verifications: std::sync::Arc::new(AtomicU64::new(0)),
             #[cfg(test)]
@@ -1594,6 +1601,7 @@ impl MachinePluginStore {
             generation,
             &release.artifact_digest,
             admission,
+            launch_context::CredentialHomePolicy::ExactGenerationHost,
         )?;
         tracing::info!(%plugin_id, ?operation, verification_ms, inventory_ms,
             launch_ms = launch_started.elapsed().as_millis(), "Plugin host resolution completed");
@@ -1849,15 +1857,30 @@ impl MachinePluginStore {
         generation_digest: &str,
         auth_generation: Option<u64>,
     ) -> Result<ProviderLaunchContext> {
+        self.launch_context_with_credentials(provider_id, generation_digest, auth_generation, None)
+    }
+
+    pub fn launch_context_with_credentials(
+        &self,
+        provider_id: &str,
+        generation_digest: &str,
+        auth_generation: Option<u64>,
+        credential_auth_generation: Option<u64>,
+    ) -> Result<ProviderLaunchContext> {
         self.operations.ensure_unfenced(provider_id)?;
         let (package, package_path) =
             self.package_for_generation(provider_id, generation_digest)?;
+        let policy = match credential_auth_generation {
+            Some(donor) => launch_context::CredentialHomePolicy::AdmittedNativeDonor(donor),
+            None => launch_context::CredentialHomePolicy::ExactGenerationWorker,
+        };
         self.launch_context_from_package(
             &package,
             package_path,
             auth_generation,
             generation_digest,
             None,
+            policy,
         )
     }
 
@@ -1868,14 +1891,16 @@ impl MachinePluginStore {
         auth_generation: Option<u64>,
         generation_digest: &str,
         admission: Option<&native_usage::HostAdmission>,
+        policy: launch_context::CredentialHomePolicy,
     ) -> Result<ProviderLaunchContext> {
         let payload = matching_payload(package, &self.platform, &self.architecture)?;
-        let (home, portable_auth_evidence, mut environment) = self
+        let (home, portable_auth_evidence, native_donor_auth_evidence, mut environment) = self
             .launch_account_with_environment(
                 package,
                 auth_generation,
                 generation_digest,
                 admission,
+                policy,
             )?;
         let mut component_commands = BTreeMap::new();
         let mut component_directories = BTreeSet::new();
@@ -1891,13 +1916,6 @@ impl MachinePluginStore {
             crate::provider_behavior::COMPONENT_COMMANDS_ENV.to_owned(),
             serde_json::to_string(&component_commands)?,
         );
-        self.apply_credential_directory_environment(
-            package,
-            auth_generation,
-            home.as_deref(),
-            admission,
-            &mut environment,
-        )?;
         let mut provider_path = component_directories.into_iter().collect::<Vec<_>>();
         if let Some(inherited) = std::env::var_os("PATH") {
             provider_path.extend(std::env::split_paths(&inherited));
@@ -1936,6 +1954,7 @@ impl MachinePluginStore {
             home,
             network: package.manifest.runtime.network,
             portable_auth_evidence,
+            native_donor_auth_evidence,
         })
     }
 
@@ -6195,7 +6214,7 @@ mod tests {
         server.abort();
     }
 
-    fn seal_auth_for_test(
+    pub(super) fn seal_auth_for_test(
         store: &MachinePluginStore,
         package: &ProviderPackage,
         signer: &crate::machine_auth::MachineIdentity,
@@ -7125,6 +7144,7 @@ mod tests {
                     kind: cowboy_provider_sdk::PrivateComponentKind::ProviderCli,
                     slot: "grok".to_owned(),
                 },
+                &release.artifact_digest,
             )
             .unwrap();
         assert!(command.starts_with(root.join("machine/plugins/grok/generations")));

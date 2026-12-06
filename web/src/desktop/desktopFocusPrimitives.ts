@@ -17,7 +17,8 @@
 //      feathered inner bloom (region) + calm pane header indicator (pane) +
 //      paint-only 1px perimeter border cursor (focused item).
 
-import { alpha, type Theme } from "@mui/material";
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
+import { type Theme } from "@mui/material";
 import { desktopFocusBoundary, desktopFocusFill } from "../theme";
 
 /** Opaque restrained primary-mixed accent edge so the perimeter stays calm and
@@ -31,9 +32,8 @@ export function desktopFocusEdgeColor(theme: Theme): string {
  *  crisper than `desktopFocusEdgeColor` so the active cursor reads clearly
  *  inside a focused region (including over selected-row fills) without harsh
  *  full-saturation chrome. */
-export function desktopItemFocusEdgeColor(theme: Theme): string {
-  const weight = theme.palette.mode === "dark" ? 56 : 50;
-  return `color-mix(in srgb, ${theme.palette.primary.main} ${String(weight)}%, ${theme.palette.background.default})`;
+export function desktopItemFocusEdgeColor(_theme: Theme): string {
+  return tokenVar("border.focusItem");
 }
 
 /** Paint-only 1px full-perimeter border for focused Desktop items and rows.
@@ -45,11 +45,8 @@ export function desktopItemFocusBoxShadow(theme: Theme): string {
 
 /** Whisper-soft inner bloom tint paired with the pixel-snapped 1px perimeter
  *  border so active focus reads calmly without a harsh solid band. */
-export function desktopFocusHaloColor(theme: Theme): string {
-  return alpha(
-    theme.palette.primary.main,
-    theme.palette.mode === "dark" ? 0.11 : 0.065,
-  );
+export function desktopFocusHaloColor(_theme: Theme): string {
+  return tokenVar("accent.focusHalo");
 }
 
 /** Paint-only feathered inset glow paired with the 1px ::after border. */
@@ -59,11 +56,8 @@ export function desktopRegionFocusBoxShadow(theme: Theme): string {
 
 /** Subtle surface lift for bounded auxiliary cards (Plan, Queue, Drafts,
  *  Calls) while they own region focus. Writing/reading canvases stay pure. */
-export function desktopAuxRegionFocusBg(theme: Theme): string {
-  return alpha(
-    theme.palette.primary.main,
-    theme.palette.mode === "dark" ? 0.055 : 0.03,
-  );
+export function desktopAuxRegionFocusBg(_theme: Theme): string {
+  return tokenVar("accent.focusFill");
 }
 
 /** Shared control / card focus ring aligned with the region perimeter palette. */
@@ -164,7 +158,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     "& [data-desktop-pane] > [data-desktop-pane-header]": {
       color: "text.secondary",
       bgcolor: (t: Theme) =>
-        alpha(t.palette.common.black, t.palette.mode === "dark" ? 0.14 : 0.022),
+        cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.14 : 0.022),
       boxShadow: "none",
       transition: "background-color 140ms ease, color 140ms ease",
     },
@@ -185,7 +179,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     "& [data-desktop-region='topbar.controls'][data-desktop-focused='true'] [data-desktop-item]:focus": {
       outline: "none",
       borderColor: (t: Theme) => desktopFocusEdgeColor(t),
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.14 : 0.1),
+      bgcolor: (t: Theme) => cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.14 : 0.1),
       boxShadow: "none",
     },
     // Tier 3: Unified item-level keyboard cursor inside focused regions.
@@ -193,7 +187,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     // with zero layout shift.
     "& [data-desktop-item]:focus-visible": {
       outline: "none",
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.12 : 0.08),
+      bgcolor: (t: Theme) => cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.12 : 0.08),
       boxShadow: desktopItemFocusBoxShadow,
       "@media (forced-colors: active)": {
         outline: "2px solid Highlight",
@@ -207,7 +201,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     // owns focus.
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item]:focus": {
       outline: "none",
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.08 : 0.05),
+      bgcolor: (t: Theme) => cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.08 : 0.05),
       boxShadow: desktopItemFocusBoxShadow,
       "@media (forced-colors: active)": {
         outline: "2px solid Highlight",
@@ -221,13 +215,13 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       },
     },
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus": {
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, currentRowFill + 0.04),
+      bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), currentRowFill + 0.04),
       boxShadow: desktopItemFocusBoxShadow,
     },
     "& [data-desktop-region='sessions.list'][data-desktop-pinned='true'] [data-desktop-item][data-desktop-pin-active='true']:focus": {
-      bgcolor: (t: Theme) => alpha(t.palette.primary.main, 0.105),
+      bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), 0.105),
       boxShadow: (t: Theme) =>
-        `inset 0 0 0 2px ${desktopItemFocusEdgeColor(t)}, 0 3px 14px ${alpha(t.palette.primary.main, 0.09)}`,
+        `inset 0 0 0 2px ${desktopItemFocusEdgeColor(t)}, 0 3px 14px ${cssTint(tokenVar("accent.solid"), 0.09)}`,
     },
   };
 }

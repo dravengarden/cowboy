@@ -1,7 +1,8 @@
+import { cssTint, tokenVar } from "./ui/themes/variables";
 import { glyphSize } from "./surface/desktopSize";
 import { approvalButtonSx } from "./approvalCardStyle";
 import type { ReactNode } from "react";
-import { alpha, Box, Button, Stack, Typography } from "@mui/material";
+import { Box, Button, Stack, Typography } from "@mui/material";
 import AccountTree from "@mui/icons-material/AccountTree";
 import {
   type CallApproval,
@@ -87,10 +88,10 @@ export function CallApprovalOverlay({
             p: 1.5,
             borderRadius: 2.5,
             ...frostedPanel(t),
-            backgroundImage: `linear-gradient(0deg, ${alpha(
-              t.palette.primary.main,
+            backgroundImage: `linear-gradient(0deg, ${cssTint(
+              tokenVar("accent.solid"),
               t.palette.mode === "dark" ? 0.16 : 0.12,
-            )}, ${alpha(t.palette.primary.main, t.palette.mode === "dark" ? 0.16 : 0.12)})`,
+            )}, ${cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.16 : 0.12)})`,
           })}
         >
           <Stack

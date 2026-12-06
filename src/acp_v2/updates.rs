@@ -1,4 +1,4 @@
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use agent_client_protocol::Error;
 use agent_client_protocol::v1::schema::{SessionConfigOption, SessionUpdate};
@@ -17,6 +17,7 @@ pub(super) struct Projection {
     seen: HashSet<(String, String)>,
     order: VecDeque<(String, String)>,
     tools: HashSet<(String, String)>,
+    terminal_tools: HashMap<(String, String), String>,
 }
 
 impl Projection {
@@ -78,13 +79,20 @@ impl Projection {
                 let content = raw["content"].clone();
                 raw = json!({ "sessionUpdate": "tool_call_update", "toolCallId": identifier,
                     "content": [content], "_meta": raw["_meta"] });
+                if let Some(id) = raw["toolCallId"].as_str() {
+                    self.record_terminal_refs(owner, id, &raw);
+                }
             }
-            Some("tool_call_update")
-                if self.new_tool(owner, raw["toolCallId"].as_str().unwrap_or_default()) =>
-            {
-                raw["sessionUpdate"] = json!("tool_call");
-                if !raw["title"].is_string() {
-                    raw["title"] = json!("Agent tool");
+            Some("tool_call" | "tool_call_update") => {
+                if let Some(id) = raw["toolCallId"].as_str() {
+                    let first = self.new_tool(owner, id);
+                    self.record_terminal_refs(owner, id, &raw);
+                    if first && raw["sessionUpdate"] == "tool_call_update" {
+                        raw["sessionUpdate"] = json!("tool_call");
+                        if !raw["title"].is_string() {
+                            raw["title"] = json!("Agent tool");
+                        }
+                    }
                 }
             }
             _ => {}
@@ -95,17 +103,44 @@ impl Projection {
     fn new_tool(&mut self, owner: &str, id: &str) -> bool {
         if self.tools.len() >= MESSAGE_WINDOW {
             self.tools.clear();
+            self.terminal_tools.clear();
         }
         self.tools.insert((owner.into(), id.into()))
+    }
+
+    fn record_terminal_refs(&mut self, owner: &str, id: &str, raw: &Value) {
+        let content = raw["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|block| block["type"] == "terminal")
+            .filter_map(|block| block["terminalId"].as_str());
+        let meta = raw
+            .pointer("/_meta/terminal_info/terminal_id")
+            .and_then(Value::as_str);
+        for terminal in content.chain(meta) {
+            self.terminal_tools
+                .insert((owner.into(), terminal.into()), id.into());
+        }
     }
 
     fn terminal(&mut self, owner: &str, raw: &Value) -> Vec<Value> {
         let Some(terminal_id) = raw["terminalId"].as_str() else {
             return vec![raw.clone()];
         };
-        let id = format!("acp-terminal:{terminal_id}");
+        let key = (owner.to_owned(), terminal_id.to_owned());
+        let matched = self
+            .terminal_tools
+            .get(&key)
+            .cloned()
+            .or_else(|| self.tools.contains(&key).then(|| terminal_id.to_owned()));
+        // Before the tool is announced the terminal is provisionally standalone.
+        // Transcript readers reconcile that earlier row once the tool arrives.
+        let id = matched
+            .clone()
+            .unwrap_or_else(|| format!("acp-terminal:{terminal_id}"));
         let mut updates = Vec::new();
-        if self.new_tool(owner, &id) {
+        if matched.is_none() && self.new_tool(owner, &id) {
             updates.push(json!({
                 "sessionUpdate": "tool_call", "toolCallId": id, "kind": "execute",
                 "status": "in_progress", "title": raw["command"].as_str().unwrap_or("Agent terminal"),
@@ -135,10 +170,16 @@ impl Projection {
             } else {
                 "failed"
             };
-            updates.push(json!({
-                "sessionUpdate": "tool_call_update", "toolCallId": id, "status": status,
+            let mut update = json!({
+                "sessionUpdate": "tool_call_update", "toolCallId": id,
                 "_meta": {"terminal_exit": {"terminal_id": terminal_id, "exit_code": code, "signal": signal}},
-            }));
+            });
+            // A terminal exit is not necessarily the end of its owning tool.
+            // Let the adapter settle that tool and attach its final result.
+            if matched.is_none() {
+                update["status"] = json!(status);
+            }
+            updates.push(update);
         }
         updates
     }

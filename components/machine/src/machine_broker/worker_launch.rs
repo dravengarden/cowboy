@@ -8,6 +8,193 @@ use crate::machine_plugins::ProviderLaunchContext;
 use cowboy_provider_sdk::ProviderBehaviorContract;
 use std::os::unix::fs::DirBuilderExt as _;
 
+pub(super) type WorkerExit = oneshot::Receiver<Result<std::process::ExitStatus>>;
+
+impl Broker {
+    /// A credential roll is session-local, not a reason to quarantine or fall
+    /// back to another worker generation. Re-resolve all launch inputs after a
+    /// confirmed refusal, but bound retries if credentials keep changing.
+    pub(super) async fn retry_portable_launch<T, F, Fut>(
+        &self,
+        session_id: &str,
+        mut attempt: F,
+    ) -> Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        const MAX_ATTEMPTS: usize = 3;
+        for number in 1..=MAX_ATTEMPTS {
+            self.check_worker_launch_allowed(session_id)?;
+            match attempt().await {
+                Err(error)
+                    if number < MAX_ATTEMPTS
+                        && crate::machine_plugins::MachinePluginStore::portable_launch_credentials_changed(&error)
+                        && error
+                            .downcast_ref::<systemd_exit::GateRefusal>()
+                            .is_none_or(systemd_exit::GateRefusal::settled) =>
+                {
+                    tracing::warn!(
+                        session = session_id,
+                        attempt = number,
+                        error = %format!("{error:#}"),
+                        "portable credentials advanced during launch; resolving again"
+                    );
+                }
+                result => return result,
+            }
+        }
+        unreachable!("final launch attempt returns")
+    }
+
+    pub(super) fn check_worker_launch_allowed(&self, session_id: &str) -> Result<()> {
+        ensure!(
+            !self.account_session_stopped(session_id),
+            "account session is quiesced"
+        );
+        ensure!(
+            !self.cancelled_sessions.lock().contains(session_id),
+            "session {session_id} was deleted during launch"
+        );
+        ensure!(
+            !self.resetting_sessions.lock().contains_key(session_id),
+            "session {session_id} was reset during launch"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn await_previous_worker_exit(&self, session: &StartSession) -> Result<()> {
+        match self.args.spawn_mode {
+            SpawnMode::Direct => self.await_previous_direct_worker(session).await,
+            SpawnMode::SystemdUser => {
+                let unit = worker_unit_name(&self.args.socket, &session.session_id);
+                prepare_transient_unit(&unit).await?;
+                if !session.provider_account_id.is_default() {
+                    // The stable unit is collected: prove the previous named
+                    // incarnation's tree exit before the journal admits this
+                    // launch (its own reaper is lost across a host restart).
+                    systemd_exit::confirm_replaced_unit(
+                        &self.args.provider_store,
+                        &session.session_id,
+                        &format!("{unit}.service"),
+                    )
+                    .await
+                    .context("previous named worker tree exit unconfirmed")?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) async fn spawn_and_wait_ready(&self, session: &StartSession) -> Result<()> {
+        self.check_worker_launch_allowed(&session.session_id)?;
+        self.clear_terminal_exit_state(&session.session_id);
+        self.session_states
+            .lock()
+            .insert(session.session_id.clone(), WorkerState::Starting);
+        let _admission = self.admit_launch(&session.session_id).await?;
+        self.retry_portable_launch(&session.session_id, || async {
+            let worker_exit = self.spawn_worker(session).await?;
+            self.wait_worker_ready(session, worker_exit).await
+        })
+        .await
+    }
+
+    pub(super) async fn wait_worker_ready(
+        &self,
+        session: &StartSession,
+        mut worker_exit: WorkerExit,
+    ) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + self.args.worker_ready_timeout;
+        loop {
+            if self.cancelled_sessions.lock().contains(&session.session_id) {
+                self.force_recycle_failed_start(&session.session_id).await;
+                anyhow::bail!("session {} was deleted during launch", session.session_id);
+            }
+            let state = self
+                .workers
+                .lock()
+                .get(&session.session_id)
+                .filter(|worker| worker.snapshot.generation == session.generation)
+                .map(|worker| worker.snapshot.state)
+                .or_else(|| self.session_states.lock().get(&session.session_id).copied());
+            match state {
+                Some(WorkerState::Running | WorkerState::Busy | WorkerState::Draining) => {
+                    return Ok(());
+                }
+                Some(WorkerState::Exited | WorkerState::Crashed) => {
+                    let detail = self.startup_failures.lock().remove(&session.session_id);
+                    self.force_recycle_failed_start(&session.session_id).await;
+                    if let Some(detail) = detail {
+                        anyhow::bail!(
+                            "worker {} entered {state:?} before readiness: {detail}",
+                            session.session_id
+                        );
+                    }
+                    anyhow::bail!(
+                        "worker {} entered {state:?} before readiness",
+                        session.session_id
+                    );
+                }
+                Some(WorkerState::Starting) | None => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                self.force_recycle_failed_start(&session.session_id).await;
+                anyhow::bail!(
+                    "worker {} did not become ready within {:?}",
+                    session.session_id,
+                    self.args.worker_ready_timeout
+                );
+            }
+            tokio::select! {
+                exit = &mut worker_exit => {
+                    // The gate refused before registration. Its reaper already tried
+                    // to settle the exact launch; do not queue a Stop for the next
+                    // worker or retry an unconfirmed tree exit.
+                    let exit = match exit {
+                        Ok(Err(error)) if error.is::<systemd_exit::GateRefusal>() => {
+                            return Err(error.context("starting transient worker unit"));
+                        }
+                        other => other,
+                    };
+                    let detail = self.startup_failures.lock().remove(&session.session_id);
+                    self.force_recycle_failed_start(&session.session_id).await;
+                    if let Some(detail) = detail {
+                        anyhow::bail!(
+                            "worker {} exited before readiness: {detail}",
+                            session.session_id
+                        );
+                    }
+                    match exit {
+                        Ok(Ok(status)) => anyhow::bail!(
+                            "worker {} exited before readiness with {status}",
+                            session.session_id
+                        ),
+                        Ok(Err(error)) => return Err(error.context(format!(
+                            "waiting for worker {} failed before readiness",
+                            session.session_id
+                        ))),
+                        Err(_) => anyhow::bail!(
+                            "worker {} exit monitor stopped before readiness",
+                            session.session_id
+                        ),
+                    }
+                }
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    }
+
+    pub(super) fn record_launch_failure(&self, session_id: &str, error: &anyhow::Error) -> String {
+        let detail = format!("{error:#}");
+        self.startup_failures
+            .lock()
+            .insert(session_id.to_owned(), detail.clone());
+        self.publish_session_state(session_id, WorkerState::Crashed);
+        detail
+    }
+}
+
 pub(super) fn should_recycle_for_explicit_revive(
     worker: &WorkerSnapshot,
     desired_generation: &str,
@@ -42,6 +229,9 @@ impl Broker {
                     session.generation
                 )
             })?;
+        if session.provider_credential_auth_generation.is_some() {
+            super::mcp_launch::ensure_worker_accepts_credential_auth_generation(&worker).await?;
+        }
         if session.mcp_plan.is_some() {
             super::mcp_launch::ensure_worker_accepts_plan(&worker).await?;
         }
@@ -83,6 +273,11 @@ impl Broker {
             command
                 .arg("--provider-auth-generation")
                 .arg(auth_generation.to_string());
+        }
+        if let Some(credential_auth_generation) = session.provider_credential_auth_generation {
+            command
+                .arg("--provider-credential-auth-generation")
+                .arg(credential_auth_generation.to_string());
         }
         if !session.provider_account_id.is_default() {
             command
@@ -138,10 +333,11 @@ impl Broker {
                     .provider_store
                     .for_account(&session.provider_account_id)?,
             );
-            let (provider_id, digest, auth_generation) = (
+            let (provider_id, digest, auth_generation, credential_auth_generation) = (
                 session.provider.clone(),
                 session.provider_generation_digest.clone(),
                 session.provider_auth_generation,
+                session.provider_credential_auth_generation,
             );
             // An Operator install fences the Plugin until it resolves (about a
             // minute for a Provider upgrade). A start in that window waits for
@@ -153,7 +349,12 @@ impl Broker {
                     let (store, provider_id, digest) =
                         (Arc::clone(&store), provider_id.clone(), digest.clone());
                     tokio::task::spawn_blocking(move || {
-                        let launch = store.launch_context(&provider_id, &digest, auth_generation);
+                        let launch = store.launch_context_with_credentials(
+                            &provider_id,
+                            &digest,
+                            auth_generation,
+                            credential_auth_generation,
+                        );
                         let in_progress =
                             launch.is_err() && store.install_in_progress(&provider_id);
                         (launch, in_progress)
@@ -206,6 +407,18 @@ impl Broker {
             |provider| provider.behavior.clone(),
         );
         validate_launch_placement(session, provider, &behavior)?;
+        if let Some(binding) = colocated_launch(session) {
+            ensure!(
+                self.args.worker_environment.get("COWBOY_LOGS_MACHINE_ID")
+                    == Some(&binding.pending.machine_id),
+                "colocated binding names another Machine"
+            );
+            crate::session_workspace::colocated::verify_colocated_launch(
+                &binding,
+                &self.args.worktree_root,
+            )
+            .await?;
+        }
         self.launch_session_environment(session, provider, &behavior)
             .await
     }
@@ -222,7 +435,7 @@ impl Broker {
         // Local parents run their tools in this worker's process tree. Remote
         // parents receive the context from their target keeper instead, and
         // managed children never receive one: delegation is not recursive.
-        if session.execution_binding.is_none()
+        if uses_native_workspace(session)
             && !session.system
             && let Some(path) = self.args.call_context_root.as_deref().and_then(|root| {
                 crate::managed_calls::host::context_file(root, &session.session_id)
@@ -245,7 +458,10 @@ impl Broker {
             if let Some(home) = &provider.home {
                 session_environment.push(("HOME", home.display().to_string()));
             }
-            if session.execution_binding.is_some() && session.provider == "antigravity" {
+            if session.execution_binding.is_some()
+                && session.provider == "antigravity"
+                && colocated_launch(session).is_none()
+            {
                 session_environment.push((
                     crate::execution_relay::EXECUTION_LEDGER_ENV,
                     self.execution_ledger(&session.session_id)?
@@ -312,6 +528,76 @@ impl Broker {
     }
 }
 
+pub(super) fn uses_native_workspace(session: &StartSession) -> bool {
+    session.execution_binding.is_none() || colocated_launch(session).is_some()
+}
+
+/// Recognize only a finalized, ordinary Antigravity declaration. Pending or
+/// malformed records must never become an unbound (local) session.
+pub(super) fn colocated_launch(
+    session: &StartSession,
+) -> Option<crate::execution_environment::ColocatedBindingV1> {
+    session
+        .execution_binding
+        .as_ref()?
+        .colocated()
+        .filter(|binding| {
+            binding.accepts_launch(
+                &session.provider,
+                &session.session_id,
+                &session.provider_account_id,
+                &session.cwd,
+            ) && !session.provider_version.is_empty()
+                && !session.provider_generation_digest.is_empty()
+                && session
+                    .provider_auth_generation
+                    .is_some_and(|generation| generation > 0)
+                && !session.system
+                && session.native_fork.is_none()
+                && session.mcp_plan.is_none()
+                && session.subagent_policy.is_none()
+                && session.swarm_policy.is_none()
+                && session.workflow_agent_policy.is_none()
+        })
+}
+
+pub(super) fn invalid_execution_binding(session: &StartSession) -> bool {
+    session.execution_binding.as_ref().is_some_and(|binding| {
+        if binding.is_colocated() {
+            return colocated_launch(session).is_none();
+        }
+        binding.decode().is_err()
+            && binding.managed_child().is_none()
+            && binding
+                .automation_run()
+                .is_none_or(|run| run.validate().is_err())
+    })
+}
+
+fn validate_colocated_launch(
+    session: &StartSession,
+    provider: Option<&ProviderLaunchContext>,
+) -> Result<()> {
+    ensure!(
+        colocated_launch(session).is_some(),
+        "colocated_admission_unavailable"
+    );
+    let installed =
+        provider.context("direct-native requires an exact signed Provider generation")?;
+    ensure!(
+        installed.home.is_some(),
+        "direct-native requires a projected account home"
+    );
+    let package =
+        cowboy_provider_sdk::ProviderPackage::from_bytes(&std::fs::read(&installed.package_path)?)?;
+    ensure!(
+        package.manifest.id == session.provider
+            && crate::execution_environment::supports_direct_native(&package.manifest.runtime),
+        "Provider generation has no signed direct-native launch profile"
+    );
+    Ok(())
+}
+
 /// The installed generation must match what the session declared, and a
 /// managed child or execution binding must be launchable by it.
 pub(super) fn validate_launch_placement(
@@ -333,6 +619,13 @@ pub(super) fn validate_launch_placement(
             session.provider_version == installed.version,
             "session Provider version does not match the installed generation"
         );
+    }
+    if session
+        .execution_binding
+        .as_ref()
+        .is_some_and(|binding| binding.is_colocated())
+    {
+        return validate_colocated_launch(session, provider.as_ref());
     }
     let managed_child = session
         .execution_binding
@@ -543,4 +836,59 @@ mod managed_resume_tests {
                 .is_err()
         );
     }
+}
+
+#[cfg(test)]
+#[test]
+fn colocated_launch_accepts_only_finalized_matching_antigravity_declarations() {
+    let pending: crate::execution_environment::ColocatedPendingV1 =
+        serde_json::from_value(serde_json::json!({
+            "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
+            "session_id": "s", "machine_id": "hawk", "workspace_id": "repo",
+            "source_path": "/source/repo", "account_id": "86d71674-0063-4bb1-ada9-396e0c55bc7e"
+        }))
+        .unwrap();
+    let mut session: StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": "s", "provider": "antigravity", "provider_version": "1.0.0",
+        "provider_generation_digest": "signed", "provider_auth_generation": 1,
+        "provider_account_id": pending.account_id, "cwd": "/source/repo",
+        "generation": "worker", "execution_binding": pending
+    }))
+    .unwrap();
+    assert!(invalid_execution_binding(&session));
+    let binding = pending
+        .finalize(
+            crate::execution_environment::WorkspaceLocation {
+                id: "repo".into(),
+                worktree_id: "s".into(),
+                source_path: "/source/repo".into(),
+                cwd: "/worktrees/s".into(),
+            },
+            "incarnation".into(),
+        )
+        .unwrap();
+    session.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+        serde_json::to_value(binding).unwrap(),
+    ));
+    assert!(invalid_execution_binding(&session));
+    session.cwd = "/worktrees/s".into();
+    assert!(!invalid_execution_binding(&session));
+    assert!(validate_colocated_launch(&session, None).is_err());
+    let source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(include_str!(
+        "../../../../plugins/antigravity/provider.json"
+    ))
+    .unwrap();
+    let mut manifest = source.compile().unwrap();
+    assert!(crate::execution_environment::supports_direct_native(
+        &manifest.runtime
+    ));
+    manifest
+        .runtime
+        .environment
+        .remove(crate::execution_environment::DIRECT_NATIVE_ARGUMENT_ENV);
+    assert!(!crate::execution_environment::supports_direct_native(
+        &manifest.runtime
+    ));
+    session.provider = "claude-code".into();
+    assert!(invalid_execution_binding(&session));
 }

@@ -110,9 +110,8 @@ async fn deliver(
         super::refresh::subscription(state, provider)
     });
     if absent {
-        // Supported absence evidence: the Controller delivers account-scope
-        // subscription replicas only at protocol 47, and older Machines refuse
-        // them (and their wipes), so this connected Machine holds none.
+        // Supported absence evidence: every replica has a delivery protocol
+        // floor above this Machine's protocol, so it never received any.
         acknowledged = local.generation;
     }
     let statuses = if absent {
@@ -153,18 +152,18 @@ async fn deliver(
         .await
 }
 
-/// A Machine below protocol 47 cannot hold any of these account replicas:
-/// every one is a vault subscription (Codex, Grok) it never received.
+/// Every replica must be below its own delivery capability floor. Entered
+/// keys, and mixed scopes with any supported replica, require an actual wipe.
 fn absent(
     protocol: u16,
     statuses: &[crate::provider_service::ProviderAuthenticationStatus],
     subscription: impl Fn(&str) -> bool,
 ) -> bool {
-    protocol < crate::machine_protocol::PORTABLE_SUBSCRIPTION_PROTOCOL_VERSION
-        && !statuses.is_empty()
-        && statuses
-            .iter()
-            .all(|status| subscription(&status.provider_id))
+    !statuses.is_empty()
+        && statuses.iter().all(|status| {
+            super::refresh::minimum_protocol(&status.provider_id, subscription(&status.provider_id))
+                .is_some_and(|minimum| protocol < minimum)
+        })
 }
 
 #[cfg(test)]
@@ -198,6 +197,13 @@ mod tests {
             subscription
         ));
         assert!(!absent(current - 1, &[], subscription));
+        assert!(absent(67, &[status("antigravity")], subscription));
+        assert!(!absent(68, &[status("antigravity")], subscription));
+        assert!(!absent(
+            67,
+            &[status("antigravity"), status("codex")],
+            subscription
+        ));
     }
 
     #[test]

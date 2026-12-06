@@ -310,7 +310,9 @@ function RunConfigurationDialogContent({
       agentHeader={
         !unsaved ? <ConfigRevertBack sessionId={sessionId} options={options} /> : undefined
       }
-      toolsContent={<SessionToolsSection sessionId={sessionId} heading={false} />}
+      toolsContent={
+        <SessionToolsSection sessionId={sessionId} heading={false} />
+      }
       contextContent={
         <RunConfigContextBody
           sessionId={sessionId}

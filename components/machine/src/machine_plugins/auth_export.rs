@@ -109,21 +109,32 @@ impl MachinePluginStore {
         &self,
         provider_id: &str,
         method_id: &str,
-    ) -> Result<cowboy_provider_sdk::AuthMethod> {
-        let (package, _) = self
+    ) -> Result<(
+        cowboy_provider_sdk::AuthMethod,
+        Option<cowboy_provider_sdk::RuntimeNetworkPolicy>,
+        String,
+    )> {
+        let (package, digest) = self
             .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
-        sign_in_method(&self.account_id, &package, method_id).map(|(method, _)| method)
+        sign_in_method(&self.account_id, &package, method_id)
+            .map(|(method, _)| (method, package.manifest.runtime.network, digest))
     }
 
     pub fn authentication_component_command(
         &self,
         provider_id: &str,
         component: &cowboy_provider_sdk::AuthComponent,
+        expected_generation: &str,
     ) -> Result<PathBuf> {
         let (package, digest) = self
             .active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
+        ensure!(
+            digest == expected_generation,
+            "Provider release changed before authentication"
+        );
+
         let payload = matching_payload(&package, &self.platform, &self.architecture)?;
         let requirement = payload
             .private_components
@@ -238,5 +249,106 @@ impl MachinePluginStore {
         self.active_package(provider_id)?
             .context("Provider must be installed before Service authentication")?;
         self.create_auth_candidate_home(provider_id, request_id)
+    }
+}
+
+impl MachinePluginStore {
+    /// Read an admitted historical Antigravity login from its original native
+    /// home; all validation runs against a disposable copy. Neither the profile
+    /// nor its home is modified, and no default-account path is consulted.
+    pub async fn export_native_login(
+        self: &std::sync::Arc<Self>,
+        request: crate::machine_protocol::native_promotion::Request,
+    ) -> Result<crate::machine_protocol::native_promotion::Bundle> {
+        self.export_native_login_with_probe(request, |scoped, candidate| async move {
+            scoped.validate_auth_refresh_candidate(&candidate).await
+        })
+        .await
+    }
+
+    pub(super) async fn export_native_login_with_probe<F, Fut>(
+        self: &std::sync::Arc<Self>,
+        request: crate::machine_protocol::native_promotion::Request,
+        probe: F,
+    ) -> Result<crate::machine_protocol::native_promotion::Bundle>
+    where
+        F: FnOnce(std::sync::Arc<Self>, ProviderAuthRefreshCandidate) -> Fut,
+        Fut: std::future::Future<Output = Result<Option<crate::provider_account::NativeIdentity>>>,
+    {
+        let profile = &request.profile;
+        ensure!(
+            profile.provider_id == "antigravity" && !profile.account_id.is_default(),
+            "native_promotion_unsupported"
+        );
+        let scoped = std::sync::Arc::new(self.for_account(&profile.account_id)?);
+        let _observation = scoped.native_observation_guard().await;
+        let reader = scoped.clone();
+        let snapshot = request.clone();
+        let candidate =
+            tokio::task::spawn_blocking(move || reader.native_login_snapshot(&snapshot)).await??;
+        let identity = probe(scoped.clone(), candidate.clone()).await?;
+        ensure!(
+            identity.as_ref() == Some(&profile.identity),
+            "native_promotion_identity_mismatch"
+        );
+        // A local logout, replacement or install during validation invalidates
+        // the snapshot. Do not publish an outdated credential.
+        let snapshot =
+            tokio::task::spawn_blocking(move || scoped.native_login_snapshot(&request)).await??;
+        ensure!(candidate == snapshot, "native_promotion_profile_changed");
+        Ok(crate::machine_protocol::native_promotion::Bundle {
+            credential: candidate.bundle,
+        })
+    }
+
+    fn native_login_snapshot(
+        &self,
+        request: &crate::machine_protocol::native_promotion::Request,
+    ) -> Result<ProviderAuthRefreshCandidate> {
+        let profile = &request.profile;
+        let provider = &profile.provider_id;
+        let _lifecycle = self.lifecycle.blocking_lock();
+        let _candidate = self.auth_candidates.lock();
+        self.ensure_account_not_fenced(provider)?;
+        ensure!(
+            self.native_profile_receipt(provider, profile.generation, &profile.request_id)?
+                == *profile,
+            "native_promotion_profile_changed"
+        );
+        let (package, digest) = self
+            .active_package(provider)?
+            .context("Provider is not installed")?;
+        ensure!(
+            digest == request.generation_digest
+                && package.manifest.version == request.provider_version
+                && package.manifest.compatibility.auth_contract_fingerprint
+                    == profile.auth_contract_fingerprint,
+            "native_promotion_release_changed"
+        );
+        let (original, _) = self.package_for_generation(provider, &profile.generation_digest)?;
+        ensure!(
+            original.manifest.version == profile.provider_version
+                && crate::provider_account::native_release_compatible(
+                    &original.manifest,
+                    &package.manifest
+                ),
+            "native_promotion_release_changed"
+        );
+        let (method, twin) = sign_in_method(&self.account_id, &package, &profile.method)?;
+        ensure!(twin == "google-account", "native_promotion_method_changed");
+        // Exact persistent home for the non-sandboxed Antigravity profile.
+        // native_profile_receipt above checks its existence and receipt.
+        let home = self.native_profile_root(provider).join("home");
+        ensure_within(&self.auth_root, &home)?;
+        let bundle = read_portable_bundle(&package, &method, &twin, &home)?;
+        Ok(ProviderAuthRefreshCandidate {
+            provider_id: provider.clone(),
+            account_id: self.account_id.clone(),
+            provider_version: package.manifest.version,
+            generation_digest: digest,
+            auth_contract_fingerprint: profile.auth_contract_fingerprint.clone(),
+            expected_generation: profile.generation,
+            bundle,
+        })
     }
 }

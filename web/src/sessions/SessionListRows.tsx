@@ -1,3 +1,4 @@
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import {
   CURRENT_ROW_FILL,
   SessionRowMemo,
@@ -14,7 +15,6 @@ import {
   MoreVert,
 } from "@mui/icons-material";
 import {
-  alpha,
   Box,
   Chip,
   IconButton,
@@ -25,7 +25,6 @@ import {
   Typography,
 } from "@mui/material";
 import type React from "react";
-import { Suspense } from "react";
 import { AccountBadge } from "../AccountBadge";
 import { sessionAccountIdentity } from "../accountIdentity";
 import { desktopListItemSx } from "../desktop/DesktopEmbeddedControl";
@@ -34,7 +33,6 @@ import { DRAFT_DRAG_TYPE } from "../documents/model";
 import { draftRepository } from "../documents/store";
 import { type WorkspaceDraftAction, WorkspaceDraftRow } from "../documents/WorkspaceDraft";
 import { HintTooltip } from "../HintTooltip";
-import { DelayedNetworkProgress } from "../NetworkActionFeedback";
 import type { SessionMeta } from "../protocol";
 import { ReliableListItemButton } from "../ReliableListItemButton";
 import { SessionActionBadge, SessionAttentionMenu } from "../SessionAttention";
@@ -57,7 +55,12 @@ import {
   ScheduleBadge,
   SessionProjectionBadge,
 } from "./SessionListChrome";
-import { DesktopSessionShortcut } from "./SessionListTopBar";
+import {
+  type SessionChildSummary,
+  SessionListChildOverflowRow,
+  SessionListChildRow,
+  SessionRowTrailingControls,
+} from "./SessionListChildRows";
 
 export interface SessionListRowsContext {
   desktop: boolean;
@@ -99,6 +102,12 @@ export interface SessionListRowsContext {
   onPick: (id: string) => void;
   onDraftAction: (action: WorkspaceDraftAction) => void;
   onNewInFolder?: ((folder: string | null) => void) | undefined;
+  childrenByParent: ReadonlyMap<string, readonly SessionMeta[]>;
+  childSummaries: ReadonlyMap<string, SessionChildSummary>;
+  expandedParentIds: ReadonlySet<string>;
+  toggleChildExpanded: (parentId: string) => void;
+  toggleChildShowAll: (parentId: string) => void;
+  detachChildSession: (sessionId: string) => void;
 }
 
 function SessionFolderRowTrailing({
@@ -400,11 +409,11 @@ function buildSessionRowSx({
     ...(desktop &&
       s.id === activeId && {
         "&&.Mui-selected, &&[data-desktop-current='true']": {
-          bgcolor: (t: Theme) => alpha(t.palette.primary.main, CURRENT_ROW_FILL),
+          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL),
           boxShadow: "none",
         },
         "&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {
-          bgcolor: (t: Theme) => alpha(t.palette.primary.main, CURRENT_ROW_FILL + 0.04),
+          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL + 0.04),
         },
       }),
     ...styles.rowIndentSx(row.depth),
@@ -422,92 +431,10 @@ function buildSessionRowSx({
     ...(sortable.drag?.id === s.id && {
       bgcolor: "background.paper",
       boxShadow: (t: Theme) =>
-        `0 8px 24px ${alpha(t.palette.common.black, t.palette.mode === "dark" ? 0.5 : 0.18)}`,
+        `0 8px 24px ${cssTint(shadeVar(t.palette.mode), t.palette.mode === "dark" ? 0.5 : 0.18)}`,
       "&::before": { display: "none" },
     }),
   };
-}
-
-function SessionRowTrailingControls({
-  s,
-  ctx,
-  deleting,
-  jumpLabel,
-}: {
-  s: SessionMeta;
-  ctx: SessionListRowsContext;
-  deleting: boolean;
-  jumpLabel: string | undefined;
-}): React.JSX.Element {
-  const { desktop, sortable } = ctx;
-  return (
-    <>
-      {sortable.drag?.id === s.id && (
-        <Chip
-          size="small"
-          color="primary"
-          icon={
-            ctx.dropFolderName ? (
-              <FolderOutlined sx={{ fontSize: "0.95rem !important" }} />
-            ) : undefined
-          }
-          label={ctx.dropFolderName ?? "Global · top level"}
-          data-session-drop-destination
-          sx={{
-            position: "absolute",
-            top: -10,
-            right: 48,
-            zIndex: 1,
-            boxShadow: 2,
-            pointerEvents: "none",
-            maxWidth: "9rem",
-            height: "1.5rem",
-            fontSize: "0.75rem",
-            fontWeight: 650,
-            "& .MuiChip-label": { overflow: "hidden", textOverflow: "ellipsis" },
-          }}
-        />
-      )}
-      {jumpLabel && (
-        <Suspense fallback={null}>
-          <DesktopSessionShortcut label={jumpLabel} />
-        </Suspense>
-      )}
-      <HintTooltip
-        title={desktop && !deleting ? "Actions" : ""}
-        detail="M move to · I rename"
-        shortcut="S"
-        placement="left"
-        enterDelay={600}
-        enterNextDelay={600}
-      >
-        <IconButton
-          className="cowboy-session-actions"
-          aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
-          disabled={deleting}
-          data-menu-open={ctx.menuAnchor?.row.id === s.id ? "true" : undefined}
-          onClick={(e): void => {
-            e.stopPropagation();
-            if (deleting) return;
-            ctx.setMenuAnchor({ row: s, el: e.currentTarget });
-          }}
-          sx={{
-            ml: 0.5,
-            width: desktopSize(44),
-            height: desktopSize(44),
-            flexShrink: 0,
-            position: "relative",
-          }}
-        >
-          {deleting ? (
-            <DelayedNetworkProgress size={desktopSize(18)} />
-          ) : (
-            <MoreVert sx={{ fontSize: "1.5rem" }} />
-          )}
-        </IconButton>
-      </HintTooltip>
-    </>
-  );
 }
 
 function SessionListSessionRow({
@@ -523,6 +450,20 @@ function SessionListSessionRow({
   const jumpLabel = ctx.sessionLabelsShown ? ctx.jumpLabels.get(s) : undefined;
   const pulse = ctx.fold.pulseSx(s.id);
   const copyTargeted = ctx.copyTarget?.kind === "session" && ctx.copyTarget.session.id === s.id;
+  const childSummary = ctx.childSummaries.get(s.id);
+  const foldedChildren = ctx.childrenByParent.get(s.id);
+  const childrenExpanded =
+    childSummary !== undefined &&
+    (ctx.expandedParentIds.has(s.id) ||
+      (activeId !== null && (foldedChildren?.some((child) => child.id === activeId) ?? false)));
+  const childAttentionSig = foldedChildren
+    ? foldedChildren
+        .map(
+          (c) =>
+            `${c.id}:${c.attention?.approvals ?? 0}:${c.attention?.questions ?? 0}:${c.attention?.other ?? 0}`,
+        )
+        .join(",")
+    : "";
   return (
     <SessionRowMemo
       key={s.id}
@@ -542,6 +483,12 @@ function SessionListSessionRow({
         pulse === undefined ? null : (pulse as { animation?: string }).animation,
         ctx.accounts,
         ctx.mobileDrawer,
+        childSummary?.tasks ?? 0,
+        childSummary?.forks ?? 0,
+        childSummary?.active ?? 0,
+        childSummary?.attention ?? 0,
+        childrenExpanded,
+        childAttentionSig,
       ]}
       render={() => (
         <ReliableListItemButton
@@ -607,6 +554,7 @@ function SessionListSessionRow({
                 session={s}
                 accounts={ctx.accounts}
                 handedOff={ctx.handedOff}
+                foldedChildren={foldedChildren}
                 onRequestInfo={() => ctx.rowLive.current.onRequestInfo(s)}
               />
             }
@@ -615,7 +563,14 @@ function SessionListSessionRow({
               secondary: { component: "div", noWrap: true, variant: "caption" },
             }}
           />
-          <SessionRowTrailingControls s={s} ctx={ctx} deleting={deleting} jumpLabel={jumpLabel} />
+          <SessionRowTrailingControls
+            s={s}
+            ctx={ctx}
+            deleting={deleting}
+            jumpLabel={jumpLabel}
+            childSummary={childSummary}
+            childrenExpanded={childrenExpanded}
+          />
         </ReliableListItemButton>
       )}
     />
@@ -626,7 +581,11 @@ export function renderSessionTreeRow(
   row: SessionTreeRow,
   rowKey: string,
   ctx: SessionListRowsContext,
-): React.JSX.Element {
+): React.JSX.Element | null {
+  if (row.kind === "session-child") return <SessionListChildRow key={rowKey} row={row} ctx={ctx} />;
+  if (row.kind === "session-child-overflow") {
+    return <SessionListChildOverflowRow key={rowKey} row={row} rowKey={rowKey} ctx={ctx} />;
+  }
   if (row.kind === "empty") {
     return (
       <Box
@@ -691,11 +650,13 @@ function SessionRowSecondaryMeta({
   session,
   accounts,
   handedOff,
+  foldedChildren,
   onRequestInfo,
 }: {
   session: SessionMeta;
   accounts: SubscriptionSnapshot | undefined;
   handedOff: ReadonlySet<string>;
+  foldedChildren?: readonly SessionMeta[] | undefined;
   onRequestInfo: () => void;
 }): React.JSX.Element {
   const s = session;
@@ -710,7 +671,7 @@ function SessionRowSecondaryMeta({
       </Typography>
       <SessionMachineBadge session={session} onInfo={onRequestInfo} compact />
       <AccountBadge account={sessionAccountIdentity(accounts, session)} />
-      <SessionActionBadge session={session} />
+      <SessionActionBadge session={session} foldedChildren={foldedChildren} />
       <SessionNextMessageBadge sessionId={session.id} />
       {handedOff.has(session.id) && (
         <Chip
@@ -726,7 +687,7 @@ function SessionRowSecondaryMeta({
             boxShadow: "none",
             color: "text.secondary",
             bgcolor: (theme) =>
-              alpha(theme.palette.text.secondary, theme.palette.mode === "dark" ? 0.22 : 0.14),
+              cssTint(tokenVar("text.secondary"), theme.palette.mode === "dark" ? 0.22 : 0.14),
             "& .MuiChip-label": { px: "0.5rem" },
           }}
         />

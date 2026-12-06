@@ -74,18 +74,20 @@ impl Spawn {
         delegation: Option<Value>,
     ) {
         if let Some(session) = self.place(&state.hub, creator, actor, result) {
-            if let Some(delegation) = delegation {
-                let key = format!(
-                    "{}{session}",
-                    crate::core::settings_keys::DELEGATION_TASK_PREFIX
-                );
+            let key = format!(
+                "{}{session}",
+                crate::core::settings_keys::DELEGATION_TASK_PREFIX
+            );
+            if let Some(delegation) = delegation.as_ref() {
                 result["task_id"] = delegation["task_id"].clone();
                 state.hub.set_setting(key.clone(), delegation.clone());
-                if let Some(store) = state.store.as_ref()
-                    && let Err(error) = store.put_setting(&key, &delegation).await
-                {
-                    tracing::warn!(%session, %error, "delegation setting left to the write-behind queue");
-                }
+            }
+            state.hub.refresh_session_sidebar_meta(&session);
+            if let Some(delegation) = delegation.as_ref()
+                && let Some(store) = state.store.as_ref()
+                && let Err(error) = store.put_setting(&key, delegation).await
+            {
+                tracing::warn!(%session, %error, "delegation setting left to the write-behind queue");
             }
             creator_grants::persist_creator(state.store.as_ref(), creator, &session).await;
         }
@@ -181,3 +183,49 @@ pub(super) async fn commit_turn_grant(
 #[cfg(test)]
 #[path = "spawn_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod sidebar_parent_tests {
+    use super::*;
+    use crate::core::SessionParentRelation;
+
+    #[tokio::test]
+    async fn session_parent_is_projected_by_spawn_finish() {
+        use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let actor = FolderActor {
+            user_id: Some(OWNER_ID.into()),
+            sees_all: false,
+        };
+        fixture.add("planner", "codex", false).await;
+        for (id, delegation, relation) in [
+            (
+                "delegated",
+                Some(json!({"planner":"planner", "task_id":"t1"})),
+                SessionParentRelation::Delegation,
+            ),
+            ("spawned", None, SessionParentRelation::Spawned),
+        ] {
+            fixture.add(id, "codex", false).await;
+            let spawn = Spawn::prepare(&mut json!({"body":{"folder_id":""}})).unwrap();
+            let mut result = json!({"http_status":201, "result":{"session_id":id}});
+            let mut frames = state.hub.subscribe();
+            spawn
+                .finish(state, "planner", &actor, &mut result, delegation)
+                .await;
+            let meta = state.hub.session_info(id).unwrap().meta;
+            assert_eq!(meta.parent_session_id.as_deref(), Some("planner"));
+            assert_eq!(meta.parent_relation, Some(relation));
+            assert_eq!(
+                meta.delegation_task_id.as_deref(),
+                (id == "delegated").then_some("t1")
+            );
+            assert!(std::iter::from_fn(|| frames.try_recv().ok()).any(
+                |frame| matches!(frame.outbound(), crate::core::Outbound::SessionUpdated {session}
+                    if session.id == id && session.parent_relation == Some(relation))
+            ));
+        }
+    }
+}

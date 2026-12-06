@@ -32,11 +32,19 @@ DeepSeek misses are cheap and already covered by its cache protection.
 
 ## Behavior
 
-When an owner-authored message or a scheduled draft with verified Owner
-authorship (`origin == Some(Owner)` and `trigger == Cowboy("schedule")`; never
-an agent `ScheduleWakeup`, legacy unknown-authorship draft, slash command,
-compaction command, `call-notice:`, managed call, peer, or superagent prompt)
-reaches the dispatcher and all of these hold, Cowboy renews the context first:
+When an owner-authored message, a scheduled draft with verified Owner
+authorship (`origin == Some(Owner)` and `trigger == Cowboy("schedule_owner")`),
+or a completion notice reaches the dispatcher and all of these hold, Cowboy
+renews the context first. A completion notice is a Cowboy-produced report to
+the session that started the work: a peer turn it prompted
+(`session-notice:`), a managed call (`call-notice:`), a background command, a
+durable subagent or a workflow. A parent that slept past its Provider cache
+TTL while a child worked would otherwise resume its whole context cold on the
+child's notice; the renewal digest's last reply carries the parent's plan, so
+the fresh context continues from it. Never renewed: an agent `ScheduleWakeup`,
+legacy unknown-authorship draft, slash command, compaction command, peer
+reminder (`session-notice:…:r1`–`r3`), swarm wakeup, managed-call prompt,
+peer, automation, or superagent prompt.
 
 - renewal is enabled for the session (its override, else the owner's
   `preferences.context_rollover.enabled`, default on);

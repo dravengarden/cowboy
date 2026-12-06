@@ -81,6 +81,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
   if (cached) return cached;
   const items: RenderItem[] = [];
   const toolIndex = new Map<string, number>();
+  const terminalAliases = new Map<string, string>();
   const permIndex = new Map<string, number>();
   // toolCallId -> index of the permission marker that asked for it.
   const permByTool = new Map<string, number[]>();
@@ -206,10 +207,12 @@ export function derive(timeline: Envelope[]): RenderItem[] {
               content: toolContentOf(u),
             });
             toolIndex.set(id, items.length - 1);
+            rememberTerminalAliases(u, id, terminalAliases);
             break;
           }
           case "tool_call_update": {
             const id = u.toolCallId ?? "";
+            rememberTerminalAliases(u, id, terminalAliases);
             const idx = toolIndex.get(id);
             const existing = idx === undefined ? undefined : items[idx];
             if (u.status === "completed" || u.status === "failed") {
@@ -384,9 +387,20 @@ export function derive(timeline: Envelope[]): RenderItem[] {
   // forever, even after the turn ended, because that render path isn't gated on
   // session status. The transient "thinking, no text yet" state is covered by
   // the trailing indicator instead, so an empty thought carries nothing.
-  const filtered = items.filter(
+  const filtered = collapseTerminalRows(items, toolIndex, terminalAliases).filter(
     (it) => it.kind !== "thought" || it.sections.some((section) => section.trim() !== ""),
   );
+  finalizeRows(filtered, subagentSeen, workerBoundarySeq);
+  const result = shareUnchangedRows(timeline, filtered);
+  DERIVE_CACHE.set(timeline, result);
+  return result;
+}
+
+function finalizeRows(
+  filtered: RenderItem[],
+  subagentSeen: Map<string, number>,
+  workerBoundarySeq: number,
+): void {
   for (const item of filtered) {
     if (item.kind === "tool") item.status = resultStatus(item.status, item.content);
     if (
@@ -396,9 +410,45 @@ export function derive(timeline: Envelope[]): RenderItem[] {
       item.subagent = orphanedSubagent(item.subagent);
     }
   }
-  const result = shareUnchangedRows(timeline, filtered);
-  DERIVE_CACHE.set(timeline, result);
-  return result;
+}
+
+// Terminal notifications may precede the actual tool announcement, including
+// in persisted v2 history. Keep standalone terminals, but prefer the real tool
+// and its result whenever the adapter declares an association.
+function rememberTerminalAliases(
+  update: Record<string, unknown>,
+  id: string,
+  aliases: Map<string, string>,
+): void {
+  if (!id || id.startsWith("acp-terminal:")) return;
+  aliases.set(`acp-terminal:${id}`, id);
+  const meta = update._meta as Record<string, { terminal_id?: unknown }> | undefined;
+  for (const key of ["terminal_info", "terminal_exit", "terminal_output"]) {
+    const terminal = meta?.[key]?.terminal_id;
+    if (typeof terminal === "string") aliases.set(`acp-terminal:${terminal}`, id);
+  }
+  if (!Array.isArray(update.content)) return;
+  for (const block of update.content) {
+    if (block?.type === "terminal" && typeof block.terminalId === "string") {
+      aliases.set(`acp-terminal:${block.terminalId}`, id);
+    }
+  }
+}
+
+function collapseTerminalRows(
+  items: RenderItem[],
+  tools: Map<string, number>,
+  aliases: Map<string, string>,
+): RenderItem[] {
+  return items.filter((item) => {
+    if (item.kind !== "tool") return true;
+    const target = aliases.get(item.id);
+    const index = target === undefined ? undefined : tools.get(target);
+    const real = index === undefined ? undefined : items[index];
+    if (real?.kind !== "tool") return true;
+    if (real.content === undefined) real.content = item.content;
+    return false;
+  });
 }
 
 function foldLifecycleEnvelope(

@@ -165,9 +165,53 @@ export interface SessionAwaiting {
   delegations: number;
   oldest_started_at_ms: number;
   needs_owner: boolean;
+  /** Distinct pending owner inputs; absent on older Controllers. */
+  inputs?: number;
+}
+
+interface PeerWatchInputBase {
+  child: string;
+  request_id: string;
+  title: string;
+  summary: string;
+}
+
+export interface PeerWatchInputOption {
+  id: string;
+  label: string;
+  kind: string;
+}
+
+/** Live owner prompts from a delegated child. An evicted, uncached request
+ *  has no invented choices. A managed-call row represents the same bound
+ *  aggregate prompt as the child's call_approval broadcast. */
+export type PeerWatchInput = PeerWatchInputBase &
+  (
+    | { kind: "permission"; options: PeerWatchInputOption[] }
+    | { kind: "question"; options: PeerWatchInputOption[]; elicitation?: unknown }
+    | {
+        kind: "call_approval";
+        request_ids: string[];
+        prompt_revision: number;
+        reason: import("./callApproval").CallApproval["reason"];
+        items: import("./callApproval").CallApprovalItem[];
+      }
+  );
+
+export type SessionChildRelation = "delegation" | "spawned" | "forked";
+
+export interface ChildPendingInput {
+  child: string;
+  task: string;
+  relation: SessionChildRelation;
+  input: PeerWatchInput;
 }
 
 export interface SessionMeta {
+  parent_session_id?: string;
+  parent_relation?: "delegation" | "spawned";
+  delegation_task_id?: string;
+  sidebar_detached?: boolean;
   awaiting?: SessionAwaiting;
   /** Live human requests, independent of read state and transcript hydration. */
   attention?: { approvals: number; questions: number; other?: number };

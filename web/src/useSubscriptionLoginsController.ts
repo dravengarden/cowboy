@@ -14,6 +14,8 @@ export interface SubscriptionLoginRow {
   cancel_requested: boolean;
   /** The Machine now runs another Provider release; this login no longer admits sessions there. */
   outdated?: { signed_in_version: string; installed_version: string };
+  /** Advisory renewal observation: credentials on this Machine expired or were rejected. */
+  renewal_required?: { reason: string };
 }
 
 export interface SubscriptionLoginsPage {
@@ -23,6 +25,14 @@ export interface SubscriptionLoginsPage {
 
 export const isSubscriptionLoginOutdated = (login: SubscriptionLoginRow): boolean =>
   login.status === "completed" && Boolean(login.outdated);
+
+export const isSubscriptionLoginRenewalRequired = (login: SubscriptionLoginRow): boolean =>
+  login.status === "completed" &&
+  !isSubscriptionLoginOutdated(login) &&
+  Boolean(login.renewal_required);
+
+export const needsSubscriptionReSignIn = (login: SubscriptionLoginRow): boolean =>
+  isSubscriptionLoginOutdated(login) || isSubscriptionLoginRenewalRequired(login);
 
 export function subscriptionLoginsPage(
   value: unknown,
@@ -53,7 +63,13 @@ export function subscriptionLoginsPage(
       !id(login.machine_id) ||
       login.machine_id <= previous ||
       typeof login.status !== "string" ||
-      typeof login.cancel_requested !== "boolean"
+      typeof login.cancel_requested !== "boolean" ||
+      (login.renewal_required !== undefined &&
+        (typeof login.renewal_required !== "object" ||
+          login.renewal_required === null ||
+          Array.isArray(login.renewal_required) ||
+          typeof login.renewal_required.reason !== "string" ||
+          login.renewal_required.reason.length === 0))
     ) {
       throw new Error("Login list does not match this account.");
     }
@@ -70,25 +86,39 @@ export function subscriptionLoginsPage(
 
 export function useSubscriptionLoginsController(scope: LoginScope) {
   const machines = useStoreSelector((state) => state.machines);
+  const connected = useStoreSelector((state) => state.connected);
   const [page, setPage] = useState<SubscriptionLoginsPage>();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const sequence = useRef(0);
+  const inFlight = useRef<number | null>(null);
+  const activeAbort = useRef<AbortController | null>(null);
+  const queuedReload = useRef(false);
+  const wasConnected = useRef(connected);
   const load = useCallback(
     async (after = "") => {
+      if (!after && inFlight.current !== null && inFlight.current === sequence.current) {
+        queuedReload.current = true;
+        return;
+      }
+      activeAbort.current?.abort();
+      const abort = new AbortController();
+      activeAbort.current = abort;
       const current = ++sequence.current;
+      if (!after) inFlight.current = current;
       setBusy(true);
       setError("");
       try {
         const response = await fetchProviderAccountLoginsPageRaw(
           scope.account,
           after,
-          productSessionSignal(),
+          AbortSignal.any([abort.signal, productSessionSignal()]),
         );
         if (!response.ok) throw new Error("Could not load sign-ins.");
         const next = subscriptionLoginsPage(await response.json(), scope, after);
         if (
           sequence.current === current &&
+          !abort.signal.aborted &&
           productSyncPrincipal() === scope.owner &&
           !productSessionSignal().aborted
         ) {
@@ -98,21 +128,50 @@ export function useSubscriptionLoginsController(scope: LoginScope) {
           }));
         }
       } catch {
-        if (sequence.current === current) {
+        if (sequence.current === current && !abort.signal.aborted) {
           setError("Sign-in status is unavailable. Refresh to check again.");
         }
       } finally {
-        if (sequence.current === current) setBusy(false);
+        if (inFlight.current === current) inFlight.current = null;
+        if (activeAbort.current === abort) activeAbort.current = null;
+        if (sequence.current === current) {
+          setBusy(false);
+          if (!after && queuedReload.current) {
+            queuedReload.current = false;
+            void load();
+          }
+        }
       }
     },
     [scope.account, scope.dataset, scope.owner, scope.provider],
   );
   useEffect(() => {
     void load();
+    const onUsageChanged = (event: Event) => {
+      if (
+        (event as CustomEvent<string>).detail === scope.owner &&
+        productSyncPrincipal() === scope.owner &&
+        !productSessionSignal().aborted
+      ) {
+        void load();
+      }
+    };
+    window.addEventListener("cowboy:account-usage-changed", onUsageChanged);
     return () => {
+      window.removeEventListener("cowboy:account-usage-changed", onUsageChanged);
+      activeAbort.current?.abort();
+      activeAbort.current = null;
+      inFlight.current = null;
+      queuedReload.current = false;
       ++sequence.current;
     };
-  }, [load]);
+  }, [load, scope.owner]);
+  useEffect(() => {
+    if (connected && !wasConnected.current) {
+      void load();
+    }
+    wasConnected.current = connected;
+  }, [connected, load]);
 
   return { machines, page, error, busy, load };
 }

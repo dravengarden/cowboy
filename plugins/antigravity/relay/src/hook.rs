@@ -171,7 +171,7 @@ fn decide_with_profile(
     let args = tool_call.and_then(|tc| tc.get("args"));
 
     if is_direct_native {
-        return direct_native::decide(name, args, url_fetch_confined);
+        return direct_native::decide(name, args);
     }
 
     if managed {

@@ -1,4 +1,5 @@
-import { alpha, type SxProps, type Theme } from "@mui/material";
+import { tokenVar } from "../ui/themes/variables";
+import { type SxProps, type Theme } from "@mui/material";
 
 /**
  * Quiet, surface-owned scrollbar chrome for Desktop scroll regions.
@@ -9,8 +10,7 @@ import { alpha, type SxProps, type Theme } from "@mui/material";
  */
 export const desktopScrollbarSx = {
   scrollbarWidth: "thin",
-  scrollbarColor: (theme) =>
-    `${alpha(theme.palette.text.primary, 0.2)} transparent`,
+  scrollbarColor: `${tokenVar("scrollbar.thumb")} ${tokenVar("scrollbar.track")}`,
   "&::-webkit-scrollbar": {
     width: 8,
     height: 8,
@@ -19,13 +19,13 @@ export const desktopScrollbarSx = {
     backgroundColor: "transparent",
   },
   "&::-webkit-scrollbar-thumb": {
-    backgroundColor: (theme) => alpha(theme.palette.text.primary, 0.16),
+    backgroundColor: tokenVar("scrollbar.thumb"),
     backgroundClip: "padding-box",
     border: "2px solid transparent",
     borderRadius: 999,
     minHeight: 32,
   },
   "&:hover::-webkit-scrollbar-thumb": {
-    backgroundColor: (theme) => alpha(theme.palette.text.primary, 0.28),
+    backgroundColor: tokenVar("scrollbar.thumbHover"),
   },
 } satisfies SxProps<Theme>;

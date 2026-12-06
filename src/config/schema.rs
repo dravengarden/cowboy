@@ -100,6 +100,12 @@ pub const CAPABILITIES_POST_EDIT_OBSERVE: Key<Patterns> =
 pub const CAPABILITIES_POST_EDIT_INJECT: Key<Patterns> =
     Key::new(Scope::Service, "capabilities.post_edit_inject");
 
+// Deprecated compatibility keys, live only for existing legacy contexts.
+pub const DELEGATION_CODEX_MIN_REMAINING_PERCENT: Key<i64> =
+    Key::new(Scope::Service, "delegation.codex_min_remaining_percent");
+pub const DELEGATION_SOL_MAX_ACTIVE_PER_PARENT: Key<i64> =
+    Key::new(Scope::Service, "delegation.sol_max_active_per_parent");
+
 const ANTIGRAVITY_REMOTE: &[Cow<'static, str>] = &[Cow::Borrowed("antigravity:remote")];
 const EVERY_SESSION: &[Cow<'static, str>] = &[Cow::Borrowed("*:*")];
 
@@ -224,6 +230,20 @@ pub static SERVICE_FIELDS: &[Field] = &[
         Cow::Borrowed(&[]),
         "Sessions that receive Cowboy post-edit diagnostics. Implies observation.",
     ),
+    Field {
+        key: DELEGATION_CODEX_MIN_REMAINING_PERCENT.path,
+        kind: Kind::Integer { min: 0, max: 100 },
+        default: Value::Integer(1),
+        reload: Reload::Live,
+        doc: "Deprecated: only surviving legacy Sol contexts require more than this percent remaining in every account-level Codex usage window. Agents cannot change this Service setting.",
+    },
+    Field {
+        key: DELEGATION_SOL_MAX_ACTIVE_PER_PARENT.path,
+        kind: Kind::Integer { min: 1, max: 16 },
+        default: Value::Integer(3),
+        reload: Reload::Live,
+        doc: "Deprecated: maximum active Codex executors per planning session with surviving legacy Sol context. Agents cannot change this Service setting.",
+    },
     Field {
         key: "telemetry.frontend_performance_pilot",
         kind: Kind::Bool,

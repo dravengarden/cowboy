@@ -1,6 +1,8 @@
 //! One user-preference service shared by HTTP and the agent dispatcher.
 use super::*;
-use crate::store::preferences::{PreferenceChange, PreferenceResult};
+use crate::store::preferences::{
+    DELEGATION_SCOPE, PreferenceChange, PreferenceResult, SKILLS_SCOPE, person_only_scope,
+};
 use serde_json::{Value, json};
 
 fn build_rollover_provider_choices(
@@ -46,13 +48,21 @@ fn rollover_provider_choices(state: &AppState) -> Vec<Value> {
 }
 
 pub async fn read_value(state: &AppState, owner: &str, scope: &str) -> Result<Value, &'static str> {
+    if scope == SKILLS_SCOPE {
+        super::cowboy_skills::active_owner(state, owner).await?;
+    }
+    let unavailable = if scope == SKILLS_SCOPE {
+        "preferences_unavailable"
+    } else {
+        "unavailable"
+    };
     let prefs = state
         .store
         .as_ref()
-        .ok_or("unavailable")?
+        .ok_or(unavailable)?
         .preferences(owner, scope)
         .await
-        .map_err(|_| "unavailable")?
+        .map_err(|_| unavailable)?
         .ok_or("unknown_scope")?;
     if scope == crate::context_rollover::PREFERENCE_SCOPE {
         return Ok(json!({
@@ -106,6 +116,12 @@ pub async fn update_value(
     change: &PreferenceChange,
     actor: Option<&crate::core::SessionMeta>,
 ) -> Result<Value, &'static str> {
+    if actor.is_some() && person_only_scope(&change.scope) {
+        return Err("owner_only_preference");
+    }
+    if change.scope == SKILLS_SCOPE {
+        super::cowboy_skills::active_owner(state, owner).await?;
+    }
     let _guard = if change.scope == crate::superagent::SCOPE {
         let guard = superagent::WRITES.lock().await;
         if state
@@ -144,9 +160,11 @@ pub async fn update_value(
         .map_err(|_| "outcome_unknown")?
     {
         PreferenceResult::Applied(prefs) => {
-            state
-                .hub
-                .announce_preferences(owner, &prefs.scope, prefs.revision);
+            if prefs.scope != DELEGATION_SCOPE {
+                state
+                    .hub
+                    .announce_preferences(owner, &prefs.scope, prefs.revision);
+            }
             Ok(json!({"status":"committed","preferences":prefs}))
         }
         PreferenceResult::Conflict(current) => {
@@ -187,7 +205,14 @@ pub async fn read(
             ([(header::CACHE_CONTROL, "no-store")], Json(value)).into_response()
         }
         Err(code) => (
-            StatusCode::BAD_REQUEST,
+            if code == "preferences_unavailable" {
+                StatusCode::SERVICE_UNAVAILABLE
+            } else if code == "permission_denied" {
+                StatusCode::FORBIDDEN
+            } else {
+                StatusCode::BAD_REQUEST
+            },
+            [(header::CACHE_CONTROL, "no-store")],
             Json(json!({"error":{"code":code}})),
         )
             .into_response(),
@@ -211,6 +236,13 @@ pub async fn update(
     Query(projection): Query<Projection>,
     Json(input): Json<Update>,
 ) -> Response {
+    if person_only_scope(&input.change.scope) && !auth.caller.is_person() {
+        return (
+            StatusCode::FORBIDDEN,
+            Json(json!({"error":{"code":"owner_only_preference"}})),
+        )
+            .into_response();
+    }
     // Bind the write to the identity that read the editor, even after a cookie switch.
     if input.change.scope == crate::superagent::SCOPE && !auth.principal.can_reorder() {
         return StatusCode::FORBIDDEN.into_response();
@@ -249,8 +281,15 @@ pub async fn update(
                 .into_response()
         }
         Err(code) => (
-            if code == "outcome_unknown" || code == "unavailable" {
+            if matches!(
+                code,
+                "outcome_unknown" | "unavailable" | "preferences_unavailable"
+            ) {
                 StatusCode::SERVICE_UNAVAILABLE
+            } else if code == "permission_denied" || code == "owner_only_preference" {
+                StatusCode::FORBIDDEN
+            } else if code == "operation_retired" {
+                StatusCode::GONE
             } else {
                 StatusCode::UNPROCESSABLE_ENTITY
             },
@@ -271,6 +310,299 @@ mod tests {
         assert!(serde_json::from_value::<Update>(input.clone()).is_ok());
         input["owner"] = json!("victim");
         assert!(serde_json::from_value::<Update>(input).is_err());
+    }
+
+    #[tokio::test]
+    async fn retired_delegation_http_preserves_envelope_and_replays_only_committed_writes() {
+        use crate::prompt_origin::RequestCaller;
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+
+        async fn body(response: Response) -> (StatusCode, Value) {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 4096)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        }
+
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        let auth = AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let change = PreferenceChange {
+            scope: DELEGATION_SCOPE.into(),
+            expected_revision: 0,
+            changes: json!({"prefer_sol_for_new_sessions":true}),
+        };
+        let committed = json!({"scope":"delegation","revision":1,"values":{"prefer_sol_for_new_sessions":true}});
+        let hash = crate::admin::hex_sha256(&serde_json::to_vec(&change).unwrap());
+        for statement in [
+            format!(
+                "INSERT INTO user_preferences (owner_user_id, scope, value) VALUES ('{OWNER_ID}', 'delegation', '{committed}')"
+            ),
+            format!(
+                "INSERT INTO user_preference_operations (owner_user_id, operation_id, request_hash, result) VALUES ('{OWNER_ID}', 'legacy', '{hash}', '{committed}')"
+            ),
+        ] {
+            store.execute_for_test(&statement).await.unwrap();
+        }
+
+        let dataset = json!(sync_dataset::descriptor(&state.service_id, &auth.principal));
+        let get = || {
+            read(
+                State(state.clone()),
+                Extension(auth.clone()),
+                Path(DELEGATION_SCOPE.into()),
+                Query(Projection::default()),
+            )
+        };
+        let response = get().await;
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let (status, retired) = body(response).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            retired,
+            json!({
+                "preferences":{"scope":"delegation","revision":1,"values":{"prefer_sol_for_new_sessions":false,"retired":true}},
+                "dataset":dataset,
+            })
+        );
+
+        let put = |operation: &str, change: PreferenceChange, dataset: &str| {
+            update(
+                State(state.clone()),
+                Extension(auth.clone()),
+                HeaderMap::new(),
+                Query(Projection::default()),
+                Json(Update {
+                    operation: operation.into(),
+                    dataset: Some(dataset.into()),
+                    change,
+                }),
+            )
+        };
+        let dataset_id = dataset["dataset_id"].as_str().unwrap();
+        let (status, replayed) = body(put("legacy", change.clone(), dataset_id).await).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            replayed,
+            json!({"status":"committed","preferences":committed})
+        );
+        let (status, refused) = body(put("new", change.clone(), dataset_id).await).await;
+        assert_eq!(status, StatusCode::GONE);
+        assert_eq!(refused, json!({"error":{"code":"operation_retired"}}));
+        let (status, refused) = body(
+            put(
+                "legacy",
+                PreferenceChange {
+                    changes: json!({"prefer_sol_for_new_sessions":false}),
+                    ..change.clone()
+                },
+                dataset_id,
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert_eq!(refused["error"]["code"], "operation_reused");
+        let (status, refused) = body(put("legacy", change, "wrong-dataset").await).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(refused["error"]["code"], "dataset_changed");
+        assert!(
+            store
+                .preference_receipt(OWNER_ID, "new")
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(body(get().await).await, (StatusCode::OK, retired));
+    }
+
+    #[tokio::test]
+    #[allow(clippy::too_many_lines)] // One owner-scoped HTTP CAS and authentication contract.
+    async fn skills_http_is_dataset_bound_person_only_and_migrates_by_group() {
+        use crate::prompt_origin::RequestCaller;
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        use crate::store::preferences::skills::{DelegationSkillConfig, ReviewSkillConfig};
+        let fixture = crate::server::peer_notices::tests::fixture().await;
+        let state = &fixture.state;
+        let store = state.store.as_ref().unwrap();
+        if store.user_by_id(OWNER_ID).await.unwrap().is_none() {
+            store
+                .insert_user(&crate::store::ProductUser {
+                    id: OWNER_ID.into(),
+                    username: "owner".into(),
+                    password_algo: "fixture".into(),
+                    password_hash: "unused".into(),
+                    created_at_ms: 1,
+                    updated_at_ms: 1,
+                    disabled_at_ms: None,
+                })
+                .await
+                .unwrap();
+        }
+        let auth = AuthenticatedProductRequest {
+            principal: ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: RequestCaller::Person,
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        async fn body(response: Response) -> (StatusCode, Value) {
+            let status = response.status();
+            let bytes = axum::body::to_bytes(response.into_body(), 64 * 1024)
+                .await
+                .unwrap();
+            (status, serde_json::from_slice(&bytes).unwrap())
+        }
+        let get = || {
+            super::super::cowboy_skills::http_read(State(state.clone()), Extension(auth.clone()))
+        };
+        let first = get().await;
+        assert_eq!(first.headers()[header::CACHE_CONTROL], "no-store");
+        let (status, first) = body(first).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(first["revision"], 0);
+        assert_eq!(
+            first["migrated"],
+            json!({"review":false,"delegation":false})
+        );
+        assert_eq!(first["routing_source"]["review"], "legacy_tools");
+        assert_eq!(first["skills"].as_array().unwrap().len(), 3);
+        assert_eq!(first["configs"], first["defaults"]);
+        let dataset = first["dataset"].as_str().unwrap();
+        let put = |caller: RequestCaller, operation: &str, dataset: &str, rev, changes| {
+            let mut auth = auth.clone();
+            auth.caller = caller;
+            update(
+                State(state.clone()),
+                Extension(auth),
+                HeaderMap::new(),
+                Query(Projection::default()),
+                Json(Update {
+                    operation: operation.into(),
+                    dataset: Some(dataset.into()),
+                    change: PreferenceChange {
+                        scope: SKILLS_SCOPE.into(),
+                        expected_revision: rev,
+                        changes,
+                    },
+                }),
+            )
+        };
+        for caller in [
+            RequestCaller::agent("parent"),
+            RequestCaller::Automation,
+            RequestCaller::cowboy("schedule"),
+        ] {
+            let (status, refused) =
+                body(put(caller, "denied", dataset, 0, json!({"review":null})).await).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+            assert_eq!(refused["error"]["code"], "owner_only_preference");
+        }
+        let (status, refused) = body(
+            put(
+                RequestCaller::Person,
+                "wrong",
+                "wrong-dataset",
+                0,
+                json!({"review":null}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(refused["error"]["code"], "dataset_changed");
+        let (status, _) = body(
+            put(
+                RequestCaller::Person,
+                "delegation",
+                dataset,
+                0,
+                json!({"delegation":DelegationSkillConfig::default()}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (_, delegated) = body(get().await).await;
+        assert_eq!(
+            delegated["migrated"],
+            json!({"review":false,"delegation":true})
+        );
+        assert_eq!(delegated["routing_source"]["review"], "legacy_tools");
+        let (status, committed) = body(
+            put(
+                RequestCaller::Person,
+                "reset",
+                dataset,
+                1,
+                json!({"review":null,"delegation":null}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            committed["preferences"]["values"],
+            json!({"review":ReviewSkillConfig::default()})
+        );
+        let (_, migrated) = body(get().await).await;
+        assert_eq!(migrated["routing_source"]["review"], "skills");
+        assert_eq!(
+            migrated["migrated"],
+            json!({"review":true,"delegation":false})
+        );
+        let (status, conflict) = body(
+            put(
+                RequestCaller::Person,
+                "stale",
+                dataset,
+                1,
+                json!({"review":null}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(conflict["error"]["code"], "revision_conflict");
+        store.set_user_disabled_at(OWNER_ID, Some(2)).await.unwrap();
+        let (status, refused) = body(get().await).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(refused["error"]["code"], "permission_denied");
+        let (status, _) = body(
+            put(
+                RequestCaller::Person,
+                "revoked",
+                dataset,
+                2,
+                json!({"review":null}),
+            )
+            .await,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(
+            store
+                .preference_receipt(OWNER_ID, "revoked")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]

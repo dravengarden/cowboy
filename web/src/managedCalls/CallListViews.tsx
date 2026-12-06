@@ -1,5 +1,6 @@
+import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
-import { alpha, Box, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
+import { Box, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
 import { useMemo } from "react";
 import { desktopScrollbarSx } from "../desktop/desktopScrollbar";
 import {
@@ -303,17 +304,17 @@ export function CallPreview({
         spacing={0.25}
         sx={(theme) => {
           const dark = theme.palette.mode === "dark";
-          const paper = theme.palette.background.paper;
+          const paper = tokenVar("surface.panel");
           const fill = active
-            ? `color-mix(in srgb, ${paper} ${dark ? 88 : 90}%, ${theme.palette.primary.main})`
+            ? `color-mix(in oklch, ${paper} ${dark ? 88 : 90}%, ${tokenVar("accent.solid")})`
             : tone === "error"
-              ? `color-mix(in srgb, ${paper} ${dark ? 90 : 95}%, ${theme.palette.error.main})`
+              ? `color-mix(in oklch, ${paper} ${dark ? 90 : 95}%, ${tokenVar("status.error.solid")})`
               : paper;
           const shadow = dark
-            ? `0 1px 3px ${alpha(theme.palette.common.black, 0.28)}, inset 0 1px 0 rgba(255, 255, 255, ${active ? 0.09 : 0.055})`
+            ? `0 1px 3px ${cssTint(shadeVar(theme.palette.mode), 0.28)}, inset 0 1px 0 color-mix(in oklch, var(--cb-text-primary) ${active ? 9 : 5.5}%, transparent)`
             : active
-              ? `0 2px 8px ${alpha(theme.palette.primary.main, 0.14)}, 0 1px 2px rgba(15, 23, 42, 0.04)`
-              : "0 1px 4px rgba(15, 23, 42, 0.045), 0 1px 2px rgba(15, 23, 42, 0.04)";
+              ? `0 2px 8px ${cssTint(tokenVar("accent.solid"), 0.14)}, 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)`
+              : "0 1px 4px color-mix(in oklch, var(--cb-text-primary) 4.5%, transparent), 0 1px 2px color-mix(in oklch, var(--cb-text-primary) 4%, transparent)";
           return {
             minWidth: 0,
             width: "100%",
@@ -570,13 +571,13 @@ export function ActiveCallChip({
         gap: 0.5,
         borderRadius: 999,
         color: "primary.main",
-        bgcolor: alpha(
-          theme.palette.primary.main,
+        bgcolor: cssTint(
+          tokenVar("accent.solid"),
           theme.palette.mode === "dark" ? 0.22 : 0.12,
         ),
         "&:hover, &:focus-visible": {
-          bgcolor: alpha(
-            theme.palette.primary.main,
+          bgcolor: cssTint(
+            tokenVar("accent.solid"),
             theme.palette.mode === "dark" ? 0.32 : 0.2,
           ),
         },

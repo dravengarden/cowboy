@@ -51,6 +51,7 @@ mod workflow_actions;
 use result_window::result_window;
 mod review_defaults;
 mod session_reads;
+mod skills_reads;
 mod usage_reads;
 mod widget_app_messages;
 mod widget_images;
@@ -304,7 +305,9 @@ impl Host for SessionHost<'_> {
     async fn call(&self, op: &str, args: Value, remaining: Duration) -> Result<Value, String> {
         // Programs can run for a minute. A parent may close, change owner or
         // lose its account while a preceding operation is awaiting a reply.
-        actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+        if !skills_reads::is_skills_read(op, &args) {
+            actions::read_parent(&self.state.hub, self.state.store.as_ref(), self.meta).await?;
+        }
         automation_actions::enforce_read_scope(self.state, self.meta, op, &args).await?;
         if self.meta.swarm_member_id.is_some() {
             let allowed = match op {
@@ -324,6 +327,9 @@ impl Host for SessionHost<'_> {
         }
         match op {
             op if op.starts_with("code.") => self.code(op, &args).await,
+            op if op.starts_with("skills.") => {
+                skills_reads::read(self.state, self.meta, op, &args).await
+            }
             "session.event" | "sessions.event" | "session.search" | "sessions.search"
             | "session.history" | "sessions.history" => {
                 let value = event_reads::transcript(
@@ -450,23 +456,7 @@ impl Host for SessionHost<'_> {
                 .await
                 .map_err(str::to_owned)
             }
-            "preferences.get" => {
-                only_keys(&args, &["scope"])?;
-                let owner = self
-                    .meta
-                    .owner_user_id
-                    .as_deref()
-                    .ok_or("permission_denied")?;
-                if let Some(scope) = crate::review_directory::scope_arg(&args["scope"]) {
-                    return review_defaults::read(self.state, self.meta, owner, scope)
-                        .await
-                        .map_err(str::to_owned);
-                }
-                super::preferences::read_value(self.state, owner, arg_str(&args, "scope")?)
-                    .await
-                    .map(crate::superagent::settings_discovery)
-                    .map_err(str::to_owned)
-            }
+            "preferences.get" => self.preference_read(&args).await,
             "calls.capabilities" => {
                 only_keys(&args, &["capability", "if_revision"])?;
                 if let Some(capability) = args.get("capability") {
@@ -585,6 +575,11 @@ impl Host for SessionHost<'_> {
         reply: &Value,
     ) -> Result<(), String> {
         automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
+        if skills_reads::is_skills_read(op, args) && reply.get("ok").is_some() {
+            super::cowboy_skills::resolve_skills_owner(self.state, self.meta).await?;
+            super::managed_calls::authorize(self.state, self.connection, self.grant)
+                .map_err(str::to_owned)?;
+        }
         if op != "calls.result" {
             return Ok(());
         }
@@ -767,6 +762,34 @@ impl SessionHost<'_> {
         )
         .await
     }
+    async fn preference_read(&self, args: &Value) -> Result<Value, String> {
+        only_keys(args, &["scope"])?;
+        if args["scope"] == crate::store::preferences::SKILLS_SCOPE {
+            let owner = super::cowboy_skills::resolve_skills_owner(self.state, self.meta).await?;
+            return super::preferences::read_value(
+                self.state,
+                &owner,
+                crate::store::preferences::SKILLS_SCOPE,
+            )
+            .await
+            .map_err(str::to_owned);
+        }
+        let owner = self
+            .meta
+            .owner_user_id
+            .as_deref()
+            .ok_or("permission_denied")?;
+        if let Some(scope) = crate::review_directory::scope_arg(&args["scope"]) {
+            return review_defaults::read(self.state, self.meta, owner, scope)
+                .await
+                .map_err(str::to_owned);
+        }
+        super::preferences::read_value(self.state, owner, arg_str(args, "scope")?)
+            .await
+            .map(crate::superagent::settings_discovery)
+            .map_err(str::to_owned)
+    }
+
     async fn discovery(&self, op: &str, args: &Value) -> Result<Option<Value>, String> {
         automation_actions::enforce_read_scope(self.state, self.meta, op, args).await?;
         if super::superagent::restricted(self.state, self.meta).await?

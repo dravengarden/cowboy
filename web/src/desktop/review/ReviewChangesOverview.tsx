@@ -2,6 +2,7 @@
 // Review -> Changes: totals, review progress bar, live Checks status, AI
 // findings count, All-Changes Stream toggle, and "Changed since reviewed" filter.
 
+import { cssTint, tokenVar } from "../../ui/themes/variables";
 import {
   CheckCircleOutline,
   ErrorOutline,
@@ -9,7 +10,7 @@ import {
   RateReviewOutlined,
   ViewStreamOutlined,
 } from "@mui/icons-material";
-import { alpha, Box, ButtonBase, Chip, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, ButtonBase, Chip, Stack, Tooltip, Typography } from "@mui/material";
 import { desktopSize } from "../../surface/desktopSize";
 import { useReviewChecks } from "../../review/reviewChecksStore";
 import { useReviewComments } from "./reviewCommentsStore";
@@ -121,7 +122,7 @@ export function ReviewChangesOverview({
         mb: 0.75,
         p: 0.85,
         borderRadius: "8px",
-        bgcolor: alpha(theme.palette.action.hover, theme.palette.mode === "dark" ? 0.35 : 0.55),
+        bgcolor: cssTint(tokenVar("text.primary"), theme.palette.mode === "dark" ? 0.35 : 0.55),
         flexShrink: 0,
       })}
     >
@@ -148,7 +149,7 @@ export function ReviewChangesOverview({
               fontSize: "0.7rem",
               fontWeight: streamMode ? 650 : 550,
               color: streamMode ? "text.primary" : "text.secondary",
-              bgcolor: streamMode ? alpha(theme.palette.primary.main, theme.palette.mode === "dark" ? 0.22 : 0.14) : "transparent",
+              bgcolor: streamMode ? cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.22 : 0.14) : "transparent",
               "&:hover": { bgcolor: "action.hover", color: "text.primary" },
             })}
           >
@@ -157,7 +158,7 @@ export function ReviewChangesOverview({
           </ButtonBase>
         </Tooltip>
       </Stack>
-      <Box sx={(theme) => ({ height: 3, borderRadius: 99, overflow: "hidden", bgcolor: alpha(theme.palette.text.primary, 0.08) })}>
+      <Box sx={(_theme) => ({ height: 3, borderRadius: 99, overflow: "hidden", bgcolor: cssTint(tokenVar("text.primary"), 0.08) })}>
         <Box sx={{ height: "100%", width: `${String(pct)}%`, bgcolor: pct === 100 ? "success.main" : "primary.main", transition: "width 180ms ease" }} />
       </Box>
       <OverviewEvidenceChips

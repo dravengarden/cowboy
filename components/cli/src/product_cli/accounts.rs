@@ -100,6 +100,16 @@ enum AccountCommand {
         #[arg(long)]
         method: String,
     },
+    /// Owner-only: promote the selected Antigravity native login into its account vault.
+    /// Reuse the operation ID with the same account and Machine after uncertainty.
+    PromoteNativeLogin {
+        #[arg(value_parser = parse_account)]
+        account: ProviderAccountId,
+        #[arg(long)]
+        machine: String,
+        #[arg(long)]
+        operation: String,
+    },
     /// Read one login's events; pending credential promotion may be reconciled.
     /// Output can contain a private sign-in link. Does not loop or poll automatically.
     Events { provider: String, request: String },
@@ -294,35 +304,9 @@ async fn execute(
             let change = read_change(input)?;
             client.expect(Method::PUT, "/api/provider-accounts", Some(&json!({"operation":operation,"dataset":dataset,"expected_revision":expected_revision,"change":change}))).await
         }
-        AccountCommand::LoginOptions { account, machine } => {
-            let query = url::form_urlencoded::Serializer::new(String::new())
-                .append_pair("machine_id", &machine)
-                .finish();
-            client
-                .expect(
-                    Method::GET,
-                    &format!("{}?{query}", login_path(&account)?),
-                    None,
-                )
-                .await
-        }
-        AccountCommand::Login {
-            operation,
-            account,
-            machine,
-            provider_version,
-            generation_digest,
-            method,
-        } => {
-            ensure!(
-                crate::managed_calls::valid_id(&operation),
-                "invalid login operation ID"
-            );
-            let body = json!({"operation":operation,"machine_id":machine,"provider_version":provider_version,"generation_digest":generation_digest,"method":method});
-            client
-                .expect(Method::POST, &login_path(&account)?, Some(&body))
-                .await
-        }
+        command @ (AccountCommand::LoginOptions { .. }
+        | AccountCommand::Login { .. }
+        | AccountCommand::PromoteNativeLogin { .. }) => execute_login(client, command).await,
         AccountCommand::Events { provider, request } => {
             client
                 .expect(Method::GET, &request_path(&provider, &request)?, None)
@@ -353,5 +337,62 @@ async fn execute(
                 )
                 .await
         }
+    }
+}
+
+async fn execute_login(client: &Client, command: AccountCommand) -> Result<String> {
+    match command {
+        AccountCommand::LoginOptions { account, machine } => {
+            let query = url::form_urlencoded::Serializer::new(String::new())
+                .append_pair("machine_id", &machine)
+                .finish();
+            client
+                .expect(
+                    Method::GET,
+                    &format!("{}?{query}", login_path(&account)?),
+                    None,
+                )
+                .await
+        }
+        AccountCommand::Login {
+            operation,
+            account,
+            machine,
+            provider_version,
+            generation_digest,
+            method,
+        } => {
+            ensure!(
+                crate::managed_calls::valid_id(&operation),
+                "invalid login operation ID"
+            );
+            let body = json!({"operation":operation,"machine_id":machine,"provider_version":provider_version,"generation_digest":generation_digest,"method":method});
+            client
+                .expect(Method::POST, &login_path(&account)?, Some(&body))
+                .await
+        }
+        AccountCommand::PromoteNativeLogin {
+            account,
+            machine,
+            operation,
+        } => {
+            ensure!(
+                !account.is_default()
+                    && crate::managed_calls::valid_id(&operation)
+                    && !matches!(operation.as_str(), "." | ".."),
+                "named account and valid operation ID required"
+            );
+            client
+                .expect(
+                    Method::POST,
+                    &format!(
+                        "/api/provider-accounts/{}/promote-native-login",
+                        account.as_str()
+                    ),
+                    Some(&json!({"operation":operation,"machine_id":machine})),
+                )
+                .await
+        }
+        _ => unreachable!("only login commands dispatched here"),
     }
 }

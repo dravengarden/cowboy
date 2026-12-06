@@ -43,6 +43,24 @@ mod plugin_catalog_tests;
 #[cfg(test)]
 mod session_task_stop_tests;
 
+static ACTIVE_APP_STATE: std::sync::LazyLock<
+    parking_lot::RwLock<Option<std::sync::Weak<server::AppState>>>,
+> = std::sync::LazyLock::new(Default::default);
+
+pub(crate) fn register_active_app_state(state: &std::sync::Arc<server::AppState>) {
+    *ACTIVE_APP_STATE.write() = Some(std::sync::Arc::downgrade(state));
+}
+
+fn on_native_auth_expired(notification: cowboy::controller_hooks::NativeAuthExpiredNotification) {
+    let state = ACTIVE_APP_STATE
+        .read()
+        .as_ref()
+        .and_then(std::sync::Weak::upgrade);
+    if let Some(state) = state {
+        server::provider_accounts::usage::handle_native_auth_expired(&state.accounts, notification);
+    }
+}
+
 /// Register the server entry points the shared CLI and supervisor call.
 pub fn install_controller_hooks() {
     cowboy::controller_hooks::install(cowboy::controller_hooks::ControllerHooks {
@@ -50,5 +68,6 @@ pub fn install_controller_hooks() {
         init_tracing: server::init_tracing,
         launch_extensions: server::launch_extensions,
         launch_mcp: server::launch_mcp,
+        on_native_auth_expired,
     });
 }

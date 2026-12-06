@@ -79,6 +79,28 @@ impl Invocation {
     }
 }
 
+/// Direct collector execution uses either a native profile or an admitted
+/// vault replica. No fabricated native receipt is needed for the latter.
+trait DirectUsageAdmission {
+    fn account_id(&self) -> &ProviderAccountId;
+    fn provider_id(&self) -> &str;
+    fn remaining(&self) -> Result<Duration>;
+    /// Mark actual process start (not preparation or admission).
+    fn process_started(&self) {}
+}
+
+impl DirectUsageAdmission for Invocation {
+    fn account_id(&self) -> &ProviderAccountId {
+        &self.profile.account_id
+    }
+    fn provider_id(&self) -> &str {
+        &self.profile.provider_id
+    }
+    fn remaining(&self) -> Result<Duration> {
+        self.remaining()
+    }
+}
+
 enum PreparedNativeUsage {
     NamedNative {
         active_digest: String,

@@ -85,10 +85,8 @@ export const SOLARIZED_DARK: ThemeDefinition = {
     },
     ansi: ANSI,
   },
-  overrides: {
-    // Body tone base0 for secondary text.
-    "text.secondary": "#839496",
-  },
+  // Upstream secondary text fails 4.5:1 on panels; the engine derives it
+  // (OKLCH lightness only) instead of an override.
 };
 
 export const SOLARIZED_LIGHT: ThemeDefinition = {
@@ -143,8 +141,6 @@ export const SOLARIZED_LIGHT: ThemeDefinition = {
     },
     ansi: ANSI,
   },
-  overrides: {
-    // Body tone base00 for secondary text.
-    "text.secondary": "#657b83",
-  },
+  // Upstream secondary text fails 4.5:1 on panels; the engine derives it
+  // (OKLCH lightness only) instead of an override.
 };

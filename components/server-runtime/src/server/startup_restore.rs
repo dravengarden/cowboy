@@ -29,19 +29,23 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     let loaded = store.load_all().await.context("loading persisted state")?;
     let mut restored: Vec<_> = loaded
         .into_iter()
-        .map(|ls| RestoredSession {
-            meta: ls.meta,
-            log: ls.events,
-            event_count: ls.event_count,
-            reached_start: ls.reached_start,
-            next_seq: ls.next_seq,
-            queue: ls.queue,
-            drafts: ls.drafts,
-            config_options: ls.config_options,
-            config_preferences: ls.config_preferences,
-            mobile_review_state: ls.mobile_review_state,
-            folder_id: ls.folder_id,
-            last_event_at_ms: ls.last_event_at_ms,
+        .map(|ls| {
+            let mut meta = ls.meta;
+            hub.hydrate_session_sidebar_meta(&mut meta);
+            RestoredSession {
+                meta,
+                log: ls.events,
+                event_count: ls.event_count,
+                reached_start: ls.reached_start,
+                next_seq: ls.next_seq,
+                queue: ls.queue,
+                drafts: ls.drafts,
+                config_options: ls.config_options,
+                config_preferences: ls.config_preferences,
+                mobile_review_state: ls.mobile_review_state,
+                folder_id: ls.folder_id,
+                last_event_at_ms: ls.last_event_at_ms,
+            }
         })
         .collect();
     managed_calls::prune_settled_restored_notices(store, &mut restored).await;

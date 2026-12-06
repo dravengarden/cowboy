@@ -39,6 +39,10 @@ struct State {
     /// Accounts whose latest attempt failed authentication. In memory only:
     /// after a restart the durable backoff simply runs its course.
     authentication_failed: BTreeSet<String>,
+    /// Causally binds an in-memory native authentication failure to the exact
+    /// `(machine_id, generation)` that failed so an unrelated Machine's login
+    /// or an older generation cannot clear a newer failure. In memory only.
+    native_auth_failure_scope: BTreeMap<String, (String, u64)>,
     /// A confirmed action (a reset) the Provider window refused: until the
     /// deadline, no poll and no other account's action may start for that
     /// Provider, so background polls of other accounts cannot starve a
@@ -153,6 +157,7 @@ impl Limiter {
                 active: BTreeSet::new(),
                 failed_closed,
                 authentication_failed: BTreeSet::new(),
+                native_auth_failure_scope: BTreeMap::new(),
                 priority: BTreeMap::new(),
             })),
             config: Handle::new(Config::defaults(Scope::Service)),
@@ -547,8 +552,58 @@ impl Limiter {
     /// account interval, Provider window and spacing allow. Each release needs
     /// a fresh failure, so repeated credential changes cannot bypass the budget.
     pub fn credentials_changed(&self, account: &str) -> bool {
+        self.release_native_login_backoff(account, false)
+    }
+
+    /// Record the exact `(machine_id, generation)` that produced a native
+    /// authentication failure so backoff release stays causally scoped (M5).
+    pub fn note_native_auth_failure_scope(&self, account: &str, machine: &str, generation: u64) {
+        if generation > 0 && !machine.is_empty() {
+            self.inner
+                .lock()
+                .native_auth_failure_scope
+                .insert(account.to_owned(), (machine.to_owned(), generation));
+        }
+    }
+
+    /// Release an account's usage failure backoff when new credentials commit:
+    /// succeeds if an in-process authentication failure was observed OR the
+    /// caller proves a durable native login renewal observation was just
+    /// superseded in SQL (surviving Controller restarts).
+    pub fn release_native_login_backoff(
+        &self,
+        account: &str,
+        durable_auth_renewal_superseded: bool,
+    ) -> bool {
+        self.release_native_login_backoff_for_machine(
+            account,
+            None,
+            0,
+            durable_auth_renewal_superseded,
+        )
+    }
+
+    /// Machine- and generation-scoped backoff release for native login
+    /// finalization: refuses to clear an in-memory authentication failure
+    /// observed on another Machine or at an equal/newer generation.
+    pub fn release_native_login_backoff_for_machine(
+        &self,
+        account: &str,
+        machine: Option<&str>,
+        new_generation: u64,
+        durable_auth_renewal_superseded: bool,
+    ) -> bool {
         let mut state = self.inner.lock();
-        if state.failed_closed || !state.authentication_failed.remove(account) {
+        if let (Some(target_machine), Some((failed_machine, failed_gen))) = (
+            machine,
+            state.native_auth_failure_scope.get(account).cloned(),
+        ) && (failed_machine != target_machine || failed_gen >= new_generation)
+        {
+            return false;
+        }
+        let had_in_memory = state.authentication_failed.remove(account);
+        state.native_auth_failure_scope.remove(account);
+        if state.failed_closed || (!had_in_memory && !durable_auth_renewal_superseded) {
             return false;
         }
         let interval = super::duration_ms(self.config.get(&schema::USAGE_ACCOUNT_INTERVAL));
@@ -556,6 +611,9 @@ impl Limiter {
         let Some(slot) = next.accounts.get_mut(account) else {
             return false;
         };
+        if !had_in_memory && slot.failures == 0 {
+            return false;
+        }
         slot.failures = 0;
         slot.next_allowed_ms = slot.last_attempt_ms.saturating_add(interval);
         if !self.save(&next) {
@@ -917,6 +975,41 @@ mod tests {
             .unwrap_or_else(|_| panic!("restart"))
             .finish(Outcome::Failure, 302_000);
         assert!(!limiter.credentials_changed("lynx"));
+    }
+
+    #[test]
+    fn durable_native_renewal_releases_auth_backoff_after_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = dir.path().join("usage-limiter.json");
+        let start;
+        {
+            let limiter = Limiter::new(Some(ledger.clone()));
+            start = limiter.view("anthropic", "lark", 1_000).next_allowed_ms;
+            limiter
+                .start("anthropic", "lark", start)
+                .unwrap_or_else(|_| panic!("start"))
+                .finish(Outcome::Authentication, start + 1_000);
+            assert_eq!(
+                limiter
+                    .view("anthropic", "lark", start + 1_000)
+                    .next_allowed_ms,
+                start + 3_601_000
+            );
+        }
+        // Simulate Controller restart: in-memory `authentication_failed` is empty,
+        // so plain `credentials_changed` returns false, while superseding a durable
+        // renewal row releases the persisted failure backoff once.
+        let restarted = Limiter::new(Some(ledger));
+        assert!(!restarted.credentials_changed("lark"));
+        assert!(restarted.release_native_login_backoff("lark", true));
+        assert_eq!(
+            restarted
+                .view("anthropic", "lark", start + 1_000)
+                .next_allowed_ms,
+            start + 300_000
+        );
+        // Once failures are reset to 0, a repeat call without new failures is a no-op.
+        assert!(!restarted.release_native_login_backoff("lark", true));
     }
 
     #[test]

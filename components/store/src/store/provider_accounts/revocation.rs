@@ -102,6 +102,12 @@ impl Plan {
                 &receipt.input.account_id == account,
                 "login_account_mismatch"
             );
+            // Promotions only record an account-vault commit; they have no
+            // temporary login process or home. The original native login and
+            // the portable vault's independent wipe remain in the plan.
+            if receipt.is_native_promotion() {
+                continue;
+            }
             plan.logins.push(OperationTarget {
                 operation_id,
                 machine_id: receipt.input.machine_id,

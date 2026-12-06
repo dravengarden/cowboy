@@ -1,5 +1,6 @@
+import { cssTint, paletteToneVar } from "./ui/themes/variables";
 import type { ReactNode } from "react";
-import { alpha, Box, Typography } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
 
 /**
@@ -31,16 +32,16 @@ export function ConfirmConsequence({
     <Box
       data-confirm-consequence={tone}
       sx={(theme) => {
-        const color = theme.palette[tone].main;
+        const color = paletteToneVar(tone);
         return {
           mt: 1.75,
           px: 1.25,
           py: 0.9,
           borderRadius: `${DESKTOP_INSET_RADIUS}px`,
           border: `1px solid ${
-            alpha(color, theme.palette.mode === "dark" ? 0.32 : 0.24)
+            cssTint(color, theme.palette.mode === "dark" ? 0.32 : 0.24)
           }`,
-          backgroundColor: alpha(
+          backgroundColor: cssTint(
             color,
             theme.palette.mode === "dark" ? 0.12 : 0.07,
           ),

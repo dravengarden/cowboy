@@ -1,5 +1,6 @@
+import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Refresh, Schedule, Upgrade } from "@mui/icons-material";
-import { alpha, Box, Button, Stack, Tooltip } from "@mui/material";
+import { Box, Button, Stack, Tooltip } from "@mui/material";
 import { setProductSessionAlertHost } from "../auth/productSessionAlertHost";
 import { setProductCapacityAlertHost } from "../capacity/productCapacityAlertHost";
 import { DesktopBranchSwitcherTrigger } from "../LineageBranchSwitcher";
@@ -128,11 +129,11 @@ export function DesktopTopBarSessionActions({
                   minWidth: density === "full" ? 104 : ACTION_ICON_WIDTH_PX,
                 }),
                 color: "info.main",
-                borderColor: (theme) => alpha(theme.palette.info.main, 0.45),
-                bgcolor: (theme) => alpha(theme.palette.info.main, 0.08),
+                borderColor: cssTint(tokenVar("status.info.solid"), 0.45),
+                bgcolor: cssTint(tokenVar("status.info.solid"), 0.08),
                 "&:hover": {
                   borderColor: "info.main",
-                  bgcolor: (theme) => alpha(theme.palette.info.main, 0.14),
+                  bgcolor: cssTint(tokenVar("status.info.solid"), 0.14),
                 },
               }}
             >

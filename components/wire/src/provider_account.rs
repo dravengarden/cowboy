@@ -351,14 +351,13 @@ pub struct ProviderAccountId(String);
 /// the host runtime policy admits Claude on (`--provider-runtime-machine`),
 /// which native login, session creation, registration and usage enforce.
 /// Every other Provider's named accounts keep their credential in the
-/// account's Service vault and sign in once for every Machine. Antigravity is
-/// native-only by its account-risk boundary (`docs/requirements.md`).
+/// account's Service vault and sign in once for every Machine, including
+/// Antigravity by the owner's 2026-12-05 decision.
 #[cfg(any(feature = "full", feature = "machine-host", test))]
-pub const NATIVE_ONLY_PROVIDERS: &[&str] = &["claude-code", "antigravity"];
+pub const NATIVE_ONLY_PROVIDERS: &[&str] = &["claude-code"];
 
-/// Native-only Providers that have no default account: its credential would
-/// be a Service-vault candidate replicated to every Machine, which their
-/// boundary forbids. Every account is a named, owner-declared native login.
+/// Providers that have no default account. Every Antigravity credential
+/// belongs to its explicitly named, owner-declared account.
 #[cfg(any(feature = "full", feature = "machine-host", test))]
 pub const NAMED_ONLY_PROVIDERS: &[&str] = &["antigravity"];
 
@@ -402,7 +401,7 @@ pub fn requires_service_admission(provider: &str) -> bool {
 
 /// A named account of a native-only Provider never holds portable
 /// credentials. The default account retains its existing boundary, except for
-/// a named-only Provider, which never holds portable credentials at all.
+/// a named-only Provider, which may only hold a named account vault.
 #[cfg(any(feature = "full", feature = "machine-host", test))]
 pub fn portable_credentials_allowed(
     account: &ProviderAccountId,
@@ -520,14 +519,10 @@ mod tests {
         );
         assert!(portable_credentials_allowed(&ProviderAccountId::default(), "claude-code").is_ok());
         // Every other named account keeps its credential in the vault.
-        for provider in ["claude-deepseek", "codex", "grok"] {
+        for provider in ["claude-deepseek", "codex", "grok", "antigravity"] {
             assert!(portable_credentials_allowed(&named, provider).is_ok());
         }
-        // Antigravity holds no portable credential for any account.
-        assert_eq!(
-            portable_credentials_allowed(&named, "antigravity"),
-            Err("native_owned_credentials_required")
-        );
+        // Antigravity still refuses the default account.
         assert_eq!(
             portable_credentials_allowed(&ProviderAccountId::default(), "antigravity"),
             Err("named_account_required")
@@ -543,7 +538,7 @@ mod tests {
             serde_json::from_str(include_str!("../../../plugins/antigravity/provider.json"))
                 .unwrap();
         let manifest = source.compile().unwrap();
-        assert!(named_only(&manifest.id) && native_only(&manifest.id));
+        assert!(named_only(&manifest.id) && !native_only(&manifest.id));
         assert!(
             manifest
                 .runtime

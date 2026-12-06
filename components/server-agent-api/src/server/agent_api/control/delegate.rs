@@ -1,4 +1,6 @@
 use super::*;
+use crate::provider_account::ProviderAccountId;
+use web::sol_delegation::gate;
 
 /// Version 2 (2026-12-05): executors wait for background commands they started
 /// with their own tools; version 1 pointed them at Cowboy's commands.read.
@@ -25,6 +27,9 @@ pub(super) struct Delegate {
     base: Option<Value>,
     brief: String,
     wait_ms_before_async: Option<u64>,
+    // Accepted for old clients, but no longer affects routing or admission.
+    #[serde(default, rename = "owner_requested")]
+    _owner_requested: Option<bool>,
 }
 
 fn identifier(value: &str) -> bool {
@@ -104,18 +109,17 @@ impl Delegate {
         }
         let own_machine = execution_machine(parent).ok_or("machine_scope_denied")?;
         let machine = request.machine_id.as_deref().unwrap_or(&own_machine);
-        let binding = parent
-            .execution_binding
-            .as_ref()
-            .and_then(|binding| binding.decode().ok());
+        let bound_workspace = parent.execution_binding.as_ref().and_then(|binding| {
+            if binding.is_colocated() {
+                binding.colocated().map(|colocated| colocated.workspace.id)
+            } else {
+                binding.decode().ok().map(|binding| binding.workspace.id)
+            }
+        });
         let cwd = request
             .cwd
             .as_deref()
-            .or_else(|| {
-                binding
-                    .as_ref()
-                    .map(|binding| binding.workspace.id.as_str())
-            })
+            .or(bound_workspace.as_deref())
             .or(parent.workspace_id.as_deref());
         let paths = if request.owns.is_empty() {
             "as stated below".into()
@@ -148,18 +152,55 @@ impl Delegate {
         Ok((
             create,
             json!({"task_id":task,"owns":request.owns,"planner":parent.id,
-            "base":request.base,"contract":"v3"}),
+            "base":request.base,"contract":"v3","preset":preset}),
         ))
     }
 }
 
+/// Only an admitted, new operation gets here. Reserve its policy slot,
+/// resolve the same account as session creation, and pin that selection so
+/// a concurrent default-account change cannot create an unchecked executor.
+pub(super) async fn admit(
+    state: &Arc<AppState>,
+    auth: &web::AuthenticatedProductRequest,
+    parent: &SessionMeta,
+    create: &mut Value,
+    delegation: &Value,
+) -> Result<Option<gate::Reservation>, Value> {
+    use super::super::super::provider_accounts;
+    let provider = create["body"]["provider"]
+        .as_str()
+        .ok_or_else(|| refuse("invalid_preset"))?;
+    let preset = delegation["preset"]
+        .as_str()
+        .ok_or_else(|| refuse("invalid_preset"))?;
+    let reservation = gate::reserve(state, parent, provider, preset).await?;
+    let Some(reservation) = reservation else {
+        // Preserve the ordinary delegation route and error ordering when
+        // the policy is off or a different Provider is requested.
+        let runtime = resolve_runtime(state, auth, parent, create, None).await?;
+        create["body"]["runtime_machine_id"] = json!(runtime);
+        return Ok(None);
+    };
+    let owner = &auth.principal.user_id;
+    let account = provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
+        .await
+        .map_err(|code| gate::account_unavailable(state, owner, code))?;
+    gate::check_quota(state, parent, owner, &account).await?;
+    let runtime = resolve_runtime(state, auth, parent, create, Some(&account)).await?;
+    create["body"]["runtime_machine_id"] = json!(runtime);
+    create["body"]["provider_account_id"] = json!(account);
+    Ok(Some(reservation))
+}
+
 /// Resolve the runtime after admission so a replay does not depend on today's
 /// inventory. Dispatch rechecks authority with the resolved placement.
-pub(super) async fn resolve_runtime(
+async fn resolve_runtime(
     state: &AppState,
     auth: &web::AuthenticatedProductRequest,
     parent: &SessionMeta,
     create: &Value,
+    account: Option<&ProviderAccountId>,
 ) -> Result<String, Value> {
     use super::super::super::provider_accounts;
     let body = &create["body"];
@@ -189,9 +230,17 @@ pub(super) async fn resolve_runtime(
         return Err(refusal);
     }
     let owner = &auth.principal.user_id;
-    let account = provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
-        .await
-        .map_err(refuse)?;
+    let resolved;
+    let account = match account {
+        Some(account) => account,
+        None => {
+            resolved =
+                provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
+                    .await
+                    .map_err(refuse)?;
+            &resolved
+        }
+    };
     let policy = state.project_placement.snapshot();
     let colocated = execution_machine(parent)
         .is_some_and(|machine| state.colocated_machines.contains(&machine));
@@ -209,7 +258,7 @@ pub(super) async fn resolve_runtime(
         &enrolled,
     );
     let executor = tokio::sync::OnceCell::new();
-    let (policy, machines, account, executor) = (&policy, &machines, &account, &executor);
+    let (policy, machines, account, executor) = (&policy, &machines, account, &executor);
     let requires_bound_execution =
         web::mcp_bindings::defaults::requires_bound_execution(&state.hub, parent)
             .map_err(refuse)?;
@@ -502,7 +551,24 @@ mod tests {
         );
         assert_eq!(
             setting,
-            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v3","base":null})
+            json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v3","base":null,
+                "preset":"codex/sol-max"})
+        );
+        let mut explicit = input.clone();
+        explicit["owner_requested"] = json!(true);
+        let (explicit_create, explicit_setting) =
+            Delegate::prepare(&hub, &actor, &parent, explicit.clone()).unwrap();
+        assert_eq!(explicit_create, create);
+        assert_eq!(explicit_setting, setting);
+        explicit["owner_requested"] = Value::Null;
+        assert_eq!(
+            Delegate::prepare(&hub, &actor, &parent, explicit.clone()).unwrap(),
+            (create.clone(), setting.clone())
+        );
+        explicit["owner_requested"] = json!("yes");
+        assert_eq!(
+            Delegate::prepare(&hub, &actor, &parent, explicit),
+            Err("invalid_argument")
         );
         let prompt = create["body"]["initial_prompt"].as_str().unwrap();
         assert_eq!(

@@ -1,3 +1,4 @@
+import { resolvedTheme, themeForAppearance } from "./ui/themes/registry";
 // Pure synchronous serializer for message Copy (clean semantic HTML + readable
 // plain text) and Copy as Markdown (exact raw Markdown source).
 //
@@ -165,7 +166,8 @@ function findBlockMathClose(
 const TABLE_STYLE = ' style="border-collapse:collapse;margin:8px 0"';
 function cellStyle(align: TableAlign, header: boolean): string {
   const weight = header ? ";font-weight:600" : "";
-  return ` style="border:1px solid #d0d7de;padding:6px 10px;text-align:${align}${weight}"`;
+  const border = resolvedTheme(themeForAppearance("light")).nested.border.default;
+  return ` style="border:1px solid ${border};padding:6px 10px;text-align:${align}${weight}"`;
 }
 
 /** Per GFM §4.10, a table body continues until a blank line or another

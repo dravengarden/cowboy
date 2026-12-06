@@ -8,6 +8,7 @@ import {
   uiSize,
   UI_TYPE,
 } from "../tokens/designTokens";
+import { cssTint } from "../themes/variables";
 import { Keycap } from "./Keycap";
 import { LoadingMark } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
@@ -44,7 +45,7 @@ function resolveActionPalette(
       bg: tokens.accent.main,
       fg: tokens.accent.contrastText,
       border: tokens.accent.main,
-      hoverBg: tokens.accent.main,
+      hoverBg: tokens.accent.solidHover,
       shadow: tokens.shadow.control,
     },
     secondary: {
@@ -149,7 +150,6 @@ export function Action({
           "@media (hover: hover)": {
             "&:hover:not(:disabled)": {
               bgcolor: palette.hoverBg,
-              filter: variant === "primary" ? "brightness(1.07)" : undefined,
               color: variant === "ghost" || variant === "subtle" ? tokens.text.primary : palette.fg,
             },
           },
@@ -190,9 +190,9 @@ export function Action({
               ? {
                   color: tokens.accent.contrastText,
                   bgcolor:
-                    tokens.mode === "dark" ? "rgba(14, 14, 19, 0.16)" : "rgba(255, 255, 255, 0.22)",
+                    cssTint(tokens.accent.onSolid, tokens.mode === "dark" ? 0.16 : 0.22),
                   borderColor:
-                    tokens.mode === "dark" ? "rgba(14, 14, 19, 0.28)" : "rgba(255, 255, 255, 0.36)",
+                    cssTint(tokens.accent.onSolid, tokens.mode === "dark" ? 0.28 : 0.36),
                   boxShadow: "none",
                 }
               : undefined

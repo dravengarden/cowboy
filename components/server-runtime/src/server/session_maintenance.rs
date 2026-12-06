@@ -197,6 +197,18 @@ fn wait_ended(
         && hub.clear_resource_wait_unless_held(&meta.id)
 }
 
+/// Whether maintenance retries a waiting session's head this tick: Pause
+/// holds everything but an explicit send, and only a sleeping or idle
+/// session is revived for an automatic row (a notice or ordinary drain).
+pub(crate) fn retries_wait(
+    meta: &crate::core::SessionMeta,
+    target_wait: bool,
+    explicit: bool,
+) -> bool {
+    (!meta.paused || explicit)
+        && (target_wait || explicit || matches!(meta.status, Status::Exited | Status::Running))
+}
+
 /// Whether the session's wait keeps the execution-Machine retry: its reason
 /// is that Machine, or it was when the prompt was admitted and another
 /// resource blocks it now.
@@ -450,11 +462,7 @@ pub fn start(state: &Arc<AppState>) {
                 if wait_ended(&state.hub, meta, info.queue_count, target_wait, explicit) {
                     continue;
                 }
-                if (!meta.paused || explicit)
-                    && (target_wait
-                        || explicit
-                        || matches!(meta.status, Status::Exited | Status::Running))
-                {
+                if retries_wait(meta, target_wait, explicit) {
                     if retry_blocked(&state, meta, explicit) {
                         continue;
                     }

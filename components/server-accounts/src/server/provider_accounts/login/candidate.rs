@@ -220,6 +220,9 @@ async fn commit_signed_in(
 
 pub async fn accept(state: &Arc<AppState>, candidate: Candidate<'_>) -> Result<(), String> {
     let executor = snapshot(state, &candidate)?;
+    if candidate.provider == "antigravity" {
+        super::super::named_only_admitted(state, candidate.provider, candidate.account).await?;
+    }
     let login = executor
         .named_login
         .as_ref()
@@ -327,6 +330,7 @@ pub async fn finalize_committed(
     receipt: &crate::store::provider_accounts::logins::Receipt,
 ) {
     if receipt.vault_generation.is_none()
+        || receipt.is_native_promotion()
         || state
             .provider_auth_executors
             .lock()

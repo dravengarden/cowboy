@@ -32,10 +32,16 @@ pub fn same_machine(a: &SessionMeta, b: &SessionMeta) -> bool {
 }
 
 fn machine(m: &SessionMeta) -> Option<String> {
-    m.execution_binding.as_ref().map_or_else(
-        || Some(m.machine_id.clone()),
-        |binding| binding.decode().ok().map(|b| b.environment.machine_id),
-    )
+    match m.execution_binding.as_ref() {
+        None => Some(m.machine_id.clone()),
+        Some(binding) if binding.is_colocated() => {
+            let colocated = binding.colocated()?;
+            (colocated.accepts_launch(&m.provider, &m.id, &m.provider_account_id, &m.cwd)
+                && colocated.pending.machine_id == m.machine_id)
+                .then_some(colocated.pending.machine_id)
+        }
+        Some(binding) => binding.decode().ok().map(|b| b.environment.machine_id),
+    }
 }
 
 /// A remote agent cannot use preference writes to steer a different Machine.

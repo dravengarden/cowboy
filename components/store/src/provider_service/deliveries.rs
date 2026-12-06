@@ -97,6 +97,18 @@ impl ProviderAuthService {
             .unwrap_or_default()
     }
 
+    /// Enumerate the durable recipients for a unit fence. Unlike the
+    /// best-effort display view, a failed lookup must not certify absence.
+    pub fn delivery_machines(&self, provider_id: &str) -> Result<Vec<String>> {
+        let _serialized = self.providers.read();
+        Ok(self
+            .try_read_deliveries()?
+            .remove(provider_id)
+            .unwrap_or_default()
+            .into_keys()
+            .collect())
+    }
+
     /// Non-blocking in-memory snapshot of every recorded delivery
     /// acknowledgement for `machine_id`, keyed by `provider_id`. Safe to call
     /// at WebSocket frame intake without touching disk or waiting on storage

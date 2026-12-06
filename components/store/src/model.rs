@@ -230,6 +230,18 @@ pub struct SessionAwaiting {
     pub delegations: usize,
     pub oldest_started_at_ms: u64,
     pub needs_owner: bool,
+    /// Distinct owner prompts pending in the watched delegated executors.
+    #[serde(default)]
+    pub inputs: u32,
+}
+
+/// The creating agent's relationship to an ordinary sidebar child. Native
+/// and linked forks continue to use `forked_from`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionParentRelation {
+    Delegation,
+    Spawned,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +264,18 @@ pub struct SessionMeta {
     /// setting and restored onto the projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// Sidebar projection of the existing delegation/creator settings; not
+    /// authorization ancestry or a managed-call parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_relation: Option<SessionParentRelation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_task_id: Option<String>,
+    /// Owner's sidebar preference, persisted as `session_sidebar_detached:`.
+    /// Detaching never changes the underlying lineage or delegation contract.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_detached: bool,
     /// Product-neutral external Trigger run metadata, absent for ordinary sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<TriggerSessionMeta>,
@@ -706,14 +730,38 @@ impl SessionMeta {
         self.require_runtime_environment()
     }
 
+    /// Bindings other than colocated worktrees retain the existing execution
+    /// recovery path. A pending colocated record is still non-runnable.
+    pub fn has_non_colocated_binding(&self) -> bool {
+        self.execution_binding
+            .as_ref()
+            .is_some_and(|record| !record.is_colocated())
+    }
+
     pub const COLOCATED_ADMISSION_UNAVAILABLE: &str = "colocated_admission_unavailable";
 
     pub fn require_colocated_admission(&self) -> Result<(), String> {
-        if self
-            .execution_binding
-            .as_ref()
-            .is_some_and(crate::execution_environment::ExecutionBinding::is_colocated)
-        {
+        let Some(record) = &self.execution_binding else {
+            return Ok(());
+        };
+        if !record.is_colocated() {
+            return Ok(());
+        }
+        if !record.colocated().is_some_and(|binding| {
+            binding.accepts_launch(
+                &self.provider,
+                &self.id,
+                &self.provider_account_id,
+                &self.cwd,
+            ) && binding.pending.machine_id == self.machine_id
+                && self.workspace_id.as_deref() == Some(&binding.workspace.id)
+                && self.workspace_source_path.as_deref() == Some(&binding.workspace.source_path)
+                && !self.is_orchestrated_child()
+                && self.subagent_policy.is_none()
+                && self.swarm_policy.is_none()
+                && self.workflow_agent_policy.is_none()
+                && !self.system
+        }) {
             return Err(Self::COLOCATED_ADMISSION_UNAVAILABLE.into());
         }
         Ok(())
@@ -826,6 +874,9 @@ impl SessionMeta {
             }
         }
         if let Some(binding) = &self.execution_binding {
+            if binding.is_colocated() {
+                return self.require_colocated_admission();
+            }
             if let Some(child) = binding.managed_child() {
                 return if child.accepts(&self.id, &self.machine_id, &self.cwd)
                     && !self.provider_version.is_empty()
