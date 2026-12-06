@@ -67,6 +67,7 @@ import {
   isRetryAgyNotice,
   parseAgyWarningEnvelope,
   planUpdate,
+  presentDirectNativeToolCall,
   presentExtension,
   presentedTool,
   presentToolCall,
@@ -812,15 +813,17 @@ export class AcpProxy {
   allows(name, sessionId, args) {
     if (this.managed === undefined) return false;
     if (this.directNative) {
+      const writable =
+        !isPlanEffectiveMode(this.effectiveMode(sessionId)) &&
+        readDirectNativeMode(this.directNativeModeFile.path);
       return (
         directNativeDecision(name, {
-          writable:
-            !isPlanEffectiveMode(this.effectiveMode(sessionId)) &&
-            readDirectNativeMode(this.directNativeModeFile.path),
+          writable,
           args,
           mcpServers: this.readyRuntime?.directNativeMcpServers,
           urlArgumentsValid:
-            name !== "read_url_content" || webUrlArguments(args, directNativePublicHost),
+            name !== "read_url_content" ||
+            webUrlArguments(args, writable ? undefined : directNativePublicHost),
           urlDenial: URL_DENIAL_REASON,
         }).decision !== "deny"
       );
@@ -1530,7 +1533,12 @@ export class AcpProxy {
 
   /** `toolCall` as Cowboy shows it (see presentation.mjs). */
   present(toolCall, sessionId, { preserveExtensionInput = false, readOnly = false } = {}) {
-    if (this.directNative) return toolCall;
+    if (this.directNative) {
+      return presentDirectNativeToolCall(toolCall, {
+        mcpServers: this.readyRuntime?.directNativeMcpServers,
+        preserveInput: preserveExtensionInput,
+      });
+    }
     const id = toolCall?.toolCallId;
     const key = typeof id === "string" ? callKey(sessionId, id) : undefined;
     const tool = presentedTool(toolCall?.name);
@@ -1723,7 +1731,7 @@ export class AcpProxy {
       // A managed turn's instruction is never a native command or skill,
       // and nothing is offered before the unit's policy is known.
       if (this.managed !== false) return undefined;
-      const kept = availableCommands(update);
+      const kept = availableCommands(update, { directNative: this.directNative });
       const offered = Array.isArray(kept.availableCommands) ? kept.availableCommands : [];
       if (!staleReplay) this.agyCommands = offered.map((command) => command?.name);
       const skills = skillCommands(this.skills, offered);
@@ -1742,11 +1750,17 @@ export class AcpProxy {
     const key = typeof id === "string" ? callKey(sessionId, id) : undefined;
     const known = key !== undefined ? this.calls.get(key) : undefined;
     if (this.directNative) {
-      // Native update_steps is not a facade call. Keep its own tool card
-      // while also projecting the checklist (updates may omit the name).
-      const name = update.name ?? (update.sessionUpdate === "tool_call_update" ? known : undefined);
+      // Track the raw tool name across non-terminal updates so subsequent
+      // tool_call_updates that omit `name` keep MCP/Web normalization and
+      // update_steps checklist projection.
+      const name =
+        typeof update.name === "string"
+          ? update.name
+          : update.sessionUpdate === "tool_call_update"
+            ? known
+            : undefined;
       if (key !== undefined) {
-        if (name === "update_steps" && !TERMINAL.has(update.status)) {
+        if (typeof name === "string" && !TERMINAL.has(update.status)) {
           if (this.calls.size >= MAX_TOOL_CALLS) this.calls.delete(this.calls.keys().next().value);
           this.calls.set(key, name);
         } else {
@@ -1757,7 +1771,13 @@ export class AcpProxy {
         const plan = planUpdate(update.rawInput, { native: true });
         if (plan) this.client({ ...message, params: { ...message.params, update: plan } });
       }
-      return message;
+      const shown = presentDirectNativeToolCall(update, {
+        known: name,
+        mcpServers: this.readyRuntime?.directNativeMcpServers,
+      });
+      return shown === update
+        ? message
+        : { ...message, params: { ...message.params, update: shown } };
     }
     if (!staleReplay) {
       this.track(sessionId, update);

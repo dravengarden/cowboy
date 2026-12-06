@@ -451,6 +451,83 @@ export function isRetryAgyNotice(notice) {
 }
 
 /**
+ * Parse a direct-native MCP tool name (`mcp_<server>_<tool>`) against the
+ * admitted server names (`cowboy`, `matrix`, plus configured local servers).
+ * Checks longer server names first so `chrome-devtools-draven` beats
+ * `chrome-devtools`.
+ */
+export function parseDirectNativeMcpTool(name, mcpServers = "") {
+  if (typeof name !== "string" || !name.startsWith("mcp_")) return undefined;
+  const extra =
+    typeof mcpServers === "string"
+      ? mcpServers.split(",").filter((server) => /^[A-Za-z0-9_.-]{1,64}(?![\s\S])/u.test(server))
+      : [];
+  const servers = [...new Set(["cowboy", "matrix", ...extra])].sort(
+    (left, right) => right.length - left.length,
+  );
+  for (const server of servers) {
+    const prefix = `mcp_${server}_`;
+    if (!name.startsWith(prefix)) continue;
+    const tool = name.slice(prefix.length);
+    if (/^[A-Za-z0-9_-]{1,64}(?![\s\S])/u.test(tool)) return { server, tool };
+  }
+  return undefined;
+}
+
+/**
+ * Normalize direct-native tool calls for Cowboy's transcript UI without
+ * altering `agy`'s own built-in file/command semantics:
+ * - Admitted MCP calls (`mcp_<server>_<tool>`) become `mcp__<server>__<tool>`
+ *   with clean titles (`<server> · <tool>`) matching Cowboy Web's `mcpIdentity`.
+ * - Web built-ins (`search_web`, `read_url_content`, `view_content_chunk`)
+ *   become `WebSearch` / `WebFetch`.
+ * - Native `run_command` promotes `toolSummary` to `description` when absent.
+ */
+export function presentDirectNativeToolCall(
+  toolCall,
+  { known, mcpServers = "", preserveInput = false } = {},
+) {
+  if (!isObject(toolCall)) return toolCall;
+  const rawName = typeof toolCall.name === "string" ? toolCall.name : known;
+  if (typeof rawName !== "string") return toolCall;
+  if (Object.hasOwn(WEB, rawName)) {
+    return presentToolCall(toolCall, { known: rawName, includeDiff: false });
+  }
+  const mcp = parseDirectNativeMcpTool(rawName, mcpServers);
+  if (mcp) {
+    const shown = { ...toolCall, name: `mcp__${mcp.server}__${mcp.tool}`, kind: "other" };
+    if (
+      typeof toolCall.title === "string" &&
+      (toolCall.title === `Run ${rawName}` || toolCall.title.startsWith(`Run mcp_${mcp.server}_`))
+    ) {
+      shown.title = `${mcp.server} · ${mcp.tool}`;
+    }
+    if (isObject(toolCall.rawInput)) {
+      if (preserveInput) {
+        shown.rawInput = { ...toolCall.rawInput };
+      } else {
+        const { toolSummary: _summary, ...rest } = toolCall.rawInput;
+        shown.rawInput = rest;
+      }
+    }
+    return shown;
+  }
+  if (
+    rawName === "run_command" &&
+    isObject(toolCall.rawInput) &&
+    typeof toolCall.rawInput.toolSummary === "string" &&
+    toolCall.rawInput.toolSummary.trim() &&
+    toolCall.rawInput.description === undefined
+  ) {
+    return {
+      ...toolCall,
+      rawInput: { ...toolCall.rawInput, description: toolCall.rawInput.toolSummary.trim() },
+    };
+  }
+  return toolCall;
+}
+
+/**
  * Slash commands `agy` advertises that need a tool Cowboy denies (design
  * "Feature inventory and Cowboy adaptation"): offering them would only
  * produce a refusal. Every other command is kept.
@@ -462,6 +539,14 @@ export const UNAVAILABLE_COMMANDS = Object.freeze([
   "run-workflow",
   "learn",
 ]);
+
+/**
+ * Slash commands unavailable in colocated `direct-native` sessions: native
+ * `/swarm`, `/run-workflow`, `/schedule`, and `/learn` all run directly, while
+ * `/browser` remains excluded on headless hosts where browser orchestration is
+ * disabled in favor of configured MCP browser servers.
+ */
+export const DIRECT_NATIVE_UNAVAILABLE_COMMANDS = Object.freeze(["browser"]);
 
 /** `names` as prose: "a, b and c". */
 const proseList = (names) =>
@@ -492,10 +577,11 @@ export function unavailableSkillsNote({ workflowsEnabled = false } = {}) {
 }
 
 /** An `available_commands_update` without the commands that cannot run. */
-export function availableCommands(update) {
+export function availableCommands(update, { directNative = false } = {}) {
   if (update?.sessionUpdate !== "available_commands_update") return update;
   const commands = Array.isArray(update.availableCommands) ? update.availableCommands : undefined;
   if (!commands) return update;
-  const kept = commands.filter((command) => !UNAVAILABLE_COMMANDS.includes(command?.name));
+  const blocked = directNative ? DIRECT_NATIVE_UNAVAILABLE_COMMANDS : UNAVAILABLE_COMMANDS;
+  const kept = commands.filter((command) => !blocked.includes(command?.name));
   return kept.length === commands.length ? update : { ...update, availableCommands: kept };
 }

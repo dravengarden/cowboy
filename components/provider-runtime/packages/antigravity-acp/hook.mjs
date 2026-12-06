@@ -182,12 +182,14 @@ export function decide(
     // Keep the standalone remote hook loadable without the direct-native runtime.
     const { directNativeDecision, directNativePublicHost } = require("./direct-native-policy.mjs");
     const { readDirectNativeMode } = require("./direct-native-mode-file.mjs");
+    const writable = readDirectNativeMode(modeFile);
     return directNativeDecision(name, {
-      writable: readDirectNativeMode(modeFile),
+      writable,
       args,
       mcpServers,
       urlArgumentsValid:
-        name !== "read_url_content" || webUrlArguments(args, directNativePublicHost),
+        name !== "read_url_content" ||
+        webUrlArguments(args, writable ? undefined : directNativePublicHost),
       urlDenial: URL_DENIAL_REASON,
     });
   }

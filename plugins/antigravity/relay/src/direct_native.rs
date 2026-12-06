@@ -134,24 +134,36 @@ fn decision(name: Option<&str>, args: Option<&Value>, writable: bool, servers: &
         return deny("unknown_tool_denied");
     };
     match name {
-        "write_file" | "edit_file" | "run_command" | "define_subagent" | "send_message" => {
-            if_writable(false)
-        }
+        "write_file" | "edit_file" | "run_command" | "generate_image" | "define_subagent"
+        | "send_message" | "run_workflow" | "schedule" | "post_message" | "swarm_wait"
+        | "claim_next" => if_writable(false),
         "manage_task" => if_writable(read_action(
             args,
             &["Action", "action"],
             &["list", "status"],
         )),
         "manage_subagents" => if_writable(read_action(args, &["Action", "action"], &["list"])),
+        "swarm" => if_writable(read_action(
+            args,
+            &["Action", "action"],
+            &["status", "models"],
+        )),
         "invoke_subagent" => {
             if_writable(read_action(args, &["TypeName", "type_name"], &["research"]))
         }
-        "schedule" | "swarm" | "post_message" | "read_board" | "swarm_wait" | "claim_next"
-        | "run_workflow" => deny("builtin_orchestration_disabled"),
         name if BROWSER_TOOLS.contains(&name) => deny("builtin_orchestration_disabled"),
-        "read_url_content" if !public_url_arguments(args) => deny(URL_DENIAL_REASON),
-        "read_file" | "update_steps" | "ask_question" | "search_web" | "list_resources"
-        | "read_resource" | "view_content_chunk" | "read_url_content" => allow(),
+        "read_url_content"
+            if !(if writable {
+                web_url_arguments(args)
+            } else {
+                public_url_arguments(args)
+            }) =>
+        {
+            deny(URL_DENIAL_REASON)
+        }
+        "read_file" | "grep_search" | "find_by_name" | "list_dir" | "view_file_outline"
+        | "view_code_item" | "update_steps" | "ask_question" | "search_web" | "list_resources"
+        | "read_resource" | "view_content_chunk" | "read_board" | "read_url_content" => allow(),
         name if admitted_mcp_tool(name, servers) => {
             if writable || READ_ONLY_MCP.contains(&name) {
                 allow()
