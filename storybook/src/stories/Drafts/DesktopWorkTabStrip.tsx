@@ -689,10 +689,10 @@ export function WorkTabStrip({
             flexShrink: 0,
             display: "inline-flex",
             alignItems: "center",
-            gap: uiSize(2),
+            gap: uiSize(4),
             height: uiSize(24),
             pl: uiSize(6),
-            pr: uiSize(5),
+            pr: uiSize(4),
             borderRadius: `${String(UI_RADIUS.inset)}px`,
             border: `1px solid ${overflowOpen ? tokens.accent.softBorder : tokens.border.subtle}`,
             bgcolor: overflowOpen ? tokens.accent.softBg : tokens.surface.panel,
@@ -704,8 +704,13 @@ export function WorkTabStrip({
           }}
         >
           {`+${String(hiddenSpecs.length)}`}
-          {layout.fixedShown ? null : <KeyboardArrowDownOutlined sx={{ fontSize: uiSize(12) }} />}
-          <CornerKey k="O" active={overflowOpen} />
+          {/* L51: the full slot whenever it fits; the corner badge only in the
+              last-resort layout. No caret: the keycap already says "menu". */}
+          {layout.fixedShown ? (
+            <CornerKey k="O" active={overflowOpen} />
+          ) : (
+            <Keycap keys="␣WO" size="xs" state={overflowOpen ? "active" : inScope ? "available" : "inactive"} />
+          )}
         </ButtonBase>
       ) : null}
 
@@ -739,10 +744,10 @@ export function WorkTabStrip({
           sx={{
             display: "inline-flex",
             alignItems: "center",
-            gap: uiSize(2),
+            gap: uiSize(4),
             height: uiSize(24),
             pl: uiSize(6),
-            pr: uiSize(5),
+            pr: uiSize(4),
             border: "1px solid transparent",
             fontFamily: UI_FONT_FAMILY.mono,
             fontSize: UI_TYPE.sm,
@@ -751,7 +756,7 @@ export function WorkTabStrip({
           }}
         >
           +99
-          <KeyboardArrowDownOutlined sx={{ fontSize: uiSize(12) }} />
+          <Keycap keys="␣WO" size="xs" />
         </Box>
         {all.map((spec) => (
           <React.Fragment key={spec.id}>
