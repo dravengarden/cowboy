@@ -1,7 +1,8 @@
 # Cowboy MCP Skills and Universal Skills over MCP
 
-Status: design, revision 2 (2026-12-06), after high-risk design review
-`call-826dbe6cc81c172789b25001` (16 high, 11 medium; all 27 resolved in §0).
+Status: design, revision 3 (2026-12-06), after high-risk design reviews
+`call-826dbe6cc81c172789b25001` (Rev 1 → 2, 27 findings) and
+`call-3b1e614ca70a66905f2bbd17` (Rev 2 → 3, 22 findings; all resolved in §0).
 
 Supersedes [`sol-delegation-preference.md`](sol-delegation-preference.md) and
 replaces per-agent Review Settings in `Agent behavior` / Session `Tools` with
@@ -9,40 +10,36 @@ configurable Cowboy MCP Skills surfaced under `Settings → Cowboy Integration`.
 
 ---
 
-## 0. Review Record (Revision 1 → Revision 2)
+## 0. Review Record
 
-Design review: Codex Sol Max, call `call-826dbe6cc81c172789b25001`, verdict
-`needs-attention` (27 findings).
+### Round 2 → Revision 3 (`call-3b1e614ca70a66905f2bbd17`, Codex Sol Max, 13 high, 9 medium)
 
 | # | Severity | Finding summary | Resolution |
 | --- | --- | --- | --- |
-| R1 | high | Deleting Service config keys breaks startup on existing TOML | D7: retain `delegation.codex_min_remaining_percent` and `delegation.sol_max_active_per_parent` in `src/config/schema.rs` as accepted, ignored deprecated keys; test startup & rollback with base TOML |
-| R2 | high | Deleting legacy delivery readers breaks recovery, Retry, Clear, rollback | D7: retain read-only compatibility decoding, `strip_claimed`, and Clear/rollover resets in `src/sol_delegation_delivery.rs` while retiring all new injection |
-| R3 | high | Active sessions retain previously injected Sol guidance in native history | §5: document transition explicitly; keep `sessions.delegate` concurrency/admission guardrails intact; distinguish existing-context vs new-session behavior |
-| R4 | high | Owner-only preference check must cover HTTP ingress too | D2: enforce person-only check for `SKILLS_SCOPE` at HTTP ingress (`server/preferences.rs`), shared writer `update_value`, and Agent API `actions.rs`; derive owner from authenticated identity |
-| R5 | high | HTTP CAS contract requires `operation` and `dataset` descriptor | D4: `GET /api/cowboy-integration/skills` returns authenticated `dataset` descriptor; Web `PUT /api/preferences` sends `{scope, operation, dataset, expected_revision, changes}` with stable retry ID and dataset-scoped cache |
-| R6 | high | Legacy Review preferences behavioral & serialization compatibility | D3: preserve `CallsPolicyWire.review`, `CallsOverride.review`, and `effort_store.rs` sidecars on unrelated edits; honor legacy `Astra only`/`Fable first` until owner saves `skills` (`revision > 0`) |
-| R7 | high | `explicit_only` contradicted admitting restricted model if placed in auto tier | D2/D3: single eligibility predicate excludes `explicit_only` from ALL automatic paths and fallbacks; write validation rejects putting an `explicit_only` match into an auto tier; failed config reads fail closed onto built-in defaults |
-| R8 | high | `managed_calls/runner.rs` rechecked legacy `ReviewPreferences` and rejected non-reviewer families | D2/D3: validate candidate families strictly by purpose (no `luna`/`sonnet` in review tiers); share one eligibility predicate between admission and `runner.rs` claim; preserve recorded preset/generation for already-admitted calls |
-| R9 | high | Bridge marker not stripped on backend requeue, Retry, or intent classification | D6: keep canonical authored content untouched; strip deterministic `<cowboy-skill>` block in backend `without_preamble`, `last_user_prompt` (Retry), and `strip_injected_wrappers` (intent classification), not only Web rendering |
-| R10 | high | Eager `skills/list` via `AgentRead` reintroduces startup grant deadlock | D1/D5: place static built-in catalog (`SKILL.md`, digests, sizes, frontmatter) in root crate `src/cowboy_skills_catalog.rs`; `agent_mcp.rs` serves `skills/list`, `skills/get`, `prompts/list`, and immutable `skill://` reads locally with zero startup grant dependency; defer live Config reads to invocation |
-| R11 | high | Session-level `HashSet` of commands goes stale across worker/context lifecycle | D6: bind observed `availableCommands` in `Hub` to live worker/context incarnation; invalidate on disconnect/restore/Clear/rollover; treat absent snapshot as unconfirmed (use bridge) |
-| R12 | high | Wave 1 Plugin task (`t5`) fails `check-plugin-components.ts` without version bump | Plan §Goal / §5: move signed Plugin fallback & `launch.mjs` changes out of Controller+Web waves into a separate Plugin Maintenance release boundary |
-| R13 | high | Removing `sol_delegation` / `owner_requested` breaks mixed-release clients | D7: keep optional `sol_delegation` on `NewSessionRequest` / `CreateRequest` and `owner_requested` on `sessions.delegate` as accepted, ignored compatibility fields; keep retired read-only response on `GET /api/sessions/{id}/sol-delegation` and `410 Gone` on `PUT` |
-| R14 | high | Refusal fallback must not auto-retry Provider safety refusals | D2: rename to `availability_fallback_order` / `availability_fallback` (capacity/quota/outage only); Provider safety refusals (`refusal`/`cyber_flag`) are terminal for automatic fallback; preserve pre-truncation refusal classification in `peer_notices.rs`; require `cowboy_receipt` reconciliation before replacement |
-| R15 | high | `sol_delegation` / `delegate.rs` contain general delegation logic | D7/Plan `t1a`: retain ordinary runtime resolution in `control/delegate.rs` and extract general delegation attribution (`gate.rs:210-230`) for `peer_notices.rs` with regression tests |
-| R16 | high | `claude-code/runtime/launch.mjs` `nativeCommand` returns `undefined` for `cowboy:*` | §2 & §5: keep current `claude-code` plugin generation on the bridge until Plugin Maintenance ships `nativeCommand` + allowlist conformance (including memory-enabled sessions) |
-| R17 | medium | Bridged slash command preflight classification, steering, and initial prompts | D6: classify owner request text before bridge block attachment (`wrap_up.rs`); apply bridge only to dispatched owner prompts (not mid-turn steer or non-owner dispatches) |
-| R18 | medium | `slashCommandIntent.ts` prefixes manually typed/restored `/cowboy:*` with WORD JOINER | D6/Plan `t3`: recognize reserved `/cowboy:<id>` commands as explicit skill invocations across typing, completion, draft edits, and refusal restoration while keeping the literal-path guard |
-| R19 | medium | Pin exact SEP-2640 and MCP Prompts wire contract & validate `AgentRead` values | D5: embed exact `modelcontextprotocol/ext-skills` beta types (`ListSkillsResult`, `GetSkillResult`, `ListPromptsResult = { prompts }`), validate translated `AgentRead` values strictly, and add JSON-RPC fixtures |
-| R20 | medium | Mutable content under reused `skill://<id>/SKILL.md` breaks 5-min client caches | D1/D5: advertise digest-pinned immutable URIs `skill://<id>@<sha256-12>/SKILL.md` in `skills/list` & `skills/get`; mismatched digest returns `-32002`; keep live Config outside `Skill.resources` (`ttlMs: 0`) |
-| R21 | medium | `AgentRead` 16 KiB budget, avoid double config read, honest efficiency claims | D1/D4/§2: enforce `SKILL.md <= 6 KiB` and encoded `SkillsConfig <= 4 KiB` in unit tests so `cowboy.skills.load(id)` stays safely under 16 KiB; `SKILL.md` reuses config returned by `load(id)`; distinguish structural properties from post-deploy empirical measurements |
-| R22 | medium | Antigravity Remote façade (`facade.mjs`) advertises tools only | §2/D6: explicitly keep Antigravity Remote on the bridge; condition native SEP-2640 bypass on verified live runtime capability |
-| R23 | medium | Cross-provider priority lists did not drive `coordinator.rs` Auto target selection | D3: when `provider` is `"auto"`, rank admissible runnable `(provider, preset)` candidates across allowed `calls.targets` in `skills.review.tiers.<tier>` order before picking a Provider; define missing/stale quota and empty conserve-tier fallbacks |
-| R24 | medium | Rounds & `design` tier enforcement vs hard server ceilings | D2/D3: `design_review` uses `tiers.design` with `rounds.routine_max` (routine) or `rounds.high_max` (high); retain hard server runaway caps in `selection/rounds.rs` (`MAX_ROUTINE_REVIEWS_PER_TURN`, `MAX_TOTAL_REVIEWS_PER_TURN`, lifetime child cap, clean-stop); publish effective limits in `calls.capabilities()` |
-| R25 | medium | Persisted `skills` preference decoding & `null` reset canonical representation | D2: strict write validation separate from forgiving persisted decoding; writing `null` for a group removes that key from stored JSON (never stores `null` verbatim); read path always merges defaults over missing/unknown fields; test both store backends + rollback/re-upgrade |
-| R26 | medium | `t2` missed `server-runtime/src/agent_api.rs` and `agent_api/blitz_sdk.js` | Plan `t2`: add both files and contract tests to `t2` ownership |
-| R27 | medium | `t1` exceeded 32-entry `owns` cap; ratcheted functions missed | Plan §Decisions & Wave 1: split `t1` into parallel `t1a` (Rust) and `t1b` (Web), each well under 32 `owns` entries; document every ratcheted function (`ComposerWorkspace`, `SettingsShell`, `coordinator::start`, `Hub::restore_impl`, etc.) and extract helpers instead of growing baselines |
+| R2-1 | high | Removing admission gates while legacy Sol guidance remains in active contexts | D7: retain `sol_delegation/gate` enforcement exclusively for sessions whose persisted `session_sol_delegation:<id>` was `enabled: true` until Clear/rollover; no new session can ever enable it |
+| R2-2 | high | Existing model gates cannot authorize arbitrary `explicit_only` entries | D3: add one general verified-owner-intent check `owner_explicitly_requested_candidate()` reusing `fable_gate`'s prompt-text/negation scanner for ANY configured `explicit_only` entry; preserve `astra_gate`'s `Allow once` UI path for `codex/astra:max` |
+| R2-3 | high | Falling back to built-in defaults on DB read error is not fail-closed | D2/D3: distinguish confirmed absent preference (`Ok(None)`) from storage/decode error (`Err`); storage or decode errors on owner restrictions fail closed (`preferences_unavailable`) rather than substituting less-restrictive built-in defaults |
+| R2-4 | high | Scope-wide revision cutover discards legacy review settings when editing delegation | D2/D3: cutover is keyed to the `"review"` group key presence (`values.get("review").is_some()`), NOT scope revision; saving `delegation` leaves `"review"` absent and preserves the full legacy `ReviewPreferences` (`claude`, `gpt`, `claude_effort`, `gpt_effort`) verbatim until the owner explicitly saves `review` |
+| R2-5 | high | Named non-`explicit_only` preset bypassed routine-tier strength & high-risk reason rules | D3: preserve existing routine-tier strength ceiling and high-risk `reason` requirement (`selection.rs:293-296, 349-374`) for ordinary agent choices; only verified human prompt intent overrides routine tier or `explicit_only` |
+| R2-6 | high | Admission and runner claim lacked durable policy binding across purposes | D3: bind admitted `(provider, preset, provider_generation)` durably at admission for ALL affected purposes (`review`, `design_review`, `analysis`) while preserving custom Tools options and native defaults for analysis; runner claim preserves recorded `(preset, generation)` on recovery and runs hard eligibility checks via the shared helper |
+| R2-7 | high | Cross-provider ranking must respect full `agent_tools` admission contract | D3: cross-provider Auto ranking ranks ONLY candidates already admitted by the complete existing `agent_tools` policy (honoring fixed `calls.default`, allowed `calls.targets`, Antigravity Auto opt-in, continuation binding, and `context_only_request_compatible`), evaluating each candidate against its own provider account's quota-conserve state deterministically in list order |
+| R2-8 | high | Availability fallback needed closed allowlist & normalized terminal refusal outcomes | D1/D2: define closed allowlist of availability error codes (`quota_exhausted`, `rate_limited`, `capacity`, `provider_unavailable`, `provider_startup_failed`, `preset_unavailable`); normalize `refusal` / `cyber_flag` / policy stops as terminal (never auto-replaced); prohibit replacement when admission/execution/side-effects are uncertain (`cowboy_receipt` reconciliation mandatory) |
+| R2-9 | high | Content-only backend bridge stripping could destroy authored text | D6: **replace backend `<cowboy-skill>` injection/stripping entirely** with transparent Composer-side explicit expansion on send (when provider does not advertise native `cowboy:<id>`): zero server-injected wrappers, zero `without_preamble`/`last_user_prompt` stripping, 100% rollback-safe |
+| R2-10 | high | Worker-incarnation race between `live_commands` read and Supervisor handoff | D6: eliminated by removing server-side dispatch bridge — Composer reads live `availableCommands` for the active session; native `/cowboy:<id>` is sent verbatim only when confirmed native, otherwise Composer submits a normal non-slash instruction (`Use Cowboy MCP skill "<id>"...`) that works across ANY worker incarnation, recovery, or restart |
+| R2-11 | high | Bridged leading `/cowboy:*` collided with `wrap_up.rs` slash classifier & non-owner/steer/initial paths | D6: eliminated — Composer-expanded skill invocations do NOT start with `/`, so `wrap_up.rs` classifies them identically as ordinary model-directed prompts across initial prompts, queued prompts, retries, context rollover, and steer; non-owner paths never trigger expansion |
+| R2-12 | high | `routine_max=2` & configurable clean-stop conflicted with `selection/rounds.rs` | D2/D3: `routine_max` is bounded to `1` (`1..=1`, matching `MAX_ROUTINE_REVIEW_ROUNDS`); `high_max` is `1..=3` (`MAX_HIGH_REVIEW_ROUNDS`); remove conflicting `stop_when_no_high_findings` toggle (clean-stop remains mandatory in `rounds.rs`); publish separate effective task/child/turn limits in `calls.capabilities()`; document soft count-then-admit behavior accurately (no false atomic claim) |
+| R2-13 | high | Native MCP skills require full `.#cowboy-machine-release` + rollback compatibility | §5/D5: explicitly specify `.#cowboy-machine-release` (advancing `cowboy-workers` pin) as the artifact that ships `src/agent_mcp.rs`; against a rolled-back Controller lacking `cowboy.skills.read`, static `skills/list`/`skills/get`/`prompts/*`/`skill://` still succeed locally while live `cowboy://skills/<id>/config` returns JSON-RPC `-32002` cleanly |
+| R2-14 | medium | Legacy delivery recovery omitted `confirm_from_history` & native-fork preservation | D7: retain `sol_delegation/delivery.rs` read-only compatibility (`confirm_from_history`, `strip_claimed`, Clear/rollover resets, and native-fork preservation of already-confirmed state) while deleting new `claim()` injection and `guidance.rs` |
+| R2-15 | medium | Purpose vocabulary excluded supported Antigravity `opus` and `sonnet` | D2: include `antigravity → ["gemini-neon", "gemini-hydrogen", "opus"]` for review tiers and `["gemini-neon", "gemini-hydrogen", "opus", "sonnet"]` for analysis and delegation executors, matching `runner.rs:874-883` and `plugins/antigravity/provider.json:115-133` |
+| R2-16 | medium | Worst-case legal config could exceed 4 KiB / 16 KiB `AgentRead` budget | D2/D4: tighten bounds (tier/executor lists `<= 6`, `explicit_only <= 8`, slug lists `<= 12` × `<= 36` chars) AND enforce serialized merged `SkillsConfig <= 4096` bytes during write validation; test worst-case legal payload through `cowboy.skills.load(id)` (`< 12 KiB`) |
+| R2-17 | medium | HTTP `dataset` field wire mismatch with `PUT /api/preferences` | D4: `GET /api/cowboy-integration/skills` sets `Cache-Control: no-store` and returns `dataset: string | null` (`dataset_id`) matching `server/preferences.rs:200-239`; `PUT /api/preferences` sends that exact `dataset` string + `operation` ID |
+| R2-18 | medium | Owner resolution unspecified for auth-disabled local mode | D2: define single shared helper `resolve_skills_owner(state, meta)` returning `meta.owner_user_id` when present, `"local"` ONLY when `!state.product_auth_enabled`, and `Err("permission_denied")` when auth is enabled with missing/revoked owner |
+| R2-19 | medium | Retired `sessions.sol_delegation_set` receipt replay & `DELEGATION_SCOPE` reads | D7: keep `sessions.sol_delegation_set` registered to replay already-committed durable receipts while rejecting new operation IDs with `operation_retired`; keep `GET /api/preferences/delegation` returning read-only retired projection while refusing writes (`410 Gone`) |
+| R2-20 | medium | Rollout milestones must accurately reflect installed call-profile vs fallback plugin guidance | §5: state all 3 rollout milestones explicitly (M1 Controller+Web, M2 full Machine release, M3 Plugin Maintenance), distinguishing installed `plugins/review/contract.json` v1.0.23 (already neutral) from legacy fallback strings |
+| R2-21 | medium | Exact SEP-2640 wire types and JSON-RPC fixtures missing | D5: embed exact `modelcontextprotocol/ext-skills` Beta schema types (`schema/beta/schema.ts`) and concrete JSON-RPC request/result/error fixtures |
+| R2-22 | medium | `t2` ownership missed `components/server-agent-api/src/server/agent_api.rs` | Plan `t2`: explicitly include `components/server-agent-api/src/server/agent_api.rs` alongside `agent_api/**` (and dropping server-side bridge removes 6 unnecessary core/dispatch files from `t2`!) |
+
+*(Round 1 findings R1–R27 from `call-826dbe6cc81c172789b25001` remain incorporated across §1–§5 below.)*
 
 ---
 
@@ -72,11 +69,11 @@ delegation, and future Cowboy workflows) obeys five normative rules:
 4. **Skill Config sets defaults and priority policies only — the user's prompt
    always wins over Skill Config.** Strict precedence for every Cowboy skill:
    `Explicit user prompt > Skill Config (defaults & priority policies) > Built-in skill fallback`,
-   subject only to Controller hard runaway/safety ceilings (such as per-turn
-   call caps, `same_model` exclusion, and Provider safety-refusal termination).
-   Models excluded from automatic selection (`explicit_only`, defaulting to
-   `codex/astra:max` and `claude-code/fable:*`) are never chosen automatically;
-   an explicit user request in the prompt takes precedence.
+   subject only to Controller hard safety/runaway limits (`same_model`,
+   per-turn/child round limits, `calls.targets` admission boundary, and
+   Provider safety-refusal termination). Models listed in `explicit_only`
+   (defaulting to `codex/astra:max` and `claude-code/fable:*`) are never chosen
+   automatically; a verified explicit user request in the prompt takes precedence.
 5. **Universal Skills over MCP, native-first per Provider.** Cowboy serves its
    skills over MCP using **SEP-2640** (`io.modelcontextprotocol/skills`, Beta
    schema `modelcontextprotocol/ext-skills`) plus standard MCP Prompts and
@@ -88,26 +85,25 @@ delegation, and future Cowboy workflows) obeys five normative rules:
 
 ---
 
-## 2. Empirical Provider Capability Matrix (Measured 2026-12-06)
+## 2. Provider Capability Matrix & Optimal Delivery (2026-12-06)
 
-Pinned Cowboy Provider packages and observed runtime constraints:
-
-| Provider (pinned) | Native SEP-2640 (`io.modelcontextprotocol/skills`) | Runtime adapter constraint | Optimal delivery path |
+| Provider (pinned) | Native SEP-2640 (`io.modelcontextprotocol/skills`) | Runtime adapter behavior | Optimal delivery path |
 | --- | --- | --- | --- |
-| **Claude Code** (`anthropic-claude-code` `2.1.333`, `claude-agent-acp` `0.114.0`) | CLI supports SEP-2640 beta since `2.1.331` (`/cowboy:<skill>`, SHA-256 digest verification). | `plugins/claude-code/runtime/launch.mjs:1039-1049` `nativeCommand()` currently returns `undefined` for colon-qualified names (allowing memory prepending on `:1306-1314`). | **Bridge now; native SEP-2640 once Plugin Maintenance updates `launch.mjs` and live conformance confirms `/cowboy:<id>` (including memory-enabled sessions) plus Machine ships `agent_mcp.rs`.** Static digest-pinned `SKILL.md` prevents re-approval churn on Config edits. |
-| **Codex** (`openai-codex` `0.173.0`, `codex-acp` `2.13.0`) | Not yet (`planned` in `modelcontextprotocol/ext-skills` host matrix). | Binary supports `tools/list`, `resources/list`, `prompts/list`, `resources/templates/list`, `read_mcp_resource`. | **Explicit `/cowboy:<skill>` bridge** → 1 single batched `cowboy_read` call (`cowboy.skills.load("<id>")`) fetching `SKILL.md` + resolved `config` together. Yields automatically once a future Codex release confirms native `cowboy:<id>` in current-incarnation `availableCommands`. |
-| **Antigravity** (`google-antigravity-cli` `1.5.22`, Remote `antigravity-acp` & Native mode) | Not yet. | Frozen Remote façade (`antigravity-acp/facade.mjs:4437-4496`) advertises `tools` only and refuses non-tool MCP methods; Native mode connects directly to `cowboy mcp`. | **Explicit `/cowboy:<skill>` bridge** in Remote mode (permanently, since Remote is frozen) and in Native mode until Antigravity natively adopts SEP-2640. Same 1-call `cowboy.skills.load("<id>")`. |
+| **Claude Code** (`anthropic-claude-code` `2.1.333`, `claude-agent-acp` `0.114.0`) | CLI supports SEP-2640 beta since `2.1.331` (`/cowboy:<skill>`, SHA-256 digest verification). | `plugins/claude-code/runtime/launch.mjs:1039-1049` `nativeCommand()` currently returns `undefined` for colon-qualified names. | **Composer explicit expansion now; native SEP-2640 once Milestone 2 (`.#cowboy-machine-release`) + Milestone 3 (`launch.mjs` update + live conformance including memory-enabled sessions) ship.** Static digest-pinned `SKILL.md` avoids re-approval churn on Config edits. |
+| **Codex** (`openai-codex` `0.173.0`, `codex-acp` `2.13.0`) | Not yet (`planned` in `modelcontextprotocol/ext-skills` host matrix). | Binary supports `tools/list`, `resources/list`, `prompts/list`, `resources/templates/list`, `read_mcp_resource`. | **Composer explicit expansion** → 1 single batched `cowboy_read` call (`cowboy.skills.load("<id>")`) fetching `SKILL.md` + live `config` together. Yields automatically if a future Codex release confirms native `cowboy:<id>` in `availableCommands`. |
+| **Antigravity** (`google-antigravity-cli` `1.5.22`, Remote `antigravity-acp` & Native) | Not yet. | Frozen Remote façade (`antigravity-acp/facade.mjs:4437-4496`) advertises `tools` only; Native connects directly to `cowboy mcp`. | **Composer explicit expansion** permanently in Remote mode and in Native mode until Antigravity adopts SEP-2640. Same 1-call `cowboy.skills.load("<id>")`. |
 
 ### Token & Cache Properties
 
 - Structurally, new ordinary turns carry zero injected workflow instructions and
   zero `<system-reminder>` blocks; Config edits never touch session context or
   static `SKILL.md` digests.
-- Each embedded `SKILL.md` is bounded at `<= 6 KiB` and encoded `SkillsConfig`
-  at `<= 4 KiB` (enforced by unit tests), keeping `cowboy.skills.load(id)`
-  comfortably under `AgentRead`'s hard 16 KiB limit (`agent_api.rs:1380-1395`).
-- End-to-end token and cache-hit telemetry on the pinned adapters will be
-  verified empirically after deployment rather than assumed from static design.
+- Each embedded `SKILL.md` is `<= 6144` bytes and serialized merged
+  `SkillsConfig` is validated `<= 4096` bytes on write, keeping worst-case
+  `cowboy.skills.load(id)` (`< 12 KiB`) strictly below `AgentRead`'s 16 KiB
+  cap (`agent_api.rs:1380-1395`).
+- Live token and cache-hit metrics on the pinned adapters are verified
+  post-deployment rather than claimed from static inspection.
 
 ---
 
@@ -115,44 +111,35 @@ Pinned Cowboy Provider packages and observed runtime constraints:
 
 ### D1. Shared Static Skills Catalog (`src/cowboy_skills_catalog.rs`)
 
-Because `src/agent_mcp.rs` runs in the `cowboy` binary and must serve startup
-MCP discovery (`skills/list`, `prompts/list`) without waiting on a potentially
-unavailable Controller grant (`agent_mcp.rs:196-250`), the static skill catalog
-lives in the root crate `src/cowboy_skills_catalog.rs` and is shared by BOTH
-`src/agent_mcp.rs` and `components/server-runtime/src/server/cowboy_skills/`.
-
-Initial built-in skills (namespaced `cowboy:<id>`):
+Lives in the root `cowboy` crate so BOTH `src/agent_mcp.rs` (for startup-safe
+local MCP discovery with zero Controller grant dependency) and
+`components/server-runtime/src/server/cowboy_skills/` share the exact same
+compiled skill metadata, `SKILL.md` bytes, and SHA-256 digests:
 
 | Skill ID | Slash command | Config group | Purpose |
 | --- | --- | --- | --- |
 | `review` | `/cowboy:review` | `review` | On-demand code review, design review, or read-only analysis via Cowboy managed calls (`review.start` / `calls.start`). |
-| `prepare-delegation` | `/cowboy:prepare-delegation` | `delegation` | Produce a decision-complete, orthogonal task plan for delegation, reading live `delegation` defaults unless overridden by the user's prompt. |
+| `prepare-delegation` | `/cowboy:prepare-delegation` | `delegation` | Produce a decision-complete, orthogonal task plan for delegation, applying `delegation` defaults unless overridden by the user's prompt. |
 | `dispatch-plan` | `/cowboy:dispatch-plan` | `delegation` | Execute an approved plan (or single well-specified task) via core Cowboy MCP `sessions.delegate`, watching completion durably and surfacing executor approvals in the parent. |
 
-Properties of each static skill entry:
-- `id`: kebab-case identifier (`review`, `prepare-delegation`, `dispatch-plan`).
-- `slash_command`: `cowboy:<id>`.
-- `config_group`: `"review"` or `"delegation"`.
-- `name`, `description`: static frontmatter strings.
-- `skill_md`: static Markdown embedded via `include_str!` (`<= 6 KiB`, asserted
-  in unit tests).
-- `digest`: `sha256:<64-lowercase-hex>` computed deterministically over
-  `skill_md` UTF-8 bytes; `short_digest` = first 12 hex chars.
-- `uri` (advertised in SEP-2640 `skills/list` & `skills/get`): **immutable**
-  `skill://<id>@<short_digest>/SKILL.md` (prevents 5-minute client caches from
-  fetching mismatched bytes after a Controller/Machine upgrade; requesting an
-  unknown or stale `@<digest>` returns `-32002`).
-- `size`: exact UTF-8 byte length of `skill_md`.
-- Every `SKILL.md` states:
-  1. Explicit instructions in the user's prompt always override configured
-     defaults and priority policies (within Controller runaway/safety ceilings).
-  2. If the agent loaded the skill via `cowboy.skills.load(id)`, reuse the
-     `config` object already returned instead of calling `cowboy.skills.config`
-     a second time; call `cowboy.skills.config(group)` only when reading
-     `SKILL.md` directly via SEP-2640 `resources/read`.
-  3. Provider safety refusals (`refusal` / `cyber_flag`) are terminal for
-     automatic fallback (never automatically re-submit flagged content to
-     another provider); uncertain outcomes (`outcome_unknown`) require
+Each catalog entry carries:
+- `id`, `slash_command` (`cowboy:<id>`), `config_group` (`"review"` or `"delegation"`), `name`, `description`.
+- `skill_md`: embedded via `include_str!` (`<= 6144` UTF-8 bytes, unit-tested).
+- `digest`: `sha256:<64-lowercase-hex>` over `skill_md`; `short_digest`: first 12 hex chars.
+- `uri`: **immutable** `skill://<id>@<short_digest>/SKILL.md` (`size`: exact UTF-8 byte length).
+- Every `SKILL.md` explicitly states:
+  1. Explicit instructions in the user's prompt always take precedence over
+     configured defaults and priority policies (within Controller safety limits).
+  2. Reuse the `config` returned by `cowboy.skills.load(id)` instead of making
+     a second `cowboy.skills.config` call; call `cowboy.skills.config(group)`
+     only when `SKILL.md` was loaded alone via SEP-2640 `resources/read`.
+  3. **Closed availability-fallback rule**: automatic fallback to the next
+     configured provider/executor applies **ONLY** to confirmed availability
+     errors (`quota_exhausted`, `rate_limited`, `capacity`,
+     `provider_unavailable`, `provider_startup_failed`, `preset_unavailable`).
+     Provider safety refusals (`refusal`, `cyber_flag`, policy stops) are
+     **terminal** for automatic fallback (never re-submit rejected content
+     automatically); uncertain outcomes (`outcome_unknown` / `pending`) require
      `cowboy_receipt` reconciliation before any replacement submission.
 
 ### D2. Skill Config Storage (`preferences` scope `"skills"`)
@@ -162,53 +149,70 @@ Stored in the owner-scoped durable preferences store
 `expected_revision`, replay receipts):
 
 - Scope name: `SKILLS_SCOPE = "skills"`.
+- **Shared owner resolver (`resolve_skills_owner`)**:
+  - Returns `Ok(owner_user_id)` when present on `SessionMeta` / authenticated
+    HTTP request;
+  - Returns `Ok("local")` **only** when `!state.product_auth_enabled` (local
+    auth-disabled mode, matching `sol_delegation.rs:174-177`);
+  - Returns `Err("permission_denied")` when `product_auth_enabled` and owner is
+    missing or revoked.
 - **Person/owner-only write boundary** (enforced at ALL three layers):
-  1. HTTP ingress (`components/server-runtime/src/server/preferences.rs`):
-     explicit person-only caller check (rejecting agents, automations, and
-     non-person callers, deriving owner exclusively from authenticated
-     identity);
+  1. HTTP ingress (`server/preferences.rs`): person-only caller check (rejects
+     agents, automations, revoked/non-person callers; derives owner from
+     authenticated identity);
   2. Shared writer (`preferences::update_value`): refuses `actor.is_some()`
      with `owner_only_preference`;
-  3. Agent API (`components/server-agent-api/src/server/agent_api/actions.rs`):
-     refuses `scope == SKILLS_SCOPE` with `owner_only_preference`.
-- **Canonical persistence vs forgiving decode**:
-  - **Write validation (strict)**: `changes` must be a non-empty JSON object
-    with keys in `["review", "delegation"]`.
-    - For a group value of `null`: **remove** that group key from the persisted
-      JSON object (canonical reset — never store `null` verbatim), so reading
-      back resolves built-in defaults cleanly.
-    - For an object value: validate every field strictly against the typed
-      schema below; reject unknown keys, out-of-range numbers, invalid
-      provider/family/effort combinations for that purpose, or any automatic
-      tier entry matching `explicit_only`.
-  - **Read decode (forgiving & forward-compatible)**: `decode_skills_config(&raw)`
-    merges built-in defaults for any missing group, missing field, or
-    unrecognized future field, ensuring zero breakage on rollback or re-upgrade.
-    If the preference store read itself fails, callers fail closed onto built-in
-    defaults (never relaxing `explicit_only` or safety caps).
+  3. Agent API (`agent_api/actions.rs`): refuses `scope == SKILLS_SCOPE` with
+     `owner_only_preference`.
+- **Group-level migration & canonical persistence**:
+  - Initial persisted value at `revision == 0` is `{}` (neither `"review"` nor
+    `"delegation"` key present).
+  - Saving `"delegation"` writes only `"delegation"` and leaves `"review"`
+    absent (so legacy `ReviewPreferences` remains active until the owner
+    explicitly saves `"review"`!).
+  - Saving `"review": <obj>` writes `"review"` and activates `skills.review`
+    routing for that owner.
+  - Resetting a group (`changes: { "review": null }` or `{ "delegation": null }`):
+    - For `"delegation"`: removes `"delegation"` key (resolves built-in defaults).
+    - For `"review"`: writes the canonical built-in `ReviewSkillConfig::default()`
+      object (so resetting `review` in `Settings → Cowboy Integration` cleanly
+      restores Cowboy's built-in defaults rather than reverting to stale hidden
+      legacy `AgentTools` settings; `null` is never persisted verbatim).
+- **Strict write validation & Fail-closed read**:
+  - Write validation rejects: unknown keys, out-of-range numbers, invalid
+    `(provider, family, effort)` for that purpose, any automatic tier entry
+    matching `explicit_only`, or serialized merged `SkillsConfig > 4096` bytes.
+  - **Fail-closed read**: when reading `preferences("skills")` for policy
+    enforcement:
+    - `Ok(None)` (confirmed absent) → built-in defaults (or legacy
+      `ReviewPreferences` if `"review"` key is absent).
+    - `Err(_)` (DB error or undecodable restriction policy) → **fail closed**
+      (`preferences_unavailable`) on automatic selection; never substitute
+      less-restrictive built-in defaults over an unreadable owner policy!
 
-#### Purpose-Validated Candidate Vocabulary
+#### Purpose-Validated Candidate Vocabulary (Matching Signed Provider Presets)
 
 - `provider`: `"codex" | "claude-code" | "antigravity"`.
 - `effort`: `"default" | "low" | "medium" | "high" | "xhigh" | "max"` (plus
   `"*"` allowed ONLY inside `explicit_only`).
-- `family` validated strictly by purpose & provider compatibility:
+- `family` validated by `(purpose, provider)`:
   - **Review tiers** (`review.tiers.{routine,high,design}`,
-    `review.quota_conserve_tiers.routine`): ONLY reviewer families accepted by
-    `selection::family` and `managed_calls/runner.rs`:
+    `review.quota_conserve_tiers.routine`):
     `codex → ["sol", "astra"]`,
     `claude-code → ["opus", "fable"]`,
-    `antigravity → ["gemini-neon", "gemini-hydrogen"]`.
-  - **Analysis tier** (`review.tiers.analysis`): reviewer families plus
-    `codex → ["luna"]`, `claude-code → ["sonnet"]`.
+    `antigravity → ["gemini-neon", "gemini-hydrogen", "opus"]`
+    *(matches `managed_calls/runner.rs:874-883` and `plugins/antigravity/provider.json:115-133`)*.
+  - **Analysis tier** (`review.tiers.analysis`):
+    `codex → ["sol", "astra", "luna"]`,
+    `claude-code → ["opus", "fable", "sonnet"]`,
+    `antigravity → ["gemini-neon", "gemini-hydrogen", "opus", "sonnet"]`.
   - **Delegation executors** (`delegation.executors.{simple,standard,complex}`):
     `codex → ["sol", "astra"]`,
     `claude-code → ["opus", "fable", "sonnet"]`,
-    `antigravity → ["gemini-neon", "gemini-hydrogen"]`.
+    `antigravity → ["gemini-neon", "gemini-hydrogen", "opus", "sonnet"]`.
 - **Automatic exclusion invariant**: write validation rejects any config where
-  an entry in an automatic tier (`review.tiers.*`, `quota_conserve_tiers.*`,
-  `delegation.executors.*`) matches any entry in that group's `explicit_only`
-  list.
+  an automatic tier/executor entry matches any entry in that group's
+  `explicit_only` list.
 
 #### `review` Config Schema (Built-in Defaults)
 
@@ -252,8 +256,7 @@ Stored in the owner-scoped durable preferences store
   "availability_fallback_order": ["antigravity", "claude-code", "codex"],
   "rounds": {
     "routine_max": 1,
-    "high_max": 3,
-    "stop_when_no_high_findings": true
+    "high_max": 3
   },
   "default_skip_categories": [
     "docs",
@@ -271,11 +274,13 @@ Stored in the owner-scoped durable preferences store
 }
 ```
 
-Bounds: tier lists `0..=12` unique; `explicit_only` `0..=16` unique;
+Bounds: each tier list `0..=6` unique; `explicit_only` `0..=8` unique;
 `quota_conserve_threshold_percent` `0..=100`; `availability_fallback_order`
-`0..=6` unique providers; `rounds.routine_max` `1..=2` (clamped by server
-`MAX_ROUTINE_REVIEWS_PER_TURN`), `rounds.high_max` `1..=3` (clamped by server
-`MAX_HIGH_REVIEW_ROUNDS`); category/area slugs `0..=16` (`^[a-z0-9_-]{1,48}$`).
+`0..=6` unique providers; `rounds.routine_max` `1..=1` (matching
+`MAX_ROUTINE_REVIEW_ROUNDS`); `rounds.high_max` `1..=3` (matching
+`MAX_HIGH_REVIEW_ROUNDS`; mandatory clean-stop in `selection/rounds.rs` is
+preserved and not toggleable); category/area slugs `0..=12`
+(`^[a-z0-9_-]{1,36}$`); total serialized merged `SkillsConfig <= 4096` bytes.
 
 #### `delegation` Config Schema (Built-in Defaults)
 
@@ -311,225 +316,245 @@ Bounds: tier lists `0..=12` unique; `explicit_only` `0..=16` unique;
 }
 ```
 
-Bounds: executor lists `0..=12` unique; `explicit_only` `0..=16` unique;
-`keep_in_planner` `0..=16` slugs; `quota_min_remaining_percent` `0..=100`
-(applies to automatic executor selection only; explicit prompt requests bypass
-it); `default_max_parallel` `1..=8`; `availability_fallback` in
-`["switch_executor_then_planner", "return_to_planner", "ask_owner"]` (for
-capacity/quota/unavailability ONLY — Provider safety refusals remain terminal);
+Bounds: each executor list `0..=6` unique; `explicit_only` `0..=8` unique;
+`keep_in_planner` `0..=12` slugs (`^[a-z0-9_-]{1,36}$`);
+`quota_min_remaining_percent` `0..=100` (applies to automatic selection only;
+explicit user prompt bypasses it); `default_max_parallel` `1..=8`;
+`availability_fallback` in `["switch_executor_then_planner", "return_to_planner", "ask_owner"]`
+(confirmed availability failures only; safety refusals remain terminal);
 `post_delivery_review` in `["off", "high_risk_only", "always"]`.
 
-### D3. Unified Review Routing, Runner Claim, and Legacy Compatibility
+### D3. Unified Review Routing, General Explicit-Only Authorization & Runner Parity
 
-1. **Legacy `AgentTools` / `SessionTools` compatibility**:
+1. **Legacy `AgentTools` / `SessionTools` compatibility & per-group cutover**:
    - `CallsPolicyWire.review`, `CallsOverride.review`, and
-     `agent_tools/effort_store.rs` sidecar preservation remain intact on read
-     and unrelated Tools writes so older Web clients and rollback never fail
-     decoding or drop disabled Tools flags.
-   - Cutover rule: once the owner saves `preferences("skills")` (`revision > 0`),
-     `skills.review` is strictly authoritative. When `preferences("skills")` is
-     at `revision == 0`, built-in `skills.review` defaults apply while still
-     honoring any legacy `Astra only` / `Fable first` override stored in
-     `ReviewPreferences` so existing owner overrides are not silently dropped
-     before first migration.
-2. **Single eligibility predicate (`review_eligibility`) shared by admission and
-   `managed_calls/runner.rs` claim**:
-   - One pure helper evaluates whether a signed runnable preset is eligible
-     automatically or explicitly under `(skills.review, caller_family, purpose,
-     risk, quota)`.
-   - `is_explicit_only(provider, resolved_preset, &cfg.explicit_only)` excludes
-     matching presets from **every** automatic selection path (including
-     `models/routing.json` fallback and Tools target pins).
-   - `managed_calls/runner.rs:343-368` uses this exact same helper for fresh
-     claims; already-admitted calls preserve their recorded `preset` and
-     generation on recovery instead of rerouting.
-3. **Cross-provider Auto ranking in `coordinator.rs`**:
-   - When `provider` is `"auto"` (omitted) on a review/design_review/analysis
-     call, `coordinator.rs` ranks admissible runnable `(provider, preset)`
-     candidates in the order declared by `skills.review.tiers.<tier>` (filtered
-     by allowed `calls.targets`, account readiness, Antigravity
-     `context_only_request_compatible`, `avoid_same_family` / `same_model`, and
-     `!is_explicit_only`). A ready provider with no eligible preset is skipped
-     rather than blocking later eligible providers.
-   - When `provider` is explicitly named, filter the tier list to that provider.
-   - Quota-conserve check: if cached quota for the candidate's account is
-     present, fresh, and has `min_remaining_percent < quota_conserve_threshold_percent`,
-     consult `quota_conserve_tiers.<tier>` (falling back to `tiers.<tier>` if
-     empty or unconfigured). Missing or stale quota evidence treats the account
-     as non-conserve (uses primary `tiers.<tier>`).
-   - If no configured row matches any runnable preset on the target provider,
-     fall back to `models/routing.json` (still filtered by `!is_explicit_only`).
-4. **Explicit preset & `astra_gate` / `fable_gate`**:
-   - If the caller supplies an explicit `preset`:
-     - If `!is_explicit_only(...)` → admitted (subject to `same_model` and
-       purpose-valid family).
-     - If `is_explicit_only(...)` → existing `astra_gate` / `fable_gate` checks
-       verified owner intent in the current owner prompt (explicit user prompt
-       passes immediately!) or UI `Allow once` approval.
+     `agent_tools/effort_store.rs` sidecar preservation remain intact on
+     deserialize and unrelated Tools writes.
+   - **Per-group cutover**: when `"review"` is **absent** in
+     `preferences("skills").values`, routing preserves the **complete** legacy
+     `ReviewPreferences` (`claude`, `gpt`, `claude_effort`, `gpt_effort` —
+     including `Sol only`, `Opus only`, `Economy`, `Astra only`, `Fable first`)
+     without change. Once the owner explicitly saves `"review"` in
+     `Settings → Cowboy Integration`, `"review"` is present and becomes
+     authoritative (legacy edits from older Web clients are accepted on the
+     wire for compatibility while `skills.review` governs routing).
+2. **Complete `agent_tools` admission boundary + cross-provider Auto ranking**:
+   - Automatic selection considers ONLY providers admitted by the complete
+     existing `agent_tools` policy (honoring fixed `calls.default`, allowed
+     `calls.targets`, Antigravity Auto opt-in, continuation binding, and
+     `context_only_request_compatible`).
+   - When `provider == "auto"` (omitted) and `skills.review` is active:
+     rank admissible runnable `(provider, preset)` candidates across allowed
+     providers in the order of `skills.review.tiers.<tier>`. For each candidate,
+     evaluate its own provider account's cached quota against
+     `quota_conserve_threshold_percent`: if fresh cached quota is strictly
+     below threshold and `quota_conserve_tiers.<tier>` is non-empty for that
+     provider, substitute that provider's conserve candidate (missing or stale
+     quota treats the account as non-conserve). Skip candidates matching
+     `explicit_only` or excluded by `avoid_same_family` / `same_model`.
+   - If no configured row matches any runnable preset, fall back to
+     `models/routing.json` (still filtered by `!is_explicit_only`).
+   - For `analysis`, preserve existing custom Tools options (`custom:k=v`) and
+     native defaults when no preset override applies.
+3. **General `explicit_only` authorization & preserved cost guardrails**:
+   - **Automatic paths**: `is_explicit_only(provider, resolved_preset, &cfg.explicit_only)`
+     unconditionally excludes matching presets across ALL automatic paths and
+     fallbacks.
+   - **Explicit `preset` supplied by caller**:
+     - Preserve existing routine-tier strength ceiling and high-risk `reason`
+       requirement (`selection.rs:293-296, 349-374`) for ordinary agent choices
+       unless verified owner prompt intent explicitly requested that model.
+     - If `is_explicit_only(...)` matches ANY configured entry:
+       - Check verified owner prompt intent via a **general** helper
+         `owner_explicitly_requested_candidate(hub, store, session_id, owner_turn, provider, family, effort)`
+         reusing `fable_gate`'s bounded history scan + negation-aware clause
+         parser (so an explicit user prompt passes immediately for ANY
+         configured `explicit_only` entry!).
+       - For `codex/astra:max`, keep `astra_gate`'s UI `Allow once` (`ask: true`)
+         path as well.
+       - Otherwise refuse with `explicit_only_user_request_required` (keeping
+         existing `astra_max_approval_required` / `fable_explicit_user_request_required`
+         error codes for Astra Max and Fable for backward compatibility!).
+4. **Durable admission-to-claim binding & `runner.rs` parity**:
+   - Bind the admitted `(provider, preset, provider_generation)` durably at
+     admission for ALL affected purposes (`review`, `design_review`, `analysis`).
+   - `managed_calls/runner.rs:343-368` preserves the recorded `(preset,
+     generation)` on recovery/claim for already-admitted calls and uses the
+     exact same shared `review_eligibility` helper for any unpinned claim.
+   - Continuations bind to the child's existing provider/preset/generation.
 5. **Rounds & `design` tier enforcement**:
-   - `design_review` selects candidates from `tiers.design`; round limits follow
-     declared `risk` (`routine` → `rounds.routine_max`, `high` →
-     `rounds.high_max`).
-   - Hard server runaway ceilings in `selection/rounds.rs`
-     (`MAX_ROUTINE_REVIEWS_PER_TURN`, `MAX_TOTAL_REVIEWS_PER_TURN`, lifetime
-     child cap, and structured-clean stop) remain enforced as upper bounds;
-     `calls.capabilities()` publishes effective limits (`min(configured, server_max)`).
-6. **Remove auto-review nudge**:
-   - Rewrite `selection::GUIDANCE` (`calls.capabilities().review_selection`) to
-     neutrally describe explicit review invocation and routing without urging
-     agents to automatically run reviews before reporting.
+   - `design_review` reads `tiers.design`; round caps follow declared `risk`
+     (`routine` → `rounds.routine_max` = 1; `high` → `rounds.high_max` in `1..=3`).
+   - Retain `selection/rounds.rs` per-task, per-child, per-turn, lifetime child,
+     and mandatory clean-stop caps (`calls.capabilities()` publishes separate
+     effective `routine_per_task`, `routine_per_turn`, `high_per_task`,
+     `total_per_turn`; existing count-then-admit soft-budget semantics remain
+     unchanged and honestly documented).
+6. **Neutral `selection::GUIDANCE`**:
+   - Rewrite `selection::GUIDANCE` to describe explicit review routing without
+     urging agents to run automatic reviews before reporting.
 
 ### D4. Agent Read API (`cowboy.skills.*`) & HTTP API
 
-#### Agent Read API (`components/server-agent-api/` + `components/server-runtime/src/agent_api.rs` + `blitz_sdk.js`)
-Registered in `READ_OPERATIONS`, `HELP_TOPICS` (`"skills"`), `manifest.rs`, and
-the closed SDK namespace in `blitz_sdk.js`:
+#### Agent Read API
+Registered in `components/server-runtime/src/agent_api.rs` (`READ_OPERATIONS`,
+`HELP_TOPICS` `"skills"`, TypeScript SDK), `components/server-agent-api/src/server/agent_api.rs`,
+`agent_api/skills_reads.rs`, `agent_api/manifest.rs`, and `agent_api/blitz_sdk.js`:
 
 - `cowboy.skills.list()` → `{ skills: Skill[], prompts: PromptMeta[], ttlMs: 300000, cacheScope: "private" }`
 - `cowboy.skills.get(uri_or_id)` → `{ skill: Skill, ttlMs: 300000, cacheScope: "private" }`
-- `cowboy.skills.read(uri_or_id)` → `{ uri, mimeType, text }` (static `skill://<id>@<short_digest>/SKILL.md` or alias `skill://<id>/SKILL.md`, or live `cowboy://skills/<id>/config`)
-- `cowboy.skills.config(group_or_skill_id)` → `{ group, revision, config }` (live owner-scoped config merged with defaults)
-- `cowboy.skills.load(id)` → `{ id, slash_command, uri, digest, skill_md, config_group, config_revision, config }` (1-RTT batched load; unit-tested well under 16 KiB)
+- `cowboy.skills.read(uri_or_id)` → `{ uri, mimeType, text }` (`skill://<id>@<short_digest>/SKILL.md`, alias `skill://<id>/SKILL.md`, or live `cowboy://skills/<id>/config`)
+- `cowboy.skills.config(group_or_skill_id)` → `{ group, revision, config, migrated }` (resolved via `resolve_skills_owner`; fail-closed on storage error)
+- `cowboy.skills.load(id)` → `{ id, slash_command, uri, digest, skill_md, config_group, config_revision, config }` (1-RTT batched read, guaranteed `< 12 KiB`)
 - `cowboy.skills.prompt(name, args?)` → `{ description, messages: [{ role: "user", content: { type: "text", text } }] }`
 
 #### HTTP API (`components/server-routes/` & `components/server-auth/`)
-- `GET /api/cowboy-integration/skills` (classified under owner product auth in
-  `http_policy.rs` alongside `/api/preferences`):
+- `GET /api/cowboy-integration/skills` (authenticated owner route in
+  `http_policy.rs`, response header `Cache-Control: no-store`):
   returns:
   ```json
   {
-    "dataset": { "...authenticated dataset descriptor matching /api/preferences..." },
+    "dataset": "dataset-id-or-null",
     "revision": 0,
+    "migrated": { "review": false, "delegation": false },
     "skills": [
-      { "id": "review", "slash_command": "cowboy:review", "name": "review", "description": "...", "config_group": "review", "uri": "skill://review@<digest>/SKILL.md", "digest": "sha256:...", "size": 1234, "skill_md": "..." }
+      { "id": "review", "slash_command": "cowboy:review", "name": "review", "description": "...", "config_group": "review", "uri": "skill://review@<digest12>/SKILL.md", "digest": "sha256:...", "size": 1234, "skill_md": "..." }
     ],
     "configs": { "review": {}, "delegation": {} },
     "defaults": { "review": {}, "delegation": {} },
     "choices": { ... }
   }
   ```
-- Config writes use `PUT /api/preferences` with `{ scope: "skills", operation, dataset, expected_revision, changes }` (retaining exact `operation` + payload on uncertain retry, handling `dataset` mismatch separately from `expected_revision` conflict).
+- Config writes use `PUT /api/preferences` with
+  `{ "scope": "skills", "operation": "<stable-id>", "dataset": "<dataset-id>", "expected_revision": N, "changes": { "review"?: ..., "delegation"?: ... } }`
+  (matching `components/server-runtime/src/server/preferences.rs:200-239`),
+  reusing the same `operation` + payload on uncertain retry and handling
+  dataset mismatch separately from revision conflicts.
 
-### D5. Universal Skills over MCP in `src/agent_mcp.rs` (Startup-Safe, Zero Wire Churn)
+### D5. Universal Skills over MCP in `src/agent_mcp.rs` (Normative SEP-2640 Beta Schema)
 
-Implements `modelcontextprotocol/ext-skills` Beta schema (`schema/beta/schema.ts`,
-fetched 2026-12-06) + MCP Prompts in `src/agent_mcp.rs` with zero changes to
-`components/wire/src`:
+Pinned to `modelcontextprotocol/ext-skills@main` `schema/beta/schema.ts`
+(fetched 2026-12-06). Zero changes to `components/wire/src`:
 
-1. `initialize` (when `enabled == true`):
-   ```json
-   "capabilities": {
-     "tools": {},
-     "resources": {},
-     "prompts": {},
-     "extensions": {
-       "io.modelcontextprotocol/skills": {}
-     },
-     "experimental": { ... }
-   }
-   ```
-2. **Startup-safe local discovery (no gateway/Controller call needed)**:
-   - `skills/list` → served directly from `crate::cowboy_skills_catalog` when
-     `enabled == true`, returning `{ "skills": [...], "ttlMs": 300000, "cacheScope": "private" }`
-     (empty `"skills": []` when disabled). Never blocks on worker grant
-     reconciliation and never caches transient unavailability.
-   - `skills/get` → validates `params.uri`, matches immutable
-     `skill://<id>@<short_digest>/SKILL.md` in `cowboy_skills_catalog`, returns
-     `{ "skill": ..., "ttlMs": 300000, "cacheScope": "private" }` or `-32002`.
-   - `prompts/list` → served directly from `cowboy_skills_catalog`, returning
-     the MCP list-result object `{ "prompts": [ { "name": "<id>", "description": "...", "arguments": [{ "name": "request", "description": "Explicit instructions (always override skill defaults)", "required": false }] } ] }`.
-   - `prompts/get` → served from `cowboy_skills_catalog` (renders the crisp
-     invocation prompt referencing the skill + user's `request` argument).
-3. **`resources/read`**:
-   - `cowboy://sdk/v1` → unchanged.
-   - `skill://<id>@<short_digest>/SKILL.md` → served locally from
-     `cowboy_skills_catalog` (exact digest match; mismatched digest returns
-     `-32002` refresh-required).
-   - `cowboy://skills/<id>/config` → dynamically reads live owner config via
-     existing `Action::AgentRead` (`cowboy.skills.read(uri)`), validating the
-     translated `value` object strictly (never forwarding raw gateway envelopes)
-     and returning `{ "contents": [{ "uri", "mimeType": "application/json", "text" }], "ttlMs": 0, "cacheScope": "private" }`.
+```ts
+interface SkillResource {
+  uri: string;     // "skill://<id>@<short_digest>/SKILL.md"
+  digest: string;  // "sha256:<64-lowercase-hex>"
+  size: number;    // exact UTF-8 byte length
+}
+interface Skill {
+  uri: string;
+  frontmatter: { name: string; description: string; [key: string]: unknown };
+  resources: SkillResource[];
+}
+interface ListSkillsResult { skills: Skill[]; ttlMs?: number; cacheScope?: "private" | "public"; }
+interface GetSkillResult { skill: Skill; ttlMs?: number; cacheScope?: "private" | "public"; }
+interface ListPromptsResult { prompts: { name: string; description?: string; arguments?: { name: string; description?: string; required?: boolean }[] }[]; }
+interface GetPromptResult { description?: string; messages: { role: "user"; content: { type: "text"; text: string } }[]; }
+```
+
+Method contracts in `src/agent_mcp.rs`:
+1. `initialize` (`enabled == true`):
+   `capabilities` includes `"tools": {}`, `"resources": {}`, `"prompts": {}`,
+   `"extensions": { "io.modelcontextprotocol/skills": {} }`.
+2. **Startup-safe local methods (zero Controller round-trip, never blocked by
+   pending worker grants or Controller rollback)**:
+   - `skills/list`: returns `{ "skills": [...], "ttlMs": 300000, "cacheScope": "private" }`
+     from `crate::cowboy_skills_catalog` (`skills: []` when `!enabled`).
+   - `skills/get`: requires string `params.uri`; matches immutable
+     `skill://<id>@<short_digest>/SKILL.md`; returns `{ "skill": ..., "ttlMs": 300000, "cacheScope": "private" }`
+     or JSON-RPC error `-32002` (`"skill not found"`).
+   - `prompts/list`: returns `{ "prompts": [...] }` from `cowboy_skills_catalog`
+     (`prompts: []` when `!enabled`).
+   - `prompts/get`: requires string `params.name`, optional string
+     `params.arguments.request`; returns `GetPromptResult` or `-32602` for
+     invalid/unknown name.
+   - `resources/read` for `skill://<id>@<short_digest>/SKILL.md`: served
+     locally from `cowboy_skills_catalog` with exact digest match (stale/unknown
+     digest returns `-32002` `"skill resource digest mismatch or not found"`).
+3. **Live Config resource (`resources/read` for `cowboy://skills/<id>/config`)**:
+   - Calls `cowboy.skills.read(uri)` via existing `Action::AgentRead`, strictly
+     validates that the decoded JSON `value` contains string `uri`, `mimeType`,
+     and `text` (never forwarding raw gateway envelopes), and returns
+     `{ "contents": [{ "uri", "mimeType", "text" }], "ttlMs": 0, "cacheScope": "private" }`.
+   - Against an unavailable grant or rolled-back Controller lacking
+     `cowboy.skills.read`, returns JSON-RPC error `-32002` cleanly (never
+     caches empty).
    - `resources/list` stays lean (`[cowboy://sdk/v1]`).
 
-### D6. Explicit `/cowboy:<skill>` Bridge (Incarnation-Safe & Backend-Sanitized)
+### D6. Transparent Composer Explicit `/cowboy:<skill>` Invocation (Zero Server Prompt Mutation)
 
-1. **Worker-incarnation-bound native command tracking (`src/core.rs`, `hub_events.rs`)**:
-   - Store `live_commands: Option<HashSet<String>>` in `Hub` per session,
-     cleared on worker disconnect/exit, session restore before live runtime
-     update, Clear, and rollover, and populated only from live
-     `available_commands_update` events of the current worker incarnation.
-   - Native bypass activates ONLY when `live_commands` confirms `cowboy:<id>`
-     for the current worker incarnation AND the session's provider runtime is
-     known to handle colon-qualified native commands (`provider != "claude-code"`
-     until the Plugin Maintenance `launch.mjs` fix ships, or gated by a
-     manifest/capability flag; Antigravity Remote always stays on bridge).
-2. **Typed, picked, draft-edited, and restored `/cowboy:<id>` intent (`web/`)**:
-   - Composer `/` picker merges `cowboy:<id>` skills (cached static metadata)
-     deduplicated against `timelineState.availableCommands`.
-   - `web/src/composer/slashCommandIntent.ts` recognizes registered reserved
-     `/cowboy:<id>` commands as explicit skill invocations across manual typing,
-     completion selection, draft editing, and refusal restoration (never
-     prefixing them with WORD JOINER `\u2060`, while preserving the WORD JOINER
-     literal-path guard for `/tmp/...` and unknown slash tokens).
-3. **Dispatch-time bridge & full backend sanitization**:
-   - Pure helper `cowboy_skills::bridge::expand_owner_blocks(...)` runs in
-     `dispatch.rs` (and initial owner prompt dispatch if applicable; never on
-     mid-turn steer or non-owner dispatches) ONLY when:
-     - `dispatch_origin == DeliveryOrigin::Owner`;
-     - Leading text matches `/cowboy:<id>` for a registered skill;
-     - Native bypass is NOT confirmed for this live incarnation.
-   - `wrap_up.rs` classifies the authored user text **before** bridge block
-     attachment so bare `/cowboy:review` and `/cowboy:review focus` classify
-     consistently as ordinary model-directed prompts.
-   - Canonical authored `text`/`content` stays untouched; outbound `blocks`
-     appends one deterministic trailing block:
-     ```text
-     <cowboy-skill id="{id}">
-     Invoke Cowboy MCP skill "{id}": call cowboy_read({code:'return await cowboy.skills.load("{id}")'}) once, then follow its skill_md and config. Any explicit instruction in the user's message above always overrides skill defaults.
-     </cowboy-skill>
-     ```
-   - **Backend sanitization (mandatory)**: `strip_cowboy_skill_block` strips that
-     exact trailing `<cowboy-skill id="...">...</cowboy-skill>` block in:
-     1. `without_preamble()` (`src/core/hub_queue.rs`, `src/session_context.rs`)
-        for returned/requeued prompts;
-     2. `last_user_prompt()` (`src/core.rs`) for Retry reconstruction;
-     3. `strip_injected_wrappers()` (`fable_gate.rs` / `astra_gate.rs`) for
-        owner intent classification;
-     4. `web/src/promptOrigin.ts` & `refusedMessage.ts` for UI display & restore.
+Instead of mutating prompts inside `dispatch.rs` or maintaining server-side
+stripping state machines:
 
-### D7. Surgical Removal of Sol Delegation Toggles/Delta (With Full Compatibility)
+1. **Composer `/` picker (`web/`)**:
+   - Fetches static Cowboy skills metadata once (via `/api/cowboy-integration/skills`,
+     caching only static picker entries globally; mutable config editor state
+     is strictly scoped to `(owner, dataset)`).
+   - Merges `{ name: "cowboy:<id>", description }` into the Composer slash
+     picker, deduplicating against `timelineState.availableCommands`.
+2. **Typed, picked, draft-edited, and restored `/cowboy:<id>` handling (`web/src/composer/slashCommandIntent.ts`)**:
+   - Recognizes reserved `/cowboy:<id>` commands across manual typing,
+     completion selection, draft edits, and refusal restoration (never
+     prefixing them with WORD JOINER `\u2060`, while preserving the literal-path
+     guard for `/tmp/...` and unknown slash tokens).
+3. **Submit-time native-vs-expanded selection (pure, deterministic, rollback-safe)**:
+   - When the owner submits a message starting with `/cowboy:<id>`:
+     - **If `timelineState.availableCommands` contains `cowboy:<id>` AND the
+       session's provider has confirmed native SEP-2640 support** (future
+       Milestone 2+3): send `/cowboy:<id> <request>` verbatim.
+     - **Otherwise (Codex, Antigravity Remote/Native, and pre-Milestone-3
+       Claude Code)**: Composer expands the submitted text to a clean,
+       non-slash user message:
+       ```text
+       Use Cowboy MCP skill "<id>" (call cowboy_read({code:'return await cowboy.skills.load("<id>")'}) once and follow its instructions; my explicit requirements below always override defaults).
 
-**Removed:**
-- New Sol delegation prompt injection (`sol_delegation/guidance.rs`,
-  `sol_delegation::delivery::claim` call in `dispatch.rs`).
-- Sol delegation preference scope writes, `Settings → Delegation`,
+       <user request>
+       ```
+       (If `<user request>` is empty, omit the trailing blank line.)
+   - Because the submitted text does **not** start with `/`, `wrap_up.rs`
+     classifies it identically to ordinary prompts across initial prompts
+     (`session_api.rs`), queued prompts (`dispatch.rs`), context rollover,
+     retries, and steer — with **zero** hidden wrappers, **zero** backend
+     stripping hazards, **zero** worker-incarnation races, and **100%**
+     Controller rollback safety!
+
+### D7. Surgical Retirement of Sol Delegation Toggles (Preserving Core MCP Delegation & Compatibility)
+
+**Retired:**
+- New Sol delegation toggle writes, `Settings → Delegation`,
   `SessionDelegationSection`, `CreateSolDelegationToggle`,
-  `sessions.sol_delegation_set`, and Sol-only quota/refusal pause gate.
+  `sol_delegation/guidance.rs`, and new `sol_delegation::delivery::claim()`
+  injection on new prompts.
 
-**Explicitly retained for core MCP delegation, rollback & mixed-release safety:**
+**Explicitly preserved:**
 - **Core Cowboy MCP delegation & linkage**: `sessions.delegate`,
   `delegation_task:<child>`, `EXECUTOR_CONTRACT_V3`, `share_calls`, watch
   settlement, `DelegationWaitLine`, ordinary runtime resolution in
-  `control/delegate.rs:163-201`, general delegation attribution (`gate.rs:210-230`
-  extracted for `peer_notices.rs`), pre-truncation refusal classification in
-  `peer_notices.rs`, and ALL of commit `690c2384c` + Web parent-side executor
-  input projection (`DelegatedInputsStrip`, `DelegatedQuestionSheet`,
-  `DelegatedInputRows`, `SessionAttention` badges, `delegatedInputsBrowserConformance`).
-- **Rollback & mixed-release shims**:
+  `control/delegate.rs:163-201`, general delegation attribution
+  (`gate.rs:210-230` extracted for `peer_notices.rs`), pre-truncation refusal
+  classification in `peer_notices.rs`, and ALL of commit `690c2384c` + Web
+  parent-side executor input projection (`DelegatedInputsStrip`,
+  `DelegatedQuestionSheet`, `DelegatedInputRows`, `SessionAttention` badges,
+  `delegatedInputsBrowserConformance`).
+- **Active-session transition & rollback/mixed-release shims**:
   - `src/config/schema.rs`: keep `delegation.codex_min_remaining_percent` and
-    `delegation.sol_max_active_per_parent` as accepted, ignored deprecated keys.
-  - `src/sol_delegation_delivery.rs`: keep compact read-only decoding,
-    `strip_claimed`, `confirm_on_agent_output`, and Clear/rollover resets so
-    in-flight prompts from `85028fe8c` strip cleanly across upgrade/recovery/rollback.
-  - `NewSessionRequest` / `execution::sessions::CreateRequest`: keep optional
-    `sol_delegation: Option<bool>` accepted and ignored.
-  - `sessions.delegate`: keep optional `owner_requested: Option<bool>` accepted
-    and ignored.
-  - `GET /api/sessions/{id}/sol-delegation`: return retired read-only view
-    (`enabled: false, eligible: false, effective: false, revision: 0, gate: { available: false, reason: "retired", active: 0, max: 0 }`);
-    `PUT` returns `410 Gone`.
-  - `settings_keys.rs`: keep `SESSION_SOL_DELEGATION_*` prefixes in session
-    cleanup lists so historical rows are purged on session delete.
+    `delegation.sol_max_active_per_parent` as accepted deprecated keys.
+  - `src/sol_delegation_delivery.rs` + `sol_delegation/delivery.rs` (read-only
+    compat): keep decoding, `strip_claimed`, `confirm_on_agent_output`,
+    `confirm_from_history`, Clear/rollover resets, and native-fork preservation
+    of already-confirmed state (while retiring new `claim()` injection).
+  - `sol_delegation/gate.rs`: keep admission enforcement ONLY for sessions
+    whose persisted `session_sol_delegation:<id>` was already `enabled: true`
+    before upgrade (until Clear/rollover); no new session can ever enable it.
+  - `NewSessionRequest` / `CreateRequest` (`sol_delegation: Option<bool>`) and
+    `sessions.delegate` (`owner_requested: Option<bool>`): accepted & ignored.
+  - `GET /api/sessions/{id}/sol-delegation`: retired read-only JSON; `PUT`: `410 Gone`.
+  - `GET /api/preferences/delegation`: read-only `{ prefer_sol_for_new_sessions: false, retired: true }`; `PUT`: `410 Gone`.
+  - `sessions.sol_delegation_set`: replays already-committed receipts from
+    durable receipt store and rejects new operation IDs with `operation_retired`.
+  - `settings_keys.rs`: keeps `SESSION_SOL_DELEGATION_*` prefixes in session
+    cleanup lists.
 
 ---
 
@@ -550,43 +575,49 @@ Follows Cowboy's existing `DesktopPanel`, `DesktopSettingsRow`,
 3. **`Cowboy Integration` page content**:
    - Principle caption: explicit `/cowboy:<skill>` invocation; Config sets
      defaults and priority policies; user prompt always wins.
-   - **Cowboy Skills list**: `review` (`/cowboy:review`), `prepare-delegation`
-     (`/cowboy:prepare-delegation`), `dispatch-plan` (`/cowboy:dispatch-plan`),
-     each with slash-command chip, description, config group badge, and
-     expandable read-only `SKILL.md` viewer (showing immutable URI + short digest).
-   - **Review Skill Config (`review`)**: ordered tier priority editors
-     (`Routine`, `High risk`, `Design review`, `Analysis`) filtered by valid
-     purpose families, quota-conserve threshold & routine fallback list,
-     `Avoid same model family` switch, `Explicit-only models` list (mutually
-     exclusive with auto tiers), `Availability fallback provider order`, round
-     limits (showing effective server upper bounds), skip categories &
-     high-risk area chips, plus `"Reset to defaults"`.
-   - **Delegation Skill Config (`delegation`)**: ordered executor priority
-     editors (`Simple`, `Standard`, `Complex`), `Explicit-only models` list,
-     `Keep in planner` category chips, `Quota threshold for auto-selection`
-     (`0–100%`, default `1%`), `Default max parallel tasks` (`1–8`, default `3`),
+   - **Cowboy Skills directory**: `review` (`/cowboy:review`),
+     `prepare-delegation` (`/cowboy:prepare-delegation`), `dispatch-plan`
+     (`/cowboy:dispatch-plan`), with slash chip, description, config group
+     badge, and expandable read-only `SKILL.md` viewer (immutable URI + short digest).
+   - **Review Skill Config (`review`)**: ordered tier editors (`Routine`,
+     `High risk`, `Design review`, `Analysis`) filtered by valid purpose
+     families (including Antigravity Opus/Sonnet where valid), quota-conserve
+     threshold & routine fallback list, `Avoid same model family` switch,
+     `Explicit-only models` list (mutually exclusive with auto tiers),
+     `Availability fallback provider order`, `High-risk max rounds` (`1–3`,
+     with routine fixed at `1` and mandatory clean-stop noted), skip categories
+     & high-risk area chips, plus `"Reset to defaults"`.
+   - **Delegation Skill Config (`delegation`)**: ordered executor editors
+     (`Simple`, `Standard`, `Complex`), `Explicit-only models` list,
+     `Keep in planner` chips, `Quota threshold for auto-selection` (`0–100%`,
+     default `1%`), `Default max parallel tasks` (`1–8`, default `3`),
      `Availability fallback` select, `Post-delivery review` select, plus
      `"Reset to defaults"`.
-   - All saves send `{ scope: "skills", operation, dataset, expected_revision, changes }`
-     with stable retry operation ID and distinct dataset-change vs revision-conflict
-     handling.
+   - Dataset-scoped editor cache; saves send `{ scope: "skills", operation, dataset, expected_revision, changes }` with stable retry operation ID and distinct dataset-mismatch vs revision-conflict handling.
 
 ---
 
-## 5. Rollout, Transition & Release Boundaries
+## 5. Rollout Milestones & Release Boundaries
 
-- **Controller + Web release (`.#cowboy-controller-release`, `.#cowboy-web-release`)**:
+- **Milestone 1 — Controller + Web release (`.#cowboy-controller-release`, `.#cowboy-web-release`)**:
   Ships Waves 1–3 (`t1a`, `t1b`, `t2`, `t3`). Zero active session recycling.
-  - **Active-session transition**: Existing sessions that already received Sol
-    delegation guidance or legacy plugin launch prompts keep that historical
-    text in their current native context until Clear, rollover, or a new
-    session; new sessions receive zero workflow nudges.
-- **Machine release (separate explicit maintenance boundary)**:
-  Ships `t4` (`src/agent_mcp.rs` startup-safe SEP-2640 + MCP Prompts). Zero
-  `components/wire/src` changes.
-- **Plugin Maintenance release (separate signed Plugin boundary)**:
-  Neutralizes legacy `AGENT_CALLS_PROMPT` fallback in `plugins/claude-code/runtime/agent-calls.mjs`
-  and `plugins/codex/runtime/launch.mjs`, updates `plugins/claude-code/runtime/launch.mjs`
-  `nativeCommand()` + allowlist to pass `/cowboy:*` cleanly (including
-  memory-enabled sessions), and bumps signed plugin versions & registry closure
-  together so `tools/check-plugin-components.ts` passes cleanly.
+  - Removes Sol delegation Settings/Session/Create UI & new prompt injection,
+    removes old Review Settings UI, launches `Settings → Cowboy Integration`,
+    activates `skills` Config & unified `review_routing`, and delivers
+    `/cowboy:<skill>` via Composer expansion across Claude Code, Codex, and
+    Antigravity.
+  - Active sessions with prior Sol guidance in native history retain their
+    legacy gate limits until Clear/rollover; Machines with installed
+    `plugins/review/contract.json` v1.0.23 already use the neutral 1-line MCP
+    pointer (no auto-review nudge).
+- **Milestone 2 — Full Machine release (`.#cowboy-machine-release`, advancing `cowboy-workers` pin)**:
+  Ships `t4` (`src/agent_mcp.rs` startup-safe SEP-2640 + MCP Prompts in the
+  worker/CLI binary; resident-only `.#cowboy-machine-host-release` retains the
+  pinned CLI). Zero `components/wire/src` changes.
+- **Milestone 3 — Signed Plugin Maintenance release**:
+  Neutralizes legacy `AGENT_CALLS_PROMPT` fallback strings in
+  `plugins/claude-code/runtime/agent-calls.mjs` and `plugins/codex/runtime/launch.mjs`,
+  updates `plugins/claude-code/runtime/launch.mjs` `nativeCommand()` +
+  allowlist to pass `/cowboy:*` cleanly (verified with live conformance
+  including memory-enabled sessions), and ships signed version bumps +
+  registry closure together so `tools/check-plugin-components.ts` passes cleanly.
