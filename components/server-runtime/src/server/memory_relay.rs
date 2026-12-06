@@ -60,6 +60,33 @@ impl Relay {
     }
 }
 
+fn session_machine_workspace(
+    meta: &crate::core::SessionMeta,
+) -> Result<(String, Option<String>), &'static str> {
+    match meta.execution_binding.as_ref() {
+        None => Ok((meta.machine_id.clone(), meta.workspace_id.clone())),
+        Some(binding) if binding.is_colocated() => {
+            let colocated = binding.colocated().ok_or("unreadable execution binding")?;
+            if !colocated.accepts_launch(
+                &meta.provider,
+                &meta.id,
+                &meta.provider_account_id,
+                &meta.cwd,
+            ) || colocated.pending.machine_id != meta.machine_id
+            {
+                return Err("unreadable execution binding");
+            }
+            Ok((colocated.pending.machine_id, Some(colocated.workspace.id)))
+        }
+        Some(binding) => {
+            let binding = binding
+                .decode()
+                .map_err(|_| "unreadable execution binding")?;
+            Ok((binding.environment.machine_id, Some(binding.workspace.id)))
+        }
+    }
+}
+
 /// The identity a Machine may act for: its own, memory-enabled session.
 fn identity(
     state: &AppState,
@@ -81,16 +108,7 @@ fn identity(
     if !switches.memory_tools && !switches.memory_recall {
         return Err("memory is off for this session");
     }
-    let binding = meta
-        .execution_binding
-        .as_ref()
-        .map(crate::execution_environment::ExecutionBinding::decode)
-        .transpose()
-        .map_err(|_| "unreadable execution binding")?;
-    let (machine, workspace) = binding.map_or_else(
-        || (meta.machine_id.clone(), meta.workspace_id.clone()),
-        |binding| (binding.environment.machine_id, Some(binding.workspace.id)),
-    );
+    let (machine, workspace) = session_machine_workspace(&meta)?;
     Ok(Identity {
         provider: meta.provider,
         session: meta.id,
@@ -661,5 +679,80 @@ mod tests {
             let resp = refusal_response(outage);
             assert_eq!(resp.status, 503, "expected HTTP 503 for {outage}");
         }
+    }
+
+    #[test]
+    fn colocated_binding_resolves_memory_identity_and_rejects_pending_or_mismatched() {
+        let account: crate::provider_account::ProviderAccountId =
+            "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap();
+        let pending = crate::execution_environment::ColocatedPendingV1 {
+            schema: 1,
+            phase: crate::execution_environment::COLOCATED_PENDING_PHASE.into(),
+            preparation_id: "prep-1".into(),
+            session_id: "sess-ag".into(),
+            machine_id: "hawk".into(),
+            workspace_id: "columbus".into(),
+            source_path: "/srv/storage/fast0/workspaces/columbus".into(),
+            account_id: account.clone(),
+        };
+        let finalized = pending
+            .finalize(
+                crate::execution_environment::WorkspaceLocation {
+                    id: "columbus".into(),
+                    worktree_id: "sess-ag".into(),
+                    source_path: "/srv/storage/fast0/workspaces/columbus".into(),
+                    cwd: "/srv/storage/fast0/agent/sessions/sess-ag".into(),
+                },
+                "incarnation-1".into(),
+            )
+            .unwrap();
+
+        let hub = crate::core::Hub::new();
+        hub.create_session(crate::core::SessionRegistration {
+            id: "sess-ag".into(),
+            provider: "antigravity".into(),
+            provider_version: String::new(),
+            provider_generation_digest: String::new(),
+            provider_account_id: account,
+            provider_auth_generation: None,
+            provider_behavior: None,
+            machine_id: "hawk".into(),
+            workspace_id: Some("columbus".into()),
+            workspace_name: None,
+            workspace_source_path: None,
+            execution_binding: Some(crate::execution_environment::ExecutionBinding::from_record(
+                serde_json::to_value(&finalized).unwrap(),
+            )),
+            cwd: "/srv/storage/fast0/agent/sessions/sess-ag".into(),
+            title: "sess-ag".into(),
+            origin: crate::core::SessionOrigin::default(),
+            owner_user_id: None,
+            owner_username: None,
+            system: false,
+        });
+        let mut meta = hub.session_info("sess-ag").unwrap().meta;
+        assert_eq!(
+            session_machine_workspace(&meta),
+            Ok(("hawk".into(), Some("columbus".into())))
+        );
+
+        // Pending colocated binding must fail closed before finalization.
+        meta.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(&pending).unwrap(),
+        ));
+        assert_eq!(
+            session_machine_workspace(&meta),
+            Err("unreadable execution binding")
+        );
+
+        // Mismatched machine on finalized colocated binding must fail closed.
+        meta.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+            serde_json::to_value(&finalized).unwrap(),
+        ));
+        meta.machine_id = "falcon".into();
+        assert_eq!(
+            session_machine_workspace(&meta),
+            Err("unreadable execution binding")
+        );
     }
 }
