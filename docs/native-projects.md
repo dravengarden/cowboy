@@ -107,19 +107,22 @@ Provider-specific hints with repeated
 The first occurrence of each Provider/Machine pair determines its order.
 These are preferences, not an allowlist: both `--provider-runtime-machine`
 and `project-placement.json` still govern admission. Managed calls and
-delegations try preferred eligible runtimes before their ordinary candidates;
-Antigravity managed calls must still use split execution.
+delegations try the parent's eligible runtime first, for both same-Provider
+and cross-Provider work, then the ordered Provider preferences, then the
+execution Machine and remaining candidates. Antigravity managed calls must
+still use split execution.
 
 For ordinary non-system session creation on an enrolled Machine, an explicit
 `runtime_machine_id` or directory `runtime_machine` selection wins. If the
 request omits the runtime and the resolved directory defaults have no
-`runtime_machine` field, Cowboy tries the Provider's preferred runtimes that are
-enrolled, connected, not draining, permitted for this project and have the
-Provider installed. If none qualify and host restrictions allow exactly one
+`runtime_machine` field, Cowboy tries the authenticated parent's runtime (if
+any), then the Provider's preferred runtimes. Candidates must be enrolled,
+connected, not draining, permitted for this project and have the Provider
+installed. If none qualify and host restrictions allow exactly one
 runtime for the Provider, that Machine is the default when project policy
 allows it, even if unavailable. Otherwise the existing Service default for
 directory requests, or local placement, applies.
-A preferred eligible runtime matching the project Machine can override a
+An eligible parent or preferred runtime matching the project Machine can override a
 different Service default. Usual account, generation and executor admission
 still applies to the selected placement. Internally reserved creation requests
 (such as native forks and continuations) retain their preselected placement.

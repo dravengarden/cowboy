@@ -772,16 +772,18 @@ creates](sessions-folders.md#sessions-an-agent-creates) for placement, folder
 defaults and the Trash and deleted-creator cases.
 
 When `sessions.create` omits the runtime and its directory has no runtime
-default field, an enrolled, non-system session uses the Controller's
-Provider-specific preferred runtime order
+default field, an enrolled, non-system session tries the authenticated
+parent's eligible runtime (if any), then the Controller's Provider-specific
+preferred runtime order
 (`--provider-preferred-runtime-machine` or
 `COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`), then a sole permitted runtime
 from `--provider-runtime-machine` if project policy permits it, before the
 ordinary Service default/local placement. Explicit selections still win; preferences never
 override hard Provider restrictions or `project-placement.json`.
 `sessions.delegate` and fresh `calls.start` / `review.start` (including
-`calls.capabilities` discovery) use the same Provider-specific order before
-their existing runtime candidates. The host owns this startup wiring; there
+`calls.capabilities` discovery) likewise try the parent's runtime first
+for both same-Provider and cross-Provider requests, then the Provider
+preferences, then their remaining runtime candidates. The host owns this startup wiring; there
 is no agent writer for it. See [runtime policy](native-projects.md#runtime-policy)
 for readiness, precedence and rollback details. A remote caller still must
 name an allowed runtime for ordinary creation, and delegated placement stays

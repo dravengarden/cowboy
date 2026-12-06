@@ -452,10 +452,9 @@ fn runtime_candidates<'a>(
     enrolled: &'a [&'a str],
 ) -> impl Iterator<Item = &'a str> {
     let mut seen = std::collections::HashSet::new();
-    preferred
-        .iter()
-        .map(String::as_str)
-        .chain([Some(target), Some(parent), default].into_iter().flatten())
+    std::iter::once(parent)
+        .chain(preferred.iter().map(String::as_str))
+        .chain([Some(target), default].into_iter().flatten())
         .chain(enrolled.iter().copied())
         // A remote caller can only place a session on its own execution Machine
         // and use that Machine or its current runtime for the Provider.
@@ -592,52 +591,63 @@ mod tests {
                 &["spare", "hawk"]
             )
             .collect::<Vec<_>>(),
-            ["hawk", "ovh"]
+            ["ovh", "hawk"]
         );
     }
 
     #[tokio::test]
-    async fn delegate_prefers_a_ready_provider_runtime_before_local_placement() {
+    async fn delegate_prefers_parent_then_ready_provider_runtime() {
         let preferences = crate::project_placement::RuntimePreferences::parse(&[
             "codex=ovh".into(),
+            "claude-code=ovh".into(),
             "antigravity=hawk".into(),
         ])
         .unwrap();
         let enrolled = ["falcon", "hawk", "ovh"];
-        for preferred_ready in [true, false] {
+        for (provider, target, parent, failure, expected) in [
+            ("codex", "hawk", "hawk", None, "hawk"),
+            ("codex", "hawk", "ovh", None, "ovh"),
+            (
+                "codex",
+                "hawk",
+                "falcon",
+                Some("machine_disconnected"),
+                "ovh",
+            ),
+            (
+                "claude-code",
+                "hawk",
+                "hawk",
+                Some("placement_not_allowed"),
+                "ovh",
+            ),
+            ("antigravity", "falcon", "ovh", None, "ovh"),
+            (
+                "antigravity",
+                "falcon",
+                "falcon",
+                Some("provider_not_installed"),
+                "hawk",
+            ),
+        ] {
             let candidates = runtime_candidates(
-                preferences.preferred("codex"),
-                "hawk",
-                "hawk",
-                Some("falcon"),
+                preferences.preferred(provider),
+                target,
+                parent,
+                Some("ovh"),
                 true,
                 &enrolled,
             );
-            let runtime = select_runtime(candidates, Some("codex/sol-max"), |machine| async move {
-                if machine == "ovh" && !preferred_ready {
-                    Err("machine_disconnected")
-                } else {
-                    Ok(vec!["codex/sol-max".into()])
+            let runtime = select_runtime(candidates, Some("preset"), |machine| async move {
+                match failure {
+                    Some(reason) if machine == parent => Err(reason),
+                    _ => Ok(vec!["preset".into()]),
                 }
             })
             .await
             .unwrap();
-            assert_eq!(runtime, if preferred_ready { "ovh" } else { "hawk" });
+            assert_eq!(runtime, expected, "{provider}:{target}:{parent}");
         }
-        let candidates = runtime_candidates(
-            preferences.preferred("antigravity"),
-            "falcon",
-            "ovh",
-            Some("ovh"),
-            true,
-            &enrolled,
-        );
-        let runtime = select_runtime(candidates, Some("antigravity/pro"), |_| async {
-            Ok(vec!["antigravity/pro".into()])
-        })
-        .await
-        .unwrap();
-        assert_eq!(runtime, "hawk");
     }
 
     #[test]
@@ -645,7 +655,7 @@ mod tests {
         let preferred = ["spare".into(), "ovh".into(), "hawk".into(), "ovh".into()];
         let enrolled = ["default", "hawk", "ovh", "spare", "zeta"];
         for (colocated, expected) in [
-            (true, vec!["spare", "ovh", "hawk", "default", "zeta"]),
+            (true, vec!["ovh", "spare", "hawk", "default", "zeta"]),
             (false, vec!["ovh", "hawk"]),
         ] {
             assert_eq!(

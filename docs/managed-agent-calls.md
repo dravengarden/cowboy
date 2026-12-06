@@ -133,21 +133,22 @@ workflow owns the task, prompts, rounds, findings, acceptance and durable projec
 artifacts. Cowboy does not implement a second Spec Kit or a generic agent planner.
 
 For fresh calls (`calls.start`, `review.start` and `calls.capabilities`
-placement discovery), the Controller tries eligible Provider-specific preferred
-runtimes first, in host declaration order
+placement discovery), the Controller tries the parent's eligible runtime
+first, even for a different Provider, then Provider-specific preferred
+runtimes in host declaration order
 (`--provider-preferred-runtime-machine` or
 `COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`, see
 [runtime policy](native-projects.md#runtime-policy)). It then tries the parent's
-execution Machine, the parent's runtime, and other enrolled Machines in
+execution Machine and other enrolled Machines in
 ID order. All split candidates must satisfy `--provider-runtime-machine`,
 `project-placement.json` and the existing readiness checks. A pinned
 generation, the context-only output contract preference, and terminal account
 admission errors keep their existing precedence. Continued children retain
 their bindings.
 
-Without a Provider preference, the default is target-local execution: for a
-Claude session whose runtime is OVH and execution target is Hawk, a ready Codex
-child runs on Hawk. No prompt needs to know where its parent model process
+For a Claude session whose runtime is OVH and execution target is Hawk, a
+ready Codex child runs on OVH; for a local Hawk parent, a ready Codex child
+runs on Hawk. No prompt needs to know where its parent model process
 runs. A local authentication refusal is not bypassed by fallback, and execution
 never moves to another Machine.
 
@@ -802,7 +803,7 @@ corrected reply at most twice inside the same turn, and sends only a validated
 reply as the final message; otherwise the round ends with
 `structured_output_invalid`. Its child always runs split, on a Machine allowed
 by Provider and project placement policy whose keeper supplies the execution
-descriptor the adapter requires. A preferred runtime matching the execution
+descriptor the adapter requires. A parent or preferred runtime matching the execution
 Machine is excluded; if there is no allowed split candidate, the call gets
 `runtime_policy`. Placement policy is checked when the call is admitted; a
 later policy change applies to new calls. Enabling calls for a session

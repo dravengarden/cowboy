@@ -40,10 +40,11 @@ own output tokens). This action makes those steps deterministic.
    (`unknown_workspace` with the valid ids); Machine placement (same rules as
    `sessions.create`); `task_id` and `base` formats; `share_calls` ownership
    and terminal state (`call_not_shareable`).
-   The runtime search tries the Controller's ordered per-Provider preferences
+   The runtime search tries the planner's runtime first, even across Providers,
+   then the Controller's ordered per-Provider preferences
    (`--provider-preferred-runtime-machine` or
    `COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES`), then the selected execution
-   Machine, the planner's runtime, the Service default from
+   Machine, the Service default from
    `project-placement.json`, and remaining enrolled Machines in ID order.
    Candidates must still satisfy hard `--provider-runtime-machine` restrictions,
    project placement policy, and the existing readiness and preset checks.

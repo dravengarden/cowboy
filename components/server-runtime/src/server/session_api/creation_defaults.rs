@@ -1,23 +1,46 @@
 //! Provider-aware defaults for a new session. Explicit placement is still
 //! admitted by the ordinary session creation handlers.
 
-use super::super::{AppState, NewSessionRequest, execution, folder_defaults};
+use super::super::{
+    AppState, NewSessionRequest, SessionCreationInheritance, execution, folder_defaults,
+};
+use crate::core::Hub;
 use crate::machine_protocol::{MachineCapacity, PluginInstallationState};
 use crate::project_placement::Configuration;
+use crate::prompt_origin::RequestCaller;
 use crate::session_folders::defaults::{DefaultKey, ResolvedDefaults};
 use crate::store::MachineRecord;
 use crate::supervisor::Supervisor;
+
+/// The delegation extension is already validated. Ordinary Agent API creates
+/// have no inheritance extension, but their authenticated caller names the
+/// parent without inheriting its Tools or other settings.
+pub(super) fn parent_runtime(
+    hub: &Hub,
+    caller: &RequestCaller,
+    inheritance: Option<&SessionCreationInheritance>,
+) -> Option<String> {
+    let source = inheritance
+        .map(|source| source.source_session_id.as_str())
+        .or(match caller {
+            RequestCaller::Agent { session_id } => Some(session_id.as_str()),
+            _ => None,
+        })?;
+    hub.session_info(source).map(|info| info.meta.machine_id)
+}
 
 pub(super) async fn runtime(
     state: &AppState,
     req: &NewSessionRequest,
     defaults: &ResolvedDefaults,
+    parent_runtime: Option<&str>,
 ) -> Option<String> {
     let supervisor = &state.supervisor;
     let machines = if provider_default_applies(req, defaults)
-        && !supervisor
-            .preferred_runtime_machines(&req.provider)
-            .is_empty()
+        && (parent_runtime.is_some()
+            || !supervisor
+                .preferred_runtime_machines(&req.provider)
+                .is_empty())
         && let Some(store) = &state.store
     {
         store.list_machines().await.unwrap_or_default()
@@ -27,6 +50,7 @@ pub(super) async fn runtime(
     select_runtime(
         req,
         defaults,
+        parent_runtime,
         supervisor,
         &state.project_placement.snapshot(),
         &machines,
@@ -48,6 +72,7 @@ fn provider_default_applies(req: &NewSessionRequest, defaults: &ResolvedDefaults
 pub(super) fn select_runtime(
     req: &NewSessionRequest,
     defaults: &ResolvedDefaults,
+    parent_runtime: Option<&str>,
     supervisor: &Supervisor,
     policy: &Configuration,
     machines: &[MachineRecord],
@@ -61,21 +86,26 @@ pub(super) fn select_runtime(
         return Some(runtime);
     }
     if provider_default_applies(req, defaults) {
-        if let Some(runtime) = supervisor
-            .preferred_runtime_machines(&req.provider)
-            .iter()
+        if let Some(runtime) = parent_runtime
+            .into_iter()
+            .chain(
+                supervisor
+                    .preferred_runtime_machines(&req.provider)
+                    .iter()
+                    .map(String::as_str),
+            )
             .find(|candidate| {
                 supervisor.runtime_allowed(&req.provider, candidate)
                     && policy.allows(candidate, &req.machine_id)
                     && connected(candidate)
                     && machines.iter().any(|machine| {
-                        machine.id == candidate.as_str() && available(machine, &req.provider)
+                        machine.id == *candidate && available(machine, &req.provider)
                     })
             })
         {
-            // A preferred runtime matching the execution Machine is an
+            // A selected runtime matching the execution Machine is an
             // explicit local choice here, not absence of a default.
-            return Some(runtime.clone());
+            return Some(runtime.to_owned());
         }
         if let Some(only) = supervisor
             .single_allowed_runtime_machine(&req.provider)

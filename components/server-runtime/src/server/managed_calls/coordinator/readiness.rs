@@ -56,8 +56,8 @@ impl ProviderReadiness {
 }
 
 /// Where a managed child's Agent runtime runs, and whether it can. Prefer
-/// the host's Provider-specific order, then the execution Machine, the
-/// parent's runtime, and other eligible Machines. Split children run against
+/// the parent's runtime, then the host's Provider-specific order, the
+/// execution Machine, and other eligible Machines. Split children run against
 /// the execution Machine's snapshot through a keeper-enforced read-only
 /// environment. Execution never moves.
 pub(in crate::server::managed_calls) async fn child_runtime(
@@ -184,11 +184,11 @@ fn runtime_candidates<'a>(
     split_only: bool,
     registered: impl Future<Output = Vec<String>> + Send + 'a,
 ) -> impl Stream<Item = String> + Send + 'a {
-    let first = preferred
-        .iter()
-        .cloned()
-        .chain((!split_only).then(|| execution_machine.to_owned()))
-        .chain(parent_runtime.map(str::to_owned));
+    let first = parent_runtime
+        .into_iter()
+        .map(str::to_owned)
+        .chain(preferred.iter().cloned())
+        .chain((!split_only).then(|| execution_machine.to_owned()));
     let registered = stream::once(async move {
         let mut machines = registered.await;
         machines.sort_unstable();
@@ -786,55 +786,86 @@ mod placement_tests {
     }
 
     #[tokio::test]
-    async fn preferred_codex_runtime_wins_and_unavailable_preference_falls_back_to_local() {
-        let preferences = RuntimePreferences::parse(&["codex=ovh".into()]).unwrap();
-        for preferred_ready in [true, false] {
+    async fn parent_runtime_wins_or_falls_back_to_preferred_then_execution() {
+        let preferences = RuntimePreferences::parse(&[
+            "codex=ovh".into(),
+            "claude-code=ovh".into(),
+            "antigravity=hawk".into(),
+        ])
+        .unwrap();
+        // The requested Provider is independent of which Provider owns the
+        // parent. All three may reuse an eligible split parent.
+        for (provider, execution, parent, unavailable, expected) in [
+            ("codex", "hawk", Some("ovh"), None, "ovh"),
+            ("claude-code", "hawk", Some("ovh"), None, "ovh"),
+            ("antigravity", "hawk", Some("ovh"), None, "ovh"),
+            ("codex", "hawk", Some("hawk"), None, "hawk"),
+            ("codex", "hawk", Some("falcon"), None, "falcon"),
+            ("codex", "hawk", None, None, "ovh"),
+            ("codex", "hawk", Some("falcon"), Some("falcon"), "ovh"),
+            ("codex", "hawk", Some("ovh"), Some("ovh"), "hawk"),
+            ("claude-code", "hawk", Some("hawk"), None, "ovh"),
+            ("antigravity", "hawk", Some("hawk"), None, "ovh"),
+            ("antigravity", "falcon", Some("falcon"), None, "hawk"),
+        ] {
+            let split_only = crate::server::agent_tools::context_only(provider);
             let (runtime, readiness) = select_child_runtime(
                 runtime_candidates(
-                    preferences.preferred("codex"),
-                    "hawk",
-                    Some("ovh"),
-                    false,
-                    ready(vec!["falcon".into(), "ovh".into(), "hawk".into()]),
+                    preferences.preferred(provider),
+                    execution,
+                    parent,
+                    split_only,
+                    ready(vec!["ovh".into(), "falcon".into(), "hawk".into()]),
                 ),
-                "hawk",
-                false,
+                execution,
+                split_only,
                 None,
                 |runtime| {
-                    ready(Some(if runtime == "ovh" && !preferred_ready {
-                        ProviderReadiness::unavailable("machine_unavailable")
+                    ready(Some(if provider == "claude-code" && runtime != "ovh" {
+                        ProviderReadiness::unavailable("runtime_policy")
+                    } else if unavailable == Some(runtime.as_str())
+                        || (provider == "antigravity" && execution == "hawk" && runtime == "falcon")
+                    {
+                        ProviderReadiness::unavailable("provider_unavailable")
                     } else {
                         available("installed", true)
                     }))
                 },
             )
             .await;
-            assert_eq!(runtime, if preferred_ready { "ovh" } else { "hawk" });
+            // Hawk is excluded for split-only calls, and Falcon has no ready
+            // Antigravity installation for the Hawk target.
+            assert_eq!(runtime, expected, "{provider}:{execution}:{parent:?}");
             assert!(readiness.available);
         }
     }
 
     #[tokio::test]
-    async fn antigravity_prefers_hawk_only_for_split_execution() {
-        let preferences = RuntimePreferences::parse(&["antigravity=hawk".into()]).unwrap();
-        for (execution, expected) in [("falcon", "hawk"), ("hawk", "ovh")] {
-            let (runtime, readiness) = select_child_runtime(
-                runtime_candidates(
-                    preferences.preferred("antigravity"),
-                    execution,
-                    Some("ovh"),
-                    true,
-                    ready(vec!["ovh".into(), "hawk".into(), "falcon".into()]),
-                ),
-                execution,
-                true,
-                None,
-                |_| ready(Some(available("installed", true))),
-            )
-            .await;
-            assert_eq!(runtime, expected);
-            assert!(readiness.available);
-        }
+    async fn unavailable_parent_and_preference_fall_back_to_execution() {
+        let (runtime, readiness) = select_child_runtime(
+            runtime_candidates(
+                &["ovh".into()],
+                "hawk",
+                Some("falcon"),
+                false,
+                ready(vec![]),
+            ),
+            "hawk",
+            false,
+            None,
+            |runtime| {
+                ready((runtime != "falcon").then(|| {
+                    if runtime == "ovh" {
+                        ProviderReadiness::unavailable("machine_unavailable")
+                    } else {
+                        available("installed", true)
+                    }
+                }))
+            },
+        )
+        .await;
+        assert_eq!(runtime, "hawk");
+        assert!(readiness.available);
     }
 
     #[tokio::test]
@@ -844,10 +875,10 @@ mod placement_tests {
             (
                 &preferences[..],
                 false,
-                vec!["zeta", "hawk", "ovh", "beta", "gamma"],
+                vec!["ovh", "zeta", "hawk", "beta", "gamma"],
             ),
-            (&preferences[..], true, vec!["zeta", "ovh", "beta", "gamma"]),
-            (&[][..], false, vec!["hawk", "ovh", "beta", "gamma", "zeta"]),
+            (&preferences[..], true, vec!["ovh", "zeta", "beta", "gamma"]),
+            (&[][..], false, vec!["ovh", "hawk", "beta", "gamma", "zeta"]),
             (&[][..], true, vec!["ovh", "beta", "gamma", "zeta"]),
         ] {
             let candidates = runtime_candidates(
@@ -869,7 +900,7 @@ mod placement_tests {
         }
         let (runtime, readiness) = select_child_runtime(
             runtime_candidates(&[], "hawk", Some("ovh"), false, async {
-                panic!("local-first admission must not walk other Machines");
+                panic!("parent-first admission must not walk other Machines");
             }),
             "hawk",
             false,
@@ -877,7 +908,7 @@ mod placement_tests {
             |_| ready(Some(available("installed", true))),
         )
         .await;
-        assert_eq!(runtime, "hawk");
+        assert_eq!(runtime, "ovh");
         assert!(readiness.available);
     }
 
@@ -910,7 +941,7 @@ mod placement_tests {
                     },
                 )
                 .await;
-                assert_eq!(runtime, if matching { "spare" } else { preferred });
+                assert_eq!(runtime, if matching { "spare" } else { "ovh" });
                 assert!(readiness.available);
             }
         }
@@ -939,7 +970,7 @@ mod placement_tests {
             }
         }
         let (runtime, readiness) = select_child_runtime(
-            runtime_candidates(&[], "hawk", Some("ovh"), false, ready(vec![])),
+            runtime_candidates(&[], "hawk", Some("hawk"), false, ready(vec!["ovh".into()])),
             "hawk",
             false,
             None,
