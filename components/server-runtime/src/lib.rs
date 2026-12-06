@@ -40,5 +40,6 @@ pub fn install_controller_hooks() {
         init_tracing: server::init_tracing,
         launch_extensions: server::launch_extensions,
         launch_mcp: server::launch_mcp,
+        on_native_auth_expired: |_| {},
     });
 }

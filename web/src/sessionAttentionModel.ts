@@ -22,3 +22,19 @@ export function sessionAttentionLabel(
   if (own) return `${own} · ${String(inputs)} sub-task input${inputs === 1 ? "" : "s"}`;
   return inputs === 1 ? "Sub-task input needed" : `${String(inputs)} sub-task inputs needed`;
 }
+
+/** Open watches already count some folded child inputs in awaiting.inputs.
+ * Use the larger count rather than adding the same outstanding inputs twice.
+ * When watch coverage is known, supply the exact overlap. */
+export function foldedPendingAttention(
+  session: SessionMeta,
+  children: readonly SessionMeta[],
+  callApprovalSessionIds: ReadonlySet<string>,
+  overlap?: number,
+): number {
+  const folded = children.reduce((count, child) => count +
+    (child.attention?.approvals ?? 0) + (child.attention?.questions ?? 0) +
+    (child.attention?.other ?? 0) + Number(callApprovalSessionIds.has(child.id)), 0);
+  const watched = session.awaiting?.inputs ?? 0;
+  return watched + folded - Math.min(watched, folded, overlap ?? Infinity);
+}

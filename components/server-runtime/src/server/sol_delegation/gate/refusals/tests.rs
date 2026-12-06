@@ -72,7 +72,6 @@ async fn sol_refusals_two_flags_are_durable_and_gate_survives_a_controller_resta
         &restored_parent,
         "codex",
         "codex/sol-6-2-medium",
-        false,
     )
     .await;
     assert!(matches!(result, Err(value) if value["error"] == PAUSED));
@@ -80,24 +79,40 @@ async fn sol_refusals_two_flags_are_durable_and_gate_survives_a_controller_resta
         reserve(
             &restarted.state,
             &restored_parent,
-            "codex",
-            "codex/sol-6-2-medium",
-            true
-        )
-        .await
-        .unwrap()
-        .is_some()
-    );
-    assert!(
-        reserve(
-            &restarted.state,
-            &restored_parent,
             "codex-deepseek",
-            "codex-deepseek/sol",
-            false
+            "codex-deepseek/sol"
         )
         .await
         .unwrap()
         .is_none()
+    );
+    restarted
+        .state
+        .hub
+        .retire_sol_delegation_context(&restored_parent.id);
+    assert!(!paused(&restarted.state, &restored_parent));
+    assert!(
+        reserve(
+            &restarted.state,
+            &restored_parent,
+            "codex",
+            "codex/sol-6-2-medium"
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
+    assert_eq!(
+        record_at(
+            &restarted.state,
+            &restored_parent.id,
+            Some(OWNER_ID),
+            "new-child",
+            "brief",
+            now
+        )
+        .await
+        .unwrap(),
+        None
     );
 }

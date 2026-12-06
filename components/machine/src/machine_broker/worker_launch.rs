@@ -42,6 +42,9 @@ impl Broker {
                     session.generation
                 )
             })?;
+        if session.provider_credential_auth_generation.is_some() {
+            super::mcp_launch::ensure_worker_accepts_credential_auth_generation(&worker).await?;
+        }
         if session.mcp_plan.is_some() {
             super::mcp_launch::ensure_worker_accepts_plan(&worker).await?;
         }
@@ -83,6 +86,11 @@ impl Broker {
             command
                 .arg("--provider-auth-generation")
                 .arg(auth_generation.to_string());
+        }
+        if let Some(credential_auth_generation) = session.provider_credential_auth_generation {
+            command
+                .arg("--provider-credential-auth-generation")
+                .arg(credential_auth_generation.to_string());
         }
         if !session.provider_account_id.is_default() {
             command
@@ -138,10 +146,11 @@ impl Broker {
                     .provider_store
                     .for_account(&session.provider_account_id)?,
             );
-            let (provider_id, digest, auth_generation) = (
+            let (provider_id, digest, auth_generation, credential_auth_generation) = (
                 session.provider.clone(),
                 session.provider_generation_digest.clone(),
                 session.provider_auth_generation,
+                session.provider_credential_auth_generation,
             );
             // An Operator install fences the Plugin until it resolves (about a
             // minute for a Provider upgrade). A start in that window waits for
@@ -153,7 +162,12 @@ impl Broker {
                     let (store, provider_id, digest) =
                         (Arc::clone(&store), provider_id.clone(), digest.clone());
                     tokio::task::spawn_blocking(move || {
-                        let launch = store.launch_context(&provider_id, &digest, auth_generation);
+                        let launch = store.launch_context_with_credentials(
+                            &provider_id,
+                            &digest,
+                            auth_generation,
+                            credential_auth_generation,
+                        );
                         let in_progress =
                             launch.is_err() && store.install_in_progress(&provider_id);
                         (launch, in_progress)

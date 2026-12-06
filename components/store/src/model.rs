@@ -235,6 +235,15 @@ pub struct SessionAwaiting {
     pub inputs: u32,
 }
 
+/// The creating agent's relationship to an ordinary sidebar child. Native
+/// and linked forks continue to use `forked_from`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionParentRelation {
+    Delegation,
+    Spawned,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,6 +264,18 @@ pub struct SessionMeta {
     /// setting and restored onto the projection.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<String>,
+    /// Sidebar projection of the existing delegation/creator settings; not
+    /// authorization ancestry or a managed-call parent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_relation: Option<SessionParentRelation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_task_id: Option<String>,
+    /// Owner's sidebar preference, persisted as `session_sidebar_detached:`.
+    /// Detaching never changes the underlying lineage or delegation contract.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sidebar_detached: bool,
     /// Product-neutral external Trigger run metadata, absent for ordinary sessions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<TriggerSessionMeta>,

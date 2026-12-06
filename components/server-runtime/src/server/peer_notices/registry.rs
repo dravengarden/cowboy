@@ -365,6 +365,7 @@ fn read_snapshot(
     principal: &ProductPrincipal,
     sender: &str,
     preset_for: impl Fn(&SessionMeta) -> Option<String>,
+    approval_for: impl Fn(&SessionMeta) -> Option<Value>,
 ) -> Response {
     let Some(info) = hub
         .session_info(sender)
@@ -372,6 +373,7 @@ fn read_snapshot(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
+    let child_inputs = folded_child_inputs(hub, principal, &info.meta, approval_for);
     let owner = info.meta.owner_user_id;
     let watches: Vec<_> = registry
         .snapshot(sender, owner.as_deref())
@@ -393,9 +395,65 @@ fn read_snapshot(
         .collect();
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({ "watches": watches })),
+        Json(json!({ "watches": watches, "child_inputs": child_inputs })),
     )
         .into_response()
+}
+
+#[derive(Serialize)]
+struct ChildInput {
+    child: String,
+    task: String,
+    relation: &'static str,
+    input: Value,
+}
+
+fn folded_child_inputs(
+    hub: &Hub,
+    principal: &ProductPrincipal,
+    parent: &SessionMeta,
+    approval_for: impl Fn(&SessionMeta) -> Option<Value>,
+) -> Vec<ChildInput> {
+    use crate::core::SessionParentRelation;
+
+    // Unlike ordinary watch observation, in-place child inputs are only an
+    // owner's own presentation. A broad Owner role does not cross the owner
+    // boundary, even for parents it can otherwise see.
+    let visible = |meta: &SessionMeta| {
+        meta.owner_user_id.as_deref() == Some(principal.user_id.as_str())
+            && input_visible(principal, meta)
+    };
+    let mut rows = Vec::new();
+    for child in hub.sidebar_children(&parent.id, visible) {
+        let relation = match child.parent_relation {
+            Some(SessionParentRelation::Delegation) => "delegation",
+            Some(SessionParentRelation::Spawned) => "spawned",
+            None if child.parent_session_id.is_some() => "spawned",
+            None => "forked",
+        };
+        let task = child
+            .delegation_task_id
+            .as_deref()
+            .filter(|task| !task.is_empty())
+            .unwrap_or(if child.title.is_empty() {
+                &child.id
+            } else {
+                &child.title
+            });
+        for input in hub
+            .pending_attention_inputs(&child.id)
+            .into_iter()
+            .chain(approval_for(&child))
+        {
+            rows.push(ChildInput {
+                child: child.id.clone(),
+                task: task.to_owned(),
+                relation,
+                input,
+            });
+        }
+    }
+    rows
 }
 
 #[derive(Serialize)]
@@ -441,6 +499,7 @@ pub(super) async fn read(
         &authenticated.principal,
         &sender,
         |target| preset_for(&state, target),
+        |child| call_approval_input(&state, child),
     )
 }
 
@@ -669,6 +728,174 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn folded_child_inputs_include_all_relations_without_open_watches() {
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+
+        let fixture = super::super::tests::fixture().await;
+        let state = &fixture.state;
+        let hub = &state.hub;
+        for id in [
+            "root",
+            "delegated",
+            "spawned",
+            "forked",
+            "trashed",
+            "detached",
+            "closing",
+            "other",
+        ] {
+            create(
+                hub,
+                id,
+                if id == "other" {
+                    "other-owner"
+                } else {
+                    OWNER_ID
+                },
+                None,
+            );
+            hub.set_status(id, Status::Busy, None);
+        }
+        hub.set_setting(
+            "delegation_task:delegated".into(),
+            json!({"planner":"root","task_id":"t1"}),
+        );
+        hub.refresh_session_sidebar_meta("delegated");
+        hub.set_setting("session_created_by:spawned".into(), json!("delegated"));
+        hub.refresh_session_sidebar_meta("spawned");
+        hub.rename_session("spawned", "Spawned task".into());
+        hub.set_forked_from("forked", Some("spawned".into()));
+        for id in ["trashed", "detached", "closing", "other"] {
+            hub.set_forked_from(id, Some("root".into()));
+        }
+        hub.set_closing("closing", true);
+        hub.set_status("trashed", Status::Running, None);
+        hub.trash_items(
+            &crate::session_folders::FolderActor {
+                user_id: Some(OWNER_ID.into()),
+                sees_all: false,
+            },
+            &[],
+            &["trashed".into()],
+            1,
+        )
+        .unwrap();
+        assert!(hub.project_sidebar_detached("detached", true));
+        for id in [
+            "delegated",
+            "forked",
+            "detached",
+            "closing",
+            "other",
+            "trashed",
+        ] {
+            hub.push(id, permission("p", json!({"title":"Shell"})));
+        }
+        hub.push("spawned", permission("q", json!({
+            "title":"Where?", "_cowboy":{"elicitation":{
+                "mode":"form","message":"Where?","requestedSchema":{"type":"object","properties":{}}
+            }}
+        })));
+        let approvals = &state.managed_calls.approvals;
+        let _ = approvals.refused(
+            "spawned",
+            &call_request("call-1"),
+            "codex",
+            "calls_disabled",
+        );
+
+        let principal = |id: &str, role| ProductPrincipal {
+            user_id: id.into(),
+            username: id.into(),
+            role,
+        };
+        let owner = principal(OWNER_ID, AdminRole::Operator);
+        let snapshot = |principal| {
+            read_snapshot(
+                &state.peer_watches,
+                hub,
+                principal,
+                "root",
+                |_| None,
+                |child| call_approval_input(state, child),
+            )
+        };
+        let read_body = |response: Response| async move {
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            let bytes = axum::body::to_bytes(response.into_body(), 16384)
+                .await
+                .unwrap();
+            serde_json::from_slice::<Value>(&bytes).unwrap()
+        };
+        let body = read_body(snapshot(&owner)).await;
+        assert_eq!(body["watches"], json!([]));
+        let rows = body["child_inputs"].as_array().unwrap();
+        assert_eq!(rows.len(), 4, "{rows:?}");
+        let delegated = rows.iter().find(|row| row["child"] == "delegated").unwrap();
+        assert_eq!(delegated["task"], "t1");
+        assert_eq!(delegated["relation"], "delegation");
+        assert_eq!(delegated["input"]["kind"], "permission");
+        assert_eq!(delegated["input"]["child"], "delegated");
+        let spawned: Vec<_> = rows
+            .iter()
+            .filter(|row| row["child"] == "spawned")
+            .collect();
+        assert_eq!(spawned.len(), 2);
+        assert!(
+            spawned
+                .iter()
+                .all(|row| row["task"] == "Spawned task" && row["relation"] == "spawned")
+        );
+        assert_eq!(spawned[0]["input"]["kind"], "question");
+        assert_eq!(spawned[1]["input"]["kind"], "call_approval");
+        let forked = rows.iter().find(|row| row["child"] == "forked").unwrap();
+        assert_eq!(forked["task"], "forked"); // title was empty
+        assert_eq!(forked["relation"], "forked");
+        assert_eq!(forked["input"]["kind"], "permission");
+
+        // The Owner role's broad read grant does not include another user's
+        // folded children; the existing watches field retains its old scope.
+        let other_owner = principal("other-owner", AdminRole::Owner);
+        assert_eq!(
+            read_body(snapshot(&other_owner)).await["child_inputs"],
+            json!([])
+        );
+        let other_operator = principal("other-owner", AdminRole::Operator);
+        assert_eq!(snapshot(&other_operator).status(), StatusCode::NOT_FOUND);
+
+        // Resolving a child-targeted call approval is visible in the root
+        // immediately, even though no registration ever existed.
+        let mut frames = hub.subscribe();
+        let approval = &spawned[1]["input"];
+        let resolved = crate::server::managed_calls::decide_approval(
+            State(state.clone()),
+            Extension(AuthenticatedProductRequest {
+                principal: owner.clone(),
+                caller: crate::prompt_origin::RequestCaller::Person,
+                cookie_session: None,
+                device_identity: None,
+                permissions: None,
+            }),
+            Path("spawned".into()),
+            Json(
+                serde_json::from_value(json!({
+                    "decision":"decline","presented":approval["request_ids"],
+                    "prompt_revision":approval["prompt_revision"],
+                }))
+                .unwrap(),
+            ),
+        )
+        .await;
+        assert_eq!(resolved.status(), StatusCode::NO_CONTENT);
+        assert!(std::iter::from_fn(|| frames.try_recv().ok()).any(|frame|
+            matches!(frame.outbound(), crate::core::Outbound::PeerWatchesUpdated {session_id}
+                if session_id == "root")));
+        let updated = read_body(snapshot(&owner)).await;
+        assert_eq!(updated["child_inputs"].as_array().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
     async fn delegated_watch_inputs_update_and_invalidate_the_parent_live() {
         use crate::server::capability_exposure::test_support::OWNER_ID;
         let fixture = super::super::tests::fixture().await;
@@ -876,7 +1103,8 @@ mod tests {
         };
         let reader = principal("bob", AdminRole::Viewer);
         let owner = principal("bob", AdminRole::Owner);
-        let read = |principal| read_snapshot(&registry, &hub, principal, "planner", |_| None);
+        let read =
+            |principal| read_snapshot(&registry, &hub, principal, "planner", |_| None, |_| None);
         assert_eq!(read(&reader).status(), StatusCode::NOT_FOUND);
         let response = read(&owner);
         assert_eq!(response.status(), StatusCode::OK);
@@ -886,6 +1114,7 @@ mod tests {
             .unwrap();
         let body: Value = serde_json::from_slice(&body).unwrap();
         let watches = body["watches"].as_array().unwrap();
+        assert_eq!(body["child_inputs"], json!([]));
         assert_eq!(watches.len(), 1);
         assert_eq!(watches[0]["target"], "executor");
         assert_eq!(watches[0]["state"], "queued");

@@ -34,6 +34,7 @@ export const SPLIT_SOURCES = {
     "./sessions/useSessionListCommands.ts",
     "./sessions/SessionListTopBar.tsx",
     "./sessions/sessionListRowStyles.ts",
+    "./sessions/SessionListChildRows.tsx",
     "./sessions/SessionListRows.tsx",
     "./sessions/SessionListMenus.tsx",
     "./sessions/SessionListFolderMenus.tsx",

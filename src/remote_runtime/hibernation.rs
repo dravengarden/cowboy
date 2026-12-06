@@ -62,4 +62,72 @@ impl RemoteRuntime {
             .lock()
             .has_pending_hibernation(session_id)
     }
+
+    /// Hibernate idle native-only workers for `(owner, account_id)` whose
+    /// effective credential generation is strictly older than `new_generation`
+    /// without interrupting busy turns or eagerly relaunching them. Requires
+    /// Machine protocol 69+ and epoch-bound hibernation so older Machines never
+    /// retire a working incumbent whose donor relaunch would be refused.
+    pub fn hibernate_stale_native_workers(
+        &self,
+        owner: &str,
+        account_id: &crate::provider_account::ProviderAccountId,
+        new_generation: u64,
+    ) -> usize {
+        if account_id.is_default()
+            || new_generation == 0
+            || self.shared.machine_protocol
+                < crate::machine_protocol::NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION
+            || !self.supports_hibernation_epoch()
+        {
+            return 0;
+        }
+        let targets: Vec<(String, String)> = {
+            let pending = self.shared.pending.lock();
+            let workers = self.shared.workers.lock();
+            workers
+                .values()
+                .filter_map(|worker| {
+                    let has_queued_prompt = pending.iter_with_versions().any(|(_, _, cmd)| {
+                        matches!(
+                            cmd,
+                            CoreCommand::Prompt { session_id, .. } if session_id == &worker.session_id
+                        )
+                    });
+                    if !super::native_donor::worker_is_strictly_idle_for_donor_cutover(
+                        &self.shared,
+                        worker,
+                    ) || has_queued_prompt
+                    {
+                        return None;
+                    }
+                    let launch = worker.launch.as_ref()?;
+                    if launch.provider_account_id != *account_id
+                        || !crate::provider_account::native_only(&launch.provider)
+                        || crate::account_controls::keeps_conversation_across_sign_ins(
+                            &launch.provider,
+                        )
+                    {
+                        return None;
+                    }
+                    let effective = launch
+                        .provider_credential_auth_generation
+                        .or(launch.provider_auth_generation)?;
+                    if effective >= new_generation {
+                        return None;
+                    }
+                    let info = self.shared.hub.session_info(&worker.session_id)?;
+                    if info.meta.owner_user_id.as_deref() != Some(owner) {
+                        return None;
+                    }
+                    Some((worker.session_id.clone(), worker.worker_epoch.clone()))
+                })
+                .collect()
+        };
+        let count = targets.len();
+        for (session_id, worker_epoch) in targets {
+            self.hibernate_epoch(&session_id, Some(worker_epoch));
+        }
+        count
+    }
 }

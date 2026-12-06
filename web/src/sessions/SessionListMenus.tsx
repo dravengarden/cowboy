@@ -6,6 +6,7 @@ import {
   DriveFileRenameOutline,
   ForkRightOutlined,
   InfoOutlined,
+  NorthEastRounded,
   NotificationsOffOutlined,
   NotificationsOutlined,
   Refresh as RefreshIcon,
@@ -34,6 +35,53 @@ import { openSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
 import { DesktopSessionInfoPanel } from "./SessionListChrome";
 import type { SessionListOverlaysProps } from "./SessionListOverlays";
 
+function MobileSessionViewModeAndTrash({
+  menuAnchor,
+  setMenuAnchor,
+  menuProjection,
+  setMenuProjection,
+  onRequestDelete,
+}: Pick<
+  SessionListOverlaysProps,
+  "setMenuAnchor" | "menuProjection" | "setMenuProjection" | "onRequestDelete"
+> & {
+  menuAnchor: NonNullable<SessionListOverlaysProps["menuAnchor"]>;
+}): React.JSX.Element {
+  return (
+    <>
+      <Divider />
+      <ListSubheader sx={{ lineHeight: "32px", bgcolor: "transparent" }}>View mode</ListSubheader>
+      {(
+        [
+          { v: "history", label: "Conversation" },
+          { v: "explore", label: "Page view" },
+        ] as const
+      ).map((opt) => {
+        const current = menuProjection === opt.v;
+        return (
+          <MenuItem key={opt.v} selected={current} onClick={(): void => setMenuProjection(opt.v)}>
+            <ListItemIcon>{current ? <CheckIcon fontSize="medium" /> : null}</ListItemIcon>
+            <ListItemText primary={opt.label} />
+          </MenuItem>
+        );
+      })}
+      <Divider />
+      <MenuItem
+        onClick={(): void => {
+          onRequestDelete(menuAnchor.row);
+          setMenuAnchor(null);
+        }}
+        sx={{ color: "error.main" }}
+      >
+        <ListItemIcon>
+          <DeleteOutline fontSize="medium" color="error" />
+        </ListItemIcon>
+        <ListItemText primary="Move to Trash" />
+      </MenuItem>
+    </>
+  );
+}
+
 export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.Element | null {
   const {
     desktop,
@@ -48,6 +96,8 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
     setMenuProjection,
     requestRenameFromMenu,
     folderOf,
+    parentOf,
+    detachChildSession,
     moveItem,
     setMovePicker,
     onRequestInfo,
@@ -89,6 +139,21 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
         </ListItemIcon>
         <ListItemText primary="Move to folder…" />
       </MenuItem>
+      {parentOf.has(menuAnchor.row.id) && (
+        <MenuItem
+          data-session-menu-detach
+          onClick={(): void => {
+            const id = menuAnchor.row.id;
+            setMenuAnchor(null);
+            detachChildSession(id);
+          }}
+        >
+          <ListItemIcon>
+            <NorthEastRounded fontSize="medium" />
+          </ListItemIcon>
+          <ListItemText primary="Detach to top-level" />
+        </MenuItem>
+      )}
       {!menuHandedOff && !menuAnchor.row.system && !isManagedChild(menuAnchor.row) && (
         <MenuItem
           data-session-new-from
@@ -143,35 +208,13 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
           />
         </MenuItem>
       )}
-      <Divider />
-      <ListSubheader sx={{ lineHeight: "32px", bgcolor: "transparent" }}>View mode</ListSubheader>
-      {(
-        [
-          { v: "history", label: "Conversation" },
-          { v: "explore", label: "Page view" },
-        ] as const
-      ).map((opt) => {
-        const current = menuProjection === opt.v;
-        return (
-          <MenuItem key={opt.v} selected={current} onClick={(): void => setMenuProjection(opt.v)}>
-            <ListItemIcon>{current ? <CheckIcon fontSize="medium" /> : null}</ListItemIcon>
-            <ListItemText primary={opt.label} />
-          </MenuItem>
-        );
-      })}
-      <Divider />
-      <MenuItem
-        onClick={(): void => {
-          onRequestDelete(menuAnchor.row);
-          setMenuAnchor(null);
-        }}
-        sx={{ color: "error.main" }}
-      >
-        <ListItemIcon>
-          <DeleteOutline fontSize="medium" color="error" />
-        </ListItemIcon>
-        <ListItemText primary="Move to Trash" />
-      </MenuItem>
+      <MobileSessionViewModeAndTrash
+        menuAnchor={menuAnchor}
+        setMenuAnchor={setMenuAnchor}
+        menuProjection={menuProjection}
+        setMenuProjection={setMenuProjection}
+        onRequestDelete={onRequestDelete}
+      />
     </Menu>
   );
 }
@@ -238,6 +281,73 @@ function DesktopSessionViewModeAndTrash({
   );
 }
 
+function DesktopSessionLifecycleActions({
+  menuAnchor,
+  setMenuAnchor,
+  menuSessionMuted,
+  toggleMenuSessionNotifications,
+  menuHibernate,
+  hibernateMenuSession,
+  onRequestReload,
+}: Pick<
+  SessionListOverlaysProps,
+  | "setMenuAnchor"
+  | "menuSessionMuted"
+  | "toggleMenuSessionNotifications"
+  | "menuHibernate"
+  | "hibernateMenuSession"
+  | "onRequestReload"
+> & {
+  menuAnchor: NonNullable<SessionListOverlaysProps["menuAnchor"]>;
+}): React.JSX.Element {
+  return (
+    <>
+      <Button
+        data-session-shortcut="l"
+        fullWidth
+        startIcon={<RefreshIcon />}
+        onClick={(): void => {
+          onRequestReload(menuAnchor.row);
+          setMenuAnchor(null);
+        }}
+        sx={{ justifyContent: "flex-start" }}
+      >
+        <Box component="span" sx={{ flex: 1, textAlign: "left" }}>
+          Reload
+        </Box>
+        <Kbd keys="L" />
+      </Button>
+      <Button
+        data-session-shortcut="n"
+        fullWidth
+        startIcon={menuSessionMuted ? <NotificationsOutlined /> : <NotificationsOffOutlined />}
+        onClick={toggleMenuSessionNotifications}
+        sx={{ justifyContent: "flex-start" }}
+      >
+        <Box component="span" sx={{ flex: 1, textAlign: "left" }}>
+          {menuSessionMuted ? "Unmute notifications" : "Mute notifications"}
+        </Box>
+        <Kbd keys="N" />
+      </Button>
+      {menuHibernate && (
+        <Button
+          data-session-shortcut="z"
+          fullWidth
+          disabled={menuHibernate === "busy"}
+          startIcon={<BedtimeOutlined />}
+          onClick={hibernateMenuSession}
+          sx={{ justifyContent: "flex-start" }}
+        >
+          <Box component="span" sx={{ flex: 1, textAlign: "left" }}>
+            {menuHibernate === "busy" ? "Hibernate after this turn" : "Hibernate"}
+          </Box>
+          <Kbd keys="Z" />
+        </Button>
+      )}
+    </>
+  );
+}
+
 function DesktopSessionMenuActions(
   props: SessionListOverlaysProps & {
     menuAnchor: NonNullable<SessionListOverlaysProps["menuAnchor"]>;
@@ -254,6 +364,8 @@ function DesktopSessionMenuActions(
     menuProjection,
     setMenuProjection,
     requestRenameFromMenu,
+    parentOf,
+    detachChildSession,
     setMovePicker,
     onRequestReload,
     onRequestDelete,
@@ -308,6 +420,25 @@ function DesktopSessionMenuActions(
         </Box>
         <Kbd keys="M" />
       </Button>
+      {parentOf.has(menuAnchor.row.id) && (
+        <Button
+          data-session-shortcut="d"
+          data-session-menu-detach
+          fullWidth
+          startIcon={<NorthEastRounded />}
+          onClick={(): void => {
+            const id = menuAnchor.row.id;
+            setMenuAnchor(null);
+            detachChildSession(id);
+          }}
+          sx={{ justifyContent: "flex-start" }}
+        >
+          <Box component="span" sx={{ flex: 1, textAlign: "left" }}>
+            Detach to top-level
+          </Box>
+          <Kbd keys="D" />
+        </Button>
+      )}
       {!menuHandedOff && !menuAnchor.row.system && !isManagedChild(menuAnchor.row) && (
         <Button
           data-session-shortcut="f"
@@ -328,48 +459,15 @@ function DesktopSessionMenuActions(
           <Kbd keys="F" />
         </Button>
       )}
-      <Button
-        data-session-shortcut="l"
-        fullWidth
-        startIcon={<RefreshIcon />}
-        onClick={(): void => {
-          onRequestReload(menuAnchor.row);
-          setMenuAnchor(null);
-        }}
-        sx={{ justifyContent: "flex-start" }}
-      >
-        <Box component="span" sx={{ flex: 1, textAlign: "left" }}>
-          Reload
-        </Box>
-        <Kbd keys="L" />
-      </Button>
-      <Button
-        data-session-shortcut="n"
-        fullWidth
-        startIcon={menuSessionMuted ? <NotificationsOutlined /> : <NotificationsOffOutlined />}
-        onClick={toggleMenuSessionNotifications}
-        sx={{ justifyContent: "flex-start" }}
-      >
-        <Box component="span" sx={{ flex: 1, textAlign: "left" }}>
-          {menuSessionMuted ? "Unmute notifications" : "Mute notifications"}
-        </Box>
-        <Kbd keys="N" />
-      </Button>
-      {menuHibernate && (
-        <Button
-          data-session-shortcut="z"
-          fullWidth
-          disabled={menuHibernate === "busy"}
-          startIcon={<BedtimeOutlined />}
-          onClick={hibernateMenuSession}
-          sx={{ justifyContent: "flex-start" }}
-        >
-          <Box component="span" sx={{ flex: 1, textAlign: "left" }}>
-            {menuHibernate === "busy" ? "Hibernate after this turn" : "Hibernate"}
-          </Box>
-          <Kbd keys="Z" />
-        </Button>
-      )}
+      <DesktopSessionLifecycleActions
+        menuAnchor={menuAnchor}
+        setMenuAnchor={setMenuAnchor}
+        menuSessionMuted={menuSessionMuted}
+        toggleMenuSessionNotifications={toggleMenuSessionNotifications}
+        menuHibernate={menuHibernate}
+        hibernateMenuSession={hibernateMenuSession}
+        onRequestReload={onRequestReload}
+      />
       <DesktopSessionViewModeAndTrash
         menuAnchor={menuAnchor}
         setMenuAnchor={setMenuAnchor}

@@ -5,7 +5,7 @@ export interface LoginOptions {
   account_id: string; provider_id: string; machine_id: string; available: boolean; reason: string | null;
   release: { provider_version: string; generation_digest: string } | null;
   methods: { id: string; label?: string; available: boolean; reason: string | null }[];
-  native_profile?: { generation: number } | null;
+  native_profile?: { generation: number; renewal_required?: { reason: string } } | null;
 }
 type Pending = LoginScope & { machine: string; cancelling: boolean; codeState?: "submitting" | "accepted" | "unconfirmed" } & (
   | { operation: string; version: string; digest: string; method: string; request?: never }
@@ -50,7 +50,7 @@ export function loginOptions(value: unknown, scope: LoginScope, machine: string)
   if (!object(value) || value.account_id !== scope.account || value.provider_id !== scope.provider || value.machine_id !== machine ||
     typeof value.available !== "boolean" || !(value.reason === null || text(value.reason)) ||
     !(value.release === null || (object(value.release) && text(value.release.provider_version) && text(value.release.generation_digest))) ||
-    !(value.native_profile == null || (object(value.native_profile) && Number.isSafeInteger(value.native_profile.generation) && Number(value.native_profile.generation) > 0)) ||
+    !(value.native_profile == null || (object(value.native_profile) && Number.isSafeInteger(value.native_profile.generation) && Number(value.native_profile.generation) > 0 && (value.native_profile.renewal_required === undefined || (object(value.native_profile.renewal_required) && text(value.native_profile.renewal_required.reason))))) ||
     !Array.isArray(value.methods) || !value.methods.every((method) => object(method) && id(method.id) && (method.label === undefined || text(method.label)) && typeof method.available === "boolean" && (method.reason === null || text(method.reason)))) {
     throw new Error("Invalid subscription login options.");
   }

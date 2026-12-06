@@ -8,8 +8,22 @@ const EXECUTION_UPDATES = new Set([
   "plan",
 ]);
 const TERMINAL = new Set(["completed", "failed", "cancelled"]);
-const BACKGROUND_CAPABLE = new Set(["run_command", "invoke_subagent"]);
+const BACKGROUND_CAPABLE = new Set([
+  "run_command",
+  "invoke_subagent",
+  "swarm",
+  "run_workflow",
+  "schedule",
+]);
 const MAX_OPEN_TOOLS = 1024;
+
+function pinsImmediately(name, rawInput) {
+  if (name === "run_command") return rawInput?.IsDaemon === true;
+  if (name === "schedule") return true;
+  if (name === "swarm") return (rawInput?.action ?? rawInput?.Action) === "add";
+  if (name === "run_workflow") return !(Number(rawInput?.WaitMsBeforeAsync) > 0);
+  return false;
+}
 
 export function pinDirectNativeActivity(proxy, sessionId) {
   if (typeof sessionId !== "string" || proxy.closing || proxy.directNativePinned) return;
@@ -48,8 +62,7 @@ function observeBackgroundTool(proxy, sessionId, owner, turn, update) {
     return;
   }
   if (
-    name === "run_command" &&
-    rawInput?.IsDaemon === true &&
+    pinsImmediately(name, rawInput) &&
     update.status !== "failed" &&
     update.status !== "cancelled" &&
     proxy.allows(name, owner, rawInput)

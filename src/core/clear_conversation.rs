@@ -127,24 +127,72 @@ impl Hub {
             session.unpersisted_min_seq = None;
         }
         self.clear_transcript_memory(session_id);
-        self.reset_sol_delegation_delivery(session_id);
+        self.retire_sol_delegation_context(session_id);
         self.mark_context_cleared(session_id);
     }
 }
 
 impl Hub {
-    /// Reset a previously used delivery document on a committed native
-    /// context boundary. Sessions that never carried guidance need no row.
-    pub fn reset_sol_delegation_delivery(&self, session_id: &str) {
-        self.update_sol_delegation_delivery(session_id, |state| {
-            crate::sol_delegation_delivery::reset_on_boundary(state);
-            true
+    /// A committed native context boundary retires both the old opt-in
+    /// marker and any guidance claim/delivery. Keep the legacy schema and
+    /// revision/epoch for older releases, but never create a row for a fresh
+    /// session. The two in-memory transitions and their FIFO writes are
+    /// ordered together with agent-output confirmations.
+    pub fn retire_sol_delegation_context(&self, session_id: &str) {
+        use crate::sol_delegation_delivery::{self, DeliveryState, LegacySetting};
+        self.with_settings_mut(|settings| {
+            let setting_key = sol_delegation_delivery::setting_key(session_id);
+            let delivery_key = sol_delegation_delivery::key(session_id);
+            let writes = [
+                (
+                    setting_key.clone(),
+                    settings.get(&setting_key).cloned().and_then(|raw| {
+                        if raw.is_null() {
+                            return None;
+                        }
+                        Some(LegacySetting::decode(raw).map_or(
+                            serde_json::Value::Null,
+                            |mut setting| {
+                                if setting.enabled {
+                                    setting.enabled = false;
+                                    setting.revision = setting.revision.saturating_add(1);
+                                }
+                                serde_json::json!(setting)
+                            },
+                        ))
+                    }),
+                ),
+                (
+                    delivery_key.clone(),
+                    settings.get(&delivery_key).cloned().and_then(|raw| {
+                        if raw.is_null() {
+                            return None;
+                        }
+                        Some(serde_json::from_value::<DeliveryState>(raw).map_or(
+                            serde_json::Value::Null,
+                            |mut state| {
+                                sol_delegation_delivery::reset_on_boundary(&mut state);
+                                serde_json::json!(state)
+                            },
+                        ))
+                    }),
+                ),
+            ];
+            for (key, value) in writes {
+                if let Some(value) = value
+                    && settings.get(&key) != Some(&value)
+                {
+                    settings.insert(key.clone(), value.clone());
+                    if let Some(tx) = self.inner.store_tx.as_ref() {
+                        let _ = tx.send(StoreWrite::PutSetting { key, value });
+                    }
+                }
+            }
         });
     }
 
-    /// Publish a small internal delivery transition, ordered with other Hub
-    /// settings writes. The dispatcher flushes this FIFO before its durable
-    /// claim CAS. A late confirmation cannot overwrite a changed claim.
+    /// Reconcile an old delivery claim with a carrying echo and agent output.
+    /// A late confirmation cannot overwrite state retired at a boundary.
     pub(super) fn update_sol_delegation_delivery(
         &self,
         session_id: &str,
@@ -299,6 +347,14 @@ mod tests {
     #[tokio::test]
     async fn a_failed_clear_write_changes_nothing() {
         let (hub, mut rx) = hub_with_writes();
+        let marker_key = crate::sol_delegation_delivery::setting_key("s");
+        let delivery_key = crate::sol_delegation_delivery::key("s");
+        let marker = serde_json::json!({"schema":1,"revision":4,"enabled":true});
+        let delivery = serde_json::json!({"epoch":2,"delivered":true,"claimed":null});
+        hub.load_settings(vec![
+            (marker_key.clone(), marker.clone()),
+            (delivery_key.clone(), delivery.clone()),
+        ]);
         let before = hub.session_info("s").unwrap().event_count;
         let (ack, _commit) = hub.begin_clear_conversation("s").unwrap().unwrap();
         assert!(matches!(
@@ -314,6 +370,8 @@ mod tests {
         assert_eq!(info.meta.agent_session_id.as_deref(), Some("native-1"));
         assert!(hub.admit_runtime_epoch("s", "old", Some("native-1")));
         assert!(rx.try_recv().is_err(), "nothing else was written");
+        assert_eq!(hub.setting(&marker_key), Some(marker));
+        assert_eq!(hub.setting(&delivery_key), Some(delivery));
     }
 
     /// The gateway's capture: refused while a Clear is pending, and changed

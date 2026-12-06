@@ -147,3 +147,14 @@ test("the parent's action badge counts its executors' inputs", () => {
   );
   assertEquals(sessionAttentionLabel({ ...session, trashed_at_ms: 1 }, false, 2), null);
 });
+
+test("folded inputs merge with watches and retain the projected relation", () => {
+  const input = permission("child", "p1");
+  const rows = delegatedInputs([watch("child", [input])], undefined, [
+    { child: "child", task: "Fork title", relation: "forked", input },
+    { child: "other", task: "Spawn title", relation: "spawned", input: permission("other", "p2") },
+  ]);
+  assertEquals(rows.map((entry) => [entry.task, entry.relation]), [
+    ["Fork title", "forked"], ["Spawn title", "spawned"],
+  ]);
+});

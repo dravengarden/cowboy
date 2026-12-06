@@ -852,20 +852,25 @@ wait for restart. Use `configuration.read("service")` to observe effective
 values. Account preferences, session/Tools settings and folders retain their
 existing DB ownership.
 
-The Service `delegation.codex_min_remaining_percent` and
-`delegation.sol_max_active_per_parent` keys are discoverable, but owner-managed:
+The deprecated Service `delegation.codex_min_remaining_percent` and
+`delegation.sol_max_active_per_parent` keys remain discoverable and accepted
+for pre-upgrade configuration and transition gating, but are owner-managed:
 `configuration.service_set` cannot change or clear them.
 
-`sessions.sol_delegation` reads the caller's own session's stored `enabled`,
-`eligible`, `effective`, `revision` and observed `gate` state, without
-waking the worker. Use
-`control.apply` with `name:"sessions.sol_delegation_set"` and
-`input:{session_id,body:{revision,enabled:false}}` to turn the preference off.
-Only the owner can turn it on, via `PUT /api/sessions/{id}/sol-delegation`.
-Cross-session Agent API writes return `not_owner`, and enabling returns
-`tools_widening_denied`. These definitive refusals and revision conflicts
-are persisted as rejected operation receipts; observe/replay the same
-operation ID after uncertainty.
+`sessions.sol_delegation` returns the calling session's retired read-only
+view, including its legacy revision and gate observations, without waking the
+worker. New `sessions.sol_delegation_set` operations definitively reject with
+`operation_retired`; matching committed operation receipts (including old
+rejections) still replay unchanged. The corresponding HTTP session PUT returns
+410 Gone. No preference write enables or disables automatic delegation.
+
+Core `sessions.delegate` remains available for explicit delegation, with the
+same managed worktree, task attribution, completion watch and parent-side owner
+input projection. The legacy `owner_requested` boolean is accepted but ignored.
+Only Codex delegation from a session with a surviving legacy opt-in or
+delivery record retains the transition gate (quota, pause, active slots).
+Native forks inherit this state; confirmed Clear and context rollover retire
+it. Neither a model switch nor an unconfirmed legacy off claim retires it.
 
 Usage reads consume cached observations. `usage.refresh` enters the existing
 UsageService request path, with its persisted per-account cooldown and in-flight
@@ -1955,16 +1960,17 @@ WebSocket invalidations contain only scope/revision and reach only that user. UI
 writes bind the dataset observed by the editor; switching accounts cannot
 redirect an old proposal into the new account.
 
-The `delegation` preference scope contains
-`{prefer_sol_for_new_sessions: boolean}`, default false. It is the owner's
-default for new eligible Opus, Fable, Neon and Astra planning sessions.
-`preferences.get("delegation")` observes it; the Agent API always refuses
-`preferences.update` on that scope with `owner_only_preference`.
-A person creating a session can pass `sol_delegation: true` or `false` in the
-creation body to override the owner default. Forks, continuations and
-settings-inheriting copies pass the source's stored value (absent means
-false); a non-inheriting duplicate uses the creation default. Agent-created sessions
-never snapshot this preference.
+The old `delegation` preference scope is read-only and retired.
+`preferences.get("delegation")` and `GET /api/preferences/delegation`
+return `{prefer_sol_for_new_sessions:false,retired:true}` in the existing
+preferences envelope, preserving the stored revision. HTTP GET still includes
+the editor's dataset; new matching-scope PUT operations return HTTP 410
+`operation_retired`. An exact previously committed owner write replays
+its original receipt. Agents still cannot write this scope
+(`owner_only_preference`). Both creation request formats accept and ignore
+`sol_delegation`; neither an old owner default nor an explicit true creates
+legacy state in a new context. Only a native fork can inherit surviving
+legacy state. Continuations, linked copies and other new sessions do not.
 
 The authenticated CLI can use `cowboy api` against `GET /api/preferences/about`
 and `PUT /api/preferences`, supplying the returned dataset ID as the body field

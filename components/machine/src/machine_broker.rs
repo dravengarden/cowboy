@@ -1063,9 +1063,10 @@ impl Broker {
         // Deletion takes the same cancelled -> sessions lock order.
         let cancelled = self.cancelled_sessions.lock();
         let mut sessions = self.sessions.lock();
-        if launch
-            .as_ref()
-            .is_some_and(worker_launch::invalid_execution_binding)
+        if self.snapshot_donor_binding_invalid(&session_id, launch.as_ref())
+            || launch
+                .as_ref()
+                .is_some_and(worker_launch::invalid_execution_binding)
             || launch
                 .as_ref()
                 .is_some_and(|launch| launch.session_id != session_id)
@@ -1958,7 +1959,46 @@ impl Broker {
     /// login carries over to. Adoption keeps a live worker's exact binding;
     /// only a `replacing` reload (an adopt-only declaration followed by a reset
     /// that stops that worker first) may move it.
-    async fn account_binding_matches(&self, session: &StartSession, replacing: bool) -> bool {
+    fn snapshot_donor_binding_invalid(
+        &self,
+        session_id: &str,
+        launch: Option<&StartSession>,
+    ) -> bool {
+        let Some(launch) = launch else {
+            return false;
+        };
+        if launch.provider_credential_auth_generation.is_some()
+            && (launch.provider_account_id.is_default()
+                || !crate::provider_account::native_only(&launch.provider))
+        {
+            return true;
+        }
+        if launch.provider_account_id.is_default() {
+            return false;
+        }
+        match self
+            .args
+            .provider_store
+            .durable_active_worker_binding(session_id)
+        {
+            Ok(Some((account, binding, active_donor))) => {
+                launch.provider_account_id != account
+                    || launch.provider_credential_auth_generation != active_donor
+                    || binding.is_some_and(|(provider, generation)| {
+                        launch.provider != provider
+                            || launch.provider_auth_generation != Some(generation)
+                    })
+            }
+            Ok(None) => false,
+            Err(_) => true,
+        }
+    }
+
+    async fn account_binding_matches(
+        &self,
+        session: &StartSession,
+        replacing: bool,
+    ) -> Result<bool> {
         account_worker::account_binding_matches_async(self, session, replacing).await
     }
 
@@ -2882,20 +2922,27 @@ impl Broker {
                 tracing::info!(%previous, desired = %generation, "adopted live fallback generation");
             }
         }
-        let sessions: Vec<String> = self
-            .workers
-            .lock()
-            .values()
-            .filter(|worker| {
-                worker.snapshot.generation != generation
-                    && self
-                        .fallback_pins
-                        .lock()
-                        .get(&worker.snapshot.session_id)
-                        .is_none_or(|pinned| pinned != &worker.snapshot.generation)
-            })
-            .map(|worker| worker.snapshot.session_id.clone())
-            .collect();
+        let desired_supports_donor =
+            mcp_launch::generation_supports_donor_worker_sync(self, &generation);
+        let sessions: Vec<String> =
+            self.workers
+                .lock()
+                .values()
+                .filter(|worker| {
+                    let needs_donor =
+                        worker.snapshot.launch.as_ref().is_some_and(|launch| {
+                            launch.provider_credential_auth_generation.is_some()
+                        });
+                    (!needs_donor || desired_supports_donor)
+                        && worker.snapshot.generation != generation
+                        && self
+                            .fallback_pins
+                            .lock()
+                            .get(&worker.snapshot.session_id)
+                            .is_none_or(|pinned| pinned != &worker.snapshot.generation)
+                })
+                .map(|worker| worker.snapshot.session_id.clone())
+                .collect();
         for session_id in sessions {
             let snapshot = if let Some(worker) = self.workers.lock().get_mut(&session_id) {
                 worker.snapshot.drain_requested = true;
@@ -4775,6 +4822,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: None,
@@ -4924,6 +4972,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/tmp".to_owned(),
                 agent_session_id: None,
@@ -5009,6 +5058,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/tmp".to_owned(),
                 agent_session_id: None,
@@ -5234,6 +5284,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/tmp".to_owned(),
             agent_session_id: None,
@@ -5395,6 +5446,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-1".to_owned()),
@@ -5503,6 +5555,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -5674,6 +5727,7 @@ mod tests {
                     provider_generation_digest: String::new(),
                     provider_account_id: crate::provider_account::ProviderAccountId::default(),
                     provider_auth_generation: None,
+                    provider_credential_auth_generation: None,
                     provider_behavior: None,
                     cwd: "/tmp".to_owned(),
                     agent_session_id: None,
@@ -5771,6 +5825,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: Some("agent-1".to_owned()),
@@ -5848,6 +5903,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: None,
@@ -6186,7 +6242,12 @@ mod tests {
             assert!(matches!(rx.recv().await,
                 Some(Frame::CommandAck { accepted: false, reason: Some(reason), .. })
                     if reason.contains("subscription cannot change")));
-            assert!(broker.account_binding_matches(&launch, false).await);
+            assert!(
+                broker
+                    .account_binding_matches(&launch, false)
+                    .await
+                    .unwrap()
+            );
             assert!(broker.workers.lock().contains_key("sess-1"));
             assert!(!broker.cancelled_sessions.lock().contains("sess-1"));
             assert!(worker_rx.try_recv().is_err());
@@ -8365,6 +8426,7 @@ mod tests {
                     provider_generation_digest: String::new(),
                     provider_account_id: crate::provider_account::ProviderAccountId::default(),
                     provider_auth_generation: None,
+                    provider_credential_auth_generation: None,
                     provider_behavior: None,
                     cwd: "/work".to_owned(),
                     agent_session_id: None,
@@ -8436,6 +8498,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -8526,6 +8589,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -8554,6 +8618,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -8667,6 +8732,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: None,
@@ -8736,6 +8802,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-1".to_owned()),
@@ -8813,6 +8880,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-terminal".to_owned()),
@@ -8908,6 +8976,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-retired".to_owned()),
@@ -8984,6 +9053,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: Some("agent-dormant".to_owned()),
@@ -9051,6 +9121,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: "/work".to_owned(),
                 agent_session_id: None,
@@ -9124,6 +9195,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: workspace.display().to_string(),
                 agent_session_id: None,
@@ -9712,6 +9784,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/tmp".to_owned(),
             agent_session_id: None,
@@ -9886,6 +9959,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: workspace.display().to_string(),
                 agent_session_id: None,
@@ -9976,6 +10050,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: workspace.display().to_string(),
                 agent_session_id: None,
@@ -10129,6 +10204,7 @@ mod tests {
                 provider_generation_digest: String::new(),
                 provider_account_id: crate::provider_account::ProviderAccountId::default(),
                 provider_auth_generation: None,
+                provider_credential_auth_generation: None,
                 provider_behavior: None,
                 cwd: cwd.display().to_string(),
                 agent_session_id: None,
@@ -10441,6 +10517,7 @@ mod tests {
                     provider_generation_digest: String::new(),
                     provider_account_id: crate::provider_account::ProviderAccountId::default(),
                     provider_auth_generation: None,
+                    provider_credential_auth_generation: None,
                     provider_behavior: None,
                     cwd: "/work".to_owned(),
                     agent_session_id: None,
@@ -10500,6 +10577,7 @@ mod tests {
             provider_generation_digest: "digest".to_owned(),
             provider_account_id: uuid::Uuid::new_v4().to_string().try_into().unwrap(),
             provider_auth_generation: Some(7),
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: None,
@@ -10802,6 +10880,7 @@ mod tests {
             provider_generation_digest: String::new(),
             provider_account_id: account_id,
             provider_auth_generation: None,
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".to_owned(),
             agent_session_id: Some(native_id.to_owned()),
@@ -11111,6 +11190,7 @@ mod tests {
             provider_generation_digest: inv_old.generation_digest.clone(),
             provider_account_id: account.clone(),
             provider_auth_generation: Some(2),
+            provider_credential_auth_generation: None,
             provider_behavior: None,
             cwd: "/work".into(),
             agent_session_id: Some("thread-1".into()),

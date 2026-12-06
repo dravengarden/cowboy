@@ -27,8 +27,9 @@ pub(super) struct Delegate {
     base: Option<Value>,
     brief: String,
     wait_ms_before_async: Option<u64>,
-    #[serde(default)]
-    owner_requested: bool,
+    // Accepted for old clients, but no longer affects routing or admission.
+    #[serde(default, rename = "owner_requested")]
+    _owner_requested: Option<bool>,
 }
 
 fn identifier(value: &str) -> bool {
@@ -152,7 +153,7 @@ impl Delegate {
         Ok((
             create,
             json!({"task_id":task,"owns":request.owns,"planner":parent.id,
-            "base":request.base,"contract":"v3","preset":preset,"owner_requested":request.owner_requested}),
+            "base":request.base,"contract":"v3","preset":preset}),
         ))
     }
 }
@@ -174,8 +175,7 @@ pub(super) async fn admit(
     let preset = delegation["preset"]
         .as_str()
         .ok_or_else(|| refuse("invalid_preset"))?;
-    let owner_requested = delegation["owner_requested"] == true;
-    let reservation = gate::reserve(state, parent, provider, preset, owner_requested).await?;
+    let reservation = gate::reserve(state, parent, provider, preset).await?;
     let Some(reservation) = reservation else {
         // Preserve the ordinary delegation route and error ordering when
         // the policy is off or a different Provider is requested.
@@ -186,14 +186,8 @@ pub(super) async fn admit(
     let owner = &auth.principal.user_id;
     let account = provider_accounts::resolve_for_create(&state.accounts, owner, provider, None)
         .await
-        .map_err(|code| {
-            if owner_requested {
-                refuse(code)
-            } else {
-                gate::account_unavailable(state, owner, code)
-            }
-        })?;
-    gate::check_quota(state, parent, owner, &account, owner_requested).await?;
+        .map_err(|code| gate::account_unavailable(state, owner, code))?;
+    gate::check_quota(state, parent, owner, &account).await?;
     let runtime = resolve_runtime(state, auth, parent, create, Some(&account)).await?;
     create["body"]["runtime_machine_id"] = json!(runtime);
     create["body"]["provider_account_id"] = json!(account);
@@ -559,14 +553,19 @@ mod tests {
         assert_eq!(
             setting,
             json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v3","base":null,
-                "preset":"codex/sol-max","owner_requested":false})
+                "preset":"codex/sol-max"})
         );
         let mut explicit = input.clone();
         explicit["owner_requested"] = json!(true);
         let (explicit_create, explicit_setting) =
             Delegate::prepare(&hub, &actor, &parent, explicit.clone()).unwrap();
         assert_eq!(explicit_create, create);
-        assert_eq!(explicit_setting["owner_requested"], true);
+        assert_eq!(explicit_setting, setting);
+        explicit["owner_requested"] = Value::Null;
+        assert_eq!(
+            Delegate::prepare(&hub, &actor, &parent, explicit.clone()).unwrap(),
+            (create.clone(), setting.clone())
+        );
         explicit["owner_requested"] = json!("yes");
         assert_eq!(
             Delegate::prepare(&hub, &actor, &parent, explicit),

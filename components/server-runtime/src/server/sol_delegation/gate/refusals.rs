@@ -61,6 +61,9 @@ fn key(id: &str) -> String {
 }
 
 pub(super) fn paused_until(state: &AppState, parent: &SessionMeta) -> Option<i64> {
+    if !super::super::has_legacy_context(&state.hub, &parent.id) {
+        return None;
+    }
     state
         .hub
         .setting(&key(&parent.id))
@@ -93,13 +96,18 @@ async fn record_at(
     prompt: &str,
     now: i64,
 ) -> anyhow::Result<Option<i64>> {
+    // Ordinary completions must not wait on the retired policy's durable
+    // pause writer. Their refusal classification still reaches the watch.
+    if !super::super::has_legacy_context(&state.hub, sender) {
+        return Ok(None);
+    }
     let _write = state.sol_delegation_gate.refusals.lock().await;
-    let owned = || {
-        state
-            .hub
-            .session_info(sender)
-            .is_some_and(|info| !info.meta.closing && info.meta.owner_user_id.as_deref() == owner)
-    };
+    let owned =
+        || {
+            state.hub.session_info(sender).is_some_and(|info| {
+                !info.meta.closing && info.meta.owner_user_id.as_deref() == owner
+            }) && super::super::has_legacy_context(&state.hub, sender)
+        };
     if !owned() {
         return Ok(None);
     }

@@ -140,12 +140,26 @@ pub async fn options_value(
                     .is_ok()
                 }) =>
         {
-            Some(json!({
+            let renewal = store
+                .native_login_renewal(owner, account_id, machine_id)
+                .await
+                .map_err(|_| "unavailable")?
+                .filter(|renewal| {
+                    renewal.generation == completion.profile.generation
+                        && renewal.request_id == completion.profile.request_id
+                });
+            let mut profile = json!({
                 "generation": completion.profile.generation,
                 "provider_version": completion.profile.provider_version,
                 "generation_digest": completion.profile.generation_digest,
                 "method": completion.profile.method,
-            }))
+            });
+            if let Some(renewal) = renewal {
+                profile["renewal_required"] = json!({
+                    "reason": renewal.reason,
+                });
+            }
+            Some(profile)
         }
         _ => None,
     };

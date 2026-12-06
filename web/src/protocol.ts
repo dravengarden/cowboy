@@ -198,7 +198,20 @@ export type PeerWatchInput = PeerWatchInputBase &
       }
   );
 
+export type SessionChildRelation = "delegation" | "spawned" | "forked";
+
+export interface ChildPendingInput {
+  child: string;
+  task: string;
+  relation: SessionChildRelation;
+  input: PeerWatchInput;
+}
+
 export interface SessionMeta {
+  parent_session_id?: string;
+  parent_relation?: "delegation" | "spawned";
+  delegation_task_id?: string;
+  sidebar_detached?: boolean;
   awaiting?: SessionAwaiting;
   /** Live human requests, independent of read state and transcript hydration. */
   attention?: { approvals: number; questions: number; other?: number };

@@ -714,10 +714,9 @@ async fn commit_rollover(
         // A worker started meanwhile and keeps its context.
         return Err("raced");
     }
-    // Only a successful context renewal invalidates the previous delivery.
-    // The digest/preamble remains unchanged; the dispatcher claims the
-    // separate guidance delta after recording this prompt's provenance.
-    state.hub.reset_sol_delegation_delivery(id);
+    // Only a successful context renewal retires the legacy delivery and
+    // its admission marker. The normal renewal digest/preamble is unchanged.
+    state.hub.retire_sol_delegation_context(id);
     tracing::info!(
         session = id,
         idle_ms,
@@ -1031,7 +1030,7 @@ mod tests {
     async fn sol_delegation_delivery_only_committed_renewal_resets_state() {
         use super::super::super::peer_notices::tests as fixtures;
         use crate::core::Status;
-        use cowboy::sol_delegation_delivery::{self, DeliveryState};
+        use cowboy::sol_delegation_delivery::{self, Claim, DeliveryState};
 
         let fixture = fixtures::fixture().await;
         let state = &fixture.state;
@@ -1042,8 +1041,14 @@ mod tests {
         let delivered = DeliveryState {
             delivered: Some(true),
             epoch: 4,
-            claimed: None,
+            claimed: Some(Claim {
+                cmid: "legacy-off".into(),
+                target: false,
+                text: "legacy off".into(),
+            }),
         };
+        let marker = sol_delegation_delivery::setting_key(id);
+        crate::server::sol_delegation::seed_legacy_setting(state, id, true).await;
         state
             .hub
             .load_settings(vec![(key.clone(), serde_json::json!(delivered))]);
@@ -1058,6 +1063,10 @@ mod tests {
             Err("raced")
         ));
         assert_eq!(state.hub.setting(&key), Some(serde_json::json!(delivered)));
+        assert_eq!(state.hub.setting(&marker).unwrap()["enabled"], true);
+        assert!(crate::server::sol_delegation::has_legacy_context(
+            &state.hub, id
+        ));
 
         state.hub.set_status(id, Status::Exited, None);
         let meta = state.hub.session_info(id).unwrap().meta;
@@ -1081,7 +1090,10 @@ mod tests {
                 ..DeliveryState::default()
             }
         );
-        assert_eq!(reset.target(true), Some(true));
+        assert_eq!(state.hub.setting(&marker).unwrap()["enabled"], false);
+        assert!(!crate::server::sol_delegation::has_legacy_context(
+            &state.hub, id
+        ));
     }
 
     #[tokio::test]

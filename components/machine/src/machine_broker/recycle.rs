@@ -66,6 +66,7 @@ fn live_worker_matches_adopt(live: &StartSession, incoming: &StartSession) -> bo
         && live.provider_generation_digest == incoming.provider_generation_digest
         && live.provider_account_id == incoming.provider_account_id
         && live.provider_auth_generation == incoming.provider_auth_generation
+        && live.provider_credential_auth_generation == incoming.provider_credential_auth_generation
         && live.cwd == incoming.cwd
         && live.execution_binding == incoming.execution_binding
         && live.mcp_plan == incoming.mcp_plan
@@ -413,15 +414,12 @@ impl Broker {
             );
             return false;
         }
-        if !self
-            .account_binding_matches(session, session.adopt_only)
-            .await
-        {
+        if let Err(error) = mcp_launch::ensure_donor_ensure_preconditions(self, session).await {
             self.reject_ensure(
                 &session.session_id,
                 session.adopt_only,
                 ensure_seq,
-                "session subscription cannot change through worker adoption".into(),
+                error.to_string(),
             );
             return false;
         }
@@ -776,14 +774,17 @@ impl Broker {
         incumbent_epoch: Option<String>,
         session: &StartSession,
     ) -> bool {
-        if !self.account_binding_matches(session, true).await {
+        if let Err(error) =
+            mcp_launch::ensure_donor_reset_preconditions(self, session_id, command_id, session)
+                .await
+        {
             self.record_and_ack_reset_outcome(
                 session_id,
                 command_id.to_owned(),
                 incumbent_epoch,
                 false,
                 false,
-                Some("session subscription cannot change through reset".into()),
+                Some(error.to_string()),
             );
             return false;
         }

@@ -159,18 +159,15 @@ const stringList = (value) =>
   Array.isArray(value) && value.every((item) => typeof item === "string");
 
 /** Only the owner's configured local stdio commands, not Claude's other state. */
-export async function nativeLocalMcpServers(realHome, cwd) {
-  if (!realHome) return [];
+async function readMcpServersFromFile(path, selector, limit = CLAUDE_CONFIG_LIMIT) {
   let config;
   try {
-    config = JSON.parse(await boundedText(join(realHome, ".claude.json"), CLAUDE_CONFIG_LIMIT));
+    config = JSON.parse(await boundedText(path, limit));
   } catch {
     return [];
   }
-  const servers = {
-    ...(object(config?.mcpServers) ? config.mcpServers : {}),
-    ...(object(config?.projects?.[cwd]?.mcpServers) ? config.projects[cwd].mcpServers : {}),
-  };
+  const servers = selector(config);
+  if (!object(servers)) return [];
   return Object.entries(servers).flatMap(([name, server]) => {
     if (
       !validDirectNativeMcpServer(name) ||
@@ -197,14 +194,52 @@ export async function nativeLocalMcpServers(realHome, cwd) {
   });
 }
 
+export async function nativeLocalMcpServers(realHome, cwd) {
+  const sources = [];
+  if (realHome) {
+    sources.push(
+      readMcpServersFromFile(join(realHome, ".claude.json"), (config) => ({
+        ...(object(config?.mcpServers) ? config.mcpServers : {}),
+        ...(object(config?.projects?.[cwd]?.mcpServers) ? config.projects[cwd].mcpServers : {}),
+      })),
+      readMcpServersFromFile(join(realHome, ".gemini", "config", "mcp_config.json"), (config) =>
+        object(config?.mcpServers) ? config.mcpServers : {},
+      ),
+      readMcpServersFromFile(
+        join(realHome, ".gemini", "antigravity-cli", "mcp_config.json"),
+        (config) => (object(config?.mcpServers) ? config.mcpServers : {}),
+      ),
+    );
+  }
+  if (cwd) {
+    sources.push(
+      readMcpServersFromFile(join(cwd, ".mcp.json"), (config) =>
+        object(config?.mcpServers) ? config.mcpServers : {},
+      ),
+    );
+  }
+  const merged = new Map();
+  for (const list of await Promise.all(sources)) {
+    for (const server of list) merged.set(server.name, server);
+  }
+  return [...merged.values()];
+}
+
+const NATIVE_REPO_SKILL_DIRECTORIES = [".gemini/skills", ...HOME_SKILL_DIRECTORIES];
+const NATIVE_HOME_SKILL_DIRECTORIES = [
+  ".gemini/config/skills",
+  ".gemini/skills",
+  ...HOME_SKILL_DIRECTORIES,
+];
+
 export async function nativeSkills(cwd, realHome) {
   const found = new Map();
-  for (const [root, user] of [
-    [cwd, false],
-    [realHome, true],
+  for (const [root, user, dirs] of [
+    [cwd, false, NATIVE_REPO_SKILL_DIRECTORIES],
+    [realHome, true, NATIVE_HOME_SKILL_DIRECTORIES],
   ]) {
     if (!root) continue;
-    for (const relative of [...HOME_SKILL_DIRECTORIES].reverse()) {
+    for (const relative of [...dirs].reverse()) {
       const directory = join(root, relative);
       const entries = await readdir(directory).catch(() => []);
       for (const entry of entries.sort().slice(0, SKILL_LIMITS.perDirectory)) {
@@ -316,13 +351,24 @@ export function nativeRuntime({
     skills: [],
     async projection() {
       runtime.skills = await nativeSkills(cwd, realHome);
-      const global =
+      const globalAgents =
         realHome && realHome !== home
           ? await boundedText(join(realHome, "AGENTS.md"), HOST_GUIDANCE_LIMIT, { prefix: true })
           : undefined;
+      const globalGemini =
+        realHome && realHome !== home
+          ? await boundedText(join(realHome, ".gemini", "GEMINI.md"), HOST_GUIDANCE_LIMIT, {
+              prefix: true,
+            })
+          : undefined;
+      const trimmedGemini = globalGemini?.trim();
+      const distinctGemini =
+        trimmedGemini && trimmedGemini !== globalAgents?.trim() ? globalGemini : undefined;
       return [
-        global &&
-          `<host_agents>\nInstructions from the development host's ${join(realHome, "AGENTS.md")}:\n${global}\n</host_agents>`,
+        globalAgents &&
+          `<host_agents>\nInstructions from the development host's ${join(realHome, "AGENTS.md")}:\n${globalAgents}\n</host_agents>`,
+        distinctGemini &&
+          `<host_gemini>\nInstructions from the development host's ${join(realHome, ".gemini", "GEMINI.md")}:\n${distinctGemini}\n</host_gemini>`,
         skillsSection(runtime.skills, "--- COWBOY SKILL CONTENT ---", { readTool: "read_file" }),
         extensions.guidance,
       ]
