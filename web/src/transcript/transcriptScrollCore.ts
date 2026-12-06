@@ -88,6 +88,7 @@ function scheduleNativeScrollSettle(args: {
     }
     if (settleDecision === "follow") {
       const was = stick.current;
+      refs.prependJumpGuardRef.current = null;
       stick.current = true;
       setFollowingLive(true);
       setSticky(sessionIdRef.current, true);
@@ -265,7 +266,7 @@ export function createScrollCoreHelpers(
     tracker,
     sCtx,
     sGeom,
-    lastGeometry: () => lastGeometry,
+    lastGeometry: () => refs.lastLayoutGeometryRef.current ?? lastGeometry,
     checkpoint,
     detach,
     captureAnchor,

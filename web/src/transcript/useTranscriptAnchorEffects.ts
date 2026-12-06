@@ -35,7 +35,7 @@ import {
   getTranscriptViewport,
   saveTranscriptViewport,
 } from "../transcriptViewportStore";
-import { requestTranscriptOldest, type TranscriptSharedRefs } from "./useTranscriptSharedRefs";
+import { checkLayoutPrepend, requestTranscriptOldest, type TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 export function useTranscriptLocateAndReveal(args: {
   sessionId: string;
@@ -444,6 +444,7 @@ function pinOptimisticArrival(
 ): () => void {
   const { parentRef, stick, setFollowingLive, freezeRef } = refs;
   const wasFollowing = stick.current;
+  refs.prependJumpGuardRef.current = null;
   stick.current = true;
   setFollowingLive(true);
   resetSticky(sessionId);
@@ -624,6 +625,7 @@ function commitExplicitScrollToBottom(
   // restore, settle timer, or direct-manipulation follow snapshot.
   refs.viewportRestoreActiveRef.current = false;
   refs.setMaskingViewportRestore(false);
+  refs.prependJumpGuardRef.current = null;
   refs.prepareExplicitFollowRef.current();
   nativeScrollActiveRef.current = false;
   if (renderPausedRef.current || drawerCatchupActiveRef.current) {
@@ -711,6 +713,7 @@ export function useTranscriptDetachedAndNonceEffects(args: {
     reportScrollableRef,
     cancelHistoryRelease,
   } = refs;
+  const previousPresentedTimelineRef = useRef({ sessionId, timeline: presentedTimeline });
   useLayoutEffect(() => {
     const behavior = refs.pendingOldestRef.current;
     const el = parentRef.current;
@@ -721,6 +724,16 @@ export function useTranscriptDetachedAndNonceEffects(args: {
   useLayoutEffect(() => {
     const el = parentRef.current;
     if (!el) return;
+    const previous = previousPresentedTimelineRef.current;
+    if (previous.sessionId !== sessionId) {
+      refs.lastLayoutGeometryRef.current = null;
+      refs.prependJumpGuardRef.current = null;
+    }
+    checkLayoutPrepend(refs, previous.timeline, presentedTimeline, {
+      sessionId, mode: managesScrollHistory ? "history" : "page",
+      working: workingRef.current, windowLive, itemsCount: itemsLength,
+    });
+    previousPresentedTimelineRef.current = { sessionId, timeline: presentedTimeline };
     if (stick.current) {
       if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el, freezeRef.current);
       // Stuck → no live anchor; clear so the next detach captures fresh (never
@@ -745,6 +758,7 @@ export function useTranscriptDetachedAndNonceEffects(args: {
         itemsCount: itemsLength,
       });
     }
+    refs.lastLayoutGeometryRef.current = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
     // Content grew/shrank → overflow may have flipped, and neither the RO (the
     // viewport didn't resize) nor `scroll` fires. Re-measure AFTER paint: the
     // newly visible contained rows lay out over the next frame, so

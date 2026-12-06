@@ -18,6 +18,8 @@ export interface CurrentPlan {
   /// `user_message_chunk` — see src/acp.rs) is how we know the plan belongs to a
   /// finished, past exchange rather than the current one.
   supersededByUserTurn: boolean;
+  seq: number;
+  supersededTurnEnded: boolean;
 }
 
 /// The session's current plan (latest ACP `plan` update's entries) + the signals
@@ -27,12 +29,18 @@ export interface CurrentPlan {
 export function latestPlan(timeline: Envelope[]): CurrentPlan | null {
   let entries: PlanEntry[] | null = null;
   let superseded = false;
+  let seq = 0;
+  let supersededTurnEnded = false;
   for (const env of timeline) {
     if (env.kind === "update" && env.update.sessionUpdate === "context_cleared") {
       entries = null;
+      seq = 0;
+      supersededTurnEnded = false;
       superseded = false;
     } else if (env.kind === "update" && env.update.sessionUpdate === "plan") {
       entries = env.update.entries ?? [];
+      seq = env.seq;
+      supersededTurnEnded = false;
       superseded = false; // a fresh plan: reset the "new turn after it" flag
     } else if (
       entries &&
@@ -41,6 +49,8 @@ export function latestPlan(timeline: Envelope[]): CurrentPlan | null {
       isHumanPrompt(resolvePromptOrigin(env.update, textOf(env.update)))
     ) {
       superseded = true; // a human prompt landed after the latest plan
+    } else if (superseded && env.kind === "turn_end") {
+      supersededTurnEnded = true;
     }
   }
   if (!entries || entries.length === 0) return null;
@@ -48,6 +58,8 @@ export function latestPlan(timeline: Envelope[]): CurrentPlan | null {
     entries,
     key: entries.map((e) => e.content).join("\0"),
     supersededByUserTurn: superseded,
+    seq,
+    supersededTurnEnded,
   };
 }
 

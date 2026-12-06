@@ -1138,3 +1138,16 @@ test("explicit terminal references collapse early rows without replacing the too
   assertEquals(row.status, "in_progress");
   assertEquals(row.content, [{ type: "content", content: { type: "text", text: "hi" } }]);
 });
+
+test("plan supersession survives a later turn end until replaced", () => {
+  const plan: Envelope = { session_id: "s", seq: 1, kind: "update",
+    update: { sessionUpdate: "plan", entries: [{ content: "Work", status: "in_progress" }] } };
+  const prompt: Envelope = { session_id: "s", seq: 3, kind: "update",
+    update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: "Next" } } };
+  const end: Envelope = { session_id: "s", seq: 2, kind: "turn_end", stop_reason: "end_turn" };
+  assertEquals(latestPlan([plan, end, prompt])?.supersededTurnEnded, false);
+  assertEquals(latestPlan([plan, end, prompt, { ...end, seq: 4 }])?.supersededTurnEnded, true);
+  const fresh = latestPlan([plan, prompt, { ...end, seq: 4 }, { ...plan, seq: 5 }]);
+  assertEquals(fresh?.seq, 5);
+  assertEquals(fresh?.supersededTurnEnded, false);
+});

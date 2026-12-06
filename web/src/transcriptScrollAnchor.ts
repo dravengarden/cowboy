@@ -388,3 +388,36 @@ export function revealLocatedTranscriptRow(
     row.querySelector<HTMLElement>(focusSelector)?.focus({ preventScroll: true });
   }
 }
+
+
+export function isTimelineHistoryPrepend(
+  previous: readonly { seq: number }[],
+  next: readonly { seq: number }[],
+): boolean {
+  return previous.length > 0 && next.length > previous.length &&
+    next[0]!.seq < previous[0]!.seq &&
+    next.at(-1)!.seq === previous.at(-1)!.seq;
+}
+
+export function detectUncompensatedPrependJump({
+  stepDelta, addedHeight, clientHeightDelta, awayDirection,
+}: {
+  stepDelta: number; addedHeight: number; clientHeightDelta: number; awayDirection: 1 | -1;
+}): boolean {
+  const jumpMag = stepDelta * awayDirection;
+  const expected = addedHeight - clientHeightDelta;
+  return addedHeight >= 160 && jumpMag >= Math.max(240, addedHeight * 0.65) &&
+    jumpMag <= Math.max(addedHeight, expected) + 320;
+}
+
+export function compensatedPrependScrollTop({
+  currentScrollTop, addedHeight, scrollHeight, clientHeight, awayDirection,
+}: {
+  currentScrollTop: number; addedHeight: number; scrollHeight: number;
+  clientHeight: number; awayDirection: 1 | -1;
+}): number {
+  const maxScroll = Math.max(0, scrollHeight - clientHeight);
+  const corrected = currentScrollTop - awayDirection * addedHeight;
+  return awayDirection === -1 ? Math.max(-maxScroll, Math.min(0, corrected)) :
+    Math.max(0, Math.min(maxScroll, corrected));
+}

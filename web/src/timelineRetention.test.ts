@@ -88,3 +88,15 @@ test("retention sizes a tool-heavy event tail by visible rows", () => {
   assertEquals(retain, 168);
   assertEquals(derive(retained).length, 48);
 });
+
+test("retention preserves settlement after the human supersession", () => {
+  const timeline: Envelope[] = [
+    update(1, "plan", { entries: [{ content: "Old", status: "in_progress" }] }),
+    update(2, "user_message_chunk"),
+    { session_id: "s", seq: 3, kind: "turn_end", stop_reason: "end_turn" },
+    update(4, "user_message_chunk"),
+    update(5, "agent_message_chunk"),
+    update(6, "agent_message_chunk"),
+  ];
+  assertEquals(latestPlan(retainTimelineState(timeline, 2).events)?.supersededTurnEnded, true);
+});

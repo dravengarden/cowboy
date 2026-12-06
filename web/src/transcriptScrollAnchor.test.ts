@@ -8,6 +8,9 @@ import {
   columnReverseAwayDirection,
   columnReverseDistanceFromLatest,
   createFreezeAnchor,
+  isTimelineHistoryPrepend,
+  detectUncompensatedPrependJump,
+  compensatedPrependScrollTop,
   pinTranscriptStoppingMomentum,
   pinTranscriptToLatest,
   shouldTriggerSessionNonce,
@@ -335,4 +338,61 @@ test("mobile auto-scroll control commits on touch pointerup and cancels conflict
   assertEquals(transcriptSrc.includes("refs.viewportRestoreActiveRef.current = false;"), true);
   assertEquals(transcriptSrc.includes("refs.prepareExplicitFollowRef.current();"), true);
   assertEquals(transcriptSrc.includes("state.directManipulationShouldFollow = false;"), true);
+});
+
+test("only an older prefix with unchanged tail qualifies as history prepend", () => {
+  const previous = [{ seq: 3 }, { seq: 4 }];
+  assertEquals(isTimelineHistoryPrepend(previous, [{ seq: 2 }, ...previous]), true);
+  assertEquals(isTimelineHistoryPrepend(previous, [...previous, { seq: 5 }]), false);
+  assertEquals(isTimelineHistoryPrepend(previous, [{ seq: 2 }, ...previous, { seq: 5 }]), false);
+  assertEquals(isTimelineHistoryPrepend([], previous), false);
+});
+
+test("prepend compensation rejects swipes and clamps to both scroll conventions", () => {
+  const jump = { addedHeight: 800, clientHeightDelta: 0, awayDirection: -1 as const };
+  assertEquals(detectUncompensatedPrependJump({ ...jump, stepDelta: -800 }), true);
+  assertEquals(detectUncompensatedPrependJump({ ...jump, stepDelta: -100 }), false);
+  assertEquals(detectUncompensatedPrependJump({ ...jump, stepDelta: 800 }), false);
+  assertEquals(detectUncompensatedPrependJump({ ...jump, stepDelta: -1500 }), false);
+  assertEquals(detectUncompensatedPrependJump({ ...jump, stepDelta: -300, addedHeight: 150 }), false);
+  const geom = { scrollHeight: 2400, clientHeight: 600, addedHeight: 800 };
+  assertEquals(compensatedPrependScrollTop({ ...geom, currentScrollTop: -1200, awayDirection: -1 }), -400);
+  assertEquals(compensatedPrependScrollTop({ ...geom, currentScrollTop: 1200, awayDirection: 1 }), 400);
+  assertEquals(compensatedPrependScrollTop({ ...geom, currentScrollTop: -200, awayDirection: -1 }), 0);
+});
+
+
+test("history prepend recovers a synchronous jump or arms a one-shot async guard", async () => {
+  const { checkLayoutPrepend } = await import("./transcript/useTranscriptSharedRefs");
+  const { recoverAsyncPrepend } = await import("./transcript/transcriptScrollListeners");
+  const el = { scrollTop: -1200, scrollHeight: 2800, clientHeight: 600 } as HTMLDivElement;
+  const context = { sessionId: "s", mode: "history" as const, working: false, windowLive: false, itemsCount: 10 };
+  const previous = [{ session_id: "s", seq: 3, kind: "turn_end" as const, stop_reason: "end_turn" }];
+  const next = [{ ...previous[0]!, seq: 2 }, ...previous];
+  const geometry = () => ({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight, fromBottom: -el.scrollTop });
+  const refs: import("./transcript/useTranscriptSharedRefs").PrependJumpRefs = {
+    parentRef: { current: el }, stick: { current: false }, viewportRestoreActiveRef: { current: false },
+    freezeRef: { current: createFreezeAnchor() }, prependJumpGuardRef: { current: null },
+    lastLayoutGeometryRef: { current: { scrollTop: -400, scrollHeight: 2000, clientHeight: 600 } },
+  };
+  checkLayoutPrepend(refs, previous, next, context);
+  assertEquals(el.scrollTop, -400);
+  assertEquals(refs.freezeRef.current.self, true);
+  assertEquals(refs.prependJumpGuardRef.current, null);
+
+  refs.freezeRef.current.self = false;
+  refs.lastLayoutGeometryRef.current = { scrollTop: -400, scrollHeight: 2000, clientHeight: 600 };
+  checkLayoutPrepend(refs, previous, next, context);
+  assertEquals(refs.prependJumpGuardRef.current?.addedHeight, 800);
+  const before = geometry();
+  el.scrollTop = -500;
+  const core = { sCtx: () => context, sGeom: geometry };
+  assertEquals(recoverAsyncPrepend(el, refs, core, before, geometry()), false);
+  const swipe = geometry();
+  el.scrollTop = -1300;
+  assertEquals(recoverAsyncPrepend(el, refs, core, swipe, geometry()), true);
+  assertEquals(el.scrollTop, -500);
+  assertEquals(refs.prependJumpGuardRef.current, null);
+  assertEquals(refs.lastLayoutGeometryRef.current?.scrollTop, -500);
 });

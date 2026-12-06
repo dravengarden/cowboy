@@ -15,6 +15,7 @@ import {
 import { markTranscriptScrollActivity } from "../transcriptRenderPacing";
 import {
   columnReverseDistanceFromLatest,
+  detectUncompensatedPrependJump,
   desktopTranscriptScrollSteps,
   pinTranscriptToLatest,
   scrollColumnReverseAway,
@@ -28,7 +29,7 @@ import {
   type ScrollCoreHelpers,
   type ScrollMutableState,
 } from "./transcriptScrollCore";
-import { requestTranscriptOldest, type TranscriptSharedRefs } from "./useTranscriptSharedRefs";
+import { recoverPrependJump, requestTranscriptOldest, type TranscriptSharedRefs, type PrependJumpRefs } from "./useTranscriptSharedRefs";
 
 function createDirectManipulationHandlers(
   refs: TranscriptSharedRefs,
@@ -82,6 +83,7 @@ function createDirectManipulationHandlers(
     clearDirectManipWatchdog();
     if (state.directManipulationShouldFollow) {
       const was = stick.current;
+      refs.prependJumpGuardRef.current = null;
       stick.current = true;
       setFollowingLive(true);
       setSticky(sessionIdRef.current, true);
@@ -228,6 +230,7 @@ function createInputScrollHandlers(
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (isImeKeyEvent(event)) return;
+    if (event.key === "Home" || event.key === "End") refs.prependJumpGuardRef.current = null;
     if (event.key === "Home") refs.expandRecycledRowsRef.current(true);
     if (keyMovesTranscriptViewport(event)) markNativeScrollActive("keyboard");
     if (keyLeavesLatest(event)) detach("keyboard");
@@ -250,6 +253,28 @@ function createInputScrollHandlers(
     onKeyDown,
     onNestedScroll,
   };
+}
+
+export function recoverAsyncPrepend(
+  el: HTMLDivElement, refs: PrependJumpRefs, core: Pick<ScrollCoreHelpers, "sCtx" | "sGeom">,
+  previous: ReturnType<ScrollCoreHelpers["lastGeometry"]>,
+  geom: ReturnType<ScrollCoreHelpers["sGeom"]>,
+): boolean {
+  const guard = refs.prependJumpGuardRef.current;
+  refs.lastLayoutGeometryRef.current = geom;
+  if (!guard) return false;
+  if (refs.stick.current || refs.viewportRestoreActiveRef.current || performance.now() > guard.expiresAt) {
+    refs.prependJumpGuardRef.current = null;
+    return false;
+  }
+  if (!detectUncompensatedPrependJump({
+    stepDelta: geom.scrollTop - previous.scrollTop, addedHeight: guard.addedHeight,
+    clientHeightDelta: geom.clientHeight - guard.preClientHeight,
+    awayDirection: geom.scrollTop > 0.5 ? 1 : -1,
+  })) return false;
+  recoverPrependJump(el, refs, geom, guard.addedHeight, core.sCtx(), "scroll");
+  refs.lastLayoutGeometryRef.current = core.sGeom();
+  return true;
 }
 
 function createOnScrollHandler(
@@ -280,7 +305,9 @@ function createOnScrollHandler(
     markNativeScrollActive,
   } = core;
   const onScroll = (): void => {
+    const prevGeom = core.lastGeometry();
     const geom = sGeom();
+    if (recoverAsyncPrepend(el, refs, core, prevGeom, geom)) return;
     const overflowing = geom.scrollHeight > geom.clientHeight + 1;
     if (freezeRef.current.self) {
       freezeRef.current.self = false;
@@ -430,6 +457,7 @@ function createNavigationScrollHandlers(
       shouldFollowAtBottomEdge(managesScrollHistoryRef.current, workingRef.current)
     ) {
       const was = stick.current;
+      refs.prependJumpGuardRef.current = null;
       stick.current = true;
       setFollowingLive(true);
       setSticky(sessionIdRef.current, true);
@@ -441,6 +469,7 @@ function createNavigationScrollHandlers(
   const followLatest = (): void => {
     markNativeScrollActive("desktop_nav");
     const was = stick.current;
+    refs.prependJumpGuardRef.current = null;
     stick.current = true;
     setFollowingLive(true);
     freezeRef.current.key = null;
@@ -459,6 +488,7 @@ function createNavigationScrollHandlers(
       }
       return;
     }
+    refs.prependJumpGuardRef.current = null;
     markNativeScrollActive("explore_page_bottom");
     freezeRef.current.key = null;
     el.scrollTo({ top: 0, behavior: "smooth" });
@@ -466,6 +496,7 @@ function createNavigationScrollHandlers(
   const onExplorePageStart = (rawEvent: Event): void => {
     const requestedSessionId = (rawEvent as CustomEvent<{ sessionId?: string }>).detail?.sessionId;
     if (requestedSessionId !== sessionIdRef.current) return;
+    refs.prependJumpGuardRef.current = null;
     refs.expandRecycledRowsRef.current(true);
     detach("explore_page_start");
     freezeRef.current.key = null;
