@@ -7,6 +7,37 @@ use crate::machine_plugins::{MachinePluginStore, SystemdWorker};
 
 pub(super) use crate::runtime_wire::WORKER_LAUNCH_ENV as LAUNCH_ENV;
 
+/// A refusal happens before the worker enters the runtime. Retrying is safe
+/// only after the refused incarnation and its launcher have been settled.
+#[derive(Debug, Default)]
+pub(super) struct GateRefusal {
+    cleanup_failures: Vec<String>,
+}
+
+impl GateRefusal {
+    pub(super) fn settled(&self) -> bool {
+        self.cleanup_failures.is_empty()
+    }
+
+    pub(super) fn note_cleanup_failure(&mut self, detail: String) {
+        self.cleanup_failures.push(detail);
+    }
+}
+
+impl std::fmt::Display for GateRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("worker launch gate refused")?;
+        if !self.settled() {
+            write!(
+                f,
+                " (settlement unconfirmed: {})",
+                self.cleanup_failures.join("; ")
+            )?;
+        }
+        Ok(())
+    }
+}
+
 pub(super) async fn release_gate(
     store: &MachinePluginStore,
     session: &str,
@@ -35,37 +66,54 @@ pub(super) async fn wait_with_launch_gate(
     systemd_unit: Option<&str>,
     launch: Option<uuid::Uuid>,
     child: &mut tokio::process::Child,
-) -> std::result::Result<std::process::ExitStatus, String> {
-    let gate_refused = match (systemd_unit, child.stdin.take()) {
-        (Some(unit), Some(input)) => release_gate(
-            store,
-            session,
-            unit,
-            launch.expect("named systemd launch"),
-            input,
-        )
-        .await
-        .map_err(|error| {
-            tracing::warn!(session, %error, "worker launch gate refused");
-        })
-        .is_err(),
-        _ => false,
+) -> Result<std::process::ExitStatus> {
+    let gate_result = match (systemd_unit, child.stdin.take()) {
+        (Some(unit), Some(input)) => {
+            release_gate(
+                store,
+                session,
+                unit,
+                launch.expect("named systemd launch"),
+                input,
+            )
+            .await
+        }
+        _ => Ok(()),
     };
-    let result = child.wait().await.map_err(|error| error.to_string());
-    if let Some(unit) = systemd_unit
-        && (result.is_ok() || gate_refused)
-        && let Err(error) = finish_launch(
-            store,
-            session,
-            unit,
-            launch.expect("named systemd launch"),
-            gate_refused,
-        )
-        .await
-    {
-        tracing::warn!(session, %error, "systemd worker tree exit unconfirmed");
+    if let Err(error) = &gate_result {
+        tracing::warn!(session, error = %format!("{error:#}"), "worker launch gate refused");
     }
-    result
+    let result = child.wait().await.context("waiting for worker process");
+    let settlement = match systemd_unit {
+        Some(unit) if result.is_ok() || gate_result.is_err() => {
+            finish_launch(
+                store,
+                session,
+                unit,
+                launch.expect("named systemd launch"),
+                gate_result.is_err(),
+            )
+            .await
+        }
+        _ => Ok(()),
+    };
+    if let Err(error) = &settlement {
+        tracing::warn!(session, error = %format!("{error:#}"), "systemd worker tree exit unconfirmed");
+    }
+    gate_exit_result(gate_result, result, settlement)
+}
+
+pub(super) fn gate_exit_result(
+    gate: Result<()>,
+    wait: Result<std::process::ExitStatus>,
+    settlement: Result<()>,
+) -> Result<std::process::ExitStatus> {
+    let Err(error) = gate else { return wait };
+    let mut refusal = GateRefusal::default();
+    for failure in [wait.err(), settlement.err()].into_iter().flatten() {
+        refusal.note_cleanup_failure(format!("{failure:#}"));
+    }
+    Err(error.context(refusal))
 }
 
 /// Settle a systemd worker launch after `systemd-run` exits: confirms the

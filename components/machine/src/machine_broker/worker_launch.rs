@@ -8,6 +8,193 @@ use crate::machine_plugins::ProviderLaunchContext;
 use cowboy_provider_sdk::ProviderBehaviorContract;
 use std::os::unix::fs::DirBuilderExt as _;
 
+pub(super) type WorkerExit = oneshot::Receiver<Result<std::process::ExitStatus>>;
+
+impl Broker {
+    /// A credential roll is session-local, not a reason to quarantine or fall
+    /// back to another worker generation. Re-resolve all launch inputs after a
+    /// confirmed refusal, but bound retries if credentials keep changing.
+    pub(super) async fn retry_portable_launch<T, F, Fut>(
+        &self,
+        session_id: &str,
+        mut attempt: F,
+    ) -> Result<T>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<T>>,
+    {
+        const MAX_ATTEMPTS: usize = 3;
+        for number in 1..=MAX_ATTEMPTS {
+            self.check_worker_launch_allowed(session_id)?;
+            match attempt().await {
+                Err(error)
+                    if number < MAX_ATTEMPTS
+                        && crate::machine_plugins::MachinePluginStore::portable_launch_credentials_changed(&error)
+                        && error
+                            .downcast_ref::<systemd_exit::GateRefusal>()
+                            .is_none_or(systemd_exit::GateRefusal::settled) =>
+                {
+                    tracing::warn!(
+                        session = session_id,
+                        attempt = number,
+                        error = %format!("{error:#}"),
+                        "portable credentials advanced during launch; resolving again"
+                    );
+                }
+                result => return result,
+            }
+        }
+        unreachable!("final launch attempt returns")
+    }
+
+    pub(super) fn check_worker_launch_allowed(&self, session_id: &str) -> Result<()> {
+        ensure!(
+            !self.account_session_stopped(session_id),
+            "account session is quiesced"
+        );
+        ensure!(
+            !self.cancelled_sessions.lock().contains(session_id),
+            "session {session_id} was deleted during launch"
+        );
+        ensure!(
+            !self.resetting_sessions.lock().contains_key(session_id),
+            "session {session_id} was reset during launch"
+        );
+        Ok(())
+    }
+
+    pub(super) async fn await_previous_worker_exit(&self, session: &StartSession) -> Result<()> {
+        match self.args.spawn_mode {
+            SpawnMode::Direct => self.await_previous_direct_worker(session).await,
+            SpawnMode::SystemdUser => {
+                let unit = worker_unit_name(&self.args.socket, &session.session_id);
+                prepare_transient_unit(&unit).await?;
+                if !session.provider_account_id.is_default() {
+                    // The stable unit is collected: prove the previous named
+                    // incarnation's tree exit before the journal admits this
+                    // launch (its own reaper is lost across a host restart).
+                    systemd_exit::confirm_replaced_unit(
+                        &self.args.provider_store,
+                        &session.session_id,
+                        &format!("{unit}.service"),
+                    )
+                    .await
+                    .context("previous named worker tree exit unconfirmed")?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    pub(super) async fn spawn_and_wait_ready(&self, session: &StartSession) -> Result<()> {
+        self.check_worker_launch_allowed(&session.session_id)?;
+        self.clear_terminal_exit_state(&session.session_id);
+        self.session_states
+            .lock()
+            .insert(session.session_id.clone(), WorkerState::Starting);
+        let _admission = self.admit_launch(&session.session_id).await?;
+        self.retry_portable_launch(&session.session_id, || async {
+            let worker_exit = self.spawn_worker(session).await?;
+            self.wait_worker_ready(session, worker_exit).await
+        })
+        .await
+    }
+
+    pub(super) async fn wait_worker_ready(
+        &self,
+        session: &StartSession,
+        mut worker_exit: WorkerExit,
+    ) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + self.args.worker_ready_timeout;
+        loop {
+            if self.cancelled_sessions.lock().contains(&session.session_id) {
+                self.force_recycle_failed_start(&session.session_id).await;
+                anyhow::bail!("session {} was deleted during launch", session.session_id);
+            }
+            let state = self
+                .workers
+                .lock()
+                .get(&session.session_id)
+                .filter(|worker| worker.snapshot.generation == session.generation)
+                .map(|worker| worker.snapshot.state)
+                .or_else(|| self.session_states.lock().get(&session.session_id).copied());
+            match state {
+                Some(WorkerState::Running | WorkerState::Busy | WorkerState::Draining) => {
+                    return Ok(());
+                }
+                Some(WorkerState::Exited | WorkerState::Crashed) => {
+                    let detail = self.startup_failures.lock().remove(&session.session_id);
+                    self.force_recycle_failed_start(&session.session_id).await;
+                    if let Some(detail) = detail {
+                        anyhow::bail!(
+                            "worker {} entered {state:?} before readiness: {detail}",
+                            session.session_id
+                        );
+                    }
+                    anyhow::bail!(
+                        "worker {} entered {state:?} before readiness",
+                        session.session_id
+                    );
+                }
+                Some(WorkerState::Starting) | None => {}
+            }
+            if tokio::time::Instant::now() >= deadline {
+                self.force_recycle_failed_start(&session.session_id).await;
+                anyhow::bail!(
+                    "worker {} did not become ready within {:?}",
+                    session.session_id,
+                    self.args.worker_ready_timeout
+                );
+            }
+            tokio::select! {
+                exit = &mut worker_exit => {
+                    // The gate refused before registration. Its reaper already tried
+                    // to settle the exact launch; do not queue a Stop for the next
+                    // worker or retry an unconfirmed tree exit.
+                    let exit = match exit {
+                        Ok(Err(error)) if error.is::<systemd_exit::GateRefusal>() => {
+                            return Err(error.context("starting transient worker unit"));
+                        }
+                        other => other,
+                    };
+                    let detail = self.startup_failures.lock().remove(&session.session_id);
+                    self.force_recycle_failed_start(&session.session_id).await;
+                    if let Some(detail) = detail {
+                        anyhow::bail!(
+                            "worker {} exited before readiness: {detail}",
+                            session.session_id
+                        );
+                    }
+                    match exit {
+                        Ok(Ok(status)) => anyhow::bail!(
+                            "worker {} exited before readiness with {status}",
+                            session.session_id
+                        ),
+                        Ok(Err(error)) => return Err(error.context(format!(
+                            "waiting for worker {} failed before readiness",
+                            session.session_id
+                        ))),
+                        Err(_) => anyhow::bail!(
+                            "worker {} exit monitor stopped before readiness",
+                            session.session_id
+                        ),
+                    }
+                }
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    }
+
+    pub(super) fn record_launch_failure(&self, session_id: &str, error: &anyhow::Error) -> String {
+        let detail = format!("{error:#}");
+        self.startup_failures
+            .lock()
+            .insert(session_id.to_owned(), detail.clone());
+        self.publish_session_state(session_id, WorkerState::Crashed);
+        detail
+    }
+}
+
 pub(super) fn should_recycle_for_explicit_revive(
     worker: &WorkerSnapshot,
     desired_generation: &str,
