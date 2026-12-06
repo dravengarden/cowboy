@@ -7,8 +7,8 @@ decided, when, and where it shows up in the prototype. Architecture target:
 
 - Prototype: `storybook/src/stories/Drafts/DesktopCockpitV4.stories.tsx` and
   the `Desktop*` draft components next to it; shared primitives in `web/src/ui/`.
-- Review: `storybook-canvas open cowboy-new-design` (live dev server,
-  hot reload) — review file `storybook-canvas.jsonc`.
+- Review: `storybook-canvas open cowboy-new-design` (gated static snapshot,
+  see P9) — review file `storybook-canvas.jsonc`.
 - Legend: **Decided** (owner confirmed), **Carried** (earlier owner
   preference, still to be confirmed in this redesign), **Open** (needs a
   decision).
@@ -23,6 +23,8 @@ decided, when, and where it shows up in the prototype. Architecture target:
 | P4 | Prototype data must be highly realistic mock data typed against Cowboy's real wire/domain types, one coherent deterministic fixture world. | Decided | 2026-12-05 |
 | P5 | Prototype state (scenario, provider, transcript case, layout, modal) is driven from the Storybook Canvas Story Bar, not from in-app test switches. | Decided | 2026-12-05 |
 | P6 | Visual changes are verified by looking at them (screenshots / Canvas), not only by reading code. | Carried | — |
+| P8 | Phases: (1) design every production Desktop capability in v4 (parity source: [`desktop-cockpit-v4-parity.md`](desktop-cockpit-v4-parity.md)) → (2) review for gaps → (3) detailed implementation plan → (4) implement. Desktop ships first, Mobile after. | Decided | 2026-12-06 |
+| P9 | Canvas reviews the gated static snapshot (`scripts/storybook-preview.ts publish`: build → Tier 1 CDP render gate → atomic promote), never the live dev server, so half-edited modules never reach the reviewer. | Decided | 2026-12-06 |
 | P7 | Visual/UX/UI design work is done by Claude directly; other work is planned (prepare-delegation), split into orthogonal one-shot tasks and delegated to Codex Sol. Sol never does frontend UX/UI design. | Decided | 2026-12-05 |
 
 ## 2. Shell and layout
@@ -96,9 +98,16 @@ decided, when, and where it shows up in the prototype. Architecture target:
 
 | L46 | Leading glyphs in multi-line rows centre on the first text line (`FirstLineGlyph`), never the whole block; trailing actions stay centred. Avatar-sized tiles (≥ two lines) may centre. | Decided | 2026-12-05 |
 
-| L47 | Pane headers are container queries: below ~420px design width their action chips shed keycaps (kept in tooltips) and the title keeps a minimum width — the title never disappears behind actions. | Decided | 2026-12-05 |
+| L47 | Pane headers are container queries: below ~420px design width their action chips shed keycaps (kept in tooltips) and the title keeps a minimum width — the title never disappears behind actions. **Superseded by L51.** | Decided | 2026-12-05 |
 
 | L48 | Pickers, menus and settings follow the badge rule: status is a coloured glyph (one leading glyph per row; not repeated trailing), shortcuts are keycaps, only data (versions, counts) keeps a pill. Duplicate Close buttons and pill-vs-keycap lookalikes removed. | Decided | 2026-12-05 |
+| L49 | Global font scale is 50%–100% (default 65%); stored values outside fall back to 65%. Reading line height is fixed at 1.6 (not a setting). The Auto-Compact Threshold setting is removed (it worked around a Codex compaction bug). | Decided | 2026-12-06 |
+| L50 | Every scale renders correctly — a core law, enforced by `just v4-scale-audit`: all text, glyphs, keycaps and chrome follow the global scale; the shell is exactly the window; nothing overflows unintentionally, overlaps, or truncates to an unreadable stub; strips have a minimum readable item width and overflow into a `+N` menu or scroll; modals have a minimum width and scroll inside. Viewport-level limits (shell, modal margins) are not scaled. | Decided | 2026-12-06 |
+| L51 | A control's keyboard slot never disappears. Tight icon buttons keep a corner keycap badge (last key of the chord, full chord in tooltip/leader); secondary actions collapse into a `⋯` menu that has its own slot. Row ghost actions show their item-verb keys whenever the row holds the cursor (folder row: `A` add in folder, `Z` focus folder). | Decided | 2026-12-06 |
+| L52 | Quota strip leads with the vendor brand (Gemini, Claude, OpenAI, Grok, DeepSeek; account name in the tooltip), shows each window's reset time and metered balances, and sheds detail to fit (drop resets → tightest window per group → one per vendor) instead of clipping; the status line keeps its mode segments (`ChromeBar yieldSide="trailing"`). | Decided | 2026-12-06 |
+| L53 | **Agents group.** A session's work-pane tab strip is `Main │ Agents ▾ n │ artifact tabs (Doc, Draft, Code…)`. Forks, background tasks, managed calls, reviews and delegations live in the one Agents tab (aggregate glyph: spinner while any runs, attention dot for approvals/failures; shows `Agents › <child>` while a child is viewed). `␣G` opens its list (sections Needs you / Running / Done; `J/K`, `Enter`, `'` labels); `[g` `]g` step children; `P` pins a child out as its own tab (`␣BP` returns it); `X` clears finished. | Decided | 2026-12-06 |
+| L54 | **Move across sidebar and tab strip.** Move pick (`M`, `␣SM`) spans both areas: folders in the tree and the gaps between tabs in the strip get letters; a folder files the item, a tab gap keeps it as a tab at that position. One gesture for both directions. | Decided | 2026-12-06 |
+| L55 | **Settings.** Workspace-size modal (fills the window minus a fixed margin): section list left, rows right. Keys: `/` searches all settings (`n/N`), `1–9` sections, `J/K` rows, `H/L` change the value instantly, `Enter` opens a picker/toggles, each row has a mnemonic keycap, `u` resets the row to default, `?` help, `Esc` back. All production settings migrate (parity doc §2) except those removed by decision. | Decided | 2026-12-06 |
 
 ## 3. Navigation and focus
 
