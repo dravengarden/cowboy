@@ -15,6 +15,7 @@ import {
 } from "@mui/material";
 import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 import { documentNotice } from "../documents/DocumentNotifications";
+import { ModalLayer, Overlay } from "../ui";
 import { Sheet } from "../Sheet";
 import { SegmentedTabs } from "../SegmentedTabs";
 import { productSyncPrincipal } from "../productSyncIdentity";
@@ -270,14 +271,8 @@ function ExtensionWorkbench(
       setError(cause instanceof Error ? cause.message : "Extension failed");
     }
   };
-  return (
-    <Sheet
-      open
-      title="Editor extensions"
-      forceSheet={!desktop}
-      onClose={closeEditorExtensions}
-      actions={<Button onClick={closeEditorExtensions}>Done</Button>}
-    >
+  const content = (
+    <>
       <SegmentedTabs
         value={tab}
         onChange={setTab}
@@ -508,6 +503,14 @@ function ExtensionWorkbench(
             </Stack>
           )}
       <ScrollEdges /></Box>
-    </Sheet>
+    </>
+  );
+  return desktop ? (
+    <ModalLayer onDismiss={closeEditorExtensions} closeOnEscape>
+      <Overlay intent="form" title="Editor extensions" onClose={closeEditorExtensions}>{content}</Overlay>
+    </ModalLayer>
+  ) : (
+    <Sheet open title="Editor extensions" forceSheet onClose={closeEditorExtensions}
+      actions={<Button onClick={closeEditorExtensions}>Done</Button>}>{content}</Sheet>
   );
 }

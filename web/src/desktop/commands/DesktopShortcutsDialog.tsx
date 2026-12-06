@@ -1,7 +1,6 @@
-import { Keyboard } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
 import { useMemo, useRef, useState } from "react";
-import { DesktopModal } from "../DesktopModal";
+import { ModalLayer, Overlay } from "../../ui";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useDesktopCommands } from "./DesktopCommandProvider";
 import {
@@ -19,7 +18,6 @@ import {
   ShortcutSection,
   ShortcutsFilterBar,
 } from "./ShortcutCatalogViews";
-import { DESKTOP_SHORTCUTS } from "./workspaceShortcuts";
 
 export { KeySequence, ShortcutSection, ShortcutsFilterBar, type ShortcutRow };
 
@@ -99,34 +97,10 @@ function DesktopShortcutsDialogContent({
   }, [paneCommands, tokens, workspace.focusedPane, workspace.focusedRegion]);
 
   return (
-    <DesktopModal
-      open
-      onClose={onClose}
-      title="Keyboard shortcuts"
-      description={`Vim-first navigation · ${workspace.focusedRegion ?? workspace.focusedPane}`}
-      icon={<Keyboard color="primary" />}
-      width={920}
-      onShortcutKeyDown={(event): void =>
-        handleShortcutsDialogKeyDown(event, searchRef, bodyRef, pendingGo)}
-      shortcutGroups={[
-        {
-          slots: [{
-            shortcut: DESKTOP_SHORTCUTS.shortcuts,
-            label: "Guide",
-            availability: "active",
-          }],
-        },
-        {
-          label: "Scroll",
-          slots: [
-            { shortcut: "J/K", label: "Line" },
-            { shortcut: "Ctrl+D/U", label: "Half" },
-            { shortcut: "gg/G", label: "Top · Bottom" },
-          ],
-        },
-        { slots: [{ shortcut: "/", label: "Search" }, { shortcut: "Esc", label: "Close" }] },
-      ]}
-    >
+    <ModalLayer onDismiss={onClose} closeOnEscape>
+      <Overlay intent="inspector" title="Keyboard shortcuts" subtitle={`Vim-first navigation · ${workspace.focusedRegion ?? workspace.focusedPane}`} onClose={onClose}
+        shortcuts={[{ keys: "j/k", label: "Line" }, { keys: "Ctrl+D/U", label: "Half" }, { keys: "gg/G", label: "Top · Bottom" }, { keys: "/", label: "Search" }]}>
+      <Box tabIndex={0} autoFocus onKeyDown={event => handleShortcutsDialogKeyDown(event, searchRef, bodyRef, pendingGo)} sx={{ overflow: "auto", minHeight: 0 }}>
       <Box ref={bodyRef} data-desktop-modal-keys="own">
       <ShortcutsFilterBar inputRef={searchRef} query={query} onChange={setQuery} />
       <Box
@@ -156,7 +130,9 @@ function DesktopShortcutsDialogContent({
         ))}
       </Box>
       </Box>
-    </DesktopModal>
+      </Box>
+      </Overlay>
+    </ModalLayer>
   );
 }
 
