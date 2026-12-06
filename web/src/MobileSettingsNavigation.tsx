@@ -4,7 +4,7 @@ import { ArrowBackIosNew, Close } from "@mui/icons-material";
 import type { MobileSettingsSection } from "./SettingsShell";
 
 const titles: Record<MobileSettingsSection, string> = {
-  appearance: "Appearance", reading: "Reading layout", agent: "Agent behavior", delegation: "Delegation", code: "Code & diff",
+  appearance: "Appearance", reading: "Reading layout", agent: "Agent behavior", code: "Code & diff",
   notifications: "Notifications", providers: "Accounts & sign-in", machines: "Machines",
   info: "About", logs: "Logs", account: "Account", experiments: "Experiments",
 };

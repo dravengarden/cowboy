@@ -12,7 +12,6 @@ pub(super) async fn create_duplicate_destination(
     machine_id: String,
     runtime_machine_id: Option<String>,
     project: String,
-    sol_delegation: Option<bool>,
 ) -> Result<(), String> {
     if let Err(error) = save(
         state,
@@ -49,8 +48,8 @@ pub(super) async fn create_duplicate_destination(
         runtime_machine_id,
         cwd: Some(project),
         preset: request.preset.clone(),
-        sol_delegation,
-        defer_sol_delegation_snapshot: true,
+        sol_delegation: None,
+        defer_sol_delegation_snapshot: false,
         folder_id: None,
         system: false,
         origin: SessionOrigin::Web,

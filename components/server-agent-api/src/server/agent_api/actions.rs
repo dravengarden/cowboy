@@ -1431,8 +1431,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            result["preferences"]["values"]["prefer_sol_for_new_sessions"],
-            false
+            result["preferences"]["values"],
+            json!({"prefer_sol_for_new_sessions":false,"retired":true})
         );
         assert_eq!(result["preferences"]["revision"], 0);
         assert!(

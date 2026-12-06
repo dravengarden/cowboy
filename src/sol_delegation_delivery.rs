@@ -1,9 +1,44 @@
-//! Durable, prompt-bound delivery state for Sol delegation. Pure helpers shared
-//! by the dispatcher and the Hub; no dependency on Controller policy.
+//! Legacy Sol delegation state. Keep the schema and exact prompt-bound text
+//! for mixed releases, delivery reconciliation and native-context retirement.
+//! No new guidance claims are made.
 
 use crate::{agent_model::Event, model::Envelope};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+/// The old per-session opt-in. It survives only as a native-context
+/// transition marker, including on a native fork of a legacy session.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct LegacySetting {
+    pub schema: u16,
+    pub revision: u64,
+    pub enabled: bool,
+}
+
+impl Default for LegacySetting {
+    fn default() -> Self {
+        Self {
+            schema: 1,
+            revision: 0,
+            enabled: false,
+        }
+    }
+}
+
+impl LegacySetting {
+    pub fn decode(raw: Value) -> Option<Self> {
+        let document: Self = serde_json::from_value(raw).ok()?;
+        (document.schema == 1).then_some(document)
+    }
+}
+
+pub fn setting_key(id: &str) -> String {
+    format!(
+        "{}{id}",
+        crate::model::settings_keys::SESSION_SOL_DELEGATION_PREFIX
+    )
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -31,12 +66,11 @@ pub fn key(id: &str) -> String {
 }
 
 impl DeliveryState {
-    pub fn target(&self, effective: bool) -> Option<bool> {
-        match (self.delivered, effective) {
-            (Some(true), false) => Some(false),
-            (None | Some(false), true) => Some(true),
-            _ => None,
-        }
+    /// Either a confirmed delta or an unresolved claim indicates that
+    /// legacy guidance may still be present in the native context. An empty
+    /// delivery document retained for its epoch is not a transition marker.
+    pub fn has_legacy_state(&self) -> bool {
+        self.delivered.is_some() || self.claimed.is_some()
     }
 
     pub fn claim_for(&self, cmid: Option<&str>) -> Option<&Claim> {

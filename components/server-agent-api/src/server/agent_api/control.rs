@@ -179,12 +179,10 @@ fn scoped_targets(
     name: &str,
     input: &Value,
 ) -> Result<(), &'static str> {
-    // Admission validates the input but does not resolve another session for
-    // a self-only Sol delegation write. Its definitive authority refusal is
-    // an operation receipt, decided by the durable writer after admission.
+    // Preserve the old input contract for matching operation receipt replay.
+    // New operations definitively refuse without resolving the target.
     if name == "sessions.sol_delegation_set" {
-        sol_delegation::parse_update(input)?;
-        return Ok(());
+        return sol_delegation::validate_input(input);
     }
     if name == "sessions.sol_delegation" {
         only_keys(input, &["session_id"]).map_err(|_| "invalid_argument")?;
@@ -300,8 +298,8 @@ fn machine_scope(
 ) -> Result<(), &'static str> {
     const DENIED: &str = "machine_scope_denied";
     if name == "sessions.sol_delegation_set" {
-        // Its post-admission writer may change only the authenticated
-        // caller's own setting, never a different Machine or session.
+        // Its post-admission path only replays a receipt or refuses; it
+        // cannot act on any Machine or session.
         return Ok(());
     }
     let own = execution_machine(parent).ok_or(DENIED)?;
@@ -1050,7 +1048,7 @@ async fn dispatch(
         write_gate(state, parent, name, &input, delegation.is_some())?;
     }
     if name == "sessions.sol_delegation_set" {
-        return sol_delegation::write(state, parent, &input, auth).await;
+        return Ok(sol_delegation::retired());
     }
     if input.get("to_session").is_some() {
         target(
@@ -1489,7 +1487,7 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn sol_delegation_agent_widening_and_cross_session_writes_are_durable_refusals() {
+    async fn sol_delegation_retired_agent_operations_replay_and_never_write() {
         use web::capability_exposure::test_support::{Fixture, OWNER_ID};
         let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
         let state = &fixture.state;
@@ -1503,9 +1501,18 @@ mod tests {
             .hub
             .set_config_preference(&parent.id, "model".into(), json!("opus"))
             .unwrap();
-        web::sol_delegation::set(state, &parent.id, 0, true)
+        let marker_key = cowboy::sol_delegation_delivery::setting_key(&parent.id);
+        let marker = json!({"schema":1,"revision":3,"enabled":true});
+        state
+            .store
+            .as_ref()
+            .unwrap()
+            .put_setting(&marker_key, &marker)
             .await
             .unwrap();
+        state
+            .hub
+            .load_settings(vec![(marker_key.clone(), marker.clone())]);
         let worker = serde_json::from_value(json!({
             "session_id":parent.id, "worker_epoch":"worker-one", "generation":"worker-build",
             "state":"running", "config_options":[{"id":"model","currentValue":"opus"}],
@@ -1547,12 +1554,49 @@ mod tests {
             Ok(())
         );
         let store = state.store.as_ref().unwrap();
-        for (operation, id, enabled, code) in [
-            ("widen", parent.id.as_str(), true, "tools_widening_denied"),
-            ("cross-session", "other", false, "not_owner"),
-            ("absent-target", "missing", false, "not_owner"),
+        let legacy_request = json!({"name":name,"input":{"session_id":parent.id,"body":{"revision":1,"enabled":false}}});
+        let old_receipt = json!({
+            "status":"committed",
+            "result":{"revision":2,"enabled":false,"effective":false,"eligible":true,
+                "gate":{"available":null,"reason":"unknown","active":0,"max":3}},
+            "domain_operation":"legacy-domain-op",
+        });
+        assert_eq!(
+            store
+                .admit_agent_operation(
+                    OWNER_ID,
+                    &parent.id,
+                    "legacy",
+                    &operation_digest(legacy_request.clone())
+                )
+                .await
+                .unwrap(),
+            Admission::New
+        );
+        store
+            .finish_agent_operation(OWNER_ID, &parent.id, "legacy", &old_receipt)
+            .await
+            .unwrap();
+        assert_eq!(
+            apply(state, &parent, legacy_request.clone(), "legacy", (0, false))
+                .await
+                .unwrap(),
+            old_receipt
+        );
+        let mut altered = legacy_request;
+        altered["input"]["body"]["enabled"] = json!(true);
+        assert_eq!(
+            apply(state, &parent, altered, "legacy", (0, false)).await,
+            Err("operation_conflict")
+        );
+
+        for (operation, id, enabled) in [
+            ("widen", parent.id.as_str(), true),
+            ("narrow", parent.id.as_str(), false),
+            ("cross-session", "other", false),
+            ("absent-target", "missing", false),
         ] {
-            let request = json!({"name": name, "input":{"session_id":id,"body":{"revision":1,"enabled":enabled}}});
+            let request = json!({"name":name,"input":{"session_id":id,"body":{"revision":3,"enabled":enabled}}});
             let reply = apply(state, &parent, request.clone(), operation, (0, false))
                 .await
                 .unwrap();
@@ -1571,7 +1615,7 @@ mod tests {
             .await
             .unwrap();
             assert_eq!(durable["status"], "rejected");
-            assert_eq!(durable["error"], code);
+            assert_eq!(durable["error"], "operation_retired");
             assert!(
                 durable["reason"]
                     .as_str()
@@ -1586,36 +1630,12 @@ mod tests {
                 durable
             );
         }
-        assert!(web::sol_delegation::source_value(&state.hub, &parent.id));
+        assert_eq!(state.hub.setting(&marker_key), Some(marker.clone()));
+        assert_eq!(store.get_setting(&marker_key).await.unwrap(), Some(marker));
+        assert!(web::sol_delegation::has_legacy_context(
+            &state.hub, &parent.id
+        ));
         assert!(web::sol_delegation::setting(&state.hub, "other").is_none());
-        let request = json!({"name":name,"input":{"session_id":parent.id,"body":{"revision":1,"enabled":false}}});
-        let _reply = apply(state, &parent, request.clone(), "narrow", (0, false))
-            .await
-            .unwrap();
-        let durable = tokio::time::timeout(Duration::from_secs(15), async {
-            loop {
-                if let Some(Some(value)) = store
-                    .agent_operation_receipt(OWNER_ID, &parent.id, "narrow")
-                    .await
-                    .unwrap()
-                {
-                    break value;
-                }
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(durable["status"], "committed");
-        assert_eq!(durable["result"]["revision"], 2);
-        assert_eq!(durable["result"]["enabled"], false);
-        assert_eq!(
-            apply(state, &parent, request, "narrow", (0, false))
-                .await
-                .unwrap(),
-            durable
-        );
-        assert!(!web::sol_delegation::source_value(&state.hub, &parent.id));
         for key in [
             "delegation.codex_min_remaining_percent",
             "delegation.sol_max_active_per_parent",
