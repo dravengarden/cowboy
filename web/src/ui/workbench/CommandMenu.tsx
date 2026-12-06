@@ -3,6 +3,8 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { UI_RADIUS, uiSize } from "../tokens/designTokens";
 import { Field } from "../primitives/Field";
 import { Keycap } from "../primitives/Keycap";
+import { KeyClaim } from "../primitives/KeyClaim";
+import { isBareEscape } from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { Row } from "../primitives/Row";
 import { useUiTokens } from "../primitives/useUiTokens";
@@ -62,6 +64,68 @@ function CommandMenuFooter({ count }: { count: number }): React.JSX.Element {
   );
 }
 
+/** The grouped result rows; a disabled command's key is dimmed (R2-06). */
+function CommandMenuList({
+  filtered,
+  activeIndex,
+  onRun,
+}: {
+  filtered: readonly CommandMenuItem[];
+  activeIndex: number;
+  onRun: (item: CommandMenuItem) => void;
+}): React.JSX.Element {
+  let lastGroup = "";
+  return (
+    <>
+    {filtered.length === 0 ? (
+      <Box sx={{ py: uiSize(20), textAlign: "center" }}>
+        <Text role="caption" tone="muted">
+          No matching commands
+        </Text>
+      </Box>
+    ) : (
+      filtered.map((item, idx) => {
+        const showGroup = item.group !== lastGroup;
+        lastGroup = item.group;
+        const focused = idx === activeIndex;
+        return (
+          <Box key={item.id}>
+            {showGroup ? (
+              <Box sx={{ px: uiSize(10), pt: idx === 0 ? "2px" : uiSize(8), pb: uiSize(3) }}>
+                <Text role="overline" tone="muted">
+                  {item.group}
+                </Text>
+              </Box>
+            ) : null}
+            <Row
+              leading={item.icon}
+              title={item.title}
+              subtitle={item.disabledReason ?? item.subtitle}
+              focused={focused}
+              selected={focused}
+              disabled={Boolean(item.disabledReason)}
+              trailing={
+                item.shortcut ? (
+                  <Keycap
+                    keys={item.shortcut}
+                    size="xs"
+                    // R2-06/C-06: a disabled command's key does nothing — dimmed.
+                    state={item.disabledReason ? "inactive" : focused ? "active" : "available"}
+                  />
+                ) : undefined
+              }
+              onClick={() => {
+                if (!item.disabledReason) onRun(item);
+              }}
+            />
+          </Box>
+        );
+      })
+    )}
+    </>
+  );
+}
+
 /**
  * Keyboard-first Command Palette / searchable picker. The search field takes
  * focus on mount (R2-06), so a keyboard open works at once: arrows or `⌃J/⌃K`
@@ -100,8 +164,10 @@ export function CommandMenu({
   }, [query]);
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>): void => {
-    if (event.nativeEvent.isComposing) return;
-    if (event.key === "Escape") {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    // R2-06/R3-16: only a bare `Esc` closes — `⇧Esc` (Chrome Task Manager),
+    // `⌘⇧Esc`, a held `Esc` and IME keys are not ours.
+    if (isBareEscape(event.nativeEvent)) {
       event.preventDefault();
       onClose?.();
       return;
@@ -128,21 +194,27 @@ export function CommandMenu({
       const target = filtered[activeIndex];
       if (target && !target.disabledReason) {
         event.preventDefault();
-        onRun(target);
+        // A held Enter never runs the command twice (R2-06).
+        if (!event.repeat) onRun(target);
       }
     }
   };
-
-  let lastGroup = "";
 
   return (
     <Box
       ref={rootRef}
       tabIndex={-1}
       onKeyDown={handleKeyDown}
+      // R2-06/L82: a modal popup — the one exclusive-layer marker and its role.
+      role="dialog"
+      aria-label="Command Palette"
+      data-ui-exclusive-layer=""
       data-ui-command-menu=""
       sx={{ width: "100%", maxWidth: uiSize(740), outline: "none" }}
     >
+    {/* L74: the palette's `Esc` (its CloseAction) is the one live `Esc`;
+        every Close cap outside it dims while it is open. */}
+    <KeyClaim keys={["Esc"]} active={onClose !== undefined}>
     <Surface
       variant="elevated"
       radius="panel"
@@ -166,55 +238,13 @@ export function CommandMenu({
         {onClose ? <CloseAction subject="Command Palette" onClick={onClose} /> : null}
       </Box>
       <Divider />
-      <Box sx={{ maxHeight: "min(460px, 60vh)", minHeight: 0, flex: "1 1 auto", overflowY: "auto", p: uiSize(6) }}>
-        {filtered.length === 0 ? (
-          <Box sx={{ py: uiSize(20), textAlign: "center" }}>
-            <Text role="caption" tone="muted">
-              No matching commands
-            </Text>
-          </Box>
-        ) : (
-          filtered.map((item, idx) => {
-            const showGroup = item.group !== lastGroup;
-            lastGroup = item.group;
-            const focused = idx === activeIndex;
-            return (
-              <Box key={item.id}>
-                {showGroup ? (
-                  <Box sx={{ px: uiSize(10), pt: idx === 0 ? "2px" : uiSize(8), pb: uiSize(3) }}>
-                    <Text role="overline" tone="muted">
-                      {item.group}
-                    </Text>
-                  </Box>
-                ) : null}
-                <Row
-                  leading={item.icon}
-                  title={item.title}
-                  subtitle={item.disabledReason ?? item.subtitle}
-                  focused={focused}
-                  selected={focused}
-                  disabled={Boolean(item.disabledReason)}
-                  trailing={
-                    item.shortcut ? (
-                      <Keycap
-                        keys={item.shortcut}
-                        size="xs"
-                        state={focused ? "active" : "available"}
-                      />
-                    ) : undefined
-                  }
-                  onClick={() => {
-                    if (!item.disabledReason) onRun(item);
-                  }}
-                />
-              </Box>
-            );
-          })
-        )}
+      <Box sx={{ maxHeight: `min(${uiSize(460)}, 60vh)`, minHeight: 0, flex: "1 1 auto", overflowY: "auto", p: uiSize(6) }}>
+        <CommandMenuList filtered={filtered} activeIndex={activeIndex} onRun={onRun} />
       </Box>
       <Divider />
       <CommandMenuFooter count={filtered.length} />
     </Surface>
+    </KeyClaim>
     </Box>
   );
 }

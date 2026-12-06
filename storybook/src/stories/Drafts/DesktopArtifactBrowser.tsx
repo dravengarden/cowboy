@@ -62,7 +62,7 @@ import {
 import { DesktopDocReview } from "./DesktopDocReview";
 import { DisclosureChevron } from "./RedesignedTranscriptParts";
 import { isBareModifierKey, usePendingG } from "./desktopFormRows";
-import { desktopClaims, imeOwnsKey, isEditableTarget, isKeyOwnedElsewhere, physicalKey } from "./desktopKeyOwnership";
+import { desktopClaims, imeOwnsKey, isEditableTarget, isKeyOwnedElsewhere, physicalKey, dispatchLeaderDisarm } from "./desktopKeyOwnership";
 import {
   BinaryViewer,
   CodeViewer,
@@ -796,7 +796,7 @@ export function DesktopArtifactBrowser({
 
   /** The cockpit's leader armed with our Space; we consumed the second key, so disarm it. */
   const disarmHostLeader = () => {
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    dispatchLeaderDisarm();
   };
 
   const sendCommand = (dir: -1 | 1, key: string | null) => {
@@ -830,7 +830,7 @@ export function DesktopArtifactBrowser({
     }
     // One ownership rule (desktopKeyOwnership): IME, any exclusive layer that
     // is not ours, a text field.
-    if (isKeyOwnedElsewhere(native, { owner: rootRef.current, ignoreOwnRegions: true, yieldChordsInText: true }))
+    if (isKeyOwnedElsewhere(native, { owner: rootRef.current, ownsDescendantLayers: true, ignoreOwnRegions: true, yieldChordsInText: true }))
       return;
     if (isBareModifierKey(e.key)) return;
     const mod = e.metaKey || e.ctrlKey;

@@ -10,7 +10,9 @@ import {
   UI_TYPE,
   uiSize,
   useUiTokens,
+  KeyClaim,
 } from "@cowboy/web/ui";
+import { imeOwnsKey, isBrowserChord } from "./desktopKeyOwnership";
 import { sidebarPickLabels, sidebarRecentAge } from "../../runtime/sidebarFlowFixtures";
 import type { KeyHandlerRef } from "./desktopFormRows";
 import { PickLabel } from "./DesktopMovePick";
@@ -90,8 +92,13 @@ export function DesktopRecent({
   keyRef.current = (e) => {
     const k = e.key;
     // K-07: a composing IME owns every key.
-    if (e.isComposing) return false;
+    if (e.isComposing || imeOwnsKey(e)) return false;
+    // R3-06: browser/OS chords (`⌘R`, `⌘W`, `⇧Esc`, …) pass through in every
+    // mode (filter, labels, list); the shared rule, never a local copy.
+    if (isBrowserChord(e)) return false;
+    const mods = e.metaKey || e.ctrlKey || e.altKey;
     if (filtering) {
+      if (mods) return false; // the field keeps its own editing chords
       if (k === "Escape") {
         setFiltering(false);
         return true;
@@ -104,6 +111,10 @@ export function DesktopRecent({
       if (k === "ArrowUp" || (k === "Tab" && e.shiftKey)) return setCursor((c) => clamp(c - 1)), true;
       return false; // the field types (IME included)
     }
+    // C-03: ⌘/⌃/⌥ chords stay with the browser (⌘R, ⌘W, ⌘L…); a bare
+    // modifier never completes or cancels a sequence or a label (K-09).
+    if (mods) return false;
+    if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return false;
     if (labels) {
       if (k === "Escape") return setLabels(null), true;
       if (k === "Backspace") return setLabels({ typed: "" }), true;
@@ -118,10 +129,6 @@ export function DesktopRecent({
       }
       return true;
     }
-    // C-03: ⌘/⌃/⌥ chords stay with the browser (⌘R, ⌘W, ⌘L…).
-    if (e.metaKey || e.ctrlKey || e.altKey) return false;
-    // A bare modifier never completes or cancels a sequence (K-09).
-    if (k === "Shift" || k === "Control" || k === "Alt" || k === "Meta") return false;
     const gArmed = pendingG.current > 0 && Date.now() - pendingG.current < 1000;
     pendingG.current = 0;
     if (gArmed) {
@@ -185,12 +192,16 @@ export function DesktopRecent({
                 { keys: "L ↵", label: "open" },
                 { keys: "1–9", label: "open nth" },
                 { keys: "'", label: "labels" },
-                { keys: "type /", label: "filter" },
-                { keys: "H Esc", label: "close" },
+                { keys: "/", label: "filter" },
+                // Close `Esc` is the header's CloseAction (L79); `H` is the list's twin.
+                { keys: "H", label: "close" },
               ]
       }
       sx={{ maxWidth: uiSize(640) }}
     >
+      {/* R3-11: while filtering or labelling, `Esc` steps back inside the
+          modal (footer `Esc`), not the header Close. */}
+      <KeyClaim keys={["Esc"]} active={filtering || labels !== null}>
       <Box data-ui-recent="true" data-desktop-keys="own" sx={{ display: "flex", flexDirection: "column", minHeight: 0 }}>
         <Box
           sx={{
@@ -234,7 +245,7 @@ export function DesktopRecent({
           />
           <Keycap keys="/" size="xs" state={filtering ? "active" : "available"} />
         </Box>
-        <Box ref={listRef} role="listbox" aria-label="Recent" sx={{ overflowY: "auto", px: uiSize(6), pb: uiSize(8), maxHeight: "min(60vh, 520px)" }}>
+        <Box ref={listRef} role="listbox" aria-label="Recent" sx={{ overflowY: "auto", px: uiSize(6), pb: uiSize(8), maxHeight: `min(60vh, ${uiSize(520)})` }}>
           {list.length === 0 ? (
             <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8), px: uiSize(10), py: uiSize(16) }}>
               <HistoryOutlined sx={{ fontSize: uiSize(15), color: tokens.text.muted }} />
@@ -297,6 +308,7 @@ export function DesktopRecent({
           )}
         </Box>
       </Box>
+      </KeyClaim>
     </Overlay>
   );
 }

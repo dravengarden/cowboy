@@ -1,5 +1,5 @@
 import React, { useLayoutEffect, useState } from "react";
-import { Box } from "@mui/material";
+import { Box, ClickAwayListener } from "@mui/material";
 import { DriveFileMoveOutlined, KeyboardOutlined } from "@mui/icons-material";
 import {
   CloseAction,
@@ -52,7 +52,7 @@ export function PickLabel({
         textTransform: "uppercase",
         color: fg,
         bgcolor: solid,
-        boxShadow: `0 0 0 2px ${tokens.surface.panel}, 0 2px 6px rgba(0,0,0,0.28)`,
+        boxShadow: `0 0 0 2px ${tokens.surface.panel}, ${tokens.shadow.control}`,
         opacity: matches ? 1 : 0.18,
         transition: "opacity 90ms",
       }}
@@ -223,13 +223,15 @@ export function PickScrim({
     <Box
       ref={hostRef}
       data-ui-pick-scrim="true"
+      // R2-04: exclusive for every other key router, standalone too.
+      data-ui-exclusive-layer=""
       sx={{ position: "absolute", inset: 0, zIndex: 30, pointerEvents: "none" }}
     >
       <svg width={box.w} height={box.h} style={{ display: "block" }} aria-hidden="true">
         <path
           d={d}
           fillRule="evenodd"
-          fill={tokens.mode === "dark" ? "rgba(0,0,0,0.58)" : "rgba(14,16,24,0.42)"}
+          fill={tokens.surface.scrim}
           style={{ pointerEvents: "visiblePainted", cursor: "default" }}
           onMouseDown={(e) => {
             e.preventDefault();
@@ -269,9 +271,16 @@ export function GroupKeyPanel({
   onClose: () => void;
 }): React.JSX.Element {
   const tokens = useUiTokens();
+  // D-09/L72: a press outside the panel dismisses it (mousedown, so controls
+  // that stop click propagation still count).
   return (
+    <ClickAwayListener mouseEvent="onMouseDown" onClickAway={onClose}>
     <Box
       data-ui-group-panel={chord}
+      // R2-04: exclusive for every other key router, standalone too.
+      data-ui-exclusive-layer=""
+      role="group"
+      aria-label={`${title} group`}
       sx={{
         position: "absolute",
         right: uiSize(12),
@@ -330,5 +339,6 @@ export function GroupKeyPanel({
         ))}
       </Box>
     </Box>
+    </ClickAwayListener>
   );
 }

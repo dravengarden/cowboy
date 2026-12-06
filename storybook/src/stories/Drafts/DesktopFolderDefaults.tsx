@@ -81,7 +81,9 @@ export function DesktopFolderDefaults({
   const [discardOpen, setDiscardOpen] = useState(false);
   const saved = defaults[folderId] ?? {};
   const dirty = ORDER.some((k) => (draft[k] ?? undefined) !== (saved[k] ?? undefined));
-  const onClose = () => (dirty ? setDiscardOpen(true) : closeNow());
+  // R3-11: while the discard confirm is up, the backdrop (requestClose)
+  // cancels it — back to editing — instead of re-opening it as a no-op.
+  const onClose = () => (discardOpen ? setDiscardOpen(false) : dirty ? setDiscardOpen(true) : closeNow());
   if (requestCloseRef) requestCloseRef.current = onClose;
   const folderName = (id: string) => folders.find((f) => f.id === id)?.name ?? id;
   const parentId = parents[folderId];

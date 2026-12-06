@@ -84,16 +84,74 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   return target.closest("[contenteditable='true'], [contenteditable='']") !== null;
 }
 
-/** An exclusive layer is open that does not contain `owner`. */
-export function exclusiveLayerOpen(owner?: Element | null): boolean {
+/**
+ * An exclusive layer is open that does not contain `owner`. With
+ * `ownsDescendantLayers`, a layer inside `owner` is the router's own popup
+ * too (a modal whose root wraps its `Overlay`, a browser whose root wraps its
+ * switcher, R3-04) — that router handles those keys itself.
+ */
+export function exclusiveLayerOpen(owner?: Element | null, ownsDescendantLayers = false): boolean {
   if (typeof document === "undefined") return false;
   const layers = document.querySelectorAll(LAYER_SELECTOR);
   for (const layer of Array.from(layers)) {
     // A closed-but-mounted layer (`hidden`, a hidden MUI modal) owns nothing.
     if (layer.closest("[hidden], .MuiModal-hidden")) continue;
-    if (!owner || !layer.contains(owner)) return true;
+    if (!owner) return true;
+    if (layer.contains(owner)) continue;
+    if (ownsDescendantLayers && owner.contains(layer)) continue;
+    return true;
   }
   return false;
+}
+
+/**
+ * An exclusive layer is stacked above `owner` (L74/L82): open, not an
+ * ancestor of `owner`, and later in document order (a portalled popup, a
+ * confirm or menu the modal opened). Unlike `exclusiveLayerOpen`, a layer
+ * *beneath* a modal (the BTW overlay, a sentinel) never silences it, so a
+ * modal's own `window` router yields only to what is on top of it.
+ * `scope: "subtree"` — popups inside `owner` are its own (a confirm's menus),
+ * the same idea as `exclusiveLayerOpen(owner, true)`.
+ */
+export function layerAbove(owner: Element | null | undefined, scope: "self" | "subtree" = "self"): boolean {
+  if (typeof document === "undefined" || !owner) return false;
+  for (const layer of Array.from(document.querySelectorAll(LAYER_SELECTOR))) {
+    if (layer.closest("[hidden], .MuiModal-hidden")) continue;
+    if (layer.contains(owner)) continue;
+    if (scope === "subtree" && owner.contains(layer)) continue;
+    if (owner.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING) return true;
+  }
+  return false;
+}
+
+/**
+ * R3-01: one spelling per key in `data-desktop-claims` and every router that
+ * compares against it. `KeyboardEvent.key` says `"Escape"`, keycaps and claims
+ * say `"Esc"`; both (and `" "` / `"Spacebar"` → `"Space"`, `"Return"` →
+ * `"Enter"`) normalise to the keycap spelling. Everything else is returned
+ * unchanged, so `"["`, `"]"` and letters stay case-sensitive.
+ */
+export function canonicalKeyName(key: string): string {
+  switch (key.toLowerCase()) {
+    case "esc":
+    case "escape":
+      return "Esc";
+    case " ":
+    case "space":
+    case "spacebar":
+      return "Space";
+    case "enter":
+    case "return":
+      return "Enter";
+    default:
+      return key;
+  }
+}
+
+/** The `data-desktop-claims` value for `keys`, in the canonical spelling (R3-01). */
+export function desktopClaims(...keys: ReadonlyArray<string | false | null | undefined>): string | undefined {
+  const out = keys.filter((k): k is string => typeof k === "string" && k.length > 0).map(canonicalKeyName);
+  return out.length > 0 ? Array.from(new Set(out)).join(" ") : undefined;
 }
 
 /**
@@ -103,10 +161,11 @@ export function exclusiveLayerOpen(owner?: Element | null): boolean {
  */
 export function regionClaimsKey(target: EventTarget | null, key: string): boolean {
   if (typeof Element === "undefined" || !(target instanceof Element)) return false;
-  if ((key === "[" || key === "]") && target.closest(LEGACY_BRACKET_OWNERS)) return true;
+  const wanted = canonicalKeyName(key);
+  if ((wanted === "[" || wanted === "]") && target.closest(LEGACY_BRACKET_OWNERS)) return true;
   for (let el: Element | null = target.closest("[data-desktop-claims]"); el; ) {
-    const claims = (el.getAttribute("data-desktop-claims") ?? "").split(/\s+/);
-    if (claims.includes(key)) return true;
+    const claims = (el.getAttribute("data-desktop-claims") ?? "").split(/\s+/).map(canonicalKeyName);
+    if (claims.includes(wanted)) return true;
     el = el.parentElement?.closest("[data-desktop-claims]") ?? null;
   }
   return false;
@@ -122,18 +181,35 @@ export function inOwnKeysRegion(target: EventTarget | null, owner?: Element | nu
 
 /**
  * A browser / OS chord (`⌘R` reload, `⌘W` close, `⌘C` copy, `⌘[` back, `⌘1`
- * tab, `⌘+` zoom, …) that an exclusive layer must let through without
- * `preventDefault()` (chromeShortcutPolicy / macShortcutPolicy, R2-08).
+ * tab, `⌘+` zoom, `⌘,` browser Settings, `⌃⇥` next tab, `⌥⌘I` DevTools,
+ * `⇧Esc` Task Manager, …) that every router — and every exclusive layer —
+ * must let through without `preventDefault()` / `stopPropagation()`
+ * (chromeShortcutPolicy / macShortcutPolicy, R2-08, R3-06). This is the one
+ * shared test: overlays import it instead of keeping a local copy.
  * `⌘↵` and `⌘.` are not browser chords: confirms own them (L65).
  */
 export function isBrowserChord(event: KeyboardEvent): boolean {
+  // Layout-independent letter (⌥⌘I reports "ˆ" on macOS).
+  const letter = /^Key([A-Z])$/.exec(event.code)?.[1]?.toLowerCase();
+  const key = letter ?? event.key.toLowerCase();
+  const plain = !event.metaKey && !event.ctrlKey && !event.altKey;
+  // ⇧Esc: Chrome Task Manager.
+  if (plain && event.shiftKey && key === "escape") return true;
+  // ⌃⇥ / ⌃⇧⇥: next / previous tab (every platform).
+  if (key === "tab" && event.ctrlKey && !event.metaKey && !event.altKey) return true;
+  // ⌥⌘I / ⌥⌘J / ⌥⌘U / ⌥⌘← → (macOS DevTools, console, source, tabs).
+  if (event.altKey && event.metaKey && !event.ctrlKey) {
+    return ["i", "j", "u", "arrowleft", "arrowright"].includes(key);
+  }
   if (!(event.metaKey || event.ctrlKey) || event.altKey) return false;
-  const key = event.key.toLowerCase();
   // ⌘⇧T reopen tab, ⌘⇧W close window, ⌘⇧R hard reload, ⌘⇧N private window,
-  // ⌘⇧[ / ⌘⇧] previous / next tab, ⌘⇧J/I/C DevTools.
-  if (event.shiftKey) return ["t", "w", "r", "n", "[", "]", "{", "}", "j", "i", "c", "delete"].includes(key);
+  // ⌘⇧[ / ⌘⇧] previous / next tab, ⌘⇧J/I/C DevTools, ⌘⇧B bookmarks bar,
+  // ⌘⇧O bookmark manager, ⌘⇧Delete clear data.
+  if (event.shiftKey) {
+    return ["t", "w", "r", "n", "[", "]", "{", "}", "j", "i", "c", "b", "o", "delete"].includes(key);
+  }
   if (/^[0-9]$/.test(key) || key === "=" || key === "+" || key === "-") return true;
-  return ["c", "v", "x", "a", "z", "r", "w", "q", "t", "n", "l", "h", "m", "f", "p", "[", "]"].includes(key);
+  return ["c", "v", "x", "a", "z", "r", "w", "q", "t", "n", "l", "h", "m", "f", "p", "e", "o", "g", ",", "[", "]"].includes(key);
 }
 
 export function imeOwnsKey(event: KeyboardEvent): boolean {
@@ -143,6 +219,8 @@ export function imeOwnsKey(event: KeyboardEvent): boolean {
 export interface KeyOwnershipOptions {
   /** The router's own root, when it lives inside a layer or own-keys region. */
   readonly owner?: Element | null | undefined;
+  /** Layers inside `owner` are the router's own popups (see `exclusiveLayerOpen`). */
+  readonly ownsDescendantLayers?: boolean | undefined;
   /** Also yield modified chords to a focused text field (default: only bare keys). */
   readonly yieldChordsInText?: boolean | undefined;
   /** Ignore `[data-desktop-keys="own"]` regions (the caller handles them). */
@@ -157,7 +235,7 @@ export interface KeyOwnershipOptions {
 /** True when this keydown belongs to someone other than the calling router. */
 export function isKeyOwnedElsewhere(event: KeyboardEvent, options: KeyOwnershipOptions = {}): boolean {
   if (event.isComposing || imeOwnsKey(event)) return true;
-  if (exclusiveLayerOpen(options.owner)) return true;
+  if (exclusiveLayerOpen(options.owner, options.ownsDescendantLayers)) return true;
   const bare = isBareKey(event);
   if (isEditableTarget(event.target) && (bare || options.yieldChordsInText)) return true;
   if (options.ignoreOwnRegions || !bare || !inOwnKeysRegion(event.target, options.owner)) return false;
@@ -190,6 +268,41 @@ export type StageLeaderChord = "g" | "wo" | "wd";
 
 export function dispatchStageLeader(chord: StageLeaderChord): void {
   window.dispatchEvent(new CustomEvent<{ chord: StageLeaderChord }>(STAGE_LEADER_EVENT, { detail: { chord } }));
+}
+
+/**
+ * R2-02: a surface that consumed the leader's continuation itself (Plan's
+ * local leader, the artifact browser) disarms the hub's leader with this
+ * event — never a synthetic `window` `Escape`, which other routers would see
+ * as a real key (Peek, toasts). The hub closes the leader and its group;
+ * `<html data-desktop-leader>` flips to `idle` synchronously.
+ */
+export const LEADER_DISARM_EVENT = "cockpit:leader-disarm";
+
+export function dispatchLeaderDisarm(): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(new Event(LEADER_DISARM_EVENT));
+}
+
+/**
+ * R3-08: the sidebar's leader continuations, dispatched by the hub (the one
+ * leader dispatcher) instead of a second capture-phase leader in the sidebar
+ * flows. FOCUS.md "Leader": `␣␣` switch session (letter labels), `␣O` Recent,
+ * `␣⇥` previous session, `␣B` tabs group, `␣R` rename, `␣[`/`␣]` previous /
+ * next tab, `␣1…␣9`/`␣0` nth tab, `␣SM` move, `␣SN` new folder, `␣SZ` fold
+ * all. The event is cancelable: the sidebar calls `preventDefault()` when it
+ * ran the chord, so the hub can fall back (or no-op) when it did not.
+ */
+export const SIDEBAR_LEADER_EVENT = "cockpit:sidebar-leader";
+export type SidebarLeaderChord =
+  | { readonly kind: "jump" | "recent" | "previous" | "tabs-group" | "rename" | "move" | "new-folder" | "fold-all" }
+  | { readonly kind: "step-tab"; readonly dir: -1 | 1 }
+  | { readonly kind: "nth-tab"; readonly index: number };
+
+/** Returns true when the sidebar flows ran `chord`. */
+export function dispatchSidebarLeader(chord: SidebarLeaderChord): boolean {
+  const event = new CustomEvent<SidebarLeaderChord>(SIDEBAR_LEADER_EVENT, { detail: chord, cancelable: true });
+  return !window.dispatchEvent(event);
 }
 
 /**

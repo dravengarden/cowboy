@@ -11,7 +11,6 @@ import {
   UI_TYPE,
   uiSize,
   useUiTokens,
-  EXCLUSIVE_LAYER_SELECTOR,
 } from "@cowboy/web/ui";
 
 /**
@@ -54,41 +53,8 @@ export function usePendingG(): { arm: () => void; take: () => boolean; clear: ()
   );
 }
 
-/**
- * Popup markers `desktopKeyOwnership.exclusiveLayerOpen` treats as layers
- * (kept in step with its private `LAYER_SELECTOR`).
- */
-const STACKED_LAYER_SELECTOR = [
-  EXCLUSIVE_LAYER_SELECTOR,
-  "[data-ui-confirm-layer]",
-  "[data-desktop-exclusive]",
-  ".MuiModal-root:not(.MuiModal-hidden)",
-  "[role='dialog']",
-  "[role='alertdialog']",
-  "[role='menu']",
-].join(", ");
-
-/**
- * An exclusive layer is stacked above `owner` (L74/L82): open, not an
- * ancestor of `owner`, and later in document order (a portalled popup, a
- * confirm or menu the modal opened). Unlike `exclusiveLayerOpen`, a layer
- * *beneath* a modal (the BTW overlay, a sentinel) never silences it, so a
- * modal's own `window` router yields only to what is on top of it.
- */
-export function layerAbove(
-  owner: Element | null | undefined,
-  /** `subtree`: popups inside `owner` are its own (a confirm's menus). */
-  scope: "self" | "subtree" = "self",
-): boolean {
-  if (typeof document === "undefined" || !owner) return false;
-  for (const layer of Array.from(document.querySelectorAll(STACKED_LAYER_SELECTOR))) {
-    if (layer.closest("[hidden], .MuiModal-hidden")) continue;
-    if (layer.contains(owner)) continue;
-    if (scope === "subtree" && owner.contains(layer)) continue;
-    if (owner.compareDocumentPosition(layer) & Node.DOCUMENT_POSITION_FOLLOWING) return true;
-  }
-  return false;
-}
+// One definition for every router (L82): re-exported from desktopKeyOwnership.
+export { layerAbove } from "./desktopKeyOwnership";
 
 /** Returns true when the key was consumed. */
 export type DesktopKeyHandler = (event: KeyboardEvent) => boolean;

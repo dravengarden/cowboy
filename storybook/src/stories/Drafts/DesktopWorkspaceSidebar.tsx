@@ -791,6 +791,9 @@ export function DesktopWorkspaceSidebar(props: DesktopWorkspaceSidebarProps): Re
         }}
       >
         <ButtonBase
+          // D-11: the cursor row hosts its own verb buttons (Rename/Move/Trash);
+          // a <div role="button"> host avoids an invalid <button> in <button>.
+          component="div"
           onClick={() => {
             if (pick && label) props.onPickTarget?.(item.id);
             else if (!pick) onSelectItem(item, row.folderId);

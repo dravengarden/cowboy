@@ -1024,8 +1024,9 @@ it.
   still a navigable pane: prefix `S` focuses the rail (`sessions.rail`) on
   the folder holding the open Session and keeps the layout; only `␣ZS`
   unfolds the list. Region cycling and Resize mode skip collapsed panes and
-  their splitters. `␣␣` never unfolds Sessions; it lands in Prompt (or
-  Conversation when Prompt is collapsed).
+  their splitters. `␣␣` (switch session) reveals Sessions so it can label
+  them (v4), then lands in Prompt (or Conversation when Prompt is collapsed);
+  with nothing to label it falls back to the fuzzy picker.
 - **Rail keys.** In `sessions.rail`: `J/K`, `gg`/`G` move between folders;
   `L` or `Enter` opens the focused folder's menu; `'` labels the folders
   for a direct jump. The menu opens on the open Session (or its first) and

@@ -28,6 +28,7 @@ import {
   UI_TYPE,
 } from "@cowboy/web/ui";
 import { RedesignedToolDetailPanel } from "./RedesignedTranscriptParts";
+import { isBrowserChord, isKeyOwnedElsewhere } from "./desktopKeyOwnership";
 
 export type ToolRenderItem = Extract<RenderItem, { kind: "tool" }>;
 
@@ -134,8 +135,13 @@ export function DesktopToolInspectorModal({
 
   const keysRef = useRef<(event: KeyboardEvent) => void>(() => undefined);
   keysRef.current = (event: KeyboardEvent): void => {
-    if (event.isComposing) return;
-    if (event.key === "Escape") {
+    // R3-08/L82: the shared ownership rule — IME, and any layer opened above
+    // the inspector (its own Overlay is not "above"), own the key.
+    if (isKeyOwnedElsewhere(event, { owner: rootRef.current, ownsDescendantLayers: true, ignoreOwnRegions: true, yieldChordsInText: true }))
+      return;
+    // Browser/OS chords (`⇧Esc`, `⌘W`, …) always pass through.
+    if (isBrowserChord(event)) return;
+    if (event.key === "Escape" && !event.metaKey && !event.ctrlKey && !event.altKey) {
       event.preventDefault();
       event.stopPropagation();
       onClose();

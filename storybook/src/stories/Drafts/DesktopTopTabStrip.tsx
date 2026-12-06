@@ -481,7 +481,9 @@ export function DesktopTopTabStrip({
                   <Keycap
                     keys={`␣${digit}`}
                     size="xs"
-                    state={groupArmed ? "active" : selected ? "available" : "inactive"}
+                    // D-02/L70: `␣1…␣9` are global leader slots — reachable on
+                    // every tab, never dimmed as if scoped.
+                    state={groupArmed ? "active" : "available"}
                   />
                 ) : null}
                 <Box
@@ -603,7 +605,8 @@ export function DesktopTopTabStrip({
           },
         }}
       >
-        <Box role="listbox" aria-label="More tabs" sx={{ py: uiSize(4) }}>
+        {/* R2-04: the one exclusive-layer marker (not only MUI's modal root). */}
+        <Box role="listbox" aria-label="More tabs" data-ui-exclusive-layer="" sx={{ py: uiSize(4) }}>
           {overflow.map((t, i) => {
             const idx = fullIndex(t.id);
             return (
@@ -693,7 +696,7 @@ export function DesktopTopTabStrip({
           },
         }}
       >
-        <Box role="menu" aria-label="Tab" data-ui-tab-menu={menu?.id} sx={{ py: uiSize(4) }}>
+        <Box role="menu" aria-label="Tab" data-ui-tab-menu={menu?.id} data-ui-exclusive-layer="" sx={{ py: uiSize(4) }}>
           {menuItems.map((m, i) => (
             <React.Fragment key={m.id}>
               {m.dividerBefore ? (

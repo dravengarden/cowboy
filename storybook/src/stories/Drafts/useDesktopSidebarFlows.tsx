@@ -43,7 +43,15 @@ import { DesktopRecent, type RecentEntry } from "./DesktopRecent";
 import { DesktopTopTabStrip, type TabMenuAction, type TopTabView } from "./DesktopTopTabStrip";
 import type { DesktopKeyHandler } from "./desktopFormRows";
 import { DesktopConfirmModal } from "./DesktopKeyboardModals";
-import { exclusiveLayerOpen, imeOwnsKey, isBrowserChord, isEditableTarget, physicalKey } from "./desktopKeyOwnership";
+import {
+  SIDEBAR_LEADER_EVENT,
+  exclusiveLayerOpen,
+  imeOwnsKey,
+  isBrowserChord,
+  isEditableTarget,
+  physicalKey,
+  type SidebarLeaderChord,
+} from "./desktopKeyOwnership";
 import type { SidebarView } from "./DesktopWorkspaceSidebar";
 
 export type PickMode = "move" | "jump" | "mark";
@@ -649,10 +657,6 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     e.preventDefault();
     e.stopImmediatePropagation();
   };
-  const closeLeader = () => {
-    input.pendingChordRef.current = null;
-    input.setLeaderOpen(false);
-  };
   const subjectForMove = (): string =>
     input.focusedPaneId === "nav" && cursorRow ? cursorRow.id : input.activeItemId;
 
@@ -811,6 +815,9 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       return;
     }
     if (dialog) {
+      // L82: browser/OS chords pass through the sidebar's dialogs untouched
+      // (the v4 key audit saw ⌘R/⌘W/⌘C… stopped at the Trash confirm).
+      if (isBrowserChord(e)) return;
       const h = dialogKeyRef.current;
       if (h?.(e)) consume(e);
       else e.stopImmediatePropagation(); // the dialog is exclusive; its fields still type
@@ -839,6 +846,7 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
     // (theme picker, a hub modal, a Prompt popover, a ChoiceMenu, Resize mode).
     if (exclusiveLayerOpen()) return;
     if (renaming) {
+      if (isBrowserChord(e)) return;
       if (e.key === "Enter") {
         commitRename();
         consume(e);
@@ -848,36 +856,9 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
       } else e.stopImmediatePropagation();
       return;
     }
-    if (input.leaderOpen) {
-      const chord = input.pendingChordRef.current;
-      const k = e.key;
-      const lk = k.toLowerCase();
-      if (chord === null) {
-        if (k === " ") startJump();
-        else if (lk === "o") setDialog({ kind: "recent" });
-        else if (k === "Tab") {
-          const alt = mostRecentOther(new Set([input.activeItemId]));
-          if (alt) open(alt);
-        } else if (lk === "b") setTabsGroupOpen(true);
-        else if (lk === "r") startRename(input.focusedPaneId === "nav" && cursorRow ? cursorRow.id : input.activeItemId);
-        else if (k === "[" || k === "]") stepTab(k === "[" ? -1 : 1);
-        else if (/^[0-9]$/.test(k)) {
-          // `␣1…␣9`, `␣0` are always the tabs; approvals use `␣A` + a letter (L64).
-          const t = liveTabs[k === "0" ? 9 : Number(k) - 1];
-          if (t) open(t.id);
-        } else return;
-      } else if (chord === "s") {
-        if (lk === "m") startMovePick(subjectForMove());
-        else if (lk === "n") createIn("folder");
-        else if (lk === "z") {
-          const anyOpen = folders.some((f) => !collapsed[f.id]);
-          setCollapsed(anyOpen ? Object.fromEntries(folders.map((f) => [f.id, true])) : {});
-        } else return;
-      } else return;
-      closeLeader();
-      consume(e);
-      return;
-    }
+    // R3-08: leader continuations (`␣␣`, `␣R`, `␣O`, …) are dispatched by the
+    // hub (SIDEBAR_LEADER_EVENT); the sidebar never shadows the leader here.
+    if (input.leaderOpen) return;
     // Sidebar filter field: `↓`/`Enter` return to the list (N3).
     const target = e.target as HTMLElement | null;
     if (isTypingTarget(target)) {
@@ -905,12 +886,65 @@ export function useDesktopSidebarFlows(input: SidebarFlowsInput) {
           : automationsKey(e);
     if (handled) consume(e);
   };
+  // The hub's leader hands the sidebar's chords over (R3-08, FOCUS.md "Leader").
+  const runLeaderChord = (chord: SidebarLeaderChord): boolean => {
+    if (input.blocked || input.createMenuOpen || dialog || pick || tabsGroupOpen || renaming) return false;
+    switch (chord.kind) {
+      case "jump":
+        startJump();
+        return true;
+      case "recent":
+        setDialog({ kind: "recent" });
+        return true;
+      case "previous": {
+        const alt = mostRecentOther(new Set([input.activeItemId]));
+        if (alt) open(alt);
+        return true;
+      }
+      case "tabs-group":
+        setTabsGroupOpen(true);
+        return true;
+      case "rename":
+        startRename(input.focusedPaneId === "nav" && cursorRow ? cursorRow.id : input.activeItemId);
+        return true;
+      case "step-tab":
+        stepTab(chord.dir);
+        return true;
+      case "nth-tab": {
+        // `␣1…␣9`, `␣0` are always the tabs; approvals use `␣A` + a letter (L64).
+        const t = liveTabs[chord.index];
+        if (t) open(t.id);
+        return true;
+      }
+      case "move":
+        startMovePick(subjectForMove());
+        return true;
+      case "new-folder":
+        createIn("folder");
+        return true;
+      case "fold-all": {
+        const anyOpen = folders.some((f) => !collapsed[f.id]);
+        setCollapsed(anyOpen ? Object.fromEntries(folders.map((f) => [f.id, true])) : {});
+        return true;
+      }
+    }
+  };
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
+  const leaderChordRef = useRef(runLeaderChord);
+  leaderChordRef.current = runLeaderChord;
   useEffect(() => {
     const listener = (e: KeyboardEvent) => handlerRef.current(e);
+    const onLeader = (e: Event) => {
+      const chord = (e as CustomEvent<SidebarLeaderChord>).detail;
+      if (chord && leaderChordRef.current(chord)) e.preventDefault();
+    };
     window.addEventListener("keydown", listener, true);
-    return () => window.removeEventListener("keydown", listener, true);
+    window.addEventListener(SIDEBAR_LEADER_EVENT, onLeader);
+    return () => {
+      window.removeEventListener("keydown", listener, true);
+      window.removeEventListener(SIDEBAR_LEADER_EVENT, onLeader);
+    };
   }, []);
 
   // ── Views for the hub ────────────────────────────────────────────────────

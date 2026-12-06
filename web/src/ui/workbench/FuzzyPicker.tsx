@@ -13,7 +13,8 @@ import {
 } from "../tokens/designTokens";
 import { Action } from "../primitives/Action";
 import { Keycap } from "../primitives/Keycap";
-import { KeyScope } from "../primitives/KeyScope";
+import { isBareEscape, KeyScope } from "../primitives/KeyScope";
+import { KeyClaim } from "../primitives/KeyClaim";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { RowLeadingGlyph, RowTrailingBadge } from "../primitives/RowBadge";
@@ -164,7 +165,10 @@ function QueryChips({
   state,
   scopes,
   tokens,
+  typing = true,
 }: {
+  /** R3-13: syntax keys only type in Insert; in Normal their caps are dimmed. */
+  typing?: boolean;
   state: PickerSearchState<FuzzyPickerItem>;
   scopes: readonly FuzzyPickerScope[];
   tokens: CowboyUiTokens;
@@ -190,7 +194,7 @@ function QueryChips({
             key={hint.keys}
             sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
           >
-            <Keycap keys={hint.keys} size="xs" />
+            <Keycap keys={hint.keys} size="xs" state={typing ? "available" : "inactive"} />
             <Text role="micro" tone="muted">
               {hint.label}
             </Text>
@@ -437,20 +441,32 @@ function FuzzyPickerFooter({
   sortMode,
   count,
   total,
+  canSplit = false,
+  canInspect = false,
+  hasPreview = false,
 }: {
   vimMode: "insert" | "normal";
   sortMode: "recent" | "fuzzy";
   count: number;
   total: number;
+  /** R3-13: optional actions list their keys only when wired. */
+  canSplit?: boolean;
+  canInspect?: boolean;
+  /** A result is selected: its preview pane draws the `↵` / `⌘↵` actions. */
+  hasPreview?: boolean;
 }): React.JSX.Element {
   const tokens = useUiTokens();
-  const hints =
+  // R3-13/L79: one live `Esc` on screen. In Normal, Close's `Esc` is the
+  // header CloseAction's — the footer does not repeat it.
+  // `↵` Open and `⌘↵` Split are drawn once, on the preview's actions (L74
+  // one live binding per key); the footer lists them only with no preview.
+  const hints = (
     vimMode === "insert"
       ? [
           { keys: "⌃J/⌃K", label: "Move" },
           { keys: "Tab", label: "Scope" },
-          { keys: "↵", label: "Open" },
-          { keys: "⌘↵", label: "Split" },
+          hasPreview ? null : { keys: "↵", label: "Open" },
+          canSplit && !hasPreview ? { keys: "⌘↵", label: "Split" } : null,
           { keys: "⌃U", label: "Clear" },
           { keys: "Esc", label: "Normal" },
         ]
@@ -458,10 +474,10 @@ function FuzzyPickerFooter({
           { keys: "J/K", label: "Move" },
           { keys: "1–9", label: "Open nth" },
           { keys: "/", label: "Search" },
-          { keys: "L/↵", label: "Open" },
-          { keys: "S", label: "Settings" },
-          { keys: "Esc", label: "Close" },
-        ];
+          { keys: hasPreview ? "L" : "L/↵", label: "Open" },
+          canInspect && !hasPreview ? { keys: "S", label: "Settings" } : null,
+        ]
+  ).filter((h): h is { keys: string; label: string } => h !== null);
   return (
     <Box
       sx={{
@@ -829,7 +845,7 @@ function FuzzyPickerHeader({
           minHeight: uiSize(20),
         }}
       >
-        <QueryChips state={state} scopes={scopes} tokens={tokens} />
+        <QueryChips state={state} scopes={scopes} tokens={tokens} typing={vimMode === "insert"} />
       </Box>
       <Divider />
       <Box
@@ -919,17 +935,21 @@ function handleFuzzyPickerKeyDown(
     onClose: () => void;
   },
 ): void {
-  if (event.nativeEvent.isComposing) return;
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
   const last = Math.max(0, ctx.results.length - 1);
+  const anyMod = event.metaKey || event.ctrlKey || event.altKey;
   const move = (delta: number): void => {
     ctx.setActiveIndex((i) => Math.min(last, Math.max(0, i + delta)));
   };
-  if (event.key === "Tab") {
+  // `⌃⇥` / `⌘⇥` stay with the browser / OS (R3-13); bare `Tab` / `⇧Tab` cycle scope.
+  if (event.key === "Tab" && !anyMod) {
     event.preventDefault();
     ctx.cycleScope(event.shiftKey ? -1 : 1);
     return;
   }
-  if (event.key === "Escape") {
+  // R3-16: a modified `Esc` (`⇧Esc` Task Manager, `⌘⇧Esc`) is not ours; a
+  // held `Esc` never closes the picker it just switched to Normal.
+  if (isBareEscape(event.nativeEvent)) {
     event.preventDefault();
     if (ctx.vimMode === "insert") {
       ctx.setVimMode("normal");
@@ -941,8 +961,9 @@ function handleFuzzyPickerKeyDown(
     return;
   }
   const current = ctx.results[ctx.activeIndex]?.item.payload;
-  if (event.key === "Enter" && current) {
+  if (event.key === "Enter" && current && !event.altKey && !event.shiftKey) {
     event.preventDefault();
+    if (event.repeat) return; // a held Enter never opens twice
     ctx.select(current, event.metaKey || event.ctrlKey);
     return;
   }
@@ -1015,8 +1036,13 @@ function leaveInsert(
 ): void {
   setVimMode("normal");
   if (next && rootRef.current?.contains(next)) return;
+  // R3-13: only a click that focused nothing (focus fell to <body>) hands the
+  // keys to the root. Focus that legitimately moved elsewhere (another
+  // window, a host control, DevTools) is never pulled back.
+  if (next) return;
   requestAnimationFrame(() => {
-    if (!rootRef.current?.contains(document.activeElement)) rootRef.current?.focus({ preventScroll: true });
+    const active = document.activeElement;
+    if (active === null || active === document.body) rootRef.current?.focus({ preventScroll: true });
   });
 }
 
@@ -1035,6 +1061,24 @@ const DEFAULT_SCOPES: readonly FuzzyPickerScope[] = [
   { id: "surfaces", label: "Surfaces" },
   { id: "commands", label: "Commands" },
 ];
+
+function fuzzyPickerRootSx(tokens: CowboyUiTokens, sx: SxProps<Theme> | undefined): SxProps<Theme> {
+  return [
+    {
+      display: "flex",
+      flexDirection: "column",
+      width: `min(${uiSize(1060)}, calc(100vw - 48px))`,
+      height: `min(${uiSize(680)}, calc(100vh - 72px))`,
+      bgcolor: tokens.surface.elevated,
+      border: `1px solid ${tokens.border.strong}`,
+      borderRadius: `${String(UI_RADIUS.panel)}px`,
+      boxShadow: tokens.shadow.overlay,
+      overflow: "hidden",
+      outline: "none",
+    },
+    ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+  ] as SxProps<Theme>;
+}
 
 export function FuzzyPicker({
   items,
@@ -1112,22 +1156,10 @@ export function FuzzyPicker({
       tabIndex={-1}
       data-ui-fuzzy-picker={fuzzy ? "fuzzy" : "recent"}
       data-ui-fuzzy-mode={vimMode}
+      // R3-13/L82: the one exclusive-layer marker — no router acts behind it.
+      data-ui-exclusive-layer=""
       onKeyDown={handleKeyDown}
-      sx={[
-        {
-          display: "flex",
-          flexDirection: "column",
-          width: `min(${uiSize(1060)}, calc(100vw - 48px))`,
-          height: `min(${uiSize(680)}, calc(100vh - 72px))`,
-          bgcolor: tokens.surface.elevated,
-          border: `1px solid ${tokens.border.strong}`,
-          borderRadius: `${String(UI_RADIUS.panel)}px`,
-          boxShadow: tokens.shadow.overlay,
-          overflow: "hidden",
-          outline: "none",
-        },
-        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
-      ]}
+      sx={fuzzyPickerRootSx(tokens, sx)}
     >
       <FuzzyPickerHeader
         vimMode={vimMode}
@@ -1171,12 +1203,20 @@ export function FuzzyPicker({
       </Box>
 
       <Divider />
+      {/* R3-13/L74: in Insert, `Esc` returns to Normal — the footer's
+          `Esc Normal` owns it and every Close `Esc` (header, host) dims; in
+          Normal the header CloseAction is the one live `Esc`. */}
+      <KeyClaim keys={["Esc"]} active={vimMode === "insert"}>
       <FuzzyPickerFooter
         vimMode={vimMode}
         sortMode={fuzzy ? "fuzzy" : "recent"}
         count={state.results.length}
         total={items.length}
+        canSplit={onSelectSplit !== undefined}
+        canInspect={onInspectItem !== undefined}
+        hasPreview={state.results[activeIndex] !== undefined}
       />
+      </KeyClaim>
     </Box>
   );
 }

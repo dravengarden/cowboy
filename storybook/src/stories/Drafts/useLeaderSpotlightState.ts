@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import type { LeaderSpotlightState } from "@cowboy/web/ui";
+import { exclusiveLayerOpen, imeOwnsKey } from "./desktopKeyOwnership";
 
 const REST: LeaderSpotlightState = { armed: false, typed: "", hit: null };
 const HIT_MS = 260;
@@ -43,8 +44,20 @@ export function useLeaderSpotlightState(
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!openRef.current || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.key === "Escape" || e.key === "Backspace") {
+      // L82: the shared ownership rule — an IME owns every key, and a key
+      // under another exclusive layer never reaches the hub's leader.
+      if (e.isComposing || imeOwnsKey(e) || exclusiveLayerOpen()) return;
+      // The hub ignores a held key and bare modifiers (K-09); so does the mirror.
+      if (e.repeat || e.key === "Shift" || e.key === "Control" || e.key === "Alt" || e.key === "Meta") return;
+      if (e.key === "Escape") {
         typedRef.current = "";
+        return;
+      }
+      if (e.key === "Backspace") {
+        // R3-15: `Backspace` returns a group to the root layer — re-render the
+        // spotlight at the root, not just the mirror.
+        typedRef.current = "";
+        setState({ armed: true, typed: "", hit: null });
         return;
       }
       // Physical key, so IME and layout don't change the slot (FOCUS.md N5).

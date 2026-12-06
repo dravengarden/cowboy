@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   STAGE_LEADER_EVENT,
+  imeOwnsKey,
   isBrowserChord,
   isEditableTarget,
   isKeyOwnedElsewhere,
@@ -954,6 +955,8 @@ export function DesktopTilingWorkStage({
     interruptOpen: boolean;
     interruptKey: (e: KeyboardEvent) => void;
     flyoutKey: (e: KeyboardEvent) => void;
+    /** `⌘Z` in the flyout undoes its last toast action (else it is Chrome's). */
+    flyoutCanUndo: () => boolean;
     overflowKey: (e: KeyboardEvent) => void;
     openFlyoutKeyboard: () => void;
     openOverflowKeyboard: () => boolean;
@@ -982,7 +985,7 @@ export function DesktopTilingWorkStage({
         if (target) setCursorId(target.id);
         return;
       }
-      if ((e.metaKey || e.ctrlKey) && lk === "z") {
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && lk === "z") {
         lastUndoRef.current?.();
         lastUndoRef.current = null;
         onDismissToast();
@@ -1020,6 +1023,7 @@ export function DesktopTilingWorkStage({
       else if (lk === "a" && cursor?.approval) requestApproval(cursor.id);
       else if (lk === "r" && cursor?.rerun) requestRerun(cursor.id);
     },
+    flyoutCanUndo: () => lastUndoRef.current !== null,
     interruptOpen: interruptFacts !== null,
     interruptKey: (e) => {
       if (!interruptFacts) return;
@@ -1206,15 +1210,18 @@ export function DesktopTilingWorkStage({
         return;
       }
       if (L.flyoutOpen) {
-        if (e.isComposing) return;
-        // Browser/OS chords pass through; the flyout owns the rest.
-        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() !== "z") return;
+        if (e.isComposing || imeOwnsKey(e)) return;
+        // R3-06: every modified chord passes through (browser/OS chords,
+        // `⌥…` characters, `⌘⇧Z`) except `⌘Z` while the flyout has an undo.
+        const undo =
+          (e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && physicalKey(e).toLowerCase() === "z";
+        if (undo ? !L.flyoutCanUndo() : e.metaKey || e.ctrlKey || e.altKey || isBrowserChord(e)) return;
         swallow(e);
         L.flyoutKey(e);
         return;
       }
       if (L.overflowOpen) {
-        if (e.isComposing || e.metaKey || e.ctrlKey || e.altKey) return;
+        if (e.isComposing || imeOwnsKey(e) || e.metaKey || e.ctrlKey || e.altKey || isBrowserChord(e)) return;
         swallow(e);
         L.overflowKey(e);
         return;
@@ -1275,6 +1282,9 @@ export function DesktopTilingWorkStage({
           }, 1000);
           return;
         }
+        // R3-06: a modified chord (`⌘R`, `⌘W`, `⌃-`, …) cancels the pending
+        // `[`/`]` and passes through untouched.
+        if (mods || isBrowserChord(e)) return;
         // Not `[g`/`]g`: the sequence is consumed (FOCUS.md "Sequential chords").
         swallow(e);
         return;

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { Box, ButtonBase, GlobalStyles, useTheme } from "@mui/material";
 import {
   AutoAwesomeOutlined,
@@ -123,13 +123,18 @@ import {
   type DesktopModalKind,
 } from "./DesktopKeyboardModals";
 import {
+  LEADER_DISARM_EVENT,
+  dispatchSidebarLeader,
   dispatchStageLeader,
   exclusiveLayerOpen,
   imeOwnsKey,
   isBareKey,
   isBrowserChord,
+  inOwnKeysRegion,
   isEditableTarget,
   physicalKey,
+  regionClaimsKey,
+  type SidebarLeaderChord,
 } from "./desktopKeyOwnership";
 import { isMac } from "@cowboy/web/platform";
 import {
@@ -185,7 +190,8 @@ const WORK_STAGE_MIN_WIDTH = 440;
 function readViewportScale(): { viewportW: number; fontScale: number } {
   if (typeof window === "undefined") return { viewportW: 1440, fontScale: 1 };
   const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 10.4;
-  return { viewportW: window.innerWidth, fontScale: Math.max(1, root / 10.4) };
+  // R3-12: no `>= 1` floor — at 50% (8px root) the panes scale down too.
+  return { viewportW: window.innerWidth, fontScale: root / 10.4 };
 }
 
 function useViewportScale(): { viewportW: number; fontScale: number } {
@@ -229,8 +235,16 @@ function fitSidePanes(input: {
   if (total <= budget || total === 0) {
     return { sidebarW: sidebarW || input.fallbackSidebarW, promptW: promptW || input.fallbackPromptW };
   }
-  const floorS = sidebarW ? Math.min(sidebarW, sidebarMin) : 0;
-  const floorP = promptW ? Math.min(promptW, promptMin) : 0;
+  let floorS = sidebarW ? Math.min(sidebarW, sidebarMin) : 0;
+  let floorP = promptW ? Math.min(promptW, promptMin) : 0;
+  // R3-12: even the minimums do not fit (Sessions reopened with `␣ZS` in a
+  // narrow window): Sidebar and Prompt shrink proportionally below them, the
+  // Work Stage keeps its reserved minimum (L82).
+  if (floorS + floorP > budget) {
+    const squeeze = budget / (floorS + floorP);
+    floorS = Math.floor(floorS * squeeze);
+    floorP = Math.floor(floorP * squeeze);
+  }
   const flex = Math.max(0, budget - floorS - floorP);
   const growS = sidebarW - floorS;
   const growP = promptW - floorP;
@@ -527,7 +541,15 @@ function DesktopCockpitInner({
   const [quotaPlacement, setQuotaPlacement] = useState<QuotaPlacementMode>("bottom-compact");
   const [settingsNavLayout, setSettingsNavLayout] = useState<SettingsNavLayout>("tabs");
 
-  const [showSidebar, setShowSidebar] = useState(true);
+  const [showSidebar, setShowSidebarState] = useState(true);
+  // R3-12: Sessions folded by a narrow window come back when it widens — but
+  // only if the user has not toggled them since. Every explicit open / fold
+  // goes through `setShowSidebar`, which forgets the automatic fold.
+  const sidebarAutoFoldedRef = useRef(false);
+  const setShowSidebar = useCallback((next: React.SetStateAction<boolean>) => {
+    sidebarAutoFoldedRef.current = false;
+    setShowSidebarState(next);
+  }, []);
   const [showTopBar, setShowTopBar] = useState(true);
   const [showBottomBar, setShowBottomBar] = useState(true);
   const [zenMode, setZenMode] = useState(false);
@@ -684,7 +706,17 @@ function DesktopCockpitInner({
   useEffect(() => {
     if (activeModal !== "runconfig") setRunConfigPane(undefined);
   }, [activeModal]);
-  const [leaderOpen, setLeaderOpen] = useState(false);
+  const [leaderOpen, setLeaderOpenState] = useState(false);
+  // R2-02: `data-desktop-leader` flips in the same keydown that arms or closes
+  // the leader, so a surface router later in this event (or the next key)
+  // never sees a stale value from a not-yet-run effect.
+  const leaderOpenRef = useRef(false);
+  const setLeaderOpen = useCallback((next: React.SetStateAction<boolean>) => {
+    const open = typeof next === "function" ? next(leaderOpenRef.current) : next;
+    leaderOpenRef.current = open;
+    if (typeof document !== "undefined") document.documentElement.dataset.desktopLeader = open ? "armed" : "idle";
+    setLeaderOpenState(open);
+  }, []);
   // L60 theme picker: `␣UT` (current appearance) or a Settings theme slot.
   const [themePicker, setThemePicker] = useState<{ slot: "dark" | "light" | undefined } | null>(null);
   // L67: reachable shortcuts light their whole control while the leader is armed.
@@ -719,6 +751,19 @@ function DesktopCockpitInner({
   useEffect(() => {
     document.documentElement.dataset.desktopLeader = leaderOpen ? "armed" : "idle";
   }, [leaderOpen]);
+  // R2-02: surfaces disarm the leader through LEADER_DISARM_EVENT (no
+  // synthetic Escape); the attribute never outlives the hub (story switches).
+  useEffect(() => {
+    const onDisarm = () => {
+      pendingChordRef.current = null;
+      setLeaderOpen(false);
+    };
+    window.addEventListener(LEADER_DISARM_EVENT, onDisarm);
+    return () => {
+      window.removeEventListener(LEADER_DISARM_EVENT, onDisarm);
+      delete document.documentElement.dataset.desktopLeader;
+    };
+  }, [setLeaderOpen]);
   const [toast, setToast] = useState<string | null>(null);
   const [undoHandler, setUndoHandler] = useState<(() => void) | null>(null);
 
@@ -908,16 +953,15 @@ function DesktopCockpitInner({
   const workStageMinW = Math.max(WORK_STAGE_MIN_WIDTH, Math.round(360 * sidebarFontScale));
   const narrowWindow =
     Math.round((SIDEBAR_MIN_WIDTH + PROMPT_MIN_WIDTH) * sidebarFontScale) + workStageMinW > viewportW;
-  const sidebarAutoFoldedRef = useRef(false);
   useEffect(() => {
     if (narrowWindow) {
-      setShowSidebar((open) => {
+      setShowSidebarState((open) => {
         if (open) sidebarAutoFoldedRef.current = true;
         return false;
       });
     } else if (sidebarAutoFoldedRef.current) {
       sidebarAutoFoldedRef.current = false;
-      setShowSidebar(true);
+      setShowSidebarState(true);
     }
   }, [narrowWindow]);
   const effectiveSidebar = showSidebar && !zenMode && !promptZoomed && zoomedSlotId === null;
@@ -1121,7 +1165,8 @@ function DesktopCockpitInner({
     if (
       next === "2x2" &&
       typeof window !== "undefined" &&
-      window.innerWidth < 1520 &&
+      // R3-12: 1520 design px, scaled like every other width (L50).
+      viewportW < Math.round(1520 * sidebarFontScale) &&
       showSidebar
     ) {
       setShowSidebar(false);
@@ -1752,20 +1797,8 @@ function DesktopCockpitInner({
         setActiveModal("palette");
         return;
       }
-      // `⌘,` Settings is app-global (L70) — platform-scoped like `⌘K` (C-03):
-      // `⌘,` on macOS, `Ctrl+,` elsewhere, never both.
-      if (
-        (isMac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey) &&
-        !event.shiftKey &&
-        !event.altKey &&
-        event.key === ","
-      ) {
-        event.preventDefault();
-        setLeaderOpen(false);
-        pendingChordRef.current = null;
-        setActiveModal("workspace");
-        return;
-      }
+      // R3-06: `Mod+,` is the browser's own Settings (chromeShortcutPolicy /
+      // macShortcutPolicy) and always passes through; Settings is `␣,`.
       if ((event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey && event.key === ".") {
         // `Mod+.` stops from anywhere; L65: always through a confirm.
         event.preventDefault();
@@ -1832,8 +1865,10 @@ function DesktopCockpitInner({
         }
       }
 
-      // K-03: native fields AND contenteditable (CodeMirror Drafts) own their keys.
-      if (inText) return;
+      // K-03: native fields AND contenteditable (CodeMirror Drafts) own their
+      // keys — except the follow-up of a leader armed from the field with the
+      // workspace prefix (`⌘K` / `Alt+K`): `⌘K` then `/` runs `␣/` (R3-14).
+      if (inText && !leaderOpen) return;
       // C-03: past this point only bare keys (and Shift) are the hub's; every
       // ⌘/⌃/⌥ chord stays with Chrome/macOS unless claimed above.
       if (!isBareKey(event)) {
@@ -1850,11 +1885,12 @@ function DesktopCockpitInner({
         return;
       }
       // A focused region with its own keymap (FOCUS.md `data-desktop-keys="own"`:
-      // doc review, lists) keeps its keys; only the leader passes through.
+      // doc review, lists) keeps its keys; only the leader passes through —
+      // unless the region claims `Space` itself (`data-desktop-claims`, L82).
       if (
         !leaderOpen &&
-        event.key !== " " &&
-        (event.target as HTMLElement | null)?.closest?.('[data-desktop-keys="own"]')
+        inOwnKeysRegion(event.target) &&
+        (event.key !== " " || regionClaimsKey(event.target, "Space"))
       )
         return;
 
@@ -1940,7 +1976,9 @@ function DesktopCockpitInner({
           } else if (k === "s") {
             setShowSidebar(true);
             setFocusedPaneId("nav");
-          }
+          } else if (k === "m") dispatchSidebarLeader({ kind: "move" });
+          else if (k === "n") dispatchSidebarLeader({ kind: "new-folder" });
+          else if (k === "z") dispatchSidebarLeader({ kind: "fold-all" });
           return;
         }
         if (group === "v") {
@@ -1983,10 +2021,31 @@ function DesktopCockpitInner({
           openApprovalGroup();
           return;
         }
+        // R3-08: the hub is the one leader dispatcher. `␣␣` (switch session,
+        // letter labels), `␣R` (rename), `␣O`, `␣⇥`, `␣[`/`␣]` and `␣B` run in
+        // the sidebar flows (FOCUS.md "Leader"); the hub hands them over.
+        const sidebarChord: SidebarLeaderChord | null =
+          event.key === " "
+            ? { kind: "jump" }
+            : event.key === "Tab" && !event.shiftKey
+              ? { kind: "previous" }
+              : event.key === "[" || event.key === "]"
+                ? { kind: "step-tab", dir: event.key === "[" ? -1 : 1 }
+                : k === "o"
+                  ? { kind: "recent" }
+                  : k === "b"
+                    ? { kind: "tabs-group" }
+                    : k === "r"
+                      ? { kind: "rename" }
+                      : null;
+        if (sidebarChord) {
+          pendingChordRef.current = null;
+          setLeaderOpen(false);
+          dispatchSidebarLeader(sidebarChord);
+          return;
+        }
         // R2-10: `␣A` is approvals only; with none waiting it does nothing
         // (delegated child questions are `␣TR`, Run Config's Context pane).
-        // `␣␣` (switch session), `␣R` (rename), `␣O`, `␣⇥`, `␣[`/`␣]` and `␣B`
-        // belong to the sidebar flows (FOCUS.md "Leader"), which see them first.
         if (event.key === "?") runLeaderAction("btw");
         else if (k === "k") {
           // ␣K = Command Palette (FOCUS.md "Leader").
@@ -2011,9 +2070,12 @@ function DesktopCockpitInner({
           setSidebarView("workspaces");
           setCreateMenuOpen(true);
         } else if (/^[0-9]$/.test(k)) {
-          // ␣1…␣9, ␣0 = tenth top tab.
+          // ␣1…␣9, ␣0 = tenth top tab — the sidebar flows own the tab list
+          // (R3-08); the hub's own lookup is the standalone fallback.
           setLeaderOpen(false);
-          const tab = t1Items[k === "0" ? 9 : Number(k) - 1];
+          const index = k === "0" ? 9 : Number(k) - 1;
+          if (dispatchSidebarLeader({ kind: "nth-tab", index })) return;
+          const tab = t1Items[index];
           const found = tab ? allWorkspaceItems.find((i) => i.id === tab.id) : undefined;
           if (found) handleSelectWorkspaceItem(found);
         } else if (k === "l" || k === "q" || k === "d") {
@@ -2958,6 +3020,7 @@ function DesktopCockpitInner({
               window.dispatchEvent(new CustomEvent(APPROVAL_ANSWER_EVENT, { detail: { letter } }));
             }}
             delegatedCount={delegatedWaiting}
+            group={leaderSpotlight.armed ? leaderSpotlight.typed : ""}
           />
         ) : null}
 
@@ -3088,7 +3151,7 @@ function DesktopCockpitInner({
                       id: "layout-2x2",
                       group: "Tiling Stage",
                       title: "Switch Work Stage to 2×2 Quad Grid",
-                      subtitle: "4 equal panes · auto-folds Sidebar under 1520px",
+                      subtitle: "4 equal panes · auto-folds Sidebar in narrow windows",
                       icon: <LayoutWireframeIcon kind="2x2" active={false} />,
                       shortcut: "␣WL5",
                     },
@@ -3120,7 +3183,9 @@ function DesktopCockpitInner({
                       title: "Open Global Fuzzy Picker (Recent → Similarity)",
                       subtitle: "Neovim Telescope 2-pane jump modal",
                       icon: <SearchOutlined sx={{ fontSize: uiSize(15) }} />,
-                      shortcut: "␣␣",
+                      // R3-08/K-10: `␣␣` is Switch session (letter labels, FOCUS.md "Leader");
+                      // the picker opens on `␣WN` (and on `␣␣` only when nothing can be labelled).
+                      shortcut: "␣WN",
                     },
                     {
                       id: "usage",

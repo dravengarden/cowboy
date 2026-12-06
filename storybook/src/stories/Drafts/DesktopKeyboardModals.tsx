@@ -273,7 +273,13 @@ export function DesktopLeaderHud({
   onOpenApprovalGroup,
   onAnswer,
   delegatedCount = 0,
+  group = "",
 }: {
+  /**
+   * R3-15: the group typed so far (`T` after `␣T`), from the hub's leader
+   * spotlight state — the panel narrows to that layer and re-renders with it.
+   */
+  group?: string | undefined;
   onSelect: (action: string) => void;
   onClose: () => void;
   /** The oldest waiting approval: adds the `␣A` answer group (L64) to the root. */
@@ -324,6 +330,10 @@ export function DesktopLeaderHud({
                 { keys: "Z", label: "Snooze 10 min", run: () => onAnswer?.("Z") },
               ]
             : []),
+          // `⋯ ␣AM`: the banner's More menu (open in new pane, …), L51/L63.
+          ...(approval.target === "banner" || (approval.elsewhere ?? 0) > 0
+            ? [{ keys: "M", label: "More (open in new pane …)", run: () => onAnswer?.("M") }]
+            : []),
         ]
       : [
           ...(approval
@@ -346,9 +356,15 @@ export function DesktopLeaderHud({
           })),
         ];
 
-  // L72: a press outside the which-key panel dismisses it.
+  // R3-15: inside a group (`␣T`, `␣W`, …) only that layer's slots are listed.
+  const layer = inApprovalGroup ? "" : group.toUpperCase();
+  const layerEntries = layer ? entries.filter((e) => e.keys.startsWith(layer) && e.keys.length > layer.length) : [];
+  const shown = layerEntries.length > 0 ? layerEntries : entries;
+  const prefix = inApprovalGroup ? "␣A" : layerEntries.length > 0 ? `␣${layer}` : "␣";
+  // L72: a press outside the which-key panel dismisses it. `onMouseDown`, so
+  // controls that stop click propagation (ChromeAction, PromptChip) still count.
   return (
-    <ClickAwayListener onClickAway={onClose}>
+    <ClickAwayListener mouseEvent="onMouseDown" onClickAway={onClose}>
     <Surface
       variant="elevated"
       radius="panel"
@@ -365,25 +381,35 @@ export function DesktopLeaderHud({
       <Stack gap="xs">
         <Stack direction="row" justify="space-between" align="center">
           <Stack direction="row" gap="xs" align="center" sx={{ minWidth: 0 }}>
-            <StatusBadge label="LEADER ARMED" tone="accent" size="xs" />
-            <Keycap keys={inApprovalGroup ? "␣A" : "␣"} size="xs" state="active" />
+            {/* L20/L48: the armed leader is its active keycap, never a word pill. */}
+            <Keycap keys={prefix} size="xs" state="active" />
             <Text role="caption" tone="secondary" truncate>
               {inApprovalGroup && approval
-                ? `${approval.target === "banner" ? "Peek" : "Answer"}: ${approval.title} · Backspace back`
-                : "Press a chord key or click an entry"}
+                ? `${approval.target === "banner" ? "Peek" : "Answer"}: ${approval.title}`
+                : layerEntries.length > 0
+                  ? "Press a key or click an entry"
+                  : "Press a chord key or click an entry"}
             </Text>
+            {prefix !== "␣" ? (
+              <>
+                <Keycap keys="⌫" size="xs" state="available" />
+                <Text role="caption" tone="muted">
+                  back
+                </Text>
+              </>
+            ) : null}
           </Stack>
           <CloseAction subject="leader" onClick={onClose} />
         </Stack>
         <Box
-          data-desktop-leader-layer={inApprovalGroup ? "a" : "root"}
+          data-desktop-leader-layer={inApprovalGroup ? "a" : layerEntries.length > 0 ? layer.toLowerCase() : "root"}
           sx={{
             display: "grid",
             gridTemplateColumns: `repeat(auto-fill, minmax(${uiSize(168)}, 1fr))`,
             gap: uiSize(4),
           }}
         >
-          {entries.map((entry) => {
+          {shown.map((entry) => {
             const rowSx = {
               // Fixed keycap column: every label starts on the same x.
               display: "grid",

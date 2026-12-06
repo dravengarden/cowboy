@@ -588,7 +588,7 @@ export function AgentsFlyout({
           sx={{
             width: uiSize(440),
             maxWidth: "calc(100vw - 24px)",
-            maxHeight: "min(80vh, 62rem)",
+            maxHeight: `min(80vh, ${uiSize(645)})`, // S-03: 62rem at the 10.4px design root, scaled
             display: "flex",
             flexDirection: "column",
             bgcolor: tokens.surface.elevated,
