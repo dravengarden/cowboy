@@ -145,7 +145,9 @@ export function settleMountedDesktopPrompt(
   ));
   if (unchanged) {
     if (prefix.edited() || !ownsRevision()) return false;
-    snapshot();
+    // A composition hold may still be recorded in the stage even though
+    // the live editor has settled. Refresh only that exceptional snapshot.
+    if (promptDraft(state, binding.sessionId).composing) snapshot();
     return finishDesktopPrompt(store, capture, () => true, clear);
   }
   const length = prefix.removalLength(current.text);

@@ -479,10 +479,24 @@ globalThis.addEventListener?.("cowboy:product-sign-out", () => {
   observedHandoffs.clear();
 });
 
+/** Only an owner-announced, current snapshot can bypass send revalidation. */
+function cachedContextNeedsNoSend(id: string): boolean {
+  if (!announcedRevisions.has(id) || sends.has(id)) return false;
+  const cached = cachedContexts.get(id);
+  if (!cached || cached.revision !== (readRevisions.get(id) ?? 0)) return false;
+  const context = cached.data;
+  const delivery = context.delivery;
+  return isCurrentContextReady(context) && !(
+    delivery?.state === "accepted" && delivery.session_id !== id &&
+    !context.handoff_resumed && !observedHandoffs.has(delivery.operation)
+  );
+}
+
 /** A read of Service state fences another tab's staged selection. No Provider
  * query or model call is involved. Uncertain sends retain their operation id. */
 export async function requireCurrentAgentContext(id: string): Promise<void> {
   if (!configured.has(id) && !sends.has(id)) return;
+  if (cachedContextNeedsNoSend(id)) return;
   const context = await loadSessionContext(id);
   if (
     context.revision !== context.applied_revision || sends.has(id) ||
@@ -516,6 +530,7 @@ export async function sendWithContext(
   // owner-scoped preferences stream announces links across tabs and reconnects;
   // the Service also rejects stale direct sends at the dispatch boundary.
   if (!configured.has(id) && !sends.has(id)) return false;
+  if (cachedContextNeedsNoSend(id)) return false;
   const context = await loadSessionContext(id);
   let request = sends.get(id);
   // Taken back on any device: the message returned to a Composer, so the

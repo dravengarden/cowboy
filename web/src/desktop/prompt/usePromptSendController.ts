@@ -14,11 +14,11 @@ import {
   frontPrompt,
   notify,
   pauseQueueConfirmed,
-  currentSessions,
   scheduleDraft,
   submitPrompt,
   wrapUpPrompt,
 } from "../../store";
+import { rt } from "../../store/state";
 import { newDraftBufferCmid, recordLastSubmittedPending } from "../promptBuffer";
 import type { EditorBinding, PromptSendCapture } from "../stage/promptTargetStore";
 import {
@@ -143,14 +143,14 @@ export function usePromptSendController(
       desktopCompositionActive() ||
       editor.isComposing?.()
     ) { sendBlocked(sessionId, !mounted.current || !editor ? "unmounted" : committing.has(sessionId) ? "committing" : !live.sendable ? (live.readAttachments().some(attachment => attachment.pending) ? "pending_attachments" : "not_sendable") : "composing"); return false; }
-    const session = currentSessions().find((entry) => entry.id === sessionId);
+    const session = rt.state.sessionsById.get(sessionId);
     if (!session || session.system) { sendBlocked(sessionId, "system_session"); return false; }
     const repositoryRevision = getDraft(sessionId);
     const text = editor.getValue();
     const atts = live.readAttachments();
     // Restored image tokens are not sendable until all their bytes arrive.
     if (
-      imageTokensInText(text).some(
+      text.includes("cowboy-att:") && imageTokensInText(text).some(
         (token) => !atts.some((att) => att.id === token.id && !att.pending),
       )
     ) {

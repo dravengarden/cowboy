@@ -66,12 +66,16 @@ test("durability settlement clears an unchanged draft after an equivalent attach
   const read = () => ({ text: "sent", attachments, composing: false, caret: { anchor: 4, head: 4 } });
   const capture = captureDesktopPrompt(store, binding, read(), "send", "sent")!;
   setDraft(session, { text: "sent", attachments: [...attachments] });
+  let updates = 0;
+  const update = store.update;
+  store.update = (reduce) => { updates++; return update(reduce); };
   assert.equal(settleMountedDesktopPrompt(
     store, binding, capture, trackSentPrefix(capture.text), attachments, read,
     () => getDraft(session) === revision,
     () => setDraft(session, { text: "", attachments: [] }),
     () => assert.fail("unexpected prefix removal"),
   ), true);
+  assert.equal(updates, 1);
   assert.equal(getDraft(session).text, "");
   assert.equal(promptDraft(store.get(), session).text, "");
 });

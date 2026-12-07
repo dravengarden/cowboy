@@ -7,6 +7,7 @@ import {
   evictSessionContext,
   invalidateReferencingContexts,
   loadSessionContext,
+  requireCurrentAgentContext,
   saveSessionContext,
   sendWithContext,
   withoutAgentSwitch,
@@ -320,4 +321,50 @@ test("first context read revalidates if a returned linked session changed while 
   expect(reads).toBe(2);
   expect(resolved.links?.[0]?.title).toBe("Fresh");
   evictSessionContext("first-read-race");
+});
+
+test("only clean announced context bypasses send revalidation", async () => {
+  for (const [name, announced, patch] of [
+    ["clean", true, {}],
+    ["ownerless", false, {}],
+    ["staged", true, { applied_revision: 0 }],
+    ["handoff", true, { delivery: { state: "accepted", session_id: "destination", operation: "handoff-cache-test" } }],
+    ["preparing", true, { delivery: { state: "preparing" } }],
+    ["unknown", true, { delivery: { state: "unknown" } }],
+  ] as const) {
+    const id = `cached-send-${name}`;
+    let reads = 0;
+    const notifyRevision = (revision: number) => globalThis.dispatchEvent(
+      new CustomEvent(PREFERENCES_CHANGED, { detail: { [`session_context:${id}`]: revision } }),
+    );
+    globalThis.fetch = (() => {
+      reads++;
+      // On revalidation the server reports that the change has settled.
+      return Promise.resolve(Response.json({
+        revision: 1, applied_revision: 1, sources: [], next_agent: null, delivery: null,
+        ...(reads === 1 ? patch : {}),
+      }));
+    }) as typeof fetch;
+    try {
+      if (announced) notifyRevision(1);
+      await loadSessionContext(id);
+      expect(await sendWithContext(id, "hello", [])).toBe(false);
+      expect(reads).toBe(name === "clean" ? 1 : 2);
+      // Re-prime the initial snapshot for the direct-agent guard.
+      reads = 0;
+      await loadSessionContext(id);
+      await requireCurrentAgentContext(id);
+      expect(reads).toBe(name === "clean" ? 1 : 2);
+      if (name === "clean") {
+        notifyRevision(2);
+        expect(await sendWithContext(id, "hello", [])).toBe(false);
+        expect(reads).toBe(2);
+        notifyRevision(3);
+        await requireCurrentAgentContext(id);
+        expect(reads).toBe(3);
+      }
+    } finally {
+      evictSessionContext(id);
+    }
+  }
 });

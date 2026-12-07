@@ -79,7 +79,7 @@ export async function currentTurnPrompt(
   consume?: CurrentTurnConsumeSource,
   cmid?: string,
 ): Promise<void> {
-  const session = rt.state.sessions.find((entry) => entry.id === sessionId);
+  const session = rt.state.sessionsById.get(sessionId);
   if (!isConnected() || session?.status !== "busy" || !session.supports_current_turn) {
     throw new Error("The current turn is unavailable. Queue this message instead.");
   }
@@ -132,7 +132,7 @@ export async function submitPrompt(
   const trimmed = expandCowboySkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return Promise.resolve();
   if (await sendWithContextNotice(sessionId, trimmed, contentOf(trimmed, attachments))) return;
-  const sess = rt.state.sessions.find((s) => s.id === sessionId);
+  const sess = rt.state.sessionsById.get(sessionId);
   const dispatchable = sess !== undefined
     && !sess.paused
     && ["running", "exited", "crashed", "interrupted"].includes(sess.status);
@@ -175,7 +175,7 @@ export async function frontPrompt(sessionId: string, text: string, attachments: 
   const trimmed = expandCowboySkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return Promise.resolve();
   if (await sendWithContextNotice(sessionId, trimmed, contentOf(trimmed, attachments))) return;
-  const sess = rt.state.sessions.find((s) => s.id === sessionId);
+  const sess = rt.state.sessionsById.get(sessionId);
   const dispatchable = sess !== undefined
     && ["running", "exited", "crashed", "interrupted"].includes(sess.status);
   const queueEmpty = (rt.state.queues.get(sessionId)?.length ?? 0) === 0;
@@ -187,7 +187,7 @@ export async function frontPrompt(sessionId: string, text: string, attachments: 
 }
 
 function sessionDispatchable(sessionId: string): boolean {
-  const sess = rt.state.sessions.find((s) => s.id === sessionId);
+  const sess = rt.state.sessionsById.get(sessionId);
   return sess !== undefined &&
     ["running", "exited", "crashed", "interrupted"].includes(sess.status);
 }

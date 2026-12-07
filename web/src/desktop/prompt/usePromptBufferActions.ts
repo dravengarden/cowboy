@@ -48,6 +48,19 @@ interface PendingCapture {
   cmid?: string | undefined;
 }
 
+/** Capture mutable metadata, sharing immutable string payloads. */
+export function clonePendingAttachments(attachments: readonly Attachment[]): Attachment[] {
+  return attachments.map((attachment) => ({
+    ...attachment,
+    block: {
+      ...attachment.block,
+      ...(attachment.block.resource && typeof attachment.block.resource === "object"
+        ? { resource: { ...attachment.block.resource } }
+        : {}),
+    },
+  }));
+}
+
 function capturePending(args: DesktopBufferActionsArgs): PendingCapture | null {
   const { activeBuffer, pendingRef, resolvedRow } = args;
   const handle = pendingRef.current;
@@ -64,7 +77,7 @@ function capturePending(args: DesktopBufferActionsArgs): PendingCapture | null {
     handle,
     revision: handle.revision(),
     text: handle.getText(),
-    attachments: structuredClone([...handle.getAttachments()]),
+    attachments: clonePendingAttachments(handle.getAttachments()),
     kind: activeBuffer.kind,
     row: resolvedRow,
     cmid: activeBuffer.cmid,
