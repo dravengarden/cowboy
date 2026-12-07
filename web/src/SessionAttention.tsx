@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { Box, Button, ListItemText, Menu, MenuItem, Tooltip } from "@mui/material";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
+import { UI_TYPE } from "./ui/tokens/designTokens";
 import { useCallApproval, useCallApprovalSessionIds } from "./callApproval";
 import { useAwaitingLive } from "./delegation/useDelegatedInputs";
 import type { SessionMeta } from "./protocol";
@@ -15,7 +16,7 @@ export function SessionActionBadgeView({ label }: { label: string | null }): Rea
   return <Tooltip title={`${label} · open this session to respond`}>
     <Box component="span" data-session-action-needed role="status" sx={{
       display: "inline-flex", alignItems: "center", gap: 0.35, flexShrink: 0,
-      color: "text.primary", fontSize: "0.6875rem", fontWeight: 600,
+      color: "text.primary", fontSize: UI_TYPE.xs, fontWeight: 600,
     }}><PendingActionsOutlined sx={{ fontSize: "1em", color: "warning.main" }} />{label}</Box>
   </Tooltip>;
 }
@@ -92,7 +93,7 @@ export function SessionAttentionMenu({ sessions, onPick, folder, folders }: {
       aria-haspopup="menu" aria-expanded={anchor !== null}
       aria-label={`${pending.length} sessions need action${folder ? " in this folder" : ""}`}
       onClick={(event) => setAnchor(event.currentTarget)}
-      sx={{ minWidth: 0, minHeight: 44, fontSize: "0.75rem", whiteSpace: "nowrap", "@media (pointer: fine)": { minHeight: 32 } }}>
+      sx={{ minWidth: 0, minHeight: 44, fontSize: UI_TYPE.xs, whiteSpace: "nowrap", "@media (pointer: fine)": { minHeight: 32 } }}>
       {pending.length} need action
     </Button>
     {anchor !== null && <Menu anchorEl={anchor} open onClose={() => setAnchor(null)}>

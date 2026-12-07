@@ -2,7 +2,8 @@ import { Box, Stack } from "@mui/material";
 import { useContext, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { KeyLayerGate } from "../../ui/primitives/KeyScope";
 import { DesktopExclusiveLayerContext, desktopKeycapLayerLive } from "./desktopLayerState";
-import { Keycap, type KeycapProps } from "../../ui/primitives/Keycap";
+import { Keycap } from "../../ui/primitives/Keycap";
+import { UI_TYPE } from "../../ui/tokens/designTokens";
 import { DesktopCommandContext } from "./commandRegistryStore";
 import { displayShortcutKey, type ShortcutKeycapAvailability } from "../../ShortcutKeycap";
 import { useDesktopLeaderOptional } from "./leaderContext";
@@ -70,25 +71,6 @@ function LegacyDesktopSlot({
   const host = useRef<HTMLSpanElement>(null);
   const [live, setLive] = useState(top === null);
   useLayoutEffect(() => setLive(desktopKeycapLayerLive(top, host.current)), [top]);
-  // Existing chrome still follows the pre-v4 fixed-rem sizes (including
-  // the 320px Prompt delivery row). Keep its geometry while gaining the
-  // shared KeyClaim, keycap glyphs and spotlight. New v4 primitives size
-  // themselves in design px as their panes migrate.
-  const compact = quiet;
-  const geometry: KeycapProps["sx"] = {
-    minWidth: compact
-      ? keys.length > 2
-        ? "1.5rem"
-        : "1.125rem"
-      : keys.length > 2
-        ? "1.75rem"
-        : "1.25rem",
-    height: compact ? "1.125rem" : "1.25rem",
-    px: compact ? "0.175rem" : "0.25rem",
-    fontSize: "0.625rem !important",
-    letterSpacing: 0,
-    borderRadius: "0.4rem",
-  };
   return (
     <span ref={host} style={{ display: "contents" }}>
       <KeyLayerGate live={live}>
@@ -97,7 +79,6 @@ function LegacyDesktopSlot({
           state={state}
           size={quiet ? "xs" : "sm"}
           surface={onPrimary ? "onSolid" : "default"}
-          sx={geometry}
         />
       </KeyLayerGate>
     </span>
@@ -265,7 +246,7 @@ export function DesktopShortcut({
           alignItems="center"
         >
           {strokeIndex > 0 && (
-            <Box component="span" aria-hidden sx={{ fontSize: "0.625rem", color: "text.disabled" }}>
+            <Box component="span" aria-hidden sx={{ fontSize: UI_TYPE.xs, color: "text.disabled" }}>
               →
             </Box>
           )}

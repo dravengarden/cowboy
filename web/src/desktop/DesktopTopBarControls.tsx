@@ -82,11 +82,15 @@ const CONFIG_MAX_WIDTH_PX = 560;
 /** Same cadence as the session quota notice (ProviderQuotaStatus). */
 const USAGE_POLL_MS = 60_000;
 
-function useCockpitTopBarCommands(sessionId: string, session: SessionMeta | undefined) {
+function useCockpitTopBarCommands(
+  sessionId: string,
+  session: SessionMeta | undefined,
+  onOpenUsage: () => void,
+) {
   const shell = useShellActions();
   const stage = useOptionalStage();
-  const shellRef = useRef({ shell, stage });
-  shellRef.current = { shell, stage };
+  const shellRef = useRef({ shell, stage, onOpenUsage });
+  shellRef.current = { shell, stage, onOpenUsage };
   const topbarCommands = useMemo<DesktopCommand[]>(
     () => [
       {
@@ -122,8 +126,7 @@ function useCockpitTopBarCommands(sessionId: string, session: SessionMeta | unde
         sequence: [DESKTOP_WORKSPACE_PREFIX, "T", "U"],
         regions: ["topbar.controls"],
         leaderAnywhere: true,
-        run: () => runShellAction(shellRef.current.shell, "␣TU", () =>
-          document.querySelector<HTMLButtonElement>("[data-desktop-topbar-action='usage']")?.click()),
+        run: () => runShellAction(shellRef.current.shell, "␣TU", () => shellRef.current.onOpenUsage()),
       },
       {
         id: "topbar.reauthenticate",
@@ -374,16 +377,21 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
   const layoutValues = layout.data?.preferences.values ?? DEFAULT_ABOUT_VALUES;
   const widgetProviders = topBarWidgetProviders(usageAccounts, layoutValues);
   const updatedAgo = relativeUpdateTime(snapshot?.refreshed_at_ms ?? 0, clock);
-  useCockpitTopBarCommands(sessionId, session);
+  const openUsage = useCallback((): void => setOpenSurface("usage"), []);
+  useCockpitTopBarCommands(sessionId, session, openUsage);
   const cockpit = useOptionalStage();
+  // In Desktop Cockpit v4, quota telemetry lives in the bottom status line
+  // (`DesktopStageStatus` / `QuotaStrip`), keeping the top bar clear for content.
+  const showTopBarUsage = cockpit === null;
   // Lower bound for the complete session-control strip. Provider summaries own
   // their intrinsic compact width, and run configuration / session actions keep
   // their full touch targets. Auto margin restores the spacious, trailing
   // desktop layout whenever the pane can afford it; once the pane is narrower
   // than this strip, the margin collapses and the parent toolbar scrolls instead
   // of compressing controls into one another.
-  const usageMinWidth =
-    snapshot === null
+  const usageMinWidth = !showTopBarUsage
+    ? 0
+    : snapshot === null
       ? 132
       : widgetProviders.reduce((width, { provider }) => width + usageSegmentWidth(provider), 0) +
         44;
@@ -539,12 +547,12 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
         optionPresentations={optionPresentations}
       />
 
-      {(snapshot === null || widgetProviders.length > 0) && (
+      {showTopBarUsage && (snapshot === null || widgetProviders.length > 0) && (
         <ButtonBase
           data-desktop-item="topbar-usage"
           data-desktop-topbar-action="usage"
           data-desktop-quota
-          onClick={(): void => setOpenSurface("usage")}
+          onClick={openUsage}
           sx={{
             ...desktopEmbeddedControlSx({
               open: usageOpen,

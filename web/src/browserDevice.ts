@@ -3,6 +3,7 @@ import "../device-proof.js";
 interface BrowserDevice {
   proof(url: string, method?: string): Promise<string>;
   resetChallenge(): void;
+  clearChallengeCooldown?(): void;
   install(): void;
 }
 
@@ -20,4 +21,8 @@ export async function browserDeviceProtocol(url: string): Promise<string> {
 
 export function resetBrowserDeviceChallenge(): void {
   device().resetChallenge();
+}
+
+export function clearBrowserDeviceChallengeCooldown(): void {
+  device()?.clearChallengeCooldown?.();
 }

@@ -1,4 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
+import { UI_TYPE } from "./ui/tokens/designTokens";
 import { useMemo, useState } from "react";
 import { Box, ButtonBase, Stack, Typography } from "@mui/material";
 import type { TurnCacheFact } from "./cacheMetricsApi";
@@ -34,7 +35,7 @@ export function SessionCacheSparkline({
         <Typography variant="caption" color="text.secondary" fontWeight={600}>
           Hit rate by turn ({bars.length})
         </Typography>
-        <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.68rem" }}>
+        <Typography variant="caption" color="text.secondary" sx={{ fontSize: UI_TYPE.xs }}>
           oldest → latest
         </Typography>
       </Stack>
@@ -89,7 +90,7 @@ export function SessionCacheSparkline({
                   sx={{
                     position: "absolute",
                     top: -11,
-                    fontSize: "0.62rem",
+                    fontSize: UI_TYPE.xs,
                     lineHeight: 1,
                     fontWeight: 700,
                     color: bar.renewed ? "info.main" : "text.secondary",

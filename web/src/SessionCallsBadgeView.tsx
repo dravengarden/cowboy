@@ -1,4 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
+import { UI_TYPE } from "./ui/tokens/designTokens";
 import { Box, CircularProgress, Tooltip } from "@mui/material";
 
 
@@ -22,7 +23,7 @@ export function SessionCallsBadgeView({ running }: { running: number }): React.J
           // Same geometry as the outlined chips beside it; no visible edge.
           border: "1px solid transparent",
           borderRadius: 999,
-          fontSize: "0.6875rem",
+          fontSize: UI_TYPE.xs,
           fontWeight: 600,
           lineHeight: 1,
           color: "primary.main",

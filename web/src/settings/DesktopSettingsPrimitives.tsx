@@ -24,6 +24,7 @@ import { setComposerDebugSetting, useComposerDebugSetting } from "../composerDeb
 import { setComposerSourceMode, useComposerSourceMode } from "../composerSourceMode";
 import type { ControlCenterTab } from "../desktop/controlCenterTabs";
 import { DesktopPanel } from "../desktop/DesktopPanel";
+import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
 import {
   parseVimConfig,
   selectedEscapePreset,
@@ -85,7 +86,7 @@ export function DesktopSettingsChoice({
             aria-pressed={active}
             onClick={onClick}
             sx={{
-                minHeight: desktopSize(38),
+                minHeight: uiSize(30),
                 minWidth: 0,
                 width: "100%",
                 px: 0.75,
@@ -94,7 +95,7 @@ export function DesktopSettingsChoice({
                 borderColor: active ? "primary.main" : "divider",
                 bgcolor: active ? "action.selected" : "transparent",
                 color: active ? "primary.main" : "text.primary",
-                fontSize: "0.8125rem",
+                fontSize: UI_TYPE.md,
                 fontWeight: active ? 700 : 500,
                 justifyContent: "center",
                 overflow: "hidden",
@@ -340,7 +341,7 @@ export function DesktopVimConfigRows({
                             color: "text.primary",
                             font: "inherit",
                             fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                            fontSize: "0.8125rem",
+                            fontSize: UI_TYPE.md,
                             lineHeight: 1.5,
                             outline: "none",
                             "&:focus": { borderColor: "primary.main" },
@@ -417,9 +418,9 @@ export function DesktopSettingsContent({
                             px: `${reading.padding}px`,
                             fontFamily: selectedFont.stack,
                             // Global font scale is already applied at <html>.
-                            // Keep the preview at one inherited rem so changing
-                            // Font size is represented once, not squared here.
-                            fontSize: "1rem",
+                            // Match Desktop transcript prose (`UI_TYPE.lg`) so
+                            // the live preview reflects real reading size.
+                            fontSize: UI_TYPE.lg,
                             lineHeight: reading.lineHeight,
                         }}
                     >

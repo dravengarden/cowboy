@@ -1,4 +1,5 @@
 import { cssTint, tokenVar } from "../ui/themes/variables";
+import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
 import { ExpandLess, ExpandMore, OpenInNew } from "@mui/icons-material";
 import {
   Box,
@@ -83,7 +84,7 @@ export function PromptCacheHeader({
             color={chipColor(badge.tone)}
             variant={badge.tone === "neutral" ? "outlined" : "filled"}
             label={badge.label}
-            sx={{ height: 22, fontSize: "0.72rem", fontWeight: 600 }}
+            sx={{ height: uiSize(20), fontSize: UI_TYPE.xs, fontWeight: 600 }}
           />
           {badge.paid && (
             <Chip
@@ -91,12 +92,12 @@ export function PromptCacheHeader({
               label="Paid"
               color="warning"
               variant="outlined"
-              sx={{ height: 20, fontSize: "0.66rem", fontWeight: 600 }}
+              sx={{ height: uiSize(18), fontSize: UI_TYPE.xs, fontWeight: 600 }}
             />
           )}
         </Stack>
         <Tooltip title={telemetry.tooltip}>
-          <Typography variant="caption" color="text.secondary" sx={{ fontSize: "0.7rem", cursor: "help" }}>
+          <Typography variant="caption" color="text.secondary" sx={{ fontSize: UI_TYPE.xs, cursor: "help" }}>
             {telemetry.label}
           </Typography>
         </Tooltip>
@@ -118,7 +119,7 @@ export function PromptCacheHeader({
             <Button
               size="small"
               variant="text"
-              endIcon={<OpenInNew sx={{ fontSize: "0.8rem !important" }} />}
+              endIcon={<OpenInNew sx={{ fontSize: `${uiSize(12)} !important` }} />}
               onClick={(): void => {
                 onNavigateToDefaults?.();
                 openAppSettings({ tab: "settings", section: "agent" });
@@ -127,7 +128,7 @@ export function PromptCacheHeader({
                 minWidth: 0,
                 px: 0.5,
                 py: 0,
-                fontSize: "0.72rem",
+                fontSize: UI_TYPE.sm,
                 textTransform: "none",
                 lineHeight: 1.5,
               }}
@@ -340,7 +341,7 @@ export function RecentTurnsDisclosure({
                     label="Renewed"
                     color="info"
                     variant="outlined"
-                    sx={{ height: 18, fontSize: "0.65rem" }}
+                    sx={{ height: uiSize(18), fontSize: UI_TYPE.xs }}
                   />
                 )}
                 {turn.compacted && (
@@ -348,7 +349,7 @@ export function RecentTurnsDisclosure({
                     size="small"
                     label="Compacted"
                     variant="outlined"
-                    sx={{ height: 18, fontSize: "0.65rem" }}
+                    sx={{ height: uiSize(18), fontSize: UI_TYPE.xs }}
                   />
                 )}
               </Stack>

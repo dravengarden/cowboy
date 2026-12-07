@@ -4,6 +4,7 @@ import { syntaxHighlighting, type LanguageSupport } from "@codemirror/language";
 import { Box, useTheme } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { cmTheme } from "../../cmTheme";
+import { uiSize } from "../../ui/tokens/designTokens";
 import { loadCodeLanguage } from "../../review/codeLanguage";
 import { reviewHighlightStyle } from "../../review/codeSyntaxTheme";
 import type { SplitSide } from "./splitDiffModel";
@@ -58,8 +59,8 @@ export function ReviewSplitMirror({
         splitSideExtensions(theme, side),
         ...(support ? [support] : []),
         EditorView.theme({
-          "&": { backgroundColor: "var(--cb-editor-background)", height: "100%", fontSize: `${String(fontSize)}px` },
-          ".cm-scroller": { overflow: "hidden", fontSize: `${String(fontSize)}px` },
+          "&": { backgroundColor: "var(--cb-editor-background)", height: "100%", fontSize: uiSize(fontSize) },
+          ".cm-scroller": { overflow: "hidden", fontSize: uiSize(fontSize) },
           ".cm-content": { padding: "8px 0 40vh" },
           ".cm-line": { padding: "0 12px" },
           ".cm-gutters": { backgroundColor: "var(--cb-editor-gutter)", color: "var(--cb-editor-lineNumber)", borderRightColor: "var(--cb-border-subtle)" },
