@@ -1,4 +1,4 @@
-import { deliveryDiagnostic } from "../../deliveryUiTelemetry";
+import { deliveryDiagnostic, sendBlocked, settlementReporter } from "../../deliveryUiTelemetry";
 import { type RefObject, useLayoutEffect, useRef, useState } from "react";
 import type { ComposerDraftController } from "../../composer/useComposerDraftController";
 import type { ComposerEditorHandle } from "../../ComposerEditor";
@@ -61,10 +61,10 @@ async function sendCaptured(
       return;
     case "schedule":
       if (!request.schedule) throw new Error("Choose a send time.");
-      await scheduleDraft(sessionId, { text, attachments: atts, ...request.schedule });
+      await scheduleDraft(sessionId, { text, attachments: atts, ...request.schedule, cmid });
       return;
     case "front":
-      await frontPrompt(sessionId, text, atts);
+      await frontPrompt(sessionId, text, atts, cmid);
       return;
     case "steer":
     case "tool_boundary":
@@ -84,7 +84,7 @@ async function sendCaptured(
         if (!options.wrap_up_steering || options.paused || options.editing) {
           throw new Error("Wrap up is no longer available.");
         }
-        await wrapUpPrompt(sessionId, text, atts, target);
+        await wrapUpPrompt(sessionId, text, atts, target, cmid);
       } else {
         if (
           !options.steer ||
@@ -92,7 +92,7 @@ async function sendCaptured(
         ) {
           throw new Error("The active turn cannot accept this delivery.");
         }
-        await currentTurnPrompt(sessionId, text, atts, target, request.mode === "tool_boundary");
+        await currentTurnPrompt(sessionId, text, atts, target, request.mode === "tool_boundary", undefined, cmid);
       }
       return;
     }
@@ -142,9 +142,9 @@ export function usePromptSendController(
       !live.sendable ||
       desktopCompositionActive() ||
       editor.isComposing?.()
-    ) { deliveryDiagnostic("delivery", sessionId, "send.blocked", { reason: !mounted.current || !editor ? "unmounted" : committing.has(sessionId) ? "committing" : !live.sendable ? "not_sendable" : "composing" }); return false; }
+    ) { sendBlocked(sessionId, !mounted.current || !editor ? "unmounted" : committing.has(sessionId) ? "committing" : !live.sendable ? (live.readAttachments().some(attachment => attachment.pending) ? "pending_attachments" : "not_sendable") : "composing"); return false; }
     const session = currentSessions().find((entry) => entry.id === sessionId);
-    if (!session || session.system) { deliveryDiagnostic("delivery", sessionId, "send.blocked", { reason: "system_session" }); return false; }
+    if (!session || session.system) { sendBlocked(sessionId, "system_session"); return false; }
     const repositoryRevision = getDraft(sessionId);
     const text = editor.getValue();
     const atts = live.readAttachments();
@@ -154,7 +154,7 @@ export function usePromptSendController(
         (token) => !atts.some((att) => att.id === token.id && !att.pending),
       )
     ) {
-      deliveryDiagnostic("delivery", sessionId, "send.blocked", { reason: "pending_attachments" });
+      sendBlocked(sessionId, "pending_attachments");
       notify("Wait for attachments to finish restoring.", "info");
       return false;
     }
@@ -172,14 +172,14 @@ export function usePromptSendController(
         : request.mode,
       newDraftBufferCmid(),
     );
-    if (!capture) { deliveryDiagnostic("delivery", sessionId, "send.blocked", { reason: binding ? "capture_failed" : "no_binding" }, "anomaly"); return false; }
+    if (!capture) { sendBlocked(sessionId, binding ? "capture_failed" : "no_binding"); return false; }
     deliveryDiagnostic("delivery", sessionId, "send.captured", { cmid: capture.cmid, mode: request.mode, doc_len: capture.text.length, attachment_count: capture.attachments.length, draft_rev: capture.draftRevision, binding_rev: binding?.bindingRevision });
     const lastTarget = request.target ?? cachedDeliveryOptions(sessionId)?.target ?? undefined;
     const prepared =
       request.mode === "draft"
         ? capture.text
         : prepareUserPrompt(capture.text.trimEnd(), editor.consumeSelectedSlashCommand());
-    const started = performance.now();
+    const settle = settlementReporter(sessionId, capture);
     committing.add(sessionId);
     setPending(true);
     const identity = editor.editorIdentity?.() ?? editor;
@@ -199,16 +199,17 @@ export function usePromptSendController(
           const cleared = finishDesktopPrompt(store, capture,
             () => prefix.intact() && !prefix.edited() && getDraft(sessionId) === repositoryRevision,
             () => setDraft(sessionId, { text: "", attachments: [] }));
-          deliveryDiagnostic("delivery", sessionId, cleared ? "settle" : "anomaly.settle_skipped", { cmid: capture.cmid, outcome: cleared ? "unmounted_cleared" : "skipped_stale", captured_len: capture.text.length, duration_ms: performance.now() - started }, cleared ? "info" : "anomaly");
+          settle(cleared ? "unmounted_cleared" : "skipped_stale", getDraft(sessionId).text.length, getDraft(sessionId).attachments.length, cleared ? capture.text.length : 0);
           return;
         }
-        if (!sameEditor() || !prefix.intact()) { deliveryDiagnostic("delivery", sessionId, "anomaly.settle_skipped", { cmid: capture.cmid, outcome: "skipped_edited" }, "anomaly"); return; }
+        if (!sameEditor() || !prefix.intact()) { settle(!sameEditor() ? "skipped_stale" : "skipped_edited", getDraft(sessionId).text.length, getDraft(sessionId).attachments.length); return; }
+        if (desktopCompositionActive() || editorRef.current?.isComposing?.()) settle("deferred_ime", editorRef.current?.getValue().length ?? 0, latest.current.readAttachments().length);
         const wait = waitForPromptComposition(
           () => desktopCompositionActive() || Boolean(editorRef.current?.isComposing?.()),
           sameEditor,
         );
         cancelSettlement.current = wait.cancel;
-        if (!(await wait.ready) || !sameEditor() || !prefix.intact() || !binding) { deliveryDiagnostic("delivery", sessionId, "anomaly.settle_skipped", { cmid: capture.cmid, outcome: "skipped_stale" }, "anomaly"); return; }
+        if (!(await wait.ready) || !sameEditor() || !prefix.intact() || !binding) { settle(!sameEditor() || !binding ? "skipped_stale" : !prefix.intact() ? "skipped_edited" : "skipped_composing", getDraft(sessionId).text.length, getDraft(sessionId).attachments.length); return; }
         const current = editorRef.current!;
         const settled = settleMountedDesktopPrompt(
           store, binding, capture, prefix, atts,
@@ -222,7 +223,7 @@ export function usePromptSendController(
           () => latest.current.clear(),
           (length) => latest.current.consumeSentPrefix(length, atts),
         );
-        deliveryDiagnostic("delivery", sessionId, settled ? "settle" : "anomaly.settle_skipped", { cmid: capture.cmid, outcome: settled ? (current.getValue().length === 0 ? "cleared" : "prefix_stripped") : "consume_failed", captured_len: capture.text.length, current_len: current.getValue().length, sent_attachments: atts.length, remaining_attachments: latest.current.readAttachments().length, duration_ms: performance.now() - started }, settled ? "info" : "anomaly");
+        settle(settled ? (current.getValue().length === 0 ? "cleared" : "prefix_stripped") : "consume_failed", current.getValue().length, latest.current.readAttachments().length, settled ? capture.text.length : 0);
       })
       .catch((error: unknown) => {
         deliveryDiagnostic("delivery", sessionId, "anomaly.send_error", { cmid: capture.cmid }, "anomaly");

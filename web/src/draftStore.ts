@@ -112,6 +112,7 @@ function hydrate(): void {
           // put the images back exactly where they were.
           awaitingDatabase.set(sessionId, parsed.text ?? "");
           drafts.set(sessionId, { text: parsed.text ?? "", attachments });
+          draftLocal(sessionId, "restore", drafts.get(sessionId)!, "ls");
           continue;
         }
         // Heal drafts whose image bytes were dropped on a prior quota-save: strip
@@ -199,6 +200,7 @@ function persist(sessionId: string, draft: Draft | null): boolean {
     const mirror: DraftMirror = { text: draft.text, attachments: [], attachmentsInDatabase: true };
     try {
       ls.setItem(key, JSON.stringify(mirror));
+      draftLocal(sessionId, "persist", draft, "ls");
       return true;
     } catch {
       /* the previous mirror and the database record still hold the draft */
@@ -219,6 +221,7 @@ function persist(sessionId: string, draft: Draft | null): boolean {
       try {
         ls.setItem(key, JSON.stringify(mirror));
         mirrored = true;
+        draftLocal(sessionId, "persist", draft, "ls");
       } catch {
         /* the database record below still holds the whole draft */
       }
@@ -408,12 +411,12 @@ async function restoreOnce(): Promise<void> {
       discardDatabaseDraft(sessionId);
       continue;
     }
-    if (promised && record === null) deliveryDiagnostic("draft", sessionId, "anomaly.restore_orphan_refs", {}, "anomaly");
     const restored = mergeRestoredDraft(
       live === undefined ? undefined : { ...live, attachmentsInDatabase: promised },
       record,
       hydratedText,
     );
+    if (restored !== null && live !== undefined && restored.text.length < live.text.length) deliveryDiagnostic("draft", sessionId, "anomaly.restore_orphan_refs", { doc_len: live.text.length, stripped_len: live.text.length - restored.text.length }, "anomaly");
     if (restored === null) {
       // Nothing to adopt, but a draft that kept typing while its bytes were
       // promised still needs its ordinary write.
@@ -496,6 +499,7 @@ function persistStrictMirror(sessionId: string, draft: Draft): { ok: boolean; qu
     const mirror: DraftMirror = { text: draft.text, attachments: [], attachmentsInDatabase: true };
     try {
       ls.setItem(key, JSON.stringify(mirror));
+      draftLocal(sessionId, "persist", draft, "ls");
       return { ok: true, queueDb: !awaitingDatabase.has(sessionId) && attachments.length > 0 };
     } catch {
       return { ok: false, queueDb: false };
@@ -505,6 +509,7 @@ function persistStrictMirror(sessionId: string, draft: Draft): { ok: boolean; qu
   // previously saved attachments and inline image tokens are never silently dropped.
   try {
     ls.setItem(key, JSON.stringify(draft));
+    draftLocal(sessionId, "persist", draft, "ls");
     return { ok: true, queueDb: false };
   } catch {
     return { ok: false, queueDb: false };
@@ -521,7 +526,8 @@ function commitStrictDatabaseIfNeeded(sessionId: string, draft: Draft, queueDb: 
   pendingDiscards.delete(sessionId);
   void writeDatabase(sessionId, () =>
     cache.update(() => (isSessionRemoved(sessionId) ? null : stored)),
-  ).catch((): void => {
+  ).then(() => draftLocal(sessionId, "persist", draft, "idb")).catch((): void => {
+    deliveryDiagnostic("draft", sessionId, "anomaly.idb_write_failed", {}, "anomaly");
     databaseDrafts.delete(sessionId);
   });
 }

@@ -1,4 +1,5 @@
-import { deliveryDiagnostic } from "./deliveryUiTelemetry";
+import { networkLoad } from "./networkUiTelemetry";
+import { currentTurnReporter } from "./deliveryUiTelemetry";
 export type CurrentTurnOutcome =
   | "injected"
   | "submitted"
@@ -82,8 +83,9 @@ export async function captureDeliveryTarget(
   // like the picker's read so one slow request does not refuse the Steer.
   let response: Response | null = null;
   let failure: unknown = null;
-  for (const delay of [0, 400, 1200]) {
+  for (const [index, delay] of [0, 400, 1200].entries()) {
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    const started = performance.now();
     try {
       response = await fetch(
         `/api/sessions/${encodeURIComponent(session)}/delivery-options`,
@@ -92,8 +94,10 @@ export async function captureDeliveryTarget(
           cache: "no-store",
         },
       );
+      networkLoad(session, "delivery_options", started, response.ok, { op: "capture_target", attempt: index + 1, status: response.status });
       if (response.ok) break;
     } catch (error) {
+      networkLoad(session, "delivery_options", started, false, { op: "capture_target", attempt: index + 1 });
       failure = error;
       response = null;
     }
@@ -126,8 +130,7 @@ export async function deliverCurrentTurn(
 ): Promise<CurrentTurnOutcome> {
   const root = `/api/sessions/${encodeURIComponent(session)}`;
   const deadline = Date.now() + 35_000;
-  const started = performance.now();
-  const settle = (outcome: CurrentTurnOutcome) => { deliveryDiagnostic("delivery", session, outcome === "injected" || outcome === "submitted" ? "current_turn" : "anomaly.current_turn_failed", { mode: payload?.nextCheckpoint ? "tool_boundary" : "steer", target_ok: Boolean(payload?.target), outcome, duration_ms: performance.now() - started }, outcome === "injected" || outcome === "submitted" ? "info" : "anomaly"); return outcome; };
+  const settle = currentTurnReporter(session, payload?.nextCheckpoint ? "tool_boundary" : "steer", Boolean(payload?.target), operation);
   try {
     let response = payload === null
       ? await request(`${root}/delivery/${encodeURIComponent(operation)}`, {

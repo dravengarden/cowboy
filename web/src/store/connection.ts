@@ -1,3 +1,4 @@
+import { directDispatch, wireMutation } from "../deliveryUiTelemetry";
 import { networkDiagnostic } from "../networkUiTelemetry";
 import { acknowledgedCommand } from "../acknowledgedCommand";
 import { createBootstrapPresentation } from "../bootstrapPresentation";
@@ -661,13 +662,18 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
 /** Returns whether the command actually went out (socket OPEN). Durable queue
  *  mutations remain pending on `false`; ephemeral transcript sends fail. */
 export function send(cmd: Inbound): boolean {
+  const reorder = cmd.type === "reorder_queue" || cmd.type === "reorder_drafts" ? cmd : undefined;
   if (rt.socketReady && rt.socket && rt.socket.readyState === WebSocket.OPEN) {
     const traceparent = (cmd.type === "submit" || cmd.type === "activate_draft") && cmd.cmid
       ? telemetryOperations.submit(cmd.session_id, cmd.cmid)
       : undefined;
     rt.socket.send(JSON.stringify(cmd.type === "submit" && traceparent ? { ...cmd, traceparent } : cmd));
+    if (reorder) wireMutation(reorder.session_id, reorder.type === "reorder_queue" ? "reorderQueue" : "reorderDrafts", true, reorder.order.length);
+    if ("session_id" in cmd) directDispatch(cmd, true, rt.socket);
     return true;
   }
+  if (reorder) wireMutation(reorder.session_id, reorder.type === "reorder_queue" ? "reorderQueue" : "reorderDrafts", false, reorder.order.length);
+  if ("session_id" in cmd) directDispatch(cmd, false, rt.socket);
   return false;
 }
 

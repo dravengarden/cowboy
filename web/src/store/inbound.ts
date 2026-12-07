@@ -1,5 +1,5 @@
 import { networkDiagnostic } from "../networkUiTelemetry";
-import { deliveryDiagnostic, deliveryEcho } from "../deliveryUiTelemetry";
+import { deliveryDiagnostic, deliveryEcho, mutationRejected } from "../deliveryUiTelemetry";
 import { projectConfigOptions } from "../configOptionProjection";
 import { notifyLineageChanged } from "../ancestorHistory";
 import { forgetSessionAuthority } from "../backgroundTasks";
@@ -229,6 +229,7 @@ function applyCommandResult(
   });
   if (client === undefined || pending === undefined) return;
   clearOptTimers(pending.id);
+  mutationRejected(msg.session_id, pending.name, pending.id, (pending.args as { id?: string }).id, msg.outcome);
   if (msg.outcome === "stale") {
     // The session is fine; only the targeted row is gone. Keep an edit's
     // text, retire the mutation, and say what happened once.

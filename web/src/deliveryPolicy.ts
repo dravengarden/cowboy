@@ -26,6 +26,7 @@ export interface DeliveryOptions {
 export async function readDeliveryOptions(
   session: string,
   signal?: AbortSignal,
+  attempt = 1,
 ): Promise<DeliveryOptions> {
   const started = performance.now();
   const response = await fetch(
@@ -36,10 +37,10 @@ export async function readDeliveryOptions(
         : AbortSignal.timeout(5000),
       cache: "no-store",
     },
-  ).catch(error => { if (!signal?.aborted) networkLoad(session, "delivery_options", started, false, { op: "read" }); throw error; });
-  networkLoad(session, "delivery_options", started, response.ok, { op: "read", status: response.status });
-  if (!response.ok) throw new Error("Delivery options are unavailable.");
-  const options = await response.json() as DeliveryOptions;
+  ).catch(error => { if (!signal?.aborted) networkLoad(session, "delivery_options", started, false, { op: "read", attempt }); throw error; });
+  if (!response.ok) { networkLoad(session, "delivery_options", started, false, { op: "read", attempt, status: response.status }); throw new Error("Delivery options are unavailable."); }
+  const options = await response.json().catch(error => { networkLoad(session, "delivery_options", started, false, { op: "read", attempt, status: response.status }); throw error; }) as DeliveryOptions;
+  networkLoad(session, "delivery_options", started, true, { op: "read", attempt, status: response.status });
   optionsCache.set(session, options);
   return options;
 }
@@ -65,11 +66,11 @@ export async function readDeliveryOptionsRetrying(
   signal?: AbortSignal,
 ): Promise<DeliveryOptions> {
   let failure: unknown;
-  for (const delay of RETRY_DELAYS_MS) {
+  for (const [index, delay] of RETRY_DELAYS_MS.entries()) {
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
     if (signal?.aborted) throw signal.reason;
     try {
-      return await readDeliveryOptions(session, signal);
+      return await readDeliveryOptions(session, signal, index + 1);
     } catch (error) {
       if (signal?.aborted) throw error;
       failure = error;

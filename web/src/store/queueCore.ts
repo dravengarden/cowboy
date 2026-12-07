@@ -373,11 +373,12 @@ export function restoreQueue(sessionId: string): Promise<void> {
   const restore = restoreHeld(sessionId).catch((error: unknown) => {
     // A lost held record must not fence this queue's writes. Its worst case is
     // a held row that offers an explicit retry instead of staying held.
+    deliveryDiagnostic("queue", sessionId, "anomaly.hydrate_failed", { duration_ms: performance.now() - started, reason: "held" }, "anomaly");
     reportSyncStorageFailure("sync_held_restore_failed", `queue:${sessionId}`, "restore-held", error);
     return [] as readonly string[];
   }).then((held) => store.hydrate().then(() => held)).then((held) => {
     if (rt.productSessionAbandoned) return;
-    deliveryDiagnostic("queue", sessionId, "outbox.hydrate", { pending_count: store.pending().length, parked_count: held.length, duration_ms: performance.now() - started });
+    deliveryDiagnostic("queue", sessionId, "outbox.hydrate", { entry_count: store.pending().length, pending_count: store.pending().length, parked_count: held.length, duration_ms: performance.now() - started });
     forgetSettledHeld(sessionId, held);
     commitQueue(sessionId);
     // A Hub refusal reason is not persisted, so a held prompt restored from an
@@ -385,7 +386,7 @@ export function restoreQueue(sessionId: string): Promise<void> {
     // draft write itself waits for this restore to finish.
     for (const id of held) parkUnconfirmedSend(sessionId, id, "failed");
     if (rt.socketReady) store.resend();
-  }).catch(error => { deliveryDiagnostic("queue", sessionId, "anomaly.hydrate_failed", {}, "anomaly"); throw error; });
+  }).catch(error => { deliveryDiagnostic("queue", sessionId, "anomaly.hydrate_failed", { duration_ms: performance.now() - started }, "anomaly"); throw error; });
   qRestores.set(sessionId, restore);
   return restore;
 }
@@ -427,7 +428,7 @@ export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
     await before?.();
     const store = await durableQueue(sessionId);
     if (sessionActionSnapshot() && ["submitPrompt", "activateDraft", "sendQueued", "forceQueued"].includes(name)) throw new Error("Finish or cancel the pending session action before sending.");
-    return await observeMutation(sessionId, name, id, store.get().queue.length, () => store.mutateDurably(name, args, id));
+    return await observeMutation(sessionId, name, id, store.get().queue.length, () => store.mutateDurably(name, args, id), (args as { id?: string }).id ?? row?.id, { target: name.endsWith("Draft") ? "drafts" : name === "submitPrompt" ? "transcript" : "queue", connected: isConnected(), attachment_count: row?.attachments.length ?? 0 });
   } catch (error) {
     // A preview is not a saved message. Keep the editor/source row as recovery,
     // and remove only the bubble created by this failed outgoing transition.

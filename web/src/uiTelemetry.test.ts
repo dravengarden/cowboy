@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import {
+  UI_TELEMETRY_DOMAINS,
   sanitizeUiTraceId,
   UiTelemetryClient,
   type UiTelemetryBatchPayload,
@@ -141,31 +142,30 @@ test("sanitizeUiTraceId strips unsafe characters and prefixes cleanly", () => {
   assertEquals(sanitizeUiTraceId("s", ""), undefined);
 });
 
-test("new domains isolate breadcrumb incidents and rate accounting", async () => {
-  const sent: UiTelemetryBatchPayload[] = [];
-  const client = new UiTelemetryClient({
-    rateBudgetPerDomain: 1,
-    scheduleIdle: () => () => {},
-    send: (_url, body) => {
-      sent.push(JSON.parse(body));
-    },
+for (const target of ["draft", "queue", "delivery", "network"] as const) {
+  test(`incident isolation and accounting in ${target}`, async () => {
+    const sent: UiTelemetryBatchPayload[] = [];
+    const client = new UiTelemetryClient({
+      rateBudgetPerDomain: 1,
+      scheduleIdle: () => () => {},
+      send: (_url, body) => {
+        sent.push(JSON.parse(body));
+      },
+    });
+    for (const domain of UI_TELEMETRY_DOMAINS) {
+      client.breadcrumb(domain, `${domain}.step`, "step");
+      client.record(domain, "info", `${domain}.ok`, "ok");
+      client.record(domain, "info", `${domain}.extra`, "extra");
+    }
+    assertEquals(client.droppedCount, 6);
+    client.anomaly(target, `${target}.anomaly.failure`, "failure");
+    await client.flush();
+    const incident = sent.flatMap((batch) => batch.events).filter((event) => event.fields.incident);
+    assertEquals(incident.length, 4);
+    assert(incident.every((event) => event.code.startsWith(`${target}.`)));
+    client.clear();
+    client.anomaly(target, `${target}.anomaly.after_clear`, "failure");
+    await client.flush();
+    assertEquals(sent.at(-1)!.events.length, 1);
   });
-  for (const domain of [
-    "transcript",
-    "richtext",
-    "draft",
-    "queue",
-    "delivery",
-    "network",
-  ] as const) {
-    client.breadcrumb(domain, `${domain}.step`, "step");
-    client.record(domain, "info", `${domain}.ok`, "ok");
-    client.record(domain, "info", `${domain}.extra`, "extra");
-  }
-  assertEquals(client.droppedCount, 6);
-  client.anomaly("network", "network.anomaly.failure", "failure");
-  await client.flush();
-  const incident = sent.flatMap((batch) => batch.events).filter((event) => event.fields.incident);
-  assertEquals(incident.length, 4);
-  assert(incident.every((event) => event.code.startsWith("network.")));
-});
+}

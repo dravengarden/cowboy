@@ -36,7 +36,11 @@ export function networkLoad(
   client?: UiTelemetryClient,
 ): void {
   const duration_ms = performance.now() - started;
-  const slow = duration_ms >= SLOW_LOAD_MS && ["bootstrap", "history_page", "image"].includes(kind);
+  const slow =
+    duration_ms >= SLOW_LOAD_MS &&
+    fields.outcome !== "abort" &&
+    fields.outcome !== "stale_epoch" &&
+    ["bootstrap", "history_page", "image"].includes(kind);
   const suffix = !ok
     ? kind === "review"
       ? "review_read_failed"

@@ -300,6 +300,7 @@ export async function hydrateSession(
     configOptionsRevisions.get(sessionId) ?? 0;
   const promise = (async (): Promise<void> => {
     let retryableFailure = false;
+    let reportedOutcome = false;
     try {
       // The highest seq this device already holds: the Controller then also
       // returns every subagent observed after it, even when terminal.
@@ -314,9 +315,9 @@ export async function hydrateSession(
         throw new Error(`session bootstrap failed: ${String(response.status)}`);
       }
       const bootstrap = (await response.json()) as SessionBootstrapResponse;
-      if (controller.signal.aborted) { networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "abort", retry_attempt: retryAttempt }); if (strict) throw new Error("Conversation sync was interrupted; nothing was cleared."); return; }
+      if (controller.signal.aborted) { reportedOutcome = true; networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "abort", retry_attempt: retryAttempt, since_seq: sinceSeq }); if (strict) throw new Error("Conversation sync was interrupted; nothing was cleared."); return; }
       if ((transcriptEpoch.get(sessionId) ?? 0) !== epochAtRequestStart) {
-        networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "stale_epoch", retry_attempt: retryAttempt });
+        reportedOutcome = true; networkLoad(sessionId, "bootstrap", startedAt, true, { outcome: "stale_epoch", retry_attempt: retryAttempt, since_seq: sinceSeq });
         // A live Clear (or eviction) advanced the transcript epoch while this
         // bootstrap was in flight; reject stale pre-clear messages and subagents.
         if (rt.state.connected && (rt.openedSessionId === sessionId || peekedSessions.has(sessionId) || rt.ops.needsDraftSource(sessionId))) {
@@ -347,7 +348,7 @@ export async function hydrateSession(
         session_id: sessionId, duration_ms: performance.now() - startedAt, retry_attempt: retryAttempt,
       });
     } catch (error) {
-      if (timedOut) networkDiagnostic(sessionId, "anomaly.bootstrap_timeout", { retry_attempt: retryAttempt }, "anomaly"); else if (!controller.signal.aborted) networkLoad(sessionId, "bootstrap", startedAt, false, { retry_attempt: retryAttempt });
+      if (timedOut) networkDiagnostic(sessionId, "anomaly.bootstrap_timeout", { retry_attempt: retryAttempt, duration_ms: performance.now() - startedAt }, "anomaly"); else if (!reportedOutcome) networkLoad(sessionId, "bootstrap", startedAt, controller.signal.aborted, { retry_attempt: retryAttempt, outcome: controller.signal.aborted ? "abort" : "error" });
       if (strict) throw error;
       retryableFailure = timedOut || !controller.signal.aborted;
       if (retryableFailure) {

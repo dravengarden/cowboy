@@ -81,20 +81,20 @@ export async function restoreReplicaTail(sessionId: string): Promise<void> {
   const started = performance.now();
   const epoch = transcriptEpoch.get(sessionId) ?? 0;
   const tail = await replica.session(sessionId).loadTail().catch(error => { networkLoad(sessionId, "replica", started, false, { kind: "tail" }); throw error; });
-  networkLoad(sessionId, "replica", started, true, { kind: "tail", hit: tail !== null, event_count: tail?.events.length ?? 0 });
   if (
     tail === null || rt.productSessionAbandoned || rt.state.hydrated.has(sessionId) ||
     !transcriptIsCached(sessionId) || (transcriptEpoch.get(sessionId) ?? 0) !== epoch
-  ) return;
+  ) { networkLoad(sessionId, "replica", started, true, { kind: "tail", hit: tail !== null, conflict: false, event_count: tail?.events.length ?? 0 }); return; }
   const clearedBefore = clearBoundaries.get(sessionId);
   const tailEvents = clearedBefore === undefined
     ? tail.events
     : dropEventsBefore(tail.events, clearedBefore);
-  if (clearedBefore !== undefined && tailEvents.length === 0) return;
+  if (clearedBefore !== undefined && tailEvents.length === 0) { networkLoad(sessionId, "replica", started, true, { kind: "tail", hit: true, conflict: false, event_count: 0 }); return; }
   const existing = rt.state.timelines.get(sessionId) ?? [];
   // Live events may already have arrived for this session. A cached tail that
   // disagrees with them belongs to another epoch and is simply skipped.
-  if (existing.length > 0 && replicaTailConflicts(tailEvents, existing)) return;
+  if (existing.length > 0 && replicaTailConflicts(tailEvents, existing)) { networkLoad(sessionId, "replica", started, true, {kind: "tail", hit: true, conflict: true, event_count: tailEvents.length}); return; }
+  networkLoad(sessionId, "replica", started, true, { kind: "tail", hit: true, conflict: false, event_count: tailEvents.length });
   const timelines = mergeEvents(rt.state.timelines, sessionId, [...tailEvents]);
   const hydrated = new Set(rt.state.hydrated).add(sessionId);
   const pagination = rt.state.pagination.has(sessionId)

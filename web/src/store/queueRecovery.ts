@@ -103,7 +103,6 @@ export async function qAdd(
     // A declined earlier-message decision is the user's answer, not a
     // storage failure; the source editor keeps the text either way.
     if (preparing) throw error;
-    deliveryDiagnostic("delivery", sessionId, "anomaly.outbox_persist_failed", { target, cmid, attachment_count: attachments.length, duration_ms: performance.now() - persistStartedAt, connected: isConnected(), outcome: "error" }, "anomaly");
     reportClientLog("error", "delivery_persist_failed", error, {
       session_id: sessionId,
       mutation_id: cmid,
@@ -113,7 +112,6 @@ export async function qAdd(
     notify("Message could not be saved on this device. Your text has been kept; please retry.");
     throw error;
   }
-  deliveryDiagnostic("delivery", sessionId, "outbox.persist", { target, cmid, attachment_count: attachments.length, duration_ms: performance.now() - persistStartedAt, connected: isConnected(), outcome: "ok" });
   reportClientLog("info", "delivery_persist_completed", "Outgoing message saved locally", {
     session_id: sessionId,
     mutation_id: cmid,
@@ -388,6 +386,7 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
       clearOptTimers(id);
       qStatus.delete(id);
     }
+    for (const cmid of settled) deliveryEcho(sessionId, cmid, "patch");
     store.confirm(settled);
   }
   for (const mutation of store.pending()) if (confirmed.includes(mutation.id)) deliveryEcho(sessionId, mutation.id, "patch");

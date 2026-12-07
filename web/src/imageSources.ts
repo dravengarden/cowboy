@@ -73,7 +73,10 @@ export function setProtectedImageSource(image: HTMLImageElement, source: string)
   let display: ImageDisplayUrl | undefined;
   image.removeAttribute("src");
   const started = performance.now();
+  const sessionId = /^\/api\/(?:code\/)?sessions\/([a-zA-Z0-9_.:-]+)\//.exec(url.pathname)?.[1];
+  let status: number | undefined;
   void fetch(url, { credentials: "same-origin", signal: controller.signal }).then(async (response) => {
+    status = response.status;
     if (!response.ok) throw new Error("Image access failed");
     const blob = await response.blob();
     if (controller.signal.aborted) return;
@@ -84,9 +87,9 @@ export function setProtectedImageSource(image: HTMLImageElement, source: string)
     }
     display = prepared;
     image.src = prepared.url;
-    networkLoad(undefined, "image", started, true, { kind: "protected", status: response.status });
+    networkLoad(sessionId, "image", started, true, { kind: "protected", status: response.status });
   }).catch(() => {
-    if (!controller.signal.aborted) networkLoad(undefined, "image", started, false, { kind: "protected" });
+    if (!controller.signal.aborted) networkLoad(sessionId, "image", started, false, { kind: "protected", status });
     if (!controller.signal.aborted) image.dispatchEvent(new Event("error"));
   });
   return () => {

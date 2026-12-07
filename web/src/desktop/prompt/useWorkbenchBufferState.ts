@@ -431,6 +431,7 @@ export function useWorkbenchBufferState({
         handle?.editor()?.isComposing?.()
       )
         return false;
+      deliveryDiagnostic("draft", sessionId, "buffer.transition", { action: "open", mode: next.kind }, "breadcrumb");
       const mark = ++transition.current;
       if (activeBuffer.kind !== "new" && handle?.isEncoding()) {
         notify("Waiting for attachment to finish encoding…", "info");
