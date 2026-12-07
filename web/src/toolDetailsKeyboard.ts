@@ -1,5 +1,6 @@
 import { type MutableRefObject, type RefObject, useEffect } from "react";
 import { isInteractiveControl, modalHandlerShouldSkip } from "./desktop/commands/modalGuard";
+import { exclusiveLayers } from "./desktop/commands/desktopKeyOwnership";
 import { workspaceCommandKey } from "./desktop/commands/workspaceCommandKey";
 import type { ToolItem, ToolRun } from "./tools/runs";
 
@@ -16,6 +17,7 @@ export function useToolDetailsKeyboard({
   select,
   onClose,
   onLocate,
+  onQuote,
 }: {
   desktop: boolean;
   item: ToolItem | undefined;
@@ -29,6 +31,7 @@ export function useToolDetailsKeyboard({
   select: (next: ToolItem | undefined) => void;
   onClose: () => void;
   onLocate: (key: string) => void;
+  onQuote?: (() => void) | undefined;
 }): void {
   useEffect(() => {
     if (!desktop || !item) return undefined;
@@ -40,7 +43,15 @@ export function useToolDetailsKeyboard({
       setNavigationPrefixArmed(false);
     };
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (modalHandlerShouldSkip(event, dialogRootRef.current)) return;
+      const owner = dialogRootRef.current;
+      // A v4 Overlay is itself an exclusive layer (and popupOwnsKeys treats
+      // it as such). Yield to any layer above/inside it, not to its own shell.
+      if (
+        !owner ||
+        !exclusiveLayers().at(-1)?.contains(owner) ||
+        modalHandlerShouldSkip(event, owner, { allowPopup: true })
+      )
+        return;
       if (event.metaKey || event.ctrlKey || event.altKey) {
         clearNavigationChord();
         return;
@@ -69,9 +80,16 @@ export function useToolDetailsKeyboard({
       } else if (key === "k") {
         event.preventDefault();
         select(runs[Math.max(0, runIndex - 1)]?.tools.at(-1));
-      } else if (!rawOnly && (key === "h" || key === "l")) {
+      } else if (!rawOnly && (key === "h" || key === "l" || key === "r")) {
         event.preventDefault();
-        setRawByKey((state) => ({ ...state, [item.key]: key === "l" }));
+        if (key === "r" && event.repeat) return;
+        setRawByKey((state) => ({
+          ...state,
+          [item.key]: key === "r" ? !state[item.key] : key === "l",
+        }));
+      } else if (key === "q" && onQuote) {
+        event.preventDefault();
+        if (!event.repeat) onQuote();
       } else if (key === "Enter") {
         if (isInteractiveControl(event.target)) return;
         event.preventDefault();
@@ -95,5 +113,5 @@ export function useToolDetailsKeyboard({
       globalThis.removeEventListener("keydown", onKeyDown, true);
       clearNavigationChord();
     };
-  }, [desktop, runIndex, item, rawOnly, runs, onClose, onLocate]);
+  }, [desktop, runIndex, item, rawOnly, runs, onClose, onLocate, onQuote]);
 }

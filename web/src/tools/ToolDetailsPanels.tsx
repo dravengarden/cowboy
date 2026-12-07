@@ -1,30 +1,47 @@
-import { cssTint, tokenVar } from "../ui/themes/variables";
+import {
+  CheckCircleOutlineOutlined,
+  CheckOutlined,
+  ContentCopyOutlined,
+  ErrorOutlineOutlined,
+  HourglassEmptyOutlined,
+} from "@mui/icons-material";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Box, ButtonBase, Skeleton, Stack, Typography } from "@mui/material";
-
-import type { RefObject } from "react";
+import { type ReactNode, type RefObject, useEffect, useState } from "react";
+import { copyText } from "../clipboard";
 import { glyphSize } from "../surface/desktopSize";
-import { UI_RADIUS } from "../ui/tokens/designTokens";
+import {
+  Action,
+  type CowboyUiTokens,
+  StatusDot,
+  Text,
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_MOTION,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_TYPOGRAPHY_VARIANTS,
+  UI_WEIGHT,
+  type UiTone,
+  uiSize,
+  useUiTokens,
+} from "../ui";
 import { CodeView, Labeled } from "./blocks";
-import { toolCopyText, toolHeading, toolVariantLabel } from "./presentation";
+import {
+  mcpIdentity,
+  toolCopyText,
+  toolHeading,
+  toolTypeName,
+  toolVariantLabel,
+} from "./presentation";
 import { ToolBody, type ToolCtx } from "./registry";
 import type { ToolItem, ToolRun } from "./runs";
 import { ShellCommandPreview } from "./ShellCommandPreview";
 import { extractRawShellCommand } from "./shellPreview";
+import { ToolStatusChip, toolStatusLabel } from "./ToolStatusChip";
+import { toolIcon } from "./ToolTranscriptContext";
 
-export function ToolDetailsFormatBody({
-  item,
-  ctx,
-  raw,
-  rawOnly,
-  running,
-  desktop,
-  detailReady,
-  provider,
-  providerVersion,
-  providerDigest,
-  onToggleRaw,
-}: {
+type ToolDetailsFormatProps = {
   item: ToolItem;
   ctx: ToolCtx;
   raw: boolean;
@@ -36,7 +53,12 @@ export function ToolDetailsFormatBody({
   providerVersion?: string | undefined;
   providerDigest?: string | undefined;
   onToggleRaw: (isRaw: boolean) => void;
-}): React.JSX.Element {
+  currentRef?: RefObject<HTMLDivElement | null> | undefined;
+};
+
+export function ToolDetailsFormatBody(props: ToolDetailsFormatProps): React.JSX.Element {
+  if (props.desktop) return <DesktopToolDetailsFrame {...props} />;
+  const { item, raw, rawOnly, provider, providerVersion, providerDigest, onToggleRaw } = props;
   return (
     <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1 }}>
       {!rawOnly && (
@@ -92,56 +114,413 @@ export function ToolDetailsFormatBody({
           </Stack>
         </Stack>
       )}
-      {!detailReady ? (
-        // The tool inspector is also a touch reading surface: keep its
-        // short text lines at the shared 16px-root reading scale.
-        <Stack spacing={0.75} role="status" aria-label="Loading tool details">
-          {["92%", "78%", "86%"].map((width) => (
-            <Skeleton
-              key={width}
-              aria-hidden
-              variant="rounded"
-              animation="wave"
-              width={width}
-              height={glyphSize(12)}
-              sx={{ borderRadius: `${UI_RADIUS.inset}px`, flexShrink: 0 }}
-            />
-          ))}
-        </Stack>
-      ) : raw ? (
-        <Stack spacing={1}>
-          {item.rawInput !== undefined && (
-            <Labeled label="Input">
-              <CodeView
-                code={JSON.stringify(item.rawInput, null, 2) ?? String(item.rawInput)}
-                lang="json"
-                maxHeight={desktop ? 640 : 360}
-                touchWrap={!rawOnly}
-              />
-            </Labeled>
-          )}
-          {item.content !== undefined && (
-            <Labeled label="Output">
-              <CodeView
-                code={JSON.stringify(item.content, null, 2) ?? String(item.content)}
-                lang="json"
-                maxHeight={desktop ? 640 : 360}
-                touchWrap={!rawOnly}
-              />
-            </Labeled>
-          )}
-          {item.content === undefined && (
-            <Typography variant="body2" color="text.secondary" role="status">
-              {running ? "Waiting for tool result…" : "No result was recorded for this call."}
-            </Typography>
-          )}
-        </Stack>
-      ) : (
-        <Box>
-          <ToolBody key={item.key} ctx={ctx} />
-        </Box>
-      )}
+      <ToolDetailsContent {...props} />
     </Box>
+  );
+}
+
+function ToolDetailsContent({
+  item,
+  ctx,
+  raw,
+  rawOnly,
+  running,
+  desktop,
+  detailReady,
+}: ToolDetailsFormatProps): React.JSX.Element {
+  const Label = desktop ? DesktopCodeSection : Labeled;
+  return !detailReady ? (
+    // The tool inspector is also a touch reading surface: keep its
+    // short text lines at the shared 16px-root reading scale.
+    <Stack spacing={0.75} role="status" aria-label="Loading tool details">
+      {["92%", "78%", "86%"].map((width) => (
+        <Skeleton
+          key={width}
+          aria-hidden
+          variant="rounded"
+          animation="wave"
+          width={width}
+          height={glyphSize(12)}
+          sx={{ borderRadius: `${UI_RADIUS.inset}px`, flexShrink: 0 }}
+        />
+      ))}
+    </Stack>
+  ) : raw ? (
+    <Stack spacing={1}>
+      {item.rawInput !== undefined && (
+        <Label label="Input">
+          <CodeView
+            code={JSON.stringify(item.rawInput, null, 2) ?? String(item.rawInput)}
+            lang="json"
+            maxHeight={desktop ? 640 : 360}
+            touchWrap={!rawOnly}
+          />
+        </Label>
+      )}
+      {item.content !== undefined && (
+        <Label label="Output">
+          <CodeView
+            code={JSON.stringify(item.content, null, 2) ?? String(item.content)}
+            lang="json"
+            maxHeight={desktop ? 640 : 360}
+            touchWrap={!rawOnly}
+          />
+        </Label>
+      )}
+      {item.content === undefined && (
+        <Typography variant="body2" color="text.secondary" role="status">
+          {running ? "Waiting for tool result…" : "No result was recorded for this call."}
+        </Typography>
+      )}
+    </Stack>
+  ) : (
+    <Box>
+      <ToolBody key={item.key} ctx={ctx} />
+    </Box>
+  );
+}
+
+function DesktopCodeSection({
+  label,
+  children,
+}: {
+  label: string;
+  children: ReactNode;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      data-ui-tool-code-frame={label.toLowerCase()}
+      sx={{
+        minWidth: 0,
+        border: `1px solid ${tokens.border.subtle}`,
+        borderRadius: `${UI_RADIUS.inset}px`,
+      }}
+    >
+      <Box
+        sx={{
+          px: uiSize(8),
+          py: uiSize(5),
+          bgcolor: tokens.surface.subtle,
+          borderBottom: `1px solid ${tokens.border.subtle}`,
+        }}
+      >
+        <Text role="overline" tone="muted">
+          {label}
+        </Text>
+      </Box>
+      {children}
+    </Box>
+  );
+}
+
+// The production tool registry keeps ownership of ShellCommandView, its
+// formatter, line layout, fold/copy actions and typed provider results.
+// Skin its labelled tool sections by their existing control groups *only*
+// inside this Desktop canvas; never change the Mobile reader's controls.
+const BLOCK_HEADER =
+  ".MuiStack-root:first-child:has(> .MuiTypography-caption:first-child):has([aria-label$=' line layout'], [aria-label*=' line layout:'], [aria-label='Shell command presentation'], button[aria-label^='Copy '], button[aria-label$=' copied'])";
+const SEGMENTS =
+  "[role='group']:is([aria-label='Tool detail view'], [aria-label='Shell command presentation'], [aria-label$=' line layout'])";
+
+function desktopDetailStyles(tokens: CowboyUiTokens) {
+  return {
+    [`& .MuiBox-root:has(> ${BLOCK_HEADER})`]: {
+      minWidth: 0,
+      border: `1px solid ${tokens.border.subtle}`,
+      borderRadius: `${UI_RADIUS.inset}px`,
+      bgcolor: tokens.surface.canvas,
+    },
+    [`& ${BLOCK_HEADER}`]: {
+      minHeight: uiSize(28),
+      px: uiSize(8),
+      py: uiSize(2),
+      mb: 0,
+      bgcolor: tokens.surface.subtle,
+      borderBottom: `1px solid ${tokens.border.subtle}`,
+    },
+    [`& ${BLOCK_HEADER} > .MuiTypography-caption:first-child`]: {
+      ...UI_TYPOGRAPHY_VARIANTS.overline,
+      color: tokens.text.muted,
+    },
+    [`& ${SEGMENTS}`]: {
+      display: "inline-flex",
+      alignItems: "center",
+      flexShrink: 0,
+      height: "auto",
+      p: "1px",
+      border: `1px solid ${tokens.border.subtle}`,
+      borderRadius: `${UI_RADIUS.inset}px`,
+      bgcolor: tokens.surface.canvas,
+      "& > button": {
+        px: uiSize(7),
+        borderRadius: `${UI_RADIUS.tail}px`,
+        fontSize: UI_TYPE.xs,
+        fontWeight: UI_WEIGHT.medium,
+        whiteSpace: "nowrap",
+        bgcolor: "transparent",
+        color: tokens.text.muted,
+        boxShadow: "none",
+        "&[aria-pressed='true']": {
+          bgcolor: tokens.surface.elevated,
+          color: tokens.text.primary,
+          fontWeight: UI_WEIGHT.strong,
+          boxShadow: tokens.shadow.control,
+        },
+        "&:focus-visible": { outline: `1px solid ${tokens.border.focus}` },
+        minHeight: uiSize(22),
+        height: uiSize(22),
+        "@media (pointer: coarse)": { minHeight: 44, height: "auto" },
+      },
+    },
+    "@media (pointer: fine)": {
+      "& button[aria-label^='Copy '].MuiIconButton-root, & .MuiIconButton-root[aria-label$=' copied']":
+        {
+          width: uiSize(28),
+          height: uiSize(28),
+          borderRadius: `${UI_RADIUS.inset}px`,
+        },
+    },
+  } as const;
+}
+
+function ToolPayloadCopy({ item, raw }: { item: ToolItem; raw: boolean }): React.JSX.Element {
+  const [copied, setCopied] = useState(false);
+  useEffect(() => {
+    if (!copied) return;
+    const id = globalThis.setTimeout(() => setCopied(false), 1400);
+    return () => globalThis.clearTimeout(id);
+  }, [copied]);
+  return (
+    <Box title={copied ? "Copied" : "Copy tool payload"}>
+      <Action
+        variant="subtle"
+        iconOnly
+        ariaLabel={copied ? "Tool payload copied" : "Copy tool payload"}
+        icon={copied ? <CheckOutlined /> : <ContentCopyOutlined />}
+        onClick={() => {
+          // Serialize only on demand, not while the live result/skeleton is
+          // rendering. Raw retains the actual ACP envelope and missing fields.
+          const text = raw
+            ? JSON.stringify(
+                {
+                  tool: item.toolName,
+                  status: item.status,
+                  input: item.rawInput,
+                  output: item.content,
+                },
+                null,
+                2,
+              )
+            : toolCopyText(item);
+          void copyText(text).then((ok) => {
+            if (ok) setCopied(true);
+          });
+        }}
+      />
+    </Box>
+  );
+}
+
+function DesktopToolDetailsFrame(props: ToolDetailsFormatProps): React.JSX.Element {
+  const tokens = useUiTokens();
+  const { item, raw, rawOnly, currentRef, onToggleRaw, provider, providerVersion, providerDigest } =
+    props;
+  const mcp = mcpIdentity(item.toolName, item.rawInput, item.title);
+  const variant = toolVariantLabel({
+    provider,
+    providerVersion,
+    providerDigest,
+    toolName: item.toolName,
+    kind: item.toolKind,
+    title: item.title,
+    rawInput: item.rawInput,
+  });
+  const label = mcp ? `${variant} · ${mcp.tool}` : variant;
+  return (
+    <Box
+      ref={currentRef}
+      data-ui-tool-detail={item.key}
+      sx={{
+        flex: "1 0 auto",
+        minWidth: 0,
+        display: "flex",
+        flexDirection: "column",
+        border: `1px solid ${tokens.border.subtle}`,
+        borderRadius: `${UI_RADIUS.panel}px`,
+        bgcolor: tokens.surface.canvas,
+        // Clip paint, not the shared fold toolbar's sticky scroll container.
+        overflow: "clip",
+        ...desktopDetailStyles(tokens),
+      }}
+    >
+      <Box
+        data-ui-tool-detail-header=""
+        sx={{
+          minHeight: "max(30px, " + uiSize(30) + ")",
+          px: uiSize(10),
+          py: uiSize(3),
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "space-between",
+          gap: uiSize(8),
+          flexWrap: "wrap",
+          bgcolor: tokens.surface.subtle,
+          borderBottom: `1px solid ${tokens.border.subtle}`,
+        }}
+      >
+        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ flex: 1, minWidth: 0 }}>
+          <Box
+            sx={{
+              display: "inline-flex",
+              flexShrink: 0,
+              fontSize: UI_ICON.md,
+              color: tokens.text.muted,
+            }}
+          >
+            {toolIcon(mcp ? "mcp" : item.toolKind, true)}
+          </Box>
+          <Box title={label} sx={{ minWidth: 0 }}>
+            <Text role="mono" tone="secondary" truncate sx={{ fontSize: UI_TYPE.sm }}>
+              {label}
+            </Text>
+          </Box>
+          <ToolStatusChip status={item.status} />
+        </Stack>
+        <Stack direction="row" alignItems="center" spacing={0.5} sx={{ flexShrink: 0 }}>
+          {!rawOnly && (
+            <Box role="group" aria-label="Tool detail view">
+              {[false, true].map((isRaw) => (
+                <ButtonBase
+                  key={String(isRaw)}
+                  aria-pressed={raw === isRaw}
+                  onClick={() => onToggleRaw(isRaw)}
+                >
+                  {isRaw ? "Raw" : "Formatted"}
+                </ButtonBase>
+              ))}
+            </Box>
+          )}
+          <ToolPayloadCopy key={item.key} item={item} raw={raw} />
+        </Stack>
+      </Box>
+      <Box sx={{ p: uiSize(10), minWidth: 0, flex: 1 }}>
+        <ToolDetailsContent {...props} />
+      </Box>
+    </Box>
+  );
+}
+
+function historyStatusTone(status: string): UiTone {
+  if (status === "completed") return "success";
+  if (status === "failed") return "error";
+  if (status === "interrupted") return "warning";
+  if (status === "pending" || status === "in_progress") return "info";
+  return "neutral";
+}
+
+function ToolDetailsHistoryRow({
+  run,
+  index,
+  active,
+  provider,
+  onSelect,
+}: {
+  run: ToolRun;
+  index: number;
+  active: boolean;
+  provider: string;
+  onSelect: (tool: ToolItem) => void;
+}): React.JSX.Element | null {
+  const tokens = useUiTokens();
+  const tool = run.tools[0];
+  if (!tool) return null;
+  const heading = toolHeading({
+    provider,
+    toolName: tool.toolName,
+    kind: tool.toolKind,
+    title: tool.title,
+    rawInput: tool.rawInput,
+  });
+  const name = run.server ? heading : toolTypeName(provider, tool.toolName, tool.toolKind);
+  const shell =
+    !run.server && tool.toolKind === "execute" ? extractRawShellCommand(tool.rawInput) : null;
+  const summary = shell
+    ? ""
+    : toolCopyText({ title: tool.title, toolName: tool.toolName, rawInput: tool.rawInput })
+        .split("\n", 1)[0]
+        ?.replace(/\s+/g, " ")
+        .trim() || heading;
+  const tone = historyStatusTone(tool.status);
+  const StatusIcon =
+    tone === "success"
+      ? CheckCircleOutlineOutlined
+      : tone === "error" || tone === "warning"
+        ? ErrorOutlineOutlined
+        : HourglassEmptyOutlined;
+  return (
+    <ButtonBase
+      data-tool-run-index={index}
+      data-ui-inspector-tool-row={run.key}
+      data-ui-inspector-selected={active ? "true" : "false"}
+      aria-current={active ? "step" : undefined}
+      title={heading}
+      onClick={() => onSelect(tool)}
+      sx={{
+        width: "100%",
+        minHeight: uiSize(36),
+        px: uiSize(8),
+        py: uiSize(6),
+        display: "flex",
+        alignItems: "flex-start",
+        gap: uiSize(7),
+        textAlign: "left",
+        borderRadius: `${UI_RADIUS.inset}px`,
+        bgcolor: active ? tokens.accent.softBg : "transparent",
+        border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
+        transition: `background-color ${UI_MOTION.instant}`,
+        "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
+        "&:focus-visible": { outline: `2px solid ${tokens.border.focus}`, outlineOffset: -2 },
+      }}
+    >
+      <StatusIcon
+        sx={{ mt: "2px", fontSize: UI_ICON.md, flexShrink: 0, color: tokens.tones[tone].fg }}
+      />
+      <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Box
+          sx={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            gap: uiSize(4),
+            minWidth: 0,
+          }}
+        >
+          <Text
+            role="caption"
+            tone={active ? "accent" : "primary"}
+            weight={active ? UI_WEIGHT.heading : UI_WEIGHT.strong}
+            truncate
+          >
+            {name}
+            {run.tools.length > 1 ? ` · ${run.tools.length} calls` : ""}
+          </Text>
+          <StatusDot tone={tone} size={5} label={toolStatusLabel(tool.status)} />
+        </Box>
+        {shell ? (
+          <ShellCommandPreview command={shell} maxLines={2} fontSize={UI_TYPE.xs} />
+        ) : (
+          <Text
+            role="micro"
+            tone="muted"
+            truncate
+            sx={{ fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.xs }}
+          >
+            {summary}
+          </Text>
+        )}
+      </Box>
+    </ButtonBase>
   );
 }
 
@@ -160,145 +539,68 @@ export function ToolDetailsHistoryRail({
   provider: string;
   onSelect: (tool: ToolItem) => void;
 }): React.JSX.Element {
+  const tokens = useUiTokens();
   return (
     <Box
       component="nav"
       ref={historyRef}
       aria-label="Tool run history"
+      data-ui-inspector-rail="true"
       sx={{
         minWidth: 0,
         minHeight: 0,
-        overflowY: "auto",
-        borderRight: 1,
-        borderColor: "divider",
-        bgcolor: cssTint(tokenVar("surface.canvas"), 0.52),
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
+        borderRight: `1px solid ${tokens.border.subtle}`,
+        bgcolor: tokens.surface.subtle,
         userSelect: "none",
       }}
     >
       <Box
         sx={{
-          position: "sticky",
-          top: 0,
-          zIndex: 1,
-          px: 1.5,
-          py: 1.25,
-          bgcolor: "background.paper",
-          borderBottom: 1,
-          borderColor: "divider",
+          flexShrink: 0,
+          px: uiSize(12),
+          py: uiSize(9),
+          bgcolor: tokens.surface.subtle,
+          borderBottom: `1px solid ${tokens.border.subtle}`,
         }}
       >
-        <Typography variant="overline" color="text.secondary" sx={{ fontWeight: 800 }}>
-          Agent history
-        </Typography>
-        <Typography variant="caption" display="block" color="text.disabled">
-          {runs.length} runs{historyComplete ? "" : "+"} · newest agent activity last
-        </Typography>
+        <Text role="overline" tone="muted" as="div">
+          Tools ({runs.length}
+          {historyComplete ? "" : "+"})
+        </Text>
+        <Text role="micro" tone="muted">
+          Runs · oldest first
+        </Text>
       </Box>
-      <Stack sx={{ py: 0.5 }}>
-        {runs.map((candidate, candidateIndex) => {
-          const active = candidateIndex === runIndex;
-          const candidateTool = candidate.tools[0];
-          if (!candidateTool) return null;
-          const candidateHeading = toolHeading({
-            provider,
-            toolName: candidateTool.toolName,
-            kind: candidateTool.toolKind,
-            title: candidateTool.title,
-            rawInput: candidateTool.rawInput,
-          });
-          const candidateShellCommand =
-            !candidate.server && candidateTool.toolKind === "execute"
-              ? extractRawShellCommand(candidateTool.rawInput)
-              : null;
-          const candidateSummary = candidateShellCommand
-            ? ""
-            : toolCopyText({
-                title: candidateTool.title,
-                toolName: candidateTool.toolName,
-                rawInput: candidateTool.rawInput,
-              })
-                .split("\n", 1)[0]
-                ?.replace(/\s+/g, " ")
-                .trim() || candidateHeading;
-          return (
-            <ButtonBase
-              key={candidate.key}
-              data-tool-run-index={candidateIndex}
-              aria-current={active ? "step" : undefined}
-              onClick={(): void => onSelect(candidateTool)}
-              sx={{
-                minHeight: 50,
-                px: 1.5,
-                py: 0.75,
-                display: "grid",
-                gridTemplateColumns: "32px minmax(0, 1fr) auto",
-                gap: 1,
-                alignItems: "center",
-                textAlign: "left",
-                bgcolor: active ? "action.selected" : "transparent",
-                "&:hover": { bgcolor: "action.hover" },
-                "&:focus-visible": {
-                  outline: "2px solid",
-                  outlineColor: "primary.main",
-                  outlineOffset: -2,
-                },
-              }}
-            >
-              <Typography
-                variant="caption"
-                color={active ? "primary.main" : "text.disabled"}
-                sx={{ fontWeight: 800, fontVariantNumeric: "tabular-nums" }}
-              >
-                {candidateIndex + 1}
-              </Typography>
-              <Box sx={{ minWidth: 0 }}>
-                {candidateShellCommand ? (
-                  <Typography
-                    variant="body2"
-                    component="div"
-                    sx={{ fontWeight: active ? 600 : 400 }}
-                  >
-                    <ShellCommandPreview command={candidateShellCommand} maxLines={2} />
-                  </Typography>
-                ) : (
-                  <Typography
-                    variant="body2"
-                    noWrap
-                    sx={{
-                      fontFamily:
-                        candidateTool.toolKind === "execute"
-                          ? "ui-monospace, SFMono-Regular, Menlo, monospace"
-                          : "inherit",
-                      fontWeight: active ? 750 : 550,
-                    }}
-                  >
-                    {candidateSummary}
-                  </Typography>
-                )}
-                <Typography variant="caption" color="text.disabled" display="block" noWrap>
-                  {candidateHeading}
-                  {candidate.tools.length > 1 ? ` · ${candidate.tools.length} calls` : ""}
-                </Typography>
-              </Box>
-              <Box
-                sx={{
-                  width: 8,
-                  height: 8,
-                  borderRadius: "50%",
-                  bgcolor:
-                    candidateTool.status === "failed"
-                      ? "error.main"
-                      : candidateTool.status === "in_progress" ||
-                          candidateTool.status === "pending"
-                        ? "warning.main"
-                        : "success.main",
-                }}
-              />
-            </ButtonBase>
-          );
-        })}
-      </Stack>
-      <ScrollEdges top={false} />
+      <Box
+        data-ui-inspector-rail-scroll=""
+        sx={{
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          overflowY: "auto",
+          overflowX: "hidden",
+          // Reveal a newly selected run clear of the bottom scroll hint.
+          scrollPaddingTop: uiSize(6),
+          scrollPaddingBottom: "16px",
+        }}
+      >
+        <Box sx={{ display: "flex", flexDirection: "column", gap: uiSize(3), p: uiSize(6) }}>
+          {runs.map((run, index) => (
+            <ToolDetailsHistoryRow
+              key={run.key}
+              run={run}
+              index={index}
+              active={index === runIndex}
+              provider={provider}
+              onSelect={onSelect}
+            />
+          ))}
+        </Box>
+        <ScrollEdges top={false} />
+      </Box>
     </Box>
   );
 }

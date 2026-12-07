@@ -198,6 +198,241 @@ export async function verifyCollapsedShellPreviews(
   }
 }
 
+/** Read the real theme token through CSS, rather than comparing a fixed
+ * colour that would break other user-selected appearances. */
+function themeColor(name: string): string {
+  const probe = document.createElement("div");
+  probe.style.color = `var(${name})`;
+  document.body.append(probe);
+  const color = getComputedStyle(probe).color;
+  probe.remove();
+  return color;
+}
+
+async function verifyDesktopV4Inspector(
+  show: (key: string | null, desktop?: boolean, quote?: boolean) => Promise<void>,
+  selectedKeys: string[],
+  locatedKeys: string[],
+  closedKeys: (string | null)[],
+  quotes: string[],
+): Promise<void> {
+  const dialog = document.querySelector<HTMLElement>(
+    "[data-ui-overlay='inspector'][data-ui-overlay-surface='desktop']",
+  );
+  const rail = dialog?.querySelector<HTMLElement>("[data-ui-inspector-rail]");
+  const owner = dialog?.querySelector<HTMLElement>("[data-desktop-modal-keys='own']");
+  check(dialog && rail && owner, "Desktop inspector did not mount the v4 workspace shell");
+  check(
+    dialog.dataset.uiOverlaySize === "workspace" && dialog.closest("[data-ui-modal-layer]"),
+    "inspector is not on the workspace modal layer",
+  );
+  const box = dialog.getBoundingClientRect();
+  check(
+    Math.abs(box.width - Math.min(1600, window.innerWidth - 48)) < 2,
+    `inspector width ${box.width}`,
+  );
+  check(
+    Math.abs(box.height - Math.min(1100, window.innerHeight - 48)) < 2,
+    `inspector height ${box.height}`,
+  );
+  check(
+    Math.abs(rail.getBoundingClientRect().width - Math.min(248, owner.clientWidth * 0.34)) < 2,
+    "inspector rail width drifted",
+  );
+
+  const selected = rail.querySelector<HTMLElement>("[data-ui-inspector-selected='true']");
+  check(
+    selected && selected.dataset.uiInspectorToolRow === "t35",
+    "selected history row identity lost",
+  );
+  const railScroll = rail.querySelector<HTMLElement>("[data-ui-inspector-rail-scroll]");
+  check(railScroll, "history rows lost their scroll pane");
+  const selectedBox = selected.getBoundingClientRect();
+  const railBox = railScroll.getBoundingClientRect();
+  check(selectedBox.top >= railBox.top - 1 && selectedBox.bottom <= railBox.bottom + 1, "selected tool was hidden under the rail header or clipped");
+  check(railScroll.scrollWidth <= railScroll.clientWidth, "history rows overflow the scroll pane horizontally");
+  const style = getComputedStyle(selected);
+  check(
+    style.backgroundColor === themeColor("--cb-accent-bg"),
+    "selected row lost its accent tint",
+  );
+  check(
+    style.borderTopColor === themeColor("--cb-accent-border") &&
+      style.borderTopWidth === "1px" &&
+      style.borderRadius === "4px",
+    "selected row lost its lavender inset hairline",
+  );
+  const frame = dialog.querySelector<HTMLElement>("[data-ui-tool-detail='t35']");
+  check(
+    frame && frame.querySelector("[data-ui-tool-detail-header]"),
+    "missing framed detail canvas",
+  );
+  const frameStyle = getComputedStyle(frame);
+  check(
+    frameStyle.borderRadius === "8px" &&
+      frameStyle.backgroundColor === themeColor("--cb-surface-canvas"),
+    "inspector canvas lost its panel surface",
+  );
+  check(frame.querySelector("[aria-label='Copy tool payload']"), "detail header lost payload copy");
+  const command = [...frame.querySelectorAll<HTMLElement>(".MuiTypography-caption")].find(
+    (node) => node.textContent === "Command",
+  );
+  const output = [...frame.querySelectorAll<HTMLElement>(".MuiTypography-caption")].find(
+    (node) => node.textContent === "Output",
+  );
+  check(
+    command &&
+      output &&
+      [command, output].every((label) => getComputedStyle(label).textTransform === "uppercase"),
+    "command/output lost compact overlines",
+  );
+  check(
+    frame.querySelector("[aria-label='Command line layout'], [aria-label^='Command line layout:']"),
+    "command line layout missing",
+  );
+  check(
+    frame.querySelector("[aria-label='Output line layout'], [aria-label^='Output line layout:']"),
+    "output line layout missing",
+  );
+
+  const cap = (key: string) => dialog.querySelectorAll(`kbd[aria-label='${key}']`);
+  for (const key of ["j", "k", "Esc", "↵"])
+    check(cap(key).length === 1, `duplicate inspector keycap: ${key}`);
+  check(
+    cap("k")[0]?.closest("button")?.getAttribute("aria-label") === "Previous tool run",
+    "Prev lost its k control",
+  );
+  check(
+    cap("j")[0]?.closest("button")?.getAttribute("aria-label") === "Next tool run",
+    "Next lost its j control",
+  );
+  check(
+    cap("Esc")[0]?.closest("button")?.getAttribute("aria-label")?.includes("Close"),
+    "Esc lost its header close control",
+  );
+  check(cap("q").length === 0, "unsupported quote action was advertised");
+  check(owner.contains(document.activeElement), "inspector did not receive initial focus");
+
+  const closes = () => closedKeys.length;
+  const press = async (key: string, code: string, init: KeyboardEventInit = {}) => {
+    owner.dispatchEvent(
+      new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, ...init }),
+    );
+    await wait(30);
+  };
+  const rawButton = () =>
+    [...frame.querySelectorAll<HTMLButtonElement>("[aria-label='Tool detail view'] button")].find(
+      (button) => button.textContent === "Raw",
+    );
+  await press("r", "KeyR");
+  check(rawButton()?.getAttribute("aria-pressed") === "true", "r did not toggle Raw");
+  check(
+    frame.querySelector("[data-ui-tool-code-frame='input']") &&
+      frame.querySelector("[data-ui-tool-code-frame='output']"),
+    "raw input/output frames missing",
+  );
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  let copied = "";
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText: async (text: string) => { copied = text; } },
+  });
+  try {
+    frame.querySelector<HTMLButtonElement>("[aria-label='Copy tool payload']")!.click();
+    await wait(30);
+    const payload = JSON.parse(copied);
+    check(payload.input.command.includes("pattern 35") && payload.output[0].content.text === "ok", "header copy lost the Raw envelope");
+  } finally {
+    if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+    else Reflect.deleteProperty(navigator, "clipboard");
+  }
+  await press("h", "KeyH");
+  check(rawButton()?.getAttribute("aria-pressed") === "false", "h did not select Formatted");
+  await press("l", "KeyL");
+  check(rawButton()?.getAttribute("aria-pressed") === "true", "l did not select Raw");
+  await press("r", "KeyR");
+  check(rawButton()?.getAttribute("aria-pressed") === "false", "r did not restore Formatted");
+  await press("j", "KeyJ");
+  await press("k", "KeyK");
+  await press("]", "BracketRight");
+  await press("[", "BracketLeft");
+  check(selectedKeys.slice(-4).join(",") === "t36,t34,t36,t34", "run navigation bindings changed");
+  const popup = document.createElement("div");
+  popup.setAttribute("data-ui-exclusive-layer", "");
+  popup.setAttribute("role", "menu");
+  Object.assign(popup.style, { position: "absolute", width: "32px", height: "32px" });
+  owner.append(popup);
+  try {
+    const selectionCount = selectedKeys.length;
+    await press("j", "KeyJ");
+    await press("Escape", "Escape");
+    check(selectedKeys.length === selectionCount && closes() === 0, "tool inspector intercepted keys from a higher exclusive layer");
+  } finally {
+    popup.remove();
+  }
+  await press("g", "KeyG");
+  check(dialog.textContent?.includes("prefix armed"), "navigation prefix not shown");
+  check(
+    cap("Esc")[0]?.getAttribute("data-shortcut-state") === "inactive",
+    "close keycap stayed live while g owns Escape",
+  );
+  await press("Escape", "Escape");
+  check(
+    closes() === 0 && !dialog.textContent?.includes("prefix armed"),
+    "Escape did not cancel the run prefix first",
+  );
+  await press("g", "KeyG");
+  await press("g", "KeyG");
+  check(selectedKeys.at(-1) === "t0", "gg did not select the oldest run");
+  await press("G", "KeyG", { shiftKey: true });
+  check(selectedKeys.at(-1) === "long-shell", "G did not select the latest run");
+  await press("Enter", "Enter");
+  check(locatedKeys.at(-1) === "t35", "bare Enter did not locate the current tool");
+  await press("Escape", "Escape", { isComposing: true });
+  check(closes() === 0, "IME Escape dismissed the inspector");
+  await press("Escape", "Escape");
+  check(closes() === 1, "ordinary Escape did not dismiss exactly once");
+
+  const layer = dialog.closest<HTMLElement>("[data-ui-modal-layer]");
+  check(layer, "missing inspector backdrop");
+  owner.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  layer.click();
+  check(closes() === 1, "drag out of the detail canvas dismissed the inspector");
+  layer.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  layer.click();
+  check(closes() === 2, "backdrop click did not dismiss");
+
+  await show("t35", true, true);
+  check(
+    cap("q").length === 1 &&
+      cap("q")[0]?.closest("button")?.textContent?.includes("Quote to Prompt"),
+    "quote shortcut did not attach to its action",
+  );
+  await press("q", "KeyQ");
+  check(
+    quotes.length === 1 &&
+      quotes[0]?.includes("[Tool · Bash · completed]") &&
+      quotes[0]?.includes("pattern 35"),
+    "q lost the current tool citation",
+  );
+  check(closes() === 3, "quote did not close the inspector");
+
+  // Unmount the portal; MUI's focus trap must release the original control.
+  await show(null);
+  check(!document.querySelector("[data-ui-tool-inspector='open']"), "closed inspector retained its modal layer");
+  const opener = document.createElement("button");
+  document.body.append(opener);
+  try {
+    opener.focus();
+    await show("t35");
+    await show(null);
+    check(document.activeElement === opener, "closing the inspector did not restore focus");
+  } finally {
+    opener.remove();
+  }
+  await show("t35");
+}
+
 export async function runToolInspectorBrowserConformance(
   keepFixture = false,
 ): Promise<string[]> {
@@ -353,7 +588,9 @@ export async function runToolInspectorBrowserConformance(
   const root = createRoot(container);
   let locatedKeys: string[] = [];
   let selectedKeys: string[] = [];
-  const show = async (selectedKey: string, desktop = true): Promise<void> => {
+  const closedKeys: (string | null)[] = [];
+  const quotes: string[] = [];
+  const show = async (selectedKey: string | null, desktop = true, quote = false): Promise<void> => {
     const browser = (
       <ToolDetailsBrowser
         items={items}
@@ -362,8 +599,9 @@ export async function runToolInspectorBrowserConformance(
         desktop={desktop}
         provider="claude"
         onSelect={(key) => selectedKeys.push(key)}
-        onClose={() => {}}
+        onClose={() => closedKeys.push(selectedKey)}
         onLocate={(key) => locatedKeys.push(key)}
+        onQuoteToPrompt={quote ? (citation) => quotes.push(citation) : undefined}
         historyComplete={false}
       />
     );
@@ -396,6 +634,7 @@ export async function runToolInspectorBrowserConformance(
       `history overflows sideways: ${nav.scrollWidth} > ${nav.clientWidth}`,
     );
     check(nav.scrollLeft === 0, "history panned sideways to the selected run");
+    await verifyDesktopV4Inspector(show, selectedKeys, locatedKeys, closedKeys, quotes);
 
     await show("inline");
     const image = document.querySelector<HTMLImageElement>(
@@ -530,6 +769,8 @@ export async function runToolInspectorBrowserConformance(
     document.documentElement.style.setProperty("--cowboy-system-top-clearance", "59px");
     try {
       await show("t35", false);
+      check(!document.querySelector("[data-ui-overlay='inspector'], [data-ui-tool-detail], [data-ui-inspector-rail]"), "Mobile inherited the Desktop inspector");
+      check(document.querySelector("button[aria-label='Close tool details']") && document.querySelector("button[aria-label='Previous tool run']") && document.querySelector("button[aria-label='Next tool run']"), "Mobile reader lost its navigation island controls");
       await show("long-shell", false);
       const title = [...document.querySelectorAll<HTMLElement>("p")]
         .find((node) => node.textContent === longShellDescription);
@@ -776,7 +1017,7 @@ export async function runToolInspectorBrowserConformance(
     );
     if (keepFixture) await show("long-result", window.innerWidth >= 1000);
     return [
-      "long history descriptions ellipsize without panning the rail",
+      "v4 workspace layout, semantic selected row, single-home actions and keyboard ownership; long history does not pan the rail",
       "an image Read shows its image",
       "an unloadable image Read falls back to the text presentation",
       "MCP help and typed results retain Formatted and Raw views",
