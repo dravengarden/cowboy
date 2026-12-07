@@ -16,14 +16,13 @@ test("transcript reader sizes do not depend on whether copy actions have mounted
   const transcript = source("./Transcript.tsx");
   assertMatch(
     transcript,
-    /"& \[data-transcript-message-body\], & \[data-message-copy-id\]":\s*\{\s*fontFamily: UI_FONT_FAMILY\.reading,\s*fontSize: UI_TYPE\.lg,\s*lineHeight: 1\.6,\s*"& \[data-md-root\]":\s*\{\s*fontSize: UI_TYPE\.lg,\s*lineHeight: 1\.6/,
+    /"& \[data-transcript-message-body\], & \[data-message-copy-id\]":\s*\{\s*fontFamily: UI_FONT_FAMILY\.reading,\s*fontSize: UI_TYPE\.lg,\s*lineHeight: 1\.6,\s*"& \[data-md-root\], & \[data-markdown-fallback\]":\s*\{\s*zoom: "var\(--cowboy-transcript-zoom, 1\)",\s*fontSize: `var\(--cowboy-transcript-desktop-size, \$\{UI_TYPE\.lg\}\)`,\s*lineHeight: 1\.6/,
   );
   // On Mobile the scroller supplies the inherited reading size from the same
-  // global unit. Unlike the Desktop type steps this keeps Mobile's proportions.
-  assertMatch(
-    transcript,
-    /desktopNavigation\s*\?\s*DESKTOP_READER_SX\s*:\s*\{\s*fontSize: glyphSize\(16\)\s*\}/,
-  );
+  // global unit and zooms Markdown prose to avoid browser minimum-font-size clamping.
+  assertMatch(transcript, /desktopNavigation\s*\?\s*DESKTOP_READER_SX\s*:\s*MOBILE_READER_SX/);
+  assertStringIncludes(transcript, 'zoom: "var(--cowboy-transcript-zoom, 1)"');
+  assertStringIncludes(transcript, "`var(--cowboy-transcript-mobile-size, ${glyphSize(16)})`");
 });
 
 function render(element: ReactElement): string {

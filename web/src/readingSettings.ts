@@ -153,6 +153,12 @@ export function useGlobalFontScale(): void {
     root.style.fontSize = `${String(fontScale * 100)}%`;
     root.style.setProperty("--cowboy-font-scale", String(fontScale));
     root.style.setProperty("--cowboy-ui-unit", "calc(16px * var(--cowboy-font-scale))");
+    // Transcript prose is authored at 100% scale (above any 12px browser minimum
+    // font-size floor) and scaled via CSS `zoom` so 50%–65% prose and inline code
+    // track the global scale linearly without browser floor clamping.
+    root.style.setProperty("--cowboy-transcript-zoom", "var(--cowboy-font-scale)");
+    root.style.setProperty("--cowboy-transcript-desktop-size", "20.7692px");
+    root.style.setProperty("--cowboy-transcript-mobile-size", "16px");
     root.style.setProperty("--cowboy-reading-line-height", String(lineHeight));
   }, [fontScale, lineHeight]);
 }

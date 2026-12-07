@@ -19,6 +19,18 @@ test("the reading hook publishes a browser-independent UI length alongside the r
     source,
     'root.style.setProperty("--cowboy-ui-unit", "calc(16px * var(--cowboy-font-scale))");',
   );
+  assertStringIncludes(
+    source,
+    'root.style.setProperty("--cowboy-transcript-zoom", "var(--cowboy-font-scale)");',
+  );
+  assertStringIncludes(
+    source,
+    'root.style.setProperty("--cowboy-transcript-desktop-size", "20.7692px");',
+  );
+  assertStringIncludes(
+    source,
+    'root.style.setProperty("--cowboy-transcript-mobile-size", "16px");',
+  );
 });
 
 test("the Desktop unit follows the UI unit while touch layout keeps its pixel dimensions", async () => {

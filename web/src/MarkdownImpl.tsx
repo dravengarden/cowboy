@@ -1,4 +1,3 @@
-import { desktopSize, glyphSize } from "./surface/desktopSize";
 // Markdown renderer used by message bubbles. GitHub-Flavored Markdown
 // (tables, strikethrough, task lists) + syntax-highlighted code fences via
 // `react-syntax-highlighter` (Prism Light + per-language async loading).
@@ -225,13 +224,13 @@ function CodeBlock({
         top: centerCompactCopy ? "50%" : 6,
         right: 6,
         transform: !lightweight && centerCompactCopy ? "translateY(-50%)" : "none",
-        height: desktopSize(32),
-        minWidth: desktopSize(32),
+        height: "2em",
+        minWidth: "2em",
         // Explicit width to OVERRIDE the global MuiIconButton `width: 44` —
         // without it the button is locked at 44px and the morphed "Copied" label
         // overflows / gets clipped at the code block's right edge. Resting: a
-        // 32px square; copied: `auto` so it grows to fit "✓ Copied".
-        width: copied ? "auto" : desktopSize(32),
+        // compact square scaled with surrounding prose; copied: `auto` so it grows to fit "✓ Copied".
+        width: copied ? "auto" : "2em",
         // Resting: a compact translucent square (opt out of the global 44px icon
         // button). On success it MORPHS into a labelled green pill — an
         // icon-only swap is too easy to miss; "Copied" is unmistakable. The
@@ -240,11 +239,11 @@ function CodeBlock({
         px: copied ? 0.9 : 0,
         gap: copied ? 0.5 : 0,
         borderRadius: 1.5,
-        fontSize: glyphSize(11.5),
+        fontSize: "0.78em",
         fontWeight: 600,
         lineHeight: 1,
         whiteSpace: "nowrap",
-        "& .MuiSvgIcon-root": { fontSize: glyphSize(16) },
+        "& .MuiSvgIcon-root": { fontSize: "1.35em" },
         color: copied ? colors.status.success.fg : colors.text.secondary,
         bgcolor: copied ? colors.status.success.bg : cssTint(colors.surface.elevated, 0.88),
         // Do not give every code block its own backdrop-filter layer. Long
@@ -275,7 +274,7 @@ function CodeBlock({
         },
       }}
     >
-      {copied ? <Check sx={{ fontSize: glyphSize(16) }} /> : <ContentCopy sx={{ fontSize: glyphSize(15) }} />}
+      {copied ? <Check sx={{ fontSize: "1.35em" }} /> : <ContentCopy sx={{ fontSize: "1.28em" }} />}
       {copied && <Box component="span">Copied</Box>}
     </IconButton>
   );
@@ -479,7 +478,17 @@ const MARKDOWN_HEADINGS = {
 } as const;
 const MarkdownP = ({ children }: { children?: ReactNode }): React.JSX.Element => <div data-md-p="true">{children}</div>;
 const MarkdownUl = ({ children }: { children?: ReactNode }): React.JSX.Element => <ul data-md-list="true">{children}</ul>;
-const MarkdownOl = ({ children }: { children?: ReactNode }): React.JSX.Element => <ol data-md-list="true">{children}</ol>;
+const MarkdownOl = ({
+  children,
+  start,
+}: {
+  children?: ReactNode;
+  start?: number | undefined;
+}): React.JSX.Element => (
+  <ol data-md-list="true" start={start}>
+    {children}
+  </ol>
+);
 const MarkdownBlockquote = ({ children }: { children?: ReactNode }): React.JSX.Element => <blockquote data-md-quote="true">{children}</blockquote>;
 
 type MarkdownImplProps = {

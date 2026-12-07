@@ -55,15 +55,30 @@ const DESKTOP_READER_SX = {
   fontFamily: UI_FONT_FAMILY.ui,
   fontSize: UI_TYPE.base,
   // The body exists even while the reply is streaming or the send is optimistic;
-  // copy-action eligibility must never change the reading typography.
+  // copy-action eligibility must never change the reading typography. Authoring
+  // Markdown at its 100% size and scaling with CSS `zoom` keeps 50%–65% prose
+  // and inline code linear even under a 12px browser minimum font-size floor.
   "& [data-transcript-message-body], & [data-message-copy-id]": {
     fontFamily: UI_FONT_FAMILY.reading,
     fontSize: UI_TYPE.lg,
     lineHeight: 1.6,
-    "& [data-md-root]": { fontSize: UI_TYPE.lg, lineHeight: 1.6 },
+    "& [data-md-root], & [data-markdown-fallback]": {
+      zoom: "var(--cowboy-transcript-zoom, 1)",
+      fontSize: `var(--cowboy-transcript-desktop-size, ${UI_TYPE.lg})`,
+      lineHeight: 1.6,
+    },
   },
   "& h1, & h2, & h3, & h4, & h5, & h6, & button": { fontFamily: UI_FONT_FAMILY.ui },
   "& code, & pre": { fontFamily: UI_FONT_FAMILY.mono },
+} as const;
+
+const MOBILE_READER_SX = {
+  fontSize: glyphSize(16),
+  "& [data-transcript-message-body] [data-md-root], & [data-transcript-message-body] [data-markdown-fallback]":
+    {
+      zoom: "var(--cowboy-transcript-zoom, 1)",
+      fontSize: `var(--cowboy-transcript-mobile-size, ${glyphSize(16)})`,
+    },
 } as const;
 
 export interface TranscriptProps {
@@ -290,7 +305,7 @@ export function Transcript({
           outline: "none",
           overscrollBehavior: "contain",
           overflowAnchor: "none",
-          ...(desktopNavigation ? DESKTOP_READER_SX : { fontSize: glyphSize(16) }),
+          ...(desktopNavigation ? DESKTOP_READER_SX : MOBILE_READER_SX),
           "& > *": transcriptScrollerChildSx(desktopNavigation),
           "& > [data-transcript-loading-fill]": {
             flex: "1 1 0",
