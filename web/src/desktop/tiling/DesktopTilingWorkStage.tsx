@@ -1,5 +1,5 @@
 import { Box, Stack } from "@mui/material";
-import { lazy, memo, Suspense } from "react";
+import { lazy, memo, Suspense, useCallback, useRef } from "react";
 import { Notice, ChromeAction, Text, uiSize, useUiTokens } from "../../ui";
 import { ComposerRecovery } from "../../PutBackButton";
 import { DesktopConversationReader } from "../reader";
@@ -9,7 +9,7 @@ import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { DesktopApprovalDock } from "../DesktopApprovalDock";
 import { DesktopReadOnlySystemSession } from "../DesktopShellResilienceHost";
 import type { SessionMeta } from "../../protocol";
-import type { PaneSlot, PaneSlotId, TilingState } from "../stage/tilingStore";
+import type { PaneSlot, PaneSlotId, StageSurface, TilingState } from "../stage/tilingStore";
 import { activePaneSurface } from "../stage/tilingStore";
 import { useDesktopStage } from "./stageContext";
 import { DesktopWorkTabStrip } from "./DesktopWorkTabStrip";
@@ -23,6 +23,13 @@ const DesktopReviewView = lazy(async () => {
   return { default: module.DesktopReviewView };
 });
 
+export function surfaceKey(surface: StageSurface | null | undefined): string {
+  if (!surface) return "";
+  const session = surface.sessionId ?? "";
+  return surface.kind === "session" ? `session:${session}` :
+    `${surface.kind}:${session.length}:${session}:${surface.itemId}`;
+}
+
 const StageReader = memo(function StageReader({
   session,
   paneId,
@@ -32,17 +39,19 @@ const StageReader = memo(function StageReader({
 }) {
   const props = useStageReaderProps(session);
   const stage = useDesktopStage();
+  const showTab = useRef(stage.showTab);
+  showTab.current = stage.showTab;
+  const onOpenReply = useCallback((id: string) =>
+    showTab.current(paneId, {
+      id: `reply:${id}`,
+      surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
+    }), [paneId, session.id]);
   return (
     <ComposerRecovery.Provider value={!session.system}>
       <DesktopConversationReader
         {...props}
         paneId={paneId}
-        onOpenReply={(id) =>
-          stage.showTab(paneId, {
-            id: `reply:${id}`,
-            surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
-          })
-        }
+        onOpenReply={onOpenReply}
       />
     </ComposerRecovery.Provider>
   );
@@ -201,7 +210,7 @@ export function DesktopTilingWorkStage() {
         >
           <PaneHeaderChrome pane={pane} />
           {!stage.root?.system && <DesktopWorkTabStrip pane={pane} />}
-          <TileContent key={JSON.stringify(activePaneSurface(pane))} pane={pane} />
+          <TileContent key={surfaceKey(activePaneSurface(pane))} pane={pane} />
         </Box>
       ))}
       {grid.columns && (

@@ -3,6 +3,7 @@ import { type Attachment } from "../attachments";
 import { discardDurableDelivery, durableDeliveryAttempt } from "../durableDelivery.ts";
 import { type DeliveryOrigin, hasRecoveryDraftForSend, homeForOrigin, recoveredSendId, recoveryDraftCmid, retryDeliveryAttempt } from "../localFirstDelivery.ts";
 import { reportClientLog } from "../observability";
+import { claimOrphanedPendingEdits, finishOrphanedPendingEdit, onPendingEditEncodesSettled } from "../pendingEditStore";
 import { recoverPendingEditsFrom } from "../pendingEditRecovery";
 import { revealPendingArrival } from "../pendingPanelState";
 import { type DraftSchedule, type Envelope, type WireQueued } from "../protocol";
@@ -13,10 +14,10 @@ import { promptEchoReadyToReplaceOptimistic, promptsEchoedBeforeReceipt, remembe
 import { type WrapUpOutboxFields, wrapUpOutboxPatch } from "../wrapUpDelivery";
 import { snapshotPatch } from "@cowboy/state-sync";
 import { type QValue, type QueuedMessage, SEND_CHECK_MS, SEND_TIMEOUT_MS, contentOf, newCmid, sameQueuedContent } from "./types";
-import { echoedOptimisticCmids, isConnected, liveness, notify, olderFailedByNewCmid, optTimers, qClients, qLiveGeneration, qStatus, rt, setInteractiveState, setState, suppressedInFlight, waitForPresentedState, waitForState } from "./state";
+import { echoedOptimisticCmids, isConnected, liveness, notify, olderFailedByNewCmid, optTimers, qClients, qLiveGeneration, queuePreviews, qStatus, rt, setInteractiveState, setState, suppressedInFlight, waitForPresentedState, waitForState } from "./state";
 import { persistHeld, prepareAuthoredSend } from "./replica";
 import { hydrateSession } from "./history";
-import { armDeliveryDeadline, armQTimers, commandForQueueMutation, commitQueue, dispatchQueueMutation, durableQueue, forgetDeliveryFailure, mutateQueueDurably, qClient, saveRecoveredSendAsDraft, withDelivery } from "./queueCore";
+import { armDeliveryDeadline, armQTimers, commandForQueueMutation, commitQueue, dispatchQueueMutation, durableQueue, forgetDeliveryFailure, mutateQueueDurably, qClient, rememberEmptyQueueVersion, saveRecoveredSendAsDraft, withDelivery } from "./queueCore";
 
 /** Optimistic add to drafts or queue: mutate (id = cmid, so the server echo
  *  drops exactly this row — no ghost) + send the command + arm status timers. */
@@ -330,19 +331,44 @@ function parkedOutgoingCmids(
   ));
 }
 
+function hasOrphanedLocalEdit(sessionId: string): boolean {
+  const orphaned = claimOrphanedPendingEdits(sessionId, new Set(), new Set());
+  for (const record of orphaned) finishOrphanedPendingEdit(record, false);
+  return orphaned.length > 0;
+}
+
+// A saved edit may finish loading/encoding after its empty server baseline
+// arrived. Give that actual local recovery work a client, not every empty row.
+onPendingEditEncodesSettled((sessionId) => {
+  if (rt.productSessionAbandoned || qClients.has(sessionId) ||
+    qLiveGeneration.get(sessionId) !== rt.socketGeneration || !hasOrphanedLocalEdit(sessionId)) return;
+  qClient(sessionId);
+  recoverPendingEditsFrom(sessionId, { queue: [], drafts: [] });
+});
+
 /** Fold a queue `sync_patch` for one session: apply (force on resync), clear the
  *  status/timers of any cmid the server confirmed, and cross-signal the chat
  *  overlay (a queue cmid landing also drops a wrong-guessed optimistic bubble). */
 export function applyQueuePatch(sessionId: string, version: number, value: unknown, confirmed: string[], resync: boolean, generation?: number): void {
   if (generation !== undefined && generation !== rt.socketGeneration) return;
-  const store = qClient(sessionId);
-  if (resync && qLiveGeneration.get(sessionId) === rt.socketGeneration && version < store.version()) { deliveryDiagnostic("queue", sessionId, "anomaly.resync_stale", { revision: version }, "anomaly"); return; }
   const wire = value as {
     queue?: WireQueued[];
     drafts?: WireQueued[];
     editing?: string | null;
     editing_token?: string | null;
   };
+  if (!qClients.has(sessionId) && !wire.queue?.length && !wire.drafts?.length &&
+    !wire.editing && !confirmed.length && !queuePreviews.get(sessionId)?.size &&
+    !rt.state.optimisticMessages.get(sessionId)?.length && !rt.obligationsBySession.has(sessionId) && !hasOrphanedLocalEdit(sessionId)) {
+    rememberEmptyQueueVersion(sessionId, version);
+    qLiveGeneration.set(sessionId, rt.socketGeneration);
+    if (wire.editing !== undefined) syncRemoteQueueEditing(sessionId, wire.editing, wire.editing_token);
+    recoverPendingEditsFrom(sessionId, { queue: [], drafts: [] });
+    commitQueue(sessionId);
+    return;
+  }
+  const store = qClient(sessionId);
+  if (resync && qLiveGeneration.get(sessionId) === rt.socketGeneration && version < store.version()) { deliveryDiagnostic("queue", sessionId, "anomaly.resync_stale", { revision: version }, "anomaly"); return; }
   const next: QValue = {
     queue: fromWire(wire.queue ?? []),
     drafts: fromWire(wire.drafts ?? []),

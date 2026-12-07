@@ -192,15 +192,29 @@ export function stepDesktopVisitJump(
   return result.location;
 }
 
-export function recordDesktopVisit(key: string, at = Date.now()): void {
-  recordJumpVisit(key);
-  if (visits[0]?.key === key) return;
-  visits = withDesktopVisit(visits, key, at);
+let persistTimer: ReturnType<typeof setTimeout> | undefined;
+function flushDesktopVisits(): void {
+  if (persistTimer === undefined) return;
+  clearTimeout(persistTimer);
+  persistTimer = undefined;
   try {
     storage()?.setItem(STORAGE_KEY, JSON.stringify(visits));
   } catch {
     // A full or blocked store only costs persistence across reloads.
   }
+}
+if (typeof window !== "undefined") {
+  window.addEventListener("pagehide", flushDesktopVisits);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "hidden") flushDesktopVisits();
+  });
+}
+
+export function recordDesktopVisit(key: string, at = Date.now()): void {
+  recordJumpVisit(key);
+  if (visits[0]?.key === key) return;
+  visits = withDesktopVisit(visits, key, at);
+  if (persistTimer === undefined) persistTimer = setTimeout(flushDesktopVisits, 180);
   for (const listener of listeners) listener();
 }
 

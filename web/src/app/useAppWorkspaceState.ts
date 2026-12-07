@@ -207,6 +207,32 @@ function createWorkspaceItemPicker(args: {
   return { pick, selectWorkspaceItem };
 }
 
+export function createInactiveHistoryTrimmer(release: (id: string) => void, delay = 180) {
+  let previous: string | null = null;
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  return {
+    visit(current: string | null) {
+      if (current) {
+        clearTimeout(timers.get(current));
+        timers.delete(current);
+      }
+      if (previous && previous !== current) {
+        const id = previous;
+        timers.set(id, setTimeout(() => {
+          timers.delete(id);
+          release(id);
+        }, delay));
+      }
+      previous = current;
+    },
+    clear() {
+      for (const timer of timers.values()) clearTimeout(timer);
+      timers.clear();
+      previous = null;
+    },
+  };
+}
+
 export function useAppSessionEffects(args: {
   surface: "desktop" | "touch";
   themeMode: ThemeMode;
@@ -283,12 +309,14 @@ export function useAppSessionEffects(args: {
   useEffect(() => {
     setExploreComposeIntent(null);
   }, [active?.id, exploreState.projection]);
-  const previousActiveRef = useRef<string | null>(null);
+  const historyTrims = useRef(createInactiveHistoryTrimmer(releaseInactiveHistory));
   useEffect(() => {
-    const previous = previousActiveRef.current;
-    if (previous && previous !== active?.id) releaseInactiveHistory(previous);
-    previousActiveRef.current = active?.id ?? null;
+    historyTrims.current.visit(active?.id ?? null);
   }, [active?.id]);
+  useEffect(() => {
+    const trims = historyTrims.current;
+    return () => trims.clear();
+  }, []);
   useEffect(() => {
     if (sessionsSource !== "live") return;
     retainTranscriptViewportSessions(new Set(sessions.map((session) => session.id)));

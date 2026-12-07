@@ -74,6 +74,8 @@ export function useStageDetach(stage: DesktopStageController) {
   };
 }
 
+const noClearedAgents = new Map<string, string>();
+
 export function useAgentsGroupController(parentId: string) {
   const stage = useDesktopStage();
   const attention = useDesktopAttention();
@@ -82,11 +84,14 @@ export function useAgentsGroupController(parentId: string) {
   const [clearedByParent, setClearedByParent] = useState(
     new Map<string, ReadonlyMap<string, string>>(),
   );
+  // projectAgents requires an array; only materialize it when the session
+  // map changes, not on every background task update.
+  const sessions = useMemo(() => [...stage.sessions.values()], [stage.sessions]);
   const all = useMemo(
-    () => projectAgents(parentId, [...stage.sessions.values()], background.tasks),
-    [parentId, stage.sessions, background.tasks],
+    () => projectAgents(parentId, sessions, background.tasks),
+    [parentId, sessions, background.tasks],
   );
-  const cleared = clearedByParent.get(parentId) ?? new Map<string, string>();
+  const cleared = clearedByParent.get(parentId) ?? noClearedAgents;
   useEffect(() => {
     const resumed = all.filter(
       (agent) => agent.finishedMarker === undefined && cleared.has(agent.key),
@@ -100,54 +105,56 @@ export function useAgentsGroupController(parentId: string) {
       return next;
     });
   }, [all, cleared, parentId]);
-  const rows = visibleAgents(all, cleared);
+  const rows = useMemo(() => visibleAgents(all, cleared), [all, cleared]);
   const selected = childKeyOf(stage.focusedTab);
-  const pick = (pane: PaneSlotId, agent: StageAgent) => {
-    attention?.cancelAutoReturn();
-    stage.showTab(pane, agentTab(stage.tiling.get(), agent.key, agent.surface));
-    stage.setAgentsPane(null);
-  };
-  const togglePin = (pane: PaneSlotId, agent: StageAgent) => {
-    attention?.cancelAutoReturn();
-    pick(pane, agent);
-    stage.nav.manualUpdate((current) => toggleAgentTabPin(current, agent.key));
-    stage.setAgentsPane(null);
-  };
-  const clearFinished = () => {
-    const state = stage.tiling.get();
-    // Calls leave the actual ledger only through DesktopCallCleanup's
-    // explicit ended-row selection. Others are hidden locally, never killed.
-    const eligible = rows.filter(
-      (row) => row.finishedMarker !== undefined && !row.task?.call && !agentPinned(state, row.key),
-    );
-    if (eligible.length === 0) return;
-    setClearedByParent((previous) => {
-      const next = new Map(previous);
-      const markers = new Map(next.get(parentId));
-      for (const row of eligible) markers.set(row.key, row.finishedMarker!);
-      next.set(parentId, markers);
-      return next;
-    });
-    stage.nav.manualUpdate((current) =>
-      closeAgentTabs(current, new Set(eligible.map((row) => row.key))),
-    );
-    notify(`Cleared ${eligible.length} finished agents from this list`, "info");
-  };
-  return {
-    all,
-    rows,
-    background,
-    selected,
-    parentId,
-    pick,
-    togglePin,
-    clearFinished,
-    step: (dir: -1 | 1) => {
-      const current = stage.tiling.get();
-      const next = stepAgent(rows, childKeyOf(activeTab(current)), dir);
-      if (next) pick(current.focusedPaneId, next);
-    },
-  };
+  return useMemo(() => {
+    const pick = (pane: PaneSlotId, agent: StageAgent) => {
+      attention?.cancelAutoReturn();
+      stage.showTab(pane, agentTab(stage.tiling.get(), agent.key, agent.surface));
+      stage.setAgentsPane(null);
+    };
+    const togglePin = (pane: PaneSlotId, agent: StageAgent) => {
+      attention?.cancelAutoReturn();
+      pick(pane, agent);
+      stage.nav.manualUpdate((current) => toggleAgentTabPin(current, agent.key));
+      stage.setAgentsPane(null);
+    };
+    const clearFinished = () => {
+      const state = stage.tiling.get();
+      // Calls leave the actual ledger only through DesktopCallCleanup's
+      // explicit ended-row selection. Others are hidden locally, never killed.
+      const eligible = rows.filter(
+        (row) => row.finishedMarker !== undefined && !row.task?.call && !agentPinned(state, row.key),
+      );
+      if (eligible.length === 0) return;
+      setClearedByParent((previous) => {
+        const next = new Map(previous);
+        const markers = new Map(next.get(parentId));
+        for (const row of eligible) markers.set(row.key, row.finishedMarker!);
+        next.set(parentId, markers);
+        return next;
+      });
+      stage.nav.manualUpdate((current) =>
+        closeAgentTabs(current, new Set(eligible.map((row) => row.key))),
+      );
+      notify(`Cleared ${eligible.length} finished agents from this list`, "info");
+    };
+    return {
+      all,
+      rows,
+      background,
+      selected,
+      parentId,
+      pick,
+      togglePin,
+      clearFinished,
+      step: (dir: -1 | 1) => {
+        const current = stage.tiling.get();
+        const next = stepAgent(rows, childKeyOf(activeTab(current)), dir);
+        if (next) pick(current.focusedPaneId, next);
+      },
+    };
+  }, [stage, attention, all, rows, background, selected, parentId]);
 }
 
 export type AgentsGroupController = ReturnType<typeof useAgentsGroupController>;

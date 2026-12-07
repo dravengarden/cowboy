@@ -874,3 +874,9 @@ test("visible scrollback polling stops when pagination has not arrived yet", () 
     true,
   );
 });
+
+test("detached viewport settles promptly only with a stable mounted anchor", () => {
+  assertEquals(shouldContinueTranscriptViewportRestore({ tries: 4, stableFrames: 3, anchorFound: true }), false);
+  assertEquals(shouldContinueTranscriptViewportRestore({ tries: 4, stableFrames: 2, anchorFound: true }), true);
+  assertEquals(shouldContinueTranscriptViewportRestore({ tries: 40, stableFrames: 30, anchorFound: false }), true);
+});

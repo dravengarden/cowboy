@@ -200,6 +200,7 @@ function positionTranscriptViewport(
   return {
     scrollHeight,
     settledAnchorTop: anchorTop === null ? null : anchorTop + offsetBefore - offsetAfter,
+    scrollTop: offsetAfter,
     stableOffset: Math.abs(offsetAfter - target) <= tolerance,
   };
 }
@@ -239,6 +240,7 @@ function startViewportRestoreLoop(args: {
     tries = 0,
     stableFrames = 0,
     previousHeight = -1,
+    previousTop = Number.NaN,
     anchorFound = false;
   let awayDirection: 1 | -1 | undefined;
   const detachedViewport = restoreOffset ? saved : null;
@@ -265,22 +267,23 @@ function startViewportRestoreLoop(args: {
         };
       }
       const stable =
-        Math.abs(frame.scrollHeight - previousHeight) < 0.5 && frame.stableOffset;
+        Math.abs(frame.scrollHeight - previousHeight) < 0.5 &&
+        Math.abs(frame.scrollTop - previousTop) < 0.5 && frame.stableOffset &&
+        (detachedViewport?.anchorKey == null || settledAnchorTop !== null);
       stableFrames = stable ? stableFrames + 1 : 0;
       previousHeight = frame.scrollHeight;
+      previousTop = frame.scrollTop;
     }
     tries += 1;
-    // Lazy Markdown, fonts, images and deeper pages can commit after the
-    // first frames. Keep the restore skeleton until the offset stabilizes
-    // or the bounded restore window runs out. Reader input cancels it.
+    // Keep the skeleton until geometry settles or the bounded retry expires.
     if (
-      shouldContinueTranscriptViewportRestore({ tries, stableFrames, liveEdge: restoreLiveEdge })
+      shouldContinueTranscriptViewportRestore({ tries, stableFrames, liveEdge: restoreLiveEdge, anchorFound: detachedViewport?.anchorKey != null ? settledAnchorTop !== null : undefined })
     ) {
       raf = requestAnimationFrame(position);
     } else {
       const timedOut =
         mode === "history" &&
-        transcriptViewportRestoreTimedOut({ tries, stableFrames, liveEdge: restoreLiveEdge });
+        transcriptViewportRestoreTimedOut({ tries, stableFrames, liveEdge: restoreLiveEdge, anchorFound: detachedViewport?.anchorKey != null ? settledAnchorTop !== null : undefined });
       if (timedOut) {
         // A stale/deep anchor must not expose an endless sequence of
         // intermediate pages after the bounded restore skeleton. Fall back
@@ -729,22 +732,22 @@ export function useTranscriptDetachedAndNonceEffects(args: {
       refs.lastLayoutGeometryRef.current = null;
       refs.prependJumpGuardRef.current = null;
     }
-    checkLayoutPrepend(refs, previous.timeline, presentedTimeline, {
+    const deferGeometry = desktopNavigation && managesScrollHistory && stick.current &&
+      refs.lastLayoutGeometryRef.current === null;
+    if (!deferGeometry) checkLayoutPrepend(refs, previous.timeline, presentedTimeline, {
       sessionId, mode: managesScrollHistory ? "history" : "page",
       working: workingRef.current, windowLive, itemsCount: itemsLength,
     });
     previousPresentedTimelineRef.current = { sessionId, timeline: presentedTimeline };
     if (stick.current) {
       if (!desktopNavigation || !managesScrollHistory) pinTranscriptToLatest(el, freezeRef.current);
-      // Stuck → no live anchor; clear so the next detach captures fresh (never
-      // restores to a stale, pre-re-stick position → a jump).
+      // Clear the stale anchor so the next detach captures fresh.
       freezeRef.current.key = null;
     } else if (
       shouldRestoreDetachedAnchor(desktopNavigation, nativeScrollActiveRef.current) &&
       freezeRef.current.key === null
     ) {
-      // Detached without a scroll gesture to capture one (e.g. the composer's
-      // sticky toggle) → seed the anchor at the current view this first chunk.
+      // Seed the current anchor when detaching without a scroll gesture.
       captureFreezeAnchor(el, freezeRef.current);
     } else if (shouldRestoreDetachedAnchor(desktopNavigation, nativeScrollActiveRef.current)) {
       const top0 = el.scrollTop,
@@ -758,12 +761,10 @@ export function useTranscriptDetachedAndNonceEffects(args: {
         itemsCount: itemsLength,
       });
     }
-    refs.lastLayoutGeometryRef.current = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
-    // Content grew/shrank → overflow may have flipped, and neither the RO (the
-    // viewport didn't resize) nor `scroll` fires. Re-measure AFTER paint: the
-    // newly visible contained rows lay out over the next frame, so
-    // `scrollHeight` is briefly stale this layout pass.
+    const recordGeometry = () => { refs.lastLayoutGeometryRef.current = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight }; };
+    if (!deferGeometry) recordGeometry();
     const sRaf = requestAnimationFrame(() => {
+      if (deferGeometry) recordGeometry();
       if (
         desktopNavigation &&
         managesScrollHistory &&

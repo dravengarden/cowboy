@@ -12,9 +12,9 @@ import { QUEUE_TRANSITION_MUTATORS, emptyQueueValue } from "../queueMutators.ts"
 import { promptEchoText, rememberSendImagePreviews } from "../sendImagePreviews";
 import { sessionActionSnapshot } from "../sessionActionWait";
 import { isTurnActivityUpdate } from "../turnWaiting.ts";
-import { type ArgsOf, type ReplicatedStore, replicatedStore } from "@cowboy/state-sync";
+import { type ArgsOf, type ReplicatedStore, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
 import { CHAT_CREATION_MUTATORS, DELIVERY_RECHECK_MS, type QValue, type QueuedMessage, SEND_CHECK_MS, SEND_TIMEOUT_MS, SILENT_QUEUE_MUTATORS, contentOf, qMut } from "./types";
-import { draftDispatches, isConnected, notify, olderFailedByNewCmid, optTimers, parkedSends, qClients, qFailure, qRestores, qStatus, queuePreviews, recoveringFailedSends, recoveryAfterPrompt, retiringRecoveryDrafts, rt, setInteractiveState, setState, stallTimers, suppressedInFlight, syncBase } from "./state";
+import { draftDispatches, holdStorePresentation, isConnected, notify, olderFailedByNewCmid, optTimers, parkedSends, qClients, qFailure, qRestores, qStatus, queuePreviews, recoveringFailedSends, recoveryAfterPrompt, retiringRecoveryDrafts, rt, setInteractiveState, setState, stallTimers, suppressedInFlight, syncBase } from "./state";
 import { forgetSettledHeld, persistHeld, queueOutboxPersistence, reportSyncStorageFailure, restoreHeld } from "./replica";
 import { hydrateSession } from "./history";
 
@@ -329,6 +329,15 @@ function transmitQueueMutation(
   }
 }
 
+// Preserve the live empty base across lazy client creation, including a
+// cached outbox discovered after the socket patch.
+const emptyQueueVersions = new Map<string, { generation: number; version: number }>();
+export function rememberEmptyQueueVersion(sessionId: string, version: number): void {
+  const previous = emptyQueueVersions.get(sessionId);
+  if (previous?.generation === rt.socketGeneration && previous.version > version) return;
+  emptyQueueVersions.set(sessionId, { generation: rt.socketGeneration, version });
+}
+
 export function qClient(sessionId: string): ReplicatedStore<QValue, typeof qMut> {
   if (rt.productSessionAbandoned) throw new Error("product sync owner is closed");
   let c = qClients.get(sessionId);
@@ -352,6 +361,11 @@ export function qClient(sessionId: string): ReplicatedStore<QValue, typeof qMut>
       local: queueOutboxPersistence(sessionId),
     });
     qClients.set(sessionId, c);
+    const empty = emptyQueueVersions.get(sessionId);
+    emptyQueueVersions.delete(sessionId);
+    if (empty?.generation === rt.socketGeneration) {
+      c.applyPatch(snapshotPatch(empty.version, emptyQueueValue<QueuedMessage>(), []), { force: true });
+    }
     if (rt.didHydrate) {
       void restoreQueue(sessionId).catch((error: unknown) => {
         if (rt.productSessionAbandoned) return;
@@ -459,18 +473,31 @@ export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
 export async function hydrateCachedQueues(): Promise<void> {
   const sessions = await syncDatabase.queueSessions();
   if (rt.productSessionAbandoned) return;
-  const outcomes = await Promise.allSettled(
-    sessions.map((session) => restoreQueue(session)),
-  );
-  outcomes.forEach((outcome, index) => {
-    if (outcome.status !== "rejected") return;
-    reportSyncStorageFailure(
-      "sync_outbox_hydrate_failed",
-      `queue:${sessions[index] ?? ""}`,
-      "hydrate",
-      outcome.reason,
-    );
-  });
+  const ordered = sessions;
+  const opened = rt.openedSessionId;
+  if (opened !== undefined && ordered.includes(opened)) {
+    ordered.splice(ordered.indexOf(opened), 1);
+    ordered.unshift(opened);
+  }
+  for (let i = 0; i < ordered.length && !rt.productSessionAbandoned; i += 8) {
+    const batch = ordered.slice(i, i + 8);
+    const release = holdStorePresentation();
+    try {
+      const outcomes = await Promise.allSettled(batch.map(restoreQueue));
+      outcomes.forEach((outcome, index) => {
+        if (outcome.status === "rejected") reportSyncStorageFailure(
+          "sync_outbox_hydrate_failed", `queue:${batch[index] ?? ""}`, "hydrate", outcome.reason,
+        );
+      });
+    } finally {
+      release();
+    }
+  }
+}
+
+function sameQueueRows(previous: readonly QueuedMessage[] | undefined, next: readonly QueuedMessage[]): boolean {
+  return next.length === 0 ? previous === undefined :
+    previous?.length === next.length && next.every((row, i) => previous[i] === row);
 }
 
 /** Render queue + drafts for one session: the sync client's view (server base +
@@ -489,6 +516,13 @@ export function commitQueue(sessionId: string): void {
     } else {
       view = preview.project(view);
     }
+  }
+  if (!view.queue.length && !view.drafts.length && !view.inFlight?.length &&
+    !pending.length && !previews?.size &&
+    !rt.state.queues.has(sessionId) && !rt.state.drafts.has(sessionId) &&
+    !rt.state.optimisticMessages.has(sessionId) && !rt.obligationsBySession.has(sessionId)) {
+    reconcileStallWatchdogs(sessionId);
+    return;
   }
   const pend = new Set(pending.map((m) => m.id));
   const pendingRowStatuses = new Map<string, DeliveryStatus>();
@@ -549,6 +583,13 @@ export function commitQueue(sessionId: string): void {
       row,
       (row.cmid !== undefined ? qStatus.get(row.cmid) : undefined) ?? row.status ?? "pending",
     ));
+  }
+  if (!pending.length && !rt.obligationsBySession.has(sessionId) &&
+    sameQueueRows(rt.state.queues.get(sessionId), q) &&
+    sameQueueRows(rt.state.drafts.get(sessionId), d) &&
+    sameQueueRows(rt.state.optimisticMessages.get(sessionId), bubbles)) {
+    reconcileStallWatchdogs(sessionId);
+    return;
   }
   const optimisticMessages = new Map(rt.state.optimisticMessages);
   if (bubbles.length > 0) optimisticMessages.set(sessionId, bubbles);

@@ -12,7 +12,7 @@ import { mergeEvents } from "../storeTimeline";
 import { retainTimelineState, retainedEventCountForRows } from "../timelineRetention";
 import { transcriptNeedsHydration, transcriptRetryDelay } from "../transcriptHydrationPolicy";
 import { ACTIVE_HISTORY_HIGH_WATER, ACTIVE_HISTORY_RENDER_ROWS, ACTIVE_HISTORY_TAIL, INACTIVE_HISTORY_TAIL, SESSION_HYDRATION_RETRY_DELAYS_MS } from "./types";
-import { completeQuestionPages, configOptionsRevisions, inFlightLoadOlder, notify, peekedSessions, qClients, qStatus, rt, sessionHydrationRetryTimers, sessionHydrations, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
+import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qStatus, rt, sessionHydrationRetryTimers, sessionHydrations, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
 import { setTranscriptSyncState } from "./replica";
 
 function fetchHistoryPage(
@@ -330,16 +330,21 @@ export async function hydrateSession(
         configOptionsRevisionAtRequestStart,
         configOptionsRevisions.get(sessionId) ?? 0,
       );
-      for (const message of bootstrap.messages) {
-        rt.ops.applyBootstrapMessage(message, bootstrapGen, applyHydratedConfigOptions);
+      const release = holdStorePresentation();
+      try {
+        for (const message of bootstrap.messages) {
+          rt.ops.applyBootstrapMessage(message, bootstrapGen, applyHydratedConfigOptions);
+        }
+        if (!bootstrap.messages.some((message) => message.type === "snapshot" && message.session_id === sessionId)) {
+          throw new Error("session bootstrap contained no transcript snapshot");
+        }
+        receiveTaskAcknowledgements(sessionId, bootstrap.task_acknowledgements ?? []);
+        // Repair cached subagent rows the bounded tail cannot (I5/I6). A
+        // Controller without the contract leaves them as rendered (I7).
+        reconcileHydratedSubagents(sessionId, bootstrap);
+      } finally {
+        release();
       }
-      if (!bootstrap.messages.some((message) => message.type === "snapshot" && message.session_id === sessionId)) {
-        throw new Error("session bootstrap contained no transcript snapshot");
-      }
-      receiveTaskAcknowledgements(sessionId, bootstrap.task_acknowledgements ?? []);
-      // Repair cached subagent rows the bounded tail cannot (I5/I6). A
-      // Controller without the contract leaves them as rendered (I7).
-      reconcileHydratedSubagents(sessionId, bootstrap);
       // HTTP 200 is not a source acknowledgement: creation can still be racing,
       // or another terminal may have removed it. Bound retries in both cases.
       retryableFailure = rt.ops.needsDraftSource(sessionId);

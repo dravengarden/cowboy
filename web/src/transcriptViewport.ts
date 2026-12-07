@@ -208,7 +208,11 @@ export function shouldContinueTranscriptViewportRestore(input: {
   tries: number;
   stableFrames: number;
   liveEdge?: boolean;
+  anchorFound?: boolean | undefined;
 }): boolean {
+  if (!input.liveEdge && input.anchorFound !== undefined) {
+    return (!input.anchorFound || input.stableFrames < 3) && input.tries < TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT;
+  }
   const minTries = input.liveEdge ? 6 : 30;
   const minStable = input.liveEdge ? 3 : 8;
   return (input.tries < minTries || input.stableFrames < minStable) &&
@@ -219,7 +223,12 @@ export function transcriptViewportRestoreTimedOut(input: {
   tries: number;
   stableFrames: number;
   liveEdge?: boolean;
+  anchorFound?: boolean | undefined;
 }): boolean {
+  if (!input.liveEdge && input.anchorFound !== undefined) {
+    return input.tries >= TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT &&
+      (!input.anchorFound || input.stableFrames < 3);
+  }
   const minStable = input.liveEdge ? 3 : 8;
   return input.tries >= TRANSCRIPT_VIEWPORT_RESTORE_FRAME_LIMIT &&
     input.stableFrames < minStable;

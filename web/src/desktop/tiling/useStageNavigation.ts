@@ -222,9 +222,14 @@ export function useStageNavigation(options: StageNavigationOptions) {
   // Replace its coarse root location with the actual selected tab on arrival.
   useEffect(() => {
     if (options.rootKey && currentDesktopVisitKey() === options.rootKey) {
-      const current = capture(live.current);
-      if (current) recordDesktopVisitPosition(options.rootKey, current);
+      const key = options.rootKey;
+      const raf = requestAnimationFrame(() => {
+        const current = capture(live.current);
+        if (current) recordDesktopVisitPosition(key, current);
+      });
+      return () => cancelAnimationFrame(raf);
     }
+    return undefined;
   }, [options.rootKey, options.state]);
 
   const navigation: DesktopAttentionNavigation = {
