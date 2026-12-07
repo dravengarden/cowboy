@@ -9,6 +9,8 @@ import {
   REPEAT_STOP,
 } from "./usePromptConfirmKeys";
 import { foldPromptActions } from "./promptFold";
+import { promptLayoutSignature } from "./PromptFoldRow";
+import type { PromptChipSpec } from "./PromptChip";
 import { reorderedPending } from "./usePendingListController";
 import type { QueuedMessage } from "../../store/types";
 
@@ -81,6 +83,37 @@ test("fold keeps all visible inline keys when roomy and Steer yields before othe
   assert.deepEqual(foldPromptActions(actions, 300, 4), []);
   assert.deepEqual(foldPromptActions(actions, 240, 4), ["steer"]);
   assert.deepEqual(foldPromptActions(actions, 155, 4), ["steer", "draft"]);
+});
+
+test("fold measurement ignores new render identities and paint, not layout changes", () => {
+  const specs: PromptChipSpec[] = [
+    { id: "compact", label: "Compact", reading: "51%", icon: null, onClick: () => {}, foldRank: 7 },
+    { id: "stop", label: "Stop", icon: null, shortcut: "Mod+.", held: true, onClick: () => {} },
+  ];
+  const signature = promptLayoutSignature(specs);
+  assert.equal(
+    promptLayoutSignature(
+      specs.map((s) => ({
+        ...s,
+        label: "Updated tooltip",
+        disabled: true,
+        active: true,
+        onClick: () => {},
+      })),
+    ),
+    signature,
+  );
+  const [compact, stop] = specs;
+  for (const changed of [
+    [{ ...compact!, reading: "100%" }, stop!],
+    [compact!, { ...stop!, held: false }],
+    [compact!, { ...stop!, shortcut: "Mod+Enter" }],
+    [{ ...compact!, foldRank: 2 }, stop!],
+    [stop!, compact!],
+    [compact!],
+  ]) {
+    assert.notEqual(promptLayoutSignature(changed), signature);
+  }
 });
 
 test("queue order excludes native receipts and never reorders an unconfirmed row", () => {

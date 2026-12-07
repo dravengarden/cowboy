@@ -1,5 +1,5 @@
 import { Box, ButtonBase, type ButtonBaseProps } from "@mui/material";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import {
   Keycap,
   type KeycapState,
@@ -10,6 +10,7 @@ import {
   useUiTokens,
 } from "../../ui";
 import { desktopShortcutCaps } from "../commands/DesktopKeycap";
+import { desktopCompositionActive } from "../commands/keyIntent";
 import { desktopLeaderLabel } from "../commands/workspaceShortcuts";
 
 export interface PromptChipSpec {
@@ -33,6 +34,16 @@ export function promptKey(spec: Pick<PromptChipSpec, "shortcut" | "path">): stri
     : spec.shortcut
       ? desktopShortcutCaps(spec.shortcut).join(" ")
       : undefined;
+}
+
+/** Fence toolbar actions (including menu and plugin clicks) at dispatch time.
+ * A transient IME phase must not toggle button disabled styles or geometry. */
+export function guardToolbarClick(
+  event: Pick<MouseEvent, "preventDefault" | "stopPropagation">,
+): void {
+  if (!desktopCompositionActive()) return;
+  event.preventDefault();
+  event.stopPropagation();
 }
 
 /** ChromeAction geometry, with the editor-specific focus-preserving pointer
@@ -101,16 +112,35 @@ export function PromptChip({
         ...UI_CHIP_LABEL,
         opacity: disabled ? 0.45 : 1,
         ...(held && { visibility: "hidden" }),
-        "& svg": { fontSize: uiSize(13.5) },
         "&:hover:not(:disabled)": {
           bgcolor: tone === "primary" ? tokens.accent.solidHover : tokens.surface.hover,
         },
         "&.Mui-focusVisible": { outline: `2px solid ${tokens.border.focus}`, outlineOffset: -2 },
       }}
     >
-      <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}>
+      <Box
+        component="span"
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(3),
+          flexShrink: 0,
+          lineHeight: 0,
+          "& svg": {
+            display: "block",
+            fontSize: uiSize(13.5),
+            width: uiSize(13.5),
+            height: uiSize(13.5),
+            flexShrink: 0,
+          },
+        }}
+      >
         {icon}
-        {reading && <span>{reading}</span>}
+        {reading && (
+          <Box component="span" sx={{ lineHeight: 1, fontVariantNumeric: "tabular-nums" }}>
+            {reading}
+          </Box>
+        )}
       </Box>
       {keys && (
         <Keycap

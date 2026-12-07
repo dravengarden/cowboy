@@ -36,7 +36,13 @@ function compactForPreview(text: string): string {
     .split("\n")
     .map((line) => {
       const indent = line.match(/^[ \t]*/)?.[0] ?? "";
-      return indent + line.slice(indent.length).replace(/[ \t]+/g, " ").trimEnd();
+      return (
+        indent +
+        line
+          .slice(indent.length)
+          .replace(/[ \t]+/g, " ")
+          .trimEnd()
+      );
     })
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
@@ -64,9 +70,7 @@ function MessagePreviewImpl({
   const editTap = useReliableTouchTap<HTMLDivElement>(() => onClick?.());
   // The disclosure lives in the Mobile Queue/Draft momentum scrollport, where
   // WebKit can deliver pointerup and drop the click after the scroll settles.
-  const disclosureTap = useReliableTouchTap<HTMLButtonElement>(() =>
-    setExpanded((v) => !v)
-  );
+  const disclosureTap = useReliableTouchTap<HTMLButtonElement>(() => setExpanded((v) => !v));
   seedInlineAttachments(attachments);
   const attachmentKey = attachments
     .map((attachment) => `${attachment.id}:${attachment.previewUrl ?? ""}`)
@@ -85,9 +89,7 @@ function MessagePreviewImpl({
     [theme],
   );
   const display = useMemo(() => compactForPreview(text), [text]);
-  const collapseMax = imageTokensInText(text).length > 0
-    ? IMAGE_COLLAPSED_MAX
-    : COLLAPSED_MAX;
+  const collapseMax = imageTokensInText(text).length > 0 ? IMAGE_COLLAPSED_MAX : COLLAPSED_MAX;
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -100,7 +102,7 @@ function MessagePreviewImpl({
   }, [text, expanded]);
 
   return (
-    <Box sx={{ position: "relative", minWidth: 0 }}>
+    <Box sx={{ position: "relative", minWidth: 0, maxWidth: "100%" }}>
       <Box
         ref={ref}
         {...(onClick ? editTap : {})}
@@ -109,20 +111,28 @@ function MessagePreviewImpl({
           ...(expanded
             ? {}
             : {
-              maxHeight: collapseMax,
-              overflow: "hidden",
-              // A hard crop made the last line look broken. Fade the final line
-              // so the compact disclosure below reads as its continuation rather
-              // than as the former loose 40px MUI button row.
-              maskImage: "linear-gradient(to bottom, var(--cb-text-primary) 0, var(--cb-text-primary) calc(100% - 1.35em), transparent 100%)",
-              WebkitMaskImage:
-                "linear-gradient(to bottom, var(--cb-text-primary) 0, var(--cb-text-primary) calc(100% - 1.35em), transparent 100%)",
-            }),
+                maxHeight: collapseMax,
+                overflow: "hidden",
+                // A hard crop made the last line look broken. Fade the final line
+                // so the compact disclosure below reads as its continuation rather
+                // than as the former loose 40px MUI button row.
+                maskImage:
+                  "linear-gradient(to bottom, var(--cb-text-primary) 0, var(--cb-text-primary) calc(100% - 1.35em), transparent 100%)",
+                WebkitMaskImage:
+                  "linear-gradient(to bottom, var(--cb-text-primary) 0, var(--cb-text-primary) calc(100% - 1.35em), transparent 100%)",
+              }),
           // The preview canvas is non-interactive — taps select the row to edit,
           // while an inline image opts back into pointer events so it can open
           // the lightbox directly without entering the edit transaction.
+          // Keep wrapping inside the card, even for a single unbroken token.
+          "& .cm-editor, & .cm-scroller, & .cm-content": {
+            minWidth: 0,
+            maxWidth: "100%",
+            overflowX: "hidden",
+          },
           "& .cm-editor": { backgroundColor: "transparent", pointerEvents: "none" },
           "& .cm-inline-image": { pointerEvents: "auto", cursor: "pointer" },
+          "& .cm-line": { overflowWrap: "anywhere" },
           "& .cm-content": {
             padding: 0,
             caretColor: "transparent",
@@ -144,9 +154,13 @@ function MessagePreviewImpl({
       {(overflowing || expanded) && (
         <Button
           size="small"
-          endIcon={expanded
-            ? <ExpandLess sx={{ fontSize: glyphSize(16) }} />
-            : <ExpandMore sx={{ fontSize: glyphSize(16) }} />}
+          endIcon={
+            expanded ? (
+              <ExpandLess sx={{ fontSize: glyphSize(16) }} />
+            ) : (
+              <ExpandMore sx={{ fontSize: glyphSize(16) }} />
+            )
+          }
           {...disclosureTap}
           onClick={(e): void => {
             e.stopPropagation();
@@ -207,9 +221,11 @@ function samePreviewAttachments(
 ): boolean {
   const a = left ?? [];
   const b = right ?? [];
-  return a.length === b.length &&
-    a.every((attachment, index) =>
-      attachment.id === b[index]?.id &&
-      attachment.previewUrl === b[index]?.previewUrl
-    );
+  return (
+    a.length === b.length &&
+    a.every(
+      (attachment, index) =>
+        attachment.id === b[index]?.id && attachment.previewUrl === b[index]?.previewUrl,
+    )
+  );
 }

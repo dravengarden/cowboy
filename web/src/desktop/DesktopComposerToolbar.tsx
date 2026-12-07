@@ -24,13 +24,13 @@ import { CacheImpactMark, KeyScope, Keycap, Progress, uiSize } from "../ui";
 import { useDesktopWorkspace } from "./DesktopWorkspaceController";
 import { DesktopExclusiveLayerContext } from "./commands/desktopLayerState";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
-import { useImeStatus } from "./vim/imeStatusStore";
+import { desktopCompositionActive } from "./commands/keyIntent";
 import { DesktopEditorFormatRow } from "./DesktopEditorFormatRow";
 import type { DesktopSessionActions } from "./useDesktopSessionActions";
 import { usePromptSessionActions } from "./prompt/usePromptSessionActions";
 import { PromptSessionConfirm } from "./prompt/PromptSessionConfirm";
 import { usePromptToolbarCommands } from "./prompt/usePromptToolbarCommands";
-import { PromptChip, type PromptChipSpec, promptKey } from "./prompt/PromptChip";
+import { guardToolbarClick, PromptChip, type PromptChipSpec, promptKey } from "./prompt/PromptChip";
 import { PromptFoldRow } from "./prompt/PromptFoldRow";
 import { shortcutKey } from "./commands/imeShortcut";
 
@@ -149,16 +149,12 @@ function deliverySpecs(
             label: compact.title,
             shortcut: DESKTOP_SHORTCUTS.compact,
             foldRank: 7,
-            icon: (
-              <>
-                {percent === undefined ? (
-                  <Compress />
-                ) : (
-                  <Progress variant="ring" value={percent} size={14} />
-                )}
-                <CacheImpactMark />
-              </>
-            ),
+            icon:
+              percent === undefined ? (
+                <Compress />
+              ) : (
+                <Progress variant="ring" value={percent} size={14} />
+              ),
             reading: compact.stale ? "—" : percent !== undefined ? `${percent}%` : undefined,
             disabled: compact.running,
             onClick: compact.open,
@@ -237,6 +233,7 @@ function ActionMenu({
       open={anchor !== null}
       anchorEl={anchor}
       onClose={close}
+      slotProps={{ list: { onClickCapture: guardToolbarClick } }}
       anchorOrigin={{ vertical: "top", horizontal: "left" }}
       transformOrigin={{ vertical: "bottom", horizontal: "left" }}
     >
@@ -270,6 +267,7 @@ function FileMenu({
   attach: () => void;
 }) {
   function choose(action: () => void) {
+    if (desktopCompositionActive()) return;
     flushSync(close);
     action();
   }
@@ -282,6 +280,7 @@ function FileMenu({
       transformOrigin={{ vertical: "bottom", horizontal: "left" }}
       slotProps={{
         list: {
+          onClickCapture: guardToolbarClick,
           onKeyDownCapture: (event: React.KeyboardEvent<HTMLElement>) => {
             const key = shortcutKey(event.nativeEvent)?.toLowerCase();
             if (
@@ -322,7 +321,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   const { session } = props;
   const workspace = useDesktopWorkspace();
   const sourceMode = useComposerSourceMode();
-  const composing = useImeStatus().phase === "composing";
   const overlayOwnsKeys = useContext(DesktopExclusiveLayerContext) !== null || props.overlayOpen;
   const formatRef = useRef<HTMLButtonElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
@@ -332,9 +330,9 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const [folded, setFolded] = useState<readonly string[]>([]);
   const scoped = !overlayOwnsKeys && workspace.focusedRegion === "prompt.composer";
-  const ready = props.sendable && !props.pending && !composing;
-  const canInsert = props.canInsert && !composing;
-  const saveReady = (props.canSave ?? props.sendable) && !props.pending && !composing;
+  const ready = props.sendable && !props.pending;
+  const canInsert = props.canInsert;
+  const saveReady = (props.canSave ?? props.sendable) && !props.pending;
   const scheduleReady = (props.canSchedule ?? true) && ready;
   const openMore = (): void => setMoreAnchor(moreRef.current);
   const openFile = (): void =>
@@ -343,7 +341,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
         formatRef.current,
     );
   const format = (id: string): void => {
-    if (composing) return;
+    if (desktopCompositionActive()) return;
     const editor = props.editorRef.current;
     if (editor) COMPOSER_COMMANDS_BY_ID[id]?.run({ editor, attach: props.onAttach });
   };
@@ -406,7 +404,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           menuId="desktop-composer-formatting"
           canInsert={canInsert}
           canAttach={canInsert}
-          composing={composing}
           sourceMode={sourceMode}
           scoped={scoped}
           sourceScope={scoped}
@@ -422,7 +419,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           onFormat={format}
           onToggleSourceMode={toggleComposerSourceMode}
         />
-        <Box data-composer-delivery>
+        <Box data-composer-delivery onClickCapture={guardToolbarClick}>
           <PromptFoldRow
             specs={specs}
             moreRef={moreRef}

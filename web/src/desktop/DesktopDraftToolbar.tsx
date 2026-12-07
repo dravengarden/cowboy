@@ -24,7 +24,7 @@ import { useComposerSourceMode } from "../composerSourceMode";
 import { EditorPluginToolbar } from "../editorPlugins/EditorPluginToolbar";
 import { openEditorExtensions } from "../editorExtensions/host";
 import { uiSize } from "../ui";
-import { PromptChip } from "./prompt/PromptChip";
+import { guardToolbarClick, PromptChip } from "./prompt/PromptChip";
 import {
   type DesktopCommand,
   useDesktopCommandActions,
@@ -40,7 +40,7 @@ import {
   desktopLeaderSequence,
   desktopWorkspaceSequence,
 } from "./commands/workspaceShortcuts";
-import { isImeComposing, useImeStatus } from "./vim/imeStatusStore";
+import { desktopCompositionActive } from "./commands/keyIntent";
 
 const DOCUMENT = DESKTOP_DOCUMENT_KEYS;
 
@@ -90,7 +90,7 @@ function useDraftToolbarCommands(
       regions: ["prompt.composer"],
       ...(key ? { sequence: desktopLeaderSequence(key) } : {}),
       when: () =>
-        !isImeComposing() &&
+        !desktopCompositionActive() &&
         (!writable || state.current.props.writable) &&
         (id !== "document.history" || !state.current.props.historyLoading),
       disabledReason: "Finish composition or resolve this draft’s save error first",
@@ -120,7 +120,7 @@ function useDraftToolbarCommands(
       {
         ...action("document.useInSession", "Use draft in Session…", (p) => p.onUseInSession?.()),
         shortcut: "Mod+Enter",
-        when: () => !isImeComposing() && Boolean(state.current.props.onUseInSession),
+        when: () => !desktopCompositionActive() && Boolean(state.current.props.onUseInSession),
         disabledReason: "Choose a destination session first",
       },
       action("composer.more", "More draft formatting", () => setMoreAnchor(moreRef.current), "M"),
@@ -300,7 +300,6 @@ function DraftDocumentMenuItems({
 
 function ConnectedToolbar(props: Props): React.JSX.Element {
   const sourceMode = useComposerSourceMode();
-  const composing = useImeStatus().phase === "composing";
   const moreRef = useRef<HTMLButtonElement>(null);
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
   const { execute } = useDraftToolbarCommands(props, moreRef, setMoreAnchor);
@@ -312,6 +311,7 @@ function ConnectedToolbar(props: Props): React.JSX.Element {
     <Box
       data-desktop-draft-toolbar
       data-desktop-draft-header-toolbar
+      onClickCapture={guardToolbarClick}
       sx={{
         display: "flex",
         alignItems: "center",
@@ -330,7 +330,6 @@ function ConnectedToolbar(props: Props): React.JSX.Element {
           icon: <RawOn />,
           path: "UE",
           active: sourceMode,
-          disabled: composing,
           onClick: () => props.onFormat("sourceMode"),
         }}
       />
@@ -344,7 +343,7 @@ function ConnectedToolbar(props: Props): React.JSX.Element {
           onClick: () => setMoreAnchor(moreRef.current),
         }}
       />
-      <EditorPluginToolbar kind="document" disabled={composing || !props.writable} />
+      <EditorPluginToolbar kind="document" disabled={!props.writable} />
       <Menu anchorEl={moreAnchor} open={Boolean(moreAnchor)} onClose={() => setMoreAnchor(null)}>
         <MenuItem
           onClick={() => {

@@ -12,7 +12,7 @@ import {
   desktopWorkspaceSequence,
 } from "./commands/workspaceShortcuts";
 import { desktopToolbarActionSx } from "./desktopToolbarAction";
-import { PromptChip } from "./prompt/PromptChip";
+import { guardToolbarClick, PromptChip } from "./prompt/PromptChip";
 import { uiSize } from "../ui";
 import { isMac } from "../platform";
 
@@ -90,7 +90,11 @@ export function DesktopToolbarActionButton({
         <Button
           data-composer-action={id}
           aria-label={title}
-          aria-keyshortcuts={hideKeycap && shortcut ? shortcut.replace(/\bMod\b/g, isMac ? "Meta" : "Control") : undefined}
+          aria-keyshortcuts={
+            hideKeycap && shortcut
+              ? shortcut.replace(/\bMod\b/g, isMac ? "Meta" : "Control")
+              : undefined
+          }
           aria-pressed={pressed}
           disabled={disabled || held}
           tabIndex={held ? -1 : undefined}
@@ -146,19 +150,19 @@ export function DesktopToolbarActionButton({
 }
 
 function DesktopEditorInsertCluster({
+  kind,
   canInsert,
   canAttach,
   writable,
-  composing,
   onSlash,
   onReference,
   onAttach,
   renderAction,
 }: {
+  kind: DesktopEditorFormatRowProps["kind"];
   canInsert: boolean;
   canAttach: boolean;
   writable: boolean;
-  composing: boolean;
   onSlash?: (() => void) | undefined;
   onReference?: (() => void) | undefined;
   onAttach: () => void;
@@ -170,17 +174,29 @@ function DesktopEditorInsertCluster({
         renderAction({
           id: "slash",
           icon: (
-            <Box component="span" sx={{ fontSize: "1.125rem", width: "1.125rem", fontWeight: 700 }}>
+            <Box
+              component="span"
+              sx={{
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                flexShrink: 0,
+                fontSize: uiSize(15),
+                width: uiSize(15),
+                height: uiSize(15),
+                fontWeight: 700,
+                lineHeight: 1,
+              }}
+            >
               /
             </Box>
           ),
           label: "Commands",
           title: "Slash command / skill",
           key: DESKTOP_WORKSPACE_KEYS.composerSlash,
-          disabled: !canInsert || composing,
-          reason: composing
-            ? "Finish text composition first"
-            : "Resume this session to use completions",
+          disabled: !canInsert,
+          reason: "Resume this session to use completions",
+          hideKeycap: kind === "session",
           onClick: onSlash,
         })}
       {onReference &&
@@ -190,10 +206,9 @@ function DesktopEditorInsertCluster({
           label: "Files",
           title: "Reference a file",
           key: DESKTOP_WORKSPACE_KEYS.composerReference,
-          disabled: !canInsert || composing,
-          reason: composing
-            ? "Finish text composition first"
-            : "Resume this session to use completions",
+          disabled: !canInsert,
+          reason: "Resume this session to use completions",
+          hideKeycap: kind === "session",
           onClick: onReference,
         })}
       {renderAction({
@@ -204,6 +219,7 @@ function DesktopEditorInsertCluster({
         key: DESKTOP_WORKSPACE_KEYS.composerAttach,
         disabled: !canAttach || !writable,
         reason: !writable ? "This draft cannot be edited" : "Resume this session to attach files",
+        hideKeycap: kind === "session",
         onClick: onAttach,
       })}
     </Box>
@@ -214,7 +230,6 @@ function DesktopEditorMoreMenu({
   kind,
   menuId,
   anchorEl,
-  composing,
   writable,
   onClose,
   onFormat,
@@ -223,7 +238,6 @@ function DesktopEditorMoreMenu({
   kind: "session" | "document";
   menuId: string;
   anchorEl: HTMLElement | null;
-  composing: boolean;
   writable: boolean;
   onClose: () => void;
   onFormat: (id: string) => void;
@@ -235,7 +249,10 @@ function DesktopEditorMoreMenu({
       id={menuId}
       anchorEl={anchorEl}
       open
-      slotProps={kind === "document" ? { transition: { timeout: 0 } } : undefined}
+      slotProps={{
+        list: { onClickCapture: guardToolbarClick },
+        ...(kind === "document" && { transition: { timeout: 0 } }),
+      }}
       onClose={onClose}
       anchorOrigin={{ vertical: "top", horizontal: "left" }}
       transformOrigin={{ vertical: "bottom", horizontal: "left" }}
@@ -244,7 +261,7 @@ function DesktopEditorMoreMenu({
       {DESKTOP_FORMAT_COMMANDS.map((command) => (
         <MenuItem
           key={command.id}
-          disabled={composing || !writable}
+          disabled={!writable}
           onClick={() => {
             onClose();
             onFormat(command.id);
@@ -276,7 +293,6 @@ export interface DesktopEditorFormatRowProps {
   canInsert: boolean;
   canAttach: boolean;
   writable?: boolean;
-  composing: boolean;
   sourceMode: boolean;
   scoped: boolean;
   sourceScope: boolean;
@@ -304,7 +320,7 @@ function editorActionRenderer({
   overlayOwnsKeys,
 }: DesktopEditorFormatRowProps) {
   return (spec: DesktopToolbarButtonSpec): ReactNode =>
-    kind === "session" && !spec.formatTier ? (
+    kind === "session" && !spec.formatTier && !spec.hideKeycap ? (
       <PromptChip
         spec={{
           id: spec.id,
@@ -336,7 +352,7 @@ function FormattingCommands({
   props: DesktopEditorFormatRowProps;
   renderAction: (spec: DesktopToolbarButtonSpec) => ReactNode;
 }) {
-  const { kind, composing, writable = true, formatIds = DESKTOP_QUICK_FORMATS, onFormat } = props;
+  const { kind, writable = true, formatIds = DESKTOP_QUICK_FORMATS, onFormat } = props;
   return (
     <>
       {formatIds.map((id) => {
@@ -353,8 +369,8 @@ function FormattingCommands({
           icon: command.icon,
           label: command.label,
           ...(chord ? { shortcut: chord } : {}),
-          disabled: composing || !writable,
-          reason: composing ? "Finish text composition first" : "This draft cannot be edited",
+          disabled: !writable,
+          reason: "This draft cannot be edited",
           formatTier: tier,
           hideKeycap: kind === "session",
           onClick: () => onFormat(id),
@@ -366,7 +382,6 @@ function FormattingCommands({
 function extraFormatItems({
   kind,
   canInsert,
-  composing,
   sourceMode,
   onSlash,
   onMoreClose,
@@ -377,7 +392,7 @@ function extraFormatItems({
     <>
       {onSlash && (
         <MenuItem
-          disabled={!canInsert || composing}
+          disabled={!canInsert}
           onClick={() => {
             onMoreClose();
             onSlash();
@@ -388,7 +403,6 @@ function extraFormatItems({
         </MenuItem>
       )}
       <MenuItem
-        disabled={composing}
         onClick={() => {
           onMoreClose();
           onToggleSourceMode();
@@ -418,7 +432,6 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
     canInsert,
     canAttach,
     writable = true,
-    composing,
     sourceMode,
     scoped,
     moreRef,
@@ -440,6 +453,7 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
       <Box
         role="group"
         aria-label={ariaLabel}
+        onClickCapture={guardToolbarClick}
         sx={{
           display: "flex",
           alignItems: "center",
@@ -474,10 +488,10 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
         }}
       >
         <DesktopEditorInsertCluster
+          kind={kind}
           canInsert={canInsert}
           canAttach={canAttach}
           writable={writable}
-          composing={composing}
           onSlash={onSlash}
           onReference={filePicker ? undefined : onReference}
           onAttach={filePicker ?? onAttach}
@@ -525,10 +539,10 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
               overflowX: "auto",
             }}
           >
-            <EditorPluginToolbar kind={kind} disabled={composing || !writable} />
+            <EditorPluginToolbar kind={kind} disabled={!writable} />
           </Box>
         ) : (
-          <EditorPluginToolbar kind={kind} disabled={composing || !writable} />
+          <EditorPluginToolbar kind={kind} disabled={!writable} />
         )}
         <Box sx={{ flex: 1 }} />
         {trailing}
@@ -539,8 +553,6 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
           title: sourceMode ? "Switch to live preview" : "Switch to Source mode",
           key: DESKTOP_WORKSPACE_KEYS.toggleSourceMode,
           pressed: sourceMode,
-          disabled: composing,
-          reason: "Finish text composition first",
           onClick: onToggleSourceMode,
         })}
       </Box>
@@ -548,7 +560,6 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
         kind={kind}
         menuId={menuId}
         anchorEl={moreAnchor}
-        composing={composing}
         writable={writable}
         onClose={onMoreClose}
         onFormat={onFormat}

@@ -2,7 +2,18 @@ import { Box } from "@mui/material";
 import { useLayoutEffect, useRef, useState } from "react";
 import { uiSize } from "../../ui";
 import { foldPromptActions } from "./promptFold";
-import { PromptChip, type PromptChipSpec } from "./PromptChip";
+import { PromptChip, type PromptChipSpec, promptKey } from "./PromptChip";
+
+/** Labels, callbacks and enabled paint do not change the measured footprint.
+ * The key face, reading, membership and priority can. */
+export function promptLayoutSignature(specs: readonly PromptChipSpec[]): string {
+  return specs
+    .map(
+      (s) =>
+        `${s.id}:${s.reading ?? ""}:${s.held ? "1" : "0"}:${promptKey(s) ?? ""}:${s.foldRank ?? ""}`,
+    )
+    .join("|");
+}
 
 export function PromptFoldRow({
   specs,
@@ -39,7 +50,8 @@ export function PromptFoldRow({
     setFolded((prev) => (prev.join("|") === next.join("|") ? prev : next));
     live.current.onFolded(next);
   };
-  useLayoutEffect(measure, [specs]);
+  const layoutSignature = promptLayoutSignature(specs);
+  useLayoutEffect(measure, [layoutSignature]);
   useLayoutEffect(() => {
     if (!bar.current || !probe.current) return;
     const resize = new ResizeObserver(measure);

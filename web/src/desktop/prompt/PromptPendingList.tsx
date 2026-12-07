@@ -285,6 +285,9 @@ function PendingRow({
         gap: uiSize(3),
         p: uiSize(5),
         minWidth: 0,
+        width: "100%",
+        boxSizing: "border-box",
+        overflow: "hidden",
         minHeight: uiSize(32),
         borderRadius: `${UI_RADIUS.control}px`,
         outline: "none",
@@ -320,10 +323,15 @@ function PendingRow({
         )}
         <Box
           title={row.text}
-          sx={{ flex: 1, minWidth: 0, cursor: editablePendingRow(row) ? "text" : "default" }}
+          sx={{
+            flex: 1,
+            minWidth: 0,
+            overflow: "hidden",
+            cursor: editablePendingRow(row) ? "text" : "default",
+          }}
           onDoubleClick={() => ctrl.edit(row, "insert")}
         >
-          <Text role="body" truncate>
+          <Text role="body" as="div" truncate sx={{ display: "block", maxWidth: "100%" }}>
             {firstLinePreview(row.text)}
           </Text>
           {row.schedule && (
@@ -342,7 +350,16 @@ function PendingRow({
           "[data-desktop-item]:focus-within &, [data-desktop-item]:hover &": { display: "flex" },
         }}
       >
-        <Box sx={{ maxHeight: "8rem", overflowY: "auto", ...desktopScrollbarSx }}>
+        <Box
+          sx={{
+            maxHeight: "8rem",
+            minWidth: 0,
+            width: "100%",
+            overflowX: "hidden",
+            overflowY: "auto",
+            ...desktopScrollbarSx,
+          }}
+        >
           {row.text.trim() && <MessagePreview text={row.text} attachments={row.attachments} />}
           {row.attachments.length > 0 && <QueuedAttachmentChips attachments={row.attachments} />}
         </Box>
@@ -545,6 +562,7 @@ export function PromptPendingList(props: PendingListProps) {
           data-desktop-pending-list
           data-desktop-aux-list
           sx={{
+            overflowX: "hidden",
             overflowY: "auto",
             px: uiSize(6),
             pb: uiSize(4),
