@@ -333,6 +333,7 @@ impl Broker {
             .chain(std::iter::once(&self.memory_server))
             .filter(|name| !name.is_empty())
             .map(|name| name.to_ascii_lowercase())
+            .chain(["zion".to_owned(), "matrix".to_owned()])
             .collect();
         let mut candidates = Vec::new();
         if let Some(servers) = listed.pointer("/result/servers").and_then(Value::as_array) {

@@ -227,6 +227,10 @@ test("the bridge identifies its injected MCP servers", () => {
     "cowboy_session",
     "matrix",
   ]);
+  assert.deepEqual(
+    injectedMcpServerNames({ cowboy: true, memory: { ...matrix, server: "zion" }, listServers }),
+    ["cowboy_session", "zion"],
+  );
   // The injected Cowboy name avoids the Matrix name exactly as the bridge does.
   assert.deepEqual(
     injectedMcpServerNames({

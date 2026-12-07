@@ -241,7 +241,7 @@ export class Extensions {
   isChildAllowedTool(name) {
     const route = this.routes.get(name);
     if (!route) return false;
-    if (route.server === "matrix" || route.tool.startsWith("memory_")) {
+    if (["zion", "matrix"].includes(route.server) || route.tool.startsWith("memory_")) {
       return route.tool === "memory_search" || route.tool === "memory_get";
     }
     if (route.server === "cowboy") {

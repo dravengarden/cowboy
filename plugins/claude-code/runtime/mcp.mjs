@@ -238,12 +238,13 @@ export function mcpToolPrefix(name) {
 
 export async function sessionMcpServers(entries, { extensions, managed, memory, probe }) {
   if (managed) return [];
+  const reserved = ["zion", "matrix"].includes(memory) ? ["zion", "matrix"] : [memory];
   const bindings = await prepareMcpBindings(extensions, {
     managed: Boolean(managed),
-    servers: [...entries.map((entry) => entry.name), "cowboy", memory],
+    servers: [...entries.map((entry) => entry.name), "cowboy", ...reserved],
     probe,
   });
   return withCowboyMcp([...entries, ...bindings], !managed, bindings[0]?.argv[0]).filter(
-    (entry) => entry.name !== memory,
+    (entry) => !reserved.includes(entry.name),
   );
 }

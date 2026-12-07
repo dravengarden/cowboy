@@ -20,7 +20,7 @@ import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { agyEnvironment, runProxy } from "./launch.mjs";
-import { runMemoryMcp } from "./direct-native-memory-mcp.mjs";
+import { memoryRelay, runMemoryMcp } from "./direct-native-memory-mcp.mjs";
 import {
   nativeLocalMcpServers,
   prepareNativeExtensions,
@@ -873,4 +873,18 @@ test("direct-native mounts Cowboy-managed MCP server bindings via prepareMcpBind
       },
     ],
   );
+});
+
+test("native memory relay accepts both backend protocols", () => {
+  for (const server of ["zion", "matrix"]) {
+    assert.equal(
+      memoryRelay({
+        plugin: { id: server },
+        protocol: server + "_http_v1",
+        relay: { endpoint: "http://127.0.0.1:1234/", token: "fixture" },
+        tools: ["memory_search"],
+      }).server,
+      server,
+    );
+  }
 });

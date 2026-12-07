@@ -463,7 +463,7 @@ export function parseDirectNativeMcpTool(name, mcpServers = "") {
     typeof mcpServers === "string"
       ? mcpServers.split(",").filter((server) => /^[A-Za-z0-9_.-]{1,64}(?![\s\S])/u.test(server))
       : [];
-  const servers = [...new Set(["cowboy", "matrix", ...extra])].sort(
+  const servers = [...new Set(["cowboy", "zion", "matrix", ...extra])].sort(
     (left, right) => right.length - left.length,
   );
   for (const server of servers) {

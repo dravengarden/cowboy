@@ -1586,7 +1586,7 @@ async function native(args) {
     context.targetCwd = posix.resolve(descriptor.binding.workspace.cwd);
     context.runtimeCwd = process.cwd();
     context.targetHome = tools.home() ?? null;
-    context.memory = Boolean(memory);
+    context.memory = memory?.tools ? memoryConfigured.server : undefined;
     const plugin = join(stage, "plugin");
     await mkdir(join(plugin, ".claude-plugin"), { recursive: true });
     await mkdir(join(plugin, "hooks"));

@@ -219,6 +219,10 @@ async function runNative(args, execution, descriptor) {
   configuration.push("-c", "memories.generate_memories=false", "-c", "memories.use_memories=false");
   // The backend's MCP tools are exposed only when the session enables them.
   if (memory.tools) {
+    if (["zion", "matrix"].includes(config.server)) {
+      const legacy = config.server === "zion" ? "matrix" : "zion";
+      configuration.push("-c", "mcp_servers." + legacy + ".enabled=false");
+    }
     const server = "mcp_servers." + config.server;
     configuration.push(
       "-c",
@@ -227,7 +231,9 @@ async function runNative(args, execution, descriptor) {
       server + '.env_http_headers={Authorization="COWBOY_MATRIX_AUTHORIZATION"}',
       "-c",
       server +
-        '.http_headers={"X-Matrix-Binding"=' +
+        '.http_headers={"X-Zion-Binding"=' +
+        JSON.stringify(mcp.headers["X-Zion-Binding"]) +
+        ' ,"X-Matrix-Binding"=' +
         JSON.stringify(mcp.headers["X-Matrix-Binding"]) +
         "}",
       // Only the tools the installed backend declares are exposed.

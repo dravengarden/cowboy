@@ -64,7 +64,7 @@ export async function openMemory(connection, summary, { home, cwd }) {
       token: "bridged",
       state_dir: join(home, ".cache", "cowboy-memory", session),
       projects: [],
-      server: "matrix",
+      server: memory.server_name ?? "matrix",
       // Memory's tools are the worker's; this only names them in recall.
       tools: memory.tools === true ? ["memory_put"] : [],
       enableTools: memory.tools === true,

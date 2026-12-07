@@ -46,14 +46,13 @@ these envelopes instead of failing to decode an unknown kind.
 ```json
 {
   "schema_version": 1,
-  "id": "matrix",
+  "id": "zion",
   "version": "1.0.0",
-  "display_name": "Matrix",
+  "display_name": "Zion",
   "description": "Shared, evidence-backed memory across Codex and Claude sessions.",
   "supported_platforms": [{"os": "linux", "architecture": "x86_64"}],
-  "protocol": "matrix_http_v1",
-  "tools": ["memory_search", "memory_get", "memory_put", "memory_forget",
-            "memory_read", "memory_execute", "memory_receipt"],
+  "protocol": "zion_http_v1",
+  "tools": ["memory_search", "memory_get", "memory_put", "memory_forget"],
   "recall": true,
   "observe": true
 }
@@ -68,8 +67,7 @@ The binding stays private to the Machine user that runs the Provider:
 `$XDG_CONFIG_HOME/cowboy/memory/<plugin-id>/<provider>.json` (mode 0600, owner
 only), with the existing Matrix fields (`endpoint`, `token`, `state_dir`,
 `projects`). For compatibility the `matrix` Plugin also accepts
-`~/.config/matrix/<provider>.json`; this fallback is deleted once OVH has a
-binding at the new path.
+`~/.config/matrix/<provider>.json`; this fallback remains supported during the transition.
 
 ## `call_profile` Plugin kind
 
@@ -110,8 +108,8 @@ descriptor and exposes its path to the Provider launcher as
 {
   "schema": 1,
   "memory": {
-    "plugin": {"id": "matrix", "version": "1.0.0", "digest": "sha256:…"},
-    "protocol": "matrix_http_v1",
+    "plugin": {"id": "zion", "version": "1.0.0", "digest": "sha256:…"},
+    "protocol": "zion_http_v1",
     "tools": ["memory_search", "…"],
     "enable_tools": true,
     "enable_recall": true,
@@ -170,3 +168,10 @@ accepts `memory`, and the Web client renames the key at its boundary.
   path and one release has run without reading it.
 - Built-in purposes and guidance: after every active Provider generation reads
   the descriptor and the `review` Plugin is installed wherever calls run.
+
+### Zion transition
+
+Zion is the preferred memory backend; existing Matrix descriptors and bindings remain supported.
+When both are installed, select one Zion descriptor and deliver observations once.
+Prefer the private `cowboy/memory/zion/<provider>.json` binding, then the legacy
+Matrix binding. Existing schema-1 settings and recorded Matrix transcripts remain valid.

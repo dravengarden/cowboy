@@ -30,7 +30,7 @@ import {
 
 const HOST_GUIDANCE_LIMIT = 32 * 1024;
 const CLAUDE_CONFIG_LIMIT = 4 * 1024 * 1024;
-const RESERVED = new Set(["cowboy", "matrix"]);
+const RESERVED = new Set(["cowboy", "zion", "matrix"]);
 
 export function nativeRealHome() {
   try {
@@ -410,7 +410,7 @@ export async function prepareNativeExtensions({
   const servers = await nativeLocalMcpServers(realHome, cwd);
   const bindings = await prepareMcpBindings(extensions, {
     managed: false,
-    servers: [...servers.map(({ name }) => name), "cowboy", "matrix"],
+    servers: [...servers.map(({ name }) => name), "cowboy", "zion", "matrix"],
     probe: probeMcp,
   });
   for (const binding of bindings) {

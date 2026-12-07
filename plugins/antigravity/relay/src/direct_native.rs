@@ -12,6 +12,8 @@ const READ_ONLY_MCP: &[&str] = &[
     "mcp_cowboy_cowboy_status",
     "mcp_cowboy_cowboy_read",
     "mcp_cowboy_cowboy_receipt",
+    "mcp_zion_memory_search",
+    "mcp_zion_memory_get",
     "mcp_matrix_memory_search",
     "mcp_matrix_memory_get",
 ];
@@ -46,7 +48,7 @@ fn valid_server(name: &str) -> bool {
 }
 
 fn admitted_mcp_tool(name: &str, servers: &str) -> bool {
-    ["cowboy", "matrix"]
+    ["cowboy", "zion", "matrix"]
         .into_iter()
         .chain(servers.split(',').filter(|name| valid_server(name)))
         .any(|server| {

@@ -81,6 +81,7 @@ test("website catalog follows every first-party Plugin manifest", async () => {
     "apple",
     "victoria",
     "github",
+    "zion",
     "matrix",
     "review",
   ];

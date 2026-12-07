@@ -4,14 +4,14 @@
 import { realpathSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { sessionExtensions } from "@cowboy/memory-client";
+import { sessionExtensions, supportsMemoryProtocol } from "@cowboy/memory-client";
 
 const MAX_BODY = 1024 * 1024;
 const METHODS = new Set(["initialize", "notifications/initialized", "tools/list", "tools/call"]);
 const PATHS = new Set(["/mcp", "/mcp/direct"]);
 
 export function memoryRelay(memory) {
-  if (memory?.protocol !== "matrix_http_v1") return undefined;
+  if (!supportsMemoryProtocol(memory?.protocol)) return undefined;
   const server = memory.plugin?.id;
   const token = memory.relay?.token;
   const mcpPath = memory.mcp_path ?? "/mcp";

@@ -79,6 +79,7 @@ const PLUGIN_ORDER = [
   "deepseek-harness",
   "zed",
   "review",
+  "zion",
   "matrix",
   "github",
   "machine-browser",

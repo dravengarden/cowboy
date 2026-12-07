@@ -56,6 +56,7 @@ test("MCP headings describe Cowboy help/actions and Matrix operations across pro
     assertEquals(toolHeading({ ...base, rawInput: { server: "cowboy", tool: "cowboy_read", arguments: { help: "calls" } } }), "Cowboy help · calls");
     assertEquals(toolHeading({ ...base, rawInput: { server: "cowboy", tool: "cowboy_execute", arguments: { action: "review.start" } } }), "Cowboy · review.start");
     assertEquals(toolHeading({ ...base, toolName: "mcp__matrix__memory_search", rawInput: { query: "UX" } }), "Search memory");
+    assertEquals(toolHeading({ ...base, toolName: "mcp__zion__memory_search", rawInput: { query: "UX" } }), "Search memory");
     assertEquals(toolUsesRawOnly({ ...base, rawInput: { server: "matrix", tool: "memory_search", arguments: {} } }), false);
   }
   assertEquals(toolCopyText({ title: "mcp.cowboy.cowboy_read", rawInput: { code: "return await cowboy.session.info()" }, content: { structuredContent: { status: "busy" } } }), 'return await cowboy.session.info()\n\n{\n  "status": "busy"\n}');

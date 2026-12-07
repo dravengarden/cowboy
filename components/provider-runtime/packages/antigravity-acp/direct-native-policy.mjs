@@ -43,6 +43,8 @@ const READ_ONLY_MCP = new Set([
   "mcp_cowboy_cowboy_status",
   "mcp_cowboy_cowboy_read",
   "mcp_cowboy_cowboy_receipt",
+  "mcp_zion_memory_search",
+  "mcp_zion_memory_get",
   "mcp_matrix_memory_search",
   "mcp_matrix_memory_get",
 ]);
@@ -53,14 +55,17 @@ export function validDirectNativeMcpServer(name) {
 
 function admittedMcpTool(name, servers) {
   if (typeof name !== "string") return false;
-  return ["cowboy", "matrix", ...servers.split(",").filter(validDirectNativeMcpServer)].some(
-    (server) => {
-      const prefix = `mcp_${server}_`;
-      return (
-        name.startsWith(prefix) && /^[A-Za-z0-9_-]{1,64}(?![\s\S])/u.test(name.slice(prefix.length))
-      );
-    },
-  );
+  return [
+    "cowboy",
+    "zion",
+    "matrix",
+    ...servers.split(",").filter(validDirectNativeMcpServer),
+  ].some((server) => {
+    const prefix = `mcp_${server}_`;
+    return (
+      name.startsWith(prefix) && /^[A-Za-z0-9_-]{1,64}(?![\s\S])/u.test(name.slice(prefix.length))
+    );
+  });
 }
 
 function readAction(args, keys, allowed) {

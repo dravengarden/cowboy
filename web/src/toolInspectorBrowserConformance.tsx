@@ -278,7 +278,7 @@ export async function runToolInspectorBrowserConformance(
     }, { receipt: { status: "accepted", operation: "review-1" } }),
   );
   items.push(
-    mcp("memory", "matrix", "memory_search", { query: "tool UX" }, {
+    mcp("memory", "zion", "memory_search", { query: "tool UX" }, {
       content: [],
       structuredContent: {
         hits: [{

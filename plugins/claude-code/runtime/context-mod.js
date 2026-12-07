@@ -1782,7 +1782,9 @@ export function register(on) {
     if (
       context?.memory &&
       ["memory_search", "memory_get", "memory_put", "memory_forget"].some(
-        (name) => event.tool === "mcp__matrix__" + name,
+        (name) =>
+          event.tool ===
+          "mcp__" + (context.memory === true ? "matrix" : context.memory) + "__" + name,
       )
     )
       return next(event);

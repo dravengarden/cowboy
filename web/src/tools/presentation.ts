@@ -39,8 +39,8 @@ export function mcpHeading(mcp: McpIdentity): string {
     if (mcp.tool === "cowboy_read" && typeof args.help === "string") return `Cowboy help · ${args.help}`;
     if (mcp.tool === "cowboy_execute" && typeof args.action === "string") return `Cowboy · ${args.action}`;
   }
-  if (mcp.server === "matrix") {
-    if (mcp.tool === "memory_read" && typeof args.help === "string") return `Matrix help · ${args.help}`;
+  if (["zion", "matrix"].includes(mcp.server)) {
+    if (mcp.tool === "memory_read" && typeof args.help === "string") return `Zion help · ${args.help}`;
     const titles: Record<string, string> = {
       memory_search: "Search memory", memory_get: "Read memory", memory_put: "Save memory",
       memory_forget: "Forget memory", memory_read: "Read memory", memory_execute: "Update memory",

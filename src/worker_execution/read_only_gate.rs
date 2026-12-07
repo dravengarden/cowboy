@@ -169,7 +169,7 @@ pub(super) fn is_child_allowed_extension_tool(
     original_tool: &str,
     is_memory: bool,
 ) -> bool {
-    if is_memory || server == "matrix" {
+    if is_memory || matches!(server, "zion" | "matrix") {
         return matches!(original_tool, "memory_search" | "memory_get");
     }
     if server == "cowboy" {
@@ -193,7 +193,7 @@ pub(super) fn is_swarm_worker_allowed_list_tool(
     is_user_server: bool,
     allow_mcp: bool,
 ) -> bool {
-    if is_memory || server == "matrix" {
+    if is_memory || matches!(server, "zion" | "matrix") {
         return allow_mcp && matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_user_server {
@@ -268,7 +268,7 @@ pub(super) fn is_workflow_agent_allowed_list_tool(
     is_user_server: bool,
     allow_mcp: bool,
 ) -> bool {
-    if is_memory || server == "matrix" {
+    if is_memory || matches!(server, "zion" | "matrix") {
         return allow_mcp && matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_user_server {
@@ -395,11 +395,10 @@ mod tests {
             "cowboy_execute",
             false
         ));
-        assert!(is_child_allowed_extension_tool(
-            "matrix",
-            "memory_search",
-            true
-        ));
+        for server in ["zion", "matrix"] {
+            assert!(is_child_allowed_extension_tool(server, "memory_search", false));
+            assert!(!is_child_allowed_extension_tool(server, "memory_put", false));
+        }
         assert!(is_child_allowed_extension_tool(
             "matrix",
             "memory_get",

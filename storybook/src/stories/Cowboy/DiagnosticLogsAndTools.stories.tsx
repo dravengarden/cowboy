@@ -269,7 +269,7 @@ const DEMO_TOOL_ITEMS: ToolItem[] = [
     kind: "tool",
     key: "tool-3",
     id: "call-3",
-    toolName: "mcp__cowboy__memory_search",
+    toolName: "mcp__zion__memory_search",
     toolKind: "other",
     title: "Search scoped memory for check-compact ratchet",
     status: "in_progress",
