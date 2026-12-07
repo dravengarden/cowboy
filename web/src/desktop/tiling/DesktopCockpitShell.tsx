@@ -51,41 +51,27 @@ function AgentsHost({ parent, children }: { parent: string | undefined; children
   );
 }
 
-function WorkArea(props: ShellProps) {
-  const stage = useDesktopStage();
-  const { layout, nav, ui, sessionFx } = props;
+function CockpitTopBar({ layout, nav, ui }: ShellProps) {
+  return (
+    <AppCockpitTopBar
+      sessions={layout.sessions}
+      workspaceItemExists={nav.workspaceItemExists}
+      setPendingRename={ui.setPendingRename}
+      workspaceItemKey={nav.workspaceItemKey}
+      desktopTabItems={nav.desktopTabItems}
+      desktopVisitKeys={nav.desktopVisitKeys}
+      onOpenSettings={() => ui.openSettings("settings")}
+    />
+  );
+}
+
+function WorkArea({ layout, ui }: ShellProps) {
   const pauseKeys = useUpdatePauseKeys(useShellActions());
   return (
-    <Stack {...pauseKeys} sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}>
-      <AppCockpitTopBar
-        surface="desktop"
-        mobile={false}
-        splitActive
-        navbarAtBottom={false}
-        sessionsInDrawer={false}
-        sessionsCollapsed={stage.geometry.sidebarCollapsed}
-        drawerOpen={false}
-        setDrawerOpen={layout.setDrawerOpen}
-        settleMobileDrawerRef={layout.settleMobileDrawerRef}
-        attachAppBar={layout.attachAppBar}
-        active={nav.active}
-        draftRoute={layout.draftRoute}
-        draftLibrary={layout.draftLibrary}
-        setDraftAction={layout.setDraftAction}
-        sessions={layout.sessions}
-        workspaceItemExists={nav.workspaceItemExists}
-        setPendingRename={ui.setPendingRename}
-        workspaceItemKey={nav.workspaceItemKey}
-        desktopTabItems={nav.desktopTabItems}
-        desktopVisitKeys={nav.desktopVisitKeys}
-        tabOpenedFrom={nav.tabOpenedFrom}
-        pick={stage.nav.pick}
-        exploreState={sessionFx.exploreState}
-        changeTranscriptProjection={sessionFx.changeTranscriptProjection}
-        openCodeTap={ui.openCodeTap}
-      />
-      <ResilienceRail />
-      <DesktopAttentionBanner />
+    <Stack
+      {...pauseKeys}
+      sx={{ position: "relative", flex: 1, minWidth: 0, minHeight: 0, overflow: "hidden" }}
+    >
       <Suspense fallback={null}>
         <AppCockpitMainPaneBody
           sessionsLoaded={layout.sessionsLoaded}
@@ -96,6 +82,24 @@ function WorkArea(props: ShellProps) {
           openSettings={ui.openSettings}
         />
       </Suspense>
+      {/* Transient chrome never participates in the stage's flex geometry.
+          Empty overlay rails must not steal pointer input from the editor. */}
+      <Stack
+        data-cockpit-overlays
+        sx={{
+          position: "absolute",
+          top: uiSize(8),
+          left: uiSize(8),
+          right: uiSize(8),
+          zIndex: 20,
+          gap: uiSize(4),
+          pointerEvents: "none",
+          "& > *": { pointerEvents: "auto" },
+        }}
+      >
+        <ResilienceRail />
+        <DesktopAttentionBanner />
+      </Stack>
     </Stack>
   );
 }
@@ -104,19 +108,19 @@ function ResilienceRail() {
   const stage = useDesktopStage();
   const shell = useShellActions();
   return (
-    <Box data-cockpit-resilience sx={{ flexShrink: 0, minWidth: 0, overflow: "hidden" }}>
+    <Box data-cockpit-resilience sx={{ display: "contents", "& > *": { pointerEvents: "auto" } }}>
       {stage.state.zenRestore && (
-        <Stack direction="row" alignItems="center" sx={{ px: uiSize(5) }}>
+        <Stack direction="row" alignItems="center" sx={{ alignSelf: "flex-start" }}>
           <ChromeAction
             icon={<FullscreenExitOutlined />}
             label="Exit Zen"
             shortcut="␣UZ"
             onClick={stage.toggleZen}
           />
-          <DesktopTopBarAlerts />
         </Stack>
       )}
-      {stage.geometry.promptW === 0 && <DesktopConnectionNotice />}
+      <DesktopConnectionNotice />
+      <DesktopTopBarAlerts floating />
       <DesktopShellResilienceHost {...shell} />
     </Box>
   );
@@ -141,6 +145,7 @@ function CockpitContent(props: ShellProps) {
           appId="top.thundersparrow.cowboy"
           manifestUrl="/native-release.json"
         />
+        <CockpitTopBar {...props} />
         <Box sx={{ display: "flex", flex: 1, minHeight: 0, width: "100%", overflow: "hidden" }}>
           <Suspense fallback={null}>
             <AppCockpitSidebarChrome navigator={navigator} openSettings={ui.openSettings} />

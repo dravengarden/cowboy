@@ -6,7 +6,7 @@ import {
   MoreVert,
   FullscreenOutlined,
   KeyboardDoubleArrowRight,
-  ViewListOutlined,
+  ViewSidebarOutlined,
 } from "@mui/icons-material";
 import { AppBar, Box, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
 import type React from "react";
@@ -512,92 +512,120 @@ const DesktopLayoutMenu = lazy(async () => {
   const module = await import("../desktop/tiling/DesktopStageMenus");
   return { default: module.DesktopLayoutMenu };
 });
-const DesktopTopBarAlerts = lazy(async () => {
-  const module = await import("../desktop/DesktopTopBarSessionActions");
-  return { default: module.DesktopTopBarAlerts };
+const DesktopCockpitGlobalActions = lazy(async () => {
+  const module = await import("../desktop/DesktopGlobalActions");
+  return { default: module.DesktopCockpitGlobalActions };
 });
 
-export function AppCockpitTopBar(props: AppTopBarProps) {
+type AppCockpitTopBarProps = Pick<
+  AppTopBarProps,
+  | "desktopTabItems"
+  | "workspaceItemKey"
+  | "desktopVisitKeys"
+  | "workspaceItemExists"
+  | "sessions"
+  | "setPendingRename"
+> & { onOpenSettings: () => void };
+
+export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
   const stage = useDesktopStage();
   const attention = useDesktopAttention();
-  if (!stage.state.chrome.topTabs) return null;
   const session = stage.prompt.bound
     ? (stage.sessions.get(stage.prompt.bound.sessionId) ?? null)
     : stage.root;
-  const desktopProps = {
-    ...props,
-    active: session,
-    sessionsInDrawer: false,
-    sessionsCollapsed: stage.geometry.sidebarCollapsed,
-    pick: (id: string) => {
-      attention?.cancelAutoReturn();
-      stage.nav.pick(id);
-    },
+  const pick = (id: string) => {
+    attention?.cancelAutoReturn();
+    stage.nav.pick(id);
   };
   return (
     <>
-      <AppDesktopTabBar {...desktopProps} />
-      <Stack
-        data-desktop-region="topbar.controls"
-        data-desktop-axis="horizontal"
-        direction="row"
-        alignItems="center"
-        tabIndex={-1}
-        sx={{
-          minHeight: uiSize(36),
-          minWidth: 0,
-          flexShrink: 0,
-          gap: uiSize(5),
-          px: uiSize(6),
-          borderBottom: 1,
-          borderColor: "divider",
-          overflowX: "auto",
-        }}
-      >
-        {stage.geometry.sidebarCollapsed && (
+      {stage.state.chrome.topTabs && (
+        <Stack
+          data-cockpit-topbar
+          data-desktop-region="topbar.controls"
+          data-desktop-axis="horizontal"
+          direction="row"
+          alignItems="center"
+          tabIndex={-1}
+          sx={{
+            height: uiSize(32),
+            minHeight: uiSize(32),
+            width: "100%",
+            boxSizing: "border-box",
+            flexShrink: 0,
+            gap: uiSize(4),
+            px: uiSize(6),
+            bgcolor: tokenVar("surface.subtle"),
+            borderBottom: `1px solid ${tokenVar("border.subtle")}`,
+            overflowX: "auto",
+            scrollbarWidth: "none",
+            "&::-webkit-scrollbar": { display: "none" },
+            // The window controls now sit above both the sidebar and stage.
+            "@media (display-mode: window-controls-overlay)": {
+              pl: "calc(env(titlebar-area-x, 0px) + 12px)",
+              pr: "calc(max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw)) + 6px)",
+              WebkitAppRegion: "drag",
+              "& button, & [role='tab'], & [role='button']": { WebkitAppRegion: "no-drag" },
+            },
+          }}
+        >
           <ChromeAction
-            icon={<ViewListOutlined />}
-            label="Expand Sessions"
+            icon={<ViewSidebarOutlined />}
+            label={stage.geometry.sidebarW > 0 ? "Fold Sessions" : "Expand Sessions"}
             shortcut="␣ZS"
             onClick={stage.toggleSidebar}
           />
-        )}
-        {stage.root && !stage.root.system && (
           <Suspense fallback={null}>
-            <DesktopLayoutMenu />
+            <DesktopTabStrip
+              unified
+              items={props.desktopTabItems}
+              currentKey={props.workspaceItemKey}
+              visits={props.desktopVisitKeys}
+              exists={props.workspaceItemExists}
+              onOpen={pick}
+              onRename={(key) => {
+                const target = props.sessions.find((candidate) => candidate.id === key);
+                if (target) props.setPendingRename(target);
+              }}
+            />
           </Suspense>
-        )}
-        {stage.hasPrompt && stage.geometry.promptW === 0 && (
-          <ChromeAction
-            icon={<KeyboardDoubleArrowRight />}
-            label="Expand Prompt"
-            shortcut="␣ZP"
-            onClick={stage.revealPrompt}
-          />
-        )}
-        <ChromeAction
-          icon={<FullscreenOutlined />}
-          label="Stage Zen"
-          shortcut="␣UZ"
-          onClick={stage.toggleZen}
-        />
-        {!session && (
+          {stage.hasPrompt && stage.geometry.promptW === 0 && (
+            <ChromeAction
+              icon={<KeyboardDoubleArrowRight />}
+              label="Expand Prompt"
+              shortcut="␣ZP"
+              onClick={stage.revealPrompt}
+            />
+          )}
+          {stage.root && !stage.root.system ? (
+            <Suspense fallback={null}>
+              <Box sx={{ flexShrink: 0 }}>
+                <DesktopLayoutMenu />
+              </Box>
+            </Suspense>
+          ) : (
+            <ChromeAction
+              icon={<FullscreenOutlined />}
+              label="Stage Zen"
+              shortcut="␣UZ"
+              onClick={stage.toggleZen}
+            />
+          )}
           <Suspense fallback={null}>
-            <DesktopTopBarAlerts />
+            <DesktopCockpitGlobalActions
+              root={stage.root}
+              session={session}
+              onOpenSettings={props.onOpenSettings}
+            />
           </Suspense>
-        )}
-        {session && (
-          <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(5), flex: 1, minWidth: 0 }}>
-            <AppTopBarSessionIdentity {...desktopProps} />
-            {!session.system && <AppTopBarTrailingActions {...desktopProps} />}
-            {session.system && (
-              <Suspense fallback={null}>
-                <DesktopTopBarAlerts />
-              </Suspense>
-            )}
-          </Box>
-        )}
-      </Stack>
+        </Stack>
+      )}
+      {/* Dialogs and session commands have one persistent owner, even in Zen. */}
+      {session && !session.system && (
+        <Suspense fallback={null}>
+          <DesktopTopBarControls sessionId={session.id} status={session.status} headless />
+        </Suspense>
+      )}
     </>
   );
 }

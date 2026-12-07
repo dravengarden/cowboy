@@ -1,8 +1,7 @@
 import { uiSize, UI_ICON, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
-import { cssTint, tokenVar } from "../ui/themes/variables";
-import { Close, PushPin } from "@mui/icons-material";
+import { tokenVar } from "../ui/themes/variables";
+import { Close, PushPin, TabOutlined } from "@mui/icons-material";
 import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem } from "@mui/material";
-import { type Theme } from "@mui/material/styles";
 import { type ReactNode, useRef } from "react";
 import { HintTooltip } from "../HintTooltip";
 import { ShortcutKeycap } from "../ShortcutKeycap";
@@ -38,11 +37,47 @@ export interface TabStripMenuActions {
   canReopen: () => boolean;
 }
 
+export const DESKTOP_TAB_MIN_WIDTH = 150;
+
+/** A raised active card against the quiet, recessed tab rail. Both production
+ * and the presentational strip keep the same geometry. */
+export function desktopTabCardSx(pinned: boolean, selected: boolean) {
+  return {
+    position: "relative",
+    display: "flex",
+    alignItems: "center",
+    gap: uiSize(5),
+    height: `min(${uiSize(26)}, calc(100% - ${uiSize(4)}))`,
+    flex: pinned ? `0 1 ${uiSize(184)}` : `1 1 ${uiSize(DESKTOP_TAB_MIN_WIDTH)}`,
+    minWidth: uiSize(DESKTOP_TAB_MIN_WIDTH),
+    maxWidth: uiSize(pinned ? 184 : 228),
+    boxSizing: "border-box",
+    pl: uiSize(7),
+    pr: uiSize(4),
+    borderRadius: `${UI_RADIUS.inset}px`,
+    border: `1px solid ${selected ? tokenVar("border.strong") : "transparent"}`,
+    bgcolor: selected ? tokenVar("surface.panel") : "transparent",
+    boxShadow: selected ? tokenVar("shadow.control") : "none",
+    cursor: "pointer",
+    userSelect: "none",
+    fontSize: UI_TYPE.sm,
+    fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
+    color: selected ? tokenVar("text.primary") : tokenVar("text.secondary"),
+    "&:hover": {
+      bgcolor: selected ? tokenVar("surface.panel") : tokenVar("element.hover"),
+      color: tokenVar("text.primary"),
+    },
+    "&:hover [data-desktop-tab-close], &:focus-within [data-desktop-tab-close]": {
+      display: "inline-flex",
+    },
+  } as const;
+}
+
 export function TabStripActionsButton({
-  overflowRight,
+  disabled,
   onOpenMenu,
 }: {
-  overflowRight: boolean;
+  disabled: boolean;
   onOpenMenu: (rect: DOMRect) => void;
 }): React.JSX.Element {
   const hint = `Tab actions (${desktopLeaderLabel(DESKTOP_TAB_GROUP)})`;
@@ -50,30 +85,30 @@ export function TabStripActionsButton({
     <HintTooltip title={hint} enterDelay={350}>
       <ButtonBase
         data-desktop-tab-actions
+        data-desktop-item={disabled ? undefined : "tabs-group"}
         aria-label={hint}
+        disabled={disabled}
         tabIndex={-1}
         onClick={(event): void => {
           onOpenMenu(event.currentTarget.getBoundingClientRect());
         }}
         sx={{
-          position: "sticky",
-          right: 0,
-          zIndex: 2,
           display: "inline-flex",
           alignItems: "center",
           flexShrink: 0,
-          ml: "auto",
-          px: uiSize(6.5),
-          bgcolor: (t: Theme) =>
-            t.palette.mode === "dark"
-              ? cssTint(tokenVar("surface.canvas"), 0.92)
-              : cssTint(tokenVar("surface.panel"), 0.92),
-          borderLeft: overflowRight ? 1 : 0,
-          borderColor: "divider",
-          "&:hover": { bgcolor: "action.hover" },
+          gap: uiSize(4),
+          height: uiSize(24),
+          px: uiSize(5),
+          borderRadius: `${UI_RADIUS.control}px`,
+          border: `1px solid ${tokenVar("border.subtle")}`,
+          color: tokenVar("text.secondary"),
+          bgcolor: "transparent",
+          "&:hover": { bgcolor: tokenVar("element.hover") },
+          "&.Mui-disabled": { opacity: 0.45 },
         }}
       >
-        <LeaderKeycap leaderKey={DESKTOP_TAB_GROUP} />
+        <TabOutlined sx={{ fontSize: UI_ICON.sm }} />
+        <LeaderKeycap leaderKey={DESKTOP_TAB_GROUP} scopeAvailable={!disabled} />
       </ButtonBase>
     </HintTooltip>
   );
@@ -236,48 +271,8 @@ function DesktopTabPill({
           if (!selected) onOpen(item.key);
         }}
         onDoubleClick={(): void => onKeep?.(item.key)}
-        sx={{
-          position: "relative",
-          display: "flex",
-          alignItems: "center",
-          gap: uiSize(3.9),
-          height: uiSize(28),
-          flex: item.pinned ? "0 0 auto" : `1 1 ${uiSize(114.4)}`,
-          minWidth: item.pinned ? 0 : uiSize(67.6),
-          maxWidth: item.pinned ? uiSize(98.8) : uiSize(145.6),
-          pl: uiSize(5.72),
-          pr: uiSize(3.12),
-          borderRadius: `${UI_RADIUS.control}px`,
-          border: 1,
-          borderColor: selected
-            ? (t: Theme) =>
-                t.palette.mode === "dark"
-                  ? cssTint(tokenVar("accent.solid"), 0.28)
-                  : t.palette.divider
-            : "transparent",
-          cursor: "pointer",
-          userSelect: "none",
-          fontSize: UI_TYPE.md,
-          color: selected ? "text.primary" : "text.secondary",
-          transition: "background-color 120ms ease, color 120ms ease, border-color 120ms ease",
-          "&:hover": { bgcolor: "action.hover", color: "text.primary" },
-          ...(selected && {
-            bgcolor: (t: Theme) =>
-              t.palette.mode === "dark"
-                ? cssTint(tokenVar("accent.solid"), 0.16)
-                : t.palette.background.default,
-            fontWeight: UI_WEIGHT.strong,
-            boxShadow: (t: Theme) =>
-              t.palette.mode === "dark"
-                ? "none"
-                : "0 1px 2px color-mix(in oklch, var(--cb-text-primary) 6%, transparent)",
-          }),
-          "&:hover [data-desktop-tab-close], &[aria-selected='true'] [data-desktop-tab-close]": {
-            opacity: 1,
-          },
-        }}
+        sx={desktopTabCardSx(item.pinned, selected)}
       >
-        {index < 10 && leaderDigitsVisible && <LeaderKeycap leaderKey={String((index + 1) % 10)} />}
         <Box
           component="span"
           sx={{
@@ -303,6 +298,7 @@ function DesktopTabPill({
         >
           {item.title}
         </Box>
+        {index < 10 && leaderDigitsVisible && <LeaderKeycap leaderKey={String((index + 1) % 10)} />}
         {(item.pinned ? onTogglePin : selected && onClose) && (
           <Box
             component="button"
@@ -316,12 +312,12 @@ function DesktopTabPill({
               else onClose?.(item.key);
             }}
             sx={{
-              display: "inline-flex",
+              display: item.pinned || selected ? "inline-flex" : "none",
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
-              width: uiSize(13),
-              height: uiSize(13),
+              width: uiSize(18),
+              height: uiSize(18),
               p: 0,
               border: 0,
               borderRadius: `${UI_RADIUS.tail}px`,
@@ -350,7 +346,7 @@ export function DesktopTabStripView({
   onClose,
   onTogglePin,
   onKeep,
-  height = uiSize(26),
+  height = uiSize(32),
 }: {
   items: readonly DesktopTabItemView[];
   currentKey: string | null;
@@ -371,11 +367,11 @@ export function DesktopTabStripView({
         height,
         minHeight: height,
         px: uiSize(5.2),
-        gap: uiSize(2.6),
+        gap: uiSize(3),
         overflowX: "auto",
         borderBottom: 1,
         borderColor: "divider",
-        bgcolor: "background.paper",
+        bgcolor: tokenVar("surface.subtle"),
         scrollbarWidth: "none",
         "&::-webkit-scrollbar": { display: "none" },
       }}

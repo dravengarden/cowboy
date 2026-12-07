@@ -1,6 +1,8 @@
 import { tokenVar } from "../ui/themes/variables";
-import { UI_ICON, UI_TYPE, UI_WEIGHT, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import { UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import {
+  desktopTabCardSx,
+  DESKTOP_TAB_MIN_WIDTH,
   type TabMenuAnchor as TabMenu,
   TabStripActionsButton,
   TabStripContextMenu,
@@ -21,10 +23,48 @@ import { HintTooltip } from "../HintTooltip";
 import { DESKTOP_TOP_STRIP_HEIGHT } from "./DesktopEmbeddedControl";
 import { useTabActions, useTabCommands } from "./shell/useDesktopTabActions";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
-import { TabStripOverflowButton, TabStripOverflowEdges } from "./DesktopTabOverflowButton";
+import { useDesktopCommand } from "./commands/DesktopCommandProvider";
+import { desktopLeaderSequence } from "./commands/workspaceShortcuts";
+import { useUiScale } from "../ui/primitives/useUiScale";
+import {
+  DESKTOP_OPEN_TAB_OVERFLOW_EVENT,
+  TabStripOverflowButton,
+  TabStripOverflowEdges,
+} from "./DesktopTabOverflowButton";
 import { partitionDesktopTabWorkingSet } from "./desktopTabWorkingSet";
 
 const TAB_DRAG_TYPE = "application/x-cowboy-workspace-tab";
+const TAB_LIMIT = 10;
+const TAB_GAP = 3;
+// Keep the overflow and group buttons outside the scrolling tab rail.
+const GROUP_RESERVE = 56;
+const OVERFLOW_RESERVE = 88;
+
+function useVisibleTabLimit(count: number) {
+  const root = useRef<HTMLDivElement | null>(null);
+  const scale = useUiScale();
+  const [width, setWidth] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const element = root.current;
+    if (!element) return;
+    const measure = () => setWidth(element.clientWidth);
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  if (width === null) return { root, limit: TAB_LIMIT };
+  const room = width / scale - GROUP_RESERVE;
+  const need = Math.min(count, TAB_LIMIT) * (DESKTOP_TAB_MIN_WIDTH + TAB_GAP);
+  const hasOverflow = count > TAB_LIMIT || need > room;
+  const available = room - (hasOverflow ? OVERFLOW_RESERVE : 0);
+  const limit = Math.min(
+    TAB_LIMIT,
+    Math.max(1, Math.floor(available / (DESKTOP_TAB_MIN_WIDTH + TAB_GAP))),
+  );
+  return { root, limit };
+}
 
 /** A tab resolved against the live Sessions and Drafts. */
 export interface DesktopTabItem {
@@ -49,6 +89,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
   exists,
   onOpen,
   onRename,
+  unified = false,
   sx,
 }: {
   items: readonly DesktopTabItem[];
@@ -59,6 +100,8 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
   onOpen: (key: string) => void;
   /** Rename a Session; a Draft's name is its title. */
   onRename: (key: string) => void;
+  /** The cockpit owns the full-width bar's height, surface and divider. */
+  unified?: boolean;
   sx?: object;
 }): React.JSX.Element {
   const [menu, setMenu] = useState<TabMenu | null>(null);
@@ -72,9 +115,10 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
     const right = el.scrollLeft + el.clientWidth < el.scrollWidth - 2;
     setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
+  const { root, limit } = useVisibleTabLimit(items.length);
   const workingSet = useMemo(
-    () => partitionDesktopTabWorkingSet(items, currentKey, visits, 10),
-    [items, currentKey, visits],
+    () => partitionDesktopTabWorkingSet(items, currentKey, visits, limit),
+    [items, currentKey, visits, limit],
   );
   const live = useRef({
     items,
@@ -99,6 +143,22 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
 
   const actions = useTabActions(live);
   useTabCommands(live, actions);
+  // Complete the existing overflow command with its visible leader slot.
+  // Same ID, same event path: the registry keeps just one palette entry.
+  const overflowCommand = useMemo(
+    () => ({
+      id: "tabs.overflow",
+      title: "Open Overflow Tabs Menu",
+      group: "Tabs",
+      description: "Inspect or close open tabs that do not fit in the bar",
+      sequence: desktopLeaderSequence("BB"),
+      leaderAnywhere: true,
+      when: () => live.current.overflow.length > 0,
+      run: () => globalThis.dispatchEvent(new CustomEvent(DESKTOP_OPEN_TAB_OVERFLOW_EVENT)),
+    }),
+    [],
+  );
+  useDesktopCommand(overflowCommand);
 
   // Typing in the item makes its preview tab permanent, as editing a file
   // does in VS Code.
@@ -125,7 +185,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
       ?.querySelector<HTMLElement>("[aria-selected='true']")
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });
     updateOverflow();
-  }, [currentKey, items.length, updateOverflow]);
+  }, [currentKey, workingSet.visible.length, limit, updateOverflow]);
 
   useEffect(() => {
     const el = strip.current;
@@ -139,88 +199,83 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
 
   return (
     <Box
+      ref={root}
       data-desktop-tabs-shell
       sx={{
-        position: "relative",
-        flexShrink: 0,
-        minWidth: 0,
-      }}
-    >
-      <Box
-        ref={strip}
-        role="tablist"
-        aria-label="Open Sessions and Drafts"
-        data-desktop-tabs
-        // Every tab is reached by its digit slot or the group slot at the end.
-        data-desktop-shortcut-owner
-        onScroll={updateOverflow}
-        onWheel={(event): void => {
-          if (event.deltaY !== 0 && event.deltaX === 0) {
-            event.currentTarget.scrollLeft += event.deltaY;
-          }
-        }}
-        sx={{
-          display: "flex",
-          alignItems: "center",
-          gap: uiSize(2.6),
-          height: DESKTOP_TOP_STRIP_HEIGHT,
-          minHeight: DESKTOP_TOP_STRIP_HEIGHT,
-          boxSizing: "border-box",
-          px: uiSize(3.9),
-          minWidth: 0,
-          overflowX: "auto",
-          overflowY: "hidden",
-          scrollbarWidth: "none",
-          "&::-webkit-scrollbar": { display: "none" },
+        display: "flex",
+        alignItems: "center",
+        gap: uiSize(TAB_GAP),
+        height: unified ? "100%" : DESKTOP_TOP_STRIP_HEIGHT,
+        minHeight: unified ? 0 : DESKTOP_TOP_STRIP_HEIGHT,
+        boxSizing: "border-box",
+        minWidth: unified ? uiSize(items.length > 1 ? 298 : items.length ? 206 : GROUP_RESERVE) : 0,
+        flex: unified ? "1 1 0" : "0 0 auto",
+        ...(!unified && {
+          px: uiSize(4),
           borderBottom: 1,
           borderColor: "divider",
           bgcolor: tokenVar("surface.subtle"),
-          ...sx,
-        }}
-      >
-        {workingSet.visible.map((item, index) => (
-          <DesktopTab
-            key={item.key}
-            item={item}
-            index={index}
-            selected={item.key === currentKey}
-            closable={items.length > 1}
-            digits={true}
-            onOpen={onOpen}
-            actions={actions}
-            drop={drop}
-            setDrop={setDrop}
-            setMenu={setMenu}
-          />
-        ))}
+        }),
+        ...sx,
+      }}
+    >
+      <Box sx={{ position: "relative", flex: 1, minWidth: 0, height: "100%" }}>
         <Box
+          ref={strip}
+          role="tablist"
+          aria-label="Open Sessions and Drafts"
+          data-desktop-tabs
+          // Every tab is reached by its digit slot or the group slot at the end.
+          data-desktop-shortcut-owner
+          onScroll={updateOverflow}
+          onWheel={(event): void => {
+            if (event.deltaY !== 0 && event.deltaX === 0) {
+              event.currentTarget.scrollLeft += event.deltaY;
+            }
+          }}
           sx={{
-            display: "inline-flex",
+            display: "flex",
             alignItems: "center",
-            gap: 0.5,
-            ml: "auto",
-            flexShrink: 0,
-            position: "sticky",
-            right: 0,
-            zIndex: 2,
+            gap: uiSize(TAB_GAP),
+            height: "100%",
+            minWidth: 0,
+            overflowX: "auto",
+            overflowY: "hidden",
+            scrollbarWidth: "none",
+            "&::-webkit-scrollbar": { display: "none" },
           }}
         >
-          <TabStripOverflowButton
-            overflow={workingSet.overflow}
-            onOpen={onOpen}
-            onCloseAllOverflow={actions.closeKeys}
-          />
-          <TabStripActionsButton
-            overflowRight={overflow.right}
-            onOpenMenu={(rect): void => {
-              const targetKey = currentKey ?? items[0]?.key;
-              if (!targetKey) return;
-              setMenu({ key: targetKey, left: rect.left, top: rect.bottom });
-            }}
-          />
+          {workingSet.visible.map((item, index) => (
+            <DesktopTab
+              key={item.key}
+              item={item}
+              index={index}
+              selected={item.key === currentKey}
+              closable={items.length > 1}
+              digits={true}
+              onOpen={onOpen}
+              actions={actions}
+              drop={drop}
+              setDrop={setDrop}
+              setMenu={setMenu}
+            />
+          ))}
         </Box>
+        <TabStripOverflowEdges overflow={overflow} />
       </Box>
-      <TabStripOverflowEdges overflow={overflow} />
+      <TabStripOverflowButton
+        overflow={workingSet.overflow}
+        onOpen={onOpen}
+        onCloseAllOverflow={actions.closeKeys}
+      />
+      <TabStripActionsButton
+        disabled={items.length === 0}
+        onOpenMenu={(rect): void => {
+          const targetKey = currentKey ?? items[0]?.key;
+          if (!targetKey) return;
+          setMenu({ key: targetKey, left: rect.left, top: rect.bottom });
+        }}
+      />
       <TabStripContextMenu
         menu={menu}
         items={items}
@@ -322,32 +377,14 @@ function DesktopTab({
         aria-selected={selected}
         tabIndex={-1}
         data-desktop-tab={item.key}
+        data-desktop-item={`tab:${item.key}`}
+        data-desktop-current={selected ? "true" : undefined}
         data-desktop-tab-digit={index < 10 ? String((index + 1) % 10) : undefined}
         data-desktop-tab-state={item.pinned ? "pinned" : item.preview ? "preview" : "kept"}
         draggable
         {...tabPointerHandlers({ item, selected, onOpen, actions, drop, setDrop, setMenu })}
         sx={{
-          position: "relative",
-          display: "flex",
-          alignItems: "center",
-          gap: uiSize(3.9),
-          // Row 1 is shared with the Navigator header. Fit the tab within
-          // that row at every reading scale instead of clipping its top.
-          height: `calc(${DESKTOP_TOP_STRIP_HEIGHT} - 2px)`,
-          flex: item.pinned ? "0 0 auto" : `1 1 ${uiSize(114.4)}`,
-          minWidth: item.pinned ? 0 : uiSize(67.6),
-          maxWidth: item.pinned ? uiSize(98.8) : uiSize(145.6),
-          pl: uiSize(5.72),
-          pr: uiSize(3.12),
-          borderRadius: `${UI_RADIUS.control}px`,
-          border: 1,
-          borderColor: selected ? tokenVar("accent.border") : "transparent",
-          cursor: "pointer",
-          userSelect: "none",
-          fontSize: UI_TYPE.md,
-          color: selected ? "text.primary" : "text.secondary",
-          "&:hover": { bgcolor: "action.hover", color: "text.primary" },
-          ...(selected && { bgcolor: tokenVar("surface.panel"), fontWeight: UI_WEIGHT.strong }),
+          ...desktopTabCardSx(item.pinned, selected),
           ...(drop?.key === item.key && {
             "&::after": {
               content: '""',
@@ -361,9 +398,6 @@ function DesktopTab({
           }),
         }}
       >
-        {index < 10 && (
-          <LeaderKeycap leaderKey={String((index + 1) % 10)} scopeAvailable={digits} />
-        )}
         <Box
           component="span"
           sx={{
@@ -391,7 +425,10 @@ function DesktopTab({
         >
           {item.title}
         </Box>
-        {(item.pinned || (selected && closable)) && (
+        {index < 10 && (
+          <LeaderKeycap leaderKey={String((index + 1) % 10)} scopeAvailable={digits} />
+        )}
+        {(item.pinned || closable) && (
           <Box
             component="button"
             type="button"
@@ -405,19 +442,19 @@ function DesktopTab({
             }}
             onDoubleClick={(event): void => event.stopPropagation()}
             sx={{
-              display: "inline-flex",
+              display: item.pinned || selected ? "inline-flex" : "none",
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
-              width: uiSize(13),
-              height: uiSize(13),
+              width: uiSize(18),
+              height: uiSize(18),
               p: 0,
               border: 0,
               borderRadius: `${UI_RADIUS.tail}px`,
               bgcolor: "transparent",
               color: "inherit",
               cursor: "pointer",
-              // Only the selected closable tab shows a close action.
+              // The active tab and hovered/focused tabs reveal the close action.
               opacity: item.pinned ? 0.7 : 1,
               "&:hover": { bgcolor: "action.selected", opacity: 1 },
               "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },

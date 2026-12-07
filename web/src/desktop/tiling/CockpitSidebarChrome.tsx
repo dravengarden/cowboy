@@ -1,4 +1,3 @@
-import { KeyboardDoubleArrowLeft, KeyboardDoubleArrowRight } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
 import type { AppSidebarHeaderProps } from "../../app/AppSidebarAndDrawer";
 import { DesktopNavigator, type DesktopNavigatorProps } from "../sidebar/DesktopNavigator";
@@ -7,19 +6,13 @@ import { useDesktopStage } from "./stageContext";
 import { useCockpitNavigator } from "./useCockpitNavigator";
 import { DesktopStageSplitter } from "./DesktopStageSplitter";
 import { useDesktopAttention } from "../attention/attentionContext";
-import { ChromeAction, uiSize } from "../../ui";
-import {
-  DesktopExtensionsActivity,
-  DesktopRailGlobalActions,
-  DesktopSettingsAction,
-} from "../DesktopGlobalActions";
+import { tokenVar } from "../../ui/themes/variables";
 import { SessionRailStatus } from "../../SessionRowTitle";
 
 /** v4's desktop Navigator slot. Its view state is controlled by the same
  * stage command owner as the title menu; no Mobile drawer is mounted here. */
 export function AppCockpitSidebarChrome({
   navigator,
-  openSettings,
 }: {
   navigator: DesktopNavigatorProps;
   openSettings: AppSidebarHeaderProps["openSettings"];
@@ -41,6 +34,8 @@ export function AppCockpitSidebarChrome({
             minWidth: 0,
             flexShrink: 0,
             "& > nav": { width: "100%" },
+            // The window-wide top bar now owns the rail toggle and settings.
+            "& [data-desktop-sessions-rail-head]": { display: "none" },
           }}
         >
           <DesktopSessionsRailView
@@ -51,21 +46,7 @@ export function AppCockpitSidebarChrome({
             onNew={navigator.onNew}
             onExpand={() => stage.revealSidebar("workspace")}
             onViewChange={stage.revealSidebar}
-            expandButton={
-              <ChromeAction
-                icon={<KeyboardDoubleArrowRight />}
-                label="Expand Sessions"
-                shortcut="␣ZS"
-                onClick={stage.toggleSidebar}
-              />
-            }
-            footer={
-              <DesktopRailGlobalActions
-                sessionId={stage.root?.id}
-                machineId={stage.root?.machine_id}
-                onOpenSettings={() => openSettings("settings")}
-              />
-            }
+            expandButton={null}
             renderStatus={(session) => <SessionRailStatus session={session} />}
           />
         </Box>
@@ -87,41 +68,9 @@ export function AppCockpitSidebarChrome({
           height: "100%",
           minWidth: 0,
           overflow: "hidden",
+          bgcolor: tokenVar("surface.subtle"),
         }}
       >
-        <Stack
-          data-desktop-pane-header
-          direction="row"
-          alignItems="center"
-          gap={uiSize(4)}
-          sx={{
-            minHeight: uiSize(36),
-            flexShrink: 0,
-            px: uiSize(5),
-            borderBottom: 1,
-            borderColor: "divider",
-            overflowX: "auto",
-            "@media (display-mode: window-controls-overlay)": {
-              pl: "calc(env(titlebar-area-x, 0px) + 12px)",
-              WebkitAppRegion: "drag",
-            },
-          }}
-        >
-          {shown && (
-            <DesktopExtensionsActivity
-              sessionId={stage.root?.id}
-              machineId={stage.root?.machine_id}
-            />
-          )}
-          <Box sx={{ flex: 1 }} />
-          {shown && <DesktopSettingsAction onOpenSettings={() => openSettings("settings")} />}
-          <ChromeAction
-            icon={<KeyboardDoubleArrowLeft />}
-            label="Fold Sessions"
-            shortcut="␣ZS"
-            onClick={stage.toggleSidebar}
-          />
-        </Stack>
         <DesktopNavigator
           {...navigator}
           desktop

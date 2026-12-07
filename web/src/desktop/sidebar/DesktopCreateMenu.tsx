@@ -30,6 +30,7 @@ export function DesktopCreateMenu({
   return (
     <ChoiceMenu
       label="Create"
+      align="end"
       options={browserAvailable ? OPTIONS : OPTIONS.filter((option) => option.id !== "browser")}
       triggerIcon={<Add />}
       onChange={onCreate}

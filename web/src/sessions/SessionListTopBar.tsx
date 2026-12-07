@@ -1,14 +1,6 @@
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Add } from "@mui/icons-material";
-import {
-  Box,
-  Button,
-  ButtonBase,
-  IconButton,
-  Stack,
-  Tooltip,
-  Typography,
-} from "@mui/material";
+import { Box, Button, ButtonBase, IconButton, Stack, Tooltip, Typography } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
 import { createPortal } from "react-dom";
@@ -21,6 +13,7 @@ import { SessionAttentionMenu } from "../SessionAttention";
 import type { useSessionFoldControl } from "../SessionFoldControl";
 import { ShortcutKeycap } from "../ShortcutKeycap";
 import type { SessionTreeRow } from "../sessionTree";
+import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import { MovePickLabel, type MovePickSubject, SessionsSpotlight } from "./SessionListChrome";
 
 export const DesktopSessionShortcut = lazy(async () => {
@@ -45,6 +38,8 @@ export const DesktopSidebarAction = lazy(async () => {
 });
 
 export interface SessionListTopBarProps {
+  /** Cockpit has a single header; this slot owns only mode banners. */
+  unifiedHeader?: boolean;
   desktop: boolean;
   mobileDrawer: boolean;
   allowNewSession: boolean;
@@ -160,7 +155,74 @@ function SessionListReorderBanner(): React.JSX.Element {
   );
 }
 
+function SessionListCopyNotice({ title, floating }: { title: string; floating: boolean }) {
+  return (
+    <Box
+      role="status"
+      sx={{
+        px: 2,
+        py: 0.75,
+        fontSize: "0.75rem",
+        color: "primary.main",
+        ...(floating && {
+          position: "absolute",
+          top: uiSize(4),
+          left: uiSize(4),
+          right: uiSize(4),
+          zIndex: 2,
+          pointerEvents: "none",
+          borderRadius: `${UI_RADIUS.control}px`,
+          bgcolor: tokenVar("surface.elevated"),
+          border: `1px solid ${tokenVar("border.subtle")}`,
+          boxShadow: tokenVar("shadow.overlay"),
+        }),
+      }}
+    >
+      Add to {title} · Original kept
+    </Box>
+  );
+}
+
+function SessionListAttentionInbox({
+  sessions,
+  onPick,
+  floating,
+  hidden,
+}: {
+  sessions: readonly SessionMeta[];
+  onPick: (id: string) => void;
+  floating: boolean;
+  hidden: boolean;
+}) {
+  if (!floating) return <SessionAttentionMenu sessions={sessions} onPick={onPick} />;
+  if (hidden) return null;
+  // The inbox stays reachable without allocating another row each time an
+  // approval or question arrives elsewhere.
+  return (
+    <Box
+      sx={{
+        position: "absolute",
+        right: uiSize(4),
+        top: uiSize(4),
+        zIndex: 2,
+        pointerEvents: "none",
+        "& > *": { pointerEvents: "auto" },
+        "& [data-session-attention-inbox]": {
+          minHeight: uiSize(24),
+          bgcolor: tokenVar("surface.elevated"),
+          border: `1px solid ${tokenVar("border.subtle")}`,
+          borderRadius: `${UI_RADIUS.control}px`,
+          boxShadow: tokenVar("shadow.overlay"),
+        },
+      }}
+    >
+      <SessionAttentionMenu sessions={sessions} onPick={onPick} />
+    </Box>
+  );
+}
+
 export function SessionListTopBar({
+  unifiedHeader = false,
   desktop,
   mobileDrawer,
   allowNewSession,
@@ -179,12 +241,11 @@ export function SessionListTopBar({
   onNew,
   onPick,
 }: SessionListTopBarProps): React.JSX.Element {
+  const legacyControls = !unifiedHeader && !desktopHeaderActions;
   return (
     <>
       {copyTarget?.kind === "session" && (
-        <Box role="status" sx={{ px: 2, py: 0.75, fontSize: "0.75rem", color: "primary.main" }}>
-          Add to {copyTarget.session.title} · Original kept
-        </Box>
+        <SessionListCopyNotice title={copyTarget.session.title} floating={unifiedHeader} />
       )}
       {movePicking && movePick && <SessionsSpotlight anchor={listRef} />}
       {/* Desktop keeps this row as low as the top bar's controls: the
@@ -218,7 +279,7 @@ export function SessionListTopBar({
           </Suspense>,
           desktopHeaderActions,
         )}
-      {!mobileDrawer && (!desktopHeaderActions || movePicking || pinned) && (
+      {!mobileDrawer && (legacyControls || movePicking || pinned) && (
         <Box sx={{ p: 1, ...(desktop && { py: 0.5 }) }}>
           {movePicking && movePick && (
             <SessionMovePickBanner
@@ -228,7 +289,7 @@ export function SessionListTopBar({
               performMove={performMove}
             />
           )}
-          {!desktopHeaderActions && (
+          {legacyControls && (
             <Stack
               direction="row"
               spacing={0.75}
@@ -296,7 +357,12 @@ export function SessionListTopBar({
           {desktop && pinned && <SessionListReorderBanner />}
         </Box>
       )}
-      <SessionAttentionMenu sessions={sessions} onPick={onPick} />
+      <SessionListAttentionInbox
+        sessions={sessions}
+        onPick={onPick}
+        floating={unifiedHeader}
+        hidden={movePicking || pinned || !!copyTarget}
+      />
     </>
   );
 }

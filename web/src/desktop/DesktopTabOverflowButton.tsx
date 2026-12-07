@@ -1,7 +1,10 @@
 import { uiSize, UI_ICON, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
-import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem, type Theme } from "@mui/material";
+import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem } from "@mui/material";
 import { useEffect, useId, useRef, useState } from "react";
 import { HintTooltip } from "../HintTooltip";
+import { DropdownCaret } from "../ui/primitives/DropdownCaret";
+import { tokenVar } from "../ui/themes/variables";
+import { LeaderKeycap } from "./commands/DesktopKeycap";
 import type { DesktopTabItem } from "./DesktopTabStrip";
 
 export const DESKTOP_OPEN_TAB_OVERFLOW_EVENT = "cowboy:desktop-open-tab-overflow";
@@ -38,7 +41,8 @@ export function TabStripOverflowButton({
     <>
       <HintTooltip
         title={`${String(overflow.length)} more open ${overflow.length === 1 ? "tab" : "tabs"}`}
-        detail="Click or press Enter to switch or close overflow tabs"
+        shortcut="␣BB"
+        detail="Switch or close overflow tabs"
         enterDelay={300}
       >
         <ButtonBase
@@ -50,6 +54,7 @@ export function TabStripOverflowButton({
           aria-expanded={open}
           aria-controls={open ? menuId : undefined}
           data-desktop-tabs-overflow-menu
+          data-desktop-item="tabs-overflow"
           onClick={(event): void => setAnchor(event.currentTarget)}
           sx={{
             display: "inline-flex",
@@ -57,14 +62,17 @@ export function TabStripOverflowButton({
             justifyContent: "center",
             flexShrink: 0,
             height: uiSize(24),
-            px: uiSize(5.2),
+            gap: uiSize(4),
+            pl: uiSize(6),
+            pr: uiSize(3),
             borderRadius: `${UI_RADIUS.control}px`,
             fontSize: UI_TYPE.sm,
             fontWeight: UI_WEIGHT.strong,
             fontVariantNumeric: "tabular-nums",
-            color: "text.secondary",
-            bgcolor: "action.hover",
-            "&:hover": { color: "text.primary", bgcolor: "action.selected" },
+            color: tokenVar("text.secondary"),
+            bgcolor: open ? tokenVar("accent.bg") : tokenVar("surface.subtle"),
+            border: `1px solid ${open ? tokenVar("accent.border") : tokenVar("border.subtle")}`,
+            "&:hover": { color: tokenVar("text.primary"), bgcolor: tokenVar("element.hover") },
             "&:focus-visible": {
               outline: "2px solid",
               outlineColor: "primary.main",
@@ -73,6 +81,8 @@ export function TabStripOverflowButton({
           }}
         >
           +{String(overflow.length)}
+          <DropdownCaret open={open} />
+          <LeaderKeycap leaderKey="BB" />
         </ButtonBase>
       </HintTooltip>
       <Menu
@@ -80,7 +90,12 @@ export function TabStripOverflowButton({
         anchorEl={anchor}
         open={open}
         onClose={(): void => setAnchor(null)}
-        slotProps={{ list: { dense: true, sx: { minWidth: 220, maxWidth: 320, maxHeight: 340 } } }}
+        slotProps={{
+          list: {
+            dense: true,
+            sx: { minWidth: uiSize(260), maxWidth: uiSize(380), maxHeight: uiSize(340) },
+          },
+        }}
       >
         {overflow.map((item) => (
           <MenuItem
@@ -142,12 +157,11 @@ export function TabStripOverflowEdges({
           sx={{
             position: "absolute",
             top: 0,
-            bottom: 1,
+            bottom: 0,
             left: 0,
-            width: 22,
+            width: uiSize(20),
             pointerEvents: "none",
-            background: (t: Theme) =>
-              `linear-gradient(to right, ${t.palette.background.default}, transparent)`,
+            background: `linear-gradient(to right, ${tokenVar("surface.subtle")}, transparent)`,
           }}
         />
       )}
@@ -158,12 +172,11 @@ export function TabStripOverflowEdges({
           sx={{
             position: "absolute",
             top: 0,
-            bottom: 1,
-            right: uiSize(28.6),
-            width: 24,
+            bottom: 0,
+            right: 0,
+            width: uiSize(20),
             pointerEvents: "none",
-            background: (t: Theme) =>
-              `linear-gradient(to left, ${t.palette.background.default}, transparent)`,
+            background: `linear-gradient(to left, ${tokenVar("surface.subtle")}, transparent)`,
           }}
         />
       )}
