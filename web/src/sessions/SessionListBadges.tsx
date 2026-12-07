@@ -1,4 +1,5 @@
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
+import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
 import { Circle, Schedule } from "@mui/icons-material";
 import {
   Box,
@@ -69,11 +70,11 @@ export function FolderActivityBadges({
         data-folder-activity
         sx={{
           flexShrink: 0,
-          height: "1.375rem",
-          px: 0.75,
+          height: uiSize(18),
+          px: uiSize(6),
           borderRadius: 99,
           bgcolor: "action.hover",
-          fontSize: "0.75rem",
+          fontSize: UI_TYPE.xs,
           fontWeight: 650,
           fontVariantNumeric: "tabular-nums",
           color: "text.secondary",
@@ -136,7 +137,7 @@ export function SessionProjectionBadge({
         flexShrink: 0,
         bgcolor: cssTint(tokenVar("accent.solid"), 0.1),
         color: "primary.main",
-        fontSize: "0.6875rem",
+        fontSize: UI_TYPE.xs,
         fontWeight: 700,
         letterSpacing: "0.06em",
         "& .MuiChip-label": {

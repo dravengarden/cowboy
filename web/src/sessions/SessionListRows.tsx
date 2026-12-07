@@ -1,4 +1,5 @@
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
+import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
 import {
   CURRENT_ROW_FILL,
   SessionRowMemo,
@@ -292,15 +293,15 @@ function SessionListFolderRow({
             {f.project && (
               <Chip
                 size="small"
-                icon={<LabelOutlined sx={{ fontSize: "0.9rem !important" }} />}
+                icon={<LabelOutlined sx={{ fontSize: `${uiSize(12.5)} !important` }} />}
                 label={f.project}
                 variant="outlined"
                 sx={{
-                  height: "1.5rem",
+                  height: uiSize(19),
                   maxWidth: "8rem",
-                  fontSize: "0.75rem",
+                  fontSize: UI_TYPE.xs,
                   "& .MuiChip-label": {
-                    px: "0.5rem",
+                    px: uiSize(6),
                     overflow: "hidden",
                     textOverflow: "ellipsis",
                   },
@@ -680,15 +681,15 @@ function SessionRowSecondaryMeta({
           label="History"
           title="Continued in a new agent; this session is read-only"
           sx={{
-            height: "1.25rem",
+            height: uiSize(18),
             flexShrink: 0,
-            fontSize: "0.6875rem",
+            fontSize: UI_TYPE.xs,
             border: "1px solid transparent",
             boxShadow: "none",
             color: "text.secondary",
             bgcolor: (theme) =>
               cssTint(tokenVar("text.secondary"), theme.palette.mode === "dark" ? 0.22 : 0.14),
-            "& .MuiChip-label": { px: "0.5rem" },
+            "& .MuiChip-label": { px: uiSize(6) },
           }}
         />
       )}
@@ -700,10 +701,10 @@ function SessionRowSecondaryMeta({
           label="Fork"
           title="Forks an earlier session's conversation with the same agent"
           sx={{
-            height: "1.65em",
-            fontSize: "0.6875rem",
+            height: uiSize(18),
+            fontSize: UI_TYPE.xs,
             flexShrink: 0,
-            "& .MuiChip-label": { px: "0.5em" },
+            "& .MuiChip-label": { px: uiSize(6) },
           }}
         />
       )}
@@ -716,10 +717,10 @@ function SessionRowSecondaryMeta({
           label={session.system ? "System" : "External"}
           color={session.system ? "secondary" : "default"}
           sx={{
-            height: "1.65em",
-            fontSize: "0.6875rem",
+            height: uiSize(18),
+            fontSize: UI_TYPE.xs,
             flexShrink: 0,
-            "& .MuiChip-label": { px: "0.5em" },
+            "& .MuiChip-label": { px: uiSize(6) },
           }}
         />
       )}

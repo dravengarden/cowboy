@@ -92,6 +92,7 @@ export function resetProviderCatalog(): void {
  * Keep the last validated catalog available if the Service is still recovering. */
 export function refreshProviderCatalog(): void {
   void loadProviderCatalog(true).catch((cause: unknown) => {
+    if (cause instanceof Error && cause.message === "Cowboy Catalog observation was superseded") return;
     console.warn("Could not refresh Providers", cause);
   });
 }
@@ -163,6 +164,7 @@ export function reconcileProviderCatalog(
       if (still.has(identity)) uncatalogued.add(identity);
     }
   }).catch((cause: unknown) => {
+    if (cause instanceof Error && cause.message === "Cowboy Catalog observation was superseded") return;
     console.warn("Could not refresh Providers", cause);
   });
 }

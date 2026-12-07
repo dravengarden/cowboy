@@ -1,4 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
+import { uiSize, UI_TYPE } from "./ui/tokens/designTokens";
 import Chip from "@mui/material/Chip";
 import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
 
@@ -40,10 +41,10 @@ export function SessionMachineBadge({ session, onInfo, compact = false }: {
           onKeyDown: (event: React.KeyboardEvent) => event.stopPropagation(),
         })}
         sx={{
-          height: compact ? "1.25rem" : "1.5rem",
+          height: compact ? uiSize(18) : uiSize(20),
           flexShrink: 0,
           maxWidth: machine.remote ? "12rem" : "8rem",
-          fontSize: compact ? "0.6875rem" : "0.75rem",
+          fontSize: UI_TYPE.xs,
           boxShadow: "none",
           // Keep the former outline's box metrics while painting the same
           // quiet filled material as Calls placement badges.
@@ -54,16 +55,16 @@ export function SessionMachineBadge({ session, onInfo, compact = false }: {
             theme.palette.mode === "dark" ? 0.22 : 0.14,
           ),
           "& .MuiChip-icon": {
-            fontSize: compact ? "0.8125rem" : "1rem",
+            fontSize: compact ? uiSize(12) : uiSize(14),
             width: "1em",
             height: "1em",
-            ml: "0.3rem",
-            mr: "-0.2rem",
+            ml: uiSize(4),
+            mr: `-${uiSize(3)}`,
             color: "inherit",
           },
           "&:active, &.Mui-focusVisible": { boxShadow: "none" },
           "& .MuiChip-label": {
-            px: compact ? "0.5rem" : "0.625rem",
+            px: compact ? uiSize(6) : uiSize(8),
             overflow: "hidden",
             textOverflow: "ellipsis",
           },

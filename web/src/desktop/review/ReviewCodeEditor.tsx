@@ -5,6 +5,7 @@ import { getCM, Vim } from "@replit/codemirror-vim";
 import { Box, useTheme } from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { cmTheme } from "../../cmTheme";
+import { uiSize } from "../../ui/tokens/designTokens";
 import { notify } from "./useDesktopReviewStore";
 import { getVimConfigSource } from "../../vimSetting";
 import { loadCodeLanguage } from "../../review/codeLanguage";
@@ -177,8 +178,8 @@ export function ReviewCodeEditor({
       }
     }),
     EditorView.theme({
-      "&": { backgroundColor: "var(--cb-editor-background)", height: "100%", fontSize: `${String(fontSize)}px` },
-      ".cm-scroller": { overflow: "auto", fontSize: `${String(fontSize)}px` },
+      "&": { backgroundColor: "var(--cb-editor-background)", height: "100%", fontSize: uiSize(fontSize) },
+      ".cm-scroller": { overflow: "auto", fontSize: uiSize(fontSize) },
       ".cm-content": { padding: "8px 0 40vh" },
       ".cm-line": { padding: "0 12px" },
       ".cm-gutters": {

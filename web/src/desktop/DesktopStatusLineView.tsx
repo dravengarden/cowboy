@@ -1,11 +1,11 @@
 import { ChromeBar } from "../ui/workbench/ChromeBar";
 import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { QuotaStrip, type QuotaAccountReading } from "../ui/workbench/QuotaStrip";
-import { UI_TYPE, UI_WEIGHT } from "../ui/tokens/designTokens";
+import { Keycap } from "../ui/primitives/Keycap";
+import { UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Box, ButtonBase, Divider, Stack, Tooltip } from "@mui/material";
 import type { Status } from "../protocol";
-import { desktopSize } from "../surface/desktopSize";
 import { DesktopKeycap, DesktopShortcut } from "./commands/DesktopKeycap";
 import type { ShortcutAvailability } from "./commands/shortcutAvailability";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
@@ -31,8 +31,8 @@ export function StatusLineSegment({
   onClick?: (() => void) | undefined;
 }): React.JSX.Element {
   const sx = {
-    height: desktopSize(28),
-    px: 1,
+    height: uiSize(28),
+    px: uiSize(7),
     color,
     fontSize: UI_TYPE.sm,
     fontWeight: UI_WEIGHT.strong,
@@ -111,7 +111,7 @@ export function StatusLineHints({
               quiet
               availability={hint.availability ?? "available"}
             />
-            <Box component="span" sx={{ fontSize: "0.625rem", whiteSpace: "nowrap" }}>
+            <Box component="span" sx={{ fontSize: UI_TYPE.xs, whiteSpace: "nowrap" }}>
               {hint.label}
             </Box>
           </Stack>
@@ -347,15 +347,38 @@ export function DesktopStatusLineView({
         trailing={
           <>
             {quota && quota.length > 0 ? (
-              <QuotaStrip
-                accounts={quota}
-                density="compact"
-                frameless
-                onInspect={onOpenUsage}
-                sx={{ minWidth: 0, flexShrink: 1 }}
-              />
+              <Box
+                component="span"
+                data-desktop-topbar-action="usage"
+                data-desktop-quota
+                sx={{ display: "inline-flex", alignItems: "center", minWidth: 0, flexShrink: 1 }}
+              >
+                <QuotaStrip
+                  accounts={quota}
+                  density="compact"
+                  frameless
+                  shortcut="␣TU"
+                  onInspect={onOpenUsage}
+                  sx={{ minWidth: 0, flexShrink: 1 }}
+                />
+              </Box>
             ) : quotaLoading ? (
-              <StatusLineSegment label="Loading usage…" />
+              <Box
+                component="span"
+                data-desktop-topbar-action="usage"
+                data-desktop-quota
+                sx={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}
+              >
+                <StatusLineSegment
+                  label={
+                    <Stack direction="row" spacing={0.55} alignItems="center">
+                      <Box component="span">Loading usage…</Box>
+                      <Keycap keys="␣TU" size="xs" />
+                    </Stack>
+                  }
+                  onClick={onOpenUsage}
+                />
+              </Box>
             ) : null}
             <StatusLineTrailingSegments
               fenced={fenced}

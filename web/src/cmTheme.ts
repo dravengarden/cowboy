@@ -1,5 +1,7 @@
 import type { Theme } from "@mui/material";
+import { prefersCoarsePointer } from "./platform";
 import { CSS_TOKENS as colors } from "./ui/themes/variables";
+import { UI_TYPE } from "./ui/tokens/designTokens";
 import { EditorView } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
 
@@ -21,19 +23,16 @@ export function cmTheme(theme: Theme, mono = false): Extension {
   const monoStack =
     'ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace';
   const editorFont = mono ? monoStack : fontStack;
+  // On Desktop, match UI_TYPE.base (root-relative rem anchored at 10.4px = 65% default)
+  // so composer prose aligns with the v4 type scale and tracks global font scale;
+  // on Mobile keep `1rem`.
+  const editorFontSize = prefersCoarsePointer() ? "1rem" : UI_TYPE.base;
   return EditorView.theme(
     {
-      // `1rem` so the composer text TRACKS the reading font-size setting exactly
-      // (useGlobalFontScale scales the root <html> font-size, so 1rem follows it
-      // both up AND down — matching the transcript prose). No `max(16px, …)`
-      // floor: the installed PWA disables focus-zoom via the viewport meta
-      // (user-scalable=no), so the iOS-safe floor isn't needed and was the reason
-      // the input ignored a sub-1.0 scale. line-height follows the reading
-      // line-height setting via the CSS var (useGlobalFontScale sets it).
       "&": {
         color: colors.text.primary,
         backgroundColor: "transparent",
-        fontSize: "1rem",
+        fontSize: editorFontSize,
         // Keep the vendored live-preview CSS interface, but all paints
         // resolve from the same document tokens (no standalone palette).
         "--atomic-editor-fg": colors.text.primary,
@@ -57,7 +56,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       },
       ".cm-content": {
         fontFamily: editorFont,
-        fontSize: "1rem",
+        fontSize: editorFontSize,
         // The MUI-outline shell owns the padding (see ComposerEditor).
         padding: "0",
         caretColor: accent,
@@ -78,7 +77,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       },
       ".cm-scroller": {
         fontFamily: editorFont,
-        fontSize: "1rem",
+        fontSize: editorFontSize,
         lineHeight: "var(--cowboy-reading-line-height, 1.5)",
         // Deliberately no compositing layer. The current normal-flow editor has
         // no fixed-body repaint bug, and the retired translateZ workaround
