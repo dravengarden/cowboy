@@ -168,18 +168,26 @@ function ownsBinding(state: PromptTargetState, binding: EditorBinding): boolean 
   );
 }
 
-function sameDraftContent(
-  current: PromptDraft,
-  next: Omit<PromptDraft, "sessionId" | "draftRevision">,
-): boolean {
-  if (current.text !== next.text || current.attachments.length !== next.attachments.length)
+// ACP blocks are JSON values. Compare their leaves directly rather than
+// serializing large inline payloads; keep the saved copy mutation-isolated.
+function sameJsonValue(left: unknown, right: unknown): boolean {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object")
     return false;
-  return current.attachments.every((attachment, index) => {
-    const other = next.attachments[index];
-    if (attachment === other) return true;
-    if (!other || attachment.id !== other.id || attachment.pending !== other.pending) return false;
-    return JSON.stringify(attachment) === JSON.stringify(other);
-  });
+  const a = left as Record<string, unknown>;
+  const b = right as Record<string, unknown>;
+  const keys = Object.keys(a);
+  return keys.length === Object.keys(b).length && keys.every(
+    (key) => Object.hasOwn(b, key) && sameJsonValue(a[key], b[key]),
+  );
+}
+
+export function sameAttachmentList(
+  current: readonly Attachment[],
+  next: readonly Attachment[],
+): boolean {
+  return current.length === next.length &&
+    current.every((attachment, index) => sameJsonValue(attachment, next[index]));
 }
 
 /** Guard 1: a delayed editor callback from another binding cannot overwrite
@@ -194,19 +202,21 @@ export function writePromptDraft(
   if (!ownsBinding(state, binding)) return state;
   const current = promptDraft(state, binding.sessionId);
   if (current.draftRevision !== expectedDraftRevision) return state;
+  const sameAttachments = sameAttachmentList(current.attachments, draft.attachments);
   const drafts = new Map(state.drafts);
   drafts.set(
     binding.sessionId,
     {
       ...draft,
-      attachments:
-        current.attachments.length === draft.attachments.length &&
-        current.attachments.every((attachment, index) => attachment === draft.attachments[index])
-          ? current.attachments
-          : draft.attachments.map((attachment) => structuredClone(attachment)),
+      attachments: sameAttachments
+        ? current.attachments
+        : draft.attachments.map((attachment, index) => {
+            const saved = current.attachments[index];
+            return saved && sameJsonValue(saved, attachment) ? saved : structuredClone(attachment);
+          }),
       caret: { ...draft.caret },
       sessionId: binding.sessionId,
-      draftRevision: current.draftRevision + (sameDraftContent(current, draft) ? 0 : 1),
+      draftRevision: current.draftRevision + (current.text === draft.text && sameAttachments ? 0 : 1),
     },
   );
   return { ...state, drafts };

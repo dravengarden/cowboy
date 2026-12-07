@@ -9,7 +9,7 @@ import {
 } from "react";
 import { Box, useTheme } from "@mui/material";
 import CodeMirror, { type ReactCodeMirrorRef } from "@uiw/react-codemirror";
-import { EditorView, keymap } from "@codemirror/view";
+import { EditorView, keymap, ViewPlugin, type ViewUpdate } from "@codemirror/view";
 import { type Extension, Prec } from "@codemirror/state";
 import {
   acceptCompletion,
@@ -20,6 +20,7 @@ import {
   moveCompletionSelection,
 } from "@codemirror/autocomplete";
 import { history, historyKeymap } from "@codemirror/commands";
+import { markComposerTypingActivity, setComposerComposing } from "./transcriptRenderPacing";
 import { composerDefaultKeymap } from "./composer/composerKeymap";
 import { cmTheme } from "./cmTheme";
 import { livePreviewExtensions } from "./composerExtensions";
@@ -83,6 +84,28 @@ import {
 } from "./composer/composerEditorHelpers";
 
 export type { ComposerEditorHandle, ComposerEditorSelection };
+
+// Observe native input without consuming events or changing the IME state.
+const composerPacing = ViewPlugin.fromClass(
+  class {
+    update(u: ViewUpdate): void {
+      if (u.docChanged) markComposerTypingActivity();
+    }
+    destroy(): void {
+      setComposerComposing(false, this);
+    }
+  },
+  {
+    eventObservers: {
+      compositionstart() {
+        setComposerComposing(true, this);
+      },
+      compositionend() {
+        setComposerComposing(false, this);
+      },
+    },
+  },
+);
 
 // CodeMirror-6 composer input, styled as a MUI outlined field. Replaces the
 // `<textarea>` (which forced the iOS keyboard Form Assistant bar) and folds the
@@ -380,8 +403,8 @@ export const ComposerEditor = memo(forwardRef<
       // `scrollPastEnd()` here: its viewport-sized padding looks editable but is an
       // unreliable UIKit menu anchor away from real lines.
       EditorView.lineWrapping,
-      // Publish selection-empty state to the fullscreen keyboard toolbar so it can
-      // swap insert↔wrap actions. Ref-routed so the memo never rebuilds for it.
+      composerPacing,
+      // Publish selection-empty state to the fullscreen keyboard toolbar.
       EditorView.updateListener.of((u): void => {
         if (u.docChanged && selectedSlashCommandRef.current) {
           const command = selectedSlashCommandRef.current;

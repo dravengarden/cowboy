@@ -2,6 +2,8 @@ import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
   markTranscriptScrollActivity,
+  markComposerTypingActivity,
+  setComposerComposing,
   resetTranscriptScrollActivityForTest,
   transcriptPresentationIntervalMs,
 } from "./transcriptRenderPacing.ts";
@@ -22,4 +24,25 @@ test("later scroll activity extends the pacing window", () => {
   markTranscriptScrollActivity(2_200);
   assertEquals(transcriptPresentationIntervalMs(2_300), 100);
   assertEquals(transcriptPresentationIntervalMs(2_440), 50);
+});
+
+test("typing and composition take precedence over scroll pacing and settle independently", () => {
+  resetTranscriptScrollActivityForTest();
+  try {
+    markTranscriptScrollActivity(1000);
+    markComposerTypingActivity(1000);
+    assertEquals(transcriptPresentationIntervalMs(1100), 180);
+    markComposerTypingActivity(1200);
+    assertEquals(transcriptPresentationIntervalMs(1279), 180);
+    setComposerComposing(true);
+    assertEquals(transcriptPresentationIntervalMs(1500), 200);
+    setComposerComposing(false);
+    assertEquals(transcriptPresentationIntervalMs(1500), 50);
+    markTranscriptScrollActivity(1600);
+    setComposerComposing(true);
+    setComposerComposing(false);
+    assertEquals(transcriptPresentationIntervalMs(1700), 100);
+  } finally {
+    resetTranscriptScrollActivityForTest();
+  }
 });
