@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DirectNativeModeFile } from "./direct-native-mode-file.mjs";
+import { pinDirectNativeActivity, settleDirectNativeActivity } from "./direct-native-pins.mjs";
 import {
   childConfinement,
   directNativeDecision,
@@ -1334,7 +1335,11 @@ test("manage_task kill releases only uniquely matched persistent work and its re
   assert.equal(f.task("cmd:d1").status, "stopped");
   assert.equal(f.task("cmd:d2").status, "running");
   assert.equal(f.proxy.directNativePinReasons.has("daemon"), true);
-  await f.tool("kill-2", "manage_task", { action: "kill", task_id: "native-id" });
+  // Bare title or non-colon suffix cannot match an unrelated daemon.
+  await f.tool("kill-loose", "manage_task", { action: "kill", task_id: "native-id" });
+  assert.equal(f.task("cmd:d2").status, "running");
+  assert.equal(f.proxy.directNativePinReasons.has("daemon"), true);
+  await f.tool("kill-2", "manage_task", { action: "kill", task_id: "cmd:d2" });
   assert.equal(f.task("cmd:d2").status, "stopped");
   assert.equal(f.proxy.directNativePinReasons.has("daemon"), false);
   assert.equal(f.activity().knownCount, null);
@@ -1365,11 +1370,29 @@ test("manage_task list clears only positively confirmed empty daemon, schedule a
     textResult("Task list unavailable"),
     textResult("No completed tasks"),
     textResult("No running tasks? Running tasks: 2"),
+    textResult("No running tasks.\nScheduled: Reminder"),
     textResult("Running tasks: [some-task]"),
   ].entries()) {
     await f.tool(`list-${index}`, "manage_task", { action: "list" }, "completed", content);
     assert.equal(f.proxy.directNativePinReasons.size, 4);
   }
+  // A child conversation's empty task list cannot clear the owner's pins.
+  await f.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "native-child-session",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "child-list-empty",
+        name: "manage_task",
+        rawInput: { action: "list" },
+        status: "completed",
+        content: textResult("[]"),
+      },
+    },
+  });
+  assert.equal(f.proxy.directNativePinReasons.size, 4);
   await f.tool("list-failed", "manage_task", { action: "list" }, "failed", textResult("[]"));
   assert.equal(f.proxy.directNativePinReasons.size, 4);
   await f.tool("list-empty", "manage_task", { Action: "list" }, "in_progress");
@@ -1609,4 +1632,28 @@ test("late completion of a retained persistent task can settle during a queued p
     unblock();
     await next;
   }
+});
+
+test("Cowboy child pin clears cleanly once no running Cowboy child remains", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  f.proxy.subagents.children.set("child-1", { parent: f.sessionId, state: "running" });
+  pinDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.activity().knownCount, null);
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["cowboy_child"]);
+
+  // Still pinned while the child is running.
+  settleDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().state, "active");
+
+  // Once the child settles to idle/completed, the pin releases cleanly.
+  f.proxy.subagents.children.set("child-1", { parent: f.sessionId, state: "idle" });
+  settleDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.activity().state, "idle");
+  assert.equal(f.activity().knownCount, 0);
+  assert.deepEqual([...f.proxy.directNativePinReasons], []);
 });

@@ -247,15 +247,10 @@ function matchesId(entry, id) {
 function killTask(proxy, id) {
   if (typeof id !== "string" || !id.trim()) return;
   const active = [...proxy.directNativeTasks.values()].filter(isActive);
-  // Prefer an exact ID. A title or suffix is only evidence when it resolves
-  // to one active task, so an ambiguous cleanup cannot release another task.
+  // Require an exact taskId or a `:`-separated ID match so short unrelated
+  // background IDs (e.g. "1" or "dev") cannot match a daemon title/suffix.
   const exact = active.filter((entry) => entry.task.taskId === id);
-  const matchingId = active.filter((entry) => matchesId(entry, id));
-  const matches = exact.length
-    ? exact
-    : matchingId.length
-      ? matchingId
-      : active.filter((entry) => entry.task.taskId.endsWith(id) || entry.task.title.endsWith(id));
+  const matches = exact.length ? exact : active.filter((entry) => matchesId(entry, id));
   if (matches.length === 1) finishTasks(proxy, (entry) => entry === matches[0], "stopped");
 }
 
@@ -268,22 +263,16 @@ function noRunningTasks(content) {
     })
     .join("\n")
     .trim();
-  if (
-    /\b[1-9]\d* (?:running|active) (?:background )?tasks?\b|\b(?:running|active) tasks:\s*(?:[1-9]\d*|\[\s*[^\]\s])/i.test(
-      text,
-    )
-  )
-    return false;
   return (
     text === "[]" ||
     text === "{}" ||
-    /\b(?:no (?:running|active) (?:background )?tasks|0 running tasks|running tasks:\s*(?:none|0))\b|\brunning tasks:\s*\[\s*\]/i.test(
+    /^(?:no (?:running|active) (?:background )?tasks|0 running tasks|running tasks:\s*(?:none|0|\[\s*\]))\.?$/i.test(
       text,
     )
   );
 }
 
-function observeCleanup(proxy, name, rawInput, action, update) {
+function observeCleanup(proxy, sessionId, owner, name, rawInput, action, update) {
   if (update.status !== "completed") return;
   if (name === "swarm" && action === "kill") {
     const worker = rawInput?.name;
@@ -311,7 +300,12 @@ function observeCleanup(proxy, name, rawInput, action, update) {
     }
   } else if (name === "manage_task" && action === "kill") {
     killTask(proxy, rawInput.TaskId ?? rawInput.task_id);
-  } else if (name === "manage_task" && action === "list" && noRunningTasks(update.content)) {
+  } else if (
+    sessionId === owner &&
+    name === "manage_task" &&
+    action === "list" &&
+    noRunningTasks(update.content)
+  ) {
     const reasons = new Set(["daemon", "schedule", "workflow"]);
     finishTasks(proxy, (entry) => reasons.has(entry.reason), "done");
     for (const reason of reasons) proxy.directNativePinReasons.delete(reason);
@@ -366,7 +360,7 @@ function observeBackgroundTool(proxy, sessionId, owner, turn, update) {
   ) {
     return true;
   }
-  if (cleanup) observeCleanup(proxy, name, rawInput, action, update);
+  if (cleanup) observeCleanup(proxy, sessionId, owner, name, rawInput, action, update);
   if (
     !TASK_TYPES.has(name) &&
     name !== "swarm" &&
@@ -446,6 +440,17 @@ function publish(proxy, params) {
   proxy.client({ jsonrpc: "2.0", method: "_cowboy/direct_native_activity", params });
 }
 
+function hasRunningCowboyChild(proxy, sessionId) {
+  const children = proxy.subagents?.children;
+  if (!(children instanceof Map)) return false;
+  for (const child of children.values()) {
+    if (child?.parent === sessionId && (child.state === "starting" || child.state === "running")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function pinDirectNativeActivity(proxy, sessionId) {
   if (
     typeof sessionId !== "string" ||
@@ -453,7 +458,7 @@ export function pinDirectNativeActivity(proxy, sessionId) {
     proxy.directNativeModeFile.owner !== sessionId
   )
     return;
-  proxy.directNativePinReasons.add("unsolicited");
+  proxy.directNativePinReasons.add("cowboy_child");
   settleDirectNativeActivity(proxy, sessionId);
 }
 
@@ -477,6 +482,12 @@ export function releaseDirectNativeActivity(proxy, sessionId) {
 
 export function settleDirectNativeActivity(proxy, sessionId) {
   if (proxy.directNativeModeFile.owner !== sessionId || proxy.closing) return;
+  if (
+    proxy.directNativePinReasons.has("cowboy_child") &&
+    !hasRunningCowboyChild(proxy, sessionId)
+  ) {
+    proxy.directNativePinReasons.delete("cowboy_child");
+  }
   const { tasks, activeTaskCount } = taskSnapshot(proxy);
   const hasIndeterminate = proxy.directNativePinReasons.size > 0;
   const state = hasIndeterminate || activeTaskCount > 0 ? "active" : "idle";
