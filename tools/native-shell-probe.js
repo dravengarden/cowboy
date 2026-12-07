@@ -8,7 +8,7 @@ async function probeCowboyNativeShell(remote) {
     tests.push(name);
   };
   if (remote) {
-    check("remote Cowboy origin", location.origin === "https://cowboy.stormbird.xyz");
+    check("remote Matrix origin", location.origin === "https://matrix.stormbird.xyz");
     check("remote document ready", document.readyState === "complete");
     const heading = document.querySelector("form h1");
     check(
@@ -38,7 +38,7 @@ async function probeCowboyNativeShell(remote) {
   check("unknown Plugin capability rejected", denied);
   const passkeys = await host.invoke("webauthn", {
     action: "capabilities",
-    rp_id: "cowboy.stormbird.xyz",
+    rp_id: "matrix.stormbird.xyz",
   });
   check("unentitled shell fails closed", passkeys.ok === true && passkeys.available === false);
   async function openerDenied(url) {

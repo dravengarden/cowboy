@@ -13,6 +13,11 @@ async function verifyAppleProject(read: (path: string) => Promise<string>): Prom
     "default project must not require a personal signing team",
   );
   requireValue(project.includes("path: Sources"), "Xcode must include both owned bridges");
+  requireValue(
+    project.includes("PRODUCT_NAME: Matrix") &&
+      project.includes("PRODUCT_BUNDLE_IDENTIFIER: top.thundersparrow.matrix"),
+    "Xcode must build the Matrix product",
+  );
   const exportOptions = await read("apple/ExportOptions.plist");
   requireValue(
     exportOptions.includes("<string>app-store-connect</string>") &&
@@ -27,14 +32,14 @@ async function verifyAppleProject(read: (path: string) => Promise<string>): Prom
 
 function verifyCustomUrlSchemes(iosInfo: string, macInfo: string): void {
   const schemeRe =
-    /<key>CFBundleURLTypes<\/key>[\s\S]*?<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>xyz\.stormbird\.cowboy<\/string>\s*<\/array>/;
+    /<key>CFBundleURLTypes<\/key>[\s\S]*?<key>CFBundleURLSchemes<\/key>\s*<array>\s*<string>xyz\.stormbird\.matrix<\/string>\s*<\/array>/;
   for (const [label, plist] of [
     ["iOS", iosInfo],
     ["macOS", macInfo],
   ] as const) {
     requireValue(
       schemeRe.test(plist),
-      `${label} Info.plist must declare reverse-DNS URL scheme xyz.stormbird.cowboy`,
+      `${label} Info.plist must declare reverse-DNS URL scheme xyz.stormbird.matrix`,
     );
   }
 }
@@ -73,7 +78,11 @@ async function verifyAndroidShell(
     "unexpected Android ABI inventory",
   );
   const androidActivity = await read(
-    "android/app/src/main/java/top/thundersparrow/cowboy/MainActivity.kt",
+    "android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt",
+  );
+  requireValue(
+    /^package top\.thundersparrow\.matrix$/m.test(androidActivity),
+    "Android activity must use the Matrix package",
   );
   requireValue(
     /class MainActivity : TauriActivity\(\)/.test(androidActivity),
@@ -88,27 +97,10 @@ async function verifyAndroidShell(
   );
 }
 
-export async function verifyNativeShell(repository: string): Promise<void> {
-  const root = await realpath(repository);
-  const native = resolve(root, "apps/native-shell");
-  requireValue(
-    (await realpath(native)) === native,
-    "native shell must be owned by this checkout, not a source symlink",
-  );
-  async function walk(path: string): Promise<void> {
-    for (const entry of await readdir(path, { withFileTypes: true })) {
-      requireValue(!entry.isSymbolicLink(), "native source symlink: " + entry.name);
-      if (entry.isDirectory()) {
-        // Cargo/Tauri outputs are never release inputs (Git archive stages only
-        // tracked sources); refuse even output symlinks before skipping them.
-        if (path === resolve(native, "tauri") && ["target", "gen"].includes(entry.name)) continue;
-        await walk(resolve(path, entry.name));
-      }
-    }
-  }
-  await walk(native);
-  const read = (path: string) => readFile(resolve(native, path), "utf8");
-  const toolchain = JSON.parse(await read("toolchain.json"));
+async function verifyRustCrates(
+  read: (path: string) => Promise<string>,
+  toolchain: { rust: string; crates: Record<string, unknown> },
+): Promise<void> {
   const manifest = await read("tauri/Cargo.toml");
   const lock = await read("tauri/Cargo.lock");
   // The pinned unused-dependency checker cannot scan build.rs. Keep its one
@@ -145,24 +137,6 @@ export async function verifyNativeShell(repository: string): Promise<void> {
       (Number(taoVersion[2]) > 37 || (Number(taoVersion[2]) === 37 && Number(taoVersion[3]) >= 1)),
     "iOS scene lifecycle requires Tao 0.37.1 or newer",
   );
-  const iosInfo = await read("tauri/Info.ios.plist");
-  verifyCustomUrlSchemes(iosInfo, await read("tauri/Info.plist"));
-  const conformanceInfo = await read("apple/Conformance/Info.plist");
-  const conformanceMain = await read("apple/Conformance/main.mm");
-  requireValue(
-    conformanceInfo.includes("<key>UIApplicationSceneManifest</key>") &&
-      conformanceInfo.includes("<string>CowboyPluginConformance</string>") &&
-      conformanceInfo.includes("<key>UIWindowSceneSessionRoleApplication</key>") &&
-      conformanceMain.includes("initWithWindowScene:") &&
-      conformanceMain.includes("UIWindowSceneDelegate,"),
-    "native conformance fixture needs its own window-scene lifecycle",
-  );
-  requireValue(
-    /<key>UIApplicationSceneManifest<\/key>\s*<dict>\s*<key>UIApplicationSupportsMultipleScenes<\/key>\s*<false\/>\s*<key>UISceneConfigurations<\/key>\s*<dict>\s*<key>UIWindowSceneSessionRoleApplication<\/key>\s*<array>\s*<dict>\s*<key>UISceneConfigurationName<\/key>\s*<string>TaoScene<\/string>\s*<key>UISceneDelegateClassName<\/key>\s*<string>TaoSceneDelegate<\/string>/.test(
-      iosInfo,
-    ),
-    "iOS needs a static single-scene Tao delegate configuration",
-  );
   for (const [name, version] of Object.entries(toolchain.crates)) {
     requireValue(
       typeof version === "string" && /^\d+\.\d+\.\d+$/.test(version),
@@ -195,6 +169,56 @@ export async function verifyNativeShell(repository: string): Promise<void> {
       "native lock must use checksummed registry dependencies",
     );
   }
+}
+
+async function verifyAppleLifecycle(read: (path: string) => Promise<string>): Promise<void> {
+  const iosInfo = await read("tauri/Info.ios.plist");
+  verifyCustomUrlSchemes(iosInfo, await read("tauri/Info.plist"));
+  requireValue(
+    /<key>CFBundleDisplayName<\/key>\s*<string>Matrix<\/string>/.test(iosInfo),
+    "iOS display name must be Matrix",
+  );
+  const conformanceInfo = await read("apple/Conformance/Info.plist");
+  const conformanceMain = await read("apple/Conformance/main.mm");
+  requireValue(
+    conformanceInfo.includes("<key>UIApplicationSceneManifest</key>") &&
+      conformanceInfo.includes("<string>CowboyPluginConformance</string>") &&
+      conformanceInfo.includes("<key>UIWindowSceneSessionRoleApplication</key>") &&
+      conformanceMain.includes("initWithWindowScene:") &&
+      conformanceMain.includes("UIWindowSceneDelegate,"),
+    "native conformance fixture needs its own window-scene lifecycle",
+  );
+  requireValue(
+    /<key>UIApplicationSceneManifest<\/key>\s*<dict>\s*<key>UIApplicationSupportsMultipleScenes<\/key>\s*<false\/>\s*<key>UISceneConfigurations<\/key>\s*<dict>\s*<key>UIWindowSceneSessionRoleApplication<\/key>\s*<array>\s*<dict>\s*<key>UISceneConfigurationName<\/key>\s*<string>TaoScene<\/string>\s*<key>UISceneDelegateClassName<\/key>\s*<string>TaoSceneDelegate<\/string>/.test(
+      iosInfo,
+    ),
+    "iOS needs a static single-scene Tao delegate configuration",
+  );
+}
+
+export async function verifyNativeShell(repository: string): Promise<void> {
+  const root = await realpath(repository);
+  const native = resolve(root, "apps/native-shell");
+  requireValue(
+    (await realpath(native)) === native,
+    "native shell must be owned by this checkout, not a source symlink",
+  );
+  async function walk(path: string): Promise<void> {
+    for (const entry of await readdir(path, { withFileTypes: true })) {
+      requireValue(!entry.isSymbolicLink(), "native source symlink: " + entry.name);
+      if (entry.isDirectory()) {
+        // Cargo/Tauri outputs are never release inputs (Git archive stages only
+        // tracked sources); refuse even output symlinks before skipping them.
+        if (path === resolve(native, "tauri") && ["target", "gen"].includes(entry.name)) continue;
+        await walk(resolve(path, entry.name));
+      }
+    }
+  }
+  await walk(native);
+  const read = (path: string) => readFile(resolve(native, path), "utf8");
+  const toolchain = JSON.parse(await read("toolchain.json"));
+  await verifyRustCrates(read, toolchain);
+  await verifyAppleLifecycle(read);
   const config = JSON.parse(await read("tauri/tauri.conf.json"));
   const [cliMajor, cliMinor] = String(toolchain.tauriCli).split(".").map(Number);
   requireValue(
@@ -213,7 +237,12 @@ export async function verifyNativeShell(repository: string): Promise<void> {
     "native frontend escapes checkout",
   );
   requireValue(frontend === resolve(native, "loader"), "native shell must embed its owned loader");
-  requireValue(config.identifier === "top.thundersparrow.cowboy", "native identity changed");
+  requireValue(
+    config.identifier === "top.thundersparrow.matrix" &&
+      config.productName === "Matrix" &&
+      config.build.devUrl === "https://matrix.stormbird.xyz",
+    "native identity must be Matrix",
+  );
   // Tauri's own drag-drop handler swallows OS file drops before the WebView
   // sees them, which would disable the Composer's HTML5 file drop.
   requireValue(
@@ -251,9 +280,9 @@ export async function verifyNativeShell(repository: string): Promise<void> {
     "apple/Sources/cowboy-app/CowboyKeyboardGeometry.h",
     "apple/Sources/cowboy-app/CowboyDevBridge.swift",
     "apple/Assets.xcassets/AppIcon.appiconset/Contents.json",
-    "android/app/src/main/java/top/thundersparrow/cowboy/MainActivity.kt",
-    "android/app/src/main/java/top/thundersparrow/cowboy/AuthenticationBrowser.kt",
-    "android/app/src/main/java/top/thundersparrow/cowboy/NativeHaptics.kt",
+    "android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt",
+    "android/app/src/main/java/top/thundersparrow/matrix/AuthenticationBrowser.kt",
+    "android/app/src/main/java/top/thundersparrow/matrix/NativeHaptics.kt",
   ])
     await read(path);
   await verifyAndroidShell(read, toolchain.android, config);
@@ -261,8 +290,13 @@ export async function verifyNativeShell(repository: string): Promise<void> {
   const capabilities = JSON.parse(await read("tauri/capabilities/remote-haptics.json"));
   requireValue(
     JSON.stringify(capabilities.remote.urls) ===
-      JSON.stringify(["https://cowboy.stormbird.xyz", "https://cowboy.stormbird.xyz/*"]),
-    "remote native IPC must stay scoped to Cowboy",
+      JSON.stringify([
+        "https://matrix.stormbird.xyz",
+        "https://matrix.stormbird.xyz/*",
+        "https://cowboy.stormbird.xyz",
+        "https://cowboy.stormbird.xyz/*",
+      ]),
+    "remote native IPC must stay scoped to Matrix and its Cowboy transition alias",
   );
 }
 

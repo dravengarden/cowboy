@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Cowboy's native product from this clean Git revision. Build-only:
+# Build Matrix's native product from this clean Git revision. Build-only:
 # no signing credentials, provisioning updates, installation or app launch.
 set -euo pipefail
 native_platform="${1:-ios-sim}"
@@ -151,7 +151,7 @@ def field(pattern):
         raise SystemExit("APK badging lacks " + pattern)
     return match.group(1)
 package = field(r"^package: name='([^']+)'")
-if package != "top.thundersparrow.cowboy":
+if package != "top.thundersparrow.matrix":
     raise SystemExit("Unexpected Android application id: " + package)
 min_sdk = int(field(r"^(?:minSdkVersion|sdkVersion):'(\d+)'"))
 if min_sdk != android["minSdk"]:
@@ -239,10 +239,10 @@ export CARGO_TARGET_DIR="$native_build/target"
 cd "$native_source/tauri"
 if [ "$native_platform" = macos ]; then
   cargo tauri build --bundles app --target aarch64-apple-darwin "${native_flags[@]}" -- --locked
-  native_app="$CARGO_TARGET_DIR/aarch64-apple-darwin/$native_profile/bundle/macos/Cowboy.app"
+  native_app="$CARGO_TARGET_DIR/aarch64-apple-darwin/$native_profile/bundle/macos/Matrix.app"
 else
   # Export before tauri embeds its Swift archive in its rlib, then verify the
-  # complete runtime inventory before compiling Cowboy's staticlib/cdylib.
+  # complete runtime inventory before compiling Matrix's staticlib/cdylib.
   # Tauri's Xcode build does not forward arbitrary wrapper environment vars.
   # Cargo discovers this build-local config from its native manifest directory.
   mkdir -p .cargo
@@ -300,14 +300,14 @@ PY
   native_target=aarch64
   if [ "$native_platform" = ios-sim ]; then native_target=aarch64-sim; fi
   cargo tauri ios build --no-sign --archive-only --target "$native_target" "${native_flags[@]}" -- --locked
-  native_app="$native_source/tauri/gen/apple/build/cowboy-app_iOS.xcarchive/Products/Applications/Cowboy.app"
+  native_app="$native_source/tauri/gen/apple/build/cowboy-app_iOS.xcarchive/Products/Applications/Matrix.app"
 fi
 test -d "$native_app" || { echo "Build returned no app at its exact output path: $native_app" >&2; exit 1; }
 cmp "$native_source/tauri/Cargo.lock" "$native_repo/apps/native-shell/tauri/Cargo.lock"
 if [ "$native_platform" = ios ]; then
   # Preserve the complete unsigned Xcode archive for App Store Connect /
   # TestFlight signing and upload in publish-ios-appstore.sh.
-  ditto "$native_source/tauri/gen/apple/build/cowboy-app_iOS.xcarchive" "$native_build/Cowboy.xcarchive"
+  ditto "$native_source/tauri/gen/apple/build/cowboy-app_iOS.xcarchive" "$native_build/Matrix.xcarchive"
 fi
 # Record the actual executable and source bytes, not a glob-selected DerivedData
 # product or an old receipt. Failure above leaves no success receipt.
@@ -318,8 +318,13 @@ app, build = pathlib.Path(app), pathlib.Path(build)
 info_path = app / ("Contents/Info.plist" if platform == "macos" else "Info.plist")
 info = plistlib.loads(info_path.read_bytes())
 binary = app / ("Contents/MacOS" if platform == "macos" else "") / info["CFBundleExecutable"]
-if info["CFBundleIdentifier"] != "top.thundersparrow.cowboy":
+if info["CFBundleIdentifier"] != "top.thundersparrow.matrix":
     raise SystemExit("Unexpected native bundle identifier")
+schemes = [scheme for entry in info.get("CFBundleURLTypes", []) for scheme in entry.get("CFBundleURLSchemes", [])]
+if "xyz.stormbird.matrix" not in schemes:
+    raise SystemExit("Compiled bundle lacks the Matrix launcher URL scheme")
+if platform != "macos" and info.get("CFBundleDisplayName") != "Matrix":
+    raise SystemExit("Unexpected iOS display name (App Store Connect name: Matrix AI)")
 if expected_version and info.get("CFBundleShortVersionString") != expected_version:
     raise SystemExit(f"Compiled CFBundleShortVersionString {info.get('CFBundleShortVersionString')!r} != {expected_version!r}")
 if expected_build and info.get("CFBundleVersion") != expected_build:
@@ -376,10 +381,10 @@ if platform != "macos" and int(report["xcode"].split()[1].split(".")[0]) >= 27:
     if report["swift_rs_compat"]["validated_at"] != "cowboy_app_lib":
         raise SystemExit("Incomplete Swift runtime compatibility validation")
 if platform == "ios":
-    xcarchive = build / "Cowboy.xcarchive"
+    xcarchive = build / "Matrix.xcarchive"
     archive_info = plistlib.loads((xcarchive / "Info.plist").read_bytes())
     archive_props = archive_info.get("ApplicationProperties", {})
-    archive_app = xcarchive / "Products/Applications/Cowboy.app"
+    archive_app = xcarchive / "Products/Applications/Matrix.app"
     archive_app_info = plistlib.loads((archive_app / "Info.plist").read_bytes())
     archive_bin = archive_app / archive_app_info["CFBundleExecutable"]
     if hashlib.sha256(archive_bin.read_bytes()).hexdigest() != report["executable_sha256"]:

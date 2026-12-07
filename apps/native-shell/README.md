@@ -164,7 +164,7 @@ provisioning. Distribution signing, device installation, Associated Domains,
 real login and physical keyboard/swipe acceptance remain separate release steps.
 An unsigned device archive cannot be installed without explicit signing.
 
-Device builds preserve the full unsigned `Cowboy.xcarchive` and record its path,
+Device builds preserve the full unsigned `Matrix.xcarchive` and record its path,
 bundle identifier, version, build number, and executable SHA-256 in the build
 receipt. Optional `--version X.Y.Z` and `--build-number N` flags stamp
 `CFBundleShortVersionString` and `CFBundleVersion` before `xcodegen` and

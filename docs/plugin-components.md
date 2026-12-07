@@ -83,6 +83,17 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.205.0 records the Matrix Phase B rebrand in
+`cowboy.app-shell` 1.1.47, `cowboy.state-store` 2.1.3,
+`cowboy.provider-ui` 3.9.1 and `cowboy.provider-runtime` 1.3.76 (owned
+Antigravity ACP 1.0.66). Exact peer pins advance state-sync to 1.5.3,
+state-sync-idb to 1.8.7 and provider-authoring to 1.0.22. The seven
+Provider Plugins that consume the changed runtime/UI closure and the Review
+Plugin advance to new source versions. Other Plugin versions, the historical
+component registry, the Cowboy component and publisher identities, and the
+Cardea/Zion signing contracts are unchanged. This is source integration
+metadata; no signed release has been published here.
+
 Component release 3.203.0 records Zed 1.39.15, updating the Zed adapter lockfile
 to `serde_json` 1.0.157 (RUSTSEC-2026-0649, pulling `foldhash` under the
 OSI-approved `Zlib` license). No component changes.

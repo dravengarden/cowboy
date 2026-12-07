@@ -28,7 +28,7 @@ function fixture() {
   const invocations: string[] = [];
   const requests: [string, RequestInit][] = [];
   const context = {
-    origin: "https://cowboy.stormbird.xyz",
+    origin: "https://matrix.stormbird.xyz",
     ready: "complete",
     heading: "Sign in",
     headingHeight: 30,
@@ -148,11 +148,11 @@ test("local loader, foreign origin and wrong port cannot pass remote acceptance"
   for (const origin of [
     "tauri://localhost",
     "https://foreign.invalid",
-    "https://cowboy.stormbird.xyz:444",
+    "https://matrix.stormbird.xyz:444",
   ]) {
     const test = fixture();
     test.context.origin = origin;
-    await rejects(() => test.run(true), "remote Cowboy origin");
+    await rejects(() => test.run(true), "remote Matrix origin");
     assert(test.requests.length === 0 && test.invocations.length === 0, "wrong-origin effects");
   }
 });

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Export and upload one unsigned iOS release archive recorded by
-# build-native-shell.sh to App Store Connect / TestFlight.
+# build-native-shell.sh to App Store Connect / TestFlight (Matrix AI).
 # Signing and upload stay separate from the build: build-native-shell.sh never
 # reads signing credentials, and this step accepts only an exact,
 # receipt-verified .xcarchive.
@@ -111,7 +111,15 @@ except ValueError as exc:
 if not xcarchive.is_dir():
     raise SystemExit("xcarchive directory is missing: " + str(xcarchive))
 
-app = xcarchive / "Products/Applications/Cowboy.app"
+# Select only the exact product named by the receipt, not a directory glob.
+# Keep the explicitly identified pre-transition Cowboy archives verifiable.
+app_name = {
+    "top.thundersparrow.matrix": "Matrix.app",
+    "top.thundersparrow.cowboy": "Cowboy.app",
+}.get(build.get("bundle_id"))
+if app_name is None:
+    raise SystemExit("unexpected build receipt bundle identifier")
+app = xcarchive / "Products/Applications" / app_name
 info = plistlib.loads((app / "Info.plist").read_bytes())
 binary = app / info["CFBundleExecutable"]
 digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
@@ -129,6 +137,17 @@ if (
     or build_version != build.get("build_version")
 ):
     raise SystemExit("archive Info.plist identity/version metadata differs from the build receipt")
+archive_props = plistlib.loads((xcarchive / "Info.plist").read_bytes()).get("ApplicationProperties", {})
+if (
+    archive_props.get("CFBundleIdentifier") != bundle_id
+    or archive_props.get("CFBundleShortVersionString") != version
+    or archive_props.get("CFBundleVersion") != build_version
+):
+    raise SystemExit("xcarchive ApplicationProperties differ from the build receipt")
+if bundle_id == "top.thundersparrow.matrix":
+    schemes = [scheme for entry in info.get("CFBundleURLTypes", []) for scheme in entry.get("CFBundleURLSchemes", [])]
+    if info.get("CFBundleDisplayName") != "Matrix" or "xyz.stormbird.matrix" not in schemes:
+        raise SystemExit("archived app lacks Matrix display name or launcher URL scheme")
 if not re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)", str(version or "")):
     raise SystemExit("invalid CFBundleShortVersionString for App Store Connect: " + repr(version))
 if not build_version or len(str(build_version)) > 18 or not re.fullmatch(r"(?:0|[1-9]\d*)(?:\.(?:0|[1-9]\d*)){0,2}", str(build_version)):

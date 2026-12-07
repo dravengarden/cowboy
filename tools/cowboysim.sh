@@ -3,7 +3,7 @@
 # This script runs on the Mac; cowboysim-remote.sh supplies the owned SSH path.
 set -euo pipefail
 
-BID="top.thundersparrow.cowboy"
+BID="top.thundersparrow.matrix"
 DEVPORT="${COWBOY_SIM_DEVPORT:-4171}"
 if [ "${1:-help}" = help ]; then
   echo "COWBOY_SIM_UDID=<explicit simulator> bash tools/cowboysim.sh {boot|launch|status|ping|eval|aeval|url|reload|appearance|shot|log}"
@@ -97,7 +97,7 @@ case "$command" in
     ;;
   log)
     xcrun simctl spawn "$SIM" log stream --level debug \
-      --predicate "processImagePath CONTAINS[c] 'Cowboy'"
+      --predicate "processImagePath CONTAINS[c] 'Matrix'"
     ;;
   status)
     echo "sim=$SIM"

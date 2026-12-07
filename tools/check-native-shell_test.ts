@@ -72,6 +72,34 @@ for (const [name, path, before, after, message] of [
     "App-Bound Domains configuration requires the Tauri CLI 2.12 schema",
   ],
   [
+    "old native identifier",
+    "tauri/tauri.conf.json",
+    '"identifier": "top.thundersparrow.matrix"',
+    '"identifier": "top.thundersparrow.cowboy"',
+    "native identity must be Matrix",
+  ],
+  [
+    "old Xcode product name",
+    "apple/project.yml",
+    "PRODUCT_NAME: Matrix",
+    "PRODUCT_NAME: Cowboy",
+    "Xcode must build the Matrix product",
+  ],
+  [
+    "old iOS display name",
+    "tauri/Info.ios.plist",
+    "<string>Matrix</string>",
+    "<string>Cowboy</string>",
+    "iOS display name must be Matrix",
+  ],
+  [
+    "missing canonical IPC scope",
+    "tauri/capabilities/remote-haptics.json",
+    "https://matrix.stormbird.xyz/*",
+    "https://matrix.stormbird.xyz:444/*",
+    "IPC must stay scoped",
+  ],
+  [
     "missing Scene delegate",
     "tauri/Info.ios.plist",
     "<string>TaoSceneDelegate</string>",
@@ -81,16 +109,16 @@ for (const [name, path, before, after, message] of [
   [
     "missing iOS custom URL scheme",
     "tauri/Info.ios.plist",
-    "<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>xyz.stormbird.cowboy</string>",
+    "<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>xyz.stormbird.matrix</string>",
     "<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>other.scheme</string>",
-    "iOS Info.plist must declare reverse-DNS URL scheme xyz.stormbird.cowboy",
+    "iOS Info.plist must declare reverse-DNS URL scheme xyz.stormbird.matrix",
   ],
   [
     "missing macOS custom URL scheme",
     "tauri/Info.plist",
-    "<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>xyz.stormbird.cowboy</string>",
+    "<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>xyz.stormbird.matrix</string>",
     "<key>CFBundleURLSchemes</key>\n\t\t\t<array>\n\t\t\t\t<string>other.scheme</string>",
-    "macOS Info.plist must declare reverse-DNS URL scheme xyz.stormbird.cowboy",
+    "macOS Info.plist must declare reverse-DNS URL scheme xyz.stormbird.matrix",
   ],
   [
     "empty Scene configurations",
@@ -180,14 +208,14 @@ for (const [name, path, before, after, message] of [
   ],
   [
     "template Android activity",
-    "android/app/src/main/java/top/thundersparrow/cowboy/MainActivity.kt",
+    "android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt",
     "class MainActivity : TauriActivity()",
     "class MainActivity : android.app.Activity()",
     "extend the generated TauriActivity",
   ],
   [
     "Android without an authentication browser",
-    "android/app/src/main/java/top/thundersparrow/cowboy/MainActivity.kt",
+    "android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt",
     "authenticationBrowser.install(webView)",
     "",
     "install the authentication browser",
@@ -278,7 +306,10 @@ test("native build is locked, fresh and build-only", async () => {
     "--receipt-path",
     "--version",
     "--build-number",
-    "Cowboy.xcarchive",
+    "Matrix.xcarchive",
+    "Matrix.app",
+    "top.thundersparrow.matrix",
+    "xyz.stormbird.matrix",
     'open("x")',
   ]) {
     assert(builder.includes(contract), "missing native build contract: " + contract);
@@ -296,6 +327,8 @@ test("native build is locked, fresh and build-only", async () => {
   }
   const publisher = await readFile(resolve(root, "tools/publish-ios-appstore.sh"), "utf8");
   for (const contract of [
+    "Matrix.app",
+    "top.thundersparrow.matrix",
     "-exportArchive",
     "-allowProvisioningUpdates",
     "-authenticationKeyPath",
@@ -350,7 +383,7 @@ test("bundled Settings opener uses the actual URL argument and a closed scope", 
       },
     },
     { style: {} },
-    "Cowboy",
+    "Matrix",
   );
   assert(called, "loader did not invoke Settings opener");
   const local = JSON.parse(

@@ -4,6 +4,22 @@ Canonical Matrix Machine service templates and transition notes for existing
 Cowboy Machine installations (canonical Controller origin:
 `https://matrix.stormbird.xyz`).
 
+## Nix release names
+
+The Matrix Controller, Web and Machine release outputs are
+`.#matrix-controller-release`, `.#matrix-web-release` and
+`.#matrix-machine-release`. The corresponding `.#cowboy-*-release`
+compatibility names select the exact same immutable derivations. The release
+bundles expose `bin/matrix*` beside the existing `bin/cowboy*` executables;
+companion lookup, recorded paths and generation identity remain unchanged.
+
+The `matrix-machine-host-release` and
+`matrix-machine-writer-host-release` aliases retain the same accepted
+worker/executor pin and byte-identity guard as their Cowboy equivalents.
+Changes to the shared worker interface require separate worker-pin
+acceptance ([runbook](../docs/machine-worker-pin-advance-runbook.md)); the
+Matrix aliases do not bypass that boundary.
+
 ## Templates
 
 - macOS LaunchAgent: `xyz.stormbird.matrix-machine.plist` (unsuffixed label

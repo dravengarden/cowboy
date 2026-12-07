@@ -16,8 +16,8 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLE_ID = "top.thundersparrow.cowboy"
-REMOTE_ORIGIN = "https://cowboy.stormbird.xyz"
+BUNDLE_ID = "top.thundersparrow.matrix"
+REMOTE_ORIGIN = "https://matrix.stormbird.xyz"
 
 
 def probe_script(remote):
@@ -79,7 +79,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("receipt", type=Path, help="exact Debug Simulator build receipt.json")
     parser.add_argument("--remote", action="store_true",
-                        help="also require the real remote logged-out Cowboy page; never logs in")
+                        help="also require the real remote logged-out Matrix page; never logs in")
     parser.add_argument("--device", choices=["iphone", "ipad"], default="iphone",
                         help="device family for the exclusively-created Simulator")
     args = parser.parse_args()
@@ -102,7 +102,7 @@ def main():
     original = Path(build["app"]).resolve(strict=True)
     original.relative_to(receipt_path.parent)
     info = plistlib.loads((original / "Info.plist").read_bytes())
-    if info["CFBundleIdentifier"] != BUNDLE_ID:
+    if info["CFBundleIdentifier"] != BUNDLE_ID or build.get("bundle_id") != BUNDLE_ID:
         raise SystemExit("Unexpected bundle identity")
     binary = original / info["CFBundleExecutable"]
     if hashlib.sha256(binary.read_bytes()).hexdigest() != build["executable_sha256"]:
@@ -129,7 +129,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="cowboy-tauri-smoke-") as temp:
         try:
-            app = Path(temp) / "Cowboy.app"
+            app = Path(temp) / "Matrix.app"
             # Sign only a disposable copy; the original immutable build stays
             # unsigned with its recorded executable digest.
             shutil.copytree(original, app, symlinks=True)
@@ -137,7 +137,7 @@ def main():
             runtimes = json.loads(command("xcrun", "simctl", "list", "runtimes", "--json", capture=True))
             choices = [r for r in runtimes["runtimes"] if r.get("isAvailable") and ".iOS-" in r["identifier"]]
             runtime = max(choices, key=lambda r: tuple(map(int, r["version"].split("."))))["identifier"]
-            simulator = command("xcrun", "simctl", "create", "Cowboy Tauri Smoke " + revision[:8],
+            simulator = command("xcrun", "simctl", "create", "Matrix Tauri Smoke " + revision[:8],
                                 "com.apple.CoreSimulator.SimDeviceType." +
                                 ("iPad-mini-A17-Pro" if args.device == "ipad" else "iPhone-16"),
                                 runtime, capture=True)

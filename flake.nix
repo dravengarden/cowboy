@@ -1,5 +1,5 @@
 {
-  description = "cowboy — drive coding-agent CLIs from anywhere over ACP, with one shared live progress";
+  description = "Matrix — drive coding-agent CLIs from anywhere over ACP, with one shared live progress";
 
   inputs.nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
@@ -1058,6 +1058,19 @@
           ./web/src/services/performanceMonitor.ts
         ];
       };
+      # Matrix and Cowboy entry points share the same underlying artifact.
+      # Keep the legacy names (including wrapped companion lookup and retained
+      # worker paths) intact. Aliases are relative so they resolve in this
+      # release root, not in another generation.
+      matrix-command-aliases = ''
+        for executable in "$out"/bin/cowboy*; do
+          test -x "$executable"
+          command="''${executable##*/}"
+          alias="matrix''${command#cowboy}"
+          ln -s "$command" "$out/bin/$alias"
+          test -x "$out/bin/$alias"
+        done
+      '';
       cowboy-controller-release =
         pkgs.runCommand "cowboy-controller-release" { } ''
           test -e ${cowboy-structure-check}
@@ -1072,6 +1085,8 @@
           exec ${bun}/bin/bun "$out/libexec/frontend-performance-report.js" --cowboy "$out/bin/cowboy" "\$@"
           EOF
           chmod +x "$out/bin/cowboy-frontend-performance-report"
+          ${matrix-command-aliases}
+          test -x "$out/bin/matrix"
           cat >"$out/etc/cowboy-release/source.json" <<'EOF'
           ${builtins.toJSON (release-source "controller" false)}
           EOF
@@ -1190,6 +1205,10 @@
           ln -s ${cowboy-zed-server}/bin/cowboy-zed-server \
             "$out/bin/cowboy-zed-server"
         ''}
+        ${matrix-command-aliases}
+        for command in matrix matrix-machine matrix-acp-worker matrix-machine-install; do
+          test -x "$out/bin/$command"
+        done
         machine_help="$(${cowboy-machine}/bin/cowboy-machine --help)"
         printf '%s\n' "$machine_help" \
           | ${pkgs.gnugrep}/bin/grep -F -- '--socket' >/dev/null
@@ -1402,6 +1421,16 @@
         cowboy-chromium-test-browser = pkgs.chromium;
         cowboy-controller-release = cowboy-controller-release;
         cowboy-web-release = cowboy-web-release;
+        # Canonical release names are aliases of the exact same derivations.
+        # In particular, host-only releases keep the original retained-worker
+        # interface assertion; using Matrix cannot select a newer worker.
+        matrix-controller-release = cowboy-controller-release;
+        matrix-web-release = cowboy-web-release;
+        matrix-machine-release = machine-releases.cowboy-machine-release;
+        matrix-machine-host-release = machine-releases.cowboy-machine-host-release;
+        matrix-machine-writer-host-release = machine-releases.cowboy-machine-writer-host-release;
+        matrix-machine-bootstrap-release = machine-releases.cowboy-machine-bootstrap-release;
+        matrix-machine-host-bootstrap-release = machine-releases.cowboy-machine-host-bootstrap-release;
       } // machine-releases;
 
       # `cowboy-tests` runs the Rust tests hermetically in `nix flake check`;

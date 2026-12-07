@@ -126,7 +126,10 @@ test("official Apple shells isolate their WebAuthn association", async () => {
     ),
   ) as { bundle?: { macOS?: Record<string, unknown> } };
 
-  assertEquals(association.webcredentials?.apps, ["6SFGHFY924.top.thundersparrow.cowboy"]);
+  assertEquals(association.webcredentials?.apps, [
+    "6SFGHFY924.top.thundersparrow.matrix",
+    "6SFGHFY924.top.thundersparrow.cowboy",
+  ]);
   assertEquals(defaultMacConfig.bundle?.macOS?.signingIdentity, "-");
   assertEquals(defaultMacConfig.bundle?.macOS?.entitlements, undefined);
   assertEquals(passkeyMacConfig.bundle?.macOS?.entitlements, "./Entitlements.plist");
