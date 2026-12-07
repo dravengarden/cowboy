@@ -106,7 +106,6 @@ function detachUnlockListeners(): void {
   for (const ev of SYNC_UNLOCK_EVENTS) {
     globalThis.removeEventListener(ev, unlockOnce);
   }
-  globalThis.removeEventListener("keyup", unlockDeferred);
 }
 
 function unlockOnce(): void {
@@ -121,17 +120,10 @@ function unlockOnce(): void {
   });
 }
 
-function unlockDeferred(): void {
-  if (unlocked) return;
-  detachUnlockListeners();
-  setTimeout(unlockOnce, 0);
-}
-
 if (typeof globalThis.addEventListener === "function") {
   for (const ev of SYNC_UNLOCK_EVENTS) {
     globalThis.addEventListener(ev, unlockOnce, { passive: true });
   }
-  globalThis.addEventListener("keyup", unlockDeferred, { passive: true });
 }
 
 // The three things worth a sound, each with a SEMANTICALLY-shaped chime:

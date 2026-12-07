@@ -10,6 +10,7 @@ import {
   promptDraft,
   promptEditorBinding,
   writePromptDraft,
+  sameAttachmentList,
 } from "../stage/promptTargetStore";
 import { type PromptTargetStore, singlePromptTarget } from "./promptSendCapture";
 import { desktopCompositionActive } from "../commands/keyIntent";
@@ -89,10 +90,10 @@ export function usePromptBinding(
       previous.current.anchor === caret.anchor &&
       previous.current.head === caret.head &&
       draft.composing === isComposing &&
-      draft.attachments.length === attachments.length &&
-      draft.attachments.every(
-        (a, i) => a.id === attachments[i]?.id && a.pending === attachments[i]?.pending,
-      )
+      draft.text === text &&
+      draft.caret.anchor === caret.anchor &&
+      draft.caret.head === caret.head &&
+      sameAttachmentList(draft.attachments, attachments)
     )
       return;
     previous.current = reading;

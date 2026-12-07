@@ -227,18 +227,22 @@ function freeze(original: Element, copy: Element, width: number, height: number)
   for (const [from, to] of pairs) freeze(from, to, width, height);
 }
 
-function staticCopy(root: HTMLElement): HTMLElement {
+function staticCopy(root: HTMLElement): { html: string; used: Set<string> } {
   const clone = root.cloneNode(true) as HTMLElement;
   freeze(root, clone, globalThis.innerWidth, globalThis.innerHeight);
   // The overlay owns the root box; never carry a pinned size on it.
   clone.removeAttribute("style");
   for (const node of clone.querySelectorAll(REMOVED_NODES)) node.remove();
+  // Document classes also count: their rules are retargeted at the shadow host.
+  const used = new Set<string>([...document.documentElement.classList, ...document.body.classList]);
   for (const node of clone.querySelectorAll("*")) {
-    for (const attribute of [...node.attributes]) {
+    for (let index = node.attributes.length - 1; index >= 0; index -= 1) {
+      const attribute = node.attributes[index]!;
       if (strippedAttribute(attribute.name, attribute.value)) node.removeAttribute(attribute.name);
     }
+    for (const name of node.classList) used.add(name);
   }
-  return clone;
+  return { html: clone.innerHTML, used };
 }
 
 function ruleHeader(rule: CSSRule): string {
@@ -279,16 +283,7 @@ function serializeRules(
   }
 }
 
-function usedStyles(clone: HTMLElement): { css: string; fontCss: string } {
-  // The document's own classes count: their rules become `:host` rules, which
-  // is where the snapshot inherits the font scale and palette from.
-  const used = new Set<string>([
-    ...document.documentElement.classList,
-    ...document.body.classList,
-  ]);
-  for (const node of clone.querySelectorAll("*")) {
-    for (const name of node.classList) used.add(name);
-  }
+function usedStyles(used: ReadonlySet<string>): { css: string; fontCss: string } {
   const css: string[] = [];
   const fonts: string[] = [];
   // Vite serves emotion's sheet in speedy mode: the <style> has no text, only
@@ -304,16 +299,36 @@ function usedStyles(clone: HTMLElement): { css: string; fontCss: string } {
   return { css: css.join("\n"), fontCss: fonts.join("\n") };
 }
 
+// A newer capture or sign-out invalidates any suspended background capture.
+let captureGeneration = 0;
+
+interface CaptureOptions {
+  cooperative?: boolean;
+  signal?: AbortSignal;
+  stillCurrent?: () => boolean;
+}
+
 /** Save the current resting screen. Resolves `false` when there is nothing
  * worth saving; never throws. */
-export async function captureBootSnapshot(context: BootSnapshotContext): Promise<boolean> {
+export async function captureBootSnapshot(context: BootSnapshotContext, options: CaptureOptions = {}): Promise<boolean> {
   try {
     if (document.documentElement.hasAttribute("data-cb-theme-preview")) return false;
     const root = document.getElementById("root");
     if (!root || typeof caches === "undefined" || !restingScreen(root)) return false;
-    const clone = staticCopy(root);
-    const html = clone.innerHTML;
-    const { css, fontCss } = usedStyles(clone);
+    const generation = ++captureGeneration;
+    const visibility = document.visibilityState;
+    const valid = (): boolean => generation === captureGeneration &&
+      !options.signal?.aborted && (options.stillCurrent?.() ?? true) &&
+      document.visibilityState === visibility && root.isConnected &&
+      !document.documentElement.hasAttribute("data-cb-theme-preview") && restingScreen(root);
+    const yieldPhase = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+    if (options.cooperative && !valid()) return false;
+    const { html, used } = staticCopy(root);
+    if (options.cooperative) {
+      await yieldPhase();
+      if (!valid()) return false;
+    }
+    const { css, fontCss } = usedStyles(used);
     if (html.length + css.length + fontCss.length > BOOT_SNAPSHOT_MAX_CHARS) return false;
     const style = document.documentElement.style;
     const htmlStyle: [string, string][] = [];
@@ -336,7 +351,12 @@ export async function captureBootSnapshot(context: BootSnapshotContext): Promise
       fontCss,
       html,
     };
+    if (options.cooperative) {
+      await yieldPhase();
+      if (!valid()) return false;
+    }
     const cache = await caches.open(BOOT_SNAPSHOT_CACHE);
+    if (options.cooperative && !valid()) return false;
     await cache.put(
       BOOT_SNAPSHOT_URL,
       new Response(JSON.stringify(snapshot), { headers: { "content-type": "application/json" } }),
@@ -355,6 +375,7 @@ export async function captureBootSnapshot(context: BootSnapshotContext): Promise
 
 /** Forget the saved screen: sign-out, a login answer, another account. */
 export function clearBootSnapshot(): void {
+  captureGeneration += 1;
   try {
     globalThis.localStorage?.removeItem(BOOT_SNAPSHOT_HINT_KEY);
     if (typeof caches !== "undefined") {
@@ -403,6 +424,38 @@ export function rememberBootTheme(
   }
 }
 
+/** Start background work only when the browser has an idle opportunity.
+ * Re-read the context at dispatch and between phases, not at scheduling time. */
+export function scheduleBootSnapshot(context: () => BootSnapshotContext | null): () => void {
+  const abort = new AbortController();
+  const run = (): void => {
+    const current = context();
+    if (abort.signal.aborted || document.visibilityState !== "visible" || !current || current.busy) return;
+    void captureBootSnapshot(current, {
+      cooperative: true,
+      signal: abort.signal,
+      stillCurrent: () => {
+        const next = context();
+        return next !== null && !next.busy && next.user === current.user &&
+          next.sessionId === current.sessionId && next.themeMode === current.themeMode;
+      },
+    });
+  };
+  const cancel = typeof globalThis.requestIdleCallback === "function"
+    ? (() => {
+      const id = globalThis.requestIdleCallback(run);
+      return () => globalThis.cancelIdleCallback(id);
+    })()
+    : (() => {
+      const id = setTimeout(run, 0);
+      return () => clearTimeout(id);
+    })();
+  return () => {
+    abort.abort();
+    cancel();
+  };
+}
+
 /** Backstop for a screen that changes without the app noticing. */
 const PERIODIC_CAPTURE_MS = 60_000;
 
@@ -422,8 +475,10 @@ export function installBootSnapshot(context: () => BootSnapshotContext | null): 
   const onHidden = (): void => {
     if (document.visibilityState === "hidden") capture();
   };
+  let cancelPeriodic: (() => void) | undefined;
   const onPeriodic = (): void => {
-    if (document.visibilityState === "visible") capture();
+    cancelPeriodic?.();
+    if (document.visibilityState === "visible") cancelPeriodic = scheduleBootSnapshot(context);
   };
   document.addEventListener("visibilitychange", onHidden);
   globalThis.addEventListener("pagehide", capture);
@@ -432,5 +487,6 @@ export function installBootSnapshot(context: () => BootSnapshotContext | null): 
     document.removeEventListener("visibilitychange", onHidden);
     globalThis.removeEventListener("pagehide", capture);
     clearInterval(timer);
+    cancelPeriodic?.();
   };
 }

@@ -158,6 +158,24 @@ down for passive beginners.
   exact same visual chrome, Vim editing semantics, and keyboard-first delivery
   controls as the main Prompt composer (`DesktopPromptBufferBar`,
   `DesktopPendingBufferEditor`, `DesktopComposerToolbar`).
+- **Zero-Reflow Transient Surface**: Any transient or ephemeral chrome that
+  appears or disappears dynamically — connection status (`Reconnecting…`,
+  `Offline`, `Fenced`), cross-session attention prompts (`DesktopAttentionBanner`),
+  client/provider update notices (`DesktopUpdateBanner`), account recovery /
+  reauth strips (`DesktopAccountRecoveryStrip`), reader follow/paused status
+  (`FollowBar`), and toasts — **MUST NEVER shift layout, push down the Prompt
+  editor, displace the text caret, or trigger vertical jitter** (0 px layout
+  shift / 0 px caret displacement). Transient states have only two legal hosts:
+  1. **In-place fixed slot** — reuse an already-allocated fixed-height slot
+     whose geometry does not change when the state flips (e.g., the bottom
+     status bar's `● LIVE` slot morphing in place to `○ Reconnecting… · Retry [•.]`,
+     or a subtle alert dot on the top-bar Settings gear).
+  2. **Out-of-flow floating overlay** — render in a `position: absolute` (or
+     sticky-overlay) layer above the stage (`pointer-events: none` container,
+     `pointer-events: auto` on interactive cards/pills) styled with semantic
+     design tokens (`surface.elevated`, `border.subtle`/`border.strong`,
+     `shadow.overlay`). Never insert normal-flow strips above the Prompt
+     composer or Work Stage for transient status.
 
 ### 2.4 High-Density Execution, Transcript & Continuity Primitives
 

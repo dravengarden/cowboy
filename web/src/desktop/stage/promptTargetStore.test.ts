@@ -281,3 +281,28 @@ test("unchanged attachment references survive draft writes but captured sends cl
   assert.notEqual(capture.attachments[0], next.attachments[0]);
   assert.deepEqual(capture.attachments, next.attachments);
 });
+
+test("composition snapshots reuse equal attachment copies without serialization or cloning", () => {
+  const input: Attachment = { ...attachment, block: { type: "image", data: "x".repeat(2_000_000) } };
+  let state = edit(ready(), "one", [input]);
+  const saved = promptDraft(state, "a");
+  const clone = globalThis.structuredClone;
+  const stringify = JSON.stringify;
+  try {
+    globalThis.structuredClone = () => { throw new Error("unexpected clone"); };
+    JSON.stringify = () => { throw new Error("unexpected serialization"); };
+    for (const composing of [true, false, true, false]) {
+      state = edit(state, "one", [input], composing);
+      assert.equal(promptDraft(state, "a").attachments, saved.attachments);
+      assert.equal(promptDraft(state, "a").draftRevision, saved.draftRevision);
+    }
+  } finally {
+    globalThis.structuredClone = clone;
+    JSON.stringify = stringify;
+  }
+  input.block.data = "changed";
+  assert.notEqual(saved.attachments[0]?.block.data, input.block.data);
+  state = edit(state, "one", [input]);
+  assert.equal(promptDraft(state, "a").draftRevision, saved.draftRevision + 1);
+  assert.equal(promptDraft(state, "a").attachments[0]?.block.data, "changed");
+});

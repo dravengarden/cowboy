@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import {
   type BootSnapshotContext,
-  captureBootSnapshot,
+  scheduleBootSnapshot,
   installBootSnapshot,
   signalBootReady,
 } from "./bootSnapshot";
@@ -52,10 +52,13 @@ export function useBootPresentation(input: {
   // Re-armed whenever what is on screen changes.
   useEffect(() => {
     if (!input.painted || input.busy) return undefined;
+    let cancel: (() => void) | undefined;
     const timer = setTimeout(() => {
-      const current = read.current();
-      if (current !== null) void captureBootSnapshot(current);
+      cancel = scheduleBootSnapshot(read.current);
     }, SETTLE_MS);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      cancel?.();
+    };
   }, [input.painted, input.busy, input.sessionId]);
 }

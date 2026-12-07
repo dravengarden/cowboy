@@ -240,11 +240,14 @@ export function checkLayoutPrepend(
 ): void {
   const el = refs.parentRef.current;
   if (!el) return;
-  const prev = refs.lastLayoutGeometryRef.current;
-  const geom = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
   if (refs.stick.current || refs.viewportRestoreActiveRef.current) {
     refs.prependJumpGuardRef.current = null;
-  } else if (prev && isTimelineHistoryPrepend(previous, next)) {
+    refs.lastLayoutGeometryRef.current = null;
+    return;
+  }
+  const prev = refs.lastLayoutGeometryRef.current;
+  const geom = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
+  if (prev && isTimelineHistoryPrepend(previous, next)) {
     const addedHeight = geom.scrollHeight - prev.scrollHeight;
     if (addedHeight >= 160) {
       if (detectUncompensatedPrependJump({

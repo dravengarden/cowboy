@@ -33,6 +33,7 @@ import type { Envelope } from "./protocol";
 import { useProviderLabels } from "./providerDisplayName";
 import type { Subagent } from "./subagents";
 import { cancelSubagent, useStoreSelector } from "./store";
+import { streamingTimelineIdentity } from "./store/inbound";
 import { usePeerWatches } from "./usePeerWatches";
 
 // ---------------------------------------------------------------------------
@@ -166,6 +167,38 @@ function isBackgroundEnvelope(envelope: Envelope): boolean {
   );
 }
 
+function isPermissionEnvelope(envelope: Envelope): boolean {
+  return envelope.kind === "permission_request" || envelope.kind === "permission_resolved" ||
+    envelope.kind === "turn_end" || envelope.kind === "lifecycle" ||
+    (envelope.kind === "update" && envelope.update.sessionUpdate === "tool_call_update");
+}
+
+/** Reuse the projected inputs on ordinary streaming. Unknown ancestry (history
+ * joins, corrections, eviction) must be checked rather than trusting endpoints. */
+export function createBackgroundTimelineSelector(providedItems: boolean) {
+  let previous = EMPTY_TIMELINE;
+  let slice = { background: EMPTY_TIMELINE, permissions: EMPTY_TIMELINE };
+  return (timeline: Envelope[]) => {
+    if (timeline === previous) return slice;
+    const identity = streamingTimelineIdentity.get(previous);
+    if (identity && identity === streamingTimelineIdentity.get(timeline)) {
+      previous = timeline;
+      return slice;
+    }
+    const background = providedItems ? EMPTY_TIMELINE : timeline.filter(isBackgroundEnvelope);
+    const permissions = timeline.filter(isPermissionEnvelope);
+    const same = (a: Envelope[], b: Envelope[]) =>
+      a.length === b.length && a.every((event, index) => event === b[index]);
+    const nextBackground = same(background, slice.background) ? slice.background : background;
+    const nextPermissions = same(permissions, slice.permissions) ? slice.permissions : permissions;
+    if (nextBackground !== slice.background || nextPermissions !== slice.permissions) {
+      slice = { background: nextBackground, permissions: nextPermissions };
+    }
+    previous = timeline;
+    return slice;
+  };
+}
+
 /** Subagent rows carry `Stopping` only while the source has not confirmed. */
 function settleStops(tasks: readonly TaskSummary[], states: ReadonlyMap<string, StopState>, now: number): void {
   for (const task of tasks) {
@@ -265,10 +298,12 @@ export function useBackgroundTasks(
   sessionId: string,
   providedItems?: RenderItem[],
 ): BackgroundTasks {
-  const timeline = useStoreSelector((snapshot) => snapshot.timelines.get(sessionId) ?? EMPTY_TIMELINE);
+  const hasProvidedItems = providedItems !== undefined;
+  const selectTimeline = useMemo(() => createBackgroundTimelineSelector(hasProvidedItems), [hasProvidedItems]);
+  const timeline = useStoreSelector((snapshot) => selectTimeline(snapshot.timelines.get(sessionId) ?? EMPTY_TIMELINE));
   const machines = useStoreSelector((snapshot) => snapshot.machines);
   const backgroundActivity = useStoreSelector((snapshot) =>
-    snapshot.sessions.find((session) => session.id === sessionId)?.background_tasks ?? 0
+    snapshot.sessionsById.get(sessionId)?.background_tasks ?? 0
   );
   const watches = usePeerWatches(sessionId);
   const watchTargets = useStoreSelector((snapshot) => watches.length ? snapshot.sessions : undefined);
@@ -279,15 +314,15 @@ export function useBackgroundTasks(
   // envelopes that shape background tasks: a full derive per streamed token
   // would double the Transcript's work.
   const derived = useMemo(
-    () => providedItems ?? derive(timeline.filter(isBackgroundEnvelope)),
-    [providedItems, timeline],
+    () => providedItems ?? derive(timeline.background),
+    [providedItems, timeline.background],
   );
   const items = useMemo(() => applySubagentAuthority(derived, authority), [derived, authority]);
   useEffect(() => {
     const subagents = derived.flatMap((item) => item.kind === "subagent" ? [item.subagent] : []);
     void reconcileLoadedSubagents(sessionId, subagents);
   }, [derived, sessionId, authority]);
-  const pending = useMemo(() => pendingPermissions(timeline), [timeline]);
+  const pending = useMemo(() => pendingPermissions(timeline.permissions), [timeline.permissions]);
   const { calls: listedCalls, observedAt, error, refresh } = useManagedCalls(sessionId);
   // Task subtitles name a Provider from the Catalog; re-derive them when it loads.
   const catalog = useProviderLabels();
@@ -372,7 +407,7 @@ export function useBackgroundTasks(
     return () => globalThis.clearTimeout(timer);
   }, [tasks, stopStates]);
   const byKey = useMemo(() => new Map(tasks.map((task) => [task.key, task])), [tasks]);
-  return {
+  return useMemo(() => ({
     items,
     tasks,
     byKey,
@@ -382,5 +417,5 @@ export function useBackgroundTasks(
     refreshCalls: refresh,
     unresolvedCalls: anchored.unresolved,
     backgroundActivity,
-  };
+  }), [items, tasks, byKey, calls, observedAt, error, refresh, anchored.unresolved, backgroundActivity]);
 }

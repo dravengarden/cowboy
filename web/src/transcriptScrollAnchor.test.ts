@@ -396,3 +396,23 @@ test("history prepend recovers a synchronous jump or arms a one-shot async guard
   assertEquals(refs.prependJumpGuardRef.current, null);
   assertEquals(refs.lastLayoutGeometryRef.current?.scrollTop, -500);
 });
+
+test("following and viewport restoration skip all prepend geometry reads", async () => {
+  const { checkLayoutPrepend } = await import("./transcript/useTranscriptSharedRefs");
+  const el = {
+    get scrollTop() { throw new Error("unexpected scrollTop read"); },
+    get scrollHeight() { throw new Error("unexpected scrollHeight read"); },
+    get clientHeight() { throw new Error("unexpected clientHeight read"); },
+  } as HTMLDivElement;
+  for (const stick of [true, false]) {
+    const refs: import("./transcript/useTranscriptSharedRefs").PrependJumpRefs = {
+      parentRef: { current: el }, stick: { current: stick }, viewportRestoreActiveRef: { current: !stick },
+      freezeRef: { current: createFreezeAnchor() },
+      prependJumpGuardRef: { current: { addedHeight: 800, preScrollTop: -400, preClientHeight: 600, expiresAt: 1000 } },
+      lastLayoutGeometryRef: { current: { scrollTop: -400, scrollHeight: 2000, clientHeight: 600 } },
+    };
+    checkLayoutPrepend(refs, [], [], { sessionId: "s", mode: "history", working: true, windowLive: true, itemsCount: 10 });
+    assertEquals(refs.lastLayoutGeometryRef.current, null);
+    assertEquals(refs.prependJumpGuardRef.current, null);
+  }
+});
