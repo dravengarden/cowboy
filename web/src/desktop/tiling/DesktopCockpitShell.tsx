@@ -77,7 +77,6 @@ function WorkArea({ layout, ui }: ShellProps) {
           sessionsLoaded={layout.sessionsLoaded}
           draftRouteId={layout.draftRoute.id}
           draftBeforeLeave={layout.draftBeforeLeave}
-          setDraftAction={layout.setDraftAction}
           openNewSession={layout.openNewSession}
           openSettings={ui.openSettings}
         />

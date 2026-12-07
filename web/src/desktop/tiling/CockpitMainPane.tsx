@@ -1,5 +1,4 @@
 import { Box, Stack } from "@mui/material";
-import { flushSync } from "react-dom";
 import { DraftEditor } from "../../documents/DraftEditor";
 import { DesktopCockpitWorkspace } from "../DesktopWorkspace";
 import { DesktopEmptyWorkspaceStage } from "../DesktopShellResilienceHost";
@@ -13,7 +12,6 @@ export function AppCockpitMainPaneBody({
   sessionsLoaded,
   draftRouteId,
   draftBeforeLeave,
-  setDraftAction,
   openNewSession,
   openSettings,
 }: Pick<
@@ -21,14 +19,12 @@ export function AppCockpitMainPaneBody({
   | "sessionsLoaded"
   | "draftRouteId"
   | "draftBeforeLeave"
-  | "setDraftAction"
   | "openNewSession"
   | "openSettings"
 >) {
   const stage = useDesktopStage();
   const commands = useDesktopCommandActions();
   if (draftRouteId) {
-    const draft = stage.drafts.find((entry) => entry.id === draftRouteId);
     return (
       <Box
         data-cockpit-standalone
@@ -46,12 +42,6 @@ export function AppCockpitMainPaneBody({
           key={draftRouteId}
           id={draftRouteId}
           beforeLeave={draftBeforeLeave}
-          onCopyToSession={() => {
-            if (draft) flushSync(() => setDraftAction({ draft, action: "copy" }));
-          }}
-          onUseInSession={() => {
-            if (draft) flushSync(() => setDraftAction({ draft, action: "use-in-session" }));
-          }}
         />
       </Box>
     );

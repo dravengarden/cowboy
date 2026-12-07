@@ -12,7 +12,6 @@ import type { SessionMeta } from "../protocol";
 import { SessionAttentionMenu } from "../SessionAttention";
 import type { useSessionFoldControl } from "../SessionFoldControl";
 import { ShortcutKeycap } from "../ShortcutKeycap";
-import type { SessionTreeRow } from "../sessionTree";
 import { UI_RADIUS, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
 import { MovePickLabel, type MovePickSubject, SessionsSpotlight } from "./SessionListChrome";
 
@@ -46,7 +45,6 @@ export interface SessionListTopBarProps {
   desktopHeaderActions: HTMLElement | null;
   sessions: SessionMeta[];
   listRef: React.RefObject<HTMLUListElement | null>;
-  copyTarget: SessionTreeRow | undefined;
   movePicking: boolean;
   movePick: MovePickSubject | null;
   movePrefix: string;
@@ -155,34 +153,6 @@ function SessionListReorderBanner(): React.JSX.Element {
   );
 }
 
-function SessionListCopyNotice({ title, floating }: { title: string; floating: boolean }) {
-  return (
-    <Box
-      role="status"
-      sx={{
-        px: 2,
-        py: 0.75,
-        fontSize: "0.75rem",
-        color: "primary.main",
-        ...(floating && {
-          position: "absolute",
-          top: uiSize(4),
-          left: uiSize(4),
-          right: uiSize(4),
-          zIndex: 2,
-          pointerEvents: "none",
-          borderRadius: `${UI_RADIUS.control}px`,
-          bgcolor: tokenVar("surface.elevated"),
-          border: `1px solid ${tokenVar("border.subtle")}`,
-          boxShadow: tokenVar("shadow.overlay"),
-        }),
-      }}
-    >
-      Add to {title} · Original kept
-    </Box>
-  );
-}
-
 function SessionListAttentionInbox({
   sessions,
   onPick,
@@ -235,7 +205,6 @@ export function SessionListTopBar({
   desktopHeaderActions,
   sessions,
   listRef,
-  copyTarget,
   movePicking,
   movePick,
   movePrefix,
@@ -250,9 +219,6 @@ export function SessionListTopBar({
   const legacyControls = !unifiedHeader && !desktopHeaderActions;
   return (
     <>
-      {copyTarget?.kind === "session" && (
-        <SessionListCopyNotice title={copyTarget.session.title} floating={unifiedHeader} />
-      )}
       {movePicking && movePick && <SessionsSpotlight anchor={listRef} />}
       {/* Desktop keeps this row as low as the top bar's controls: the
           list below is what the sidebar is for. */}
@@ -263,7 +229,7 @@ export function SessionListTopBar({
               <DesktopSidebarAction
                 data-desktop-new-session="true"
                 label="Create"
-                detail="Session, Draft or Folder · in the current directory"
+                detail="Session or Folder · in the current directory"
                 shortcut={DESKTOP_SHORTCUTS.newSession}
                 disabled={movePicking}
                 onClick={(): void => runFoldersAction("newSession", null)}
@@ -367,7 +333,7 @@ export function SessionListTopBar({
         sessions={sessions}
         onPick={onPick}
         floating={unifiedHeader}
-        hidden={movePicking || pinned || !!copyTarget}
+        hidden={movePicking || pinned}
       />
     </>
   );

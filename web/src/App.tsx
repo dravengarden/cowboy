@@ -19,9 +19,7 @@ import {
 } from "./app/useAppWorkspaceState";
 import { StoreSessionList } from "./appSessionChrome";
 import { desktopFocusRootSx } from "./desktop/desktopFocusPrimitives";
-import { documentNotice } from "./documents/DocumentNotifications";
 import { openAppSettings } from "./appSettings";
-import { copyDraftToSession } from "./documents/transfer";
 import { mobileComposerFocusMotion } from "./mobileComposerPrimitives";
 import {
     mobileDrawerRailHitSx,
@@ -117,12 +115,6 @@ export function App({
             pendingCreatedSession={layout.pendingCreatedSession}
             drafts={layout.draftLibrary.entries}
             onDraftAction={(action) => flushSync(() => layout.setDraftAction(action))}
-            onDraftCopy={(id, session) => {
-                void (async () => {
-                    if (layout.draftRoute.id === id) await layout.draftBeforeLeave.current();
-                    await copyDraftToSession(id, session.id, session.title);
-                })().catch((error: Error) => documentNotice(error.message));
-            }}
             activeId={layout.draftRoute.id ? `draft:${layout.draftRoute.id}` : nav.active?.id ?? null}
             onPick={sessionFx.pick}
             onNew={layout.openNewSession}
@@ -187,7 +179,6 @@ export function App({
             onMobileDrawerOpenChange={onMobileDrawerOpenChange}
             settleMobileDrawerRef={layout.settleMobileDrawerRef}
             setDrawerOpen={layout.setDrawerOpen}
-            pick={sessionFx.pick}
             pendingDelete={ui.pendingDelete}
             setPendingDelete={ui.setPendingDelete}
             pendingRename={ui.pendingRename}

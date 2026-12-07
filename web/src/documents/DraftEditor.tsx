@@ -50,14 +50,10 @@ export interface DraftMobileChrome {
 export function DraftEditor({
   id,
   beforeLeave,
-  onCopyToSession,
-  onUseInSession,
   mobileChrome,
 }: {
   id: string;
   beforeLeave: MutableRefObject<DraftFlush>;
-  onCopyToSession: () => void;
-  onUseInSession?: (() => void) | undefined;
   mobileChrome?: DraftMobileChrome | undefined;
 }): React.JSX.Element {
   const snapshot = useDraftDocument(id);
@@ -85,8 +81,6 @@ export function DraftEditor({
       phase={snapshot.phase}
       syncError={snapshot.error}
       beforeLeave={beforeLeave}
-      onCopyToSession={onCopyToSession}
-      onUseInSession={onUseInSession}
       mobileChrome={mobileChrome}
       onReload={() => setEpoch((n) => n + 1)}
     />
@@ -99,8 +93,6 @@ function DraftEditingSession({
   phase,
   syncError,
   beforeLeave,
-  onCopyToSession,
-  onUseInSession,
   mobileChrome,
   onReload,
 }: {
@@ -109,8 +101,6 @@ function DraftEditingSession({
   phase: string;
   syncError: string | null;
   beforeLeave: MutableRefObject<DraftFlush>;
-  onCopyToSession: () => void;
-  onUseInSession?: (() => void) | undefined;
   mobileChrome?: DraftMobileChrome | undefined;
   onReload: () => void;
 }): React.JSX.Element {
@@ -474,11 +464,6 @@ function DraftEditingSession({
         phase={phase}
         onOpenHistory={() => void openHistory()}
         onExport={() => exportDraft(title, textRef.current, attachmentsRef.current, !desktop)}
-        onCopyToSession={() =>
-          void flush()
-            .then(onCopyToSession)
-            .catch((e: Error) => setError(e.message))
-        }
         onMenu={() => {
           void flush().catch((e: Error) => setError(e.message));
           mobileChrome?.onMenu();
@@ -688,19 +673,6 @@ function DraftEditingSession({
             }}
             onSave={() => void flush().catch((e: Error) => setError(e.message))}
             onAttach={() => filePicker.current?.click()}
-            onCopy={() =>
-              void flush()
-                .then(onCopyToSession)
-                .catch((e: Error) => setError(e.message))
-            }
-            onUseInSession={
-              onUseInSession
-                ? () =>
-                    void flush()
-                      .then(onUseInSession)
-                      .catch((e: Error) => setError(e.message))
-                : undefined
-            }
             onHistory={() => void openHistory()}
             onExport={() => exportDraft(title, textRef.current, attachmentsRef.current, !desktop)}
             onTitle={() => focusTitle("normal")}

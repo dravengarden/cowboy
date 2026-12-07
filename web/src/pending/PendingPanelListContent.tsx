@@ -6,7 +6,6 @@ import {
   COMPOSER_STACK_DISCLOSURE_TIMEOUT,
   composerStackDisclosureSx,
 } from "../composerStackDisclosure";
-import { DesktopEmptyDraftsRow } from "../desktop/DesktopPendingListChrome";
 import { HintTooltip } from "../HintTooltip";
 import { NativeDeliveryRow } from "../NativeDeliveryRow";
 import { type PendingArrival, pendingRowMatchesArrival } from "../pendingPanelState";
@@ -44,8 +43,6 @@ export interface PendingPanelListContentProps {
   arrivalFlash: PendingArrival | null;
   desktopActiveEditId?: string | null | undefined;
   desktopPreferredFocusId?: string | null | undefined;
-  desktopEmptyOpen?: boolean | undefined;
-  onDesktopNewDraft?: (() => void) | undefined;
   onRevealArrivalRow: () => void;
   rowCommands: () => AvailableCommand[];
   hasResumeKeyboardSurface: boolean;
@@ -53,10 +50,6 @@ export interface PendingPanelListContentProps {
   editRow: (id: string) => void;
   finishRowEdit: (id: string) => void;
   registerEditController: (controller: PendingEditController | null) => void;
-  hasMoveDraft: boolean;
-  moveRow: (id: string) => void;
-  hasScheduleDraft: boolean;
-  scheduleRow: (id: string) => void;
 }
 
 export function PendingPanelListContent(props: PendingPanelListContentProps): React.JSX.Element {
@@ -112,15 +105,12 @@ export function PendingPanelListContent(props: PendingPanelListContentProps): Re
           nativeItems={props.nativeItems}
           hasNextTurn={sortable.order.length > 0}
         />
-        {desktop && props.desktopEmptyOpen && count === 0 && (
-          <DesktopEmptyDraftsRow onNewDraft={props.onDesktopNewDraft} />
-        )}
         {sortable.order.map((id) => {
           const index = sortable.order.indexOf(id);
           const m = props.byId.get(id);
           if (!m) return null;
           const optimistic = m.status !== undefined;
-          const leadingHandle = editingId !== m.id && !optimistic && count > 1;
+          const leadingHandle = editingId !== m.id && !optimistic && !m.schedule && count > 1;
           const arrivalFlashActive = pendingRowMatchesArrival(m, props.arrivalFlash);
           const isCurrentDesktopRow = desktop
             ? props.desktopActiveEditId === m.id
@@ -192,8 +182,6 @@ export function PendingPanelListContent(props: PendingPanelListContentProps): Re
                     onEditRow={props.editRow}
                     onEditRowDone={props.finishRowEdit}
                     onEditController={props.registerEditController}
-                    onMoveRow={props.hasMoveDraft ? props.moveRow : undefined}
-                    onScheduleRow={props.hasScheduleDraft ? props.scheduleRow : undefined}
                   />
                 )}
               </Box>

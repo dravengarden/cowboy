@@ -1,8 +1,4 @@
 import { type Attachment, fileToAttachment } from "../attachments";
-import type { QueuedMessage } from "../store";
-import { removeDraftIfUnchanged } from "../store";
-import { draftRepository } from "./store";
-import { recordUndo } from "../undoActions";
 
 /** A standalone document must retain its image bytes even if its originating
  * Session is later purged and that Session's artifacts are collected. */
@@ -27,47 +23,9 @@ export async function independentAttachments(
     }
     if (attachment.pending) {
       throw new Error(
-        "Wait for attachments to finish before moving this draft",
+        "Wait for attachments to finish before recovering this draft",
       );
     }
     return attachment;
   }));
-}
-
-export async function moveSessionDraftToDocument(
-  sessionId: string,
-  message: QueuedMessage,
-): Promise<void> {
-  const attachments = await independentAttachments(message.attachments);
-  const firstLine =
-    message.text.split("\n").find((line) => line.trim())?.replace(
-      /^\s*#+\s*/,
-      "",
-    ).trim() ?? "Untitled";
-  const title = [...firstLine].slice(0, 80).join("");
-  const id = await draftRepository().create(
-    title,
-    null,
-    "document",
-    message.text,
-    attachments,
-  );
-  const owner = draftRepository().document(id);
-  await owner.whenSynced();
-  await removeDraftIfUnchanged(
-    sessionId,
-    message.cmid ?? message.id,
-    message.text,
-    message.attachments,
-  );
-  const revision = owner.get().document!.revision;
-  recordUndo(`Moved to Drafts: ${title}`, [
-    {
-      kind: "copy_to_session",
-      sessionId,
-      text: message.text,
-      attachments: [...message.attachments],
-    },
-    { kind: "trash_draft", id, revision },
-  ]);
 }

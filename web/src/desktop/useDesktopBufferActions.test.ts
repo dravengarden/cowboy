@@ -18,8 +18,6 @@ const NEW_PROMPT: NewPromptCallbacks = {
   sendDescription: "Send prompt",
   unavailableReason: "",
   onAttach: () => {},
-  onSaveDraft: () => {},
-  onSchedule: () => {},
   onJumpFront: () => {},
   onForce: () => {},
   onCurrentTurn: () => {},
@@ -29,7 +27,7 @@ const NEW_PROMPT: NewPromptCallbacks = {
 
 const ROW: QueuedMessage = { id: "row-1", text: "hello", attachments: [] };
 
-test("Queue edit uses Mod+S Save as primary action and keeps Save icon for drafts", () => {
+test("pending edits save, recovered drafts cannot deliver, and a new prompt never parks", () => {
   const queued = buildToolbarPresentation(
     {
       activeBuffer: { kind: "queued", id: "row-1", origin: "list", entryMode: "insert" },
@@ -43,7 +41,6 @@ test("Queue edit uses Mod+S Save as primary action and keeps Save icon for draft
   assertEquals(queued.primaryAction, "save");
   assertEquals(queued.sendLabel, "Save");
   assertEquals(queued.sendIconKind, "check");
-  assertEquals(queued.saveIconKind, "save");
 
   const draftIdle = buildToolbarPresentation(
     {
@@ -55,9 +52,10 @@ test("Queue edit uses Mod+S Save as primary action and keeps Save icon for draft
     },
     false,
   );
-  assertEquals(draftIdle.primaryAction, "submit");
-  assertEquals(draftIdle.sendLabel, "Send");
-  assertEquals(draftIdle.saveIconKind, "save");
+  assertEquals(draftIdle.primaryAction, "save");
+  assertEquals(draftIdle.sendLabel, "Save");
+  assertEquals(draftIdle.canForce, false);
+  assertEquals(draftIdle.canJumpFront, false);
 
   const draftBusy = buildToolbarPresentation(
     {
@@ -69,9 +67,9 @@ test("Queue edit uses Mod+S Save as primary action and keeps Save icon for draft
     },
     true,
   );
-  assertEquals(draftBusy.primaryAction, "submit");
-  assertEquals(draftBusy.sendLabel, "Send…");
-  assertEquals(draftBusy.saveIconKind, "save");
+  assertEquals(draftBusy.primaryAction, "save");
+  assertEquals(draftBusy.sendLabel, "Save");
+  assertEquals(draftBusy.canForce, false);
 
   const scheduled = buildToolbarPresentation(
     {
@@ -83,9 +81,10 @@ test("Queue edit uses Mod+S Save as primary action and keeps Save icon for draft
     },
     false,
   );
-  assertEquals(scheduled.primaryAction, "submit");
-  assertEquals(scheduled.sendLabel, "Deliver…");
-  assertEquals(scheduled.saveIconKind, "save");
+  assertEquals(scheduled.primaryAction, "save");
+  assertEquals(scheduled.sendable, false);
+  assertEquals(scheduled.canSave, false);
+  assertEquals(scheduled.canForce, false);
 
   const fresh = buildToolbarPresentation(
     {
@@ -98,6 +97,5 @@ test("Queue edit uses Mod+S Save as primary action and keeps Save icon for draft
     false,
   );
   assertEquals(fresh.primaryAction, "submit");
-  assertEquals(fresh.saveLabel, "Draft");
-  assertEquals(fresh.saveIconKind, "draft");
+  assertEquals(fresh.canSave, false);
 });

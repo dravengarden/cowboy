@@ -121,7 +121,7 @@ function PlanAndWidgetsDemo() {
                 </TableRow>
                 <TableRow>
                   <TableCell>Batch 2</TableCell>
-                  <TableCell>Desktop/Mobile Code Review, DeliveryPicker, DraftDestinationModal, DesktopBrowserModal</TableCell>
+                  <TableCell>Desktop/Mobile Code Review, DeliveryPicker, DesktopBrowserModal</TableCell>
                   <TableCell align="right"><Chip size="small" label="Shipped" color="success" variant="outlined" /></TableCell>
                 </TableRow>
                 <TableRow>

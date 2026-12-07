@@ -22,7 +22,6 @@ import type { AvailableCommand, Status } from "../protocol";
 import type { SessionContext } from "../sessionContext";
 import { useServices } from "../services";
 import {
-  activateAllDrafts,
   clearQueue,
   type QueuedMessage,
   reorderDrafts,
@@ -43,16 +42,12 @@ export interface PendingPanelProps {
   status: Status;
   nextAgentContext?: SessionContext | undefined;
   commands: () => AvailableCommand[];
-  onMoveDraft?: ((id: string) => void) | undefined;
-  onScheduleDraft?: ((id: string) => void) | undefined;
   onEditingChange?: ((editing: boolean) => void) | undefined;
   onResumeKeyboardSurface?: (() => void) | undefined;
   desktopActiveEditId?: string | null | undefined;
   desktopEditingHeld?: boolean | undefined;
   desktopPreferredFocusId?: string | null | undefined;
-  desktopEmptyOpen?: boolean | undefined;
   onDesktopEditRow?: ((msg: QueuedMessage, entryMode: "insert" | "normal") => void) | undefined;
-  onDesktopNewDraft?: (() => void) | undefined;
 }
 
 function usePendingArrivalFlash(
@@ -207,8 +202,6 @@ function usePendingRowCallbacks(
     | "desktop"
     | "commands"
     | "items"
-    | "onMoveDraft"
-    | "onScheduleDraft"
     | "onResumeKeyboardSurface"
     | "onDesktopEditRow"
   >,
@@ -220,16 +213,12 @@ function usePendingRowCallbacks(
   const rowCallbacksRef = useRef({
     commands: props.commands,
     items: props.items,
-    onMoveDraft: props.onMoveDraft,
-    onScheduleDraft: props.onScheduleDraft,
     onResumeKeyboardSurface: props.onResumeKeyboardSurface,
     onDesktopEditRow: props.onDesktopEditRow,
   });
   rowCallbacksRef.current = {
     commands: props.commands,
     items: props.items,
-    onMoveDraft: props.onMoveDraft,
-    onScheduleDraft: props.onScheduleDraft,
     onResumeKeyboardSurface: props.onResumeKeyboardSurface,
     onDesktopEditRow: props.onDesktopEditRow,
   };
@@ -237,14 +226,10 @@ function usePendingRowCallbacks(
   const resumeRowKeyboardSurface = useCallback((): void => {
     rowCallbacksRef.current.onResumeKeyboardSurface?.();
   }, []);
-  const moveRow = useCallback((id: string): void => {
-    rowCallbacksRef.current.onMoveDraft?.(id);
-  }, []);
-  const scheduleRow = useCallback((id: string): void => {
-    rowCallbacksRef.current.onScheduleDraft?.(id);
-  }, []);
   const editRow = useCallback(
     (id: string): void => {
+      const row = rowCallbacksRef.current.items.find((item) => item.id === id);
+      if (!row || row.schedule) return;
       setReordering(false);
       if (props.desktop && rowCallbacksRef.current.onDesktopEditRow) {
         const found = rowCallbacksRef.current.items.find((item) => item.id === id);
@@ -276,8 +261,6 @@ function usePendingRowCallbacks(
     rowCallbacksRef,
     rowCommands,
     resumeRowKeyboardSurface,
-    moveRow,
-    scheduleRow,
     editRow,
     finishRowEdit,
   };
@@ -288,7 +271,6 @@ function usePendingPanelDisclosure({
   kind,
   sessionId,
   items,
-  desktopEmptyOpen,
   editingId,
   scrollRef,
   editControllerRef,
@@ -298,7 +280,6 @@ function usePendingPanelDisclosure({
   kind: "queued" | "draft";
   sessionId: string;
   items: QueuedMessage[];
-  desktopEmptyOpen?: boolean | undefined;
   editingId: string | null;
   scrollRef: React.RefObject<HTMLDivElement | null>;
   editControllerRef: React.RefObject<PendingEditController | null>;
@@ -307,8 +288,8 @@ function usePendingPanelDisclosure({
   const { haptics } = useServices();
   const collapsed = usePrefStore(composerStackExpandedStore()) !== kind;
   const [confirmCollapseEdit, setConfirmCollapseEdit] = useState(false);
-  const [bulkConfirm, setBulkConfirm] = useState<"send-all" | "clear-all" | null>(null);
-  const visuallyCollapsed = desktop && desktopEmptyOpen ? false : collapsed && editingId === null;
+  const [bulkConfirm, setBulkConfirm] = useState<"clear-all" | null>(null);
+  const visuallyCollapsed = collapsed && editingId === null;
 
   const settleEditAndCollapse = (resolution: "save" | "discard"): void => {
     const controller = editControllerRef.current;
@@ -333,10 +314,7 @@ function usePendingPanelDisclosure({
   useConfirmEnter(confirmCollapseEdit, () => settleEditAndCollapse("save"));
 
   const runBulkConfirm = async (): Promise<void> => {
-    if (bulkConfirm === "send-all") {
-      haptics.navigation();
-      await activateAllDrafts(sessionId);
-    } else if (bulkConfirm === "clear-all") {
+    if (bulkConfirm === "clear-all") {
       haptics.important();
       if (kind === "queued" && items.some((item) => item.currentTurn)) return;
       if (kind === "queued") await clearQueue(sessionId);
@@ -389,7 +367,7 @@ function usePendingPanelDisclosure({
 }
 
 export function usePendingPanelController(props: PendingPanelProps) {
-  const { desktop, keyboardOpen, kind, sessionId, items, desktopEditingHeld, desktopEmptyOpen } =
+  const { desktop, keyboardOpen, kind, sessionId, items, desktopEditingHeld } =
     props;
   const { haptics } = useServices();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -417,7 +395,6 @@ export function usePendingPanelController(props: PendingPanelProps) {
     kind,
     sessionId,
     items,
-    desktopEmptyOpen,
     editingId,
     scrollRef,
     editControllerRef,
@@ -429,7 +406,7 @@ export function usePendingPanelController(props: PendingPanelProps) {
     return (): void => props.onEditingChange?.(false);
   }, [editingId, props.onEditingChange]);
   useEffect(() => {
-    if (editingId !== null && !items.some((item) => item.id === editingId)) {
+    if (editingId !== null && !items.some((item) => item.id === editingId && !item.schedule)) {
       editControllerRef.current = null;
       setConfirmCollapseEdit(false);
       setEditingId(null);
@@ -437,7 +414,7 @@ export function usePendingPanelController(props: PendingPanelProps) {
   }, [editingId, items]);
   useEffect(() => {
     if (desktop || editingId !== null || items.length === 0) return;
-    const recoveredId = recoverPendingEditId(sessionId, kind, items);
+    const recoveredId = recoverPendingEditId(sessionId, kind, items.filter(item => !item.schedule));
     if (recoveredId !== null) setEditingId(recoveredId);
   }, [desktop, editingId, items, kind, sessionId]);
 

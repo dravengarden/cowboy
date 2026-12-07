@@ -1,8 +1,8 @@
 import { type MutableRefObject, useEffect, useMemo, useRef } from "react";
 import { type DesktopCommand, useDesktopCommandActions } from "./DesktopCommandProvider";
 import {
-  DESKTOP_SHORTCUTS,
   DESKTOP_WORKSPACE_KEYS,
+  DESKTOP_SHORTCUTS,
   desktopLeaderSequence,
 } from "./workspaceShortcuts";
 import { COMPOSER_COMMANDS } from "../../composerCommands";
@@ -11,8 +11,6 @@ import { toggleComposerSourceMode } from "../../composerSourceMode";
 
 export interface DesktopComposerCommandProps {
   sendable: boolean;
-  canSave?: boolean;
-  canSchedule?: boolean;
   canInsert: boolean;
   canAttach: boolean;
   canJumpFront: boolean;
@@ -21,11 +19,10 @@ export interface DesktopComposerCommandProps {
   onCurrentTurn?: () => void;
   canMore: boolean;
   onSubmit: () => void;
+  onSave?: () => void;
   onSlash: () => void;
   onReference: () => void;
   onAttach: () => void;
-  onSaveDraft: () => void;
-  onSchedule: () => void;
   onJumpFront: () => void;
   onForce: () => void;
   onMore: () => void;
@@ -104,33 +101,18 @@ function buildComposerCommands(
       disabledReason: "This session cannot accept attachments",
       run: () => state.current.onAttach(),
     },
-    {
-      id: "composer.saveDraft",
-      title: "Save draft or queue edit",
+    ...(state.current.onSave ? [{
+      id: "composer.savePending",
+      title: "Save changes to pending message",
       group: "Prompt actions",
       shortcut: DESKTOP_SHORTCUTS.saveDraft,
       consumeWhenDisabled: true,
       allowInEditor: true,
       contexts: ["prompt"],
       regions: ["prompt.composer"],
-      when: () => state.current.canSave ?? state.current.sendable,
-      disabledReason: "The composer is empty",
-      run: () => state.current.onSaveDraft(),
-    },
-    {
-      id: "composer.schedule",
-      title: "Schedule prompt",
-      group: "Prompt actions",
-      sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.composerSchedule),
-      // `␣H` is History on the Draft page.
-      surface: "session",
-      allowInEditor: true,
-      contexts: ["prompt"],
-      regions: ["prompt.composer"],
-      when: () => (state.current.canSchedule ?? true) && state.current.sendable,
-      disabledReason: "The composer is empty",
-      run: () => state.current.onSchedule(),
-    },
+      when: () => state.current.sendable,
+      run: () => state.current.onSave?.(),
+    } satisfies DesktopCommand] : []),
     {
       id: "composer.jumpFront",
       title: "Jump prompt to front of queue",

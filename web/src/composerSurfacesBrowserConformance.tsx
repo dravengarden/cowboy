@@ -1,4 +1,4 @@
-/** Composer surfaces in the real App: the schedule dialog, the delivery
+/** Composer surfaces in the real App: the pruned Prompt, the delivery
  * picker's Stop confirmation, the mobile branch switcher and the context
  * confirmation open and close through the shared slot
  * (composerSurfaces.ts). No account, server or agent: fetch and the WebSocket
@@ -18,6 +18,7 @@ import { isMac } from "./platform";
 import type { SessionMeta } from "./protocol";
 import { composePendingPrompt } from "./contextPendingPrompt";
 import { draftFromBlocks } from "./refusedMessage";
+import { setDraft } from "./draftStore";
 import { MessageWithActions } from "./MessageActions";
 import { MessageBubble } from "./TranscriptItems";
 import { closeMobileMessageActions } from "./messageCopyRegistry";
@@ -61,6 +62,7 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
     cwd: "/fixture/project",
     machine_id: "hawk",
     status: "busy",
+    supports_current_turn: true,
     origin: "web",
     workspace_id: "project",
     workspace_name: "project",
@@ -69,7 +71,7 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
     context_used: 40_000,
     context_size: 200_000,
   } as SessionMeta;
-  // A second session gives the move-draft picker a destination and provides a child fork for the branch switcher.
+  // A second session provides a child fork for the branch switcher.
   const other = { ...session, id: OTHER, title: "Destination session", status: "exited", forked_from: SESSION, updated_at_ms: now - 30_000 } as SessionMeta;
   fixtureSessions = [session, other];
   let queueVersion = 0;
@@ -157,6 +159,18 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
             trashed: false,
           },
         ],
+      });
+    }
+    if (url.pathname.endsWith("/delivery-options")) {
+      const session = fixtureSessions.find(session => url.pathname.includes(session.id));
+      return Response.json({
+        target: { worker_epoch: "fixture-worker", turn_id: "fixture-turn" },
+        steer: !!session?.supports_current_turn,
+        wrap_up_steering: !!session?.wrap_up_steering,
+        wrap_up_queued_supported: true,
+        controls: { version: 1, next_checkpoint: false },
+        status: "busy", paused: false, hold: null,
+        policy: { mode: "next_turn", revision: 0 },
       });
     }
     if (url.pathname === "/api/usage") return Response.json({ providers: [], observed_at_ms: Date.now() });
@@ -521,22 +535,22 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   await loadProviderCatalog();
   const passed: string[] = [];
 
-  // Desktop: the toolbar's schedule action and the delivery picker's Stop.
+  // Desktop: the pruned Prompt toolbar and the delivery picker's Stop.
   const desktop = mount("desktop", "1280px");
   (await until(
     () => [...desktop.container.querySelectorAll<HTMLElement>("[data-desktop-session-row]")].find((row) => row.textContent?.includes("Surface session")),
     "session row",
   )).click();
   await typeDraft(desktop.container, "surface check");
-  (await until(() => desktop.container.querySelector<HTMLElement>("[data-composer-action=schedule]:not([disabled])"), "schedule action")).click();
-  await until(() => document.querySelector("[aria-label='Send time']"), "schedule dialog");
-  // A synthetic Escape is not trusted input for the Desktop key dispatcher;
-  // the backdrop reaches the same onClose.
-  const backdrop = await until(() => [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1), "schedule backdrop");
+  check(!desktop.container.querySelector("[data-composer-action=schedule], [data-composer-action=draft]"), "Desktop Prompt has no Schedule or Draft action");
+  const more = await until(() => desktop.container.querySelector<HTMLElement>("[data-composer-action=overflow]"), "Prompt overflow");
+  more.click();
+  const overflow = await until(() => document.querySelector<HTMLElement>("[role=menu]"), "Prompt overflow menu");
+  check(!/schedule send|save as.*draft/i.test(overflow.textContent ?? ""), "Desktop overflow omits retired actions");
+  const backdrop = await until(() => [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1), "overflow backdrop");
   backdrop.click();
-  await gone(() => document.querySelector("[aria-label='Send time']"), "schedule dialog");
-  passed.push("Desktop schedule dialog opens from the toolbar and dismissing it closes it");
-
+  await gone(() => document.querySelector("[role=menu]"), "Prompt overflow menu");
+  passed.push("Desktop Prompt and overflow omit parked draft and scheduled sending");
   (await until(() => desktop.container.querySelector<HTMLElement>("[data-composer-action=send]:not([disabled])"), "send action")).click();
   const picker = await until(() => document.querySelector<HTMLElement>("[aria-label='Choose delivery']"), "delivery picker");
   picker.dispatchEvent(new KeyboardEvent("keydown", {
@@ -547,12 +561,16 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
     bubbles: true,
     cancelable: true,
   }));
-  const stop = await until(() => dialogTitled("Stop the running turn?"), "stop confirmation");
+  const stop = await until(
+    () => [...document.querySelectorAll<HTMLElement>('[data-ui-overlay="confirm"]')]
+      .find((overlay) => overlay.textContent?.includes("Stop current turn?")),
+    "stop confirmation",
+  );
   await gone(() => document.querySelector("[aria-label='Choose delivery']"), "delivery picker");
-  const confirm = [...stop.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim() === "Stop");
+  const confirm = [...stop.querySelectorAll<HTMLButtonElement>("button")].find((button) => button.textContent?.trim().startsWith("Stop"));
   check(confirm, "stop confirmation button");
   confirm.click();
-  await gone(() => dialogTitled("Stop the running turn?"), "stop confirmation");
+  await gone(() => document.querySelector('[data-ui-overlay="confirm"]'), "stop confirmation");
   check(sent.some((frame) => frame.type === "cancel" && frame.session_id === SESSION), "confirming Stop cancels the turn");
   passed.push("Delivery picker Stop replaces the picker with the stop confirmation, which cancels the turn");
   desktop.root.unmount();
@@ -572,16 +590,9 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
     () => actionTrack.querySelector<HTMLElement>("[data-mobile-branch-switcher]"),
     "mobile branch switcher button",
   );
-  const scheduleButton = await until(
-    () => actionTrack.querySelector<HTMLElement>("[aria-label='schedule send']"),
-    "mobile schedule button",
-  );
+  check(!actionTrack.querySelector("[aria-label='schedule send'], [aria-label='save as draft']"), "Mobile action track omits retired actions");
   const actionButtons = [...actionTrack.querySelectorAll<HTMLElement>("button")];
   check(actionButtons.at(-1) === branchButton, "Branch switcher is the last button in the mobile composer action row");
-  check(
-    branchButton.getBoundingClientRect().left >= scheduleButton.getBoundingClientRect().right - 1,
-    "Branch switcher renders to the right of Schedule send",
-  );
   check(branchButton.querySelector("[data-icon='git-fork']") !== null, "Branch switcher renders the GitFork icon");
   branchButton.click();
   const branchSheet = await until(() => dialogTitled("Branches & lineage"), "branches and lineage sheet");
@@ -609,6 +620,7 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   const sheet = () => document.querySelector<HTMLElement>("[aria-label='Fullscreen message editor']");
   const fullscreen = await until(sheet, "fullscreen editor");
   await until(() => draftText(fullscreen).includes("fullscreen draft"), "the draft carried into full-screen");
+  check(!fullscreen.querySelector("[aria-label='Schedule send'], [aria-label='Save as draft']"), "Fullscreen editor has no removed delivery actions");
   const fullscreenEditor = editorIn(fullscreen)!;
   fullscreenEditor.focus();
   document.execCommand("insertText", false, " edited");
@@ -629,24 +641,27 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   await gone(toolbarSheet, "toolbar options sheet");
   passed.push("Mobile toolbar options open from the format row and Close dismisses them");
 
-  await typeDraft(mobile.container, "draft to move");
-  (await until(() => mobile.container.querySelector<HTMLElement>("[aria-label='save as draft']:not([disabled])"), "save as draft")).click();
-  const moveAction = () => mobile.container.querySelector<HTMLElement>("[aria-label='Move to another session…']");
-  (await until(moveAction, "draft move action")).click();
-  const destination = () => byText("[role=dialog] *", "Destination session");
-  await until(destination, "move destination picker");
-  const pickerDialog = destination()!.closest<HTMLElement>("[role=dialog]")!;
-  const dismiss = pickerDialog.querySelector<HTMLElement>("[aria-label=Close]") ??
-    [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1);
-  check(dismiss, "move picker dismiss control");
-  dismiss.click();
-  await gone(destination, "move destination picker");
-  check(!sent.some((frame) => frame.type === "move_draft"), "dismissing the picker moves nothing");
-  (await until(moveAction, "draft move action")).click();
-  (await until(destination, "move destination picker")).click();
-  await until(() => sent.some((frame) => frame.type === "move_draft" && frame.session_id === SESSION), "move_draft request");
-  await gone(destination, "move destination picker");
-  passed.push("Draft move picker: dismissing moves nothing, choosing a destination sends move_draft and closes it");
+  // Persisted rows are legacy recovery content, not delivery actions.
+  check(liveSocket, "Fixture socket");
+  liveSocket.publish({
+    type: "sync_patch", state: `queue:${SESSION}`, version: 100, confirmed: [], resync: true,
+    value: { queue: [], drafts: [
+      { id: "legacy-draft", text: "Recovered legacy prompt", content: [{ type: "text", text: "Recovered legacy prompt" }] },
+      { id: "legacy-schedule", text: "Legacy scheduled prompt", content: [{ type: "text", text: "Legacy scheduled prompt" }],
+        schedule: { fire_at_ms: Date.now() + 3_600_000, delivery: "back" } },
+    ] },
+  });
+  const legacy = await until(() => mobile.container.querySelector<HTMLElement>('[data-mobile-pending-panel="draft"]'), "legacy recovered drafts");
+  const expand = legacy.querySelector<HTMLElement>('[data-mobile-pending-header] button[aria-expanded]');
+  check(expand, "legacy disclosure");
+  if (expand.getAttribute("aria-expanded") === "false") expand.click();
+  await until(() => legacy.querySelector('[data-mobile-pending-scrollport]'), "expanded legacy recovery");
+  await until(() => legacy.textContent?.includes("Legacy scheduled prompt"), "legacy schedule preview");
+  check(!legacy.querySelector("[aria-label='send draft'], [aria-label='Move to another session…']"), "No legacy draft delivery actions");
+  check(legacy.textContent?.includes("Scheduled"), "Legacy schedule remains readable");
+  check(!sent.some(frame => ["move_draft", "activate_draft", "add_draft", "schedule_draft"].includes(frame.type)), "No retired mutations sent");
+  passed.push("Mobile legacy parked and scheduled rows render without transfer or send actions");
+  liveSocket?.publish({ type: "sync_patch", state: `queue:${SESSION}`, version: 101, confirmed: [], resync: true, value: { queue: [], drafts: [] } });
   mobile.root.unmount();
   mobile.container.remove();
 
@@ -701,6 +716,9 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
 
   // Back to Prompt (refusedMessage.ts): a refused message returns to the real
   // Composer with its image as an inline thumbnail where it was sent.
+  // The preceding independent fixture scenarios no longer park/consume the
+  // typed prompt as a side effect. Start this recovery scenario empty.
+  setDraft(SESSION, { text: "", attachments: [] });
   const putBack = mount("desktop", "1200px");
   await until(() => editorIn(putBack.container), "the Desktop composer");
   const { draft } = await draftFromBlocks([
@@ -1037,4 +1055,157 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   }
 
   return passed;
+}
+
+/** Focused regression for delivery pruning, with the real product surfaces
+ * and mock Controller data. The observer pauses at stable screenshot points. */
+export async function runPrunedPromptConformance(
+  surface: "desktop" | "touch",
+  observe: (stage: string) => Promise<void> = async () => {},
+): Promise<string[]> {
+  const sent: { type: string; session_id?: string }[] = [];
+  installFakes(sent);
+  resetProviderCatalog();
+  await loadProviderCatalog();
+  const { root, container } = mount(surface, surface === "desktop" ? "1280px" : "390px");
+  const desktop = surface === "desktop";
+  const results: string[] = [];
+  const retired = /schedule send|schedule prompt|save as (session )?draft|new (session )?draft|send draft|enqueue draft|move to session|copy to session/i;
+  const assertClean = (scope: ParentNode) => {
+    for (const button of scope.querySelectorAll<HTMLElement>("button, [role=menuitem]")) {
+      check(!retired.test(button.getAttribute("aria-label") ?? button.textContent ?? ""), "Retired action remains: " + button.outerHTML.slice(0, 200));
+    }
+  };
+  const click = async (selector: string) =>
+    (await until(() => container.querySelector<HTMLElement>(selector), selector)).click();
+  try {
+    if (desktop) {
+      (await until(
+        () => [...container.querySelectorAll<HTMLElement>("[data-desktop-session-row]")].find(row => row.textContent?.includes("Surface session")),
+        "Desktop session row",
+      )).click();
+    }
+    await typeDraft(container, "Continue with the next step.");
+    check(!container.querySelector('[data-composer-action="companion-drafts"]'), "Empty drafts must not have a companion");
+    check(!container.querySelector('[data-mobile-pending-panel="draft"]'), "Empty drafts must not have a panel");
+    assertClean(container);
+    await observe("prompt");
+    if (desktop) {
+      await click('[data-composer-action="overflow"]');
+      const menu = await until(() => document.querySelector<HTMLElement>("[role=menu]"), "More prompt actions");
+      assertClean(menu);
+      check(menu.textContent?.includes("Choose delivery mode"), "Explicit delivery remains in overflow");
+      await observe("overflow");
+      [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1)?.click();
+      await gone(() => document.querySelector("[role=menu]"), "overflow menu");
+    } else {
+      await click("[aria-label='fullscreen editor']");
+      const full = await until(() => document.querySelector<HTMLElement>("[aria-label='Fullscreen message editor']"), "fullscreen editor");
+      assertClean(full);
+      check(draftText(full).includes("Continue with the next step."), "Fullscreen keeps text");
+      await observe("fullscreen");
+      (await until(() => full.querySelector<HTMLElement>("[data-testid=CloseFullscreenIcon]")?.closest<HTMLElement>("button"), "collapse control")).click();
+      await gone(() => document.querySelector("[aria-label='Fullscreen message editor']"), "fullscreen");
+      await until(() => draftText(container).includes("Continue with the next step."), "collapsed prompt");
+    }
+    results.push("No retired delivery action in the normal prompt or secondary chrome");
+
+    // Seed a live queued row to make Queue first meaningful, and legacy
+    // parked/scheduled rows to prove they remain readable without activation.
+    check(liveSocket, "Fixture socket");
+    liveSocket.publish({
+      type: "sync_patch", state: `queue:${SESSION}`, version: 1, confirmed: [], resync: true,
+      value: {
+        queue: [{ id: "first-queued", text: "Already queued", content: [{ type: "text", text: "Already queued" }] }],
+        drafts: [
+          { id: "legacy-parked", text: "Recovered legacy text", content: [{ type: "text", text: "Recovered legacy text" }] },
+          { id: "legacy-scheduled", text: "Legacy scheduled text", content: [{ type: "text", text: "Legacy scheduled text" }],
+            schedule: { fire_at_ms: Date.now() + 3600000, delivery: "back" } },
+        ],
+      },
+    });
+    await until(() => container.querySelector(desktop ? '[data-composer-action="companion-drafts"]' : '[data-mobile-pending-panel="draft"]'), "legacy recovery");
+    await click(desktop ? '[data-composer-action="send"]:not([disabled])' : '[aria-label="Choose delivery"]:not([disabled])');
+    const delivery = await until(() => document.querySelector<HTMLElement>("[data-delivery-picker=true]"), "normal delivery picker");
+    await until(() => delivery.querySelector('[data-delivery-command="steer"]:not([aria-disabled=true])'), "Steer available");
+    for (const id of ["next", "front", "pause", "steer"]) {
+      check(delivery.querySelector(`[data-delivery-command="${id}"]:not([aria-disabled=true])`), `Missing normal delivery choice ${id}`);
+    }
+    assertClean(delivery);
+    await observe("delivery");
+    [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1)?.click();
+    await gone(() => document.querySelector("[data-delivery-picker=true]"), "delivery picker");
+    check(draftText(container).includes("Continue with the next step."), "Cancel keeps the current prompt");
+    results.push("Steer, Next turn, Queue first and Send & pause remain enabled in the real delivery picker");
+    fixtureSessions = fixtureSessions.map(session => session.id === SESSION
+      ? { ...session, supports_current_turn: false, wrap_up_steering: true }
+      : session);
+    liveSocket.publish({ type: "sessions", sessions: fixtureSessions });
+    await delay(300);
+    await click(desktop ? '[data-composer-action="send"]:not([disabled])' : '[aria-label="Choose delivery"]:not([disabled])');
+    const wrap = await until(() => document.querySelector<HTMLElement>('[data-delivery-command="wrap_up"]:not([aria-disabled=true])'), "Wrap up & send next");
+    check(wrap.textContent?.includes("Wrap up"), "Wrap-up remains a delivery choice");
+    await observe("wrap-up");
+    [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1)?.click();
+    await gone(() => document.querySelector("[data-delivery-picker=true]"), "wrap-up picker");
+    results.push("Wrap up & send next remains enabled on the non-steering Provider");
+
+
+    if (desktop) {
+      await click('[data-composer-action="companion-drafts"]');
+    } else {
+      const disclosure = await until(() => container.querySelector<HTMLButtonElement>('[data-mobile-pending-panel="draft"] [data-mobile-pending-header] button[aria-expanded]'), "legacy recovery disclosure");
+      if (disclosure.getAttribute("aria-expanded") === "false") disclosure.click();
+      await until(() => container.querySelector('[data-mobile-pending-panel="draft"] [data-mobile-pending-scrollport]'), "expanded legacy recovery");
+    }
+    const legacy = await until(() => container.querySelector<HTMLElement>(desktop ? '[data-desktop-region="prompt.draft"]:not([hidden])' : '[data-mobile-pending-panel="draft"]'), "recovered draft list");
+    await until(() => legacy.textContent?.includes("Legacy scheduled text"), "legacy text");
+    if (desktop) {
+      const scheduled = await until(() => legacy.querySelector<HTMLElement>('[data-desktop-item="legacy-scheduled"]'), "scheduled row");
+      scheduled.focus();
+      await delay(150);
+      check(!scheduled.querySelector('[data-desktop-item-action="default"], [data-desktop-item-action="edit"]'), "Scheduled row has no direct edit or delivery action");
+      check(scheduled.querySelector('[data-desktop-item-action="remove"]'), "Scheduled row can be moved to Trash");
+    } else {
+      const scheduled = [...legacy.querySelectorAll<HTMLElement>("[data-mobile-pending-row]")].find(row => row.textContent?.includes("Legacy scheduled text"));
+      check(scheduled, "Scheduled row");
+      scheduled.querySelector<HTMLElement>("[data-pending-edit-target]")?.click();
+      check(!scheduled.querySelector("[data-mobile-pending-editor]"), "Legacy schedule is read-only");
+      check(!scheduled.textContent?.includes("Load copy"), "No load action on scheduled row");
+      await until(() => scheduled.querySelector<HTMLButtonElement>('[aria-label="draft actions"]'), "scheduled recovery menu");
+      scheduled.querySelector<HTMLButtonElement>('[aria-label="draft actions"]')!.click();
+      const menu = await until(() => document.querySelector<HTMLElement>('[role="menu"]'), "legacy schedule actions");
+      const actions = [...menu.querySelectorAll('[role="menuitem"]')];
+      check(actions.length === 1 && actions[0]?.textContent?.trim() === "Remove", "Legacy schedule offers only removal");
+      [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1)?.click();
+      await gone(() => document.querySelector('[role="menu"]'), "scheduled recovery menu");
+    }
+    assertClean(legacy);
+    await observe("recovery");
+    const parked = desktop
+      ? legacy.querySelector<HTMLElement>('[data-desktop-item="legacy-parked"]')
+      : [...legacy.querySelectorAll<HTMLElement>("[data-mobile-pending-row]")].find(row => row.textContent?.includes("Recovered legacy text"));
+    check(parked, "Parked legacy row");
+    const load = parked.querySelector<HTMLElement>('[data-desktop-item-action="default"]');
+    check(load, "Parked row can load a copy");
+    load.click();
+    await delay(120);
+    check(draftText(container).includes("Continue with the next step."), "Recovery does not overwrite a nonempty Prompt");
+    const editor = editorIn(container);
+    check(editor, "Normal prompt editor");
+    editor.focus();
+    document.execCommand("selectAll");
+    document.execCommand("delete");
+    await until(() => draftText(container).trim() === "", "empty normal prompt");
+    if (desktop) parked.focus();
+    load.click();
+    await until(() => draftText(container).includes("Recovered legacy text"), "recovered copy in normal prompt");
+    check(legacy.textContent?.includes("Recovered legacy text"), "Recovery leaves its source row intact");
+    results.push("Legacy scheduled content is read-only; parked text loads as a copy without overwriting or consuming its source");
+    check(!sent.some(frame => ["add_draft", "schedule_draft", "activate_draft", "move_draft"].includes(frame.type)), "No draft delivery mutations");
+    return results;
+  } finally {
+    root.unmount();
+    container.remove();
+  }
 }

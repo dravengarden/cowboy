@@ -1,8 +1,7 @@
-import { DraftCommands, SessionDropTargets } from "./DraftWorkspaceAux";
+import { DraftCommands } from "./DraftWorkspaceAux";
 import { DraftWorkspaceOverlays } from "./DraftWorkspaceOverlays";
 import { desktopSize } from "../surface/desktopSize";
 import { shortcutKey } from "../desktop/commands/imeShortcut";
-import { defaultDraftTitle } from "./defaultDraftTitle";
 import {
   Alert,
   AppBar,
@@ -24,7 +23,6 @@ import {
   Typography,
 } from "@mui/material";
 import {
-  Add,
   ArrowBack,
   ChevronRight,
   Close,
@@ -104,7 +102,6 @@ function DraftWorkspaceBody(
   >(null);
   const [moving, setMoving] = useState<DraftMetadata | null>(null);
   const [deleting, setDeleting] = useState<DraftMetadata | null>(null);
-  const [destination, setDestination] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [drop, setDrop] = useState<string | null>(null);
   const [navWidth, setNavWidth] = useState(280);
@@ -153,14 +150,6 @@ function DraftWorkspaceBody(
     setTrash(false);
     openDrafts(next ?? undefined);
   };
-  const create = (): void =>
-    attempt(async () => {
-      await beforeLeave.current();
-      const newId = await draftRepository().create(defaultDraftTitle(), folder);
-      setDrawer(false);
-      setTrash(false);
-      openDrafts(newId);
-    });
   const leave = (): void =>
     attempt(async () => {
       await beforeLeave.current();
@@ -255,11 +244,6 @@ function DraftWorkspaceBody(
           Sessions
         </Button>
         <Box sx={{ flex: 1 }} />
-        <Tooltip title="New draft">
-          <IconButton disabled={busy} aria-label="New draft" onClick={create}>
-            <Add />
-          </IconButton>
-        </Tooltip>
         <Tooltip title="New folder">
           <IconButton
             aria-label="New folder"
@@ -431,16 +415,11 @@ function DraftWorkspaceBody(
               ? "No matching drafts"
               : trash
               ? "Trash is empty"
-              : "Create a draft to start writing."}
+              : "No recovered drafts."}
           </Typography>
         )}
       </List>
       <Divider />
-      <SessionDropTargets
-        beforeLeave={beforeLeave}
-        disabled={busy}
-        onError={setError}
-      />
       <ListItemButton
         selected={trash}
         onClick={() => setTrash((value) => !value)}
@@ -460,7 +439,7 @@ function DraftWorkspaceBody(
       data-desktop-workspace-root={desktop ? "" : undefined}
       sx={{ height: "100%", minHeight: 0, bgcolor: "background.default", pt: desktop ? 0 : "var(--cowboy-system-top-clearance)", pb: desktop ? 0 : "var(--kb-inset, 0px)", ...(desktop ? desktopFocusRootSx() : {}) }}
     >
-      {desktop && <DraftCommands create={create} close={leave} />}
+      {desktop && <DraftCommands close={leave} />}
       <Box sx={{ display: "flex", flex: 1, minHeight: 0 }}>
         {inlineSidebar
           ? (
@@ -548,15 +527,6 @@ function DraftWorkspaceBody(
                   </IconButton>
                 </Tooltip>
               )}
-              <Tooltip title="New draft">
-                <IconButton
-                  aria-label="New draft"
-                  onClick={create}
-                  disabled={busy}
-                >
-                  <Add />
-                </IconButton>
-              </Tooltip>
             </Toolbar>
           </AppBar>
           {desktop && tabs.length > 0 && (
@@ -635,7 +605,6 @@ function DraftWorkspaceBody(
                 key={id}
                 id={id}
                 beforeLeave={beforeLeave}
-                onCopyToSession={() => setDestination(id)}
               />
             )
             : (
@@ -651,14 +620,10 @@ function DraftWorkspaceBody(
                 <DescriptionOutlined
                   sx={{ fontSize: "3rem", color: "text.secondary" }}
                 />
-                <Typography variant="h5">Your writing space</Typography>
+                <Typography variant="h5">Recovered drafts</Typography>
                 <Typography color="text.secondary">
-                  Write independently. Bring a draft into a Session when you're
-                  ready.
+                  Open an existing draft to read or recover its content.
                 </Typography>
-                <Button variant="contained" onClick={create} disabled={busy}>
-                  New draft
-                </Button>
                 {!desktop && (
                   <Button onClick={() => setDrawer(true)}>Browse drafts</Button>
                 )}
@@ -676,13 +641,10 @@ function DraftWorkspaceBody(
         naming={naming}
         moving={moving}
         deleting={deleting}
-        destination={destination}
-        beforeLeave={beforeLeave}
         setMenu={setMenu}
         setNaming={setNaming}
         setMoving={setMoving}
         setDeleting={setDeleting}
-        setDestination={setDestination}
         attempt={attempt}
         change={change}
         move={move}

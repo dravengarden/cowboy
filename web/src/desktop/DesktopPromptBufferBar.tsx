@@ -1,22 +1,15 @@
-import { Box, Menu, MenuItem, ListItemIcon, ListItemText } from "@mui/material";
+import { Box } from "@mui/material";
 import {
   ArrowBack,
   DeleteOutline,
-  DescriptionOutlined,
-  DriveFileMoveOutlined,
-  Undo,
-  MoreHoriz,
   LockOutlined,
 } from "@mui/icons-material";
-import { useEffect, useRef, useState } from "react";
 import type { QueueEditHoldStatus } from "../queueEditingHold";
 import { Notice, StatusGlyph, Text, uiSize, useUiTokens } from "../ui";
-import { useDesktopCommandActions } from "./commands/DesktopCommandProvider";
-import { desktopLeaderSequence } from "./commands/workspaceShortcuts";
 import { PromptChip } from "./prompt/PromptChip";
 
 export interface DesktopPromptBufferBarProps {
-  kind: "queued" | "draft" | "scheduled" | "new-draft";
+  kind: "queued" | "draft" | "scheduled";
   index?: number | undefined;
   total?: number | undefined;
   dirty: boolean;
@@ -27,9 +20,6 @@ export interface DesktopPromptBufferBarProps {
   flashHint: string | null;
   onBack: () => void;
   onDiscard?: (() => void) | undefined;
-  onDemoteToDraft?: (() => void) | undefined;
-  onMoveToSession?: (() => void) | undefined;
-  onPromoteToDocument?: (() => void) | undefined;
 }
 
 function bufferIdentityLabel(props: DesktopPromptBufferBarProps): string {
@@ -39,76 +29,7 @@ function bufferIdentityLabel(props: DesktopPromptBufferBarProps): string {
       : "";
   if (props.kind === "queued") return `Queue${pos}`;
   if (props.kind === "scheduled") return "Scheduled draft";
-  if (props.kind === "new-draft") return "New session draft";
   return `Draft${pos}`;
-}
-
-function BufferTransferMenu(props: DesktopPromptBufferBarProps) {
-  const [anchor, setAnchor] = useState<HTMLElement | null>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
-  const entries = [
-    {
-      id: "demote",
-      label: "Save and return to drafts",
-      icon: <Undo />,
-      run: props.onDemoteToDraft,
-    },
-    {
-      id: "move",
-      label: "Move draft to another session",
-      icon: <DriveFileMoveOutlined />,
-      run: props.onMoveToSession,
-    },
-    {
-      id: "promote",
-      label: "Move to independent Drafts",
-      icon: <DescriptionOutlined />,
-      run: props.onPromoteToDocument,
-    },
-  ].filter((item) => item.run);
-  const { register } = useDesktopCommandActions();
-  useEffect(() => register({
-    id: "prompt.bufferTransfer",
-    title: "Move or return message",
-    group: "Prompt actions",
-    contexts: ["prompt"],
-    regions: ["prompt.composer"],
-    sequence: desktopLeaderSequence("TM"),
-    allowInEditor: true,
-    when: () => !!moreRef.current,
-    run: () => moreRef.current?.click(),
-  }), [register]);
-  if (!entries.length) return null;
-  return (
-    <>
-      <PromptChip
-        ref={moreRef}
-        spec={{
-          id: "buffer-transfer",
-          path: "TM",
-          dropdown: anchor !== null ? "open" : true,
-          label: "Move or return message",
-          icon: <MoreHoriz />,
-          onClick: () => setAnchor(moreRef.current),
-        }}
-      />
-      <Menu open={anchor !== null} anchorEl={anchor} onClose={() => setAnchor(null)}>
-        {entries.map((entry) => (
-          <MenuItem
-            key={entry.id}
-            data-buffer-action={entry.id}
-            onClick={() => {
-              setAnchor(null);
-              entry.run?.();
-            }}
-          >
-            <ListItemIcon>{entry.icon}</ListItemIcon>
-            <ListItemText>{entry.label}</ListItemText>
-          </MenuItem>
-        ))}
-      </Menu>
-    </>
-  );
 }
 
 function BufferStatus({ props }: { props: DesktopPromptBufferBarProps }) {
@@ -181,7 +102,6 @@ export function DesktopPromptBufferBar(props: DesktopPromptBufferBarProps): Reac
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <BufferStatus props={props} />
         </Box>
-        <BufferTransferMenu {...props} />
         {props.onDiscard && (
           <PromptChip
             spec={{

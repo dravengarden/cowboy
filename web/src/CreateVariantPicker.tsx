@@ -1,17 +1,12 @@
-import { Box, Typography } from "@mui/material";
+import { Box } from "@mui/material";
 import {
   ChatBubbleOutline,
-  DescriptionOutlined,
   FolderOutlined,
 } from "@mui/icons-material";
-import { useMemo } from "react";
 import { type SegmentedTabChangeSource, SegmentedTabs } from "./SegmentedTabs";
 import { Kbd } from "./Kbd";
-import { WorkspacePicker } from "./WorkspacePicker";
-import { useSessionFoldersTree } from "./useFolderAndDraftStore";
-import { sessionDirectoryChoices } from "./sessionDirectoryChoices";
 
-export type CreateVariant = "session" | "draft" | "folder";
+export type CreateVariant = "session" | "folder";
 
 const CREATE_VARIANTS: readonly {
   value: CreateVariant;
@@ -19,7 +14,6 @@ const CREATE_VARIANTS: readonly {
   icon: React.JSX.Element;
 }[] = [
   { value: "session", label: "Session", icon: <ChatBubbleOutline /> },
-  { value: "draft", label: "Draft", icon: <DescriptionOutlined /> },
   { value: "folder", label: "Folder", icon: <FolderOutlined /> },
 ];
 
@@ -32,7 +26,7 @@ export function CreateVariantPicker(
     value: CreateVariant;
     disabled: boolean;
     onChange: (value: CreateVariant, source: SegmentedTabChangeSource) => void;
-    /** Desktop: the modal grammar's tab keys (FOCUS.md "Modals"): `1`–`3`
+    /** Desktop: the modal grammar's tab keys (FOCUS.md "Modals"): `1`–`2`
      *  and `H/L`, each tab showing its digit. */
     keyboard?: boolean;
     /** The dialog is in Normal, where digits pick a tab. */
@@ -66,32 +60,5 @@ export function CreateVariantPicker(
         ariaLabel: label,
       }))}
     />
-  );
-}
-
-export function DraftCreationDirectory({ value, onChange }: {
-  value: string;
-  onChange: (value: string) => void;
-}): React.JSX.Element {
-  const folders = useSessionFoldersTree();
-  const choices = useMemo(
-    () => sessionDirectoryChoices(folders, true),
-    [folders],
-  );
-  return (
-    <>
-      <WorkspacePicker
-        label="Directory (optional)"
-        clearable
-        hierarchyPreferenceKey="cowboy.sessionDirectoryHierarchy"
-        entries={choices}
-        value={value}
-        onChange={onChange}
-      />
-      <Typography variant="caption" color="text.secondary">
-        Global is the top level. Drafts are independent documents; no
-        project, computer or AI installation is needed.
-      </Typography>
-    </>
   );
 }

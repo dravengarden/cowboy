@@ -106,7 +106,6 @@ test("every prefix continuation has one stable command meaning", () => {
     "/": "composer.slash",
     f: "composer.attach",
     a: "group:a",
-    h: "composer.schedule",
     j: "composer.jumpFront",
     ",": "settings.open",
     x: "workspace.extensions",
@@ -215,14 +214,13 @@ test("previous item is Space-Tab, drawn as one keycap", () => {
 
 test("an open Draft's actions are root keys, not a group", () => {
   assertEquals("d" in DESKTOP_LEADER_GROUPS, false);
-  assertEquals(DESKTOP_DOCUMENT_KEYS.copy, "Y");
   assertEquals(DESKTOP_DOCUMENT_KEYS.readableWidth, "UW");
   for (const key of Object.keys(DESKTOP_DOCUMENT_COMMANDS)) {
-    // Only surface-scoped meanings: Schedule (`H`) and Rename (`R`),
+    // Only surface-scoped meaning: Rename (`R`),
     // which maps to the Draft's title on a Draft page.
     const session = DESKTOP_WORKSPACE_COMMANDS[key];
     assertEquals(
-      session === undefined || session === "composer.schedule" || session === "item.rename",
+      session === undefined || session === "item.rename",
       true,
     );
   }

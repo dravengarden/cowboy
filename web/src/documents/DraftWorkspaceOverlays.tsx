@@ -1,15 +1,11 @@
 import { Menu, MenuItem } from "@mui/material";
-import type { MutableRefObject } from "react";
 import { flushSync } from "react-dom";
 import {
   FolderNameShell,
   FolderPickerShell,
 } from "../SessionFolderUi";
-import { DraftDestinationPicker } from "../DraftDestinationPicker";
 import { recordUndo } from "../undoActions";
-import type { DraftFlush } from "./DraftEditor";
 import { DraftTrashConfirmation } from "./DraftTrashConfirmation";
-import { copyDraftToSession } from "./transfer";
 import type { DraftChange, DraftMetadata, draftFolderTree } from "./model";
 import { draftRepository } from "./store";
 
@@ -22,7 +18,6 @@ function DraftEntryContextMenu({
   setNaming,
   setMoving,
   setDeleting,
-  setDestination,
   attempt,
   change,
 }: {
@@ -31,7 +26,6 @@ function DraftEntryContextMenu({
   setNaming: (next: DraftNamingDialog | null) => void;
   setMoving: (next: DraftMetadata | null) => void;
   setDeleting: (next: DraftMetadata | null) => void;
-  setDestination: (next: string | null) => void;
   attempt: (action: () => Promise<void>) => void;
   change: (entry: DraftMetadata, op: DraftChange) => Promise<void>;
 }): React.JSX.Element {
@@ -74,16 +68,6 @@ function DraftEntryContextMenu({
             >
               Move…
             </MenuItem>
-            {menu?.entry.kind === "document" && (
-              <MenuItem
-                onClick={() => {
-                  setDestination(menu.entry.id);
-                  setMenu(null);
-                }}
-              >
-                Copy to Session…
-              </MenuItem>
-            )}
             <MenuItem
               onClick={() => {
                 setDeleting(menu!.entry);
@@ -107,13 +91,10 @@ export function DraftWorkspaceOverlays({
   naming,
   moving,
   deleting,
-  destination,
-  beforeLeave,
   setMenu,
   setNaming,
   setMoving,
   setDeleting,
-  setDestination,
   attempt,
   change,
   move,
@@ -127,13 +108,10 @@ export function DraftWorkspaceOverlays({
   naming: DraftNamingDialog | null;
   moving: DraftMetadata | null;
   deleting: DraftMetadata | null;
-  destination: string | null;
-  beforeLeave: MutableRefObject<DraftFlush>;
   setMenu: (next: DraftEntryMenu | null) => void;
   setNaming: (next: DraftNamingDialog | null) => void;
   setMoving: (next: DraftMetadata | null) => void;
   setDeleting: (next: DraftMetadata | null) => void;
-  setDestination: (next: string | null) => void;
   attempt: (action: () => Promise<void>) => void;
   change: (entry: DraftMetadata, op: DraftChange) => Promise<void>;
   move: (draftId: string, parent: string | null) => void | Promise<void>;
@@ -147,7 +125,6 @@ export function DraftWorkspaceOverlays({
         setNaming={setNaming}
         setMoving={setMoving}
         setDeleting={setDeleting}
-        setDestination={setDestination}
         attempt={attempt}
         change={change}
       />
@@ -197,19 +174,6 @@ export function DraftWorkspaceOverlays({
             ? "Move any contents out of this folder first."
             : "You can restore this draft from Trash."}
         </DraftTrashConfirmation>
-      )}
-      {destination && (
-        <DraftDestinationPicker
-          title="Add draft to Session"
-          sourceId=""
-          onClose={() => setDestination(null)}
-          onPick={(session) =>
-            attempt(async () => {
-              if (destination === id) await beforeLeave.current();
-              await copyDraftToSession(destination, session.id, session.title);
-              setDestination(null);
-            })}
-        />
       )}
     </>
   );

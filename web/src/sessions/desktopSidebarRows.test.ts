@@ -114,7 +114,6 @@ function factInputs(): DesktopSessionRowFacts {
     pending: 0,
     runningCalls: 0,
     uncached: false,
-    schedule: undefined,
   };
 }
 
@@ -125,6 +124,7 @@ test("Only actual facts produce Line 2, with tinted semantic chips and counts", 
   const facts = desktopSessionFacts(
     {
       ...quietSidebarSession,
+      next_schedule_ms: 123456,
       paused: true,
       provider_update_available: { version: "2.0", digest: "next" },
     },
@@ -133,7 +133,6 @@ test("Only actual facts produce Line 2, with tinted semantic chips and counts", 
       attention: "Approval needed",
       attentionCount: 2,
       uncached: true,
-      schedule: "Tomorrow",
     },
     false,
   );
@@ -144,10 +143,10 @@ test("Only actual facts produce Line 2, with tinted semantic chips and counts", 
       ["paused", "warning"],
       ["offline", "error"],
       ["update", "accent"],
-      ["schedule", "neutral"],
     ],
   );
   const markup = renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges: facts }));
+  assert(!markup.includes("Scheduled"));
   for (const value of [
     "data-desktop-row-facts",
     "data-session-action-needed",
@@ -155,7 +154,6 @@ test("Only actual facts produce Line 2, with tinted semantic chips and counts", 
     "var(--cb-status-error-bg)",
     "var(--cb-accent-bg)",
     "data-session-update-badge",
-    "Scheduled",
   ])
     assertStringIncludes(markup, value);
 });

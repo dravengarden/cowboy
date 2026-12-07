@@ -285,8 +285,8 @@ export function WorkspaceOptionsSection({
               <Box sx={{ flex: 1, minWidth: 0 }}>
                 <Typography variant="body2">Pause queue</Typography>
                 <Typography variant="caption" color="text.secondary">
-                  Hold the queue: a running turn still finishes, but queued and
-                  scheduled sends wait until you resume.
+                  Hold the queue: a running turn still finishes, but queued messages
+                  wait until you resume.
                 </Typography>
               </Box>
               <Switch

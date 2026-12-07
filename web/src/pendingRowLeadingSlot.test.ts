@@ -19,7 +19,7 @@ test("pending rows keep only the reorder grip in their leading slot", () => {
   assert(start >= 0);
   assert(end > start);
   assert(
-    /const leadingHandle =\s*editingId !== m\.id\s*&&\s*!optimistic\s*&&\s*count > 1/
+    /const leadingHandle =\s*editingId !== m\.id\s*&&\s*!optimistic\s*&&\s*!m\.schedule\s*&&\s*count > 1/
       .test(leading),
   );
   assert(leading.includes('aria-label="Drag to reorder"'));

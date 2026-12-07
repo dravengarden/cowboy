@@ -24,11 +24,11 @@ export {
   ROW_ACTIONS_INLINE,
 } from "./pending/pendingRowHelpers";
 
-// Collapsible header ("N Queued Messages" / "N Drafts"). Bulk Send all /
-// Clear all live in the header kebab so the collapsed bar stays one line.
+// Collapsible header for queued messages and recovered drafts.
+// Clear/Trash all live in the header kebab so the collapsed bar stays one line.
 // Drafts sit BELOW the queue and above the composer (see the Composer render).
 export function PendingPanel(props: PendingPanelProps): React.JSX.Element {
-  const { desktop, kind, sessionId, items, desktopEmptyOpen } = props;
+  const { desktop, kind, sessionId, items } = props;
   const c = usePendingPanelController(props);
   const { mobileFloatingEdit } = c;
 
@@ -41,7 +41,6 @@ export function PendingPanel(props: PendingPanelProps): React.JSX.Element {
             "data-desktop-region": `prompt.${kind}`,
             "data-desktop-reorderable": "true",
             "data-desktop-focus-default": true,
-            "data-desktop-empty-drafts": desktopEmptyOpen && c.count === 0 ? "true" : undefined,
             tabIndex: -1,
           }
         : {})}
@@ -115,8 +114,6 @@ export function PendingPanel(props: PendingPanelProps): React.JSX.Element {
         arrivalFlash={c.arrivalFlash}
         desktopActiveEditId={props.desktopActiveEditId}
         desktopPreferredFocusId={props.desktopPreferredFocusId}
-        desktopEmptyOpen={desktopEmptyOpen}
-        onDesktopNewDraft={props.onDesktopNewDraft}
         onRevealArrivalRow={c.revealArrivalRow}
         rowCommands={c.rowCommands}
         hasResumeKeyboardSurface={Boolean(props.onResumeKeyboardSurface)}
@@ -124,10 +121,6 @@ export function PendingPanel(props: PendingPanelProps): React.JSX.Element {
         editRow={c.editRow}
         finishRowEdit={c.finishRowEdit}
         registerEditController={c.registerEditController}
-        hasMoveDraft={Boolean(props.onMoveDraft)}
-        moveRow={c.moveRow}
-        hasScheduleDraft={Boolean(props.onScheduleDraft)}
-        scheduleRow={c.scheduleRow}
       />
       <PendingPanelDialogs
         sessionId={sessionId}

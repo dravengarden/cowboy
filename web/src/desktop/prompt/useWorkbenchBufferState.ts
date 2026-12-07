@@ -3,7 +3,6 @@ import { desktopImeOwnsKey } from "../commands/imeShortcut";
 import { desktopCompositionActive } from "../commands/keyIntent";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { QueuedMessage } from "../../store/types";
-import { pendingContentCleared } from "../../pending/pendingRowHelpers";
 import { confirmedPending, notify, waitForPendingEdit } from "../useDesktopStoreControllers";
 import { recoverPendingEditId } from "../../pendingEditStore";
 import { setActiveVimOwner } from "../../vimModeStore";
@@ -19,11 +18,9 @@ import { DESKTOP_FOCUS_NEW_PROMPT_EVENT, requestDesktopEditorInsert } from "../e
 import {
   adjacentSendOrderBuffer,
   consumePendingOpenSessionDraft,
-  DESKTOP_NEW_SESSION_DRAFT_EVENT,
   DESKTOP_OPEN_SESSION_DRAFT_EVENT,
   type DesktopPromptBuffer,
   getLastSubmittedPending,
-  newDraftBufferCmid,
   resetDesktopPromptStatus,
   resolveBufferRow,
   resolveLastSubmittedRow,
@@ -87,7 +84,7 @@ export function useWorkbenchEvents({
       });
       return;
     }
-    const dId = recoverPendingEditId(sessionId, "draft", drafts);
+    const dId = recoverPendingEditId(sessionId, "draft", drafts.filter(row => !row.schedule));
     if (dId) {
       const row = drafts.find((m) => m.id === dId);
       setActiveBuffer({
@@ -102,7 +99,7 @@ export function useWorkbenchEvents({
 
   useEffect(() => {
     const queuedOpen = consumePendingOpenSessionDraft(sessionId);
-    if (queuedOpen) {
+    if (queuedOpen && drafts.some(row => (row.id === queuedOpen.id || (queuedOpen.cmid && row.cmid === queuedOpen.cmid)) && !row.schedule)) {
       openBuffer({
         kind: "draft",
         id: queuedOpen.id ?? "",
@@ -111,7 +108,7 @@ export function useWorkbenchEvents({
         entryMode: "normal",
       });
     }
-  }, [openBuffer, sessionId]);
+  }, [drafts, openBuffer, sessionId]);
 
   useEffect(() => {
     const el = composerPaperRef.current;
@@ -120,17 +117,10 @@ export function useWorkbenchEvents({
       const switchedSync = openBuffer({ kind: "new" }, { insertAfter: true });
       if (!switchedSync) event.preventDefault();
     };
-    const onNewSessionDraft = (): void => {
-      openBuffer({
-        kind: "new-draft",
-        cmid: newDraftBufferCmid(),
-        origin: "list",
-        entryMode: "insert",
-      });
-    };
     const onOpenSessionDraft = (e: Event): void => {
       const detail = (e as CustomEvent<{ sessionId?: string; id?: string; cmid?: string }>).detail;
       if (!detail || detail.sessionId !== sessionId) return;
+      if (!drafts.some(row => (row.id === detail.id || (detail.cmid && row.cmid === detail.cmid)) && !row.schedule)) return;
       openBuffer({
         kind: "draft",
         id: detail.id ?? "",
@@ -140,11 +130,9 @@ export function useWorkbenchEvents({
       });
     };
     el?.addEventListener(DESKTOP_FOCUS_NEW_PROMPT_EVENT, onFocusNew);
-    globalThis.addEventListener(DESKTOP_NEW_SESSION_DRAFT_EVENT, onNewSessionDraft);
     globalThis.addEventListener(DESKTOP_OPEN_SESSION_DRAFT_EVENT, onOpenSessionDraft);
     return () => {
       el?.removeEventListener(DESKTOP_FOCUS_NEW_PROMPT_EVENT, onFocusNew);
-      globalThis.removeEventListener(DESKTOP_NEW_SESSION_DRAFT_EVENT, onNewSessionDraft);
       globalThis.removeEventListener(DESKTOP_OPEN_SESSION_DRAFT_EVENT, onOpenSessionDraft);
       clearPromptChord(chordTrackerRef.current);
     };
@@ -152,7 +140,7 @@ export function useWorkbenchEvents({
     activeBuffer.kind,
     chordTrackerRef,
     composerPaperRef,
-    drafts.length,
+    drafts,
     openBuffer,
     sessionId,
     setActiveBuffer,
@@ -179,9 +167,7 @@ export function useWorkbenchStatusSync({
         ? "new"
         : activeBuffer.kind === "queued"
           ? "queued"
-          : activeBuffer.kind === "new-draft"
-            ? "new-draft"
-            : bufferMeta.scheduled
+          : bufferMeta.scheduled
               ? "scheduled"
               : "draft";
     const scheduleLabel = resolved?.row.schedule
@@ -244,7 +230,7 @@ export function useWorkbenchCanvasKeys({
       const isNew = activeBuffer.kind === "new";
       const isEmpty = isNew && newPrompt.getText().trim() === "" && !newPrompt.sendable;
       const lastMatch = isNew
-        ? resolveLastSubmittedRow(getLastSubmittedPending(sessionId), queue, drafts)
+        ? resolveLastSubmittedRow(getLastSubmittedPending(sessionId), queue, drafts.filter(row => !row.schedule))
         : null;
       const result = evaluatePromptCanvasKey({
         event: event.nativeEvent,
@@ -458,9 +444,7 @@ export function useWorkbenchBufferState({
       }
       const needsDraftFlush =
         handle !== null &&
-        ((activeBuffer.kind === "new-draft" &&
-          !pendingContentCleared(handle.getText(), [...handle.getAttachments()])) ||
-          (activeBuffer.kind === "draft" && !bufferMeta.scheduled && handle.isDirty()));
+        activeBuffer.kind === "draft" && !bufferMeta.scheduled && handle.isDirty();
       if (needsDraftFlush) {
         void handle
           .save({ silent: true })

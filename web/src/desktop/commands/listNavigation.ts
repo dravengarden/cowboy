@@ -2,7 +2,6 @@ import { isMac } from "../../platform";
 import { desktopImeOwnsKey } from "./imeShortcut";
 import { matchesShortcut, parseShortcut } from "./shortcut";
 import {
-  DESKTOP_NEW_SESSION_DRAFT_EVENT,
   DESKTOP_PENDING_ROW_EDIT_EVENT,
 } from "../promptBuffer";
 
@@ -10,9 +9,6 @@ const MOD_ENTER_STROKE = parseShortcut("Mod+Enter");
 
 export type PendingItemAction =
   | "return"
-  | "schedule"
-  | "move"
-  | "document"
   | "remove";
 
 /** Bare item-scoped actions shared by Queue and Draft rows.
@@ -20,9 +16,6 @@ export type PendingItemAction =
 export function pendingItemActionKey(key: string): PendingItemAction | null {
   return ({
     r: "return",
-    t: "schedule",
-    m: "move",
-    d: "document",
     x: "remove",
   } as Record<string, PendingItemAction>)[key.toLocaleLowerCase()] ?? null;
 }
@@ -54,7 +47,7 @@ function triggerPendingEdit(
 }
 
 /** Handle Queue/Draft list-specific keys (reorder, Esc/h back to canvas,
- *  i/l/Enter unified edit, n new draft, Mod+Enter deliver, item verbs). */
+ *  i/l/Enter unified edit, Mod+Enter primary action, item verbs). */
 export function handlePendingListKey({
   event,
   key,
@@ -94,17 +87,6 @@ export function handlePendingListKey({
     } else {
       focusComposer();
     }
-    return true;
-  }
-  if (
-    !reordering &&
-    key.toLowerCase() === "n" &&
-    region.dataset.desktopRegion === "prompt.draft" &&
-    !event.repeat
-  ) {
-    event.preventDefault();
-    event.stopPropagation();
-    globalThis.dispatchEvent(new CustomEvent(DESKTOP_NEW_SESSION_DRAFT_EVENT));
     return true;
   }
   if (items.length === 0) return false;

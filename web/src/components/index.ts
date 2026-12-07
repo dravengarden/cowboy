@@ -127,11 +127,6 @@ export { ReviewTabStrip } from "../mobile/review/ReviewTabStrip";
 
 // Delivery, Destination Tree & Machine Browser
 export { DeliveryPicker, type DeliveryPickerProps } from "../DeliveryPicker";
-export {
-  DraftDestinationModal,
-  DraftDestinationSheet,
-  type DraftDestinationData,
-} from "../DraftDestinationViews";
 export { QueuedAttachmentChips } from "../QueuedAttachmentChips";
 export {
   SessionDestinationTree,
@@ -224,8 +219,6 @@ export {
   FolderActivityBadges,
   LoadingState,
   MovePickLabel,
-  ScheduleBadge,
-  ScheduleBadgeIcon,
 } from "../sessions/SessionListBadges";
 export { AttachmentPreviews } from "../pending/AttachmentPreviews";
 export { ComposeBar, type ComposeBarProps } from "../pending/PendingComposeBar";
@@ -332,7 +325,6 @@ export {
   OptimisticDraftRowView as OptimisticDraftRow,
   OptimisticDraftRowView,
 } from "../pending/OptimisticDraftRowView";
-export { ScheduleSheet } from "../ScheduleSheet";
 
 // Provider Management Pure Views
 export {

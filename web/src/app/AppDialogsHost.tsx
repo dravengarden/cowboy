@@ -282,7 +282,6 @@ export interface AppDialogsHostProps {
     ((open: boolean, initialVelocityPxPerMs?: number) => void) | null
   >;
   setDrawerOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  pick: (id: string) => void;
   pendingDelete: SessionMeta | null;
   setPendingDelete: React.Dispatch<React.SetStateAction<SessionMeta | null>>;
   pendingRename: SessionMeta | null;
@@ -383,7 +382,6 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
     setActiveId,
     settleMobileDrawerRef,
     setDrawerOpen,
-    pick,
     pendingDelete,
     setPendingDelete,
     pendingRename,
@@ -412,7 +410,6 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
         />
       )}
       <StableCreateDialog
-        onDraftCreated={(id) => pick(`draft:${id}`)}
         open={dialogOpen}
         initialFolder={newSessionFolderRef.current}
         onClose={(): void => {

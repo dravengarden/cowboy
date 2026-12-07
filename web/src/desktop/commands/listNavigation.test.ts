@@ -9,9 +9,9 @@ const assertEquals = (actual: unknown, expected: unknown): void =>
 test("pending rows expose stable item-scoped action keys", () => {
   assert.equal(pendingItemActionKey("S"), null);
   assert.equal(pendingItemActionKey("r"), "return");
-  assert.equal(pendingItemActionKey("T"), "schedule");
-  assert.equal(pendingItemActionKey("m"), "move");
-  assert.equal(pendingItemActionKey("D"), "document");
+  assert.equal(pendingItemActionKey("T"), null);
+  assert.equal(pendingItemActionKey("m"), null);
+  assert.equal(pendingItemActionKey("D"), null);
   assert.equal(pendingItemActionKey("x"), "remove");
   assert.equal(pendingItemActionKey("l"), null);
 });

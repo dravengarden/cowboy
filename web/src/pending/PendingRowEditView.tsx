@@ -4,8 +4,6 @@ import {
   CloseFullscreen,
   KeyboardHide,
   OpenInFull,
-  Schedule,
-  Send,
 } from "@mui/icons-material";
 import { Box, Button, DialogContentText, Paper } from "@mui/material";
 import type { Dispatch, RefObject, SetStateAction } from "react";
@@ -68,7 +66,6 @@ export interface PendingRowEditViewProps {
   editorRef: RefObject<ComposerEditorHandle | null>;
   overlayEditorRef: RefObject<ComposerEditorHandle | null>;
   editFileInputRef: RefObject<HTMLInputElement | null>;
-  onSchedule?: (() => void) | undefined;
   onResumeKeyboardSurface?: (() => void) | undefined;
   setEditAttachments: Dispatch<SetStateAction<Attachment[]>>;
   setOverlayOpen: Dispatch<SetStateAction<boolean>>;
@@ -81,8 +78,6 @@ export interface PendingRowEditViewProps {
   requestSaveEdit: () => void;
   requestDiscardEdit: () => void;
   discardEdit: () => void;
-  sendDraftFromEdit: () => Promise<void>;
-  scheduleDraftFromEdit: () => Promise<void>;
   hideMobileEditKeyboard: () => void;
 }
 
@@ -215,16 +210,14 @@ function PendingRowFullscreenEdit({
 
 function PendingRowMobileEditDock({
   props,
-  editSendable,
   pasteEditClipboardImages,
   expandMobileEdit,
 }: {
   props: PendingRowEditViewProps;
-  editSendable: boolean;
   pasteEditClipboardImages: (request: NativeClipboardImagePasteRequest) => Promise<void>;
   expandMobileEdit: () => void;
 }): React.JSX.Element {
-  const { kind, message, sendDraftFromEdit, hideMobileEditKeyboard, editAttachmentsPending } =
+  const { hideMobileEditKeyboard, editAttachmentsPending } =
     props;
   const editFormatActions = (
     <MobileComposerFormatActions
@@ -255,23 +248,6 @@ function PendingRowMobileEditDock({
           >
             <AttachFile />
           </MobileComposerAccessoryButton>
-          {props.kind === "draft" && props.onSchedule && (
-            <MobileComposerAccessoryButton
-              title={message.schedule ? "Reschedule send" : "Schedule send"}
-              disabled={!editSendable}
-              onClick={(): void => {
-                haptic();
-                void props.scheduleDraftFromEdit().catch(() => undefined);
-              }}
-            >
-              <Schedule />
-            </MobileComposerAccessoryButton>
-          )}
-          {props.kind === "draft" && (
-            <MobileComposerAccessoryButton title="Expand editor" onClick={expandMobileEdit}>
-              <OpenInFull />
-            </MobileComposerAccessoryButton>
-          )}
         </>
       }
       fixedAction={
@@ -284,10 +260,10 @@ function PendingRowMobileEditDock({
           <KeyboardHide />
         </MobileComposerAccessoryButton>
       }
-      primaryLabel={kind === "draft" ? "Send draft" : "Expand editor"}
-      primaryDisabled={kind === "draft" ? !editSendable : false}
-      onPrimary={kind === "draft" ? sendDraftFromEdit : expandMobileEdit}
-      primaryIcon={kind === "draft" ? <Send /> : <OpenInFull />}
+      primaryLabel="Expand editor"
+      primaryDisabled={false}
+      onPrimary={expandMobileEdit}
+      primaryIcon={<OpenInFull />}
     />
   );
 }
@@ -359,7 +335,6 @@ function PendingRowInlineEditFooter({
   ) : (
     <PendingRowMobileEditDock
       props={props}
-      editSendable={editSendable}
       pasteEditClipboardImages={pasteEditClipboardImages}
       expandMobileEdit={expandMobileEdit}
     />

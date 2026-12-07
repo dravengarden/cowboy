@@ -223,7 +223,8 @@ export async function runFolderCreationBrowserChecks(): Promise<void> {
         "changing parent retains explicit defaults",
       );
       if (!mobile) {
-        await click(document.querySelector('[role="tab"][aria-label="Draft"]'));
+        check(!document.querySelector('[role="tab"][aria-label="Draft"]'), "Create no longer offers Draft");
+        await click(document.querySelector('[role="tab"][aria-label="Session"]'));
         await click(
           document.querySelector('[role="tab"][aria-label="Folder"]'),
         );

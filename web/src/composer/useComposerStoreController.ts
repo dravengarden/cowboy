@@ -7,7 +7,6 @@ import {
   send,
   setSessionConfigOptions,
   submitPrompt,
-  unscheduleDraft,
   useStoreSelector,
 } from "../store";
 
@@ -28,6 +27,6 @@ export function useComposerSessionStoreSlice(sessionId: string) {
   return { configOptions, session, timelineState };
 }
 
-export { cancelTurn, resetSession, send, setSessionConfigOptions, submitPrompt, unscheduleDraft };
+export { cancelTurn, resetSession, send, setSessionConfigOptions, submitPrompt };
 
 export { pauseQueueConfirmed } from "../store";

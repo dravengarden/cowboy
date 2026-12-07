@@ -1,6 +1,6 @@
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { uiSize, UI_RADIUS, UI_TYPE } from "../ui/tokens/designTokens";
-import { Circle, PendingActionsOutlined, Schedule } from "@mui/icons-material";
+import { Circle, PendingActionsOutlined } from "@mui/icons-material";
 import { Box, Button, Chip, CircularProgress, Stack, Tooltip, Typography } from "@mui/material";
 import { AccountBadge } from "../AccountBadge";
 import { sessionAccountIdentity } from "../accountIdentity";
@@ -16,7 +16,6 @@ import { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { SessionMeta } from "../protocol";
-import { fireLabel, fireRel } from "../scheduleTime";
 import { statusColor } from "../SessionStatusDot";
 import type { FolderActivity } from "../sessionTree";
 import { glyphSize } from "../surface/desktopSize";
@@ -130,31 +129,6 @@ function DesktopFolderActivity({ activity, total }: { activity: FolderActivity; 
     <Box data-desktop-folder-activity sx={{ minWidth: 0, display: "flex" }}>
       <MicroBadgeLine badges={badges} />
     </Box>
-  );
-}
-
-// Scheduled-draft indicator: shown when a session has ≥1 draft with a future
-// fire time (`next_schedule_ms` = the soonest). A calm clock glyph in info blue
-// (a pending schedule is a notice, not a status/failure — conventions/ui.md §4),
-// orthogonal to StatusDot. Tooltip spells out when.
-export function ScheduleBadge({ meta }: { meta: SessionMeta }): React.JSX.Element | null {
-  const ms = meta.next_schedule_ms;
-  if (ms === undefined) return null;
-  return <ScheduleBadgeIcon ms={ms} />;
-}
-
-// Its own clock: a memoized session row does not re-render merely because
-// time passed, so the relative label must refresh itself.
-export function ScheduleBadgeIcon({ ms }: { ms: number }): React.JSX.Element {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    const timer = globalThis.setInterval(() => setNow(Date.now()), 30_000);
-    return () => globalThis.clearInterval(timer);
-  }, []);
-  return (
-    <Tooltip title={`Scheduled · ${fireLabel(ms, now)} (${fireRel(ms, now)})`} enterDelay={300}>
-      <Schedule sx={{ fontSize: glyphSize(15), flexShrink: 0, color: "info.main" }} />
-    </Tooltip>
   );
 }
 
@@ -416,7 +390,6 @@ export function SessionRowSecondaryMeta({
           }}
         />
       )}
-      <ScheduleBadge meta={session} />
     </>
   );
   return (

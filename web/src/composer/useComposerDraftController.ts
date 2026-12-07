@@ -35,12 +35,9 @@ import type {
   ComposerEditorHandle,
   ComposerEditorSelection,
 } from "./PlatformComposerEditor";
-import type { Delivery } from "../protocol";
 import {
-  addDraft,
   currentTurnPrompt,
   frontPrompt,
-  scheduleDraft,
   submitPrompt,
   wrapUpPrompt,
 } from "../store";
@@ -101,9 +98,6 @@ export interface ComposerDraftController {
   ) => Promise<void> | null;
   jumpToFront: (queueLength: number) => boolean;
   jumpToFrontTracked: (queueLength: number) => Promise<void> | null;
-  saveAsDraft: () => boolean;
-  saveAsDraftTracked: () => Promise<void> | null;
-  scheduleNew: (fireAtMs: number, delivery: Delivery) => boolean;
 }
 
 export interface ComposerDraftControllerOptions {
@@ -490,29 +484,6 @@ export function useComposerDraftController(
       queueLength > 0
         ? commitTracked((cmid) => frontPrompt(sessionId, preparedText(), attachments, cmid), true, "front")
         : null,
-    // Parking/scheduling is deliberate state management rather than a send
-    // gesture, so preserve the existing no-haptic behaviour.
-    saveAsDraft: () =>
-      commit(
-        (cmid) => submitWithRecord(sessionId, "draft", (id) => addDraft(sessionId, textRef.current.trimEnd(), attachments, id), cmid),
-        false, "draft",
-      ),
-    saveAsDraftTracked: () =>
-      commitTracked(
-        (cmid) => submitWithRecord(sessionId, "draft", (id) => addDraft(sessionId, textRef.current.trimEnd(), attachments, id), cmid),
-        false, "draft",
-      ),
-    scheduleNew: (fireAtMs, delivery) =>
-      commit(
-        (cmid) =>
-          scheduleDraft(sessionId, {
-            text: preparedText(),
-            attachments,
-            fireAtMs,
-            delivery, ...(cmid ? { cmid } : {}),
-          }),
-        false, "schedule",
-      ),
   };
 }
 

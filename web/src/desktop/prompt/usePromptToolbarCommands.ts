@@ -9,7 +9,7 @@ import { desktopCompositionActive } from "../commands/keyIntent";
 interface ToolbarCommands {
   ready: boolean;
   saveReady: boolean;
-  scheduleReady: boolean;
+  hasSave: boolean;
   canInsert: boolean;
   canJumpFront: boolean;
   canForce: boolean;
@@ -18,7 +18,6 @@ interface ToolbarCommands {
   submit: () => void;
   steer: () => void;
   save: () => void;
-  schedule: () => void;
   slash: () => void;
   reference: () => void;
   file: () => void;
@@ -68,14 +67,6 @@ export function usePromptToolbarCommands(props: ToolbarCommands): void {
         "steer",
         "canSteer",
       ),
-      command(
-        "saveDraft",
-        "Save draft or queue edit",
-        { shortcut: DESKTOP_SHORTCUTS.saveDraft },
-        "save",
-        "saveReady",
-      ),
-      command("schedule", "Schedule prompt", { path: "H" }, "schedule", "scheduleReady"),
       command("slash", "Insert slash command / skill", { path: "/" }, "slash", "canInsert"),
       command("reference", "Reference a file", {}, "reference", "canInsert"),
       command("attach", "Reference or attach file", { path: "F" }, "file", "canInsert"),
@@ -117,7 +108,8 @@ export function usePromptToolbarCommands(props: ToolbarCommands): void {
         }),
       ),
     ];
+    if (props.hasSave) commands.push(command("savePending", "Save changes to pending message", { shortcut: DESKTOP_SHORTCUTS.saveDraft }, "save", "saveReady"));
     const cleanup = commands.map(register);
     return () => cleanup.forEach((remove) => remove());
-  }, [register]);
+  }, [register, props.hasSave]);
 }

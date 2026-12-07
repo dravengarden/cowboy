@@ -2,17 +2,15 @@ import {
   Add,
   AddCommentOutlined,
   CreateNewFolderOutlined,
-  DescriptionOutlined,
   PublicOutlined,
 } from "@mui/icons-material";
 import { useState } from "react";
 import { ChoiceMenu, type ChoiceMenuOption } from "../../ui/workbench/ChoiceMenu";
 
-export type NavigatorCreateKind = "session" | "draft" | "folder" | "browser";
+export type NavigatorCreateKind = "session" | "folder" | "browser";
 
 const OPTIONS: readonly ChoiceMenuOption<NavigatorCreateKind>[] = [
   { id: "session", title: "Session", key: "S", icon: <AddCommentOutlined /> },
-  { id: "draft", title: "Draft", key: "D", icon: <DescriptionOutlined /> },
   { id: "folder", title: "Folder", key: "F", icon: <CreateNewFolderOutlined /> },
   { id: "browser", title: "Remote browser", key: "B", icon: <PublicOutlined /> },
 ];

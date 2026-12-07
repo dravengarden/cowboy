@@ -91,8 +91,6 @@ function Harness({ editor }: { editor: React.RefObject<ComposerEditorHandle | nu
             sendDescription: "Send message",
             unavailableReason: "",
             onAttach: noop,
-            onSaveDraft: noop,
-            onSchedule: noop,
             onJumpFront: noop,
             onForce: noop,
             onCurrentTurn: noop,
@@ -118,7 +116,6 @@ function Harness({ editor }: { editor: React.RefObject<ComposerEditorHandle | nu
               borderless
             />
           }
-          onScheduleDraft={noop}
           onOpenStop={noop}
         />
       </Box>

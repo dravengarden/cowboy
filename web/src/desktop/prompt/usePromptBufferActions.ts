@@ -6,11 +6,8 @@ import { cachedDeliveryOptions, readDeliveryOptionsRetrying } from "../../delive
 import type { Delivery } from "../../protocol";
 import { getConfirmedQueueEditHold } from "../../queueEditingHold";
 import {
-  activateDraft,
   currentTurnPrompt,
   notify,
-  pauseQueueConfirmed,
-  readPresentedDrafts,
   reorderQueue,
   requestSendQueued,
   waitForPendingEdit,
@@ -44,7 +41,7 @@ interface PendingCapture {
   text: string;
   attachments: Attachment[];
   row: QueuedMessage | null;
-  kind: "queued" | "draft" | "new-draft";
+  kind: "queued";
   cmid?: string | undefined;
 }
 
@@ -65,14 +62,17 @@ function capturePending(args: DesktopBufferActionsArgs): PendingCapture | null {
   const { activeBuffer, pendingRef, resolvedRow } = args;
   const handle = pendingRef.current;
   if (
-    activeBuffer.kind === "new" ||
+    activeBuffer.kind !== "queued" ||
     !handle?.isSendable() ||
     handle.isEncoding() ||
     handle.editor()?.isComposing?.() ||
     desktopCompositionActive()
   )
     return null;
-  if (activeBuffer.kind !== "new-draft" && !resolvedRow) deliveryDiagnostic("draft", args.sessionId, "anomaly.source_vanished", { mode: activeBuffer.kind }, "anomaly");
+  if (!resolvedRow) {
+    deliveryDiagnostic("draft", args.sessionId, "anomaly.source_vanished", { mode: activeBuffer.kind }, "anomaly");
+    return null;
+  }
   return {
     handle,
     revision: handle.revision(),
@@ -98,9 +98,8 @@ async function saveCapturedRow(
 ): Promise<QueuedMessage | null> {
   if (!(await capture.handle.save({ silent: true })) || !stillOwnsPending(args, capture))
     return null;
-  const row =
-    capture.row ?? readPresentedDrafts(args.sessionId).find((draft) => draft.cmid === capture.cmid);
-  if (!row) throw new Error("This draft was no longer available. Review Drafts before sending.");
+  const row = capture.row;
+  if (!row) throw new Error("This queued message is no longer available.");
   if (!row.id.startsWith("opt-")) await waitForPendingEdit(args.sessionId, row.id);
   return stillOwnsPending(args, capture) ? row : null;
 }
@@ -113,7 +112,6 @@ async function deliverCapturedRow(
   nextCheckpoint: boolean,
 ): Promise<boolean> {
   const { sessionId } = args;
-  const queued = capture.kind === "queued";
   const row = await saveCapturedRow(args, capture);
   if (!row) return false;
   if (mode === "steer" || mode === "wrap_up") {
@@ -137,22 +135,15 @@ async function deliverCapturedRow(
         capture.attachments,
         target,
         nextCheckpoint,
-        { kind: queued ? "queued" : "draft", id: row.id },
+        { kind: "queued", id: row.id },
       );
     } else {
       if (!options.wrap_up_steering || options.paused) throw new Error("Wrap up is unavailable.");
       const hold = getConfirmedQueueEditHold(sessionId);
       const editingToken = hold?.id === row.id ? hold.token : undefined;
-      if (queued) await wrapUpQueued(sessionId, row.id, target, editingToken);
-      else
-        await activateDraft(sessionId, row.id, {
-          front: true,
-          wrapUp: true,
-          wrapUpTarget: target,
-          ...(editingToken ? { editingToken } : {}),
-        });
+      await wrapUpQueued(sessionId, row.id, target, editingToken);
     }
-  } else if (queued) {
+  } else {
     if (mode === "front")
       reorderQueue(sessionId, [
         row.id,
@@ -162,10 +153,6 @@ async function deliverCapturedRow(
       await requestSendQueued(sessionId, row.id);
     // Send is always next-turn delivery while a turn runs. This row already owns its position;
     // committing edits and releasing its hold is the correct send operation.
-  } else {
-    if (mode === "pause") await pauseQueueConfirmed(sessionId);
-    if (!stillOwnsPending(args, capture)) return false;
-    await activateDraft(sessionId, row.id, mode === "front" ? { front: true } : {});
   }
   return true;
 }
@@ -244,6 +231,7 @@ export function usePromptBufferActions(
       else newPrompt.onCurrentTurn();
       return;
     }
+    if (activeBuffer.kind !== "queued") return;
     const capture = alreadyCaptured ?? capturePending(args);
     if (!capture || !stillOwnsPending(args, capture)) return;
     const cached = cachedDeliveryOptions(args.sessionId)?.target ?? undefined;
@@ -329,7 +317,7 @@ export function usePromptBufferActions(
       args.onOpenStop();
     },
     handleForce,
-    handleSubmit: () => run("back"),
+    handleSubmit: () => activeBuffer.kind === "draft" ? base.handleSaveAndClose() : run("back"),
     handleCurrentTurn: () => run("steer"),
     handleJumpFront: () => run("front"),
     handleDiscard,

@@ -37,7 +37,7 @@ export interface DesktopPendingBufferHandle {
 
 export interface DesktopPendingBufferEditorProps {
   sessionId: string;
-  kind: "queued" | "draft" | "new-draft";
+  kind: "queued" | "draft";
   row: QueuedMessage | null;
   draftCmid?: string | undefined;
   index?: number | undefined;
@@ -51,14 +51,10 @@ export interface DesktopPendingBufferEditorProps {
     scheduled: boolean;
     holdStatus: import("../queueEditingHold").QueueEditHoldStatus;
   }) => void;
-  onMaterializedDraft: (rowId: string, cmid?: string) => void;
   onSourceVanished: (recovered?: { id?: string; cmid: string }) => void;
   onEscape: () => void;
   onBack: () => void;
   onDiscard: () => void;
-  onDemoteToDraft?: (() => void) | undefined;
-  onMoveToSession?: (() => void) | undefined;
-  onPromoteToDocument?: (() => void) | undefined;
 }
 
 function usePendingBufferFocus({
@@ -135,10 +131,10 @@ function usePendingBufferFocus({
 }
 
 interface DesktopPendingBufferViewProps {
-  barKind: "queued" | "draft" | "scheduled" | "new-draft";
+  barKind: "queued" | "draft" | "scheduled";
   index?: number | undefined;
   total?: number | undefined;
-  kind: "queued" | "draft" | "new-draft";
+  kind: "queued" | "draft";
   sessionId: string;
   vim: boolean;
   vimOwnerId: string;
@@ -155,9 +151,6 @@ interface DesktopPendingBufferViewProps {
   onEscape: () => void;
   onBack: () => void;
   onDiscard: () => void;
-  onDemoteToDraft?: (() => void) | undefined;
-  onMoveToSession?: (() => void) | undefined;
-  onPromoteToDocument?: (() => void) | undefined;
 }
 
 const EMPTY_TRAY: import("../attachments").Attachment[] = [];
@@ -183,9 +176,6 @@ function DesktopPendingBufferView({
   onEscape,
   onBack,
   onDiscard,
-  onDemoteToDraft,
-  onMoveToSession,
-  onPromoteToDocument,
 }: DesktopPendingBufferViewProps): React.JSX.Element {
   const trayAttachments = ctrl.attachments.length === 0 ? EMPTY_TRAY : attachmentTrayForSurface(ctrl.attachments, ctrl.textRef.current);
   const handlers = useRef({ addFiles: ctrl.addFiles, onEscape });
@@ -236,9 +226,6 @@ function DesktopPendingBufferView({
         flashHint={flashHint}
         onBack={onBack}
         onDiscard={onDiscard}
-        onDemoteToDraft={kind === "queued" ? onDemoteToDraft : undefined}
-        onMoveToSession={kind === "draft" ? onMoveToSession : undefined}
-        onPromoteToDocument={kind === "draft" && !ctrl.scheduled ? onPromoteToDocument : undefined}
       />
       {fileDrop.active && (
         <Box
@@ -279,7 +266,7 @@ function DesktopPendingBufferView({
           onVimMode={onVimMode}
           sessionId={sessionId}
           commands={commands}
-          placeholder={kind === "queued" ? "Edit queued message…" : "Write session draft…"}
+          placeholder={kind === "queued" ? "Edit queued message…" : "Edit recovered draft…"}
           onPasteFiles={onPasteFiles}
           onEscape={escape}
         />
@@ -302,21 +289,17 @@ export const DesktopPendingBufferEditor = forwardRef<
     entryMode,
     commands,
     onStateChange,
-    onMaterializedDraft,
     onSourceVanished,
     onEscape,
     onBack,
     onDiscard,
-    onDemoteToDraft,
-    onMoveToSession,
-    onPromoteToDocument,
   } = props;
   const vim = useVimSetting();
   const editorRef = useRef<ComposerEditorHandle | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const holdStatus = useQueueEditHoldStatus(sessionId);
   const vimOwnerId =
-    kind === "new-draft" || (kind === "draft" && draftCmid)
+    kind === "draft" && draftCmid
       ? `draft:${draftCmid ?? row?.id ?? "new"}`
       : `${kind}:${row?.id ?? "new"}`;
 
@@ -326,7 +309,6 @@ export const DesktopPendingBufferEditor = forwardRef<
     row,
     draftCmid,
     editorRef,
-    onMaterializedDraft,
     onSourceVanished,
   });
 
@@ -391,9 +373,7 @@ export const DesktopPendingBufferEditor = forwardRef<
       ? "queued"
       : ctrl.scheduled
         ? "scheduled"
-        : kind === "new-draft"
-          ? "new-draft"
-          : "draft";
+        : "draft";
   const scheduleLabel = row?.schedule
     ? `${fireLabel(row.schedule.fire_at_ms)} · ${row.schedule.delivery === "front" ? "Queue first" : "Next turn"}`
     : undefined;
@@ -423,9 +403,6 @@ export const DesktopPendingBufferEditor = forwardRef<
       onEscape={onEscape}
       onBack={onBack}
       onDiscard={onDiscard}
-      onDemoteToDraft={onDemoteToDraft}
-      onMoveToSession={onMoveToSession}
-      onPromoteToDocument={onPromoteToDocument}
     />
   );
 });

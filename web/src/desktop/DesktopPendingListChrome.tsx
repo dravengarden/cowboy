@@ -1,7 +1,6 @@
 import { Box } from "@mui/material";
-import { Add } from "@mui/icons-material";
 import type { QueuedMessage } from "../store/types";
-import { Action, Keycap, StatusGlyph, Text, uiSize } from "../ui";
+import { Keycap, StatusGlyph, Text, uiSize } from "../ui";
 import { firstLinePreview } from "./promptBuffer";
 
 /** Compatibility chrome for the shared PendingPanel's Desktop-only adapter.
@@ -56,24 +55,6 @@ export function DesktopPendingHeaderSummary({
   );
 }
 
-export function DesktopEmptyDraftsRow({ onNewDraft }: { onNewDraft?: (() => void) | undefined }) {
-  return (
-    <Box
-      data-desktop-empty-drafts-row
-      sx={{ display: "flex", gap: uiSize(8), alignItems: "center", p: uiSize(8) }}
-    >
-      <Text role="caption" tone="muted">
-        No session drafts
-      </Text>
-      {onNewDraft && (
-        <Action shortcut="N" icon={<Add />} onClick={onNewDraft}>
-          New draft
-        </Action>
-      )}
-    </Box>
-  );
-}
-
 /** Handle `DESKTOP_PENDING_ROW_EDIT_EVENT` bubbling up from a focused row. */
 export function handleDesktopPendingRowEditEvent(
   event: Event,
@@ -89,7 +70,7 @@ export function handleDesktopPendingRowEditEvent(
   const id = item?.dataset.desktopItem;
   if (!id) return;
   const found = items.find((entry) => entry.id === id);
-  if (!found || found.id.startsWith("opt-") || found.status !== undefined) return;
+  if (!found || found.schedule || found.id.startsWith("opt-") || found.status !== undefined) return;
   event.preventDefault();
   onEditRow(found, detail?.entryMode ?? "normal");
 }

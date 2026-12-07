@@ -4,7 +4,6 @@ import { useEffect, useRef, useState } from "react";
 import { documentNotice } from "../documents/DocumentNotifications";
 import { draftRepository } from "../documents/store";
 import { haptic } from "../haptic";
-import type { SessionMeta } from "../protocol";
 import { type SessionFoldersValue, sessionFolderById } from "../sessionFolders";
 import {
   displayedSessionOrder,
@@ -33,7 +32,6 @@ export function useSessionListOrdering({
   mobileDrawer,
   listRef,
   revealMovedRow,
-  onDraftCopy,
 }: {
   tree: SessionTree;
   rowKeys: string[];
@@ -42,7 +40,6 @@ export function useSessionListOrdering({
   mobileDrawer: boolean;
   listRef: React.RefObject<HTMLUListElement | null>;
   revealMovedRow: (key: string, folder: string | null) => void;
-  onDraftCopy: (document: string, session: SessionMeta) => void;
 }) {
   const applyRowOrder = (
     order: string[],
@@ -127,7 +124,6 @@ export function useSessionListOrdering({
       const dragged = rowByKey.get(drag.id);
       if (dragged?.kind === "session-child" || dragged?.kind === "session-child-overflow") return;
       const over = drag.overId ? rowByKey.get(drag.overId) : undefined;
-      if (drag.id.startsWith("draft:") && over?.kind === "session") { onDraftCopy(drag.id.slice(6), over.session); return; }
       if (drag.id.startsWith("draft:") && over?.kind === "folder") { applyRowOrder(order, drag.id, over.folder.id); return; }
       const projection = projectDrag(drag);
       applyRowOrder(order, drag.id, projection ? projection.folder : undefined);
@@ -138,10 +134,6 @@ export function useSessionListOrdering({
     optimisticReorder: false,
   });
 
-  const copyTarget =
-    sortable.drag?.id.startsWith("draft:") && sortable.drag.overId
-      ? rowByKey.get(sortable.drag.overId)
-      : undefined;
   const dropProjection = sortable.drag ? projectDrag(sortable.drag) : null;
   const draggedDepth = sortable.drag ? (rowByKey.get(sortable.drag.id)?.depth ?? 0) : 0;
   const nextDragIndentPx = dropProjection ? (dropProjection.depth - draggedDepth) * indentPx : 0;
@@ -165,7 +157,6 @@ export function useSessionListOrdering({
   return {
     applyRowOrderRef,
     sortable,
-    copyTarget,
     dropFolderName,
     dropHighlight,
   };

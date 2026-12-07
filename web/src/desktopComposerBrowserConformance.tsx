@@ -8,7 +8,6 @@ import {
 } from "./nativeMarkdownLinksBrowserConformance";
 import { checkComposerDraftPersistence } from "./composer/composerDraftBrowserConformance";
 import { checkDraftKeyboard } from "./desktop/draftKeyboardBrowserConformance";
-import { checkDraftDestinationDialog } from "./desktop/draftDestinationBrowserConformance";
 import { checkPromptSuggestion } from "./composer/promptSuggestionBrowserConformance";
 import {
   checkPendingPanelLayout,
@@ -189,8 +188,6 @@ async function checkSmartPromptDelivery(): Promise<string> {
             sendDescription: "Send message",
             unavailableReason: "",
             onAttach: noop,
-            onSaveDraft: () => calls.push("draft"),
-            onSchedule: () => calls.push("schedule"),
             onJumpFront: noop,
             onForce: noop,
             onCurrentTurn: noop,
@@ -214,7 +211,6 @@ async function checkSmartPromptDelivery(): Promise<string> {
               borderless
             />
           }
-          onScheduleDraft={noop}
           onOpenStop={noop}
         />
       </Box>
@@ -322,7 +318,19 @@ async function checkSmartPromptDelivery(): Promise<string> {
         check(overflow, "More prompt actions");
         flushSync(() => overflow.click());
         await tick();
-        flushSync(() => actionMenuItem("Choose delivery mode").click());
+        const choose = actionMenuItem("Choose delivery mode");
+      check(
+        choose.querySelector("kbd")?.getAttribute("aria-label") ===
+          desktopShortcutCaps("Alt+Enter").join(" "),
+        "More retains delivery override chord, even while idle",
+      );
+      check(
+        ![...document.querySelectorAll('[role="menuitem"]')].some(
+          item => /save as.*draft|schedule/i.test(item.textContent ?? ""),
+        ),
+        "No parked draft or scheduling actions in overflow",
+      );
+      flushSync(() => choose.click());
         await expectPicker(before, "Idle More → Choose delivery mode", true);
       }
     }
@@ -397,9 +405,6 @@ export async function runDesktopComposerBrowserConformance(
               calls.push("send");
               return true;
             }}
-            onSaveDraft={() => {
-              calls.push("draft");
-            }}
             sessionId="composer-fixture"
             commands={() => []}
             vim={false}
@@ -440,12 +445,6 @@ export async function runDesktopComposerBrowserConformance(
             overlayOpen={false}
             onAttach={() => {
               calls.push("attach");
-            }}
-            onSaveDraft={() => {
-              calls.push("draft");
-            }}
-            onSchedule={() => {
-              calls.push("schedule");
             }}
             onJumpFront={() => {
               calls.push("next");
@@ -542,7 +541,7 @@ export async function runDesktopComposerBrowserConformance(
         const folded =
           toolbar.querySelector("[data-ui-fold-bar]")?.getAttribute("data-ui-folded")?.split("|") ??
           [];
-        for (const id of ["draft", "schedule", "run-next", "compact", "clear"]) {
+        for (const id of ["run-next", "compact", "clear"]) {
           const control = toolbar.querySelector(`[data-composer-action="${id}"]`);
           check(
             control?.getClientRects().length || folded.includes(id),
@@ -634,7 +633,6 @@ export async function runDesktopComposerBrowserConformance(
 
     for (const [letter, call] of [
       ["F", "attach"],
-      ["H", "schedule"],
       ["J", "next"],
     ]) {
       sequence(letter!);
@@ -646,8 +644,10 @@ export async function runDesktopComposerBrowserConformance(
       }
       check(calls.at(-1) === call, `${letter} dispatches ${call}`);
     }
+    const beforeRemoved = calls.length;
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
-    check(calls.at(-1) === "draft", "Native save chord saves draft");
+    sequence("H");
+    check(calls.length === beforeRemoved, "Retired save and schedule chords do not dispatch");
     key("Enter", "Enter", { altKey: true });
     check(
       calls.at(-1) === "force",
@@ -658,32 +658,13 @@ export async function runDesktopComposerBrowserConformance(
       await tick();
       sequence("E");
       await tick();
-      const save = actionMenuItem("Save as Session draft");
-      const choose = actionMenuItem("Choose delivery mode");
-      check(
-        save.querySelector("kbd")?.getAttribute("aria-label") ===
-          desktopShortcutCaps("Mod+S").join(" ") &&
-          choose.querySelector("kbd")?.getAttribute("aria-label") ===
-            desktopShortcutCaps("Alt+Enter").join(" "),
-        "More displays Save draft and delivery override chords, even while idle",
-      );
-      actionMenuItem("Schedule send");
-      const before = calls.length;
-      flushSync(() => save.click());
-      await waitForMenuClose();
-      check(calls.length === before + 1 && calls.at(-1) === "draft", "More saves without sending");
-      click("overflow");
-      await tick();
-      flushSync(() => actionMenuItem("Schedule send").click());
-      await waitForMenuClose();
-      check(calls.at(-1) === "schedule", "More can schedule");
-      click("overflow");
-      await tick();
       flushSync(() => actionMenuItem("Choose delivery mode").click());
       await waitForMenuClose();
       check(calls.at(-1) === "force", "More opens the same delivery override");
       editorRef.current.focusSelection(selection);
     }
+    check(!commands.list().some(c => ["composer.schedule", "composer.saveDraft", "composer.savePending", "document.useInSession", "document.copyToSession"].includes(c.id)), "Retired commands are not registered in the normal prompt");
+    results.push("No schedule or parked draft commands in the normal Prompt palette");
     // Space leader (FOCUS.md "Leader"): armed only where Cowboy owns the
     // key, lights every live slot, and leaves typed spaces alone.
     {
@@ -776,7 +757,7 @@ export async function runDesktopComposerBrowserConformance(
       !container.querySelector('[data-composer-action="next"]'),
       "Queue first belongs to the delivery picker, not a standalone control",
     );
-    for (const id of ["attach", "draft", "schedule", "send"]) {
+    for (const id of ["attach", "send"]) {
       click(id);
       if (id === "attach") {
         await tick();
@@ -844,7 +825,7 @@ export async function runDesktopComposerBrowserConformance(
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
     key("Enter", "Enter", { altKey: true });
     check(calls.length === before, "Unavailable actions never execute from keys");
-    for (const id of ["slash", "attach", "draft", "schedule", "send"])
+    for (const id of ["slash", "attach", "send"])
       check(button(id).disabled, `${id} disabled truthfully`);
     for (const options of [
       { pending: true, progress: true },
@@ -867,18 +848,20 @@ export async function runDesktopComposerBrowserConformance(
       setOptions({
         sendLabel: "Queue",
         sendDescription: "Save changes · stays queued for the next turn",
+        canSave: true,
+        onSave: () => calls.push("save-edit"),
       }),
     );
     check(
-      button("draft").querySelector("kbd") && button("send").querySelector("kbd"),
+      button("save-edit").querySelector("kbd") && button("send").querySelector("kbd"),
       "Save and next-turn send remain separate",
     );
-    click("draft");
-    check(calls.at(-1) === "draft", "Save edits without sending");
+    click("save-edit");
+    check(calls.at(-1) === "save-edit", "Save edits without sending");
     click("send");
     check(calls.at(-1) === "send", "Send changes for next turn");
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
-    check(calls.at(-1) === "draft", "Queue Mod+S runs save");
+    check(calls.at(-1) === "save-edit", "Queue Mod+S runs save");
     key("Enter", "Enter", isMac ? { metaKey: true } : { ctrlKey: true });
     check(calls.at(-1) === "send", "Queue Mod+Enter runs delivery");
     container.style.width = "320px";
@@ -971,8 +954,8 @@ export async function runDesktopComposerBrowserConformance(
     sequence("F");
     check(calls.length === outside, "Composer action cannot run in Conversation");
     check(
-      button("draft").querySelector("[data-shortcut-state='inactive']"),
-      "Draft hint follows focus owner",
+      button("source").querySelector("[data-shortcut-state='inactive']"),
+      "Source hint follows focus owner",
     );
     flushSync(() => workspace.focusRegion("prompt.composer"));
     flushSync(() => setImeComposing(false));
@@ -1000,7 +983,7 @@ export async function runDesktopComposerBrowserConformance(
     sequence(DESKTOP_WORKSPACE_KEYS.composerMore);
     await tick();
     check(document.querySelector("[role='menu']"), "More formatting opens by shortcut");
-    check(button("draft").querySelector("[data-shortcut-state='inactive']"), "Menu owns shortcuts");
+    check(button("source").querySelector("[data-shortcut-state='inactive']"), "Menu owns shortcuts");
     const menuCalls = calls.length;
     sequence("F");
     check(calls.length === menuCalls, "Exclusive menu blocks underlying actions");
@@ -1020,7 +1003,6 @@ export async function runDesktopComposerBrowserConformance(
     results.push(await checkNativeMarkdownLinks());
     results.push(await checkUnavailableMarkdownImage());
     results.push(await checkImeShortcutChrome());
-    results.push(await checkDraftDestinationDialog());
     flushSync(() => root.render(null));
     results.push(await checkDeliveryPicker());
     results.push(await checkDraftKeyboard());

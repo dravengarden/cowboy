@@ -7,7 +7,6 @@ import {
   FolderOpen,
   KeyboardDoubleArrowLeft,
   KeyboardDoubleArrowRight,
-  Schedule as ScheduleIcon,
   Send,
   Settings,
   Tune,
@@ -47,7 +46,6 @@ import {
   ReviewChangesList,
   ReviewInlineCommentBar,
   RunConfigurationDialogView,
-  ScheduleSheet,
   SessionCacheSparkline,
   SessionPolicySummary,
   ShortcutKeycap,
@@ -359,7 +357,6 @@ function CowboyDesktopProduct({
   const [showApproval, setShowApproval] = useState(initialApprovalsOpen);
   const [showLeader, setShowLeader] = useState(false);
   const [showRunConfig, setShowRunConfig] = useState(false);
-  const [showSchedule, setShowSchedule] = useState(false);
   const [confirmClear, setConfirmClear] = useState(false);
   const [reviewed, setReviewed] = useState<Set<string>>(() => new Set());
   const [unreadOnly, setUnreadOnly] = useState(false);
@@ -732,7 +729,6 @@ function CowboyDesktopProduct({
                   color={showApproval ? "warning" : "default"}
                 />
                 <Chip size="small" label="Run Config" onClick={() => setShowRunConfig(true)} />
-                <Chip size="small" label="Schedule" onClick={() => setShowSchedule(true)} />
               </Stack>
             </Stack>
           </Box>
@@ -1125,9 +1121,7 @@ function CowboyDesktopProduct({
                     }}
                     sx={{ fontSize: "0.875rem" }}
                   />
-                  <IconButton size="small" aria-label="Schedule draft" onClick={() => setShowSchedule(true)}>
-                    <ScheduleIcon fontSize="small" />
-                  </IconButton>
+
                   <Button
                     size="small"
                     variant="contained"
@@ -1207,14 +1201,6 @@ function CowboyDesktopProduct({
         contextContent={<Typography variant="body2" color="text.secondary">Prompt cache active · auto-compaction enabled at 85%</Typography>}
       />
 
-      <ScheduleSheet
-        open={showSchedule}
-        onClose={() => setShowSchedule(false)}
-        initial={{ fire_at_ms: NOW + 30 * 60_000, delivery: "back" }}
-        editing={false}
-        onCommit={(at) => flash(`Scheduled follow-up for ${new Date(at).toLocaleTimeString()}`)}
-        onUnschedule={() => setShowSchedule(false)}
-      />
 
       <ConfirmSheet
         open={confirmClear}

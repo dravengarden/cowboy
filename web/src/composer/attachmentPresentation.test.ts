@@ -176,7 +176,7 @@ test("attachment-only pending rows retain a full content edit target", () => {
   );
   assertEquals(composerSource.includes("const pendingEditTap = useReliableTouchTap"), true);
   assertEquals(
-    composerSource.includes("data-pending-edit-target\n        {...pendingEditTap}"),
+    composerSource.includes("data-pending-edit-target\n        {...(!message.schedule && pendingEditTap)}"),
     true,
   );
   assertEquals(composerSource.includes("suppressPendingEditTap"), true);
@@ -189,5 +189,5 @@ test("attachment-only pending rows retain a full content edit target", () => {
     true,
   );
   assertEquals(composerSource.includes('data-pending-content-action="row-actions"'), true);
-  assertEquals(composerSource.includes('cursor: touchInput ? "pointer" : "text"'), true);
+  assertEquals(composerSource.includes('cursor: message.schedule ? "default" : touchInput ? "pointer" : "text"'), true);
 });

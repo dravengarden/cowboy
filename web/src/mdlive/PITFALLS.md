@@ -69,6 +69,17 @@ policy changed. In particular, no retired PWA hacks were reintroduced.
 Browser colour conformance is not a physical iOS caret/IME verification;
 pitfall #69 remains open.
 
+## Prompt delivery pruning (2026-12-07)
+
+Scheduled sending and the separate parked-Draft delivery toolbar are retired.
+Ordinary Send/Steer/Queue choices and the native compact/fullscreen/pending
+editor focus transfers keep their existing owners. Existing parked messages
+can be read, edited, copied into an empty normal Composer, or moved to Trash;
+scheduled rows expose their saved time and content without an edit or schedule
+action. Recovery never activates a parked message. This is a chrome/action
+change, not a CM6 extension, caret, IME or paste-menu change. Browser tests
+exercise the retained focus/selection handoffs; pitfall #69 remains open.
+
 ## Extension inventory (`composerExtensions.ts`) — what's in and WHY
 
 The shared `livePreviewExtensions()` is a deliberate port of atomic-editor's

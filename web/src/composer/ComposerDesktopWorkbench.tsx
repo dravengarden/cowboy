@@ -3,7 +3,7 @@ import { Box } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
 import type { Attachment } from "../attachments";
-import type { ScheduleTarget, useComposerSurfaces } from "../composerSurfaces";
+import type { useComposerSurfaces } from "../composerSurfaces";
 import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { DESKTOP_FOCUS_PLAN_SHORTCUT } from "../desktop/commands/workspaceShortcuts";
 import { haptic } from "../haptic";
@@ -48,13 +48,10 @@ export interface ComposerDesktopWorkbenchProps {
   plan: { key: string; entries: PlanEntry[] } | null;
   dismissPlan: () => void;
   deliveryAnchor: HTMLElement | null;
-  scheduleTarget: ScheduleTarget | null;
-  setScheduleTarget: (target: ScheduleTarget | null) => void;
   editorRef: React.RefObject<ComposerEditorHandle | null>;
   editorAreaRef: React.RefObject<HTMLDivElement | null>;
   queueBtnRef: React.RefObject<HTMLButtonElement | null>;
   fileInputRef: React.RefObject<HTMLInputElement | null>;
-  otherSessions: readonly unknown[];
   surfaces: ReturnType<typeof useComposerSurfaces>;
   sendable: boolean;
   forceable: boolean;
@@ -62,7 +59,6 @@ export interface ComposerDesktopWorkbenchProps {
   attachments: Attachment[];
   compactTrayAttachments: Attachment[];
   removeAttachment: (id: string) => void;
-  saveDraft: () => void;
   jumpToFront: () => void;
   openDeliveryPicker: () => boolean;
   requestDelivery: (onSucceeded?: () => void) => void;
@@ -92,8 +88,6 @@ function buildDesktopNewPromptProps(props: ComposerDesktopWorkbenchProps) {
     serverConnected,
     attachments,
     fileInputRef,
-    saveDraft,
-    setScheduleTarget,
     jumpToFront,
     openDeliveryPicker,
     requestDelivery,
@@ -133,8 +127,6 @@ function buildDesktopNewPromptProps(props: ComposerDesktopWorkbenchProps) {
       ? "Wait for attachments to finish preparing"
       : "Write a message or attach a file first",
     onAttach: (): void => fileInputRef.current?.click(),
-    onSaveDraft: saveDraft,
-    onSchedule: (): void => setScheduleTarget({ id: undefined, initial: null }),
     onJumpFront: jumpToFront,
     onForce: (): void => {
       openDeliveryPicker();
@@ -275,11 +267,8 @@ export function ComposerDesktopWorkbench(props: ComposerDesktopWorkbenchProps): 
     plan,
     dismissPlan,
     deliveryAnchor,
-    scheduleTarget,
-    setScheduleTarget,
     editorRef,
     queueBtnRef,
-    otherSessions,
     surfaces,
   } = props;
   return (
@@ -324,20 +313,9 @@ export function ComposerDesktopWorkbench(props: ComposerDesktopWorkbenchProps): 
             nextAgentContext={nextAgentContext}
             commands={(): AvailableCommand[] => availableCommands}
             handedOff={handedOff}
-            overlayOpen={deliveryAnchor !== null || scheduleTarget !== null}
+            overlayOpen={deliveryAnchor !== null}
             newPromptEditorRef={editorRef}
             sendButtonRef={queueBtnRef}
-            onMoveDraft={
-              otherSessions.length > 0
-                ? (id: string): void => surfaces.open({ kind: "move", sourceId: id })
-                : undefined
-            }
-            onScheduleDraft={(id: string): void =>
-              setScheduleTarget({
-                id,
-                initial: draftList.find((d) => d.id === id)?.schedule ?? null,
-              })
-            }
             onOpenStop={(): void => surfaces.open({ kind: "stop" })}
             beforeCanvas={
               <>

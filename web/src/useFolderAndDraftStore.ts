@@ -31,17 +31,6 @@ export function useSessionsList(): readonly SessionMeta[] {
   return useStoreSelector((state) => state.sessions);
 }
 
-export function useDraftDestinationSlice(): {
-  sessions: readonly SessionMeta[];
-  folders: SessionFoldersValue;
-  order: readonly string[];
-} {
-  const sessions = useStoreSelector((snapshot) => snapshot.sessions);
-  const folders = useStoreSelector((snapshot) => snapshot.sessionFolders);
-  const order = useStoreSelector((snapshot) => snapshot.workspaceOrder);
-  return { sessions, folders, order };
-}
-
 export function useFolderDefaultsSlice(): {
   tree: SessionFoldersValue;
   machines: readonly MachineSummary[];

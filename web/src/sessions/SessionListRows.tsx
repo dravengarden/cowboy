@@ -61,7 +61,6 @@ export interface SessionListRowsContext {
   sessionLabelsShown: boolean;
   jumpLabels: ReadonlyMap<SessionMeta, string>;
   sortable: ReturnType<typeof useSortable>;
-  copyTarget: SessionTreeRow | undefined;
   dropFolderName: string | null;
   dropHighlight: (row: SessionTreeRow, key: string) => "header" | "body" | null;
   fold: ReturnType<typeof useSessionFoldControl>;
@@ -74,7 +73,6 @@ export interface SessionListRowsContext {
   revealMovedRow: (key: string, folder: string | null) => void;
   rowLive: React.MutableRefObject<{
     onPick: (id: string) => void;
-    onDraftCopy: (document: string, session: SessionMeta) => void;
     onRequestInfo: (s: SessionMeta) => void;
     activeId: string | null;
     runRowCommand: (command: SessionRowCommand, rowKey: string, el: HTMLElement) => void;
@@ -359,12 +357,6 @@ function buildSessionRowSx({
     ...styles.flushRowSx,
     ...styles.treeGuideSx(row.depth),
     ...styles.dropHighlightSx(ctx.dropHighlight(row, s.id)),
-    "&[data-workspace-copy-target='true']": {
-      bgcolor: "action.selected",
-      outline: "2px solid",
-      outlineColor: "primary.main",
-      outlineOffset: -2,
-    },
     ...styles.rowIndentSx(row.depth),
     pr: styles.ROW_END_PR,
     ...(desktop && {
@@ -497,7 +489,6 @@ function SessionListSessionRow({
   const deleting = ctx.deletingSessionIds.has(s.id) || s.closing === true;
   const jumpLabel = ctx.sessionLabelsShown ? ctx.jumpLabels.get(s) : undefined;
   const pulse = ctx.fold.pulseSx(s.id);
-  const copyTargeted = ctx.copyTarget?.kind === "session" && ctx.copyTarget.session.id === s.id;
   const childSummary = ctx.childSummaries.get(s.id);
   const foldedChildren = ctx.childrenByParent.get(s.id);
   const childrenExpanded =
@@ -523,7 +514,6 @@ function SessionListSessionRow({
         jumpLabel,
         desktop,
         pinned,
-        copyTargeted,
         row.depth,
         sortable.drag,
         ctx.dropFolderName,
@@ -547,7 +537,6 @@ function SessionListSessionRow({
           deleting,
           jumpLabel,
           pulse,
-          copyTargeted,
           childSummary,
           foldedChildren,
           childrenExpanded,
@@ -564,7 +553,6 @@ type SessionContentProps = {
   deleting: boolean;
   jumpLabel: string | undefined;
   pulse: SxProps<Theme> | undefined;
-  copyTargeted: boolean;
   childSummary: SessionChildSummary | undefined;
   foldedChildren: readonly SessionMeta[] | undefined;
   childrenExpanded: boolean;
@@ -582,7 +570,6 @@ function SessionRowContent({
   deleting,
   jumpLabel,
   pulse,
-  copyTargeted,
   childSummary,
   foldedChildren,
   childrenExpanded,
@@ -600,25 +587,12 @@ function SessionRowContent({
       {...chrome?.handlers}
       data-desktop-current={desktop && s.id === activeId ? "true" : undefined}
       data-desktop-pin-active={desktop && pinned ? "true" : undefined}
-      data-workspace-copy-target={copyTargeted ? "true" : undefined}
       data-session-deleting={deleting ? "true" : undefined}
       aria-busy={deleting || undefined}
       aria-disabled={deleting || undefined}
       ref={sortable.registerItem(s.id)}
       style={sortable.itemStyle(s.id)}
       selected={s.id === activeId}
-      onDragOver={(event): void => {
-        if (desktop && event.dataTransfer.types.includes(DRAFT_DRAG_TYPE)) {
-          event.preventDefault();
-          event.dataTransfer.dropEffect = "copy";
-        }
-      }}
-      onDrop={(event): void => {
-        const documentId = event.dataTransfer.getData(DRAFT_DRAG_TYPE);
-        if (!desktop || !documentId) return;
-        event.preventDefault();
-        ctx.rowLive.current.onDraftCopy(documentId, s);
-      }}
       onPointerEnter={
         desktop
           ? (event): void => {

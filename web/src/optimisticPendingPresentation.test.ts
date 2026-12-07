@@ -11,6 +11,21 @@ const inlinePreviewSource = await readFile(
   "utf8",
 );
 
+test("legacy scheduled rows never offer an explicit retry of the retired send", async () => {
+  const optimistic = await readFile(
+    new URL("./pending/OptimisticDraftRowView.tsx", import.meta.url),
+    "utf8",
+  );
+  assert(optimistic.includes("canRetry={!message.schedule}"));
+  assert(optimistic.includes("failed && !message.schedule && canReturnFromPendingRow"));
+  assert(optimistic.includes('aria-label="discard"'));
+  const desktop = await readFile(
+    new URL("./desktop/prompt/usePendingListController.ts", import.meta.url),
+    "utf8",
+  );
+  assert(desktop.includes("row.cmid && !row.schedule"));
+});
+
 test("optimistic draft cards strip image tokens instead of painting raw cowboy-att markdown", () => {
   const start = composer.indexOf("function OptimisticDraftRow(");
   const end = composer.indexOf("interface PendingEditController", start);
@@ -42,7 +57,7 @@ test("mobile pending delivery actions survive a dropped iOS compatibility click"
     "utf8",
   );
   assertEquals(composer.match(/reliableTouch=\{!desktop\}/g)?.length, 2);
-  assert(composer.includes("networkAction={() => activateDraft(sessionId, message.id)}"));
+  assert(composer.includes("loadRecoveredDraft(sessionId, message)"));
   assert(queuedAction.includes("networkAction={() => requestSendQueued(sessionId, message.id)}"));
   assert(queuedAction.includes("reliableTouch={!desktop}"));
 });

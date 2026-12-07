@@ -4,18 +4,15 @@ import { lazy, Suspense } from "react";
 import { answerKeyboardStackSx } from "../answerKeyboardFocus";
 import { CallApprovalOverlay } from "../CallApprovalOverlay";
 import type { useCallApproval } from "../callApproval";
-import type { ScheduleTarget, useComposerSurfaces } from "../composerSurfaces";
 import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { mobileComposerKeyboardGap, mobileComposerStackGap } from "../mobileComposerPrimitives";
 import { PendingPanel } from "../PendingPanel";
 import { PermissionOverlay } from "../PermissionOverlay";
 import { PlanDock } from "../PlanDock";
-import type { AvailableCommand, Delivery, PlanEntry, Status } from "../protocol";
+import type { AvailableCommand, PlanEntry, Status } from "../protocol";
 import { ProviderQuotaStatus } from "../ProviderQuotaStatus";
-import { ScheduleSheet } from "../ScheduleSheet";
 import type { SessionContext } from "../sessionContext";
 import type { QueuedMessage } from "../store/types";
-import { unscheduleDraft } from "./useComposerStoreController";
 import { TurnStatusOverlay } from "../TurnStatusOverlay";
 import type { ComposerEditorHandle } from "./PlatformComposerEditor";
 
@@ -196,9 +193,6 @@ export interface ComposerLeadingSlotsProps {
   showPlan: boolean;
   plan: { key: string; entries: PlanEntry[] } | null;
   dismissPlan: () => void;
-  scheduleTarget: ScheduleTarget | null;
-  setScheduleTarget: (target: ScheduleTarget | null) => void;
-  commitSchedule: (fireAtMs: number, delivery: Delivery) => void;
   queue: QueuedMessage[];
   draftList: QueuedMessage[];
   mobileKeyboardPresentationOpen: boolean;
@@ -207,8 +201,6 @@ export interface ComposerLeadingSlotsProps {
   onMobileQueuedEditingChange: (editing: boolean) => void;
   onMobileDraftEditingChange: (editing: boolean) => void;
   resumeMobileKeyboardSurface: () => void;
-  otherSessions: readonly unknown[];
-  surfaces: ReturnType<typeof useComposerSurfaces>;
   editorRef: React.RefObject<ComposerEditorHandle | null>;
 }
 
@@ -288,14 +280,11 @@ function ComposerStatusAndApprovals(props: ComposerLeadingSlotsProps): React.JSX
   );
 }
 
-function ComposerMobilePendingAndSchedule(props: ComposerLeadingSlotsProps): React.JSX.Element {
+function ComposerMobilePending(props: ComposerLeadingSlotsProps): React.JSX.Element {
   const {
     sessionId,
     desktop,
     status,
-    scheduleTarget,
-    setScheduleTarget,
-    commitSchedule,
     queue,
     draftList,
     mobileKeyboardPresentationOpen,
@@ -304,25 +293,9 @@ function ComposerMobilePendingAndSchedule(props: ComposerLeadingSlotsProps): Rea
     onMobileQueuedEditingChange,
     onMobileDraftEditingChange,
     resumeMobileKeyboardSurface,
-    otherSessions,
-    surfaces,
   } = props;
   return (
     <>
-      {scheduleTarget !== null && (
-        <ScheduleSheet
-          open
-          onClose={(): void => setScheduleTarget(null)}
-          initial={scheduleTarget.initial}
-          editing={scheduleTarget.id !== undefined}
-          onCommit={commitSchedule}
-          onUnschedule={(): void => {
-            if (scheduleTarget.id !== undefined) {
-              void unscheduleDraft(sessionId, scheduleTarget.id).catch(() => undefined);
-            }
-          }}
-        />
-      )}
       {/* Queue and drafts stay a stacked pair of headers. Exclusive
           disclosure means only one body is open, so each panel can own its
           own inner scroller instead of a shared outer scrollbar. */}
@@ -357,7 +330,7 @@ function ComposerMobilePendingAndSchedule(props: ComposerLeadingSlotsProps): Rea
               onResumeKeyboardSurface={resumeMobileKeyboardSurface}
             />
           )}
-          {/* Drafts: parked messages the user holds + activates on demand. */}
+          {/* Drafts: legacy parked messages; available for recovery. */}
           {draftList.length > 0 && (
             <PendingPanel
               desktop={false}
@@ -369,18 +342,6 @@ function ComposerMobilePendingAndSchedule(props: ComposerLeadingSlotsProps): Rea
               commands={(): AvailableCommand[] => availableCommands}
               onEditingChange={onMobileDraftEditingChange}
               onResumeKeyboardSurface={resumeMobileKeyboardSurface}
-              // Only offer "move" when there's somewhere to move to.
-              onMoveDraft={
-                otherSessions.length > 0
-                  ? (id: string): void => surfaces.open({ kind: "move", sourceId: id })
-                  : undefined
-              }
-              onScheduleDraft={(id: string): void =>
-                setScheduleTarget({
-                  id,
-                  initial: draftList.find((d) => d.id === id)?.schedule ?? null,
-                })
-              }
             />
           )}
         </Box>
@@ -393,7 +354,7 @@ export function ComposerLeadingSlots(props: ComposerLeadingSlotsProps): React.JS
   return (
     <>
       <ComposerStatusAndApprovals {...props} />
-      <ComposerMobilePendingAndSchedule {...props} />
+      <ComposerMobilePending {...props} />
     </>
   );
 }

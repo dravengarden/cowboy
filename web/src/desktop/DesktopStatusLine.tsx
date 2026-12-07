@@ -171,7 +171,7 @@ export function desktopStatusLineRegionHints(
         { keys: "I", label: "Edit" },
         { keys: "L/Enter", label: "Normal" },
         { keys: "Mod+Enter", label: "Deliver" },
-        { keys: "R", label: "To drafts" },
+        { keys: "R", label: "Cancel & keep" },
         { keys: "X", label: "Remove" },
         { keys: "O", label: "Order" },
         { keys: "Esc/H", label: "Canvas" },
@@ -181,9 +181,7 @@ export function desktopStatusLineRegionHints(
         { keys: "J/K", label: "Message" },
         { keys: "I", label: "Edit" },
         { keys: "L/Enter", label: "Normal" },
-        { keys: "N", label: "New draft" },
-        { keys: "Mod+Enter", label: "Send" },
-        { keys: "T", label: "Schedule" },
+        { keys: "Mod+Enter", label: "Load copy" },
         { keys: "X", label: "Remove" },
         { keys: "O", label: "Order" },
         { keys: "Esc/H", label: "Canvas" },
@@ -221,10 +219,10 @@ export function desktopStatusLineRegionHints(
           ...(vim ? [{ keys: "ZQ", label: "Discard" }] : []),
         ];
       }
-      if (promptStatus.kind === "draft" || promptStatus.kind === "new-draft") {
+      if (promptStatus.kind === "draft") {
         return [{ keys: "Esc", label: "Save & back" }];
       }
-      // Only Vim turns Esc into a mode change; Send, Draft, Delivery and Source
+      // Only Vim turns Esc into a mode change; Send, Delivery and Source
       // all display keycaps directly on their Prompt controls.
       return vim ? [{ keys: "Esc", label: "Normal" }] : [];
     }
@@ -317,13 +315,6 @@ function promptBufferBadge(
       label: promptStatus.scheduleLabel ? `SCHEDULED · ${promptStatus.scheduleLabel}` : "SCHEDULED",
       color: "info.main",
       tooltip: "Editing scheduled draft in Prompt canvas",
-    };
-  }
-  if (promptStatus.kind === "new-draft") {
-    return {
-      label: "NEW DRAFT",
-      color: "primary.main",
-      tooltip: "Composing a new session draft in Prompt canvas",
     };
   }
   if (promptStatus.kind === "draft") {

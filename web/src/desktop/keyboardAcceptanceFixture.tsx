@@ -149,8 +149,6 @@ export function mountDesktopKeyboardAcceptance(): void {
               unavailableReason="Write a message first"
               overlayOpen={false}
               onAttach={() => calls.push("attach")}
-              onSaveDraft={() => calls.push("draft")}
-              onSchedule={() => calls.push("schedule")}
               onJumpFront={() => calls.push("next")}
               onForce={() => calls.push("force")}
               onSubmit={() => calls.push("send")}

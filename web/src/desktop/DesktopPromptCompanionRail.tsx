@@ -203,10 +203,10 @@ function CompanionTabs({
         data-desktop-collapse-toggle="queued"
         aria-expanded={tab === "queued"}
       />
-      <PromptChip
+      {draftCount > 0 && <PromptChip
         spec={{
           id: "companion-drafts",
-          label: "Drafts · saved session drafts",
+          label: "Recovered drafts · saved session drafts",
           icon: <EditNoteOutlined />,
           reading: String(draftCount),
           path: "D",
@@ -216,7 +216,7 @@ function CompanionTabs({
         }}
         data-desktop-collapse-toggle="draft"
         aria-expanded={tab === "draft"}
-      />
+      />}
     </Box>
   );
 }

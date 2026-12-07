@@ -13,12 +13,7 @@ import {
   draftRepository,
   useDraftLibrary,
   useWorkspaceDraftFolders,
-  useWorkspaceDraftOrder,
-  useWorkspaceDraftSessions,
 } from "./useWorkspaceDraftStore";
-import { DraftDestinationModal, DraftDestinationSheet } from "../DraftDestinationPicker";
-import { requestOpenSessionDraft } from "../desktop/promptBuffer";
-import { requestPickSession } from "../sessionPickRequest";
 import { DraftEditor, type DraftFlush, type DraftMobileChrome } from "./DraftEditor";
 import { DRAFT_DRAG_TYPE, type DraftChange, type DraftMetadata } from "./model";
 import { documentNotice } from "./DocumentNotifications";
@@ -32,7 +27,6 @@ import { useDesktopRowChrome } from "../sessions/useDesktopRowChrome";
 import { ChromeAction } from "../ui/workbench/ChromeAction";
 import { UI_ICON, uiSize } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
-import { copyDraftToSession, moveDraftToSession } from "./transfer";
 
 const DesktopStatusLine = lazy(async () => {
   const module = await import("../desktop/DesktopStatusLine");
@@ -41,7 +35,7 @@ const DesktopStatusLine = lazy(async () => {
 
 export type WorkspaceDraftAction = {
   draft: DraftMetadata;
-  action: "menu" | "rename" | "move" | "trash" | "copy" | "send" | "use-in-session";
+  action: "menu" | "rename" | "move" | "trash";
 };
 
 interface WorkspaceDraftRowProps {
@@ -82,7 +76,7 @@ function DesktopWorkspaceDraftRow({
       draggable
       onDragStart={(event) => {
         event.dataTransfer.setData(DRAFT_DRAG_TYPE, draft.id);
-        event.dataTransfer.effectAllowed = "copyMove";
+        event.dataTransfer.effectAllowed = "move";
       }}
     >
       <DesktopRowLeading
@@ -159,7 +153,7 @@ function MobileWorkspaceDraftRow({
       draggable={desktop}
       onDragStart={(event) => {
         event.dataTransfer.setData(DRAFT_DRAG_TYPE, draft.id);
-        event.dataTransfer.effectAllowed = "copyMove";
+        event.dataTransfer.effectAllowed = "move";
       }}
     >
       <IconButton
@@ -229,8 +223,6 @@ export function WorkspaceDraftPane(
         key={id}
         id={id}
         beforeLeave={beforeLeave}
-        onCopyToSession={() => draft && onAction({ draft, action: "copy" })}
-        onUseInSession={() => draft && onAction({ draft, action: "use-in-session" })}
         mobileChrome={mobileNavigation && {
           ...mobileNavigation,
           onMenu: () => draft && onAction({ draft, action: "menu" }),
@@ -255,11 +247,8 @@ export function WorkspaceDraftActions(
   },
 ): React.JSX.Element {
   const folders = useWorkspaceDraftFolders();
-  const sessions = useWorkspaceDraftSessions();
   const [action, setAction] = useState(request.action);
   const [busy, setBusy] = useState(false);
-  const order = useWorkspaceDraftOrder();
-  const desktop = useSurfaceProfile().kind === "desktop";
   const run = (operation: () => Promise<void>): void => {
     if (busy) return;
     setBusy(true);
@@ -287,7 +276,7 @@ export function WorkspaceDraftActions(
     return (
       <Sheet open onClose={onClose} title={request.draft.title}>
         <List>
-          {(["rename", "move", "copy", "send", "trash"] as const).map((
+          {(["rename", "move", "trash"] as const).map((
             item,
           ) => (
             <ListItemButton
@@ -298,8 +287,6 @@ export function WorkspaceDraftActions(
                 primary={{
                   rename: "Rename",
                   move: "Move to…",
-                  copy: "Add to Session…",
-                  send: "Move to Session…",
                   trash: "Move to Trash",
                 }[item]}
               />
@@ -336,40 +323,6 @@ export function WorkspaceDraftActions(
         }}
         onClose={onClose}
         onConfirm={(title) => change({ type: "rename", title })}
-      />
-    );
-  }
-  if (action === "copy" || action === "send" || action === "use-in-session") {
-    const Picker = desktop ? DraftDestinationModal : DraftDestinationSheet;
-    return (
-      <Picker
-        title={action === "send"
-          ? "Move draft to Session"
-          : action === "use-in-session"
-          ? "Use draft in Session"
-          : "Add draft to Session"}
-        sourceId=""
-        initialFolder={request.draft.parent_id}
-        busy={busy}
-        sessions={sessions}
-        folders={folders}
-        order={order}
-        onClose={onClose}
-        onPick={(session) =>
-          run(async () => {
-            if (action === "copy") {
-              await copyDraftToSession(request.draft.id, session.id, session.title);
-              return;
-            }
-            if (action === "use-in-session") {
-              const { cmid } = await copyDraftToSession(request.draft.id, session.id, session.title);
-              requestOpenSessionDraft(session.id, { cmid });
-              requestPickSession(session.id, session);
-              return;
-            }
-            await moveDraftToSession(request.draft.id, session.id, session.title);
-            if (activeId === request.draft.id) onRemoved();
-          })}
       />
     );
   }

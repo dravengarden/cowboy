@@ -102,7 +102,6 @@ export interface DesktopNavigatorProps {
   sessions: SessionMeta[];
   drafts: readonly DraftMetadata[];
   onDraftAction: (action: WorkspaceDraftAction) => void;
-  onDraftCopy: (document: string, session: SessionMeta) => void;
   activeId: string | null;
   onPick: (id: string) => void;
   onNew: () => void;
@@ -337,7 +336,6 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
           desktopHeaderActions={desktopHeaderActions}
           sessions={sessions}
           listRef={listRef}
-          copyTarget={ordering.copyTarget}
           movePicking={state.movePicking}
           movePick={state.movePick}
           movePrefix={state.movePrefix}

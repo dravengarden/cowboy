@@ -4,10 +4,9 @@ import type { SessionAction } from "../agentCommands";
 import type { Attachment } from "../attachments";
 import { InlineImageActions, type useInlineImageSelection } from "../composerImageSelection";
 import { SessionActionConfirmDialog } from "../ComposerSheet";
-import type { ScheduleTarget, useComposerSurfaces } from "../composerSurfaces";
+import type { useComposerSurfaces } from "../composerSurfaces";
 import type { DeliveryTarget } from "../currentTurnDelivery";
 import { DeliveryPicker } from "../DeliveryPicker";
-import { DraftMoveSurfaces } from "../DraftMoveSurfaces";
 import { FullscreenComposer } from "../FullscreenComposer";
 import { importantHaptic } from "../haptic";
 import type { useNetworkActionState } from "../NetworkActionFeedback";
@@ -67,8 +66,6 @@ export interface ComposerOverlaysProps {
   addToCurrentTurn: (target?: DeliveryTarget, nextCheckpoint?: boolean) => void;
   addWrapUpPrompt: (target?: DeliveryTarget) => void;
   requestDelivery: (onSucceeded?: () => void) => void;
-  saveDraft: () => void;
-  setScheduleTarget: (target: ScheduleTarget | null) => void;
   imgSel: ReturnType<typeof useInlineImageSelection>["imgSel"];
   closeImgSel: ReturnType<typeof useInlineImageSelection>["closeImgSel"];
   imagePreviewTap: ReturnType<typeof useInlineImageSelection>["imagePreviewTap"];
@@ -77,7 +74,6 @@ export interface ComposerOverlaysProps {
   confirmSessionAction: () => Promise<void>;
   composeFs: boolean;
   cancelOpen: boolean;
-  moveSrcId: string | null;
 }
 
 function ComposerFullscreenOverlay(props: ComposerOverlaysProps): React.JSX.Element {
@@ -89,8 +85,6 @@ function ComposerFullscreenOverlay(props: ComposerOverlaysProps): React.JSX.Elem
     requestDelivery,
     surfaces,
     queueBtnRef,
-    saveDraft,
-    setScheduleTarget,
     busy,
     queue,
     nextAgentContext,
@@ -125,11 +119,6 @@ function ComposerFullscreenOverlay(props: ComposerOverlaysProps): React.JSX.Elem
           onChange={setText}
           onSubmit={(): void => requestDelivery(() => surfaces.setFullscreen(false))}
           sendButtonRef={queueBtnRef}
-          onSaveDraft={(): void => {
-            saveDraft();
-            surfaces.setFullscreen(false);
-          }}
-          onSchedule={(): void => setScheduleTarget({ id: undefined, initial: null })}
           submitLabel={
             busy || queue.length > 0
               ? "Send…"
@@ -223,7 +212,6 @@ export function ComposerOverlays(props: ComposerOverlaysProps): React.JSX.Elemen
     cmdConfirm,
     confirmSessionAction,
     cancelOpen,
-    moveSrcId,
   } = props;
   return (
     <>
@@ -303,13 +291,6 @@ export function ComposerOverlays(props: ComposerOverlaysProps): React.JSX.Elemen
           }}
         />
       )}
-      {/* Owned here (not in the drafts panel) so the undo snackbar survives
-          when moving the LAST draft unmounts that panel. */}
-      <DraftMoveSurfaces
-        sessionId={sessionId}
-        moveSrcId={moveSrcId}
-        closeMove={(): void => surfaces.close("move")}
-      />
     </>
   );
 }

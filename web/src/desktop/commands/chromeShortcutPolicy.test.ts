@@ -51,7 +51,7 @@ test("workspace prefix follows Chrome's platform-specific K behavior", () => {
 });
 
 test("native save and reload are the only semantic Chrome overrides", () => {
-  assertEquals(chromeShortcutConflict("composer.saveDraft", "Mod+S", true), null);
+  assertEquals(chromeShortcutConflict("composer.savePending", "Mod+S", true), null);
   // Reload into a ready version is Chrome's Reload, claimed only by it.
   assertEquals(chromeShortcutConflict("update.reload", "Mod+R", true), null);
   assertThrows(() => assertChromeShortcutAllowed("unrelated", "Mod+R", true));
@@ -80,7 +80,6 @@ test("workspace navigation has no global bare-letter shortcut", () => {
     "d",
     "f",
     "g",
-    "h",
     "i",
     "j",
     "k",
@@ -130,8 +129,8 @@ test("intentional Chrome overrides are limited to reader Vim motions", () => {
   ]);
 });
 
-test("unified Prompt and independent documents own native Save", () => {
-  for (const id of ["composer.saveDraft", "document.save"]) {
+test("pending edits and independent documents own native Save", () => {
+  for (const id of ["composer.savePending", "document.save"]) {
     assertEquals(chromeShortcutConflict(id, "Mod+S", true), null);
   }
 });

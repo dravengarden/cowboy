@@ -17,12 +17,12 @@ import {
   useComposerExpanded,
   useComposerHeight,
 } from "../composerExpand";
-import { type ScheduleTarget, useComposerSurfaces } from "../composerSurfaces";
+import { useComposerSurfaces } from "../composerSurfaces";
 import { type ComposerSessionSlice, composerServerReading } from "../composerSessionSlice";
 import { haptic } from "../haptic";
 import { useConfirmEnter } from "../Kbd";
-import type { AvailableCommand, Delivery, Status } from "../protocol";
-import { type QueuedMessage, resetSession, scheduleDraft, submitPrompt } from "../store";
+import type { AvailableCommand, Status } from "../protocol";
+import { type QueuedMessage, resetSession, submitPrompt } from "../store";
 import { useCompactionContext } from "../useCompactionContext";
 import { useVimSetting } from "../vimSetting";
 import { attachmentTrayForSurface } from "./attachmentPresentation";
@@ -392,7 +392,6 @@ function useLongPressDeliveryControl({
 }
 
 export function useComposerKeyboardAndDeliveryActions({
-  sessionId,
   touchInput,
   keyboardOpen,
   sendable,
@@ -407,10 +406,7 @@ export function useComposerKeyboardAndDeliveryActions({
   requestDelivery,
   dismissAfterMobileDelivery,
   jumpCurrentPromptToFrontTracked,
-  saveAsDraftTracked,
-  scheduleNew,
 }: {
-  sessionId: string;
   touchInput: boolean;
   keyboardOpen: boolean;
   sendable: boolean;
@@ -425,8 +421,6 @@ export function useComposerKeyboardAndDeliveryActions({
   requestDelivery: (onSucceeded?: () => void) => void;
   dismissAfterMobileDelivery: () => void;
   jumpCurrentPromptToFrontTracked: (queueLength: number) => Promise<void> | null;
-  saveAsDraftTracked: () => Promise<void> | null;
-  scheduleNew: (fireAtMs: number, delivery: Delivery) => boolean;
 }) {
   // Editing ownership and visual expansion are deliberately separate. Queue or
   // Draft may still own the buffer while WebKit is dismissing (or declined to
@@ -448,33 +442,6 @@ export function useComposerKeyboardAndDeliveryActions({
       })
       .catch(() => undefined);
   }
-  // Park the composer's content as a draft (the Draft button) and clear the
-  // input. Drafts persist and are activated later from the Drafts panel.
-  function saveDraft(): void {
-    const confirmation = saveAsDraftTracked();
-    if (confirmation === null) return;
-    void confirmation.then(dismissAfterMobileDelivery).catch(() => undefined);
-  }
-
-  // The schedule picker: `null` = closed; `{id}` present = editing an existing
-  // scheduled draft (reschedule/cancel); `{id: undefined}` = scheduling the
-  // composer's CURRENT content into a fresh draft.
-  const scheduleTarget = surfaces.modal.kind === "schedule" ? surfaces.modal.target : null;
-  const setScheduleTarget = (target: ScheduleTarget | null): void =>
-    target === null ? surfaces.close("schedule") : surfaces.open({ kind: "schedule", target });
-  function commitSchedule(fireAtMs: number, delivery: Delivery): void {
-    if (scheduleTarget?.id !== undefined) {
-      void scheduleDraft(sessionId, {
-        id: scheduleTarget.id,
-        fireAtMs,
-        delivery,
-      }).catch(() => undefined);
-      return;
-    }
-    // Fresh: schedule the composer's content, then clear the input like saveDraft.
-    if (scheduleNew(fireAtMs, delivery)) dismissAfterMobileDelivery();
-  }
-
   return {
     holding,
     compactTrayAttachments,
@@ -484,9 +451,5 @@ export function useComposerKeyboardAndDeliveryActions({
     onForcePointerMove,
     onQueueClick,
     jumpToFront,
-    saveDraft,
-    scheduleTarget,
-    setScheduleTarget,
-    commitSchedule,
   };
 }

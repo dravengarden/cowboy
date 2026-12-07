@@ -225,9 +225,9 @@ const draftFlow = async (): Promise<void> => {
   await shot("4-draft-leader");
   check(
     await page.evaluate<boolean>(
-      "['r','y','h','e'].every((k) => document.querySelector(`[data-leader-entry=\"${k}\"]`)) && !['c','l','q','d'].some((k) => document.querySelector(`[data-leader-entry=\"${k}\"]`))",
+      "['r','h','e'].every((k) => document.querySelector(`[data-leader-entry=\"${k}\"]`)) && !['c','l','q','d','y'].some((k) => document.querySelector(`[data-leader-entry=\"${k}\"]`))",
     ),
-    "Draft which-key lists R Y H E and no Session-only keys",
+    "Draft which-key lists R H E and no Session-only keys",
   );
   await key("r");
   await sleep(150);
@@ -259,7 +259,7 @@ const draftFlow = async (): Promise<void> => {
   await sleep(150);
   check(await inBody(), "j in the title's Normal returns to the body");
   results.push(
-    "Draft which-key: R Y H E at the root, no Session-only keys; ␣R puts a Vim Normal cursor on the title; b, A, Esc, j work there",
+    "Draft which-key: R H E at the root, no Session-only keys; ␣R puts a Vim Normal cursor on the title; b, A, Esc, j work there",
   );
   await key("Escape");
   await sleep(150);
@@ -615,7 +615,7 @@ try {
     // 6. Leader inside a dialog labels its controls.
     await key(" ");
     await key("n");
-    await until("document.querySelector('[role=tab][aria-label=Draft]')", "␣N opens Create");
+    await until("document.querySelector('[role=tab][aria-label=Folder]')", "␣N opens Create");
     await sleep(400);
     await prefix();
     await until(
@@ -624,16 +624,16 @@ try {
     );
     await sleep(250);
     await shot("3-dialog-labels");
-    const draft = await page.evaluate<string>(
-      `[...document.querySelectorAll("[data-modal-leader-entry]")].find((entry) => entry.textContent.endsWith("Draft"))?.dataset.modalLeaderEntry`,
+    const folder = await page.evaluate<string>(
+      `[...document.querySelectorAll("[data-modal-leader-entry]")].find((entry) => entry.textContent.endsWith("Folder"))?.dataset.modalLeaderEntry`,
     );
-    check(draft, "The Draft tab has a dialog label");
-    await key(draft);
+    check(folder, "The Folder tab has a dialog label");
+    await key(folder);
     check(
       await page.evaluate<boolean>(
-        "document.querySelector('[role=tab][aria-label=Draft]')?.getAttribute('aria-selected') === 'true'",
+        "document.querySelector('[role=tab][aria-label=Folder]')?.getAttribute('aria-selected') === 'true'",
       ),
-      "The dialog label selects Draft",
+      "The dialog label selects Folder",
     );
     // The modal grammar with trusted keys: Esc leaves the title for Normal,
     // digits pick the type, j/k walk rows, Esc closes.
@@ -644,18 +644,18 @@ try {
     );
     check(
       await page.evaluate<boolean>(
-        "document.querySelectorAll(\"[role=tab] [data-shortcut-state='available']\").length === 3",
+        "document.querySelectorAll(\"[role=tab] [data-shortcut-state='available']\").length === 2",
       ),
-      "Normal lights the 1-3 type digits",
+      "Normal lights the 1-2 type digits",
     );
     await sleep(200);
     await shot("3b-create-normal");
-    await key("3");
+    await key("2");
     check(
       await page.evaluate<boolean>(
         "document.querySelector('[role=tab][aria-label=Folder]')?.getAttribute('aria-selected') === 'true' && document.activeElement?.hasAttribute('data-desktop-field-cursor')",
       ),
-      "3 picks Folder and keeps the cursor on the title",
+      "2 picks Folder and keeps the cursor on the title",
     );
     await key("k");
     check(
@@ -667,9 +667,9 @@ try {
     await key("h");
     check(
       await page.evaluate<boolean>(
-        "document.querySelector('[role=tab][aria-label=Draft]')?.getAttribute('aria-selected') === 'true'",
+        "document.querySelector('[role=tab][aria-label=Session]')?.getAttribute('aria-selected') === 'true'",
       ),
-      "h on the tabs selects Draft",
+      "h on the tabs selects Session",
     );
     await key("l");
     await page.evaluate("document.querySelector('[data-folder-defaults-toggle]').focus()");
@@ -725,11 +725,11 @@ try {
     );
     await key("Escape");
     await until(
-      "!document.querySelector('[role=tab][aria-label=Draft]')",
+      "!document.querySelector('[role=tab][aria-label=Folder]')",
       "Esc in Normal closes Create",
     );
     results.push(
-      `Dialog leader labels Create's controls; trusted "${draft}" selects Draft; Esc to Normal, 3/k/h move, Esc closes`,
+      `Dialog leader labels Create's controls; trusted "${folder}" selects Folder; Esc to Normal, 2/k/h move, Esc closes`,
     );
 
     console.log(

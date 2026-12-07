@@ -1,6 +1,5 @@
 import type { SessionContext } from "../sessionContext";
 import {
-  activateDraft,
   editDraft,
   editQueued,
   notify,
@@ -21,6 +20,6 @@ export function useCanLoadForNextAgent(
 }
 
 export type { QueuedMessage };
-export { activateDraft, editDraft, editQueued, notify, queuedToDraft, removeQueued };
+export { editDraft, editQueued, notify, queuedToDraft, removeQueued };
 
 export { discardQueued, retryQueued, returnFailedQueued, useConnected } from "../store";

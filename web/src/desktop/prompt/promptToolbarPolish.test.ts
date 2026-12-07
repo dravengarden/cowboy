@@ -181,8 +181,6 @@ test("Prompt has a single paper-plane Send button and measures only that button"
     unavailableReason: "",
     overlayOpen: false,
     onAttach: noop,
-    onSaveDraft: noop,
-    onSchedule: noop,
     onJumpFront: noop,
     onForce: noop,
     onSubmit: noop,
@@ -655,21 +653,21 @@ test("Prompt footer moves lifecycle chips to the visible bound dock and falls ba
     { ...stage, visiblePanes: [{ ...pane, activeTabId: null }] }, // Reader hidden in its tab.
     { ...stage, prompt: { bound: { paneId: 2 as const, sessionId: "other" } } },
   ];
-  const ids = ["draft", "schedule", "compact", "clear", "overflow", "stop", "send"];
+  const ids = ["save-edit", "compact", "clear", "overflow", "stop", "send"];
   const specs = ids.map((id) => ({ id, label: id, icon: null, onClick: noop }));
-  const dock = partitionPromptDelivery(specs, ["draft"], true);
+  const dock = partitionPromptDelivery(specs, ["save-edit"], true);
   assert.deepEqual(
     dock.row.map(({ id }) => id),
     ids.filter((id) => id !== "stop" && id !== "clear"),
   );
   assert.deepEqual(
     dock.overflow.map(({ id }) => id),
-    ["draft", "schedule", "clear"],
+    ["save-edit", "clear"],
   );
   for (const state of noDock) {
     const visible = promptConversationDockVisible(state);
     assert.equal(visible, false);
-    const fallback = partitionPromptDelivery(specs, ["draft"], visible);
+    const fallback = partitionPromptDelivery(specs, ["save-edit"], visible);
     assert.deepEqual(
       fallback.row.map(({ id }) => id),
       ids,
@@ -677,7 +675,7 @@ test("Prompt footer moves lifecycle chips to the visible bound dock and falls ba
     assert(fallback.row.some(({ id }) => id === "stop"));
     assert.deepEqual(
       fallback.overflow.map(({ id }) => id),
-      ["draft", "schedule"],
+      ["save-edit"],
     );
   }
   assert.match(composerToolbar, /promptConversationDockVisible\(useOptionalStage\(\)\)/);

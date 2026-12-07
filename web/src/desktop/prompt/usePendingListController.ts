@@ -1,10 +1,8 @@
+import { loadRecoveredDraft } from "../../documents/loadRecoveredDraft";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
 import { trashAllSessionDrafts, trashSessionDraft } from "../../documents/sessionDraftTrash";
-import { moveSessionDraftToDocument } from "../../documents/sessionDraftImport";
 import {
-  activateAllDrafts,
-  activateDraft,
   clearQueue,
   currentTurnPrompt,
   discardQueued,
@@ -56,14 +54,11 @@ export interface PendingListProps {
   wrapUpAvailable: boolean;
   contextReady: boolean;
   onEdit: (row: QueuedMessage, mode: "normal" | "insert") => void;
-  onNewDraft: () => void;
-  onMoveDraft?: ((id: string) => void) | undefined;
-  onScheduleDraft: (id: string) => void;
   onFocusPrompt: () => void;
 }
 
 export function editablePendingRow(row: QueuedMessage): boolean {
-  return !row.currentTurn && row.status === undefined && !row.id.startsWith("opt-");
+  return !row.currentTurn && !row.schedule && row.status === undefined && !row.id.startsWith("opt-");
 }
 
 export function reorderedPending(
@@ -224,10 +219,10 @@ function useListCommands(
       ...(kind === "queued" ? [
         headerCommand("queue-settings", "Queue delivery", "TD"),
         headerCommand("release-hold", "Release delivery hold", "TH"),
-      ] : [headerCommand("send-all", "Send all", "TS")]),
+      ] : []),
       rowCommand(
-        "enqueue",
-        kind === "queued" ? "Send queued message" : "Enqueue draft",
+        "primary",
+        kind === "queued" ? "Send queued message" : "Load recovered draft in Composer",
         "E",
         "default",
       ),
@@ -264,7 +259,7 @@ function useListCommands(
 
 function confirmPendingAction(
   props: PendingListProps,
-  captured: { row: QueuedMessage | null; action: "remove" | "clear" | "sendAll" } | null,
+  captured: { row: QueuedMessage | null; action: "remove" | "clear" } | null,
 ): void {
   const { sessionId, items, kind } = props;
   const queued = kind === "queued";
@@ -272,13 +267,13 @@ function confirmPendingAction(
   if (captured.action === "clear") {
     if (props.activeEditId || (queued && items.some((item) => item.currentTurn))) return;
     run(() => (queued ? clearQueue(sessionId) : trashAllSessionDrafts(sessionId, items)));
-  } else if (captured.action === "sendAll") run(() => activateAllDrafts(sessionId));
-  else if (captured.row) {
+  } else if (captured.row) {
     const row = captured.row;
     const live = items.find((item) => item.id === row.id && item.cmid === row.cmid);
     if (!live || props.activeEditId === row.id) return;
     if (
       live.text !== row.text ||
+      JSON.stringify(live.schedule) !== JSON.stringify(row.schedule) ||
       JSON.stringify(live.attachments) !== JSON.stringify(row.attachments)
     ) {
       notify("This message changed. Review it before removing it.", "info");
@@ -337,7 +332,7 @@ export function usePendingListController(props: PendingListProps) {
   const manual = useManualQueueHold(props);
   const [confirmation, setConfirmation] = useState<{
     row: QueuedMessage | null;
-    action: "remove" | "clear" | "sendAll";
+    action: "remove" | "clear";
   } | null>(null);
   const [delivery, setDelivery] = useState<{ anchor: HTMLElement; row: QueuedMessage } | null>(
     null,
@@ -360,11 +355,11 @@ export function usePendingListController(props: PendingListProps) {
     if (session && connected) setPaused(sessionId, !session.paused);
   };
   const retry = (row: QueuedMessage): void => {
-    if (row.cmid) retryQueued(sessionId, row.cmid);
+    if (row.cmid && !row.schedule) retryQueued(sessionId, row.cmid);
   };
   const remove = (row: QueuedMessage): void => setConfirmation({ row, action: "remove" });
   const returnToDrafts = (row: QueuedMessage): void => {
-    if (row.currentTurn || (queued && row.id === props.activeEditId)) return;
+    if (row.schedule || row.currentTurn || (queued && row.id === props.activeEditId)) return;
     run(() =>
       row.status === "failed" && row.cmid
         ? returnFailedQueued(sessionId, row.cmid)
@@ -373,7 +368,9 @@ export function usePendingListController(props: PendingListProps) {
   };
   const primary = (row: QueuedMessage, anchor: HTMLElement): void => {
     if (!editablePendingRow(row) || props.activeEditId === row.id) return;
-    if (!queued) run(() => activateDraft(sessionId, row.id));
+    if (!queued) {
+      if (loadRecoveredDraft(sessionId, row)) props.onFocusPrompt();
+    }
     else if (props.nextAgentContext) {
       if (isOnlyConfirmedQueuedMessage(sessionId, row))
         run(() => loadStagedQueuePrompt(sessionId, props.nextAgentContext!.revision, row));
@@ -384,7 +381,7 @@ export function usePendingListController(props: PendingListProps) {
   const focusedFailed = (): QueuedMessage | undefined => {
     const id =
       document.activeElement?.closest<HTMLElement>("[data-desktop-item]")?.dataset.desktopItem;
-    return items.find((row) => row.status === "failed" && row.id === id);
+    return items.find((row) => row.status === "failed" && !row.schedule && row.id === id);
   };
   const holdNotice = (row: QueuedMessage) => {
     const opId = row.id.startsWith("opt-") ? row.id.slice(4) : row.cmid;
@@ -459,7 +456,6 @@ export function usePendingListController(props: PendingListProps) {
     confirm,
     cancelConfirm: () => setConfirmation(null),
     openClear: () => setConfirmation({ row: null, action: "clear" }),
-    openSendAll: () => setConfirmation({ row: null, action: "sendAll" }),
     delivery,
     chooseDelivery,
     closeDelivery: () => setDelivery(null),
@@ -467,7 +463,6 @@ export function usePendingListController(props: PendingListProps) {
       setDelivery(null);
       requestPromptStop(sessionId);
     },
-    promote: (row: QueuedMessage) => run(() => moveSessionDraftToDocument(sessionId, row)),
     releaseNativeHold: options?.hold
       ? () => run(() => releaseDeliveryHold(sessionId, options.hold!))
       : undefined,

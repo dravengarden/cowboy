@@ -13,10 +13,8 @@ import {
   Close,
   CloseFullscreen,
   Edit,
-  EditNoteOutlined,
   KeyboardHide,
   PostAdd,
-  Schedule,
   Send,
 } from "@mui/icons-material";
 import {
@@ -82,7 +80,6 @@ export function FullscreenComposer({
   vim = false,
   onVimMode,
   onDiscard,
-  onSchedule,
   currentTurnEnabled = false,
   onCurrentTurn,
   sendButtonRef,
@@ -91,7 +88,7 @@ export function FullscreenComposer({
   value: string;
   onChange: (v: string) => void;
   onSubmit: () => void;
-  onSaveDraft: () => void;
+  onSaveDraft?: () => void;
   onCollapse: () => void;
   onAttach: () => void;
   onPasteFiles: (
@@ -135,7 +132,6 @@ export function FullscreenComposer({
   /** Edit mode: save explicitly in the footer; abandoning edits requires confirmation. */
   onDiscard?: (() => void) | undefined;
   /** Main-composer delivery actions. Row edits intentionally omit them. */
-  onSchedule?: (() => void) | undefined;
   currentTurnEnabled?: boolean;
   onCurrentTurn?: () => void;
 }): React.JSX.Element {
@@ -314,7 +310,7 @@ export function FullscreenComposer({
           nativeValue={value}
           onChange={onChange}
           onSubmit={desktop && saveOnly ? undefined : onSubmit}
-          {...(!(desktop && saveOnly) ? { onSaveDraft } : {})}
+          {...(onSaveDraft && !(desktop && saveOnly) ? { onSaveDraft } : {})}
           sessionId={sessionId}
           commands={commands}
           placeholder={placeholder}
@@ -364,24 +360,6 @@ export function FullscreenComposer({
             >
               <AttachFile />
             </MobileComposerAccessoryButton>
-            {showCollapse && (
-              <MobileComposerAccessoryButton
-                title="Save as draft"
-                disabled={!sendable}
-                onClick={act(onSaveDraft)}
-              >
-                <EditNoteOutlined />
-              </MobileComposerAccessoryButton>
-            )}
-            {showCollapse && onSchedule && (
-              <MobileComposerAccessoryButton
-                title="Schedule send"
-                disabled={!sendable}
-                onClick={act(onSchedule)}
-              >
-                <Schedule />
-              </MobileComposerAccessoryButton>
-            )}
             {showCollapse && onCurrentTurn && (
               <MobileComposerAccessoryButton
                 title="Add to current turn"

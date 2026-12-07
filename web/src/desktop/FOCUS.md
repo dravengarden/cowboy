@@ -8,7 +8,7 @@ controller, command registry, or shortcut guide.
 Keyboard focus has three levels:
 
 1. pane: Sessions, Prompt, Conversation;
-2. region: Top Bar, list/editor/transcript or Prompt's Plan, Queue, Drafts and Composer;
+2. region: Top Bar, list/editor/transcript or Prompt's Plan, Queue, recovered Drafts (only when present) and Composer;
 3. item: a session, queued prompt, draft, or transcript entry.
 
 DOM integration uses `data-desktop-pane`, `data-desktop-region`, and
@@ -22,7 +22,7 @@ focus: `␣T` opens the Top bar group and the next key runs Run Configuration
 while a newer compatible release waits) or Reload (`L`) directly; each
 control shows its `␣TR`-style slot. Compact, Clear and Stop act on the
 conversation the Prompt writes into, so they sit in the Prompt's delivery row
-(Draft, Schedule | Compact, Clear … Stop, Send): `Mod+Shift+.` and
+(Compact, Clear … Stop, Send): `Mod+Shift+.` and
 `Mod+Shift+L` run them only while the Prompt owns focus (its editor
 included; their keycaps light only then), `Mod+.` stops from anywhere, and Stop stays mounted, only
 disabled while no turn runs, so the row never moves. Focusing
@@ -123,7 +123,7 @@ and in a queued-message editor), and the focused one runs.
 | `␣S` + `1/2/3` | Sidebar views: Workspace, Automations, Trash (focuses the sidebar) |
 | `␣S` + `S/Z/N/M/P/U` | Sessions group: focus the sidebar, fold (the button beside Create), new folder, move session, organize by project; `U` is Undo history, this device's undoable changes from the last 24 hours (LazyVim's `<leader>su`) |
 | `␣T` + `R/U/A/N/L/T/F` | Top bar group: run config, usage, verify, Provider update (only while one is available), reload; `T` focuses the bar; `F` forks the Prompt target into a side session |
-| `␣L` `␣Q` `␣D` | Toggle/focus Plan, Queue, Drafts (`␣L`, `␣Q`, and `␣D` toggle their panel open/closed symmetrically; `␣D` starts a new draft when empty) |
+| `␣L` `␣Q` `␣D` | Toggle/focus Plan, Queue, Drafts (`␣L`, `␣Q`, and `␣D` toggle their panel open/closed symmetrically; `␣D` exists only when recovered drafts are present) |
 | `␣V` | Show the code Review in the work pane and focus it; while Review is shown, `␣V` is the Review group (`␣VV` focuses Review) |
 | `␣G` | Open Background tasks: the subagents and calls this session started |
 | `␣W` + `W/R` | Window group: cycle regions, Resize mode |
@@ -136,9 +136,9 @@ and in a queued-message editor), and the focused one runs.
 | `␣A` + letter | While an approval waits: answer it (`Y` once, `A` always, `N` no, `C` change course, `X` never; see "Approvals") |
 | `␣U` + `E/W/T/Z` | Interface group: Source / live preview, readable width (a Draft), Theme picker (`␣UT`), Stage Zen (`␣UZ`) |
 | `␣/` `␣F` | Slash, reference or attach a file in the Prompt canvas (one file picker) |
-| `␣H` `␣J` | Schedule, run next (Composer; on a Draft `␣H` is History) |
+| `␣J` | Run next (Composer) |
 | `␣M` | More formatting menu (Composer and Draft) |
-| `␣R` `␣Y` `␣H` `␣E` | On a Draft: cursor to the title, yank (copy) to a Session, history, export Markdown |
+| `␣R` `␣H` `␣E` | On a recovered document: cursor to the title, history, export Markdown |
 
 The root keeps what is pressed most (switching, creating, focusing, the
 editor's insert actions); families live one layer down in groups, LazyVim
@@ -185,15 +185,14 @@ line numbers and skipped.
 #### Context keys
 
 What the current page owns needs no prefix beyond the leader. The open
-Draft's own actions are root keys (`␣R` title, `␣Y` `␣H` `␣E`) rather
+Draft's own actions are root keys (`␣R` title, `␣H` history, `␣E` export) rather
 than a `␣D` group, exactly as the Composer's insert actions are in a
 Session. A letter may mean different things on the two pages only when the
 pages are never mounted together, declared with `surface: "session" |
-"document"` (`␣R` Rename / Title, `␣H` Schedule / History); registration still
+"document"` (`␣R` Rename / Title); registration still
 rejects any other overlap. The current page's actions are listed first in which-key, under
 "Here". which-key lists only keys that can run now; a key that cannot run
-here appears dimmed only when it belongs to the focused surface (an empty Composer's
-Schedule), so Session-only keys (Conversation, Plan, Queue, the Prompt and
+here appears dimmed only when it belongs to the focused surface (an empty Composer's Send), so Session-only keys (Conversation, Plan, Queue, the Prompt and
 Conversation folds) are absent from a Draft page. Inside a focused surface
 the same principle drops the leader entirely: in the Sessions list Vim's
 fold keys run the tree, `za` the fold button (`␣SZ` elsewhere), `zM` close
@@ -618,7 +617,7 @@ also spell its name: icon + keycap (+ a count or reading when the control
 reports data, e.g. Plan `2/5`, Queue `2`, context `38%`). The name and a
 one-line explanation live in the hover tooltip and the accessible name. Each
 icon must be distinct enough to learn (Plan checklist, Queue stack, Drafts
-note, Schedule clock, Steer fork-arrow vs Queue stack). Text stays only where
+note, Steer fork-arrow vs Queue stack). Text stays only where
 there is no key and no recognisable glyph.
 
 **Anything that runs is a chip.** Every clickable control in chrome —
@@ -1182,7 +1181,7 @@ and installed PWAs. Every registered command must pass both checked-in audits:
   usable.
 - A Chrome chord may be overridden only when the Cowboy action has the same
   established semantic or is a standard Vim reader motion in an exclusively
-  owned context. The current browser exceptions are `Ctrl/Cmd+S` Save Draft and
+  owned context. The current browser exceptions are `Ctrl/Cmd+S` Save pending/document edits and
   Conversation `Ctrl+D/U/F/B`; macOS additionally treats `Cmd+.` Stop
   as a matching native-style semantic action. Additions require an explicit
   policy entry, tests, visible help, and an update to this section.
@@ -1217,19 +1216,17 @@ OS remaps are outside the static guarantee. Reference inventories:
 [Chrome keyboard shortcuts](https://support.google.com/chrome/answer/157179)
 and [Apple Mac keyboard shortcuts](https://support.apple.com/en-us/102650).
 
-An expanded Queue or Draft region is a pure list above the unified Prompt
-canvas (never an inline card editor on Desktop). `␣Q` focuses the just-queued
-item when present; `␣D` opens Drafts even at count 0 (`N` creates a new Session
-draft). `j/k` moves selection, `i` opens the selected item in the Prompt canvas
-in Insert at end, `l`/`Enter` opens it in Vim Normal, and `Esc`/`h` returns to
-the Prompt canvas. Editing a Queue item holds server auto-drain (and editing a
-Scheduled draft protects its fire timer); `Mod+S` saves without sending (and
-finishes a Queue edit in place, releasing the hold), `Mod+Enter` delivers (opening
-the delivery picker on a Queue edit without blind-sending, or sending/opening
-delivery on a Session draft), and plain `Esc` returns cleanly (saving ordinary
-Drafts; prompting on dirty Queue/Scheduled edits with no modal; `ZQ` discards
-explicitly). Mobile retains its
-established inline/fullscreen card flow.
+An expanded Queue or recovered Draft region is a pure list above the unified
+Prompt canvas (never an inline card editor on Desktop). `␣Q` focuses the
+just-queued item when present; `␣D` opens recovered drafts only when present.
+`j/k` moves selection, `i` opens an editable item in Insert at end,
+`l`/`Enter` opens it in Vim Normal, and `Esc`/`h` returns to the canvas.
+Editing a Queue item holds server auto-drain; `Mod+S` saves without sending and
+releases the hold. `Mod+Enter` delivers a new or queued prompt. Existing
+unscheduled drafts can be saved in place or loaded as a copy into an empty
+normal Prompt; legacy scheduled rows are read-only except Trash. `ZQ` discards
+unsaved edit changes explicitly. Mobile retains its established inline/fullscreen
+card and native focus flow.
 
 ## Visual hierarchy
 
@@ -1300,8 +1297,8 @@ Steer, Next turn, Queue first and Send & pause are icon-labelled actions without
 a selected state, title or dividers. Send & pause confirms queue Pause before
 enqueueing; the active turn continues. Interrupt & send and its confirmation
 and keyboard activation are removed. Independent Stop remains. The Queue-first
-keyboard command remains available. Draft and Schedule remain direct controls and may wrap when
-space is limited. Empty, preparing, busy, paused, disconnected, pending-submit
+keyboard command remains available. New Prompt neither parks nor schedules a message.
+Empty, preparing, busy, paused, disconnected, pending-submit
 and resumed states change labels/availability without replacing the editor.
 Quota exhaustion is an inline notice across the Desktop pane; Mobile keeps its
 existing card and keyboard geometry.
@@ -1405,24 +1402,16 @@ Resize mode is exclusive, so unrelated bare keys never leak into lists,
 transcript widgets, or destructive actions. Pointer dragging keeps working and
 selecting a bar with the pointer enters the same visible state.
 
-Queue and Draft use the same list contract as Sessions: `J/K` selects, `gg` and
-`G` jump to the ends, and `'` then a label jumps to any visible row. `I` opens
-the selected message in the unified Prompt canvas in Insert at end; `L`/`Enter`
-opens it in Normal; `Esc`/`H` returns to the Prompt canvas; `N` in Drafts
-starts a new Session draft (including at count 0). `O` pins Order reorder mode
-so `J/K` moves the message and `Esc` releases it; `Shift+J/K` moves it
-directly. The rows are flat lines of the Prompt with a paint-only 1px perimeter
-border on the current row; persistent 1-line headers stay glanceable with a first-line
-preview and `Auto-drain held` status. Row actions are `Mod+Enter` send/deliver,
-`R` return to drafts, `T` schedule, `M` move to another Session, `D` move to
-independent Drafts and `X` remove (always confirmed — v4 L65; the Undo toast after
-the confirm is extra, never a substitute).
-
-`M` (and `␣Y` or `Mod+Enter` from a Draft document) opens the Session
-destination modal: the Sessions folder tree with the source Session shown as
-Current. It opens in search (Insert); `Esc`, `↓` or `Enter` reaches the tree,
-where `J/K` moves, `H/L` folds or walks the tree, `gg`/`G` jump, `/` returns to
-search and `L`/`Enter` chooses. `Esc` on the tree closes.
+Queue and recovered Draft use the same list contract as Sessions: `J/K`
+selects, `gg` and `G` jump to the ends, and `'` then a label jumps to any
+visible row. `I` opens an editable message in the unified Prompt canvas in
+Insert at end; `L`/`Enter` opens it in Normal; `Esc`/`H` returns to the canvas.
+`O` pins Order reorder mode for editable messages, so `J/K` moves the message
+and `Esc` releases it; `Shift+J/K` moves it directly. Queue row actions retain
+`Mod+Enter` delivery, `R` cancel and keep the message, and `X` remove. Legacy
+draft row actions are edit, load copy (never send), and move to Trash; a saved
+schedule only displays its previous delivery time. No new draft, schedule, or
+destination picker command is registered.
 
 ### Draft document
 
@@ -1452,17 +1441,15 @@ its passage — and stages it into the target session's Prompt for review
 (never a blind send; a standalone Doc switches to that session). `␣Y` copies
 the same text; `⌘⇧↵` approves. Diffs are glyph badges, never edge stripes.
 
-Independent Draft documents share the Prompt editor region, shared formatting
+Existing independent Draft documents share the Prompt editor region, shared formatting
 row (`DesktopEditorFormatRow`), status line, and command host. They autosave;
-`Mod+S` flushes local persistence without sending. `Mod+Enter` opens the
-destination Session picker, copies the draft into that Session's Drafts, and
-opens it in that Session's Prompt canvas (never blind-sending). The leader
-exposes the same formatting, attachment and Source commands as Sessions.
+`Mod+S` flushes local persistence without sending. The leader exposes the
+same formatting, attachment and Source commands as Sessions. There is no
+delivery or transfer command on this legacy document surface.
 
 The document's actions are root keys, available from any focus while a Draft
 is open ("Context keys"): `␣R` title (consistent with Session Rename, leaving
-`␣T` for Top bar everywhere), `␣Y` copy (yank) to Session drafts (source
-retained), `␣H` recovery history, `␣E` export Markdown, `␣UW` readable width.
+`␣T` for Top bar everywhere), `␣H` recovery history, `␣E` export Markdown, `␣UW` readable width.
 Each control shows its slot; Desktop draws the document actions once, in the
 bottom bar.
 

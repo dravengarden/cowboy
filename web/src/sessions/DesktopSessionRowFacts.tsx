@@ -184,13 +184,7 @@ export function desktopSessionFacts(
       tone: "warning",
       icon: <CallSplitOutlined data-session-forked />,
     });
-  if (facts.schedule)
-    badges.push({
-      id: "schedule",
-      label: "Scheduled",
-      hint: facts.schedule,
-      icon: <ScheduleOutlined />,
-    });
+
   if (facts.account.named || !facts.account.available)
     badges.push({
       id: "account",

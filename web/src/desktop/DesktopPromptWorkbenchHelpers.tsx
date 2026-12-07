@@ -1,6 +1,6 @@
 import { type ReactNode, type RefObject, Suspense } from "react";
 import { Box, Paper } from "@mui/material";
-import { Check, SaveOutlined, Send } from "@mui/icons-material";
+import { Check, Send } from "@mui/icons-material";
 import { UI_ICON } from "../ui/tokens/designTokens";
 import type { ComposerEditorHandle } from "../ComposerEditor";
 import { DeliveryPicker } from "../DeliveryPicker";
@@ -34,7 +34,6 @@ export interface DesktopWorkbenchCanvasProps {
   activeBuffer: DesktopPromptBuffer;
   bufferKey: string;
   resolved: { row: QueuedMessage; index: number; total: number } | null;
-  bufferMeta: { scheduled: boolean };
   setBufferMeta: (snapshot: {
     sendable: boolean;
     dirty: boolean;
@@ -47,7 +46,6 @@ export interface DesktopWorkbenchCanvasProps {
   newPrompt: V4NewPromptCallbacks;
   newPromptCanvas: ReactNode;
   actions: ReturnType<typeof usePromptBufferActions>;
-  onMoveDraft?: ((id: string) => void) | undefined;
   onCanvasKeyDownCapture: (event: React.KeyboardEvent) => void;
 }
 
@@ -74,10 +72,9 @@ function WorkbenchToolbar(props: DesktopWorkbenchCanvasProps) {
       canInsert={newPrompt.canInsert}
       sendable={actions.toolbarPresentation.sendable}
       canSave={actions.toolbarPresentation.canSave}
-      canSchedule={actions.toolbarPresentation.canSchedule}
       canJumpFront={actions.toolbarPresentation.canJumpFront}
       canForce={actions.toolbarPresentation.canForce}
-      canCurrentTurn={isNew ? newPrompt.canCurrentTurn : currentTurnAvailable}
+      canCurrentTurn={isNew ? newPrompt.canCurrentTurn : activeBuffer.kind === "queued" && currentTurnAvailable}
       onCurrentTurn={actions.handleCurrentTurn}
       pending={actions.toolbarPresentation.pending}
       progress={actions.toolbarPresentation.progress}
@@ -91,19 +88,13 @@ function WorkbenchToolbar(props: DesktopWorkbenchCanvasProps) {
         ) : undefined
       }
       sendDescription={actions.toolbarPresentation.sendDescription}
-      saveIcon={actions.toolbarPresentation.saveIconKind === "save" ? <SaveOutlined /> : undefined}
-      saveLabel={actions.toolbarPresentation.saveLabel}
-      saveTitle={actions.toolbarPresentation.saveTitle}
-      scheduleLabel={actions.toolbarPresentation.scheduleLabel}
-      scheduleTitle={actions.toolbarPresentation.scheduleTitle}
       unavailableReason={newPrompt.unavailableReason}
       overlayOpen={overlayOpen || actions.deliveryAnchor !== null}
       onAttach={() => {
         if (isNew) newPrompt.onAttach();
         else pendingRef.current?.attach();
       }}
-      onSaveDraft={actions.handleSave}
-      onSchedule={actions.handleSchedule}
+      onSave={isNew ? undefined : actions.handleSave}
       onJumpFront={actions.handleJumpFront}
       onForce={actions.handleForce}
       onSubmit={actions.handleSubmit}
@@ -122,14 +113,12 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
     activeBuffer,
     bufferKey,
     resolved,
-    bufferMeta,
     setBufferMeta,
     setActiveBuffer,
     closeBuffer,
     newPromptCanvas,
     newPrompt,
     actions,
-    onMoveDraft,
     onCanvasKeyDownCapture,
   } = props;
   const isNew = activeBuffer.kind === "new";
@@ -188,7 +177,7 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
           kind={activeBuffer.kind}
           row={resolved?.row ?? null}
           draftCmid={
-            activeBuffer.kind === "new-draft" || activeBuffer.kind === "draft"
+            activeBuffer.kind === "draft"
               ? activeBuffer.cmid
               : undefined
           }
@@ -197,15 +186,6 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
           entryMode={activeBuffer.entryMode}
           commands={commands}
           onStateChange={setBufferMeta}
-          onMaterializedDraft={(id, cmid) => {
-            setActiveBuffer({
-              kind: "draft",
-              id,
-              ...(cmid ? { cmid } : {}),
-              origin: activeBuffer.origin,
-              entryMode: "insert",
-            });
-          }}
           onSourceVanished={(recovered) => {
             if (recovered) {
               setActiveBuffer({
@@ -220,15 +200,6 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
           onEscape={actions.handleEscape}
           onBack={actions.handleEscape}
           onDiscard={actions.handleDiscard}
-          onDemoteToDraft={activeBuffer.kind === "queued" ? actions.handleDemoteToDraft : undefined}
-          onMoveToSession={
-            activeBuffer.kind === "draft" && onMoveDraft ? actions.handleMoveToSession : undefined
-          }
-          onPromoteToDocument={
-            activeBuffer.kind === "draft" && !bufferMeta.scheduled
-              ? actions.handlePromoteToDocument
-              : undefined
-          }
         />
       )}
       <WorkbenchToolbar {...props} />
@@ -282,9 +253,7 @@ export function DesktopWorkbenchDialogs(props: {
   const confirmedHold = useConfirmedQueueEditHold(sessionId);
   const srcKind = pinnedDeliverySource?.kind ?? activeBuffer.kind;
   const srcRow =
-    srcKind === "new-draft"
-      ? null
-      : pinnedDeliverySource?.row && resolvedRow?.id === pinnedDeliverySource.row.id
+    pinnedDeliverySource?.row && resolvedRow?.id === pinnedDeliverySource.row.id
         ? resolvedRow
         : null;
   const ownHold = confirmedHold && srcRow?.id === confirmedHold.id ? confirmedHold : null;
@@ -299,7 +268,7 @@ export function DesktopWorkbenchDialogs(props: {
           wrapUpReady={wrapUpAvailable}
           contextReady={contextReady}
           ownerAuthored={
-            srcKind === "new" || srcKind === "new-draft"
+            srcKind === "new"
               ? true
               : srcRow
                 ? isOwnerAuthoredRow(srcRow)
@@ -311,7 +280,6 @@ export function DesktopWorkbenchDialogs(props: {
           paused={paused}
           queueCount={queuedAhead}
           queued={srcKind === "queued"}
-          stagedDraft={srcKind === "draft"}
           onClose={onCloseDelivery}
           onNextTurn={() => onDeliverBuffer("back")}
           onQueueFront={() => onDeliverBuffer("front")}

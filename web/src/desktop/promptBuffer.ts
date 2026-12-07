@@ -11,15 +11,9 @@ export type DesktopPromptBuffer =
     cmid?: string;
     origin: "list" | "new";
     entryMode: "insert" | "normal";
-  }
-  | {
-    kind: "new-draft";
-    cmid: string;
-    origin: "list" | "new";
-    entryMode: "insert" | "normal";
   };
 
-export function newDraftBufferCmid(): string {
+export function newPromptSubmissionCmid(): string {
   return globalThis.crypto?.randomUUID?.() ??
     `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`;
 }
@@ -31,7 +25,7 @@ export interface LastSubmittedPending {
 }
 
 export interface DesktopPromptStatus {
-  kind: "new" | "draft" | "scheduled" | "queued" | "new-draft" | "document";
+  kind: "new" | "draft" | "scheduled" | "queued" | "document";
   index?: number;
   total?: number;
   dirty: boolean;
@@ -41,8 +35,6 @@ export interface DesktopPromptStatus {
   canForce: boolean;
 }
 
-export const DESKTOP_TOGGLE_EMPTY_DRAFTS_EVENT = "cowboy:desktop-toggle-empty-drafts";
-export const DESKTOP_NEW_SESSION_DRAFT_EVENT = "cowboy:desktop-new-session-draft";
 export const DESKTOP_PENDING_ROW_EDIT_EVENT = "cowboy:desktop-pending-row-edit";
 export const DESKTOP_OPEN_SESSION_DRAFT_EVENT = "cowboy:desktop-open-session-draft";
 
@@ -156,7 +148,7 @@ export function resolveLastSubmittedRow(
 ): { kind: "queued" | "draft"; row: QueuedMessage } | null {
   if (!last || !last.cmid) return null;
   const rows = (last.kind === "queued" ? queue : drafts).filter(
-    (item) => !item.currentTurn && item.status === undefined,
+    (item) => !item.currentTurn && !item.schedule && item.status === undefined,
   );
   const byCmid = rows.find((item) => item.cmid === last.cmid);
   return byCmid ? { kind: last.kind, row: byCmid } : null;

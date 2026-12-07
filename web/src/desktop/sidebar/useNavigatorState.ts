@@ -52,7 +52,6 @@ function buildSessionListRowsContext(params: {
     sessionLabelsShown: state.sessionLabelsShown,
     jumpLabels: state.jumpLabels,
     sortable: ordering.sortable,
-    copyTarget: ordering.copyTarget,
     dropFolderName: ordering.dropFolderName,
     dropHighlight: ordering.dropHighlight,
     fold: params.fold,
@@ -83,7 +82,6 @@ export function useNavigatorState({
   drafts,
   activeId,
   onDraftAction,
-  onDraftCopy,
   onPick,
   onNew,
   onNewInFolder,
@@ -129,7 +127,6 @@ export function useNavigatorState({
     mobileDrawer,
     listRef,
     revealMovedRow: state.revealMovedRow,
-    onDraftCopy,
   });
 
   const { runRowCommand, runFoldersAction } = useNavigatorCommands({
@@ -150,8 +147,8 @@ export function useNavigatorState({
     loaded,
     ordering,
   });
-  const rowLive = useRef({ onPick, onDraftCopy, onRequestInfo, activeId, runRowCommand });
-  rowLive.current = { onPick, onDraftCopy, onRequestInfo, activeId, runRowCommand };
+  const rowLive = useRef({ onPick, onRequestInfo, activeId, runRowCommand });
+  rowLive.current = { onPick, onRequestInfo, activeId, runRowCommand };
   const styles = useMemo(
     () => buildSessionListRowStyles(desktop, mobileDrawer),
     [desktop, mobileDrawer],

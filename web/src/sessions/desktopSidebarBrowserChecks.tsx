@@ -72,7 +72,6 @@ export async function renderDesktopSidebarPreview() {
     onDraftAction: () => {
       commands.push("draft");
     },
-    onDraftCopy: () => {},
     onPick: (id: string) => {
       commands.push(`pick:${id}`);
     },
@@ -122,7 +121,11 @@ export async function renderDesktopSidebarPreview() {
                         overflow: "hidden",
                       }}
                     >
-                      <DesktopNavigator {...props} desktop />
+                      <DesktopNavigator
+                        {...props}
+                        desktop
+                        onCreate={(kind) => commands.push(`create:${kind}`)}
+                      />
                     </Stack>
                   </Box>
                 </DesktopCommandProvider>

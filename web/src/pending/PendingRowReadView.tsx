@@ -44,9 +44,6 @@ export interface PendingRowSecondaryAction {
 
 const SECONDARY_SHORTCUT: Record<string, { badge: string }> = {
   edit: { badge: "L" },
-  schedule: { badge: "T" },
-  move: { badge: "M" },
-  document: { badge: "D" },
   return: { badge: "R" },
   remove: { badge: "X" },
 };
@@ -253,7 +250,6 @@ export function PendingRowReadView({
   callNotice,
   desktopEditing,
   pendingEditTap,
-  onSchedule,
   primary,
   secondary,
   menuPos,
@@ -274,7 +270,6 @@ export function PendingRowReadView({
   callNotice: ReturnType<typeof pendingCallNotice>;
   desktopEditing?: boolean | undefined;
   pendingEditTap: ReturnType<typeof useReliableTouchTap<HTMLDivElement>>;
-  onSchedule?: (() => void) | undefined;
   primary: React.JSX.Element | null;
   secondary: readonly PendingRowSecondaryAction[];
   menuPos: { top: number; left: number } | null;
@@ -303,11 +298,11 @@ export function PendingRowReadView({
     >
       <Box
         data-pending-edit-target
-        {...pendingEditTap}
+        {...(!message.schedule && pendingEditTap)}
         onClick={(event): void => {
           const target = event.target instanceof Element ? event.target : null;
           if (
-            target?.closest(
+            message.schedule || target?.closest(
               "button, a, input, select, textarea, [role='button'], [data-pending-content-action]",
             )
           ) {
@@ -320,7 +315,7 @@ export function PendingRowReadView({
           alignSelf: callNotice ? "center" : "stretch",
           minWidth: 0,
           minHeight: callNotice ? 0 : mobileComposerIdleEditorMinHeight,
-          cursor: touchInput ? "pointer" : "text",
+          cursor: message.schedule ? "default" : touchInput ? "pointer" : "text",
         }}
       >
         {callNotice ? (
@@ -344,17 +339,15 @@ export function PendingRowReadView({
             }}
           />
         )}
-        {/* Scheduled-draft badge: info chip for when it fires; tap to reschedule. */}
+        {/* Scheduled-draft badge: read-only legacy send time. */}
         {message.schedule && (
           <Chip
             data-pending-content-action="schedule"
             size="small"
-            clickable
             icon={<Schedule sx={{ fontSize: glyphSize(15) }} />}
-            label={`${fireLabel(message.schedule.fire_at_ms)} · ${
+            label={`Scheduled · ${fireLabel(message.schedule.fire_at_ms)} · ${
               message.schedule.delivery === "front" ? "Front" : "Back"
             }`}
-            onClick={onSchedule}
             sx={{
               mt: 0.75,
               height: 24,
@@ -365,7 +358,6 @@ export function PendingRowReadView({
               bgcolor: cssTint(tokenVar("status.info.solid"), 0.14),
               "& .MuiChip-label": { px: 0.875 },
               "& .MuiChip-icon": { ml: 0.75, mr: -0.25, color: "info.main" },
-              "&:hover": { bgcolor: cssTint(tokenVar("status.info.solid"), 0.22) },
             }}
           />
         )}

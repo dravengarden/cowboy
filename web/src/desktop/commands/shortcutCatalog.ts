@@ -103,8 +103,8 @@ export const NAVIGATION: ShortcutRow[] = [
   ),
   {
     keys: [DESKTOP_SHORTCUTS.focusQueue, DESKTOP_SHORTCUTS.focusDrafts],
-    title: "Queue / Drafts inside Prompt",
-    description: `␣Q lands on your just-queued prompt (press I to edit in the Prompt canvas). ␣D opens Drafts even when empty (press N for a new draft). ${DESKTOP_FOCUS_PROMPT_SHORTCUT} returns to the active buffer; ${DESKTOP_SHORTCUTS.insertPrompt} returns to New Prompt in Insert`,
+    title: "Queue / recovered drafts inside Prompt",
+    description: `␣Q lands on your just-queued prompt (press I to edit in the Prompt canvas). ␣D opens recovered drafts when present. ${DESKTOP_FOCUS_PROMPT_SHORTCUT} returns to the active buffer; ${DESKTOP_SHORTCUTS.insertPrompt} returns to New Prompt in Insert`,
   },
   {
     keys: ["Ctrl+H/J/K/L"],
@@ -218,15 +218,15 @@ export const DISCOVERY: ShortcutRow[] = [
 export const DIRECT_ACTIONS: ShortcutRow[] = [
   {
     keys: ["Mod+Enter"],
-    title: "Send or deliver prompt, or Use Draft in Session…",
+    title: "Send or deliver prompt",
     description:
-      "In New Prompt or Session Draft: send or open delivery picker. In a Queue edit: save and open delivery picker (Steer / Queue first) without blind-sending. In an independent Draft: choose a Session to open it in its Prompt canvas",
+      "In New Prompt: send or choose delivery. In a Queue edit: save and choose delivery as needed. Existing drafts can be saved or recovered separately.",
   },
   {
     keys: [DESKTOP_SHORTCUTS.saveDraft],
-    title: "Save without sending",
+    title: "Save existing message or document edits",
     description:
-      "In New Prompt: save as a Session draft. In a Queue edit: save changes, close editor, and release hold. In a Session Draft or independent Draft: save in place",
+      "In a Queue edit: save changes, close editor, and release hold. In a recovered draft or independent document: save edits.",
   },
   { keys: ["Alt+Enter"], title: "Choose delivery mode (Steer / Queue first / Send & pause)" },
   {
@@ -282,14 +282,13 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
   {
     keys: [
       desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.title),
-      desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.copy),
       desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.history),
       desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.export),
       desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.readableWidth),
     ],
-    title: "On a Draft: rename title, copy to a Session, history, export, readable width",
+    title: "On a recovered document: title, history, export, readable width",
     description:
-      "␣R focuses the title (matching Session Rename); Mod+Enter copies to a Session and opens it in its Prompt canvas; H is Schedule in a Session and History in a Draft",
+      "␣R focuses the title (matching Session Rename); ␣H opens recovery history",
   },
 ];
 

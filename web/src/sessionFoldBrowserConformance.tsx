@@ -84,7 +84,6 @@ async function checkSessionChildFolding(): Promise<void> {
                 drafts={[]}
                 activeId={activeId}
                 onDraftAction={() => {}}
-                onDraftCopy={() => {}}
                 onPick={(id) => { picked.push(id); }}
                 onNew={() => {}}
                 onRequestDelete={() => {}}

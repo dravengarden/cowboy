@@ -1,15 +1,7 @@
 import { contextStaleAfterCompaction, recordedContextUsageAt } from "./contextUsageRecord";
 import type { SessionMeta } from "./protocol";
 
-export interface ComposerDestination {
-  id: string;
-  title: string;
-  cwd: string;
-}
-
-/** Session-list data that visibly affects Composer. Other sessions frequently
- * change status/usage while agents run; those broadcasts must not rerender the
- * active editor merely because the draft destination picker shares the list. */
+/** Session-list metadata actually rendered by the Composer. */
 export interface ComposerSessionSlice {
   provider: string;
   providerVersion: string | undefined;
@@ -24,22 +16,16 @@ export interface ComposerSessionSlice {
   contextObservedAtMs: number;
   /** Set while the reading is a persisted one from a stopped worker. */
   contextRecordedAtMs: number | undefined;
-  hasDestinations: boolean;
-  /** Legacy composer projection; the Desktop Prompt only needs hasDestinations. */
-  destinations: ComposerDestination[];
 }
 
-const EMPTY_DESTINATIONS: ComposerDestination[] = [];
 const CACHE = new WeakMap<SessionMeta[], Map<string, ComposerSessionSlice>>();
-const COMPACT_CACHE = new WeakMap<SessionMeta[], Map<string, ComposerSessionSlice>>();
 
 export function composerSessionSlice(
   sessions: SessionMeta[],
   sessionId: string,
   sessionsById?: ReadonlyMap<string, SessionMeta>,
-  includeDestinations = true,
 ): ComposerSessionSlice {
-  const cache = includeDestinations ? CACHE : COMPACT_CACHE;
+  const cache = CACHE;
   let bySession = cache.get(sessions);
   if (!bySession) {
     bySession = new Map();
@@ -62,12 +48,6 @@ export function composerSessionSlice(
     contextStale: contextStaleAfterCompaction(active),
     contextObservedAtMs: active?.usage?.observed_at_ms ?? 0,
     contextRecordedAtMs: recordedContextUsageAt(active),
-    hasDestinations: sessions.length > 1 ||
-      (sessions.length === 1 && sessions[0]!.id !== sessionId),
-    destinations: includeDestinations
-      ? sessions.filter((session) => session.id !== sessionId)
-        .map(({ id, title, cwd }) => ({ id, title, cwd }))
-      : EMPTY_DESTINATIONS,
   };
   bySession.set(sessionId, slice);
   return slice;
@@ -103,18 +83,7 @@ export function sameComposerSessionSlice(
       a.contextSize === b.contextSize &&
       a.contextStale === b.contextStale &&
       a.contextObservedAtMs === b.contextObservedAtMs &&
-      a.contextRecordedAtMs === b.contextRecordedAtMs &&
-      a.hasDestinations === b.hasDestinations &&
-      a.destinations.length === b.destinations.length &&
-      a.destinations.every((destination, index) => {
-        const other = b.destinations[index];
-        return (
-          other !== undefined &&
-          destination.id === other.id &&
-          destination.title === other.title &&
-          destination.cwd === other.cwd
-        );
-      }))
+      a.contextRecordedAtMs === b.contextRecordedAtMs)
   );
 }
 

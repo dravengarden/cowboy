@@ -2,7 +2,6 @@ import {
   AlternateEmail,
   AttachFile,
   CloseFullscreen,
-  EditNoteOutlined,
   MoreVert,
   OpenInFull,
   Send,
@@ -49,16 +48,12 @@ export const TOOLBAR_ICON_BTN = { flexShrink: 0 } as const;
 
 function ComposeBarSecondaryActions({
   roomy,
-  sendable,
   onJumpFront,
-  onSaveDraft,
   moreRef,
   onOpenMore,
 }: {
   roomy: boolean;
-  sendable: boolean;
   onJumpFront?: (() => void) | undefined;
-  onSaveDraft?: (() => void) | undefined;
   moreRef: React.RefObject<HTMLButtonElement | null>;
   onOpenMore: (anchor: HTMLElement) => void;
 }): React.JSX.Element {
@@ -91,35 +86,17 @@ function ComposeBarSecondaryActions({
           </span>
         </Tooltip>
       )}
-      {onSaveDraft && (
-        <Tooltip title="Save as draft">
-          <span>
-            <IconButton
-              aria-label="save as draft"
-              disabled={!sendable}
-              sx={TOOLBAR_ICON_BTN}
-              onClick={onSaveDraft}
-            >
-              <EditNoteOutlined />
-            </IconButton>
-          </span>
-        </Tooltip>
-      )}
     </>
   );
 }
 
 function ComposeBarMoreMenu({
   anchorEl,
-  sendable,
   onClose,
-  onSaveDraft,
   onJumpFront,
 }: {
   anchorEl: HTMLElement | null;
-  sendable: boolean;
   onClose: () => void;
-  onSaveDraft?: (() => void) | undefined;
   onJumpFront?: (() => void) | undefined;
 }): React.JSX.Element {
   return (
@@ -130,18 +107,6 @@ function ComposeBarMoreMenu({
       anchorOrigin={{ vertical: "top", horizontal: "right" }}
       transformOrigin={{ vertical: "bottom", horizontal: "right" }}
     >
-      {onSaveDraft && (
-        <MenuItem
-          disabled={!sendable}
-          onClick={(): void => {
-            onClose();
-            onSaveDraft();
-          }}
-        >
-          <EditNoteOutlined fontSize="small" sx={{ mr: 1 }} />
-          Save as draft
-        </MenuItem>
-      )}
       {onJumpFront && (
         <MenuItem
           onClick={(): void => {
@@ -168,7 +133,6 @@ export interface ComposeBarProps {
   readonly onAttach?: (() => void) | undefined;
   readonly attachments?: Attachment[];
   readonly onRemoveAttachment?: ((id: string) => void) | undefined;
-  readonly onSaveDraft?: (() => void) | undefined;
   readonly onCollapse?: (() => void) | undefined;
   readonly onExpand?: (() => void) | undefined;
   readonly onJumpFront?: (() => void) | undefined;
@@ -193,7 +157,6 @@ function ComposeBarPrimaryActions({
   onAttach,
   onOpenConfig,
   onJumpFront,
-  onSaveDraft,
   onOpenMore,
   onSend,
   onCollapse,
@@ -216,7 +179,6 @@ function ComposeBarPrimaryActions({
   onAttach?: (() => void) | undefined;
   onOpenConfig?: (() => void) | undefined;
   onJumpFront?: (() => void) | undefined;
-  onSaveDraft?: (() => void) | undefined;
   onOpenMore: (anchor: HTMLElement) => void;
   onSend: () => void;
   onCollapse?: (() => void) | undefined;
@@ -280,9 +242,7 @@ function ComposeBarPrimaryActions({
       {hasSecondary && (
         <ComposeBarSecondaryActions
           roomy={roomy}
-          sendable={sendable}
           onJumpFront={onJumpFront}
-          onSaveDraft={onSaveDraft}
           moreRef={moreRef}
           onOpenMore={onOpenMore}
         />
@@ -332,7 +292,6 @@ export function ComposeBar({
   onAttach,
   attachments = [],
   onRemoveAttachment,
-  onSaveDraft,
   onCollapse,
   onExpand,
   onJumpFront,
@@ -346,7 +305,7 @@ export function ComposeBar({
   const roomy = useMediaQuery(theme.breakpoints.up("sm"));
   const [moreMenu, setMoreMenu] = useState<HTMLElement | null>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
-  const hasSecondary = Boolean(onSaveDraft || onJumpFront);
+  const hasSecondary = Boolean(onJumpFront);
   const desktopShortcut = (child: ReactNode, badge: string, enabled = true): ReactNode =>
     desktop ? (
       <Suspense fallback={child}>
@@ -383,7 +342,6 @@ export function ComposeBar({
           onAttach={onAttach}
           onOpenConfig={onOpenConfig}
           onJumpFront={onJumpFront}
-          onSaveDraft={onSaveDraft}
           onOpenMore={setMoreMenu}
           onSend={onSend}
           onCollapse={onCollapse}
@@ -395,9 +353,7 @@ export function ComposeBar({
       )}
       <ComposeBarMoreMenu
         anchorEl={moreMenu}
-        sendable={sendable}
         onClose={(): void => setMoreMenu(null)}
-        onSaveDraft={onSaveDraft}
         onJumpFront={onJumpFront}
       />
     </Stack>

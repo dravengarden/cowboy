@@ -15,9 +15,9 @@ import {
 } from "@mui/material";
 import {
   AltRoute,
+  ArrowForward,
   FirstPage,
   PauseCircleOutline,
-  Schedule,
   SkipNext,
 } from "@mui/icons-material";
 import type { DeliveryTarget } from "./currentTurnDelivery";
@@ -57,8 +57,6 @@ export interface DeliveryPickerProps {
    *  move to the front; "Next turn" (it is queued) and "Send & pause" do not
    *  apply. `queueCount` is then the number of messages ahead of it. */
   queued?: boolean;
-  /** True when activating an existing staged draft (gated on wrap_up_draft_supported). */
-  stagedDraft?: boolean;
   /** The client's live view (connected, busy, current-turn capable). Steer is
    *  offered from it at once instead of waiting for the options read. */
   steerReady?: boolean;
@@ -170,7 +168,6 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     busy: props.busy,
     paused: props.paused,
     queued: Boolean(props.queued),
-    stagedDraft: Boolean(props.stagedDraft),
     queueCount: props.queueCount,
     steerReady: Boolean(props.steerReady),
     wrapUpReady: Boolean(props.wrapUpReady),
@@ -327,7 +324,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         onClick={() => choose("next")}
       >
         <ListItemIcon>
-          <Schedule />
+          <ArrowForward />
         </ListItemIcon>
         <ListItemText
           primary="Next turn"

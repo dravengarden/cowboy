@@ -35,8 +35,6 @@ export interface DesktopPromptWorkbenchProps {
   planSlot?: ReactNode;
   beforeCanvas: ReactNode;
   newPromptCanvas: ReactNode;
-  onMoveDraft?: ((id: string) => void) | undefined;
-  onScheduleDraft: (id: string) => void;
   onOpenStop: () => void;
 }
 
@@ -58,10 +56,8 @@ function PendingCompanionContents({
     wrapUpAvailable = false,
     contextReady = true,
     disallowSteer = false,
-    onMoveDraft,
-    onScheduleDraft,
   } = props;
-  const { workspace, companion, state, onEditRow, onNewDraft } = ctrl;
+  const { workspace, companion, state, onEditRow } = ctrl;
   const recent = resolveLastSubmittedRow(getLastSubmittedPending(sessionId), queue, drafts);
   return (
     <>
@@ -83,11 +79,9 @@ function PendingCompanionContents({
         wrapUpAvailable={wrapUpAvailable}
         contextReady={contextReady}
         onEdit={(row, mode) => onEditRow("queued", row, mode)}
-        onNewDraft={onNewDraft}
-        onScheduleDraft={onScheduleDraft}
-        onFocusPrompt={() => workspace.focusRegion("prompt.composer")}
+        onFocusPrompt={() => handoffToNewPrompt(workspace.focusRegion)}
       />
-      <PromptPendingList
+      {drafts.length > 0 && <PromptPendingList
         kind="draft"
         sessionId={sessionId}
         status={status}
@@ -103,11 +97,8 @@ function PendingCompanionContents({
         wrapUpAvailable={wrapUpAvailable}
         contextReady={contextReady}
         onEdit={(row, mode) => onEditRow("draft", row, mode)}
-        onNewDraft={onNewDraft}
-        onMoveDraft={onMoveDraft}
-        onScheduleDraft={onScheduleDraft}
-        onFocusPrompt={() => workspace.focusRegion("prompt.composer")}
-      />
+        onFocusPrompt={() => handoffToNewPrompt(workspace.focusRegion)}
+      />}
     </>
   );
 }
@@ -131,7 +122,6 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
     planSlot,
     beforeCanvas,
     newPromptCanvas,
-    onMoveDraft,
     planCount,
   } = props;
 
@@ -181,14 +171,12 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
           activeBuffer={state.activeBuffer}
           bufferKey={bufferKey}
           resolved={state.resolved}
-          bufferMeta={state.bufferMeta}
           setBufferMeta={state.setBufferMeta}
           setActiveBuffer={state.setActiveBuffer}
           closeBuffer={state.closeBuffer}
           newPrompt={newPrompt}
           newPromptCanvas={newPromptCanvas}
           actions={actions}
-          onMoveDraft={onMoveDraft}
           onCanvasKeyDownCapture={onCanvasKeyDownCapture}
         />
       </DesktopPromptCompanionLayout>

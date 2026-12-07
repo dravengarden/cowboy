@@ -9,8 +9,6 @@ export {
   LoadingState,
   type MovePickSubject,
   MovePickLabel,
-  ScheduleBadge,
-  ScheduleBadgeIcon,
   SessionProjectionBadge,
   SessionsSpotlight,
 } from "./SessionListBadges";

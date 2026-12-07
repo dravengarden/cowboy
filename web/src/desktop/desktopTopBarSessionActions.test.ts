@@ -58,13 +58,13 @@ test("Compact, Clear and Stop leave the Top bar for the Prompt", () => {
   assert(topBarSource.includes("<SessionReloadDialog"));
   assert(topBarSource.includes('keyLabel="L"'));
   assert(topBarSource.includes('shortcut: "L"'));
-  // The delivery row: conversation actions after Schedule, Stop before Send.
+  // The delivery row: conversation actions remain in the Prompt, Stop before Send.
   const schedule = toolbarSource.indexOf('id: "schedule"');
   const compact = toolbarSource.indexOf('id: "compact"');
   const clear = toolbarSource.indexOf('id: "clear"');
   const stop = toolbarSource.indexOf('id: "stop"');
   const send = toolbarSource.indexOf('data-composer-action="send"');
-  assert(schedule >= 0 && compact > schedule && clear > compact);
+  assert(schedule === -1 && compact >= 0 && clear > compact);
   assert(stop > clear && send > stop);
   // Compact and Clear are Prompt-scoped chords, not a leader group.
   assert(toolbarSource.includes("shortcut: DESKTOP_SHORTCUTS.compact"));

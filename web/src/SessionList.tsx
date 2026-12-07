@@ -24,8 +24,6 @@ import {
   LoadingState,
   MovePickLabel,
   type MovePickSubject,
-  ScheduleBadge,
-  ScheduleBadgeIcon,
   SessionProjectionBadge,
   SessionsSpotlight,
 } from "./sessions/SessionListChrome";
@@ -72,8 +70,6 @@ export {
   type MovePickSubject,
   NO_COLLAPSED_FOLDERS,
   NO_SESSIONS,
-  ScheduleBadge,
-  ScheduleBadgeIcon,
   SESSION_ROW_EVENTS,
   SESSION_ROW_KEY_COMMANDS,
   SessionOverviewRows,
@@ -186,7 +182,6 @@ function buildSessionListRowsContext(params: {
     sessionLabelsShown: state.sessionLabelsShown,
     jumpLabels: state.jumpLabels,
     sortable: ordering.sortable,
-    copyTarget: ordering.copyTarget,
     dropFolderName: ordering.dropFolderName,
     dropHighlight: ordering.dropHighlight,
     fold: params.fold,
@@ -217,7 +212,6 @@ export function SessionList({
   drafts,
   activeId,
   onDraftAction,
-  onDraftCopy,
   onPick,
   onNew,
   onNewInFolder,
@@ -239,7 +233,6 @@ export function SessionList({
   sessions: SessionMeta[];
   drafts: readonly DraftMetadata[];
   onDraftAction: (action: WorkspaceDraftAction) => void;
-  onDraftCopy: (document: string, session: SessionMeta) => void;
   activeId: string | null;
   onPick: (id: string) => void;
   onNew: () => void;
@@ -291,7 +284,6 @@ export function SessionList({
     mobileDrawer,
     listRef,
     revealMovedRow: state.revealMovedRow,
-    onDraftCopy,
   });
 
   const commandCtx = {
@@ -338,8 +330,8 @@ export function SessionList({
     el: HTMLElement,
     detail: { toggle?: boolean } = {},
   ): void => executeSessionRowCommand(commandCtx, command, rowKey, el, detail);
-  const rowLive = useRef({ onPick, onDraftCopy, onRequestInfo, activeId, runRowCommand });
-  rowLive.current = { onPick, onDraftCopy, onRequestInfo, activeId, runRowCommand };
+  const rowLive = useRef({ onPick, onRequestInfo, activeId, runRowCommand });
+  rowLive.current = { onPick, onRequestInfo, activeId, runRowCommand };
   const runRowCommandRef = useRef(runRowCommand);
   runRowCommandRef.current = runRowCommand;
 
@@ -435,7 +427,6 @@ export function SessionList({
         desktopHeaderActions={desktopHeaderActions}
         sessions={sessions}
         listRef={listRef}
-        copyTarget={ordering.copyTarget}
         movePicking={state.movePicking}
         movePick={state.movePick}
         movePrefix={state.movePrefix}

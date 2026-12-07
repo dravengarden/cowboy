@@ -4,7 +4,6 @@ import {
   EditOutlined,
   ExpandMore,
   MoreVert,
-  Send,
   SwapVert,
   Tune,
 } from "@mui/icons-material";
@@ -38,7 +37,6 @@ import { ShortcutKeycap } from "../ShortcutKeycap";
 import type { QueuedMessage } from "../store/types";
 import { desktopSize } from "../surface/desktopSize";
 import type { useReliableTouchTap } from "../useReliableTouchTap";
-import { bulkActivatableDrafts } from "../wrapUpDelivery";
 import { DesktopListJumpKeycap } from "./PendingComposeBar";
 import { ROW_ACTIONS_INLINE } from "./pendingRowHelpers";
 
@@ -61,8 +59,8 @@ export interface PendingPanelHeaderProps {
   setPanelMenuEl: (el: HTMLElement | null) => void;
   onToggleReordering: () => void;
   onOpenQueueSettings: () => void;
-  bulkConfirm: "send-all" | "clear-all" | null;
-  setBulkConfirm: (mode: "send-all" | "clear-all" | null) => void;
+  bulkConfirm: "clear-all" | null;
+  setBulkConfirm: (mode: "clear-all" | null) => void;
   onRunBulkConfirm: () => Promise<void>;
 }
 
@@ -70,7 +68,6 @@ function PendingPanelActionsMenu({
   desktop,
   kind,
   count,
-  items,
   nativeItemCount,
   editingId,
   panelMenuEl,
@@ -84,7 +81,6 @@ function PendingPanelActionsMenu({
   | "desktop"
   | "kind"
   | "count"
-  | "items"
   | "nativeItemCount"
   | "editingId"
   | "panelMenuEl"
@@ -131,20 +127,6 @@ function PendingPanelActionsMenu({
             <ListItemText>Queue delivery</ListItemText>
           </MenuItem>
         )}
-        {kind === "draft" && (
-          <MenuItem
-            disabled={editingId !== null || bulkActivatableDrafts(items).length === 0}
-            onClick={(): void => {
-              setPanelMenuEl(null);
-              setBulkConfirm("send-all");
-            }}
-          >
-            <ListItemIcon>
-              <Send fontSize="small" />
-            </ListItemIcon>
-            <ListItemText>Send all</ListItemText>
-          </MenuItem>
-        )}
         <MenuItem
           disabled={editingId !== null || nativeItemCount > 0}
           onClick={(): void => {
@@ -162,9 +144,7 @@ function PendingPanelActionsMenu({
         open={bulkConfirm !== null}
         onClose={(): void => setBulkConfirm(null)}
         title={
-          bulkConfirm === "send-all"
-            ? "Send all drafts?"
-            : kind === "queued"
+          kind === "queued"
               ? "Clear all queued messages?"
               : "Move all drafts to Trash?"
         }
@@ -180,13 +160,11 @@ function PendingPanelActionsMenu({
             </Button>
             <NetworkButton
               variant="contained"
-              color={bulkConfirm === "send-all" ? "primary" : "error"}
+              color="error"
               networkAction={onRunBulkConfirm}
               sx={{ textTransform: "none" }}
             >
-              {bulkConfirm === "send-all"
-                ? "Send all"
-                : kind === "draft"
+              {kind === "draft"
                   ? "Move to Trash"
                   : "Clear all"}
               <Kbd keys={`${MOD_LABEL}${ENTER_LABEL}`} />
@@ -195,9 +173,7 @@ function PendingPanelActionsMenu({
         }
       >
         <DialogContentText>
-          {bulkConfirm === "send-all"
-            ? `Send all ${String(count)} drafts to the agent?`
-            : kind === "queued"
+          {kind === "queued"
               ? `Clear all ${String(count)} queued messages?`
               : `Move all ${String(count)} drafts to Trash? They can be restored from Trash.`}
         </DialogContentText>
@@ -426,7 +402,6 @@ export function PendingPanelHeader(props: PendingPanelHeaderProps): React.JSX.El
         desktop={props.desktop}
         kind={props.kind}
         count={props.count}
-        items={props.items}
         nativeItemCount={props.nativeItemCount}
         editingId={props.editingId}
         panelMenuEl={props.panelMenuEl}

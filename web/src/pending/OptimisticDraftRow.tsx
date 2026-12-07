@@ -1,6 +1,5 @@
 import type { QueuedMessage } from "../store/types";
 import {
-  activateDraft,
   discardQueued,
   retryQueued,
   returnFailedQueued,
@@ -32,9 +31,6 @@ export function OptimisticDraftRow({
       }}
       onDiscard={(sid, cmid) => {
         void discardQueued(sid, cmid).catch(() => undefined);
-      }}
-      onActivateDraft={(sid, id) => {
-        void activateDraft(sid, id);
       }}
     />
   );

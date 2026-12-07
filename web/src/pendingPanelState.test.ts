@@ -67,10 +67,10 @@ test("the first pending row reserves room for its arrival focus ring", () => {
   assertEquals(scrollport.includes("pb: mobileFloatingEdit ? 0 : 0.5"), true);
 });
 
-test("queue and draft bulk actions live in the header kebab", () => {
+test("queue and recovered draft clear actions live in the header kebab, never send all", () => {
   assertEquals(composerSource.includes('aria-label={kind === "draft" ? "Draft actions" : "Queue actions"}'), true);
   assertEquals(composerSource.includes("<MoreVert fontSize=\"small\" />"), true);
-  assertEquals(composerSource.includes("setBulkConfirm(\"send-all\")"), true);
+  assertEquals(composerSource.includes("setBulkConfirm(\"send-all\")"), false);
   assertEquals(composerSource.includes("setBulkConfirm(\"clear-all\")"), true);
   assertEquals(composerSource.includes('label="Clear All"'), false);
   assertEquals(composerSource.includes('label="Send all"'), false);

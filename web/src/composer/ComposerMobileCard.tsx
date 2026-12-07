@@ -8,7 +8,7 @@ import { flushSync } from "react-dom";
 import type { SessionAction } from "../agentCommands";
 import type { Attachment } from "../attachments";
 import { toggleComposerExpanded } from "../composerExpand";
-import type { ScheduleTarget, useComposerSurfaces } from "../composerSurfaces";
+import type { useComposerSurfaces } from "../composerSurfaces";
 import type { useComposerToolbar } from "../composerToolbarConfig";
 import { haptic } from "../haptic";
 import {
@@ -103,7 +103,6 @@ export interface ComposerMobileCardProps {
   compactContext: ReturnType<typeof useCompactionContext>;
   contextRecordedAtMs: number | undefined;
   submitAndNotify: () => boolean;
-  saveDraft: () => void;
   openDeliveryPicker: () => boolean;
   resumeMobileKeyboardSurface: () => void;
   onResizeStart: (e: ReactPointerEvent) => void;
@@ -111,7 +110,6 @@ export interface ComposerMobileCardProps {
   onForcePointerDown: (e: ReactPointerEvent<HTMLButtonElement>) => void;
   onForcePointerMove: (e: ReactPointerEvent<HTMLButtonElement>) => void;
   clearLongPress: () => void;
-  setScheduleTarget: (target: ScheduleTarget | null) => void;
 }
 
 function buildMobileCardPaperSx({
@@ -345,7 +343,6 @@ function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JS
     queueBtnRef,
     surfaces,
     submitAndNotify,
-    saveDraft,
     openDeliveryPicker,
   } = props;
   return (
@@ -388,7 +385,6 @@ function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JS
             {...(touchInput ? { nativeValue: text } : {})}
             onChange={setText}
             onSubmit={submitAndNotify}
-            onSaveDraft={saveDraft}
             borderless
             expanded={inlineExpanded}
             heightPx={inlineExpanded ? composerHeight : 0}

@@ -95,7 +95,7 @@ export async function surfacesFlow(
   driver: AcceptanceDriver,
   click: (selector: string) => Promise<void>,
 ): Promise<void> {
-  const { page, key, until, check, shot, results, mac } = driver;
+  const { page, key, until, sleep, check, shot, results, mac } = driver;
   const prefix = () => key("k", mac ? 4 : 1);
   const mounted = await page.evaluate<string>(
     `import("/fixture.js").then((m) => m.mountComposerSurfacesKeyboardAcceptance()).then(() => "mounted", (e) => String(e && e.stack || e))`,
@@ -113,16 +113,23 @@ export async function surfacesFlow(
     document.execCommand("selectAll");
     document.execCommand("insertText", false, "surface keys");
   })()`);
-  // A folded secondary chip keeps its key slot; the width does not
-  // determine whether Schedule is keyboard-reachable.
-  await prefix(); await key("h");
-  await until(`document.querySelector("[aria-label='Send time']")`, "schedule sheet opens");
+  // Retired scheduling must not return through a keyboard-only action,
+  // even when the Prompt is wide enough to show secondary controls.
+  await prefix();
+  await until(`document.querySelector('[data-desktop-leader-menu]')`, "Prompt which-key opens");
+  check(
+    !(await page.evaluate<boolean>(`/schedule send|schedule prompt/i.test(document.querySelector('[data-desktop-leader-menu]')?.textContent ?? "")`)),
+    "The Prompt's which-key omits scheduling",
+  );
+  await key("h");
+  await sleep(150);
+  check(!(await page.evaluate<boolean>(`Boolean(document.querySelector("[aria-label='Send time']"))`)), "The retired scheduling chord opens no sheet");
   await key("Escape");
   await until(
-    `!document.querySelector("[aria-label='Send time']")`,
-    "Escape closes the schedule sheet",
+    `!document.querySelector('[data-desktop-leader-menu]')`,
+    "Escape dismisses which-key",
   );
-  results.push("Schedule sheet: a trusted Escape closes it");
+  results.push("Scheduling is absent from which-key and the retired leader chord opens no sheet");
 
   // L73: Send queues directly. Alt+Enter is the explicit delivery picker.
   await key("Enter", 1);
@@ -146,25 +153,20 @@ export async function surfacesFlow(
   );
 
   await key("s", mac ? 4 : 2);
-  await until(`document.querySelector("[data-desktop-region='prompt.draft'] [data-desktop-item]")`, "draft saved");
-  if (await page.evaluate<boolean>(`Boolean(document.querySelector("[data-desktop-region='prompt.draft'][hidden]"))`)) { await prefix(); await key("d"); }
-  const move = "[data-desktop-region='prompt.draft'] [data-desktop-item-action='move']";
-  await until(`document.querySelector(${JSON.stringify(move)})`, "saved draft offers Move");
-  // The inline action collapses into the row kebab on a narrow panel, so it
-  // may have no box to aim a pointer at; Escape below stays trusted.
-  await page.evaluate(`document.querySelector(${JSON.stringify(move)}).click()`);
-  const destination = `[...document.querySelectorAll("[role=dialog] *")].some((node) => node.textContent?.trim() === "Destination session")`;
-  await until(destination, "move picker opens");
-  await shot("surfaces-2-move");
-  await key("Escape");
-  await until(`!(${destination})`, "Escape closes the move picker");
+  await sleep(200);
+  check(
+    !(await page.evaluate<boolean>(`Boolean(document.querySelector("[data-desktop-region='prompt.draft']"))`)),
+    "The retired Save chord does not create or reveal a Drafts panel",
+  );
+  check((await page.evaluate<string>(editorText)).includes("surface keys"), "The retired Save chord keeps the unsent Prompt");
   check(
     !(await page.evaluate<boolean>(
-      `globalThis.__surfaceSent.some((frame) => frame.type === "move_draft")`,
+      `globalThis.__surfaceSent.some((frame) => ["add_draft", "schedule_draft", "move_draft", "activate_draft"].includes(frame.type))`,
     )),
-    "dismissing the move picker moves nothing",
+    "No retired draft or scheduling mutation",
   );
-  results.push("Move-draft picker: a trusted Escape closes it and moves nothing");
+  await shot("surfaces-2-pruned-prompt");
+  results.push("Mod+S no longer parks a Prompt; empty recovered Drafts are hidden and no retired mutation is sent");
 
   // Code Review is a T2 tab of the Work Stage:
   // ␣V shows it, Escape never leaves it, ␣V V focuses it and ␣C returns.

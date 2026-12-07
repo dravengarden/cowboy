@@ -1,5 +1,5 @@
 import { cssTint, tokenVar } from "../ui/themes/variables";
-import { Close, CloudUpload, ErrorOutline, Refresh, Send, Undo } from "@mui/icons-material";
+import { Close, CloudUpload, ErrorOutline, Refresh, Undo } from "@mui/icons-material";
 import {
   Box,
   CircularProgress,
@@ -21,6 +21,7 @@ import {
 import { MessagePreview } from "../MessagePreview";
 import { mobilePendingRowMinHeight } from "../mobileComposerPrimitives";
 import { QueuedAttachmentChips } from "../QueuedAttachmentChips";
+import { fireLabel } from "../scheduleTime";
 import type { QueuedMessage } from "../store/types";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 
@@ -38,7 +39,6 @@ export function OptimisticDraftRowView({
   onRetry,
   onReturnFailed,
   onDiscard,
-  onActivateDraft,
 }: {
   sessionId: string;
   kind: "queued" | "draft";
@@ -47,7 +47,6 @@ export function OptimisticDraftRowView({
   onRetry?: ((sessionId: string, cmid: string) => void) | undefined;
   onReturnFailed?: ((sessionId: string, cmid: string) => void) | undefined;
   onDiscard?: ((sessionId: string, cmid: string) => void) | undefined;
-  onActivateDraft?: ((sessionId: string, id: string) => void) | undefined;
 }): React.JSX.Element {
   const appearance = pendingSyncAppearance(message.status, connected);
   const failed = appearance === "failed";
@@ -57,7 +56,7 @@ export function OptimisticDraftRowView({
   const cmid = message.cmid ?? "";
   const previewText = message.text;
   const previewTray = attachmentTrayForSurface(message.attachments, previewText);
-  const canReturn = failed && canReturnFromPendingRow(kind, message.origin);
+  const canReturn = failed && !message.schedule && canReturnFromPendingRow(kind, message.origin);
   const returnHome = homeForOrigin(message.origin ?? (kind === "queued" ? "draft" : "composer"));
   return (
     <Paper
@@ -128,27 +127,18 @@ export function OptimisticDraftRowView({
             {message.failure ?? "Couldn't reach Cowboy"}
           </Typography>
         )}
+        {message.schedule && (
+          <Typography variant="caption" color="text.secondary">
+            Scheduled · {fireLabel(message.schedule.fire_at_ms)}
+          </Typography>
+        )}
         {previewTray.length > 0 && <QueuedAttachmentChips attachments={previewTray} />}
       </Box>
-      {kind === "draft" && !failed && !saving && !sending && (
-        <Tooltip title="Send">
-          <IconButton
-            size="small"
-            color="primary"
-            aria-label="send draft"
-            onClick={(): void => {
-              haptic();
-              onActivateDraft?.(sessionId, message.id);
-            }}
-          >
-            <Send fontSize="small" />
-          </IconButton>
-        </Tooltip>
-      )}
       {failed && (
         <OptimisticFailedActions
           sessionId={sessionId}
           cmid={cmid}
+          canRetry={!message.schedule}
           canReturn={canReturn}
           returnLabel={returnLabelForHome(returnHome)}
           onRetry={onRetry}
@@ -163,6 +153,7 @@ export function OptimisticDraftRowView({
 function OptimisticFailedActions({
   sessionId,
   cmid,
+  canRetry,
   canReturn,
   returnLabel,
   onRetry,
@@ -171,6 +162,7 @@ function OptimisticFailedActions({
 }: {
   sessionId: string;
   cmid: string;
+  canRetry: boolean;
   canReturn: boolean;
   returnLabel: string;
   onRetry?: ((sessionId: string, cmid: string) => void) | undefined;
@@ -179,18 +171,20 @@ function OptimisticFailedActions({
 }): React.JSX.Element {
   return (
     <Stack direction="row" sx={{ flexShrink: 0 }}>
-      <Tooltip title="Retry">
-        <IconButton
-          size="small"
-          aria-label="retry send"
-          onClick={(): void => {
-            haptic();
-            onRetry?.(sessionId, cmid);
-          }}
-        >
-          <Refresh fontSize="small" />
-        </IconButton>
-      </Tooltip>
+      {canRetry && (
+        <Tooltip title="Retry">
+          <IconButton
+            size="small"
+            aria-label="retry send"
+            onClick={(): void => {
+              haptic();
+              onRetry?.(sessionId, cmid);
+            }}
+          >
+            <Refresh fontSize="small" />
+          </IconButton>
+        </Tooltip>
+      )}
       {canReturn && (
         <Tooltip title={returnLabel}>
           <IconButton

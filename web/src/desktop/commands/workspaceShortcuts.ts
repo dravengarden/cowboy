@@ -75,14 +75,12 @@ export const DESKTOP_TAB_KEYS = {
  * The open Draft's own actions (FOCUS.md "Draft document"). While a Draft is
  * the workspace item they take root keys directly, like the Composer's
  * insert actions in a session: no group detour, because nothing else on the
- * Draft page wants these letters. `H` is Schedule in a session and History
- * in a Draft; the two surfaces are never mounted together.
+ * Draft page wants these letters, including `H` for recovery History.
  */
 export const DESKTOP_DOCUMENT_KEYS = {
   // The cursor to the title, in Vim Normal when Vim is on (`␣R` mirrors
   // Session Rename and leaves `␣T` free for Top bar everywhere).
   title: "R",
-  copy: "Y",
   history: "H",
   export: "E",
   readableWidth: "UW",
@@ -92,7 +90,6 @@ export const DESKTOP_DOCUMENT_KEYS = {
 export const DESKTOP_DOCUMENT_COMMANDS: Readonly<Record<string, string>> = {
   // On a Draft page `␣R` is the title (matching Session Rename); `␣T` stays Top bar.
   r: "document.title",
-  y: "document.copyToSession",
   h: "document.history",
   e: "document.export",
 };
@@ -167,7 +164,6 @@ export const DESKTOP_WORKSPACE_KEYS = {
   // The one file picker owns F; never show two live F keycaps.
   composerReference: "",
   composerAttach: "F",
-  composerSchedule: "H",
   composerJumpFront: "J",
   composerMore: "M",
   // Pane folding & zoom live in the Fold group (`␣Z`, Vim's fold/zoom prefix),
@@ -361,7 +357,6 @@ export const DESKTOP_WORKSPACE_COMMANDS: Readonly<Record<string, string>> = {
   "/": "composer.slash",
   f: "composer.attach",
   a: "group:a",
-  h: "composer.schedule",
   j: "composer.jumpFront",
   ",": "settings.open",
   x: "workspace.extensions",

@@ -102,7 +102,6 @@ export const SPLIT_SOURCES = {
     "./composerSheet/SessionInfoSection.tsx",
     "./composerSheet/SessionProviderSections.tsx",
     "./composerImageSelection.tsx",
-    "./DraftMoveSurfaces.tsx",
     "./api/sessionApi.ts",
     "./ContextRolloverSettings.tsx",
     "./useContextRolloverController.ts",

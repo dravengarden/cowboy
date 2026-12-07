@@ -117,8 +117,6 @@ export function ComposerWorkspace({
     currentTurnTracked,
     wrapUpTracked,
     jumpToFrontTracked: jumpCurrentPromptToFrontTracked,
-    saveAsDraftTracked,
-    scheduleNew,
   } = useComposerDraftController(sessionId, editorRef, {
     // Desktop CodeMirror owns its document. Keeping its hot path in refs avoids
     // rerendering the entire Prompt pane for every IME composition update;
@@ -322,13 +320,6 @@ export function ComposerWorkspace({
   // Send owns the picker anchor for pointer and keyboard activation alike.
   const queueBtnRef = useRef<HTMLButtonElement | null>(null);
   const mobileActionsRef = useRef<HTMLDivElement | null>(null);
-  // "Move draft to another session" (the parked-in-the-wrong-session fix). Owned
-  // HERE, not in the drafts panel, so the undo snackbar survives the panel
-  // unmounting when the LAST draft leaves this session. `moveSrcId` = the draft
-  // whose destination picker is open; `moveUndo` backs the post-move snackbar so
-  // a mis-tapped destination is one tap to reverse.
-  const moveSrcId = surfaces.modal.kind === "move" ? surfaces.modal.sourceId : null;
-  const otherSessions = sessionState.destinations;
   // When the navbar sits at the bottom it owns the home-indicator safe area and
   // renders BELOW the composer, so the composer must drop its own bottom inset
   // (otherwise a double gap opens above the bar).
@@ -379,7 +370,7 @@ export function ComposerWorkspace({
   // keeps its slot while the agent boots and only loses `enabled`, so the row
   // never reflows on the ready edge and the affordances stay discoverable.
   // Blocked here are exactly the actions that need a prepared workspace;
-  // attaching, clearing the editor, saving a draft and sending (→ queue) are
+  // attaching, clearing the editor and sending (→ queue) are
   // local/daemon work and stay usable — the placeholder promises the user can
   // start writing. A stopped session is NOT blocked: Compact goes down the
   // prompt path, which wakes it, and Clear resets a hibernated session without
@@ -460,12 +451,7 @@ export function ComposerWorkspace({
     onForcePointerMove,
     onQueueClick,
     jumpToFront,
-    saveDraft,
-    scheduleTarget,
-    setScheduleTarget,
-    commitSchedule,
   } = useComposerKeyboardAndDeliveryActions({
-    sessionId,
     touchInput,
     keyboardOpen,
     sendable,
@@ -480,8 +466,6 @@ export function ComposerWorkspace({
     requestDelivery,
     dismissAfterMobileDelivery,
     jumpCurrentPromptToFrontTracked,
-    saveAsDraftTracked,
-    scheduleNew,
   });
   return (
     <Box
@@ -515,9 +499,6 @@ export function ComposerWorkspace({
         showPlan={showPlan}
         plan={plan}
         dismissPlan={dismissPlan}
-        scheduleTarget={scheduleTarget}
-        setScheduleTarget={setScheduleTarget}
-        commitSchedule={commitSchedule}
         queue={queue}
         draftList={draftList}
         mobileKeyboardPresentationOpen={mobileKeyboardPresentationOpen}
@@ -526,8 +507,6 @@ export function ComposerWorkspace({
         onMobileQueuedEditingChange={onMobileQueuedEditingChange}
         onMobileDraftEditingChange={onMobileDraftEditingChange}
         resumeMobileKeyboardSurface={resumeMobileKeyboardSurface}
-        otherSessions={otherSessions}
-        surfaces={surfaces}
         editorRef={editorRef}
       />
       <ComposerDesktopWorkbench
@@ -554,13 +533,10 @@ export function ComposerWorkspace({
         plan={plan}
         dismissPlan={dismissPlan}
         deliveryAnchor={deliveryAnchor}
-        scheduleTarget={scheduleTarget}
-        setScheduleTarget={setScheduleTarget}
         editorRef={editorRef}
         editorAreaRef={editorAreaRef}
         queueBtnRef={queueBtnRef}
         fileInputRef={fileInputRef}
-        otherSessions={otherSessions}
         surfaces={surfaces}
         sendable={sendable}
         forceable={forceable}
@@ -568,7 +544,6 @@ export function ComposerWorkspace({
         attachments={attachments}
         compactTrayAttachments={compactTrayAttachments}
         removeAttachment={removeAttachment}
-        saveDraft={saveDraft}
         jumpToFront={jumpToFront}
         openDeliveryPicker={openDeliveryPicker}
         requestDelivery={requestDelivery}
@@ -638,7 +613,6 @@ export function ComposerWorkspace({
         compactContext={compactContext}
         contextRecordedAtMs={sessionState.contextRecordedAtMs}
         submitAndNotify={submitAndNotify}
-        saveDraft={saveDraft}
         openDeliveryPicker={openDeliveryPicker}
         resumeMobileKeyboardSurface={resumeMobileKeyboardSurface}
         onResizeStart={onResizeStart}
@@ -646,7 +620,6 @@ export function ComposerWorkspace({
         onForcePointerDown={onForcePointerDown}
         onForcePointerMove={onForcePointerMove}
         clearLongPress={clearLongPress}
-        setScheduleTarget={setScheduleTarget}
       />
       <ComposerOverlays
         sessionId={sessionId}
@@ -690,8 +663,6 @@ export function ComposerWorkspace({
         addToCurrentTurn={addToCurrentTurn}
         addWrapUpPrompt={addWrapUpPrompt}
         requestDelivery={requestDelivery}
-        saveDraft={saveDraft}
-        setScheduleTarget={setScheduleTarget}
         imgSel={imgSel}
         closeImgSel={closeImgSel}
         imagePreviewTap={imagePreviewTap}
@@ -700,7 +671,6 @@ export function ComposerWorkspace({
         confirmSessionAction={confirmSessionAction}
         composeFs={composeFs}
         cancelOpen={cancelOpen}
-        moveSrcId={moveSrcId}
       />
     </Box>
   );

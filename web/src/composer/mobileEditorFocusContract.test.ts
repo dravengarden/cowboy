@@ -260,7 +260,7 @@ test("mobile pending edit stays mounted when the keyboard never reports an open 
       composerSource.includes('display: mobilePendingEditing ? "none" : "flex"'),
     true,
   );
-  assertEquals(composerSource.includes("const keyboardBoundEditing = editing;"), true);
+  assertEquals(composerSource.includes("const keyboardBoundEditing = editing && !message.schedule;"), true);
   assertEquals(composerSource.includes("if (keyboardBoundEditing) {"), true);
   assertEquals(composerSource.includes("onClick={hideMobileEditKeyboard}"), true);
   assertEquals(composerSource.includes("const finishMobileEdit = (): void =>"), true);
@@ -418,48 +418,10 @@ test("fullscreen primary action survives a swallowed Safari click", () => {
   assertEquals(primaryButton.includes("primaryTap.onClick"), true);
 });
 
-test("move-draft undo toast stays above the mobile bottom controls", () => {
-  assertEquals(
-    composerSource.includes('anchorOrigin={{ vertical: "bottom", horizontal: "center" }}'),
-    true,
-  );
-  assertEquals(
-    composerSource.includes('xs: "calc(env(safe-area-inset-bottom, 0px) + 96px)"'),
-    true,
-  );
-  assertEquals(composerSource.includes('width: { xs: "calc(100% - 16px)", sm: "auto" }'), true);
-});
-
-test("move-draft toast can open the destination session", () => {
-  const toastStart = composerSource.indexOf(
-    'message={moveUndo ? `Moved to ${moveUndo.toTitle}` : ""}',
-  );
-  const toast = composerSource.slice(toastStart, composerSource.indexOf("</Snackbar>", toastStart));
-  assertEquals(toastStart >= 0, true);
-  assertEquals(toast.includes("openSession(moveUndo.toId)"), true);
-  assertEquals(toast.includes("setActiveSessionId(moveUndo.toId)"), true);
-  assertEquals(toast.includes("Open"), true);
-  assertEquals(toast.includes("Undo"), true);
-});
-
-test("move-draft destination is the shared Sessions tree on every surface", async () => {
-  const pickerSource =
-    (await readFile(new URL("../DraftDestinationPicker.tsx", import.meta.url), "utf8")) +
-    "\n" +
-    (await readFile(new URL("../DraftDestinationViews.tsx", import.meta.url), "utf8"));
-  const pickerStart = composerSource.indexOf("<DraftDestinationPicker");
-  const picker = composerSource.slice(pickerStart, composerSource.indexOf("/>", pickerStart));
-  assertEquals(pickerStart >= 0, true);
-  assertEquals(picker.includes('title="Move draft to…"'), true);
-  assertEquals(picker.includes("sourceId={sessionId}"), true);
-  // The touch sheet keeps the portal escape and floating dismiss, and lets
-  // its body own the scroll so iOS never nests momentum scrollers.
-  const sheetStart = pickerSource.indexOf("<Sheet");
-  const sheet = pickerSource.slice(sheetStart, pickerSource.indexOf("</Sheet>", sheetStart));
-  assertEquals(sheet.includes("portal"), true);
-  assertEquals(sheet.includes('mobileDismiss="footer"'), true);
-  assertEquals(sheet.includes("<SessionDestinationTree"), true);
-  assertEquals(sheet.includes("listSx"), false);
+test("retired move and schedule surfaces cannot acquire Composer focus", () => {
+  assertEquals(composerSource.includes("<DraftMoveSurfaces"), false);
+  assertEquals(composerSource.includes("<DraftDestinationPicker"), false);
+  assertEquals(composerSource.includes("<ScheduleSheet"), false);
 });
 
 test("fullscreen hide keyboard stays expanded and resumes at the document end", () => {
@@ -497,7 +459,7 @@ test("every focused mobile editor uses two semantic bars with a fixed keyboard a
     true,
   );
   assertEquals(
-    composerSource.includes('primaryLabel={kind === "draft" ? "Send draft" : "Expand editor"}'),
+    composerSource.includes('primaryLabel="Expand editor"'),
     true,
   );
   assertEquals(formatActionsSource.includes('title="Customize toolbar"'), true);
@@ -673,35 +635,18 @@ test("mobile keyboard focus presents one floating composer surface", () => {
   assertEquals(composerSource.match(/\.\.\.mobileFocusedComposerSurfaceSx/g)?.length, 3);
 });
 
-test("mobile pending editing keeps expansion and context delivery actions in the first dock", () => {
-  const pendingStart = composerSource.indexOf("if (keyboardBoundEditing) {");
-  const pendingEnd = composerSource.indexOf("// Secondary actions", pendingStart);
-  const pending = composerSource.slice(pendingStart, pendingEnd);
-
-  assertEquals(pendingStart >= 0 && pendingEnd > pendingStart, true);
-  assertEquals(
-    pending.indexOf('title="Attach file"') <
-      pending.indexOf('primaryLabel={kind === "draft" ? "Send draft"'),
-    true,
-  );
-  assertEquals(
-    pending.includes('primaryLabel={kind === "draft" ? "Send draft" : "Expand editor"}'),
-    true,
-  );
-  assertEquals(
-    pending.includes('onPrimary={kind === "draft" ? sendDraftFromEdit : expandMobileEdit}'),
-    true,
-  );
-  assertEquals(pending.includes('primaryIcon={kind === "draft" ? <Send />'), true);
-  assertEquals(
-    /title=\{message\.schedule\s*\?\s*"Reschedule send"\s*:\s*"Schedule send"\}/.test(pending),
-    true,
-  );
-  assertEquals(pending.includes('title="Force push"'), false);
-  assertEquals(pending.includes('title="Expand editor"'), true);
+test("mobile pending editing retains expansion, attachment and keyboard focus without draft delivery", async () => {
+  const pending = await readFile(new URL("../pending/PendingRowEditView.tsx", import.meta.url), "utf8");
+  assertEquals(pending.includes('title="Attach file"'), true);
+  assertEquals(pending.includes('primaryLabel="Expand editor"'), true);
+  assertEquals(pending.includes('onPrimary={expandMobileEdit}'), true);
+  assertEquals(pending.includes('primaryIcon={<OpenInFull />}'), true);
+  assertEquals(pending.includes('title="Hide keyboard"'), true);
+  assertEquals(pending.includes('preserveEditorFocus={false}'), true);
+  for (const retired of ["Send draft", "Schedule send", "Reschedule send", "sendDraftFromEdit", "scheduleDraftFromEdit"]) {
+    assertEquals(pending.includes(retired), false);
+  }
   assertEquals(accessoryDockSource.includes('flex: "0 0 auto"'), true);
-  assertEquals(composerSource.includes("const completePendingDelivery = async"), true);
-  assertEquals(/if \(!\(?await persistEdit\(\)\)?\) return;/u.test(composerSource), true);
 });
 
 test("delivery picker dismisses mobile keyboard and restores the captured selection on cancel", () => {

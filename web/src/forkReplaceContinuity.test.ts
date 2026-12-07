@@ -303,11 +303,12 @@ test("Composer integrates Branches and Background tasks into one unpinned Mobile
   const composerSrc = await readComposerSource();
   const switcherSrc = await fs.readFile(new URL("./LineageBranchSwitcher.tsx", import.meta.url), "utf8");
   const activitySrc = await fs.readFile(new URL("./tasks/MobileSessionActivityButton.tsx", import.meta.url), "utf8");
-  const scheduleIdx = composerSrc.indexOf('aria-label="schedule send"');
+  const sendIdx = composerSrc.indexOf('aria-label="send"');
   const activityIdx = composerSrc.indexOf("<MobileSessionActivityButton");
-  const stackEndIdx = composerSrc.indexOf("</Stack>", scheduleIdx);
-  expect(scheduleIdx).toBeGreaterThan(0);
-  expect(activityIdx).toBeGreaterThan(scheduleIdx);
+  const stackEndIdx = composerSrc.indexOf("</Stack>", activityIdx);
+  expect(sendIdx).toBeGreaterThan(0);
+  expect(activityIdx).toBeGreaterThan(sendIdx);
+  expect(composerSrc).not.toContain('aria-label="schedule send"');
   expect(stackEndIdx).toBeGreaterThan(activityIdx);
   expect(composerSrc).not.toContain("MobileTasksButton");
   expect(composerSrc).not.toContain("data-mobile-composer-clear");

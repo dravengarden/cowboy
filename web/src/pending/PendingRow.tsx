@@ -1,14 +1,10 @@
+import { loadRecoveredDraft } from "../documents/loadRecoveredDraft";
 import { usePendingRowLifecycleEffects } from "./usePendingRowLifecycle";
 import {
   Close,
-  DescriptionOutlined,
-  DriveFileMoveOutlined,
   EditOutlined,
-  Schedule,
-  Send,
   Undo,
 } from "@mui/icons-material";
-import { Tooltip } from "@mui/material";
 import { memo, Suspense, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import {
@@ -23,12 +19,11 @@ import type { ComposerEditorHandle } from "../composer/PlatformComposerEditor";
 import { useTouchComposer } from "../ComposerTextarea";
 import { useComposerToolbar } from "../composerToolbarConfig";
 import { documentNotice } from "../documents/DocumentNotifications";
-import { moveSessionDraftToDocument } from "../documents/sessionDraftImport";
 import { trashSessionDraft } from "../documents/sessionDraftTrash";
 import { importantHaptic } from "../haptic";
 import { getInlineAttachment, seedInlineAttachments } from "../inlineImages";
 import { useConfirmEnter } from "../Kbd";
-import { NetworkButton, NetworkIconButton } from "../NetworkActionFeedback";
+import { NetworkButton } from "../NetworkActionFeedback";
 import { pendingEditLiveText, pendingRowVisibleText } from "../pendingEditLifecycle";
 import {
   clearPendingEdit,
@@ -43,10 +38,8 @@ import { type SessionContext, stagedNextAgent } from "../sessionContext";
 import { isOnlyConfirmedQueuedMessage, loadStagedQueuePrompt } from "../stagedQueuePrompt";
 import type { QueuedMessage } from "../store/types";
 import {
-  activateDraft,
   editDraft,
   editQueued,
-  notify,
   queuedToDraft,
   removeQueued,
   useCanLoadForNextAgent,
@@ -75,11 +68,6 @@ export interface PendingRowProps {
   onEdit: () => void;
   onEditDone: () => void;
   onEditController: (controller: PendingEditController | null) => void;
-  /** Open the move-to-another-session picker for this row (draft kind only). */
-  onMove?: (() => void) | undefined;
-  /** Open the schedule picker for this row (draft kind only) — set/reschedule
-   *  its future auto-send. Absent → the row omits the schedule chip + action. */
-  onSchedule?: (() => void) | undefined;
 }
 
 // A row only re-renders when its own inputs change. The panel passes id-taking
@@ -87,14 +75,10 @@ export interface PendingRowProps {
 export const PendingPanelRow = memo(function PendingPanelRow({
   onEditRow,
   onEditRowDone,
-  onMoveRow,
-  onScheduleRow,
   ...row
-}: Omit<PendingRowProps, "onEdit" | "onEditDone" | "onMove" | "onSchedule"> & {
+}: Omit<PendingRowProps, "onEdit" | "onEditDone"> & {
   onEditRow: (id: string) => void;
   onEditRowDone: (id: string) => void;
-  onMoveRow?: ((id: string) => void) | undefined;
-  onScheduleRow?: ((id: string) => void) | undefined;
 }): React.JSX.Element {
   const id = row.message.id;
   return (
@@ -102,8 +86,6 @@ export const PendingPanelRow = memo(function PendingPanelRow({
       {...row}
       onEdit={(): void => onEditRow(id)}
       onEditDone={(): void => onEditRowDone(id)}
-      onMove={onMoveRow ? (): void => onMoveRow(id) : undefined}
-      onSchedule={onScheduleRow ? (): void => onScheduleRow(id) : undefined}
     />
   );
 });
@@ -121,8 +103,21 @@ function buildPendingRowPrimaryAndSecondary({
   beginEdit: () => void;
   setConfirmRemove: (open: boolean) => void;
 }): { primary: React.JSX.Element | null; secondary: PendingRowSecondaryAction[] } {
-  const { desktop, kind, sessionId, message, status, nextAgentContext, onMove, onSchedule } = props;
+  const { desktop, kind, sessionId, message, status, nextAgentContext } = props;
 
+  if (message.schedule) {
+    return {
+      primary: null,
+      secondary: [
+        {
+          key: "remove",
+          label: "Remove",
+          icon: <Close fontSize="small" />,
+          onClick: () => setConfirmRemove(true),
+        },
+      ],
+    };
+  }
   const secondary: PendingRowSecondaryAction[] =
     kind === "draft"
       ? [
@@ -132,46 +127,12 @@ function buildPendingRowPrimaryAndSecondary({
             icon: <EditOutlined fontSize="small" />,
             onClick: beginEdit,
           },
-          ...(onSchedule
-            ? [
-                {
-                  key: "schedule",
-                  label: message.schedule ? "Reschedule / cancel…" : "Schedule send…",
-                  icon: <Schedule fontSize="small" />,
-                  onClick: onSchedule,
-                },
-              ]
-            : []),
-          ...(!message.schedule
-            ? [
-                {
-                  key: "document",
-                  label: "Move to independent Drafts",
-                  icon: <DescriptionOutlined fontSize="small" />,
-                  onClick: (): void => {
-                    void moveSessionDraftToDocument(sessionId, message).catch((error: Error) =>
-                      notify(error.message),
-                    );
-                  },
-                },
-              ]
-            : []),
-          ...(onMove
-            ? [
-                {
-                  key: "move",
-                  label: "Move to another session…",
-                  icon: <DriveFileMoveOutlined fontSize="small" />,
-                  onClick: onMove,
-                },
-              ]
-            : []),
           {
             key: "remove",
             label: "Remove",
             icon: <Close fontSize="small" />,
             onClick: (): void => {
-              if (desktop && !message.schedule) {
+              if (desktop) {
                 void trashSessionDraft(sessionId, message).catch((error: unknown) => {
                   documentNotice(
                     error instanceof Error ? error.message : "Could not move draft to Trash.",
@@ -186,7 +147,7 @@ function buildPendingRowPrimaryAndSecondary({
       : [
           {
             key: "return",
-            label: "Return to drafts",
+            label: "Cancel and keep in Drafts",
             icon: <Undo fontSize="small" />,
             onClick: (): void => {
               void queuedToDraft(sessionId, message.id).catch(() => undefined);
@@ -209,18 +170,17 @@ function buildPendingRowPrimaryAndSecondary({
   let primary: React.JSX.Element | null = null;
   if (kind === "draft") {
     primary = (
-      <Tooltip title={dispatchable ? "Send" : "Add to queue"}>
-        <NetworkIconButton
-          data-desktop-item-action="default"
-          size="small"
-          color="primary"
-          aria-label="send draft"
-          reliableTouch={!desktop}
-          networkAction={() => activateDraft(sessionId, message.id)}
-        >
-          <Send fontSize="small" />
-        </NetworkIconButton>
-      </Tooltip>
+      <NetworkButton
+        size="small"
+        data-desktop-item-action="default"
+        reliableTouch={!desktop}
+        networkAction={async () => {
+          loadRecoveredDraft(sessionId, message);
+        }}
+        sx={{ textTransform: "none", whiteSpace: "nowrap" }}
+      >
+        Load copy
+      </NetworkButton>
     );
   } else if (nextAgentContext) {
     if (canLoadForNextAgent && stagedNextAgent(nextAgentContext)) {
@@ -273,7 +233,7 @@ function usePendingRowEditRefs() {
 }
 
 function usePendingRowEditModel(props: PendingRowProps) {
-  const { kind, sessionId, message, onEdit, onEditDone, onSchedule, onResumeKeyboardSurface } =
+  const { kind, sessionId, message, onEdit, onEditDone, onResumeKeyboardSurface } =
     props;
   const recoveredEdit = useRef(getPendingEdit(sessionId, kind, message.id)).current;
   const initialEditText = useRef(
@@ -309,7 +269,7 @@ function usePendingRowEditModel(props: PendingRowProps) {
     setDraft(next);
   };
   const beginEdit = (): void => {
-    if (performance.now() < suppressEditTapUntilRef.current) return;
+    if (message.schedule || performance.now() < suppressEditTapUntilRef.current) return;
     const recovery = getPendingEdit(sessionId, kind, message.id);
     const nextText = recovery?.text ?? seedText;
     const nextAttachments = recovery?.attachments ?? seedAttachments;
@@ -349,7 +309,7 @@ function usePendingRowEditModel(props: PendingRowProps) {
     onEditDone();
   };
   const persistEdit = async (): Promise<boolean> => {
-    if (editAttachmentsPending || pendingEditEncoding(sessionId, kind, message.id)) return false;
+    if (message.schedule || editAttachmentsPending || pendingEditEncoding(sessionId, kind, message.id)) return false;
     const text = pendingEditLiveText(
       overlayEditorRef.current?.getValue() ?? editorRef.current?.getValue(),
       editTextRef.current,
@@ -376,23 +336,6 @@ function usePendingRowEditModel(props: PendingRowProps) {
     setOverlayOpen(false);
     onEditDone();
   };
-  const completePendingDelivery = async (operation: () => Promise<void>): Promise<void> => {
-    if (!(await persistEdit())) return;
-    await operation();
-    setOverlayOpen(false);
-    onEditDone();
-  };
-  const sendDraftFromEdit = (): Promise<void> =>
-    kind === "draft"
-      ? completePendingDelivery(() => activateDraft(sessionId, message.id))
-      : Promise.resolve();
-  const scheduleDraftFromEdit = async (): Promise<void> => {
-    if (kind !== "draft" || onSchedule === undefined || !(await persistEdit())) return;
-    setOverlayOpen(false);
-    onEditDone();
-    onSchedule();
-  };
-
   return {
     draft,
     editTextRef,
@@ -416,8 +359,6 @@ function usePendingRowEditModel(props: PendingRowProps) {
     discardEdit,
     persistEdit,
     saveEdit,
-    sendDraftFromEdit,
-    scheduleDraftFromEdit,
   };
 }
 
@@ -485,7 +426,7 @@ export function PendingRow(props: PendingRowProps): React.JSX.Element {
   useConfirmEnter(edit.confirmDiscardEdit, edit.discardEdit);
 
   const { editing } = props;
-  const keyboardBoundEditing = editing;
+  const keyboardBoundEditing = editing && !message.schedule;
   if (keyboardBoundEditing) {
     return (
       <PendingRowEditView
@@ -509,7 +450,6 @@ export function PendingRow(props: PendingRowProps): React.JSX.Element {
         editorRef={edit.editorRef}
         overlayEditorRef={edit.overlayEditorRef}
         editFileInputRef={edit.editFileInputRef}
-        onSchedule={props.onSchedule}
         onResumeKeyboardSurface={props.onResumeKeyboardSurface}
         setEditAttachments={edit.setEditAttachments}
         setOverlayOpen={edit.setOverlayOpen}
@@ -522,8 +462,6 @@ export function PendingRow(props: PendingRowProps): React.JSX.Element {
         requestSaveEdit={(): void => void edit.saveEdit().catch(() => undefined)}
         requestDiscardEdit={requestDiscardEdit}
         discardEdit={edit.discardEdit}
-        sendDraftFromEdit={edit.sendDraftFromEdit}
-        scheduleDraftFromEdit={edit.scheduleDraftFromEdit}
         hideMobileEditKeyboard={finishMobileEdit}
       />
     );
@@ -550,7 +488,6 @@ export function PendingRow(props: PendingRowProps): React.JSX.Element {
       callNotice={callNotice}
       desktopEditing={props.desktopEditing}
       pendingEditTap={pendingEditTap}
-      onSchedule={props.onSchedule}
       primary={primary}
       secondary={secondary}
       menuPos={menuPos}

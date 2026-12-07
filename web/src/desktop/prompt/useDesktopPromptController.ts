@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import type { ComposerEditorHandle } from "../../ComposerEditor";
 import {
   useComposerQueue,
@@ -17,9 +17,8 @@ import {
   requestNewFrom,
   sessionSettingsEventMatches,
 } from "../../sessionSettingsOpen";
-import { notify, scheduleDraft, unscheduleDraft, readPresentedDrafts } from "../../store";
 import { useVimSetting } from "../../vimSetting";
-import type { Delivery, DraftSchedule, Status } from "../../protocol";
+import type { Status } from "../../protocol";
 import type { PromptTargetStore } from "./promptSendCapture";
 import { usePromptSendController } from "./usePromptSendController";
 import type { V4NewPromptCallbacks } from "./usePromptBufferActions";
@@ -27,70 +26,6 @@ import { usePromptBinding } from "./usePromptBinding";
 import { requestPromptStop } from "./usePromptSessionActions";
 
 const EMPTY_TRAY: ReturnType<typeof attachmentTrayForSurface> = [];
-
-interface ScheduleSelection {
-  sessionId: string;
-  id?: string | undefined;
-  cmid?: string | undefined;
-  initial: DraftSchedule | null;
-  source: ReturnType<typeof getDraft> | null;
-}
-function usePromptSchedule(
-  sessionId: string,
-  send: ReturnType<typeof usePromptSendController>["send"],
-) {
-  const [selection, setSelection] = useState<ScheduleSelection | null>(null);
-  const open = (id?: string): void => {
-    const row = id ? readPresentedDrafts(sessionId).find((draft) => draft.id === id) : undefined;
-    if (id && !row) {
-      notify(
-        "This draft is still being saved. Try scheduling it again when it appears in Drafts.",
-        "info",
-      );
-      return;
-    }
-    setSelection({
-      sessionId,
-      id,
-      cmid: row?.cmid,
-      initial: row?.schedule ?? null,
-      source: id ? null : getDraft(sessionId),
-    });
-  };
-  const close = (): void => setSelection(null);
-  const commit = (fireAtMs: number, delivery: Delivery): void => {
-    const captured = selection;
-    if (!captured || captured.sessionId !== sessionId || fireAtMs <= Date.now()) return;
-    if (captured.id) {
-      const row = readPresentedDrafts(sessionId).find(
-        (draft) => draft.id === captured.id && draft.cmid === captured.cmid,
-      );
-      if (!row) {
-        notify("This draft changed. Review Drafts before scheduling.");
-        close();
-        return;
-      }
-      void scheduleDraft(sessionId, { id: row.id, fireAtMs, delivery }).catch((error: Error) =>
-        notify(error.message),
-      );
-    } else {
-      if (getDraft(sessionId) !== captured.source) {
-        notify("The prompt changed. Review it before scheduling.", "info");
-        close();
-        return;
-      }
-      if (!send({ mode: "schedule", schedule: { fireAtMs, delivery } })) return;
-    }
-    close();
-  };
-  const unschedule = (): void => {
-    const captured = selection;
-    if (!captured?.id || captured.sessionId !== sessionId) return;
-    void unscheduleDraft(sessionId, captured.id).catch((error: Error) => notify(error.message));
-    close();
-  };
-  return { selection, open, close, commit, unschedule };
-}
 
 function usePromptFocusRequest(
   sessionId: string,
@@ -114,16 +49,14 @@ export function useDesktopPromptController(
   const editorRef = useRef<ComposerEditorHandle>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const selection = useComposerStoreSlices(sessionId, false);
+  const selection = useComposerStoreSlices(sessionId);
   const draft = useComposerDraftController(sessionId, editorRef, { mirrorTextInReact: false });
   const queue = useComposerQueue(sessionId);
   const binding = usePromptBinding(sessionId, editorRef, draft.attachments, targetStore);
   const send = usePromptSendController(sessionId, editorRef, draft, binding.store, binding.binding);
-  const schedule = usePromptSchedule(sessionId, send.send);
   const context = useAnnouncedSessionContext(sessionId);
   const nextAgentContext = pendingAgentSwitch(context);
   const contextReady = isCurrentContextReady(context);
-  const [moveSrcId, setMoveSrcId] = useState<string | null>(null);
   const vim = useVimSetting();
   usePromptFocusRequest(sessionId, editorRef);
   const fileDrop = useComposerFileDrop(true, (files) =>
@@ -178,10 +111,6 @@ export function useDesktopPromptController(
       ? "Wait for attachments to finish preparing"
       : "Write a message or attach a file first",
     onAttach: () => fileInputRef.current?.click(),
-    onSaveDraft: () => {
-      send.send({ mode: "draft" });
-    },
-    onSchedule: () => schedule.open(),
     onJumpFront: () => {
       send.send({ mode: "front" });
     },
@@ -215,9 +144,6 @@ export function useDesktopPromptController(
     wrapUpAvailable,
     commands: commandReader,
     newPrompt,
-    schedule,
-    moveSrcId,
-    setMoveSrcId,
     trayAttachments: draft.attachments.length === 0 ? EMPTY_TRAY : attachmentTrayForSurface(draft.attachments, draft.text),
     offeredPrompt:
       !busy && !preparing && draft.attachments.length === 0 ? selection.predictedPrompt : null,

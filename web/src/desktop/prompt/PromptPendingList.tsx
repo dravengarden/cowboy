@@ -5,19 +5,15 @@ import { PromptModalRoot } from "./PromptConfirmModal";
 import { usePromptConfirmKeys } from "./usePromptConfirmKeys";
 import {
   DeleteOutline,
-  DescriptionOutlined,
-  DriveFileMoveOutlined,
   EditOutlined,
   Pause,
   PlayArrow,
-  Schedule,
   Send,
   Undo,
   Replay,
   LockOutlined,
   LockOpenOutlined,
   DragIndicator,
-  Add,
   SettingsOutlined,
 } from "@mui/icons-material";
 import type { QueuedMessage } from "../../store/types";
@@ -117,7 +113,7 @@ function PendingRowActions({
   if (row.currentTurn || row.status !== undefined)
     return (
       <>
-        {row.status === "failed" && (
+        {row.status === "failed" && !row.schedule && (
           <RowAction
             id="retry"
             title={row.currentTurn ? "Check delivery receipt" : "Retry delivery"}
@@ -126,7 +122,7 @@ function PendingRowActions({
             onClick={() => ctrl.retry(row)}
           />
         )}
-        {row.status === "failed" && !row.currentTurn && queued && (
+        {row.status === "failed" && !row.currentTurn && queued && !row.schedule && (
           <RowAction
             id="return"
             title="Return to drafts"
@@ -147,15 +143,15 @@ function PendingRowActions({
     );
   return (
     <>
-      <RowAction
+      {editable && <RowAction
         id="edit"
         title="Edit message"
         keys="L"
         icon={<EditOutlined />}
         disabled={!editable}
         onClick={() => ctrl.edit(row, "normal")}
-      />
-      {(!queued || !props.nextAgentContext || props.items.length === 1) && (
+      />}
+      {editable && (!queued || !props.nextAgentContext || props.items.length === 1) && (
         <RowAction
           id="default"
           title={
@@ -163,15 +159,15 @@ function PendingRowActions({
               ? props.nextAgentContext
                 ? "Use in Composer"
                 : "Send queued message"
-              : "Enqueue draft"
+              : "Load copy in Composer"
           }
           keys="E"
-          icon={<Send />}
+          icon={queued ? <Send /> : <Undo />}
           disabled={!editable || editing}
           onClick={(el) => ctrl.primary(row, el)}
         />
       )}
-      {queued ? (
+      {queued && !row.schedule ? (
         <>
           <RowAction
             id="hold"
@@ -190,45 +186,14 @@ function PendingRowActions({
           />
           <RowAction
             id="return"
-            title="Return to Drafts"
+            title="Cancel and keep in Drafts"
             keys="R"
             icon={<Undo />}
             disabled={editing}
             onClick={() => ctrl.returnToDrafts(row)}
           />
         </>
-      ) : (
-        <>
-          <RowAction
-            id="schedule"
-            title={row.schedule ? "Reschedule draft" : "Schedule draft"}
-            keys="T"
-            icon={<Schedule />}
-            disabled={editing}
-            onClick={() => props.onScheduleDraft(row.id)}
-          />
-          {props.onMoveDraft && (
-            <RowAction
-              id="move"
-              title="Move to another session"
-              keys="M"
-              icon={<DriveFileMoveOutlined />}
-              disabled={editing}
-              onClick={() => props.onMoveDraft?.(row.id)}
-            />
-          )}
-          {!row.schedule && (
-            <RowAction
-              id="document"
-              title="Move to independent Draft"
-              keys="D"
-              icon={<DescriptionOutlined />}
-              disabled={editing}
-              onClick={() => ctrl.promote(row)}
-            />
-          )}
-        </>
-      )}
+      ) : null}
       <RowAction
         id="remove"
         title={queued ? "Remove message" : "Move draft to Trash"}
@@ -397,7 +362,7 @@ function QueuePolicyDialog({ sessionId, close }: { sessionId: string; close: () 
 
 function pendingSummary(props: PendingListProps, ctrl: Controller): string {
   if (ctrl.reordering) return "J/K move · Esc done";
-  if (props.kind === "draft") return `${props.items.length} drafts`;
+  if (props.kind === "draft") return `${props.items.length} recovered drafts`;
   const rows = props.items.filter((row) => !row.currentTurn);
   const held = rows.filter(
     (row) => row.id === ctrl.manual.held || row.id === ctrl.manual.manual.current,
@@ -450,18 +415,6 @@ function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Con
           scrollbarWidth: "none",
         }}
       >
-        {!queued && (
-          <PromptChip
-            spec={{
-              id: "new-draft",
-              label: "New session draft",
-              icon: <Add />,
-              shortcut: "N",
-              ghost: true,
-              onClick: props.onNewDraft,
-            }}
-          />
-        )}
         {queued && (
           <PromptChip
             spec={{
@@ -476,19 +429,6 @@ function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Con
         )}
         {settings && (
           <QueuePolicyDialog sessionId={props.sessionId} close={() => setSettings(false)} />
-        )}
-        {!queued && props.items.length > 1 && (
-          <PromptChip
-            spec={{
-              id: "send-all",
-              label: "Send all",
-              icon: <Send />,
-              path: "TS",
-              ghost: true,
-              disabled: !!props.activeEditId,
-              onClick: ctrl.openSendAll,
-            }}
-          />
         )}
         {props.items.length > 0 && (
           <PromptChip
@@ -544,24 +484,20 @@ function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Co
       {confirmation && (
         <PromptConfirmModal
           title={
-            confirmation.action === "sendAll"
-              ? "Send all drafts?"
-              : confirmation.row?.currentTurn
+            confirmation.row?.currentTurn
                 ? "Dismiss local delivery receipt?"
                 : queued
                   ? "Remove queued message(s)?"
                   : "Move draft(s) to Trash?"
           }
           label={
-            confirmation.action === "sendAll"
-              ? "Send all"
-              : confirmation.row?.currentTurn
+            confirmation.row?.currentTurn
                 ? "Dismiss"
                 : queued
                   ? "Remove"
                   : "Move to Trash"
           }
-          danger={confirmation.action !== "sendAll"}
+          danger
           repeat={confirmation.row ? REPEAT_REMOVE : undefined}
           summary={
             confirmation.row?.currentTurn
@@ -571,11 +507,7 @@ function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Co
                 : undefined
           }
           keeps={["The running turn and unrelated messages."]}
-          lost={
-            confirmation.action === "sendAll"
-              ? undefined
-              : ["The selected messages will no longer be available in this list."]
-          }
+          lost={["The selected messages will no longer be available in this list."]}
           onConfirm={ctrl.confirm}
           onCancel={ctrl.cancelConfirm}
         />
@@ -645,7 +577,7 @@ export function PromptPendingList(props: PendingListProps) {
           {!props.items.length && (
             <Text role="caption" tone="muted">
               {props.kind === "draft"
-                ? "No session drafts. Press N to start a draft."
+                ? "No recovered drafts."
                 : "Queue is empty."}
             </Text>
           )}

@@ -46,11 +46,6 @@ test("composer session slice ignores invisible session-list churn", () => {
     other,
   ], active.id);
   assert(!sameComposerSessionSlice(before, reported));
-  assertEquals(after.destinations, [{
-    id: "other",
-    title: "Other",
-    cwd: "/other",
-  }]);
 });
 
 test("composer session slice reacts to every visible composer field", () => {
@@ -62,11 +57,10 @@ test("composer session slice reacts to every visible composer field", () => {
     [{ ...active, paused: true }, other],
     [{ ...active, context_used: 11 }, other],
     [{ ...active, context_size: 101 }, other],
-    [active, { ...other, title: "Renamed" }],
-    [active, { ...other, cwd: "/moved" }],
-    [active],
   ];
 
+  assert(sameComposerSessionSlice(initial, composerSessionSlice([active, { ...other, title: "Renamed", cwd: "/moved" }], active.id)));
+  assert(sameComposerSessionSlice(initial, composerSessionSlice([active], active.id)));
   for (const sessions of changes) {
     assert(
       !sameComposerSessionSlice(
@@ -124,7 +118,7 @@ test("composer session slice follows the compaction mark on the reading", () => 
   assert(!sameComposerSessionSlice(fresh, stale));
 });
 
-test("desktop session slice reads only indexed active metadata and list length", () => {
+test("desktop session slice reads only indexed active metadata, not any destination list", () => {
   const byId = new Map([[active.id, active]]);
   const sessions = new Proxy(Array.from({ length: 583 }, (_, index) =>
     index === 0 ? active : { ...other, id: String(index) }), {
@@ -133,12 +127,8 @@ test("desktop session slice reads only indexed active metadata and list length",
       return Reflect.get(target, key, receiver);
     },
   });
-  const slice = composerSessionSlice(sessions, active.id, byId, false);
+  const slice = composerSessionSlice(sessions, active.id, byId);
   assertEquals(slice.provider, active.provider);
-  assertEquals(slice.hasDestinations, true);
-  assertEquals(slice.destinations, []);
-  assert(sameComposerSessionSlice(slice, composerSessionSlice([active, { ...other, title: "renamed" }], active.id, byId, false)));
-  assertEquals(composerSessionSlice([active], active.id, byId, false).hasDestinations, false);
-  assertEquals(composerSessionSlice([other], active.id, byId, false).hasDestinations, true);
-  assertEquals(composerSessionSlice([], active.id, byId, false).hasDestinations, false);
+  assert(sameComposerSessionSlice(slice, composerSessionSlice([active, { ...other, title: "renamed" }], active.id, byId)));
+  assert(sameComposerSessionSlice(slice, composerSessionSlice([], active.id, byId)));
 });

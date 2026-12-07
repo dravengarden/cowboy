@@ -16,15 +16,11 @@ import { createDefaultsChanges, createDefaultsSummary } from "../createDefaultsS
 import {
   type CreateVariant,
   CreateVariantPicker,
-  DraftCreationDirectory,
 } from "../CreateVariantPicker";
 import { desktopKeyIntent, installNativeCompositionTracker } from "../desktop/commands/keyIntent";
 import { isModalTextField } from "../desktop/commands/modalNavigation";
 import { DesktopModalKeyHint } from "../desktop/DesktopModalKeyHint";
 import { isInputVimNormal, subscribeInputVimMode } from "../desktop/vim/inputVim";
-import { defaultDraftTitle } from "../documents/defaultDraftTitle";
-import { openDrafts } from "../documents/navigation";
-import { draftRepository } from "../documents/store";
 import { FolderCreationDefaults } from "../FolderCreationDefaults";
 import {
   FOLDER_DEFAULT_FIELDS,
@@ -75,7 +71,6 @@ export function CreateDialog({
     initialVariant = "session",
     folderOnly = false,
     onFolderCreated,
-    onDraftCreated,
 }: {
     open: boolean;
     onClose: () => void;
@@ -86,12 +81,9 @@ export function CreateDialog({
     /** Folder-tree shortcuts keep one focused task; Create still offers all types. */
     folderOnly?: boolean;
     onFolderCreated?: (id: string, parent: string | null) => void;
-    onDraftCreated?: (id: string) => void;
 }): React.JSX.Element {
     const keyboardOpen = useKeyboardOpen();
     const [variant, setVariant] = useState<CreateVariant>(folderOnly ? "folder" : initialVariant);
-    const [draftTitle, setDraftTitle] = useState("");
-    const selectDraftTitleOnFocus = useRef(true);
     const creatingRef = useRef(false);
     // One key per opened sheet: a repeated submit of the same Create names the
     // same session to the daemon instead of creating a second one.
@@ -135,7 +127,7 @@ export function CreateDialog({
     const { catalog: folderCatalog, error: folderCatalogError } = useProviderCatalog(open && variant === "folder");
     // Cancel, Esc, backdrop and swipe-down ask before throwing away input.
     // Captured at open, so the generated default titles do not count as edits.
-    const openedDefaults = useRef({ title: "", draftTitle: "" });
+    const openedDefaults = useRef({ title: "" });
     const [confirmDiscard, setConfirmDiscard] = useState(false);
     const requestClose = (): void => {
         if (!formDirty()) { onClose(); return; }
@@ -181,12 +173,9 @@ export function CreateDialog({
         installNativeCompositionTracker();
         setFocusZone("text");
         setVariant(folderOnly ? "folder" : initialVariant);
-        const initialDraftTitle = defaultDraftTitle();
         const initialTitle = `New session ${sessionCountRef.current + 1}`;
-        openedDefaults.current = { title: initialTitle, draftTitle: initialDraftTitle };
+        openedDefaults.current = { title: initialTitle };
         setConfirmDiscard(false);
-        setDraftTitle(initialDraftTitle);
-        selectDraftTitleOnFocus.current = true;
         creatingRef.current = false;
         createKeyRef.current = newUuid();
         setTitle(initialTitle);
@@ -222,7 +211,7 @@ export function CreateDialog({
     }, [open]);
     function formDirty(): boolean {
         return folderName.trim() !== "" || Object.keys(folderDefaults).length > 0 ||
-            title !== openedDefaults.current.title || draftTitle !== openedDefaults.current.draftTitle ||
+            title !== openedDefaults.current.title ||
             directory !== (initialFolder ?? "") || effectivePresetOverride !== undefined ||
             workItemId !== "" || contextSources.length > 0 ||
             placement.chosen || subscription.chosen;
@@ -257,28 +246,6 @@ export function CreateDialog({
                 onFolderCreated?.(id, directory || null);
             }
             onClose();
-            return;
-        }
-        if (variant === "draft") {
-            const repository = draftRepository();
-            if (directory && !sessionDirectories.folders.some((entry) => entry.id === directory)) {
-                setCreateError("The Draft directory was removed. Choose another directory or clear it for the top level.");
-                return;
-            }
-            creatingRef.current = true;
-            setCreating(true);
-            setCreateError("");
-            void repository.create(draftTitle.trim() || defaultDraftTitle(), directory || null)
-                .then((id): void => {
-                    onClose();
-                    if (onDraftCreated) onDraftCreated(id);
-                    else openDrafts(id);
-                })
-                .catch((error: unknown): void => {
-                    setCreateError(error instanceof Error ? error.message : "Draft creation failed");
-                    creatingRef.current = false;
-                    setCreating(false);
-                });
             return;
         }
         if (creating || !placement.ready || !providerAvailable(provider) || !presetAvailable || !machineId || !cwd) return;
@@ -448,7 +415,7 @@ export function CreateDialog({
                         // Flush the new title while still inside the tap gesture:
                         // WebKit can raise the keyboard only for this synchronous focus.
                         globalThis.clearTimeout(titleFocusTimer.current);
-                        const select = next === "session" || (next === "draft" && selectDraftTitleOnFocus.current);
+                        const select = next === "session";
                         flushSync(() => {
                             setVariant(next);
                             setCreateError("");
@@ -456,7 +423,6 @@ export function CreateDialog({
                         const input = titleRef.current;
                         input?.focus({ preventScroll: true });
                         if (input && select) {
-                            if (next === "draft") selectDraftTitleOnFocus.current = false;
                             input.select();
                             requestAnimationFrame(() => {
                                 if (document.activeElement === input) input.select();
@@ -475,7 +441,7 @@ export function CreateDialog({
                         flexWrap="wrap"
                         sx={{ mt: "4px !important", minHeight: 20, px: 1, color: "text.secondary", typography: "caption" }}
                     >
-                        <DesktopModalKeyHint mode={focusZone === "text" ? "insert" : "normal"} tabs={folderOnly ? 0 : 3} />
+                        <DesktopModalKeyHint mode={focusZone === "text" ? "insert" : "normal"} tabs={folderOnly ? 0 : 2} />
                     </Stack>
                 ) : null}
                 </>}
@@ -485,12 +451,9 @@ export function CreateDialog({
                     <TextField
                         size={desktop ? "small" : "medium"}
                         label={variant === "folder" ? "Folder name" : "Title"}
-                        value={variant === "draft" ? draftTitle : variant === "folder" ? folderName : title}
+                        value={variant === "folder" ? folderName : title}
                         onChange={(e): void => {
-                            if (variant === "draft") {
-                                selectDraftTitleOnFocus.current = false;
-                                setDraftTitle(e.target.value);
-                            } else if (variant === "folder") setFolderName(e.target.value);
+                            if (variant === "folder") setFolderName(e.target.value);
                             else setTitle(e.target.value);
                         }}
                         // A folder is not a contact: without this iOS reads
@@ -507,8 +470,7 @@ export function CreateDialog({
                             // collapses a synchronous select() back to a caret. Same logic as
                             // the session-rename field (Composer.tsx).
                             const input = e.target as HTMLInputElement;
-                            if (variant === "session" || (variant === "draft" && selectDraftTitleOnFocus.current)) {
-                                if (variant === "draft") selectDraftTitleOnFocus.current = false;
+                            if (variant === "session") {
                                 requestAnimationFrame(() => {
                                     if (document.activeElement === input) input.select();
                                 });
@@ -525,16 +487,12 @@ export function CreateDialog({
                                 if (!desktop) create();
                             }
                         }}
-                        placeholder={variant === "draft" ? "Untitled" : variant === "folder" ? "Name this folder" : "Name this session"}
-                        helperText={variant === "draft"
-                            ? "Device local time · replace this name or rename it while editing"
-                            : variant === "folder"
-                            ? "A shared home for sessions and drafts."
+                        placeholder={variant === "folder" ? "Name this folder" : "Name this session"}
+                        helperText={variant === "folder"
+                            ? "Organize your sessions."
                             : "Clear to auto-name from the first message"}
                     />
-                    {variant === "draft" ? (
-                        <DraftCreationDirectory value={directory} onChange={setDirectory} />
-                    ) : variant === "folder" ? <>
+                    {variant === "folder" ? <>
                         <WorkspacePicker
                             label="Inside folder (optional)"
                             clearable
@@ -656,10 +614,10 @@ export function CreateDialog({
                 </Stack>
             </Stack>
     );
-    const canCreate = !creating && (editingFolderDefault || variant === "draft" ||
+    const canCreate = !creating && (editingFolderDefault ||
         (variant === "folder" ? normalizeSessionFolderName(folderName) !== null && !folderPresetMismatch
             : subscription.allowed && placement.ready && providerAvailable(provider) && presetAvailable && Boolean(provider && machineId && cwd)));
-    const createLabel = editingFolderDefault ? "Back to folder" : variant === "draft" ? "Create draft" : variant === "folder" ? "Create folder" : "Create session";
+    const createLabel = editingFolderDefault ? "Back to folder" : variant === "folder" ? "Create folder" : "Create session";
     const dialogTitle = editingFolderDefault ? FOLDER_DEFAULT_FIELDS[folderDefaultField!] : folderOnly ? "New folder" : "Create";
     // The cover sheet is the touch presentation. A Desktop window below the
     // lg breakpoint is still Desktop: it keeps the dialog whose Esc, Mod+Enter
@@ -668,7 +626,7 @@ export function CreateDialog({
         <ConfirmSheet
             open={confirmDiscard}
             onClose={(): void => setConfirmDiscard(false)}
-            title={variant === "folder" ? "Discard this folder?" : variant === "draft" ? "Discard this draft?" : "Discard this session?"}
+            title={variant === "folder" ? "Discard this folder?" : "Discard this session?"}
             confirm={{ label: "Discard", cancelLabel: "Keep editing", color: "error", onConfirm: discardAndClose }}
         >
             <Typography variant="body2" color="text.secondary">Your changes will be lost.</Typography>

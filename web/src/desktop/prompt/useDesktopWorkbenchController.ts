@@ -7,7 +7,6 @@ import type { DesktopPendingBufferHandle } from "../DesktopPendingBufferEditor";
 import { createPromptChordTracker } from "../DesktopPromptVimShortcuts";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { requestDesktopEditorInsert } from "../editorInsert";
-import { newDraftBufferCmid } from "../promptBuffer";
 import type { DesktopPromptWorkbenchProps } from "../DesktopPromptWorkbench";
 import { usePromptBufferActions } from "./usePromptBufferActions";
 import {
@@ -70,12 +69,10 @@ export function useDesktopWorkbenchController({
   newPromptEditorRef,
   sendButtonRef,
   newPrompt,
-  onScheduleDraft,
-  onMoveDraft,
 }: DesktopPromptWorkbenchProps) {
   const workspace = useDesktopWorkspace();
   const holdStatus = useQueueEditHoldStatus(sessionId);
-  const companion = usePromptCompanion(workspace, !!planSlot);
+  const companion = usePromptCompanion(workspace, !!planSlot, drafts.length > 0);
   const pendingRef = useRef<DesktopPendingBufferHandle | null>(null);
   const closingRef = useRef(false);
   const chordTrackerRef = useRef(createPromptChordTracker());
@@ -116,8 +113,6 @@ export function useDesktopWorkbenchController({
     sendButtonRef,
     bufferMeta: state.bufferMeta,
     newPrompt,
-    onScheduleDraft,
-    onMoveDraft,
     onCloseBuffer: state.closeBuffer,
     onOpenStop: () => requestPromptStop(sessionId),
     closingRef,
@@ -159,9 +154,7 @@ export function useDesktopWorkbenchController({
   const bufferKey =
     state.activeBuffer.kind === "new"
       ? "new"
-      : state.activeBuffer.kind === "new-draft"
-        ? `draft:${state.activeBuffer.cmid}`
-        : `${state.activeBuffer.kind}:${state.activeBuffer.cmid ?? state.activeBuffer.id}`;
+      : `${state.activeBuffer.kind}:${state.activeBuffer.cmid ?? state.activeBuffer.id}`;
   const closeDelivery = useDeliveryRestore(bufferKey, activeEditorProxy, actions);
   const onEditRow = (
     kind: "queued" | "draft",
@@ -174,14 +167,6 @@ export function useDesktopWorkbenchController({
       ...(msg.cmid ? { cmid: msg.cmid } : {}),
       origin: "list",
       entryMode,
-    });
-  };
-  const onNewDraft = (): void => {
-    state.openBuffer({
-      kind: "new-draft",
-      cmid: newDraftBufferCmid(),
-      origin: "list",
-      entryMode: "insert",
     });
   };
   return {
@@ -197,7 +182,6 @@ export function useDesktopWorkbenchController({
     onCanvasKeyDownCapture,
     bufferKey,
     onEditRow,
-    onNewDraft,
     closeDelivery,
   };
 }

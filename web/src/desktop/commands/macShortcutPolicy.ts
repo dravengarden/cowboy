@@ -4,7 +4,7 @@ const SEMANTIC_MAC_SHORTCUTS = new Map<string, ReadonlySet<string>>([
   [
     "mod+s",
     new Set([
-      "composer.saveDraft",
+      "composer.savePending",
       "document.save",
     ]),
   ],

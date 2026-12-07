@@ -1,4 +1,4 @@
-import { HistoryOutlined, OpenInNew, SaveAlt } from "@mui/icons-material";
+import { HistoryOutlined, SaveAlt } from "@mui/icons-material";
 import { Alert, Box, Button, IconButton, Stack, TextField, Tooltip, Typography } from "@mui/material";
 import type { MutableRefObject, ReactNode } from "react";
 import type { ComposerEditorHandle } from "../composer/PlatformComposerEditor";
@@ -85,7 +85,6 @@ function DraftStandardTitleBar({
   titleField,
   titleMode,
   historyLoading,
-  onCopyToSession,
   onOpenHistory,
   onExport,
 }: {
@@ -93,7 +92,6 @@ function DraftStandardTitleBar({
   titleField: ReactNode;
   titleMode: string | null;
   historyLoading: boolean;
-  onCopyToSession: () => void;
   onOpenHistory: () => void;
   onExport: () => void;
 }): React.JSX.Element {
@@ -191,11 +189,6 @@ function DraftStandardTitleBar({
                 with their leader slots; Mobile keeps them beside the title. */}
       {!desktop && (
         <>
-          <Tooltip title="Copy to Session drafts">
-            <IconButton aria-label="Copy to Session drafts" onClick={onCopyToSession}>
-              <OpenInNew />
-            </IconButton>
-          </Tooltip>
           <Tooltip title="Recovery history">
             <IconButton
               disabled={historyLoading}
@@ -293,7 +286,6 @@ export function DraftEditorHeader({
   phase,
   onOpenHistory,
   onExport,
-  onCopyToSession,
   onMenu,
   onRestore,
   onRecoverCopy,
@@ -311,7 +303,6 @@ export function DraftEditorHeader({
   phase: string;
   onOpenHistory: () => void;
   onExport: () => void;
-  onCopyToSession: () => void;
   onMenu: () => void;
   onRestore: () => void;
   onRecoverCopy: () => void;
@@ -335,7 +326,7 @@ export function DraftEditorHeader({
               <Box data-desktop-draft-header-actions />
             </Stack>
             <DraftStandardTitleBar desktop titleField={titleField} titleMode={titleMode}
-              historyLoading={historyLoading} onCopyToSession={onCopyToSession} onOpenHistory={onOpenHistory} onExport={onExport} />
+              historyLoading={historyLoading} onOpenHistory={onOpenHistory} onExport={onExport} />
             <Box sx={{ px: 2, py: 0.5 }}>
               <Typography variant="caption" color="text.secondary">Properties · Status: {phase}</Typography>
             </Box>
@@ -345,7 +336,6 @@ export function DraftEditorHeader({
           titleField={titleField}
           titleMode={titleMode}
           historyLoading={historyLoading}
-          onCopyToSession={onCopyToSession}
           onOpenHistory={onOpenHistory}
           onExport={onExport}
         />

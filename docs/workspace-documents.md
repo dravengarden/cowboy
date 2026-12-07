@@ -6,12 +6,13 @@ resources appear as ordinary entries in one sidebar and the existing shared
 directory tree. Selecting an entry changes the main content without replacing
 the App, its sidebar, fold state or workspace navigation.
 
-## Create and edit
+## Legacy recovery and editing
 
-Create offers Session, Draft and Folder. All three share the selected directory;
-empty means top level. Folder-context creation retains that location when the
-variant changes. Session alone requires a ready project and AI installation.
-Draft retains the device-local timestamp title and first-focus selection.
+Since 2026-12-07, the Web UI creates only Sessions and Folders. Independent
+Draft creation, transfer to a Session, session-draft activation and scheduled
+prompt creation are retired. Existing document rows remain readable/editable
+and trashable; the service and persisted data are unchanged. Session prompts
+continue to use their local unsent editor and explicit Queue delivery.
 
 DraftEditor mounts the existing PlatformComposerEditor, also used by Session
 composers. Its extensions, native input, CodeMirror, Vim/IME behavior and document
@@ -100,19 +101,11 @@ commands commit live IME marked text before editing instead of being dropped.
 
 Rename and Move use the existing folder-name and directory-picker shells. Move
 to the empty directory returns a Draft to top level. Grips reorder between rows
-and move into directories. Dropping a Draft on the middle of a Session row
-copies its current text and attachments to that Session's unsent drafts. It
-retains the source, never sends a prompt, and provides a snackbar with Undo.
-Undo removes only the exact unchanged copied row; an edited, sent or scheduled
-copy is retained and explained. Add to Session offers a searchable directory tree using the shared workspace
-folder projection and order. The Draft’s folder and ancestors open initially;
-search reveals matching paths and clearing it restores local folds. Top-level
-Sessions remain direct leaves. Keyboard/touch selection copies to the exact
-Session identity, including when titles are equal.
-
-Move to Session copies the same way and then puts the Draft in Trash, so
-the text lives in one place. A failed copy keeps the Draft. Undo restores
-the Draft and removes the copied row only while that row is unchanged.
+and move into directories. Dropping a Draft onto a Session no longer
+copies anything. An old parked session draft can load a copy into an empty
+normal Composer, but cannot directly send or change a saved schedule. Old
+transfer Undo receipts remain valid; restoring or deleting legacy documents
+continues to use the existing recovery paths.
 
 Trash keeps a tombstone and offers Undo. The shared sidebar exposes Trash when
 it contains documents. Restore is an explicit metadata operation.
@@ -156,7 +149,7 @@ expanded editor. Mod+Enter sends/queues a new prompt, never commits a row edit.
 IME transactions and nested/exclusive dialogs retain keyboard ownership.
 
 The Draft toolbar shows actual scoped/armed shortcut states. Formatting,
-attachments, Source, Copy to Session (prefix V) and History (prefix G) have
+attachments, Source and History have
 visible hints. More (prefix M) and the Command Palette expose all formatting
 and document actions. Available pane width, measured in rem, controls density
 so enlarged fonts retain useful writing space. Shared fixed-size chrome uses

@@ -8,8 +8,8 @@ const composerSurfaceSource = await readFile(
   new URL("./mobileComposerSurface.ts", import.meta.url), "utf8",
 );
 
-test("draft move snackbar consumes the active light or dark theme", () => {
-  assertStringIncludes(composerSource, 'color: "text.primary"');
+test("mobile pending and composer surfaces consume the active light or dark theme", () => {
+  assertStringIncludes(composerSource, "mobileFocusedComposerSurfaceSx");
   assert(
     composerSurfaceSource.includes("return theme.palette.background.paper;"),
   );

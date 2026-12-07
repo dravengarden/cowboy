@@ -123,8 +123,6 @@ function ToolbarHarness({
           unavailableReason=""
           overlayOpen={false}
           onAttach={() => calls.push("attach")}
-          onSaveDraft={() => calls.push("draft")}
-          onSchedule={() => calls.push("schedule")}
           onJumpFront={() => calls.push("front")}
           onForce={() => calls.push("delivery")}
           onSubmit={() => calls.push("send")}
@@ -192,8 +190,9 @@ async function runPromptToolbarConformance(): Promise<string[]> {
     press("Enter", "Enter", mod);
     press("Enter", "Enter", { ...mod, shiftKey: true });
     assert(calls.join(",") === "send,steer", "Direct Send and Steer enter disjoint handlers");
-    click("draft");
-    assert(calls.at(-1) === "draft", "Save draft stays independent");
+    assert(!container.querySelector('[data-composer-action="draft"], [data-composer-action="schedule"]'), "Prompt has no draft or schedule action");
+    press("s", "KeyS", mod);
+    assert(calls.length === 2, "Save chord does not park a new prompt");
     click("stop");
     await tick();
     const modal = document.querySelector('[data-ui-overlay="confirm"]');
@@ -205,9 +204,9 @@ async function runPromptToolbarConformance(): Promise<string[]> {
       "Only header close dismisses",
     );
     press("Enter", "Enter");
-    assert(calls.at(-1) === "draft", "Bare Enter cannot stop");
+    assert(calls.at(-1) === "steer", "Bare Enter cannot stop");
     press(".", "Period", { ...mod, repeat: true });
-    assert(calls.at(-1) === "draft", "Held stop chord cannot confirm");
+    assert(calls.at(-1) === "steer", "Held stop chord cannot confirm");
     press("Escape", "Escape");
     assert(!document.querySelector('[data-ui-overlay="confirm"]'), "Esc cancels");
     flushSync(showStop);
@@ -220,7 +219,7 @@ async function runPromptToolbarConformance(): Promise<string[]> {
       "Real CM6 identity and selection",
       "V4 prompt toolbar geometry",
       "Independent Send and Steer chords",
-      "Draft action",
+      "Retired draft and schedule actions absent",
       "Exclusive interrupt confirmation",
       "Repeat chord and idle Steer visibility",
     ];

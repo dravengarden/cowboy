@@ -7,19 +7,16 @@ import { imageTokensInText } from "../../attachments";
 import { prepareUserPrompt } from "../../composer/slashCommandIntent";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
 import { cachedDeliveryOptions, readDeliveryOptionsRetrying } from "../../deliveryPolicy";
-import type { Delivery } from "../../protocol";
 import {
-  addDraft,
   currentTurnPrompt,
   frontPrompt,
   notify,
   pauseQueueConfirmed,
-  scheduleDraft,
   submitPrompt,
   wrapUpPrompt,
 } from "../../store";
 import { rt } from "../../store/state";
-import { newDraftBufferCmid, recordLastSubmittedPending } from "../promptBuffer";
+import { newPromptSubmissionCmid, recordLastSubmittedPending } from "../promptBuffer";
 import type { EditorBinding, PromptSendCapture } from "../stage/promptTargetStore";
 import {
   captureDesktopPrompt,
@@ -37,13 +34,10 @@ export type NewPromptDelivery =
   | "steer"
   | "tool_boundary"
   | "wrap_up"
-  | "send_and_pause"
-  | "draft"
-  | "schedule";
+  | "send_and_pause";
 export interface PromptDeliveryRequest {
   mode: NewPromptDelivery;
   target?: DeliveryTarget | undefined;
-  schedule?: { fireAtMs: number; delivery: Delivery } | undefined;
 }
 
 async function sendCaptured(
@@ -55,14 +49,6 @@ async function sendCaptured(
   const { sessionId, cmid, attachments } = capture;
   const atts = [...attachments];
   switch (request.mode) {
-    case "draft":
-      await addDraft(sessionId, capture.text.trimEnd(), atts, cmid);
-      recordLastSubmittedPending(sessionId, { kind: "draft", cmid, at: Date.now() });
-      return;
-    case "schedule":
-      if (!request.schedule) throw new Error("Choose a send time.");
-      await scheduleDraft(sessionId, { text, attachments: atts, ...request.schedule, cmid });
-      return;
     case "front":
       await frontPrompt(sessionId, text, atts, cmid);
       return;
@@ -167,18 +153,15 @@ export function usePromptSendController(
         caret: editor.getSelection() ?? { anchor: text.length, head: text.length },
         composing: false,
       },
-      request.mode === "draft" || request.mode === "schedule" || request.mode === "wrap_up"
+      request.mode === "wrap_up"
         ? "send"
         : request.mode,
-      newDraftBufferCmid(),
+      newPromptSubmissionCmid(),
     );
     if (!capture) { sendBlocked(sessionId, binding ? "capture_failed" : "no_binding"); return false; }
     deliveryDiagnostic("delivery", sessionId, "send.captured", { cmid: capture.cmid, mode: request.mode, doc_len: capture.text.length, attachment_count: capture.attachments.length, draft_rev: capture.draftRevision, binding_rev: binding?.bindingRevision });
     const lastTarget = request.target ?? cachedDeliveryOptions(sessionId)?.target ?? undefined;
-    const prepared =
-      request.mode === "draft"
-        ? capture.text
-        : prepareUserPrompt(capture.text.trimEnd(), editor.consumeSelectedSlashCommand());
+    const prepared = prepareUserPrompt(capture.text.trimEnd(), editor.consumeSelectedSlashCommand());
     const settle = settlementReporter(sessionId, capture);
     committing.add(sessionId);
     setPending(true);

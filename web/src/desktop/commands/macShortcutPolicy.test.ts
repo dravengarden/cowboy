@@ -33,7 +33,7 @@ test("macOS destructive and system shortcuts are rejected", () => {
 });
 
 test("common Command shortcuts require matching product semantics", () => {
-  assertEquals(macShortcutConflict("composer.saveDraft", "Mod+S"), null);
+  assertEquals(macShortcutConflict("composer.savePending", "Mod+S"), null);
   assertEquals(macShortcutConflict("session.stop", "Mod+."), null);
   assertEquals(macShortcutConflict("workspace.prefix", "Mod+K"), null);
   assertEquals(macShortcutConflict("update.reload", "Mod+R"), null);
@@ -59,10 +59,10 @@ test("macOS direct and fallback workspace chords are safe", () => {
   assertThrows(() => assertMacShortcutAllowed("prompt.focusQueue", "Q"));
 });
 
-test("unified Prompt and independent documents own native Save", () => {
+test("pending edits and independent documents own native Save", () => {
   for (
     const id of [
-      "composer.saveDraft",
+      "composer.savePending",
       "document.save",
     ]
   ) {

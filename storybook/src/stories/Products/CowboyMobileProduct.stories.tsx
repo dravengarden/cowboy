@@ -4,7 +4,6 @@ import {
   Code,
   FolderOpen,
   Menu as MenuIcon,
-  Schedule as ScheduleIcon,
   Send,
   Settings,
   UnfoldMoreRounded,
@@ -33,7 +32,6 @@ import {
   ReviewDocumentFooter,
   ReviewModeSwitcher,
   ReviewTabStrip,
-  ScheduleSheet,
   SegmentedTabs,
   SessionCacheSparkline,
   SessionPolicySummary,
@@ -247,7 +245,6 @@ function CowboyMobileProduct({
   const [reviewMode, setReviewMode] = useState<ReviewMode>("git");
   const [reviewTabs, setReviewTabs] = useState<ReviewTab[]>(MOBILE_REVIEW_TABS);
   const [activeReviewKey, setActiveReviewKey] = useState(reviewTabKey(MOBILE_REVIEW_TABS[0]!));
-  const [scheduleOpen, setScheduleOpen] = useState(false);
   const [foldedSessions, setFoldedSessions] = useState(false);
   const [approvalDone, setApprovalDone] = useState(false);
   const [logFilters, setLogFilters] = useState<DiagnosticLogFilters>(() => ({
@@ -579,9 +576,7 @@ function CowboyMobileProduct({
               }}
               sx={{ fontSize: "0.95rem" }}
             />
-            <IconButton size="small" aria-label="Schedule" onClick={() => setScheduleOpen(true)}>
-              <ScheduleIcon fontSize="small" />
-            </IconButton>
+
             <IconButton
               size="small"
               color="primary"
@@ -737,14 +732,6 @@ function CowboyMobileProduct({
         </Stack>
       </Sheet>
 
-      <ScheduleSheet
-        open={scheduleOpen}
-        onClose={() => setScheduleOpen(false)}
-        initial={{ fire_at_ms: NOW + 30 * 60_000, delivery: "back" }}
-        editing={false}
-        onCommit={() => setScheduleOpen(false)}
-        onUnschedule={() => setScheduleOpen(false)}
-      />
     </Box>
   );
 

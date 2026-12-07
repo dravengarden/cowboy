@@ -6,9 +6,7 @@ import { useDesktopPromptController } from "./prompt/useDesktopPromptController"
 import type { PromptTargetStore } from "./prompt/promptSendCapture";
 import { DesktopPromptWorkbench } from "./DesktopPromptWorkbench";
 import { NewPromptCanvas } from "./prompt/NewPromptCanvas";
-import { PromptSchedule } from "./prompt/PromptSchedule";
 import { PromptPlan } from "./prompt/PromptPlan";
-import { DraftMoveSurfaces } from "../DraftMoveSurfaces";
 import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { SessionContextCue, SessionHandedOffDock } from "../SessionContextCue";
 import { ProviderQuotaStatus } from "../ProviderQuotaStatus";
@@ -87,7 +85,7 @@ function BoundDesktopComposer({
   autoFocus = false,
 }: DesktopComposerProps) {
   const ctrl = useDesktopPromptController(sessionId, status, targetStore);
-  const { selection, schedule } = ctrl;
+  const { selection } = ctrl;
   const plan = selection.showPlan ? selection.plan : null;
   return (
     <Box
@@ -115,7 +113,7 @@ function BoundDesktopComposer({
         nextAgentContext={ctrl.nextAgentContext}
         commands={ctrl.commands}
         handedOff={selection.handedOff}
-        overlayOpen={schedule.selection !== null || ctrl.moveSrcId !== null}
+        overlayOpen={false}
         newPromptEditorRef={ctrl.editorRef}
         sendButtonRef={ctrl.sendButtonRef}
         newPrompt={ctrl.newPrompt}
@@ -131,23 +129,7 @@ function BoundDesktopComposer({
         newPromptCanvas={
           <NewPromptCanvas sessionId={sessionId} ctrl={ctrl} autoFocus={autoFocus} />
         }
-        onMoveDraft={selection.sessionState.hasDestinations ? ctrl.setMoveSrcId : undefined}
-        onScheduleDraft={schedule.open}
         onOpenStop={ctrl.onStop}
-      />
-      {schedule.selection && (
-        <PromptSchedule
-          initial={schedule.selection.initial}
-          editing={!!schedule.selection.id}
-          close={schedule.close}
-          commit={schedule.commit}
-          unschedule={schedule.unschedule}
-        />
-      )}
-      <DraftMoveSurfaces
-        sessionId={sessionId}
-        moveSrcId={ctrl.moveSrcId}
-        closeMove={() => ctrl.setMoveSrcId(null)}
       />
     </Box>
   );

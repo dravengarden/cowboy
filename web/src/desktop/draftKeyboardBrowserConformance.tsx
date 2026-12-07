@@ -106,8 +106,6 @@ export async function checkDraftKeyboard(): Promise<string> {
               }
               onSave={save}
               onAttach={() => calls.push("attach")}
-              onCopy={() => calls.push("copy")}
-              onUseInSession={() => calls.push("use-in-session")}
               onHistory={() => calls.push("history")}
               onTitle={() => calls.push("title")}
               onExport={() => calls.push("export")}
@@ -119,15 +117,12 @@ export async function checkDraftKeyboard(): Promise<string> {
               canAttach
               canMore
               sendable
-              canSave
-              canSchedule
               canJumpFront
               canForce
               onSlash={() => calls.push("slash")}
               onReference={() => calls.push("reference")}
               onAttach={() => calls.push("pending-attach")}
-              onSaveDraft={save}
-              onSchedule={() => calls.push("schedule")}
+              onSave={save}
               onJumpFront={() => calls.push("jump-front")}
               onForce={() => calls.push("force")}
               onSubmit={() => calls.push("submit")}
@@ -206,8 +201,8 @@ export async function checkDraftKeyboard(): Promise<string> {
         );
       } else if (kind === "document") {
         check(
-          calls.at(-1) === "use-in-session" && calls.length === before + 1,
-          `${kind}: Mod+Enter opens Use in Session destination picker`,
+          calls.length === before,
+          `${kind}: Mod+Enter no longer opens a session destination`,
         );
       } else {
         check(calls.length === before, `${kind}: Mod+Enter must neither save nor send`);
@@ -233,7 +228,6 @@ export async function checkDraftKeyboard(): Promise<string> {
         // Unified prompt.composer leader keys work identically for Queue & Draft buffers.
         for (const [letter, code, call] of [
           ["f", "KeyF", "pending-attach"],
-          ["h", "KeyH", "schedule"],
           ["j", "KeyJ", "jump-front"],
           ["m", "KeyM", "more"],
         ] as const) {
@@ -257,9 +251,8 @@ export async function checkDraftKeyboard(): Promise<string> {
         key("f", "KeyF");
         check(calls.at(-1) === "attach", "Draft uses the v4 attachment slot (␣F)");
         // The open document's own actions are root keys (no `␣D` detour):
-        // yank to a Session, history, export; readable width is Interface.
+        // history, export; readable width is Interface.
         for (const [letter, code, call] of [
-          ["y", "KeyY", "copy"],
           ["h", "KeyH", "history"],
           ["e", "KeyE", "export"],
         ] as const) {
@@ -267,6 +260,11 @@ export async function checkDraftKeyboard(): Promise<string> {
           key(letter, code);
           check(calls.at(-1) === call, `␣${letter.toUpperCase()} runs ${call}`);
         }
+        const beforeRetired = calls.length;
+        prefix();
+        key("y", "KeyY");
+        check(calls.length === beforeRetired, "Retired transfer shortcut is absent");
+        check(!registry.list().some(c => c.id === "document.copyToSession" || c.id === "document.useInSession"), "No document transfer command");
         prefix();
         key("u", "KeyU");
         key("w", "KeyW");
@@ -368,7 +366,7 @@ export async function checkDraftKeyboard(): Promise<string> {
         18,
       "Touch keeps original fixed-size glyph geometry at enlarged root fonts",
     );
-    return "Desktop Queue/Draft inline and expanded edits save only with Mod+S; repeats/IME fenced; independent Draft uses scoped formatting/attachment/copy/history commands and wraps at 320–960px across 8–32px fonts";
+    return "Desktop Queue/Draft inline and expanded edits save only with Mod+S; repeats/IME fenced; independent Draft uses scoped formatting/attachment/history commands without transfer actions and wraps at 320–960px across 8–32px fonts";
   } finally {
     clearImeStatus();
     document.documentElement.style.fontSize = originalFont;

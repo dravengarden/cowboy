@@ -15,9 +15,7 @@ import {
   ExtensionOutlined,
   HistoryOutlined,
   ManageSearch,
-  OpenInNew,
   SaveAlt,
-  Send,
 } from "@mui/icons-material";
 import { COMPOSER_COMMANDS } from "../composerCommands";
 import { useComposerSourceMode } from "../composerSourceMode";
@@ -54,8 +52,6 @@ interface Props {
   onFormat: (id: string) => void;
   onSave: () => void;
   onAttach: () => void;
-  onCopy: () => void;
-  onUseInSession?: (() => void) | undefined;
   onHistory: () => void;
   onExport: () => void;
   onReadableWidth: () => void;
@@ -117,12 +113,6 @@ function useDraftToolbarCommands(
         shortcut: DESKTOP_SHORTCUTS.saveDraft,
         consumeWhenDisabled: true,
       },
-      {
-        ...action("document.useInSession", "Use draft in Session…", (p) => p.onUseInSession?.()),
-        shortcut: "Mod+Enter",
-        when: () => !desktopCompositionActive() && Boolean(state.current.props.onUseInSession),
-        disabledReason: "Choose a destination session first",
-      },
       action("composer.more", "More draft formatting", () => setMoreAnchor(moreRef.current), "M"),
       action(
         "composer.attach",
@@ -132,12 +122,6 @@ function useDraftToolbarCommands(
         true,
       ),
       documentAction("document.title", "Go to title", (p) => p.onTitle(), DOCUMENT.title),
-      documentAction(
-        "document.copyToSession",
-        "Copy draft to Session drafts",
-        (p) => p.onCopy(),
-        DOCUMENT.copy,
-      ),
       documentAction(
         "document.history",
         "Draft recovery history",
@@ -189,37 +173,6 @@ function DraftDocumentMenuItems({
 }): React.JSX.Element {
   return (
     <>
-      {props.onUseInSession && (
-        <MenuItem
-          onClick={() => {
-            close();
-            props.onUseInSession?.();
-          }}
-        >
-          <ListItemIcon>
-            <Send fontSize="small" />
-          </ListItemIcon>
-          <ListItemText>Use in Session…</ListItemText>
-          <DesktopShortcut shortcut="Mod+Enter" compact quiet availability="inactive" />
-        </MenuItem>
-      )}
-      <MenuItem
-        onClick={() => {
-          close();
-          props.onCopy();
-        }}
-      >
-        <ListItemIcon>
-          <OpenInNew fontSize="small" />
-        </ListItemIcon>
-        <ListItemText>Copy to Session</ListItemText>
-        <DesktopShortcut
-          shortcut={desktopWorkspaceSequence(DOCUMENT.copy)}
-          compact
-          quiet
-          availability="inactive"
-        />
-      </MenuItem>
       <MenuItem
         disabled={props.historyLoading}
         onClick={() => {

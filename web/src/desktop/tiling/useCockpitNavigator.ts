@@ -4,9 +4,6 @@ import { buildSessionTree, displayedSessionOrder } from "../../sessionTree";
 import { liveDrafts } from "../../trashModel";
 import { NO_COLLAPSED_FOLDERS } from "../../SessionList";
 import { sessionsRailGroups } from "../sessionsRailGroups";
-import { draftRepository } from "../../documents/store";
-import { defaultDraftTitle } from "../../documents/defaultDraftTitle";
-import { documentNotice } from "../../documents/DocumentNotifications";
 import type { NavigatorCreateKind } from "../sidebar/DesktopCreateMenu";
 import { useDesktopStage } from "./stageContext";
 
@@ -45,14 +42,6 @@ export function useCockpitNavigator(onNew: () => void) {
           }),
         ),
       );
-    } else if (kind === "draft") {
-      const origin = stage.rootKey;
-      void draftRepository()
-        .create(defaultDraftTitle())
-        .then((id) => {
-          if (stage.rootKey === origin) stage.nav.pick(`draft:${id}`);
-        })
-        .catch((error: Error) => documentNotice(error.message));
     }
   }
   return { groups, create };

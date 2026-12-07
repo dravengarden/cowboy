@@ -7,20 +7,10 @@
 
 import { useCallback, useMemo, useReducer } from "react";
 import type { SessionAction } from "./agentCommands";
-import type { DraftSchedule } from "./protocol";
-
-/** `id` names an existing scheduled draft (reschedule/cancel); `undefined`
- *  schedules the composer's current content into a fresh draft. */
-export interface ScheduleTarget {
-  id: string | undefined;
-  initial: DraftSchedule | null;
-}
 
 export type ComposerModal =
   | { kind: "none" }
-  | { kind: "schedule"; target: ScheduleTarget }
   | { kind: "context"; action: SessionAction }
-  | { kind: "move"; sourceId: string }
   | { kind: "toolbarSettings" }
   | { kind: "stop" }
   | { kind: "delivery"; anchor: HTMLElement };

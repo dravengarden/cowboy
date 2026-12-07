@@ -25,7 +25,6 @@ import {
 } from "../pendingEditStore";
 import { samePendingEditContent } from "../pendingEditMirror";
 import {
-  addDraft,
   confirmedPending,
   copyDocumentToSession,
   editDraft,
@@ -40,11 +39,10 @@ const AUTOSAVE_DEBOUNCE_MS = 600;
 
 export interface PendingBufferState {
   sessionId: string;
-  kind: "queued" | "draft" | "new-draft";
+  kind: "queued" | "draft";
   row: QueuedMessage | null;
   draftCmid?: string | undefined;
   editorRef: RefObject<ComposerEditorHandle | null>;
-  onMaterializedDraft: (rowId: string, cmid?: string) => void;
   onSourceVanished: (recovered?: { id?: string; cmid: string }) => void;
 }
 
@@ -53,11 +51,10 @@ export interface PendingBufferState {
  *  unschedules, or optimistic activations before server acknowledgement. */
 export function computeEditHoldId(
   sessionId: string,
-  kind: "queued" | "draft" | "new-draft",
+  kind: "queued" | "draft",
   row: QueuedMessage | null,
   prevHoldId: string | null,
 ): string | null {
-  if (kind === "new-draft") return null;
   const base = confirmedPending(sessionId);
   const authList = kind === "queued" ? base?.queue : base?.drafts;
   const rowId = row && !row.id.startsWith("opt-") ? row.id : null;
@@ -78,12 +75,12 @@ export function computeEditHoldId(
 
 function isBufferEncoding(
   sessionId: string,
-  kind: "queued" | "draft" | "new-draft",
+  kind: "queued" | "draft",
   row: QueuedMessage | null,
   atts: readonly Attachment[],
 ): boolean {
   return atts.some((a) => a.pending) ||
-    (kind !== "new-draft" && row !== null && (
+    (row !== null && (
       pendingEditEncoding(sessionId, kind, row.id) ||
       pendingEditAwaitingBytes(sessionId, kind, row.id)
     ));
@@ -91,18 +88,18 @@ function isBufferEncoding(
 
 function initialBufferDirty(
   sessionId: string,
-  kind: "queued" | "draft" | "new-draft",
+  kind: "queued" | "draft",
   row: QueuedMessage | null,
   recovery: PendingEditRecord | null,
 ): boolean {
-  if (recovery === null || !row || kind === "new-draft") return false;
+  if (recovery === null || !row) return false;
   return isBufferEncoding(sessionId, kind, row, recovery.attachments) ||
     !samePendingEditContent(recovery.text.trimEnd(), recovery.attachments, row.text.trimEnd(), row.attachments);
 }
 
 interface PendingBufferEffectsArgs {
   sessionId: string;
-  kind: "queued" | "draft" | "new-draft";
+  kind: "queued" | "draft";
   row: QueuedMessage | null;
   editorRef: RefObject<ComposerEditorHandle | null>;
   textRef: MutableRefObject<string>;
@@ -120,7 +117,6 @@ function usePendingBufferEffects({
   committedTextRef, committedAttachmentsRef, lastRecordRef,
   setAttachments, recomputeDirty, onSourceVanished,
 }: PendingBufferEffectsArgs): void {
-  const isNewDraft = kind === "new-draft";
   const initialRowRef = useRef(row);
   if (initialRowRef.current === null && row !== null) initialRowRef.current = row;
   const vanishedHandledRef = useRef(false);
@@ -136,7 +132,7 @@ function usePendingBufferEffects({
 
   const rowId = row?.id ?? null;
   useEffect(() => {
-    if (isNewDraft || rowId === null) return undefined;
+    if (rowId === null) return undefined;
     return subscribePendingEditRestore(sessionId, kind, rowId, (restored) => {
       seedInlineAttachments(restored.attachments);
       const ids = new Set(restored.attachments.map((a) => a.id));
@@ -155,10 +151,10 @@ function usePendingBufferEffects({
       });
       editorRef.current?.refreshImages();
     });
-  }, [attachmentsRef, editorRef, isNewDraft, kind, recomputeDirty, rowId, sessionId, setAttachments, textRef]);
+  }, [attachmentsRef, editorRef, kind, recomputeDirty, rowId, sessionId, setAttachments, textRef]);
 
   useEffect(() => {
-    if (isNewDraft || row !== null || vanishedHandledRef.current || !initialRowRef.current) return;
+    if (row !== null || vanishedHandledRef.current || !initialRowRef.current) return;
     const vanishedId = initialRowRef.current.id;
     // Do not close or release hold while the row is only hidden by a local
     // optimistic transition (activation/move) awaiting server acceptance.
@@ -198,7 +194,7 @@ function usePendingBufferEffects({
     });
   }, [
     attachmentsRef, committedAttachmentsRef, committedTextRef, editorRef,
-    isNewDraft, kind, lastRecordRef, onSourceVanished, row, sessionId, textRef,
+    kind, lastRecordRef, onSourceVanished, row, sessionId, textRef,
   ]);
 }
 
@@ -206,7 +202,7 @@ function usePendingBufferFiles({
   sessionId, kind, rowRef, editorRef, textRef, attachmentsRef, setAttachments, onMutate,
 }: {
   sessionId: string;
-  kind: "queued" | "draft" | "new-draft";
+  kind: "queued" | "draft";
   rowRef: MutableRefObject<QueuedMessage | null>;
   editorRef: RefObject<ComposerEditorHandle | null>;
   textRef: MutableRefObject<string>;
@@ -221,7 +217,7 @@ function usePendingBufferFiles({
     if (files.length === 0) return;
     const images = files.filter((f) => (f.type || "").startsWith("image/"));
     const rest = files.filter((f) => !(f.type || "").startsWith("image/"));
-    const targetId = kind !== "new-draft" && rowRef.current && !rowRef.current.id.startsWith("opt-")
+    const targetId = rowRef.current && !rowRef.current.id.startsWith("opt-")
       ? rowRef.current.id
       : undefined;
     if (images.length > 0) {
@@ -285,9 +281,8 @@ function usePendingBufferFiles({
 
 interface CommitSaveArgs {
   sessionId: string;
-  kind: "queued" | "draft" | "new-draft";
+  kind: "queued" | "draft";
   draftCmid?: string | undefined;
-  materializedRef: MutableRefObject<boolean>;
   target: QueuedMessage | null;
   liveText: string;
   liveAtts: Attachment[];
@@ -304,28 +299,15 @@ interface CommitSaveArgs {
   setDirty: React.Dispatch<React.SetStateAction<boolean>>;
   flashSaved: (label: string) => void;
   silent: boolean;
-  onMaterializedDraft: (rowId: string, cmid?: string) => void;
 }
 
 async function commitPendingBufferSave(args: CommitSaveArgs): Promise<boolean> {
   const {
-    sessionId, kind, draftCmid, materializedRef, target, liveText, liveAtts,
+    sessionId, kind, draftCmid, target, liveText, liveAtts,
     saveRev, editRevisionRef, mountedRef, textRef, attachmentsRef,
     recomputeDirty, persistLocal, committedTextRef, committedAttachmentsRef,
-    lastRecordRef, setDirty, flashSaved, silent, onMaterializedDraft,
+    lastRecordRef, setDirty, flashSaved, silent,
   } = args;
-  if (!materializedRef.current) {
-    // Materialize once under the buffer's stable cmid; retries stay idempotent
-    // and never mint a second draft.
-    await addDraft(sessionId, liveText, liveAtts, draftCmid);
-    materializedRef.current = true;
-    committedTextRef.current = liveText;
-    committedAttachmentsRef.current = liveAtts;
-    if (editRevisionRef.current === saveRev) setDirty(false);
-    if (!silent && mountedRef.current) flashSaved("Saved");
-    if (mountedRef.current) onMaterializedDraft("", draftCmid);
-    return true;
-  }
   const editId = target?.id ?? (draftCmid ? `opt-${draftCmid}` : undefined);
   if (!editId) return false;
   if (!recomputeDirty(liveText, liveAtts)) return true;
@@ -334,7 +316,7 @@ async function commitPendingBufferSave(args: CommitSaveArgs): Promise<boolean> {
   committedTextRef.current = liveText;
   committedAttachmentsRef.current = liveAtts;
   if (editRevisionRef.current === saveRev) {
-    if (kind !== "new-draft" && target && !target.id.startsWith("opt-")) {
+    if (target && !target.id.startsWith("opt-")) {
       clearPendingEdit(sessionId, kind, target.id);
     }
     lastRecordRef.current = null;
@@ -349,7 +331,7 @@ async function commitPendingBufferSave(args: CommitSaveArgs): Promise<boolean> {
 
 interface PendingBufferSaveArgs {
   sessionId: string;
-  kind: "queued" | "draft" | "new-draft";
+  kind: "queued" | "draft";
   draftCmid?: string | undefined;
   autosaveEligible: boolean;
   editorRef: RefObject<ComposerEditorHandle | null>;
@@ -362,19 +344,17 @@ interface PendingBufferSaveArgs {
   editRevisionRef: MutableRefObject<number>;
   mountedRef: MutableRefObject<boolean>;
   setDirty: React.Dispatch<React.SetStateAction<boolean>>;
-  onMaterializedDraft: (rowId: string, cmid?: string) => void;
 }
 
 function usePendingBufferSave(args: PendingBufferSaveArgs) {
   const {
     sessionId, kind, draftCmid, autosaveEligible, editorRef, rowRef, textRef,
     attachmentsRef, committedTextRef, committedAttachmentsRef, lastRecordRef,
-    editRevisionRef, mountedRef, setDirty, onMaterializedDraft,
+    editRevisionRef, mountedRef, setDirty,
   } = args;
   const [saving, setSaving] = useState(false);
   const [savedLabel, setSavedLabel] = useState<string | null>(null);
   const inFlightRef = useRef<Promise<boolean> | null>(null);
-  const materializedRef = useRef(kind !== "new-draft");
   const lastCommittedRevRef = useRef(0);
   const autosaveTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const savedBadgeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -394,7 +374,7 @@ function usePendingBufferSave(args: PendingBufferSaveArgs) {
 
   const persistLocal = useCallback((nextText: string, nextAtts: Attachment[]): void => {
     const current = rowRef.current;
-    if (kind === "new-draft" || !current || current.id.startsWith("opt-")) return;
+    if (!current || current.id.startsWith("opt-")) return;
     setPendingEdit({
       sessionId, kind, id: current.id, text: nextText,
       attachments: nextAtts.filter((a) => !a.pending),
@@ -409,7 +389,7 @@ function usePendingBufferSave(args: PendingBufferSaveArgs) {
     if (inFlightRef.current) {
       const priorOk = await inFlightRef.current;
       if (!mountedRef.current) return priorOk;
-      if (materializedRef.current && lastCommittedRevRef.current >= editRevisionRef.current) {
+      if (lastCommittedRevRef.current >= editRevisionRef.current) {
         return priorOk;
       }
       return saveNow(opts);
@@ -421,20 +401,20 @@ function usePendingBufferSave(args: PendingBufferSaveArgs) {
         textRef.current = liveText;
         const liveAtts = [...attachmentsRef.current];
         const saveRev = editRevisionRef.current;
-        if (isBufferEncoding(sessionId, kind, rowRef.current, liveAtts) || pendingContentCleared(liveText, liveAtts)) {
+        if (rowRef.current?.schedule || isBufferEncoding(sessionId, kind, rowRef.current, liveAtts) || pendingContentCleared(liveText, liveAtts)) {
           return false;
         }
-        if (materializedRef.current && lastCommittedRevRef.current >= saveRev && !recomputeDirty(liveText, liveAtts)) {
+        if (lastCommittedRevRef.current >= saveRev && !recomputeDirty(liveText, liveAtts)) {
           return ok;
         }
         setSaving(true);
         try {
           ok = await commitPendingBufferSave({
-            sessionId, kind, draftCmid, materializedRef, target: rowRef.current,
+            sessionId, kind, draftCmid, target: rowRef.current,
             liveText, liveAtts, saveRev, editRevisionRef, mountedRef, textRef,
             attachmentsRef, recomputeDirty, persistLocal, committedTextRef,
             committedAttachmentsRef, lastRecordRef, setDirty, flashSaved,
-            silent: opts?.silent === true, onMaterializedDraft,
+            silent: opts?.silent === true,
           });
           if (ok) lastCommittedRevRef.current = saveRev;
         } finally {
@@ -450,7 +430,7 @@ function usePendingBufferSave(args: PendingBufferSaveArgs) {
   }, [
     attachmentsRef, committedAttachmentsRef, committedTextRef, draftCmid,
     editRevisionRef, editorRef, flashSaved, kind, lastRecordRef, mountedRef,
-    onMaterializedDraft, persistLocal, recomputeDirty, rowRef, sessionId,
+    persistLocal, recomputeDirty, rowRef, sessionId,
     setDirty, textRef,
   ]);
 
@@ -474,10 +454,9 @@ function usePendingBufferSave(args: PendingBufferSaveArgs) {
 }
 
 export function usePendingBufferController({
-  sessionId, kind, row, draftCmid, editorRef, onMaterializedDraft, onSourceVanished,
+  sessionId, kind, row, draftCmid, editorRef, onSourceVanished,
 }: PendingBufferState) {
-  const isNewDraft = kind === "new-draft";
-  const recovery = row && kind !== "new-draft" ? getPendingEdit(sessionId, kind, row.id) : null;
+  const recovery = row ? getPendingEdit(sessionId, kind, row.id) : null;
   const seedAttachments = recovery?.attachments ?? row?.attachments ?? [];
   const seedText = promoteUnplacedImageTokens(recovery?.text ?? row?.text ?? "", seedAttachments);
   const [mountSeed] = useState(seedText);
@@ -502,14 +481,14 @@ export function usePendingBufferController({
   }, []);
 
   const encoding = isBufferEncoding(sessionId, kind, row, attachments);
-  const sendable = !encoding && !pendingContentCleared(textRef.current, attachments);
+  const sendable = !row?.schedule && !encoding && !pendingContentCleared(textRef.current, attachments);
   const scheduled = kind === "draft" && Boolean(row?.schedule);
-  const autosaveEligible = (kind === "draft" && !scheduled) || isNewDraft;
+  const autosaveEligible = kind === "draft" && !scheduled;
 
   const saver = usePendingBufferSave({
     sessionId, kind, draftCmid, autosaveEligible, editorRef, rowRef, textRef,
     attachmentsRef, committedTextRef, committedAttachmentsRef, lastRecordRef,
-    editRevisionRef, mountedRef, setDirty, onMaterializedDraft,
+    editRevisionRef, mountedRef, setDirty,
   });
 
   usePendingBufferEffects({
@@ -545,7 +524,7 @@ export function usePendingBufferController({
   const discard = useCallback((): void => {
     saver.cancelTimers();
     const current = rowRef.current;
-    if (kind !== "new-draft" && current) clearPendingEdit(sessionId, kind, current.id);
+    if (current) clearPendingEdit(sessionId, kind, current.id);
     if (kind === "queued" || scheduled) setQueueEditing(sessionId, null);
     setDirty(false);
   }, [kind, saver, scheduled, sessionId]);

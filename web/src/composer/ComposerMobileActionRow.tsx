@@ -2,8 +2,6 @@ import {
   AlternateEmail,
   AttachFile,
   CleaningServices,
-  EditNoteOutlined,
-  Schedule,
 } from "@mui/icons-material";
 import { Box, CircularProgress, IconButton, Stack, Tooltip } from "@mui/material";
 import type React from "react";
@@ -327,8 +325,6 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
     sendTap,
     submitFeedback,
     deliveryAnchor,
-    saveDraft,
-    setScheduleTarget,
   } = props;
   return (
     <>
@@ -369,43 +365,6 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
           </span>
         </Tooltip>
       )}
-      {/* Secondary actions: Draft, Schedule and Branches. Delivery
-            timing and queue position share the send picker. The narrow-phone ⋮ fold
-            is gone — moving the session-level controls (config / auto-scroll / Stop)
-            out to the navbar freed the room that fold used to reclaim.
-            These stay MOUNTED while the session starts — a booting agent greys
-            out the controls it owns, it never removes the row's slots. */}
-      <Tooltip title="Save as draft">
-        <span>
-          <IconButton
-            aria-label="save as draft"
-            disabled={!sendable}
-            sx={TOOLBAR_ICON_BTN}
-            onClick={saveDraft}
-          >
-            <EditNoteOutlined fontSize="small" />
-          </IconButton>
-        </span>
-      </Tooltip>
-      {/* Schedule the current content: park it as a draft that the SERVER
-        auto-sends at a future time (fires even with every client offline). */}
-      <Tooltip title="Schedule send">
-        <span>
-          <IconButton
-            aria-label="schedule send"
-            disabled={!sendable}
-            sx={TOOLBAR_ICON_BTN}
-            onClick={(): void =>
-              setScheduleTarget({
-                id: undefined,
-                initial: null,
-              })
-            }
-          >
-            <Schedule fontSize="small" />
-          </IconButton>
-        </span>
-      </Tooltip>
       {!desktop && (
         <MobileSessionActivityButton
           sessionId={sessionId}

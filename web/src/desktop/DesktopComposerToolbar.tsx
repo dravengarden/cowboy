@@ -7,10 +7,9 @@ import {
   CallMergeRounded,
   CallSplitOutlined,
   CleaningServicesOutlined,
+  SaveOutlined,
   Compress,
-  EditNoteOutlined,
   MoreHoriz,
-  Schedule,
   Send,
   Stop,
   SkipNextRounded,
@@ -50,7 +49,6 @@ export interface DesktopComposerToolbarProps {
   canInsert: boolean;
   sendable: boolean;
   canSave?: boolean;
-  canSchedule?: boolean;
   canJumpFront: boolean;
   /** Legacy contextual-force hint; explicit delivery is available whenever Send is ready. */
   canForce: boolean;
@@ -62,16 +60,10 @@ export interface DesktopComposerToolbarProps {
   sendLabel: "Send" | "Send & switch" | "Queue" | "Send…" | "Enqueue" | "Save" | "Deliver…";
   sendIcon?: ReactNode;
   sendDescription: string;
-  saveLabel?: string;
-  saveTitle?: string;
-  saveIcon?: ReactNode;
-  scheduleLabel?: string;
-  scheduleTitle?: string;
   unavailableReason: string;
   overlayOpen: boolean;
   onAttach: () => void;
-  onSaveDraft: () => void;
-  onSchedule: () => void;
+  onSave?: (() => void) | undefined;
   onJumpFront: () => void;
   onForce: () => void;
   onSubmit: () => void;
@@ -195,9 +187,7 @@ export function partitionPromptDelivery(
     row: dockVisible ? specs.filter(({ id }) => id !== "stop" && id !== "clear") : specs,
     overflow: specs.filter(
       ({ id }) =>
-        id === "draft" ||
-        id === "schedule" ||
-        folded.includes(id) ||
+        id === "save-edit" || folded.includes(id) ||
         (dockVisible && id === "clear"),
     ),
   };
@@ -207,16 +197,15 @@ function deliverySpecs(
   props: ToolbarViewProps,
   ready: boolean,
   saveReady: boolean,
-  scheduleReady: boolean,
   openMore: () => void,
   moreOpen: boolean,
 ): PromptChipSpec[] {
   const { session } = props;
-  const canSteer = ready && session.stop.busy && props.canCurrentTurn && !!props.onCurrentTurn;
+  const canSteer = props.primaryAction !== "save" && ready && session.stop.busy && props.canCurrentTurn && !!props.onCurrentTurn;
   const compact = session.compact;
   const percent = compact && compactReading(compact);
   const specs: PromptChipSpec[] = [
-    ...(session.stop.busy
+    ...(session.stop.busy && props.primaryAction !== "save"
       ? [
           {
             id: "steer",
@@ -229,25 +218,16 @@ function deliverySpecs(
           },
         ]
       : []),
-    {
-      id: "draft",
-      icon: props.saveIcon ?? <EditNoteOutlined />,
-      label: props.saveTitle ?? "Save as Session draft",
+    ...(props.onSave && props.primaryAction !== "save" ? [{
+      id: "save-edit",
+      label: "Save changes to queued message",
+      icon: <SaveOutlined />,
       shortcut: DESKTOP_SHORTCUTS.saveDraft,
-      foldRank: 5,
       disabled: !saveReady,
-      onClick: props.onSaveDraft,
-    },
-    {
-      id: "schedule",
-      icon: <Schedule />,
-      label: props.scheduleTitle ?? "Schedule send",
-      path: "H",
-      foldRank: 4,
-      disabled: !scheduleReady,
-      onClick: props.onSchedule,
-    },
-    {
+      foldRank: 5,
+      onClick: props.onSave,
+    }] : []),
+    ...(props.primaryAction !== "save" ? [{
       id: "run-next",
       icon: <SkipNextRounded />,
       label: "Run next · queue first",
@@ -255,7 +235,7 @@ function deliverySpecs(
       foldRank: 3,
       disabled: !ready || !props.canJumpFront,
       onClick: props.onJumpFront,
-    },
+    }] : []),
     ...(compact
       ? [
           {
@@ -324,7 +304,7 @@ function deliverySpecs(
     {
       id: "send",
       tone: "primary",
-      label: props.primaryAction === "save" ? "Save queued changes" : props.sendDescription,
+      label: props.sendDescription,
       icon: props.sendIcon ?? <Send />,
       active: props.progress,
       shortcut: "Mod+Enter",
@@ -451,8 +431,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   const scoped = !overlayOwnsKeys && workspace.focusedRegion === "prompt.composer";
   const ready = props.sendable && !props.pending;
   const canInsert = props.canInsert;
-  const saveReady = (props.canSave ?? props.sendable) && !props.pending;
-  const scheduleReady = (props.canSchedule ?? true) && ready;
+  const saveReady = Boolean(props.onSave && props.canSave && !props.pending);
   const openMore = (): void => {
     moreRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     setMoreAnchor(moreRef.current);
@@ -472,16 +451,15 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   usePromptToolbarCommands({
     ready,
     saveReady,
-    scheduleReady,
     canInsert,
     canJumpFront: ready && props.canJumpFront,
-    canForce: ready,
+    canForce: ready && props.primaryAction !== "save",
     canSteer: Boolean(ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
     canFork: !!props.onFork,
     submit: props.onSubmit,
     steer: () => props.onCurrentTurn?.(),
-    save: props.onSaveDraft,
-    schedule: props.onSchedule,
+    save: () => props.onSave?.(),
+    hasSave: Boolean(props.onSave),
     slash,
     reference,
     file: openFile,
@@ -497,21 +475,20 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     props,
     ready,
     saveReady,
-    scheduleReady,
     openMore,
     moreAnchor !== null,
   );
   const { row, overflow } = partitionPromptDelivery(specs, folded, dockVisible);
   const menu = [
     ...overflow,
-    {
+    ...(props.primaryAction === "save" ? [] : [{
       id: "delivery-mode",
       icon: <CallMergeRounded />,
       label: "Choose delivery mode",
       shortcut: "Alt+Enter",
       disabled: !ready,
       onClick: props.onForce,
-    },
+    }]),
   ];
   return (
     <KeyScope focused={scoped}>

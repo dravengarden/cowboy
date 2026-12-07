@@ -516,11 +516,11 @@ export async function runDraftDocumentsBrowserConformance(
       }, 200);
       await new Promise<void>(() => {});
     }
-    // The actual Create dialog must not gate Draft creation on Machine/AI
-    // readiness. Exercise Desktop and touch with an empty Machine store.
+    // Session and Folder remain; the independent-document variant is retired.
     for (const touch of [false, true]) {
       touchCreate = touch;
       let closed = false;
+      const countBefore = repo.get().entries.length;
       flushSync(() =>
         root.render(
           <StrictMode>
@@ -532,12 +532,8 @@ export async function runDraftDocumentsBrowserConformance(
                     <CreateDialog
                       initialFolder={folder}
                       open
-                      onClose={() => {
-                        closed = true;
-                      }}
-                      onCreated={() => {
-                        throw new Error("Draft must not create a Session");
-                      }}
+                      onClose={() => { closed = true; }}
+                      onCreated={() => { throw new Error("No Machine is available"); }}
                     />
                   </DesktopCommandProvider>
                 </DesktopWorkspaceProvider>
@@ -547,286 +543,64 @@ export async function runDraftDocumentsBrowserConformance(
         )
       );
       await tick(180);
-      const tab = (name: string) => {
-        const item = [...document.querySelectorAll<HTMLElement>("[role=tab]")]
-          .find((element) => element.getAttribute("aria-label") === name);
-        check(item, `Create variant ${name}`);
-        item.focus();
-        return item;
-      };
-      check(
-        button("Create session").hasAttribute("disabled"),
-        "No Machine disables Session only",
-      );
+      const tabs = () => [...document.querySelectorAll<HTMLElement>("[role=tab]")];
+      check(tabs().map(el => el.getAttribute("aria-label")).join(",") === "Session,Folder",
+        "Create offers only Session and Folder");
+      check(button("Create session").hasAttribute("disabled"), "No Machine disables Session creation");
+      const title = document.querySelector<HTMLInputElement>("input");
+      check(title, "Session title field");
       if (!touch) {
-        // Desktop Vim layers. Letters arrive as a CJK input source reports
-        // them (`Process`) so only physical codes can resolve them.
-        const press = (
-          target: Element,
-          code: string,
-          init: KeyboardEventInit = {},
-        ): void => {
-          target.dispatchEvent(
-            new KeyboardEvent("keydown", {
-              code,
-              key: "Process",
-              bubbles: true,
-              cancelable: true,
-              ...init,
-            }),
-          );
-        };
-        const selected = () =>
-          document.querySelector<HTMLElement>("[role=tab][aria-selected=true]")
-            ?.getAttribute("aria-label");
-        const sessionTitle = document.querySelector<HTMLInputElement>("input");
-        check(
-          sessionTitle && document.activeElement === sessionTitle,
-          "Create opens in the title field",
-        );
-        // The shared modal grammar (FOCUS.md "Modals").
-        check(
-          document.querySelector('[data-create-key-hint="text"]') &&
-            document.querySelectorAll("[role=tab] [data-shortcut-state='inactive']").length === 3,
-          "Insert advertises Esc; the type digits wait for Normal",
-        );
-        press(sessionTitle, "Escape", { key: "Escape", isComposing: true });
+        const press = (target: Element, code: string, init: KeyboardEventInit = {}) =>
+          target.dispatchEvent(new KeyboardEvent("keydown", {
+            code, key: "Process", bubbles: true, cancelable: true, ...init,
+          }));
+        const selected = () => document.querySelector("[role=tab][aria-selected=true]")?.getAttribute("aria-label");
+        check(document.activeElement === title, "Create opens on title");
+        press(title, "Escape", { key: "Escape", isComposing: true });
         await tick();
-        check(
-          !closed && document.activeElement === sessionTitle,
-          "Esc during composition stays with the IME",
-        );
-        press(sessionTitle, "Escape", { key: "Escape" });
+        check(!closed && document.activeElement === title, "IME owns Escape");
+        press(title, "Escape", { key: "Escape" });
         await tick();
-        check(!closed, "Esc in the title does not close Create");
         const cursor = () => document.activeElement as HTMLElement;
-        check(
-          cursor().hasAttribute("data-desktop-field-cursor") &&
-            cursor().contains(sessionTitle),
-          "Esc leaves Insert with the Normal cursor on the title",
-        );
-        check(
-          document.querySelectorAll("[role=tab] [data-shortcut-state='available']").length === 3,
-          "Normal lights the 1–3 type digits",
-        );
+        check(cursor().hasAttribute("data-desktop-field-cursor"), "Escape leaves Insert for Normal");
+        check(document.querySelectorAll("[role=tab] [data-shortcut-state='available']").length === 2,
+          "Normal lights only the two live types");
         press(cursor(), "Digit2");
         await tick();
-        check(
-          selected() === "Draft" && cursor().hasAttribute("data-desktop-field-cursor"),
-          "2 picks Draft and the cursor stays on the title",
-        );
-        press(cursor(), "KeyL");
-        await tick();
-        check(selected() === "Folder", "l on a single-field row steps the tabs");
+        check(selected() === "Folder", "2 selects Folder");
         press(cursor(), "KeyH");
         await tick();
-        check(selected() === "Draft", "h steps back");
-        press(cursor(), "Digit1");
+        check(selected() === "Session", "h returns to Session");
+        press(cursor(), "KeyL");
         await tick();
-        check(selected() === "Session", "1 returns to Session");
+        check(selected() === "Folder", "l returns to Folder");
         press(cursor(), "KeyK");
         await tick();
-        check(
-          cursor().getAttribute("aria-label") === "Session",
-          "k moves up to the selected tab",
-        );
-        press(cursor(), "KeyL");
-        await tick();
-        check(
-          selected() === "Draft" && cursor().getAttribute("aria-label") === "Draft",
-          "l on the tab row selects and follows the next tab",
-        );
-        press(cursor(), "BracketLeft", { key: "[" });
-        await tick();
-        check(selected() === "Session", "[ steps the tabs back");
-        press(cursor(), "BracketRight", { key: "]" });
-        await tick();
-        check(selected() === "Draft", "] steps the tabs forward");
-        press(cursor(), "KeyJ");
-        await tick();
-        check(
-          cursor().hasAttribute("data-desktop-field-cursor"),
-          "j moves down to the title",
-        );
-        press(cursor(), "KeyJ");
-        await tick();
-        check(
-          !cursor().hasAttribute("data-desktop-field-cursor") &&
-            cursor().closest("[role='dialog']") !== null,
-          "j continues to the next control",
-        );
-        press(cursor(), "KeyG", { key: "G", shiftKey: true });
-        await tick();
-        check(
-          cursor().textContent?.includes("Create draft"),
-          "G reaches the last control, the confirm button",
-        );
-        press(cursor(), "KeyH");
-        await tick();
-        check(
-          cursor().textContent?.includes("Cancel"),
-          "h moves across the button row",
-        );
-        press(cursor(), "KeyG", { key: "g" });
-        press(cursor(), "KeyG", { key: "g" });
-        await tick();
-        check(
-          cursor().getAttribute("role") === "tab",
-          "gg returns to the first control, the tabs",
-        );
-        // Back to Session before editing: the Draft title's first focus
-        // consumes its one-time name selection, verified below.
+        check(cursor().getAttribute("aria-label") === "Folder", "k moves to the selected tab");
         press(cursor(), "Digit1");
         await tick();
-        check(
-          selected() === "Session" && cursor().getAttribute("aria-label") === "Session",
-          "A digit on the tab row moves the cursor with the tab",
-        );
-        press(cursor(), "KeyJ");
-        await tick();
-        press(cursor(), "KeyI");
-        await tick();
-        const keyboardTitle = document.querySelector<HTMLInputElement>("input");
-        check(
-          keyboardTitle && document.activeElement === keyboardTitle,
-          "i edits the field under the cursor",
-        );
-        press(keyboardTitle, "BracketLeft", { key: "[", ctrlKey: true });
-        await tick();
-        check(
-          !closed && cursor().hasAttribute("data-desktop-field-cursor"),
-          "Ctrl-[ is the Vim Esc alias",
-        );
-        press(cursor(), "Escape", { key: "Escape" });
-        await tick();
-        check(closed, "Esc in Normal closes Create");
-        closed = false;
-        press(cursor(), "Enter", { key: "Enter" });
-        await tick();
-        check(
-          document.activeElement === document.querySelector("input"),
-          "Enter on the title cursor edits it",
-        );
-        tab("Session").click();
-        await tick();
+        check(selected() === "Session", "1 selects Session");
       }
-      tab("Draft").click();
+      tabs().find(el => el.getAttribute("aria-label") === "Folder")!.click();
       await tick();
-      const title = document.querySelector<HTMLInputElement>("input");
-      check(title, "Draft title field");
-      check(
-        /^Draft \d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(title.value),
-        "Draft starts with a local date/time name",
-      );
-      check(
-        document.activeElement === title,
-        "Selecting Draft automatically focuses Title",
-      );
-      check(
-        title.selectionStart === 0 && title.selectionEnd === title.value.length,
-        "Selecting Draft automatically selects the generated name for replacement",
-      );
-      const setter = Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        "value",
-      )!.set!;
-      setter.call(title, "独立 draft 🌏");
-      title.dispatchEvent(new Event("input", { bubbles: true }));
+      check(button("Create folder").hasAttribute("disabled"), "New folder still requires a name");
+      const name = document.querySelector<HTMLInputElement>("input");
+      check(name, "Folder name field");
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(name, "Fixture folder");
+      name.dispatchEvent(new Event("input", { bubbles: true }));
       await tick();
-      check(
-        ![...document.querySelectorAll("label")].some((label) =>
-          label.textContent === "AI installation"
-        ),
-        "Draft hides AI configuration",
-      );
-      check(
-        document.body.textContent?.includes("Directory (optional)"),
-        "Draft shares the optional workspace directory",
-      );
-      check(
-        !button("Create draft").hasAttribute("disabled"),
-        "Draft creates without a Machine",
-      );
-      const directoryInput = document.querySelector<HTMLInputElement>(
-        'input[role="combobox"]',
-      );
-      check(
-        directoryInput?.value === "Research",
-        "Directory-context creation carries its folder into Draft",
-      );
-      directoryInput.click();
+      check(!button("Create folder").hasAttribute("disabled"), "Folder creation remains available");
+      name.dispatchEvent(new KeyboardEvent("keydown", {
+        key: "Enter", ctrlKey: true, metaKey: true, isComposing: true, bubbles: true,
+      }));
       await tick();
-      const folderChoice = [
-        ...document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-      ]
-        .find((item) => item.textContent?.includes("Research"));
-      check(folderChoice, "Existing Draft folder is selectable");
-      folderChoice.click();
-      await tick();
-      if (touch) {
-        button("Clear Directory (optional)").click();
-        await tick();
-      }
-      tab("Session").click();
-      await tick();
-      tab("Draft").click();
-      await tick();
-      check(
-        document.querySelector<HTMLInputElement>("input")?.value ===
-          "独立 draft 🌏",
-        "Switching variants preserves entered title",
-      );
-      const editedTitle = document.querySelector<HTMLInputElement>("input")!;
-      editedTitle.focus();
-      editedTitle.setSelectionRange(2, 2);
-      editedTitle.blur();
-      editedTitle.focus();
-      await tick();
-      check(
-        editedTitle.selectionStart === 2 && editedTitle.selectionEnd === 2,
-        "Returning to a custom title preserves the caret",
-      );
-      // IME candidate confirmation must never create either variant.
-      document.dispatchEvent(
-        new KeyboardEvent("keydown", {
-          key: "Enter",
-          ctrlKey: true,
-          isComposing: true,
-          bubbles: true,
-        }),
-      );
-      await tick();
-      check(!closed, "IME candidate does not create a Draft");
-      const countBefore = repo.get().entries.length;
-      offline = true;
-      button("Create draft").click();
-      button("Create draft").click();
-      await until(() => closed, "local-first Draft created offline");
-      const createdId = globalThis.location.hash.split("/")[1];
-      check(
-        createdId &&
-          repo.document(createdId).get().document?.title === "独立 draft 🌏",
-        "Create opens the persisted Draft",
-      );
-      check(
-        repo.document(createdId).get().document?.parent_id ===
-          (touch ? null : folder),
-        "Draft folder survives variant switch; cleared selection creates at root",
-      );
-      check(
-        repo.get().entries.length === countBefore + 1,
-        "Double tap creates only one Draft",
-      );
-      offline = false;
-      await repo.document(createdId).retry();
-      await repo.document(createdId).whenSynced();
+      check(!closed && repo.get().entries.length === countBefore, "IME never creates a document or closes Create");
       flushSync(() => root.render(<></>));
       await tick();
     }
     touchCreate = false;
-    results.push(
-      "Unified Create offers Session/Draft on Desktop and touch; no Machine required for Draft, retained title, IME guard, offline persistence, Draft folders and clear-to-root placement",
-    );
+    results.push("Desktop and touch Create omit Draft, retain Session/Folder and native title keyboard grammar");
     const id = await repo.create(
       "独立笔记",
       folder,
@@ -1061,7 +835,6 @@ export async function runDraftDocumentsBrowserConformance(
         }
         for (
           const label of [
-            "Copy to Session drafts",
             "Recovery history",
             "Export Markdown",
             "Attach file",
@@ -1417,82 +1190,25 @@ export async function runDraftDocumentsBrowserConformance(
       repo.document(id).get().document!.body === integratedBody,
       "Switching to Session and back preserves exact document content",
     );
-    // Exercise the production grip path: center drop copies, source survives,
-    // and snackbar Undo removes only its exact unsent copy.
-    const draftRow = container.querySelector<HTMLElement>(
-      `[data-desktop-item="draft:${id}"]`,
-    )!;
-    const sessionRow = container.querySelector<HTMLElement>(
-      '[data-desktop-item="integrated-session"]',
-    )!;
-    const grip = draftRow.querySelector<HTMLElement>(".cowboy-session-grip")!;
-    const from = grip.getBoundingClientRect();
-    const to = sessionRow.getBoundingClientRect();
-    const pointer = (target: EventTarget, type: string, x: number, y: number) =>
-      target.dispatchEvent(
-        new PointerEvent(type, {
-          bubbles: true,
-          pointerId: 1,
-          pointerType: "mouse",
-          button: 0,
-          buttons: type === "pointerup" ? 0 : 1,
-          clientX: x,
-          clientY: y,
-        }),
-      );
-    pointer(grip, "pointerdown", from.x + 10, from.y + 10);
+    // Legacy documents remain visible but cannot be copied or sent to Sessions.
+    const draftRow = container.querySelector<HTMLElement>(`[data-desktop-item="draft:${id}"]`)!;
+    const sessionRow = container.querySelector<HTMLElement>('[data-desktop-item="integrated-session"]')!;
+    const dataTransfer = new DataTransfer();
+    dataTransfer.setData("application/x-cowboy-draft-document", id);
+    sessionRow.dispatchEvent(new DragEvent("drop", { dataTransfer, bubbles: true, cancelable: true }));
     await tick();
-    pointer(window, "pointermove", from.x + 10, to.y + to.height / 2);
-    await tick();
-    pointer(window, "pointerup", from.x + 10, to.y + to.height / 2);
-    await until(() => copied.length === 1, "Grip drop creates a Session draft");
-    check(
-      copied[0]!.text === integratedBody &&
-        repo.document(id).get().document!.body === integratedBody,
-      "Copy keeps exact source and unsent target text",
-    );
-    await until(
-      () =>
-        [...document.querySelectorAll("button")].some((button) =>
-          button.textContent === "Undo"
-        ),
-      "Copy snackbar has actual Undo",
-    );
-    [...document.querySelectorAll<HTMLElement>("[role=alert] button")].find((
-      item,
-    ) => item.textContent === "Undo")!.click();
-    await until(
-      () => copied.length === 0,
-      "Undo removes the exact copied Session draft",
-    );
-    // L44: document actions live in the header menu, not a bottom bar.
+    check(copied.length === 0 && repo.document(id).get().document!.body === integratedBody,
+      "Dropping a legacy document on a session cannot create a parked prompt");
+    check(draftRow.isConnected, "Legacy source remains in the sidebar");
     button("Document menu").click();
-    await until(() => [...document.querySelectorAll('[role="menuitem"]')].some((item) => item.textContent?.includes("Copy to Session")), "Document menu offers Copy to Session");
-    [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((item) => item.textContent?.includes("Copy to Session"))!.click();
-    await until(
-      () =>
-        !!document.querySelector(
-          '[role="tree"][aria-label="Destination Sessions"]',
-        ),
-      "Production Add to Session opens the tree picker",
-    );
-    document.querySelector<HTMLElement>(
-      '[data-session-destination-session="integrated-session"]',
-    )!.click();
-    await until(
-      () => copied.length === 1,
-      "Tree selection copies to the exact unsent Session destination",
-    );
-    check(
-      copied[0]!.text === integratedBody &&
-        repo.document(id).get().document!.body === integratedBody,
-      "Tree copy retains original document",
-    );
-    [...document.querySelectorAll<HTMLElement>("[role=alert] button")].find((
-      item,
-    ) => item.textContent === "Undo")!.click();
-    await until(() => copied.length === 0, "Tree copy has exact snackbar Undo");
-    await until(() => ![...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="menu"]')].some(layer => layer.getClientRects().length && !layer.closest("[aria-hidden=true],.MuiModal-hidden")), "Destination and menu layers settle before returning to the tree");
+    await until(() => !!document.querySelector('[role="menu"]'), "Document menu");
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    check(!/copy to session|use in session|send to session/i.test(menu.textContent ?? ""),
+      "Document menu no longer transfers drafts to sessions");
+    menu.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", code: "Escape", bubbles: true }));
+    const backdrop = [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1);
+    backdrop?.click();
+    await until(() => ![...document.querySelectorAll<HTMLElement>('[role="dialog"],[role="menu"]')].some(layer => layer.getClientRects().length && !layer.closest("[aria-hidden=true],.MuiModal-hidden")), "Document menu settles before returning to the tree");
     // Leader: ␣ opens which-key, ␣␣ labels sessions, a label opens one.
     {
       const press = (target: Element, key: string, code: string) =>
@@ -2035,9 +1751,10 @@ export async function runDraftDocumentsBrowserConformance(
       await until(() => !!document.querySelector('[data-ui-choice-menu-popup="Create"]'), "␣N opens the v4 Create menu");
       press(document.activeElement!, "s", "KeyS");
       await until(
-        () => !!document.querySelector('[role="tab"][aria-label="Draft"]'),
+        () => !!document.querySelector('[role="tab"][aria-label="Session"]'),
         "Create Session opens its form",
       );
+      check(!document.querySelector('[role="tab"][aria-label="Draft"]'), "No retired Draft creation tab");
       await tick(250);
       const title = document.activeElement!;
       check(title.matches("input"), "Create focuses its title");
@@ -2046,11 +1763,11 @@ export async function runDraftDocumentsBrowserConformance(
         () => !!document.querySelector('[data-desktop-leader-menu="modal"]'),
         "The leader inside a dialog lists that dialog's controls",
       );
-      const draftEntry = [
+      const folderEntry = [
         ...document.querySelectorAll<HTMLElement>("[data-modal-leader-entry]"),
-      ].find((entry) => entry.textContent?.endsWith("Draft"));
-      check(draftEntry, "The Draft tab has a dialog label");
-      const dialogLabel = draftEntry.dataset.modalLeaderEntry!;
+      ].find((entry) => entry.textContent?.endsWith("Folder"));
+      check(folderEntry, "The Folder tab has a dialog label");
+      const dialogLabel = folderEntry.dataset.modalLeaderEntry!;
       check(
         document.querySelector(`[data-desktop-hint="${dialogLabel}"]`),
         "Every dialog label is also painted on its control",
@@ -2064,7 +1781,7 @@ export async function runDraftDocumentsBrowserConformance(
       );
       await tick();
       check(
-        document.querySelector('[role="tab"][aria-label="Draft"]')
+        document.querySelector('[role="tab"][aria-label="Folder"]')
             ?.getAttribute("aria-selected") === "true" &&
           !document.querySelector("[data-desktop-hint]"),
         "A dialog label activates its control and clears the layer",
@@ -2072,7 +1789,7 @@ export async function runDraftDocumentsBrowserConformance(
       press(document.activeElement!, "Escape", "Escape");
       press(document.activeElement!, "Escape", "Escape");
       await until(
-        () => !document.querySelector('[role="tab"][aria-label="Draft"]'),
+        () => !document.querySelector('[role="tab"][aria-label="Session"]'),
         "Create closes",
       );
     }

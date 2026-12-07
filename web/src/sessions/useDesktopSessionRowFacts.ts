@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { accountIdentity, sessionAccountIdentity } from "../accountIdentity";
 import { useCallApproval, useCallApprovalSessionIds } from "../callApproval";
 import { contextCue } from "../contextCue";
@@ -14,18 +13,6 @@ import {
   useSessionTailCached,
   useSyncStatus,
 } from "../useSessionMetaStore";
-import { fireLabel, fireRel } from "../scheduleTime";
-
-function useScheduleHint(ms: number | undefined): string | undefined {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (ms === undefined) return;
-    setNow(Date.now());
-    const timer = globalThis.setInterval(() => setNow(Date.now()), 30_000);
-    return () => globalThis.clearInterval(timer);
-  }, [ms]);
-  return ms === undefined ? undefined : `${fireLabel(ms, now)} (${fireRel(ms, now)})`;
-}
 
 /** Same live attention, delivery, cache and context sources as the Mobile
  * badges. Select only this row's data; nothing here hydrates its transcript. */
@@ -76,7 +63,6 @@ export function useDesktopSessionRowFacts({
     pending: useSessionObligations(session.id).pending,
     runningCalls: useRunningChildCallsCount(session.id),
     uncached: !active && sync.phase !== "live" && !cached,
-    schedule: useScheduleHint(session.next_schedule_ms),
   };
 }
 

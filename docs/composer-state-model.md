@@ -1,5 +1,11 @@
 # Composer workspace state model
 
+**2026-12-07 update:** the scheduling and move-draft surfaces described in
+the historical design below are retired. The live modal slot contains only
+context confirmation, toolbar settings, Stop and delivery. The fullscreen
+flag and native focus transfers are unchanged. See the current
+[workspace document recovery contract](workspace-documents.md).
+
 Status: proposal (2026-11-06). Follows Phase 3.4 of
 [`structural-refactor-plan-2026-11.md`](structural-refactor-plan-2026-11.md),
 which moved everything out of `ComposerWorkspace` that could leave by a pure
