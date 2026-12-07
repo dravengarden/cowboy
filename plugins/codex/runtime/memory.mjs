@@ -186,17 +186,24 @@ export async function memoryNative(args) {
   }
 }
 
+export function alternateMemoryServerDisableArguments(server, nativeServers = []) {
+  if (server !== "zion" && server !== "matrix") return [];
+  const legacy = server === "zion" ? "matrix" : "zion";
+  return nativeServers.includes(legacy) ? ["-c", `mcp_servers.${legacy}.enabled=false`] : [];
+}
+
 async function runNative(args, execution, descriptor) {
   const config = await memoryConfiguration("codex");
   const configuration = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS ?? "[]");
-  let servers = [];
-  if (descriptor || process.env.COWBOY_CALL_CONTEXT) {
-    // Retain only server names from native's bounded reply.
-    servers = process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES
-      ? JSON.parse(process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES)
-      : nativeMcpServerNames(process.env.COWBOY_PRIVATE_CODEX_EXECUTABLE, configuration);
-    if (config?.tools) servers.push(config.server);
-  }
+  const nativeNames = process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES
+    ? JSON.parse(process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES)
+    : descriptor || process.env.COWBOY_CALL_CONTEXT || config?.tools
+      ? nativeMcpServerNames(process.env.COWBOY_PRIVATE_CODEX_EXECUTABLE, configuration)
+      : [];
+  const servers =
+    descriptor || process.env.COWBOY_CALL_CONTEXT
+      ? [...nativeNames, ...(config?.tools ? [config.server] : [])]
+      : [];
   const extensions = await sessionExtensions();
   const command =
     extensions?.mcp == null
@@ -219,10 +226,7 @@ async function runNative(args, execution, descriptor) {
   configuration.push("-c", "memories.generate_memories=false", "-c", "memories.use_memories=false");
   // The backend's MCP tools are exposed only when the session enables them.
   if (memory.tools) {
-    if (["zion", "matrix"].includes(config.server)) {
-      const legacy = config.server === "zion" ? "matrix" : "zion";
-      configuration.push("-c", "mcp_servers." + legacy + ".enabled=false");
-    }
+    configuration.push(...alternateMemoryServerDisableArguments(config.server, nativeNames));
     const server = "mcp_servers." + config.server;
     configuration.push(
       "-c",

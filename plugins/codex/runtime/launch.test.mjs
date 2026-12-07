@@ -22,7 +22,11 @@ import {
 import { spawnSync } from "node:child_process";
 import { chmodSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { agentApiServerName, injectedMcpServerNames } from "./memory.mjs";
+import {
+  agentApiServerName,
+  alternateMemoryServerDisableArguments,
+  injectedMcpServerNames,
+} from "./memory.mjs";
 import { formatObservationHeaders } from "./otel-headers.mjs";
 import {
   CODEX_OBSERVATION_ENV,
@@ -293,6 +297,20 @@ test("ordinary startup awaits enabled configured and injected servers", () => {
     "cowboy",
   ]);
   assert.deepEqual(awaitedMcpServerNames([], [], [], false), []);
+});
+
+test("memory transition only disables an alternate native MCP server that exists", () => {
+  assert.deepEqual(alternateMemoryServerDisableArguments("zion", []), []);
+  assert.deepEqual(alternateMemoryServerDisableArguments("zion", ["chrome-devtools"]), []);
+  assert.deepEqual(alternateMemoryServerDisableArguments("zion", ["matrix", "other"]), [
+    "-c",
+    "mcp_servers.matrix.enabled=false",
+  ]);
+  assert.deepEqual(alternateMemoryServerDisableArguments("matrix", ["zion"]), [
+    "-c",
+    "mcp_servers.zion.enabled=false",
+  ]);
+  assert.deepEqual(alternateMemoryServerDisableArguments("custom", ["matrix", "zion"]), []);
 });
 
 test("memory startup does not await the native server disabled by the transition alias", () => {
