@@ -55,7 +55,7 @@ struct Persisted {
 }
 
 /// Collision-free cache key components for `McpDiscovery`, ensuring two
-/// Matrix instances or capability generations serving the same path never
+/// memory instances or capability generations serving the same path never
 /// alias each other.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DiscoveryScope {
@@ -360,7 +360,7 @@ impl MemoryRelay {
         })
     }
 
-    /// Bind a session's authoritative Matrix MCP surface path (e.g., `/mcp/direct`)
+    /// Bind a session's authoritative memory MCP surface path (e.g., `/mcp/direct`)
     /// so signed provider adapters posting to `/mcp` route and cache on the bound surface.
     pub fn register_session_mcp_path(&self, session: &str, mcp_path: Option<&str>) {
         let bound = mcp_path
@@ -646,7 +646,10 @@ fn home_binding(config: &Path, provider: &str) -> Result<HomeBinding> {
                 .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
         "invalid memory client"
     );
+    // One binding for both Plugin ids. A broken preferred binding is an
+    // outage, not permission to silently use a different credential.
     for path in [
+        config.join(format!("cowboy/memory/zion/{name}.json")),
         config.join(format!("cowboy/memory/matrix/{name}.json")),
         config.join(format!("matrix/{name}.json")),
     ] {
@@ -675,6 +678,7 @@ fn permitted_endpoint(endpoint: &str) -> bool {
     url.username().is_empty()
         && url.password().is_none()
         && url.query().is_none()
+        && url.fragment().is_none()
         && url.path() == "/"
         && (url.scheme() == "https"
             || url.scheme() == "http" && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")))
@@ -748,7 +752,28 @@ async fn home_request(identity: &Identity, request: &Request) -> Result<Response
     }
     let config = config_home().context("no configuration directory")?;
     let binding = home_binding(&config, &identity.provider)?;
-    let selected = backend_binding(identity, project_for(&binding, identity)?);
+    let mut response = backend_request(identity, request, &binding)?.send().await?;
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        ensure!(
+            bytes.len() + chunk.len() <= MAX_BODY_BYTES,
+            "memory response exceeds its limit"
+        );
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(Response {
+        status,
+        body: String::from_utf8(bytes).context("memory response is not text")?,
+    })
+}
+
+fn backend_request(
+    identity: &Identity,
+    request: &Request,
+    binding: &HomeBinding,
+) -> Result<reqwest::RequestBuilder> {
+    let selected = backend_binding(identity, project_for(binding, identity)?);
     let body = bind_body(request, &selected)?;
     let url = format!(
         "{}{}",
@@ -767,29 +792,21 @@ async fn home_request(identity: &Identity, request: &Request) -> Result<Response
     let client = HOME_CLIENT
         .as_ref()
         .map_err(|error| anyhow::anyhow!("{error}"))?;
+    // Both header names carry the authoritative binding, never a caller's
+    // claim. The same request works with a retained Matrix or a Zion server,
+    // with no retry of an observe or MCP mutation to negotiate the name.
+    let selected = selected.to_string();
     let mut outgoing = client
         .post(url)
         .timeout(deadline)
         .bearer_auth(&binding.token)
         .header(header::CONTENT_TYPE, "application/json")
-        .header("X-Matrix-Binding", selected.to_string());
+        .header("X-Zion-Binding", &selected)
+        .header("X-Matrix-Binding", &selected);
     for (name, value) in &request.headers {
         outgoing = outgoing.header(name, value);
     }
-    let mut response = outgoing.body(body).send().await?;
-    let status = response.status().as_u16();
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        ensure!(
-            bytes.len() + chunk.len() <= MAX_BODY_BYTES,
-            "memory response exceeds its limit"
-        );
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(Response {
-        status,
-        body: String::from_utf8(bytes).context("memory response is not text")?,
-    })
+    Ok(outgoing.body(body))
 }
 
 // The backend listens on this host: never send it through a proxy.
@@ -883,6 +900,73 @@ mod tests {
         assert_eq!(bound["binding"]["project"], "p");
         assert_eq!(bound["binding"]["session"], "sess-1");
         assert_eq!(bound["payload"], 1);
+    }
+
+    #[test]
+    fn memory_backend_requests_set_both_binding_headers_from_the_authoritative_identity() {
+        let home = binding(json!([{"workspace":"w","machine":"hawk","project":"p"}]));
+        let session = identity(Some("w"), "hawk");
+        for path in ["/v1/context", "/mcp"] {
+            let claimed = Request {
+                path: path.to_owned(),
+                body: r#"{"binding":{"project":"other"},"payload":1}"#.to_owned(),
+                headers: Vec::new(),
+            };
+            let outgoing = backend_request(&session, &claimed, &home)
+                .unwrap()
+                .build()
+                .unwrap();
+            let headers = outgoing.headers();
+            let selected = backend_binding(&session, "p".to_owned()).to_string();
+            assert_eq!(headers["x-zion-binding"], selected);
+            assert_eq!(headers["x-matrix-binding"], selected);
+            let body: Value =
+                serde_json::from_slice(outgoing.body().unwrap().as_bytes().unwrap()).unwrap();
+            if path == "/v1/context" {
+                assert_eq!(
+                    body["binding"],
+                    serde_json::from_str::<Value>(&selected).unwrap()
+                );
+            } else {
+                // An MCP message is unchanged; only the header supplies its binding.
+                assert_eq!(body["binding"]["project"], "other");
+            }
+        }
+    }
+
+    #[test]
+    fn memory_home_binding_prefers_zion_and_falls_back_only_when_absent() {
+        let root = tempfile::tempdir().unwrap();
+        let write = |directory: &str, endpoint: &str| {
+            let directory = root.path().join(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            let path = directory.join("codex.json");
+            std::fs::write(
+                &path,
+                json!({"schema":1,"provider":"codex","endpoint":endpoint,"token":"t"}).to_string(),
+            )
+            .unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+            path
+        };
+        let legacy = write("matrix", "https://legacy.example");
+        let matrix = write("cowboy/memory/matrix", "https://matrix.example");
+        let zion = write("cowboy/memory/zion", "https://zion.example");
+        let resolve = || home_binding(root.path(), "codex");
+        assert_eq!(resolve().unwrap().endpoint, "https://zion.example");
+        // A bad canonical file does not fall through to either old binding.
+        std::fs::set_permissions(&zion, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(resolve().is_err());
+        std::fs::remove_file(zion).unwrap();
+        assert_eq!(resolve().unwrap().endpoint, "https://matrix.example");
+        std::fs::remove_file(matrix).unwrap();
+        assert_eq!(resolve().unwrap().endpoint, "https://legacy.example");
+        // Other Providers, including isolated variants, never inherit Codex's binding.
+        for provider in ["claude-code", "codex-deepseek", "claude-deepseek"] {
+            assert!(home_binding(root.path(), provider).is_err());
+        }
+        std::fs::remove_file(legacy).unwrap();
+        assert!(resolve().is_err());
     }
 
     #[test]

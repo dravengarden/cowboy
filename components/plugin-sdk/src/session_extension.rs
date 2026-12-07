@@ -42,6 +42,8 @@ pub struct MemoryBackendContract {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryProtocol {
+    ZionHttpV1,
+    // Preserve the old serialization (including signed contract fingerprints).
     MatrixHttpV1,
 }
 
@@ -329,6 +331,26 @@ mod tests {
                 .validate()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn memory_contract_round_trips_both_zion_and_legacy_protocols() {
+        for (source, protocol) in [
+            (
+                include_str!("../../../plugins/zion/contract.json"),
+                MemoryProtocol::ZionHttpV1,
+            ),
+            (
+                include_str!("../../../plugins/matrix/contract.json"),
+                MemoryProtocol::MatrixHttpV1,
+            ),
+        ] {
+            let original: serde_json::Value = serde_json::from_str(source).unwrap();
+            let contract: MemoryBackendContract = serde_json::from_value(original.clone()).unwrap();
+            contract.validate().unwrap();
+            assert_eq!(contract.protocol, protocol);
+            assert_eq!(serde_json::to_value(contract).unwrap(), original);
+        }
     }
 
     #[test]

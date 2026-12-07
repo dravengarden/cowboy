@@ -1,4 +1,4 @@
-//! Matrix memory for an account-sandboxed session (Antigravity). The unit
+//! Zion/legacy Matrix memory for an account-sandboxed session (Antigravity). The unit
 //! reaches no host loopback service, so the worker forwards the proxy's
 //! recall and learning requests to this session's relay on the runtime
 //! Machine: only to that relay, only the actions its signed configuration
@@ -15,8 +15,14 @@ use serde_json::{Value, json};
 pub const MEMORY_REQUEST: &str = "cowboy/memory";
 const MAX_BODY: usize = 512 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(30);
-/// Request headers the proxy may set; everything else is the worker's.
-const FORWARDED_REQUEST_HEADERS: &[&str] = &["accept", "content-type", "x-matrix-binding"];
+/// Request headers the proxy may set; the Machine relay still replaces the
+/// binding from the Controller's identity, regardless of which alias arrived.
+const FORWARDED_REQUEST_HEADERS: &[&str] = &[
+    "accept",
+    "content-type",
+    "x-zion-binding",
+    "x-matrix-binding",
+];
 
 /// The session's memory relay, from its extension descriptor.
 #[derive(Clone)]
@@ -43,6 +49,12 @@ impl MemoryBridge {
     #[must_use]
     pub fn from_extensions(extensions: &Value) -> Option<Self> {
         let memory = extensions.get("memory")?;
+        if !matches!(
+            memory.get("protocol")?.as_str(),
+            Some("zion_http_v1" | "matrix_http_v1")
+        ) {
+            return None;
+        }
         let flag = |key: &str| memory.get(key).and_then(Value::as_bool).unwrap_or(false);
         let relay = memory.get("relay")?;
         let endpoint = reqwest::Url::parse(relay.get("endpoint")?.as_str()?).ok()?;
@@ -257,7 +269,7 @@ mod tests {
     use super::*;
 
     fn relay(endpoint: &str, token: &str, recall: bool, observe: bool) -> Value {
-        json!({"memory": {"enable_recall": recall, "observe": observe,
+        json!({"memory": {"protocol": "zion_http_v1", "enable_recall": recall, "observe": observe,
             "relay": {"endpoint": endpoint, "token": token, "state_dir": "/x"}}})
     }
 
@@ -280,6 +292,20 @@ mod tests {
             );
         }
         assert!(MemoryBridge::from_extensions(&json!({"memory": null})).is_none());
+    }
+
+    #[test]
+    fn memory_bridge_accepts_both_protocols_but_not_unknown_drivers() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let mut descriptor = relay("http://127.0.0.1:4100", "t", true, true);
+        for protocol in ["zion_http_v1", "matrix_http_v1"] {
+            descriptor["memory"]["protocol"] = json!(protocol);
+            assert!(MemoryBridge::from_extensions(&descriptor).is_some());
+        }
+        for protocol in [json!("other"), Value::Null] {
+            descriptor["memory"]["protocol"] = protocol;
+            assert!(MemoryBridge::from_extensions(&descriptor).is_none());
+        }
     }
 
     #[tokio::test]

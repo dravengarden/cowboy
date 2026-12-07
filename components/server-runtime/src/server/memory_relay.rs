@@ -130,7 +130,7 @@ pub async fn handle(
     match relay(state, machine_id, session_id, request).await {
         Ok((response, bound_assignment, effective_path)) => {
             if req_is_mcp {
-                record_matrix_relay_telemetry(
+                record_memory_relay_telemetry(
                     state,
                     session_id,
                     &effective_path,
@@ -180,7 +180,10 @@ fn refusal_response(reason: &str) -> Response {
     }
 }
 
-async fn record_matrix_relay_telemetry(
+// The Matrix experiment layer, server kind, and event-id domain are durable
+// schema identifiers. Zion and legacy Matrix requests use the same facts;
+// rebranding the backend does not start another telemetry series.
+async fn record_memory_relay_telemetry(
     state: &Arc<AppState>,
     session_id: &str,
     req_path: &str,

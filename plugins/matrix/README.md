@@ -1,8 +1,12 @@
-# Matrix memory backend
+# Matrix memory backend (legacy)
+
+The canonical Plugin is now [Zion](../zion/README.md). The Matrix manifest and
+contract are retained for installed releases and the transition window. New
+sessions choose Zion when both Plugins are active, never both memory servers.
 
 Matrix 1.0.0 declares the Matrix shared-memory service as a Cowboy
 `memory_backend` Plugin: the `matrix_http_v1` protocol driven by
-`@cowboy/memory-client`, the seven exact MCP tools a Provider may expose, and
+`@cowboy/memory-client`, the four exact MCP tools a Provider may expose, and
 that the service answers recall and accepts observations.
 
 No endpoint, token, project mapping or executable is packaged. The binding is

@@ -43,10 +43,28 @@ pub fn descriptor_path(state_dir: &Path, session_id: &str) -> Option<PathBuf> {
     })
 }
 
+/// Zion and Matrix are aliases for the same enrollments (both resolve
+/// through the Zion-first binding lookup). Only the canonical signed
+/// contract participates when both are installed; other multiple backends
+/// are still ambiguous.
+fn select_memory_backend(mut backends: Vec<Value>) -> Option<Value> {
+    if backends.iter().any(|entry| entry["plugin"]["id"] == "zion") {
+        backends.retain(|entry| entry["plugin"]["id"] != "matrix");
+    }
+    if backends.len() > 1 {
+        tracing::warn!(
+            backends = backends.len(),
+            "more than one active memory backend; memory is disabled for the session"
+        );
+        return None;
+    }
+    backends.pop()
+}
+
 impl MachinePluginStore {
     /// Resolve the descriptor for one session from this Machine's active
-    /// session-extension Plugins. More than one active memory backend is
-    /// ambiguous, so memory is then disabled rather than guessed.
+    /// session-extension Plugins. More than one distinct active memory backend
+    /// is ambiguous, so memory is then disabled rather than guessed.
     #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
     pub fn session_extensions(&self, switches: SessionExtensions) -> Result<Value> {
         ensure!(
@@ -86,7 +104,7 @@ impl MachinePluginStore {
                         .tools
                         .iter()
                         .filter(|t| {
-                            installed.plugin_id != "matrix"
+                            !matches!(installed.plugin_id.as_str(), "zion" | "matrix")
                                 || matches!(
                                     t.as_str(),
                                     "memory_search" | "memory_get" | "memory_put" | "memory_forget"
@@ -119,15 +137,9 @@ impl MachinePluginStore {
                 _ => {}
             }
         }
-        if memory.len() > 1 {
-            tracing::warn!(
-                backends = memory.len(),
-                "more than one active memory backend; memory is disabled for the session"
-            );
-        }
         // Both switches off means no memory at all, including observation.
-        let memory = (memory.len() == 1 && (switches.memory_tools || switches.memory_recall))
-            .then(|| memory.remove(0));
+        let memory = select_memory_backend(memory)
+            .filter(|_| switches.memory_tools || switches.memory_recall);
         if profiles.len() > MAX_CALL_PROFILES {
             tracing::warn!(
                 profiles = profiles.len(),
@@ -320,5 +332,84 @@ mod tests {
             .unwrap();
         assert!(store.session_extensions(switches).unwrap()["memory"].is_null());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn memory_backend_deduplication_does_not_choose_between_distinct_services() {
+        let entry = |id: &str| json!({"plugin": {"id": id}});
+        for ids in [["zion", "matrix"], ["matrix", "zion"]] {
+            let selected = select_memory_backend(ids.into_iter().map(entry).collect()).unwrap();
+            assert_eq!(selected["plugin"]["id"], "zion");
+        }
+        for ids in [["zion", "other"], ["matrix", "other"]] {
+            assert!(select_memory_backend(ids.into_iter().map(entry).collect()).is_none());
+        }
+        assert!(
+            select_memory_backend(vec![entry("matrix"), entry("zion"), entry("other")]).is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn memory_backend_aliases_publish_one_signed_descriptor() {
+        let root = tempfile::tempdir().unwrap();
+        let publisher =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("publisher"))
+                .unwrap();
+        let store = MachinePluginStore::new(
+            &root.path().join("machine"),
+            crate::machine_protocol::Platform::Linux,
+            "x86_64".into(),
+        )
+        .unwrap();
+        let matrix = super::super::tests::session_extension_release(
+            &publisher,
+            include_str!("../../../../plugins/matrix/plugin.json"),
+            include_str!("../../../../plugins/matrix/contract.json"),
+        );
+        let zion = super::super::tests::session_extension_release(
+            &publisher,
+            include_str!("../../../../plugins/zion/plugin.json"),
+            include_str!("../../../../plugins/zion/contract.json"),
+        );
+        let switches = SessionExtensions {
+            schema: SESSION_EXTENSIONS_SCHEMA,
+            memory_tools: true,
+            memory_recall: true,
+            experiment: None,
+        };
+        let memory = || store.session_extensions(switches.clone()).unwrap()["memory"].clone();
+        let old = store.install(&matrix).await.unwrap();
+        assert_eq!(memory()["plugin"]["id"], "matrix");
+        assert_eq!(memory()["protocol"], "matrix_http_v1");
+
+        let current = store.install(&zion).await.unwrap();
+        let selected = memory();
+        assert_eq!(selected["plugin"]["id"], "zion");
+        assert_eq!(selected["plugin"]["digest"], current.generation_digest);
+        assert_eq!(selected["protocol"], "zion_http_v1");
+        assert_eq!(
+            selected["tools"],
+            json!(["memory_search", "memory_get", "memory_put", "memory_forget"])
+        );
+        assert_eq!(selected["enable_tools"], true);
+        assert_eq!(selected["enable_recall"], true);
+        assert_eq!(selected["observe"], true);
+        let disabled = SessionExtensions {
+            memory_tools: false,
+            memory_recall: false,
+            ..switches.clone()
+        };
+        assert!(store.session_extensions(disabled).unwrap()["memory"].is_null());
+
+        store
+            .uninstall("matrix", &old.generation_digest)
+            .await
+            .unwrap();
+        assert_eq!(memory(), selected);
+        store
+            .uninstall("zion", &current.generation_digest)
+            .await
+            .unwrap();
+        assert!(memory().is_null());
     }
 }
