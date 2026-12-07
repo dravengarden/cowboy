@@ -78,13 +78,14 @@ export async function runUndoHistoryBrowserChecks(): Promise<void> {
     document.body.append(menuHost);
     const menuRoot = createRoot(menuHost);
     try {
+      const noticeBox = alert()!.getBoundingClientRect();
       flushSync(() =>
         menuRoot.render(
           <BrowserProductTheme>
             <Menu
               open
               anchorReference="anchorPosition"
-              anchorPosition={{ top: globalThis.innerHeight, left: 0 }}
+              anchorPosition={{ top: Math.round(noticeBox.top), left: Math.round(noticeBox.left) }}
               slotProps={{ paper: { "data-overlap-menu": "" } as object }}
             >
               {Array.from({ length: 12 }, (_, i) => <MenuItem key={i}>Item {i}</MenuItem>)}

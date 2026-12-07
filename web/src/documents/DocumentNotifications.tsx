@@ -6,6 +6,7 @@ import { MOBILE_NOTICE_BOTTOM } from "../floatingComposerGeometry";
 import { undoEntry } from "../undoActions";
 import { openUndoHistory } from "../UndoHistorySheet";
 import { registerNotificationSink } from "../services/context";
+import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize, useUiTokens } from "../ui";
 
 interface Notice {
   id: number;
@@ -41,6 +42,7 @@ export function DocumentNotifications({
 }: {
   mobile?: boolean;
 } = {}): React.JSX.Element | null {
+  const tokens = useUiTokens();
   const current = useSyncExternalStore(subscribe, read, read);
   const [busy, setBusy] = useState(false);
   if (current === null) return null;
@@ -63,27 +65,47 @@ export function DocumentNotifications({
       }}
       anchorOrigin={{
         vertical: "bottom",
-        horizontal: mobile ? "center" : "left",
+        horizontal: mobile ? "center" : "right",
       }}
-      // Mobile keeps floating chrome (the Sessions toolbar, the composer
-      // actions) on the bottom edge. Lift the notice above it like the
-      // app-level error toast instead of covering the controls.
-      sx={mobile ? { bottom: MOBILE_NOTICE_BOTTOM } : undefined}
+      // Mobile lifts above floating thumb chrome; Desktop sits cleanly above
+      // the bottom status bar on the trailing edge, clear of the sidebar,
+      // Prompt footer, and centered PaneControlDock.
+      sx={
+        mobile
+          ? { bottom: MOBILE_NOTICE_BOTTOM }
+          : {
+              bottom: `${uiSize(38)} !important`,
+              right: `${uiSize(12)} !important`,
+            }
+      }
     >
       <Alert
         severity="info"
         sx={{
           ...(mobile && { width: "100%" }),
           alignItems: "center",
-          // MUI tops the action area with 4px padding and flex-start: center
-          // Undo, history and Close on the message instead.
-          "& .MuiAlert-message": { py: 0.5 },
+          bgcolor: tokens.surface.elevated,
+          color: tokens.text.primary,
+          border: `1px solid ${tokens.border.strong}`,
+          borderRadius: `${String(UI_RADIUS.panel)}px`,
+          boxShadow: tokens.shadow.overlay,
+          py: uiSize(4),
+          px: uiSize(10),
+          fontSize: UI_TYPE.sm,
+          "& .MuiAlert-icon": {
+            color: tokens.tones.info.fg,
+            py: 0,
+            mr: uiSize(8),
+            alignItems: "center",
+          },
+          "& .MuiAlert-message": { py: uiSize(2), lineHeight: 1.35 },
           "& .MuiAlert-action": {
             alignItems: "center",
             alignSelf: "center",
             pt: 0,
-            mr: -0.5,
-            gap: 0.25,
+            pl: uiSize(8),
+            mr: uiSize(-2),
+            gap: uiSize(2),
           },
         }}
         onClose={busy ? undefined : close}
@@ -92,7 +114,18 @@ export function DocumentNotifications({
             <>
               <Button
                 disabled={busy}
-                color="inherit"
+                size="small"
+                sx={{
+                  minWidth: 0,
+                  px: uiSize(8),
+                  py: uiSize(2),
+                  fontSize: UI_TYPE.sm,
+                  fontWeight: UI_WEIGHT.strong,
+                  textTransform: "none",
+                  color: tokens.accent.main,
+                  borderRadius: `${String(UI_RADIUS.control)}px`,
+                  "&:hover": { bgcolor: tokens.accent.softBg },
+                }}
                 onClick={() => {
                   setBusy(true);
                   void undoEntry(undoId)
@@ -108,9 +141,9 @@ export function DocumentNotifications({
               <Tooltip title="Undo history">
                 <IconButton
                   aria-label="Undo history"
-                  color="inherit"
                   size="small"
                   disabled={busy}
+                  sx={{ color: tokens.text.secondary, "&:hover": { color: tokens.text.primary } }}
                   onClick={() => {
                     close();
                     openUndoHistory();
@@ -124,9 +157,9 @@ export function DocumentNotifications({
               <Tooltip title="Dismiss">
                 <IconButton
                   aria-label="Dismiss"
-                  color="inherit"
                   size="small"
                   disabled={busy}
+                  sx={{ color: tokens.text.secondary, "&:hover": { color: tokens.text.primary } }}
                   onClick={close}
                 >
                   <Close fontSize="small" />

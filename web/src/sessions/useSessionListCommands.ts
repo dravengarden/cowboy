@@ -26,6 +26,7 @@ import type { useTrashTree } from "../SessionTrash";
 import { folderIdFromRowKey, type SessionTree, type SessionTreeRow } from "../sessionTree";
 import { notify, organizeSessionsByProject } from "../store";
 import { TRASH_ROOT_KEY, type TrashRow } from "../trashModel";
+import { useSessionDeleteFocusRestore } from "./useSessionDeleteFocusRestore";
 import type { MovePickSubject } from "./SessionListChrome";
 import type { FolderNamePrompt } from "./SessionListOverlays";
 
@@ -277,19 +278,9 @@ export function executeSessionRowCommand(
         return;
       }
       if (!session) return;
-      const visible = [
-        ...(ctx.listRef.current?.querySelectorAll<HTMLElement>("[data-desktop-item]") ?? []),
-      ].filter((candidate) => candidate.offsetParent !== null);
-      const index = visible.indexOf(el);
-      const neighbour = (visible[index + 1] ?? visible[index - 1])?.dataset.desktopItem;
+      // Post-delete focus restoration is handled deterministically by
+      // useSessionDeleteFocusRestore once the deleted row leaves the tree.
       ctx.onRequestDelete(session);
-      if (neighbour) {
-        window.setTimeout(() => {
-          if (!el.isConnected && !document.querySelector('[role="dialog"]')) {
-            ctx.focusRow(neighbour);
-          }
-        }, 300);
-      }
       return;
     }
     case "replaceOrFork": {
@@ -774,6 +765,8 @@ export function useSessionListDesktopEffects({
     selectSessionLabelRef,
     onMovePickKeyRef,
   });
+
+  useSessionDeleteFocusRestore(desktop, listRef, tree);
 
   useEffect(() => {
     if (!desktop || !menuAnchorRowId) return undefined;
