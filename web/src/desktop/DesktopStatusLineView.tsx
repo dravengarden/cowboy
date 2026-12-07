@@ -92,6 +92,7 @@ export function StatusLineHints({
   hints: readonly StatusLineHint[];
   allHighPriority: boolean;
 }): React.JSX.Element | null {
+  const tokens = useUiTokens();
   if (hints.length === 0) return null;
   return (
     <Stack
@@ -102,15 +103,28 @@ export function StatusLineHints({
       data-shortcut-reference
       sx={{
         minWidth: 0,
-        // Hints yield space; the connection segment on the right must not.
+        // Hints yield space; the telemetry and sync cluster on the right must not.
         overflowX: "auto",
         overflowY: "hidden",
         scrollbarWidth: "none",
         maxWidth: "100%",
-        color: "text.disabled",
+        color: tokens.text.muted,
         "@media (max-width: 640px)": { display: "none" },
       }}
     >
+      <Box
+        component="span"
+        aria-hidden
+        sx={{
+          width: "1px",
+          height: uiSize(12),
+          bgcolor: tokens.border.subtle,
+          flexShrink: 0,
+          ml: uiSize(2),
+          mr: uiSize(-2),
+          "@media (max-width: 1180px)": allHighPriority ? undefined : { display: "none" },
+        }}
+      />
       {hints.map((hint) => {
         const highPriority = allHighPriority || hint.priority === "high";
         return (
@@ -131,10 +145,11 @@ export function StatusLineHints({
           >
             <DesktopShortcut
               shortcut={hint.keys}
+              compact
               quiet
               availability={hint.availability ?? "available"}
             />
-            <Box component="span" sx={{ fontSize: UI_TYPE.xs, whiteSpace: "nowrap" }}>
+            <Box component="span" sx={{ fontSize: UI_TYPE.xs, lineHeight: 1, whiteSpace: "nowrap" }}>
               {hint.label}
             </Box>
           </Stack>
@@ -258,8 +273,9 @@ function StatusLineAnswer({ attention }: { attention: StatusLineStageReading["at
   );
 }
 
-/** A fixed-size sync instrument: it may change copy, tone and action, never
- * the space claimed from its neighbors or the height of the workspace. */
+/** Compact in-place sync instrument: sits snugly beside the leader chip while
+ * LIVE, and expands leftward into the bar's free space for Reconnecting/Retry
+ * without shifting workspace panes or the trailing leader anchor. */
 function StatusLineSyncSlot({
   fenced,
   onReload,
@@ -288,10 +304,9 @@ function StatusLineSyncSlot({
       data-desktop-sync-slot
       direction="row"
       alignItems="center"
-      gap={uiSize(4)}
+      gap={uiSize(5)}
       sx={{
-        width: uiSize(194),
-        height: uiSize(26),
+        height: uiSize(24),
         flexShrink: 0,
         px: uiSize(4),
         boxSizing: "border-box",
@@ -583,7 +598,7 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
               sx={{
                 display: "flex",
                 alignItems: "center",
-                justifyContent: "center",
+                justifyContent: "flex-start",
                 minWidth: 0,
                 width: "100%",
                 overflow: "hidden",
