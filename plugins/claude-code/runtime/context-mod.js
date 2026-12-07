@@ -1781,15 +1781,9 @@ export function register(on) {
       return next(event);
     if (
       context?.memory &&
-      [
-        "memory_search",
-        "memory_get",
-        "memory_put",
-        "memory_forget",
-        "memory_read",
-        "memory_execute",
-        "memory_receipt",
-      ].some((name) => event.tool === "mcp__matrix__" + name)
+      ["memory_search", "memory_get", "memory_put", "memory_forget"].some(
+        (name) => event.tool === "mcp__matrix__" + name,
+      )
     )
       return next(event);
     if (!context) return { deny: unavailable };

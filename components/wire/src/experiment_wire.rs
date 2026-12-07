@@ -13,6 +13,11 @@ pub const EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION: u16 = 62;
 pub const CANONICAL_V1_CURRENT_CATALOG_DIGEST: &str =
     "sha256:a74298213c86c7f8d7f36272b69662e47d24d7d63227406afbfa7d73d93bcee6";
 
+/// Canonical catalog digest for the unified `default` Cowboy MCP profile
+/// with empty feature flags (`{"schema":1,"profile":"default","features":{}}`).
+pub const CANONICAL_DEFAULT_CATALOG_DIGEST: &str =
+    "sha256:b0760d9c4c4475833da2e8181cf90342253a85091468cfd57449f6b4ecb44ce2";
+
 /// Whether `min_shim_version` is strictly newer than the baseline `0.1.0` shim
 /// floor (or unparseable, which fails closed). Weaker floors like `0.0.9` and
 /// equal `0.1.0` are satisfied by baseline runtimes.
@@ -47,11 +52,20 @@ impl ExperimentExtensionOverrides {
         let non_baseline_cowboy_profile = self
             .cowboy_mcp_profile
             .as_deref()
-            .is_some_and(|profile| profile != "v1_current");
-        let non_canonical_catalog = self
-            .cowboy_mcp_catalog_digest
-            .as_deref()
-            .is_some_and(|digest| digest != CANONICAL_V1_CURRENT_CATALOG_DIGEST);
+            .is_some_and(|profile| !matches!(profile, "default" | "v1_current"));
+        let non_canonical_catalog = match (
+            self.cowboy_mcp_profile.as_deref(),
+            self.cowboy_mcp_catalog_digest.as_deref(),
+        ) {
+            (_, None) => false,
+            (Some("default"), Some(digest)) => digest != CANONICAL_DEFAULT_CATALOG_DIGEST,
+            (Some("v1_current"), Some(digest)) => digest != CANONICAL_V1_CURRENT_CATALOG_DIGEST,
+            (None, Some(digest)) => {
+                digest != CANONICAL_DEFAULT_CATALOG_DIGEST
+                    && digest != CANONICAL_V1_CURRENT_CATALOG_DIGEST
+            }
+            (Some(_), Some(_)) => true,
+        };
         let stricter_min_shim = self
             .cowboy_mcp_min_shim_version
             .as_deref()
@@ -133,6 +147,24 @@ mod tests {
             }
             .requires_machine_delivery()
         );
+        assert!(
+            !ExperimentExtensionOverrides {
+                cowboy_mcp_profile: Some("default".to_owned()),
+                cowboy_mcp_catalog_digest: Some(CANONICAL_DEFAULT_CATALOG_DIGEST.to_owned()),
+                cowboy_mcp_min_shim_version: Some("0.1.0".to_owned()),
+                ..Default::default()
+            }
+            .requires_machine_delivery()
+        );
+        assert!(
+            !ExperimentExtensionOverrides {
+                cowboy_mcp_profile: Some("default".to_owned()),
+                cowboy_mcp_catalog_digest: Some(CANONICAL_DEFAULT_CATALOG_DIGEST.to_owned()),
+                cowboy_mcp_min_shim_version: Some("0.0.9".to_owned()),
+                ..Default::default()
+            }
+            .requires_machine_delivery()
+        );
     }
 
     #[test]
@@ -140,6 +172,18 @@ mod tests {
         for overrides in [
             ExperimentExtensionOverrides {
                 cowboy_mcp_profile: Some("v2_compact".to_owned()),
+                ..Default::default()
+            },
+            ExperimentExtensionOverrides {
+                cowboy_mcp_profile: Some("default".to_owned()),
+                cowboy_mcp_catalog_digest: Some(CANONICAL_V1_CURRENT_CATALOG_DIGEST.to_owned()),
+                cowboy_mcp_min_shim_version: Some("0.1.0".to_owned()),
+                ..Default::default()
+            },
+            ExperimentExtensionOverrides {
+                cowboy_mcp_profile: Some("default".to_owned()),
+                cowboy_mcp_catalog_digest: Some("sha256:custom-feature-catalog".to_owned()),
+                cowboy_mcp_min_shim_version: Some("0.1.0".to_owned()),
                 ..Default::default()
             },
             ExperimentExtensionOverrides {

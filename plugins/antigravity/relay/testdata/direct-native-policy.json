@@ -337,9 +337,7 @@
         "mcp_cowboy_cowboy_read",
         "mcp_cowboy_cowboy_receipt",
         "mcp_matrix_memory_search",
-        "mcp_matrix_memory_get",
-        "mcp_matrix_memory_read",
-        "mcp_matrix_memory_receipt"
+        "mcp_matrix_memory_get"
       ],
       "writable": {
         "decision": "allow"
@@ -353,7 +351,9 @@
         "mcp_cowboy_cowboy_execute",
         "mcp_matrix_memory_put",
         "mcp_matrix_memory_forget",
+        "mcp_matrix_memory_read",
         "mcp_matrix_memory_execute",
+        "mcp_matrix_memory_receipt",
         "mcp_cowboy_other",
         "mcp_docs_search",
         "mcp_local-tools_read",

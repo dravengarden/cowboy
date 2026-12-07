@@ -145,7 +145,7 @@ pub async fn handle(
         }
         Err(reason) => {
             let response = refusal_response(reason);
-            if response.status != 403 {
+            if !matches!(response.status, 403 | 410) {
                 tracing::debug!(
                     machine = machine_id,
                     session = session_id,
@@ -164,6 +164,10 @@ pub async fn handle(
 /// treats them as transient 503 outages eligible for `cached_outage_fallback`.
 fn refusal_response(reason: &str) -> Response {
     match reason {
+        "retired_matrix_surface" => Response {
+            status: 410,
+            body: format!(r#"{{"error":"{reason}"}}"#),
+        },
         "capability_fenced_safety"
         | "surface_binding_mismatch"
         | "invalid_experiment_surface_target"
@@ -314,6 +318,9 @@ async fn relay(
 > {
     request.validate().map_err(|_| "invalid request")?;
     let mut identity = identity(state, machine_id, session_id)?;
+    if request.path == "/mcp/blitz" {
+        return Err("retired_matrix_surface");
+    }
     let mut bound_assignment = None;
     if request.is_mcp_path()
         && let Some(store) = state.store.as_ref()
@@ -339,13 +346,6 @@ async fn relay(
             }
         }
     }
-    if request.path == "/mcp/blitz" {
-        return Err("invalid_experiment_surface_target");
-    }
-    if request.path == "/mcp/direct" {
-        request.path = "/mcp".to_owned();
-    }
-    let effective_path = request.path.clone();
     let home = state
         .service_config
         .get(&crate::config::schema::MEMORY_HOME_MACHINES)
@@ -356,7 +356,8 @@ async fn relay(
         .machine_control
         .connection_protocol(&home)
         .ok_or("the memory home Machine is not connected")?;
-    prepare_home_relay_for_protocol(home_protocol, &mut identity, &request)?;
+    prepare_home_relay_for_protocol(home_protocol, &mut identity, &mut request)?;
+    let effective_path = request.path.clone();
     let request_id = format!(
         "memory-{}",
         state.extensions.memory.next.fetch_add(1, Ordering::Relaxed)
@@ -416,9 +417,10 @@ fn apply_matrix_assignment_target(
         .get("mcp_path")
         .and_then(serde_json::Value::as_str)
         .ok_or("invalid_experiment_surface_target")?;
-    if surface_id == "blitz_lean"
-        || crate::store::experiments::matrix_surface_to_path(surface_id).ok() != Some(expected_path)
-    {
+    if surface_id == "blitz_lean" {
+        return Err("retired_matrix_surface");
+    }
+    if crate::store::experiments::matrix_surface_to_path(surface_id).ok() != Some(expected_path) {
         return Err("invalid_experiment_surface_target");
     }
     if !matches!(request.path.as_str(), "/mcp" | "/mcp/direct") {
@@ -430,19 +432,37 @@ fn apply_matrix_assignment_target(
 }
 
 /// Gate `memory_relay::Identity::surface_id` and `/mcp/direct` against the
-/// memory home Machine's negotiated protocol version so older Machines
-/// (`< EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION`) never receive unknown fields or
-/// unsupported surface paths.
+/// memory home Machine's negotiated protocol version so older Machines preserve
+/// split `/mcp/direct` routing on 62..=70 and pre-62 Machines never receive
+/// unknown fields or unsupported surface paths.
 fn prepare_home_relay_for_protocol(
     home_protocol: u16,
     identity: &mut Identity,
-    request: &Request,
+    request: &mut Request,
 ) -> Result<(), &'static str> {
     if request.path == "/mcp/blitz" {
-        return Err("invalid_experiment_surface_target");
+        return Err("retired_matrix_surface");
+    }
+    if home_protocol >= crate::machine_protocol::UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION {
+        if request.path == "/mcp/direct" {
+            request.path = "/mcp".to_owned();
+        }
+        return Ok(());
     }
     if home_protocol >= crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION {
-        return Ok(());
+        return match identity.surface_id.as_deref() {
+            Some("direct_v2") => Err("memory_home_machine_upgrade_required"),
+            Some("direct_v1") => {
+                request.path = "/mcp/direct".to_owned();
+                Ok(())
+            }
+            Some("legacy_hybrid") => {
+                request.path = "/mcp".to_owned();
+                Ok(())
+            }
+            None => Ok(()),
+            Some(_) => Err("invalid_experiment_surface_target"),
+        };
     }
     if request.path == "/mcp/direct" {
         return Err("memory_home_machine_upgrade_required");
@@ -462,8 +482,9 @@ fn prepare_home_relay_for_protocol(
 mod tests {
     use super::*;
     use crate::machine_protocol::{
-        EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, MACHINE_PROTOCOL_VERSION,
-        MEMORY_RELAY_PROTOCOL_VERSION, SWARM_LAUNCH_POLICY_PROTOCOL_VERSION,
+        COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION, EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+        MACHINE_PROTOCOL_VERSION, MEMORY_RELAY_PROTOCOL_VERSION,
+        SWARM_LAUNCH_POLICY_PROTOCOL_VERSION, UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION,
         WORKFLOWS_PROTOCOL_VERSION,
     };
 
@@ -493,8 +514,8 @@ mod tests {
         ] {
             // Baseline legacy_hybrid on /mcp strips surface_id cleanly and fits protocol 41.
             let mut baseline_id = sample_identity(Some("legacy_hybrid"));
-            let baseline_req = sample_request("/mcp");
-            prepare_home_relay_for_protocol(legacy_protocol, &mut baseline_id, &baseline_req)
+            let mut baseline_req = sample_request("/mcp");
+            prepare_home_relay_for_protocol(legacy_protocol, &mut baseline_id, &mut baseline_req)
                 .unwrap();
             assert!(baseline_id.surface_id.is_none());
             let cmd = MachineCommand::MemoryRelay {
@@ -510,7 +531,7 @@ mod tests {
                 prepare_home_relay_for_protocol(
                     legacy_protocol,
                     &mut direct_id,
-                    &sample_request("/mcp/direct"),
+                    &mut sample_request("/mcp/direct"),
                 ),
                 Err("memory_home_machine_upgrade_required")
             );
@@ -520,9 +541,9 @@ mod tests {
                 prepare_home_relay_for_protocol(
                     legacy_protocol,
                     &mut blitz_id,
-                    &sample_request("/mcp/blitz"),
+                    &mut sample_request("/mcp/blitz"),
                 ),
-                Err("invalid_experiment_surface_target")
+                Err("retired_matrix_surface")
             );
 
             // Even unassigned /mcp/direct is rejected below protocol 62.
@@ -531,7 +552,7 @@ mod tests {
                 prepare_home_relay_for_protocol(
                     legacy_protocol,
                     &mut unassigned_id,
-                    &sample_request("/mcp/direct"),
+                    &mut sample_request("/mcp/direct"),
                 ),
                 Err("memory_home_machine_upgrade_required")
             );
@@ -541,9 +562,9 @@ mod tests {
                 prepare_home_relay_for_protocol(
                     legacy_protocol,
                     &mut unassigned_blitz,
-                    &sample_request("/mcp/blitz")
+                    &mut sample_request("/mcp/blitz")
                 ),
-                Err("invalid_experiment_surface_target")
+                Err("retired_matrix_surface")
             );
 
             // legacy_hybrid is only baseline-equivalent on /mcp, never on /mcp/blitz.
@@ -552,29 +573,64 @@ mod tests {
                 prepare_home_relay_for_protocol(
                     legacy_protocol,
                     &mut legacy_on_blitz,
-                    &sample_request("/mcp/blitz"),
+                    &mut sample_request("/mcp/blitz"),
                 ),
-                Err("invalid_experiment_surface_target")
+                Err("retired_matrix_surface")
             );
         }
     }
 
     #[test]
-    fn protocol_62_home_machine_preserves_surface_id_and_direct_path() {
-        let mut direct_id = sample_identity(Some("direct_v1"));
-        let direct_req = sample_request("/mcp/direct");
-        prepare_home_relay_for_protocol(MACHINE_PROTOCOL_VERSION, &mut direct_id, &direct_req)
-            .unwrap();
-        assert_eq!(direct_id.surface_id.as_deref(), Some("direct_v1"));
-        let cmd = MachineCommand::MemoryRelay {
-            request_id: "mem-2".to_owned(),
-            identity: direct_id,
-            request: direct_req,
-        };
-        assert_eq!(
-            cmd.minimum_protocol(),
-            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
-        );
+    fn protocol_62_to_70_home_preserves_direct_v1_split_path_and_blocks_direct_v2() {
+        for proto in [
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+            COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION,
+        ] {
+            let mut direct_v1_id = sample_identity(Some("direct_v1"));
+            let mut direct_v1_req = sample_request("/mcp");
+            prepare_home_relay_for_protocol(proto, &mut direct_v1_id, &mut direct_v1_req).unwrap();
+            assert_eq!(direct_v1_id.surface_id.as_deref(), Some("direct_v1"));
+            assert_eq!(direct_v1_req.path, "/mcp/direct");
+            let cmd = MachineCommand::MemoryRelay {
+                request_id: "mem-2".to_owned(),
+                identity: direct_v1_id,
+                request: direct_v1_req,
+            };
+            assert_eq!(
+                cmd.minimum_protocol(),
+                EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION
+            );
+
+            let mut direct_v2_id = sample_identity(Some("direct_v2"));
+            let mut direct_v2_req = sample_request("/mcp");
+            assert_eq!(
+                prepare_home_relay_for_protocol(proto, &mut direct_v2_id, &mut direct_v2_req),
+                Err("memory_home_machine_upgrade_required")
+            );
+        }
+    }
+
+    #[test]
+    fn protocol_71_home_unifies_direct_v1_and_direct_v2_on_mcp() {
+        for (surface, req_path, expected_min_proto) in [
+            (
+                "direct_v1",
+                "/mcp/direct",
+                EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+            ),
+            ("direct_v2", "/mcp", UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION),
+        ] {
+            let mut id = sample_identity(Some(surface));
+            let mut req = sample_request(req_path);
+            prepare_home_relay_for_protocol(MACHINE_PROTOCOL_VERSION, &mut id, &mut req).unwrap();
+            assert_eq!(req.path, "/mcp");
+            let cmd = MachineCommand::MemoryRelay {
+                request_id: "mem-71".to_owned(),
+                identity: id,
+                request: req,
+            };
+            assert_eq!(cmd.minimum_protocol(), expected_min_proto);
+        }
     }
 
     #[test]
@@ -649,10 +705,25 @@ mod tests {
             apply_matrix_assignment_target(&direct, &mut wrong_id, &mut wrong_req),
             Err("surface_binding_mismatch")
         );
+
+        let blitz_assign = make_assign(
+            ExposureState::AssignedPending,
+            r#"{"surface_id":"blitz_lean","mcp_path":"/mcp/blitz"}"#,
+        );
+        let mut blitz_id = sample_identity(None);
+        let mut blitz_req = sample_request("/mcp");
+        assert_eq!(
+            apply_matrix_assignment_target(&blitz_assign, &mut blitz_id, &mut blitz_req),
+            Err("retired_matrix_surface")
+        );
     }
 
     #[test]
-    fn admission_refusals_return_non_cacheable_403_and_outages_return_503() {
+    fn admission_refusals_return_non_cacheable_403_or_410_and_outages_return_503() {
+        let retired = refusal_response("retired_matrix_surface");
+        assert_eq!(retired.status, 410);
+        assert_eq!(retired.body, r#"{"error":"retired_matrix_surface"}"#);
+
         for reason in [
             "capability_fenced_safety",
             "surface_binding_mismatch",

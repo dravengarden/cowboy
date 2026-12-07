@@ -145,6 +145,11 @@ impl MachineCommand {
                 ..
             } => MCP_NATIVE_CONFIRMATION_PROTOCOL_VERSION,
             Self::McpTransport { .. } => MCP_TRANSPORT_PROTOCOL_VERSION,
+            Self::MemoryRelay { identity, .. }
+                if identity.surface_id.as_deref() == Some("direct_v2") =>
+            {
+                UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION
+            }
             Self::MemoryRelay {
                 identity, request, ..
             } if identity.surface_id.is_some() || request.path == "/mcp/direct" => {

@@ -212,7 +212,7 @@ pub(crate) fn build_session_enrollment_input(
 /// without experiment overrides), and verified launch-CLI shim capability.
 /// Matrix surfaces require a configured, connected memory home Machine and
 /// runtime Machine satisfying the relay floor (`41+` for `legacy_hybrid`; `62+`
-/// for `direct_v1` and `blitz_lean`).
+/// for `direct_v1`, plus home `71+` for unified `direct_v2`).
 #[allow(clippy::fn_params_excessive_bools)]
 fn endpoint_readiness_for_protocols(
     runtime_protocol: Option<u16>,
@@ -225,6 +225,7 @@ fn endpoint_readiness_for_protocols(
 ) -> std::collections::BTreeMap<String, crate::store::experiments::EndpointReadiness> {
     use crate::machine_protocol::{
         EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION, MEMORY_RELAY_PROTOCOL_VERSION,
+        UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION,
     };
     use crate::store::experiments::EndpointReadiness;
 
@@ -262,53 +263,46 @@ fn endpoint_readiness_for_protocols(
         None
     };
 
-    let legacy_matrix_ready = if let Some(reason) = matrix_policy_block {
-        EndpointReadiness::unavailable(reason)
-    } else if !home_machine_configured {
-        EndpointReadiness::unavailable("stale_or_missing_readiness")
-    } else if !runtime_protocol.is_some_and(|p| p >= MEMORY_RELAY_PROTOCOL_VERSION) {
-        if runtime_protocol.is_some() {
-            EndpointReadiness::unavailable("machine_protocol_upgrade_required")
-        } else {
+    let matrix_readiness = |required_runtime: u16, required_home: u16| -> EndpointReadiness {
+        if let Some(reason) = matrix_policy_block {
+            EndpointReadiness::unavailable(reason)
+        } else if !home_machine_configured {
             EndpointReadiness::unavailable("stale_or_missing_readiness")
-        }
-    } else {
-        match home_protocol {
-            Some(p) if p >= MEMORY_RELAY_PROTOCOL_VERSION => EndpointReadiness::ready(),
-            Some(_) => {
-                EndpointReadiness::unavailable("memory_home_machine_protocol_upgrade_required")
+        } else if !runtime_protocol.is_some_and(|p| p >= required_runtime) {
+            if runtime_protocol.is_some() {
+                EndpointReadiness::unavailable("machine_protocol_upgrade_required")
+            } else {
+                EndpointReadiness::unavailable("stale_or_missing_readiness")
             }
-            None => EndpointReadiness::unavailable("stale_or_missing_readiness"),
+        } else {
+            match home_protocol {
+                Some(p) if p >= required_home => EndpointReadiness::ready(),
+                Some(_) => {
+                    EndpointReadiness::unavailable("memory_home_machine_protocol_upgrade_required")
+                }
+                None => EndpointReadiness::unavailable("stale_or_missing_readiness"),
+            }
         }
     };
 
-    let experiment_matrix_ready = if let Some(reason) = matrix_policy_block {
-        EndpointReadiness::unavailable(reason)
-    } else if !home_machine_configured {
-        EndpointReadiness::unavailable("stale_or_missing_readiness")
-    } else if !runtime_supports_experiments {
-        if runtime_protocol.is_some() {
-            EndpointReadiness::unavailable("machine_protocol_upgrade_required")
-        } else {
-            EndpointReadiness::unavailable("stale_or_missing_readiness")
-        }
-    } else {
-        match home_protocol {
-            Some(p) if p >= EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION => EndpointReadiness::ready(),
-            Some(_) => {
-                EndpointReadiness::unavailable("memory_home_machine_protocol_upgrade_required")
-            }
-            None => EndpointReadiness::unavailable("stale_or_missing_readiness"),
-        }
-    };
-
-    readiness.insert("matrix_mcp:legacy_hybrid".to_owned(), legacy_matrix_ready);
-    for surface in ["direct_v1", "direct_v2"] {
-        readiness.insert(
-            format!("matrix_mcp:{surface}"),
-            experiment_matrix_ready.clone(),
-        );
-    }
+    readiness.insert(
+        "matrix_mcp:legacy_hybrid".to_owned(),
+        matrix_readiness(MEMORY_RELAY_PROTOCOL_VERSION, MEMORY_RELAY_PROTOCOL_VERSION),
+    );
+    readiness.insert(
+        "matrix_mcp:direct_v1".to_owned(),
+        matrix_readiness(
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+        ),
+    );
+    readiness.insert(
+        "matrix_mcp:direct_v2".to_owned(),
+        matrix_readiness(
+            EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION,
+            UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION,
+        ),
+    );
     readiness.insert(
         "matrix_mcp:blitz_lean".to_owned(),
         EndpointReadiness::unavailable("retired_matrix_surface"),
@@ -659,11 +653,29 @@ mod tests {
             Some("machine_protocol_upgrade_required")
         );
 
-        // Protocol 62 + verified shim + non-sandboxed target + protocol-62 home unlocks every active surface.
-        let upgraded = super::endpoint_readiness_for_protocols(
+        // Protocol 62 + verified shim + protocol-62/70 home unlocks direct_v1, while direct_v2
+        // remains gated until the memory home Machine speaks protocol 71.
+        let home_62 = super::endpoint_readiness_for_protocols(
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
             true,
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            true,
+            false,
+            true,
+        );
+        assert!(home_62["matrix_mcp:direct_v1"].ready);
+        assert!(!home_62["matrix_mcp:direct_v2"].ready);
+        assert_eq!(
+            home_62["matrix_mcp:direct_v2"].reason.as_deref(),
+            Some("memory_home_machine_protocol_upgrade_required")
+        );
+
+        // Protocol-71 home unlocks both direct_v1 and direct_v2.
+        let upgraded = super::endpoint_readiness_for_protocols(
+            Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
+            true,
+            Some(crate::machine_protocol::UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION),
             true,
             true,
             false,

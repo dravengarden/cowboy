@@ -93,7 +93,11 @@ pub const NATIVE_CREDENTIAL_DONOR_PROTOCOL_VERSION: u16 = 69;
 pub const COLOCATED_FORK_WORKSPACE_PROTOCOL_VERSION: u16 = 69;
 /// Protocol 70 adds the opt-in non-Git in-place colocated workspace mode.
 pub const COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION: u16 = 70;
-pub const MACHINE_PROTOCOL_VERSION: u16 = COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION;
+/// Protocol 71 normalizes `/mcp/direct` to `/mcp`, accepts `direct_v1` and
+/// `direct_v2` on `/mcp`, and returns HTTP 410 `retired_matrix_surface` for
+/// `/mcp/blitz`.
+pub const UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION: u16 = 71;
+pub const MACHINE_PROTOCOL_VERSION: u16 = UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION;
 pub mod account_admission;
 pub mod colocated;
 pub mod native_promotion;
@@ -2155,7 +2159,7 @@ mod tests {
                 surface_id: Some("direct_v1".into()),
                 ..base_identity.clone()
             },
-            request: base_request,
+            request: base_request.clone(),
         };
         assert_eq!(
             with_surface.minimum_protocol(),
@@ -2168,6 +2172,22 @@ mod tests {
             MEMORY_RELAY_PROTOCOL_VERSION
         );
         assert!(with_surface.minimum_receive_protocol() <= WORKFLOWS_PROTOCOL_VERSION);
+
+        let with_unified_v2 = MachineCommand::MemoryRelay {
+            request_id: "mem-2b".into(),
+            identity: memory_relay::Identity {
+                surface_id: Some("direct_v2".into()),
+                ..base_identity.clone()
+            },
+            request: base_request,
+        };
+        assert_eq!(
+            with_unified_v2.minimum_protocol(),
+            UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION
+        );
+        const {
+            assert!(UNIFIED_MATRIX_SURFACE_PROTOCOL_VERSION <= MACHINE_PROTOCOL_VERSION);
+        }
 
         let with_direct_path = MachineCommand::MemoryRelay {
             request_id: "mem-3".into(),

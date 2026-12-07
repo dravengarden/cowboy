@@ -435,8 +435,8 @@ impl MemoryRelay {
         if request.path == "/mcp/blitz" {
             return (
                 Response {
-                    status: 403,
-                    body: "retired Matrix surface".to_owned(),
+                    status: 410,
+                    body: "retired_matrix_surface".to_owned(),
                 },
                 "live",
             );
@@ -548,7 +548,7 @@ async fn serve(
         raw_path.to_owned()
     };
     if effective_path == "/mcp/blitz" {
-        return StatusCode::FORBIDDEN.into_response();
+        return (StatusCode::GONE, "retired_matrix_surface").into_response();
     }
     let request = Request {
         path: if effective_path == "/mcp/direct" {
@@ -731,8 +731,8 @@ async fn home_request(identity: &Identity, request: &Request) -> Result<Response
     request.validate()?;
     if request.path == "/mcp/blitz" {
         return Ok(Response {
-            status: 403,
-            body: "retired Matrix surface".to_owned(),
+            status: 410,
+            body: "retired_matrix_surface".to_owned(),
         });
     }
     // Home Machine fail-closed surface verification (H6): if Controller pinned
@@ -1087,8 +1087,41 @@ mod tests {
         };
         blitz_req.validate().unwrap();
         let blitz_resp = relay.forward_mcp("s".to_owned(), blitz_req).await;
-        assert_eq!(blitz_resp.status, 403);
+        assert_eq!(blitz_resp.status, 410);
+        assert!(blitz_resp.body.contains("retired_matrix_surface"));
         assert!(!blitz_resp.body.contains("memory_search"));
+
+        // Direct HTTP POST /mcp/blitz and home_request also return HTTP 410 Gone.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let http_resp = client
+            .post(format!("{}/mcp/blitz", relay.endpoint))
+            .bearer_auth(relay.token("s"))
+            .body(r#"{"id":8,"method":"tools/list"}"#)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(http_resp.status(), 410);
+        assert_eq!(http_resp.text().await.unwrap(), "retired_matrix_surface");
+
+        let home_resp = home_request(
+            &Identity {
+                provider: "codex".to_owned(),
+                session: "s".to_owned(),
+                machine: "hawk".to_owned(),
+                workspace: None,
+                surface_id: None,
+            },
+            &Request {
+                path: "/mcp/blitz".to_owned(),
+                body: "{}".to_owned(),
+                headers: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(home_resp.status, 410);
+        assert!(home_resp.body.contains("retired_matrix_surface"));
     }
 
     #[tokio::test]

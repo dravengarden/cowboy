@@ -45,8 +45,6 @@ const READ_ONLY_MCP = new Set([
   "mcp_cowboy_cowboy_receipt",
   "mcp_matrix_memory_search",
   "mcp_matrix_memory_get",
-  "mcp_matrix_memory_read",
-  "mcp_matrix_memory_receipt",
 ]);
 
 export function validDirectNativeMcpServer(name) {

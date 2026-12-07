@@ -376,6 +376,17 @@ mod tests {
         }
     }
 
+    fn baseline_default_profile() -> ExperimentExtensionOverrides {
+        ExperimentExtensionOverrides {
+            cowboy_mcp_profile: Some("default".to_owned()),
+            cowboy_mcp_catalog_digest: Some(
+                crate::runtime_wire::CANONICAL_DEFAULT_CATALOG_DIGEST.to_owned(),
+            ),
+            cowboy_mcp_min_shim_version: Some("0.1.0".to_owned()),
+            ..Default::default()
+        }
+    }
+
     fn non_baseline_v2_compact() -> ExperimentExtensionOverrides {
         ExperimentExtensionOverrides {
             cowboy_mcp_profile: Some("v2_compact".to_owned()),
@@ -433,35 +444,37 @@ mod tests {
             WORKFLOWS_PROTOCOL_VERSION,
         ] {
             let runtime = runtime_with_machine_protocol(Hub::new(), protocol);
-            let session = session_with_experiment("daily-ai", baseline_v1_current());
-            let recovery = sample_recovery();
-            let readmit_binding = sample_readmit_binding();
+            for overrides in [baseline_v1_current(), baseline_default_profile()] {
+                let session = session_with_experiment("daily-ai", overrides);
+                let recovery = sample_recovery();
+                let readmit_binding = sample_readmit_binding();
 
-            for mut cmd in [
-                CoreCommand::EnsureSession {
-                    session: session.clone(),
-                },
-                CoreCommand::RecoverExecutionSession {
-                    session: Box::new(session.clone()),
-                    intent: Box::new(recovery),
-                    command_id: "rec-1".to_owned(),
-                },
-                CoreCommand::ReadmitAccountSession {
-                    session: Box::new(session.clone()),
-                    binding: Box::new(readmit_binding),
-                    command_id: "readmit-1".to_owned(),
-                },
-            ] {
-                assert_eq!(command_unsupported_reason(&runtime.shared, &cmd), None);
-                adapt_command_for_peer(&runtime.shared, &mut cmd).unwrap();
-                let adapted = command_start_session(&cmd).unwrap();
-                assert!(adapted.extensions.as_ref().unwrap().experiment.is_none());
-                let wire = serde_json::to_value(adapted.extensions.as_ref().unwrap()).unwrap();
-                assert!(wire.get("experiment").is_none());
-                let legacy: LegacySessionExtensions = serde_json::from_value(wire).unwrap();
-                assert_eq!(legacy.schema, SESSION_EXTENSIONS_SCHEMA);
-                assert!(legacy.memory_tools);
-                assert!(legacy.memory_recall);
+                for mut cmd in [
+                    CoreCommand::EnsureSession {
+                        session: session.clone(),
+                    },
+                    CoreCommand::RecoverExecutionSession {
+                        session: Box::new(session.clone()),
+                        intent: Box::new(recovery),
+                        command_id: "rec-1".to_owned(),
+                    },
+                    CoreCommand::ReadmitAccountSession {
+                        session: Box::new(session.clone()),
+                        binding: Box::new(readmit_binding),
+                        command_id: "readmit-1".to_owned(),
+                    },
+                ] {
+                    assert_eq!(command_unsupported_reason(&runtime.shared, &cmd), None);
+                    adapt_command_for_peer(&runtime.shared, &mut cmd).unwrap();
+                    let adapted = command_start_session(&cmd).unwrap();
+                    assert!(adapted.extensions.as_ref().unwrap().experiment.is_none());
+                    let wire = serde_json::to_value(adapted.extensions.as_ref().unwrap()).unwrap();
+                    assert!(wire.get("experiment").is_none());
+                    let legacy: LegacySessionExtensions = serde_json::from_value(wire).unwrap();
+                    assert_eq!(legacy.schema, SESSION_EXTENSIONS_SCHEMA);
+                    assert!(legacy.memory_tools);
+                    assert!(legacy.memory_recall);
+                }
             }
         }
     }

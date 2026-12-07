@@ -19,8 +19,9 @@ use crate::store::experiments::{
 static SEEN_HELP_TOPICS: LazyLock<parking_lot::Mutex<HashMap<String, HashSet<String>>>> =
     LazyLock::new(|| parking_lot::Mutex::new(HashMap::new()));
 
-/// Check for an active Cowboy MCP safety fence and retain the assignment
-/// for truthful exposure/telemetry. All historical profiles now use the compact API.
+/// Check for an active Cowboy MCP safety fence and retain any assigned
+/// `cowboy_mcp` experiment row so exposure and telemetry remain symmetric
+/// across all arms.
 pub(super) async fn resolve_cowboy_mcp_context(
     state: &AppState,
     meta: &SessionMeta,
@@ -39,20 +40,11 @@ pub(super) async fn resolve_cowboy_mcp_context(
         .list_session_experiment_assignments(&meta.id)
         .await
         .ok()
-        .and_then(|assignments| {
-            assignments.into_iter().find(|a| {
-                a.layer == ExperimentLayer::CowboyMcp
-                    && a.arm_id.is_some()
-                    && compact_assignment(&a.resolved_target_json)
-            })
-        }))
+        .and_then(|assignments| assignments.into_iter().find(eligible_cowboy_mcp_assignment)))
 }
 
-// A retired arm's descriptor is still valid history, but the compact
-// behavior must not be recorded as a fresh exposure to the old treatment.
-fn compact_assignment(resolved_target: &str) -> bool {
-    serde_json::from_str::<Value>(resolved_target)
-        .is_ok_and(|target| target["cowboy_mcp_profile"] == "v2_compact")
+fn eligible_cowboy_mcp_assignment(assign: &SessionExperimentAssignmentRecord) -> bool {
+    assign.layer == ExperimentLayer::CowboyMcp && assign.arm_id.is_some()
 }
 
 /// Emit one closed-vocabulary `ControllerAgentApi` fact and mark `assigned_pending -> exposed`.
@@ -159,14 +151,48 @@ pub(super) async fn record_cowboy_read_telemetry(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::experiments::AssignmentSource;
+
+    fn sample_assignment(
+        layer: ExperimentLayer,
+        arm_id: Option<&str>,
+        target_json: &str,
+    ) -> SessionExperimentAssignmentRecord {
+        SessionExperimentAssignmentRecord {
+            session_id: "sess-1".to_owned(),
+            session_created_at_ms: 1,
+            experiment_id: "exp-cowboy".to_owned(),
+            experiment_revision: 1,
+            layer,
+            arm_id: arm_id.map(str::to_owned),
+            assignment_prob_bps: arm_id.map(|_| 5000),
+            assignment_source: AssignmentSource::Randomized,
+            exposure_state: ExposureState::AssignedPending,
+            ineligible_reason: None,
+            resolved_target_json: target_json.to_owned(),
+            assigned_at_ms: 1,
+        }
+    }
 
     #[test]
-    fn retired_profile_does_not_receive_new_compact_exposure_credit() {
-        assert!(compact_assignment(r#"{"cowboy_mcp_profile":"v2_compact"}"#));
-        assert!(!compact_assignment(
-            r#"{"cowboy_mcp_profile":"v1_current"}"#
-        ));
-        assert!(!compact_assignment("{}"));
-        assert!(!compact_assignment("invalid"));
+    fn cowboy_mcp_telemetry_retains_all_assigned_arms_symmetrically() {
+        for (arm, target) in [
+            ("control", r#"{"cowboy_mcp_profile":"v1_current"}"#),
+            ("default", r#"{"cowboy_mcp_profile":"default"}"#),
+            ("treatment", r#"{"cowboy_mcp_profile":"v2_compact"}"#),
+        ] {
+            let assign = sample_assignment(ExperimentLayer::CowboyMcp, Some(arm), target);
+            assert!(eligible_cowboy_mcp_assignment(&assign), "{arm}");
+        }
+        assert!(!eligible_cowboy_mcp_assignment(&sample_assignment(
+            ExperimentLayer::CowboyMcp,
+            None,
+            "{}",
+        )));
+        assert!(!eligible_cowboy_mcp_assignment(&sample_assignment(
+            ExperimentLayer::MatrixMcp,
+            Some("treatment"),
+            r#"{"surface_id":"direct_v2"}"#,
+        )));
     }
 }

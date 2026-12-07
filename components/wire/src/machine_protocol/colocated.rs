@@ -61,7 +61,11 @@ fn colocated_command_requires_its_protocol() {
     );
     assert_eq!(forked_command.minimum_protocol(), 69);
     assert_eq!(super::COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION, 70);
-    assert_eq!(super::MACHINE_PROTOCOL_VERSION, 70);
+    const {
+        assert!(
+            super::MACHINE_PROTOCOL_VERSION >= super::COLOCATED_IN_PLACE_WORKSPACE_PROTOCOL_VERSION
+        );
+    }
 }
 
 #[cfg(test)]

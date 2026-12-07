@@ -236,17 +236,13 @@ export class Extensions {
   /**
    * Strict depth-1 child allowlist matching Rust `read_only_gate::is_child_allowed_extension_tool`:
    * children may call read-only Cowboy/Matrix tools and non-Cowboy/non-Matrix folder/user MCP tools,
-   * never `cowboy_execute` or `memory_put`/`memory_forget`/`memory_execute`.
+   * never `cowboy_execute` or `memory_put`/`memory_forget`.
    */
   isChildAllowedTool(name) {
     const route = this.routes.get(name);
     if (!route) return false;
     if (route.server === "matrix" || route.tool.startsWith("memory_")) {
-      return (
-        route.tool === "memory_search" ||
-        route.tool === "memory_get" ||
-        route.tool === "memory_read"
-      );
+      return route.tool === "memory_search" || route.tool === "memory_get";
     }
     if (route.server === "cowboy") {
       return (

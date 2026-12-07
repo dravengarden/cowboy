@@ -670,8 +670,8 @@ impl StartSession {
 }
 
 pub use crate::experiment_wire::{
-    CANONICAL_V1_CURRENT_CATALOG_DIGEST, ExperimentExtensionOverrides,
-    is_stricter_than_baseline_shim_version,
+    CANONICAL_DEFAULT_CATALOG_DIGEST, CANONICAL_V1_CURRENT_CATALOG_DIGEST,
+    ExperimentExtensionOverrides, is_stricter_than_baseline_shim_version,
 };
 
 /// Per-session switches for session-extension Plugins. Which memory backend

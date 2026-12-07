@@ -776,7 +776,7 @@ test("bridge failures deny instead of invoking the native fallback", async (t) =
 test("only questions, todos and enrolled exact memory tools pass through", async () => {
   for (const memory of [false, true]) {
     const { hook, api, calls, native, next } = await routingFixture({ memory });
-    const memoryTools = ["search", "get", "put", "forget", "read", "execute", "receipt"].map(
+    const memoryTools = ["search", "get", "put", "forget"].map(
       (name) => "mcp__matrix__memory_" + name,
     );
     const allowed = [
@@ -802,7 +802,9 @@ test("only questions, todos and enrolled exact memory tools pass through", async
       "mcp__foreign__read",
       "mcp__targetdbx__query",
       "mcp__matrix__memory_get_extra",
-      "mcp__matrix__memory_execute_extra",
+      "mcp__matrix__memory_read",
+      "mcp__matrix__memory_execute",
+      "mcp__matrix__memory_receipt",
       ...(memory ? [] : memoryTools),
     ]) {
       assert.equal(typeof (await hook.handler(api, { tool }, next)).deny, "string");

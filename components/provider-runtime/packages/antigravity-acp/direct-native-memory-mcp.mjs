@@ -8,7 +8,7 @@ import { sessionExtensions } from "@cowboy/memory-client";
 
 const MAX_BODY = 1024 * 1024;
 const METHODS = new Set(["initialize", "notifications/initialized", "tools/list", "tools/call"]);
-const PATHS = new Set(["/mcp", "/mcp/direct", "/mcp/blitz"]);
+const PATHS = new Set(["/mcp", "/mcp/direct"]);
 
 export function memoryRelay(memory) {
   if (memory?.protocol !== "matrix_http_v1") return undefined;

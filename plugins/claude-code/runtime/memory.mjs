@@ -15,12 +15,7 @@ import {
 } from "@cowboy/memory-client";
 export { callGuidance, MatrixClient, memoryConfiguration, memoryToolNames, sessionExtensions };
 // Legacy Matrix enrollment without a session-extension descriptor.
-export const MATRIX_TOOLS = [
-  ...MEMORY_TOOLS,
-  "memory_read",
-  "memory_execute",
-  "memory_receipt",
-].map((tool) => "mcp__matrix__" + tool);
+export const MATRIX_TOOLS = MEMORY_TOOLS.map((tool) => "mcp__matrix__" + tool);
 
 export function claudePrompt(frame) {
   const content = frame.message?.content;

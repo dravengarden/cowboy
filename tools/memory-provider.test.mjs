@@ -7,12 +7,10 @@ import {
   MATRIX_TOOLS,
   memoryToolNames,
 } from "../plugins/claude-code/runtime/memory.mjs";
-test("Claude permits the exact Matrix CodeAct tools", () => {
+test("Claude permits the exact Matrix direct tools", () => {
   assert.deepEqual(
     MATRIX_TOOLS,
-    ["search", "get", "put", "forget", "read", "execute", "receipt"].map(
-      (name) => "mcp__matrix__memory_" + name,
-    ),
+    ["search", "get", "put", "forget"].map((name) => "mcp__matrix__memory_" + name),
   );
 });
 test("Claude allows only the installed backend's enabled tools", () => {
@@ -68,10 +66,7 @@ test("only memory.mjs imports the memory client package in a Provider runtime", 
   for (const plugin of ["claude-code", "codex"]) {
     const directory = new URL(`../plugins/${plugin}/runtime/`, import.meta.url);
     for (const name of readdirSync(directory)) {
-      if (
-        !/\.m?js$/.test(name) || name.includes(".test.") ||
-        name === "memory.mjs"
-      ) {
+      if (!/\.m?js$/.test(name) || name.includes(".test.") || name === "memory.mjs") {
         continue;
       }
       const source = readFileSync(new URL(name, directory), "utf8");
