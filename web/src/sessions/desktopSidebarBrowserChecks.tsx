@@ -253,14 +253,27 @@ function checkDesktopSidebarGeometry({
       provider.getBoundingClientRect().right < title.getBoundingClientRect().left,
     "Provider logo must sit between status and title",
   );
-  check(!quiet.querySelector("[data-desktop-row-facts]"), "quiet row has a blank facts line");
-  const line = parent.querySelector<HTMLElement>("[data-desktop-row-facts]")!;
+  const quietTitleLine = quiet.querySelector<HTMLElement>("[data-desktop-row-line='title']")!;
   check(
-    line.querySelector("[role='note']") &&
-      parent.getBoundingClientRect().height > quiet.getBoundingClientRect().height,
-    "facts need a natural second line",
+    !quietTitleLine.querySelector("[data-desktop-session-subtitle]"),
+    "session metadata should sit on Line 2, not crowd the title line",
   );
+  const quietFacts = quiet.querySelector<HTMLElement>("[data-desktop-row-facts]")!;
+  check(
+    !quietFacts.querySelector("[role='note']") &&
+      quietFacts.querySelector("[data-desktop-session-subtitle]")?.textContent === "hawk",
+    "quiet row should show compact machine metadata without extra badges on Line 2",
+  );
+  const line = parent.querySelector<HTMLElement>("[data-desktop-row-facts]")!;
   const note = line.querySelector("[role='note']")!;
+  const parentMeta = line.querySelector<HTMLElement>("[data-desktop-session-subtitle]")!;
+  const parentFold = line.querySelector<HTMLElement>("[data-session-child-fold]")!;
+  check(
+    Boolean(note) &&
+      parentMeta.textContent === "hawk" &&
+      parentFold.getBoundingClientRect().right <= parentMeta.getBoundingClientRect().left + 1,
+    "facts line must place compact metadata after badges and fold control",
+  );
   check(
     getComputedStyle(note).backgroundColor === tokenColor("status-warning-bg", "backgroundColor"),
     "attention badge is not tinted",

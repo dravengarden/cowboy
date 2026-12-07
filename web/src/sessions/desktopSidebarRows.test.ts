@@ -10,6 +10,7 @@ import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import { desktopItemFocusBoxShadow } from "../desktop/DesktopEmbeddedControl";
 import { SESSION_ROW_KEY_COMMANDS } from "./useSessionListCommands";
 import { DesktopRowProviderIcon, DesktopSessionRowActions } from "./DesktopSidebarRowChrome";
+import { compactDesktopSessionMeta, compactSessionModelLabel } from "./desktopSessionMeta";
 import { DesktopSessionFactLine, desktopSessionFacts } from "./DesktopSessionRowFacts";
 import { SessionChildFoldBadge } from "./SessionListChildRows";
 import { buildSessionListRowStyles, desktopInsetRowSx } from "./sessionListRowStyles";
@@ -204,4 +205,75 @@ test("Inline row actions advertise the live command bindings, with no invented v
     assertStringIncludes(markup, `aria-label="${label} (${key.toUpperCase()})"`);
   }
   assertStringIncludes(markup, "data-ui-chrome-group");
+});
+
+test("Compact sidebar model labels drop zero-value provider noise and version boilerplate", () => {
+  const cases: readonly [string | null | undefined, string][] = [
+    ["gemini-4-neon", "neon"],
+    ["gemini-4-neon-xhigh", "neon"],
+    ["gemini-3.1-pro-high", "pro"],
+    ["gemini-2.5-flash-lite", "flash-lite"],
+    ["claude-opus-4-6", "opus"],
+    ["claude-opus-4-6[1m]", "opus"],
+    ["claude-sonnet-4-5-20250929", "sonnet"],
+    ["claude-haiku-4-5", "haiku"],
+    ["sol-6-2-max", "sol"],
+    ["sol-6-2/xhigh", "sol"],
+    ["astra-max", "astra"],
+    ["gpt-5.3-codex", "gpt-5.3"],
+    ["gpt-5-mini", "gpt-5-mini"],
+    ["deepseek-reasoner", "reasoner"],
+    ["deepseek-r1", "r1"],
+    ["grok-4", "grok-4"],
+    ["antigravity", ""],
+    ["agy", ""],
+    ["Claude Code", ""],
+    ["Codex", ""],
+    ["Gemini", ""],
+    [null, ""],
+  ];
+  for (const [input, expected] of cases) {
+    assertEquals(compactSessionModelLabel(input), expected);
+  }
+});
+
+test("Compact desktop session metadata formats machine + model and renders after badges on Line 2", () => {
+  const localMeta = compactDesktopSessionMeta(quietSidebarSession, "gemini-4-neon");
+  assertEquals(localMeta?.label, "hawk neon");
+  assertEquals(localMeta?.tooltipTitle, "hawk · gemini-4-neon");
+
+  const dormantMeta = compactDesktopSessionMeta(quietSidebarSession, undefined);
+  assertEquals(dormantMeta?.label, "hawk");
+  assertStringIncludes(dormantMeta?.tooltipTitle ?? "", "hawk · ");
+
+  const remoteSession = {
+    ...quietSidebarSession,
+    machine_id: "ovh",
+    cwd: "/remote",
+    execution_binding: {
+      schema: 1,
+      phase: "ready",
+      runtime: { machine_id: "ovh", cwd: "/remote" },
+      environment: { protocol: 1, machine_id: "hawk" },
+      workspace: { cwd: "/srv/storage/fast0/agent/sessions/s1" },
+    },
+  };
+  const remoteMeta = compactDesktopSessionMeta(remoteSession, "claude-opus-4-6");
+  assertEquals(remoteMeta?.label, "ovh → hawk opus");
+  assertEquals(remoteMeta?.tooltipTitle, "OVH → Hawk · claude-opus-4-6");
+  assertStringIncludes(remoteMeta?.tooltipDetail ?? "", "Remote");
+
+  const facts = desktopSessionFacts(
+    { ...quietSidebarSession, paused: true },
+    factInputs(),
+    false,
+  );
+  const fold = createElement("span", { "data-session-child-fold": "parent" }, "↳ 9");
+  const markup = renderToStaticMarkup(
+    createElement(DesktopSessionFactLine, { badges: facts, fold, meta: localMeta }),
+  );
+  assertStringIncludes(markup, "data-desktop-session-subtitle");
+  assertStringIncludes(markup, ">hawk neon<");
+  assert(markup.indexOf('role="note"') < markup.indexOf("data-session-child-fold"));
+  assert(markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-session-subtitle"));
 });

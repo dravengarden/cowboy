@@ -103,10 +103,22 @@ export function SidebarChromeGroup({ label, children }: { label: string; childre
  * Add direct R/M/X actions as the text area grows. Queries are relative to
  * the row's own text area/font scale, not the window or pointer type. */
 const actionSelector = (key: string) => `& [data-ui-chrome-action][aria-label$='(${key})']`;
-const sessionActionSlotSx = {
+const sessionActionVisibilitySx = {
   [actionSelector("R")]: { display: "none" },
   [actionSelector("M")]: { display: "none" },
   [actionSelector("X")]: { display: "none" },
+  "@container sidebar-row-text (min-width: calc(8.7em + 8px))": {
+    [actionSelector("R")]: { display: "inline-flex" },
+  },
+  "@container sidebar-row-text (min-width: calc(12.5em + 8px))": {
+    [actionSelector("M")]: { display: "inline-flex" },
+  },
+  "@container sidebar-row-text (min-width: calc(15.5em + 4px))": {
+    [actionSelector("X")]: { display: "inline-flex" },
+  },
+};
+const sessionActionSlotSx = {
+  ...sessionActionVisibilitySx,
   "@container sidebar-row-text (min-width: calc(8.7em + 8px))": {
     minWidth: sidebarActionGroupWidth(2),
     [actionSelector("R")]: { display: "inline-flex" },
@@ -136,7 +148,7 @@ export function DesktopSidebarRowText({
   titleHint?: string | undefined;
   titleDetail?: string | undefined;
   active: boolean;
-  subtitle: string;
+  subtitle?: string | undefined;
   subtitleDetail?: string | undefined;
   subtitleColor?: string | undefined;
   actions?: ReactNode;
@@ -152,15 +164,25 @@ export function DesktopSidebarRowText({
         fontSize: UI_TYPE.base,
       }}
     >
-      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(4), minWidth: 0 }}>
+      <Box
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(4),
+          minWidth: 0,
+          height: uiSize(22),
+        }}
+      >
         <HintTooltip title={titleHint ?? title} detail={titleDetail} enterDelay={500}>
           <Typography
             data-desktop-row-title
             noWrap
             sx={{
               flex: "0 1 auto",
-              minWidth: "40%",
-              "@container sidebar-row-text (max-width: calc(5em + 8px))": { minWidth: 0 },
+              minWidth: subtitle ? "40%" : 0,
+              ...(subtitle
+                ? { "@container sidebar-row-text (max-width: calc(5em + 8px))": { minWidth: 0 } }
+                : {}),
               fontSize: UI_TYPE.md,
               lineHeight: 1.25,
               fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
@@ -170,51 +192,70 @@ export function DesktopSidebarRowText({
             {title}
           </Typography>
         </HintTooltip>
-        <Box
-          sx={{
-            flex: "1 1 0",
-            minWidth: `min(${sidebarActionGroupWidth(1)}, 100%)`,
-            position: "relative",
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "flex-end",
-            height: uiSize(22),
-            ...(sessionCommands && sessionActionSlotSx),
-          }}
-        >
-          <HintTooltip title={subtitle} detail={subtitleDetail} enterDelay={500}>
-            <Typography
-              data-desktop-session-subtitle
-              noWrap
-              sx={{
-                flex: "1 1 0",
-                minWidth: 0,
-                textAlign: "right",
-                fontSize: UI_TYPE.xs,
-                color: subtitleColor,
-                lineHeight: 1.25,
-                visibility: actions ? "hidden" : "visible",
-              }}
-            >
-              {subtitle}
-            </Typography>
-          </HintTooltip>
-          {actions && (
+        {subtitle ? (
+          <Box
+            sx={{
+              flex: "1 1 0",
+              minWidth: `min(${sidebarActionGroupWidth(1)}, 100%)`,
+              position: "relative",
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "flex-end",
+              height: uiSize(22),
+              ...(sessionCommands && sessionActionSlotSx),
+            }}
+          >
+            <HintTooltip title={subtitle} detail={subtitleDetail} enterDelay={500}>
+              <Typography
+                data-desktop-session-subtitle
+                noWrap
+                sx={{
+                  flex: "1 1 0",
+                  minWidth: 0,
+                  textAlign: "right",
+                  fontSize: UI_TYPE.xs,
+                  color: subtitleColor,
+                  lineHeight: 1.25,
+                  visibility: actions ? "hidden" : "visible",
+                }}
+              >
+                {subtitle}
+              </Typography>
+            </HintTooltip>
+            {actions && (
+              <Box
+                data-desktop-row-actions
+                data-desktop-claims="Enter"
+                sx={{
+                  position: "absolute",
+                  inset: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "flex-end",
+                }}
+              >
+                {actions}
+              </Box>
+            )}
+          </Box>
+        ) : (
+          actions && (
             <Box
               data-desktop-row-actions
               data-desktop-claims="Enter"
               sx={{
-                position: "absolute",
-                inset: 0,
+                ml: "auto",
+                flex: "0 0 auto",
                 display: "flex",
                 alignItems: "center",
                 justifyContent: "flex-end",
+                ...(sessionCommands && sessionActionVisibilitySx),
               }}
             >
               {actions}
             </Box>
-          )}
-        </Box>
+          )
+        )}
       </Box>
     </Box>
   );

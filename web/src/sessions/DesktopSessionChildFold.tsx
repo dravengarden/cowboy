@@ -37,11 +37,11 @@ export function DesktopSessionChildFold({
         if (event.key === "Enter" || event.key === " ") trigger(event);
       }}
       sx={{
-        flex: "1 1 auto",
-        display: "flex",
+        flex: "0 1 auto",
+        display: "inline-flex",
         alignItems: "center",
         minWidth: uiSize(18),
-        gap: uiSize(3),
+        gap: uiSize(2),
         cursor: "pointer",
         borderRadius: `${UI_RADIUS.tail}px`,
         "& [role='note']": { fontFamily: UI_FONT_FAMILY.mono },
@@ -98,11 +98,10 @@ export function DesktopSessionChildFold({
         component="span"
         data-child-fold-chevron
         sx={{
-          ml: "auto",
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "center",
-          width: uiSize(18),
+          width: uiSize(16),
           height: uiSize(16),
           flexShrink: 0,
           borderRadius: `${UI_RADIUS.tail}px`,

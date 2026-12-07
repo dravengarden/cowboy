@@ -12,9 +12,6 @@ import { HintTooltip } from "./HintTooltip";
 import { SessionAttentionMenu } from "./SessionAttention";
 import type { SessionFoldersValue } from "./sessionFolders";
 import type { FolderRow } from "./sessionTree";
-import { contextModel } from "./modelUsage";
-import { providerName } from "./providerPresentation";
-import { sessionMachinePresentation } from "./sessionExecution";
 import { sessionListProjectLabel } from "./sessionProject";
 import { desktopSize } from "./surface/desktopSize";
 import { UI_FONT_FAMILY, UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
@@ -25,6 +22,7 @@ import {
   DesktopRowProviderIcon,
   DesktopSidebarRowText,
 } from "./sessions/DesktopSidebarRowChrome";
+import { compactDesktopSessionMeta } from "./sessions/desktopSessionMeta";
 import { desktopSessionFacts, DesktopSessionFactLine } from "./sessions/DesktopSessionRowFacts";
 import { useDesktopSessionRowFacts } from "./sessions/useDesktopSessionRowFacts";
 import type { SubscriptionSnapshot } from "./subscriptionAccounts";
@@ -140,8 +138,9 @@ export function SessionRailStatus({ session }: { session: SessionMeta }): React.
 }
 
 /** Desktop consumes the row's already-known model option, not a per-row
- * network request. A dormant session with no model observation still names
- * its Provider. Host/route facts are read-only, with full detail on hover. */
+ * network request. Line 1 stays dedicated to the session title + hover
+ * actions; compact machine/model metadata sits on Line 2 after the badges,
+ * with full route and raw model details on hover. */
 export function DesktopSessionRowTitle({
   session: s,
   active,
@@ -163,12 +162,7 @@ export function DesktopSessionRowTitle({
 }): React.JSX.Element {
   const facts = useDesktopSessionRowFacts({ session: s, active, accounts, foldedChildren });
   const configuredModel = useSessionModelOption(s.id);
-  const model =
-    configuredModel ||
-    contextModel(s) ||
-    providerName(s.provider, s.provider_version, s.provider_generation_digest);
-  const machine = sessionMachinePresentation(s);
-  const subtitle = `${machine.label} · ${model}`;
+  const meta = compactDesktopSessionMeta(s, configuredModel);
   const title = s.title.startsWith(`${s.provider} · `)
     ? s.title.slice(s.provider.length + 3)
     : s.title;
@@ -206,11 +200,6 @@ export function DesktopSessionRowTitle({
           titleHint={s.title}
           titleDetail={sessionListProjectLabel(s)}
           active={active}
-          subtitle={subtitle}
-          subtitleDetail={machine.description}
-          subtitleColor={
-            machine.unavailable ? tokenVar("status.warning.fg") : tokenVar("text.muted")
-          }
           actions={actions}
           sessionCommands
         />
@@ -218,6 +207,7 @@ export function DesktopSessionRowTitle({
       <DesktopSessionFactLine
         badges={desktopSessionFacts(s, facts, handedOff)}
         fold={foldControl}
+        meta={meta}
       />
     </Stack>
   );

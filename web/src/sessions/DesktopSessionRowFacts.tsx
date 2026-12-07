@@ -17,13 +17,16 @@ import {
   SubdirectoryArrowRightOutlined,
   UpgradeOutlined,
 } from "@mui/icons-material";
-import { Box } from "@mui/material";
+import { Box, Typography } from "@mui/material";
 import type { ReactNode } from "react";
+import { HintTooltip } from "../HintTooltip";
 import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
 import { sessionProviderUpdate } from "../providerUpdateOffer";
 import { LoadingMark, MicroBadgeLine, type MicroBadgeSpec } from "../ui";
-import { UI_FONT_FAMILY, uiSize } from "../ui/tokens/designTokens";
+import { UI_FONT_FAMILY, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
+import { tokenVar } from "../ui/themes/variables";
+import type { DesktopSessionMetaPresentation } from "./desktopSessionMeta";
 import type { DesktopSessionRowFacts } from "./useDesktopSessionRowFacts";
 
 function updateFact(session: SessionMeta): MicroBadgeSpec | undefined {
@@ -205,17 +208,19 @@ export function desktopSessionFacts(
   return badges;
 }
 
-/** The optional facts line is independent of the title and has a fixed
- * trailing fold affordance. Overflow stays inside the badge lane, never
- * widens the Sessions list or displaces the fold control. */
+/** The optional facts line is independent of the title and places badges,
+ * child-fold controls, and compact machine+model metadata in one dense row.
+ * Overflow stays inside the badge lane and never widens the Sessions list. */
 export function DesktopSessionFactLine({
   badges,
   fold,
+  meta,
 }: {
   badges: readonly MicroBadgeSpec[];
   fold?: ReactNode;
+  meta?: DesktopSessionMetaPresentation | null | undefined;
 }) {
-  if (badges.length === 0 && !fold) return null;
+  if (badges.length === 0 && !fold && !meta) return null;
   return (
     <Box
       data-desktop-row-facts
@@ -223,7 +228,7 @@ export function DesktopSessionFactLine({
         minWidth: 0,
         display: "flex",
         alignItems: "center",
-        gap: uiSize(3),
+        gap: uiSize(4),
         pl: uiSize(21),
         "& [role='note']": {
           fontFamily: UI_FONT_FAMILY.mono,
@@ -253,6 +258,24 @@ export function DesktopSessionFactLine({
         </Box>
       )}
       {fold}
+      {meta && (
+        <Box sx={{ flex: "1 1 0", minWidth: 0, display: "flex", alignItems: "center" }}>
+          <HintTooltip title={meta.tooltipTitle} detail={meta.tooltipDetail} enterDelay={500}>
+            <Typography
+              data-desktop-session-subtitle
+              noWrap
+              sx={{
+                maxWidth: "100%",
+                fontSize: UI_TYPE.xs,
+                lineHeight: 1.25,
+                color: meta.unavailable ? tokenVar("status.warning.fg") : tokenVar("text.muted"),
+              }}
+            >
+              {meta.label}
+            </Typography>
+          </HintTooltip>
+        </Box>
+      )}
     </Box>
   );
 }
