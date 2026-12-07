@@ -200,6 +200,15 @@ function buildCmFormatMethods(
   };
 }
 
+function removeLeadingText(view: EditorView | undefined, length: number): boolean {
+  if (!view || view.composing || view.compositionStarted || length > view.state.doc.length) return false;
+  view.dispatch({
+    changes: { from: 0, to: length, insert: "" },
+    annotations: [Transaction.addToHistory.of(false), Transaction.remote.of(true)],
+  });
+  return true;
+}
+
 export function buildComposerEditorHandle(deps: ComposerEditorHandleDeps): ComposerEditorHandle {
   const {
     cmRef,
@@ -220,6 +229,8 @@ export function buildComposerEditorHandle(deps: ComposerEditorHandleDeps): Compo
     getValue: (): string => cmRef.current?.view?.state.doc.toString() ?? "",
     isComposing: (): boolean =>
       Boolean(cmRef.current?.view?.composing || cmRef.current?.view?.compositionStarted),
+    editorIdentity: () => cmRef.current?.view,
+    removeLeadingText: (length) => removeLeadingText(cmRef.current?.view, length),
     applyRemoteText: (next: string): boolean => {
       const view = cmRef.current?.view;
       if (!view) return false;

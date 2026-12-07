@@ -18,6 +18,8 @@ export interface ComposerEditorHandle {
   hasFocus: () => boolean;
   revealSelection: () => void;
   getValue: () => string;
+  editorIdentity?: () => object | undefined;
+  removeLeadingText?: (length: number) => boolean;
   applyRemoteText: (next: string) => boolean;
   isComposing?: () => boolean;
   getSelection: () => ComposerEditorSelection;
