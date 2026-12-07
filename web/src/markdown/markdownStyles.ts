@@ -35,7 +35,7 @@ export function markdownCodeFontSize(contextStep: number): string {
 export const MARKDOWN_BASE_SX = {
   wordBreak: "break-word",
   "& [data-md-p='true']": { my: 0.5, lineHeight: "inherit" },
-  "& [data-md-list='true']": { pl: 3, my: 0.5 },
+  "& [data-md-list='true']": { pl: "2em", my: 0.5 },
   "& [data-md-inline-code='true']": {
     px: "0.4em",
     py: "0.06em",

@@ -243,6 +243,40 @@ function measureBoxes(scroller: HTMLElement): string[] {
         `transform frame mismatch: ${outer.width}×${outer.height} vs ${inner.width}×${inner.height}`,
       );
   }
+  for (const list of scroller.querySelectorAll<HTMLElement>(`${BODY} ol[data-md-list="true"]`)) {
+    const listStyle = getComputedStyle(list);
+    const padLeft = parseFloat(listStyle.paddingLeft);
+    const fontSize = parseFloat(listStyle.fontSize);
+    if (padLeft < fontSize * 1.75) {
+      errors.push(`ordered list indent too tight for markers: ${padLeft}px at ${fontSize}px font`);
+    }
+  }
+  for (const proseBlock of scroller.querySelectorAll<HTMLElement>(
+    `${BODY} [data-md-p], ${BODY} [data-md-quote], ${BODY} [data-md-list] > li`,
+  )) {
+    const frame = proseBlock.closest(FRAME);
+    const boundary = (frame && getComputedStyle(frame).display !== "contents"
+      ? frame
+      : proseBlock.closest(BODY)
+    )?.getBoundingClientRect();
+    if (!boundary) continue;
+    const walker = document.createTreeWalker(proseBlock, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (!node.textContent?.trim()) continue;
+      if (node.parentElement?.closest("pre, [data-markdown-table-scroll], .katex-display")) continue;
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        if (rect.width <= 0) continue;
+        if (rect.left < boundary.left - 2 || rect.right > boundary.right + 2) {
+          errors.push(
+            `prose text clipped outside frame: ${rect.left.toFixed(1)}..${rect.right.toFixed(1)} vs ${boundary.left.toFixed(1)}..${boundary.right.toFixed(1)}`,
+          );
+          break;
+        }
+      }
+    }
+  }
   return errors;
 }
 

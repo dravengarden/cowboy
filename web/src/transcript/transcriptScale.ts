@@ -30,12 +30,16 @@ export function zoomClampsTranscriptText(doc: Document): boolean {
   }
 }
 
-type TranscriptScaleMode = "inactive" | "zoom" | "transform";
-let mode: TranscriptScaleMode = "inactive";
+export type TranscriptScaleMode = "inactive" | "zoom" | "transform";
+export interface TranscriptScaleState {
+  readonly mode: TranscriptScaleMode;
+  readonly scale: number;
+}
+let state: TranscriptScaleState = { mode: "inactive", scale: 1 };
 const listeners = new Set<() => void>();
 
 export const transcriptScaleStore = {
-  get: (): TranscriptScaleMode => mode,
+  get: (): TranscriptScaleState => state,
   subscribe(listener: () => void): () => void {
     listeners.add(listener);
     return () => {
@@ -53,8 +57,10 @@ export function publishTranscriptScale(root: HTMLElement, zoom: string): void {
   root.style.setProperty("--cowboy-transcript-layout-unit", "16px");
   const doc = root.ownerDocument;
   if (!doc.defaultView || !doc.body) return;
-  const next = zoomClampsTranscriptText(doc) ? "transform" : "zoom";
-  if (next === mode) return;
-  mode = next;
+  const parsed = Number(zoom);
+  const scale = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+  const mode: TranscriptScaleMode = zoomClampsTranscriptText(doc) ? "transform" : "zoom";
+  if (state.mode === mode && state.scale === scale) return;
+  state = { mode, scale };
   for (const listener of listeners) listener();
 }

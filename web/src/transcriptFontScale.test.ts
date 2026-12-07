@@ -29,16 +29,14 @@ function render(element: ReactElement): string {
   return renderToStaticMarkup(createElement(ThemeProvider, { theme }, element));
 }
 
-test("streaming, settled and optimistic chunks use the same scaling frame, including the lazy source", () => {
+test("streaming, settled and optimistic chunks use concrete scaling without CSS-var transform math", () => {
   for (const desktop of [true, false]) {
     for (const mode of ["zoom", "transform"] as const) {
-      const context = desktop
-        ? mode === "zoom"
-          ? "desktop-zoom"
-          : "desktop-transform"
-        : mode === "zoom"
-          ? "mobile-zoom"
-          : "mobile-transform";
+      const context = {
+        surface: desktop ? ("desktop" as const) : ("mobile" as const),
+        mode,
+        scale: 0.65,
+      };
       const scoped = (element: ReactElement): string =>
         render(createElement(TranscriptScaleContext.Provider, { value: context }, element));
       for (const [role, streaming] of [
@@ -72,16 +70,40 @@ test("streaming, settled and optimistic chunks use the same scaling frame, inclu
           message,
           "--cowboy-ui-unit:var(--cowboy-transcript-layout-unit, 1rem)",
         );
-        const scaled =
-          mode === "zoom"
-            ? "zoom:var(--cowboy-transcript-zoom, 1)"
-            : "transform:scale(var(--cowboy-transcript-zoom, 1))";
+        assertEquals(message.includes("var(--cowboy-transcript-zoom"), false);
+        const scaled = mode === "zoom" ? "zoom:0.65" : "transform:scale(0.65)";
         assertStringIncludes(message, scaled);
+        if (mode === "transform" && role === "assistant") {
+          assertStringIncludes(message, "width:153.8462%");
+        }
         if (mode === "transform" && role === "user") {
           assertStringIncludes(message, "width:max-content");
-          assertStringIncludes(message, "width:var(--cowboy-transcript-frame-width, auto)");
+          assertStringIncludes(message, "* 1.538462)");
         }
       }
+      const unscaled = render(
+        createElement(
+          TranscriptScaleContext.Provider,
+          { value: { ...context, scale: 1 } },
+          createElement(ItemView, {
+            item: {
+              kind: "message",
+              key: "unscaled",
+              role: "assistant",
+              chunks: [{ type: "text", text: "Full scale prose" }],
+            },
+            sessionId: "fixture",
+            status: "running",
+            provider: "codex",
+            desktop,
+            streaming: false,
+            selectedToolKey: null,
+            onOpenTool: (): void => undefined,
+          }),
+        ),
+      );
+      assertEquals(unscaled.includes("transform:scale"), false);
+      assertEquals(unscaled.includes("overflow:clip"), false);
       const optimistic = scoped(
         createElement(OptimisticUserBubble, {
           sessionId: "fixture",
@@ -100,6 +122,10 @@ test("streaming, settled and optimistic chunks use the same scaling frame, inclu
       assertEquals(optimistic.includes("data-message-copy-id="), false);
     }
   }
+});
+
+test("markdown list indent scales in em so ordered markers stay inside clipped transform frames", () => {
+  assertMatch(source("./markdown/markdownStyles.ts"), /& \[data-md-list='true'\]["']:\s*\{\s*pl:\s*"2em"/);
 });
 
 test("migrated transcript, Markdown and Desktop glyphs and text use scale helpers, not rem literals", () => {
