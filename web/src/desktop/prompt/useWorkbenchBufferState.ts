@@ -1,4 +1,5 @@
 import { deliveryDiagnostic } from "../../deliveryUiTelemetry";
+import { desktopImeOwnsKey } from "../commands/imeShortcut";
 import { desktopCompositionActive } from "../commands/keyIntent";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { QueuedMessage } from "../../store/types";
@@ -230,6 +231,16 @@ export function useWorkbenchCanvasKeys({
 }): (event: React.KeyboardEvent) => void {
   return useCallback(
     (event: React.KeyboardEvent): void => {
+      const native = event.nativeEvent;
+      if (desktopImeOwnsKey(native)) return;
+      if (
+        native.metaKey || native.ctrlKey || native.altKey ||
+        (!(native.target as Element | null)?.matches?.("[data-vim-command-sink]") &&
+          (native.key !== "ArrowUp" || native.shiftKey))
+      ) {
+        clearPromptChord(chordTrackerRef.current);
+        return;
+      }
       const isNew = activeBuffer.kind === "new";
       const isEmpty = isNew && newPrompt.getText().trim() === "" && !newPrompt.sendable;
       const lastMatch = isNew

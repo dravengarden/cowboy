@@ -244,3 +244,8 @@ test("replayed native promotion renders retain the image caret until commit", ()
   assertEquals(nativePromotionSelection(false, false, 41), undefined);
   assertEquals(nativePromotionSelection(true, true, 41), undefined);
 });
+
+test("IME hold expiry only invalidates a deferred editor kind transition", async () => {
+  const source = await Bun.file(new URL("./PlatformComposerEditor.tsx", import.meta.url)).text();
+  assertEquals(/if \(committedNativeTouchRef.current !== shouldUseNativeTouchEditor\(surfaceKindRef.current, latestTextRef.current\)\)\s+setImeHoldEpoch/.test(source), true);
+});

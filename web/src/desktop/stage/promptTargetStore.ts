@@ -176,6 +176,7 @@ function sameDraftContent(
     return false;
   return current.attachments.every((attachment, index) => {
     const other = next.attachments[index];
+    if (attachment === other) return true;
     if (!other || attachment.id !== other.id || attachment.pending !== other.pending) return false;
     return JSON.stringify(attachment) === JSON.stringify(other);
   });
@@ -196,11 +197,17 @@ export function writePromptDraft(
   const drafts = new Map(state.drafts);
   drafts.set(
     binding.sessionId,
-    cloneDraft({
+    {
       ...draft,
+      attachments:
+        current.attachments.length === draft.attachments.length &&
+        current.attachments.every((attachment, index) => attachment === draft.attachments[index])
+          ? current.attachments
+          : draft.attachments.map((attachment) => structuredClone(attachment)),
+      caret: { ...draft.caret },
       sessionId: binding.sessionId,
       draftRevision: current.draftRevision + (sameDraftContent(current, draft) ? 0 : 1),
-    }),
+    },
   );
   return { ...state, drafts };
 }

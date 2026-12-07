@@ -84,3 +84,13 @@ test("inputVim r command refuses to replace newlines or past-end positions", asy
   assert(src.includes('value[pos] === "\\n"'));
   assert(src.includes("pos >= value.length"));
 });
+
+test("text editing bypasses reader/list layout scans and prompt recall work", async () => {
+  const leader = await readDesktop("./commands/desktopLeaderKeydown.ts");
+  assert(leader.includes("(!textEditorOwnsKey || readerTab)"));
+  assert(/!textEditorOwnsKey && !scrollNavigation[\s\S]*?items: visibleRegionItems\(region\)/.test(leader));
+  const canvas = await readDesktop("./prompt/useWorkbenchBufferState.ts");
+  const handler = canvas.slice(canvas.indexOf("export function useWorkbenchCanvasKeys"));
+  assert(handler.indexOf("desktopImeOwnsKey(native)") < handler.indexOf("newPrompt.getText()"));
+  assert(handler.indexOf('native.key !== "ArrowUp"') < handler.indexOf('document.querySelector(".cm-tooltip-autocomplete")'));
+});

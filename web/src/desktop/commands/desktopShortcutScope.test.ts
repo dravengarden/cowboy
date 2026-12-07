@@ -95,3 +95,10 @@ test("desktopOverlayOwnsShortcuts detects all open canonical/legacy layers, not 
   assertEquals(desktopOverlayOwnsShortcuts(root([hidden])), false);
   assertEquals(desktopOverlayOwnsShortcuts(root([active, hidden])), true);
 });
+
+test("ordinary CM6 printable keys bypass the exclusive layer scan", async () => {
+  const router = await readDesktopCommandProviderSource();
+  const fastPath = router.indexOf("codeMirrorOwnsTextKey(event, commands.current.values(), normal)");
+  const scan = router.indexOf("const layers = exclusiveLayers()");
+  assertEquals(fastPath > 0 && fastPath < scan, true);
+});

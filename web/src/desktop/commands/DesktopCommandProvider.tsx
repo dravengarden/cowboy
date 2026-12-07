@@ -129,6 +129,21 @@ function focusedKeyOwner(event: KeyboardEvent) {
   return { eventElement, normalCommandSink, vimSinkRegionFocused, textEditorOwnsKey };
 }
 
+// A text-owned printable stroke cannot dispatch a workspace command, so it
+// need not discover visible modal layers. Browser chords still use the
+// ordinary layer-aware dispatch below.
+function codeMirrorOwnsTextKey(
+  event: KeyboardEvent,
+  commands: Iterable<DesktopCommand>,
+  normal: boolean,
+): boolean {
+  return (
+    desktopKeyIntent(event).owner === "text" &&
+    codeMirrorOwnsPrintableKey(event, commands, isMac) &&
+    !isBrowserChord(event, { normal })
+  );
+}
+
 function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): void {
   const {
     workspaceRef,
@@ -171,13 +186,21 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         return;
       }
 
+      const normal = !textEditorOwnsKey || normalCommandSink || isInputVimNormal(event.target);
+      if (
+        textEditorOwnsKey &&
+        !leaderArmed.current &&
+        pendingJumpChord.current === null &&
+        workspace.selectedSplitter === null &&
+        codeMirrorOwnsTextKey(event, commands.current.values(), normal)
+      )
+        return;
       const layers = exclusiveLayers();
       const top = layers.at(-1);
       const overlayOwnsKeys = top !== undefined;
       // Browser/OS chords are never translated into modal motions or label
       // continuations. Only registered matching workspace semantics (Save,
       // Reload etc.) may take one, and never behind a layer.
-      const normal = !textEditorOwnsKey || normalCommandSink || isInputVimNormal(event.target);
       if (isBrowserChord(event, { normal })) {
         if (leaderArmed.current) clearWorkspaceCommand();
         clearPendingJumpChord();
@@ -236,15 +259,6 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         clearPendingJumpChord();
         return;
       }
-      if (
-        textEditorOwnsKey &&
-        !leaderArmed.current &&
-        pendingJumpChord.current === null &&
-        workspace.selectedSplitter === null &&
-        desktopKeyIntent(event).owner === "text" &&
-        codeMirrorOwnsPrintableKey(event, commands.current.values(), isMac)
-      )
-        return;
       if (!leaderArmed.current && overlayOwnsKeys) {
         const modal = popupOwnsKeys() ? null : topmostModal();
         if (modal && handleDesktopModalKey(event, modal)) {

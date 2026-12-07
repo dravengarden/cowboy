@@ -26,10 +26,14 @@ export function createStageStore<T>(
   },
 ): StageStore<T> {
   let current = initial;
+  let lastPersisted: string | null = null;
   if (persistence?.storage) {
     try {
       const raw = persistence.storage.getItem(persistence.key);
-      if (raw !== null) current = persistence.decode(JSON.parse(raw));
+      if (raw !== null) {
+        current = persistence.decode(JSON.parse(raw));
+        lastPersisted = raw;
+      }
     } catch {
       // Corrupt or inaccessible storage falls back to the in-memory default.
     }
@@ -44,7 +48,11 @@ export function createStageStore<T>(
       if (persistence?.storage) {
         try {
           const value = persistence.encode ? persistence.encode(next) : next;
-          persistence.storage.setItem(persistence.key, JSON.stringify(value));
+          const encoded = JSON.stringify(value);
+          if (encoded !== lastPersisted) {
+            persistence.storage.setItem(persistence.key, encoded);
+            lastPersisted = encoded;
+          }
         } catch {
           // Losing persistence is not losing the live view.
         }

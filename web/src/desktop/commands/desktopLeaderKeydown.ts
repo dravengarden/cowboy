@@ -182,16 +182,19 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
   }
   if (handlePendingJumpChordKeyDown(leaderCtx)) return;
 
-  const region = workspace.focusedRegion
+  const readerTab =
+    workspace.mode === "normal" &&
+    workspaceCommandKey(event) === "Tab" &&
+    !event.ctrlKey && !event.metaKey && !event.altKey;
+  const region = workspace.focusedRegion && (!textEditorOwnsKey || readerTab)
     ? resolveVisibleRegionElement(workspace.focusedRegion)
     : null;
-  const items = visibleRegionItems(region);
   const scrollNavigation = region?.dataset.desktopNavigation === "scroll";
   const surfaceCtx = {
     event,
     workspace,
     region,
-    items,
+    items: [],
     scrollNavigation,
     textEditorOwnsKey,
     normalCommandSink,
@@ -200,7 +203,8 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
     armPendingJumpChord,
   };
   if (handleConversationReaderKeyDown(surfaceCtx)) return;
-  if (handleListRegionKeyDown(surfaceCtx)) return;
+  if (!textEditorOwnsKey && !scrollNavigation && workspace.mode === "normal" &&
+      handleListRegionKeyDown({ ...surfaceCtx, items: visibleRegionItems(region) })) return;
   if (
     handleDirectCommandKeyDown({
       event,

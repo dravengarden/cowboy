@@ -303,24 +303,26 @@ export function useComposerDraftController(
     textRef.current = next;
     for (const listener of textListeners.current) listener(next);
     const currentAttachments = attachmentsRef.current;
-    const reconciled = reconcileDeletedInlineImages(
-      previous,
-      next,
-      currentAttachments,
-      getInlineAttachment,
-    );
-    if (reconciled !== currentAttachments) {
-      attachmentsRef.current = reconciled;
-      setAttachmentsState(reconciled);
-    }
-    if (
-      imageTokensInText(previous).map((token) => token.id).join("\0") !==
-        imageTokensInText(next).map((token) => token.id).join("\0")
-    ) {
-      // Keep remounts (fullscreen collapse, session shell refresh) from
-      // reseeding CM6 with the pre-image draft. That stale seed is what
-      // flashes a second pasted thumbnail and then deletes it.
-      initialText.current = next;
+    if (currentAttachments.length > 0 || previous.includes("cowboy-att:") || next.includes("cowboy-att:")) {
+      const reconciled = reconcileDeletedInlineImages(
+        previous,
+        next,
+        currentAttachments,
+        getInlineAttachment,
+      );
+      if (reconciled !== currentAttachments) {
+        attachmentsRef.current = reconciled;
+        setAttachmentsState(reconciled);
+      }
+      if (
+        imageTokensInText(previous).map((token) => token.id).join("\0") !==
+          imageTokensInText(next).map((token) => token.id).join("\0")
+      ) {
+        // Keep remounts (fullscreen collapse, session shell refresh) from
+        // reseeding CM6 with the pre-image draft. That stale seed is what
+        // flashes a second pasted thumbnail and then deletes it.
+        initialText.current = next;
+      }
     }
     const nextHasText = next.trim().length > 0;
     setHasText((current) => current === nextHasText ? current : nextHasText);

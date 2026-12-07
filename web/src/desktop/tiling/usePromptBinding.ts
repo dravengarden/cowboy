@@ -52,6 +52,23 @@ export function chooseTarget(
   return true;
 }
 
+// The stage observes binding authority, not editor-local draft mutations.
+export function createPromptStageSnapshot(store: StageStore<PromptTargetState>) {
+  let cached = store.get();
+  return () => {
+    const next = store.get();
+    if (
+      cached.target !== next.target ||
+      cached.pinned !== next.pinned ||
+      cached.bindingRevision !== next.bindingRevision ||
+      cached.writableTargets !== next.writableTargets
+    ) {
+      cached = next;
+    }
+    return cached;
+  };
+}
+
 export function usePromptBinding(
   rootKey: string,
   stage: TilingState,
@@ -66,7 +83,8 @@ export function usePromptBinding(
     if (stores.current.size > 12) stores.current.delete(stores.current.keys().next().value!);
     return next;
   }, [rootKey]);
-  const state = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const getSnapshot = useMemo(() => createPromptStageSnapshot(store), [store]);
+  const state = useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot);
   const targets = useMemo(() => projectPromptTargets(stage, sessions), [stage, sessions]);
   const focused = activeTab(stage)?.surface;
   const wanted =
@@ -86,7 +104,10 @@ export function usePromptBinding(
     let timer: ReturnType<typeof setTimeout> | undefined;
     const ended = () => {
       clearTimeout(timer);
-      timer = setTimeout(() => setCompositionEpoch((n) => n + 1), 80);
+      if (!pending.current) return;
+      timer = setTimeout(() => {
+        if (pending.current) setCompositionEpoch((n) => n + 1);
+      }, 80);
     };
     document.addEventListener("compositionend", ended);
     return () => {

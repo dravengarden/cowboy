@@ -247,3 +247,37 @@ test("an optionally persisted device-local pin restores without draft content or
   assert.deepEqual(restored.drafts, new Map());
   assert.equal(createPromptTargetStore("workspace-b", storage).get().target, null);
 });
+
+test("draft-only changes do not rewrite persisted binding", () => {
+  const writes: string[] = [];
+  const store = createPromptTargetStore("workspace", {
+    getItem: () => null,
+    setItem: (_key, value) => writes.push(value),
+  });
+  store.update(() => ready());
+  store.update((state) => edit(state, "one"));
+  store.update((state) => edit(state, "two", [], true));
+  assert.equal(writes.length, 1);
+  store.update(togglePromptPin);
+  assert.equal(writes.length, 2);
+});
+
+test("unchanged attachment references survive draft writes but captured sends clone them", () => {
+  let state = edit(ready(), "one", [attachment]);
+  const stored = promptDraft(state, "a");
+  state = writePromptDraft(state, promptEditorBinding(state)!, stored.draftRevision, {
+    ...stored,
+    attachments: [...stored.attachments],
+    composing: true,
+  });
+  const next = promptDraft(state, "a");
+  assert.equal(next.attachments, stored.attachments);
+  assert.equal(next.draftRevision, stored.draftRevision);
+  state = writePromptDraft(state, promptEditorBinding(state)!, next.draftRevision, {
+    ...next,
+    composing: false,
+  });
+  const capture = capturePromptSend(state, promptEditorBinding(state)!, next.draftRevision, "send", "cmid")!;
+  assert.notEqual(capture.attachments[0], next.attachments[0]);
+  assert.deepEqual(capture.attachments, next.attachments);
+});
