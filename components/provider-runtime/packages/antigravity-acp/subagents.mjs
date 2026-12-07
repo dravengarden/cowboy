@@ -19,7 +19,7 @@
 import { randomUUID } from "node:crypto";
 import { syncDirectNativeMode } from "./direct-native-mode-file.mjs";
 import { childConfinement } from "./direct-native-policy.mjs";
-import { pinDirectNativeActivity } from "./direct-native-pins.mjs";
+import { pinDirectNativeActivity, settleDirectNativeActivity } from "./direct-native-pins.mjs";
 import { isCompactionPrompt } from "./compaction.mjs";
 import {
   noticeMatchesStepFailure,
@@ -1317,6 +1317,7 @@ export class Subagents {
       child.settled();
       this.evictIdle(child.parent);
       this.prune();
+      if (this.proxy.directNative) settleDirectNativeActivity(this.proxy, child.parent);
       return;
     }
     child.keepIdleOnCancel = false;
@@ -1333,6 +1334,7 @@ export class Subagents {
     }
     child.settled();
     this.prune();
+    if (this.proxy.directNative) settleDirectNativeActivity(this.proxy, child.parent);
   }
 
   /** Evict oldest idle Tier A children of `parentId` beyond `MAX_IDLE_CHILDREN`. */

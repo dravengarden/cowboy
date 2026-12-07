@@ -638,6 +638,9 @@ export function setDraft(sessionId: string, draft: Draft): void {
     return;
   }
   const previous = drafts.get(sessionId);
+  if (previous?.text === draft.text &&
+      previous.attachments.length === draft.attachments.length &&
+      previous.attachments.every((attachment, index) => attachment === draft.attachments[index])) return;
   drafts.set(sessionId, draft);
   cleared.delete(sessionId);
   if (sameStoredAttachments(previous, draft)) {

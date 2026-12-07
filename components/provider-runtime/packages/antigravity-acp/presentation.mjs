@@ -581,7 +581,8 @@ function presentNativeBuiltIn(call, name) {
  *   with clean titles (`<server> · <tool>`) matching Cowboy Web's `mcpIdentity`.
  * - Web built-ins (`search_web`, `read_url_content`, `view_content_chunk`)
  *   become `WebSearch` / `WebFetch`.
- * - Native `run_command` promotes `toolSummary` to `description` when absent.
+ * - Native `run_command` promotes `toolSummary` to `description` and fills in
+ *   the execute kind when agy omits it or uses the generic other kind.
  */
 export function presentDirectNativeToolCall(
   toolCall,
@@ -617,16 +618,20 @@ export function presentDirectNativeToolCall(
     }
     return shown;
   }
-  if (
-    rawName === "run_command" &&
-    typeof input?.toolSummary === "string" &&
-    input.toolSummary.trim() &&
-    input.description === undefined
-  ) {
-    return {
-      ...toolCall,
-      rawInput: { ...input, description: input.toolSummary.trim() },
-    };
+  if (rawName === "run_command") {
+    if (toolCall.kind == null || toolCall.kind === "other") {
+      toolCall = { ...toolCall, kind: "execute" };
+    }
+    if (
+      typeof input?.toolSummary === "string" &&
+      input.toolSummary.trim() &&
+      input.description === undefined
+    ) {
+      return {
+        ...toolCall,
+        rawInput: { ...input, description: input.toolSummary.trim() },
+      };
+    }
   }
   return presentNativeBuiltIn(toolCall, rawName);
 }

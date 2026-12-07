@@ -1,4 +1,4 @@
-//! Post-edit diagnostics for Codex, delivered from the Cowboy side.
+//! Post-edit diagnostics for Codex and native Antigravity, delivered from the Cowboy side.
 //!
 //! Codex has no accepted Cowboy-owned hook surface, so the Controller observes
 //! a completed `edit` tool call in the session stream (ACP diff/locations are
@@ -25,6 +25,13 @@ const MAX_TRACKED_CALLS: usize = 256;
 
 fn codex(provider: &str) -> bool {
     provider == "codex" || provider.starts_with("codex-")
+}
+
+fn uses_cowboy_push(meta: &crate::core::SessionMeta) -> bool {
+    use super::capability_exposure::RunMode;
+
+    codex(&meta.provider)
+        || (meta.provider == "antigravity" && RunMode::of(meta) == RunMode::Native)
 }
 
 /// Absolute target paths an ACP tool update names, from diffs and locations.
@@ -159,7 +166,7 @@ pub(in crate::server) async fn run(state: Arc<AppState>) {
         };
         if super::capability_exposure::policy(&state, &info.meta).post_edit
             == super::PostEditMode::Off
-            || !codex(&info.meta.provider)
+            || !uses_cowboy_push(&info.meta)
             || state.hub.is_managed_child(&session)
             || !state.hub.language_servers_allowed(&session)
         {
@@ -391,9 +398,14 @@ async fn deliver(
         );
         return;
     };
+    let route = if info.meta.provider == "antigravity" {
+        super::deliveries::Route::AntigravitySteering
+    } else {
+        super::deliveries::Route::CodexSteering
+    };
     let Some(delivery_id) = super::deliveries::begin(
         session,
-        super::deliveries::Route::CodexSteering,
+        route,
         super::changed_files(&value),
         super::deliveries::digest(&value),
     ) else {

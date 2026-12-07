@@ -313,3 +313,14 @@ test("discardDraft deletes IndexedDB attachment drafts immediately before listin
   await settle();
   assertEquals(reloaded.getDraft("cross-tab-removed"), { text: "", attachments: [] });
 });
+
+test("identical draft writes retain the captured repository revision", async () => {
+  const page = await loadPage(fakeStorage());
+  const attachment = image("same");
+  page.setDraft("same-revision", { text: "ready", attachments: [attachment] });
+  const captured = page.getDraft("same-revision");
+  page.setDraft("same-revision", { text: "ready", attachments: [attachment] });
+  if (page.getDraft("same-revision") !== captured) throw new Error("no-op replaced revision");
+  page.setDraft("same-revision", { text: "ready", attachments: [{ ...attachment }] });
+  if (page.getDraft("same-revision") === captured) throw new Error("new attachment did not replace revision");
+});

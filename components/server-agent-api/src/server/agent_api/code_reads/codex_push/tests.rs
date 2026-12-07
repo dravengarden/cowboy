@@ -71,7 +71,7 @@ fn notes_keep_repository_text_inside_the_fixed_presentation() {
 }
 
 #[test]
-fn only_codex_family_sessions_use_cowboy_side_delivery() {
+fn codex_family_provider_names_are_recognized() {
     assert!(codex("codex"));
     assert!(codex("codex-deepseek"));
     assert!(!codex("claude-code"));
@@ -110,4 +110,56 @@ fn shell_changes_read_only_source_like_files() {
         source_files(&paths),
         ["src/a.go", "docs/b.md", "pkg/d.rs", "e.ts", "f.py"]
     );
+}
+
+#[test]
+fn cowboy_push_supports_codex_and_only_native_antigravity() {
+    use crate::execution_environment::{
+        COLOCATED_PENDING_PHASE, ColocatedPendingV1, ExecutionBinding, WorkspaceLocation,
+    };
+    use crate::server::capability_exposure::test_support::register;
+
+    let hub = crate::core::Hub::new();
+    for provider in ["codex", "codex-deepseek", "claude-code", "antigravity"] {
+        for remote in [false, true] {
+            let id = format!("{provider}-{remote}");
+            let meta = register(&hub, &id, provider, remote);
+            assert_eq!(
+                uses_cowboy_push(&meta),
+                matches!(provider, "codex" | "codex-deepseek")
+                    || (provider == "antigravity" && !remote),
+                "{id}"
+            );
+        }
+    }
+
+    let mut meta = register(&hub, "colocated-antigravity", "antigravity", true);
+    assert!(!uses_cowboy_push(&meta));
+    let pending = ColocatedPendingV1 {
+        schema: 1,
+        phase: COLOCATED_PENDING_PHASE.into(),
+        preparation_id: "prep-1".into(),
+        session_id: "colocated-antigravity".into(),
+        machine_id: "hawk".into(),
+        workspace_id: "cowboy".into(),
+        source_path: "/sources/cowboy".into(),
+        account_id: "5f5f8e08-c104-4982-be58-717f0be79f01".parse().unwrap(),
+        base_session_id: None,
+        include_uncommitted: None,
+    };
+    let finalized = pending
+        .finalize(
+            WorkspaceLocation {
+                id: "cowboy".into(),
+                worktree_id: "colocated-antigravity".into(),
+                source_path: "/sources/cowboy".into(),
+                cwd: "/tasks/cowboy".into(),
+            },
+            "incarnation-1".into(),
+        )
+        .unwrap();
+    meta.execution_binding = Some(ExecutionBinding::from_record(
+        serde_json::to_value(finalized).unwrap(),
+    ));
+    assert!(uses_cowboy_push(&meta));
 }

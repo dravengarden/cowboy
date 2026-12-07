@@ -65,6 +65,24 @@ export function useTouchComposer(): boolean {
 // [[ios-file-picker-keyboard-limit]] family). `@` fuzzy-searches files via the
 // daemon; `/` lists agent commands. Matches the desktop completion data + token
 // format.
+function removeTextareaPrefix(
+  ta: HTMLTextAreaElement | null,
+  composing: () => boolean,
+  write: (ta: HTMLTextAreaElement, edit: NativeTextEdit) => void,
+  onChange: (next: string) => void,
+  length: number,
+): boolean {
+  if (!ta || composing() || length > ta.value.length) return false;
+  const next = ta.value.slice(length);
+  write(ta, {
+    value: next,
+    from: Math.max(0, ta.selectionStart - length),
+    to: Math.max(0, ta.selectionEnd - length),
+  });
+  onChange(next);
+  return true;
+}
+
 export const ComposerTextarea = forwardRef<
   ComposerEditorHandle,
   {
@@ -137,11 +155,7 @@ export const ComposerTextarea = forwardRef<
   const composingRef = useRef(false);
   const compositionEndedAtRef = useRef(0);
   const nativeImeOwns = (): boolean =>
-    imeOwnsEditable(
-      composingRef.current,
-      compositionEndedAtRef.current,
-      Date.now(),
-    );
+    imeOwnsEditable(composingRef.current, compositionEndedAtRef.current, Date.now());
   // The #83/#84 write hold is an iOS UIKit marked-text rule. Android keyboards
   // (Gboard) keep every word in composition, where a held write would make the
   // toolbar and picker dead; Chrome commits the composition on a value write.
@@ -460,8 +474,8 @@ export const ComposerTextarea = forwardRef<
     if (ta) publishSelection(ta);
   };
 
-  useImperativeHandle(ref, () =>
-    buildTextareaEditorHandle({
+  useImperativeHandle(ref, () => ({
+    ...buildTextareaEditorHandle({
       value,
       pickerOpen,
       inputRef,
@@ -483,7 +497,9 @@ export const ComposerTextarea = forwardRef<
       setTrigger,
       onInlineImageInsertion,
     }),
-  );
+    editorIdentity: () => inputRef.current ?? undefined,
+    removeLeadingText: (length) => removeTextareaPrefix(inputRef.current, nativeImeOwns, writeNativeEdit, onChange, length),
+  }));
 
   const popup = trigger && options.length > 0 && (
     <TextareaCompletionPopup

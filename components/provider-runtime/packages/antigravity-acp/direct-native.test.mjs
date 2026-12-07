@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { DirectNativeModeFile } from "./direct-native-mode-file.mjs";
+import { pinDirectNativeActivity, settleDirectNativeActivity } from "./direct-native-pins.mjs";
 import {
   childConfinement,
   directNativeDecision,
@@ -206,7 +207,14 @@ async function proxyFixture(t, { urlFetchConfined = false } = {}) {
     client,
     result,
     update,
+    tool: (toolCallId, name, rawInput, status = "completed", content) =>
+      update("tool_call", { toolCallId, name, rawInput, status, content }),
     pins,
+    activity: () => pins().at(-1)?.[1].params,
+    task: (id) =>
+      pins()
+        .at(-1)?.[1]
+        .params.tasks?.find((task) => task.taskId === id),
     replies,
     open,
     prompt,
@@ -322,7 +330,7 @@ test("direct-native advertises only native-now steering and does not latch unsup
   await f.result("prompt", { stopReason: "end_turn" });
 });
 
-test("direct-native steering hands off the live prompt without ending tools or pinning a synchronous turn", async (t) => {
+test("direct-native steering hands off the live prompt without ending tools or leaving a pin after a synchronous turn", async (t) => {
   const f = await proxyFixture(t);
   await f.open("default");
   const steer = (id, priority) =>
@@ -358,7 +366,20 @@ test("direct-native steering hands off the live prompt without ending tools or p
   assert.equal(f.clientReply("prompt"), undefined);
   assert.equal(f.proxy.turns.get(f.sessionId), turn);
   assert.equal(f.proxy.directNativeOpenTools.size, 1);
-  assert.equal(f.pins().length, 0);
+  assert.equal(f.pins().length, 1);
+  assert.deepEqual(f.activity(), {
+    sessionId: f.sessionId,
+    state: "active",
+    knownCount: 1,
+    tasks: [
+      {
+        entityType: "terminal",
+        taskId: "cmd:running-command",
+        status: "running",
+        title: "echo fixture",
+      },
+    ],
+  });
   await f.update("tool_call_update", { toolCallId: "running-command", status: "completed" });
   assert.equal(f.proxy.directNativeOpenTools.size, 0);
   await f.result(native.id, { stopReason: "end_turn", usage });
@@ -370,7 +391,9 @@ test("direct-native steering hands off the live prompt without ending tools or p
   assert.equal(f.proxy.directNativePinned, false);
   assert.equal(f.proxy.hasOpenPrompts(), false);
   assert.equal(f.proxy.turns.has(f.sessionId), false);
-  assert.equal(f.pins().length, 0);
+  assert.equal(f.pins().length, 2);
+  assert.equal(f.activity().knownCount, 0);
+  assert.equal(f.task("cmd:running-command").status, "done");
 });
 
 test("new sessions default to bypass, only auto-approve live admitted tools, and forward questions", async (t) => {
@@ -802,7 +825,12 @@ test("ordinary synchronous turns remain recyclable and project native update_ste
   await f.result("prompt", { stopReason: "end_turn" });
   assert.equal(f.clientReply("prompt").result.stopReason, "end_turn");
   assert.equal(f.proxy.directNativePinned, false);
-  assert.equal(f.pins().length, 0);
+  assert.deepEqual(
+    f.pins().map(([, frame]) => frame.params.knownCount),
+    [1, 0, 1, 0],
+  );
+  assert.equal(f.task("cmd:sync").status, "done");
+  assert.equal(f.task("subagent:child").status, "done");
   f.proxy.hostSupportsCleanRecycle = true;
   f.proxy.staleModelCatalog = true;
   assert.equal(f.proxy.canRecycleWorker(), true);
@@ -858,14 +886,28 @@ for (const [kind, name, rawInput, complete] of [
       args: rawInput,
       status: "in_progress",
     });
-    assert.equal(f.pins().length, kind === "daemon" ? 1 : 0);
+    assert.equal(f.pins().length, 1);
     if (complete)
       await f.update("tool_call_update", { toolCallId: "background", status: "completed" });
     await f.result("prompt", { stopReason: "end_turn" });
     assert.equal(f.proxy.directNativePinned, true);
     assert.deepEqual(
       f.pins().map(([, frame]) => frame.params),
-      [{ sessionId: f.sessionId, state: "active" }],
+      [
+        {
+          sessionId: f.sessionId,
+          state: "active",
+          knownCount: kind === "daemon" ? null : 1,
+          tasks: [
+            {
+              entityType: name === "run_command" ? "terminal" : "subagent",
+              taskId: name === "run_command" ? "cmd:background" : "subagent:background",
+              status: "running",
+              title: name === "run_command" ? "Command" : "worker",
+            },
+          ],
+        },
+      ],
     );
     f.proxy.hostSupportsCleanRecycle = true;
     f.proxy.staleModelCatalog = true;
@@ -878,7 +920,16 @@ for (const [kind, name, rawInput, complete] of [
     assert.equal(f.pins().length, 1);
     await f.result("close", {});
     assert.equal(f.proxy.directNativePinned, false);
-    assert.deepEqual(f.pins().at(-1)[1].params, { sessionId: f.sessionId, state: "idle" });
+    assert.deepEqual(f.activity(), {
+      sessionId: f.sessionId,
+      state: "idle",
+      knownCount: 0,
+      tasks: [],
+    });
+    assert.equal(f.proxy.directNativeTasks.size, 0);
+    assert.equal(f.proxy.directNativeSwarmWorkers.size, 0);
+    assert.equal(f.proxy.directNativeOpenTools.size, 0);
+    assert.equal(f.proxy.directNativePinReasons.size, 0);
     await f.update("agent_thought_chunk", { content: { type: "text", text: "late" } });
     assert.equal(f.pins().length, 2);
   });
@@ -908,6 +959,12 @@ test("native child updates use the root's prompt lifetime and pin autonomous wor
     status: "in_progress",
     rawInput: { CommandLine: "echo child" },
   });
+  assert.equal(f.activity().knownCount, 2);
+  assert.equal(new Set(f.activity().tasks.map(({ taskId }) => taskId)).size, 2);
+  assert.deepEqual(
+    f.activity().tasks.map(({ title }) => title),
+    ["echo fixture", "echo child"],
+  );
   await childUpdate({
     sessionUpdate: "tool_call_update",
     toolCallId: "shared-id",
@@ -916,12 +973,16 @@ test("native child updates use the root's prompt lifetime and pin autonomous wor
   await f.update("tool_call_update", { toolCallId: "shared-id", status: "completed" });
   await f.result("prompt", { stopReason: "end_turn" });
   assert.equal(f.proxy.directNativePinned, false);
-  assert.equal(f.pins().length, 0);
+  assert.deepEqual(
+    f.pins().map(([, frame]) => frame.params.knownCount),
+    [1, 2, 1, 0],
+  );
   await childUpdate({
     sessionUpdate: "agent_message_chunk",
     content: { type: "text", text: "Background child activity" },
   });
-  assert.deepEqual(f.pins().at(-1)[1].params, { sessionId: f.sessionId, state: "active" });
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.activity().knownCount, null);
 });
 
 test("out-of-turn execution (not config, usage or replays) pins and failed close does not release", async (t) => {
@@ -931,7 +992,12 @@ test("out-of-turn execution (not config, usage or replays) pins and failed close
   await f.update("usage_update", { used: 10 });
   assert.equal(f.pins().length, 0);
   await f.update("agent_thought_chunk", { content: { type: "text", text: "autonomous" } });
-  assert.deepEqual(f.pins().at(-1)[1].params, { sessionId: f.sessionId, state: "active" });
+  assert.deepEqual(f.activity(), {
+    sessionId: f.sessionId,
+    state: "active",
+    knownCount: null,
+    tasks: [],
+  });
   await f.client("close", "session/close", { sessionId: f.sessionId });
   await f.proxy.fromAgent({ id: "close", error: { code: -32603, message: "failed" } });
   assert.equal(f.proxy.directNativePinned, true);
@@ -1016,12 +1082,15 @@ test("direct-native normalizes MCP, web, and run_command tool cards for Cowboy W
   await f.update("tool_call", {
     toolCallId: "cmd-1",
     name: "run_command",
-    kind: "execute",
+    kind: "other",
     rawInput: { CommandLine: "pwd", toolSummary: "Print working directory" },
     status: "in_progress",
   });
   shown = f.wire.at(-1)[1].params.update;
+  assert.equal(shown.kind, "execute");
   assert.equal(shown.rawInput.description, "Print working directory");
+  await f.update("tool_call_update", { toolCallId: "cmd-1", status: "completed" });
+  assert.equal(f.wire.at(-1)[1].params.update.kind, "execute");
 });
 
 test("direct-native pins background schedule, swarm add, and async run_workflow without pinning reads", async (t) => {
@@ -1040,7 +1109,12 @@ test("direct-native pins background schedule, swarm add, and async run_workflow 
     rawInput: { Script: "print(1)", WaitMsBeforeAsync: 5000 },
     status: "completed",
   });
-  assert.equal(f.pins().length, 0);
+  assert.equal(f.pins().length, 1);
+  assert.equal(f.activity().state, "idle");
+  assert.equal(f.activity().knownCount, 0);
+  assert.deepEqual(f.activity().tasks, [
+    { entityType: "tool", taskId: "workflow:wf-sync", status: "done", title: "Workflow" },
+  ]);
 
   for (const [id, name, rawInput] of [
     ["sched-1", "schedule", { DurationSeconds: 60, Prompt: "ping" }],
@@ -1056,7 +1130,10 @@ test("direct-native pins background schedule, swarm add, and async run_workflow 
       rawInput,
       status: "completed",
     });
-    assert.deepEqual(sub.pins().at(-1)[1].params, { sessionId: sub.sessionId, state: "active" });
+    assert.equal(sub.activity().state, "active");
+    assert.equal(sub.activity().knownCount, null);
+    assert.equal(sub.activity().tasks.length, 1);
+    assert.equal(sub.activity().tasks[0].status, "running");
   }
 });
 
@@ -1082,13 +1159,26 @@ test("late terminal updates release only the last tracked activity", async (t) =
   for (const toolCallId of ["one", "two"]) {
     await f.update("tool_call", { name: "run_command", toolCallId, status: "in_progress" });
   }
+  assert.equal(f.activity().knownCount, 2);
   await f.result("prompt", { stopReason: "end_turn" });
   assert.equal(f.proxy.directNativePinned, true);
   await f.update("tool_call_update", { toolCallId: "one", status: "completed" });
   assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().knownCount, 1);
+  assert.deepEqual(
+    f.activity().tasks.map(({ taskId, status }) => [taskId, status]),
+    [
+      ["cmd:two", "running"],
+      ["cmd:one", "done"],
+    ],
+  );
   await f.update("tool_call_update", { toolCallId: "two", status: "failed" });
   assert.equal(f.proxy.directNativePinned, false);
-  assert.equal(f.pins().at(-1)[1].params.state, "idle");
+  assert.equal(f.activity().state, "idle");
+  assert.equal(f.activity().knownCount, 0);
+  assert.equal(f.task("cmd:two").status, "failed");
+  await f.update("tool_call_update", { toolCallId: "two", status: "failed" });
+  assert.equal(f.pins().length, 4, "repeated terminal reports are not new execution");
 });
 
 test("swarm cleanup releases only its own persistent reason", async (t) => {
@@ -1158,6 +1248,412 @@ test("subagent cleanup and later-turn completion defer idle until prompt settles
   await f.update("tool_call_update", { toolCallId: "cleanup", status: "completed" });
   await f.update("tool_call_update", { toolCallId: "cmd", status: "completed" });
   assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().knownCount, 0);
+  assert.equal(f.task("subagent:child").status, "stopped");
   await f.result("next", { stopReason: "end_turn" });
   assert.equal(f.proxy.directNativePinned, false);
+});
+
+test("direct-native task titles and status changes come from the original native arguments", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  const long = "x".repeat(300);
+  await f.tool(
+    "summary",
+    "run_command",
+    { toolSummary: `  ${long}  `, CommandLine: "pwd" },
+    "in_progress",
+  );
+  const count = f.pins().length;
+  await f.update("tool_call_update", { toolCallId: "summary", status: "in_progress" });
+  assert.equal(f.pins().length, count);
+  assert.equal(f.task("cmd:summary").title, long.slice(0, 200));
+  await f.tool("line", "run_command", { CommandLine: "\n  \r\n  pwd \r\nsecond line" });
+  assert.equal(f.task("cmd:line").title, "pwd");
+  await f.tool(
+    "role",
+    "invoke_subagent",
+    { Role: "Research role", TypeName: "other" },
+    "in_progress",
+  );
+  await f.update("tool_call_update", { toolCallId: "role", status: "cancelled" });
+  assert.deepEqual(f.task("subagent:role"), {
+    entityType: "subagent",
+    taskId: "subagent:role",
+    title: "Research role",
+    status: "stopped",
+  });
+  await f.tool(
+    "sync",
+    "run_workflow",
+    { Description: "Fast workflow", WaitMsBeforeAsync: 500 },
+    "in_progress",
+  );
+  assert.equal(f.activity().knownCount, 2);
+  await f.update("tool_call_update", { toolCallId: "sync", status: "completed" });
+  assert.equal(f.task("workflow:sync").status, "done");
+  assert.equal(f.task("workflow:sync").title, "Fast workflow");
+  // A partial announcement may be refined by an explicit synchronous wait.
+  await f.tool("sync-late", "run_workflow", { Description: "Fast" }, "in_progress");
+  await f.update("tool_call_update", {
+    toolCallId: "sync-late",
+    rawInput: { Description: "Fast", WaitMsBeforeAsync: 500 },
+    status: "completed",
+  });
+  assert.equal(f.task("workflow:sync-late").status, "done");
+  assert.equal(f.activity().knownCount, 1);
+  await f.tool("cron", "schedule", { CronExpression: "0 12 * * *", Prompt: "Reminder" });
+  await f.tool("duration", "schedule", { DurationSeconds: 30, Prompt: "Reminder" });
+  await f.tool("prompt", "schedule", { Prompt: "Reminder" });
+  assert.equal(f.task("schedule:cron").title, "0 12 * * *");
+  assert.equal(f.task("schedule:duration").title, "30");
+  assert.equal(f.task("schedule:prompt").title, "Reminder");
+  assert.equal(f.activity().knownCount, null);
+  await f.update("tool_call_update", { toolCallId: "summary", status: "completed" });
+  assert.equal(f.task("cmd:summary").title, long.slice(0, 200));
+});
+
+test("manage_task kill releases only uniquely matched persistent work and its reason", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool("d1", "run_command", { IsDaemon: true, toolSummary: "Daemon one" });
+  await f.tool("d2", "run_command", { IsDaemon: true, toolSummary: "Server native-id" });
+  await f.tool("timer", "schedule", { DurationSeconds: 60 });
+  await f.tool("workflow", "run_workflow", { Description: "Background workflow" });
+  await f.result("prompt", { stopReason: "end_turn" });
+  // An unobserved ID or failed kill is never proof of cessation.
+  await f.prompt();
+  await f.tool("missing", "manage_task", { Action: "kill", TaskId: "unknown" });
+  await f.tool("failed", "manage_task", { Action: "kill", TaskId: "d1" }, "failed");
+  assert.equal(f.task("cmd:d1").status, "running");
+  assert.equal(f.proxy.directNativePinReasons.size, 3);
+  // Inherit the cleanup arguments on the terminal, nameless update.
+  await f.tool("kill-1", "manage_task", { Action: "kill", TaskId: "d1" }, "in_progress");
+  await f.update("tool_call_update", { toolCallId: "kill-1", status: "completed" });
+  assert.equal(f.task("cmd:d1").status, "stopped");
+  assert.equal(f.task("cmd:d2").status, "running");
+  assert.equal(f.proxy.directNativePinReasons.has("daemon"), true);
+  // Bare title or non-colon suffix cannot match an unrelated daemon.
+  await f.tool("kill-loose", "manage_task", { action: "kill", task_id: "native-id" });
+  assert.equal(f.task("cmd:d2").status, "running");
+  assert.equal(f.proxy.directNativePinReasons.has("daemon"), true);
+  await f.tool("kill-2", "manage_task", { action: "kill", task_id: "cmd:d2" });
+  assert.equal(f.task("cmd:d2").status, "stopped");
+  assert.equal(f.proxy.directNativePinReasons.has("daemon"), false);
+  assert.equal(f.activity().knownCount, null);
+  await f.tool("kill-timer", "manage_task", { action: "kill", task_id: "schedule:timer" });
+  assert.equal(f.task("schedule:timer").status, "stopped");
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["workflow"]);
+  await f.tool("kill-workflow", "manage_task", { Action: "kill", TaskId: "workflow:workflow" });
+  assert.equal(f.task("workflow:workflow").status, "stopped");
+  assert.equal(f.activity().knownCount, 0);
+  assert.equal(f.proxy.directNativePinned, true);
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
+});
+
+const textResult = (text) => [{ type: "content", content: { type: "text", text } }];
+
+test("manage_task list clears only positively confirmed empty daemon, schedule and workflow lifetimes", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool("d", "run_command", { IsDaemon: true });
+  await f.tool("s", "schedule", { Prompt: "Reminder" });
+  await f.tool("w", "run_workflow", {});
+  await f.tool("swarm", "swarm", { action: "add", name: "worker" });
+  await f.tool("cmd", "run_command", {}, "in_progress");
+  for (const [index, content] of [
+    undefined,
+    textResult("Task list unavailable"),
+    textResult("No completed tasks"),
+    textResult("No running tasks? Running tasks: 2"),
+    textResult("No running tasks.\nScheduled: Reminder"),
+    textResult("Running tasks: [some-task]"),
+  ].entries()) {
+    await f.tool(`list-${index}`, "manage_task", { action: "list" }, "completed", content);
+    assert.equal(f.proxy.directNativePinReasons.size, 4);
+  }
+  // A child conversation's empty task list cannot clear the owner's pins.
+  await f.proxy.fromAgent({
+    jsonrpc: "2.0",
+    method: "session/update",
+    params: {
+      sessionId: "native-child-session",
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId: "child-list-empty",
+        name: "manage_task",
+        rawInput: { action: "list" },
+        status: "completed",
+        content: textResult("[]"),
+      },
+    },
+  });
+  assert.equal(f.proxy.directNativePinReasons.size, 4);
+  await f.tool("list-failed", "manage_task", { action: "list" }, "failed", textResult("[]"));
+  assert.equal(f.proxy.directNativePinReasons.size, 4);
+  await f.tool("list-empty", "manage_task", { Action: "list" }, "in_progress");
+  await f.update("tool_call_update", {
+    toolCallId: "list-empty",
+    status: "completed",
+    content: textResult("Running tasks: []"),
+  });
+  for (const id of ["cmd:d", "schedule:s", "workflow:w"]) assert.equal(f.task(id).status, "done");
+  assert.equal(f.task("cmd:cmd").status, "running");
+  assert.equal(f.task("swarm:worker").status, "running");
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["swarm"]);
+  assert.equal(f.activity().knownCount, null);
+  await f.tool("kill-swarm", "swarm", { action: "kill", name: "worker" });
+  assert.equal(f.activity().knownCount, 1);
+  await f.update("tool_call_update", { toolCallId: "cmd", status: "completed" });
+  assert.equal(f.activity().knownCount, 0);
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
+});
+
+test("manage_task list recognizes empty results but cannot clear unsolicited activity", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.update("agent_message_chunk", { content: { type: "text", text: "Autonomous work" } });
+  await f.prompt();
+  for (const [index, result] of [
+    "[]",
+    "{}",
+    "No active background tasks",
+    "No running tasks",
+    "0 running tasks",
+    "Running tasks: none",
+    "Running tasks: 0",
+  ].entries()) {
+    await f.tool(`daemon-${index}`, "run_command", { IsDaemon: true });
+    await f.tool(
+      `list-${index}`,
+      "manage_task",
+      { Action: "list" },
+      "completed",
+      textResult(result),
+    );
+    assert.equal(f.task(`cmd:daemon-${index}`).status, "done");
+    assert.deepEqual([...f.proxy.directNativePinReasons], ["unsolicited"]);
+    assert.equal(f.activity().knownCount, null);
+  }
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+});
+
+test("swarm add tracks each worker and killing one worker does not release its siblings", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool(
+    "shards",
+    "swarm",
+    { action: "add", name: "slice", tasks: ["a", "b"] },
+    "in_progress",
+  );
+  await f.tool("n-workers", "swarm", { Action: "add", name: "team", n: 2 });
+  await f.tool("fallback", "swarm", { action: "add" });
+  assert.deepEqual(
+    [...f.proxy.directNativeSwarmWorkers],
+    ["slice-1", "slice-2", "team-1", "team-2", "fallback"],
+  );
+  assert.equal(f.activity().knownCount, null);
+  assert.deepEqual(f.task("swarm:slice-1"), {
+    entityType: "subagent",
+    taskId: "swarm:slice-1",
+    title: "slice-1",
+    status: "running",
+  });
+  await f.tool("kill-one", "swarm", { action: "kill", name: "slice-1" });
+  assert.equal(f.task("swarm:slice-1").status, "stopped");
+  assert.equal(f.task("swarm:slice-2").status, "running");
+  await f.update("tool_call_update", { toolCallId: "shards", status: "completed" });
+  assert.equal(
+    f.task("swarm:slice-1").status,
+    "stopped",
+    "late add completion cannot resurrect killed worker",
+  );
+  await f.tool("duplicate", "swarm", { action: "add", name: "team-1" }, "in_progress");
+  await f.update("tool_call_update", { toolCallId: "duplicate", status: "failed" });
+  assert.equal(f.task("swarm:team-1").status, "running");
+  await f.tool("unknown", "swarm", { action: "kill", name: "not-a-worker" });
+  assert.equal(f.proxy.directNativeSwarmWorkers.size, 4);
+  await f.tool("kill-two", "swarm", { action: "kill", name: "slice-2" });
+  await f.tool("kill-three", "swarm", { action: "kill", name: "team-1" });
+  await f.tool("kill-four", "swarm", { action: "kill", name: "team-2" });
+  assert.deepEqual([...f.proxy.directNativeSwarmWorkers], ["fallback"]);
+  assert.equal(f.proxy.directNativePinReasons.has("swarm"), true);
+  await f.tool("kill-last", "swarm", { action: "kill", name: "fallback" });
+  assert.equal(f.proxy.directNativeSwarmWorkers.size, 0);
+  assert.equal(f.proxy.directNativePinReasons.has("swarm"), false);
+  assert.equal(f.activity().knownCount, 0);
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
+});
+
+test("manage_subagents kill targets observed IDs and kill_all leaves non-invocations alone", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  for (const id of ["one", "two", "three"]) await f.tool(id, "invoke_subagent", {}, "in_progress");
+  await f.tool("command", "run_command", {}, "in_progress");
+  assert.equal(f.activity().knownCount, 4);
+  await f.tool("kill1", "manage_subagents", {
+    Action: "kill",
+    ConversationIds: ["one", "unknown"],
+  });
+  assert.equal(f.task("subagent:one").status, "stopped");
+  assert.equal(f.activity().knownCount, 3);
+  await f.tool("kill2", "manage_subagents", { action: "kill", conversation_ids: ["subagent:two"] });
+  assert.equal(f.task("subagent:two").status, "stopped");
+  assert.equal(f.activity().knownCount, 2);
+  await f.tool("kill-all", "manage_subagents", { action: "kill_all" });
+  assert.equal(f.task("subagent:three").status, "stopped");
+  assert.equal(f.activity().knownCount, 1);
+  assert.equal(f.proxy.directNativeOpenTools.size, 1);
+  await f.result("prompt", { stopReason: "end_turn" });
+  const count = f.pins().length;
+  await f.update("tool_call_update", { toolCallId: "three", status: "completed" });
+  assert.equal(f.pins().length, count);
+  await f.update("tool_call_update", { toolCallId: "command", status: "completed" });
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.activity().knownCount, 0);
+});
+
+test("failed or cancelled background starts retire their own rows without pin leaks", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool("daemon", "run_command", { IsDaemon: true }, "in_progress");
+  await f.tool("timer", "schedule", {}, "in_progress");
+  await f.tool("wf", "run_workflow", {}, "in_progress");
+  await f.tool("sw", "swarm", { action: "add", name: "worker" }, "in_progress");
+  assert.equal(f.proxy.directNativePinReasons.size, 4);
+  for (const [id, taskId, status] of [
+    ["daemon", "cmd:daemon", "failed"],
+    ["timer", "schedule:timer", "cancelled"],
+    ["wf", "workflow:wf", "failed"],
+    ["sw", "swarm:worker", "failed"],
+  ]) {
+    await f.update("tool_call_update", { toolCallId: id, status });
+    assert.equal(f.task(taskId).status, status === "failed" ? "failed" : "stopped");
+  }
+  assert.equal(f.proxy.directNativePinReasons.size, 0);
+  assert.equal(f.activity().knownCount, 0);
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
+});
+
+test("task membership is bounded with active rows first and exact counts beyond the wire cap", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  for (let i = 0; i < 70; i += 1) await f.tool(`done-${i}`, "run_command", {});
+  assert.equal(f.activity().tasks.length, 64);
+  assert.equal(f.activity().tasks[0].taskId, "cmd:done-69");
+  assert.equal(f.activity().tasks.at(-1).taskId, "cmd:done-6");
+  for (let i = 0; i < 70; i += 1) await f.tool(`live-${i}`, "run_command", {}, "in_progress");
+  assert.equal(f.activity().knownCount, 70);
+  assert.equal(f.activity().tasks.length, 64);
+  assert.ok(f.activity().tasks.every(({ status }) => status === "running"));
+  for (let i = 0; i < 70; i += 1) {
+    await f.update("tool_call_update", { toolCallId: `live-${i}`, status: "completed" });
+  }
+  assert.equal(f.activity().knownCount, 0);
+  assert.equal(f.activity().tasks.length, 64);
+  assert.equal(f.activity().tasks[0].taskId, "cmd:live-69");
+  assert.equal(f.activity().tasks.at(-1).taskId, "cmd:live-6");
+  assert.equal(f.proxy.directNativeTasks.size, 140);
+  await f.result("prompt", { stopReason: "end_turn" });
+  const count = f.pins().length;
+  await f.update("tool_call_update", { toolCallId: "live-0", status: "completed" });
+  assert.equal(f.pins().length, count, "old terminal rows are retained for delayed updates");
+});
+
+test("overflow remains indeterminate even after every tracked worker is killed", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool("many", "swarm", { action: "add", name: "worker", n: 1025 });
+  assert.equal(f.activity().knownCount, null);
+  assert.equal(f.activity().tasks.length, 64);
+  assert.equal(f.proxy.directNativeSwarmWorkers.size, 1024);
+  await f.tool("kill-all", "swarm", { action: "kill" });
+  await f.tool("list", "manage_task", { action: "list" }, "completed", textResult("[]"));
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["overflow"]);
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.activity().knownCount, null);
+  assert.equal(f.proxy.directNativeSwarmWorkers.size, 0);
+  assert.ok(f.activity().tasks.every(({ status }) => status === "stopped"));
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+});
+
+test("successful persistent execution without a usable handle is fail-closed", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool(undefined, "swarm", { action: "add" });
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["overflow"]);
+  assert.equal(f.activity().knownCount, null);
+  assert.deepEqual(f.activity().tasks, []);
+  await f.tool("kill", "swarm", { action: "kill" });
+  assert.equal(f.activity().state, "active");
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+});
+
+test("late completion of a retained persistent task can settle during a queued prompt reservation", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool("daemon", "run_command", { IsDaemon: true });
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativeOpenTools.size, 0);
+  assert.equal(f.activity().knownCount, null);
+  let unblock;
+  f.proxy.queue = new Promise((resolve) => {
+    unblock = resolve;
+  });
+  const next = f.prompt();
+  try {
+    assert.equal(f.proxy.reservedTurns.has(f.sessionId), true);
+    await f.update("tool_call_update", { toolCallId: "daemon", status: "cancelled" });
+    assert.equal(f.task("cmd:daemon").status, "stopped");
+    assert.equal(f.activity().knownCount, 0);
+    assert.equal(f.proxy.directNativePinned, true);
+    await f.client("cancel", "session/cancel", { sessionId: f.sessionId });
+    assert.equal(f.proxy.reservedTurns.has(f.sessionId), false);
+    assert.equal(f.proxy.directNativePinned, false);
+  } finally {
+    unblock();
+    await next;
+  }
+});
+
+test("Cowboy child pin clears cleanly once no running Cowboy child remains", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  f.proxy.subagents.children.set("child-1", { parent: f.sessionId, state: "running" });
+  pinDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.activity().knownCount, null);
+  assert.deepEqual([...f.proxy.directNativePinReasons], ["cowboy_child"]);
+
+  // Still pinned while the child is running.
+  settleDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.activity().state, "active");
+
+  // Once the child settles to idle/completed, the pin releases cleanly.
+  f.proxy.subagents.children.set("child-1", { parent: f.sessionId, state: "idle" });
+  settleDirectNativeActivity(f.proxy, f.sessionId);
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.activity().state, "idle");
+  assert.equal(f.activity().knownCount, 0);
+  assert.deepEqual([...f.proxy.directNativePinReasons], []);
 });

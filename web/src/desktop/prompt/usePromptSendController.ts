@@ -24,6 +24,9 @@ import {
   captureDesktopPrompt,
   finishDesktopPrompt,
   type PromptTargetStore,
+  waitForPromptComposition,
+  trackSentPrefix,
+  settleMountedDesktopPrompt,
 } from "./promptSendCapture";
 import { desktopCompositionActive } from "../commands/keyIntent";
 
@@ -115,6 +118,7 @@ export function usePromptSendController(
 ) {
   const mounted = useRef(false);
   const latest = useRef(draft);
+  const cancelSettlement = useRef<(() => void) | null>(null);
   const [pending, setPending] = useState(false);
   useLayoutEffect(() => {
     latest.current = draft;
@@ -123,6 +127,7 @@ export function usePromptSendController(
     mounted.current = true;
     return () => {
       mounted.current = false;
+      cancelSettlement.current?.();
     };
   }, []);
   const send = (request: PromptDeliveryRequest): boolean => {
@@ -141,7 +146,7 @@ export function usePromptSendController(
     if (!session || session.system) return false;
     const repositoryRevision = getDraft(sessionId);
     const text = editor.getValue();
-    const atts = live.attachments;
+    const atts = live.readAttachments();
     // Restored image tokens are not sendable until all their bytes arrive.
     if (
       imageTokensInText(text).some(
@@ -173,28 +178,52 @@ export function usePromptSendController(
         : prepareUserPrompt(capture.text.trimEnd(), editor.consumeSelectedSlashCommand());
     committing.add(sessionId);
     setPending(true);
+    const identity = editor.editorIdentity?.() ?? editor;
+    const prefix = trackSentPrefix(capture.text);
+    const unwatch = live.watchText(prefix.observe);
+    const sameBinding = () =>
+      store.get().bindingRevision === binding?.bindingRevision &&
+      store.get().target?.sessionId === sessionId;
+    const sameEditor = () => {
+      const current = editorRef.current;
+      return mounted.current && sameBinding() && current != null &&
+        (current.editorIdentity?.() ?? current) === identity;
+    };
     void sendCaptured(capture, prepared, request, lastTarget)
-      .then(() => {
-        finishDesktopPrompt(
-          store,
-          capture,
-          () =>
-            getDraft(sessionId) === repositoryRevision &&
-            (!mounted.current ||
-              (editorRef.current === editor &&
-                !editor.isComposing?.() &&
-                editor.getValue() === capture.text &&
-                latest.current.attachments === atts)),
-          () => {
-            if (mounted.current) latest.current.clear();
-            else setDraft(sessionId, { text: "", attachments: [] });
-          },
+      .then(async () => {
+        if (!mounted.current) {
+          finishDesktopPrompt(store, capture,
+            () => prefix.intact() && !prefix.edited() && getDraft(sessionId) === repositoryRevision,
+            () => setDraft(sessionId, { text: "", attachments: [] }));
+          return;
+        }
+        if (!sameEditor() || !prefix.intact()) return;
+        const wait = waitForPromptComposition(
+          () => desktopCompositionActive() || Boolean(editorRef.current?.isComposing?.()),
+          sameEditor,
+        );
+        cancelSettlement.current = wait.cancel;
+        if (!(await wait.ready) || !sameEditor() || !prefix.intact() || !binding) return;
+        const current = editorRef.current!;
+        settleMountedDesktopPrompt(
+          store, binding, capture, prefix, atts,
+          () => ({
+            text: current.getValue(),
+            attachments: latest.current.readAttachments(),
+            caret: current.getSelection(),
+            composing: desktopCompositionActive() || Boolean(current.isComposing?.()),
+          }),
+          () => getDraft(sessionId) === repositoryRevision,
+          () => latest.current.clear(),
+          (length) => latest.current.consumeSentPrefix(length, atts),
         );
       })
       .catch((error: unknown) => {
         notify(error instanceof Error ? error.message : "Delivery failed.", "error");
       })
       .finally(() => {
+        unwatch();
+        cancelSettlement.current = null;
         committing.delete(sessionId);
         if (mounted.current) setPending(false);
       });

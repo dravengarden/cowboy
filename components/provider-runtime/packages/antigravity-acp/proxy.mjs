@@ -654,6 +654,9 @@ export class AcpProxy {
       this.directNativePinned = false;
       this.directNativeOpenTools = new Map();
       this.directNativePinReasons = new Set();
+      this.directNativeTasks = new Map();
+      this.directNativeSwarmWorkers = new Set();
+      this.directNativeLastActivity = undefined;
     }
     this.agent = agent;
     this.agentDelivery = agentDelivery;
@@ -2352,6 +2355,7 @@ export class AcpProxy {
   releaseReservation(sessionId, reserved) {
     if (this.reservedTurns.get(sessionId) === reserved) {
       this.reservedTurns.delete(sessionId);
+      if (this.directNative) settleDirectNativeActivity(this, sessionId);
     }
   }
 
@@ -2886,6 +2890,8 @@ export class AcpProxy {
         return refuseClient(id, "direct_native_session_operation_pending", -32602);
       if (changingOwner && this.directNativePinned)
         return refuseClient(id, "direct_native_background_active", -32602);
+      if (changingOwner && this.directNativeLastActivity !== undefined)
+        releaseDirectNativeActivity(this, this.directNativeLastActivity.sessionId);
       if (
         method === "session/new" ||
         this.directNativeModeFile.owner !== forwarded.params?.sessionId

@@ -3,6 +3,7 @@ import {
   type RefObject,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
 } from "react";
@@ -85,6 +86,9 @@ export interface ComposerDraftController {
   ) => Promise<void>;
   removeAttachment: (id: string) => void;
   clear: () => void;
+  readAttachments: () => Attachment[];
+  watchText: (listener: (text: string) => void) => () => void;
+  consumeSentPrefix: (length: number, sent: readonly Attachment[]) => boolean;
   submit: () => boolean;
   submitTracked: () => Promise<void> | null;
   currentTurnTracked: (
@@ -132,6 +136,73 @@ function applyDraftAppend(
   return "ok";
 }
 
+function addFilesToDraft(
+  editorRef: RefObject<ComposerEditorHandle | null>,
+  setAttachments: ComposerDraftController["setAttachments"],
+  files: File[],
+  options: {
+    preserveFocus?: boolean;
+    selection?: ComposerEditorSelection;
+  } = {},
+): void {
+  if (files.length === 0) return;
+  if (options.preserveFocus) {
+    const images = files.filter((file) => (file.type || "").startsWith("image/"));
+    const rest = files.filter((file) => !(file.type || "").startsWith("image/"));
+    if (images.length > 0) {
+      // UIKit only keeps the software keyboard when the focused-control
+      // replacement is committed in the Paste gesture itself. Stage a local
+      // object-URL preview synchronously; encode its ACP bytes afterward.
+      const pending = images.map((file) => pendingImageAttachment(file));
+      pending.forEach(registerInlineAttachment);
+      setAttachments((previous) => [...previous, ...pending]);
+      editorRef.current?.insertImages(pending, options.selection);
+      void Promise.allSettled(
+        images.map((file, index) => fileToAttachment(file, pending[index]!.id)),
+      ).then((settled) => {
+        const completed = settled.flatMap((result) =>
+          result.status === "fulfilled" ? [result.value] : []
+        );
+        completed.forEach(registerInlineAttachment);
+        const completedById = new Map(completed.map((item) => [item.id, item]));
+        const failed = pending.filter((item) => !completedById.has(item.id));
+        failed.forEach((item) => editorRef.current?.deleteImage(item.id));
+        setAttachments((current) =>
+          settlePendingAttachments(current, pending, completed)
+        );
+        editorRef.current?.refreshImages();
+        pending.forEach((item) => {
+          if (item.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewUrl);
+        });
+      });
+    }
+    if (rest.length === 0) return;
+    files = rest;
+  }
+  void filesToAttachments(files).then((added) => {
+    if (added.length === 0) return;
+    added.forEach(registerInlineAttachment);
+    setAttachments((previous) => [...previous, ...added]);
+    editorRef.current?.insertImages(added);
+    if (options.preserveFocus) {
+      // In compact touch mode, inserting the first image atomically promotes
+      // the focused native textarea to CM6. Transfer focus once after React
+      // commits that replacement so UIKit keeps the existing keyboard open.
+      requestAnimationFrame(() => editorRef.current?.focus());
+    }
+  });
+}
+
+export function attachmentsAfterSentPrefix(
+  text: string,
+  current: Attachment[],
+  sent: readonly Attachment[],
+): Attachment[] {
+  const remainingIds = new Set(imageTokensInText(text).map((token) => token.id));
+  return current.filter((attachment) =>
+    !sent.includes(attachment) || remainingIds.has(attachment.id));
+}
+
 export function useComposerDraftController(
   sessionId: string,
   editorRef: RefObject<ComposerEditorHandle | null>,
@@ -143,6 +214,7 @@ export function useComposerDraftController(
   ).current;
   const [textState, setTextState] = useState(seededText);
   const textRef = useRef(seededText);
+  const textListeners = useRef(new Set<(text: string) => void>());
   const initialText = useRef(seededText);
   const [hasText, setHasText] = useState(seededText.trim().length > 0);
   const attachmentsRef = useRef(seed.attachments);
@@ -157,7 +229,7 @@ export function useComposerDraftController(
   // sessions replaces it while they are still running. Once replaced, its refs
   // are a snapshot of the past and the draft store is the only live copy.
   const mountedRef = useRef(false);
-  useEffect(() => {
+  useLayoutEffect(() => {
     mountedRef.current = true;
     return (): void => {
       mountedRef.current = false;
@@ -194,9 +266,10 @@ export function useComposerDraftController(
         handOffSettledAttachments(sessionId, current, next);
         return;
       }
+      persistDraft();
       setAttachmentsState(next);
     },
-    [sessionId],
+    [sessionId, persistDraft],
   );
 
   // Attachment bytes live in IndexedDB and can land after the mount seed.
@@ -227,6 +300,7 @@ export function useComposerDraftController(
     const previous = textRef.current;
     if (next !== previous) draftRevisionRef.current += 1;
     textRef.current = next;
+    for (const listener of textListeners.current) listener(next);
     const currentAttachments = attachmentsRef.current;
     const reconciled = reconcileDeletedInlineImages(
       previous,
@@ -270,61 +344,6 @@ export function useComposerDraftController(
   // renders the shell. Mobile/native controls consume the reactive mirror.
   const text = mirrorTextInReact ? textState : textRef.current;
 
-  const addFiles = (
-    files: File[],
-    options: {
-      preserveFocus?: boolean;
-      selection?: ComposerEditorSelection;
-    } = {},
-  ): void => {
-    if (files.length === 0) return;
-    if (options.preserveFocus) {
-      const images = files.filter((file) => (file.type || "").startsWith("image/"));
-      const rest = files.filter((file) => !(file.type || "").startsWith("image/"));
-      if (images.length > 0) {
-        // UIKit only keeps the software keyboard when the focused-control
-        // replacement is committed in the Paste gesture itself. Stage a local
-        // object-URL preview synchronously; encode its ACP bytes afterward.
-        const pending = images.map((file) => pendingImageAttachment(file));
-        pending.forEach(registerInlineAttachment);
-        setAttachments((previous) => [...previous, ...pending]);
-        editorRef.current?.insertImages(pending, options.selection);
-        void Promise.allSettled(
-          images.map((file, index) => fileToAttachment(file, pending[index]!.id)),
-        ).then((settled) => {
-          const completed = settled.flatMap((result) =>
-            result.status === "fulfilled" ? [result.value] : []
-          );
-          completed.forEach(registerInlineAttachment);
-          const completedById = new Map(completed.map((item) => [item.id, item]));
-          const failed = pending.filter((item) => !completedById.has(item.id));
-          failed.forEach((item) => editorRef.current?.deleteImage(item.id));
-          setAttachments((current) =>
-            settlePendingAttachments(current, pending, completed)
-          );
-          editorRef.current?.refreshImages();
-          pending.forEach((item) => {
-            if (item.previewUrl?.startsWith("blob:")) URL.revokeObjectURL(item.previewUrl);
-          });
-        });
-      }
-      if (rest.length === 0) return;
-      files = rest;
-    }
-    void filesToAttachments(files).then((added) => {
-      if (added.length === 0) return;
-      added.forEach(registerInlineAttachment);
-      setAttachments((previous) => [...previous, ...added]);
-      editorRef.current?.insertImages(added);
-      if (options.preserveFocus) {
-        // In compact touch mode, inserting the first image atomically promotes
-        // the focused native textarea to CM6. Transfer focus once after React
-        // commits that replacement so UIKit keeps the existing keyboard open.
-        requestAnimationFrame(() => editorRef.current?.focus());
-      }
-    });
-  };
-
   const pasteClipboardImages = (
     request: NativeClipboardImagePasteRequest,
   ): Promise<void> =>
@@ -364,6 +383,8 @@ export function useComposerDraftController(
     editorRef.current?.clear();
     draftRevisionRef.current += 1;
     textRef.current = "";
+    initialText.current = "";
+    for (const listener of textListeners.current) listener("");
     setTextState("");
     setHasText(false);
     attachmentsRef.current = [];
@@ -433,10 +454,24 @@ export function useComposerDraftController(
     setAttachments,
     initialText,
     sendable,
-    addFiles,
+    addFiles: (files, options) => addFilesToDraft(editorRef, setAttachments, files, options),
     pasteClipboardImages,
     removeAttachment,
     clear,
+    readAttachments: () => attachmentsRef.current,
+    watchText: (listener) => {
+      textListeners.current.add(listener);
+      return () => { textListeners.current.delete(listener); };
+    },
+    consumeSentPrefix: (length, sent) => {
+      const editor = editorRef.current;
+      if (!editor?.removeLeadingText?.(length)) return false;
+      const next = editor.getValue();
+      setText(next);
+      setAttachments((current) => attachmentsAfterSentPrefix(next, current, sent));
+      initialText.current = next;
+      return true;
+    },
     submit: () =>
       commit(() => submitWithRecord(sessionId, "queued", (cmid) => submitPrompt(sessionId, preparedText(), attachments, cmid))),
     submitTracked: () =>

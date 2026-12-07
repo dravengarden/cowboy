@@ -92,3 +92,31 @@ fn the_ledger_is_bounded_per_session() {
     );
     assert_eq!(list("deliveries-none")["deliveries"], json!([]));
 }
+
+#[test]
+fn antigravity_steering_is_attributed_and_deduplicated() {
+    let session = "deliveries-antigravity";
+    let id = begin(
+        session,
+        Route::AntigravitySteering,
+        vec!["a.go".into()],
+        digest(&value("x")),
+    )
+    .unwrap();
+    assert_eq!(list(session)["deliveries"][0]["state"], "steering");
+    finish(session, &id, State::Appended, None);
+    assert_eq!(
+        begin(
+            session,
+            Route::AntigravitySteering,
+            vec!["a.go".into()],
+            digest(&value("x")),
+        ),
+        None
+    );
+    let listed = list(session);
+    assert_eq!(listed["deliveries"][0]["route"], "antigravity_steering");
+    assert_eq!(listed["deliveries"][0]["state"], "appended");
+    assert_eq!(listed["deliveries"][1]["route"], "antigravity_steering");
+    assert_eq!(listed["deliveries"][1]["state"], "suppressed");
+}
