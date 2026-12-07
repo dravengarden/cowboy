@@ -1,12 +1,11 @@
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
-import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
+import { uiSize, UI_RADIUS, UI_TYPE } from "../ui/tokens/designTokens";
 import { Circle, Schedule } from "@mui/icons-material";
 import {
   Box,
   Button,
   Chip,
   CircularProgress,
-  Skeleton,
   Stack,
   Tooltip,
 } from "@mui/material";
@@ -18,6 +17,7 @@ import { fireLabel, fireRel } from "../scheduleTime";
 import { statusColor } from "../SessionStatusDot";
 import type { FolderActivity } from "../sessionTree";
 import { glyphSize } from "../surface/desktopSize";
+import { SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
 
 export function FolderActivityBadges({
   activity,
@@ -72,7 +72,7 @@ export function FolderActivityBadges({
           flexShrink: 0,
           height: uiSize(18),
           px: uiSize(6),
-          borderRadius: 99,
+          borderRadius: `${UI_RADIUS.inset}px`,
           bgcolor: "action.hover",
           fontSize: UI_TYPE.xs,
           fontWeight: 650,
@@ -271,12 +271,10 @@ export function LoadingState({ compact = false }: { compact?: boolean }): React.
     return (
       <Stack data-boot-loading spacing={0.75} sx={{ px: 1, py: 1 }} aria-label="Loading sessions">
         {[0, 1, 2, 3, 4].map((i) => (
-          <Skeleton
+          <SkeletonBlock
             key={i}
-            variant="rounded"
-            height={36}
-            animation="wave"
-            sx={{ borderRadius: 1.5, opacity: 1 - i * 0.16 }}
+            height={24}
+            sx={{ opacity: 1 - i * 0.16 }}
           />
         ))}
         {reloadButton}
@@ -300,19 +298,11 @@ export function LoadingState({ compact = false }: { compact?: boolean }): React.
     >
       {[0, 1, 2].map((row) => (
         <Stack key={row} spacing={0.75} sx={{ width: "100%", opacity: 1 - row * 0.2 }}>
-          <Skeleton
-            variant="text"
-            width={row % 2 === 0 ? 180 : 130}
-            animation="wave"
-            sx={{ fontSize: "0.85rem" }}
+          <SkeletonLine
+            size="sm"
+            width={glyphSize(row % 2 === 0 ? 180 : 130)}
           />
-          <Skeleton
-            variant="rounded"
-            width="100%"
-            height={row % 2 === 0 ? 72 : 52}
-            animation="wave"
-            sx={{ borderRadius: 2 }}
-          />
+          <SkeletonBlock height={row % 2 === 0 ? 46 : 34} radius="bubble" />
         </Stack>
       ))}
       {reloadButton}

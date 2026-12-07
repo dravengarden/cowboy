@@ -3,7 +3,7 @@ import { useShellActions, runShellAction } from "./tiling/useStageResilience";
 import { useOptionalStage } from "./tiling/stageContext";
 import { useDesktopCommandActions, type DesktopCommand } from "./commands/DesktopCommandProvider";
 import { ExpandMore, Tune } from "@mui/icons-material";
-import { Box, Button, ButtonBase, Skeleton, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, Button, ButtonBase, Stack, Tooltip, Typography } from "@mui/material";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DEFAULT_ABOUT_VALUES, useAboutPreferences } from "../aboutPreferences";
 import { useNativeAccountUsage } from "../nativeAccountUsage";
@@ -27,6 +27,7 @@ import { pendingSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
 import { loadUsageSnapshot, useDesktopTopBarStore } from "./useDesktopStoreControllers";
 import { useSubscriptionAccounts } from "../subscriptionAccounts";
 import { desktopSize } from "../surface/desktopSize";
+import { SkeletonBlock } from "../ui/primitives/Loading";
 import { registeredUsageAccounts, sameSessionQuotaInputs } from "../usageAccounts";
 import { relativeUpdateTime, usageRefreshing } from "../usageLimits";
 import { refreshAllUsage } from "../usageRefresh";
@@ -475,7 +476,7 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
       }}
     >
       {options.length === 0 && !dead && (status === "starting" || status === "running") ? (
-        <Skeleton variant="rounded" width={300} height={DESKTOP_TOPBAR_CONTROL_SIZE} />
+        <SkeletonBlock width={300} sx={{ height: DESKTOP_TOPBAR_CONTROL_SIZE, maxWidth: desktopSize(configMaxWidth) }} />
       ) : (
         <Tooltip title={configSummary || "Run configuration"}>
           <Button

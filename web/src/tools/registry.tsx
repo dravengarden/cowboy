@@ -1,6 +1,7 @@
 import { glyphSize } from "../surface/desktopSize";
 import { Component, type ReactNode, useMemo } from "react";
-import { Alert, Box, Skeleton, Stack, Typography } from "@mui/material";
+import { Alert, Box, Stack, Typography } from "@mui/material";
+import { SkeletonLine } from "../ui/primitives/Loading";
 import CheckCircleRounded from "@mui/icons-material/CheckCircleRounded";
 import RadioButtonUncheckedRounded from "@mui/icons-material/RadioButtonUncheckedRounded";
 import AutorenewRounded from "@mui/icons-material/AutorenewRounded";
@@ -64,8 +65,8 @@ type Renderer = (ctx: ToolCtx) => ReactNode;
 function RunningHint(): React.JSX.Element {
   return (
     <Stack spacing={0.5}>
-      <Skeleton animation="wave" width="80%" />
-      <Skeleton animation="wave" width="55%" />
+      <SkeletonLine size="sm" width="80%" />
+      <SkeletonLine size="sm" width="55%" />
     </Stack>
   );
 }

@@ -1,4 +1,4 @@
-import { uiSize, UI_WEIGHT } from "../ui/tokens/designTokens";
+import { uiSize, UI_ICON, UI_RADIUS, UI_WEIGHT } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ArrowForwardRounded, Refresh } from "@mui/icons-material";
 import {
@@ -23,7 +23,6 @@ import { NetworkButton } from "../NetworkActionFeedback";
 import { PluginSlot } from "../pluginHost";
 import { ProviderCacheMetricsSection } from "../ProviderCacheMetricsSection";
 import { ProviderUsageCredits } from "../ProviderUsageCredits";
-import { desktopSize } from "../surface/desktopSize";
 import {
   type UsageAccountCard,
   usageCardManageUrl,
@@ -82,7 +81,7 @@ function UsageResetCreditTile({
         gap: 0.75,
         px: 0.9,
         py: 0.75,
-        borderRadius: 1.25,
+        borderRadius: `${UI_RADIUS.control}px`,
         bgcolor: "action.hover",
         textAlign: "left",
       }}
@@ -110,7 +109,7 @@ function UsageResetCreditTile({
           <Typography variant="caption" fontWeight={UI_WEIGHT.strong}>
             {schedule ? "Scheduled" : reset.scheduling ? "Schedule" : "Use"}
           </Typography>
-          {!schedule && <ArrowForwardRounded sx={{ fontSize: desktopSize(15) }} />}
+          {!schedule && <ArrowForwardRounded sx={{ fontSize: UI_ICON.md }} />}
           {!schedule && <Kbd keys="S" />}
         </Stack>
       )}
@@ -132,7 +131,7 @@ function UsageResetCreditTile({
         sx={{
           width: "100%",
           display: "block",
-          borderRadius: 1.25,
+          borderRadius: `${UI_RADIUS.control}px`,
           outline: 1,
           outlineColor: cssTint(tokenVar("accent.solid"), 0.24),
           "&:hover": { bgcolor: "action.hover" },
@@ -195,7 +194,7 @@ function UsageResetCreditsSection({
           sx={{
             px: 1,
             py: 0.75,
-            borderRadius: 1.25,
+            borderRadius: `${UI_RADIUS.control}px`,
             bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
           }}
         >
@@ -245,7 +244,7 @@ function UsageActivityStatsSection({
           <Typography variant="caption" color="text.secondary">
             Latest context
           </Typography>
-          <Typography variant="caption" fontWeight={650}>
+          <Typography variant="caption" fontWeight={UI_WEIGHT.strong}>
             {contextUsed.toLocaleString()} / {contextSize.toLocaleString()}
           </Typography>
         </Stack>
@@ -255,7 +254,7 @@ function UsageActivityStatsSection({
           <Typography variant="caption" color="text.secondary">
             Lifetime tokens
           </Typography>
-          <Typography variant="caption" fontWeight={650}>
+          <Typography variant="caption" fontWeight={UI_WEIGHT.strong}>
             {lifetimeTokens.toLocaleString()}
           </Typography>
         </Stack>
@@ -265,7 +264,7 @@ function UsageActivityStatsSection({
           <Typography variant="caption" color="text.secondary">
             Session cost
           </Typography>
-          <Typography variant="caption" fontWeight={650}>
+          <Typography variant="caption" fontWeight={UI_WEIGHT.strong}>
             {currency} {String(costAmount)}
           </Typography>
         </Stack>
@@ -368,8 +367,8 @@ function DesktopProviderUsageFallback({
             value={limit.remaining}
             sx={{
               height: uiSize(6),
-              borderRadius: 99,
-              "& .MuiLinearProgress-bar": { borderRadius: 99 },
+              borderRadius: `${UI_RADIUS.pill}px`,
+              "& .MuiLinearProgress-bar": { borderRadius: "inherit" },
             }}
           />
           <Typography variant="caption" color="text.secondary">
@@ -446,7 +445,7 @@ export function DesktopProviderUsage({
             size="small"
             disabled={refreshing}
             networkAction={onRefresh}
-            startIcon={refreshing ? <CircularProgress size={14} /> : <Refresh fontSize="small" />}
+            startIcon={refreshing ? <CircularProgress size={uiSize(14)} /> : <Refresh fontSize="small" />}
           >
             {refreshing ? "Refreshing…" : "Refresh"}
           </NetworkButton>

@@ -134,7 +134,7 @@ export function CompactingWidget({
     >
       {active ? (
         <CircularProgress
-          size={16}
+          size={desktopSize(16)}
           color="inherit"
           aria-label="Compacting"
           sx={{ position: "relative", zIndex: 1, color: accent }}

@@ -1,11 +1,12 @@
 import FingerprintRounded from "@mui/icons-material/FingerprintRounded";
 import { Alert, Button, CircularProgress } from "@mui/material";
+import { desktopSize, glyphSize } from "../surface/desktopSize";
 import type { ProductMe } from "./authApi";
 import { useCardeaPasskeyController } from "./useCardeaPasskeyController";
 
 export function CardeaShieldIcon(): React.JSX.Element {
   return (
-    <svg width={18} height={18} viewBox="0 0 512 512" aria-hidden="true">
+    <svg width={glyphSize(18)} height={glyphSize(18)} viewBox="0 0 512 512" aria-hidden="true">
       <path
         d="M256 72 C202 120, 146 136, 98 136 L98 272 C98 378, 174 440, 256 472 C338 440, 414 378, 414 272 L414 136 C366 136, 310 120, 256 72 Z"
         fill="none"
@@ -60,7 +61,11 @@ export function CardeaPasskeyAction({
         disabled={disabled || state === "busy"}
         onClick={() => void handleSignIn()}
         startIcon={
-          state === "busy" ? <CircularProgress size={18} color="inherit" /> : <FingerprintRounded />
+          state === "busy" ? (
+            <CircularProgress size={desktopSize(18)} color="inherit" />
+          ) : (
+            <FingerprintRounded />
+          )
         }
         sx={actionSx}
       >

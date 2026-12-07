@@ -1,5 +1,5 @@
 import { ListAltOutlined } from "@mui/icons-material";
-import { Box, Button, Skeleton, Stack, Typography } from "@mui/material";
+import { Box, Button, Stack, Typography } from "@mui/material";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { desktopImeOwnsKey } from "../desktop/commands/imeShortcut";
 import { sequentialShortcutAvailability } from "../desktop/commands/shortcutAvailability";
@@ -13,6 +13,7 @@ import {
 } from "./useExploreStoreController";
 import { MobileExploreTasksFallback } from "../tasks/MobileSessionActivityButton";
 import { Transcript } from "../Transcript";
+import { SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
 import { DesktopQuestionDirectoryCommand } from "./DesktopQuestionDirectoryCommand";
 import { PageList } from "./ExplorePageList";
 import { PageTurnFooter } from "./ExplorePageTurnFooter";
@@ -62,16 +63,16 @@ function ExplorePageLoadingSkeleton({
         overflow: "hidden",
       }}
     >
-      <Skeleton variant="rounded" width="38%" height="2.75em" sx={{ alignSelf: "flex-end" }} />
+      <SkeletonBlock width="38%" height={28} radius="bubble" sx={{ alignSelf: "flex-end" }} />
       <Stack spacing={0.75}>
-        <Skeleton variant="text" width="92%" />
-        <Skeleton variant="text" width="74%" />
-        <Skeleton variant="text" width="84%" />
+        <SkeletonLine size="sm" width="92%" />
+        <SkeletonLine size="sm" width="74%" />
+        <SkeletonLine size="sm" width="84%" />
       </Stack>
-      <Skeleton variant="rounded" width="100%" height="8em" />
+      <SkeletonBlock height={83} radius="bubble" />
       <Stack spacing={0.75}>
-        <Skeleton variant="text" width="88%" />
-        <Skeleton variant="text" width="68%" />
+        <SkeletonLine size="sm" width="88%" />
+        <SkeletonLine size="sm" width="68%" />
       </Stack>
     </Stack>
   );

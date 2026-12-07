@@ -13,7 +13,8 @@ import { ToolDetailsBrowser } from "./ToolDetailsBrowser";
 import { toolRuns } from "./tools/runs";
 import { shouldPaintTranscriptLifecycle } from "./transcriptLoadingPresentation";
 import { type LoadedAncestorSegment, useSessionLineage } from "./useSessionLineage";
-import { glyphSize } from "./surface/desktopSize";
+import { desktopSize, glyphSize } from "./surface/desktopSize";
+import { UI_RADIUS } from "./ui/tokens/designTokens";
 
 const INITIAL_SEGMENT_ITEMS = 40;
 const SEGMENT_ITEMS_STEP = 60;
@@ -58,7 +59,7 @@ function AncestorSegmentBlock({
             variant="text"
             data-ancestor-reveal-more
             onClick={(): void => setVisibleLimit((limit) => limit + SEGMENT_ITEMS_STEP)}
-            sx={{ borderRadius: 999, textTransform: "none", fontSize: "0.75rem", color: "text.secondary" }}
+            sx={{ borderRadius: `${UI_RADIUS.control}px`, textTransform: "none", fontSize: "0.75rem", color: "text.secondary" }}
           >
             Show {Math.min(SEGMENT_ITEMS_STEP, hiddenCount)} earlier items ({hiddenCount} hidden)
           </Button>
@@ -148,11 +149,11 @@ export function InlineAncestorTranscript({
             disabled={loadingEarlier}
             startIcon={
               loadingEarlier
-                ? <CircularProgress size={13} color="inherit" />
+                ? <CircularProgress size={desktopSize(13)} color="inherit" />
                 : <HistoryRounded sx={{ fontSize: glyphSize(15) }} />
             }
             onClick={loadEarlier}
-            sx={{ borderRadius: 999, textTransform: "none", px: 1.5, minHeight: 32 }}
+            sx={{ borderRadius: `${UI_RADIUS.control}px`, textTransform: "none", px: 1.5, minHeight: 32 }}
           >
             {loadingEarlier ? "Loading earlier messages…" : "Load earlier messages"}
           </Button>
@@ -160,7 +161,7 @@ export function InlineAncestorTranscript({
       )}
       {loadingLineage && segments.length === 0 && (
         <Stack direction="row" spacing={1} alignItems="center" justifyContent="center" sx={{ py: 1.5, color: "text.secondary" }}>
-          <CircularProgress size={14} color="inherit" />
+          <CircularProgress size={desktopSize(14)} color="inherit" />
           <Typography variant="caption">Loading previous conversation…</Typography>
         </Stack>
       )}

@@ -1,3 +1,4 @@
+import { desktopSize } from "./surface/desktopSize";
 import {
   Alert,
   Button,
@@ -377,7 +378,7 @@ function SubscriptionLoginPendingStatus({
       {view.pending && !failure && !done && (
         <Stack direction="row" alignItems="center" spacing={1} role="status">
           {verifying && !checksPaused && (
-            <CircularProgress size={16} aria-label="Checking sign-in" />
+            <CircularProgress size={desktopSize(16)} aria-label="Checking sign-in" />
           )}
           <Typography variant="body2">
             {cancelling

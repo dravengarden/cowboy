@@ -1,3 +1,4 @@
+import { desktopSize } from "./surface/desktopSize";
 import { useEffect, useMemo, useState } from "react";
 import {
   Box,
@@ -217,7 +218,7 @@ export function ProviderCacheMetricsSection({
 
       {loading && !currentData && (
         <Stack direction="row" alignItems="center" spacing={0.75}>
-          <CircularProgress size={13} />
+          <CircularProgress size={desktopSize(13)} />
           <Typography variant="caption" color="text.secondary">
             Loading prompt cache metrics…
           </Typography>

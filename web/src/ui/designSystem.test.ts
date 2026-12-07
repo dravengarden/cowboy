@@ -40,6 +40,58 @@ import {
 const root = new URL("./", import.meta.url).pathname;
 const files = [...new Glob("{primitives,workbench}/*.tsx").scanSync(root)];
 
+const productRoot = new URL("../", import.meta.url).pathname;
+function productViews(glob: string): string[] {
+  return [...new Glob(glob).scanSync(productRoot)]
+    .filter((file) => !/\.test\.|\.stories\.|Conformance|BrowserChecks|Fixture/i.test(file))
+    .sort();
+}
+
+test("product loading rings use root-relative sizes rather than numeric MUI sizes", () => {
+  const paths = [
+    ...productViews("*.tsx"),
+    ...productViews(
+      "{desktop,transcript,sessions,settings,tasks,lineage,explore,tools,auth,machineBrowser}/**/*.tsx",
+    ),
+  ];
+  const offenders: string[] = [];
+  for (const file of paths) {
+    const source = readFileSync(productRoot + file, "utf8");
+    // Match the entire opening JSX tag, including multi-line attributes.
+    for (const match of source.matchAll(/<CircularProgress\b[^<]*?\/>/g)) {
+      if (/\bsize\s*=\s*\{\s*\d+(?:\.\d+)?\s*\}/.test(match[0])) {
+        offenders.push(`${file}: ${match[0].replace(/\s+/g, " ")}`);
+      }
+    }
+  }
+  assertEquals(offenders, []);
+});
+
+test("Desktop glyph and text font sizes never use literal CSS pixels", () => {
+  const offenders: string[] = [];
+  const fixedFontSize =
+    /\bfontSize\s*:\s*(?:-?\d+(?:\.\d+)?\b|["'`]\d+(?:\.\d+)?px\b)|\bfontSize\s*=\s*\{\s*\d+(?:\.\d+)?\s*\}/g;
+  for (const file of productViews("desktop/**/*.tsx")) {
+    const source = readFileSync(productRoot + file, "utf8");
+    for (const match of source.matchAll(fixedFontSize)) {
+      offenders.push(`${file}: ${match[0]}`);
+    }
+  }
+  assertEquals(offenders, []);
+});
+
+test("transcript loading views compose canonical conversation and preparation primitives", () => {
+  const source = readFileSync(productRoot + "transcript/TranscriptEmptyViews.tsx", "utf8");
+  const imports = source.match(/import\s*\{([^}]+)\}\s*from "\.\.\/ui"/)?.[1] ?? "";
+  for (const primitive of ["LoadingLine", "LoadingSweepBar", "SkeletonConversation"]) {
+    assert(new RegExp(`\\b${primitive}\\b`).test(imports), `missing shared import: ${primitive}`);
+    assert(new RegExp(`<${primitive}\\b`).test(source), `missing shared view: ${primitive}`);
+  }
+  assert(!source.includes("prepareSweep"));
+  assert(!/borderRadius\s*:\s*(?:99\b|999\b|["']99(?:9)?px["'])/.test(source));
+  assert(!/<Skeleton\b/.test(source), "use conversation placeholders, not raw MUI skeletons");
+});
+
 test("design-system text sizes come from the UI_TYPE scale", () => {
   const offenders: string[] = [];
   for (const file of files) {
@@ -190,9 +242,9 @@ test("Desktop MUI glyph slots use the icon scale without changing Mobile IconBut
   assertEquals(touch.MuiIconButton?.defaultProps?.disableFocusRipple, true);
 });
 
-function render(element: ReactElement, mode: UiMode = "dark"): string {
+function render(element: ReactElement, mode: UiMode = "dark", coarse = false): string {
   return renderToStaticMarkup(
-    createElement(ThemeProvider, { theme: themeForPointer(false, mode) }, element),
+    createElement(ThemeProvider, { theme: themeForPointer(coarse, mode) }, element),
   );
 }
 
@@ -299,5 +351,80 @@ test("conversation skeleton fits either clipped edge, aligns user bubbles right 
     assertStringIncludes(html, `height:${uiSize(11)};`);
     assert(!html.includes("MuiSkeleton-wave"));
     assertStringIncludes(html, 'aria-hidden="true"');
+  }
+});
+
+test("transcript's three loading stages retain announcements, wave shapes and retry actions", async () => {
+  const { TranscriptSkeleton, TranscriptLoadingFill, ScrollbackLoadingSkeleton } = await import(
+    "../transcript/TranscriptEmptyViews"
+  );
+  const retry = (): void => undefined;
+  for (const mode of ["light", "dark"] as const) {
+    for (const desktop of [true, false]) {
+      const hydrate = render(
+        createElement(TranscriptSkeleton, { desktop, provider: "fixture agent", onRetry: retry }),
+        mode,
+        !desktop,
+      );
+      assertStringIncludes(hydrate, 'data-transcript-switch-skeleton="true"');
+      assertStringIncludes(hydrate, 'aria-busy="true"');
+      assertStringIncludes(hydrate, 'aria-label="Loading chat history"');
+      assertStringIncludes(hydrate, "Restoring fixture agent conversation");
+      assertStringIncludes(hydrate, "MuiSkeleton-wave");
+      assertStringIncludes(hydrate, `height:${uiSize(desktop ? 38 : 28)};`);
+
+      const fill = render(
+        createElement(TranscriptLoadingFill, { label: "Loading earlier messages" }),
+        mode,
+        !desktop,
+      );
+      assertStringIncludes(fill, 'data-transcript-loading-fill="true"');
+      assertStringIncludes(fill, 'aria-live="polite"');
+      assertStringIncludes(fill, 'aria-label="Loading earlier messages"');
+      assertStringIncludes(fill, "mask-image:linear-gradient(to top");
+      assertStringIncludes(fill, "flex:1;min-height:0;");
+      assertStringIncludes(fill, "MuiSkeleton-wave");
+      const paused = render(
+        createElement(TranscriptLoadingFill, {
+          label: "Earlier messages",
+          paused: true,
+          onContinue: retry,
+        }),
+        mode,
+        !desktop,
+      );
+      assertStringIncludes(paused, 'aria-label="Earlier messages"');
+      assertStringIncludes(paused, ">Continue</button>");
+      assert(!paused.includes("MuiSkeleton-wave"));
+      assert(!paused.includes("data-mobile-css-animation"));
+    }
+    for (const loading of [true, false]) {
+      const boundary = render(
+        createElement(ScrollbackLoadingSkeleton, {
+          height: 132,
+          loading,
+          failed: false,
+          onRetry: retry,
+        }),
+        mode,
+      );
+      assertStringIncludes(boundary, 'data-transcript-scrollback-fill="true"');
+      assertStringIncludes(boundary, "height:132px;");
+      assertStringIncludes(boundary, 'aria-label="Loading earlier messages"');
+      assertStringIncludes(boundary, "mask-image:linear-gradient(to bottom");
+      assertEquals(boundary.includes("MuiSkeleton-wave"), loading);
+    }
+    const failed = render(
+      createElement(ScrollbackLoadingSkeleton, {
+        height: 44,
+        loading: false,
+        failed: true,
+        onRetry: retry,
+      }),
+      mode,
+    );
+    assertStringIncludes(failed, "height:44px;");
+    assertStringIncludes(failed, "Retry earlier messages");
+    assert(!failed.includes("MuiSkeleton-root"));
   }
 });

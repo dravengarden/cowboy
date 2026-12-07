@@ -20,7 +20,9 @@ import { desktopRecentAge } from "./desktop/commands/DesktopRecentDialog";
 import { DesktopModal } from "./desktop/DesktopModal";
 import { documentNotice } from "./documents/DocumentNotifications";
 import { ConfirmSheet } from "./Sheet";
+import { desktopSize } from "./surface/desktopSize";
 import { SurfaceContext } from "./surface/SurfaceProfile";
+import { UI_RADIUS } from "./ui/tokens/designTokens";
 import { useUndoHistoryStoreSlice } from "./useFolderAndDraftStore";
 import { undoEntry } from "./undoActions";
 import {
@@ -87,7 +89,7 @@ function StateBadge(
       sx={{
         flexShrink: 0,
         px: 0.75,
-        borderRadius: "999px",
+        borderRadius: `${UI_RADIUS.inset}px`,
         lineHeight: "1.25rem",
         // Tinted, borderless badges: neutral for settled entries, primary for
         // the one state that still offers an action.
@@ -193,7 +195,7 @@ function UndoHistorySheet({ onClose }: { onClose: () => void }): React.JSX.Eleme
                         Undo
                       </Button>
                     )}
-                    {state === "undoing" && <CircularProgress size={18} sx={{ flexShrink: 0, mt: 0.5, mr: 1 }} />}
+                    {state === "undoing" && <CircularProgress size={desktopSize(18)} sx={{ flexShrink: 0, mt: 0.5, mr: 1 }} />}
                   </Stack>
                 );
               })}

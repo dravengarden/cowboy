@@ -108,7 +108,7 @@ export function BackgroundTasksBarView({
         }}
       >
         {(summary.working > 0 || summary.extraActivity) && (
-          <CircularProgress size={13} aria-label="Background tasks active" sx={{flexShrink: 0}} />
+          <CircularProgress size={desktopSize(13)} aria-label="Background tasks active" sx={{flexShrink: 0}} />
         )}
         <Typography
           variant="caption"

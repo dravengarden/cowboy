@@ -1,3 +1,4 @@
+import { uiSize, UI_TYPE, UI_WEIGHT } from "../ui/tokens/designTokens";
 import { Refresh } from "@mui/icons-material";
 import { Box, ButtonBase, CircularProgress, Divider, Stack, Typography } from "@mui/material";
 import type { RefObject } from "react";
@@ -53,7 +54,7 @@ export function SessionActionLabel({
       sx={{ gap: "0.375rem", ...(density === "full" && { width: "100%" }) }}
     >
       {density === "full" && (
-        <Typography variant="caption" fontWeight={750}>
+        <Typography variant="caption" fontWeight={UI_WEIGHT.strong}>
           {label}
         </Typography>
       )}
@@ -178,7 +179,7 @@ export function UsageProviderSummary({
 }): React.JSX.Element {
   const name = account.title.split(" · ").at(-1);
   const nameText = (
-    <Typography variant="caption" color="text.secondary" fontWeight={700} noWrap>
+    <Typography variant="caption" color="text.secondary" fontWeight={UI_WEIGHT.strong} noWrap>
       {name}
     </Typography>
   );
@@ -186,7 +187,7 @@ export function UsageProviderSummary({
   // at the top of the caption line; center it on the text instead.
   const spinner = refreshing ? (
     <CircularProgress
-      size={10}
+      size={uiSize(10)}
       aria-label="Refreshing usage"
       sx={{ alignSelf: "center", flexShrink: 0 }}
     />
@@ -254,7 +255,7 @@ export function UsageProviderSummary({
           {index === 0 && spinner}
           <Typography
             variant="caption"
-            fontWeight={800}
+            fontWeight={UI_WEIGHT.heading}
             noWrap
             sx={{
               flexShrink: 0,
@@ -280,7 +281,7 @@ export function UsageProviderSummary({
           sx={{
             display: "block",
             minWidth: 0,
-            fontSize: "0.625rem",
+            fontSize: UI_TYPE.xs,
             fontVariantNumeric: "tabular-nums",
           }}
         >
@@ -350,7 +351,7 @@ export function DesktopUsageModal({
                   borderColor: usagePanel === "usage" ? "primary.main" : "transparent",
                 }}
               >
-                <Typography variant="subtitle2" fontWeight={750}>
+                <Typography variant="subtitle2" fontWeight={UI_WEIGHT.strong}>
                   Usage
                 </Typography>
                 <Kbd keys="U" />
@@ -362,7 +363,7 @@ export function DesktopUsageModal({
                   borderColor: usagePanel === "logs" ? "primary.main" : "transparent",
                 }}
               >
-                <Typography variant="subtitle2" fontWeight={750}>
+                <Typography variant="subtitle2" fontWeight={UI_WEIGHT.strong}>
                   Logs
                 </Typography>
                 <Kbd keys="L" />

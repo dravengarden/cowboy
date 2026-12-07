@@ -3,6 +3,8 @@ import { ScrollEdges } from "@cowboy/app-shell";
 import { Box, ButtonBase, Skeleton, Stack, Typography } from "@mui/material";
 
 import type { RefObject } from "react";
+import { glyphSize } from "../surface/desktopSize";
+import { UI_RADIUS } from "../ui/tokens/designTokens";
 import { CodeView, Labeled } from "./blocks";
 import { toolCopyText, toolHeading, toolVariantLabel } from "./presentation";
 import { ToolBody, type ToolCtx } from "./registry";
@@ -91,10 +93,20 @@ export function ToolDetailsFormatBody({
         </Stack>
       )}
       {!detailReady ? (
-        <Stack spacing={0.75} aria-label="Loading tool details">
-          <Skeleton animation="wave" width="92%" />
-          <Skeleton animation="wave" width="78%" />
-          <Skeleton animation="wave" width="86%" />
+        // The tool inspector is also a touch reading surface: keep its
+        // short text lines at the shared 16px-root reading scale.
+        <Stack spacing={0.75} role="status" aria-label="Loading tool details">
+          {["92%", "78%", "86%"].map((width) => (
+            <Skeleton
+              key={width}
+              aria-hidden
+              variant="rounded"
+              animation="wave"
+              width={width}
+              height={glyphSize(12)}
+              sx={{ borderRadius: `${UI_RADIUS.inset}px`, flexShrink: 0 }}
+            />
+          ))}
         </Stack>
       ) : raw ? (
         <Stack spacing={1}>

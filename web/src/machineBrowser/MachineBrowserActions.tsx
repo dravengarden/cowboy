@@ -4,6 +4,8 @@
 import { Button, CircularProgress, Stack, Typography } from "@mui/material";
 import { type ReactNode, useEffect, useState } from "react";
 import { ConfirmSheet } from "../Sheet";
+import { desktopSize } from "../surface/desktopSize";
+import { UI_RADIUS } from "../ui/tokens/designTokens";
 import { type BrowserStateEvent, type BrowserTarget, browserStateLabel } from "./api";
 import type { BrowserModel } from "./browserModel";
 import {
@@ -107,7 +109,7 @@ export function BrowserPrimaryAction({
   if (model.resume && !model.busy) {
     return (
       <Stack direction="row" spacing={1} alignItems="center" role="status">
-        <CircularProgress size={18} aria-label="Reconnecting to the browser" />
+        <CircularProgress size={desktopSize(18)} aria-label="Reconnecting to the browser" />
         <Typography variant="body2">Reconnecting…</Typography>
       </Stack>
     );
@@ -115,7 +117,7 @@ export function BrowserPrimaryAction({
   if (model.busy === "open" || state?.state === "starting") {
     return (
       <Stack direction="row" spacing={1} alignItems="center" role="status">
-        <CircularProgress size={18} aria-label="Opening the browser" />
+        <CircularProgress size={desktopSize(18)} aria-label="Opening the browser" />
         <Typography variant="body2">
           Opening the browser… a cold start can take a minute.
         </Typography>
@@ -137,7 +139,7 @@ export function BrowserPrimaryAction({
       size="large"
       disabled={Boolean(model.busy)}
       onClick={onClick}
-      sx={{ minHeight: 46, minWidth: 180, borderRadius: 999 }}
+      sx={{ minHeight: 46, minWidth: 180, borderRadius: `${UI_RADIUS.control}px` }}
     >
       {label}
     </Button>

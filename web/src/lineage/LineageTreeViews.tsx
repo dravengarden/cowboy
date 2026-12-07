@@ -17,7 +17,8 @@ import type { LineageBranch, LineageHop } from "../ancestorHistory";
 import { GitForkIcon } from "../GitForkIcon";
 import { providerPresentation } from "../providerPresentation";
 import type { SessionLinkRow } from "../sessionLinks";
-import { glyphSize } from "../surface/desktopSize";
+import { desktopSize, glyphSize } from "../surface/desktopSize";
+import { UI_RADIUS } from "../ui/tokens/designTokens";
 
 export interface SwitcherEntry {
   key: string;
@@ -112,7 +113,7 @@ export function EntryBadge({ label, active }: { label: string; active: boolean }
       sx={(theme) => ({
         flexShrink: 0,
         px: 0.9,
-        borderRadius: "999px",
+        borderRadius: `${UI_RADIUS.inset}px`,
         lineHeight: "1.35rem",
         fontSize: "0.7rem",
         fontWeight: active ? 600 : 500,
@@ -144,7 +145,7 @@ export function LineageNodeRail({
       data-lineage-rail-node
       sx={{
         position: "relative",
-        width: 24,
+        width: glyphSize(24),
         alignSelf: "stretch",
         display: "flex",
         alignItems: "center",
@@ -178,9 +179,9 @@ export function LineageNodeRail({
         sx={(theme) => ({
           position: "relative",
           zIndex: 1,
-          width: 22,
-          height: 22,
-          borderRadius: "999px",
+          width: glyphSize(22),
+          height: glyphSize(22),
+          borderRadius: `${UI_RADIUS.pill}px`,
           display: "grid",
           placeItems: "center",
           bgcolor: isCurrent
@@ -190,7 +191,7 @@ export function LineageNodeRail({
         })}
       >
         {isCurrent ? (
-          <Box sx={{ width: 8, height: 8, borderRadius: "999px", bgcolor: "primary.main" }} />
+          <Box sx={{ width: glyphSize(8), height: glyphSize(8), borderRadius: "50%", bgcolor: "primary.main" }} />
         ) : (
           <Icon sx={{ fontSize: glyphSize(13), color: "text.secondary" }} />
         )}
@@ -345,7 +346,7 @@ export function BranchListBody({
     <Box data-lineage-branch-list={sessionId}>
       {loading && entries.length <= 1 && (
         <Stack direction="row" spacing={1} alignItems="center" justifyContent="center" sx={{ py: 2, color: "text.secondary" }}>
-          <CircularProgress size={14} color="inherit" />
+          <CircularProgress size={desktopSize(14)} color="inherit" />
           <Typography variant="caption">Loading branches…</Typography>
         </Stack>
       )}

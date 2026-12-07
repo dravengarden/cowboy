@@ -1,27 +1,19 @@
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ChatBubbleOutline, CleaningServices, Terminal, Tune } from "@mui/icons-material";
-import {
-  Box,
-  Button,
-  ButtonBase,
-  CircularProgress,
-  Skeleton,
-  Stack,
-  Typography,
-} from "@mui/material";
+import { Box, Button, ButtonBase, Stack, Typography } from "@mui/material";
 
 import { useEffect, useState } from "react";
 import { SessionContinuedFrom } from "../SessionContextCue";
 import { SessionStartSettings } from "../SessionStartSettings";
 import { shortcutKey } from "../desktop/commands/imeShortcut";
 import { providerPresentation } from "../providerPresentation";
-import { prepareSweep } from "../sessionPreparing";
 import { openSessionSettings } from "../sessionSettingsOpen";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import {
   CONVERSATION_SKELETON_TURNS,
   transcriptRestoreCaption,
 } from "../transcriptLoadingPresentation";
+import { LoadingLine, LoadingSweepBar, SkeletonConversation, UI_RADIUS } from "../ui";
 import { useReliableTouchTap } from "../useReliableTouchTap";
 
 // --- Loading primitives -----------------------------------------------------
@@ -61,47 +53,24 @@ export function TranscriptSkeleton({
       spacing={desktop ? 3 : 2.25}
       sx={{
         minHeight: desktop ? undefined : "100%",
+        maxHeight: "100%",
+        overflow: "hidden",
         py: desktop ? 2 : { xs: 2, sm: 3 },
         justifyContent: desktop ? undefined : { xs: "flex-end", sm: "flex-start" },
       }}
       aria-busy="true"
       aria-label="Loading chat history"
     >
-      <Stack direction="row" spacing={1} alignItems="center" sx={{ color: "text.secondary" }}>
-        <CircularProgress size={desktopSize(14)} thickness={4} color="inherit" aria-hidden />
-        <Typography variant="caption" sx={{ fontWeight: 650 }}>
-          {transcriptRestoreCaption("hydrate", agent)}
-        </Typography>
-      </Stack>
-      {CONVERSATION_SKELETON_TURNS.map((turn, i) => (
-        <Stack
-          // Static placeholder list — index keys are fine (no reordering).
-          key={i}
-          spacing={0.7}
-          sx={{ alignItems: turn.mine ? "flex-end" : "stretch", width: "100%" }}
-        >
-          {turn.mine ? (
-            <Skeleton
-              variant="rounded"
-              animation="wave"
-              width={turn.lines[0]}
-              height={38}
-              sx={{ maxWidth: "75%", borderRadius: 2.5 }}
-            />
-          ) : (
-            turn.lines.map((w, j) => (
-              <Skeleton
-                key={j}
-                variant="rounded"
-                animation="wave"
-                width={w}
-                height={12}
-                sx={{ borderRadius: 99 }}
-              />
-            ))
-          )}
-        </Stack>
-      ))}
+      <LoadingLine
+        label={transcriptRestoreCaption("hydrate", agent)}
+        tone="neutral"
+        size="xs"
+        sx={{ flexShrink: 0 }}
+      />
+      {/* The shared shapes use Desktop design px. Compact density keeps the
+          outline comfortable on touch; clip surplus turns rather than
+          pushing the caption or retry action out of the viewport. */}
+      <SkeletonConversation turns={CONVERSATION_SKELETON_TURNS} compact={!desktop} />
       {stalled && onRetry !== undefined && (
         <Button
           size="small"
@@ -111,7 +80,7 @@ export function TranscriptSkeleton({
             setAttempt((current) => current + 1);
             onRetry();
           }}
-          sx={{ alignSelf: "flex-start", minHeight: 36, textTransform: "none" }}
+          sx={{ alignSelf: "flex-start", flexShrink: 0, minHeight: 36, textTransform: "none" }}
         >
           Taking a while — retry
         </Button>
@@ -154,10 +123,24 @@ export function TranscriptLoadingFill({
         flexDirection: "column",
       }}
     >
-      <Stack
-        direction="row"
-        spacing={1}
-        alignItems="center"
+      <LoadingLine
+        label={label}
+        paused={paused}
+        tone="neutral"
+        size="xs"
+        action={
+          paused &&
+          onContinue && (
+            <Button
+              size="small"
+              variant="text"
+              onClick={onContinue}
+              sx={{ minHeight: 34, textTransform: "none" }}
+            >
+              Continue
+            </Button>
+          )
+        }
         sx={{
           flexShrink: 0,
           px: { xs: 2.5, sm: 4 },
@@ -166,27 +149,13 @@ export function TranscriptLoadingFill({
           maxWidth: 760,
           mx: "auto",
           width: "100%",
-          color: "text.secondary",
         }}
-      >
-        {paused ? null : (
-          <CircularProgress size={desktopSize(13)} thickness={4} color="inherit" aria-hidden />
-        )}
-        <Typography variant="caption" sx={{ fontWeight: 650 }}>
-          {label}
-        </Typography>
-        {paused && onContinue && (
-          <Button
-            size="small"
-            variant="text"
-            onClick={onContinue}
-            sx={{ minHeight: 34, textTransform: "none" }}
-          >
-            Continue
-          </Button>
-        )}
-      </Stack>
-      <Stack
+      />
+      <SkeletonConversation
+        turns={CONVERSATION_SKELETON_TURNS}
+        compact
+        fadeEdge="bottom"
+        paused={paused}
         sx={{
           flex: 1,
           minHeight: 0,
@@ -195,47 +164,9 @@ export function TranscriptLoadingFill({
           mx: "auto",
           width: "100%",
           maxWidth: 760,
-          justifyContent: "space-evenly",
-          gap: { xs: 1.15, sm: 1.6 },
           opacity: paused ? 0.48 : 0.78,
-          maskImage: "linear-gradient(to bottom, var(--cb-text-primary) 0%, var(--cb-text-primary) 82%, transparent 100%)",
-          WebkitMaskImage: "linear-gradient(to bottom, var(--cb-text-primary) 0%, var(--cb-text-primary) 82%, transparent 100%)",
         }}
-      >
-        {CONVERSATION_SKELETON_TURNS.map(({ mine, lines }, turn) => (
-          <Stack
-            // Static outline with no reordering.
-            key={turn}
-            spacing={0.7}
-            sx={{
-              width: mine ? "58%" : "100%",
-              alignSelf: mine ? "flex-end" : "stretch",
-              p: mine ? 1.1 : 0,
-              borderRadius: mine ? 2.5 : 0,
-              "@media (min-width: 600px)": {
-                width: mine ? "44%" : "100%",
-                maxWidth: mine ? 360 : "none",
-                p: mine ? 1.2 : 0,
-              },
-              bgcolor: mine ? (_theme) => cssTint(tokenVar("accent.solid"), 0.05) : "transparent",
-            }}
-          >
-            {lines.map((width) => (
-              <Skeleton
-                key={width}
-                variant="rounded"
-                animation={paused ? false : "wave"}
-                width={width}
-                height={mine ? 14 : 11}
-                sx={{
-                  borderRadius: 99,
-                  bgcolor: cssTint(tokenVar("text.secondary"), mine ? 0.08 : 0.12),
-                }}
-              />
-            ))}
-          </Stack>
-        ))}
-      </Stack>
+      />
     </Box>
   );
 }
@@ -244,6 +175,8 @@ export function TranscriptLoadingFill({
 // transcript, not in a floating overlay. This bounded in-flow outline is
 // replaced from its lower edge by real older rows; column-reverse keeps the
 // reader's current item anchored while the history grows above it.
+const SCROLLBACK_SKELETON_TURNS = CONVERSATION_SKELETON_TURNS.slice(0, 5);
+
 export function ScrollbackLoadingSkeleton({
   height,
   loading,
@@ -255,7 +188,6 @@ export function ScrollbackLoadingSkeleton({
   failed: boolean;
   onRetry: () => void;
 }): React.JSX.Element {
-  const rows = ["58%", "42%", "51%", "63%", "37%"];
   return (
     <Box
       data-transcript-scrollback-fill
@@ -289,40 +221,13 @@ export function ScrollbackLoadingSkeleton({
           Retry earlier messages
         </Button>
       ) : (
-        <Stack
-          spacing={1.15}
-          sx={{
-            height: "100%",
-            justifyContent: "flex-end",
-            py: 0.75,
-            maskImage: "linear-gradient(to bottom, transparent 0%, var(--cb-text-primary) 24%, var(--cb-text-primary) 100%)",
-            WebkitMaskImage: "linear-gradient(to bottom, transparent 0%, var(--cb-text-primary) 24%, var(--cb-text-primary) 100%)",
-          }}
-        >
-          {rows.map((title, index) => (
-            <Stack key={title} spacing={0.55}>
-              <Skeleton
-                variant="rounded"
-                animation={loading ? "wave" : false}
-                width={title}
-                height={11}
-                sx={{ ml: 1.5, borderRadius: 99 }}
-              />
-              {loading && (
-                <Skeleton
-                  variant="rounded"
-                  animation="wave"
-                  width={index % 2 === 0 ? "100%" : "62%"}
-                  height={index % 3 === 1 ? 36 : 14}
-                  sx={{
-                    borderRadius: index % 3 === 1 ? 2.5 : 99,
-                    ml: index % 2 === 0 ? 0 : "auto",
-                  }}
-                />
-              )}
-            </Stack>
-          ))}
-        </Stack>
+        <SkeletonConversation
+          turns={SCROLLBACK_SKELETON_TURNS}
+          compact
+          fadeEdge="top"
+          paused={!loading}
+          sx={{ height: "100%", py: 0.75 }}
+        />
       )}
     </Box>
   );
@@ -392,8 +297,9 @@ function ConversationEmptyHero({
       >
         <Box
           sx={{
-            width: 32,
-            height: 32,
+            width: glyphSize(32),
+            height: glyphSize(32),
+            flexShrink: 0,
             display: "grid",
             placeItems: "center",
             color: "primary.main",
@@ -419,35 +325,7 @@ function ConversationEmptyHero({
           {detail}
         </Typography>
       )}
-      {preparing && (
-        <Box
-          aria-hidden
-          sx={{
-            position: "relative",
-            width: "min(360px, 100%)",
-            height: 3,
-            mt: 0.5,
-            overflow: "hidden",
-            borderRadius: 99,
-            bgcolor: "action.selected",
-            "&::after": {
-              content: '""',
-              position: "absolute",
-              inset: 0,
-              width: "38%",
-              borderRadius: "inherit",
-              // The status palette, not the brand one: `starting` is info blue
-              // everywhere else (App statusColor / StatusDot), so this bar and
-              // the navbar dot read as one signal.
-              bgcolor: "info.main",
-              animation: `${prepareSweep} 1.65s cubic-bezier(.4,0,.2,1) infinite`,
-            },
-            "@media (prefers-reduced-motion: reduce)": {
-              "&::after": { animation: "none", width: "55%", opacity: 0.72 },
-            },
-          }}
-        />
-      )}
+      {preparing && <LoadingSweepBar sx={{ width: "min(360px, 100%)", mt: 0.5 }} />}
     </>
   );
 }
@@ -487,7 +365,7 @@ function ConversationEmptySettingsButton({
         justifyContent: "center",
         px: 0,
         py: 0.75,
-        borderRadius: 3,
+        borderRadius: `${UI_RADIUS.control}px`,
         cursor: "pointer",
         "&:active": { bgcolor: "action.selected" },
         "&:focus-visible": {
@@ -673,7 +551,7 @@ export function ConversationEmptyView({
         userSelect: "none",
         WebkitUserSelect: "none",
         outline: "none",
-        borderRadius: 3,
+        borderRadius: `${UI_RADIUS.panel}px`,
         transition: "background-color 180ms ease",
         "&:focus-visible": {
           bgcolor: cssTint(tokenVar("accent.solid"), 0.045),

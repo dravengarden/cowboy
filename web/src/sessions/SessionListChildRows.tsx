@@ -29,7 +29,8 @@ import type { SessionMeta } from "../protocol";
 import { ReliableListItemButton } from "../ReliableListItemButton";
 import { StatusDot } from "../SessionStatusDot";
 import type { SessionChildOverflowRow, SessionChildRow } from "../sessionTree";
-import { desktopSize } from "../surface/desktopSize";
+import { desktopSize, glyphSize } from "../surface/desktopSize";
+import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import type { summarizeSessionChildren } from "./sessionChildGroups";
 import { prefetchSessionRowTail } from "./sessionListActions";
 import type { SessionListRowsContext } from "./SessionListRows";
@@ -101,14 +102,14 @@ export function SessionChildFoldBadge({
         return {
           display: "inline-flex",
           alignItems: "center",
-          gap: "3px",
-          px: desktop ? "5px" : "6px",
-          height: desktop ? 18 : 22,
-          borderRadius: "4px",
+          gap: desktop ? uiSize(3) : "3px",
+          px: desktop ? uiSize(5) : "6px",
+          height: desktop ? uiSize(18) : `max(22px, ${glyphSize(22)})`,
+          borderRadius: `${UI_RADIUS.inset}px`,
           border: "1px solid",
           fontFamily: MONO,
-          fontSize: desktop ? "0.65rem" : "0.7rem",
-          fontWeight: 650,
+          fontSize: desktop ? UI_TYPE.xs : "0.7rem",
+          fontWeight: UI_WEIGHT.strong,
           lineHeight: 1,
           flexShrink: 0,
           cursor: "pointer",
@@ -139,7 +140,7 @@ export function SessionChildFoldBadge({
           {summary.active > 0 && (
             <CircularProgress
               data-session-child-fold-spinner="true"
-              size={9}
+              size={desktopSize(9)}
               thickness={6}
               disableShrink
               color="inherit"

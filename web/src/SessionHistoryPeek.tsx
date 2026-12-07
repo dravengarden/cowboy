@@ -1,3 +1,4 @@
+import { desktopSize } from "./surface/desktopSize";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
   Alert,
@@ -383,7 +384,7 @@ function HistoryPeekBody({
         )}
         {peek.loading && visibleItems.length === 0 && (
           <Stack direction="row" spacing={1} alignItems="center" justifyContent="center" sx={{ py: 4, color: "text.secondary" }}>
-            <CircularProgress size={16} thickness={4} color="inherit" />
+            <CircularProgress size={desktopSize(16)} thickness={4} color="inherit" />
             <Typography variant="caption">Loading previous conversation…</Typography>
           </Stack>
         )}
