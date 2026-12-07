@@ -9,7 +9,6 @@ import {
   CleaningServicesOutlined,
   Compress,
   EditNoteOutlined,
-  KeyboardArrowDownRounded,
   MoreHoriz,
   Schedule,
   Send,
@@ -17,7 +16,10 @@ import {
   SkipNextRounded,
 } from "@mui/icons-material";
 import type { ComposerEditorHandle } from "../ComposerEditor";
-import type { Status } from "../protocol";
+import type { SessionMeta, Status } from "../protocol";
+import { useCallApproval } from "../callApproval";
+import { sessionAttentionLabel } from "../sessionAttentionModel";
+import { useConnected } from "../useDeliveryAndQueueStore";
 import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { toggleComposerSourceMode, useComposerSourceMode } from "../composerSourceMode";
 import { DesktopCacheGlanceButton } from "../SessionCacheGlanceCue";
@@ -38,6 +40,7 @@ import { activePaneSurface } from "./stage/tilingStore";
 import { useOptionalStage } from "./tiling/stageContext";
 import { writableSession } from "./tiling/stageModel";
 import type { DesktopStageController } from "./tiling/useDesktopStageController";
+import { useDesktopPromptRailCounts, useDesktopSessionById } from "./useDesktopStoreControllers";
 
 export interface DesktopComposerToolbarProps {
   sessionId: string;
@@ -49,6 +52,7 @@ export interface DesktopComposerToolbarProps {
   canSave?: boolean;
   canSchedule?: boolean;
   canJumpFront: boolean;
+  /** Legacy contextual-force hint; explicit delivery is available whenever Send is ready. */
   canForce: boolean;
   canCurrentTurn?: boolean;
   onCurrentTurn?: () => void;
@@ -74,11 +78,67 @@ export interface DesktopComposerToolbarProps {
   onFork?: (() => void) | undefined;
 }
 
+/** Choose the primary action from the bound session's state, not from whether
+ * the runtime offers Steer. The Workbench's onSubmit commits directly and
+ * onForce opens its existing, source-pinned delivery picker. */
+export function promptSubmitUsesPicker(
+  props: Pick<DesktopComposerToolbarProps, "status" | "primaryAction" | "sendLabel">,
+  {
+    session,
+    connected,
+    queueCount,
+    callApproval,
+  }: {
+    session: SessionMeta | undefined;
+    connected: boolean;
+    queueCount: number;
+    callApproval: boolean;
+  },
+): boolean {
+  if (props.primaryAction === "save") return false;
+  const status = session?.status ?? props.status;
+  return (
+    status === "busy" ||
+    status === "starting" ||
+    props.sendLabel === "Queue" ||
+    props.sendLabel === "Enqueue" ||
+    props.sendLabel === "Send…" ||
+    props.sendLabel === "Deliver…" ||
+    queueCount > 0 ||
+    callApproval ||
+    // Standalone toolbar consumers without a loaded session supply their own
+    // delivery presentation. A bound session must also account for connectivity
+    // and attention, including requests that outlive the running turn.
+    (!!session &&
+      (!connected ||
+        !!session.paused ||
+        !!sessionAttentionLabel(
+          session,
+          false,
+          session.awaiting?.inputs ?? Number(!!session.awaiting?.needs_owner),
+        )))
+  );
+}
+
 export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): React.JSX.Element {
   const { actions, confirmation } = usePromptSessionActions(props.sessionId, props.status);
+  const session = useDesktopSessionById(props.sessionId);
+  const { queued } = useDesktopPromptRailCounts(props.sessionId);
+  const connected = useConnected();
+  const callApproval = useCallApproval(props.sessionId) !== null;
+  const opensDelivery = promptSubmitUsesPicker(props, {
+    session,
+    connected,
+    queueCount: queued,
+    callApproval,
+  });
   return (
     <DesktopComposerToolbarView
       {...props}
+      sendLabel={opensDelivery ? "Deliver…" : props.sendLabel}
+      sendDescription={opensDelivery ? "Choose delivery mode" : props.sendDescription}
+      sendIcon={opensDelivery ? undefined : props.sendIcon}
+      onSubmit={opensDelivery ? props.onForce : props.onSubmit}
       session={{ ...actions, dialogs: <PromptSessionConfirm data={confirmation} /> }}
       cacheCue={<DesktopCacheGlanceButton sessionId={props.sessionId} />}
     />
@@ -133,8 +193,13 @@ export function partitionPromptDelivery(
 ) {
   return {
     row: dockVisible ? specs.filter(({ id }) => id !== "stop" && id !== "clear") : specs,
-    overflow: specs.filter(({ id }) => folded.includes(id) || (dockVisible && id === "clear")),
-    delivery: specs.filter(({ id }) => ["draft", "schedule", "run-next", "steer"].includes(id)),
+    overflow: specs.filter(
+      ({ id }) =>
+        id === "draft" ||
+        id === "schedule" ||
+        folded.includes(id) ||
+        (dockVisible && id === "clear"),
+    ),
   };
 }
 
@@ -145,8 +210,6 @@ function deliverySpecs(
   scheduleReady: boolean,
   openMore: () => void,
   moreOpen: boolean,
-  openDelivery: () => void,
-  deliveryReady: boolean,
 ): PromptChipSpec[] {
   const { session } = props;
   const canSteer = ready && session.stop.busy && props.canCurrentTurn && !!props.onCurrentTurn;
@@ -261,7 +324,6 @@ function deliverySpecs(
     {
       id: "send",
       tone: "primary",
-      join: "left",
       label: props.primaryAction === "save" ? "Save queued changes" : props.sendDescription,
       icon: props.sendIcon ?? <Send />,
       active: props.progress,
@@ -270,19 +332,7 @@ function deliverySpecs(
       onClick: props.onSubmit,
     },
   ];
-  return [
-    ...quietDeliveryActions(specs),
-    {
-      id: "delivery",
-      tone: "primary",
-      join: "right",
-      label: "Choose delivery mode",
-      icon: <KeyboardArrowDownRounded />,
-      shortcut: "Alt+Enter",
-      disabled: !deliveryReady,
-      onClick: openDelivery,
-    },
-  ];
+  return quietDeliveryActions(specs);
 }
 
 function ActionMenu({
@@ -308,7 +358,8 @@ function ActionMenu({
           key={item.id}
           disabled={item.disabled}
           onClick={() => {
-            close();
+            // Retire this menu's focus owner before opening another picker.
+            flushSync(close);
             item.onClick();
           }}
         >
@@ -392,25 +443,16 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   const overlayOwnsKeys = useContext(DesktopExclusiveLayerContext) !== null || props.overlayOpen;
   const formatRef = useRef<HTMLButtonElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
-  const deliveryRef = useRef<HTMLButtonElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [formatAnchor, setFormatAnchor] = useState<HTMLElement | null>(null);
   const [fileAnchor, setFileAnchor] = useState<HTMLElement | null>(null);
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
-  const [deliveryAnchor, setDeliveryAnchor] = useState<HTMLElement | null>(null);
   const [folded, setFolded] = useState<readonly string[]>([]);
   const scoped = !overlayOwnsKeys && workspace.focusedRegion === "prompt.composer";
   const ready = props.sendable && !props.pending;
   const canInsert = props.canInsert;
   const saveReady = (props.canSave ?? props.sendable) && !props.pending;
   const scheduleReady = (props.canSchedule ?? true) && ready;
-  const deliveryReady = (ready && props.canForce) || saveReady || scheduleReady;
-  const openDelivery = (): void => {
-    // Keep the native delivery picker a single gesture when there is an
-    // actual delivery choice. At idle, Save/Schedule still have a split menu.
-    if (ready && props.canForce) props.onForce();
-    else setDeliveryAnchor(deliveryRef.current);
-  };
   const openMore = (): void => {
     moreRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     setMoreAnchor(moreRef.current);
@@ -433,7 +475,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     scheduleReady,
     canInsert,
     canJumpFront: ready && props.canJumpFront,
-    canForce: deliveryReady,
+    canForce: ready,
     canSteer: Boolean(ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
     canFork: !!props.onFork,
     submit: props.onSubmit,
@@ -445,7 +487,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     file: openFile,
     attach: props.onAttach,
     front: props.onJumpFront,
-    delivery: openDelivery,
+    delivery: props.onForce,
     fork: () => props.onFork?.(),
     more: openMore,
     formatMenu: () => setFormatAnchor(formatRef.current),
@@ -458,14 +500,8 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     scheduleReady,
     openMore,
     moreAnchor !== null,
-    openDelivery,
-    deliveryReady,
   );
-  const {
-    row,
-    overflow,
-    delivery: deliveryMenu,
-  } = partitionPromptDelivery(specs, folded, dockVisible);
+  const { row, overflow } = partitionPromptDelivery(specs, folded, dockVisible);
   const menu = [
     ...overflow,
     {
@@ -473,7 +509,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
       icon: <CallMergeRounded />,
       label: "Choose delivery mode",
       shortcut: "Alt+Enter",
-      disabled: !ready || !props.canForce,
+      disabled: !ready,
       onClick: props.onForce,
     },
   ];
@@ -517,8 +553,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           <PromptFoldRow
             specs={row}
             moreRef={moreRef}
-            deliveryRef={deliveryRef}
-            deliveryOpen={deliveryAnchor !== null}
             cacheCue={props.cacheCue}
             inScope={scoped}
             stopInScope={!overlayOwnsKeys}
@@ -529,6 +563,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
                 ref={props.sendButtonRef}
                 inScope={scoped}
                 aria-busy={props.pending || undefined}
+                aria-haspopup={props.sendLabel === "Deliver…" ? "menu" : undefined}
               />
             )}
             onFolded={(next) =>
@@ -543,11 +578,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           attach={props.onAttach}
         />
         <ActionMenu anchor={moreAnchor} close={() => setMoreAnchor(null)} specs={menu} />
-        <ActionMenu
-          anchor={deliveryAnchor}
-          close={() => setDeliveryAnchor(null)}
-          specs={deliveryMenu}
-        />
         {session.dialogs}
       </Box>
     </KeyScope>

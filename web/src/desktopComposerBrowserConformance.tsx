@@ -20,13 +20,15 @@ import { checkCallNoticeLayout } from "./callNoticeBrowserConformance";
 import { createRoot } from "react-dom/client";
 import { Box, CssBaseline } from "@mui/material";
 import { BrowserProductTheme } from "./browserProductTheme";
-import { SurfaceProvider } from "./surface/SurfaceProfile";
+import { SurfaceProvider, SurfaceScope } from "./surface/SurfaceProfile";
+import { classifySurface } from "./surface/profile";
 import type { ComposerEditorHandle } from "./ComposerEditor";
 import { PlatformComposerEditor } from "./composer/PlatformComposerEditor";
 import {
   DesktopComposerToolbarView,
   type DesktopComposerToolbarProps,
 } from "./desktop/DesktopComposerToolbar";
+import { DesktopPromptWorkbench } from "./desktop/DesktopPromptWorkbench";
 import {
   DesktopWorkspaceProvider,
   useDesktopWorkspace,
@@ -35,12 +37,17 @@ import {
   DesktopCommandProvider,
   useDesktopCommands,
 } from "./desktop/commands/DesktopCommandProvider";
+import { desktopShortcutCaps } from "./desktop/commands/DesktopKeycap";
 import {
+  desktopLeaderLabel,
   DESKTOP_COMPOSER_FORMAT_CHORDS,
   DESKTOP_WORKSPACE_KEYS,
 } from "./desktop/commands/workspaceShortcuts";
 import { clearImeStatus, setImeComposing } from "./desktop/vim/imeStatusStore";
 import { isMac } from "./platform";
+import type { SessionMeta } from "./protocol";
+import type { QueuedMessage } from "./store/types";
+import { rt, setInteractiveState } from "./store/state";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 35));
 async function waitForMenuClose(): Promise<void> {
@@ -81,6 +88,253 @@ function reachableControl(item: HTMLElement, bounds: DOMRect): boolean {
     );
   }
   return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+}
+
+function actionMenuItem(label: string): HTMLElement {
+  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) =>
+    row.textContent?.includes(label),
+  );
+  check(item && item.getAttribute("aria-disabled") !== "true", `Enabled ${label} in More`);
+  return item;
+}
+
+/** Exercise the live Workbench dispatch and the actual delivery picker,
+ * without sending a prompt or a policy mutation to a backend. */
+async function checkSmartPromptDelivery(): Promise<string> {
+  const host = document.createElement("div");
+  document.body.append(host);
+  const root = createRoot(host);
+  const editorRef = createRef<ComposerEditorHandle>();
+  const sendButtonRef = createRef<HTMLButtonElement>();
+  const original = {
+    state: rt.state,
+    presented: rt.presentedState,
+    abandoned: rt.productSessionAbandoned,
+    fetch: globalThis.fetch,
+  };
+  const calls: string[] = [];
+  const base: SessionMeta = {
+    id: "smart-send-fixture",
+    title: "Smart Send",
+    provider: "codex",
+    cwd: "/fixture",
+    status: "running",
+  };
+  const queued: QueuedMessage = { id: "earlier", text: "Earlier prompt", attachments: [] };
+  const noop = () => {};
+  const mod = isMac ? { metaKey: true } : { ctrlKey: true };
+  const profile = classifySurface({
+    finePointer: true,
+    hover: true,
+    tabletWidth: true,
+    touchCapable: false,
+    desktopHost: true,
+  });
+  let focusPrompt = noop;
+  rt.productSessionAbandoned = true;
+  globalThis.fetch = (async (input, init) => {
+    if (String(input) !== `/api/sessions/${base.id}/delivery-options`)
+      return original.fetch(input, init);
+    return Response.json({
+      target: null,
+      steer: false,
+      controls: { version: 1, next_checkpoint: false },
+      status: rt.state.sessionsById.get(base.id)?.status ?? "running",
+      paused: false,
+      hold: null,
+      policy: { mode: "next_turn", revision: 0 },
+    });
+  }) as typeof fetch;
+
+  function Harness({
+    session,
+    connected,
+    queue,
+  }: {
+    session: SessionMeta;
+    connected: boolean;
+    queue: QueuedMessage[];
+  }) {
+    const workspace = useDesktopWorkspace();
+    focusPrompt = () => workspace.focusRegion("prompt.composer");
+    const busy = session.status === "busy";
+    const paused = !!session.paused;
+    return (
+      <Box
+        data-desktop-pane="prompt"
+        sx={{ width: 420, height: 430, display: "flex", flexDirection: "column" }}
+      >
+        <DesktopPromptWorkbench
+          sessionId={session.id}
+          status={session.status}
+          serverConnected={connected}
+          paused={paused}
+          currentTurnAvailable={false}
+          queue={queue}
+          drafts={[]}
+          commands={() => []}
+          handedOff={false}
+          overlayOpen={false}
+          newPromptEditorRef={editorRef}
+          sendButtonRef={sendButtonRef}
+          newPrompt={{
+            sendable: true,
+            canInsert: true,
+            canJumpFront: queue.length > 0,
+            canForce: busy || paused || queue.length > 0,
+            canCurrentTurn: false,
+            pending: false,
+            progress: false,
+            sendLabel: busy || paused || queue.length > 0 || !connected ? "Queue" : "Send",
+            sendDescription: "Send message",
+            unavailableReason: "",
+            onAttach: noop,
+            onSaveDraft: () => calls.push("draft"),
+            onSchedule: () => calls.push("schedule"),
+            onJumpFront: noop,
+            onForce: noop,
+            onCurrentTurn: noop,
+            onSubmit: noop,
+            onDeliver: ({ mode }) => {
+              calls.push(mode);
+              return true;
+            },
+            getText: () => editorRef.current?.getValue() ?? "",
+          }}
+          beforeCanvas={null}
+          newPromptCanvas={
+            <PlatformComposerEditor
+              ref={editorRef}
+              value="A real prompt to deliver"
+              onChange={noop}
+              sessionId={session.id}
+              commands={() => []}
+              vim={false}
+              fill
+              borderless
+            />
+          }
+          onScheduleDraft={noop}
+          onOpenStop={noop}
+        />
+      </Box>
+    );
+  }
+  const render = async (session: SessionMeta, queue: QueuedMessage[], connected: boolean) => {
+    flushSync(() => {
+      setInteractiveState({
+        ...rt.state,
+        connected,
+        sessions: [session],
+        sessionsById: new Map([[session.id, session]]),
+        queues: new Map([[session.id, queue]]),
+      });
+      root.render(
+        <SurfaceScope profile={profile}>
+          <BrowserProductTheme>
+            <CssBaseline />
+            <DesktopWorkspaceProvider>
+              <DesktopCommandProvider>
+                <Harness session={session} queue={queue} connected={connected} />
+              </DesktopCommandProvider>
+            </DesktopWorkspaceProvider>
+          </BrowserProductTheme>
+        </SurfaceScope>,
+      );
+    });
+    await tick();
+    flushSync(focusPrompt);
+    editorRef.current?.focusEnd();
+  };
+  const press = (key: string, code: string, modifiers: Partial<KeyboardEventInit> = {}) =>
+    flushSync(() =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key, code, bubbles: true, cancelable: true, ...modifiers }),
+      ),
+    );
+  const picker = () => document.querySelector<HTMLElement>('[data-delivery-command="next"]');
+  const expectPicker = async (before: number, detail: string, sendNext = false) => {
+    for (let attempt = 0; attempt < 60 && !picker(); attempt++) await tick();
+    check(picker() && calls.length === before, `${detail} opens Deliver without submitting`);
+    if (sendNext) flushSync(() => picker()?.click());
+    else press("Escape", "Escape");
+    await waitForMenuClose();
+    check(
+      sendNext ? calls.length === before + 1 && calls.at(-1) === "send" : calls.length === before,
+      sendNext ? "Choosing Next turn submits exactly once" : "Closing Deliver never submits",
+    );
+    flushSync(focusPrompt);
+    editorRef.current?.focusEnd();
+  };
+  try {
+    for (const { name, session, queue, connected, choose } of [
+      { name: "Idle", session: base, queue: [], connected: true, choose: false },
+      {
+        name: "Busy",
+        session: { ...base, status: "busy" as const },
+        queue: [],
+        connected: true,
+        choose: true,
+      },
+      {
+        name: "Awaiting input",
+        session: { ...base, attention: { approvals: 0, questions: 1 } },
+        queue: [],
+        connected: true,
+        choose: true,
+      },
+      { name: "Non-empty queue", session: base, queue: [queued], connected: true, choose: true },
+      { name: "Offline", session: base, queue: [], connected: false, choose: true },
+      {
+        name: "Paused",
+        session: { ...base, paused: true },
+        queue: [],
+        connected: true,
+        choose: true,
+      },
+    ]) {
+      await render(session, queue, connected);
+      const send = sendButtonRef.current;
+      check(send && !send.disabled, `${name} has a ready Send button`);
+      check(
+        send.getAttribute("aria-haspopup") === (choose ? "menu" : null),
+        `${name} reports the actual primary action`,
+      );
+      for (const activate of [
+        () => flushSync(() => send.click()),
+        () => press("Enter", "Enter", mod),
+      ]) {
+        const before = calls.length;
+        activate();
+        await tick();
+        if (choose) await expectPicker(before, name);
+        else
+          check(
+            calls.length === before + 1 && calls.at(-1) === "send" && !picker(),
+            "Idle sends once, without a menu",
+          );
+      }
+      if (!choose) {
+        const before = calls.length;
+        press("Enter", "Enter", { altKey: true });
+        await expectPicker(before, "Idle Alt+Enter");
+        const overflow = host.querySelector<HTMLButtonElement>('[data-composer-action="overflow"]');
+        check(overflow, "More prompt actions");
+        flushSync(() => overflow.click());
+        await tick();
+        flushSync(() => actionMenuItem("Choose delivery mode").click());
+        await expectPicker(before, "Idle More → Choose delivery mode", true);
+      }
+    }
+    return "The production single Send button and Mod+Enter send idle prompts directly, open Deliver for busy/awaiting/queued/offline/paused prompts, and keep the idle override in Alt+Enter and More";
+  } finally {
+    root.unmount();
+    host.remove();
+    globalThis.fetch = original.fetch;
+    rt.productSessionAbandoned = original.abandoned;
+    rt.state = original.state;
+    rt.presentedState = original.presented;
+  }
 }
 
 /** Real toolbar, CodeMirror, command dispatcher and product theme; no account. */
@@ -173,7 +427,7 @@ export async function runDesktopComposerBrowserConformance(
             canInsert
             sendable
             canJumpFront
-            canForce
+            canForce={false}
             canCurrentTurn
             onCurrentTurn={() => {
               calls.push("current-turn");
@@ -217,7 +471,7 @@ export async function runDesktopComposerBrowserConformance(
   }
   const button = (id: string): HTMLButtonElement => {
     const element = container.querySelector<HTMLButtonElement>(`[data-composer-action="${id}"]`);
-    check(element, `Missing ${id}`);
+    check(element, `Missing ${id} at ${container.style.width}`);
     return element;
   };
   const key = (key: string, code: string, modifiers: Partial<KeyboardEventInit> = {}): void => {
@@ -245,6 +499,7 @@ export async function runDesktopComposerBrowserConformance(
   const results: string[] = [];
   const originalFont = document.documentElement.style.fontSize;
   try {
+    const smartDelivery = await checkSmartPromptDelivery();
     flushSync(() =>
       root.render(
         <StrictMode>
@@ -306,11 +561,18 @@ export async function runDesktopComposerBrowserConformance(
           "Reference (@) and Attach (paperclip) are separate single-icon actions",
         );
         check(
-          button("send").querySelector("svg") &&
-            button("send").querySelector("kbd") &&
+          button("send").querySelector('[data-testid="SendIcon"]') &&
+            button("send").querySelector("kbd")?.getAttribute("aria-label") ===
+              desktopShortcutCaps("Mod+Enter").join(" ") &&
             !button("send").textContent?.includes("Send") &&
             button("send").ariaLabel === "Send message",
           "Send uses the paper plane and keycap, with an accessible label",
+        );
+        check(
+          !toolbar.querySelector(
+            '[data-prompt-send-split], [data-composer-action="delivery"], [data-prompt-measure="delivery"]',
+          ) && toolbar.querySelectorAll('[data-composer-action="send"]').length === 1,
+          "Exactly one Send button, with no chevron or hidden delivery-width reservation",
         );
         check(
           button("stop").disabled &&
@@ -350,10 +612,9 @@ export async function runDesktopComposerBrowserConformance(
             )
             .join(" ")}`,
         );
-        const sendCluster =
-          toolbar.querySelector<HTMLElement>("[data-prompt-send-split]") ?? button("send");
+        const sendRight = button("send").getBoundingClientRect().right;
         check(
-          sendCluster.getBoundingClientRect().right >= bounds.right - (10 * font) / 10.4,
+          sendRight >= bounds.right - (10 * font) / 10.4 && sendRight <= bounds.right + 1,
           "Send remains at right edge",
         );
         check(container.querySelector(".cm-content") === editorNode, "Resize retains editor DOM");
@@ -368,7 +629,7 @@ export async function runDesktopComposerBrowserConformance(
     await tick();
     await observe?.();
     results.push(
-      "320–1560px panes and enlarged text retain visible delivery controls, right-edge Send, editor and selection",
+      "320–1560px panes and enlarged text retain visible delivery controls, one paper-plane Send at the right edge, editor and selection",
     );
 
     for (const [letter, call] of [
@@ -388,7 +649,41 @@ export async function runDesktopComposerBrowserConformance(
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
     check(calls.at(-1) === "draft", "Native save chord saves draft");
     key("Enter", "Enter", { altKey: true });
-    check(calls.at(-1) === "force", "Force shortcut opens confirmation callback");
+    check(
+      calls.at(-1) === "force",
+      "Idle Alt+Enter opens delivery even without a contextual force hint",
+    );
+    for (const width of [400, 960]) {
+      container.style.width = `${width}px`;
+      await tick();
+      sequence("E");
+      await tick();
+      const save = actionMenuItem("Save as Session draft");
+      const choose = actionMenuItem("Choose delivery mode");
+      check(
+        save.querySelector("kbd")?.getAttribute("aria-label") ===
+          desktopShortcutCaps("Mod+S").join(" ") &&
+          choose.querySelector("kbd")?.getAttribute("aria-label") ===
+            desktopShortcutCaps("Alt+Enter").join(" "),
+        "More displays Save draft and delivery override chords, even while idle",
+      );
+      actionMenuItem("Schedule send");
+      const before = calls.length;
+      flushSync(() => save.click());
+      await waitForMenuClose();
+      check(calls.length === before + 1 && calls.at(-1) === "draft", "More saves without sending");
+      click("overflow");
+      await tick();
+      flushSync(() => actionMenuItem("Schedule send").click());
+      await waitForMenuClose();
+      check(calls.at(-1) === "schedule", "More can schedule");
+      click("overflow");
+      await tick();
+      flushSync(() => actionMenuItem("Choose delivery mode").click());
+      await waitForMenuClose();
+      check(calls.at(-1) === "force", "More opens the same delivery override");
+      editorRef.current.focusSelection(selection);
+    }
     // Space leader (FOCUS.md "Leader"): armed only where Cowboy owns the
     // key, lights every live slot, and leaves typed spaces alone.
     {
@@ -436,7 +731,8 @@ export async function runDesktopComposerBrowserConformance(
         !button("attach").querySelector("kbd") &&
           !button("slash").querySelector("kbd") &&
           button("source").querySelector("[data-shortcut-state='active']") &&
-          button("source").querySelector('kbd[aria-label="Space U E"]'),
+          button("source").querySelector("kbd")?.getAttribute("aria-label") ===
+            desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleSourceMode).replaceAll("␣", "Space "),
         "Armed leader lights the Source slot while rich-text Slash/Attach omit keycaps",
       );
       flushSync(() =>
@@ -532,7 +828,7 @@ export async function runDesktopComposerBrowserConformance(
       await tick();
     }
     results.push(
-      "Buttons, native save/force chords, prefix actions and command palette share callbacks; Mod+B/Mod+I format in the editor",
+      `${smartDelivery}. Buttons, native save/force chords, prefix actions and command palette share callbacks; Mod+B/Mod+I format in the editor`,
     );
 
     flushSync(() =>
@@ -596,7 +892,9 @@ export async function runDesktopComposerBrowserConformance(
         button("send").getBoundingClientRect().right <= qBounds.right + 1,
       "Queue edit folds actions without clipping at 320px",
     );
-    container.style.width = "720px";
+    // The remaining command-scope checks inspect inline Save, so restore a
+    // roomy pane rather than leaving it folded into More at enlarged fonts.
+    container.style.width = "960px";
     results.push(
       "Empty, unavailable, preparing/queued, paused and pending states keep stable controls and disabled bindings",
     );

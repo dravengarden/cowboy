@@ -26,21 +26,18 @@ export function promptLayoutSignature(specs: readonly PromptChipSpec[]): string 
 
 const CACHE_SLOT_WIDTH = 20;
 
-/** Measure the actual scaled chrome. The Send halves are a single item for
- * the fold math: they touch, with no inter-action gap. */
+/** Measure the actual scaled chrome, including the pinned Send action. */
 function measureActions(probe: HTMLElement, specs: readonly PromptChipSpec[], hasCache: boolean) {
   const width = (id: string) =>
     probe.querySelector<HTMLElement>(`[data-prompt-measure="${id}"]`)?.getBoundingClientRect()
       .width ?? 0;
   const scale = width("unit") / 100;
-  const actions = specs
-    .filter((spec) => spec.id !== "delivery")
-    .map((spec) => ({
-      id: spec.id,
-      foldRank: spec.foldRank,
-      foldBelow: spec.foldBelow === undefined ? undefined : spec.foldBelow * scale,
-      width: width(spec.id) + (spec.id === "send" ? width("delivery") : 0),
-    }));
+  const actions = specs.map((spec) => ({
+    id: spec.id,
+    foldRank: spec.foldRank,
+    foldBelow: spec.foldBelow === undefined ? undefined : spec.foldBelow * scale,
+    width: width(spec.id),
+  }));
   if (hasCache)
     actions.push({ id: "cache", width: width("cache"), foldRank: undefined, foldBelow: undefined });
   return actions;
@@ -89,8 +86,6 @@ function PromptFoldProbe({
 export function PromptFoldRow({
   specs,
   moreRef,
-  deliveryRef,
-  deliveryOpen,
   cacheCue,
   inScope,
   stopInScope,
@@ -99,8 +94,6 @@ export function PromptFoldRow({
 }: {
   specs: readonly PromptChipSpec[];
   moreRef: React.RefObject<HTMLButtonElement | null>;
-  deliveryRef: React.RefObject<HTMLButtonElement | null>;
-  deliveryOpen: boolean;
   cacheCue?: React.ReactNode;
   inScope: boolean;
   onFolded: (folded: readonly string[]) => void;
@@ -132,7 +125,7 @@ export function PromptFoldRow({
   const layoutSignature = promptLayoutSignature(specs);
   useLayoutEffect(measure, [layoutSignature]);
   useLayoutEffect(() => {
-    // An unusually narrow/font-heavy pane cannot pin both Send halves and
+    // An unusually narrow/font-heavy pane cannot pin Send and
     // still have a usable left scrollport. Keep the whole row reachable,
     // starting from its delivery edge rather than clipping any control.
     if (scrollTogether && bar.current) bar.current.scrollLeft = bar.current.scrollWidth;
@@ -145,7 +138,6 @@ export function PromptFoldRow({
     return () => resize.disconnect();
   }, []);
   const send = specs.find((spec) => spec.id === "send");
-  const delivery = specs.find((spec) => spec.id === "delivery");
   return (
     <Box
       sx={{
@@ -187,7 +179,7 @@ export function PromptFoldRow({
           }}
         >
           {specs
-            .filter((s) => s.id !== "send" && s.id !== "delivery" && !folded.includes(s.id))
+            .filter((s) => s.id !== "send" && !folded.includes(s.id))
             .map((spec) => (
               <Fragment key={spec.id}>
                 {spec.id === "overflow" && cacheCue && (
@@ -210,25 +202,7 @@ export function PromptFoldRow({
               </Fragment>
             ))}
         </Box>
-        {send && (
-          <Box
-            role="group"
-            aria-label="Send and delivery"
-            data-prompt-send-split
-            sx={{ display: "flex", flexShrink: 0 }}
-          >
-            {renderSend(send)}
-            {delivery && (
-              <PromptChip
-                spec={delivery}
-                ref={deliveryRef}
-                inScope={inScope}
-                aria-haspopup="menu"
-                aria-expanded={deliveryOpen}
-              />
-            )}
-          </Box>
-        )}
+        {send && renderSend(send)}
       </Box>
       <PromptFoldProbe probe={probe} specs={specs} hasCache={Boolean(cacheCue)} />
     </Box>

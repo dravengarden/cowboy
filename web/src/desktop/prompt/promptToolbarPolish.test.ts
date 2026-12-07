@@ -6,8 +6,15 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { BrowserProductTheme } from "../../browserProductTheme";
 import type { SessionMeta } from "../../protocol";
 import { PaneControlDock, PaneControlDockDivider } from "../../ui";
-import { partitionPromptDelivery, promptConversationDockVisible } from "../DesktopComposerToolbar";
+import {
+  DesktopComposerToolbarView,
+  partitionPromptDelivery,
+  promptConversationDockVisible,
+  promptSubmitUsesPicker,
+} from "../DesktopComposerToolbar";
 import { DesktopEditorFormatRow } from "../DesktopEditorFormatRow";
+import { DesktopWorkspaceProvider } from "../DesktopWorkspaceController";
+import { DesktopCommandProvider } from "../commands/DesktopCommandProvider";
 import { DesktopCommandContext } from "../commands/commandRegistryStore";
 import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { clearNativeCompositionHold } from "../commands/keyIntent";
@@ -155,6 +162,103 @@ test("Compact keeps its ring or Compress glyph and reading without the redundant
   assert(compact.includes("shortcut: DESKTOP_SHORTCUTS.compact"));
   assert(!compact.includes("CacheImpactMark"));
   assert(between(composerToolbar, 'id: "clear"', 'id: "overflow"').includes("<CacheImpactMark />"));
+});
+
+test("Prompt has a single paper-plane Send button and measures only that button", () => {
+  const row = createElement(DesktopComposerToolbarView, {
+    session: { stop: { busy: false, open: noop }, dialogs: createElement("div") },
+    editorRef: createRef(),
+    sendButtonRef: createRef(),
+    canInsert: true,
+    sendable: true,
+    canJumpFront: false,
+    canForce: false,
+    pending: false,
+    progress: false,
+    sendLabel: "Send",
+    sendDescription: "Send message",
+    unavailableReason: "",
+    overlayOpen: false,
+    onAttach: noop,
+    onSaveDraft: noop,
+    onSchedule: noop,
+    onJumpFront: noop,
+    onForce: noop,
+    onSubmit: noop,
+  });
+  const html = renderToStaticMarkup(
+    createElement(
+      BrowserProductTheme,
+      null,
+      createElement(
+        DesktopWorkspaceProvider,
+        null,
+        createElement(DesktopCommandProvider, null, row),
+      ),
+    ),
+  );
+  assert.equal((html.match(/data-composer-action="send"/g) ?? []).length, 1);
+  assert.doesNotMatch(
+    html,
+    /data-prompt-send-split|data-(composer-action|prompt-measure)="delivery"/,
+  );
+  const send = between(html, 'data-composer-action="send"', "</button>");
+  assert.match(send, /data-testid="SendIcon"/);
+  assert.match(send, /aria-label="Send message"/);
+  assert(send.includes(desktopShortcutCaps("Mod+Enter").join(" ")));
+  assert(!send.includes(desktopShortcutCaps("Alt+Enter").join(" ")));
+  assert.match(foldRow, /width: width\(spec\.id\),/);
+  assert.match(foldRow, /\{send && renderSend\(send\)\}/);
+  assert.doesNotMatch(composerToolbar, /deliveryAnchor|deliveryRef|join: "(left|right)"/);
+});
+
+test("the primary Prompt action sends only directly when no delivery choice is needed", () => {
+  const session: SessionMeta = {
+    id: "bound",
+    title: "Bound",
+    cwd: "/workspace",
+    provider: "codex",
+    status: "running",
+  };
+  const props = { status: session.status, sendLabel: "Send" as const };
+  const state = {
+    session,
+    connected: true,
+    queueCount: 0,
+    callApproval: false,
+  };
+  assert.equal(promptSubmitUsesPicker(props, state), false);
+  assert.equal(promptSubmitUsesPicker({ ...props, sendLabel: "Send & switch" }, state), false);
+  for (const sessionChange of [
+    { status: "busy" as const },
+    { status: "starting" as const },
+    { attention: { approvals: 0, questions: 1 } },
+    { attention: { approvals: 1, questions: 0 } },
+    { awaiting: { delegations: 1, oldest_started_at_ms: 1, needs_owner: true, inputs: 1 } },
+    { paused: true },
+  ]) {
+    assert(
+      promptSubmitUsesPicker(props, { ...state, session: { ...session, ...sessionChange } }),
+      JSON.stringify(sessionChange),
+    );
+  }
+  assert(promptSubmitUsesPicker(props, { ...state, connected: false }));
+  assert(
+    promptSubmitUsesPicker(props, { ...state, callApproval: true }),
+    "A pending managed-call approval needs a choice",
+  );
+  assert(
+    promptSubmitUsesPicker(props, { ...state, queueCount: 1 }),
+    "A non-empty queue needs a choice even while the turn is idle",
+  );
+  for (const sendLabel of ["Queue", "Enqueue", "Send…", "Deliver…"] as const) {
+    assert(promptSubmitUsesPicker({ ...props, sendLabel }, state));
+  }
+  assert.equal(
+    promptSubmitUsesPicker({ ...props, primaryAction: "save" }, { ...state, queueCount: 1 }),
+    false,
+    "An explicitly save-only buffer retains its own primary action",
+  );
 });
 
 test("transient composition does not drive toolbar disabled paint but still gates dispatch", async () => {
@@ -482,7 +586,7 @@ test("Prompt footer moves lifecycle chips to the visible bound dock and falls ba
     { ...stage, visiblePanes: [{ ...pane, activeTabId: null }] }, // Reader hidden in its tab.
     { ...stage, prompt: { bound: { paneId: 2 as const, sessionId: "other" } } },
   ];
-  const ids = ["draft", "compact", "clear", "overflow", "stop", "send", "delivery"];
+  const ids = ["draft", "schedule", "compact", "clear", "overflow", "stop", "send"];
   const specs = ids.map((id) => ({ id, label: id, icon: null, onClick: noop }));
   const dock = partitionPromptDelivery(specs, ["draft"], true);
   assert.deepEqual(
@@ -491,7 +595,7 @@ test("Prompt footer moves lifecycle chips to the visible bound dock and falls ba
   );
   assert.deepEqual(
     dock.overflow.map(({ id }) => id),
-    ["draft", "clear"],
+    ["draft", "schedule", "clear"],
   );
   for (const state of noDock) {
     const visible = promptConversationDockVisible(state);
@@ -502,6 +606,10 @@ test("Prompt footer moves lifecycle chips to the visible bound dock and falls ba
       ids,
     );
     assert(fallback.row.some(({ id }) => id === "stop"));
+    assert.deepEqual(
+      fallback.overflow.map(({ id }) => id),
+      ["draft", "schedule"],
+    );
   }
   assert.match(composerToolbar, /promptConversationDockVisible\(useOptionalStage\(\)\)/);
   assert.match(composerToolbar, /<PromptFoldRow\s+specs=\{row\}/);
