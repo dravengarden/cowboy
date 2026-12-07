@@ -19,11 +19,11 @@ import {
   getPendingEdit,
   pendingEditAwaitingBytes,
   pendingEditEncoding,
-  pendingEditFingerprint,
   type PendingEditRecord,
   setPendingEdit,
   subscribePendingEditRestore,
 } from "../pendingEditStore";
+import { samePendingEditContent } from "../pendingEditMirror";
 import {
   addDraft,
   confirmedPending,
@@ -97,8 +97,7 @@ function initialBufferDirty(
 ): boolean {
   if (recovery === null || !row || kind === "new-draft") return false;
   return isBufferEncoding(sessionId, kind, row, recovery.attachments) ||
-    pendingEditFingerprint(recovery.text.trimEnd(), recovery.attachments) !==
-      pendingEditFingerprint(row.text.trimEnd(), row.attachments);
+    !samePendingEditContent(recovery.text.trimEnd(), recovery.attachments, row.text.trimEnd(), row.attachments);
 }
 
 interface PendingBufferEffectsArgs {
@@ -171,8 +170,7 @@ function usePendingBufferEffects({
     const live = editorRef.current?.getValue() ?? textRef.current;
     const atts = attachmentsRef.current.filter((a) => !a.pending);
     const hasChanges =
-      pendingEditFingerprint(live.trimEnd(), atts) !==
-        pendingEditFingerprint(committedTextRef.current.trimEnd(), committedAttachmentsRef.current);
+      !samePendingEditContent(live.trimEnd(), atts, committedTextRef.current.trimEnd(), committedAttachmentsRef.current);
     if (pendingEditEncoding(sessionId, kind, vanishedId)) {
       notify("Original message was sent; saving your modified copy as a draft…", "warning");
       onSourceVanished();
@@ -383,8 +381,7 @@ function usePendingBufferSave(args: PendingBufferSaveArgs) {
 
   const recomputeDirty = useCallback((nextText: string, nextAtts: readonly Attachment[]): boolean => {
     const isDirty = isBufferEncoding(sessionId, kind, rowRef.current, nextAtts) ||
-      pendingEditFingerprint(nextText.trimEnd(), nextAtts) !==
-        pendingEditFingerprint(committedTextRef.current.trimEnd(), committedAttachmentsRef.current);
+      !samePendingEditContent(nextText.trimEnd(), nextAtts, committedTextRef.current.trimEnd(), committedAttachmentsRef.current);
     setDirty(isDirty);
     return isDirty;
   }, [committedAttachmentsRef, committedTextRef, kind, rowRef, sessionId, setDirty]);
@@ -531,7 +528,9 @@ export function usePendingBufferController({
   const updateText = useCallback((next: string): void => {
     const prev = textRef.current;
     textRef.current = next;
-    const reconciled = reconcileDeletedInlineImages(prev, next, attachmentsRef.current, getInlineAttachment);
+    const reconciled = attachmentsRef.current.length || prev.includes("cowboy-att:") || next.includes("cowboy-att:")
+      ? reconcileDeletedInlineImages(prev, next, attachmentsRef.current, getInlineAttachment)
+      : attachmentsRef.current;
     if (reconciled !== attachmentsRef.current) {
       attachmentsRef.current = reconciled;
       setAttachments(reconciled);

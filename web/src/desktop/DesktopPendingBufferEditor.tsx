@@ -160,6 +160,8 @@ interface DesktopPendingBufferViewProps {
   onPromoteToDocument?: (() => void) | undefined;
 }
 
+const EMPTY_TRAY: import("../attachments").Attachment[] = [];
+
 function DesktopPendingBufferView({
   barKind,
   index,
@@ -185,7 +187,12 @@ function DesktopPendingBufferView({
   onMoveToSession,
   onPromoteToDocument,
 }: DesktopPendingBufferViewProps): React.JSX.Element {
-  const trayAttachments = attachmentTrayForSurface(ctrl.attachments, ctrl.textRef.current);
+  const trayAttachments = ctrl.attachments.length === 0 ? EMPTY_TRAY : attachmentTrayForSurface(ctrl.attachments, ctrl.textRef.current);
+  const handlers = useRef({ addFiles: ctrl.addFiles, onEscape });
+  handlers.current = { addFiles: ctrl.addFiles, onEscape };
+  const onVimMode = useCallback((mode: string) => setBufferVimMode(vimOwnerId, mode), [vimOwnerId]);
+  const onPasteFiles = useCallback((files: File[]) => handlers.current.addFiles(files, { preserveFocus: true }), []);
+  const escape = useCallback(() => { handlers.current.onEscape(); return true; }, []);
   return (
     <Box
       data-desktop-active-editor="true"
@@ -269,15 +276,12 @@ function DesktopPendingBufferView({
           flushRightScrollbar
           vim={vim}
           focusEndOnMount={entryMode === "insert" || !vim}
-          onVimMode={(mode) => setBufferVimMode(vimOwnerId, mode)}
+          onVimMode={onVimMode}
           sessionId={sessionId}
           commands={commands}
           placeholder={kind === "queued" ? "Edit queued message…" : "Write session draft…"}
-          onPasteFiles={(files) => ctrl.addFiles(files, { preserveFocus: true })}
-          onEscape={() => {
-            onEscape();
-            return true;
-          }}
+          onPasteFiles={onPasteFiles}
+          onEscape={escape}
         />
       </Box>
     </Box>

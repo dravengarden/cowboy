@@ -64,6 +64,26 @@ export function pendingEditStorage(): Storage | null {
   }
 }
 
+const blockFingerprints = new WeakMap<object, string>();
+
+function blockFingerprint(block: Attachment["block"]): string {
+  let fingerprint = blockFingerprints.get(block);
+  if (fingerprint === undefined) {
+    fingerprint = JSON.stringify(block);
+    blockFingerprints.set(block, fingerprint);
+  }
+  return fingerprint;
+}
+
+export function samePendingEditContent(
+  leftText: string, left: readonly Attachment[],
+  rightText: string, right: readonly Attachment[],
+): boolean {
+  return leftText === rightText && left.length === right.length &&
+    left.every((a, i) => a === right[i] || a.block === right[i]!.block ||
+      blockFingerprint(a.block) === blockFingerprint(right[i]!.block));
+}
+
 /** Compare only server-delivered content. Preview URLs and local presentation
  * metadata are deliberately excluded so reload-created object URLs do not make
  * identical edits look different. */
@@ -71,7 +91,7 @@ export function pendingEditFingerprint(
   text: string,
   attachments: readonly Attachment[],
 ): string {
-  return JSON.stringify([text, attachments.map((attachment) => attachment.block)]);
+  return `[${JSON.stringify(text)},[${attachments.map((attachment) => blockFingerprint(attachment.block)).join(",")}]]`;
 }
 
 export function parsePendingEditRecord(

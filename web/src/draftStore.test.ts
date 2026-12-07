@@ -324,3 +324,41 @@ test("identical draft writes retain the captured repository revision", async () 
   page.setDraft("same-revision", { text: "ready", attachments: [{ ...attachment }] });
   if (page.getDraft("same-revision") === captured) throw new Error("new attachment did not replace revision");
 });
+
+test("mirrored text-only changes do not rewrite stored attachment bytes", async () => {
+  const storage = fakeStorage();
+  const operations: string[] = [];
+  const database = fakeDatabase((kind) => operations.push(kind));
+  const page = await loadPage(storage);
+  page.attachDraftDatabase(database);
+  await settle();
+  const attachment = image("a1");
+  page.setDraft("text-only", { text: TEXT, attachments: [attachment] });
+  await settle();
+  page.setDraft("text-only", { text: TEXT + " more", attachments: [{ ...attachment }] });
+  leavePage();
+  await settle();
+  assertEquals(operations, ["save"]);
+  assertEquals(mirror(storage, "text-only"), {
+    text: TEXT + " more", attachments: [], attachmentsInDatabase: true,
+  });
+  page.setDraft("text-only", { text: TEXT + " more", attachments: [image("a2")] });
+  await settle();
+  assertEquals(operations, ["save", "save"]);
+});
+
+test("a failed text mirror still updates the database fallback", async () => {
+  const storage = fakeStorage();
+  const database = fakeDatabase();
+  const page = await loadPage(storage);
+  page.attachDraftDatabase(database);
+  await settle();
+  const attachment = image("a1");
+  page.setDraft("mirror-failure", { text: TEXT, attachments: [attachment] });
+  await settle();
+  storage.setItem = () => { throw new Error("quota"); };
+  page.setDraft("mirror-failure", { text: TEXT + " more", attachments: [attachment] });
+  leavePage();
+  await settle();
+  assertEquals(database.records.get("mirror-failure")?.text, TEXT + " more");
+});

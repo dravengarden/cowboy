@@ -18,6 +18,7 @@ import {
   mirrorNewerThan,
   PENDING_EDIT_KEY_PREFIX as KEY_PREFIX,
   pendingEditFingerprint,
+  samePendingEditContent,
   type PendingEditKind,
   type PendingEditRecord,
   pendingEditRecordKey as recordKey,
@@ -127,7 +128,7 @@ function writeDatabase(sessionId: string, write: () => Promise<void>): Promise<v
 
 /** Merge this tab's changed slots into the session's record in one transaction
  * (promised bytes stay as stored). False: keep the bytes in localStorage. */
-function saveSessionEdits(sessionId: string): boolean {
+function saveSessionEdits(sessionId: string, sweep = false): boolean {
   if (isSessionRemoved(sessionId)) return true;
   const cache = editsCache(sessionId);
   if (cache === undefined) return false;
@@ -145,8 +146,8 @@ function saveSessionEdits(sessionId: string): boolean {
         slots.release(sessionId, key, editSlot(record), record.updatedAt);
       continue;
     }
-    databaseOwners.add(key);
     if (!changed.has(key)) continue;
+    databaseOwners.add(key);
     owned.set(editSlot(record), {
       attachments: record.attachments,
       updatedAt: slots.stamp(key, record.updatedAt),
@@ -154,6 +155,7 @@ function saveSessionEdits(sessionId: string): boolean {
     owners.push(key);
   }
   const released = slots.takeReleased(sessionId);
+  if (!sweep && changed.size === 0 && owned.size === 0 && released.size === 0) return true;
   const snapshot = owners.map((key) => records.get(key));
   const mirrored = (slot: string): boolean =>
     slotMirrored(storage(), slot, (kind, id) => KEY_PREFIX + recordKey(sessionId, kind, id));
@@ -167,7 +169,10 @@ function saveSessionEdits(sessionId: string): boolean {
     if (isSessionRemoved(sessionId)) return;
     // Retried later; a copy too big for localStorage keeps the mirror's promise.
     owners.forEach((key, index) => {
-      if (records.get(key) !== snapshot[index]) return void databaseOwners.delete(key);
+      if (records.get(key) !== snapshot[index]) {
+        if (records.has(key)) slots.keep(sessionId, key);
+        return void databaseOwners.delete(key);
+      }
       slots.keep(sessionId, key);
       if (persistLegacy(key, false)) databaseOwners.delete(key);
     });
@@ -208,6 +213,9 @@ function persist(key: string): void {
   // A late flush of an older copy never replaces another tab's newer one.
   if (mirrorNewerThan(key, record.updatedAt)) return;
   const promised = awaitingDatabase.has(key);
+  if (!promised && record.attachments.length > 0 && !databaseOwners.has(key)) {
+    slots.change(record.sessionId, key);
+  }
   if (promised || (record.attachments.length > 0 && saveSessionEdits(record.sessionId))) {
     // The text is the precious part: mirror it synchronously, so a page that
     // dies during the asynchronous byte write still keeps what was typed.
@@ -361,7 +369,7 @@ async function restoreOnce(): Promise<void> {
       schedulePersist(key);
     }
     // The merge touches only this tab's slots; other tabs' edits keep theirs.
-    saveSessionEdits(sessionId);
+    saveSessionEdits(sessionId, true);
     for (const [key, edit] of restored) {
       for (const listener of restoreListeners.get(key) ?? []) listener(edit);
     }
@@ -406,6 +414,8 @@ export function getPendingEdit(
   return records.get(recordKey(sessionId, kind, id)) ?? null;
 }
 
+const baseInputs = new WeakMap<PendingEditRecord, { text: string; attachments: readonly Attachment[] }>();
+
 export function setPendingEdit(input: {
   sessionId: string;
   kind: PendingEditKind;
@@ -436,23 +446,31 @@ export function setPendingEdit(input: {
   // The stamp dates the content: a rerender that rewrites the same buffer
   // (a queue patch replacing the row's arrays) must not make it look newer
   // than another tab's later edit.
-  const unchanged =
-    existing !== undefined &&
-    pendingEditFingerprint(existing.text, existing.attachments) ===
-      pendingEditFingerprint(text, attachments);
-  records.set(key, {
+  const sameAttachments = existing !== undefined &&
+    samePendingEditContent("", existing.attachments, "", attachments) &&
+    existing.attachments.every((a, i) => a.id === attachments[i]?.id);
+  const unchanged = existing !== undefined && existing.text === text && sameAttachments;
+  const base = existing && baseInputs.get(existing);
+  const record: PendingEditRecord = {
     sessionId: input.sessionId,
     kind: input.kind,
     id: input.id,
     text,
     attachments,
-    baseFingerprint: pendingEditFingerprint(input.baseText, input.baseAttachments),
+    baseFingerprint: existing && base && samePendingEditContent(base.text, base.attachments, input.baseText, input.baseAttachments)
+      ? existing.baseFingerprint : pendingEditFingerprint(input.baseText, input.baseAttachments),
     recoveryCmid: existing?.recoveryCmid ?? `pending-edit-${newUuid()}`,
     updatedAt: unchanged ? existing.updatedAt : Date.now(),
-  });
+  };
+  records.set(key, record);
+  baseInputs.set(record, { text: input.baseText, attachments: input.baseAttachments });
   // Nor rewrite the shared mirror, which may hold that later edit.
   if (!unchanged) {
-    slots.change(input.sessionId, key);
+    if (promised || !existing || !databaseOwners.has(key) || !sameAttachments) {
+      slots.change(input.sessionId, key);
+    } else {
+      slots.olderBytes(key, slots.stamp(key, existing.updatedAt));
+    }
     schedulePersist(key);
   }
 }
@@ -499,8 +517,7 @@ export function recoverPendingEditId(
       // file still being read does not show in it.
       !awaitingDatabase.has(key) &&
       !encodes.has(key) &&
-      pendingEditFingerprint(record.text, record.attachments) ===
-        pendingEditFingerprint(target.text, target.attachments)
+      samePendingEditContent(record.text, record.attachments, target.text, target.attachments)
     ) {
       clearPendingEdit(sessionId, kind, record.id);
       continue;
@@ -546,8 +563,7 @@ export function finishOrphanedPendingEdit(record: PendingEditRecord, recovered: 
   const current = recovered && !encodes.has(key) ? records.get(key) : undefined;
   if (
     current !== undefined &&
-    pendingEditFingerprint(current.text, current.attachments) ===
-      pendingEditFingerprint(record.text, record.attachments)
+    samePendingEditContent(current.text, current.attachments, record.text, record.attachments)
   )
     clearPendingEdit(record.sessionId, record.kind, record.id);
 }

@@ -627,3 +627,26 @@ test("an image added while the edit's bytes load is written once they arrive", a
     ["o1"],
   );
 });
+
+test("text-only changes retain the stored attachment record", async () => {
+  const storage = fakeStorage();
+  const database = fakeDatabase();
+  const page = await loadPage(storage);
+  page.attachPendingEditDatabase(database as never);
+  await settle();
+  const input = edit("text-only");
+  page.setPendingEdit(input);
+  page.flushPendingEdits();
+  await settle();
+  const stored = database.records.get("text-only");
+  page.setPendingEdit({ ...input, text: TEXT + " more" });
+  page.flushPendingEdits();
+  await settle();
+  assertEquals(database.records.get("text-only") === stored, true);
+  const mirror = JSON.parse(storage.getItem(PREFIX + JSON.stringify(["text-only", "draft", "row-1"]))!);
+  assertEquals(mirror.text, TEXT + " more");
+  page.setPendingEdit(edit("text-only", "file", [image("a2")]));
+  page.flushPendingEdits();
+  await settle();
+  assertEquals(database.records.get("text-only") === stored, false);
+});

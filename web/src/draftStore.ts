@@ -65,6 +65,7 @@ let database: DraftDatabase | undefined;
 // known to own a database record.
 const awaitingDatabase = new Map<string, string>();
 const databaseDrafts = new Set<string>();
+const persistedDbAttachments = new Map<string, readonly Attachment[]>();
 // The database's own list of records has been read. Until then a record this
 // page never wrote may still exist, so a discard is remembered, not skipped.
 let databaseListed = false;
@@ -150,6 +151,7 @@ function writeDatabase(
 }
 
 function discardDatabaseDraft(sessionId: string, force = false): void {
+  persistedDbAttachments.delete(sessionId);
   awaitingDatabase.delete(sessionId);
   const cache = draftCache(sessionId);
   if (force) {
@@ -225,12 +227,21 @@ function persist(sessionId: string, draft: Draft | null): boolean {
       } catch {
         /* the database record below still holds the whole draft */
       }
+      const previous = persistedDbAttachments.get(sessionId);
+      if (mirrored && !databaseChains.has(sessionId) && databaseDrafts.has(sessionId) && !pendingDiscards.has(sessionId) &&
+        previous?.length === attachments.length &&
+        previous.every((a, i) => a.id === attachments[i]!.id && a.block === attachments[i]!.block)) return true;
+      persistedDbAttachments.delete(sessionId);
       const stored: StoredDraft = { text: draft.text, attachments, savedAt: Date.now() };
       databaseDrafts.add(sessionId);
       pendingDiscards.delete(sessionId);
       void writeDatabase(sessionId, () =>
         cache.update(() => (isSessionRemoved(sessionId) ? null : stored)),
-      ).then(() => draftLocal(sessionId, "persist", draft, "idb")).catch((): void => {
+      ).then(() => {
+        if (databaseDrafts.has(sessionId) && !isSessionRemoved(sessionId)) persistedDbAttachments.set(sessionId, attachments);
+        draftLocal(sessionId, "persist", draft, "idb");
+      }).catch((): void => {
+        persistedDbAttachments.delete(sessionId);
         deliveryDiagnostic("draft", sessionId, "anomaly.idb_write_failed", {}, "anomaly");
         databaseDrafts.delete(sessionId);
         // Only if nothing newer replaced this draft while the write failed.
@@ -306,6 +317,7 @@ export function draftsDurable(): boolean {
 // pagehide + visibility:hidden are the mobile-safe pair (beforeunload is
 // unreliable on iOS).
 if (globalThis.addEventListener) {
+  globalThis.addEventListener("cowboy:product-sign-out", () => persistedDbAttachments.clear());
   globalThis.addEventListener("pagehide", flushPending);
   globalThis.addEventListener("visibilitychange", () => {
     if (globalThis.document?.visibilityState === "hidden") flushPending();
@@ -521,13 +533,18 @@ function commitStrictDatabaseIfNeeded(sessionId: string, draft: Draft, queueDb: 
   if (!queueDb || attachments.length === 0) return;
   const cache = draftCache(sessionId);
   if (cache === undefined) return;
+  persistedDbAttachments.delete(sessionId);
   const stored: StoredDraft = { text: draft.text, attachments, savedAt: Date.now() };
   databaseDrafts.add(sessionId);
   pendingDiscards.delete(sessionId);
   void writeDatabase(sessionId, () =>
     cache.update(() => (isSessionRemoved(sessionId) ? null : stored)),
-  ).then(() => draftLocal(sessionId, "persist", draft, "idb")).catch((): void => {
+  ).then(() => {
+    if (databaseDrafts.has(sessionId) && !isSessionRemoved(sessionId)) persistedDbAttachments.set(sessionId, attachments);
+    draftLocal(sessionId, "persist", draft, "idb");
+  }).catch((): void => {
     deliveryDiagnostic("draft", sessionId, "anomaly.idb_write_failed", {}, "anomaly");
+    persistedDbAttachments.delete(sessionId);
     databaseDrafts.delete(sessionId);
   });
 }
@@ -735,6 +752,7 @@ export function pruneDrafts(liveSessionIds: Set<string>): void {
 
 onSessionRemoved((removed) => {
   for (const id of removed) {
+    persistedDbAttachments.delete(id);
     drafts.delete(id);
     dirty.delete(id);
     awaitingDatabase.delete(id);
