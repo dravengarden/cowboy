@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 pub const MAX_BODY_BYTES: usize = 1024 * 1024;
 
 /// The only request headers relayed: the MCP protocol binds them to the body.
+/// Neither X-Zion-Binding nor the legacy X-Matrix-Binding travels over the
+/// wire; the home Machine sets both from the Controller-derived identity.
 pub const MCP_HEADERS: [&str; 3] = ["mcp-protocol-version", "mcp-method", "mcp-name"];
 const MAX_HEADER_BYTES: usize = 1024;
 
@@ -75,7 +77,7 @@ pub struct Identity {
     /// The Machine that executes the session's tools.
     pub machine: String,
     pub workspace: Option<String>,
-    /// Optional validated Matrix surface identifier assigned to this session.
+    /// Optional validated memory surface identifier assigned to this session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surface_id: Option<String>,
 }
@@ -114,9 +116,11 @@ mod tests {
         let mut allowed = request("/mcp");
         allowed.headers = vec![("mcp-method".to_owned(), "tools/call".to_owned())];
         allowed.validate().unwrap();
-        let mut refused = request("/mcp");
-        refused.headers = vec![("authorization".to_owned(), "Bearer x".to_owned())];
-        assert!(refused.validate().is_err());
+        for header in ["authorization", "x-zion-binding", "x-matrix-binding"] {
+            let mut refused = request("/mcp");
+            refused.headers = vec![(header.to_owned(), "untrusted".to_owned())];
+            assert!(refused.validate().is_err(), "{header}");
+        }
     }
 
     #[test]

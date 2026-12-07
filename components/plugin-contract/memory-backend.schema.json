@@ -71,6 +71,7 @@
     },
     "protocol": {
       "enum": [
+        "zion_http_v1",
         "matrix_http_v1"
       ]
     },

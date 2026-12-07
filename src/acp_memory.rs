@@ -35,11 +35,8 @@ const MAX_EVENTS: usize = 200;
 const MAX_SEGMENT_BYTES: usize = 200_000;
 const MAX_EVENT_CHARS: usize = 12_000;
 const CONTEXT_BUDGET: u32 = 6000;
-/// Grok defers MCP tools behind its own discovery, so a model would otherwise
-/// never learn that they exist.
-const GROK_TOOLS: &str = "Memory tools are the matrix MCP server's: find them with search_tool and call them with use_tool.\n";
 const UNAVAILABLE: &str =
-    "[Matrix memory unavailable for this turn. Continue normally and verify facts directly.]";
+    "[Zion memory unavailable for this turn. Continue normally and verify facts directly.]";
 
 /// The Provider packages this worker serves. Standard Claude and Codex keep
 /// their signed adapters; another Provider has no backend client identity.
@@ -82,7 +79,16 @@ struct Segment {
 impl Segment {
     fn add(&mut self, role: &str, text: &str) {
         let text = public_text(text);
-        if text.trim().is_empty() || text.contains("[Matrix memory") {
+        if text.trim().is_empty()
+            || [
+                "[Zion memory",
+                "[Matrix memory",
+                "Zion memory is fallible historical evidence",
+                "Matrix memory is fallible historical evidence",
+            ]
+            .into_iter()
+            .any(|header| text.contains(header))
+        {
             return;
         }
         if self.events.len() >= MAX_EVENTS || self.bytes + text.len() > MAX_SEGMENT_BYTES {
@@ -108,7 +114,8 @@ pub struct AcpMemory {
     tools: bool,
     recall: bool,
     observe: bool,
-    tools_note: &'static str,
+    /// Grok defers MCP tools behind its own discovery; name the selected server.
+    deferred_tools: bool,
     outbox: PathBuf,
     client: reqwest::Client,
     segment: Mutex<Segment>,
@@ -195,12 +202,7 @@ impl AcpMemory {
         if path == "disabled" {
             return None;
         }
-        let tools_note = if provider_id == "grok" {
-            GROK_TOOLS
-        } else {
-            ""
-        };
-        Self::from_descriptor(Path::new(&path), tools_note)
+        Self::from_descriptor(Path::new(&path), provider_id == "grok")
             .inspect_err(|error| {
                 tracing::warn!(error = %format!("{error:#}"), "session runs without memory");
             })
@@ -208,11 +210,14 @@ impl AcpMemory {
             .flatten()
     }
 
-    fn from_descriptor(path: &Path, tools_note: &'static str) -> Result<Option<Arc<Self>>> {
+    fn from_descriptor(path: &Path, deferred_tools: bool) -> Result<Option<Arc<Self>>> {
         let descriptor: Value = serde_json::from_slice(&std::fs::read(path)?)?;
         ensure!(descriptor["schema"] == 1, "unsupported descriptor schema");
         let memory = &descriptor["memory"];
-        if memory.is_null() || memory["protocol"] != "matrix_http_v1" {
+        if !matches!(
+            memory["protocol"].as_str(),
+            Some("zion_http_v1" | "matrix_http_v1")
+        ) {
             return Ok(None);
         }
         let relay = &memory["relay"];
@@ -250,7 +255,7 @@ impl AcpMemory {
             tools: memory["enable_tools"] == true,
             recall: memory["enable_recall"] == true,
             observe: memory["observe"] == true,
-            tools_note,
+            deferred_tools,
             outbox,
             client: reqwest::Client::builder()
                 .no_proxy()
@@ -409,8 +414,11 @@ impl AcpMemory {
                 "\nCurrent user evidence for memory_put: {cited}. Cite an exact supporting excerpt; automatic learning also runs after the turn.\n"
             ));
         }
-        if self.tools {
-            context.push_str(self.tools_note);
+        if self.tools && self.deferred_tools {
+            context.push_str(&format!(
+                "Memory tools are the {} MCP server's: find them with search_tool and call them with use_tool.\n",
+                self.server
+            ));
         }
         Some(context)
     }
@@ -662,7 +670,7 @@ mod tests {
     }
 
     fn open(root: &Path, endpoint: &str) -> Arc<AcpMemory> {
-        AcpMemory::from_descriptor(&descriptor(root, endpoint, true, true), "")
+        AcpMemory::from_descriptor(&descriptor(root, endpoint, true, true), false)
             .unwrap()
             .unwrap()
     }
@@ -728,7 +736,7 @@ mod tests {
         ] {
             std::fs::write(&path, body.to_string()).unwrap();
             assert_eq!(
-                AcpMemory::from_descriptor(&path, "").unwrap().is_some(),
+                AcpMemory::from_descriptor(&path, false).unwrap().is_some(),
                 memory
             );
         }
@@ -738,7 +746,7 @@ mod tests {
             "relay": {"endpoint": "http://example.com", "token": "t", "state_dir": "/tmp/x"},
         }});
         std::fs::write(&path, foreign.to_string()).unwrap();
-        assert!(AcpMemory::from_descriptor(&path, "").is_err());
+        assert!(AcpMemory::from_descriptor(&path, false).is_err());
     }
 
     #[tokio::test]
@@ -787,14 +795,23 @@ mod tests {
     async fn grok_learns_how_to_reach_its_deferred_tools() {
         let root = tempfile::tempdir().unwrap();
         let service = service().await;
-        let memory = AcpMemory::from_descriptor(
-            &descriptor(root.path(), &service.endpoint, true, true),
-            GROK_TOOLS,
-        )
-        .unwrap()
-        .unwrap();
-        let prepared = memory.prepare(vec![ContentBlock::from("hello")]).await;
-        assert!(text(&prepared[0]).contains("search_tool"));
+        let path = descriptor(root.path(), &service.endpoint, true, true);
+        let mut value: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        for (server, protocol) in [("matrix", "matrix_http_v1"), ("zion", "zion_http_v1")] {
+            value["memory"]["plugin"]["id"] = json!(server);
+            value["memory"]["protocol"] = json!(protocol);
+            std::fs::write(&path, value.to_string()).unwrap();
+            let memory = AcpMemory::from_descriptor(&path, true).unwrap().unwrap();
+            let servers = memory.mcp_servers(true);
+            assert_eq!(servers.len(), 1);
+            let McpServer::Http(mcp) = &servers[0] else {
+                panic!("expected HTTP memory MCP server");
+            };
+            assert_eq!(mcp.name, server);
+            let prepared = memory.prepare(vec![ContentBlock::from("hello")]).await;
+            assert!(text(&prepared[0]).contains("search_tool"));
+            assert!(text(&prepared[0]).contains(&format!("the {server} MCP server")));
+        }
     }
 
     #[tokio::test]
@@ -904,7 +921,7 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let on = AcpMemory::from_descriptor(
             &descriptor(root.path(), "http://127.0.0.1:1", true, false),
-            "",
+            false,
         )
         .unwrap()
         .unwrap();
@@ -912,7 +929,7 @@ mod tests {
         assert!(on.mcp_servers(false).is_empty());
         let off = AcpMemory::from_descriptor(
             &descriptor(root.path(), "http://127.0.0.1:1", false, true),
-            "",
+            false,
         )
         .unwrap()
         .unwrap();
@@ -924,7 +941,14 @@ mod tests {
         assert_eq!(public_text("api_key=abcdef123456"), "[redacted credential]");
         assert!(!public_text("Bearer abcdefghijklmnop").contains("abcdefghijklmnop"));
         let mut segment = Segment::default();
-        segment.add("assistant", "[Matrix memory]\nrecalled");
+        for header in [
+            "[Matrix memory]",
+            "[Zion memory]",
+            "Matrix memory is fallible historical evidence",
+            "Zion memory is fallible historical evidence",
+        ] {
+            segment.add("assistant", &format!("{header}\nrecalled"));
+        }
         assert!(segment.events.is_empty());
     }
 }

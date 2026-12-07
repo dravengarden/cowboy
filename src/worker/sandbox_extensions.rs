@@ -124,6 +124,7 @@ pub(super) fn derive(
         .and_then(|memory| memory.get("plugin"))
         .and_then(|plugin| plugin.get("id"))
         .and_then(name)
+        // Keep the legacy reserved name for sessions without a backend.
         .unwrap_or_else(|| "matrix".to_owned());
     // Every installed profile's guidance (sent with the tool list, never in
     // the size-bounded descriptor); the proxy fills its placeholders.
@@ -173,7 +174,8 @@ mod tests {
                 {"name": "../bad", "descriptor": "/private/bad.json"},
             ]},
             "calls": {"profiles": [{"guidance": "Prefer Cowboy MCP."}, {"guidance": "Two."}]},
-            "memory": {"plugin": {"id": "matrix"}, "tools": ["memory_search", "Bad Name"],
+            "memory": {"plugin": {"id": "zion"}, "protocol": "zion_http_v1",
+                "tools": ["memory_search", "Bad Name"],
                 "enable_tools": true, "enable_recall": true, "observe": false,
                 "relay": {"endpoint": "http://127.0.0.1:4100", "token": "secret-token",
                     "state_dir": "/home/ubuntu/private"}},
@@ -200,6 +202,7 @@ mod tests {
             ]
         );
         assert_eq!(derived.plan.memory_tools, vec!["memory_search".to_owned()]);
+        assert_eq!(derived.plan.memory_server, "zion");
         assert!(derived.memory.is_some());
         let text = derived.summary.to_string();
         for secret in [
@@ -214,6 +217,7 @@ mod tests {
         assert_eq!(derived.summary["session"], "sess-1");
         assert_eq!(derived.summary["memory"]["enable_recall"], true);
         assert_eq!(derived.summary["memory"]["observe"], false);
+        assert_eq!(derived.summary["memory"]["server_name"], "zion");
         assert_eq!(derived.plan.guidance.len(), 2);
         assert!(derived.summary.get("calls").is_none());
         // Without an admitted plan the descriptor's bindings never run.
@@ -223,6 +227,16 @@ mod tests {
             unplanned.plan.servers[0].argv,
             vec!["cowboy".to_owned(), "mcp".to_owned()]
         );
+
+        // A retained legacy descriptor names its own server, not a second
+        // compatibility bridge.
+        let mut legacy = extensions.clone();
+        legacy["memory"]["plugin"]["id"] = json!("matrix");
+        legacy["memory"]["protocol"] = json!("matrix_http_v1");
+        let derived = derive(Some(&legacy), true, "sess-1");
+        assert_eq!(derived.plan.memory_server, "matrix");
+        assert_eq!(derived.summary["memory"]["server_name"], "matrix");
+        assert!(derived.memory.is_some());
     }
 
     #[test]

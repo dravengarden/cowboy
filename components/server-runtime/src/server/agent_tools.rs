@@ -143,8 +143,9 @@ const MAX_TARGETS: usize = 8;
 #[serde(deny_unknown_fields)]
 pub struct AgentTools {
     pub schema: u16,
-    /// Schema 1 keeps the `matrix` wire and storage key, so every deployed
-    /// Web and stored setting reads it; `memory` is accepted on input.
+    /// Schema 1 keeps the legacy `matrix` wire and storage key for both
+    /// Zion and Matrix installations, so deployed Web and stored settings
+    /// keep working. The backend-neutral `memory` is accepted on input.
     #[serde(rename = "matrix", alias = "memory")]
     pub memory: MemoryTools,
     pub calls: CallsPolicy,

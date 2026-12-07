@@ -7,20 +7,22 @@ import {
   MATRIX_TOOLS,
   memoryToolNames,
 } from "../plugins/claude-code/runtime/memory.mjs";
-test("Claude permits the exact Matrix direct tools", () => {
+test("Claude retains the exact legacy Matrix direct tools", () => {
   assert.deepEqual(
     MATRIX_TOOLS,
     ["search", "get", "put", "forget"].map((name) => "mcp__matrix__memory_" + name),
   );
 });
 test("Claude allows only the installed backend's enabled tools", () => {
-  const config = {
-    server: "matrix",
-    tools: ["memory_search"],
-    enableTools: true,
-  };
-  assert.deepEqual(memoryToolNames(config), ["mcp__matrix__memory_search"]);
-  assert.deepEqual(memoryToolNames({ ...config, enableTools: false }), []);
+  for (const server of ["zion", "matrix"]) {
+    const config = {
+      server,
+      tools: ["memory_search"],
+      enableTools: true,
+    };
+    assert.deepEqual(memoryToolNames(config), [`mcp__${server}__memory_search`]);
+    assert.deepEqual(memoryToolNames({ ...config, enableTools: false }), []);
+  }
   assert.deepEqual(memoryToolNames(null), []);
 });
 test("native capture accepts public completions and excludes thinking and images", () => {
