@@ -83,6 +83,10 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.203.0 records Zed 1.39.15, updating the Zed adapter lockfile
+to `serde_json` 1.0.157 (RUSTSEC-2026-0649, pulling `foldhash` under the
+OSI-approved `Zlib` license). No component changes.
+
 Antigravity 0.2.63 uses component release 3.181.0 and retains the native
 launch source and runtime artifacts from 0.2.62. It restores
 `gemini-neon-high` (`gemini-4-neon` with `thought_level=high`) as the default
