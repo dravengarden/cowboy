@@ -1,6 +1,7 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { UI_FONT_FAMILY, UI_TYPE, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
+import { transcriptUserBubbleInlineSx } from "./transcript/TranscriptMarkdown";
 import type { TurnForkPoint } from "./turnForkPoints";
 import { NoticeRow } from "./NoticeRow";
 import { ScrollEdges } from "@cowboy/app-shell";
@@ -251,6 +252,7 @@ export function MessageBubble({
       <ChunkView
         chunk={c}
         invert={mine && human}
+        shrink={mine && human}
         streaming={!!streaming && i === lastChunkIdx}
         previewLinks={!!previewLinks && !mine && i === lastChunkIdx}
       />
@@ -299,7 +301,7 @@ const ASSISTANT_BUBBLE_SX = (theme: Theme) => ({
 // Desktop transcript blocks share one padding model with the tool rows and
 // agent cards (7px block / 10px inline); mobile keeps its touch padding.
 const USER_BUBBLE_SX = (theme: Theme) => ({
-  py: { xs: 1, sm: 0.875 }, px: { xs: 1, sm: 1.25 }, ...messageBubbleLayoutSx("user"), ...messageBubbleSurfaceSx("user", theme),
+  py: { xs: 1, sm: 0.875 }, ...transcriptUserBubbleInlineSx(theme), ...messageBubbleLayoutSx("user"), ...messageBubbleSurfaceSx("user", theme),
 });
 
 /** Lifecycle notes (recovered, interrupted, crashed) are caption text with a

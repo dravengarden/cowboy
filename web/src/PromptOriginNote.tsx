@@ -3,7 +3,7 @@ import { useState } from "react";
 import { Box, Button, Stack, Typography, useTheme } from "@mui/material";
 import { ExpandLess, ExpandMore } from "@mui/icons-material";
 import type { ContentChunk, PromptOrigin } from "./derive";
-import { Markdown } from "./Markdown";
+import { TranscriptMarkdown } from "./transcript/TranscriptMarkdown";
 import { runtimePromptPresentation } from "./promptOrigin";
 import {
   agentOriginDisplayName,
@@ -64,7 +64,7 @@ function CowboyOriginNote({
           fontSize: "0.8125rem",
         })}
       >
-        <Markdown text={text} />
+        <TranscriptMarkdown text={text} kind="note" />
       </Box>
     </Box>
   );

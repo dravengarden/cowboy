@@ -1,36 +1,38 @@
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assertAlmostEquals, assertEquals, assertStringIncludes } from "../../tools/test-assert.ts";
+import {
+  applyDocumentFontScale,
+  FONT_SCALE_DEFAULT,
+  FONT_SCALE_PRESETS,
+  LINE_HEIGHT_DEFAULT,
+} from "./readingSettings";
 import { UI_DEFAULT_ROOT_PX } from "./ui/tokens/designTokens";
 import { readScale } from "./ui/primitives/useUiScale";
 
-test("default font scale is 65 percent with a 50 percent minimum", async () => {
+test("default font scale is 65 percent and all supported presets fit the scale band", async () => {
+  assertEquals(FONT_SCALE_DEFAULT, 0.65);
+  assertEquals(FONT_SCALE_PRESETS, [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 1]);
   const source = await readFile(new URL("readingSettings.ts", import.meta.url), "utf8");
-  assertEquals(source.includes("export const FONT_SCALE_DEFAULT = 0.65;"), true);
-  assertEquals(/0\.5,\s+0\.55,\s+0\.6,\s+0\.65,/u.test(source), true);
-  assertEquals(source.includes("LEGACY_FONT_SCALE_DEFAULTS.has(stored)"), true);
+  assertStringIncludes(source, "LEGACY_FONT_SCALE_DEFAULTS.has(stored)");
 });
 
-test("the reading hook publishes a browser-independent UI length alongside the root font size", async () => {
-  const source = await readFile(new URL("readingSettings.ts", import.meta.url), "utf8");
-  assertStringIncludes(source, "root.style.fontSize = `${String(fontScale * 100)}%`;");
-  assertStringIncludes(source, 'root.style.setProperty("--cowboy-font-scale", String(fontScale));');
-  assertStringIncludes(
-    source,
-    'root.style.setProperty("--cowboy-ui-unit", "calc(16px * var(--cowboy-font-scale))");',
-  );
-  assertStringIncludes(
-    source,
-    'root.style.setProperty("--cowboy-transcript-zoom", "var(--cowboy-font-scale)");',
-  );
-  assertStringIncludes(
-    source,
-    'root.style.setProperty("--cowboy-transcript-desktop-size", "20.7692px");',
-  );
-  assertStringIncludes(
-    source,
-    'root.style.setProperty("--cowboy-transcript-mobile-size", "16px");',
-  );
+test("every setting change writes concrete global lengths and an unscaled Markdown unit", () => {
+  const properties = new Map<string, string>();
+  const style = {
+    fontSize: "",
+    setProperty: (name: string, value: string) => properties.set(name, value),
+  };
+  const root = { style, ownerDocument: { defaultView: null } } as unknown as HTMLElement;
+  for (const scale of [...FONT_SCALE_PRESETS, 0.5, 1]) {
+    applyDocumentFontScale(root, scale, LINE_HEIGHT_DEFAULT);
+    assertEquals(style.fontSize, `${scale * 100}%`);
+    assertEquals(properties.get("--cowboy-font-scale"), String(scale));
+    assertEquals(properties.get("--cowboy-ui-unit"), `${Number((16 * scale).toFixed(4))}px`);
+    assertEquals(properties.get("--cowboy-transcript-zoom"), String(scale));
+    assertEquals(properties.get("--cowboy-transcript-layout-unit"), "16px");
+    assertEquals(properties.get("--cowboy-reading-line-height"), "1.6");
+  }
 });
 
 test("the Desktop unit follows the UI unit while touch layout keeps its pixel dimensions", async () => {

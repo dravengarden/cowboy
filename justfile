@@ -144,6 +144,12 @@ idb-browser-conformance BROWSER:
 device-browser-conformance BROWSER TEST_BINARY CERTUTIL:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec python3 tools/browser-device-conformance.py "$1" "$2" "$3"' conformance "{{BROWSER}}" "{{TEST_BINARY}}" "{{CERTUTIL}}"
 
+# Serve the actual built SPA in a fresh profile with a real minimum font size.
+# Run build-web first. force-transform exercises the post-layout fallback even
+# on Blink, whose native CSS zoom already bypasses the minimum.
+transcript-font-scale-browser-conformance BROWSER THEME="light" FLOOR="12" SURFACE="desktop" MODE="native":
+    unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/transcript-font-scale-browser.ts "$@"' conformance "{{BROWSER}}" "{{THEME}}" "{{FLOOR}}" "{{SURFACE}}" "{{MODE}}"
+
 # Same native engine with independent Worker owners and abrupt termination.
 idb-outbox-browser-conformance BROWSER:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec bun tools/idb-browser-conformance.ts "$1" idb-outbox' conformance "{{BROWSER}}"

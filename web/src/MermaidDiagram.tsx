@@ -206,7 +206,7 @@ export function MermaidDiagram({
             sx={{
               m: 0,
               fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-              fontSize: "0.875rem",
+              fontSize: glyphSize(14),
               whiteSpace: "pre-wrap",
               overflowWrap: "anywhere",
             }}

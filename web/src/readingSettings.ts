@@ -1,6 +1,7 @@
 import { useLayoutEffect } from "react";
 import { DEFAULT_FONT_ID, getFontPreset } from "./fonts";
 import { persisted, useStore } from "@cowboy/state-store";
+import { publishTranscriptScale } from "./transcript/transcriptScale";
 
 // Application readability controls: font-size SCALE applies at the root so
 // transcript prose, MUI chrome, editors, keycaps, and functional icons move
@@ -133,6 +134,16 @@ export function setFontVariant(id: string): void {
   fontVariantStore.set(id);
 }
 
+/** Apply concrete scale-dependent values; the nominal Transcript layout unit
+ * is kept unscaled so each Markdown chunk applies its scale exactly once. */
+export function applyDocumentFontScale(root: HTMLElement, fontScale: number, lineHeight: number): void {
+  root.style.fontSize = `${String(fontScale * 100)}%`;
+  root.style.setProperty("--cowboy-font-scale", String(fontScale));
+  root.style.setProperty("--cowboy-ui-unit", `${Number((16 * fontScale).toFixed(4))}px`);
+  root.style.setProperty("--cowboy-reading-line-height", String(lineHeight));
+  publishTranscriptScale(root, String(fontScale));
+}
+
 /**
  * Apply the reading settings GLOBALLY: scale the root <html> font-size for
  * rem/em surfaces and publish an explicit length for Cowboy's design tokens.
@@ -150,16 +161,7 @@ export function useGlobalFontScale(): void {
   useLayoutEffect(() => {
     const root = globalThis.document?.documentElement;
     if (!root) return;
-    root.style.fontSize = `${String(fontScale * 100)}%`;
-    root.style.setProperty("--cowboy-font-scale", String(fontScale));
-    root.style.setProperty("--cowboy-ui-unit", "calc(16px * var(--cowboy-font-scale))");
-    // Transcript prose is authored at 100% scale (above any 12px browser minimum
-    // font-size floor) and scaled via CSS `zoom` so 50%–65% prose and inline code
-    // track the global scale linearly without browser floor clamping.
-    root.style.setProperty("--cowboy-transcript-zoom", "var(--cowboy-font-scale)");
-    root.style.setProperty("--cowboy-transcript-desktop-size", "20.7692px");
-    root.style.setProperty("--cowboy-transcript-mobile-size", "16px");
-    root.style.setProperty("--cowboy-reading-line-height", String(lineHeight));
+    applyDocumentFontScale(root, fontScale, lineHeight);
   }, [fontScale, lineHeight]);
 }
 

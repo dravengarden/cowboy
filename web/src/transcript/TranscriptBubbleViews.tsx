@@ -29,7 +29,7 @@ import {
   isCompactionCompletionText,
 } from "../derive";
 import { homeForOrigin, pendingSyncAppearance, returnLabelForHome } from "../localFirstDelivery";
-import { Markdown } from "../Markdown";
+import { TranscriptMarkdown, transcriptUserBubbleInlineSx } from "./TranscriptMarkdown";
 import {
   MESSAGE_PREVIEW_MAX_WIDTH_PX,
   messageBubbleLayoutSx,
@@ -229,11 +229,13 @@ export function TranscriptImage({ src, alt }: { src: string; alt: string }): Rea
 export function ChunkView({
   chunk,
   invert,
+  shrink = false,
   streaming = false,
   previewLinks = false,
 }: {
   chunk: ContentChunk;
   invert: boolean;
+  shrink?: boolean;
   /** This is the text the model is still producing. */
   streaming?: boolean;
   previewLinks?: boolean;
@@ -249,7 +251,7 @@ export function ChunkView({
   // scrolls sideways only when it really overflows (`hasHorizontalScroller`
   // then gives that pan to the block; prose still drives the drawer). The
   // live row window bounds how many such scrollers the peek carries.
-  return <Markdown text={chunk.text} invert={invert} streaming={streaming} previewLinks={previewLinks} />;
+  return <TranscriptMarkdown text={chunk.text} shrink={shrink} invert={invert} streaming={streaming} previewLinks={previewLinks} />;
 }
 
 // A user-message body that collapses when it's very tall — a pasted log / big
@@ -380,7 +382,8 @@ export function OptimisticUserBubble({
         data-optimistic-user-bubble={outgoing ? "outgoing" : inFlight ? "in-flight" : failed ? "failed" : "settled"}
         sx={(theme) => ({
           position: "relative",
-          p: { xs: 1, sm: 1.25 },
+          py: { xs: 1, sm: 1.25 },
+          ...transcriptUserBubbleInlineSx(theme),
           opacity: inFlight ? 0.72 : 1,
           transition: "opacity 0.2s ease",
           ...messageBubbleLayoutSx("user"),
@@ -396,11 +399,11 @@ export function OptimisticUserBubble({
         })}
       >
         {content.length === 0 ? (
-          <Markdown text="📎 attachment" invert />
+          <TranscriptMarkdown text="📎 attachment" shrink invert />
         ) : (
           content.map((part, index) =>
             part.type === "text" ? (
-              <Markdown key={`text-${index}`} text={part.text} invert />
+              <TranscriptMarkdown key={`text-${index}`} text={part.text} shrink invert />
             ) : part.attachment.isImage && isLoadablePreviewUrl(part.attachment.previewUrl) ? (
               <TranscriptImage
                 key={`attachment-${index}-${part.attachment.id}`}

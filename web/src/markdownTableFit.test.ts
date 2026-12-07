@@ -98,8 +98,13 @@ test("only touch-wrapped Markdown on a coarse pointer fits its tables", () => {
 
 test("transcript prose scrolls wide code and tables instead of fitting them", async () => {
   const transcript = await readTranscriptSource();
-  const prose = transcript.match(/return <Markdown text=\{chunk\.text\}[^>]*\/>;/u)?.[0];
+  const prose = transcript.match(/return <TranscriptMarkdown text=\{chunk\.text\}[^>]*\/>;/u)?.[0];
   assert(prose && !prose.includes("touchWrap"));
+  const scaleFrame = await readFile(
+    new URL("./transcript/TranscriptMarkdown.tsx", import.meta.url), "utf8",
+  );
+  assert(scaleFrame.includes("<Markdown {...markdown} />"));
+  assert(!scaleFrame.includes("touchWrap="));
   assert(
     transcript.includes(
       '"& pre, & [data-markdown-table-scroll], & .katex-display": {\n            touchAction: "pan-x pan-y pinch-zoom",',

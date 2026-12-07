@@ -404,7 +404,6 @@ export function ExploreTranscript(props: ExploreTranscriptProps): React.JSX.Elem
         else resolveExplorePageStart(props.sessionId);
         return;
       }
-      if (!scroller) return;
       observeUser(scroller);
       // Transcript is a column-reverse scroller. WebKit's scrollIntoView()
       // treats block:start as the flex start (the newest edge), so a long
@@ -514,6 +513,7 @@ export function ExploreTranscript(props: ExploreTranscriptProps): React.JSX.Elem
       sx={{
         flex: 1,
         minHeight: 0,
+        minWidth: 0,
         display: "flex",
         position: "relative",
         outline: "none",

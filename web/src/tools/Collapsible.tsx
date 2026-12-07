@@ -1,3 +1,4 @@
+import { glyphSize } from "../surface/desktopSize";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Box, ButtonBase, IconButton, useTheme } from "@mui/material";
@@ -112,7 +113,7 @@ export function Collapsible({
         width: "100%",
         gap: 0.375,
         color: "primary.main",
-        fontSize: "0.8125rem",
+        fontSize: glyphSize(13),
         fontWeight: 650,
         whiteSpace: "nowrap",
         "&:hover": { backgroundColor: cssTint(tokenVar("accent.solid"), 0.035) },
@@ -120,7 +121,7 @@ export function Collapsible({
       }}
     >
       Expand
-      <ExpandMoreRounded sx={{ fontSize: "1.0625rem" }} />
+      <ExpandMoreRounded sx={{ fontSize: glyphSize(17) }} />
     </ButtonBase>
   );
 
@@ -143,7 +144,7 @@ export function Collapsible({
                 "&:hover": { color: "primary.main" },
               }}
             >
-              <ExpandLessRounded sx={{ fontSize: "1.125rem" }} />
+              <ExpandLessRounded sx={{ fontSize: glyphSize(18) }} />
             </IconButton>
           )}
         </FoldToolbar>

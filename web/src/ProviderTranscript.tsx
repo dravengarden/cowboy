@@ -14,7 +14,7 @@ import type {
   ProviderUiManifest,
   TranscriptPresentationContract,
 } from "@cowboy/provider-ui";
-import { Markdown } from "./Markdown";
+import { TranscriptMarkdown } from "./transcript/TranscriptMarkdown";
 import {
   providerPresentationEntry,
   useProviderCatalog,
@@ -42,6 +42,29 @@ const terminalCaret = keyframes`
   0%, 50% { opacity: 1; }
   51%, 100% { opacity: 0; }
 `;
+/** A transformed child establishes its own paint context. An ancestor's
+ * background-clip:text does not paint through it (the streaming text would
+ * become transparent). Apply the gradient to the actual text layout box. */
+function currentThoughtTextSx(muted: string, accent: string, secondary: string, dualAccent: boolean) {
+  return {
+    backgroundImage: dualAccent
+      ? `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 47%, ${secondary} 53%, ${muted} 60%, ${muted} 100%)`
+      : `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
+    backgroundSize: "340% 100%",
+    backgroundRepeat: "no-repeat",
+    WebkitBackgroundClip: "text",
+    backgroundClip: "text",
+    color: "transparent",
+    animation: `${thoughtShimmer} 2.8s linear infinite`,
+    "@media (prefers-reduced-motion: reduce)": {
+      animation: "none",
+      backgroundImage: "none",
+      color: "text.primary",
+      WebkitTextFillColor: "currentColor",
+    },
+  } as const;
+}
+
 const SIGNAL_THOUGHT_MARK_SIZE = 14;
 const THOUGHT_BULB_SIZE = 15;
 const THOUGHT_BULB_GEOMETRY = { size: THOUGHT_BULB_SIZE, gap: 7, paddingLeft: 0 } as const;
@@ -488,22 +511,9 @@ export function ProviderThoughtSteps({
                 fontStyle: "normal",
                 color: current ? "text.primary" : "text.secondary",
                 ...(current && {
-                  backgroundImage: dualAccent
-                    ? `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 47%, ${secondary} 53%, ${muted} 60%, ${muted} 100%)`
-                    : `linear-gradient(100deg, ${muted} 0%, ${muted} 40%, ${accent} 50%, ${muted} 60%, ${muted} 100%)`,
-                  backgroundSize: "340% 100%",
-                  backgroundRepeat: "no-repeat",
-                  WebkitBackgroundClip: "text",
-                  backgroundClip: "text",
-                  color: "transparent",
-                  animation: `${thoughtShimmer} 2.8s linear infinite`,
+                  "&:not(:has(> [data-transcript-markdown-frame])), & > [data-transcript-markdown-frame] > [data-transcript-markdown-content]":
+                    currentThoughtTextSx(muted, accent, secondary, dualAccent),
                   "& [data-md-p=true], & [data-md-p=true] *": { color: "inherit" },
-                  "@media (prefers-reduced-motion: reduce)": {
-                    animation: "none",
-                    backgroundImage: "none",
-                    color: "text.primary",
-                    WebkitTextFillColor: "currentColor",
-                  },
                 }),
                 "& [data-md-p=true]": {
                   m: 0,
@@ -513,7 +523,7 @@ export function ProviderThoughtSteps({
                 },
               }}
             >
-              <Markdown text={section} streaming={current} />
+              <TranscriptMarkdown text={section} kind="thought" streaming={current} />
               {current &&
                 (presentation.variant === "timeline" ||
                   presentation.variant === "terminal") &&

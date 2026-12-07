@@ -5,6 +5,7 @@ import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assertEquals, assertMatch, assertStringIncludes } from "../../tools/test-assert.ts";
 import { ItemView, OptimisticUserBubble } from "./TranscriptItems";
+import { TranscriptScaleContext } from "./transcript/TranscriptMarkdown";
 import { createCowboyTheme } from "./theme";
 import { resolvedTheme, themeForAppearance } from "./ui/themes/registry";
 
@@ -12,17 +13,15 @@ function source(file: string): string {
   return readFileSync(new URL(file, import.meta.url), "utf8");
 }
 
-test("transcript reader sizes do not depend on whether copy actions have mounted", () => {
-  const transcript = source("./Transcript.tsx");
+test("the reader owns the body font independently of completed-message actions", () => {
   assertMatch(
-    transcript,
-    /"& \[data-transcript-message-body\], & \[data-message-copy-id\]":\s*\{\s*fontFamily: UI_FONT_FAMILY\.reading,\s*fontSize: UI_TYPE\.lg,\s*lineHeight: 1\.6,\s*"& \[data-md-root\], & \[data-markdown-fallback\]":\s*\{\s*zoom: "var\(--cowboy-transcript-zoom, 1\)",\s*fontSize: `var\(--cowboy-transcript-desktop-size, \$\{UI_TYPE\.lg\}\)`,\s*lineHeight: 1\.6/,
+    source("./Transcript.tsx"),
+    /"& \[data-transcript-message-body\], & \[data-message-copy-id\]":\s*\{\s*fontFamily: UI_FONT_FAMILY\.reading,\s*fontSize: UI_TYPE\.lg,\s*lineHeight: 1\.6/,
   );
-  // On Mobile the scroller supplies the inherited reading size from the same
-  // global unit and zooms Markdown prose to avoid browser minimum-font-size clamping.
-  assertMatch(transcript, /desktopNavigation\s*\?\s*DESKTOP_READER_SX\s*:\s*MOBILE_READER_SX/);
-  assertStringIncludes(transcript, 'zoom: "var(--cowboy-transcript-zoom, 1)"');
-  assertStringIncludes(transcript, "`var(--cowboy-transcript-mobile-size, ${glyphSize(16)})`");
+  assertStringIncludes(
+    source("./Transcript.tsx"),
+    "TranscriptScaleContext.Provider value={scaleContext}",
+  );
 });
 
 function render(element: ReactElement): string {
@@ -30,50 +29,77 @@ function render(element: ReactElement): string {
   return renderToStaticMarkup(createElement(ThemeProvider, { theme }, element));
 }
 
-test("streaming, settled and optimistic messages all expose the reading-body marker", () => {
+test("streaming, settled and optimistic chunks use the same scaling frame, including the lazy source", () => {
   for (const desktop of [true, false]) {
-    for (const [role, streaming] of [
-      ["assistant", true],
-      ["assistant", false],
-      ["user", false],
-    ] as const) {
-      const message = render(
-        createElement(ItemView, {
-          item: {
-            kind: "message",
-            key: "message",
-            role,
-            chunks: [{ type: "text", text: "Reading prose" }],
-          },
+    for (const mode of ["zoom", "transform"] as const) {
+      const context = desktop
+        ? mode === "zoom"
+          ? "desktop-zoom"
+          : "desktop-transform"
+        : mode === "zoom"
+          ? "mobile-zoom"
+          : "mobile-transform";
+      const scoped = (element: ReactElement): string =>
+        render(createElement(TranscriptScaleContext.Provider, { value: context }, element));
+      for (const [role, streaming] of [
+        ["assistant", true],
+        ["assistant", false],
+        ["user", false],
+      ] as const) {
+        const message = scoped(
+          createElement(ItemView, {
+            item: {
+              kind: "message",
+              key: "message",
+              role,
+              chunks: [{ type: "text", text: "Reading prose" }],
+            },
+            sessionId: "fixture",
+            status: streaming ? "busy" : "running",
+            provider: "codex",
+            desktop,
+            streaming,
+            selectedToolKey: null,
+            onOpenTool: (): void => undefined,
+          }),
+        );
+        assertStringIncludes(message, 'data-transcript-message-body="true"');
+        assertEquals(message.includes("data-message-copy-id="), !streaming);
+        assertEquals(message.match(/data-transcript-markdown-frame=/g)?.length, 1);
+        assertStringIncludes(message, `data-transcript-markdown-frame="${mode}"`);
+        assertStringIncludes(message, "data-markdown-fallback");
+        assertStringIncludes(
+          message,
+          "--cowboy-ui-unit:var(--cowboy-transcript-layout-unit, 1rem)",
+        );
+        const scaled =
+          mode === "zoom"
+            ? "zoom:var(--cowboy-transcript-zoom, 1)"
+            : "transform:scale(var(--cowboy-transcript-zoom, 1))";
+        assertStringIncludes(message, scaled);
+        if (mode === "transform" && role === "user") {
+          assertStringIncludes(message, "width:max-content");
+          assertStringIncludes(message, "width:var(--cowboy-transcript-frame-width, auto)");
+        }
+      }
+      const optimistic = scoped(
+        createElement(OptimisticUserBubble, {
           sessionId: "fixture",
-          status: streaming ? "busy" : "running",
-          provider: "codex",
-          desktop,
-          streaming,
-          selectedToolKey: null,
-          onOpenTool: (): void => undefined,
+          message: {
+            id: "pending",
+            cmid: "pending",
+            text: "Sending prose",
+            attachments: [],
+            status: "sending",
+          },
         }),
       );
-      assertStringIncludes(message, 'data-transcript-message-body="true"');
-      assertEquals(message.includes("data-message-copy-id="), !streaming);
+      assertStringIncludes(optimistic, "data-optimistic-user-bubble=");
+      assertStringIncludes(optimistic, 'data-transcript-message-body="true"');
+      assertStringIncludes(optimistic, `data-transcript-markdown-frame="${mode}"`);
+      assertEquals(optimistic.includes("data-message-copy-id="), false);
     }
   }
-
-  const optimistic = render(
-    createElement(OptimisticUserBubble, {
-      sessionId: "fixture",
-      message: {
-        id: "pending",
-        cmid: "pending",
-        text: "Sending prose",
-        attachments: [],
-        status: "sending",
-      },
-    }),
-  );
-  assertStringIncludes(optimistic, "data-optimistic-user-bubble=");
-  assertStringIncludes(optimistic, 'data-transcript-message-body="true"');
-  assertEquals(optimistic.includes("data-message-copy-id="), false);
 });
 
 test("migrated transcript, Markdown and Desktop glyphs and text use scale helpers, not rem literals", () => {

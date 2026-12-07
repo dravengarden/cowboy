@@ -27,6 +27,7 @@ import {
   useUiTokens,
 } from "@cowboy/web/ui";
 import { THEMES, themeById, defaultThemeId } from "@cowboy/web/ui/themes/registry";
+import { publishTranscriptScale } from "@cowboy/web/transcript/transcriptScale";
 import { useThemeMode } from "@cowboy/web/theme";
 import { installStorybookRuntime } from "../src/runtime/storybookRuntime";
 
@@ -93,12 +94,7 @@ function CowboyReadingSettingsBridge({
       "--cowboy-ui-unit",
       "calc(16px * var(--cowboy-font-scale) * var(--apple-dynamic-type-scale, 1))",
     );
-    root.style.setProperty(
-      "--cowboy-transcript-zoom",
-      "calc(var(--cowboy-font-scale) * var(--apple-dynamic-type-scale, 1))",
-    );
-    root.style.setProperty("--cowboy-transcript-desktop-size", "20.7692px");
-    root.style.setProperty("--cowboy-transcript-mobile-size", "16px");
+    publishTranscriptScale(root, "calc(var(--cowboy-font-scale) * var(--apple-dynamic-type-scale, 1))");
     root.style.setProperty(
       "--cowboy-desktop-size-unit",
       surfaceKind === "desktop" ? "var(--cowboy-ui-unit, 1rem)" : "16px",

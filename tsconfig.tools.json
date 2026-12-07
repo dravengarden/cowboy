@@ -58,6 +58,7 @@
     "tools/generate-composition-contract.ts",
     "tools/generate-protocol-fixtures.ts",
     "tools/idb-browser-conformance.ts",
+    "tools/transcript-font-scale-browser.ts",
     "tools/native-shell-probe_test.ts",
     "tools/plugin-publication-receipt.ts",
     "tools/publish-plugin-release.ts",
