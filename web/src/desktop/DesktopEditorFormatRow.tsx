@@ -13,7 +13,7 @@ import {
 } from "./commands/workspaceShortcuts";
 import { desktopToolbarActionSx } from "./desktopToolbarAction";
 import { guardToolbarClick, PromptChip } from "./prompt/PromptChip";
-import { UI_FONT_FAMILY, UI_ICON, UI_WEIGHT, uiSize } from "../ui";
+import { UI_ICON, uiSize } from "../ui";
 import { isMac } from "../platform";
 
 export const DESKTOP_QUICK_FORMATS = ["bold", "italic", "code", "link", "bulletList"] as const;
@@ -175,21 +175,24 @@ function DesktopEditorInsertCluster({
           id: "slash",
           icon: (
             <Box
-              component="span"
+              component="svg"
+              viewBox="0 0 24 24"
+              aria-hidden
               sx={{
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
+                display: "block",
                 flexShrink: 0,
                 fontSize: UI_ICON.sm,
                 width: UI_ICON.sm,
                 height: UI_ICON.sm,
-                fontFamily: UI_FONT_FAMILY.mono,
-                fontWeight: UI_WEIGHT.strong,
-                lineHeight: 1,
               }}
             >
-              /
+              <path
+                d="M14.75 5.5 9.25 18.5"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2.1"
+                strokeLinecap="round"
+              />
             </Box>
           ),
           label: "Commands",
@@ -214,7 +217,7 @@ function DesktopEditorInsertCluster({
         })}
       {renderAction({
         id: "attach",
-        icon: <AttachFile />,
+        icon: <AttachFile sx={{ transform: "scale(0.76)" }} />,
         label: "Attach",
         title: "Attach image or file",
         key: DESKTOP_WORKSPACE_KEYS.composerAttach,
