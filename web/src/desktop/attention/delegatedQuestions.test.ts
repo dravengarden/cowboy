@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { approvalChoicePaths, localApprovalChoiceIndex } from "./approvalKeys";
 import type { DelegatedInput } from "../../delegation/delegatedInputsModel";
 import type { Envelope, SessionMeta } from "../../protocol";
 import { attentionFromDelegatedQuestion, attentionOwner } from "./attentionRequests";
@@ -100,4 +101,17 @@ test("a stale watch cannot resurrect a child question already resolved in its ti
   );
   expect(fromWatch).toHaveLength(1);
   expect(fromWatch[0]?.source).toBe("watch");
+});
+
+test("Context question ordinals and legacy letters resolve the same exact choices", () => {
+  const paths = approvalChoicePaths([
+    { label: "Local", kind: "allow_once" },
+    { label: "Remote", kind: "allow_once" },
+    { label: "Decline", kind: "reject_once" },
+  ]);
+  expect(localApprovalChoiceIndex(paths, "1")).toBe(0);
+  expect(localApprovalChoiceIndex(paths, "2")).toBe(1);
+  expect(localApprovalChoiceIndex(paths, "3")).toBe(2);
+  expect(localApprovalChoiceIndex(paths, "r")).toBe(1);
+  expect(localApprovalChoiceIndex(paths, "4")).toBe(-1);
 });

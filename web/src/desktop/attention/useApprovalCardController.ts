@@ -5,7 +5,7 @@ import { desktopCompositionActive, physicalCommandKey } from "../commands/keyInt
 import { isBareKey, isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
 import { isBareEscape } from "../../ui/primitives/KeyScope";
 import type { DesktopApprovalDockChoice } from "../DesktopApprovalDockView";
-import { approvalChoicePaths, ATTENTION_PATHS } from "./approvalKeys";
+import { approvalChoicePaths, ATTENTION_PATHS, localApprovalChoiceIndex } from "./approvalKeys";
 import type { ApprovalRisk } from "./approvalRisk";
 import { type ApprovalBinding, useApprovalCommands } from "./useApprovalCommands";
 
@@ -99,7 +99,7 @@ export function useApprovalCardController(options: ApprovalCardControls) {
     )
       return;
     const key = physicalCommandKey(event.nativeEvent).toUpperCase();
-    const index = paths.findIndex((path) => path?.slice(1) === key);
+    const index = localApprovalChoiceIndex(paths, key);
     const choice = choiceRows[index];
     if (!choice || choice.disabled) return;
     event.preventDefault();

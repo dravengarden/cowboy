@@ -1,8 +1,3 @@
-import { CacheImpactMark } from "../ui/workbench/CacheImpact";
-import { classifyCacheImpact } from "./cacheImpactPolicy";
-import { cssTint, tokenVar } from "../ui/themes/variables";
-import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
-import { createContext, type HTMLAttributes, useContext, useEffect, useRef } from "react";
 import {
   Box,
   ButtonBase,
@@ -17,9 +12,7 @@ import {
   Tooltip,
   Typography,
 } from "@mui/material";
-
-import { desktopSize } from "../surface/desktopSize";
-import { Kbd } from "../Kbd";
+import { createContext, type HTMLAttributes, useContext, useEffect, useRef } from "react";
 import { HintTooltip } from "../HintTooltip";
 import type { ConfigOption } from "../protocol";
 import type { ProviderConfigOptionPresentation } from "../providerConfigOptions";
@@ -30,97 +23,188 @@ import {
   presetDetail,
   runConfigPresetChanges,
 } from "../runConfigPresets";
+import { Keycap, UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui";
+import { tokenVar } from "../ui/themes/variables";
+import { CacheImpactMark } from "../ui/workbench/CacheImpact";
+import { classifyCacheImpact } from "./cacheImpactPolicy";
 import { nextRunConfigChoiceIndex } from "./runConfigKeyboard";
 import { RUN_CONFIG_STEP_EVENT } from "./runConfigNavigation";
 import { optionLabel, optionShortcut } from "./runConfigOptions";
 
-// The Agent pane's fields: one row per Provider option and the recommended
-// presets. They edit the Run configuration draft, never the agent itself.
-
-/** Whether the Run Configuration pane owning these controls currently holds focus.
- *  Presets (1-9) and option letters (M/E/F/…) only act on the focused pane. */
+/** Presets (1-9) and option letters (M/E/F/…) only act on the focused pane. */
 export const RunConfigPaneActiveContext = createContext<boolean>(true);
 
-/** The Model picker: a compact outlined Select in the option grid. */
-const modelSelectSx: SxProps<Theme> = {
-  height: uiSize(30),
-  borderRadius: 1.25,
-  fontSize: UI_TYPE.md,
-  fontWeight: 650,
-  "& .MuiSelect-select": { px: 1.2, py: 0.75 },
-  bgcolor: cssTint(tokenVar("surface.canvas"), 0.42),
-  "& .MuiOutlinedInput-notchedOutline": {
-    borderColor: cssTint(tokenVar("text.primary"), 0.78),
+/** The Model chooser is still a real Select: M opens its full list and
+ * H/L step it in place, even for Providers with many advertised models. */
+const modelSelectSx = {
+  minHeight: uiSize(24),
+  borderRadius: `${UI_RADIUS.control}px`,
+  fontSize: UI_TYPE.xs,
+  fontWeight: UI_WEIGHT.medium,
+  bgcolor: tokenVar("surface.panel"),
+  "& .MuiSelect-select": { pl: uiSize(6), pr: uiSize(22), py: uiSize(4), minHeight: 0 },
+  "& .MuiSelect-icon": {
+    fontSize: UI_ICON.sm,
+    width: UI_ICON.sm,
+    height: UI_ICON.sm,
+    right: uiSize(4),
   },
-  "&:hover .MuiOutlinedInput-notchedOutline": {
-    borderColor: cssTint(tokenVar("accent.solid"), 0.42),
-  },
+  "& .MuiOutlinedInput-notchedOutline": { borderColor: tokenVar("border.subtle") },
+  "&:hover .MuiOutlinedInput-notchedOutline": { borderColor: tokenVar("border.strong") },
   "&.Mui-focused .MuiOutlinedInput-notchedOutline": {
     borderWidth: 1,
-    borderColor: "primary.main",
+    borderColor: tokenVar("accent.solid"),
   },
-};
+} satisfies SxProps<Theme>;
 
-/** A Provider option's choices as one segmented pill. */
 const choiceGroupSx: SxProps<Theme> = {
   display: "flex",
-  flexWrap: "nowrap",
-  gap: 0.5,
-  p: 0.5,
-  borderRadius: 1.5,
-  bgcolor: cssTint(tokenVar("surface.canvas"), 0.48),
-  border: 1,
-  borderColor: cssTint(tokenVar("text.primary"), 0.62),
+  flexWrap: "wrap",
+  justifyContent: "flex-end",
+  gap: uiSize(2),
+  p: uiSize(2),
+  borderRadius: `${UI_RADIUS.control}px`,
+  bgcolor: tokenVar("surface.panel"),
+  border: `1px solid ${tokenVar("border.subtle")}`,
   "& .MuiToggleButtonGroup-grouped": {
-    borderRadius: 1.1,
-    border: 0,
-    color: "text.secondary",
+    borderRadius: `${UI_RADIUS.inset}px`,
+    border: "1px solid transparent",
+    ml: 0,
+    color: tokenVar("text.secondary"),
     "&.Mui-selected": {
-      color: "primary.main",
-      bgcolor: cssTint(tokenVar("accent.solid"), 0.14),
-      boxShadow: `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.28)}`,
+      color: tokenVar("accent.fg"),
+      bgcolor: tokenVar("accent.bg"),
+      borderColor: tokenVar("accent.border"),
     },
-    "&.Mui-selected:hover": {
-      bgcolor: cssTint(tokenVar("accent.solid"), 0.18),
-    },
+    "&.Mui-selected:hover": { bgcolor: tokenVar("accent.bg") },
   },
 };
 
-// Size each segment from its own label, then share the spare
-// width. Equal `1 1 0` segments with `nowrap` let a long
-// Provider label ("Bypass permissions") paint past its pill.
-// When the row is genuinely too narrow a label wraps at a word
-// instead; the segment never shrinks below its longest word.
 const choiceButtonSx: SxProps<Theme> = {
-  minHeight: uiSize(26),
-  px: 1,
-  py: 0.2,
-  flex: "1 1 auto",
-  fontSize: UI_TYPE.sm,
-  lineHeight: 1.15,
+  minHeight: uiSize(24),
+  px: uiSize(6),
+  py: uiSize(2),
+  flex: "0 1 auto",
+  minWidth: 0,
+  maxWidth: "100%",
+  fontSize: UI_TYPE.xs,
+  fontWeight: UI_WEIGHT.strong,
+  lineHeight: 1.2,
   textTransform: "none",
   whiteSpace: "normal",
+  overflowWrap: "anywhere",
   textAlign: "center",
 };
 
 /** "was Opus 5.5": the agent's value under a field the draft changes. */
-function UnsavedFrom({
-  name,
-  title,
-}: {
-  name: string;
-  title?: string | undefined;
-}): React.JSX.Element {
+function UnsavedFrom({ name, title }: { name: string; title?: string | undefined }) {
   return (
     <Typography
       variant="caption"
       color="warning.main"
       noWrap
       title={title ?? `Unsaved · the agent runs ${name}`}
-      sx={{ display: "block", fontSize: UI_TYPE.xs, fontWeight: 650 }}
+      sx={{ display: "block", fontSize: UI_TYPE.xs, fontWeight: UI_WEIGHT.strong }}
     >
       was {name}
     </Typography>
+  );
+}
+
+interface ChoiceProps {
+  option: ConfigOption;
+  disabled: boolean;
+  setValue: (value: string) => void;
+}
+
+function OptionSegments({ option, disabled, setValue }: ChoiceProps) {
+  return (
+    <ToggleButtonGroup
+      disabled={disabled}
+      exclusive
+      size="small"
+      aria-label={optionLabel(option)}
+      value={String(option.currentValue)}
+      onChange={(_event, value: string | null): void => {
+        if (value !== null) setValue(value);
+      }}
+      sx={choiceGroupSx}
+    >
+      {option.options.map((candidate) => (
+        <ToggleButton
+          data-config-choice
+          key={String(candidate.value)}
+          value={String(candidate.value)}
+          sx={choiceButtonSx}
+        >
+          {candidate.name}
+        </ToggleButton>
+      ))}
+    </ToggleButtonGroup>
+  );
+}
+
+function ModelChoices(props: ChoiceProps) {
+  const { option, disabled, setValue } = props;
+  // Short model lists fit in wrapping segments. Keep the real full-list
+  // picker as a trailing caret, not a duplicate long label. Large lists
+  // use the same picker on its own so a single field never floods a pane.
+  const inline = option.options.length <= 6;
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        gap: uiSize(4),
+        justifyContent: "flex-end",
+        alignItems: "center",
+        minWidth: 0,
+      }}
+    >
+      {inline && <OptionSegments {...props} />}
+      <FormControl
+        fullWidth={!inline}
+        size="small"
+        sx={inline ? { width: uiSize(24), flexShrink: 0 } : { minWidth: 0 }}
+      >
+        <Select
+          disabled={disabled}
+          value={String(option.currentValue)}
+          SelectDisplayProps={
+            {
+              "data-config-choice": "true",
+              "data-config-select": "true",
+              "aria-label": "Model",
+              title: "Choose model",
+            } as HTMLAttributes<HTMLDivElement>
+          }
+          onChange={(event): void => setValue(String(event.target.value))}
+          aria-label="Model"
+          sx={[
+            modelSelectSx,
+            inline && {
+              "& .MuiSelect-select": {
+                // The selected name remains the actual accessible value of
+                // the Select (and its popup's current option).
+                color: "transparent",
+                overflow: "hidden",
+                textOverflow: "clip",
+                padding: 0,
+                width: "100%",
+                minWidth: 0,
+              },
+              "& .MuiSelect-icon": { right: "50%", transform: "translateX(50%)" },
+              "& .MuiSelect-iconOpen": { transform: "translateX(50%) rotate(180deg)" },
+            },
+          ]}
+        >
+          {option.options.map((candidate) => (
+            <MenuItem key={String(candidate.value)} value={String(candidate.value)} dense>
+              {candidate.name}
+            </MenuItem>
+          ))}
+        </Select>
+      </FormControl>
+    </Box>
   );
 }
 
@@ -132,13 +216,11 @@ export function ConfigOptionControl({
   savedTitle,
   onChange,
 }: {
-  /** The option as the unsaved draft leaves it. */
   option: ConfigOption;
   presentation?: ProviderConfigOptionPresentation | undefined;
   disabled: boolean;
   /** The agent's value when the draft changes it. */
   savedName?: string | undefined;
-  /** Explains `savedName` on hover, where it is not the agent's value. */
   savedTitle?: ((name: string) => string) | undefined;
   onChange: (id: string, value: string | boolean) => void;
 }): React.JSX.Element {
@@ -148,11 +230,9 @@ export function ConfigOptionControl({
   const rowRef = useRef<HTMLDivElement>(null);
   const setValue = (value: string): void => {
     const selected = option.options.find((candidate) => String(candidate.value) === value);
-    if (!selected) return;
-    onChange(option.id, selected.value);
+    if (selected) onChange(option.id, selected.value);
   };
-  // `H/L` on a Select steps its value in place; `Enter` or the field's
-  // letter opens the full list.
+  // H/L on the Model picker steps rather than opening its list.
   const stepRef = useRef<(delta: -1 | 1) => void>(() => undefined);
   stepRef.current = (delta): void => {
     if (disabled) return;
@@ -173,6 +253,10 @@ export function ConfigOptionControl({
     row.addEventListener(RUN_CONFIG_STEP_EVENT, step);
     return (): void => row.removeEventListener(RUN_CONFIG_STEP_EVENT, step);
   }, [label]);
+  const breaksCache =
+    classifyCacheImpact(option.id, {
+      configuration: { options: presentation ? [presentation] : [] },
+    }) === "breaks_cache";
   return (
     <Box
       ref={rowRef}
@@ -183,85 +267,47 @@ export function ConfigOptionControl({
       sx={{
         minWidth: 0,
         display: "grid",
-        gridTemplateColumns: "120px minmax(0, 1fr)",
+        gridTemplateColumns: `minmax(0, ${uiSize(130)}) minmax(0, 1fr)`,
         alignItems: "center",
-        gap: 1.25,
+        gap: uiSize(6),
       }}
     >
       <Box sx={{ minWidth: 0 }}>
         <Tooltip title={option.description ?? ""} placement="right">
-          <Stack direction="row" alignItems="center" spacing={0.5}>
+          <Stack direction="row" alignItems="center" sx={{ gap: uiSize(4) }}>
+            {shortcut && (
+              <Keycap
+                keys={shortcut}
+                size="xs"
+                state={!disabled && paneActive ? "available" : "inactive"}
+              />
+            )}
             <Typography
-              variant="caption"
-              fontWeight={750}
-              color="text.secondary"
               sx={{
+                fontSize: UI_TYPE.md,
+                fontWeight: UI_WEIGHT.medium,
+                color: tokenVar("text.primary"),
                 cursor: option.description ? "help" : "default",
-                letterSpacing: "0.02em",
+                minWidth: 0,
+                overflowWrap: "anywhere",
               }}
             >
               {label}
             </Typography>
-            {classifyCacheImpact(option.id, {
-              configuration: { options: presentation ? [presentation] : [] },
-            }) === "breaks_cache" && <CacheImpactMark />}
-            {shortcut && (
-              <Kbd
-                keys={shortcut}
-                availability={!disabled && paneActive ? "available" : "inactive"}
-              />
-            )}
+            {breaksCache && <CacheImpactMark />}
           </Stack>
         </Tooltip>
         {savedName !== undefined && (
           <UnsavedFrom name={savedName} title={savedTitle?.(savedName)} />
         )}
       </Box>
-      {label === "Model" ? (
-        <FormControl fullWidth size="small">
-          <Select
-            disabled={disabled}
-            value={String(option.currentValue)}
-            SelectDisplayProps={
-              {
-                "data-config-choice": "true",
-                "data-config-select": "true",
-              } as HTMLAttributes<HTMLDivElement>
-            }
-            onChange={(event): void => setValue(String(event.target.value))}
-            aria-label="Model"
-            sx={modelSelectSx}
-          >
-            {option.options.map((candidate) => (
-              <MenuItem key={String(candidate.value)} value={String(candidate.value)} dense>
-                {candidate.name}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-      ) : (
-        <ToggleButtonGroup
-          disabled={disabled}
-          exclusive
-          size="small"
-          value={String(option.currentValue)}
-          onChange={(_event, value: string | null): void => {
-            if (value !== null) setValue(value);
-          }}
-          sx={choiceGroupSx}
-        >
-          {option.options.map((candidate) => (
-            <ToggleButton
-              data-config-choice
-              key={String(candidate.value)}
-              value={String(candidate.value)}
-              sx={choiceButtonSx}
-            >
-              {candidate.name}
-            </ToggleButton>
-          ))}
-        </ToggleButtonGroup>
-      )}
+      <Box sx={{ minWidth: 0, display: "flex", justifyContent: "flex-end" }}>
+        {label === "Model" ? (
+          <ModelChoices option={option} disabled={disabled} setValue={setValue} />
+        ) : (
+          <OptionSegments option={option} disabled={disabled} setValue={setValue} />
+        )}
+      </Box>
     </Box>
   );
 }
@@ -273,29 +319,31 @@ export function RecommendedPresetControls({
   onChange,
 }: {
   presets: readonly RunConfigPreset[];
-  /** The options as the unsaved draft leaves them. */
   options: readonly ConfigOption[];
-  /** Optional raw draft map for deferred reasoning edits during a model switch. */
   draft?: RunConfigDraft | undefined;
   onChange: (id: string, value: string | boolean) => void;
 }): React.JSX.Element {
   const paneActive = useContext(RunConfigPaneActiveContext);
   const active = activeRunConfigPreset(presets, options, draft);
   return (
-    <Stack data-config-row spacing={0.75} sx={{ minWidth: 0 }}>
+    <Box
+      data-config-row
+      sx={{ display: "flex", flexDirection: "column", gap: uiSize(4), minWidth: 0 }}
+    >
       <Typography
-        variant="caption"
-        fontWeight={750}
-        color="text.secondary"
-        sx={{ letterSpacing: "0.02em" }}
+        sx={{
+          fontSize: UI_TYPE.sm,
+          fontWeight: UI_WEIGHT.strong,
+          color: tokenVar("text.secondary"),
+        }}
       >
         Recommended
       </Typography>
       <Box
         sx={{
           display: "grid",
-          gridTemplateColumns: "repeat(auto-fill, minmax(168px, 1fr))",
-          gap: 0.75,
+          gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${uiSize(150)}), 1fr))`,
+          gap: uiSize(8),
         }}
       >
         {presets.map((preset, index) => {
@@ -313,65 +361,77 @@ export function RecommendedPresetControls({
               }}
               sx={{
                 minWidth: 0,
-                minHeight: desktopSize(44),
-                px: 1.2,
-                py: 0.65,
-                borderRadius: 1.25,
-                border: 1,
-                borderColor: selected ? "primary.main" : "divider",
-                bgcolor: (_theme) =>
-                  selected
-                    ? cssTint(tokenVar("accent.solid"), 0.14)
-                    : cssTint(tokenVar("surface.canvas"), 0.42),
+                p: uiSize(7),
+                borderRadius: `${UI_RADIUS.control}px`,
+                border: `1px solid ${tokenVar(selected ? "accent.border" : "border.subtle")}`,
+                bgcolor: tokenVar(selected ? "accent.bg" : "surface.panel"),
                 justifyContent: "flex-start",
+                alignItems: "flex-start",
+                flexDirection: "column",
                 textAlign: "left",
-                "&:hover": { bgcolor: "action.hover" },
-                "&.Mui-disabled": { opacity: 0.46 },
+                gap: uiSize(3),
+                "&:hover": { bgcolor: tokenVar(selected ? "accent.bg" : "element.hover") },
               }}
             >
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Stack direction="row" spacing={0.65} alignItems="center" sx={{ minWidth: 0 }}>
-                  <HintTooltip title={preset.name}>
-                    <Typography
-                      variant="caption"
-                      fontWeight={750}
-                      color={selected ? "primary.main" : "text.primary"}
-                      noWrap
-                      sx={{ minWidth: 0 }}
-                    >
-                      {preset.name}
-                    </Typography>
-                  </HintTooltip>
-                  {preset.isDefault && (
-                    <Typography
-                      variant="caption"
-                      color="primary.main"
-                      sx={{
-                        flexShrink: 0,
-                        fontSize: UI_TYPE.xs,
-                        fontWeight: 750,
-                      }}
-                    >
-                      Default
-                    </Typography>
-                  )}
-                </Stack>
-                <HintTooltip title={preset.detail}>
+              <Box
+                sx={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: uiSize(4),
+                  width: "100%",
+                  minWidth: 0,
+                }}
+              >
+                <HintTooltip title={preset.name}>
                   <Typography
-                    variant="caption"
-                    color="text.secondary"
                     noWrap
-                    sx={{ display: "block", fontSize: UI_TYPE.xs }}
+                    sx={{
+                      flex: 1,
+                      minWidth: 0,
+                      fontSize: UI_TYPE.md,
+                      fontWeight: UI_WEIGHT.strong,
+                      color: tokenVar(selected ? "accent.fg" : "text.primary"),
+                    }}
                   >
-                    {presetDetail(preset) || preset.detail}
+                    {preset.name}
                   </Typography>
                 </HintTooltip>
+                {index < 9 && (
+                  <Keycap
+                    keys={String(index + 1)}
+                    size="xs"
+                    state={paneActive ? "available" : "inactive"}
+                  />
+                )}
               </Box>
-              <Kbd keys={String(index + 1)} availability={paneActive ? "available" : "inactive"} />
+              <HintTooltip title={preset.detail}>
+                <Typography
+                  sx={{
+                    fontSize: UI_TYPE.xs,
+                    color: tokenVar("text.secondary"),
+                    lineHeight: 1.35,
+                    display: "-webkit-box",
+                    WebkitBoxOrient: "vertical",
+                    WebkitLineClamp: 2,
+                    overflow: "hidden",
+                    overflowWrap: "anywhere",
+                  }}
+                >
+                  {preset.isDefault && (
+                    <Box
+                      component="span"
+                      sx={{ color: tokenVar("accent.fg"), fontWeight: UI_WEIGHT.strong }}
+                    >
+                      Default ·{" "}
+                    </Box>
+                  )}
+                  {presetDetail(preset) || preset.detail}
+                </Typography>
+              </HintTooltip>
             </ButtonBase>
           );
         })}
       </Box>
-    </Stack>
+    </Box>
   );
 }

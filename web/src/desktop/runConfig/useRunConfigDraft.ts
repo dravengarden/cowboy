@@ -88,7 +88,10 @@ export function useRunConfigDraft(
     setApplyError("");
   }, []);
   const [confirming, setConfirming] = useState(false);
-  const { currentData } = useSessionCacheMetricsData(sessionId, 0);
+  const [cacheRefreshKey, setCacheRefreshKey] = useState(0);
+  const cacheMetrics = useSessionCacheMetricsData(sessionId, cacheRefreshKey);
+  const { currentData } = cacheMetrics;
+  const refreshCache = () => setCacheRefreshKey((key) => key + 1);
   const changes = stagedRunConfigImpact(options, draftOptions, draftChanges, presentations);
   const cache = describeCacheImpact(currentData);
   const forkPlan = useRunConfigFork(sessionId, session, draftChanges, onClose);
@@ -170,6 +173,8 @@ export function useRunConfigDraft(
     setConfirming,
     changes,
     cache,
+    cacheMetrics,
+    refreshCache,
     requestApply,
     fork,
   };
