@@ -6,13 +6,16 @@ import { assert, assertEquals } from "../../tools/test-assert.ts";
 const serviceWorker = await readFile(new URL("../public/sw.js", import.meta.url), "utf8");
 const store = await readStoreSource();
 const settings = await readFile(new URL("./NotificationSettings.tsx", import.meta.url), "utf8");
-const server = await readFile(new URL("../../components/server/src/server.rs", import.meta.url), "utf8");
+const server = await readFile(
+  new URL("../../components/server/src/server.rs", import.meta.url),
+  "utf8",
+);
 const startupTasks = await readFile(
   new URL("../../components/server-runtime/src/server/startup_tasks.rs", import.meta.url),
   "utf8",
 );
 
-test("service worker owns Apple push display and bounded session navigation", () => {
+test("service worker keeps existing push display and bounded session navigation", () => {
   assert(serviceWorker.includes('self.addEventListener("push"'));
   assert(serviceWorker.includes("validNotificationMessage(message)"));
   assert(serviceWorker.includes("isAutomationRunNotification(message)"));
@@ -98,14 +101,21 @@ test("controller, not a visible page or Hermes, delivers session events", () => 
   assertEquals(store.includes("presentSessionNotification"), false);
 });
 
-test("mobile notification status clears the page divider and keeps its controls top-aligned", () => {
-  assert(settings.includes('pt: { xs: 1.5, md: 0 }'));
+test("notification Settings keeps its embedded controls top-aligned", () => {
+  assert(settings.includes("pt: { xs: 1.5, md: 0 }"));
   assert(settings.includes('alignItems="flex-start"'));
   assert(settings.includes("flexShrink: 0"));
 });
 
-test("web push enrollment advertises v2 automation payload capability without clobbering toggles", async () => {
+test("only existing browser endpoints can sync preferences; browser enrollment is retired", async () => {
   const sysNotif = await readFile(new URL("./systemNotifications.ts", import.meta.url), "utf8");
+  assert(!sysNotif.includes("/api/web-push/config"));
+  assert(!sysNotif.includes("applicationServerKey"));
+  assert(!sysNotif.includes(".requestPermission("));
+  assert(!sysNotif.includes(".pushManager.subscribe("));
+  assert(!settings.includes("reconcileSystemNotificationSubscription"));
+  // The older, already enrolled installations retain their v2 automation
+  // payload capability without clobbering notification toggles.
   assert(sysNotif.includes('"/api/automations/push-preferences"'));
   assert(sysNotif.includes("advertised_max_payload_version: 2"));
 });

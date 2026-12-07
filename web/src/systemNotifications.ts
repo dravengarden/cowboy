@@ -13,12 +13,12 @@ export type {
 } from "./systemNotificationPolicy.ts";
 
 export function normalizePreferences(value: unknown): SystemNotificationPreferences {
-  const candidate = value && typeof value === "object"
-    ? value as Partial<SystemNotificationPreferences>
-    : {};
-  const categories = candidate.categories && typeof candidate.categories === "object"
-    ? candidate.categories as Partial<Record<SessionNotificationCategory, boolean>>
-    : {};
+  const candidate =
+    value && typeof value === "object" ? (value as Partial<SystemNotificationPreferences>) : {};
+  const categories =
+    candidate.categories && typeof candidate.categories === "object"
+      ? (candidate.categories as Partial<Record<SessionNotificationCategory, boolean>>)
+      : {};
   // An unversioned value: only permission requests were ever delivered as
   // input, and `completed` was a default, not an opt-in.
   const versioned = candidate.schema === 2;
@@ -62,11 +62,13 @@ export function updateSystemNotificationPreferences(
     mutedSessionIds?: string[];
   },
 ): void {
-  preferences.set((current) => normalizePreferences({
-    ...current,
-    ...update,
-    categories: { ...current.categories, ...update.categories },
-  }));
+  preferences.set((current) =>
+    normalizePreferences({
+      ...current,
+      ...update,
+      categories: { ...current.categories, ...update.categories },
+    }),
+  );
   if (preferences.get().enabled) void syncWebPushSubscription();
 }
 
@@ -85,47 +87,22 @@ export function setSessionNotificationsMuted(sessionId: string, muted: boolean):
 
 export function notificationPermissionState(): NotificationPermissionState {
   return typeof globalThis.Notification === "undefined" ||
-      !("serviceWorker" in globalThis.navigator) ||
-      typeof globalThis.PushManager === "undefined"
+    !globalThis.navigator?.serviceWorker ||
+    typeof globalThis.PushManager === "undefined"
     ? "unsupported"
     : globalThis.Notification.permission;
 }
 
-export async function requestSystemNotificationPermission(): Promise<NotificationPermissionState> {
-  if (typeof globalThis.Notification === "undefined") return "unsupported";
-  const result = await globalThis.Notification.requestPermission();
-  if (result !== "granted") {
-    preferences.set((current) => ({ ...current, enabled: false }));
-    return result;
-  }
-  try {
-    const response = await fetch("/api/web-push/config", {
-      cache: "no-store",
-      headers: { Accept: "application/json" },
-    });
-    if (!response.ok) throw new Error("Notification service is unavailable.");
-    const config = await response.json() as { applicationServerKey?: unknown };
-    if (typeof config.applicationServerKey !== "string") {
-      throw new Error("Notification service returned an invalid key.");
-    }
-    const registration = await globalThis.navigator.serviceWorker.ready;
-    let subscription = await registration.pushManager.getSubscription();
-    subscription ??= await registration.pushManager.subscribe({
-      userVisibleOnly: true,
-      applicationServerKey: decodeApplicationServerKey(config.applicationServerKey),
-    });
-    await putSubscription(subscription, preferences.get());
-    preferences.set((current) => ({ ...current, enabled: true }));
-  } catch (error) {
-    preferences.set((current) => ({ ...current, enabled: false }));
-    throw error;
-  }
-  return result;
+// Browser enrollment is retired. Keep the preference schema, existing endpoint
+// updates and logout cleanup for installations enrolled by an older Web build.
+// Never wait for a worker to be installed or create a new PushSubscription.
+async function existingBrowserSubscription(): Promise<PushSubscription | null> {
+  const registration = await globalThis.navigator?.serviceWorker?.getRegistration();
+  return (await registration?.pushManager?.getSubscription()) ?? null;
 }
 
 export async function disableSystemNotifications(): Promise<void> {
-  const registration = await globalThis.navigator.serviceWorker.ready;
-  const subscription = await registration.pushManager.getSubscription();
+  const subscription = await existingBrowserSubscription();
   if (subscription) {
     try {
       await fetch("/api/web-push/subscription", {
@@ -140,27 +117,6 @@ export async function disableSystemNotifications(): Promise<void> {
     await subscription.unsubscribe();
   }
   preferences.set((current) => ({ ...current, enabled: false }));
-}
-
-export async function reconcileSystemNotificationSubscription(): Promise<boolean> {
-  if (notificationPermissionState() !== "granted") {
-    preferences.set((current) => current.enabled ? { ...current, enabled: false } : current);
-    return false;
-  }
-  const registration = await globalThis.navigator.serviceWorker.ready;
-  const subscription = await registration.pushManager.getSubscription();
-  const subscribed = subscription !== null;
-  if (subscription) await putSubscription(subscription, preferences.get());
-  preferences.set((current) => current.enabled === subscribed ? current : { ...current, enabled: subscribed });
-  return subscribed;
-}
-
-function decodeApplicationServerKey(value: string): Uint8Array<ArrayBuffer> {
-  const padded = value.replaceAll("-", "+").replaceAll("_", "/")
-    .padEnd(Math.ceil(value.length / 4) * 4, "=");
-  const bytes = Uint8Array.from(globalThis.atob(padded), (character) => character.charCodeAt(0));
-  if (bytes.length !== 65) throw new Error("Invalid application server key.");
-  return bytes;
 }
 
 async function putSubscription(
@@ -205,19 +161,19 @@ async function putSubscription(
 
 async function syncWebPushSubscription(): Promise<void> {
   try {
-    const registration = await globalThis.navigator.serviceWorker.ready;
-    const subscription = await registration.pushManager.getSubscription();
-    if (subscription) await putSubscription(subscription, preferences.get());
+    const subscription = await existingBrowserSubscription();
+    const prefs = preferences.get();
+    if (prefs.enabled && subscription) await putSubscription(subscription, prefs);
   } catch {
-    // Keep local preferences; a later Settings open or edit retries the sync.
+    // Keep local preferences; a later edit retries the existing endpoint sync.
   }
 }
 
 export async function presentTestNotification(): Promise<boolean> {
-  if (notificationPermissionState() !== "granted") return false;
+  if (!preferences.get().enabled || notificationPermissionState() !== "granted") return false;
   try {
-    const registration = await globalThis.navigator.serviceWorker.ready;
-    const worker = registration.active ?? registration.waiting;
+    const registration = await globalThis.navigator.serviceWorker.getRegistration();
+    const worker = registration?.active ?? registration?.waiting;
     if (!worker) return false;
     worker.postMessage({
       type: "cowboy.session-notification",
