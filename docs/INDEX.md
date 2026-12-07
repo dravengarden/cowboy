@@ -25,6 +25,7 @@ primary phone/desktop product path.
 - [`desktop-cockpit-v4-requirements.md`](desktop-cockpit-v4-requirements.md) — Living requirements and decision log for the Desktop Cockpit v4 redesign reviewed in Storybook Canvas
 - [`desktop-cockpit-v4-parity.md`](desktop-cockpit-v4-parity.md) — Desktop production capability and shortcut parity audit against v4
 - [`desktop-cockpit-v4-implementation-plan.md`](desktop-cockpit-v4-implementation-plan.md) — Approved wave-based implementation plan and orthogonal task contracts for shipping Desktop Cockpit v4 to production
+- [`desktop-global-scaling-and-stop-plan-2026-12-07.md`](desktop-global-scaling-and-stop-plan-2026-12-07.md) — Orthogonal plan for browser-proof global font/icon scaling (`--cowboy-ui-unit`), design-system icon slot sizing, Transcript global scaling, always-visible disabled Stop button, and status-bar/toolbar polish
 - [`configuration.md`](configuration.md) — Unified Service/Device configuration files, `cowboy config` CLI, reload classes, rolling-update pre-flight, and how to decide config file vs database vs wiring
 - [`antigravity-provider-plan.md`](antigravity-provider-plan.md) — Proposed Antigravity CLI Provider: consumer-subscription account-risk boundary, feasibility spike and phases; not implemented
 - [`antigravity-real-accounts-design.md`](antigravity-real-accounts-design.md) — Antigravity real accounts on OVH — design (account sandbox identities, split execution, controls)
