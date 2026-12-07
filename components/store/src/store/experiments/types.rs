@@ -322,7 +322,6 @@ pub fn matrix_surface_to_path(surface_id: &str) -> Result<&'static str> {
 #[must_use]
 pub fn matrix_surface_allowed_tools(surface_id: &str) -> &'static [&'static str] {
     match surface_id {
-        "direct_v1" => &["memory_search", "memory_get", "memory_put", "memory_forget"],
         "blitz_lean" => &["memory_read", "memory_execute", "memory_receipt"],
         _ => &["memory_search", "memory_get", "memory_put", "memory_forget"],
     }

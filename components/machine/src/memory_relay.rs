@@ -739,13 +739,12 @@ async fn home_request(identity: &Identity, request: &Request) -> Result<Response
     // an experiment surface_id on Identity, enforce exact path match before forwarding.
     if request.is_mcp_path()
         && let Some(surface_id) = identity.surface_id.as_deref()
+        && !matches!(surface_id, "legacy_hybrid" | "direct_v1" | "direct_v2")
     {
-        if !matches!(surface_id, "legacy_hybrid" | "direct_v1" | "direct_v2") {
-            return Ok(Response {
-                status: 403,
-                body: "invalid Matrix surface binding".to_owned(),
-            });
-        }
+        return Ok(Response {
+            status: 403,
+            body: "invalid Matrix surface binding".to_owned(),
+        });
     }
     let config = config_home().context("no configuration directory")?;
     let binding = home_binding(&config, &identity.provider)?;

@@ -659,7 +659,7 @@ mod tests {
             Some("machine_protocol_upgrade_required")
         );
 
-        // Protocol 62 + verified shim + non-sandboxed target + protocol-62 home unlocks every surface.
+        // Protocol 62 + verified shim + non-sandboxed target + protocol-62 home unlocks every active surface.
         let upgraded = super::endpoint_readiness_for_protocols(
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
             true,
@@ -670,14 +670,20 @@ mod tests {
             true,
         );
         for key in [
+            "cowboy_mcp:default",
             "cowboy_mcp:v1_current",
             "cowboy_mcp:v2_compact",
             "matrix_mcp:legacy_hybrid",
             "matrix_mcp:direct_v1",
-            "matrix_mcp:blitz_lean",
+            "matrix_mcp:direct_v2",
         ] {
             assert!(upgraded[key].ready, "expected {key} ready");
         }
+        assert!(!upgraded["matrix_mcp:blitz_lean"].ready);
+        assert_eq!(
+            upgraded["matrix_mcp:blitz_lean"].reason.as_deref(),
+            Some("retired_matrix_surface")
+        );
     }
 
     #[test]
@@ -697,7 +703,7 @@ mod tests {
         for key in [
             "matrix_mcp:legacy_hybrid",
             "matrix_mcp:direct_v1",
-            "matrix_mcp:blitz_lean",
+            "matrix_mcp:direct_v2",
         ] {
             assert!(!memory_disabled[key].ready, "expected {key} blocked");
             assert_eq!(
@@ -705,6 +711,11 @@ mod tests {
                 Some("session_memory_tools_disabled")
             );
         }
+        assert!(!memory_disabled["matrix_mcp:blitz_lean"].ready);
+        assert_eq!(
+            memory_disabled["matrix_mcp:blitz_lean"].reason.as_deref(),
+            Some("retired_matrix_surface")
+        );
 
         let no_backend = super::endpoint_readiness_for_protocols(
             Some(EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION),
@@ -719,7 +730,7 @@ mod tests {
         for key in [
             "matrix_mcp:legacy_hybrid",
             "matrix_mcp:direct_v1",
-            "matrix_mcp:blitz_lean",
+            "matrix_mcp:direct_v2",
         ] {
             assert!(!no_backend[key].ready, "expected {key} blocked");
             assert_eq!(
@@ -727,5 +738,10 @@ mod tests {
                 Some("memory_backend_unavailable")
             );
         }
+        assert!(!no_backend["matrix_mcp:blitz_lean"].ready);
+        assert_eq!(
+            no_backend["matrix_mcp:blitz_lean"].reason.as_deref(),
+            Some("retired_matrix_surface")
+        );
     }
 }
