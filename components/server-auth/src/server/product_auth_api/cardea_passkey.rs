@@ -67,6 +67,9 @@ pub async fn api_auth_oidc_passkey_options(
     if let Some(rejected) = reject_bad_origin(&headers, peer, &state.public_origins) {
         return rejected;
     }
+    let provider =
+        super::oidc::provider_for_request(provider, &state.public_origins, peer, &headers);
+    let provider = provider.as_ref();
     if provider.admin_account().is_some()
         && let Some(rejected) = reject_insecure_admin(&headers, peer)
     {
@@ -163,6 +166,9 @@ pub async fn api_auth_oidc_passkey_verify(
     if let Some(rejected) = reject_bad_origin(&headers, peer, &state.public_origins) {
         return rejected;
     }
+    let provider =
+        super::oidc::provider_for_request(provider, &state.public_origins, peer, &headers);
+    let provider = provider.as_ref();
     if provider.admin_account().is_some()
         && let Some(rejected) = reject_insecure_admin(&headers, peer)
     {

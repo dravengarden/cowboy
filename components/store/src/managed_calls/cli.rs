@@ -168,7 +168,9 @@ fn read_input(path: &Path) -> Result<Vec<u8>, &'static str> {
 }
 
 pub fn wiring() -> Result<Wiring, &'static str> {
-    let path = std::env::var_os("COWBOY_CALL_CONTEXT").ok_or("context_unavailable")?;
+    let path = std::env::var_os("MATRIX_CALL_CONTEXT")
+        .or_else(|| std::env::var_os("COWBOY_CALL_CONTEXT"))
+        .ok_or("context_unavailable")?;
     if !Path::new(&path).is_absolute() {
         return Err("invalid_context");
     }

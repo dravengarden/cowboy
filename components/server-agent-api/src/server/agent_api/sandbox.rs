@@ -35,22 +35,19 @@ pub(super) enum BlitzSelection {
 }
 
 /// A runtime override, then the path the Nix build pinned, then PATH.
-fn executable(variable: &str, pinned: Option<&str>, name: &str) -> Option<PathBuf> {
-    let found = std::env::var_os(variable)
-        .filter(|v| !v.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| pinned.filter(|v| !v.is_empty()).map(PathBuf::from))
-        .or_else(|| {
-            std::env::split_paths(&std::env::var_os("PATH")?)
-                .map(|directory| directory.join(name))
-                .find(|path| path.is_file())
-        })?;
+fn executable(matrix: &str, cowboy: &str, pinned: Option<&str>, name: &str) -> Option<PathBuf> {
+    let found = raw_configured(matrix, cowboy, pinned).or_else(|| {
+        std::env::split_paths(&std::env::var_os("PATH")?)
+            .map(|directory| directory.join(name))
+            .find(|path| path.is_file())
+    })?;
     std::fs::canonicalize(found).ok()
 }
 
-fn raw_configured(variable: &str, pinned: Option<&str>) -> Option<PathBuf> {
-    std::env::var_os(variable)
-        .filter(|v| !v.is_empty())
+fn raw_configured(matrix: &str, cowboy: &str, pinned: Option<&str>) -> Option<PathBuf> {
+    // An explicitly empty override is invalid, not permission to select
+    // another binary. The build-time path is a fallback only when unset.
+    crate::config::compat::env_os(matrix, cowboy)
         .map(PathBuf::from)
         .or_else(|| pinned.filter(|v| !v.is_empty()).map(PathBuf::from))
 }
@@ -91,20 +88,25 @@ pub(super) fn select_blitz_tools(
 
 pub(super) fn configured_blitz_selection() -> BlitzSelection {
     let workerd_raw = raw_configured(
+        "MATRIX_AGENT_SANDBOX_WORKERD",
         "COWBOY_AGENT_SANDBOX_WORKERD",
-        option_env!("COWBOY_AGENT_SANDBOX_WORKERD"),
+        option_env!("MATRIX_AGENT_SANDBOX_WORKERD").or(option_env!("COWBOY_AGENT_SANDBOX_WORKERD")),
     );
     let esbuild_raw = raw_configured(
+        "MATRIX_AGENT_SANDBOX_ESBUILD",
         "COWBOY_AGENT_SANDBOX_ESBUILD",
-        option_env!("COWBOY_AGENT_SANDBOX_ESBUILD"),
+        option_env!("MATRIX_AGENT_SANDBOX_ESBUILD").or(option_env!("COWBOY_AGENT_SANDBOX_ESBUILD")),
     );
     let supervisor_raw = raw_configured(
+        "MATRIX_AGENT_SANDBOX_SUPERVISOR",
         "COWBOY_AGENT_SANDBOX_SUPERVISOR",
-        option_env!("COWBOY_AGENT_SANDBOX_SUPERVISOR"),
+        option_env!("MATRIX_AGENT_SANDBOX_SUPERVISOR")
+            .or(option_env!("COWBOY_AGENT_SANDBOX_SUPERVISOR")),
     );
     let bwrap = executable(
+        "MATRIX_AGENT_SANDBOX_BWRAP",
         "COWBOY_AGENT_SANDBOX_BWRAP",
-        option_env!("COWBOY_AGENT_SANDBOX_BWRAP"),
+        option_env!("MATRIX_AGENT_SANDBOX_BWRAP").or(option_env!("COWBOY_AGENT_SANDBOX_BWRAP")),
         "bwrap",
     );
     select_blitz_tools(workerd_raw, esbuild_raw, supervisor_raw, bwrap)
@@ -271,8 +273,10 @@ impl Sandbox {
         let source = if program.module {
             program.code.clone()
         } else {
+            // The body may already declare a local named matrix. A nested
+            // lexical block preserves that source compatibility.
             format!(
-                "export default async function ({{ cowboy }}) {{\n{}\n}}\n",
+                "export default async function ({{ cowboy, matrix }}) {{\n{{\n{}\n}}\n}}\n",
                 program.code
             )
         };

@@ -180,12 +180,33 @@ export default async function ({ cowboy }: { cowboy: any }) {
     assert!(!logs.contains('\u{fffd}'));
     assert!(logs.starts_with("a🙂"));
 
+    // Both module signatures work with legacy and canonical SDK factories,
+    // and a mixed program receives the exact same object.
+    for sdk in [
+        TEST_SDK.to_owned(),
+        TEST_SDK.replacen("cowboy:", "matrix:", 1),
+    ] {
+        for spelling in ["cowboy", "matrix"] {
+            let src =
+                format!("export default async ({{{spelling}}}) => {spelling}.echo({{value: 42}});");
+            let result = pool.execute(&src, false, 10_000, &sdk, &host).await;
+            assert_eq!(result["state"], "ok", "{spelling}: {result}");
+            assert_eq!(result["value"], json!({"value":42}));
+        }
+        let result = pool.execute(
+            "export default async ({matrix, cowboy}) => ({same: matrix === cowboy, value: await matrix.echo({id:1})});",
+            false, 10_000, &sdk, &host,
+        ).await;
+        assert_eq!(result["value"], json!({"same":true,"value":{"id":1}}));
+    }
+
     // 2. Call limit (17th call fails with call_limit) + reply_too_large
     let limit_src = r#"
-export default async function ({ cowboy }) {
+export default async function ({ cowboy, matrix }) {
   let limitHit = null;
   for (let i = 0; i < 17; i++) {
-    try { await cowboy.echo({ i }); } catch (e) { limitHit = [i, e.code, e.message]; break; }
+    const sdk = i % 2 ? matrix : cowboy;
+    try { await sdk.echo({ i }); } catch (e) { limitHit = [i, e.code, e.message]; break; }
   }
   return limitHit;
 }

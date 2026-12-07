@@ -1,5 +1,205 @@
 use super::*;
 
+// Retain the exact installed Manager scheme when old clients omit an
+// explicit callback scheme. New clients select their registered alias.
+pub const NATIVE_CALLBACK_SCHEME: &str = "xyz.stormbird.cowboy.manager";
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum NativeCallbackScheme {
+    #[default]
+    CowboyManager,
+    MatrixManager,
+    Cowboy,
+    Matrix,
+}
+
+impl NativeCallbackScheme {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            NATIVE_CALLBACK_SCHEME => Some(Self::CowboyManager),
+            "xyz.stormbird.matrix.manager" => Some(Self::MatrixManager),
+            "xyz.stormbird.cowboy" => Some(Self::Cowboy),
+            "xyz.stormbird.matrix" => Some(Self::Matrix),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CowboyManager => NATIVE_CALLBACK_SCHEME,
+            Self::MatrixManager => "xyz.stormbird.matrix.manager",
+            Self::Cowboy => "xyz.stormbird.cowboy",
+            Self::Matrix => "xyz.stormbird.matrix",
+        }
+    }
+
+    #[must_use]
+    pub const fn error_location(self) -> &'static str {
+        match self {
+            Self::CowboyManager => {
+                "xyz.stormbird.cowboy.manager://auth/callback?error=authorization_failed"
+            }
+            Self::MatrixManager => {
+                "xyz.stormbird.matrix.manager://auth/callback?error=authorization_failed"
+            }
+            Self::Cowboy => "xyz.stormbird.cowboy://auth/callback?error=authorization_failed",
+            Self::Matrix => "xyz.stormbird.matrix://auth/callback?error=authorization_failed",
+        }
+    }
+}
+
+impl OidcTransactions {
+    pub async fn begin(
+        &self,
+        provider: &OidcProvider,
+        source_ip: IpAddr,
+        target: AuthorizationTarget,
+    ) -> Result<StartedAuthorization> {
+        match &target {
+            AuthorizationTarget::MacOs { code_challenge, .. } => {
+                anyhow::ensure!(
+                    valid_pkce_challenge(code_challenge),
+                    "invalid native PKCE challenge"
+                );
+            }
+            AuthorizationTarget::BrowserShell {
+                code_challenge,
+                handoff_challenge,
+            } => {
+                anyhow::ensure!(
+                    valid_pkce_challenge(code_challenge),
+                    "invalid browser-shell PKCE challenge"
+                );
+                anyhow::ensure!(
+                    valid_pkce_challenge(handoff_challenge),
+                    "invalid browser-shell handoff challenge"
+                );
+            }
+            AuthorizationTarget::Browser => {}
+        }
+        let cookie_token = new_session_token()?;
+        let state = new_session_token()?;
+        let nonce = new_session_token()?;
+        let pkce_verifier = new_session_token()?;
+        let challenge = pkce_challenge(&pkce_verifier).context("building OIDC PKCE challenge")?;
+        let started_at_unix_secs = now_seconds()?;
+        let now = Instant::now();
+        {
+            let mut entries = self.entries.lock();
+            entries.retain(|_, row| row.expires > now);
+            anyhow::ensure!(
+                entries
+                    .values()
+                    .filter(|row| row.source_ip == source_ip)
+                    .count()
+                    < MAX_TRANSACTIONS_PER_IP,
+                "too many OIDC login attempts"
+            );
+            if entries.len() >= MAX_TRANSACTIONS
+                && let Some(oldest) = entries
+                    .iter()
+                    .min_by_key(|(_, row)| row.created)
+                    .map(|(key, _)| key.clone())
+            {
+                entries.remove(&oldest);
+            }
+            entries.insert(
+                hex_sha256(cookie_token.as_bytes()),
+                StoredTransaction {
+                    provider_id: provider.id.clone(),
+                    redirect_uri: provider.redirect_uri.clone(),
+                    state_hash: hex_sha256(state.as_bytes()),
+                    nonce: nonce.clone(),
+                    pkce_verifier,
+                    source_ip,
+                    started_at_unix_secs,
+                    expires: now + TRANSACTION_TTL,
+                    created: now,
+                    target,
+                },
+            );
+        }
+        let location = match provider
+            .authorization_location(&state, &nonce, &challenge)
+            .await
+        {
+            Ok(location) => location,
+            Err(error) => {
+                self.cancel(&cookie_token);
+                return Err(error);
+            }
+        };
+        Ok(StartedAuthorization {
+            location,
+            cookie_token,
+        })
+    }
+
+    pub fn consume(
+        &self,
+        provider_id: &str,
+        cookie_token: &str,
+        state: &str,
+    ) -> Result<OidcTransaction> {
+        anyhow::ensure!(
+            valid_opaque_value(cookie_token) && valid_opaque_value(state),
+            "invalid OIDC transaction"
+        );
+        let stored = self
+            .entries
+            .lock()
+            .remove(&hex_sha256(cookie_token.as_bytes()))
+            .context("OIDC transaction expired")?;
+        anyhow::ensure!(stored.expires > Instant::now(), "OIDC transaction expired");
+        anyhow::ensure!(
+            constant_time_equal(stored.provider_id.as_bytes(), provider_id.as_bytes()),
+            "OIDC provider mismatch"
+        );
+        anyhow::ensure!(
+            constant_time_equal(
+                stored.state_hash.as_bytes(),
+                hex_sha256(state.as_bytes()).as_bytes(),
+            ),
+            "OIDC state mismatch"
+        );
+        Ok(OidcTransaction {
+            provider_id: stored.provider_id,
+            redirect_uri: stored.redirect_uri,
+            nonce: stored.nonce,
+            pkce_verifier: stored.pkce_verifier,
+            started_at_unix_secs: stored.started_at_unix_secs,
+            target: stored.target,
+        })
+    }
+
+    pub fn cancel(&self, cookie_token: &str) {
+        if valid_opaque_value(cookie_token) {
+            self.entries
+                .lock()
+                .remove(&hex_sha256(cookie_token.as_bytes()));
+        }
+    }
+}
+
+impl OidcTransaction {
+    #[must_use]
+    pub fn matches_redirect(&self, provider: &OidcProvider) -> bool {
+        self.redirect_uri == provider.redirect_uri
+    }
+
+    #[must_use]
+    pub fn target(&self) -> &AuthorizationTarget {
+        &self.target
+    }
+}
+
+#[must_use]
+pub fn native_error_location() -> &'static str {
+    NativeCallbackScheme::default().error_location()
+}
+
 #[derive(Debug)]
 struct StoredNativeHandoff {
     provider_id: String,
@@ -421,6 +621,23 @@ impl NativeHandoffs {
         code_challenge: &str,
         identity: &VerifiedIdentity,
     ) -> Result<StartedNativeHandoff> {
+        self.issue_for_callback(
+            provider_id,
+            user_id,
+            code_challenge,
+            identity,
+            NativeCallbackScheme::default(),
+        )
+    }
+
+    pub fn issue_for_callback(
+        &self,
+        provider_id: &str,
+        user_id: &str,
+        code_challenge: &str,
+        identity: &VerifiedIdentity,
+        callback: NativeCallbackScheme,
+    ) -> Result<StartedNativeHandoff> {
         anyhow::ensure!(
             valid_identifier(provider_id),
             "invalid native handoff provider"
@@ -459,7 +676,7 @@ impl NativeHandoffs {
             },
         );
         drop(state);
-        let mut callback = Url::parse(&format!("{NATIVE_CALLBACK_SCHEME}://auth/callback"))?;
+        let mut callback = Url::parse(&format!("{}://auth/callback", callback.as_str()))?;
         callback.query_pairs_mut().append_pair("code", &code);
         Ok(StartedNativeHandoff {
             location: callback.into(),

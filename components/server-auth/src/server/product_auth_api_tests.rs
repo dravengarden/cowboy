@@ -146,6 +146,20 @@ fn test_oidc_provider(
     product_account: &str,
     admin_account: Option<&str>,
 ) -> Arc<crate::oidc::OidcProvider> {
+    test_oidc_provider_at_origin(
+        root,
+        product_account,
+        admin_account,
+        "https://cowboy.example",
+    )
+}
+
+fn test_oidc_provider_at_origin(
+    root: &std::path::Path,
+    product_account: &str,
+    admin_account: Option<&str>,
+    origin: &str,
+) -> Arc<crate::oidc::OidcProvider> {
     let client_key = SigningKey::from_bytes(&[7_u8; 32]);
     let id_token_key = SigningKey::from_bytes(&[9_u8; 32]);
     let private_key_path = root.join("oidc-client-private.jwk");
@@ -180,7 +194,7 @@ fn test_oidc_provider(
             "subject": "draven",
             "account": product_account,
             "admin_account": admin_account,
-            "redirect_uri": "https://cowboy.example/api/auth/oidc/callback",
+            "redirect_uri": format!("{origin}/api/auth/oidc/callback"),
         }))
         .unwrap(),
     )
@@ -4649,4 +4663,167 @@ async fn backchannel_logout_blocks_pending_native_and_browser_handoff_redemption
 
     handle.abort();
     let _ = std::fs::remove_dir_all(root);
+}
+
+#[tokio::test]
+async fn oidc_matrix_and_cowboy_hosts_preserve_native_callback_scheme_and_transaction_origin() {
+    install_rustls();
+    let (store, root) = test_store().await;
+    let now = auth_now_ms();
+    store
+        .insert_user(&crate::store::ProductUser {
+            id: "a".repeat(32),
+            username: "owner".into(),
+            password_algo: crate::product_auth::PASSWORD_ALGO_ARGON2ID.into(),
+            password_hash: crate::product_auth::hash_password("Correct-horse-bat1").unwrap(),
+            created_at_ms: now,
+            updated_at_ms: now,
+            disabled_at_ms: None,
+        })
+        .await
+        .unwrap();
+    let mut state = auth_state(Hub::new(), Some(store));
+    let provider =
+        test_oidc_provider_at_origin(&root, "owner", None, "https://cowboy.stormbird.xyz");
+    state.product_authentication = Arc::new(
+        crate::auth_plugins::ProductAuthentication::test_default(Some(provider)),
+    );
+    state.public_origins = Arc::new(vec![
+        "https://cowboy.stormbird.xyz".into(),
+        "https://matrix.stormbird.xyz".into(),
+    ]);
+    let (base, handle) = spawn_auth(state).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let challenge = crate::oidc::pkce_challenge(&"v".repeat(64)).unwrap();
+
+    for (host, scheme, callback_host, expected_status) in [
+        (
+            "cowboy.stormbird.xyz",
+            Some("xyz.stormbird.cowboy"),
+            "cowboy.stormbird.xyz",
+            StatusCode::SEE_OTHER,
+        ),
+        (
+            "matrix.stormbird.xyz",
+            Some("xyz.stormbird.matrix"),
+            "matrix.stormbird.xyz",
+            StatusCode::SEE_OTHER,
+        ),
+        (
+            "matrix.stormbird.xyz",
+            None,
+            "matrix.stormbird.xyz",
+            StatusCode::SEE_OTHER,
+        ),
+        (
+            "matrix.stormbird.xyz",
+            Some("xyz.stormbird.matrix.manager"),
+            "matrix.stormbird.xyz",
+            StatusCode::SEE_OTHER,
+        ),
+        (
+            "matrix.stormbird.xyz",
+            Some("xyz.stormbird.matrix"),
+            "cowboy.stormbird.xyz",
+            StatusCode::UNAUTHORIZED,
+        ),
+    ] {
+        let mut url = url::Url::parse(&format!("{base}/api/auth/oidc/start")).unwrap();
+        url.query_pairs_mut().extend_pairs([
+            ("client", "macos-manager"),
+            ("code_challenge", challenge.as_str()),
+        ]);
+        if let Some(scheme) = scheme {
+            url.query_pairs_mut().append_pair("callback_scheme", scheme);
+        }
+        let started = client
+            .get(url)
+            .header("x-forwarded-host", host)
+            .header("x-forwarded-proto", "https")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(started.status(), StatusCode::SEE_OTHER);
+        let raw_cookie =
+            set_cookie(&started, crate::oidc::TRANSACTION_COOKIE).expect("transaction cookie");
+        assert!(!raw_cookie.contains("Domain="));
+        assert!(raw_cookie.contains("Secure"));
+        let destination =
+            url::Url::parse(started.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        let authorization: HashMap<_, _> = destination.query_pairs().into_owned().collect();
+        assert_eq!(
+            authorization["redirect_uri"],
+            format!("https://{host}/api/auth/oidc/callback")
+        );
+        let denied = client
+            .get(format!(
+                "{base}/api/auth/oidc/callback?state={}&error=access_denied",
+                authorization["state"]
+            ))
+            .header("x-forwarded-host", callback_host)
+            .header("x-forwarded-proto", "https")
+            .header(header::COOKIE, cookie_header(&raw_cookie))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), expected_status);
+        if expected_status == StatusCode::SEE_OTHER {
+            assert_eq!(
+                denied.headers()[header::LOCATION].to_str().unwrap(),
+                format!(
+                    "{}://auth/callback?error=authorization_failed",
+                    scheme.unwrap_or(crate::oidc::NATIVE_CALLBACK_SCHEME)
+                )
+            );
+        } else {
+            assert!(denied.headers().get(header::LOCATION).is_none());
+        }
+    }
+    let invalid = client.get(format!("{base}/api/auth/oidc/start?client=macos-manager&code_challenge={challenge}&callback_scheme=https"))
+        .header("x-forwarded-host", "matrix.stormbird.xyz")
+        .header("x-forwarded-proto", "https")
+        .send().await.unwrap();
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    handle.abort();
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn oidc_origin_policy_admits_both_https_transition_hosts_without_cross_site_access() {
+    let peer = SocketAddr::from(([127, 0, 0, 1], 3333));
+    let origins = [
+        "https://matrix.stormbird.xyz".to_owned(),
+        "https://cowboy.stormbird.xyz".to_owned(),
+    ];
+    for origin in &origins {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "127.0.0.1:3333".parse().unwrap());
+        headers.insert(header::ORIGIN, origin.parse().unwrap());
+        headers.insert("x-forwarded-proto", "https".parse().unwrap());
+        headers.insert("sec-fetch-site", "same-origin".parse().unwrap());
+        assert!(reject_bad_origin(&headers, peer, &origins).is_none());
+        headers.insert("sec-fetch-site", "same-site".parse().unwrap());
+        assert_eq!(
+            reject_bad_origin(&headers, peer, &origins)
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::ORIGIN,
+        "https://matrix.stormbird.xyz.other.example"
+            .parse()
+            .unwrap(),
+    );
+    assert_eq!(
+        reject_bad_origin(&headers, peer, &origins)
+            .unwrap()
+            .status(),
+        StatusCode::FORBIDDEN
+    );
 }

@@ -115,6 +115,7 @@ const PROGRAM_ENTRY_JS: &str = r#"
 const MAX_LOG = 4096;
 const stringify = JSON.stringify;
 const parseJson = JSON.parse;
+const hasOwn = Object.hasOwn;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder("utf-8");
 
@@ -195,7 +196,14 @@ export default {
 
     let frame;
     try {
-      const context = sdkFactory(call);
+      let context = sdkFactory(call);
+      // Accept either SDK factory spelling; both public names use the same
+      // object, broker and program budget. Matrix is the canonical name.
+      if (hasOwn(context, "matrix")) {
+        context = { ...context, cowboy: context.matrix };
+      } else if (hasOwn(context, "cowboy")) {
+        context = { ...context, matrix: context.cowboy };
+      }
       const value = await userProgram(context);
       try {
         stringify(value);

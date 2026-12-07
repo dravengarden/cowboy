@@ -18,6 +18,7 @@
 )]
 
 pub mod cli;
+pub mod compat;
 mod experiments_spec;
 pub mod file_buffers;
 mod handle;

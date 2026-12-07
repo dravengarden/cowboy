@@ -18,7 +18,7 @@ impl SecureTransport {
     pub fn new(store: Store, origins: Vec<String>) -> anyhow::Result<Self> {
         anyhow::ensure!(
             !origins.is_empty() && origins.iter().all(|origin| origin.starts_with("https://")),
-            "Option 1 requires COWBOY_PUBLIC_ORIGIN with HTTPS origins and a local TLS proxy"
+            "Option 1 requires MATRIX_PUBLIC_ORIGIN (or COWBOY_PUBLIC_ORIGIN) with HTTPS origins and a local TLS proxy"
         );
         Ok(Self {
             store,

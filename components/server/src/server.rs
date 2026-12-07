@@ -42,7 +42,10 @@ fn start_ui_logs(data_dir: &std::path::Path) -> crate::ui_logs::UiLogWriter {
 }
 
 /// Start the HTTP/WebSocket server and the agent supervisor.
-pub async fn serve(args: ServeArgs) -> anyhow::Result<()> {
+pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
+    if !args.check_plugin_catalog {
+        args.resolve_existing_database()?;
+    }
     if args.check_startup_admission {
         return check_startup_admission(&args).await;
     }

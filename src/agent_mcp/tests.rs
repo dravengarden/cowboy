@@ -351,11 +351,14 @@ async fn discovery_uses_the_controller_and_older_machines_keep_only_read_tools()
     let list = handle("tools/list", &Value::Null, old.clone())
         .await
         .unwrap();
-    assert_eq!(list["tools"].as_array().unwrap().len(), 2);
+    assert_eq!(list["tools"].as_array().unwrap().len(), 4);
     let modern = handle("tools/list", &Value::Null, true).await.unwrap();
-    assert_eq!(modern["tools"].as_array().unwrap().len(), 4);
+    assert_eq!(modern["tools"].as_array().unwrap().len(), 8);
     let bytes = serde_json::to_vec(&modern["tools"]).unwrap().len() + INSTRUCTIONS.len();
-    assert!(bytes < 4096, "resident definitions: {bytes} UTF-8 bytes");
+    assert!(
+        bytes < RESIDENT_BUDGET,
+        "resident definitions: {bytes} UTF-8 bytes"
+    );
     eprintln!("Cowboy resident definitions and instructions: {bytes} UTF-8 bytes (not tokens)");
     let help = action("cowboy_read", &json!({"help":"future_topic"})).unwrap();
     assert!(
@@ -684,4 +687,248 @@ async fn shim_errors_point_to_discovery_and_receipts_without_echoing_values() {
         assert!(!message.contains(PRIVATE), "{message}");
         assert!(message.contains("help:\"actions\""), "{message}");
     }
+}
+
+#[test]
+fn matrix_and_cowboy_tools_share_validation_and_peer_wait_classification() {
+    for (suffix, arguments) in [
+        ("status", json!({})),
+        ("status", json!({"unexpected":true})),
+        (
+            "read",
+            json!({"code":"return await matrix.session.info();","timeout_ms":1000}),
+        ),
+        ("read", json!({"help":"calls,review"})),
+        ("read", json!({"code":"return 1","timeout_ms":60001})),
+        (
+            "execute",
+            json!({"action":"preferences.update","arguments":{},"operation":"fixture-op"}),
+        ),
+        (
+            "execute",
+            json!({"action":"preferences.update","arguments":[],"operation":"fixture-op"}),
+        ),
+        (
+            "receipt",
+            json!({"domain":"preferences","operation":"fixture-op"}),
+        ),
+        (
+            "receipt",
+            json!({"domain":"preferences","operation":"bad op"}),
+        ),
+    ] {
+        assert_eq!(
+            action(&format!("matrix_{suffix}"), &arguments),
+            action(&format!("cowboy_{suffix}"), &arguments),
+            "{suffix}"
+        );
+    }
+    for prefix in ["matrix", "cowboy"] {
+        assert!(peer_wait_call(
+            "tools/call",
+            &json!({
+                "name": format!("{prefix}_execute"),
+                "arguments": {
+                    "action": "control.apply",
+                    "arguments": {"name":"sessions.delegate","input":{"wait_ms_before_async":100}},
+                    "operation":"fixture-op"
+                }
+            })
+        ));
+    }
+}
+
+// A subprocess supplies private, synthetic local gateway wiring so the tests
+// never alter the parallel test process's environment or contact a real session.
+#[tokio::test]
+async fn matrix_and_cowboy_tools_route_through_one_gateway_child() {
+    if std::env::var_os("COWBOY_TEST_DUAL_TOOLS").is_none() {
+        return;
+    }
+    let surface = available();
+    if std::env::var_os("COWBOY_TEST_INVALID_MATRIX_CONTEXT").is_some() {
+        assert!(!surface.enabled);
+        assert!(matches!(wiring(), Err("invalid_context")));
+        return;
+    }
+    assert!(surface.enabled && surface.actions);
+    assert_eq!(
+        surface.launch_profile.profile.as_deref(),
+        Some("v2_compact")
+    );
+    let socket_path = std::env::var_os("COWBOY_TEST_DUAL_TOOLS").unwrap();
+    let listener = tokio::net::UnixListener::bind(socket_path).unwrap();
+    let (uri, cap) = (
+        "cowboy://overflow/00000000-0000-0000-0000-000000000001",
+        "a".repeat(64),
+    );
+    let replies = [
+        (
+            "status",
+            json!({}),
+            json!({"schema":1,"state":"ok","revision":"fixture","session":{"id":"s"},"actions":true}),
+        ),
+        (
+            "read",
+            json!({"code":"return await matrix.sessions.list({limit:1});"}),
+            json!({"schema":1,"state":"ok","value":{"sessions":[{"id":"s"}],"next":"s"}}),
+        ),
+        (
+            "read",
+            json!({"help":"index"}),
+            json!({"schema":1,"state":"ok","value":{"revision":"fixture"}}),
+        ),
+        (
+            "read",
+            json!({"code":"return 1;"}),
+            json!({"schema":1,"state":"ok","value":{"overflow":true,"resource_uri":uri},"resource_link":{"type":"resource_link","uri":uri,"mimeType":"application/json","name":"Full result"}}),
+        ),
+        (
+            "execute",
+            json!({"action":"preferences.update","arguments":{},"operation":"fixture-op"}),
+            json!({"schema":1,"state":"ok","value":{"operation":"fixture-op","status":"applied"}}),
+        ),
+        (
+            "receipt",
+            json!({"domain":"preferences","operation":"fixture-op"}),
+            json!({"schema":1,"state":"ok","value":{"operation":"fixture-op","status":"applied"}}),
+        ),
+        (
+            "execute",
+            json!({"action":"preferences.update","arguments":{},"operation":"fixture-op"}),
+            json!({"schema":1,"state":"error","error":{"code":"operation_conflict","admission":"not_submitted"}}),
+        ),
+    ];
+    for (suffix, arguments, reply) in replies {
+        let expected = action(&format!("cowboy_{suffix}"), &arguments).unwrap();
+        let mut results = Vec::new();
+        // Every request must carry exactly the same validated action and
+        // original operation regardless of the advertised tool spelling.
+        for prefix in ["matrix", "cowboy"] {
+            let serve = async {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (read, mut write) = stream.into_split();
+                let mut line = String::new();
+                BufReader::new(read).read_line(&mut line).await.unwrap();
+                let request =
+                    crate::managed_calls::protocol::LocalRequest::parse(line.as_bytes()).unwrap();
+                assert_eq!(request.capability, cap);
+                assert_eq!(request.action, expected);
+                let mut bytes = serde_json::to_vec(&reply).unwrap();
+                bytes.push(b'\n');
+                write.write_all(&bytes).await.unwrap();
+            };
+            let params = json!({"name":format!("{prefix}_{suffix}"),"arguments":arguments});
+            let (_, result) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                tokio::join!(serve, handle("tools/call", &params, surface.clone()))
+            })
+            .await
+            .unwrap();
+            results.push(result.unwrap());
+        }
+        assert_eq!(results[0], results[1], "{suffix}");
+        if suffix == "status" || suffix == "receipt" {
+            assert!(results[0]["structuredContent"].is_object());
+        }
+        if reply.get("resource_link").is_some() {
+            assert_eq!(results[0]["content"][1], reply["resource_link"]);
+        }
+        if reply["state"] == "error" {
+            assert_eq!(results[0]["isError"], true);
+            assert!(
+                results[0]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("operation_conflict")
+            );
+            assert!(
+                results[0]["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("receipt")
+            );
+        }
+    }
+    let mut read_only = surface;
+    read_only.actions = false;
+    for prefix in ["matrix", "cowboy"] {
+        for suffix in ["execute", "receipt"] {
+            let result = handle(
+                "tools/call",
+                &json!({"name":format!("{prefix}_{suffix}")}),
+                read_only.clone(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(result["isError"], true);
+            assert!(
+                result["content"][0]["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("unsupported_capability")
+            );
+        }
+    }
+}
+
+#[test]
+fn matrix_and_cowboy_context_env_admit_identical_tool_calls() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("context.json");
+    let socket = root.path().join("gateway.sock");
+    std::fs::write(
+        &path,
+        json!({
+            "schema":1,"socket":socket,"capability":"a".repeat(64),
+            "cowboy_mcp_profile":"v2_compact"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    for env_name in ["COWBOY_CALL_CONTEXT", "MATRIX_CALL_CONTEXT"] {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "agent_mcp::tests::matrix_and_cowboy_tools_route_through_one_gateway_child",
+                "--nocapture",
+            ])
+            .env_remove("MATRIX_CALL_CONTEXT")
+            .env_remove("COWBOY_CALL_CONTEXT")
+            .env_remove("MATRIX_SESSION_EXTENSIONS")
+            .env_remove("COWBOY_SESSION_EXTENSIONS")
+            .env("COWBOY_TEST_DUAL_TOOLS", &socket)
+            .env(env_name, &path);
+        if env_name == "MATRIX_CALL_CONTEXT" {
+            // Matrix is authoritative even if an older descriptor was left
+            // behind during a worker-generation transition.
+            command.env("COWBOY_CALL_CONTEXT", "invalid-relative-legacy");
+        }
+        let result = command.output().unwrap();
+        assert!(
+            result.status.success(),
+            "{env_name}: {} {}",
+            String::from_utf8_lossy(&result.stdout),
+            String::from_utf8_lossy(&result.stderr)
+        );
+        std::fs::remove_file(&socket).unwrap();
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "agent_mcp::tests::matrix_and_cowboy_tools_route_through_one_gateway_child",
+        ])
+        .env("COWBOY_TEST_DUAL_TOOLS", &socket)
+        .env("COWBOY_TEST_INVALID_MATRIX_CONTEXT", "1")
+        .env("MATRIX_CALL_CONTEXT", "invalid-relative-primary")
+        .env("COWBOY_CALL_CONTEXT", &path)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
 }

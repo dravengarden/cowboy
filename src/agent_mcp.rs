@@ -17,15 +17,15 @@ use crate::managed_calls::protocol::{Action, MAX_WAIT_MS};
 // The resident tool surface. The on-demand SDK catalog behind it is served
 // by the Controller (`cowboy_server::agent_api`), so catalog edits do not
 // recompile this crate.
-pub const EXECUTE_DESCRIPTION: &str = "Perform one scoped Cowboy action; discover arguments with cowboy_read(help). action + arguments, and a stable operation ID for writes. Reuse identical input/ID after uncertainty; query cowboy_receipt. Actions have individual receipts, never a cross-action transaction. Calls obey the session's Tools policy.";
+pub const EXECUTE_DESCRIPTION: &str = "Perform one scoped Matrix action; discover arguments with matrix_read(help). action + arguments, and a stable operation ID for writes. Reuse identical input/ID after uncertainty; query matrix_receipt. Actions have individual receipts, never a cross-action transaction. Calls obey the session's Tools policy.";
 
 pub const RECEIPT_DESCRIPTION: &str = "Resolve an uncertain action without running code. Supply its original operation and domain from live help. unknown does not prove failure; never retry under a new ID blindly.";
 
-pub const STATUS_DESCRIPTION: &str = "This Cowboy session in one call: status, queue/draft counts, placement, and whether managed agent calls are enabled. No arguments.";
+pub const STATUS_DESCRIPTION: &str = "This Matrix session in one call: status, queue/draft counts, placement, and whether managed agent calls are enabled. No arguments.";
 
-pub const READ_DESCRIPTION: &str = "Read Cowboy state and preferences. Pass help:'index', comma-batched help:'calls,review', or exact help:'review.start'; or code: body of async ({cowboy}) => { CODE }. TS/JS; <=16 calls, inline result <=16KiB, timeout_ms<=60000. Full SDK: cowboy://sdk/v1.";
+pub const READ_DESCRIPTION: &str = "Read Matrix state and preferences. Pass help:'index', comma-batched help:'calls,review', or exact help:'review.start'; or code: body of async ({matrix}) => { CODE } (cowboy also works). TS/JS; <=16 calls, inline result <=16KiB, timeout_ms<=60000. Full SDK: cowboy://sdk/v1.";
 
-pub const INSTRUCTIONS: &str = "Prefer Cowboy MCP for Cowboy state/control; CLI is a fallback. Batch help (help:'calls,review' or exact help:'review.start'); reuse its revision. For calls.result pass {chars:12000} to minimize pagination. cowboy_status needs no program.";
+pub const INSTRUCTIONS: &str = "Prefer Matrix MCP for Matrix state/control; CLI is a fallback. cowboy_* are compatibility aliases for matrix_*. Batch help (help:'calls,review' or exact help:'review.start'); reuse its revision. For calls.result pass {chars:12000} to minimize pagination. matrix_status needs no program.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct LaunchProfile {
@@ -64,7 +64,8 @@ fn launch_profile_from_descriptors() -> LaunchProfile {
             min_shim_version: w.min_shim_version().map(str::to_owned),
         };
     }
-    if let Some(ext_path) = std::env::var_os("COWBOY_SESSION_EXTENSIONS")
+    if let Some(ext_path) =
+        crate::config::compat::env_os("MATRIX_SESSION_EXTENSIONS", "COWBOY_SESSION_EXTENSIONS")
         && ext_path != "disabled"
         && std::path::Path::new(&ext_path).is_absolute()
         && let Ok(bytes) = std::fs::read(&ext_path)
@@ -89,6 +90,8 @@ fn launch_profile_from_descriptors() -> LaunchProfile {
 
 const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
 const SDK_URI: &str = "cowboy://sdk/v1";
+/// The original 4 KiB resident catalog plus its transition-compatible aliases.
+pub const RESIDENT_BUDGET: usize = 8192;
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 const MAX_IN_FLIGHT: usize = 16;
 
@@ -146,7 +149,8 @@ impl From<bool> for Surface {
 /// parent keeps the stable surface through startup/reconnect and each call
 /// re-reads its context and is authorized by the Controller.
 fn available() -> Surface {
-    let Some(path) = std::env::var_os(crate::execution_protocol::CALL_CONTEXT_ENV) else {
+    let Some(path) = crate::config::compat::env_os("MATRIX_CALL_CONTEXT", "COWBOY_CALL_CONTEXT")
+    else {
         return Surface::default();
     };
     if !std::path::Path::new(&path).is_absolute() {
@@ -190,7 +194,20 @@ fn startup_surface(reply: &Value) -> Surface {
     }
 }
 
+/// The managed-call wire and its receipts keep their existing identities.
+/// Map both public spellings onto a single internal dispatch name.
+fn tool_name(name: &str) -> Option<&'static str> {
+    match name {
+        "matrix_status" | "cowboy_status" => Some("cowboy_status"),
+        "matrix_read" | "cowboy_read" => Some("cowboy_read"),
+        "matrix_execute" | "cowboy_execute" => Some("cowboy_execute"),
+        "matrix_receipt" | "cowboy_receipt" => Some("cowboy_receipt"),
+        _ => None,
+    }
+}
+
 fn action(name: &str, arguments: &Value) -> Result<Action, String> {
+    let name = tool_name(name).ok_or(problems::UNKNOWN_TOOL)?;
     let arguments = match arguments {
         Value::Null => json!({}),
         // The tag selects the action; a tool argument never may.
@@ -354,6 +371,7 @@ fn tool_result(mut reply: Value) -> Value {
 }
 
 fn tool_result_for(name: &str, mut reply: Value) -> Value {
+    let name = tool_name(name).unwrap_or_default();
     // A link is controller-owned envelope metadata, never a user's returned
     // JSON value. Only the read tool may promote it into an MCP content block.
     let link = if name == "cowboy_read" && reply["state"] == "ok" {
@@ -456,13 +474,8 @@ async fn call_tool(params: &Value, enabled: bool, actions: bool) -> Result<Value
     let name = params
         .get("name")
         .and_then(Value::as_str)
-        .unwrap_or_default();
-    if !matches!(
-        name,
-        "cowboy_status" | "cowboy_read" | "cowboy_execute" | "cowboy_receipt"
-    ) {
-        return Err((-32602, problems::UNKNOWN_TOOL.into()));
-    }
+        .and_then(tool_name)
+        .ok_or((-32602, problems::UNKNOWN_TOOL.into()))?;
     if !actions && matches!(name, "cowboy_execute" | "cowboy_receipt") {
         return Ok(tool_result(problems::error("unsupported_capability")));
     }
@@ -657,7 +670,9 @@ async fn write_reply(
 }
 
 async fn confirm_inline_handoff(params: &Value, reply: &Value) {
-    if params["name"] != "cowboy_execute" || params["arguments"]["action"] != "control.apply" {
+    if params["name"].as_str().and_then(tool_name) != Some("cowboy_execute")
+        || params["arguments"]["action"] != "control.apply"
+    {
         return;
     }
     let Some(operation) = params
@@ -692,7 +707,7 @@ async fn confirm_inline_handoff(params: &Value, reply: &Value) {
 
 fn peer_wait_call(method: &str, params: &Value) -> bool {
     method == "tools/call"
-        && params["name"] == "cowboy_execute"
+        && params["name"].as_str().and_then(tool_name) == Some("cowboy_execute")
         && params["arguments"]["action"]
             .as_str()
             .is_some_and(|action| {

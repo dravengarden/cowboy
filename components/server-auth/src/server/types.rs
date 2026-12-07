@@ -251,6 +251,7 @@ pub struct OidcStartQuery {
     pub client: Option<String>,
     pub code_challenge: Option<String>,
     pub handoff_challenge: Option<String>,
+    pub callback_scheme: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

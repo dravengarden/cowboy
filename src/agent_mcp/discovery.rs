@@ -9,16 +9,17 @@ use serde_json::{Value, json};
 
 use super::{
     EXECUTE_DESCRIPTION, INSTRUCTIONS, PROTOCOL_VERSIONS, READ_DESCRIPTION, RECEIPT_DESCRIPTION,
-    STATUS_DESCRIPTION, Surface,
+    RESIDENT_BUDGET, STATUS_DESCRIPTION, Surface,
 };
 
 const TTL_MS: u64 = 300_000;
-const RESIDENT_BUDGET: usize = 4096;
+// Each spelling has the original compact budget. Both are advertised
+// during the transition, with identical contracts and guarded dispatch.
 
 fn tool_definitions(actions: bool) -> Vec<Value> {
     let mut tools = vec![
         json!({
-            "name": "cowboy_status",
+            "name": "matrix_status",
             "description": STATUS_DESCRIPTION,
             "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
             "outputSchema": {"type":"object","properties":{
@@ -29,7 +30,7 @@ fn tool_definitions(actions: bool) -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "openWorldHint": false},
         }),
         json!({
-            "name": "cowboy_read",
+            "name": "matrix_read",
             "description": READ_DESCRIPTION,
             "inputSchema": {
                 "type": "object",
@@ -48,7 +49,7 @@ fn tool_definitions(actions: bool) -> Vec<Value> {
     if actions {
         tools.extend([
             json!({
-                "name":"cowboy_execute","description":EXECUTE_DESCRIPTION,
+                "name":"matrix_execute","description":EXECUTE_DESCRIPTION,
                 "inputSchema":{"type":"object","properties":{
                     "action":{"type":"string","description":"Action name from help."},
                     "arguments":{"type":"object","description":"Action-specific input."},
@@ -57,7 +58,7 @@ fn tool_definitions(actions: bool) -> Vec<Value> {
                 "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":true}
             }),
             json!({
-                "name":"cowboy_receipt","description":RECEIPT_DESCRIPTION,
+                "name":"matrix_receipt","description":RECEIPT_DESCRIPTION,
                 "inputSchema":{"type":"object","properties":{
                     "domain":{"type":"string","description":"Receipt domain from help."},
                     "operation":{"type":"string","description":"Original operation ID."}
@@ -68,6 +69,12 @@ fn tool_definitions(actions: bool) -> Vec<Value> {
                 "annotations":{"readOnlyHint":true,"openWorldHint":false}
             }),
         ]);
+    }
+    let canonical = tools.clone();
+    for mut tool in canonical {
+        let name = tool["name"].as_str().expect("resident name");
+        tool["name"] = json!(name.replacen("matrix_", "cowboy_", 1));
+        tools.push(tool);
     }
     tools
 }
@@ -189,10 +196,10 @@ mod tests {
     use blitz_security::{AuditOptions, ToolBehavior, audit_tools};
 
     #[test]
-    fn four_resident_tools_pass_static_audit_and_budget() {
+    fn resident_tools_and_compatibility_aliases_pass_static_audit_and_budget() {
         let tools = list_tools(&Surface::from(true));
         let tools = tools["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 4);
+        assert_eq!(tools.len(), 8);
         let names: Vec<_> = tools
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
@@ -203,18 +210,34 @@ mod tests {
                 "cowboy_execute",
                 "cowboy_read",
                 "cowboy_receipt",
-                "cowboy_status"
+                "cowboy_status",
+                "matrix_execute",
+                "matrix_read",
+                "matrix_receipt",
+                "matrix_status",
             ]
         );
         let mut options = AuditOptions::default();
-        options.behaviors.insert(
-            "cowboy_execute".into(),
-            ToolBehavior {
-                writes: true,
-                deletes: true,
-                idempotent: true,
-                open_world: true,
-            },
+        for name in ["cowboy_execute", "matrix_execute"] {
+            options.behaviors.insert(
+                name.into(),
+                ToolBehavior {
+                    writes: true,
+                    deletes: true,
+                    idempotent: true,
+                    open_world: true,
+                },
+            );
+        }
+        for (legacy, canonical) in tools[..4].iter().zip(&tools[4..]) {
+            let mut canonical = canonical.clone();
+            canonical["name"] = legacy["name"].clone();
+            assert_eq!(legacy, &canonical);
+        }
+        let canonical_size = serde_json::to_vec(&tools[4..]).unwrap().len() + INSTRUCTIONS.len();
+        assert!(
+            canonical_size < RESIDENT_BUDGET / 2,
+            "{canonical_size} bytes"
         );
         let findings = audit_tools(tools, &options);
         assert!(findings.is_empty(), "{findings:?}");

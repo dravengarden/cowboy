@@ -246,17 +246,40 @@ pub fn origin_allowed(headers: &HeaderMap, peer: SocketAddr, public_origins: &[S
         && !allowed.is_empty()
 }
 
+/// Only the two exact HTTPS origins of the same control-plane deployment
+/// are transition aliases. Other deployments keep their own allow-lists.
+#[must_use]
+pub fn paired_public_origin(origin: &str) -> Option<&'static str> {
+    match origin {
+        "https://matrix.stormbird.xyz" => Some("https://cowboy.stormbird.xyz"),
+        "https://cowboy.stormbird.xyz" => Some("https://matrix.stormbird.xyz"),
+        _ => None,
+    }
+}
+
 #[must_use]
 pub fn load_public_origins() -> Vec<String> {
-    std::env::var("COWBOY_PUBLIC_ORIGIN")
-        .ok()
-        .map(|value| {
-            value
-                .split(',')
-                .filter_map(|part| normalize_origin(part.trim()))
-                .collect()
-        })
-        .unwrap_or_default()
+    std::env::var_os("MATRIX_PUBLIC_ORIGIN")
+        .or_else(|| std::env::var_os("COWBOY_PUBLIC_ORIGIN"))
+        .and_then(|value| value.into_string().ok())
+        .map_or_else(Vec::new, |value| parse_public_origins(&value))
+}
+
+fn parse_public_origins(value: &str) -> Vec<String> {
+    let mut origins: Vec<_> = value
+        .split(',')
+        .filter_map(|part| normalize_origin(part.trim()))
+        .collect();
+    // Keep the operator's configured first origin for links and device
+    // authorization; append just the exact transition partner if absent.
+    if let Some(partner) = origins
+        .iter()
+        .find_map(|origin| paired_public_origin(origin))
+        && !origins.iter().any(|origin| origin == partner)
+    {
+        origins.push(partner.to_owned());
+    }
+    origins
 }
 
 fn request_candidate_origin(headers: &HeaderMap) -> Option<String> {
@@ -446,6 +469,87 @@ mod tests {
             client_ip(&headers, SocketAddr::from(([10, 0, 0, 8], 3333))),
             "10.0.0.8".parse::<IpAddr>().unwrap()
         );
+    }
+
+    #[test]
+    fn public_origin_transition_pair_preserves_preference_and_other_deployments() {
+        for (first, second) in [
+            (
+                "https://matrix.stormbird.xyz",
+                "https://cowboy.stormbird.xyz",
+            ),
+            (
+                "https://cowboy.stormbird.xyz",
+                "https://matrix.stormbird.xyz",
+            ),
+        ] {
+            assert_eq!(parse_public_origins(first), [first, second]);
+            assert_eq!(
+                parse_public_origins(&format!("{first},{second}")),
+                [first, second]
+            );
+        }
+        for other in [
+            "https://cowboy.example",
+            "http://matrix.stormbird.xyz",
+            "https://matrix.stormbird.xyz:444",
+            "https://matrix.stormbird.xyz.other.example",
+        ] {
+            assert_eq!(parse_public_origins(other), [other]);
+        }
+        assert!(parse_public_origins("").is_empty());
+    }
+
+    #[test]
+    fn matrix_public_origin_env_child() {
+        let Ok(expected) = std::env::var("COWBOY_TEST_EXPECTED_ORIGIN") else {
+            return;
+        };
+        assert_eq!(load_public_origins(), parse_public_origins(&expected));
+    }
+
+    #[test]
+    fn matrix_public_origin_env_precedes_cowboy_and_empty_does_not_fall_back() {
+        for (matrix, cowboy, expected) in [
+            (
+                None,
+                Some("https://cowboy.stormbird.xyz"),
+                "https://cowboy.stormbird.xyz",
+            ),
+            (
+                Some("https://matrix.stormbird.xyz"),
+                None,
+                "https://matrix.stormbird.xyz",
+            ),
+            (
+                Some("https://matrix.stormbird.xyz"),
+                Some("https://cowboy.example"),
+                "https://matrix.stormbird.xyz",
+            ),
+            (Some(""), Some("https://cowboy.stormbird.xyz"), ""),
+        ] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "product_auth::tests::matrix_public_origin_env_child",
+                ])
+                .env_clear()
+                .env("COWBOY_TEST_EXPECTED_ORIGIN", expected);
+            if let Some(value) = matrix {
+                command.env("MATRIX_PUBLIC_ORIGIN", value);
+            }
+            if let Some(value) = cowboy {
+                command.env("COWBOY_PUBLIC_ORIGIN", value);
+            }
+            let result = command.output().unwrap();
+            assert!(
+                result.status.success(),
+                "{} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
     }
 
     #[test]

@@ -991,8 +991,9 @@ pub async fn api_auth_logout(
     let provider_logout_url = offer_provider_logout
         .then_some(provider_id)
         .flatten()
-        .and_then(|provider_id| state.product_authentication.provider(provider_id))
-        .and_then(|provider| provider.rp_logout_location());
+        .and_then(|provider_id| {
+            oidc::provider_logout_location(&state, provider_id, peer, &headers)
+        });
     let effective_scope =
         if provider_logout_url.is_some() && matches!(request.scope, LogoutScope::Current) {
             LogoutScope::Provider

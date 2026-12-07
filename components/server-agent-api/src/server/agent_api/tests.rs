@@ -1099,15 +1099,15 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
         code: r#"
             console.log("a" + "🙂".repeat(4096));
             const byPos = await cowboy.sessions.history("s1", { limit: 2 });
-            const byObj = await cowboy.sessions.history({ id: "s1" }, { limit: 2 });
-            const list = await cowboy.sessions.list({ limit: 2 });
+            const byObj = await matrix.sessions.history({ id: "s1" }, { limit: 2 });
+            const list = await matrix.sessions.list({ limit: 2 });
             const mapped = list.map((s: any) => s.id);
             const fromIter: string[] = [];
             for (const s of list) fromIter.push(s.id);
             let badOp = null;
             try { cowboy.sessions.nope(); } catch (e: any) { badOp = [e.code, e.message.includes("cowboy.sessions.nope")]; }
             const search = await cowboy.code.search("needle", { limit: 3 });
-            return { byPos, byObj, mapped, fromIter, next: list.next, length: list.length, badOp, search };
+            return { byPos, byObj, mapped, fromIter, next: list.next, length: list.length, badOp, search, same: matrix === cowboy };
         "#.to_owned(),
         typescript: true,
         module: false,
@@ -1116,6 +1116,20 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
     let out = sandbox.execute(&program, &host).await;
     assert_eq!(out["state"], "ok", "unexpected output: {out}");
     assert_eq!(out["value"]["byPos"], out["value"]["byObj"]);
+    assert_eq!(out["value"]["same"], true);
+    for name in ["matrix", "cowboy"] {
+        let module = Program {
+            code: format!(
+                "export default async ({{{name}}}) => {name}.sessions.history('s1', {{limit:2}});"
+            ),
+            typescript: false,
+            module: true,
+            timeout_ms: 10_000,
+        };
+        let result = sandbox.execute(&module, &host).await;
+        assert_eq!(result["state"], "ok", "{name}: {result}");
+        assert_eq!(result["value"], out["value"]["byPos"]);
+    }
     assert_eq!(out["value"]["mapped"], json!(["s1", "s2"]));
     assert_eq!(out["value"]["fromIter"], json!(["s1", "s2"]));
     assert_eq!(out["value"]["next"], "s2");
@@ -1125,6 +1139,15 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
         out["value"]["search"]["args"],
         json!({"query": "needle", "limit": 3})
     );
+    let old_body = Program {
+        code: "const matrix = [1,2,3]; const info = await cowboy.session.info(); return {matrix, info};".into(),
+        typescript: false,
+        module: false,
+        timeout_ms: 10_000,
+    };
+    let old_result = sandbox.execute(&old_body, &host).await;
+    assert_eq!(old_result["state"], "ok", "{old_result}");
+    assert_eq!(old_result["value"]["matrix"], json!([1, 2, 3]));
     let logs = out["logs"].as_str().unwrap();
     assert!(logs.len() <= MAX_LOG_BYTES);
     assert!(!logs.contains('\u{fffd}'));

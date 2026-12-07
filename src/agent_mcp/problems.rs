@@ -2,7 +2,7 @@
 //! Keep the wire code and admission unchanged, and never echo action arguments.
 use serde_json::{Value, json};
 
-pub(super) const UNKNOWN_TOOL: &str = "unknown tool; use cowboy_status, cowboy_read, cowboy_execute or cowboy_receipt (see tools/list)";
+pub(super) const UNKNOWN_TOOL: &str = "unknown tool; use matrix_status, matrix_read, matrix_execute or matrix_receipt (cowboy_status, cowboy_read, cowboy_execute and cowboy_receipt are aliases; see tools/list)";
 
 fn hint(code: &str, admission: Option<&str>) -> &'static str {
     match code {

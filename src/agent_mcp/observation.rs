@@ -36,13 +36,12 @@ fn tool_label(method: &str, params: &Value) -> &'static str {
     if method != "tools/call" {
         return "none";
     }
-    match params["name"].as_str() {
-        Some("cowboy_status") => "cowboy_status",
-        Some("cowboy_read") => "cowboy_read",
-        Some("cowboy_execute") => "cowboy_execute",
-        Some("cowboy_receipt") => "cowboy_receipt",
-        _ => "other",
-    }
+    // Preserve the same finite telemetry series regardless of the public
+    // spelling used by a caller.
+    params["name"]
+        .as_str()
+        .and_then(super::tool_name)
+        .unwrap_or("other")
 }
 
 pub(super) fn record(

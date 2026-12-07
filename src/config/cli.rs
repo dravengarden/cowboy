@@ -78,10 +78,10 @@ struct Target {
     #[arg(long)]
     file: Option<PathBuf>,
     /// Service data directory, the same as `cowboy serve --data-dir`.
-    #[arg(long, env = "COWBOY_DATA_DIR", default_value = "/var/lib/cowboy")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value = "/var/lib/cowboy")]
     data_dir: PathBuf,
     /// Device state directory, the same as `cowboy-machine --state-dir`.
-    #[arg(long, env = "COWBOY_MACHINE_STATE_DIR")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_STATE_DIR", "COWBOY_MACHINE_STATE_DIR"))]
     state_dir: Option<PathBuf>,
     #[arg(long, value_enum, default_value = "text")]
     format: Format,
@@ -98,7 +98,7 @@ impl Target {
                 .state_dir
                 .as_ref()
                 .map(|root| self.scope.path_in(root))
-                .context("a Device configuration needs --state-dir (or COWBOY_MACHINE_STATE_DIR) or --file"),
+                .context("a Device configuration needs --state-dir (or MATRIX_MACHINE_STATE_DIR / COWBOY_MACHINE_STATE_DIR) or --file"),
         }
     }
 }
@@ -294,5 +294,83 @@ fn print(format: Format, json: &serde_json::Value, text: impl FnOnce() -> String
             serde_json::to_string_pretty(json).unwrap_or_else(|_| json.to_string())
         ),
         Format::Text => print!("{}", text()),
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::*;
+    use clap::Parser as _;
+
+    #[derive(clap::Parser)]
+    struct TargetOnly {
+        #[command(flatten)]
+        target: Target,
+    }
+
+    #[test]
+    fn matrix_and_cowboy_config_paths_child() {
+        let Ok(mode) = std::env::var("COWBOY_TEST_CONFIG_ENV") else {
+            return;
+        };
+        let expected = if mode == "legacy" {
+            "/legacy"
+        } else {
+            "/matrix"
+        };
+        for (scope, flag, name) in [
+            ("service", "--data-dir", "cowboy-service.toml"),
+            ("device", "--state-dir", "cowboy-device.toml"),
+        ] {
+            let target = TargetOnly::try_parse_from(["cowboy", "--scope", scope])
+                .unwrap()
+                .target;
+            assert_eq!(
+                target.path().unwrap(),
+                PathBuf::from(expected).join("config").join(name)
+            );
+            let explicit =
+                TargetOnly::try_parse_from(["cowboy", "--scope", scope, flag, "/explicit"])
+                    .unwrap()
+                    .target;
+            assert_eq!(
+                explicit.path().unwrap(),
+                PathBuf::from("/explicit/config").join(name)
+            );
+        }
+    }
+
+    #[test]
+    fn config_cli_matrix_env_wins_or_falls_back_to_cowboy() {
+        for mode in ["legacy", "matrix", "both"] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "config::cli::compatibility_tests::matrix_and_cowboy_config_paths_child",
+                ])
+                .env_clear()
+                .env("COWBOY_TEST_CONFIG_ENV", mode)
+                .env("COWBOY_MATRIX_CONFIG", "/memory")
+                .env("MATRIX_CONFIG", "/memory")
+                .env("ZION_CONFIG", "/zion");
+            if mode != "matrix" {
+                command
+                    .env("COWBOY_DATA_DIR", "/legacy")
+                    .env("COWBOY_MACHINE_STATE_DIR", "/legacy");
+            }
+            if mode != "legacy" {
+                command
+                    .env("MATRIX_DATA_DIR", "/matrix")
+                    .env("MATRIX_MACHINE_STATE_DIR", "/matrix");
+            }
+            let result = command.output().unwrap();
+            assert!(
+                result.status.success(),
+                "{mode}: {} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
     }
 }

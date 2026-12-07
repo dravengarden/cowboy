@@ -35,18 +35,18 @@ pub struct ServeAcpArgs {
     /// Base URL of the already-running cowboy daemon.
     #[arg(
         long,
-        env = "COWBOY_DAEMON_URL",
+        env = crate::config::compat::env_name("MATRIX_DAEMON_URL", "COWBOY_DAEMON_URL"),
         default_value = "http://127.0.0.1:3333"
     )]
     pub daemon_url: String,
 
     /// Legacy personal access token. New clients authorize automatically in
     /// the browser and do not need this option.
-    #[arg(long, env = "COWBOY_USER_TOKEN", hide = true)]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_USER_TOKEN", "COWBOY_USER_TOKEN"), hide = true)]
     pub token: Option<String>,
 
     /// Override the private device-credential directory.
-    #[arg(long, env = "COWBOY_AUTH_STATE_DIR")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_AUTH_STATE_DIR", "COWBOY_AUTH_STATE_DIR"))]
     pub auth_state_dir: Option<PathBuf>,
 
     /// Name shown when approving this computer and in Account → Devices.
@@ -58,28 +58,28 @@ pub struct ServeAcpArgs {
 #[derive(Args)]
 pub struct ServeArgs {
     /// Address to bind the HTTP/WebSocket server to.
-    #[arg(long, env = "COWBOY_BIND", default_value = "127.0.0.1:3333")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_BIND", "COWBOY_BIND"), default_value = "127.0.0.1:3333")]
     pub bind: SocketAddr,
 
     /// Root directory agents are allowed to operate within.
-    #[arg(long, env = "COWBOY_WORKSPACE_ROOT", default_value = ".")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_WORKSPACE_ROOT", "COWBOY_WORKSPACE_ROOT"), default_value = ".")]
     pub workspace_root: PathBuf,
 
     /// State/data directory (config + secrets; transcript log persists in
-    /// `--database-url` when set).
-    #[arg(long, env = "COWBOY_DATA_DIR", default_value = "/var/lib/cowboy")]
+    /// `--database-url` or an existing SQLite database in this directory).
+    #[arg(long, visible_alias = "state-dir", env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value = "/var/lib/cowboy")]
     pub data_dir: PathBuf,
 
     /// Built SPA directory. Static assets are loaded at request time instead
     /// of being embedded in the Rust binary, so a frontend-only rollout does
     /// not restart the API or any agent session.
-    #[arg(long, env = "COWBOY_WEB_ROOT", default_value = "web/dist")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_WEB_ROOT", "COWBOY_WEB_ROOT"), default_value = "web/dist")]
     pub web_root: PathBuf,
 
     /// Product authentication is mandatory. The legacy false value is rejected.
     #[arg(
         long,
-        env = "COWBOY_PRODUCT_AUTH_ENABLED",
+        env = crate::config::compat::env_name("MATRIX_PRODUCT_AUTH_ENABLED", "COWBOY_PRODUCT_AUTH_ENABLED"),
         default_value_t = true,
         action = clap::ArgAction::Set
     )]
@@ -87,24 +87,24 @@ pub struct ServeArgs {
 
     /// Protected Cardea OIDC consumer profile. When present, the product login
     /// page offers Cardea alongside the local Cowboy password.
-    #[arg(long, env = "COWBOY_CARDEA_OIDC_CONFIG")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_CARDEA_OIDC_CONFIG", "COWBOY_CARDEA_OIDC_CONFIG"))]
     pub cardea_oidc_config: Option<PathBuf>,
 
     /// Protected authentication-method configuration. Every referenced
     /// Authentication Provider must be an exact signed Catalog release.
-    #[arg(long, env = "COWBOY_AUTH_CONFIG")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_AUTH_CONFIG", "COWBOY_AUTH_CONFIG"))]
     pub auth_config: Option<PathBuf>,
 
     /// Unix socket of Cowboy's isolated Zed protocol adapter. When omitted,
     /// code review remains available but language intelligence is reported as
     /// unavailable.
-    #[arg(long, env = "COWBOY_ZED_ADAPTER_SOCKET")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_ZED_ADAPTER_SOCKET", "COWBOY_ZED_ADAPTER_SOCKET"))]
     pub zed_adapter_socket: Option<PathBuf>,
 
     /// Controller-local saved-file content cache quota. Set to zero to disable.
     #[arg(
         long,
-        env = "COWBOY_CODE_CACHE_BYTES",
+        env = crate::config::compat::env_name("MATRIX_CODE_CACHE_BYTES", "COWBOY_CODE_CACHE_BYTES"),
         default_value_t = 2 * 1024 * 1024 * 1024_u64
     )]
     pub code_cache_bytes: u64,
@@ -114,24 +114,24 @@ pub struct ServeArgs {
     /// cannot supply artifact URLs, hashes, or signatures. Re-read in place:
     /// `automatic` records converge continuously, and an invalid manifest
     /// keeps the last accepted set.
-    #[arg(long, env = "COWBOY_MACHINE_COMPONENTS_MANIFEST")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_COMPONENTS_MANIFEST", "COWBOY_MACHINE_COMPONENTS_MANIFEST"))]
     pub machine_components_manifest: Option<PathBuf>,
 
     /// Optional directory of externally published `.cowboy-plugin` artifacts.
     /// Each release is accepted only with a trusted publisher key and signed
     /// release envelope. The six first-party UI/package contracts are embedded,
     /// but become installable only when a signed runtime release is published.
-    #[arg(long, env = "COWBOY_PLUGIN_CATALOG_DIR")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_PLUGIN_CATALOG_DIR", "COWBOY_PLUGIN_CATALOG_DIR"))]
     pub plugin_catalog_dir: Option<PathBuf>,
 
     /// Private Controller host activation policy: `bootstrap` or `catalog_only`,
     /// with exact signed host release selections. Publication is independent.
-    #[arg(long, env = "COWBOY_PLUGIN_HOST_CONFIG")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_PLUGIN_HOST_CONFIG", "COWBOY_PLUGIN_HOST_CONFIG"))]
     pub plugin_host_config: Option<PathBuf>,
 
     /// Private opt-in core local-auth storage policy. Requires durable storage;
     /// adopting a legacy namespace is a stopped-Controller ownership handoff.
-    #[arg(long, env = "COWBOY_CORE_SECURITY_CONFIG")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_CORE_SECURITY_CONFIG", "COWBOY_CORE_SECURITY_CONFIG"))]
     pub core_security_config: Option<PathBuf>,
 
     /// Verify host selections against the signed Catalog, print a JSON report,
@@ -157,62 +157,63 @@ pub struct ServeArgs {
     #[arg(long, conflicts_with_all = ["check_plugin_hosts", "check_plugin_catalog"])]
     pub check_startup_admission: bool,
 
-    /// `PostgreSQL` or `SQLite` URL for durable Cowboy state. When absent the
-    /// daemon runs in pure in-memory mode without restart recovery.
-    #[arg(long, env = "COWBOY_DATABASE_URL")]
+    /// `PostgreSQL` or `SQLite` URL for durable Cowboy state. When absent, reuse
+    /// the selected data directory's matrix.sqlite3 or cowboy.sqlite3 if
+    /// exactly one exists; otherwise a fresh directory has no persistence.
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     pub database_url: Option<String>,
 
     /// Legacy PostgreSQL-only spelling retained for existing deployments.
-    #[arg(long, env = "COWBOY_POSTGRES_URL", hide = true)]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_POSTGRES_URL", "COWBOY_POSTGRES_URL"), hide = true)]
     pub postgres_url: Option<String>,
 
     /// Private rotating JSONL directory (default: instance-specific /tmp child).
-    #[arg(long, env = "COWBOY_TELEMETRY_DIR")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_TELEMETRY_DIR", "COWBOY_TELEMETRY_DIR"))]
     pub telemetry_dir: Option<PathBuf>,
 
     /// Local diagnostic destination. SQLite shares the host `OTel` query store;
     /// JSONL retains the legacy format. Network export is configured separately.
     #[arg(
         long,
-        env = "COWBOY_TELEMETRY_LOCAL_BACKEND",
+        env = crate::config::compat::env_name("MATRIX_TELEMETRY_LOCAL_BACKEND", "COWBOY_TELEMETRY_LOCAL_BACKEND"),
         value_enum,
         default_value = "sqlite"
     )]
     pub telemetry_local_backend: crate::logs::LocalBackend,
 
     /// Maximum legacy JSONL segment age. SQLite retention uses logs configure.
-    #[arg(long, env = "COWBOY_TELEMETRY_RETAIN_SECONDS", default_value_t = 7 * 86400)]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_TELEMETRY_RETAIN_SECONDS", "COWBOY_TELEMETRY_RETAIN_SECONDS"), default_value_t = 7 * 86400)]
     pub telemetry_retain_seconds: u64,
 
     /// Maximum bytes per diagnostic segment; incident/accounting ledgers stay in DB.
-    #[arg(long, env = "COWBOY_TELEMETRY_SEGMENT_BYTES", default_value_t = crate::telemetry_file::DEFAULT_SEGMENT_BYTES)]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_TELEMETRY_SEGMENT_BYTES", "COWBOY_TELEMETRY_SEGMENT_BYTES"), default_value_t = crate::telemetry_file::DEFAULT_SEGMENT_BYTES)]
     pub telemetry_segment_bytes: u64,
 
     /// Total retained diagnostic segments, including the current file.
-    #[arg(long, env = "COWBOY_TELEMETRY_RETAINED_FILES", default_value_t = crate::telemetry_file::DEFAULT_RETAINED_FILES)]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_TELEMETRY_RETAINED_FILES", "COWBOY_TELEMETRY_RETAINED_FILES"), default_value_t = crate::telemetry_file::DEFAULT_RETAINED_FILES)]
     pub telemetry_retained_files: usize,
 
     /// Optional exact Machine/Plugin/release selection. No remote export by default.
-    #[arg(long, env = "COWBOY_TELEMETRY_PLUGIN_CONFIG")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_TELEMETRY_PLUGIN_CONFIG", "COWBOY_TELEMETRY_PLUGIN_CONFIG"))]
     pub telemetry_plugin_config: Option<PathBuf>,
 
     /// Explicit private managed OTLP startup policy; never inferred from history.
     #[arg(
         long,
-        env = "COWBOY_TELEMETRY_MANAGED_EXPORT_POLICY",
+        env = crate::config::compat::env_name("MATRIX_TELEMETRY_MANAGED_EXPORT_POLICY", "COWBOY_TELEMETRY_MANAGED_EXPORT_POLICY"),
         conflicts_with = "telemetry_plugin_config"
     )]
     pub telemetry_managed_export_policy: Option<PathBuf>,
 
     /// Private per-target binding/recovery admission; does not authorize exports.
-    #[arg(long, env = "COWBOY_TELEMETRY_WRITER_POLICY")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_TELEMETRY_WRITER_POLICY", "COWBOY_TELEMETRY_WRITER_POLICY"))]
     pub telemetry_writer_policy: Option<PathBuf>,
 
     /// Private candidate admission for owned navigation. Protocol support alone
     /// does not enable acquisition; query/cleanup remain original-owner only.
     #[arg(
         long,
-        env = "COWBOY_CODE_NAVIGATION_ADMISSION",
+        env = crate::config::compat::env_name("MATRIX_CODE_NAVIGATION_ADMISSION", "COWBOY_CODE_NAVIGATION_ADMISSION"),
         value_enum,
         default_value = "closed"
     )]
@@ -220,7 +221,7 @@ pub struct ServeArgs {
 
     /// Bootstrap preferred Agent Machine, used only until Cowboy's native
     /// project-placement policy is saved. Machine policy controls admission.
-    #[arg(long, env = "COWBOY_EXECUTION_RUNTIME_MACHINE")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_EXECUTION_RUNTIME_MACHINE", "COWBOY_EXECUTION_RUNTIME_MACHINE"))]
     pub execution_runtime_machine: Option<String>,
 
     /// Restrict a Provider's sessions, login executor and usage commands to an
@@ -233,7 +234,7 @@ pub struct ServeArgs {
     /// declared order. Preferences never widen host or project admission.
     #[arg(
         long = "provider-preferred-runtime-machine",
-        env = "COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES",
+        env = crate::config::compat::env_name("MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES", "COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES"),
         value_name = "PROVIDER=MACHINE",
         value_delimiter = ','
     )]
@@ -249,35 +250,35 @@ pub struct ServeArgs {
     /// colocated on its own — it must still declare local mode.
     #[arg(
         long = "colocated-machine",
-        env = "COWBOY_COLOCATED_MACHINES",
+        env = crate::config::compat::env_name("MATRIX_COLOCATED_MACHINES", "COWBOY_COLOCATED_MACHINES"),
         value_delimiter = ','
     )]
     pub colocated_machines: Vec<String>,
 
     /// Optional Bearer token file enabling the product-neutral External Intake
     /// HTTP surface (`/api/v1/intake/dispatch`). Disabled when omitted.
-    #[arg(long, env = "COWBOY_INTAKE_TOKEN_FILE")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_INTAKE_TOKEN_FILE", "COWBOY_INTAKE_TOKEN_FILE"))]
     pub intake_token_file: Option<PathBuf>,
 
     /// Optional host Unix socket where External Intake writes turn-end verdict
     /// JSON lines (`{"verdict": ...}`).
-    #[arg(long, env = "COWBOY_INTAKE_VERDICT_SOCKET")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_INTAKE_VERDICT_SOCKET", "COWBOY_INTAKE_VERDICT_SOCKET"))]
     pub intake_verdict_socket: Option<PathBuf>,
 
     /// Provider used for External Intake sessions (defaults to `codex`).
-    #[arg(long, env = "COWBOY_INTAKE_PROVIDER")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_INTAKE_PROVIDER", "COWBOY_INTAKE_PROVIDER"))]
     pub intake_provider: Option<String>,
 
     /// Target machine ID for External Intake sessions (defaults to `local`).
-    #[arg(long, env = "COWBOY_INTAKE_MACHINE")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_INTAKE_MACHINE", "COWBOY_INTAKE_MACHINE"))]
     pub intake_machine: Option<String>,
 
     /// Workspace directory for External Intake sessions (defaults to workspace root).
-    #[arg(long, env = "COWBOY_INTAKE_WORKSPACE")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_INTAKE_WORKSPACE", "COWBOY_INTAKE_WORKSPACE"))]
     pub intake_workspace: Option<PathBuf>,
 
     /// Optional public base URL used to compose `session_url` links on intake verdicts.
-    #[arg(long, env = "COWBOY_INTAKE_PUBLIC_URL")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_INTAKE_PUBLIC_URL", "COWBOY_INTAKE_PUBLIC_URL"))]
     pub intake_public_url: Option<String>,
 
     /// Explicit host-level opt-in permitting `trusted_unattended` Automations when
@@ -286,7 +287,7 @@ pub struct ServeArgs {
     /// TOML, MCP, or UI; triggers a permanent UI disclosure when enabled.
     #[arg(
         long,
-        env = "COWBOY_ALLOW_COLOCATED_TRUSTED_UNATTENDED",
+        env = crate::config::compat::env_name("MATRIX_ALLOW_COLOCATED_TRUSTED_UNATTENDED", "COWBOY_ALLOW_COLOCATED_TRUSTED_UNATTENDED"),
         default_value_t = false
     )]
     pub allow_colocated_trusted_unattended: bool,
@@ -307,6 +308,15 @@ impl ServeArgs {
         self.database_url
             .as_deref()
             .or(self.postgres_url.as_deref())
+    }
+
+    /// Resolve the inferred database once, before startup or admission checks
+    /// use the URL. Explicit URLs (including the legacy flag) always win.
+    pub fn resolve_existing_database(&mut self) -> anyhow::Result<()> {
+        if self.database_url().is_none() {
+            self.database_url = crate::config::compat::existing_sqlite_url(&self.data_dir)?;
+        }
+        Ok(())
     }
 
     /// Hermetic argument fixture without inherited deployment configuration.
@@ -350,6 +360,171 @@ mod tests {
         args: ServeArgs,
     }
 
+    #[derive(Parser)]
+    struct ServeAcpOnly {
+        #[command(flatten)]
+        args: ServeAcpArgs,
+    }
+
+    #[test]
+    fn matrix_and_cowboy_serve_env_child() {
+        let Ok(mode) = std::env::var("COWBOY_TEST_DUAL_ENV") else {
+            return;
+        };
+        let parsed = ServeOnly::try_parse_from(["cowboy"]);
+        if mode == "invalid" {
+            assert!(parsed.is_err());
+            return;
+        }
+        let args = parsed.unwrap().args;
+        let (address, root, database, oidc, auth) = match mode.as_str() {
+            "legacy" => (
+                "127.0.0.1:4444",
+                "/legacy-data",
+                Some("sqlite:///legacy.sqlite3"),
+                Some("/legacy-oidc"),
+                Some("/legacy-auth"),
+            ),
+            "matrix" | "both" => (
+                "127.0.0.1:5555",
+                "/matrix-data",
+                Some("sqlite:///matrix.sqlite3"),
+                Some("/matrix-oidc"),
+                Some("/matrix-auth"),
+            ),
+            "memory-only" => ("127.0.0.1:3333", "/var/lib/cowboy", None, None, None),
+            _ => panic!("unexpected mode"),
+        };
+        assert_eq!(args.bind.to_string(), address);
+        assert_eq!(args.data_dir, PathBuf::from(root));
+        assert_eq!(args.database_url(), database);
+        assert_eq!(args.cardea_oidc_config, oidc.map(PathBuf::from));
+        assert_eq!(args.auth_config, auth.map(PathBuf::from));
+        let acp = ServeAcpOnly::try_parse_from(["cowboy"]).unwrap().args;
+        let (url, auth_state) = match mode.as_str() {
+            "legacy" => ("https://cowboy.example", Some("/legacy-credentials")),
+            "matrix" | "both" => ("https://matrix.example", Some("/matrix-credentials")),
+            _ => ("http://127.0.0.1:3333", None),
+        };
+        assert_eq!(acp.daemon_url, url);
+        assert_eq!(acp.auth_state_dir, auth_state.map(PathBuf::from));
+        let explicit = ServeOnly::try_parse_from([
+            "cowboy",
+            "--data-dir",
+            "/explicit",
+            "--bind",
+            "127.0.0.1:7777",
+            "--database-url",
+            "sqlite::memory:",
+        ])
+        .unwrap()
+        .args;
+        assert_eq!(explicit.data_dir, PathBuf::from("/explicit"));
+        assert_eq!(explicit.bind.to_string(), "127.0.0.1:7777");
+        assert_eq!(explicit.database_url(), Some("sqlite::memory:"));
+        for (name, value) in [
+            ("MATRIX_CONFIG", "legacy-memory"),
+            ("COWBOY_MATRIX_CONFIG", "memory-descriptor"),
+            ("ZION_CONFIG", "zion-memory"),
+        ] {
+            assert_eq!(std::env::var(name).as_deref(), Ok(value));
+        }
+    }
+
+    #[test]
+    fn matrix_control_env_precedes_cowboy_without_consuming_memory_env() {
+        for mode in ["legacy", "matrix", "both", "invalid", "memory-only"] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "serve_args::tests::matrix_and_cowboy_serve_env_child",
+                    "--nocapture",
+                ])
+                .env_clear()
+                .env("COWBOY_TEST_DUAL_ENV", mode)
+                .env("MATRIX_CONFIG", "legacy-memory")
+                .env("COWBOY_MATRIX_CONFIG", "memory-descriptor")
+                .env("ZION_CONFIG", "zion-memory");
+            if matches!(mode, "legacy" | "both" | "invalid") {
+                command.envs([
+                    ("COWBOY_BIND", "127.0.0.1:4444"),
+                    ("COWBOY_DATA_DIR", "/legacy-data"),
+                    ("COWBOY_DATABASE_URL", "sqlite:///legacy.sqlite3"),
+                    ("COWBOY_CARDEA_OIDC_CONFIG", "/legacy-oidc"),
+                    ("COWBOY_AUTH_CONFIG", "/legacy-auth"),
+                    ("COWBOY_DAEMON_URL", "https://cowboy.example"),
+                    ("COWBOY_AUTH_STATE_DIR", "/legacy-credentials"),
+                ]);
+            }
+            if matches!(mode, "matrix" | "both" | "invalid") {
+                command.envs([
+                    ("MATRIX_BIND", "127.0.0.1:5555"),
+                    ("MATRIX_DATA_DIR", "/matrix-data"),
+                    ("MATRIX_DATABASE_URL", "sqlite:///matrix.sqlite3"),
+                    ("MATRIX_CARDEA_OIDC_CONFIG", "/matrix-oidc"),
+                    ("MATRIX_AUTH_CONFIG", "/matrix-auth"),
+                    ("MATRIX_DAEMON_URL", "https://matrix.example"),
+                    ("MATRIX_AUTH_STATE_DIR", "/matrix-credentials"),
+                ]);
+            }
+            if mode == "invalid" {
+                command.env("MATRIX_BIND", "");
+            }
+            let result = command.output().unwrap();
+            assert!(
+                result.status.success(),
+                "{mode}: {} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr)
+            );
+        }
+    }
+
+    #[test]
+    fn existing_sqlite_name_resolves_in_either_explicit_root_without_switching() {
+        use std::str::FromStr as _;
+        let root = tempfile::tempdir().unwrap();
+        // SQLx interprets '?' in its URL as an option separator.
+        let data = root.path().join("state?100%");
+        std::fs::create_dir(&data).unwrap();
+        let mut args = ServeArgs::test_plugin_check(&data);
+        args.resolve_existing_database().unwrap();
+        assert_eq!(args.database_url(), None);
+        for name in ["matrix.sqlite3", "cowboy.sqlite3"] {
+            let db = data.join(name);
+            std::fs::write(&db, b"fixture").unwrap();
+            for flag in ["--data-dir", "--state-dir"] {
+                let mut parsed = ServeOnly::try_parse_from([
+                    std::ffi::OsStr::new("cowboy"),
+                    std::ffi::OsStr::new(flag),
+                    data.as_os_str(),
+                ])
+                .unwrap()
+                .args;
+                parsed.database_url = None;
+                parsed.postgres_url = None;
+                parsed.resolve_existing_database().unwrap();
+                let options =
+                    sqlx::sqlite::SqliteConnectOptions::from_str(parsed.database_url().unwrap())
+                        .unwrap();
+                assert_eq!(options.get_filename(), db.as_path());
+            }
+            std::fs::remove_file(db).unwrap();
+        }
+        for name in ["matrix.sqlite3", "cowboy.sqlite3"] {
+            std::fs::write(data.join(name), b"fixture").unwrap();
+        }
+        assert!(args.resolve_existing_database().is_err());
+        args.database_url = Some("sqlite::memory:".into());
+        args.resolve_existing_database().unwrap();
+        assert_eq!(args.database_url(), Some("sqlite::memory:"));
+        args.database_url = None;
+        args.postgres_url = Some("postgresql:///explicit".into());
+        args.resolve_existing_database().unwrap();
+        assert_eq!(args.database_url(), Some("postgresql:///explicit"));
+    }
+
     #[test]
     fn provider_preferred_runtime_machine_flag_preserves_repeat_and_delimiter_order() {
         let args = ServeOnly::try_parse_from([
@@ -372,9 +547,10 @@ mod tests {
             .unwrap();
         assert_eq!(
             argument.get_env(),
-            Some(std::ffi::OsStr::new(
+            Some(std::ffi::OsStr::new(crate::config::compat::env_name(
+                "MATRIX_PROVIDER_PREFERRED_RUNTIME_MACHINES",
                 "COWBOY_PROVIDER_PREFERRED_RUNTIME_MACHINES"
-            ))
+            )))
         );
         assert_eq!(argument.get_value_delimiter(), Some(','));
     }

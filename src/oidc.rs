@@ -34,7 +34,6 @@ mod handoffs;
 pub use handoffs::*;
 
 pub const TRANSACTION_COOKIE: &str = "cowboy_oidc";
-pub const NATIVE_CALLBACK_SCHEME: &str = "xyz.stormbird.cowboy.manager";
 const CONFIG_SCHEMA: &str = "dravengarden.cowboy.cardea-oidc/v1";
 const TRANSACTION_TTL: Duration = Duration::from_secs(5 * 60);
 const MAX_TRANSACTIONS: usize = 256;
@@ -191,6 +190,7 @@ pub struct PublicProvider {
 #[derive(Debug)]
 struct StoredTransaction {
     provider_id: String,
+    redirect_uri: String,
     state_hash: String,
     nonce: String,
     pkce_verifier: String,
@@ -206,6 +206,7 @@ pub enum AuthorizationTarget {
     Browser,
     MacOs {
         code_challenge: String,
+        callback: NativeCallbackScheme,
     },
     BrowserShell {
         code_challenge: String,
@@ -216,6 +217,7 @@ pub enum AuthorizationTarget {
 #[derive(Debug)]
 pub struct OidcTransaction {
     provider_id: String,
+    redirect_uri: String,
     nonce: String,
     pkce_verifier: String,
     started_at_unix_secs: u64,
@@ -923,6 +925,38 @@ impl OidcProvider {
             .unwrap_or_else(|_| format!("/api/auth/providers/{}/callback", self.id))
     }
 
+    /// Select the transition callback only for an exact companion origin,
+    /// never for a host supplied by an untrusted query. Server callers must
+    /// first attest the external request origin at their trusted TLS proxy.
+    #[must_use]
+    pub fn for_public_origin(&self, origin: &str) -> std::borrow::Cow<'_, Self> {
+        let Ok(mut redirect) = Url::parse(&self.redirect_uri) else {
+            return std::borrow::Cow::Borrowed(self);
+        };
+        if crate::product_auth::paired_public_origin(&redirect.origin().ascii_serialization())
+            != Some(origin)
+        {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        // The pair is from operator configuration, not arbitrary host input.
+        let host = origin
+            .strip_prefix("https://")
+            .expect("HTTPS transition origin");
+        if redirect.set_host(Some(host)).is_err() {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        let mut provider = self.clone();
+        provider.redirect_uri = redirect.into();
+        // Construction already validated the fixed same-origin logout
+        // completion path; select its registered transition alias too.
+        if let Some(logout) = provider.post_logout_redirect_uri.as_mut()
+            && logout.set_host(Some(host)).is_err()
+        {
+            return std::borrow::Cow::Borrowed(self);
+        }
+        std::borrow::Cow::Owned(provider)
+    }
+
     #[must_use]
     pub fn account(&self) -> &str {
         &self.account
@@ -1094,6 +1128,10 @@ impl OidcProvider {
         anyhow::ensure!(valid_authorization_code(code), "invalid authorization code");
         let now = now_seconds()?;
         anyhow::ensure!(transaction.provider_id == self.id, "OIDC provider mismatch");
+        anyhow::ensure!(
+            transaction.matches_redirect(self),
+            "OIDC redirect URI changed since authorization began"
+        );
         let mut form = vec![
             ("grant_type".to_owned(), "authorization_code".to_owned()),
             ("client_id".to_owned(), self.client_id.clone()),
@@ -1275,149 +1313,6 @@ impl OidcProvider {
         }
         Some(())
     }
-}
-
-impl OidcTransactions {
-    pub async fn begin(
-        &self,
-        provider: &OidcProvider,
-        source_ip: IpAddr,
-        target: AuthorizationTarget,
-    ) -> Result<StartedAuthorization> {
-        match &target {
-            AuthorizationTarget::MacOs { code_challenge } => {
-                anyhow::ensure!(
-                    valid_pkce_challenge(code_challenge),
-                    "invalid native PKCE challenge"
-                );
-            }
-            AuthorizationTarget::BrowserShell {
-                code_challenge,
-                handoff_challenge,
-            } => {
-                anyhow::ensure!(
-                    valid_pkce_challenge(code_challenge),
-                    "invalid browser-shell PKCE challenge"
-                );
-                anyhow::ensure!(
-                    valid_pkce_challenge(handoff_challenge),
-                    "invalid browser-shell handoff challenge"
-                );
-            }
-            AuthorizationTarget::Browser => {}
-        }
-        let cookie_token = new_session_token()?;
-        let state = new_session_token()?;
-        let nonce = new_session_token()?;
-        let pkce_verifier = new_session_token()?;
-        let challenge = pkce_challenge(&pkce_verifier).context("building OIDC PKCE challenge")?;
-        let started_at_unix_secs = now_seconds()?;
-        let now = Instant::now();
-        {
-            let mut entries = self.entries.lock();
-            entries.retain(|_, row| row.expires > now);
-            anyhow::ensure!(
-                entries
-                    .values()
-                    .filter(|row| row.source_ip == source_ip)
-                    .count()
-                    < MAX_TRANSACTIONS_PER_IP,
-                "too many OIDC login attempts"
-            );
-            if entries.len() >= MAX_TRANSACTIONS
-                && let Some(oldest) = entries
-                    .iter()
-                    .min_by_key(|(_, row)| row.created)
-                    .map(|(key, _)| key.clone())
-            {
-                entries.remove(&oldest);
-            }
-            entries.insert(
-                hex_sha256(cookie_token.as_bytes()),
-                StoredTransaction {
-                    provider_id: provider.id.clone(),
-                    state_hash: hex_sha256(state.as_bytes()),
-                    nonce: nonce.clone(),
-                    pkce_verifier,
-                    source_ip,
-                    started_at_unix_secs,
-                    expires: now + TRANSACTION_TTL,
-                    created: now,
-                    target,
-                },
-            );
-        }
-        let location = match provider
-            .authorization_location(&state, &nonce, &challenge)
-            .await
-        {
-            Ok(location) => location,
-            Err(error) => {
-                self.cancel(&cookie_token);
-                return Err(error);
-            }
-        };
-        Ok(StartedAuthorization {
-            location,
-            cookie_token,
-        })
-    }
-
-    pub fn consume(
-        &self,
-        provider_id: &str,
-        cookie_token: &str,
-        state: &str,
-    ) -> Result<OidcTransaction> {
-        anyhow::ensure!(
-            valid_opaque_value(cookie_token) && valid_opaque_value(state),
-            "invalid OIDC transaction"
-        );
-        let stored = self
-            .entries
-            .lock()
-            .remove(&hex_sha256(cookie_token.as_bytes()))
-            .context("OIDC transaction expired")?;
-        anyhow::ensure!(stored.expires > Instant::now(), "OIDC transaction expired");
-        anyhow::ensure!(
-            constant_time_equal(stored.provider_id.as_bytes(), provider_id.as_bytes()),
-            "OIDC provider mismatch"
-        );
-        anyhow::ensure!(
-            constant_time_equal(
-                stored.state_hash.as_bytes(),
-                hex_sha256(state.as_bytes()).as_bytes(),
-            ),
-            "OIDC state mismatch"
-        );
-        Ok(OidcTransaction {
-            provider_id: stored.provider_id,
-            nonce: stored.nonce,
-            pkce_verifier: stored.pkce_verifier,
-            started_at_unix_secs: stored.started_at_unix_secs,
-            target: stored.target,
-        })
-    }
-
-    pub fn cancel(&self, cookie_token: &str) {
-        if valid_opaque_value(cookie_token) {
-            self.entries
-                .lock()
-                .remove(&hex_sha256(cookie_token.as_bytes()));
-        }
-    }
-}
-
-impl OidcTransaction {
-    #[must_use]
-    pub fn target(&self) -> &AuthorizationTarget {
-        &self.target
-    }
-}
-
-#[must_use]
-pub fn native_error_location() -> &'static str {
-    "xyz.stormbird.cowboy.manager://auth/callback?error=authorization_failed"
 }
 
 #[must_use]
@@ -2091,6 +1986,138 @@ mod tests {
     }
 
     pub(super) use super::provider_with_pinned_key;
+
+    #[tokio::test]
+    async fn oidc_transition_redirects_only_between_exact_public_origins() {
+        let key = SigningKey::from_bytes(&[9; 32]);
+        for (configured, companion) in [
+            (
+                "https://cowboy.stormbird.xyz",
+                "https://matrix.stormbird.xyz",
+            ),
+            (
+                "https://matrix.stormbird.xyz",
+                "https://cowboy.stormbird.xyz",
+            ),
+        ] {
+            let mut provider = provider_with_pinned_key(&key);
+            provider.redirect_uri = format!("{configured}/api/auth/oidc/callback");
+            provider.post_logout_redirect_uri =
+                Some(url::Url::parse(&format!("{configured}/api/auth/logout/complete")).unwrap());
+            let same = provider.for_public_origin(configured);
+            assert_eq!(same.redirect_uri, provider.redirect_uri);
+            for untrusted in [
+                "https://other.example",
+                "http://matrix.stormbird.xyz",
+                "https://matrix.stormbird.xyz:444",
+                "https://matrix.stormbird.xyz.other.example",
+            ] {
+                assert_eq!(
+                    provider.for_public_origin(untrusted).redirect_uri,
+                    provider.redirect_uri
+                );
+            }
+            let alternate = provider.for_public_origin(companion);
+            let expected = format!("{companion}/api/auth/oidc/callback");
+            assert_eq!(alternate.redirect_uri, expected);
+            let logout = url::Url::parse(&alternate.rp_logout_location().unwrap()).unwrap();
+            assert_eq!(
+                logout
+                    .query_pairs()
+                    .find(|(name, _)| name == "post_logout_redirect_uri")
+                    .unwrap()
+                    .1,
+                format!("{companion}/api/auth/logout/complete")
+            );
+            let transactions = OidcTransactions::default();
+            let started = transactions
+                .begin(
+                    &alternate,
+                    "127.0.0.1".parse().unwrap(),
+                    super::AuthorizationTarget::Browser,
+                )
+                .await
+                .unwrap();
+            let parameters: HashMap<_, _> = url::Url::parse(&started.location)
+                .unwrap()
+                .query_pairs()
+                .into_owned()
+                .collect();
+            assert_eq!(parameters["redirect_uri"], expected);
+            let transaction = transactions
+                .consume("cardea", &started.cookie_token, &parameters["state"])
+                .unwrap();
+            assert!(transaction.matches_redirect(&alternate));
+            assert!(!transaction.matches_redirect(&provider));
+            // Mismatched origin stops locally before any token exchange.
+            assert!(
+                provider
+                    .exchange(&transaction, "fixture-code")
+                    .await
+                    .unwrap_err()
+                    .to_string()
+                    .contains("redirect URI changed")
+            );
+        }
+        let provider = provider_with_pinned_key(&key);
+        assert_eq!(
+            provider
+                .for_public_origin("https://matrix.stormbird.xyz")
+                .redirect_uri,
+            provider.redirect_uri
+        );
+    }
+
+    #[test]
+    fn oidc_native_handoff_accepts_only_known_matrix_and_cowboy_callback_schemes() {
+        use super::NativeCallbackScheme;
+        let handoffs = NativeHandoffs::default();
+        let verifier = "v".repeat(64);
+        let challenge = super::pkce_challenge(&verifier).unwrap();
+        for scheme in [
+            "xyz.stormbird.cowboy",
+            "xyz.stormbird.matrix",
+            "xyz.stormbird.cowboy.manager",
+            "xyz.stormbird.matrix.manager",
+        ] {
+            let callback_scheme = NativeCallbackScheme::parse(scheme).unwrap();
+            let started = handoffs
+                .issue_for_callback("cardea", "user", &challenge, &identity(), callback_scheme)
+                .unwrap();
+            let location = url::Url::parse(&started.location).unwrap();
+            assert_eq!(location.scheme(), scheme);
+            assert_eq!(location.host_str(), Some("auth"));
+            assert_eq!(location.path(), "/callback");
+            assert_eq!(
+                callback_scheme.error_location(),
+                format!("{scheme}://auth/callback?error=authorization_failed")
+            );
+            let code = location
+                .query_pairs()
+                .find(|(name, _)| name == "code")
+                .unwrap()
+                .1
+                .into_owned();
+            assert_eq!(
+                handoffs.consume("cardea", &code, &verifier).unwrap().0,
+                "user"
+            );
+            assert!(handoffs.consume("cardea", &code, &verifier).is_err());
+        }
+        assert_eq!(
+            NativeCallbackScheme::default().as_str(),
+            NATIVE_CALLBACK_SCHEME
+        );
+        for invalid in [
+            "https",
+            "xyz.stormbird.matrix://auth/callback",
+            "xyz.stormbird.matrix.evil",
+            "xyz.stormbird.cowboy.other",
+            "",
+        ] {
+            assert!(NativeCallbackScheme::parse(invalid).is_none());
+        }
+    }
 
     #[test]
     fn cardea_identity_rejects_audience_subject_binding_and_deadline_mismatch() {

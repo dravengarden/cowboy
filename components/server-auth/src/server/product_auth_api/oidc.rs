@@ -3,6 +3,43 @@
 
 use super::*;
 
+/// Both public HTTPS hosts may serve the same Controller during transition.
+/// Consult only a trusted local proxy and the configured public allow-list;
+/// the browser-supplied Origin/Referer and callback query cannot choose the
+/// IdP redirect. Each transaction retains the exact selected redirect URI.
+pub(super) fn provider_for_request<'a>(
+    provider: &'a crate::oidc::OidcProvider,
+    public_origins: &[String],
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> std::borrow::Cow<'a, crate::oidc::OidcProvider> {
+    if !peer.ip().is_loopback() || !crate::product_auth::request_is_https(headers) {
+        return std::borrow::Cow::Borrowed(provider);
+    }
+    let host = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get(header::HOST))
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .map(str::trim);
+    if let Some(host) = host
+        && let Some(origin) = url::Url::parse(&format!("https://{host}"))
+            .ok()
+            .filter(|url| {
+                url.username().is_empty()
+                    && url.password().is_none()
+                    && url.path() == "/"
+                    && url.query().is_none()
+                    && url.fragment().is_none()
+            })
+            .map(|url| url.origin().ascii_serialization())
+        && public_origins.contains(&origin)
+    {
+        return provider.for_public_origin(&origin);
+    }
+    std::borrow::Cow::Borrowed(provider)
+}
+
 async fn start_oidc_authorization(
     state: &ProductAuthState,
     peer: SocketAddr,
@@ -11,6 +48,8 @@ async fn start_oidc_authorization(
     provider: &crate::oidc::OidcProvider,
     target: crate::oidc::AuthorizationTarget,
 ) -> Response {
+    let provider = provider_for_request(provider, &state.public_origins, peer, headers);
+    let provider = provider.as_ref();
     let Some(store) = durable_store(&state.store) else {
         return missing_store();
     };
@@ -111,12 +150,26 @@ pub async fn api_auth_oidc_start(
         query.client.as_deref(),
         query.code_challenge,
         query.handoff_challenge,
+        query.callback_scheme.as_deref(),
     ) {
-        (None, None, None) => crate::oidc::AuthorizationTarget::Browser,
-        (Some("macos-manager"), Some(code_challenge), None) => {
-            crate::oidc::AuthorizationTarget::MacOs { code_challenge }
+        (None, None, None, None) => crate::oidc::AuthorizationTarget::Browser,
+        (Some("macos-manager"), Some(code_challenge), None, callback_scheme) => {
+            let callback = match callback_scheme {
+                None => crate::oidc::NativeCallbackScheme::default(),
+                Some(scheme) => {
+                    let Some(callback) = crate::oidc::NativeCallbackScheme::parse(scheme) else {
+                        return (StatusCode::BAD_REQUEST, "invalid OIDC callback scheme")
+                            .into_response();
+                    };
+                    callback
+                }
+            };
+            crate::oidc::AuthorizationTarget::MacOs {
+                code_challenge,
+                callback,
+            }
         }
-        (Some("browser-shell"), Some(code_challenge), Some(handoff_challenge)) => {
+        (Some("browser-shell"), Some(code_challenge), Some(handoff_challenge), None) => {
             crate::oidc::AuthorizationTarget::BrowserShell {
                 code_challenge,
                 handoff_challenge,
@@ -148,7 +201,10 @@ pub async fn api_auth_oidc_launch(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    if query.client.is_some() || query.code_challenge.is_some() || query.handoff_challenge.is_some()
+    if query.client.is_some()
+        || query.code_challenge.is_some()
+        || query.handoff_challenge.is_some()
+        || query.callback_scheme.is_some()
     {
         return (StatusCode::BAD_REQUEST, "invalid OIDC client request").into_response();
     }
@@ -222,6 +278,7 @@ fn parse_oidc_callback_pairs(raw: &[u8]) -> Result<OidcCallbackQuery, ()> {
 
 pub async fn api_auth_oidc_callback(
     State(state): State<ProductAuthState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
@@ -229,11 +286,12 @@ pub async fn api_auth_oidc_callback(
     let Ok(query) = parse_oidc_callback_pairs(uri.query().unwrap_or_default().as_bytes()) else {
         return oidc_callback_error_for_path(StatusCode::BAD_REQUEST, uri.path(), secure, false);
     };
-    api_auth_oidc_callback_inner(state, uri, headers, query).await
+    api_auth_oidc_callback_inner(state, peer, uri, headers, query).await
 }
 
 pub async fn api_auth_oidc_callback_form(
     State(state): State<ProductAuthState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     uri: Uri,
     headers: HeaderMap,
     body: axum::body::Bytes,
@@ -255,11 +313,43 @@ pub async fn api_auth_oidc_callback_form(
     let Ok(query) = parse_oidc_callback_pairs(&body) else {
         return oidc_callback_error_for_path(StatusCode::BAD_REQUEST, uri.path(), secure, true);
     };
-    api_auth_oidc_callback_inner(state, uri, headers, query).await
+    api_auth_oidc_callback_inner(state, peer, uri, headers, query).await
+}
+
+fn consume_transaction(
+    state: &ProductAuthState,
+    provider_id: &str,
+    provider: &crate::oidc::OidcProvider,
+    headers: &HeaderMap,
+    returned_state: Option<&str>,
+) -> Result<crate::oidc::OidcTransaction, ()> {
+    let cookie =
+        crate::product_auth::cookie_value(headers, crate::oidc::TRANSACTION_COOKIE).ok_or(())?;
+    let transaction = state
+        .oidc_transactions
+        .consume(provider_id, &cookie, returned_state.ok_or(())?)
+        .map_err(|error| {
+            tracing::info!(%error, "oidc_callback_rejected");
+        })?;
+    if !transaction.matches_redirect(provider) {
+        return Err(());
+    }
+    Ok(transaction)
+}
+
+pub(super) fn provider_logout_location(
+    state: &ProductAuthState,
+    provider_id: &str,
+    peer: SocketAddr,
+    headers: &HeaderMap,
+) -> Option<String> {
+    let provider = state.product_authentication.provider(provider_id)?;
+    provider_for_request(provider, &state.public_origins, peer, headers).rp_logout_location()
 }
 
 pub async fn api_auth_oidc_callback_inner(
     state: ProductAuthState,
+    peer: SocketAddr,
     uri: Uri,
     headers: HeaderMap,
     query: OidcCallbackQuery,
@@ -276,39 +366,23 @@ pub async fn api_auth_oidc_callback_inner(
     else {
         return oidc_callback_error_for_path(StatusCode::NOT_FOUND, uri.path(), secure, false);
     };
+    let provider = provider_for_request(provider, &state.public_origins, peer, &headers);
+    let provider = provider.as_ref();
     let callback_path = provider.callback_path();
     let cross_site_post = provider.requires_cross_site_post_cookie();
-    let Some(cookie) = crate::product_auth::cookie_value(&headers, crate::oidc::TRANSACTION_COOKIE)
-    else {
+    let Ok(transaction) = consume_transaction(
+        &state,
+        provider_id,
+        provider,
+        &headers,
+        query.state.as_deref(),
+    ) else {
         return oidc_callback_error_for_path(
             StatusCode::UNAUTHORIZED,
             &callback_path,
             secure,
             cross_site_post,
         );
-    };
-    let Some(returned_state) = query.state.as_deref() else {
-        return oidc_callback_error_for_path(
-            StatusCode::UNAUTHORIZED,
-            &callback_path,
-            secure,
-            cross_site_post,
-        );
-    };
-    let transaction = match state
-        .oidc_transactions
-        .consume(provider_id, &cookie, returned_state)
-    {
-        Ok(transaction) => transaction,
-        Err(error) => {
-            tracing::info!(%error, "oidc_callback_rejected");
-            return oidc_callback_error_for_path(
-                StatusCode::UNAUTHORIZED,
-                &callback_path,
-                secure,
-                cross_site_post,
-            );
-        }
     };
     let target = transaction.target().clone();
     if let Some(returned_issuer) = query.iss.as_deref()
@@ -454,12 +528,16 @@ async fn finalize_oidc_callback(
     cross_site_post: bool,
 ) -> Response {
     match target {
-        crate::oidc::AuthorizationTarget::MacOs { code_challenge } => {
-            let handoff = match state.oidc_native_handoffs.issue(
+        crate::oidc::AuthorizationTarget::MacOs {
+            code_challenge,
+            callback,
+        } => {
+            let handoff = match state.oidc_native_handoffs.issue_for_callback(
                 provider_id,
                 &user.id,
                 code_challenge,
                 identity,
+                *callback,
             ) {
                 Ok(handoff) => handoff,
                 Err(error) => {
@@ -562,14 +640,11 @@ pub fn oidc_callback_target_error(
     secure: bool,
     target: &crate::oidc::AuthorizationTarget,
 ) -> Response {
-    if matches!(target, crate::oidc::AuthorizationTarget::MacOs { .. }) {
+    if let crate::oidc::AuthorizationTarget::MacOs { callback, .. } = target {
         return (
             StatusCode::SEE_OTHER,
             [
-                (
-                    header::LOCATION,
-                    crate::oidc::native_error_location().to_owned(),
-                ),
+                (header::LOCATION, callback.error_location().to_owned()),
                 (
                     header::SET_COOKIE,
                     crate::oidc::clear_transaction_cookie_for_path(

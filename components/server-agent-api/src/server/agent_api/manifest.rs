@@ -154,7 +154,7 @@ fn resident_discovery() -> &'static Value {
         let tools = cowboy::agent_mcp::resident_tools();
         let catalog = blitz_discovery::ToolCatalog::from_wire(
             tools.as_array().expect("resident definitions"),
-            4096,
+            cowboy::agent_mcp::RESIDENT_BUDGET,
         )
         .expect("valid resident discovery");
         blitz_protocol::to_json(
@@ -435,7 +435,7 @@ mod tests {
                 .as_array()
                 .unwrap()
                 .len(),
-            4
+            8
         );
     }
 

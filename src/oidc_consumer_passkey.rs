@@ -77,6 +77,7 @@ pub(super) async fn bounded_device_json(
 #[derive(Debug)]
 pub(super) struct StoredPasskeyTransaction {
     provider_id: String,
+    origin: String,
     challenge_id: String,
     nonce: String,
     source_ip: IpAddr,
@@ -256,6 +257,7 @@ impl OidcTransactions {
         let created = Instant::now();
         let stored = StoredPasskeyTransaction {
             provider_id: provider.id.clone(),
+            origin,
             challenge_id: parsed.challenge_id,
             nonce,
             source_ip,
@@ -295,7 +297,8 @@ impl OidcTransactions {
             constant_time_equal(stored.provider_id.as_bytes(), provider.id.as_bytes()),
             "Cardea passkey provider mismatch"
         );
-        let (key_id, signing_seed, issuer, _origin) = provider.cardea_passkey_signing_material()?;
+        let (key_id, signing_seed, issuer, origin) = provider.cardea_passkey_signing_material()?;
+        anyhow::ensure!(stored.origin == origin, "Cardea passkey origin mismatch");
         let endpoint = format!("{issuer}/v1/consumer-passkey/verify");
         let assertion_id = new_session_token()?;
         let now = now_seconds()?;
@@ -417,6 +420,40 @@ mod passkey_tests {
         );
     }
 
+    #[test]
+    fn oidc_passkey_signing_origin_follows_exact_transition_partner() {
+        let mut provider = OidcProvider::cardea_device_fixture("https://cardea.example");
+        for (configured, companion) in [
+            (
+                "https://cowboy.stormbird.xyz",
+                "https://matrix.stormbird.xyz",
+            ),
+            (
+                "https://matrix.stormbird.xyz",
+                "https://cowboy.stormbird.xyz",
+            ),
+        ] {
+            provider.redirect_uri = format!("{configured}/api/auth/oidc/callback");
+            assert_eq!(
+                provider.cardea_passkey_signing_material().unwrap().3,
+                configured
+            );
+            let alternate = provider.for_public_origin(companion);
+            assert_eq!(
+                alternate.cardea_passkey_signing_material().unwrap().3,
+                companion
+            );
+            assert_eq!(
+                provider
+                    .for_public_origin("https://other.example")
+                    .cardea_passkey_signing_material()
+                    .unwrap()
+                    .3,
+                configured
+            );
+        }
+    }
+
     #[tokio::test]
     async fn begin_cardea_passkey_signs_client_assertion_handles_409_and_consumes_once() {
         use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post};
@@ -444,7 +481,14 @@ mod passkey_tests {
                         let attempt = seen_options.fetch_add(1, Ordering::SeqCst);
                         assert_eq!(body["client_id"], "cowboy-production");
                         assert_eq!(body["client_assertion_type"], CLIENT_ASSERTION_TYPE);
-                        assert_eq!(body["origin"], "https://cowboy.example");
+                        assert_eq!(
+                            body["origin"],
+                            if attempt < 2 {
+                                "https://cowboy.example"
+                            } else {
+                                "https://matrix.stormbird.xyz"
+                            }
+                        );
                         assert!(body["nonce"].as_str().is_some_and(|n| n.len() >= 32));
                         assert!(
                             body["client_assertion"]
@@ -545,6 +589,25 @@ mod passkey_tests {
         );
         assert_eq!(verify_calls.load(Ordering::SeqCst), 1);
 
+        let mut cowboy = provider.clone();
+        cowboy.redirect_uri = "https://cowboy.stormbird.xyz/api/auth/oidc/callback".to_owned();
+        let matrix = cowboy.for_public_origin("https://matrix.stormbird.xyz");
+        let CardeaPasskeyOptionsOutcome::Ready { cookie_token, .. } =
+            tx.begin_cardea_passkey(&matrix, ip).await.unwrap()
+        else {
+            panic!("expected transition challenge");
+        };
+        let error = tx
+            .complete_cardea_passkey(&cowboy, &cookie_token, &serde_json::json!({"id":"cred"}))
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("origin mismatch"));
+        assert_eq!(
+            verify_calls.load(Ordering::SeqCst),
+            1,
+            "wrong origin must not reach upstream"
+        );
+        assert_eq!(options_calls.load(Ordering::SeqCst), 3);
         server.abort();
     }
 }
