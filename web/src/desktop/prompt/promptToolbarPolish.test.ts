@@ -1,14 +1,26 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import { createElement, createRef } from "react";
+import { type ComponentProps, createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BrowserProductTheme } from "../../browserProductTheme";
+import type { SessionMeta } from "../../protocol";
+import { PaneControlDock, PaneControlDockDivider } from "../../ui";
+import { partitionPromptDelivery, promptConversationDockVisible } from "../DesktopComposerToolbar";
 import { DesktopEditorFormatRow } from "../DesktopEditorFormatRow";
 import { DesktopCommandContext } from "../commands/commandRegistryStore";
+import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { clearNativeCompositionHold } from "../commands/keyIntent";
+import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
+import { FollowBar } from "../reader/DesktopConversationReader";
+import type { PaneSlot } from "../stage/tilingStore";
 import { clearImeStatus, setImeComposing } from "../vim/imeStatusStore";
 import { guardToolbarClick } from "./PromptChip";
+import {
+  buildPromptLifecycleCommands,
+  requestPromptClear,
+  requestPromptStop,
+} from "./usePromptSessionActions";
 
 const read = (path: string) => readFile(new URL(path, import.meta.url), "utf8");
 const pendingList = await read("./PromptPendingList.tsx");
@@ -18,6 +30,10 @@ const composerToolbar = await read("../DesktopComposerToolbar.tsx");
 const draftToolbar = await read("../DesktopDraftToolbar.tsx");
 const foldRow = await read("./PromptFoldRow.tsx");
 const chip = await read("./PromptChip.tsx");
+const dockSource = await read("../../ui/workbench/PaneControlDock.tsx");
+const readerSource = await read("../reader/DesktopConversationReader.tsx");
+const stageSource = await read("../tiling/DesktopTilingWorkStage.tsx");
+const lifecycleSource = await read("./usePromptSessionActions.ts");
 
 function between(source: string, start: string, end: string): string {
   const from = source.indexOf(start);
@@ -192,4 +208,301 @@ test("fold reads only layout changes, with non-shrinking root-scaled icon geomet
   assert.match(chip, /width: uiSize\(13\.5\)/);
   assert.match(chip, /height: uiSize\(13\.5\)/);
   assert.match(chip, /flexShrink: 0/);
+});
+
+test("PaneControlDock grows upward, retaining the main row's independent geometry", () => {
+  const geometry = stylesAfter(dockSource, 'data-ui-pane-control-dock=""');
+  for (const property of [
+    'position: "absolute"',
+    "bottom: uiSize(10)",
+    'left: "50%"',
+    'transform: "translateX(-50%)"',
+    'width: "100%"',
+    'maxWidth: "calc(100% - 16px)"',
+    'pointerEvents: "none"',
+    'flexDirection: "column"',
+    'alignItems: "center"',
+    "gap: uiSize(4)",
+  ]) {
+    assert(geometry.includes(property), `Dock requires ${property}`);
+  }
+  const bar = between(dockSource, "const bar = {", "} as const");
+  for (const property of [
+    'flex: "0 0 auto"',
+    'flexDirection: "row"',
+    'maxWidth: "100%"',
+    'pointerEvents: "auto"',
+    'whiteSpace: "nowrap"',
+    'overflowX: "auto"',
+    'scrollbarWidth: "none"',
+    "tokens.surface.elevated",
+    "tokens.border.subtle",
+    "tokens.shadow.control",
+    "UI_RADIUS.panel",
+  ]) {
+    assert(bar.includes(property), `Dock row requires ${property}`);
+  }
+  const render = (contextual?: string) =>
+    renderToStaticMarkup(
+      createElement(
+        BrowserProductTheme,
+        null,
+        createElement(PaneControlDock, {
+          contextual,
+          children: createElement(
+            "span",
+            null,
+            "Persistent controls",
+            createElement(PaneControlDockDivider),
+          ),
+        }),
+      ),
+    );
+  const rest = render();
+  const focused = render("Contextual controls");
+  const mainTag = /<div[^>]*data-ui-pane-control-dock-main=""[^>]*>/;
+  assert.match(rest, mainTag);
+  assert.equal(rest.match(mainTag)?.[0], focused.match(mainTag)?.[0]);
+  assert(!rest.includes("data-ui-pane-control-dock-contextual"));
+  assert(
+    focused.indexOf("data-ui-pane-control-dock-contextual") <
+      focused.indexOf("data-ui-pane-control-dock-main"),
+  );
+  assert(rest.includes("Persistent controls") && focused.includes("Persistent controls"));
+});
+
+const noop = () => {};
+const renderFollow = (overrides: Partial<ComponentProps<typeof FollowBar>> = {}) =>
+  renderToStaticMarkup(
+    createElement(
+      BrowserProductTheme,
+      null,
+      createElement(FollowBar, {
+        following: true,
+        paneId: 1,
+        newCount: 0,
+        onClick: noop,
+        onMessageAction: noop,
+        onClearCursor: noop,
+        lifecycle: { stop: { busy: true, open: noop }, clear: { open: noop } },
+        ...overrides,
+      }),
+    ),
+  );
+
+test("Following and Held describe scroll position, and the message bar never replaces them", () => {
+  const following = renderFollow();
+  const held = renderFollow({ following: false, newCount: 3, cursor: { index: 2, total: 7 } });
+  assert.match(following, /VerticalAlignBottomRoundedIcon/);
+  assert.match(following, /Hold scroll position \(F\)/);
+  assert.match(following, /<span>Stay<\/span>/);
+  assert.match(following, /PushPinOutlinedIcon/);
+  assert.match(held, /Held · 3 new/);
+  assert.match(held, /Jump to the latest output and follow \(G\)/);
+  assert.match(held, /<span>Latest<\/span>/);
+  assert.match(held, /ArrowDownwardOutlinedIcon/);
+  assert.match(renderFollow({ following: false }), />Held<\/div>/);
+  assert.doesNotMatch(readerSource, /PauseOutlined|"Pause"|Paused/);
+  assert.doesNotMatch(following + held, /PauseOutlined|Pause following|Paused/);
+  const context = between(
+    held,
+    'data-ui-pane-control-dock-contextual=""',
+    'data-ui-pane-control-dock-main=""',
+  );
+  assert.match(context.replaceAll("<!-- -->", ""), /Message 2 \/ 7/);
+  assert.match(context, /aria-label="Message actions"/);
+  for (const [label, key] of [
+    ["Copy", "y"],
+    ["Markdown", "Y"],
+    ["Fork", "B"],
+    ["Reply", "L"],
+    ["Open", "o"],
+  ]) {
+    assert(context.includes(`aria-label="${label} (${key})"`));
+  }
+  assert.match(context, /aria-label="Dismiss message actions"/);
+  assert.match(readerSource, /data-desktop-claims=\{ownsEscape \? "Esc"/);
+  assert.match(readerSource, /isBareEscape\(event\.nativeEvent\)/);
+  for (const html of [following, held]) {
+    // The existing conversation.toggleFollow selector can only find the
+    // scroll action, never one of the message or lifecycle verbs.
+    const group = between(html, 'data-cockpit-follow="1"', 'data-dock-action="stop"');
+    assert.equal((group.match(/<button\b/g) ?? []).length, 1);
+  }
+});
+
+test("the persistent dock keeps busy and idle Stop plus supported Clear, independent of message focus", () => {
+  const focused = renderFollow({ cursor: { index: 1, total: 1 } });
+  const idle = renderFollow({
+    lifecycle: { stop: { busy: false, open: noop }, clear: { open: noop } },
+  });
+  const stop = (html: string) =>
+    between(html, 'data-dock-action="stop"', 'data-dock-action="clear"');
+  assert.match(stop(focused), /data-ui-chrome-action="danger"/);
+  assert.doesNotMatch(stop(focused), /\sdisabled=""/);
+  assert.match(stop(idle), /data-ui-chrome-action="neutral"/);
+  assert.match(stop(idle), /\sdisabled=""/);
+  assert(stop(focused).includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")));
+  const clear = focused.slice(focused.indexOf('data-dock-action="clear"'));
+  assert.match(clear, /CleaningServicesOutlinedIcon/);
+  assert.match(clear, /data-ui-cache-impact/);
+  assert(clear.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")));
+  assert(
+    !renderFollow({ lifecycle: { stop: { busy: true, open: noop } } }).includes(
+      'data-dock-action="clear"',
+    ),
+  );
+  assert(!renderFollow({ lifecycle: undefined }).includes("data-dock-action"));
+});
+
+test("only the Prompt owns command registrations and confirmation requests", () => {
+  const registration = between(
+    lifecycleSource,
+    "function usePromptLifecycleCommands(",
+    "export function usePromptSessionActions(",
+  );
+  assert.match(
+    registration,
+    /if \(!registerCommands\) return;\s*const cleanup = commands\.map\(registry\.register\)/,
+  );
+  const listeners = between(
+    lifecycleSource,
+    "// The bound Prompt is the sole receiver",
+    "usePromptLifecycleCommands(",
+  );
+  assert.match(listeners, /if \(!registerCommands\) return;/);
+  for (const event of ["STOP_EVENT", "CLEAR_EVENT"]) {
+    assert(listeners.includes(`addEventListener(${event},`));
+    assert(listeners.includes(`removeEventListener(${event},`));
+  }
+  assert.match(listeners, /detail === sessionId && busy/);
+  assert.match(listeners, /detail === sessionId && hasClear/);
+  assert.match(stageSource, /session\.id === stage\.prompt\.bound\?\.sessionId/);
+  assert.match(
+    stageSource,
+    /usePromptSessionActions\(session\.id, session\.status, \{\s*registerCommands: false/,
+  );
+  assert.match(
+    stageSource,
+    /promptOwns \? \(\) => requestPromptStop\(session\.id\) : actions\.stop\.open/,
+  );
+  assert.match(
+    stageSource,
+    /promptOwns \? \(\) => requestPromptClear\(session\.id\) : actions\.clear\.open/,
+  );
+  assert.match(
+    stageSource,
+    /writable && !promptOwns && <PromptSessionConfirm data=\{confirmation\}/,
+  );
+  assert.match(composerToolbar, /dialogs: <PromptSessionConfirm data=\{confirmation\}/);
+
+  const requests: Array<[string, string]> = [];
+  const listener = (event: Event) =>
+    requests.push([event.type, (event as CustomEvent<string>).detail]);
+  const stopEvent = "cowboy:desktop-prompt-stop-confirm";
+  const clearEvent = "cowboy:desktop-prompt-clear-confirm";
+  globalThis.addEventListener(stopEvent, listener);
+  globalThis.addEventListener(clearEvent, listener);
+  try {
+    requestPromptStop("bound");
+    requestPromptClear("other");
+    assert.deepEqual(requests, [
+      [stopEvent, "bound"],
+      [clearEvent, "other"],
+    ]);
+  } finally {
+    globalThis.removeEventListener(stopEvent, listener);
+    globalThis.removeEventListener(clearEvent, listener);
+  }
+});
+
+test("the single lifecycle command owner follows the focused reader, without falling back to a different Prompt", () => {
+  const opened: string[] = [];
+  let reader = false;
+  let busy = true;
+  let clearAvailable = true;
+  const commands = buildPromptLifecycleCommands(
+    { busy: false, hasClear: true, hasCompact: true, compacting: false },
+    (action) => opened.push(`prompt:${action}`),
+    (action) =>
+      !reader
+        ? undefined
+        : action === "clear" && !clearAvailable
+          ? null
+          : {
+              disabled: action === "stop" && !busy,
+              click: () => opened.push(`reader:${action}`),
+            },
+  );
+  const stop = commands.find(({ id }) => id === "session.stop")!;
+  const clear = commands.find(({ id }) => id === "prompt.clear")!;
+  assert.equal(new Set(commands.map(({ id }) => id)).size, commands.length);
+  assert.deepEqual(clear.contexts, ["prompt", "conversation"]);
+  assert.deepEqual(clear.regions, ["prompt.composer", "conversation.transcript"]);
+  assert.equal(stop.when?.(), false);
+  assert.equal(stop.consumeWhenDisabled, true);
+  assert.equal(clear.when?.(), true);
+  clear.run();
+  reader = true;
+  assert.equal(stop.when?.(), true, "The split reader is busy even though the Prompt is idle");
+  stop.run();
+  clear.run();
+  busy = clearAvailable = false;
+  assert.equal(stop.when?.(), false);
+  assert.equal(clear.when?.(), false);
+  stop.run();
+  clear.run();
+  assert.deepEqual(opened, ["prompt:clear", "reader:stop", "reader:clear"]);
+});
+
+test("Prompt footer moves lifecycle chips to the visible bound dock and falls back when it is absent", () => {
+  const session: SessionMeta = {
+    id: "bound",
+    title: "Bound",
+    cwd: "/workspace",
+    provider: "codex",
+    status: "running",
+  };
+  const pane: PaneSlot = {
+    id: 1,
+    tabs: [{ id: "main", surface: { kind: "session", sessionId: "bound" } }],
+    activeTabId: "main",
+  };
+  const stage = {
+    root: session,
+    sessions: new Map([[session.id, session]]),
+    prompt: { bound: { paneId: 1 as const, sessionId: session.id } },
+    visiblePanes: [pane],
+  };
+  assert.equal(promptConversationDockVisible(stage), true);
+  const noDock = [
+    null, // Standalone/legacy browser fixtures.
+    { ...stage, visiblePanes: [] }, // Folded work stage.
+    { ...stage, root: { ...session, system: true } },
+    { ...stage, visiblePanes: [{ ...pane, activeTabId: null }] }, // Reader hidden in its tab.
+    { ...stage, prompt: { bound: { paneId: 2 as const, sessionId: "other" } } },
+  ];
+  const ids = ["draft", "compact", "clear", "overflow", "stop", "send", "delivery"];
+  const specs = ids.map((id) => ({ id, label: id, icon: null, onClick: noop }));
+  const dock = partitionPromptDelivery(specs, ["draft"], true);
+  assert.deepEqual(
+    dock.row.map(({ id }) => id),
+    ids.filter((id) => id !== "stop" && id !== "clear"),
+  );
+  assert.deepEqual(
+    dock.overflow.map(({ id }) => id),
+    ["draft", "clear"],
+  );
+  for (const state of noDock) {
+    const visible = promptConversationDockVisible(state);
+    assert.equal(visible, false);
+    const fallback = partitionPromptDelivery(specs, ["draft"], visible);
+    assert.deepEqual(
+      fallback.row.map(({ id }) => id),
+      ids,
+    );
+    assert(fallback.row.some(({ id }) => id === "stop"));
+  }
+  assert.match(composerToolbar, /promptConversationDockVisible\(useOptionalStage\(\)\)/);
+  assert.match(composerToolbar, /<PromptFoldRow\s+specs=\{row\}/);
 });

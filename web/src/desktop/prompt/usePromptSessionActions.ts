@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { resolveSessionAction } from "../../agentCommands";
 import { notifyLineageChanged } from "../../ancestorHistory";
 import { fetchSessionCacheMetrics, type SessionCacheMetricsResponse } from "../../cacheMetricsApi";
@@ -16,14 +16,122 @@ import { describeCacheImpact } from "../cacheImpactPolicy";
 import { useDesktopSessionById, useDesktopTopBarTimeline } from "../useDesktopStoreControllers";
 import { useDesktopCommandActions, type DesktopCommand } from "../commands/DesktopCommandProvider";
 import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
+import { useOptionalDesktopWorkspaceLayout } from "../DesktopWorkspaceController";
+import { useOptionalStage } from "../tiling/stageContext";
 
 type ActionKind = "compact" | "clear" | "stop";
 const STOP_EVENT = "cowboy:desktop-prompt-stop-confirm";
+const CLEAR_EVENT = "cowboy:desktop-prompt-clear-confirm";
 export function requestPromptStop(sessionId: string): void {
   globalThis.dispatchEvent(new CustomEvent(STOP_EVENT, { detail: sessionId }));
 }
 
-export function usePromptSessionActions(sessionId: string, status: Status) {
+export function requestPromptClear(sessionId: string): void {
+  globalThis.dispatchEvent(new CustomEvent(CLEAR_EVENT, { detail: sessionId }));
+}
+
+interface SessionActionAvailability {
+  busy: boolean;
+  compacting: boolean;
+  hasCompact: boolean;
+  hasClear: boolean;
+}
+
+type DockButton = Pick<HTMLButtonElement, "disabled" | "click">;
+
+/** An absent reader target (null) is distinct from Prompt scope (undefined):
+ * a missing or disabled dock control must never act on another session. */
+export function buildPromptLifecycleCommands(
+  { busy, compacting, hasCompact, hasClear }: SessionActionAvailability,
+  setOpen: (action: ActionKind) => void,
+  dockButton: (action: "stop" | "clear") => DockButton | null | undefined,
+): DesktopCommand[] {
+  const available = (action: "stop" | "clear", fallback: boolean) => {
+    const button = dockButton(action);
+    return button === undefined ? fallback : !!button && !button.disabled;
+  };
+  const run = (action: "stop" | "clear") => {
+    const button = dockButton(action);
+    if (button === undefined) setOpen(action);
+    else if (button && !button.disabled) button.click();
+  };
+  return [
+    {
+      id: "prompt.compact",
+      title: "Compact Conversation",
+      group: "Prompt",
+      shortcut: DESKTOP_SHORTCUTS.compact,
+      contexts: ["prompt"],
+      regions: ["prompt.composer"],
+      allowInEditor: true,
+      when: () => hasCompact && !compacting,
+      run: () => setOpen("compact"),
+    },
+    {
+      id: "prompt.clear",
+      title: "Clear Conversation",
+      group: "Prompt",
+      shortcut: DESKTOP_SHORTCUTS.clear,
+      contexts: ["prompt", "conversation"],
+      regions: ["prompt.composer", "conversation.transcript"],
+      allowInEditor: true,
+      when: () => available("clear", hasClear),
+      run: () => run("clear"),
+    },
+    {
+      id: "session.stop",
+      title: "Stop Current Turn",
+      group: "Global",
+      shortcut: DESKTOP_SHORTCUTS.stop,
+      allowInEditor: true,
+      consumeWhenDisabled: true,
+      when: () => available("stop", busy),
+      run: () => run("stop"),
+    },
+  ];
+}
+
+/** Only the bound Prompt registers lifecycle chords. When a Conversation
+ * owns focus, dispatch to that tile's dock, including a pinned Prompt's
+ * non-bound readers. Outside the reader, Stop is still the Prompt's global
+ * emergency chord (including standalone mode). */
+function usePromptLifecycleCommands(
+  registerCommands: boolean,
+  { busy, compacting, hasCompact, hasClear }: SessionActionAvailability,
+  setOpen: (action: ActionKind) => void,
+) {
+  const registry = useDesktopCommandActions();
+  const workspace = useOptionalDesktopWorkspaceLayout();
+  const stage = useOptionalStage();
+  const live = useRef(stage);
+  live.current = stage;
+  const commands = useMemo(
+    () =>
+      buildPromptLifecycleCommands(
+        { busy, compacting, hasCompact, hasClear },
+        setOpen,
+        (action) => {
+          const current = live.current;
+          if (!current || workspace?.focusedRegion !== "conversation.transcript") return undefined;
+          return document.querySelector<HTMLButtonElement>(
+            `[data-desktop-stage-pane="${current.state.focusedPaneId}"] [data-dock-action="${action}"] button`,
+          );
+        },
+      ),
+    [busy, compacting, hasClear, hasCompact, workspace, setOpen],
+  );
+  useEffect(() => {
+    if (!registerCommands) return;
+    const cleanup = commands.map(registry.register);
+    return () => cleanup.forEach((unregister) => unregister());
+  }, [commands, registry, registerCommands]);
+}
+
+export function usePromptSessionActions(
+  sessionId: string,
+  status: Status,
+  { registerCommands = true }: { registerCommands?: boolean } = {},
+) {
   // Lifecycle actions depend on the exact signed catalog entry. Re-resolve
   // when that asynchronously loaded entry changes, not on the next turn.
   useProviderCatalog();
@@ -44,6 +152,8 @@ export function usePromptSessionActions(sessionId: string, status: Status) {
     );
   const compact = resolve("compact");
   const clear = resolve("clear");
+  const hasCompact = compact !== null;
+  const hasClear = clear !== null;
   const busy = status === "busy";
   const compacting = busy && timeline.compactingTail;
   const context = useCompactionContext({
@@ -64,56 +174,27 @@ export function usePromptSessionActions(sessionId: string, status: Status) {
   }, [open, sessionId]);
   useEffect(() => {
     if (!busy) setOpen((action) => (action === "stop" ? null : action));
+  }, [busy]);
+  // The bound Prompt is the sole receiver of its confirmation requests.
+  // A split reader opens its own local confirmation directly, so a request
+  // sent to the Prompt cannot open a second modal in a bound reader.
+  useEffect(() => {
+    if (!registerCommands) return;
     const stop = (event: Event) => {
       if ((event as CustomEvent<string>).detail === sessionId && busy) setOpen("stop");
     };
+    const clear = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === sessionId && hasClear) setOpen("clear");
+    };
     globalThis.addEventListener(STOP_EVENT, stop);
-    return () => globalThis.removeEventListener(STOP_EVENT, stop);
-  }, [busy, sessionId]);
-  const hasCompact = compact !== null;
-  const hasClear = clear !== null;
-  const registry = useDesktopCommandActions();
-  const commands = useMemo<DesktopCommand[]>(
-    () => [
-      {
-        id: "prompt.compact",
-        title: "Compact Conversation",
-        group: "Prompt",
-        shortcut: DESKTOP_SHORTCUTS.compact,
-        contexts: ["prompt"],
-        regions: ["prompt.composer"],
-        allowInEditor: true,
-        when: () => hasCompact && !compacting,
-        run: () => setOpen("compact"),
-      },
-      {
-        id: "prompt.clear",
-        title: "Clear Conversation",
-        group: "Prompt",
-        shortcut: DESKTOP_SHORTCUTS.clear,
-        contexts: ["prompt"],
-        regions: ["prompt.composer"],
-        allowInEditor: true,
-        when: () => hasClear,
-        run: () => setOpen("clear"),
-      },
-      {
-        id: "session.stop",
-        title: "Stop Current Turn",
-        group: "Global",
-        shortcut: DESKTOP_SHORTCUTS.stop,
-        allowInEditor: true,
-        consumeWhenDisabled: true,
-        when: () => busy,
-        run: () => setOpen("stop"),
-      },
-    ],
-    [busy, compacting, hasClear, hasCompact],
-  );
-  useEffect(() => {
-    const cleanup = commands.map(registry.register);
-    return () => cleanup.forEach((unregister) => unregister());
-  }, [commands, registry]);
+    globalThis.addEventListener(CLEAR_EVENT, clear);
+    return () => {
+      globalThis.removeEventListener(STOP_EVENT, stop);
+      globalThis.removeEventListener(CLEAR_EVENT, clear);
+    };
+  }, [busy, hasClear, sessionId, registerCommands]);
+  usePromptLifecycleCommands(registerCommands, { busy, compacting, hasCompact, hasClear }, setOpen);
+  const close = useCallback(() => setOpen(null), []);
   const confirm = (): void => {
     const action = open;
     setOpen(null);
@@ -160,7 +241,7 @@ export function usePromptSessionActions(sessionId: string, status: Status) {
     },
     confirmation: {
       open,
-      close: () => setOpen(null),
+      close,
       confirm,
       sessionId,
       compact,

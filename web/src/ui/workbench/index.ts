@@ -65,6 +65,11 @@ export {
 } from "./PaneGroup";
 export { PaneSplitter, type PaneSplitterProps } from "./PaneSplitter";
 export {
+  PaneControlDock,
+  PaneControlDockDivider,
+  type PaneControlDockProps,
+} from "./PaneControlDock";
+export {
   QuotaStrip,
   type QuotaAccountReading,
   type QuotaGroupReading,

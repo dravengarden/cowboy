@@ -1,5 +1,5 @@
 import { Box, Stack } from "@mui/material";
-import { lazy, memo, Suspense, useCallback, useMemo, useRef, useState } from "react";
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Notice, ChromeAction, Text, uiSize, useUiTokens } from "../../ui";
 import { ComposerRecovery } from "../../PutBackButton";
 import { DesktopConversationReader } from "../reader";
@@ -19,6 +19,13 @@ import { desktopLeaderSequence, DESKTOP_WORKSPACE_KEYS } from "../commands/works
 import { DesktopStageSplitter } from "./DesktopStageSplitter";
 import { StageArtifactPane, StageDraftReader } from "./StageArtifactPane";
 import { StageTaskPane } from "./StageTaskPane";
+import { writableSession } from "./stageModel";
+import {
+  requestPromptClear,
+  requestPromptStop,
+  usePromptSessionActions,
+} from "../prompt/usePromptSessionActions";
+import { PromptSessionConfirm } from "../prompt/PromptSessionConfirm";
 
 const DesktopReviewView = lazy(async () => {
   const module = await import("../review/DesktopReviewView");
@@ -42,6 +49,40 @@ const StageReader = memo(function StageReader({
 }) {
   const props = useStageReaderProps(session);
   const stage = useDesktopStage();
+  const workspace = useDesktopWorkspace();
+  const writable = writableSession(session);
+  // The bound Prompt stays mounted even when folded. Its hook owns the
+  // confirmation events and chords; a reader only owns its own dialog
+  // when it is showing a different writable session.
+  const promptOwns = stage.hasPrompt && session.id === stage.prompt.bound?.sessionId;
+  const { actions, confirmation } = usePromptSessionActions(session.id, session.status, {
+    registerCommands: false,
+  });
+  const close = confirmation.close;
+  useEffect(() => {
+    if (promptOwns || !writable) close();
+  }, [promptOwns, writable, close]);
+  const readerOwnsKeys = workspace.focusedRegion === "conversation.transcript";
+  const lifecycleInScope =
+    stage.hasPrompt &&
+    stage.prompt.bound !== null &&
+    (readerOwnsKeys ? stage.state.focusedPaneId === paneId : promptOwns);
+  const lifecycle = writable
+    ? {
+        stop: {
+          busy: actions.stop.busy,
+          inScope: lifecycleInScope,
+          open: promptOwns ? () => requestPromptStop(session.id) : actions.stop.open,
+        },
+        ...(actions.clear && {
+          clear: {
+            inScope:
+              lifecycleInScope && (readerOwnsKeys || workspace.focusedRegion === "prompt.composer"),
+            open: promptOwns ? () => requestPromptClear(session.id) : actions.clear.open,
+          },
+        }),
+      }
+    : undefined;
   const showTab = useRef(stage.showTab);
   showTab.current = stage.showTab;
   const onOpenReply = useCallback(
@@ -54,7 +95,13 @@ const StageReader = memo(function StageReader({
   );
   return (
     <ComposerRecovery.Provider value={!session.system}>
-      <DesktopConversationReader {...props} paneId={paneId} onOpenReply={onOpenReply} />
+      <DesktopConversationReader
+        {...props}
+        paneId={paneId}
+        onOpenReply={onOpenReply}
+        lifecycle={lifecycle}
+      />
+      {writable && !promptOwns && <PromptSessionConfirm data={confirmation} />}
     </ComposerRecovery.Provider>
   );
 });
