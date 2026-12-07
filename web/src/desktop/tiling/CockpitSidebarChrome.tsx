@@ -106,11 +106,6 @@ export function AppCockpitSidebarChrome({
             },
           }}
         >
-          <Box
-            component="span"
-            data-desktop-pane-dot
-            sx={{ width: 6, height: 6, borderRadius: "50%", bgcolor: "primary.main", opacity: 0 }}
-          />
           {shown && (
             <DesktopExtensionsActivity
               sessionId={stage.root?.id}

@@ -7,7 +7,7 @@ import {
   SwapHorizOutlined,
 } from "@mui/icons-material";
 import { Box } from "@mui/material";
-import { ChromeAction, StatusGlyph, Text, UI_WEIGHT, uiSize, useUiTokens } from "../../ui";
+import { ChromeAction, Text, UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize, useUiTokens } from "../../ui";
 import type { PaneSlot } from "../stage/tilingStore";
 import { activePaneSurface } from "../stage/tilingStore";
 import { useDesktopStage } from "./stageContext";
@@ -46,21 +46,50 @@ export function PaneHeaderChrome({ pane }: { pane: PaneSlot }) {
       }}
     >
       <Box sx={{ display: "flex", minWidth: 0, alignItems: "center", gap: uiSize(5), flex: 1 }}>
-        <Text role="mono" weight={UI_WEIGHT.strong} tone={focused ? "accent" : "muted"}>
-          [{pane.id}]
-        </Text>
         <Box
           component="span"
-          data-desktop-pane-dot
+          data-pane-target={target ? (stage.prompt.state.pinned ? "pinned" : "true") : undefined}
+          title={
+            target
+              ? stage.prompt.state.pinned
+                ? "Prompt target (pinned)"
+                : "Prompt target"
+              : focused
+                ? "Focused pane"
+                : undefined
+          }
           sx={{
-            width: uiSize(6),
-            height: uiSize(6),
-            borderRadius: "50%",
-            bgcolor: focused ? tokens.accent.main : tokens.border.strong,
+            display: "inline-flex",
+            alignItems: "center",
+            px: uiSize(4),
+            py: uiSize(1),
+            borderRadius: `${String(UI_RADIUS.inset)}px`,
+            fontFamily: UI_FONT_FAMILY.mono,
+            fontSize: UI_TYPE.md,
+            fontWeight: UI_WEIGHT.strong,
+            lineHeight: 1.2,
             flexShrink: 0,
+            ...(target && stage.prompt.state.pinned
+              ? {
+                  bgcolor: tokens.tones.warning.bg,
+                  color: tokens.tones.warning.fg,
+                  border: `1px solid ${tokens.tones.warning.border}`,
+                }
+              : target || focused
+                ? {
+                    bgcolor: tokens.accent.softBg,
+                    color: tokens.accent.fg,
+                    border: `1px solid ${tokens.accent.softBorder}`,
+                  }
+                : {
+                    bgcolor: "transparent",
+                    color: tokens.text.muted,
+                    border: "1px solid transparent",
+                  }),
           }}
-        />
-        {target && <StatusGlyph status={stage.prompt.state.pinned ? "target-pinned" : "target"} />}
+        >
+          [{pane.id}]
+        </Box>
         <Text
           role="caption"
           truncate

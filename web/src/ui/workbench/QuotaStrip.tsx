@@ -115,6 +115,82 @@ function lowestRemaining(accounts: readonly QuotaAccountReading[]): number {
   return min;
 }
 
+function FullQuotaGroupRow({
+  group,
+  tokens,
+}: {
+  group: QuotaGroupReading;
+  tokens: CowboyUiTokens;
+}): React.JSX.Element {
+  const hasLabel = group.label.trim().length > 0;
+  return (
+    <Box
+      sx={{
+        display: "grid",
+        gridTemplateColumns: hasLabel
+          ? `${uiSize(66)} repeat(${String(group.windows.length)}, auto)`
+          : `repeat(${String(group.windows.length)}, auto)`,
+        alignItems: "baseline",
+        columnGap: uiSize(8),
+        fontFamily: UI_FONT_FAMILY.mono,
+        fontSize: UI_TYPE.xs,
+        fontVariantNumeric: "tabular-nums",
+      }}
+    >
+      {hasLabel ? (
+        <Box
+          component="span"
+          sx={{
+            fontFamily: UI_FONT_FAMILY.ui,
+            color: tokens.text.secondary,
+            fontWeight: UI_WEIGHT.medium,
+          }}
+        >
+          {group.label}
+        </Box>
+      ) : null}
+      {group.windows.map((w) => (
+        <Box
+          key={`${group.label}-${w.windowLabel}`}
+          component="span"
+          sx={{
+            display: "inline-flex",
+            alignItems: "baseline",
+            gap: uiSize(3),
+            whiteSpace: "nowrap",
+          }}
+        >
+          <Box component="span" sx={{ color: tokens.text.muted }}>
+            {w.windowLabel}
+          </Box>
+          <Box
+            component="span"
+            sx={{
+              fontWeight: UI_WEIGHT.heading,
+              color: quotaToneColor(w.remaining, tokens),
+            }}
+          >
+            {`${String(w.remaining)}%`}
+          </Box>
+          {w.resetIn ? (
+            <Box
+              component="span"
+              sx={{
+                color:
+                  w.remaining <= 30 ? quotaToneColor(w.remaining, tokens) : tokens.text.muted,
+                opacity: 0.85,
+                fontSize: UI_TYPE.xs,
+              }}
+            >
+              {w.resetIn}
+            </Box>
+          ) : null}
+        </Box>
+      ))}
+    </Box>
+  );
+}
+
 function FullAccountCell({
   account,
   tokens,
@@ -141,69 +217,7 @@ function FullAccountCell({
         </Box>
         <Box sx={{ display: "flex", flexDirection: "column", gap: "1px", lineHeight: 1.18 }}>
           {account.groups.map((group) => (
-            <Box
-              key={group.label}
-              sx={{
-                display: "grid",
-                gridTemplateColumns: `${uiSize(66)} repeat(2, auto)`,
-                alignItems: "baseline",
-                columnGap: uiSize(8),
-                fontFamily: UI_FONT_FAMILY.mono,
-                fontSize: UI_TYPE.xs,
-                fontVariantNumeric: "tabular-nums",
-              }}
-            >
-              <Box
-                component="span"
-                sx={{
-                  fontFamily: UI_FONT_FAMILY.ui,
-                  color: tokens.text.secondary,
-                  fontWeight: UI_WEIGHT.medium,
-                }}
-              >
-                {group.label}
-              </Box>
-              {group.windows.map((w) => (
-                <Box
-                  key={`${group.label}-${w.windowLabel}`}
-                  component="span"
-                  sx={{
-                    display: "inline-flex",
-                    alignItems: "baseline",
-                    gap: uiSize(3),
-                    whiteSpace: "nowrap",
-                  }}
-                >
-                  <Box component="span" sx={{ color: tokens.text.muted }}>
-                    {w.windowLabel}
-                  </Box>
-                  <Box
-                    component="span"
-                    sx={{
-                      fontWeight: UI_WEIGHT.heading,
-                      color: quotaToneColor(w.remaining, tokens),
-                    }}
-                  >
-                    {`${String(w.remaining)}%`}
-                  </Box>
-                  {w.resetIn ? (
-                    <Box
-                      component="span"
-                      sx={{
-                        color:
-                          w.remaining <= 30
-                            ? quotaToneColor(w.remaining, tokens)
-                            : tokens.text.muted,
-                        opacity: 0.85,
-                        fontSize: UI_TYPE.xs,
-                      }}
-                    >
-                      {w.resetIn}
-                    </Box>
-                  ) : null}
-                </Box>
-              ))}
-            </Box>
+            <FullQuotaGroupRow key={group.label || "only"} group={group} tokens={tokens} />
           ))}
         </Box>
       </Box>

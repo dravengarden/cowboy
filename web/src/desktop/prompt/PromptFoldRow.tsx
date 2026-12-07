@@ -58,7 +58,7 @@ export function PromptFoldRow({
   }, []);
   const send = specs.find((spec) => spec.id === "send");
   return (
-    <Box sx={{ position: "relative", minWidth: 0, px: uiSize(8), py: uiSize(5) }}>
+    <Box sx={{ position: "relative", minWidth: 0, px: uiSize(8), py: uiSize(3) }}>
       <Box
         ref={bar}
         data-ui-fold-bar="prompt-actions"
@@ -79,6 +79,7 @@ export function PromptFoldRow({
             minWidth: 0,
             alignItems: "center",
             gap: uiSize(4),
+            py: uiSize(2),
             overflowX: "auto",
             overflowY: "hidden",
             scrollbarWidth: "none",

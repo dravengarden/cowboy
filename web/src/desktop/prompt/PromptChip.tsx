@@ -99,6 +99,7 @@ export function PromptChip({
         justifyContent: "center",
         gap: uiSize(4),
         height: uiSize(24),
+        boxSizing: "border-box",
         ...uiHitSlop(24),
         pl: uiSize(6),
         pr: uiSize(3),

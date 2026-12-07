@@ -65,3 +65,38 @@ test("compact quota names retain only distinctive segments", () => {
     assert.equal(compactQuotaAccountName(title, provider), expected);
   }
 });
+
+test("Antigravity quota readings show only the Gemini pool without a Gemini label", () => {
+  const resetsAt = Math.floor(Date.now() / 1000) + 7200;
+  const usage: ProviderUsage = {
+    provider: "antigravity",
+    status: "available",
+    source: "test",
+    observed_at_ms: 1,
+    rate_limits: {
+      rateLimitsByLimitId: {
+        "0000-gemini-models": {
+          limitName: "Gemini Models",
+          primary: { usedPercent: 11, windowDurationMins: 300, resetsAt },
+          secondary: { usedPercent: 26, windowDurationMins: 10080, resetsAt: resetsAt + 86400 },
+        },
+        "0100-claude-gpt": {
+          limitName: "Claude and GPT models",
+          primary: { usedPercent: 0, windowDurationMins: 300, resetsAt },
+          secondary: { usedPercent: 50, windowDurationMins: 10080, resetsAt: resetsAt + 86400 },
+        },
+      },
+    },
+  };
+  const [reading] = quotaReadings([{ ...card(usage), title: "Antigravity · Husky" }]);
+  assert.equal(reading?.accountName, "Husky");
+  assert.equal(reading?.groups?.length, 1);
+  assert.equal(reading?.groups?.[0]?.label, "");
+  assert.deepEqual(
+    reading?.groups?.[0]?.windows.map((w) => [w.windowLabel, w.remaining]),
+    [
+      ["5h", 89],
+      ["Weekly", 74],
+    ],
+  );
+});

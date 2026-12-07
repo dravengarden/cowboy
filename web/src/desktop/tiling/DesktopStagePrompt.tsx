@@ -67,16 +67,6 @@ export function DesktopStagePrompt() {
             overflowX: "auto",
           }}
         >
-          <Box
-            component="span"
-            data-desktop-pane-dot
-            sx={{
-              width: uiSize(6),
-              height: uiSize(6),
-              borderRadius: "50%",
-              bgcolor: tokens.accent.main,
-            }}
-          />
           <Text role="overline" sx={{ whiteSpace: "nowrap" }}>
             Prompt
           </Text>

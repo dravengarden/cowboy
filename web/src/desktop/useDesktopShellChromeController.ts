@@ -73,9 +73,19 @@ function quotaReadingFor(card: UsageAccountCard, widget: UsageWidgetProvider): Q
   if (usageWidgetHasBalance(widget)) {
     return { ...identity, balance: formatCompactCurrency(widget.balance, widget.currency) };
   }
+  const rawGroups = widget.groups;
+  if (card.usage.provider === "antigravity" && rawGroups && rawGroups.length > 0) {
+    const gemini =
+      rawGroups.find((group) => group.id === "gemini" || /^gemini\b/i.test(group.label)) ??
+      rawGroups[0]!;
+    return {
+      ...identity,
+      groups: [{ label: "", windows: gemini.windows.map(quotaWindow) }],
+    };
+  }
   return {
     ...identity,
-    groups: widget.groups?.map((group) => ({
+    groups: rawGroups?.map((group) => ({
       label: group.label,
       windows: group.windows.map(quotaWindow),
     })) ?? [{ label: "", windows: (widget.windows ?? [widget]).map(quotaWindow) }],
