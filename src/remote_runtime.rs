@@ -44,6 +44,8 @@ mod highwaters;
 mod subagent_delivery;
 mod worker_tasks;
 pub use highwaters::RuntimeHighwaters;
+#[cfg(test)]
+use highwaters::update_snapshot_from_event;
 mod native_admission;
 mod native_donor;
 mod notice_recovery;
@@ -2638,6 +2640,21 @@ fn pending_prompt_for(shared: &Shared, session_id: &str) -> bool {
     })
 }
 
+// A snapshot may already include a replayed retirement event. Only apply
+// the decrement when that event advances the snapshot's runtime watermark.
+fn retire_snapshot_prompt(count: u64, watermark: u64, seq: u64, event: &RuntimeEvent) -> u64 {
+    if seq > watermark
+        && matches!(
+            event,
+            RuntimeEvent::TurnStarted { .. } | RuntimeEvent::UndeliveredPrompt { .. }
+        )
+    {
+        count.saturating_sub(1)
+    } else {
+        count
+    }
+}
+
 fn idle_snapshot_guard(shared: &Shared, worker: &WorkerSnapshot) -> Option<u64> {
     let idle = worker.current_turn_id.is_none()
         && worker.pending_prompt_count == 0
@@ -2652,106 +2669,6 @@ fn idle_snapshot_guard(shared: &Shared, worker: &WorkerSnapshot) -> Option<u64> 
 fn reconcile_idle_guard(shared: &Shared, session_id: &str, guard_epoch: Option<u64>) {
     if let Some(guard_epoch) = guard_epoch {
         shared.hub.reconcile_runtime_idle(session_id, guard_epoch);
-    }
-}
-
-fn update_snapshot_from_event(
-    shared: &Shared,
-    session_id: &str,
-    runtime_seq: u64,
-    event: &RuntimeEvent,
-) {
-    let mut workers = shared.workers.lock();
-    let Some(worker) = workers.get_mut(session_id) else {
-        return;
-    };
-    worker.last_runtime_seq = runtime_seq;
-    match event {
-        RuntimeEvent::Ready { agent_session_id } => {
-            worker.state = WorkerState::Running;
-            if agent_session_id.is_some() {
-                worker.agent_session_id.clone_from(agent_session_id);
-            }
-        }
-        RuntimeEvent::Status { state, .. } => {
-            worker.state = *state;
-            if *state == WorkerState::Exited {
-                worker.native_cycle_active = false;
-            }
-            if matches!(state, WorkerState::Exited | WorkerState::Crashed) {
-                worker.native_cycle_id = None;
-            }
-        }
-        RuntimeEvent::TurnStarted { turn_id, .. } => {
-            worker.state = WorkerState::Busy;
-            worker.current_turn_id = Some(turn_id.clone());
-            worker.native_cycle_id = None;
-        }
-        RuntimeEvent::TurnEnded { turn_id, .. } => {
-            if worker.current_turn_id.as_deref() == Some(turn_id) {
-                worker.current_turn_id = None;
-            }
-        }
-        RuntimeEvent::AgentSessionId {
-            agent_session_id, ..
-        } => {
-            worker.agent_session_id = Some(agent_session_id.clone());
-        }
-        RuntimeEvent::PermissionRequest { request_id, .. } => {
-            if !worker.pending_permissions.contains(request_id) {
-                worker.pending_permissions.push(request_id.clone());
-            }
-        }
-        RuntimeEvent::PermissionResolved { request_id, .. } => {
-            worker.pending_permissions.retain(|id| id != request_id);
-        }
-        RuntimeEvent::ConfigOptions { options } => {
-            worker.config_options = Some(options.clone());
-        }
-        RuntimeEvent::ContextUsage { used, size, .. } => {
-            worker.context_used = Some(*used);
-            worker.context_size = Some(*size);
-        }
-        RuntimeEvent::Update { update, .. }
-            if crate::runtime_wire::current_turn_support(update).is_some() =>
-        {
-            worker.supports_current_turn =
-                crate::runtime_wire::current_turn_support(update).unwrap_or(false);
-            worker.delivery_controls.next_checkpoint = update
-                .get("nextCheckpoint")
-                .and_then(serde_json::Value::as_bool)
-                .unwrap_or(false);
-            shared.apply_wrap_up_capability_update(session_id, update, worker);
-        }
-        RuntimeEvent::Update { update, .. }
-            if crate::runtime_wire::background_tasks_count(update).is_some() =>
-        {
-            worker.apply_background_tasks_update(update);
-        }
-        RuntimeEvent::Update { update, .. }
-            if crate::runtime_wire::native_cycle(update).is_some() =>
-        {
-            let cycle = crate::runtime_wire::native_cycle(update).flatten();
-            worker.native_cycle_active = cycle.is_some();
-            worker.native_cycle_id = cycle;
-        }
-        RuntimeEvent::Update { .. }
-        | RuntimeEvent::ScheduleWakeup { .. }
-        | RuntimeEvent::UndeliveredPrompt { .. }
-        | RuntimeEvent::CommandRejected { .. }
-        | RuntimeEvent::Error { .. } => {}
-    }
-    let exited_worker = matches!(
-        event,
-        RuntimeEvent::Status {
-            state: WorkerState::Exited,
-            ..
-        }
-    )
-    .then(|| worker.clone());
-    drop(workers);
-    if let Some(exited_worker) = exited_worker {
-        snapshot::observe_departing_cleanup_snapshot(shared, &exited_worker);
     }
 }
 
@@ -3235,6 +3152,64 @@ mod tests {
         hub.set_background_tasks("s", 3);
         hub.set_status("s", Status::Starting, None);
         assert_eq!(background(&hub), 0);
+    }
+
+    #[tokio::test]
+    async fn prompt_retirement_events_decrement_pending_count_once() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        hub.adopt_worker_pending_prompt("s");
+        let mut worker = snapshot("s");
+        worker.pending_prompt_count = 2;
+        worker.last_runtime_seq = 10;
+        let runtime = RemoteRuntime::for_test(hub, vec![worker]);
+        let started = RuntimeEvent::TurnStarted {
+            turn_id: "turn".into(),
+            command_id: "first".into(),
+        };
+        update_snapshot_from_event(&runtime.shared, "s", 11, &started);
+        update_snapshot_from_event(&runtime.shared, "s", 11, &started);
+        assert_eq!(runtime.shared.workers.lock()["s"].pending_prompt_count, 1);
+        let undelivered = RuntimeEvent::UndeliveredPrompt {
+            command_id: "second".into(),
+            cmid: None,
+            content: vec![],
+            error: "refused".into(),
+        };
+        update_snapshot_from_event(&runtime.shared, "s", 12, &undelivered);
+        assert_eq!(runtime.shared.workers.lock()["s"].pending_prompt_count, 0);
+        update_snapshot_from_event(
+            &runtime.shared,
+            "s",
+            13,
+            &RuntimeEvent::TurnEnded {
+                turn_id: "turn".into(),
+                stop_reason: "end_turn".into(),
+                usage: None,
+            },
+        );
+        update_snapshot_from_event(
+            &runtime.shared,
+            "s",
+            14,
+            &RuntimeEvent::Status {
+                state: WorkerState::Running,
+                detail: None,
+            },
+        );
+        let idle = runtime.shared.workers.lock()["s"].clone();
+        assert!(idle_snapshot_guard(&runtime.shared, &idle).is_some());
+        assert_eq!(
+            runtime.delivery_diagnostics("s")["worker"]["pending_prompt_count"],
+            0
+        );
     }
 
     #[tokio::test]

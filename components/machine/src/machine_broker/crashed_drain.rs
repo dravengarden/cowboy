@@ -410,7 +410,7 @@ impl Broker {
             // Publish an ordered snapshot clearing `crashed_drain_active` even
             // when the prompt queue was empty so a post-handover Controller
             // without the original pending command clears its drain marker (R12-M1).
-            self.publish_snapshot_after_crashed_flush(&sid, true);
+            self.publish_snapshot_after_prompt_refusal(&sid, true);
         }
         self.maybe_cutover(&sid);
     }
