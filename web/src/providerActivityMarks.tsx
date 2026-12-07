@@ -27,6 +27,12 @@ const assetLevitateParticle = keyframes`
   100% { transform: translateY(-13px) scale(0.4); opacity: 0; }
 `;
 
+const centeredGraphic = {
+  display: "inline-flex",
+  alignItems: "center",
+  justifyContent: "center",
+} as const;
+
 export function AssetActivityMark({
   kind,
   period,
@@ -72,10 +78,10 @@ export function AssetActivityMark({
               },
           }}
         >
-          <Box className="provider-signal-base" sx={{ position: "absolute", inset: 0 }}>
+          <Box className="provider-signal-base" sx={{ position: "absolute", inset: 0, ...centeredGraphic }}>
             {graphic()}
           </Box>
-          <Box className="provider-signal-sweep" sx={{ position: "absolute", inset: 0 }}>
+          <Box className="provider-signal-sweep" sx={{ position: "absolute", inset: 0, ...centeredGraphic }}>
             {graphic()}
           </Box>
         </Box>
@@ -88,7 +94,7 @@ export function AssetActivityMark({
           sx={{
             width: box,
             height: box,
-            display: "inline-flex",
+            ...centeredGraphic,
             animation: reducedMotion
               ? "none"
               : `${assetPulseMotion} ${period}ms ease-in-out infinite`,
@@ -122,9 +128,9 @@ export function AssetActivityMark({
             sx={{
               position: "absolute",
               left: "50%",
-              bottom: "-2px",
+              bottom: "-14%",
               width: "80%",
-              height: "2px",
+              height: "max(1.5px, 14%)",
               borderRadius: "50%",
               bgcolor: "text.primary",
               transform: "translateX(-50%)",
@@ -142,8 +148,8 @@ export function AssetActivityMark({
                 position: "absolute",
                 left: particle.left,
                 bottom: 0,
-                width: "2px",
-                height: "2px",
+                width: "max(1.5px, 14%)",
+                height: "max(1.5px, 14%)",
                 borderRadius: "50%",
                 bgcolor: particle.color,
                 opacity: 0,
@@ -157,7 +163,8 @@ export function AssetActivityMark({
             sx={{
               position: "absolute",
               inset: 0,
-              display: "inline-flex",
+              ...centeredGraphic,
+              transformOrigin: "center",
               animation: reducedMotion
                 ? "none"
                 : `${assetLevitateMotion} ${period}ms ease-in-out infinite`,

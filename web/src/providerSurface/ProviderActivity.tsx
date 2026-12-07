@@ -50,7 +50,7 @@ const ACTIVITY_MARK_SIZE = 14;
 const ACTIVITY_TERMINAL_SIZE = 17;
 
 function scaledActivityMark(size: number): string {
-  return `${size}px`;
+  return desktopSize(size);
 }
 
 export function LegacyProviderActivity(): React.JSX.Element {
@@ -94,7 +94,7 @@ function ProviderActivityIndicator({
     case "progress_ring":
       return (
         <CircularProgress
-          size={ACTIVITY_MARK_SIZE}
+          size={desktopSize(ACTIVITY_MARK_SIZE)}
           thickness={5}
           color="inherit"
           aria-hidden
@@ -169,7 +169,7 @@ function ProviderActivityIndicator({
     case "asset_levitate": {
       const asset = assets.get(indicator.asset);
       if (!asset) {
-        return <CircularProgress size={ACTIVITY_MARK_SIZE} aria-hidden />;
+        return <CircularProgress size={desktopSize(ACTIVITY_MARK_SIZE)} aria-hidden />;
       }
       return (
         <AssetActivityMark

@@ -36,3 +36,23 @@ test("ProviderActivity text shimmer uses a seamless non-repeating loop without r
     false,
   );
 });
+
+test("Provider activity uses the same scaled size for mark slots and rings", () => {
+  assert(providerSurfaceSource.includes("return desktopSize(size);"));
+  assertEquals(
+    providerSurfaceSource.match(/size=\{desktopSize\(ACTIVITY_MARK_SIZE\)\}/g)?.length,
+    2,
+  );
+});
+
+test("animated asset layers center their graphics and keep levitation geometry proportional", async () => {
+  const source = await readFile(new URL("./providerActivityMarks.tsx", import.meta.url), "utf8");
+  assert(source.includes('alignItems: "center"'));
+  assert(source.includes('justifyContent: "center"'));
+  assertEquals(source.match(/\.\.\.centeredGraphic/g)?.length, 4);
+  assert(source.includes('transformOrigin: "center"'));
+  assert(source.includes('left: "50%"'));
+  assert(source.includes('bottom: "-14%"'));
+  assert(source.includes('width: "80%"'));
+  assertEquals(source.match(/"max\(1\.5px, 14%\)"/g)?.length, 3);
+});
