@@ -2,9 +2,9 @@
 //!
 //! An action arrives through the managed-call gateway after the coordinator
 //! authorized the parent, so every operation here acts for exactly that
-//! session and its owner. A read program runs exclusively in `blitz-sandbox`
+//! session and its owner. A read program runs exclusively in the Cowboy sandbox
 //! (`workerd` + `esbuild` + pinned Bubblewrap namespaces without network +
-//! `blitz-supervisor` with seccomp-BPF, delegated cgroup v2, and an independent
+//! `cowboy-sandbox-supervisor` with seccomp-BPF, delegated cgroup v2, and an independent
 //! wall-clock deadline); it reaches Cowboy only through the Unix-socket broker
 //! below, which validates every operation and bounds every reply. There is no
 //! Bun or unsandboxed fallback.
@@ -44,6 +44,7 @@ mod event_reads;
 mod json_reads;
 mod manifest;
 mod observations;
+mod overflow;
 mod result_window;
 mod subagent_actions;
 mod swarm_actions;
@@ -88,11 +89,20 @@ pub(super) async fn read(
     mut program: Program,
 ) -> Value {
     let started = tokio::time::Instant::now();
-    let (cowboy_mcp_profile, active_assignment) =
-        match experiments_runtime::resolve_cowboy_mcp_context(state, meta).await {
-            Ok(ctx) => ctx,
-            Err(code) => return error(code),
-        };
+    let active_assignment = match experiments_runtime::resolve_cowboy_mcp_context(state, meta).await
+    {
+        Ok(ctx) => ctx,
+        Err(code) => return error(code),
+    };
+    // Resource retrieval is a bounded cache read, not a JavaScript program.
+    // It deliberately uses the existing authenticated read envelope so
+    // retained workers need no new wire action or separate credential.
+    if !program.module
+        && !program.typescript
+        && let Some(uri) = cowboy::agent_mcp::overflow_read_uri(&program.code)
+    {
+        return overflow::read_for_parent(state, meta, grant, uri).await;
+    }
     let admission = &*admission::ADMISSION;
     let wait = admission::Admission::wait_budget(program.timeout_ms);
     let _slot = match admission.acquire(&meta.id, wait).await {
@@ -124,7 +134,6 @@ pub(super) async fn read(
         grant,
         meta,
         ledger,
-        cowboy_mcp_profile,
         exposure: manifest::exposure(state, meta),
         observed_ops: parking_lot::Mutex::new(Vec::new()),
         observed_help_topic: parking_lot::Mutex::new(None),
@@ -180,6 +189,10 @@ trait Host: Sync {
         self.call(op, args, remaining)
     }
 
+    fn spill(&self, _value: &Value) -> Option<Value> {
+        None
+    }
+
     fn authorize_before_relay(
         &self,
         _op: &str,
@@ -205,7 +218,6 @@ struct SessionHost<'a> {
     grant: &'a Grant,
     meta: &'a SessionMeta,
     ledger: &'a Ledger,
-    cowboy_mcp_profile: String,
     exposure: crate::agent_api::HelpExposure,
     observed_ops: parking_lot::Mutex<Vec<String>>,
     observed_help_topic: parking_lot::Mutex<Option<String>>,
@@ -302,6 +314,11 @@ fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
 }
 
 impl Host for SessionHost<'_> {
+    fn spill(&self, value: &Value) -> Option<Value> {
+        let scope = overflow::principal(&self.state.service_id, self.meta, self.grant)?;
+        overflow::spill(&scope, value)
+    }
+
     async fn call(&self, op: &str, args: Value, remaining: Duration) -> Result<Value, String> {
         // Programs can run for a minute. A parent may close, change owner or
         // lose its account while a preceding operation is awaiting a reply.
@@ -715,20 +732,13 @@ impl SessionHost<'_> {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let call_id = arg_str(args, "call_id")?.to_owned();
-        let mut effective_args = args.clone();
-        if self.cowboy_mcp_profile == "v2_compact"
-            && effective_args.get("compact").is_none()
-            && let Some(obj) = effective_args.as_object_mut()
-        {
-            obj.insert("compact".to_owned(), Value::Bool(true));
-        }
         super::managed_calls::prepare_windowed_result(
             self.state,
             self.meta,
             self.ledger,
             &call_id,
             budget,
-            |result| result_window(result, &effective_args),
+            |result| result_window(result, args),
         )
         .await
     }
@@ -745,20 +755,13 @@ impl SessionHost<'_> {
                 .store(true, std::sync::atomic::Ordering::Relaxed);
         }
         let call_id = arg_str(args, "call_id")?.to_owned();
-        let mut effective_args = args.clone();
-        if self.cowboy_mcp_profile == "v2_compact"
-            && effective_args.get("compact").is_none()
-            && let Some(obj) = effective_args.as_object_mut()
-        {
-            obj.insert("compact".to_owned(), Value::Bool(true));
-        }
         super::managed_calls::read_windowed_result(
             self.state,
             self.meta,
             self.ledger,
             &call_id,
             budget,
-            |result| result_window(result, &effective_args),
+            |result| result_window(result, args),
         )
         .await
     }
@@ -824,7 +827,7 @@ impl SessionHost<'_> {
                 if let Some(topic) = args.get("topic").and_then(Value::as_str) {
                     *self.observed_help_topic.lock() = Some(topic.to_owned());
                 }
-                manifest::help(args, &self.cowboy_mcp_profile, &self.exposure, self.meta)?
+                manifest::help(args, &self.exposure, self.meta)?
             }
             "widgets.list" | "widgets.read" => {
                 widgets::read(self.state, self.meta, op, args).await?
@@ -1400,7 +1403,7 @@ fn bounded(text: &str, chars: usize) -> String {
     }
 }
 
-fn finish(done: bool, mut frame: Value) -> Value {
+fn finish(done: bool, mut frame: Value, spill: impl FnOnce(&Value) -> Option<Value>) -> Value {
     let logs = frame
         .get("logs")
         .and_then(Value::as_str)
@@ -1410,9 +1413,9 @@ fn finish(done: bool, mut frame: Value) -> Value {
         let result = frame.get_mut("value").map_or(Value::Null, Value::take);
         let size = serde_json::to_vec(&result).map_or(usize::MAX, |bytes| bytes.len());
         if size > MAX_RESULT_BYTES {
-            json!({"schema":1,"state":"error","error":{"code":"result_too_large","bytes":size,
+            spill(&result).unwrap_or_else(|| json!({"schema":1,"state":"error","error":{"code":"result_too_large","bytes":size,
                 "limit":MAX_RESULT_BYTES,"largest":largest_fields(&result),
-                "message":"return a projection: map to the needed fields or pass a smaller limit; calls.result accepts up to chars:12000 (auto-fitted to 16 KiB) and other text reads up to chars:4000, continuing from range.next"}})
+                "message":"return a projection: map to the needed fields or pass a smaller limit; calls.result accepts up to chars:12000 (auto-fitted to 16 KiB) and other text reads up to chars:4000, continuing from range.next"}}))
         } else {
             json!({"schema":1,"state":"ok","value":result})
         }

@@ -362,12 +362,13 @@ export type DraftChange =
 // Document receipt returns committed + document_id, or unknown. Replay never edits twice.
 "#;
 
-/// Topics advertised by `help:"index"`; `review` and `receipts` alias `actions`.
+/// Topics advertised by `help:"index"`; review has its own compact card.
 pub const HELP_TOPICS: &[&str] = &[
     "session",
     "sessions",
     "usage",
     "calls",
+    "review",
     "machines",
     "configuration",
     "documents",
@@ -388,7 +389,7 @@ pub const HELP_TOPICS: &[&str] = &[
     "actions",
 ];
 
-/// Focused ~900-byte review-only schema for the `v2_compact` profile so review
+/// Focused review-only schema so review
 /// discovery does not reload the entire 3.2 KiB `ACTION_SDK`.
 const REVIEW_COMPACT_SDK: &str = r#"// cowboy-review-v3: reviews are asks, calls.start({purpose:'review'|'design_review',...})
 // Keys: provider?('auto'|'codex'|'claude-code'|'antigravity'), preset? (omit to route), focus?,
@@ -396,29 +397,31 @@ const REVIEW_COMPACT_SDK: &str = r#"// cowboy-review-v3: reviews are asks, calls
 //   with base), files?:string[] (<=32), fresh?:bool, notify?:bool, ask?:bool, title?.
 // Note: use `provider` (NOT `agent`); `focus` scopes a review, `instruction` is for other asks.
 // Follow-up round: {purpose, child_session_id, instruction, risk:'high', reason, notify?:true}.
-// Policy and budgets: calls.capabilities().review_selection. review.start remains an alias of this call
-//   (design:true for design_review). Read the result in one page: calls.result({call_id, chars:12000, compact:true}).
+// Policy and budgets: calls.capabilities().review_selection. review.start remains an alias (design:true
+//   for design_review; takes focus, not purpose/instruction). Read calls.result({call_id, chars:12000}).
+// For multi-minute asks use notify:true and end the turn until the completion notice.
 "#;
 
-/// Exact single-operation help cards for `v2_compact`.
+/// Exact single-operation help cards for common operations.
 fn exact_operation_help(op: &str) -> Option<&'static str> {
     match op {
         "review.start" => Some(REVIEW_COMPACT_SDK),
         "calls.result" => Some(
-            "// calls.result({call_id, offset?:0, chars?:12000, compact?:true})\n\
-             // Returns result text auto-fitted to 16 KiB; compact:true strips verbose envelope.\n\
-             // Continue from result.range.next when non-null.\n",
+            "// await cowboy.calls.result(call_id, {offset?:number, chars?:number, compact?:boolean})\n\
+             // chars default 1000, max 12000, auto-fitted to 16 KiB. compact defaults true.\n\
+             // Use chars:12000 for long results; continue from result.range.next when non-null.\n",
         ),
         "calls.start" => Some(
-            "// calls.start({provider?:'auto', preset?, purpose?:'analysis'|'review'|'design_review', \
+            "// cowboy_execute({action:'calls.start',operation,arguments:{provider?, preset?, purpose?:'analysis'|'review'|'design_review', \
              instruction?, focus?, task?, base?, fresh?, child_session_id?, files?, root?, sessions?, risk?, reason?, \
-             notify?:bool, ask?:bool, title?})\n\
-             // Ask verb: reviews use focus (+ task/base/root); other asks use instruction. `provider`, not `agent`;\n\
-             // `sessions` is standalone history analysis. Delegate edits with control.apply sessions.delegate.\n",
+             capability?:'image.generate'|'image.edit', notify?:bool, ask?:bool, title?}})\n\
+             // Ask: scoped reviews use focus (+ task/base/root), continued reviews and other asks use instruction.\n\
+             // provider, not agent; omit preset to route. risk:'high' needs reason. notify:true for long asks.\n\
+             // sessions is standalone history analysis. Delegate edits with control.apply sessions.delegate.\n",
         ),
         "widgets.publish" => Some(
-            "// widgets.publish({widget_id, title, body:{schema:1, root:Node}})\n\
-             // Button nodes require explicit type:'button'; read help('widgets') for full Node union.\n",
+            "// cowboy_execute({action:'widgets.publish',operation,arguments:{widget_id?,document:WidgetDocument}})\n\
+             // Returns widget_id, handle, revision and state_version. Read help('widgets') for WidgetDocument and Node types.\n",
         ),
         _ => None,
     }
@@ -530,71 +533,49 @@ fn action_help(e: &HelpExposure) -> serde_json::Value {
     value
 }
 
-/// Profile-aware `help(topic)` serving `v1_current` (default) or `v2_compact`
-/// (split `review`, comma-batched `help('calls,review')`, and exact `help('review.start')`).
+/// Historical launch descriptors still carry a profile name. Both old and
+/// new descriptors resolve to the same compact help; profile is no longer a switch.
 pub fn help_for_profile(
     topic: &str,
-    profile: &str,
+    _profile: &str,
     exposure: &HelpExposure,
 ) -> Option<serde_json::Value> {
-    use serde_json::json;
-    if disabled_topic(topic, exposure).is_some() {
-        return None;
-    }
-    if profile != "v2_compact" {
-        return help(topic, exposure);
-    }
-    // 1. Comma-batched topics (up to 4 distinct topics in one round trip).
-    if topic.contains(',') {
-        let parts: Vec<&str> = topic
-            .split(',')
-            .map(str::trim)
-            .filter(|p| !p.is_empty())
-            .collect();
-        if parts.is_empty() || parts.len() > 4 {
-            return None;
-        }
-        let mut topics = serde_json::Map::new();
-        for part in parts {
-            let sub = help_for_profile(part, profile, exposure)?;
-            topics.insert(part.to_owned(), sub);
-        }
-        return Some(json!({
-            "api": API_VERSION,
-            "profile": "v2_compact",
-            "topics": topics,
-            "revision": revision_for(exposure),
-        }));
-    }
-    // 2. Exact operation card (e.g. `review.start`, `calls.result`, `calls.start`, `widgets.publish`).
-    if let Some(exact) = exact_operation_help(topic) {
-        return Some(json!({
-            "api": API_VERSION,
-            "profile": "v2_compact",
-            "operation": topic,
-            "types": exact,
-            "revision": revision_for(exposure),
-        }));
-    }
-    // 3. Dedicated split `review` topic (~900 B vs 3.2 KB ACTION_SDK).
-    if topic == "review" {
-        return Some(json!({
-            "api": API_VERSION,
-            "profile": "v2_compact",
-            "types": REVIEW_COMPACT_SDK,
-            "actions_all": "help(\"actions\")",
-            "revision": revision_for(exposure),
-        }));
-    }
-    let mut val = help(topic, exposure)?;
-    val["profile"] = json!("v2_compact");
-    Some(val)
+    help(topic, exposure)
 }
 
 pub fn help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value> {
     use serde_json::json;
     if disabled_topic(topic, exposure).is_some() {
         return None;
+    }
+    let parts = cowboy::agent_mcp::help_topics(topic)?;
+    if parts.len() > 1 {
+        let topics = parts
+            .into_iter()
+            .map(|part| Some((part.to_owned(), single_help(part, exposure)?)))
+            .collect::<Option<serde_json::Map<_, _>>>()?;
+        return Some(json!({
+            "api":API_VERSION, "profile":"v2_compact", "topics":topics,
+            "revision":revision_for(exposure),
+        }));
+    }
+    single_help(parts[0], exposure)
+}
+
+fn single_help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value> {
+    use serde_json::json;
+    if let Some(exact) = exact_operation_help(topic) {
+        return Some(json!({
+            "api":API_VERSION, "profile":"v2_compact", "operation":topic,
+            "types":exact, "revision":revision_for(exposure),
+        }));
+    }
+    if topic == "review" {
+        return Some(json!({
+            "api":API_VERSION, "profile":"v2_compact", "types":REVIEW_COMPACT_SDK,
+            "review_start":"review.start remains an alias of calls.start",
+            "actions_all":"help(\"actions\")", "revision":revision_for(exposure),
+        }));
     }
     // Agents ask for the operation they are about to call ("review.start",
     // "sessions.history"); answer with the topic that documents it.
@@ -675,15 +656,9 @@ pub fn help(topic: &str, exposure: &HelpExposure) -> Option<serde_json::Value> {
             json!({"api":API_VERSION,"types":([SDK_HEADER,WORKFLOWS_SDK,WORKFLOWS_TYPES].concat())}),
         ),
         "actions" | "receipts" => Some(action_help(exposure)),
-        "review" => {
-            let mut value = action_help(exposure);
-            value["review_start"] = json!(
-                "review.start remains an alias of calls.start purpose review (design:true for design_review)"
-            );
-            Some(value)
-        }
         _ => None,
     }?;
+    value["profile"] = json!("v2_compact");
     value["revision"] = json!(revision_for(exposure));
     Some(value)
 }
@@ -714,6 +689,22 @@ pub fn revision() -> &'static str {
             SKILLS_SDK,
         ] {
             hash.update(source.as_bytes());
+        }
+        for topic in HELP_TOPICS {
+            hash.update(topic.as_bytes());
+        }
+        for name in [
+            "review.start",
+            "calls.start",
+            "calls.result",
+            "widgets.publish",
+        ] {
+            hash.update(name.as_bytes());
+            hash.update(
+                exact_operation_help(name)
+                    .expect("operation card")
+                    .as_bytes(),
+            );
         }
         for op in control::OPERATIONS {
             hash.update(
@@ -828,7 +819,7 @@ export interface Cowboy {
     capabilities(q:{capability:"image.generate"|"image.edit";if_revision?:string}):Promise<{revision:string;unchanged?:boolean;providers?:{id:string;available:boolean;reason:string|null}[];[key:string]:unknown}>;
     inspect(call_id: string):Promise<CallView>;
     wait(call_id: string, timeout_ms?: number):Promise<CallView>;
-    result(call_id: string, q?: TextWindow):Promise<CallView>; // chars<=12000 (fit 16KiB); notice_dispatching: retry
+    result(call_id: string, q?: TextWindow & {compact?:boolean}):Promise<CallView>; // chars<=12000 (fit 16KiB), compact defaults true; notice_dispatching: retry
     observe(request_id: string):Promise<CallView>;
   };
 }
@@ -1311,17 +1302,32 @@ mod tests {
     #[test]
     fn operation_names_resolve_to_their_help_topic() {
         for (name, topic) in [
-            ("review.start", "actions"),
-            ("calls.start", "actions"),
             ("actions.calls.start", "actions"),
             ("accounts.login_start", "accounts"),
             ("preferences.update", "preferences"),
             ("skills.load", "skills"),
             ("sessions.history", "sessions"),
-            ("calls.result", "calls"),
         ] {
             assert_eq!(help(name), help(topic), "{name}");
         }
+        for op in [
+            "review.start",
+            "calls.start",
+            "calls.result",
+            "widgets.publish",
+        ] {
+            let card = help(op).unwrap();
+            assert_eq!(card["operation"], op);
+            assert_eq!(
+                help_for_profile(op, "v1_current", &HelpExposure::ALL),
+                Some(card)
+            );
+        }
+        let batch = help("calls,review").unwrap();
+        assert_eq!(batch["topics"]["calls"], help("calls").unwrap());
+        assert_eq!(batch["topics"]["review"], help("review").unwrap());
+        assert!(help("calls,,review").is_none());
+        assert!(help("calls,calls").is_none());
         assert!(help("process").is_none() && help("process.run").is_none());
     }
 

@@ -37,6 +37,29 @@ fn advertised_actions_follow_the_authorized_grant_for_remote_sessions() {
     assert_eq!(status["actions"], true);
     assert_eq!(status["calls"]["enabled"], false);
     assert_eq!(status["session"]["id"], "parent");
+    let exposure = crate::agent_api::HelpExposure::ALL;
+    let batch = manifest::help(&json!({"topic":"calls,review"}), &exposure, &info.meta).unwrap();
+    assert_eq!(
+        batch["topics"]["calls"],
+        crate::agent_api::help("calls", &exposure).unwrap()
+    );
+    assert_eq!(
+        batch["topics"]["review"],
+        crate::agent_api::help("review", &exposure).unwrap()
+    );
+    let canonical = manifest::help(&json!({"topic":"blitz"}), &exposure, &info.meta).unwrap();
+    assert_eq!(
+        status["blitz_manifest_revision"],
+        canonical["manifest_revision"]
+    );
+    assert_eq!(
+        blitz_security::lockfile::snapshot_digest(&canonical["help"]["manifest"])
+            .unwrap()
+            .as_str(),
+        canonical["manifest_revision"]
+    );
+    let disabled = crate::agent_api::HelpExposure::default();
+    assert!(manifest::help(&json!({"topic":"calls,commands"}), &disabled, &info.meta).is_err());
 }
 
 #[test]
@@ -395,7 +418,11 @@ fn filtered_empty_transcript_pages_still_advance() {
 
 #[test]
 fn console_budget_counts_utf8_bytes() {
-    let reply = finish(true, json!({"value":null,"logs":"🙂".repeat(4096)}));
+    let reply = finish(
+        true,
+        json!({"value":null,"logs":"🙂".repeat(4096)}),
+        |_| None,
+    );
     let logs = reply["logs"].as_str().unwrap();
     assert_eq!(logs.len(), MAX_LOG_BYTES);
     assert_eq!(logs.chars().count(), 1024);
@@ -544,7 +571,7 @@ async fn transition_status_program_preserves_historical_evidence_boundary() {
 
 async fn run(code: &str, typescript: bool, timeout_ms: u64) -> Option<Value> {
     let Ok(sandbox) = Sandbox::resolve(Duration::from_secs(10)).await else {
-        eprintln!("skipping: blitz-sandbox unavailable in this environment");
+        eprintln!("skipping: Cowboy sandbox unavailable in this environment");
         return None;
     };
     let program = Program {

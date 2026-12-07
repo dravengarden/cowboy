@@ -3,9 +3,10 @@ name = "cowboy-codeact-runtime"
 version = "0.1.0"
 edition = "2024"
 publish = false
-license = "MIT"
+license = "MIT AND Apache-2.0"
 [dependencies]
-blitz-sandbox = { git = "https://github.com/dravengarden/blitz-mcp.git", rev = "393a8d0acea7a865b2d2771277d3f4e36acbc302" }
+libc = "0.2"
+rustix = { version = "1.1", features = ["fs", "process", "time", "stdio", "thread"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 rand = "0.8"

@@ -20,7 +20,7 @@ async fn rpc(surface: Surface, method: &str, params: Value) -> Value {
 #[tokio::test]
 async fn exact_rpc_fixtures() {
     let skill = &SKILLS[0];
-    let uri = skill.uri();
+    let uri = format!("skill://{}/SKILL.md", skill.id);
     let enabled = Surface::from(true);
     let init = rpc(enabled.clone(), "initialize", json!({})).await;
     assert_eq!(init["result"]["capabilities"]["prompts"], json!({}));
@@ -28,17 +28,55 @@ async fn exact_rpc_fixtures() {
         init["result"]["capabilities"]["extensions"],
         json!({"io.modelcontextprotocol/skills":{}})
     );
+
+    let list = rpc(enabled.clone(), "skills/list", json!({})).await;
+    let list = &list["result"];
+    blitz_protocol::profile::check("skills", "ListSkillsResult", list).unwrap();
+    assert_eq!(list["ttlMs"], TTL_MS);
+    assert_eq!(list["cacheScope"], "private");
+    let entries = list["skills"].as_array().unwrap();
+    assert_eq!(entries.len(), SKILLS.len());
+    let names: Vec<_> = entries
+        .iter()
+        .map(|s| s["frontmatter"]["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["dispatch-plan", "prepare-delegation", "review"]);
+    assert_eq!(
+        list["_meta"]["cowboy/manifestDigest"],
+        snapshot_digest(&list["skills"]).unwrap().as_str()
+    );
+    for entry in entries {
+        let builtin = by_id(entry["frontmatter"]["name"].as_str().unwrap()).unwrap();
+        let uri = format!("skill://{}/SKILL.md", builtin.id);
+        assert_eq!(entry["uri"], uri);
+        assert_eq!(entry["resources"][0]["digest"], builtin.digest());
+        assert_eq!(entry["resources"][0]["size"], builtin.skill_md.len());
+
+        let get = rpc(enabled.clone(), "skills/get", json!({"uri":uri})).await;
+        let get = &get["result"];
+        blitz_protocol::profile::check("skills", "GetSkillResult", get).unwrap();
+        assert_eq!(&get["skill"], entry);
+        assert_eq!(
+            get["_meta"]["cowboy/manifestDigest"],
+            snapshot_digest(entry).unwrap().as_str()
+        );
+
+        let read = rpc(enabled.clone(), "resources/read", json!({"uri":uri})).await;
+        let read = &read["result"];
+        blitz_protocol::profile::check("core", "ReadResourceResult", read).unwrap();
+        assert_eq!(read["contents"][0]["uri"], uri);
+        assert_eq!(read["contents"][0]["text"], builtin.skill_md);
+        assert_eq!(read["cacheScope"], "private");
+        assert_eq!(read["ttlMs"], TTL_MS);
+    }
+    let legacy_uri = skill.uri();
+    let old_get = rpc(enabled.clone(), "skills/get", json!({"uri":legacy_uri})).await;
+    assert_eq!(old_get["result"]["skill"]["uri"], uri);
+    let old_read = rpc(enabled.clone(), "resources/read", json!({"uri":legacy_uri})).await;
+    assert_eq!(old_read["result"]["contents"][0]["uri"], legacy_uri);
+    assert_eq!(old_read["result"]["contents"][0]["text"], skill.skill_md);
+
     for (method, params, result) in [
-        (
-            "skills/list",
-            json!({}),
-            json!({"skills":SKILLS.iter().map(Skill::metadata).collect::<Vec<_>>(),"ttlMs":300000,"cacheScope":"private"}),
-        ),
-        (
-            "skills/get",
-            json!({"uri":uri}),
-            json!({"skill":skill.metadata(),"ttlMs":300000,"cacheScope":"private"}),
-        ),
         (
             "prompts/list",
             json!({}),
@@ -48,11 +86,6 @@ async fn exact_rpc_fixtures() {
             "prompts/get",
             json!({"name":skill.id,"arguments":{"request":"focus on auth"}}),
             skill.prompt(&json!({"request":"focus on auth"})).unwrap(),
-        ),
-        (
-            "resources/read",
-            json!({"uri":uri}),
-            json!({"contents":[skill.markdown_resource()]}),
         ),
         (
             "resources/list",
@@ -131,7 +164,8 @@ async fn disabled_surface() {
     for (method, result) in [
         (
             "skills/list",
-            json!({"skills":[],"ttlMs":300000,"cacheScope":"private"}),
+            json!({"skills":[],"resultType":"complete","ttlMs":300000,"cacheScope":"private",
+                "_meta":{"cowboy/manifestDigest":snapshot_digest(&json!([])).unwrap().as_str()}}),
         ),
         ("prompts/list", json!({"prompts":[]})),
     ] {

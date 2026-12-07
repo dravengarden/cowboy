@@ -23,15 +23,9 @@ pub const RECEIPT_DESCRIPTION: &str = "Resolve an uncertain action without runni
 
 pub const STATUS_DESCRIPTION: &str = "This Cowboy session in one call: status, queue/draft counts, placement, and whether managed agent calls are enabled. No arguments.";
 
-pub const READ_DESCRIPTION: &str = "Read Cowboy state and preferences. Pass help:'index' for on-demand APIs, or code: the body of async ({cowboy}) => { CODE }. Await calls, return selected JSON. TS/JS; no network/files; 16 calls, result16KiB, timeout_ms<=60000. Full SDK: cowboy://sdk/v1. Errors have .code.";
+pub const READ_DESCRIPTION: &str = "Read Cowboy state and preferences. Pass help:'index', comma-batched help:'calls,review', or exact help:'review.start'; or code: body of async ({cowboy}) => { CODE }. TS/JS; <=16 calls, inline result <=16KiB, timeout_ms<=60000. Full SDK: cowboy://sdk/v1.";
 
-/// Short server instructions, sent once at MCP initialization (`v1_current`).
-pub const INSTRUCTIONS: &str = "Prefer Cowboy MCP for Cowboy state/control; CLI is a fallback. Compose reads in one cowboy_read; discover domain help only when needed and reuse its revision. cowboy_status needs no program.";
-
-/// Compact server instructions for `v2_compact` launch-descriptor profile.
-pub const V2_COMPACT_INSTRUCTIONS: &str = "Prefer Cowboy MCP for Cowboy state/control; CLI is a fallback. Batch help in one call (help:'calls,review' or exact help:'review.start'); pass {chars:12000,compact:true} to calls.result to avoid pagination; cowboy_status needs no program.";
-
-pub const V2_COMPACT_READ_DESCRIPTION: &str = "Read Cowboy state and preferences. Pass help:'index', comma-batched help:'calls,review', or exact help:'review.start'; or code: async ({cowboy}) => { CODE }. TS/JS; <=16 calls, <=16KiB, timeout_ms<=60000. Full SDK: cowboy://sdk/v1.";
+pub const INSTRUCTIONS: &str = "Prefer Cowboy MCP for Cowboy state/control; CLI is a fallback. Batch help (help:'calls,review' or exact help:'review.start'); reuse its revision. For calls.result pass {chars:12000} to minimize pagination. cowboy_status needs no program.";
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct LaunchProfile {
@@ -41,10 +35,6 @@ struct LaunchProfile {
 }
 
 impl LaunchProfile {
-    fn is_v2_compact(&self) -> bool {
-        self.profile.as_deref() == Some("v2_compact")
-    }
-
     fn validate_shim_version(&self) -> bool {
         let Some(min_ver) = self.min_shim_version.as_deref() else {
             return true;
@@ -113,57 +103,11 @@ pub struct McpArgs {
 }
 
 mod binding;
+mod discovery;
+mod observation;
+mod overflow;
 mod skills;
-
-fn tools(actions: bool, v2_compact: bool) -> Value {
-    let read_desc = if v2_compact {
-        V2_COMPACT_READ_DESCRIPTION
-    } else {
-        READ_DESCRIPTION
-    };
-    let mut tools = json!([
-        {
-            "name": "cowboy_status",
-            "description": STATUS_DESCRIPTION,
-            "inputSchema": {"type": "object", "properties": {}, "additionalProperties": false},
-            "annotations": {"readOnlyHint": true, "openWorldHint": false},
-        },
-        {
-            "name": "cowboy_read",
-            "description": read_desc,
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "code": {"type": "string"},
-                    "help": {"type":"string"},
-                    "language": {"enum": ["ts", "js"]},
-                    "format": {"enum": ["body", "module"]},
-                    "timeout_ms": {"type": "integer", "minimum": 1, "maximum": 60000},
-                },
-                "additionalProperties": false,
-            },
-            "annotations": {"readOnlyHint": true, "openWorldHint": false},
-        },
-        {
-            "name":"cowboy_execute","description":EXECUTE_DESCRIPTION,
-            "inputSchema":{"type":"object","properties":{
-                "action":{"type":"string"},"arguments":{"type":"object"},"operation":{"type":"string"}
-            },"required":["action","arguments","operation"],"additionalProperties":false},
-            "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
-        },
-        {
-            "name":"cowboy_receipt","description":RECEIPT_DESCRIPTION,
-            "inputSchema":{"type":"object","properties":{
-                "domain":{"type":"string"},"operation":{"type":"string"}
-            },"required":["domain","operation"],"additionalProperties":false},
-            "annotations":{"readOnlyHint":true,"openWorldHint":false}
-        },
-    ]);
-    if !actions {
-        tools.as_array_mut().unwrap().truncate(2);
-    }
-    tools
-}
+pub use overflow::{OVERFLOW_ROOT, overflow_read_code, overflow_read_uri};
 
 #[derive(Clone, Default)]
 struct Surface {
@@ -255,13 +199,7 @@ fn action(name: &str, arguments: &Value) -> Result<Action, String> {
     let mut tagged = arguments;
     if name == "cowboy_read" && tagged.get("help").is_some() {
         let topic = help_topic(&tagged).ok_or(HELP_USAGE)?;
-        // Dotted operation names ("review.start") and comma-batched topics
-        // ("calls,review") resolve in the Controller; the charset keeps literals safe.
-        if !topic
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'.' || b == b',')
-            || topic.len() > 96
-        {
+        if help_topics(topic).is_none() {
             return Err("invalid help topic; help:'index' lists the topics".into());
         }
         return Ok(Action::AgentRead {
@@ -364,6 +302,33 @@ fn help_topic(arguments: &Value) -> Option<&str> {
     map["help"].as_str().filter(|topic| !topic.is_empty())
 }
 
+/// Validate the same bounded topic grammar in the shim and Controller.
+pub fn help_topics(topic: &str) -> Option<Vec<&str>> {
+    if topic.len() > 96 {
+        return None;
+    }
+    let mut topics = Vec::new();
+    for part in topic.split(',').map(str::trim) {
+        if part.is_empty()
+            || part.len() > 64
+            || topics.len() == 4
+            || topics.contains(&part)
+            || !part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+        {
+            return None;
+        }
+        topics.push(part);
+    }
+    Some(topics)
+}
+
+/// The same validated and name-sorted definitions used in tools/list.
+pub fn resident_tools() -> Value {
+    discovery::list_tools(&Surface::from(true))["tools"].clone()
+}
+
 /// One compact text block: the gateway envelope minus its wire schema.
 fn tool_result(mut reply: Value) -> Value {
     let failed = reply.get("state").and_then(Value::as_str) != Some("ok");
@@ -385,78 +350,74 @@ fn tool_result(mut reply: Value) -> Value {
     json!({"content": [{"type": "text", "text": text}], "isError": failed})
 }
 
+fn tool_result_for(name: &str, mut reply: Value) -> Value {
+    // A link is controller-owned envelope metadata, never a user's returned
+    // JSON value. Only the read tool may promote it into an MCP content block.
+    let link = if name == "cowboy_read" && reply["state"] == "ok" {
+        reply
+            .as_object_mut()
+            .and_then(|map| map.remove("resource_link"))
+    } else {
+        None
+    };
+    let mut result = tool_result(reply);
+    if name == "cowboy_read"
+        && let Some(link) = link.filter(overflow::valid_link)
+    {
+        result["content"]
+            .as_array_mut()
+            .expect("text content")
+            .push(link);
+    }
+    if matches!(name, "cowboy_status" | "cowboy_receipt")
+        && result["isError"] == false
+        && let Some(value) = result["content"][0]["text"]
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .filter(Value::is_object)
+    {
+        result["structuredContent"] = value;
+    }
+    result
+}
+
 async fn handle(
     method: &str,
     params: &Value,
     surface: impl Into<Surface>,
 ) -> Result<Value, (i64, String)> {
-    let Surface {
-        enabled,
-        actions,
-        commands,
-        orchestrator_accepted,
-        subagents_enabled,
-        subagents_worktrees,
-        swarm_enabled,
-        workflows_enabled,
-        launch_profile,
-    } = surface.into();
-    let v2_compact = launch_profile.is_v2_compact();
+    let surface = surface.into();
+    let trace = observation::trace(params);
+    let trace_valid = trace.is_ok();
+    let mut result = match trace {
+        Ok(_) => handle_request(method, params, &surface).await,
+        Err(error) => Err(error),
+    };
+    observation::record(method, params, trace_valid, &result);
+    // Legacy peers receive their established result shapes. Modern requests
+    // explicitly carry the stateless protocol version on every request.
+    if let Ok(value) = &mut result {
+        discovery::complete_modern_result(method, params, value);
+    }
+    result
+}
+
+async fn handle_request(
+    method: &str,
+    params: &Value,
+    surface: &Surface,
+) -> Result<Value, (i64, String)> {
+    let enabled = surface.enabled;
+    let actions = surface.actions;
     match method {
-        "initialize" => {
-            let requested = params.get("protocolVersion").and_then(Value::as_str);
-            let version = requested
-                .filter(|version| PROTOCOL_VERSIONS.contains(version))
-                .unwrap_or(PROTOCOL_VERSIONS[0]);
-            let instructions = if !enabled {
-                ""
-            } else if v2_compact {
-                V2_COMPACT_INSTRUCTIONS
-            } else {
-                INSTRUCTIONS
-            };
-            let mut experimental = json!({
-                "cowboyCommands": {"enabled": commands},
-                "cowboyOrchestrator": {"accepted": orchestrator_accepted},
-                "cowboySubagents": {
-                    "enabled": subagents_enabled,
-                    "worktrees": subagents_worktrees
-                },
-                "cowboySwarm": {
-                    "enabled": swarm_enabled
-                },
-                "cowboyWorkflows": {
-                    "enabled": workflows_enabled
-                }
-            });
-            if let Some(profile) = launch_profile.profile.as_deref() {
-                experimental["cowboyMcpProfile"] = json!({
-                    "profile": profile,
-                    "catalog_digest": launch_profile.catalog_digest,
-                });
-            }
-            let mut capabilities = json!({
-                "tools": {}, "resources": {}, "experimental": experimental,
-            });
-            if enabled {
-                capabilities["prompts"] = json!({});
-                capabilities["extensions"] = json!({"io.modelcontextprotocol/skills": {}});
-            }
-            Ok(json!({
-                "protocolVersion": version,
-                "capabilities": capabilities,
-                "serverInfo": {"name": "cowboy", "version": env!("CARGO_PKG_VERSION")},
-                "instructions": instructions,
-            }))
-        }
+        "initialize" => Ok(discovery::initialize(params, surface)),
+        "server/discover" => discovery::discover(surface),
         "skills/list" | "skills/get" | "prompts/list" | "prompts/get" => {
             skills::discover(method, params, enabled)
         }
 
         "ping" => Ok(json!({})),
-        "tools/list" => {
-            Ok(json!({"tools": if enabled { tools(actions, v2_compact) } else { json!([]) }}))
-        }
+        "tools/list" => Ok(discovery::list_tools(surface)),
         "resources/list" => Ok(json!({"resources": if enabled {
             json!([{"uri": SDK_URI, "name": "Cowboy agent SDK", "mimeType": "text/typescript"}])
         } else {
@@ -465,7 +426,9 @@ async fn handle(
         "resources/templates/list" => Ok(json!({"resourceTemplates":[]})),
         "resources/read" => {
             let uri = skills::uri(params)?;
-            if enabled && uri == SDK_URI {
+            if enabled && uri.starts_with(OVERFLOW_ROOT) {
+                overflow::read(uri).await
+            } else if enabled && uri == SDK_URI {
                 let reply = discover(&json!({"help":"read"})).await;
                 let types = reply
                     .pointer("/value/types")
@@ -478,61 +441,63 @@ async fn handle(
                 skills::read(uri, enabled).await
             }
         }
-        "tools/call" => {
-            if !enabled {
-                return Err((-32602, "Cowboy agent tools are unavailable here".into()));
-            }
-            let name = params
-                .get("name")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            if !matches!(
-                name,
-                "cowboy_status" | "cowboy_read" | "cowboy_execute" | "cowboy_receipt"
-            ) {
-                return Err((-32602, "unknown tool".into()));
-            }
-            if !actions && matches!(name, "cowboy_execute" | "cowboy_receipt") {
-                return Ok(tool_result(
-                    json!({"state":"error","error":{"code":"unsupported_capability"}}),
-                ));
-            }
-            if name == "cowboy_read" && params["arguments"].get("help").is_some() {
-                let mut reply = match help_topic(&params["arguments"]) {
-                    Some(_) => discover(&params["arguments"]).await,
-                    None => {
-                        json!({"state":"error","error":{"code":"invalid_help","message":HELP_USAGE}})
-                    }
-                };
-                if !actions && let Some(value) = reply.get_mut("value") {
-                    value["available_actions"] = json!([]);
-                    if value.get("actions").is_some() {
-                        value["actions"] = json!([]);
-                    }
-                }
-                return Ok(tool_result(reply));
-            }
-            let action = match action(name, params.get("arguments").unwrap_or(&Value::Null)) {
-                Ok(action) => action,
-                Err(message) => {
-                    return Ok(tool_result(
-                        json!({"state":"error","error":{"code":"invalid_argument","message":message}}),
-                    ));
-                }
-            };
-            let Ok(context) = wiring() else {
-                return Ok(tool_result(
-                    json!({"state":"error","error":{"code":"context_unavailable"}}),
-                ));
-            };
-            let mut reply = exchange_agent_action(context, action).await;
-            if name == "cowboy_status" && reply["state"] == "ok" {
-                reply["client"] = json!({"action_catalog":true,"receipt_domains":"dynamic"});
-            }
-            Ok(tool_result(reply))
-        }
+        "tools/call" => call_tool(params, enabled, actions).await,
         _ => Err((-32601, "method not found".into())),
     }
+}
+
+async fn call_tool(params: &Value, enabled: bool, actions: bool) -> Result<Value, (i64, String)> {
+    if !enabled {
+        return Err((-32602, "Cowboy agent tools are unavailable here".into()));
+    }
+    let name = params
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if !matches!(
+        name,
+        "cowboy_status" | "cowboy_read" | "cowboy_execute" | "cowboy_receipt"
+    ) {
+        return Err((-32602, "unknown tool".into()));
+    }
+    if !actions && matches!(name, "cowboy_execute" | "cowboy_receipt") {
+        return Ok(tool_result(
+            json!({"state":"error","error":{"code":"unsupported_capability"}}),
+        ));
+    }
+    if name == "cowboy_read" && params["arguments"].get("help").is_some() {
+        let mut reply = match help_topic(&params["arguments"]) {
+            Some(_) => discover(&params["arguments"]).await,
+            None => {
+                json!({"state":"error","error":{"code":"invalid_help","message":HELP_USAGE}})
+            }
+        };
+        if !actions && let Some(value) = reply.get_mut("value") {
+            value["available_actions"] = json!([]);
+            if value.get("actions").is_some() {
+                value["actions"] = json!([]);
+            }
+        }
+        return Ok(tool_result_for(name, reply));
+    }
+    let action = match action(name, params.get("arguments").unwrap_or(&Value::Null)) {
+        Ok(action) => action,
+        Err(message) => {
+            return Ok(tool_result(
+                json!({"state":"error","error":{"code":"invalid_argument","message":message}}),
+            ));
+        }
+    };
+    let Ok(context) = wiring() else {
+        return Ok(tool_result(
+            json!({"state":"error","error":{"code":"context_unavailable"}}),
+        ));
+    };
+    let mut reply = exchange_agent_action(context, action).await;
+    if name == "cowboy_status" && reply["state"] == "ok" {
+        reply["client"] = json!({"action_catalog":true,"receipt_domains":"dynamic"});
+    }
+    Ok(tool_result_for(name, reply))
 }
 
 async fn exchange_agent_action(
@@ -669,6 +634,9 @@ pub async fn serve(args: McpArgs) -> anyhow::Result<()> {
     if let Some(path) = args.binding {
         return binding::serve(&path).await;
     }
+    // The stdio shim has no Controller log subscriber. Diagnostics belong
+    // on stderr (never the JSON-RPC stream), using Cowboy's usual filtering.
+    crate::logs::init_stderr();
     serve_io(tokio::io::stdin(), tokio::io::stdout(), available()).await
 }
 
@@ -882,521 +850,4 @@ fn check_reply_task(
 }
 
 #[cfg(test)]
-mod tests {
-    #[tokio::test]
-    async fn peer_wait_cancellation_ends_handling_and_leaves_started_replies_alone() {
-        use super::*;
-        let (cancel, receive) = tokio::sync::oneshot::channel();
-        cancel.send(()).unwrap();
-        assert_eq!(cancellable_reply(Some(receive), async { 1 }).await, None);
-        let (cancel, receive) = tokio::sync::oneshot::channel();
-        let (output, mut reader) = tokio::io::duplex(2);
-        let reply = json!({"jsonrpc":"2.0","id":1,"result":"complete"});
-        let expected = reply.clone();
-        let writer = tokio::spawn(async move {
-            let ready = cancellable_reply(Some(receive), async { reply })
-                .await
-                .unwrap();
-            write_reply(&Mutex::new(output), &ready).await.unwrap();
-        });
-        // The pipe fits only two bytes, so the writer is mid-frame here.
-        let mut frame = vec![0; 2];
-        reader.read_exact(&mut frame).await.unwrap();
-        assert!(cancel.send(()).is_err());
-        reader.read_to_end(&mut frame).await.unwrap();
-        writer.await.unwrap();
-        assert_eq!(frame.last(), Some(&b'\n'));
-        assert_eq!(serde_json::from_slice::<Value>(&frame).unwrap(), expected);
-    }
-
-    #[test]
-    fn binding_capability_probe_is_explicit_and_excludes_serving() {
-        use clap::Parser as _;
-        #[derive(clap::Parser)]
-        struct Cli {
-            #[command(flatten)]
-            args: super::McpArgs,
-        }
-        let probe = Cli::try_parse_from(["mcp", "--binding-capabilities"]).unwrap();
-        assert!(probe.args.binding_capabilities);
-        assert!(probe.args.binding.is_none());
-        assert!(
-            Cli::try_parse_from([
-                "mcp",
-                "--binding-capabilities",
-                "--binding",
-                "/private/descriptor"
-            ])
-            .is_err()
-        );
-        let normal = Cli::try_parse_from(["mcp"]).unwrap();
-        assert!(!normal.args.binding_capabilities);
-    }
-
-    use super::*;
-
-    #[test]
-    fn json_render_help_passes_the_shim_topic_grammar() {
-        let help = action("cowboy_read", &json!({"help": "widgets.json_render"})).unwrap();
-        assert!(matches!(
-            help, Action::AgentRead { code, .. } if code.contains("widgets.json_render")
-        ));
-    }
-
-    #[test]
-    fn a_help_read_keeps_the_callers_deadline() {
-        let timeout = |args: Value| match action("cowboy_read", &args) {
-            Ok(Action::AgentRead { timeout_ms, .. }) => Ok(timeout_ms),
-            Ok(_) => panic!("not a read"),
-            Err(message) => Err(message),
-        };
-        assert_eq!(
-            timeout(json!({"help":"read","timeout_ms":100})),
-            Ok(Some(100))
-        );
-        assert_eq!(timeout(json!({"help":"read"})), Ok(None));
-        assert!(timeout(json!({"help":"read","timeout_ms":0})).is_err());
-    }
-
-    #[test]
-    fn startup_discovery_survives_pending_grants_without_ignoring_protocol_floors() {
-        for code in ["gateway_unavailable", "permission_denied"] {
-            let surface = startup_surface(&json!({"state":"error","error":{"code":code}}));
-            assert!(surface.enabled && surface.actions);
-        }
-        for code in [
-            "unsupported_capability",
-            "invalid_context",
-            "invalid_argument",
-        ] {
-            let surface = startup_surface(&json!({"state":"error","error":{"code":code}}));
-            assert!(!surface.enabled && !surface.actions);
-        }
-        let older = startup_surface(&json!({"state":"ok","actions":false}));
-        assert!(older.enabled && !older.actions);
-        let current = startup_surface(&json!({"state":"ok","actions":true}));
-        assert!(current.enabled && current.actions);
-    }
-
-    async fn rpc_exchange(input: Vec<u8>) -> Vec<Value> {
-        let (mut client, output) = tokio::io::duplex(4096);
-        let server = tokio::spawn(serve_io(
-            std::io::Cursor::new(input),
-            output,
-            Surface::from(true),
-        ));
-        let mut bytes = Vec::new();
-        tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            client.read_to_end(&mut bytes),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        server.await.unwrap().unwrap();
-        bytes
-            .split(|b| *b == b'\n')
-            .filter(|line| !line.is_empty())
-            .map(|line| serde_json::from_slice(line).unwrap())
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn oversized_frames_cannot_turn_their_suffix_into_another_request() {
-        let mut input = vec![b' '; MAX_MESSAGE_BYTES + 1];
-        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"suffix\",\"method\":\"ping\"}\n");
-        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":\"next\",\"method\":\"ping\"}\n");
-        let replies = rpc_exchange(input).await;
-        assert_eq!(replies.len(), 2);
-        assert_eq!(replies[0]["error"]["code"], -32600);
-        assert_eq!(replies[1], json!({"jsonrpc":"2.0","id":"next","result":{}}));
-    }
-
-    #[tokio::test]
-    async fn malformed_requests_reply_and_notifications_stay_silent() {
-        let mut input = b"{broken\n".to_vec();
-        for value in [
-            json!([]),
-            json!({"id":1,"method":"ping"}),
-            json!({"jsonrpc":"2.0","id":null,"method":"ping"}),
-            json!({"jsonrpc":"2.0","id":{},"method":"ping"}),
-            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-            json!({"jsonrpc":"2.0","id":2,"method":"ping","params":[]}),
-            json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"unknown"}}),
-            json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"cowboy_read","arguments":{}}}),
-        ] {
-            input.extend(serde_json::to_vec(&value).unwrap());
-            input.push(b'\n');
-        }
-        let replies = rpc_exchange(input).await;
-        assert_eq!(replies.len(), 8);
-        assert_eq!(replies[0]["error"]["code"], -32700);
-        assert_eq!(
-            replies
-                .iter()
-                .filter(|r| r["error"]["code"] == -32600)
-                .count(),
-            4
-        );
-        for id in [2, 3] {
-            assert_eq!(
-                replies.iter().find(|r| r["id"] == id).unwrap()["error"]["code"],
-                -32602
-            );
-        }
-        let result = &replies.iter().find(|r| r["id"] == 4).unwrap()["result"];
-        assert_eq!(result["isError"], true);
-        let value: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(value["error"]["code"], "invalid_argument");
-    }
-
-    #[tokio::test]
-    async fn pipelined_requests_keep_every_response_under_backpressure() {
-        let mut input = Vec::new();
-        for id in 0..MAX_IN_FLIGHT * 4 {
-            input.extend(
-                serde_json::to_vec(&json!({"jsonrpc":"2.0","id":id,"method":"ping"})).unwrap(),
-            );
-            input.push(b'\n');
-        }
-        let mut replies = rpc_exchange(input).await;
-        replies.sort_by_key(|v| v["id"].as_u64().unwrap());
-        assert_eq!(replies.len(), MAX_IN_FLIGHT * 4);
-        for (id, reply) in replies.iter().enumerate() {
-            assert_eq!(reply, &json!({"jsonrpc":"2.0","id":id,"result":{}}));
-        }
-        let init = handle("initialize", &json!({"protocolVersion":"2025-11-25"}), true)
-            .await
-            .unwrap();
-        assert_eq!(init["protocolVersion"], "2025-11-25");
-        assert_eq!(
-            handle("resources/templates/list", &json!({}), true)
-                .await
-                .unwrap(),
-            json!({"resourceTemplates":[]})
-        );
-    }
-
-    #[test]
-    fn rejected_reads_name_the_broken_rule() {
-        let message = |arguments: Value| action("cowboy_read", &arguments).unwrap_err();
-        assert!(
-            message(json!({"code": "return 1", "timeout_ms": 65000}))
-                .contains("timeout_ms must be an integer from 1 to 60000")
-        );
-        assert!(message(json!({"code": "return 1", "language": "py"})).contains("ts or js"));
-        assert!(message(json!({"code": "  "})).contains("code is empty"));
-    }
-
-    #[test]
-    fn tool_arguments_become_validated_gateway_actions() {
-        assert!(matches!(
-            action("cowboy_status", &Value::Null),
-            Ok(Action::AgentStatus {})
-        ));
-        assert!(matches!(
-            action(
-                "cowboy_read",
-                &json!({"code": "return 1", "timeout_ms": 5000})
-            ),
-            Ok(Action::AgentRead { .. })
-        ));
-        for (name, arguments) in [
-            ("cowboy_read", json!({})),
-            (
-                "cowboy_read",
-                json!({"code": "return 1", "timeout_ms": 60001}),
-            ),
-            ("cowboy_read", json!({"code": "return 1", "language": "py"})),
-            ("cowboy_read", json!({"code": "return 1", "kind": "start"})),
-            ("cowboy_read", json!({"code": "x".repeat(32 * 1024 + 1)})),
-            ("cowboy_status", json!({"parent_session_id": "victim"})),
-            ("other", json!({})),
-        ] {
-            assert!(action(name, &arguments).is_err(), "{name} {arguments}");
-        }
-    }
-
-    #[test]
-    fn results_are_one_compact_text_block() {
-        let ok = tool_result(json!({"schema":1,"state":"ok","value":{"a":1}}));
-        assert_eq!(
-            ok,
-            json!({"content":[{"type":"text","text":"{\"a\":1}"}],"isError":false})
-        );
-        let logged = tool_result(json!({"schema":1,"state":"ok","value":1,"logs":"x\n"}));
-        let text: Value =
-            serde_json::from_str(logged["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(text, json!({"value":1,"logs":"x\n"}));
-        let failed = tool_result(json!({"schema":1,"state":"error","error":{"code":"timeout"}}));
-        assert_eq!(failed["isError"], true);
-        let text: Value =
-            serde_json::from_str(failed["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(text, json!({"state":"error","error":{"code":"timeout"}}));
-    }
-
-    #[tokio::test]
-    async fn outside_a_session_nothing_is_advertised() {
-        let list = handle("tools/list", &Value::Null, false).await.unwrap();
-        assert_eq!(list, json!({"tools": []}));
-        let init = handle("initialize", &json!({"protocolVersion":"2025-03-26"}), true)
-            .await
-            .unwrap();
-        assert_eq!(init["protocolVersion"], "2025-03-26");
-        assert!(
-            handle("resources/read", &json!({"uri": SDK_URI}), false)
-                .await
-                .is_err()
-        );
-        assert!(
-            handle("tools/call", &json!({"name":"cowboy_status"}), false)
-                .await
-                .is_err()
-        );
-    }
-
-    #[tokio::test]
-    async fn discovery_uses_the_controller_and_older_machines_keep_only_read_tools() {
-        let old = Surface {
-            enabled: true,
-            actions: false,
-            commands: false,
-            orchestrator_accepted: false,
-            subagents_enabled: false,
-            subagents_worktrees: false,
-            swarm_enabled: false,
-            workflows_enabled: false,
-            launch_profile: LaunchProfile::default(),
-        };
-        let init_old = handle("initialize", &json!({}), old.clone()).await.unwrap();
-        assert_eq!(
-            init_old["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
-            false
-        );
-        assert_eq!(
-            init_old["capabilities"]["experimental"]["cowboyOrchestrator"]["accepted"],
-            false
-        );
-        assert_eq!(
-            init_old["capabilities"]["experimental"]["cowboySubagents"]["enabled"],
-            false
-        );
-        assert_eq!(
-            init_old["capabilities"]["experimental"]["cowboySubagents"]["worktrees"],
-            false
-        );
-        assert_eq!(
-            init_old["capabilities"]["experimental"]["cowboySwarm"]["enabled"],
-            false
-        );
-        assert_eq!(
-            init_old["capabilities"]["experimental"]["cowboyWorkflows"]["enabled"],
-            false
-        );
-        let with_cmd = startup_surface(&json!({
-            "state": "ok",
-            "actions": true,
-            "commands": {"enabled": true},
-            "orchestrator_accepted": true,
-            "subagents": {"enabled": true, "worktrees": true},
-            "swarm": {"enabled": true},
-            "workflows": {"enabled": true}
-        }));
-        assert!(with_cmd.commands);
-        assert!(with_cmd.orchestrator_accepted);
-        assert!(with_cmd.subagents_enabled);
-        assert!(with_cmd.subagents_worktrees);
-        assert!(with_cmd.swarm_enabled);
-        assert!(with_cmd.workflows_enabled);
-        let init_cmd = handle("initialize", &json!({}), with_cmd).await.unwrap();
-        assert_eq!(
-            init_cmd["capabilities"]["experimental"]["cowboyCommands"]["enabled"],
-            true
-        );
-        assert_eq!(
-            init_cmd["capabilities"]["experimental"]["cowboyOrchestrator"]["accepted"],
-            true
-        );
-        assert_eq!(
-            init_cmd["capabilities"]["experimental"]["cowboySubagents"]["enabled"],
-            true
-        );
-        assert_eq!(
-            init_cmd["capabilities"]["experimental"]["cowboySubagents"]["worktrees"],
-            true
-        );
-        assert_eq!(
-            init_cmd["capabilities"]["experimental"]["cowboySwarm"]["enabled"],
-            true
-        );
-        assert_eq!(
-            init_cmd["capabilities"]["experimental"]["cowboyWorkflows"]["enabled"],
-            true
-        );
-        let list = handle("tools/list", &Value::Null, old.clone())
-            .await
-            .unwrap();
-        assert_eq!(list["tools"].as_array().unwrap().len(), 2);
-        let modern = handle("tools/list", &Value::Null, true).await.unwrap();
-        assert_eq!(modern["tools"].as_array().unwrap().len(), 4);
-        let bytes = serde_json::to_vec(&modern["tools"]).unwrap().len() + INSTRUCTIONS.len();
-        assert!(bytes < 4096, "resident definitions: {bytes} UTF-8 bytes");
-        eprintln!("Cowboy resident definitions and instructions: {bytes} UTF-8 bytes (not tokens)");
-        let help = action("cowboy_read", &json!({"help":"future_topic"})).unwrap();
-        assert!(
-            matches!(help, Action::AgentRead {code,..} if code == "return await cowboy.api.help(\"future_topic\");")
-        );
-        // Agents attach timeout_ms to every read; help still runs, and
-        // malformed reads say what was wrong instead of a bare code.
-        assert!(action("cowboy_read", &json!({"help":"calls","timeout_ms":15000})).is_ok());
-        let err = action("cowboy_read", &json!({"code":"return 1","revision":"abc"})).unwrap_err();
-        assert!(err.contains("unknown field `revision`"), "{err}");
-        let err = action("cowboy_read", &json!({})).unwrap_err();
-        assert!(err.contains("missing field `code`"), "{err}");
-        let unavailable = handle("tools/call", &json!({"name":"cowboy_execute","arguments":{"action":"review.start","arguments":{},"operation":"test"}}), old).await.unwrap();
-        assert_eq!(unavailable["isError"], true);
-        for arguments in [
-            json!({"help":"actions","code":"return 1"}),
-            json!({"help":"x\"); return process.env; //"}),
-        ] {
-            assert_eq!(
-                handle(
-                    "tools/call",
-                    &json!({"name":"cowboy_read","arguments":arguments}),
-                    true
-                )
-                .await
-                .unwrap()["isError"],
-                true
-            );
-        }
-        assert!(matches!(
-            action(
-                "cowboy_execute",
-                &json!({"action":"review.start","arguments":{},"operation":"review-1"})
-            ),
-            Ok(Action::AgentInvoke {
-                operation: Some(_),
-                ..
-            })
-        ));
-        assert!(matches!(
-            action(
-                "cowboy_receipt",
-                &json!({"domain":"documents","operation":"edit-1"})
-            ),
-            Ok(Action::AgentInvoke {
-                operation: None,
-                ..
-            })
-        ));
-        for arguments in [
-            json!({"action":"shell/exec","arguments":{},"operation":"x"}),
-            json!({"action":"review.start","arguments":{},"operation":"../x"}),
-            json!({"action":"review.start","arguments":[],"operation":"x"}),
-        ] {
-            assert!(action("cowboy_execute", &arguments).is_err());
-        }
-        assert!(
-            action(
-                "cowboy_execute",
-                &json!({"action":"future.operation","arguments":{},"operation":"x"})
-            )
-            .is_ok()
-        );
-        assert!(
-            action(
-                "cowboy_receipt",
-                &json!({"domain":"future","operation":"x"})
-            )
-            .is_ok()
-        );
-        assert!(matches!(
-            action(
-                "cowboy_execute",
-                &json!({"action":"accounts.login_start","arguments":{},"operation":"login-1"})
-            ),
-            Ok(Action::AgentInvoke {
-                operation: Some(_),
-                ..
-            })
-        ));
-        assert!(matches!(
-            action(
-                "cowboy_receipt",
-                &json!({"domain":"logins","operation":"login-1"})
-            ),
-            Ok(Action::AgentInvoke {
-                operation: None,
-                ..
-            })
-        ));
-        assert!(matches!(
-            action(
-                "cowboy_execute",
-                &json!({"action":"accounts.login_cancel","arguments":{},"operation":"login-1"})
-            ),
-            Ok(Action::AgentInvoke { action, operation: Some(operation), .. })
-                if action == "accounts.login_cancel" && operation == "login-1"
-        ));
-    }
-
-    #[test]
-    fn revocation_retry_uses_existing_execute_tool() {
-        assert!(matches!(
-            action("cowboy_execute", &json!({
-                "action":"accounts.reconcile", "arguments":{}, "operation":"revoke-1"
-            })),
-            Ok(Action::AgentInvoke { action, operation: Some(operation), .. })
-                if action == "accounts.reconcile" && operation == "revoke-1"
-        ));
-        for name in ["accounts.transition_plan", "accounts.transition_reconcile"] {
-            assert!(matches!(
-                action("cowboy_execute", &json!({
-                    "action":name,"arguments":{},"operation":"move-1"
-                })),
-                Ok(Action::AgentInvoke { action, operation: Some(operation), .. })
-                    if action == name && operation == "move-1"
-            ));
-        }
-    }
-
-    #[tokio::test]
-    async fn launch_descriptor_v2_compact_profile_survives_gateway_outage_and_comma_help() {
-        let mut surface = Surface::from(true);
-        surface.launch_profile = LaunchProfile {
-            profile: Some("v2_compact".to_owned()),
-            catalog_digest: Some("sha256:digest123".to_owned()),
-            min_shim_version: Some("0.1.0".to_owned()),
-        };
-        assert!(surface.launch_profile.validate_shim_version());
-
-        let init = handle(
-            "initialize",
-            &json!({"protocolVersion":"2025-06-18"}),
-            surface.clone(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(init["instructions"], V2_COMPACT_INSTRUCTIONS);
-        assert_eq!(
-            init["capabilities"]["experimental"]["cowboyMcpProfile"]["profile"],
-            "v2_compact"
-        );
-        let listed = handle("tools/list", &json!({}), surface).await.unwrap();
-        let read_tool = listed["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["name"] == "cowboy_read")
-            .unwrap();
-        assert_eq!(read_tool["description"], V2_COMPACT_READ_DESCRIPTION);
-
-        // Comma-batched help topic passes validation cleanly.
-        assert!(matches!(
-            action("cowboy_read", &json!({"help": "calls,review"})),
-            Ok(Action::AgentRead { code, .. }) if code.contains("calls,review")
-        ));
-    }
-}
+mod tests;

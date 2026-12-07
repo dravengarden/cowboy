@@ -45,7 +45,10 @@ fn resolve_blitz_config() -> Option<BlitzConfig> {
         workerd: find("COWBOY_AGENT_SANDBOX_WORKERD", "workerd")?,
         esbuild: find("COWBOY_AGENT_SANDBOX_ESBUILD", "esbuild")?,
         bwrap: find("COWBOY_AGENT_SANDBOX_BWRAP", "bwrap")?,
-        supervisor: find("COWBOY_AGENT_SANDBOX_SUPERVISOR", "blitz-supervisor")?,
+        supervisor: find(
+            "COWBOY_AGENT_SANDBOX_SUPERVISOR",
+            "cowboy-sandbox-supervisor",
+        )?,
         run_root,
         memory_bytes: BlitzConfig::default_memory_bytes(),
     })

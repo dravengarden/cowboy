@@ -1,5 +1,5 @@
-//! Contained JavaScript/TypeScript execution powered by `blitz-sandbox`:
-//! `blitz-supervisor` (delegated cgroup v2, independent deadline watchdog,
+//! Contained JavaScript/TypeScript execution powered by Cowboy's sandbox:
+//! `cowboy-sandbox-supervisor` (delegated cgroup v2, independent deadline watchdog,
 //! cooperative early cancellation, seccomp-BPF denylist, pinned bubblewrap with
 //! minimal tool closures), `esbuild` TS/JS compilation inside the sandbox, and
 //! 3-isolate `workerd` execution (`runner` -> `program` -> `gateway` -> Unix
@@ -13,10 +13,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use blitz_sandbox::runtime::{SupervisorClient, decode_base64, seccomp_filter_count};
-use blitz_sandbox::supervisor::{
+use crate::supervisor::{
     BROKER_SOCKET, CA_BUNDLE, RUN_FILES, ToolClosure, monotonic_ns, resolve_tool_closure,
 };
+use crate::supervisor_client::{SupervisorClient, decode_base64, seccomp_filter_count};
 use rand::Rng as _;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, BufReader};
@@ -212,7 +212,7 @@ export default {
 };
 "#;
 
-/// Configuration for the `blitz-sandbox` CodeAct engine.
+/// Configuration for Cowboy's contained CodeAct engine.
 #[derive(Debug, Clone)]
 pub struct BlitzConfig {
     pub workerd: PathBuf,
@@ -231,7 +231,7 @@ impl BlitzConfig {
     }
 }
 
-/// Pool of warm `blitz-supervisor` instances running under `blitz.slice`.
+/// Pool of warm `cowboy-sandbox-supervisor` instances running under `blitz.slice`.
 pub struct BlitzPool {
     config: BlitzConfig,
     workerd_closure: ToolClosure,
@@ -712,7 +712,7 @@ fn finalize_workerd_verdict<H: Host>(
 }
 
 impl BlitzPool {
-    /// Validate tool closures, spawn the initial `blitz-supervisor`, and verify
+    /// Validate tool closures, spawn the initial `cowboy-sandbox-supervisor`, and verify
     /// seccomp-BPF and denied-egress containment before accepting any program.
     pub fn start(mut config: BlitzConfig, max_workers: usize) -> Result<Self, String> {
         config.workerd = std::fs::canonicalize(&config.workerd)
@@ -1021,7 +1021,7 @@ impl BlitzPool {
         )
     }
 
-    /// Compile and run one JS/TS program inside `blitz-supervisor` + `workerd`,
+    /// Compile and run one JS/TS program inside `cowboy-sandbox-supervisor` + `workerd`,
     /// preserving Cowboy's async [`Host`] broker, [`ReplyBudget`], parallel
     /// calls, and two-phase `authorize_before_relay` / `commit_after_relay`.
     pub async fn execute<H: Host>(

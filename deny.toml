@@ -60,6 +60,9 @@ allow = [
   "Unlicense",
   "Zlib",
 ]
+# fluent-uri 0.4 uses the OSI-approved MIT No Attribution variant.
+# Keep the exception scoped to the pinned transitive dependency.
+exceptions = [{ allow = ["MIT-0"], crate = "borrow-or-share@0.2.4" }]
 confidence-threshold = 0.8
 
 [licenses.private]
@@ -85,6 +88,13 @@ deny = [
 skip = [
   { name = "base64", version = "=0.21.7" },
   { name = "miniz_oxide", version = "=0.8.9" },
+  # Blitz v2's cap-std still uses fs-set-times with io-lifetimes 2.
+  { name = "io-lifetimes", version = "=2.0.4" },
+  # The v2 SDK uses jiff 1 and pastey 0.2; the wire and WebAuthn use
+  # their incompatible predecessors. Keep only the exact older pins.
+  { name = "jiff", version = "=0.2.38" },
+  { name = "jiff-core", version = "=0.1.1" },
+  { name = "pastey", version = "=0.1.1" },
 ]
 # SQLx and ACP currently bridge independently versioned protocol ecosystems.
 # Their subtrees remain covered by advisory, license, and source checks.

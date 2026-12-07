@@ -1,5 +1,9 @@
 //! Contained JavaScript execution with a host-owned SDK and authorization boundary.
+pub mod b64;
 pub mod blitz;
+mod seccomp;
+pub mod supervisor;
+mod supervisor_client;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

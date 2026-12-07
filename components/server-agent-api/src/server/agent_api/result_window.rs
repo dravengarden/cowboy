@@ -28,8 +28,16 @@ pub(super) fn result_window(result: &mut Value, args: &Value) -> Result<(), Stri
         .map_err(|_| "invalid_argument")?;
     let requested = usize::try_from(arg_chars(args, 1000, MAX_CALL_RESULT_CHARS)?)
         .map_err(|_| "invalid_argument")?;
+    let compact = match args.get("compact") {
+        None | Some(Value::Null) => true,
+        Some(Value::Bool(value)) => *value,
+        _ => return Err("invalid_argument: compact must be boolean".into()),
+    };
     let Some(full_text) = result["text"].as_str().map(str::to_owned) else {
         partial_structured(result);
+        if compact {
+            compact_envelope(result);
+        }
         return Ok(());
     };
     let char_starts: Vec<usize> = full_text.char_indices().map(|(idx, _)| idx).collect();
@@ -72,10 +80,6 @@ pub(super) fn result_window(result: &mut Value, args: &Value) -> Result<(), Stri
         serde_json::to_vec(candidate).is_ok_and(|bytes| bytes.len() <= RESULT_JSON_BUDGET_BYTES)
     };
 
-    let compact = args
-        .get("compact")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
     let candidate = build_candidate(max_take);
     let mut candidate = candidate;
     if compact {
@@ -118,9 +122,8 @@ pub(super) fn result_window(result: &mut Value, args: &Value) -> Result<(), Stri
     Ok(())
 }
 
-/// Strip redundant verbose metadata from a `calls.result` object when
-/// `compact: true` is requested (or active under `v2_compact`), freeing
-/// additional bytes inside the 16 KiB `TextWindow` budget.
+/// Strip redundant metadata by default, freeing bytes inside the 16 KiB
+/// window. Explicit compact:false still requests the verbose envelope.
 fn compact_envelope(result: &mut Value) {
     if let Some(obj) = result.as_object_mut() {
         obj.remove("raw_events");
@@ -224,6 +227,24 @@ mod tests {
         );
         assert!(result["range"]["next"].is_u64());
         assert_eq!(result["structured_omitted"], json!(["findings"]));
+    }
+
+    #[test]
+    fn compact_is_default_for_text_and_structured_results() {
+        for text in [Value::Null, json!("short")] {
+            let source = json!({"text":text,"structured":{"verdict":"approve"},
+                "diagnostics":["verbose"],"meta":{"a":1},"raw_events":[],"headers":{}});
+            let mut compact = source.clone();
+            result_window(&mut compact, &json!({})).unwrap();
+            assert_eq!(compact["structured"]["verdict"], "approve");
+            for key in ["diagnostics", "meta", "raw_events", "headers"] {
+                assert!(compact.get(key).is_none());
+            }
+            let mut verbose = source.clone();
+            result_window(&mut verbose, &json!({"compact":false})).unwrap();
+            assert_eq!(verbose["diagnostics"], source["diagnostics"]);
+            assert!(result_window(&mut verbose, &json!({"compact":"false"})).is_err());
+        }
     }
 
     #[test]

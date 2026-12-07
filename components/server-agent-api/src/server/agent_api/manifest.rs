@@ -1,25 +1,23 @@
-//! Canonical Blitz MCP manifest for Cowboy's Agent API (`cowboy_read`,
-//! `cowboy_execute`, `cowboy_receipt`, `cowboy_status`).
-//!
-//! Unifies every read operation in [`READ_OPERATIONS`] and every action in
-//! [`INVOKE_OPERATIONS`] under `blitz-manifest` (`Manifest`) and `blitz-core`
-//! (`OperationId`, `validate_domain`), guaranteeing zero drift between the
-//! Blitz SDK (`blitz_sdk.js`), runtime dispatch, and manifest metadata.
+//! Canonical operation catalog for the resident Cowboy MCP tools. Internal
+//! read operations are not resident MCP tools; the manifest binds them and
+//! the validated, name-sorted Blitz v2 tool discovery snapshot to the same
+//! schema revision, filtered for the session's capability exposure.
 
 use super::*;
 use crate::agent_api::{HelpExposure, disabled_topic};
+use blitz_security::lockfile::snapshot_digest;
 use std::sync::LazyLock;
-
-use blitz_core::writes::{OperationId, validate_domain};
-use blitz_manifest::{Kind, Manifest};
-use serde_json::{Value, json};
 
 use crate::agent_api::{INVOKE_OPERATIONS, MAX_CALLS, MAX_REPLY_BYTES, READ_OPERATIONS};
 
+struct Manifest {
+    revision: String,
+    snapshot: Value,
+}
+
 static COWBOY_MANIFEST: LazyLock<Manifest> = LazyLock::new(|| build_manifest(None));
 
-/// Cowboy's validated, revisioned Blitz operation manifest.
-pub(super) fn manifest() -> &'static Manifest {
+fn manifest() -> &'static Manifest {
     &COWBOY_MANIFEST
 }
 
@@ -38,36 +36,60 @@ fn filtered_revision(exposure: &HelpExposure) -> String {
     filtered_manifest(exposure).revision.clone()
 }
 
-/// Whether `action` is declared as a `Kind::Action` operation in Cowboy's
-/// canonical Blitz manifest.
+/// The action dispatch catalog is identical to the manifest's unfiltered set.
 pub(super) fn is_declared_action(action: &str) -> bool {
-    manifest()
-        .operations
+    operations(manifest())
         .iter()
-        .any(|op| op.kind == Kind::Action && op.name == action)
+        .any(|op| op["kind"] == "action" && op["name"] == action)
 }
 
-/// Validate a Cowboy `operation` identifier using `blitz-core`'s bounded
-/// operation ID rules alongside Cowboy's managed-call ID contract.
+fn operations(m: &Manifest) -> &[Value] {
+    m.snapshot["operations"]
+        .as_array()
+        .expect("built-in operation catalog")
+}
+
+/// Bounded opaque operation ID, identical to the managed-call wire contract.
 pub(super) fn validate_operation_id(raw: &str) -> bool {
-    OperationId::parse(raw).is_ok() && crate::managed_calls::valid_id(raw)
+    crate::managed_calls::valid_id(raw)
 }
 
-/// Validate a Cowboy `receipt` domain identifier using `blitz-core`'s domain
-/// contract.
+/// 1..=64 lowercase ASCII bytes, starting with a letter.
 pub(super) fn validate_receipt_domain(raw: &str) -> bool {
-    validate_domain(raw).is_ok()
+    let bytes = raw.as_bytes();
+    (1..=64).contains(&bytes.len())
+        && bytes[0].is_ascii_lowercase()
+        && bytes.iter().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'-')
+        })
 }
 
-/// Blitz canonical help payload (`help:"blitz"` / `help:"manifest"`).
+/// Complete canonical snapshot with a compact topic index and a read SDK.
+/// The snapshot is hashable using the Blitz v2 lockfile canonical JSON.
 pub(super) fn blitz_help(exposure: &HelpExposure) -> Value {
     let m = &filtered_manifest(exposure);
+    let mut topics = std::collections::BTreeMap::<&str, (usize, usize)>::new();
+    for op in operations(m) {
+        let name = op["name"].as_str().expect("operation name");
+        let counts = topics
+            .entry(name.split('.').next().unwrap_or(name))
+            .or_default();
+        if op["kind"] == "read" {
+            counts.0 += 1;
+        } else {
+            counts.1 += 1;
+        }
+    }
+    let index: Vec<_> = topics
+        .into_iter()
+        .map(|(topic, (reads, actions))| json!({"topic":topic,"reads":reads,"actions":actions}))
+        .collect();
     json!({
         "api": crate::agent_api::API_VERSION,
         "manifest_revision": m.revision,
         "revision": crate::agent_api::revision_for(exposure),
-        "help": blitz_manifest::help(m),
-        "sdk": blitz_manifest::sdk_document(m),
+        "help": {"index":index,"manifest":m.snapshot},
+        "sdk": crate::agent_api::help("read",exposure).expect("read help")["types"],
     })
 }
 
@@ -123,6 +145,24 @@ fn skill_read_input(name: &str) -> Option<Value> {
     Some(
         json!({"type":"object","additionalProperties":false,"properties":properties,"required":[key]}),
     )
+}
+
+// Validate and pin the v2 discovery document once, independently of the
+// Controller's capability-filtered internal SDK operation inventory.
+fn resident_discovery() -> &'static Value {
+    static LIST: LazyLock<Value> = LazyLock::new(|| {
+        let tools = cowboy::agent_mcp::resident_tools();
+        let catalog = blitz_discovery::ToolCatalog::from_wire(
+            tools.as_array().expect("resident definitions"),
+            4096,
+        )
+        .expect("valid resident discovery");
+        blitz_protocol::to_json(
+            &catalog.list(300_000, blitz_protocol::rmcp::model::CacheScope::Private),
+        )
+        .expect("resident tool discovery serializes")
+    });
+    &LIST
 }
 
 fn build_manifest(exposure: Option<&HelpExposure>) -> Manifest {
@@ -188,16 +228,29 @@ fn build_manifest(exposure: Option<&HelpExposure>) -> Manifest {
         }));
     }
 
-    let raw = json!({
-        "manifest_version": "1",
+    operations.sort_unstable_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    assert!(
+        operations
+            .windows(2)
+            .all(|pair| pair[0]["name"] != pair[1]["name"])
+    );
+    let snapshot = json!({
+        "manifest_version": "2",
+        "api": crate::agent_api::API_VERSION,
+        "protocol_version": blitz_protocol::VERSION,
         "server": {
             "name": "cowboy",
             "revision": exposure.map_or_else(|| crate::agent_api::revision().to_owned(), crate::agent_api::revision_for),
         },
+        // This is the actual Blitz v2 resident tool catalog, not another MCP
+        // tool per internal SDK operation.
+        "resident_discovery": resident_discovery(),
         "operations": operations,
     });
-    blitz_manifest::parse(raw.to_string().as_bytes())
-        .expect("Cowboy built-in Blitz manifest must be valid")
+    let revision = snapshot_digest(&snapshot)
+        .expect("built-in Cowboy manifest is canonical JSON")
+        .into_string();
+    Manifest { revision, snapshot }
 }
 
 /// The compact status: no program, no runtime start.
@@ -292,12 +345,12 @@ pub(super) fn exposure(state: &Arc<AppState>, meta: &SessionMeta) -> HelpExposur
 
 pub(super) fn help(
     args: &Value,
-    profile: &str,
     exposure: &HelpExposure,
     meta: &SessionMeta,
 ) -> Result<Value, String> {
     only_keys(args, &["topic"])?;
-    let topic = arg_str(args, "topic")?;
+    let topic = args["topic"].as_str().ok_or("invalid_help")?;
+    let parts = cowboy::agent_mcp::help_topics(topic).ok_or("invalid_help")?;
     if let Some(capability) = crate::agent_api::disabled_topic(topic, exposure) {
         use crate::server::capability_exposure::{Capability, refusal};
         let capability = match capability {
@@ -311,6 +364,20 @@ pub(super) fn help(
         let (code, message) = refusal(capability, meta);
         return Err(format!("{code}: {message}"));
     }
+    if parts.len() > 1 {
+        let topics = parts
+            .into_iter()
+            .map(|part| Ok((part.to_owned(), single_help(part, exposure)?)))
+            .collect::<Result<Map<String, Value>, String>>()?;
+        return Ok(json!({
+            "api":API_VERSION, "profile":"v2_compact",
+            "revision":crate::agent_api::revision_for(exposure), "topics":topics,
+        }));
+    }
+    single_help(parts[0], exposure)
+}
+
+fn single_help(topic: &str, exposure: &HelpExposure) -> Result<Value, String> {
     // Model evidence ships with the Controller, not the shared SDK crate.
     if topic == "models" || topic.starts_with("models.") {
         let mut value = crate::server::model_catalog::help();
@@ -321,12 +388,11 @@ pub(super) fn help(
     if matches!(topic, "blitz" | "manifest") {
         return Ok(blitz_help(exposure));
     }
-    let mut value =
-        crate::agent_api::help_for_profile(topic, profile, exposure).ok_or("invalid_help")?;
+    let mut value = crate::agent_api::help(topic, exposure).ok_or("invalid_help")?;
     if topic == "index"
         && let Some(topics) = value["help"].as_array_mut()
     {
-        topics.push(Value::from("models"));
+        topics.extend([Value::from("models"), Value::from("blitz")]);
     }
     Ok(value)
 }
@@ -338,13 +404,13 @@ mod tests {
     #[test]
     fn cowboy_blitz_manifest_covers_every_read_and_invoke_operation() {
         let m = manifest();
-        assert_eq!(m.server, "cowboy");
+        assert_eq!(m.snapshot["server"]["name"], "cowboy");
         assert!(m.revision.starts_with("sha256:"));
         for &op in READ_OPERATIONS {
             assert!(
-                m.operations
+                operations(m)
                     .iter()
-                    .any(|o| o.name == op && o.kind == Kind::Read),
+                    .any(|o| o["name"] == op && o["kind"] == "read"),
                 "missing read op in Blitz manifest: {op}"
             );
         }
@@ -357,11 +423,20 @@ mod tests {
                 "missing invoke action in Blitz manifest: {op}"
             );
         }
-        let sdk = blitz_manifest::sdk_document(m);
-        assert!(sdk.contains("calls.start"));
-        assert!(sdk.contains("commands.start"));
-        assert!(sdk.contains("domain=calls"));
-        assert!(sdk.contains("long_running"));
+        assert_eq!(snapshot_digest(&m.snapshot).unwrap().as_str(), m.revision);
+        let calls = operations(m)
+            .iter()
+            .find(|op| op["name"] == "calls.start")
+            .unwrap();
+        assert_eq!(calls["action"]["domain"], "calls");
+        assert_eq!(calls["action"]["long_running"], true);
+        assert_eq!(
+            m.snapshot["resident_discovery"]["tools"]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
     }
 
     #[test]
@@ -369,16 +444,16 @@ mod tests {
         let disabled = HelpExposure::default();
         let filtered = filtered_manifest(&disabled);
         assert!(
-            filtered
-                .operations
-                .iter()
-                .all(|op| disabled_topic(&op.name, &disabled).is_none())
+            operations(&filtered).iter().all(|op| disabled_topic(
+                op["name"].as_str().unwrap(),
+                &disabled
+            )
+            .is_none())
         );
         assert!(
-            !filtered
-                .operations
+            !operations(&filtered)
                 .iter()
-                .any(|op| op.name == "code.post_edit")
+                .any(|op| op["name"] == "code.post_edit")
         );
         assert!(is_declared_action("commands.start"));
         assert_ne!(filtered.revision, filtered_revision(&HelpExposure::ALL));
@@ -406,12 +481,19 @@ mod tests {
     }
 
     #[test]
-    fn blitz_core_operation_and_domain_validators_align_with_cowboy() {
+    fn bounded_operation_and_domain_validators_align_with_cowboy() {
         assert!(validate_operation_id("op-calls-123"));
         assert!(!validate_operation_id(""));
         assert!(!validate_operation_id("bad op with spaces"));
         assert!(validate_receipt_domain("calls"));
         assert!(validate_receipt_domain("commands"));
         assert!(!validate_receipt_domain("BAD DOMAIN"));
+        assert!(validate_operation_id(&"a".repeat(128)));
+        assert!(!validate_operation_id(&"a".repeat(129)));
+        assert!(!validate_operation_id("x:y"));
+        assert!(validate_receipt_domain(&"a".repeat(64)));
+        for bad in ["", "9domain", "é", "a/b", &"a".repeat(65)] {
+            assert!(!validate_receipt_domain(bad), "{bad}");
+        }
     }
 }

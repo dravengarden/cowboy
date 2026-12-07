@@ -1,5 +1,5 @@
-//! Contained read-program execution powered exclusively by `blitz-sandbox`
-//! (`workerd` + `esbuild` + `bwrap` + `blitz-supervisor` with seccomp-BPF,
+//! Contained read-program execution powered exclusively by the Cowboy sandbox
+//! (`workerd` + `esbuild` + `bwrap` + `cowboy-sandbox-supervisor` with seccomp-BPF,
 //! delegated cgroup v2, and denied-egress self-checks). Fails closed whenever
 //! Blitz tools are missing, incomplete, unresolvable, or fail startup checks;
 //! there is no Bun or unsandboxed fallback.
@@ -74,7 +74,7 @@ pub(super) fn select_blitz_tools(
         Ok(p) => p,
         Err(e) => return BlitzSelection::Broken(e),
     };
-    let supervisor = match canonicalize_tool("blitz-supervisor", supervisor_raw) {
+    let supervisor = match canonicalize_tool("cowboy-sandbox-supervisor", supervisor_raw) {
         Ok(p) => p,
         Err(e) => return BlitzSelection::Broken(e),
     };
@@ -170,7 +170,7 @@ impl<T: Send + Sync + 'static> RetryablePool<T> {
                                 let pool = Arc::new(val);
                                 *guard = PoolState::Ready(Arc::clone(&pool));
                                 tracing::info!(
-                                    "Agent sandbox engine: blitz-sandbox (workerd+seccomp+cgroup)"
+                                    "Agent sandbox engine: Cowboy sandbox (workerd+seccomp+cgroup)"
                                 );
                                 let _ = tx.send(PoolOutcome::Ready(pool));
                             }
@@ -314,7 +314,7 @@ impl<H: Host> cowboy_codeact_runtime::Host for RuntimeHost<'_, H> {
         self.0.commit_after_relay(op, args, reply).await;
     }
     fn finish(&self, done: bool, frame: Value) -> Value {
-        finish(done, frame)
+        finish(done, frame, |value| self.0.spill(value))
     }
     fn call_error(&self, op: &str, echo: &str, code: String) -> Value {
         call_error(op, echo, code)

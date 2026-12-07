@@ -18,9 +18,9 @@
   # Advance this exact source only with worker/adapter maintenance acceptance.
   inputs.cowboy-workers.url = "git+ssh://git@github.com/dravengarden/cowboy.git?rev=5965d5e2e2ab1aa8d2338448b6c984916be23d9e";
 
-  # Pinned Blitz MCP sandbox runtime (workerd + esbuild + static blitz-supervisor).
+  # Pinned Blitz MCP v2 protocol libraries, also used for Cargo vendoring.
   inputs.blitz-mcp = {
-    url = "github:dravengarden/blitz-mcp/393a8d0acea7a865b2d2771277d3f4e36acbc302";
+    url = "github:dravengarden/blitz-mcp/09a6b08d5f2859eabc66e355703757f11b1cfe04";
     inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -614,7 +614,6 @@
         rev = cardeaSdkRev;
       };
       blitzMcpRev = blitz-mcp.rev;
-      blitzRuntime = blitz-mcp.packages.${system}.blitz-runtime;
       cardeaVendorGit = pkgs.writeShellScriptBin "nix-prefetch-git" ''
         set -euo pipefail
         sdk_vendor_url= sdk_vendor_rev= sdk_vendor_out=
@@ -643,7 +642,7 @@
         pname = "cowboy";
         version = "0.1.0";
         src = cowboy-src;
-        hash = "sha256-zJ3i7izZvc58f1Iyu2I1F37v/JwcAt+CLD1sElVf0Ak=";
+        hash = "sha256-/mGTiqQYylWtAlPolSRvaI4Cg5qJ3RaBj8LmLUpNUDE=";
         preBuild = staticCratesVendorPatch + ''
           export PATH="${cardeaVendorGit}/bin:$PATH"
         '';
@@ -697,14 +696,76 @@
         nativeBuildInputs = [ pkgs.pkg-config ];
         buildInputs = [ pkgs.openssl ];
       };
-      # The Agent API's contained program runtime (src/server/agent_api.rs).
-      # Pinned at build time; the Controller runs exclusively on blitz-sandbox
-      # with no Bun or unsandboxed fallback.
+      # Cowboy owns its Linux supervisor and runtime independently of the
+      # protocol libraries. Keep the static launch executable and workerd
+      # pinned; never fall back to host binaries at runtime.
+      cowboy-workerd = pkgs.stdenv.mkDerivation rec {
+        pname = "workerd";
+        version = "1.20261129.1";
+        src = pkgs.fetchurl {
+          url = "https://registry.npmjs.org/@cloudflare/workerd-linux-64/-/workerd-linux-64-${version}.tgz";
+          hash = "sha256-5HSiPR40BaaEW4LnXtNAtMwSmJRv4sE313jzeYsfa0E=";
+        };
+        nativeBuildInputs = [ pkgs.autoPatchelfHook ];
+        buildInputs = [ pkgs.stdenv.cc.cc.lib ];
+        sourceRoot = "package";
+        installPhase = "install -Dm755 bin/workerd $out/bin/workerd";
+      };
+      # Other workspace members need valid manifests for Cargo resolution,
+      # but they are not compiled. Stub their sources so MCP/Controller edits
+      # do not rebuild the dev shell's supervisor.
+      cowboy-supervisor-src = craneLib.mkDummySrc {
+        src = cowboy-src;
+        extraDummyScript = ''
+          target="$out/components/codeact-runtime"
+          chmod -R u+w "$target"
+          cp -r --no-preserve=mode ${./components/codeact-runtime}/. "$target/"
+        '';
+      };
+      supervisorRust = rustToolchain.override {
+        targets = [ "x86_64-unknown-linux-musl" ];
+      };
+      supervisorRustPlatform = pkgs.makeRustPlatform {
+        cargo = supervisorRust;
+        rustc = supervisorRust;
+      };
+      cowboy-sandbox-supervisor = supervisorRustPlatform.buildRustPackage {
+        pname = "cowboy-sandbox-supervisor";
+        version = "0.1.0";
+        src = cowboy-supervisor-src;
+        cargoDeps = cowboy-cargo-deps;
+        # Build scripts run against the native GNU toolchain; only the
+        # launch binary is a self-contained statically linked musl ELF.
+        CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS = "-C linker=rust-lld -C link-self-contained=yes";
+        buildPhase = ''
+          runHook preBuild
+          cargo build --locked --offline --release --target x86_64-unknown-linux-musl \
+            -p cowboy-codeact-runtime --bin cowboy-sandbox-supervisor
+          runHook postBuild
+        '';
+        installPhase = ''
+          runHook preInstall
+          bin=target/x86_64-unknown-linux-musl/release/cowboy-sandbox-supervisor
+          if readelf -l "$bin" | grep -q INTERP; then
+            echo "Sandbox supervisor must be self-contained" >&2
+            exit 1
+          fi
+          install -Dm755 "$bin" "$out/bin/cowboy-sandbox-supervisor"
+          runHook postInstall
+        '';
+        doCheck = false;
+      };
+      cowboy-sandbox-runtime = pkgs.symlinkJoin {
+        name = "cowboy-sandbox-runtime";
+        paths = [ cowboy-workerd cowboy-sandbox-supervisor pkgs.esbuild pkgs.bubblewrap ];
+      };
+      # Pinned at build time; the Agent API runs only in the contained
+      # workerd runtime, with no Bun or unsandboxed fallback.
       cowboy-agent-sandbox = {
-        COWBOY_AGENT_SANDBOX_BWRAP = "${blitzRuntime}/bin/bwrap";
-        COWBOY_AGENT_SANDBOX_WORKERD = "${blitzRuntime}/bin/workerd";
-        COWBOY_AGENT_SANDBOX_ESBUILD = "${blitzRuntime}/bin/esbuild";
-        COWBOY_AGENT_SANDBOX_SUPERVISOR = "${blitzRuntime}/bin/blitz-supervisor";
+        COWBOY_AGENT_SANDBOX_BWRAP = "${cowboy-sandbox-runtime}/bin/bwrap";
+        COWBOY_AGENT_SANDBOX_WORKERD = "${cowboy-sandbox-runtime}/bin/workerd";
+        COWBOY_AGENT_SANDBOX_ESBUILD = "${cowboy-sandbox-runtime}/bin/esbuild";
+        COWBOY_AGENT_SANDBOX_SUPERVISOR = "${cowboy-sandbox-runtime}/bin/cowboy-sandbox-supervisor";
       };
       # This derived digest must never become a stale worker-generation pin.
       # Enforce it inside the immutable worker build as well as the root gate.
@@ -1316,6 +1377,7 @@
     {
       packages.${system} = {
         cowboy-execution-runtime = execution-runtime;
+        inherit cowboy-cargo-deps cowboy-sandbox-runtime cowboy-sandbox-supervisor;
         default = cowboy;
         cowboy = cowboy;
         cowboy-machine = cowboy-machine;
@@ -1459,10 +1521,10 @@
           # Ephemeral, socket-only database for the PostgreSQL contract gate.
           # This is a developer/test dependency, not a Controller runtime input.
           (lib.getBin postgresql)
-        ] ++ [ bun cowboy-nodejs blitzRuntime ];
+        ] ++ [ bun cowboy-nodejs cowboy-sandbox-runtime ];
 
         shellHook = ''
-          echo "cowboy dev shell — rust + optional sccache + bun + blitz-runtime"
+          echo "cowboy dev shell — rust + optional sccache + bun + sandbox runtime"
           sccache --version >/dev/null 2>&1 && echo "sccache: $(sccache --version)"
           echo "bun $(bun --version 2>/dev/null)"
         '';
