@@ -9,6 +9,9 @@ import type { AvailableCommand, Status } from "../protocol";
 import type { QueuedMessage } from "../store/types";
 import { useConfirmedQueueEditHold } from "../queueEditingHold";
 import { isOwnerAuthoredRow } from "../wrapUpDelivery";
+import { useCallApproval } from "../callApproval";
+import { sessionAttentionLabel } from "../sessionAttentionModel";
+import { useDesktopSessionById } from "./useDesktopStoreControllers";
 import { DesktopComposerToolbar } from "./DesktopComposerToolbar";
 import {
   DesktopPendingBufferEditor,
@@ -28,6 +31,7 @@ export interface DesktopWorkbenchCanvasProps {
   sessionId: string;
   status: Status;
   handedOff: boolean;
+  browsing: boolean;
   overlayOpen: boolean;
   currentTurnAvailable: boolean;
   commands: () => AvailableCommand[];
@@ -89,6 +93,7 @@ function WorkbenchToolbar(props: DesktopWorkbenchCanvasProps) {
       }
       sendDescription={actions.toolbarPresentation.sendDescription}
       unavailableReason={newPrompt.unavailableReason}
+      deliveryOpen={actions.deliveryAnchor !== null}
       overlayOpen={overlayOpen || actions.deliveryAnchor !== null}
       onAttach={() => {
         if (isNew) newPrompt.onAttach();
@@ -109,6 +114,7 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
     pendingRef,
     sessionId,
     handedOff,
+    browsing,
     commands,
     activeBuffer,
     bufferKey,
@@ -126,7 +132,7 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
     <Paper
       ref={composerPaperRef}
       data-composer-stack-slot="primary"
-      data-desktop-region="prompt.composer"
+      data-desktop-region={browsing ? undefined : "prompt.composer"}
       data-desktop-claims="[ ]"
       data-desktop-focus-default={true}
       tabIndex={-1}
@@ -158,7 +164,7 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
         />
       </Suspense>
       <Box
-        data-desktop-active-editor={isNew ? "true" : undefined}
+        data-desktop-active-editor={isNew && !browsing ? "true" : undefined}
         sx={{
           display: isNew ? "flex" : "none",
           flex: 1,
@@ -211,6 +217,7 @@ export function DesktopWorkbenchDialogs(props: {
   sessionId: string;
   status: Status;
   paused: boolean;
+  serverConnected: boolean;
   currentTurnAvailable: boolean;
   wrapUpAvailable: boolean;
   contextReady: boolean;
@@ -234,6 +241,7 @@ export function DesktopWorkbenchDialogs(props: {
     sessionId,
     status,
     paused,
+    serverConnected,
     currentTurnAvailable,
     wrapUpAvailable,
     contextReady,
@@ -251,6 +259,14 @@ export function DesktopWorkbenchDialogs(props: {
     onConfirmSwitch,
   } = props;
   const confirmedHold = useConfirmedQueueEditHold(sessionId);
+  const session = useDesktopSessionById(sessionId);
+  const callApproval = useCallApproval(sessionId) !== null;
+  const idleReady = serverConnected && status !== "starting" && !callApproval &&
+    (!session || !sessionAttentionLabel(
+      session,
+      false,
+      session.awaiting?.inputs ?? Number(!!session.awaiting?.needs_owner),
+    ));
   const srcKind = pinnedDeliverySource?.kind ?? activeBuffer.kind;
   const srcRow =
     pinnedDeliverySource?.row && resolvedRow?.id === pinnedDeliverySource.row.id
@@ -280,6 +296,8 @@ export function DesktopWorkbenchDialogs(props: {
           paused={paused}
           queueCount={queuedAhead}
           queued={srcKind === "queued"}
+          queuedEditor={srcKind === "queued"}
+          idleReady={idleReady}
           onClose={onCloseDelivery}
           onNextTurn={() => onDeliverBuffer("back")}
           onQueueFront={() => onDeliverBuffer("front")}

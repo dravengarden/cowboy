@@ -1,24 +1,140 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
+import type { QueuedMessage } from "../../store/types";
 import type { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { desktopCompositionActive } from "../commands/keyIntent";
+import {
+  captureCompanionReturn,
+  type CompanionReturnPoint,
+  type CompanionTab,
+  type PendingCompanionTab,
+  restoreCompanionReturn,
+} from "./promptCompanionModel";
 
-export type CompanionTab = "plan" | "queued" | "draft";
+export type { CompanionTab } from "./promptCompanionModel";
+
+interface Navigation {
+  tab: CompanionTab | null;
+  focus: boolean;
+  point?: CompanionReturnPoint;
+}
+
+function available(tab: CompanionTab | null, hasPlan: boolean, hasDrafts: boolean): boolean {
+  return (tab !== "plan" || hasPlan) && (tab !== "draft" || hasDrafts);
+}
+
+interface RestoredRow {
+  point: CompanionReturnPoint;
+  id: string;
+  rows: readonly QueuedMessage[];
+}
+
+function restoreRow(
+  root: HTMLDivElement | null,
+  point: CompanionReturnPoint,
+  rows: readonly QueuedMessage[],
+): RestoredRow | null {
+  const alias = point.rowCmid ? rows.find((row) => row.cmid === point.rowCmid)?.id : undefined;
+  const id = restoreCompanionReturn(root, point, alias);
+  return id ? { point, id, rows } : null;
+}
+
 export function usePromptCompanion(
   workspace: ReturnType<typeof useDesktopWorkspace>,
+  root: RefObject<HTMLDivElement | null>,
   hasPlan: boolean,
-  hasDrafts: boolean,
+  queue: readonly QueuedMessage[],
+  drafts: readonly QueuedMessage[],
 ) {
-  const [tab, setTab] = useState<CompanionTab | null>(null);
-  const live = useRef({ workspace, tab });
-  live.current = { workspace, tab };
-  const toggle = useCallback((kind: CompanionTab): void => {
-    const next = live.current.tab === kind ? null : kind;
-    setTab(next);
-    requestAnimationFrame(() =>
-      live.current.workspace.focusRegion(next ? `prompt.${next}` : "prompt.composer"),
-    );
+  const [navigation, setNavigation] = useState<Navigation>({ tab: null, focus: false });
+  const editReturn = useRef<CompanionReturnPoint | null>(null);
+  const restoredRow = useRef<RestoredRow | null>(null);
+  const tab = available(navigation.tab, hasPlan, drafts.length > 0) ? navigation.tab : null;
+  const live = useRef({ workspace, tab, hasPlan, queue, drafts });
+  live.current = { workspace, tab, hasPlan, queue, drafts };
+  const setTab = useCallback((next: CompanionTab | null, point?: CompanionReturnPoint) => {
+    restoredRow.current = null;
+    setNavigation({ tab: next, focus: true, ...(point && { point }) });
   }, []);
-  useEffect(() => {
-    if ((!hasPlan && tab === "plan") || (!hasDrafts && tab === "draft")) setTab(null);
-  }, [hasPlan, hasDrafts, tab]);
-  return { tab, setTab, toggle };
+  const returnToCompose = useCallback(() => {
+    editReturn.current = null;
+    setTab(null);
+  }, [setTab]);
+  const toggle = useCallback(
+    (kind: CompanionTab): void => {
+      const current = live.current;
+      if (
+        desktopCompositionActive() ||
+        !available(kind, current.hasPlan, current.drafts.length > 0)
+      )
+        return;
+      setTab(current.tab === kind ? null : kind);
+    },
+    [setTab],
+  );
+  const rememberEdit = useCallback(
+    (kind: PendingCompanionTab, row: QueuedMessage): void => {
+      restoredRow.current = null;
+      editReturn.current = captureCompanionReturn(root.current, kind, row.id, row.cmid);
+    },
+    [root],
+  );
+  const returnFromEdit = useCallback(() => {
+    const point = editReturn.current;
+    editReturn.current = null;
+    const current = live.current;
+    if (point && (point.tab === "queued" ? current.queue : current.drafts).length > 0)
+      setTab(point.tab, point);
+    else setTab(null);
+  }, [setTab]);
+
+  useLayoutEffect(() => {
+    if (!navigation.focus) return;
+    const current = live.current;
+    if (navigation.point && current.tab === navigation.point.tab) {
+      const rows = current.tab === "queued" ? current.queue : current.drafts;
+      restoredRow.current = restoreRow(root.current, navigation.point, rows);
+      if (restoredRow.current) return;
+      // The last row can settle between closing the editor and revealing
+      // the list. Never strand focus on an empty recovered companion.
+      setTab(null);
+      return;
+    }
+    current.workspace.focusRegion(current.tab ? `prompt.${current.tab}` : "prompt.composer");
+  }, [navigation, root, setTab]);
+  useLayoutEffect(() => {
+    const previous = restoredRow.current;
+    if (!previous) return;
+    const rows = previous.point.tab === "queued" ? queue : drafts;
+    if (rows === previous.rows) return;
+    const active = document.activeElement;
+    const focusedId = active?.closest<HTMLElement>("[data-desktop-item]")?.dataset.desktopItem;
+    if (
+      tab !== previous.point.tab ||
+      root.current?.dataset.desktopPromptState !== "browse" ||
+      workspace.focusedRegion !== `prompt.${tab}` ||
+      (active !== document.body && focusedId !== previous.id)
+    ) {
+      restoredRow.current = null;
+      return;
+    }
+    // Delivery may remove the just-returned row in a later replica tick.
+    // Keep the list cursor owned only while the user is still there.
+    if (rows.some((row) => row.id === previous.id)) {
+      previous.rows = rows;
+      return;
+    }
+    restoredRow.current = restoreRow(root.current, previous.point, rows);
+    if (!restoredRow.current) setTab(null);
+  }, [queue, drafts, tab, workspace.focusedRegion, root, setTab]);
+  useLayoutEffect(() => {
+    if (tab === navigation.tab) return;
+    // A plan can be dismissed or the last draft removed remotely. Close only
+    // that companion and don't steal focus from another pane or an edit.
+    setNavigation({
+      tab: null,
+      focus: workspace.focusedRegion === `prompt.${navigation.tab}`,
+    });
+  }, [tab, navigation.tab, workspace.focusedRegion]);
+
+  return { tab, setTab, toggle, returnToCompose, rememberEdit, returnFromEdit };
 }

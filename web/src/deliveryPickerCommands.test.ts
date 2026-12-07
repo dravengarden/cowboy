@@ -1,11 +1,8 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
-import { deliveryPickerKey } from "./deliveryPickerCommands";
+import { deliveryPickerKey, desktopIdleDeliveryMenu } from "./deliveryPickerCommands";
 
-const key = (
-  value: string,
-  fields: Partial<KeyboardEvent> = {},
-): KeyboardEvent =>
+const key = (value: string, fields: Partial<KeyboardEvent> = {}): KeyboardEvent =>
   ({
     key: value,
     metaKey: false,
@@ -38,4 +35,11 @@ test("scoped navigation works without the desktop leader", () => {
   assertEquals(deliveryPickerKey(key("Escape")), "close");
   assertEquals(deliveryPickerKey(key(".", { metaKey: true })), "stop");
   assertEquals(deliveryPickerKey(key("j", { ctrlKey: true })), null);
+});
+
+test("idle choices include the held Desktop queue editor but not a push-forward list row", () => {
+  const idle = { desktop: true, busy: false, paused: false, queueCount: 0, queued: true };
+  assertEquals(desktopIdleDeliveryMenu(idle), false);
+  assertEquals(desktopIdleDeliveryMenu({ ...idle, queuedEditor: true }), true);
+  assertEquals(desktopIdleDeliveryMenu({ ...idle, queuedEditor: true, desktop: false }), false);
 });

@@ -27,13 +27,15 @@ import {
   setDesktopPromptStatus,
 } from "../promptBuffer";
 import type { NewPromptCallbacks } from "../useDesktopBufferActions";
+import type { usePromptCompanion } from "./usePromptCompanion";
 
 export function useWorkbenchEvents({
   sessionId,
   queue,
   drafts,
   activeBuffer,
-  composerPaperRef,
+  workbenchRef,
+  companion,
   chordTrackerRef,
   setActiveBuffer,
   openBuffer,
@@ -43,7 +45,8 @@ export function useWorkbenchEvents({
   queue: readonly QueuedMessage[];
   drafts: readonly QueuedMessage[];
   activeBuffer: DesktopPromptBuffer;
-  composerPaperRef: RefObject<HTMLDivElement | null>;
+  workbenchRef: RefObject<HTMLDivElement | null>;
+  companion: Pick<ReturnType<typeof usePromptCompanion>, "tab" | "returnToCompose">;
   chordTrackerRef: RefObject<ReturnType<typeof createPromptChordTracker>>;
   setActiveBuffer: React.Dispatch<React.SetStateAction<DesktopPromptBuffer>>;
   openBuffer: (next: DesktopPromptBuffer, opts?: { insertAfter?: boolean }) => boolean;
@@ -111,9 +114,15 @@ export function useWorkbenchEvents({
   }, [drafts, openBuffer, sessionId]);
 
   useEffect(() => {
-    const el = composerPaperRef.current;
+    // While browsing, the visible Compose affordance is the workspace focus
+    // entry. The same explicit handoff event can arrive there or in the
+    // mounted editor, so receive it at their stable workbench ancestor.
+    const el = workbenchRef.current;
     const onFocusNew = (event: Event): void => {
-      if (activeBuffer.kind === "new") return;
+      if (activeBuffer.kind === "new") {
+        if (companion.tab !== null) companion.returnToCompose();
+        return;
+      }
       const switchedSync = openBuffer({ kind: "new" }, { insertAfter: true });
       if (!switchedSync) event.preventDefault();
     };
@@ -139,7 +148,9 @@ export function useWorkbenchEvents({
   }, [
     activeBuffer.kind,
     chordTrackerRef,
-    composerPaperRef,
+    workbenchRef,
+    companion.tab,
+    companion.returnToCompose,
     drafts,
     openBuffer,
     sessionId,
@@ -284,9 +295,10 @@ export function useWorkbenchCanvasKeys({
 function useBufferFocusTransitions(
   sessionId: string,
   workspace: ReturnType<typeof useDesktopWorkspace>,
-  rootRef: RefObject<HTMLDivElement | null>,
+  companion: Pick<ReturnType<typeof usePromptCompanion>, "returnToCompose" | "returnFromEdit">,
   setActiveBuffer: React.Dispatch<React.SetStateAction<DesktopPromptBuffer>>,
 ) {
+  const { returnToCompose, returnFromEdit } = companion;
   const mounted = useRef(false);
   const transition = useRef(0);
   useEffect(() => {
@@ -302,6 +314,7 @@ function useBufferFocusTransitions(
       const mark = ++transition.current;
       deliveryDiagnostic("draft", sessionId, "buffer.transition", { action: "switch", mode: next.kind }, "breadcrumb");
       setActiveBuffer(next);
+      if (next.kind === "new") returnToCompose();
       requestAnimationFrame(() => {
         if (!mounted.current || transition.current !== mark) return;
         workspace.focusRegion("prompt.composer");
@@ -311,36 +324,15 @@ function useBufferFocusTransitions(
           });
       });
     },
-    [workspace, sessionId],
+    [workspace, sessionId, returnToCompose],
   );
 
-  const closeBuffer = useCallback(
-    (focusTarget?: { kind: "queued" | "draft"; id: string }): void => {
-      if (!mounted.current) return;
-      const mark = ++transition.current;
-      setActiveBuffer({ kind: "new" });
-      if (focusTarget) {
-        requestAnimationFrame(() => {
-          if (!mounted.current || transition.current !== mark) return;
-          const rowEl = rootRef.current?.querySelector<HTMLElement>(
-            `[data-desktop-region="prompt.${focusTarget.kind}"] [data-desktop-item="${CSS.escape(focusTarget.id)}"]`,
-          );
-          if (rowEl?.offsetParent) {
-            workspace.focusRegion(`prompt.${focusTarget.kind}`);
-            requestAnimationFrame(() => {
-              if (mounted.current && transition.current === mark)
-                rowEl.focus({ preventScroll: true });
-            });
-          } else workspace.focusRegion("prompt.composer");
-        });
-      } else
-        requestAnimationFrame(() => {
-          if (mounted.current && transition.current === mark)
-            workspace.focusRegion("prompt.composer");
-        });
-    },
-    [workspace, rootRef],
-  );
+  const closeBuffer = useCallback((): void => {
+    if (!mounted.current) return;
+    transition.current += 1;
+    setActiveBuffer({ kind: "new" });
+    returnFromEdit();
+  }, [returnFromEdit]);
 
   return { mounted, transition, applySwitch, closeBuffer };
 }
@@ -383,7 +375,7 @@ export function useWorkbenchBufferState({
   pendingRef,
   workspace,
   closingRef,
-  rootRef,
+  companion,
 }: {
   sessionId: string;
   queue: readonly QueuedMessage[];
@@ -391,7 +383,7 @@ export function useWorkbenchBufferState({
   pendingRef: RefObject<DesktopPendingBufferHandle | null>;
   workspace: ReturnType<typeof useDesktopWorkspace>;
   closingRef: React.RefObject<boolean>;
-  rootRef: RefObject<HTMLDivElement | null>;
+  companion: Pick<ReturnType<typeof usePromptCompanion>, "returnToCompose" | "returnFromEdit">;
 }) {
   const [activeBuffer, setActiveBuffer] = useState<DesktopPromptBuffer>({ kind: "new" });
   const [pendingSwitch, setPendingSwitch] = useState<{
@@ -410,7 +402,7 @@ export function useWorkbenchBufferState({
   const { mounted, transition, applySwitch, closeBuffer } = useBufferFocusTransitions(
     sessionId,
     workspace,
-    rootRef,
+    companion,
     setActiveBuffer,
   );
   const resolved = useResolvedBuffer(sessionId, activeBuffer, queue, drafts, setActiveBuffer, () =>

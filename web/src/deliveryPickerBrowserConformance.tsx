@@ -342,6 +342,79 @@ async function checkMenuGrammar(
   check(closed === 1, "h closes the menu");
 }
 
+async function checkIdleDeliveryMenu(
+  root: ReturnType<typeof createRoot>,
+  check: (value: unknown, message: string) => void,
+  key: (key: string, extra?: KeyboardEventInit) => void,
+): Promise<void> {
+  const calls: string[] = [];
+  const anchor = document.createElement("button");
+  anchor.style.position = "fixed";
+  anchor.style.bottom = "20px";
+  anchor.style.right = "20px";
+  document.body.append(anchor);
+  // No policy reply is needed to highlight or choose the idle Send row.
+  globalThis.fetch = async () => await new Promise<Response>(() => {});
+  const show = (profile: SurfaceProfile) => flushSync(() =>
+    root.render(
+      <SurfaceContext.Provider value={profile}>
+        <DesktopWorkspaceProvider>
+          <DesktopCommandProvider>
+            <BrowserProductTheme>
+              <DeliveryPicker
+                sessionId="idle-delivery-no-read"
+                anchor={anchor}
+                busy={false}
+                paused={false}
+                queueCount={0}
+                onClose={() => calls.push("close")}
+                onNextTurn={() => calls.push("send")}
+                onQueueFront={() => calls.push("front")}
+                onSteer={() => calls.push("steer")}
+                onSendAndPause={() => calls.push("pause")}
+                onStop={() => calls.push("stop")}
+              />
+            </BrowserProductTheme>
+          </DesktopCommandProvider>
+        </DesktopWorkspaceProvider>
+      </SurfaceContext.Provider>,
+    )
+  );
+  const rows = () => Array.from(document.querySelectorAll<HTMLElement>("[data-delivery-command]"));
+  try {
+    flushSync(() => root.render(null));
+    show(DESKTOP);
+    for (let i = 0; i < 20 && rows().length === 0; i++)
+      await new Promise(resolve => setTimeout(resolve, 20));
+    check(rows().length === 2 && rows()[0]?.textContent?.trim() === "Send" &&
+      document.activeElement === rows()[0], "Idle Desktop focuses Send even while options read hangs");
+    key("Enter", { repeat: true });
+    key("Enter", { isComposing: true });
+    check(calls.length === 0, "Held Return and IME still cannot activate the default");
+    key("Enter");
+    check(calls.join(",") === "send", "One explicit Enter sends");
+    key("ArrowDown");
+    check(rows()[1]?.textContent?.includes("Send & pause") && document.activeElement === rows()[1], "ArrowDown reaches Send & pause");
+    key("k", { code: "KeyK" });
+    check(document.activeElement === rows()[0], "k returns to Send");
+    key("j", { code: "KeyJ" });
+    key("Enter");
+    key("Escape");
+    check(calls.join(",") === "send,pause,close", "Idle mode selection and dismissal dispatch once");
+    flushSync(() => root.render(null));
+    show({ kind: "mobile", input: "touch", touchCapable: true, finePointer: false, hover: false });
+    for (let i = 0; i < 20 && rows().length === 0; i++)
+      await new Promise(resolve => setTimeout(resolve, 20));
+    check(rows().some(row => row.dataset.deliveryCommand === "steer") &&
+      rows().some(row => row.dataset.deliveryCommand === "next" && row.textContent?.includes("Next turn")) &&
+      rows().some(row => row.dataset.deliveryCommand === "front"),
+    "Mobile retains the existing idle picker rows and labels");
+  } finally {
+    flushSync(() => root.render(null));
+    anchor.remove();
+  }
+}
+
 export async function checkDeliveryPicker(): Promise<string> {
   const host = document.createElement("div");
   document.body.append(host);
@@ -612,7 +685,8 @@ export async function checkDeliveryPicker(): Promise<string> {
     await checkMenuGrammar(root, check, key);
     await checkLiveSteer(root, check, key);
     await checkQueuedAntigravityWrapUp(root, check, key);
-    return "Delivery picker preserves exact target, IME/repeat exclusion, disabled focus, explicit next-turn selection and the Desktop Vim menu grammar";
+    await checkIdleDeliveryMenu(root, check, key);
+    return "Delivery picker preserves exact target, IME/repeat exclusion, disabled focus, Desktop Vim menu grammar, instant idle Send focus and existing Mobile modes";
   } finally {
     flushSync(() => root.unmount());
     host.remove();

@@ -6,6 +6,7 @@ import {
   ChecklistOutlined,
   LayersOutlined,
   EditNoteOutlined,
+  EditOutlined,
   Pause,
 } from "@mui/icons-material";
 import { Box, Button, ButtonBase, Chip, Typography } from "@mui/material";
@@ -13,10 +14,11 @@ import type { ReactNode, RefObject } from "react";
 import { OPEN_BACKGROUND_TASKS_EVENT } from "../backgroundTaskInspectorState";
 import { desktopSize } from "../surface/desktopSize";
 import { useSessionTasksAvailability } from "../tasks/taskEvents";
-import { uiSize, useUiTokens } from "../ui";
+import { isBareEscape, uiSize, useUiTokens } from "../ui";
 import { UI_ICON, UI_TYPE } from "../ui/tokens/designTokens";
 import { PromptChip } from "./prompt/PromptChip";
-import type { CompanionTab } from "./prompt/usePromptCompanion";
+import { type CompanionTab, promptWorkbenchMode } from "./prompt/promptCompanionModel";
+import { isKeyOwnedElsewhere } from "./commands/desktopKeyOwnership";
 import {
   type StagedReviewComment,
   submitReviewCommentsToPrompt,
@@ -150,6 +152,8 @@ function CompanionTabs({
   paused,
   tab,
   toggle,
+  onFocusPrompt,
+  hasUnsentPrompt,
 }: {
   planOpen: boolean;
   hasPlan: boolean;
@@ -159,6 +163,8 @@ function CompanionTabs({
   paused: boolean;
   tab: CompanionTab | null;
   toggle: (kind: CompanionTab) => void;
+  onFocusPrompt: () => "focused" | "deferred" | void;
+  hasUnsentPrompt: boolean;
 }) {
   return (
     <Box
@@ -175,6 +181,43 @@ function CompanionTabs({
         flexWrap: "nowrap",
       }}
     >
+      {tab !== null && (
+        // The real composer is hidden while browsing. This visible return
+        // affordance is its focus entry for the existing workspace command
+        // host (␣P and the pending list's Esc/h). Focusing it opens the
+        // mounted composer; the companion hook then focuses CM6.
+        <PromptChip
+          data-desktop-region="prompt.composer"
+          data-desktop-compose-return
+          onFocus={() => onFocusPrompt()}
+          spec={{
+            id: "companion-compose",
+            label: hasUnsentPrompt ? "Return to Composer · unsent prompt" : "Return to Composer",
+            icon: (
+              <>
+                <EditOutlined />
+                {hasUnsentPrompt && (
+                  <Box
+                    component="span"
+                    aria-hidden
+                    data-desktop-unsent-prompt
+                    sx={{
+                      width: uiSize(5),
+                      height: uiSize(5),
+                      flexShrink: 0,
+                      borderRadius: "50%",
+                      bgcolor: tokenVar("accent.solid"),
+                    }}
+                  />
+                )}
+              </>
+            ),
+            path: "P",
+            ghost: true,
+            onClick: onFocusPrompt,
+          }}
+        />
+      )}
       <PromptChip
         spec={{
           id: "companion-plan",
@@ -203,35 +246,92 @@ function CompanionTabs({
         data-desktop-collapse-toggle="queued"
         aria-expanded={tab === "queued"}
       />
-      {draftCount > 0 && <PromptChip
-        spec={{
-          id: "companion-drafts",
-          label: "Recovered drafts · saved session drafts",
-          icon: <EditNoteOutlined />,
-          reading: String(draftCount),
-          path: "D",
-          ghost: true,
-          active: tab === "draft",
-          onClick: () => toggle("draft"),
-        }}
-        data-desktop-collapse-toggle="draft"
-        aria-expanded={tab === "draft"}
-      />}
+      {draftCount > 0 && (
+        <PromptChip
+          spec={{
+            id: "companion-drafts",
+            label: "Recovered drafts · saved session drafts",
+            icon: <EditNoteOutlined />,
+            reading: String(draftCount),
+            path: "D",
+            ghost: true,
+            active: tab === "draft",
+            onClick: () => toggle("draft"),
+          }}
+          data-desktop-collapse-toggle="draft"
+          aria-expanded={tab === "draft"}
+        />
+      )}
     </Box>
   );
 }
 
-/** Companion disclosure never reparents, unmounts or reconfigures the real
- * CM6 editor. One row and one selected panel, independent of editor focus. */
+function PlanCompanion({
+  open,
+  onToggle,
+  onClose,
+  children,
+}: {
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <Box
+      data-desktop-region="prompt.plan"
+      data-desktop-claims="Esc"
+      tabIndex={-1}
+      hidden={!open}
+      onKeyDown={(event) => {
+        if (
+          event.defaultPrevented ||
+          !isBareEscape(event.nativeEvent) ||
+          isKeyOwnedElsewhere(event.nativeEvent, {
+            owner: event.currentTarget,
+            appLevelKey: "Esc",
+          })
+        )
+          return;
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }}
+      sx={{
+        display: open ? "flex" : "none",
+        flexDirection: "column",
+        flex: 1,
+        minHeight: 0,
+        overflow: "hidden",
+      }}
+    >
+      {/* Legacy central command host uses these precise toggle labels.
+        This adapter is never painted or in the tab order. */}
+      <button
+        hidden
+        tabIndex={-1}
+        aria-label={open ? "Collapse plan" : "Expand plan"}
+        onClick={onToggle}
+      />
+      <Box sx={{ flex: 1, minHeight: 0, overflowY: "auto" }}>{children}</Box>
+    </Box>
+  );
+}
+
+/** Compose and companion browsing trade the full pane. Editing replaces
+ * both bodies with its breadcrumb/editor, without remounting New Prompt. */
 export function DesktopPromptCompanionLayout({
   sessionId,
   containerRef,
   planSlot,
   pendingSlot,
   onFocusPrompt,
+  onReturnToCompose,
   children,
   tab,
   toggle,
+  editing,
+  hasUnsentPrompt,
   planCount,
   queueCount,
   draftCount,
@@ -242,9 +342,12 @@ export function DesktopPromptCompanionLayout({
   planSlot?: ReactNode;
   pendingSlot: ReactNode;
   onFocusPrompt: () => "focused" | "deferred" | void;
+  onReturnToCompose: () => void;
   children: ReactNode;
   tab: CompanionTab | null;
   toggle: (kind: CompanionTab) => void;
+  editing: boolean;
+  hasUnsentPrompt: boolean;
   planCount?: string | undefined;
   queueCount: number;
   draftCount: number;
@@ -253,11 +356,14 @@ export function DesktopPromptCompanionLayout({
   const tokens = useUiTokens();
   const comments = useReviewComments(sessionId);
   const commentsUnsaved = useReviewCommentsUnsaved(sessionId);
-  const planOpen = tab === "plan" && !!planSlot;
+  const mode = promptWorkbenchMode(tab, editing);
+  const browsing = mode === "browse";
+  const planOpen = browsing && tab === "plan" && !!planSlot;
   return (
     <Box
       ref={containerRef}
       data-desktop-prompt-layout="stack"
+      data-desktop-prompt-state={mode}
       sx={{
         flex: 1,
         minHeight: 0,
@@ -269,7 +375,9 @@ export function DesktopPromptCompanionLayout({
     >
       <Box
         data-ui-prompt-companion
+        hidden={editing}
         sx={{
+          display: editing ? "none" : "block",
           flexShrink: 0,
           minHeight: 0,
           bgcolor: tokens.surface.subtle,
@@ -283,32 +391,11 @@ export function DesktopPromptCompanionLayout({
           queueCount={queueCount}
           draftCount={draftCount}
           paused={paused}
-          tab={tab}
+          tab={browsing ? tab : null}
           toggle={toggle}
+          hasUnsentPrompt={hasUnsentPrompt}
+          onFocusPrompt={onReturnToCompose}
         />
-        {Boolean(planSlot) && (
-          <Box
-            data-desktop-region="prompt.plan"
-            tabIndex={-1}
-            hidden={!planOpen}
-            sx={{
-              display: planOpen ? "block" : "none",
-              maxHeight: `min(38vh, ${uiSize(228.8)})`,
-              overflowY: "auto",
-            }}
-          >
-            {/* Legacy central command host uses these precise toggle labels.
-              This adapter is never painted or in the tab order. */}
-            <button
-              hidden
-              tabIndex={-1}
-              aria-label={planOpen ? "Collapse plan" : "Expand plan"}
-              onClick={() => toggle("plan")}
-            />
-            {planSlot}
-          </Box>
-        )}
-        {pendingSlot}
         <ReviewCommentsTray
           sessionId={sessionId}
           comments={comments}
@@ -318,12 +405,36 @@ export function DesktopPromptCompanionLayout({
         <TasksPulseCard sessionId={sessionId} />
       </Box>
       <Box
+        data-desktop-prompt-companion-slot
+        hidden={!browsing}
+        sx={{
+          display: browsing ? "flex" : "none",
+          flexDirection: "column",
+          flex: 1,
+          minHeight: 0,
+          minWidth: 0,
+          overflow: "hidden",
+        }}
+      >
+        {Boolean(planSlot) && (
+          <PlanCompanion
+            open={planOpen}
+            onToggle={() => toggle("plan")}
+            onClose={onReturnToCompose}
+          >
+            {planSlot}
+          </PlanCompanion>
+        )}
+        {pendingSlot}
+      </Box>
+      <Box
         data-desktop-prompt-canvas-slot
+        hidden={browsing}
         sx={{
           flex: 1,
           minWidth: 0,
           minHeight: 0,
-          display: "flex",
+          display: browsing ? "none" : "flex",
           flexDirection: "column",
           overflow: "hidden",
         }}

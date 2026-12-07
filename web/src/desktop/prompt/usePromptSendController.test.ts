@@ -7,6 +7,71 @@ import { createStageStore } from "../stage/deviceLocalStore";
 import { promptDraft, promptEditorBinding, setWritableTargets, swapPromptTarget, writePromptDraft } from "../stage/promptTargetStore";
 import { captureDesktopPrompt, settleMountedDesktopPrompt, singlePromptTarget, trackSentPrefix, waitForPromptComposition } from "./promptSendCapture";
 
+import { desktopIdleDeliveryMenu } from "../../deliveryPickerCommands";
+import { buildToolbarPresentation, type DesktopBufferActionsArgs } from "../useDesktopBufferActions";
+import { v4ToolbarPresentation } from "./usePromptBufferActions";
+
+test("Desktop Send offers the picker for ready new prompts, including idle, offline and busy", () => {
+  const noop = () => {};
+  const newPrompt = {
+    sendable: true,
+    canInsert: true,
+    canJumpFront: false,
+    canForce: false, // The old contextual-force hint cannot suppress the picker.
+    canCurrentTurn: false,
+    pending: false,
+    progress: false,
+    sendLabel: "Send" as const,
+    sendDescription: "Send message",
+    unavailableReason: "",
+    onAttach: noop,
+    onJumpFront: noop,
+    onForce: noop,
+    onCurrentTurn: noop,
+    onSubmit: noop,
+    getText: () => "unsent",
+  };
+  for (const status of ["running", "busy", "starting"] as const) {
+    for (const serverConnected of [false, true]) {
+      const args: DesktopBufferActionsArgs = {
+        sessionId: "fixture",
+        status,
+        paused: false,
+        serverConnected,
+        queue: [],
+        activeBuffer: { kind: "new" },
+        resolvedRow: null,
+        pendingRef: { current: null },
+        sendButtonRef: { current: null },
+        bufferMeta: { sendable: false, dirty: false, saving: false, scheduled: false },
+        newPrompt,
+        onCloseBuffer: noop,
+        onOpenStop: noop,
+        closingRef: { current: false },
+      };
+      const presentation = (delivering = false) =>
+        v4ToolbarPresentation(buildToolbarPresentation(args, status === "busy"), args, delivering);
+      assert.equal(presentation().primaryAction, "submit");
+      assert.equal(presentation().canForce, true);
+      assert.equal(presentation(true).canForce, false);
+      args.newPrompt = { ...newPrompt, pending: true };
+      assert.equal(presentation().canForce, false);
+      args.newPrompt = { ...newPrompt, sendable: false };
+      assert.equal(presentation().canForce, false);
+    }
+  }
+});
+
+test("the idle Desktop choice is independent of the provider's default Steer policy", () => {
+  const idle = { desktop: true, busy: false, paused: false, queueCount: 0 };
+  assert.equal(desktopIdleDeliveryMenu(idle), true);
+  assert.equal(desktopIdleDeliveryMenu({ ...idle, busy: true }), false);
+  assert.equal(desktopIdleDeliveryMenu({ ...idle, paused: true }), false);
+  assert.equal(desktopIdleDeliveryMenu({ ...idle, queueCount: 1 }), false);
+  assert.equal(desktopIdleDeliveryMenu({ ...idle, idleReady: false }), false);
+  assert.equal(desktopIdleDeliveryMenu({ ...idle, desktop: false }), false);
+});
+
 test("only the sent prefix and separator newlines are consumed", () => {
   const prefix = trackSentPrefix("sent");
   prefix.observe("sent\n");

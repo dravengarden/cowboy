@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useMemo, useRef } from "react";
+import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { ComposerEditorHandle, ComposerEditorSelection } from "../../ComposerEditor";
 import type { QueuedMessage } from "../../store/types";
 import { useQueueEditHoldStatus } from "../../queueEditingHold";
@@ -32,8 +32,10 @@ function useDeliveryRestore(
     selection: ComposerEditorSelection | undefined;
   } | null>(null);
   const prevDeliveryAnchorRef = useRef<HTMLElement | null>(null);
-  useEffect(() => {
+  const generation = useRef(0);
+  useLayoutEffect(() => {
     if (actions.deliveryAnchor && !prevDeliveryAnchorRef.current) {
+      generation.current += 1;
       deliveryRestoreRef.current = {
         bufferKey: bufferKeyRef.current,
         vimMode: getVimMode(),
@@ -43,19 +45,34 @@ function useDeliveryRestore(
     prevDeliveryAnchorRef.current = actions.deliveryAnchor;
   }, [actions.deliveryAnchor, activeEditorProxy]);
 
-  const closeDelivery = (): void => {
+  const restoreFocus = (selection: boolean): void => {
     const snap = deliveryRestoreRef.current;
     deliveryRestoreRef.current = null;
-    actions.closeDelivery();
+    const mark = generation.current;
     requestAnimationFrame(() => {
-      if (!snap || bufferKeyRef.current !== snap.bufferKey) return;
+      if (
+        !snap ||
+        generation.current !== mark ||
+        prevDeliveryAnchorRef.current ||
+        bufferKeyRef.current !== snap.bufferKey
+      )
+        return;
       const editor = activeEditorProxy.current;
-      if (snap.selection) editor?.focusSelection(snap.selection);
+      if (selection && snap.selection) editor?.focusSelection(snap.selection);
       else editor?.focus();
       if (snap.vimMode === "insert") requestDesktopEditorInsert();
     });
   };
-  return closeDelivery;
+  return {
+    closeDelivery: () => {
+      actions.closeDelivery();
+      restoreFocus(true);
+    },
+    deliverBuffer: (...args: Parameters<typeof actions.deliverBuffer>) => {
+      actions.deliverBuffer(...args);
+      restoreFocus(false);
+    },
+  };
 }
 
 export function useDesktopWorkbenchController({
@@ -72,12 +89,12 @@ export function useDesktopWorkbenchController({
 }: DesktopPromptWorkbenchProps) {
   const workspace = useDesktopWorkspace();
   const holdStatus = useQueueEditHoldStatus(sessionId);
-  const companion = usePromptCompanion(workspace, !!planSlot, drafts.length > 0);
   const pendingRef = useRef<DesktopPendingBufferHandle | null>(null);
   const closingRef = useRef(false);
   const chordTrackerRef = useRef(createPromptChordTracker());
   const composerPaperRef = useRef<HTMLDivElement | null>(null);
   const workbenchRef = useRef<HTMLDivElement | null>(null);
+  const companion = usePromptCompanion(workspace, workbenchRef, !!planSlot, queue, drafts);
 
   const state = useWorkbenchBufferState({
     sessionId,
@@ -86,7 +103,7 @@ export function useDesktopWorkbenchController({
     pendingRef,
     workspace,
     closingRef,
-    rootRef: workbenchRef,
+    companion,
   });
 
   useWorkbenchEvents({
@@ -94,7 +111,8 @@ export function useDesktopWorkbenchController({
     queue,
     drafts,
     activeBuffer: state.activeBuffer,
-    composerPaperRef,
+    workbenchRef,
+    companion,
     chordTrackerRef,
     setActiveBuffer: state.setActiveBuffer,
     openBuffer: state.openBuffer,
@@ -155,19 +173,25 @@ export function useDesktopWorkbenchController({
     state.activeBuffer.kind === "new"
       ? "new"
       : `${state.activeBuffer.kind}:${state.activeBuffer.cmid ?? state.activeBuffer.id}`;
-  const closeDelivery = useDeliveryRestore(bufferKey, activeEditorProxy, actions);
+  const delivery = useDeliveryRestore(bufferKey, activeEditorProxy, actions);
+  useEffect(() => {
+    images.closeImgSel();
+  }, [bufferKey, companion.tab, images.closeImgSel]);
   const onEditRow = (
     kind: "queued" | "draft",
     msg: QueuedMessage,
     entryMode: "normal" | "insert",
   ): void => {
-    state.openBuffer({
-      kind,
-      id: msg.id,
-      ...(msg.cmid ? { cmid: msg.cmid } : {}),
-      origin: "list",
-      entryMode,
-    });
+    if (
+      state.openBuffer({
+        kind,
+        id: msg.id,
+        ...(msg.cmid ? { cmid: msg.cmid } : {}),
+        origin: "list",
+        entryMode,
+      })
+    )
+      companion.rememberEdit(kind, msg);
   };
   return {
     workspace,
@@ -182,6 +206,6 @@ export function useDesktopWorkbenchController({
     onCanvasKeyDownCapture,
     bufferKey,
     onEditRow,
-    closeDelivery,
+    ...delivery,
   };
 }

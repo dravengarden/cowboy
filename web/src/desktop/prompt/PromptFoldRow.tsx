@@ -103,14 +103,19 @@ export function PromptFoldRow({
   const bar = useRef<HTMLDivElement>(null);
   const probe = useRef<HTMLDivElement>(null);
   const [folded, setFolded] = useState<string[]>([]);
-  const [scrollTogether, setScrollTogether] = useState(false);
+  const [scrollTogetherWidth, setScrollTogetherWidth] = useState(0);
+  const scrollTogether = scrollTogetherWidth > 0;
   const live = useRef({ specs, onFolded, hasCache: Boolean(cacheCue) });
   live.current = { specs, onFolded, hasCache: Boolean(cacheCue) };
   const measure = (): void => {
     if (!bar.current || !probe.current) return;
+    const available = bar.current.clientWidth;
+    // Do not fold the still-mounted toolbar against a hidden canvas's zero
+    // width. ResizeObserver measures it again when Compose is revealed.
+    if (available <= 0) return;
     const gap = parseFloat(getComputedStyle(bar.current).columnGap) || 0;
     const measured = measureActions(probe.current, live.current.specs, live.current.hasCache);
-    const next = foldPromptActions(measured, bar.current.clientWidth, gap);
+    const next = foldPromptActions(measured, available, gap);
     const sendWidth = measured.find((item) => item.id === "send")?.width ?? 0;
     const widestLeft = Math.max(
       0,
@@ -118,7 +123,7 @@ export function PromptFoldRow({
         .filter((item) => item.id !== "send" && !next.includes(item.id))
         .map((item) => item.width),
     );
-    setScrollTogether(sendWidth + widestLeft + gap > bar.current.clientWidth + 0.5);
+    setScrollTogetherWidth(sendWidth + widestLeft + gap > available + 0.5 ? available : 0);
     setFolded((prev) => (prev.join("|") === next.join("|") ? prev : next));
     live.current.onFolded(next);
   };
@@ -128,8 +133,8 @@ export function PromptFoldRow({
     // An unusually narrow/font-heavy pane cannot pin Send and
     // still have a usable left scrollport. Keep the whole row reachable,
     // starting from its delivery edge rather than clipping any control.
-    if (scrollTogether && bar.current) bar.current.scrollLeft = bar.current.scrollWidth;
-  }, [scrollTogether]);
+    if (scrollTogetherWidth > 0 && bar.current) bar.current.scrollLeft = bar.current.scrollWidth;
+  }, [scrollTogetherWidth, layoutSignature, folded]);
   useLayoutEffect(() => {
     if (!bar.current || !probe.current) return;
     const resize = new ResizeObserver(measure);
@@ -146,7 +151,7 @@ export function PromptFoldRow({
         overflow: "hidden",
         px: uiSize(6),
         py: uiSize(3),
-        "@container (max-width: 360px)": { px: uiSize(1) },
+        boxSizing: "border-box",
       }}
     >
       <Box

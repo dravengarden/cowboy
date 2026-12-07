@@ -68,7 +68,7 @@ function PendingCompanionContents({
         paused={paused}
         items={queue}
         preferredId={recent?.kind === "queued" ? recent.row.id : null}
-        open={companion.tab === "queued"}
+        open={state.activeBuffer.kind === "new" && companion.tab === "queued"}
         activeEditId={
           state.activeBuffer.kind === "queued"
             ? (state.resolved?.row.id ?? state.activeBuffer.id)
@@ -81,24 +81,26 @@ function PendingCompanionContents({
         onEdit={(row, mode) => onEditRow("queued", row, mode)}
         onFocusPrompt={() => handoffToNewPrompt(workspace.focusRegion)}
       />
-      {drafts.length > 0 && <PromptPendingList
-        kind="draft"
-        sessionId={sessionId}
-        status={status}
-        paused={paused}
-        items={drafts}
-        open={companion.tab === "draft"}
-        activeEditId={
-          state.activeBuffer.kind === "draft"
-            ? (state.resolved?.row.id ?? state.activeBuffer.id)
-            : null
-        }
-        canSteer={currentTurnAvailable && !disallowSteer}
-        wrapUpAvailable={wrapUpAvailable}
-        contextReady={contextReady}
-        onEdit={(row, mode) => onEditRow("draft", row, mode)}
-        onFocusPrompt={() => handoffToNewPrompt(workspace.focusRegion)}
-      />}
+      {drafts.length > 0 && (
+        <PromptPendingList
+          kind="draft"
+          sessionId={sessionId}
+          status={status}
+          paused={paused}
+          items={drafts}
+          open={state.activeBuffer.kind === "new" && companion.tab === "draft"}
+          activeEditId={
+            state.activeBuffer.kind === "draft"
+              ? (state.resolved?.row.id ?? state.activeBuffer.id)
+              : null
+          }
+          canSteer={currentTurnAvailable && !disallowSteer}
+          wrapUpAvailable={wrapUpAvailable}
+          contextReady={contextReady}
+          onEdit={(row, mode) => onEditRow("draft", row, mode)}
+          onFocusPrompt={() => handoffToNewPrompt(workspace.focusRegion)}
+        />
+      )}
     </>
   );
 }
@@ -108,6 +110,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
     sessionId,
     status,
     paused,
+    serverConnected,
     currentTurnAvailable,
     wrapUpAvailable = false,
     contextReady = true,
@@ -139,8 +142,14 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
     onCanvasKeyDownCapture,
     bufferKey,
     closeDelivery,
+    deliverBuffer,
   } = ctrl;
   const pendingSlot = <PendingCompanionContents props={props} ctrl={ctrl} />;
+  const editing = state.activeBuffer.kind !== "new";
+  const browsing = !editing && companion.tab !== null;
+  const hasUnsentPrompt =
+    browsing &&
+    (newPrompt.hasUnsentPrompt ?? (newPrompt.sendable || newPrompt.getText().trim().length > 0));
   return (
     <>
       {beforeCanvas}
@@ -150,7 +159,12 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
         planSlot={planSlot}
         pendingSlot={pendingSlot}
         tab={companion.tab}
-        toggle={companion.toggle}
+        toggle={(kind) => {
+          if (!editing) companion.toggle(kind);
+        }}
+        editing={editing}
+        hasUnsentPrompt={hasUnsentPrompt}
+        onReturnToCompose={companion.returnToCompose}
         planCount={planCount}
         paused={paused}
         queueCount={queue.length}
@@ -165,6 +179,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
           sessionId={sessionId}
           status={status}
           handedOff={handedOff}
+          browsing={browsing}
           overlayOpen={overlayOpen}
           currentTurnAvailable={currentTurnAvailable}
           commands={commands}
@@ -197,6 +212,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
         sessionId={sessionId}
         status={status}
         paused={paused}
+        serverConnected={serverConnected}
         currentTurnAvailable={currentTurnAvailable}
         wrapUpAvailable={wrapUpAvailable}
         contextReady={contextReady}
@@ -211,7 +227,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
         activeBuffer={state.activeBuffer}
         deliveryAnchor={actions.deliveryAnchor}
         onCloseDelivery={closeDelivery}
-        onDeliverBuffer={actions.deliverBuffer}
+        onDeliverBuffer={deliverBuffer}
         onStop={actions.onStop}
         pendingSwitch={state.pendingSwitch?.buffer ?? null}
         onCloseSwitch={() => state.setPendingSwitch(null)}

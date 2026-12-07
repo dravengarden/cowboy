@@ -11,6 +11,30 @@ export const DELIVERY_PICKER_COMMANDS = [
   { id: "delivery.close", keys: ["Escape"] },
 ] as const;
 
+/** The Desktop workbench can offer just Send and Send & pause when
+ * no other delivery route is relevant. Mobile keeps its ordinary picker. */
+export function desktopIdleDeliveryMenu({
+  desktop,
+  idleReady = true,
+  busy,
+  paused,
+  queueCount,
+  queued,
+  queuedEditor,
+}: {
+  desktop: boolean;
+  idleReady?: boolean | undefined;
+  busy: boolean;
+  paused: boolean;
+  queueCount: number;
+  queued?: boolean | undefined;
+  queuedEditor?: boolean | undefined;
+}): boolean {
+  return (
+    desktop && idleReady && !busy && !paused && queueCount === 0 && (!queued || !!queuedEditor)
+  );
+}
+
 interface PickerCommands {
   interact: () => void;
   activate: (id: string | undefined) => void;
@@ -49,29 +73,19 @@ export function handleDeliveryPickerKey(event: KeyboardEvent): boolean {
   else if (command === "activate") {
     commands.activate(focused?.dataset.deliveryCommand);
   } else if (command === "next" || command === "previous") {
-    const rows = Array.from(
-      root.querySelectorAll<HTMLElement>("[data-delivery-command]"),
-    );
+    const rows = Array.from(root.querySelectorAll<HTMLElement>("[data-delivery-command]"));
     const index = rows.indexOf(focused as HTMLElement);
-    rows[(index + (command === "next" ? 1 : rows.length - 1)) % rows.length]
-      ?.focus();
+    rows[(index + (command === "next" ? 1 : rows.length - 1)) % rows.length]?.focus();
   }
   return true;
 }
 
 export function deliveryPickerKey(
   event: KeyboardEvent,
-):
-  | "activate"
-  | "next"
-  | "previous"
-  | "stop"
-  | "close"
-  | "consume"
-  | null {
+): "activate" | "next" | "previous" | "stop" | "close" | "consume" | null {
   const key = shortcutKey(event);
   // A marked Return commits an IME candidate; MenuItem must not take it.
-  if (key === null || key === "Enter" && isImeKeyEvent(event)) return null;
+  if (key === null || (key === "Enter" && isImeKeyEvent(event))) return null;
   const mod = event.metaKey || event.ctrlKey;
   if (key === "Escape") return "close";
   if (mod && key === ".") return event.repeat ? "consume" : "stop";
