@@ -52,11 +52,11 @@ public enum MachineServiceControllerError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .notInstalled:
-            "Install Cowboy Machine before starting its background service."
+            "Install Matrix Machine before starting its background service."
         case .launchAgentMissing:
-            "Cowboy Machine is installed, but its LaunchAgent is missing. Re-enroll it in background mode."
+            "Matrix Machine is installed, but its LaunchAgent is missing. Re-enroll it in background mode."
         case .invalidLaunchAgent:
-            "Cowboy refused to manage a LaunchAgent outside its user-scoped installation."
+            "Matrix refused to manage a LaunchAgent outside its user-scoped installation."
         case let .commandFailed(message):
             message
         }
@@ -64,7 +64,10 @@ public enum MachineServiceControllerError: LocalizedError, Equatable {
 }
 
 public final class LaunchctlMachineServiceController: MachineServiceControlling, @unchecked Sendable {
-    private static let labelPrefix = "xyz.stormbird.cowboy-machine"
+    private static let allowedLabelPrefixes = [
+        "xyz.stormbird.matrix-machine",
+        "xyz.stormbird.cowboy-machine",
+    ]
 
     private let runner: LaunchctlRunning
     private let fileManager: FileManager
@@ -94,13 +97,13 @@ public final class LaunchctlMachineServiceController: MachineServiceControlling,
             }
             try await checked(
                 ["kickstart", "-k", service.target],
-                failure: "Could not start Cowboy Machine"
+                failure: "Could not start Matrix Machine"
             )
             return
         }
         try await checked(
             ["bootstrap", service.domain, service.plist.path],
-            failure: "Could not load Cowboy Machine"
+            failure: "Could not load Matrix Machine"
         )
     }
 
@@ -115,7 +118,7 @@ public final class LaunchctlMachineServiceController: MachineServiceControlling,
             return
         }
         throw MachineServiceControllerError.commandFailed(
-            Self.commandFailure("Could not stop Cowboy Machine", result: result)
+            Self.commandFailure("Could not stop Matrix Machine", result: result)
         )
     }
 
@@ -133,7 +136,9 @@ public final class LaunchctlMachineServiceController: MachineServiceControlling,
         else {
             throw MachineServiceControllerError.launchAgentMissing
         }
-        let allowedLabel = label == Self.labelPrefix || label.hasPrefix("\(Self.labelPrefix).svc-")
+        let allowedLabel = Self.allowedLabelPrefixes.contains { prefix in
+            label == prefix || label.hasPrefix("\(prefix).svc-")
+        }
         let launchAgentDirectory = launchAgentDirectory.standardizedFileURL.path
         let plist = URL(fileURLWithPath: plistPath).standardizedFileURL
         guard allowedLabel,

@@ -22,9 +22,9 @@ struct InstallView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("Cowboy Machine")
+            Text("Matrix Machine")
                 .font(.largeTitle.weight(.semibold))
-            Text("Install the existing user-scoped Cowboy Machine backend and keep it running with a macOS LaunchAgent.")
+            Text("Install the user-scoped Matrix Machine backend and keep it running with a macOS LaunchAgent.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -51,7 +51,7 @@ struct InstallView: View {
                 LabeledContent("Installation location", value: model.installedStatus.location ?? effectiveStateDirectory)
                 LabeledContent("Background service", value: model.isMachineRunning ? "Running" : "Stopped")
                 if let origin = model.installedStatus.serviceOrigin ?? model.controllerURL?.absoluteString {
-                    LabeledContent("Cowboy Service", value: origin)
+                    LabeledContent("Matrix Service", value: origin)
                 }
                 if let error = model.installState.errorMessage {
                     Text(error)
@@ -66,15 +66,15 @@ struct InstallView: View {
     private var configurationCard: some View {
         GroupBox("Enrollment") {
             Form {
-                TextField("Cowboy Service URL", text: settingBinding(\.controllerURL))
+                TextField("Matrix Service URL", text: settingBinding(\.controllerURL), prompt: Text("https://matrix.stormbird.xyz"))
                     .textContentType(.URL)
                 SecureField("One-time enrollment code", text: $enrollmentToken)
                     .textContentType(.oneTimeCode)
-                    .accessibilityLabel("One-time Cowboy Machine enrollment code")
+                    .accessibilityLabel("One-time Matrix Machine enrollment code")
                 directoryRow(
                     title: "Workspace",
                     value: settingBinding(\.workspaceDirectory),
-                    emptyLabel: "Choose the directory Cowboy sessions may use"
+                    emptyLabel: "Choose the directory Matrix sessions may use"
                 )
                 directoryRow(
                     title: "Custom state directory",

@@ -25,9 +25,9 @@ public enum ServiceCredentialStoreError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidControllerURL:
-            "Enter a valid Cowboy Service URL before saving automatic sign-in."
+            "Enter a valid Matrix Service URL before saving automatic sign-in."
         case .invalidCredential:
-            "The saved Cowboy sign-in could not be read. Sign in again to replace it."
+            "The saved Matrix sign-in could not be read. Sign in again to replace it."
         case let .keychain(status):
             "macOS Keychain could not update automatic sign-in (status \(status))."
         }
@@ -35,7 +35,8 @@ public enum ServiceCredentialStoreError: LocalizedError, Equatable {
 }
 
 public final class KeychainServiceCredentialStore: ServiceCredentialStoring, @unchecked Sendable {
-    private let service = "xyz.stormbird.cowboy.manager.login"
+    private let service = "xyz.stormbird.matrix.manager.login"
+    private let legacyService = "xyz.stormbird.cowboy.manager.login"
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
@@ -43,10 +44,17 @@ public final class KeychainServiceCredentialStore: ServiceCredentialStoring, @un
 
     public func load(controllerURL: String) throws -> ServiceCredential? {
         let account = try credentialAccount(controllerURL)
+        if let credential = try loadItem(service: service, account: account) {
+            return credential
+        }
+        return try loadItem(service: legacyService, account: account)
+    }
+
+    private func loadItem(service serviceName: String, account: String) throws -> ServiceCredential? {
         var result: CFTypeRef?
         let status = SecItemCopyMatching([
             kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
+            kSecAttrService as String: serviceName,
             kSecAttrAccount as String: account,
             kSecMatchLimit as String: kSecMatchLimitOne,
             kSecReturnData as String: true,
@@ -97,13 +105,15 @@ public final class KeychainServiceCredentialStore: ServiceCredentialStoring, @un
 
     public func delete(controllerURL: String) throws {
         let account = try credentialAccount(controllerURL)
-        let status = SecItemDelete([
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-        ] as CFDictionary)
-        guard status == errSecSuccess || status == errSecItemNotFound else {
-            throw ServiceCredentialStoreError.keychain(status)
+        for serviceName in [service, legacyService] {
+            let status = SecItemDelete([
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: serviceName,
+                kSecAttrAccount as String: account,
+            ] as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw ServiceCredentialStoreError.keychain(status)
+            }
         }
     }
 

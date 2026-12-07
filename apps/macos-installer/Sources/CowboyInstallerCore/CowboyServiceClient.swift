@@ -126,32 +126,38 @@ public enum CowboyServiceClientError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidControllerURL:
-            "Enter a valid HTTPS Cowboy Service URL."
+            "Enter a valid HTTPS Matrix Service URL."
         case .invalidResponse:
-            "Cowboy Service returned an invalid response."
+            "Matrix Service returned an invalid response."
         case .invalidAuthenticationCallback:
-            "Cowboy Manager received an invalid sign-in callback. Start the sign-in again."
+            "Matrix Manager received an invalid sign-in callback. Start the sign-in again."
         case .authenticationCancelled:
             "External sign-in was cancelled or could not be completed."
         case .secureRandomnessUnavailable:
             "macOS could not create a secure sign-in challenge."
         case .credentialsRequired:
-            "Enter the Cowboy owner account and password."
+            "Enter the Matrix owner account and password."
         case .setupRequired:
-            "Complete first-time Cowboy setup in the browser before signing in here."
+            "Complete first-time Matrix setup in the browser before signing in here."
         case let .machineNotFound(machineID):
-            "Cowboy Service does not currently list Machine \(machineID)."
+            "Matrix Service does not currently list Machine \(machineID)."
         case let .requestFailed(status, message):
-            message.isEmpty ? "Cowboy Service request failed with status \(status)." : message
+            message.isEmpty ? "Matrix Service request failed with status \(status)." : message
         case let .commandFailed(message):
             message
         case .commandTimedOut:
-            "Cowboy Machine did not report the command result before the timeout."
+            "Matrix Machine did not report the command result before the timeout."
         }
     }
 }
 
 public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecked Sendable {
+    public static let nativeCallbackScheme = "xyz.stormbird.matrix.manager"
+    private static let acceptedCallbackSchemes: Set<String> = [
+        "xyz.stormbird.matrix.manager",
+        "xyz.stormbird.matrix",
+        "xyz.stormbird.cowboy.manager",
+    ]
     private let transport: ServiceHTTPTransport
     private let decoder = JSONDecoder()
     private let encoder = JSONEncoder()
@@ -217,6 +223,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
         components.queryItems = [
             URLQueryItem(name: "client", value: "macos-manager"),
             URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "callback_scheme", value: Self.nativeCallbackScheme),
         ]
         guard let launchURL = components.url else {
             throw CowboyServiceClientError.invalidControllerURL
@@ -240,7 +247,8 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
             throw CowboyServiceClientError.invalidAuthenticationCallback
         }
         guard let components = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false),
-              components.scheme == "xyz.stormbird.cowboy.manager",
+              let scheme = components.scheme,
+              Self.acceptedCallbackSchemes.contains(scheme),
               components.host == "auth",
               components.path == "/callback",
               components.user == nil,
@@ -545,7 +553,7 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
                 administratorAccess: administratorAccess,
                 passwordEnabled: passwordEnabled,
                 signInProviders: providers,
-                message: "Complete first-time setup in Cowboy before signing in here."
+                message: "Complete first-time setup in Matrix before signing in here."
             )
         }
         if product.me?.authEnabled == false {
@@ -581,13 +589,13 @@ public final class URLSessionCowboyServiceClient: CowboyServiceClient, @unchecke
             administratorAccess: administratorAccess,
             passwordEnabled: passwordEnabled,
             signInProviders: providers,
-            message: "Sign in to this Cowboy Service."
+            message: "Sign in to this Matrix Service."
         )
     }
 
     private static func componentName(_ id: MachineComponentIdentifier) -> String {
         switch (id.kind, id.slot) {
-        case ("machine_host", _): "Cowboy Machine"
+        case ("machine_host", _): "Matrix Machine"
         case ("acp_runtime", _): "ACP runtime"
         case ("zed_server", _): "Zed"
         case ("zed_adapter", _): "Zed adapter"

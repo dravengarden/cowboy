@@ -26,7 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     func applicationDidFinishLaunching(_: Notification) {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-        item.button?.toolTip = "Cowboy Manager"
+        item.button?.toolTip = "Matrix Manager"
         let menu = NSMenu()
         menu.delegate = self
         menu.autoenablesItems = false
@@ -46,8 +46,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     }
 
     func application(_: NSApplication, open urls: [URL]) {
+        let acceptedSchemes: Set<String> = [
+            "xyz.stormbird.matrix.manager",
+            "xyz.stormbird.matrix",
+            "xyz.stormbird.cowboy.manager",
+        ]
         guard let callback = urls.first(where: {
-            $0.scheme == "xyz.stormbird.cowboy.manager"
+            acceptedSchemes.contains($0.scheme ?? "")
                 && $0.host == "auth"
                 && $0.path == "/callback"
         }) else {
@@ -100,25 +105,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(.separator())
 
         if model.controllerURL != nil {
-            menu.addItem(item("Open Cowboy", action: #selector(openCowboy), key: "o"))
+            menu.addItem(item("Open Matrix", action: #selector(openCowboy), key: "o"))
         }
         if model.installedStatus.isInstalled {
             if model.isMachineRunning {
                 menu.addItem(item(
-                    "Stop Cowboy Machine…",
+                    "Stop Matrix Machine…",
                     action: #selector(stopMachine),
                     enabled: !model.serviceActionState.phase.isRunning
                 ))
             } else {
                 menu.addItem(item(
-                    "Start Cowboy Machine",
+                    "Start Matrix Machine",
                     action: #selector(startMachine),
                     enabled: !model.serviceActionState.phase.isRunning
                 ))
             }
         } else {
             menu.addItem(item(
-                "Install Cowboy Machine…",
+                "Install Matrix Machine…",
                 action: #selector(openInstall),
                 enabled: !model.isRunning
             ))
@@ -137,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         menu.addItem(item("Settings…", action: #selector(openSettings), key: ","))
         menu.addItem(.separator())
         menu.addItem(item(
-            "Quit Cowboy Manager",
+            "Quit Matrix Manager",
             action: #selector(quit),
             key: "q",
             enabled: !model.isBusy
@@ -167,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     @objc private func stopMachine() {
         NSApplication.shared.activate()
         let alert = NSAlert()
-        alert.messageText = "Stop Cowboy Machine?"
+        alert.messageText = "Stop Matrix Machine?"
         if let count = runtime.model.remoteMachine?.activeSessions, count > 0 {
             alert.informativeText = "\(count) active session\(count == 1 ? "" : "s") will disconnect until the Machine starts again."
         } else {
@@ -216,7 +221,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
                 .environmentObject(runtime.launchAtLogin)
                 .environmentObject(navigation)
             let window = NSWindow(contentViewController: NSHostingController(rootView: root))
-            window.title = "Cowboy"
+            window.title = "Matrix"
             window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             window.setContentSize(NSSize(width: 820, height: 560))
             window.minSize = NSSize(width: 720, height: 480)

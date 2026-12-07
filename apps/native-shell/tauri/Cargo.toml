@@ -1,7 +1,7 @@
 [package]
 name = "cowboy-app"
 version = "0.1.0"
-description = "cowboy native shell — WKWebView around the hawk cowboy UI"
+description = "Matrix native shell — WKWebView around the hawk Matrix UI"
 edition = "2021"
 publish = false
 rust-version = "1.98.1"

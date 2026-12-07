@@ -19,7 +19,7 @@ struct DashboardView: View {
         }
         .navigationTitle("Dashboard")
         .confirmationDialog(
-            "Stop Cowboy Machine?",
+            "Stop Matrix Machine?",
             isPresented: $showStopConfirmation,
             titleVisibility: .visible
         ) {
@@ -41,18 +41,18 @@ struct DashboardView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if let plan = model.dependencyUpdateState.plan, plan.requiresConfirmation {
-                Text("Active sessions use one or more affected dependencies. Cowboy will finish current turns and roll workers gradually; sessions may reconnect briefly.")
+                Text("Active sessions use one or more affected dependencies. Matrix will finish current turns and roll workers gradually; sessions may reconnect briefly.")
             } else {
-                Text("Cowboy will apply each update through the existing Machine control channel.")
+                Text("Matrix will apply each update through the existing Machine control channel.")
             }
         }
     }
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("Cowboy")
+            Text("Matrix")
                 .font(.largeTitle.weight(.semibold))
-            Text("A native, lightweight control surface for this Mac's Cowboy Machine.")
+            Text("A native, lightweight control surface for this Mac's Matrix Machine.")
                 .foregroundStyle(.secondary)
         }
     }
@@ -84,10 +84,10 @@ struct DashboardView: View {
                         value: model.isMachineRunning ? "Running" : "Stopped"
                     )
                     if let origin = model.installedStatus.serviceOrigin ?? model.controllerURL?.absoluteString {
-                        LabeledContent("Cowboy Service", value: origin)
+                        LabeledContent("Matrix Service", value: origin)
                     }
                 } else {
-                    Text("Install and enroll Cowboy Machine from the Install section before starting it.")
+                    Text("Install and enroll Matrix Machine from the Install section before starting it.")
                         .foregroundStyle(.secondary)
                 }
 
@@ -100,7 +100,7 @@ struct DashboardView: View {
                 HStack {
                     Button("Refresh") { model.refreshAll() }
                     if model.controllerURL != nil {
-                        Button("Open Cowboy") { CowboyOpener.open(controllerURL: model.controllerURL) }
+                        Button("Open Matrix") { CowboyOpener.open(controllerURL: model.controllerURL) }
                             .keyboardShortcut("o")
                     }
                     Spacer()
@@ -128,7 +128,7 @@ struct DashboardView: View {
                         Text(model.dependencyUpdateState.message)
                             .font(.headline)
                         Text(model.accountStatus.canManageDependencies
-                            ? "Updates use the authenticated Cowboy Machine control channel."
+                            ? "Updates use the authenticated Matrix Machine control channel."
                             : "Sign in with the owner account to unlock dependency updates.")
                             .font(.caption)
                             .foregroundStyle(.secondary)

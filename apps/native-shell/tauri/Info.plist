@@ -11,10 +11,10 @@
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>CFBundleURLName</key>
-			<string>xyz.stormbird.cowboy</string>
+			<string>xyz.stormbird.matrix</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>xyz.stormbird.cowboy</string>
+				<string>xyz.stormbird.matrix</string>
 			</array>
 		</dict>
 	</array>

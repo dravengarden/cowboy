@@ -9,10 +9,10 @@ struct SettingsView: View {
 
     var body: some View {
         Form {
-            Section("Cowboy Service") {
-                TextField("Service URL", text: stringSettingBinding(\.controllerURL))
+            Section("Matrix Service") {
+                TextField("Service URL", text: stringSettingBinding(\.controllerURL), prompt: Text("https://matrix.stormbird.xyz"))
                     .textContentType(.URL)
-                Text("Used for Open Cowboy, account status, and dependency management.")
+                Text("Used for Open Matrix, account status, and dependency management.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -22,7 +22,7 @@ struct SettingsView: View {
                     "Automatically check dependency status",
                     isOn: boolSettingBinding(\.automaticallyCheckForUpdates)
                 )
-                Text("This manager checks without installing. Cowboy Machine still applies signed automatic component generations through its existing control channel.")
+                Text("This manager checks without installing. Matrix Machine still applies signed automatic component generations through its existing control channel.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -43,18 +43,18 @@ struct SettingsView: View {
                         Text("Every 3 days").tag(Int64(259_200_000))
                     }
                     .disabled(refresh.registeredCount == 0)
-                    Text("Off by default. Periodic verification defaults to one day and the Cowboy Service may require it sooner, up to its three-day maximum. Cowboy Manager keeps its separate one-day session and can sign in again from macOS Keychain.")
+                    Text("Off by default. Periodic verification defaults to one day and the Matrix Service may require it sooner, up to its three-day maximum. Matrix Manager keeps its separate one-day session and can sign in again from macOS Keychain.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                     if refresh.registeredCount == 0 {
-                        Text("Add a Passkey in Cowboy before enabling refresh.")
+                        Text("Add a Passkey in Matrix before enabling refresh.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     } else {
                         LabeledContent("Registered Passkeys", value: String(refresh.registeredCount))
                     }
                     if model.controllerURL != nil {
-                        Button("Verify or Manage Passkeys in Cowboy") {
+                        Button("Verify or Manage Passkeys in Matrix") {
                             CowboyOpener.open(controllerURL: model.controllerURL)
                         }
                     }
@@ -73,7 +73,7 @@ struct SettingsView: View {
                 directorySetting(
                     "Workspace",
                     keyPath: \.workspaceDirectory,
-                    prompt: "Directory Cowboy sessions may use"
+                    prompt: "Directory Matrix sessions may use"
                 )
                 directorySetting(
                     "Custom state directory",
@@ -90,7 +90,7 @@ struct SettingsView: View {
             }
 
             Section("Background") {
-                Toggle("Run Cowboy Machine in background", isOn: machineBackgroundBinding)
+                Toggle("Run Matrix Machine in background", isOn: machineBackgroundBinding)
                     .disabled(
                         !model.installedStatus.isInstalled
                             || model.serviceActionState.phase.isRunning
@@ -99,7 +99,7 @@ struct SettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Toggle("Show Cowboy in the menu bar at login", isOn: launchBinding)
+                Toggle("Show Matrix in the menu bar at login", isOn: launchBinding)
                     .disabled(launchAtLogin.status == .unavailable)
                 Text(launchStatusDescription)
                     .font(.caption)
@@ -109,10 +109,10 @@ struct SettingsView: View {
             }
 
             Section("About") {
-                LabeledContent("Application", value: "Cowboy Manager")
+                LabeledContent("Application", value: "Matrix Manager")
                 LabeledContent("Version", value: model.targetVersion)
                 LabeledContent("Bundle ID", value: Bundle.main.bundleIdentifier ?? "development")
-                Link("Cowboy project", destination: URL(string: "https://github.com/dravengarden/cowboy")!)
+                Link("Matrix project", destination: URL(string: "https://github.com/dravengarden/cowboy")!)
             }
         }
         .formStyle(.grouped)
@@ -123,7 +123,7 @@ struct SettingsView: View {
             model.refreshAll()
         }
         .confirmationDialog(
-            "Stop Cowboy Machine?",
+            "Stop Matrix Machine?",
             isPresented: $showStopConfirmation,
             titleVisibility: .visible
         ) {
@@ -247,7 +247,7 @@ struct SettingsView: View {
         case .requiresApproval:
             "macOS requires approval in System Settings → General → Login Items."
         case .unavailable:
-            "Install Cowboy Manager in /Applications before enabling Launch at Login."
+            "Install Matrix Manager in /Applications before enabling Launch at Login."
         }
     }
 }

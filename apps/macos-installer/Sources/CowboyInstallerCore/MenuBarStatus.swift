@@ -52,37 +52,37 @@ extension AppModel {
             case .ready:
                 return MenuBarStatus(
                     symbolName: "bolt.horizontal.circle.fill",
-                    message: "Cowboy Machine is running",
+                    message: "Matrix Machine is running",
                     tone: .healthy
                 )
             case .starting:
                 return MenuBarStatus(
                     symbolName: "arrow.triangle.2.circlepath.circle.fill",
-                    message: "Cowboy Machine is starting",
+                    message: "Matrix Machine is starting",
                     tone: .working
                 )
             case .reconnecting:
                 return MenuBarStatus(
                     symbolName: "arrow.triangle.2.circlepath.circle.fill",
-                    message: "Cowboy Machine is reconnecting",
+                    message: "Matrix Machine is reconnecting",
                     tone: .working
                 )
             case .updating:
                 return MenuBarStatus(
                     symbolName: "arrow.down.circle.fill",
-                    message: "Cowboy Machine is updating",
+                    message: "Matrix Machine is updating",
                     tone: .working
                 )
             case .degraded:
                 return MenuBarStatus(
                     symbolName: "exclamationmark.triangle.fill",
-                    message: "Cowboy Machine is not responding",
+                    message: "Matrix Machine is not responding",
                     tone: .attention
                 )
             case .offline:
                 return MenuBarStatus(
                     symbolName: "bolt.slash.circle",
-                    message: "Cowboy Machine is offline",
+                    message: "Matrix Machine is offline",
                     tone: .inactive
                 )
             }
@@ -90,20 +90,20 @@ extension AppModel {
         if isMachineRunning {
             return MenuBarStatus(
                 symbolName: "questionmark.circle",
-                message: "Cowboy Machine status is unavailable",
+                message: "Matrix Machine status is unavailable",
                 tone: .attention
             )
         }
         if installedStatus.isInstalled {
             return MenuBarStatus(
                 symbolName: "bolt.slash.circle",
-                message: "Cowboy Machine is stopped",
+                message: "Matrix Machine is stopped",
                 tone: .inactive
             )
         }
         return MenuBarStatus(
             symbolName: "arrow.down.circle",
-            message: "Cowboy Machine is not installed",
+            message: "Matrix Machine is not installed",
             tone: .attention
         )
     }

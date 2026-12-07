@@ -1,12 +1,15 @@
 import AppKit
 
 enum CowboyOpener {
-    private static let desktopBundleIdentifier = "top.thundersparrow.cowboy"
+    private static let desktopBundleIdentifiers = [
+        "top.thundersparrow.matrix",
+        "top.thundersparrow.cowboy",
+    ]
 
     static func open(controllerURL: URL?) {
-        guard let applicationURL = NSWorkspace.shared.urlForApplication(
-            withBundleIdentifier: desktopBundleIdentifier
-        ) else {
+        guard let applicationURL = desktopBundleIdentifiers.compactMap({
+            NSWorkspace.shared.urlForApplication(withBundleIdentifier: $0)
+        }).first else {
             if let controllerURL {
                 NSWorkspace.shared.open(controllerURL)
             }

@@ -5,24 +5,25 @@
     <key>CFBundleDevelopmentRegion</key>
     <string>en</string>
     <key>CFBundleDisplayName</key>
-    <string>Cowboy Manager</string>
+    <string>Matrix Manager</string>
     <key>CFBundleExecutable</key>
     <string>CowboyInstaller</string>
     <key>CFBundleIdentifier</key>
-    <string>xyz.stormbird.cowboy.manager</string>
+    <string>xyz.stormbird.matrix.manager</string>
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleIconFile</key>
     <string>Cowboy.icns</string>
     <key>CFBundleName</key>
-    <string>Cowboy Manager</string>
+    <string>Matrix Manager</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
             <key>CFBundleURLName</key>
-            <string>xyz.stormbird.cowboy.manager.auth</string>
+            <string>xyz.stormbird.matrix.manager.auth</string>
             <key>CFBundleURLSchemes</key>
             <array>
+                <string>xyz.stormbird.matrix.manager</string>
                 <string>xyz.stormbird.cowboy.manager</string>
             </array>
         </dict>
@@ -38,7 +39,7 @@
     <key>LSUIElement</key>
     <true/>
     <key>NSHumanReadableCopyright</key>
-    <string>Copyright © 2026 Cowboy contributors.</string>
+    <string>Copyright © 2026 Matrix contributors.</string>
     <key>NSUserNotificationAlertStyle</key>
     <string>alert</string>
 </dict>

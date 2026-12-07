@@ -96,6 +96,7 @@ struct CowboyServiceClientTests {
         #expect(authorization.launchURL.path == "/api/auth/oidc/start")
         #expect(authorization.usesLegacyRoutes)
         #expect(query["client"] == "macos-manager")
+        #expect(query["callback_scheme"] == "xyz.stormbird.matrix.manager")
         #expect(query["code_challenge"]?.count == 43)
         #expect(authorization.codeVerifier.count == 43)
         #expect(query["code_challenge"] != authorization.codeVerifier)
@@ -140,7 +141,7 @@ struct CowboyServiceClientTests {
             jsonResponse(#"{"authenticated":true,"role":"owner"}"#),
         ])
         let client = URLSessionCowboyServiceClient(transport: transport)
-        let callback = URL(string: "xyz.stormbird.cowboy.manager://auth/callback?code=\(String(repeating: "a", count: 64))")!
+        let callback = URL(string: "xyz.stormbird.matrix.manager://auth/callback?code=\(String(repeating: "a", count: 64))")!
 
         let status = try await client.completeOidcAuthorization(
             controllerURL: "https://cowboy.example",
@@ -184,6 +185,27 @@ struct CowboyServiceClientTests {
             )
         }
         #expect(await transport.requests.isEmpty)
+    }
+
+    @Test
+    func nativeHandoffAcceptsLegacyCowboyManagerCallbackSchemeDuringTransition() async throws {
+        let transport = SequenceHTTPTransport(responses: [
+            jsonResponse(#"{"account":"owner","role":"owner"}"#),
+            jsonResponse(#"{"setup_required":false,"me":{"account":"owner","role":"owner"}}"#),
+            jsonResponse(#"{"authenticated":true,"role":"owner"}"#),
+        ])
+        let client = URLSessionCowboyServiceClient(transport: transport)
+        let callback = URL(string: "xyz.stormbird.cowboy.manager://auth/callback?code=\(String(repeating: "c", count: 64))")!
+
+        let status = try await client.completeOidcAuthorization(
+            controllerURL: "https://matrix.stormbird.xyz",
+            callbackURL: callback,
+            providerID: "cardea",
+            usesLegacyRoutes: false,
+            codeVerifier: String(repeating: "d", count: 43)
+        )
+
+        #expect(status.phase == .signedIn)
     }
 
     @Test

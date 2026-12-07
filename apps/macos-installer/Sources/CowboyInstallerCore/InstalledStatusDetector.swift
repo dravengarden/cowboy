@@ -9,7 +9,18 @@ public final class InstalledStatusDetector: InstalledStatusDetecting, @unchecked
     public typealias LaunchAgentProbe = (String) -> Bool
     public typealias VersionProbe = (URL) -> String?
 
-    private static let launchAgentPrefix = "xyz.stormbird.cowboy-machine"
+    private static let launchAgentPrefixes = [
+        "xyz.stormbird.matrix-machine",
+        "xyz.stormbird.cowboy-machine",
+    ]
+    private static let stateDirectoryNames = [
+        "matrix-machine",
+        "cowboy-machine",
+    ]
+    private static let machineExecutableNames = [
+        "matrix-machine",
+        "cowboy-machine",
+    ]
 
     private let fileManager: FileManager
     private let homeDirectory: URL
@@ -36,11 +47,7 @@ public final class InstalledStatusDetector: InstalledStatusDetecting, @unchecked
         let launchAgent = launchAgent(for: stateDirectory)
         let origin = text(at: stateDirectory.appendingPathComponent("service-origin"))
             ?? launchAgent.flatMap { controllerOrigin(fromLauncherAt: $0.launcher) }
-        let activeMachine = stateDirectory.appendingPathComponent("components/commands/cowboy-machine")
-        let bootstrapMachine = stateDirectory.appendingPathComponent("bootstrap/cowboy-machine")
-        let version = versionProbe(
-            fileManager.isExecutableFile(atPath: activeMachine.path) ? activeMachine : bootstrapMachine
-        )
+        let version = installedMachineExecutable(in: stateDirectory).flatMap { versionProbe($0) }
         let machineID = text(at: stateDirectory.appendingPathComponent("machine-id"))
         let serviceID = launchAgent?.serviceID ?? inferredServiceID(from: stateDirectory)
         return InstalledStatus(
@@ -61,27 +68,39 @@ public final class InstalledStatusDetector: InstalledStatusDetecting, @unchecked
         if let preferred, !preferred.isEmpty {
             candidates.append(URL(fileURLWithPath: preferred, isDirectory: true))
         }
-        let root = homeDirectory
-            .appendingPathComponent(".local/state/cowboy-machine", isDirectory: true)
-        let services = root.appendingPathComponent("services", isDirectory: true)
-        let serviceDirectories = (try? fileManager.contentsOfDirectory(
-            at: services,
-            includingPropertiesForKeys: [.isDirectoryKey],
-            options: [.skipsHiddenFiles]
-        ))?.sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
-        candidates.append(contentsOf: serviceDirectories)
-        candidates.append(root)
+        for directoryName in Self.stateDirectoryNames {
+            let root = homeDirectory
+                .appendingPathComponent(".local/state/\(directoryName)", isDirectory: true)
+            let services = root.appendingPathComponent("services", isDirectory: true)
+            let serviceDirectories = (try? fileManager.contentsOfDirectory(
+                at: services,
+                includingPropertiesForKeys: [.isDirectoryKey],
+                options: [.skipsHiddenFiles]
+            ))?.sorted { $0.lastPathComponent < $1.lastPathComponent } ?? []
+            candidates.append(contentsOf: serviceDirectories)
+            candidates.append(root)
+        }
 
         var seen = Set<String>()
         return candidates.filter { seen.insert($0.standardizedFileURL.path).inserted }
     }
 
+    private func installedMachineExecutable(in directory: URL) -> URL? {
+        for relative in ["components/commands", "bootstrap"] {
+            for executableName in Self.machineExecutableNames {
+                let candidate = directory
+                    .appendingPathComponent(relative, isDirectory: true)
+                    .appendingPathComponent(executableName)
+                if fileManager.isExecutableFile(atPath: candidate.path) {
+                    return candidate
+                }
+            }
+        }
+        return nil
+    }
+
     private func isInstalled(at directory: URL) -> Bool {
-        let bootstrap = directory.appendingPathComponent("bootstrap/cowboy-machine")
-        let active = directory.appendingPathComponent("components/commands/cowboy-machine")
-        guard fileManager.isExecutableFile(atPath: bootstrap.path)
-            || fileManager.isExecutableFile(atPath: active.path)
-        else {
+        guard installedMachineExecutable(in: directory) != nil else {
             return false
         }
         return fileManager.fileExists(atPath: directory.appendingPathComponent("identity_ed25519").path)
@@ -93,10 +112,12 @@ public final class InstalledStatusDetector: InstalledStatusDetecting, @unchecked
         let launchAgents = homeDirectory
             .appendingPathComponent("Library/LaunchAgents", isDirectory: true)
         let inferredServiceID = inferredServiceID(from: stateDirectory)
-        let preferredLabels = [
-            inferredServiceID.map { "\(Self.launchAgentPrefix).\($0)" },
-            Self.launchAgentPrefix,
-        ].compactMap { $0 }
+        let preferredLabels = Self.launchAgentPrefixes.flatMap { prefix in
+            [
+                inferredServiceID.map { "\(prefix).\($0)" },
+                prefix,
+            ].compactMap { $0 }
+        }
         for label in preferredLabels {
             let plist = launchAgents.appendingPathComponent("\(label).plist")
             if let launcher = launcherPath(from: plist), launcherReferences(launcher, stateDirectory: stateDirectory) {
@@ -109,26 +130,28 @@ public final class InstalledStatusDetector: InstalledStatusDetecting, @unchecked
             }
         }
 
-        let plists = (try? fileManager.contentsOfDirectory(
+        let plists = ((try? fileManager.contentsOfDirectory(
             at: launchAgents,
             includingPropertiesForKeys: nil,
             options: [.skipsHiddenFiles]
-        )) ?? []
-        for plist in plists where plist.lastPathComponent.hasPrefix(Self.launchAgentPrefix)
-            && plist.pathExtension == "plist"
-        {
-            guard let launcher = launcherPath(from: plist),
-                  launcherReferences(launcher, stateDirectory: stateDirectory)
-            else {
-                continue
+        )) ?? []).sorted { $0.lastPathComponent < $1.lastPathComponent }
+        for prefix in Self.launchAgentPrefixes {
+            for plist in plists where plist.lastPathComponent.hasPrefix(prefix)
+                && plist.pathExtension == "plist"
+            {
+                guard let launcher = launcherPath(from: plist),
+                      launcherReferences(launcher, stateDirectory: stateDirectory)
+                else {
+                    continue
+                }
+                let label = plist.deletingPathExtension().lastPathComponent
+                return LaunchAgentDescriptor(
+                    label: label,
+                    plist: plist,
+                    launcher: launcher,
+                    serviceID: serviceID(from: label)
+                )
             }
-            let label = plist.deletingPathExtension().lastPathComponent
-            return LaunchAgentDescriptor(
-                label: label,
-                plist: plist,
-                launcher: launcher,
-                serviceID: serviceID(from: label)
-            )
         }
         return nil
     }
@@ -177,10 +200,14 @@ public final class InstalledStatusDetector: InstalledStatusDetecting, @unchecked
     }
 
     private func serviceID(from label: String) -> String? {
-        let prefix = "\(Self.launchAgentPrefix)."
-        guard label.hasPrefix(prefix) else { return nil }
-        let value = String(label.dropFirst(prefix.count))
-        return value.isEmpty ? nil : value
+        for base in Self.launchAgentPrefixes {
+            let prefix = "\(base)."
+            if label.hasPrefix(prefix) {
+                let value = String(label.dropFirst(prefix.count))
+                return value.isEmpty ? nil : value
+            }
+        }
+        return nil
     }
 
     private func text(at url: URL) -> String? {

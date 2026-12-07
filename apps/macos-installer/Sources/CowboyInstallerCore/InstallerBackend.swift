@@ -23,15 +23,15 @@ public enum InstallerBackendError: LocalizedError, Equatable {
     public var errorDescription: String? {
         switch self {
         case .invalidControllerURL:
-            "Enter a valid HTTPS Cowboy Service URL. Loopback HTTP is allowed for development."
+            "Enter a valid HTTPS Matrix Service URL. Loopback HTTP is allowed for development."
         case .enrollmentTokenRequired:
-            "Create a one-time Machine enrollment code in Cowboy, then paste it here."
+            "Create a one-time Machine enrollment code in Matrix, then paste it here."
         case let .workspaceNotFound(path):
             "The workspace directory does not exist: \(path)"
         case .stateDirectoryNotAbsolute:
             "The custom installation directory must be an absolute path."
         case let .bundledInstallerMissing(path):
-            "The bundled Cowboy installer is missing or not executable: \(path)"
+            "The bundled Matrix installer is missing or not executable: \(path)"
         case let .installerFailed(message):
             message
         case let .verificationFailed(message):
@@ -90,7 +90,7 @@ public final class ProcessInstallerBackend: InstallerBackend {
             arguments.append(contentsOf: ["--state-dir", stateDirectory])
         }
 
-        onProgress(.init(phase: .validating, fraction: 0.2, message: "Validating the Cowboy Service and local paths"))
+        onProgress(.init(phase: .validating, fraction: 0.2, message: "Validating the Matrix Service and local paths"))
         let child = Process()
         child.executableURL = executableURL
         child.arguments = arguments
@@ -104,7 +104,7 @@ public final class ProcessInstallerBackend: InstallerBackend {
 
         try tokenPipe.fileHandleForWriting.write(contentsOf: Data(request.enrollmentToken.utf8))
         try tokenPipe.fileHandleForWriting.close()
-        onProgress(.init(phase: .installing, fraction: 0.48, message: "Installing Cowboy Machine with the existing backend"))
+        onProgress(.init(phase: .installing, fraction: 0.48, message: "Installing Matrix Machine with the existing backend"))
         let status = try await run(child)
         process = nil
 
@@ -135,7 +135,7 @@ public final class ProcessInstallerBackend: InstallerBackend {
         return InstallReceipt(
             installedVersion: request.targetVersion,
             installationDirectory: directory,
-            log: log.isEmpty ? "Cowboy Machine installed and started." : log
+            log: log.isEmpty ? "Matrix Machine installed and started." : log
         )
     }
 
@@ -191,7 +191,7 @@ public final class ProcessInstallerBackend: InstallerBackend {
     private static func userFacingFailure(from stderr: String, status: Int32) -> String {
         let trimmed = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
-            return "Cowboy installer exited with status \(status)."
+            return "Matrix installer exited with status \(status)."
         }
         return String(trimmed.suffix(2_000))
     }
