@@ -882,6 +882,10 @@ impl RemoteRuntime {
                 "pending_prompt_count": worker.pending_prompt_count,
                 "has_config_options": worker.config_options.is_some(),
                 "drain_requested": worker.drain_requested,
+                "reports_worker_pins": worker.reports_worker_pins,
+                "background_tasks": worker.background_tasks,
+                "worker_pinned_background_tasks": worker.worker_pinned_background_tasks,
+                "has_worker_pins": worker.has_worker_pins(),
             })
         });
         let current_turn: Vec<_> = self
@@ -3169,6 +3173,9 @@ mod tests {
         let mut worker = snapshot("s");
         worker.pending_prompt_count = 2;
         worker.last_runtime_seq = 10;
+        worker.reports_worker_pins = true;
+        worker.background_tasks = Some(2);
+        worker.worker_pinned_background_tasks = Some(0);
         let runtime = RemoteRuntime::for_test(hub, vec![worker]);
         let started = RuntimeEvent::TurnStarted {
             turn_id: "turn".into(),
@@ -3210,6 +3217,12 @@ mod tests {
             runtime.delivery_diagnostics("s")["worker"]["pending_prompt_count"],
             0
         );
+        let diagnostics = runtime.delivery_diagnostics("s");
+        let worker = &diagnostics["worker"];
+        assert_eq!(worker["reports_worker_pins"], true);
+        assert_eq!(worker["background_tasks"], 2);
+        assert_eq!(worker["worker_pinned_background_tasks"], 0);
+        assert_eq!(worker["has_worker_pins"], false);
     }
 
     #[tokio::test]

@@ -1074,6 +1074,7 @@ impl super::Broker {
             self.route_worker(session_id, command);
             return;
         };
+        self.attempt_prompt_cutover(session_id);
         let reject: Option<(Option<mpsc::UnboundedSender<Frame>>, String, String, bool)> = {
             // Single consistent lock order (`controller` -> `workers` -> `pending_commands` -> `dispatched_prompts`)
             // validates the lease at effect admission (Finding 7) and serializes routing & flushes.
@@ -1121,8 +1122,10 @@ impl super::Broker {
                     super::account_unit::crashed_or_draining_prompt_refusal(
                         worker,
                         expected_epoch.as_deref(),
-                        cannot_cutover,
                     )
+                });
+                let hold = workers.get(session_id).is_some_and(|worker| {
+                    self.hold_prompt_for_rollout(session_id, worker, cannot_cutover)
                 });
                 match workers.get(session_id) {
                     Some(_) if refusal.is_some() => {
@@ -1132,7 +1135,7 @@ impl super::Broker {
                             refusal_reason(refusal.expect("checked above").to_owned()),
                         ))
                     }
-                    Some(worker) if worker.welcomed && !worker.snapshot.drain_requested => {
+                    Some(worker) if worker.welcomed && !hold => {
                         if let Some((cid, reason)) = fresh_prompt_refusal(
                             &dispatched,
                             session_id,
@@ -1161,6 +1164,12 @@ impl super::Broker {
                                     &worker.epoch,
                                     prompt_turn_id.as_deref(),
                                 );
+                                super::account_unit::purge_queued_prompt_copy(
+                                    &mut pending,
+                                    &workers,
+                                    session_id,
+                                    &command_id,
+                                );
                                 None
                             } else {
                                 dispatched.mark_acked(session_id, &command_id);
@@ -1184,7 +1193,7 @@ impl super::Broker {
                 }
             };
             let removed_for_drain = reject_inner.as_ref().is_some_and(|(cid, _)| {
-                super::account_unit::purge_queued_prompt_on_refusal(
+                super::account_unit::purge_queued_prompt_copy(
                     &mut pending,
                     &workers,
                     session_id,
@@ -1194,19 +1203,7 @@ impl super::Broker {
             reject_inner.map(|(cid, reason)| (bound_tx, cid, reason, removed_for_drain))
         };
         if let Some((bound_tx, command_id, reason, removed_for_drain)) = reject {
-            let frame = Frame::CommandAck {
-                busy: None,
-                session_id: session_id.to_owned(),
-                command_id,
-                accepted: false,
-                reason: Some(reason),
-            };
-            if let Some(tx) = bound_tx {
-                let _ = tx.send(frame);
-            } else {
-                self.send_controller(frame);
-            }
-            self.publish_snapshot_after_prompt_refusal(session_id, removed_for_drain);
+            self.send_prompt_refusal(session_id, bound_tx, command_id, reason, removed_for_drain);
         }
     }
 
@@ -1387,6 +1384,7 @@ impl super::Broker {
     }
 
     pub(super) fn flush_pending_guarded(&self, session_id: &str) {
+        self.attempt_prompt_cutover(session_id);
         let mut rejects = Vec::new();
         let mut drain_flush_removed = false;
         let cannot_cutover = self.rollout_cutover_unavailable(session_id);
@@ -1403,28 +1401,6 @@ impl super::Broker {
             let mut remaining = std::collections::VecDeque::new();
             while let Some(command) = queue.pop_front() {
                 if worker.crashed_drain_fenced {
-                    remaining.push_back(command);
-                    continue;
-                }
-                if worker.snapshot.drain_requested
-                    && matches!(command, WorkerCommand::Prompt { .. })
-                {
-                    if cannot_cutover
-                        || super::account_unit::idle_draining(worker)
-                        || worker.snapshot.state == crate::runtime_wire::WorkerState::Crashed
-                    {
-                        if let WorkerCommand::Prompt { command_id, .. } = command {
-                            let reason = if dispatched.was_command_evicted(session_id, &command_id)
-                            {
-                                "delivery_ambiguous: worker is draining without available cutover; retry on replacement"
-                            } else {
-                                "unhanded: worker is draining without available cutover; retry on replacement"
-                            };
-                            dispatched.mark_acked(session_id, &command_id);
-                            rejects.push((command_id, reason.to_owned()));
-                        }
-                        continue;
-                    }
                     remaining.push_back(command);
                     continue;
                 }
@@ -1448,6 +1424,18 @@ impl super::Broker {
                             reason
                         }
                     };
+                    if let Some(reason) = super::account_unit::crashed_or_draining_prompt_refusal(
+                        worker,
+                        expected_epoch,
+                    ) {
+                        dispatched.mark_acked(session_id, command_id);
+                        rejects.push((command_id.clone(), refusal_reason(reason.to_owned())));
+                        continue;
+                    }
+                    if self.hold_prompt_for_rollout(session_id, worker, cannot_cutover) {
+                        remaining.push_back(command);
+                        continue;
+                    }
                     if let Some((cid, reason)) = fresh_prompt_refusal(
                         &dispatched,
                         session_id,
@@ -1522,7 +1510,7 @@ impl super::Broker {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime_wire::{DeliveryControls, WorkerState, read_frame};
+    use crate::runtime_wire::{DeliveryControls, RuntimeEvent, WorkerState, read_frame};
 
     fn sample_snapshot(provider: Option<&str>) -> WorkerSnapshot {
         WorkerSnapshot {
@@ -2933,20 +2921,40 @@ mod tests {
 
     #[test]
     fn route_prompt_disconnect_refusal_purges_existing_queued_copy() {
-        assert_prompt_refusal_purges_existing_queued_copy(false, false);
+        assert_draining_prompt_routing(false, false, None, false);
     }
 
     #[test]
-    fn non_relaunchable_draining_worker_refuses_prompt() {
-        assert_prompt_refusal_purges_existing_queued_copy(true, true);
+    fn non_relaunchable_draining_worker_dispatches_prompt() {
+        assert_draining_prompt_routing(true, true, Some(0), false);
     }
 
     #[test]
-    fn pinned_idle_draining_worker_refuses_prompt() {
-        assert_prompt_refusal_purges_existing_queued_copy(true, false);
+    fn pinned_idle_draining_worker_dispatches_prompt() {
+        assert_draining_prompt_routing(true, false, Some(1), false);
     }
 
-    fn assert_prompt_refusal_purges_existing_queued_copy(draining: bool, incomplete: bool) {
+    #[test]
+    fn idle_draining_worker_with_unknown_pins_dispatches_prompt() {
+        assert_draining_prompt_routing(true, false, None, false);
+    }
+
+    #[test]
+    fn ready_idle_draining_worker_starts_cutover_on_prompt() {
+        assert_draining_prompt_routing(true, false, Some(0), false);
+    }
+
+    #[test]
+    fn busy_draining_worker_holds_prompt_until_controller_disconnect() {
+        assert_draining_prompt_routing(true, false, Some(0), true);
+    }
+
+    fn assert_draining_prompt_routing(
+        draining: bool,
+        incomplete: bool,
+        pin_count: Option<u32>,
+        busy: bool,
+    ) {
         let dir = tempfile::tempdir().unwrap();
         let broker = Arc::new(super::super::Broker::new(super::super::MachineBrokerArgs {
             socket: dir.path().join("broker.sock"),
@@ -2997,9 +3005,11 @@ mod tests {
             .push_back(prompt.clone());
         let (w_tx, w_rx) = mpsc::unbounded_channel();
         let mut snap = sample_snapshot(Some("codex"));
-        let _live_rx = if draining {
+        let mut live_rx = if draining {
             snap.drain_requested = true;
             snap.state = WorkerState::Draining;
+            snap.current_turn_id = None;
+            snap.background_tasks = pin_count;
             let mut launch = snap.launch.clone().unwrap();
             launch.session_id = "s-r11-h6".into();
             if incomplete {
@@ -3007,9 +3017,9 @@ mod tests {
                     "schema":1,"command":"/bin/cowboy","bindings":[{"name":"suger","descriptor":"/private/suger.json"}]
                 })).unwrap());
                 launch.extensions = None;
-            } else {
-                snap.current_turn_id = None;
-                snap.background_tasks = Some(1);
+            } else if busy {
+                snap.state = WorkerState::Busy;
+                snap.current_turn_id = Some("active".into());
             }
             broker
                 .sessions
@@ -3050,14 +3060,145 @@ mod tests {
             },
         );
         broker.route_prompt_inner(Some(1), "s-r11-h6", prompt.clone());
+        if draining && !incomplete && pin_count == Some(0) {
+            let rx = live_rx.as_mut().unwrap();
+            if busy {
+                assert!(rx.try_recv().is_err());
+            } else {
+                assert!(matches!(
+                    rx.try_recv(),
+                    Ok(Frame::WorkerCommand {
+                        command: WorkerCommand::Stop { .. },
+                        ..
+                    })
+                ));
+                assert!(broker.replacing.lock().contains_key("s-r11-h6"));
+            }
+            assert_eq!(broker.pending_commands.lock()["s-r11-h6"].len(), 1);
+            assert!(ctrl_rx.try_recv().is_err());
+            broker.remove_controller(1);
+            assert!(broker.pending_commands.lock().get("s-r11-h6").is_none());
+            return;
+        }
         assert!(
             broker
                 .pending_commands
                 .lock()
                 .get("s-r11-h6")
                 .is_none_or(|q| q.is_empty()),
-            "definitive unhanded refusal must purge the queued original from pending_commands"
+            "handoff or definitive refusal must remove the queued original"
         );
+        if let Some(rx) = live_rx.as_mut() {
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Frame::WorkerCommand {
+                    command: WorkerCommand::Prompt { .. },
+                    ..
+                })
+            ));
+            assert!(ctrl_rx.try_recv().is_err());
+            broker.update_from_event(
+                "s-r11-h6",
+                1,
+                2,
+                &RuntimeEvent::TurnStarted {
+                    turn_id: "turn-1".into(),
+                    command_id: "cmd-r11-h6".into(),
+                },
+            );
+            assert_eq!(broker.snapshots()[0].pending_prompt_count, 0);
+            assert_eq!(broker.snapshots()[0].state, WorkerState::Busy);
+            broker.update_from_event(
+                "s-r11-h6",
+                1,
+                3,
+                &RuntimeEvent::TurnEnded {
+                    turn_id: "turn-1".into(),
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+            );
+            broker.update_from_event(
+                "s-r11-h6",
+                1,
+                4,
+                &RuntimeEvent::Status {
+                    state: WorkerState::Draining,
+                    detail: None,
+                },
+            );
+            let mut queued = prompt;
+            if let WorkerCommand::Prompt { command_id, .. } = &mut queued {
+                *command_id = "queued".into();
+            }
+            broker
+                .pending_commands
+                .lock()
+                .entry("s-r11-h6".into())
+                .or_default()
+                .push_back(queued);
+            broker.maybe_cutover("s-r11-h6");
+            assert!(matches!(
+                rx.try_recv(),
+                Ok(Frame::WorkerCommand {
+                    command: WorkerCommand::Prompt { .. },
+                    ..
+                })
+            ));
+            assert!(broker.pending_commands.lock().get("s-r11-h6").is_none());
+            assert!(ctrl_rx.try_recv().is_err());
+            broker.update_from_event(
+                "s-r11-h6",
+                1,
+                5,
+                &RuntimeEvent::TurnStarted {
+                    turn_id: "turn-1".into(),
+                    command_id: "queued".into(),
+                },
+            );
+            assert_eq!(broker.snapshots()[0].pending_prompt_count, 0);
+            broker.update_from_event(
+                "s-r11-h6",
+                1,
+                6,
+                &RuntimeEvent::TurnEnded {
+                    turn_id: "turn-1".into(),
+                    stop_reason: "end_turn".into(),
+                    usage: None,
+                },
+            );
+            broker.update_from_event(
+                "s-r11-h6",
+                1,
+                7,
+                &RuntimeEvent::Status {
+                    state: WorkerState::Draining,
+                    detail: None,
+                },
+            );
+            broker
+                .workers
+                .lock()
+                .get_mut("s-r11-h6")
+                .unwrap()
+                .snapshot
+                .background_tasks = Some(0);
+            broker.maybe_cutover("s-r11-h6");
+            if incomplete {
+                assert!(rx.try_recv().is_err());
+                assert!(!broker.replacing.lock().contains_key("s-r11-h6"));
+            } else {
+                assert!(matches!(
+                    rx.try_recv(),
+                    Ok(Frame::WorkerCommand {
+                        command: WorkerCommand::Stop { .. },
+                        ..
+                    })
+                ));
+                assert!(broker.replacing.lock().contains_key("s-r11-h6"));
+            }
+            return;
+        }
         match ctrl_rx.try_recv().expect("refusal ack") {
             Frame::CommandAck {
                 command_id,
@@ -3074,26 +3215,6 @@ mod tests {
                 );
             }
             other => panic!("expected CommandAck, got {other:?}"),
-        }
-        if draining {
-            assert!(matches!(ctrl_rx.try_recv(), Ok(Frame::Snapshot { worker })
-                if worker.pending_prompt_count == 0));
-            // A prompt queued before the incomplete declaration was known must
-            // also be rejected when the cutover is reconsidered.
-            broker
-                .pending_commands
-                .lock()
-                .entry("s-r11-h6".into())
-                .or_default()
-                .push_back(prompt);
-            broker.maybe_cutover("s-r11-h6");
-            assert!(
-                matches!(ctrl_rx.try_recv(), Ok(Frame::CommandAck { accepted: false, reason: Some(reason), .. })
-                if reason.starts_with("unhanded:"))
-            );
-            assert!(matches!(ctrl_rx.try_recv(), Ok(Frame::Snapshot { worker })
-                if worker.pending_prompt_count == 0));
-            assert!(broker.pending_commands.lock().get("s-r11-h6").is_none());
         }
     }
 

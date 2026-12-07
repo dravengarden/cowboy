@@ -36,6 +36,29 @@ impl Drop for PendingCoreCommandGuard {
 }
 
 impl Broker {
+    pub(super) fn send_prompt_refusal(
+        &self,
+        session_id: &str,
+        bound_tx: Option<mpsc::UnboundedSender<Frame>>,
+        command_id: String,
+        reason: String,
+        removed_for_drain: bool,
+    ) {
+        let frame = Frame::CommandAck {
+            busy: None,
+            session_id: session_id.to_owned(),
+            command_id,
+            accepted: false,
+            reason: Some(reason),
+        };
+        if let Some(tx) = bound_tx {
+            let _ = tx.send(frame);
+        } else {
+            self.send_controller(frame);
+        }
+        self.publish_snapshot_after_prompt_refusal(session_id, removed_for_drain);
+    }
+
     /// Drop queued worker commands for `session_id` and retire any unhanded
     /// prompt ingress records that have no remaining copy in the core queue.
     /// Canonical lock order: `pending_commands -> dispatched_prompts`.
@@ -961,9 +984,7 @@ pub(super) fn strip_experiment_for_controller_protocol(
     }
 }
 
-// A draining worker with no current turn cannot accept a fresh prompt.
-// Keeping work queued behind an idle drain would pin the Controller even
-// when a cutover is prevented by missing pin evidence or account admission.
+// An idle draining worker is a candidate for rollout, not necessarily ready.
 pub(super) fn idle_draining(worker: &WorkerPeer) -> bool {
     worker.snapshot.drain_requested
         && worker.snapshot.current_turn_id.is_none()
@@ -976,26 +997,15 @@ pub(super) fn idle_draining(worker: &WorkerPeer) -> bool {
 pub(super) fn crashed_or_draining_prompt_refusal(
     worker: &WorkerPeer,
     expected_epoch: Option<&str>,
-    cannot_cutover: bool,
 ) -> Option<&'static str> {
     if worker.crashed_drain_fenced {
         return Some("unhanded: crashed worker is draining; retry on replacement");
     }
-    if worker.snapshot.drain_requested
-        && worker.snapshot.state == crate::runtime_wire::WorkerState::Crashed
-    {
+    if worker.snapshot.state == crate::runtime_wire::WorkerState::Crashed {
         return Some("unhanded: crashed worker is draining for rollout; retry on replacement");
     }
-    if worker.snapshot.drain_requested && cannot_cutover {
-        return Some(
-            "unhanded: draining worker cannot be replaced yet; retry after reloading Provider",
-        );
-    }
-    if worker.snapshot.drain_requested && expected_epoch.is_some_and(|exp| exp != worker.epoch) {
+    if expected_epoch.is_some_and(|exp| exp != worker.epoch) {
         return Some("unhanded: worker epoch changed before prompt admission");
-    }
-    if idle_draining(worker) {
-        return Some("unhanded: worker is idle and draining for rollout; retry on replacement");
     }
     None
 }
@@ -1113,10 +1123,10 @@ impl Broker {
     }
 }
 
-/// Remove any queued prompt matching `command_id` on a definitive refusal;
+/// Remove any queued copy matching `command_id` after handoff or definitive refusal;
 /// returns `true` when at least one entry was removed while the session has a
 /// connected `Crashed` worker so the caller refreshes Controller's queue count (R11-H6, R12-M5).
-pub(super) fn purge_queued_prompt_on_refusal(
+pub(super) fn purge_queued_prompt_copy(
     pending: &mut std::collections::HashMap<String, std::collections::VecDeque<WorkerCommand>>,
     workers: &std::collections::HashMap<String, WorkerPeer>,
     session_id: &str,

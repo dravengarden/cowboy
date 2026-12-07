@@ -13,28 +13,45 @@ impl Broker {
                 .is_some_and(|session| !mcp_launch::relaunchable(session))
     }
 
-    pub(super) fn maybe_cutover(&self, session_id: &str) {
-        if self.rollout_cutover_unavailable(session_id) {
-            let draining = self
-                .workers
-                .lock()
-                .get(session_id)
-                .is_some_and(|worker| worker.snapshot.drain_requested);
-            if draining {
-                self.flush_pending(session_id);
-            }
-            return;
-        }
-        let stop_pid = self.try_admit_rollout_cutover(session_id);
-        if let Some(pid) = stop_pid {
+    // Try admission before routing an idle drain. Admission and prompt handoff
+    // serialize on the worker and dispatch maps; replacing records a sent Stop.
+    pub(super) fn attempt_prompt_cutover(&self, session_id: &str) {
+        let ready = self.workers.lock().get(session_id).is_some_and(|worker| {
+            worker.welcomed
+                && account_unit::idle_draining(worker)
+                && !worker.snapshot.has_worker_pins()
+        });
+        if ready
+            && !self.rollout_cutover_unavailable(session_id)
+            && let Some(pid) = self.try_admit_rollout_cutover(session_id)
+        {
             self.arm_direct_worker_stop_pid(session_id, pid);
         }
-        let idle = self
-            .workers
-            .lock()
-            .get(session_id)
-            .is_some_and(account_unit::idle_draining);
-        if idle && !self.replacing.lock().contains_key(session_id) {
+    }
+
+    pub(super) fn hold_prompt_for_rollout(
+        &self,
+        session_id: &str,
+        worker: &WorkerPeer,
+        cannot_cutover: bool,
+    ) -> bool {
+        self.replacing.lock().contains_key(session_id)
+            || (worker.snapshot.drain_requested
+                && worker.snapshot.current_turn_id.is_some()
+                && !cannot_cutover
+                && !worker.snapshot.has_worker_pins())
+    }
+
+    pub(super) fn maybe_cutover(&self, session_id: &str) {
+        self.attempt_prompt_cutover(session_id);
+        let unavailable = self.rollout_cutover_unavailable(session_id);
+        let deferred = self.workers.lock().get(session_id).is_some_and(|worker| {
+            worker.snapshot.drain_requested
+                && (unavailable
+                    || worker.snapshot.has_worker_pins()
+                    || account_unit::idle_draining(worker))
+        });
+        if deferred && !self.replacing.lock().contains_key(session_id) {
             self.flush_pending(session_id);
         }
     }
