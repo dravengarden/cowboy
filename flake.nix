@@ -1100,6 +1100,8 @@
         test -e ${cowboy-web-check}
         mkdir -p "$out/share/cowboy" "$out/etc/cowboy-release"
         ln -s ${cowboy-web} "$out/share/cowboy/web"
+        ln -s cowboy "$out/share/matrix"
+        test -d "$out/share/matrix/web"
         cat >"$out/etc/cowboy-release/source.json" <<'EOF'
         ${builtins.toJSON (release-source "web" false)}
         EOF
