@@ -1008,8 +1008,9 @@ export async function runToolInspectorBrowserConformance(
       "Desktop history rail did not render highlighted shell preview",
     );
     check(
-      document.querySelector('[role="dialog"] .MuiChip-root')?.textContent === "Done",
-      "Tool details header did not show full Done status badge on open",
+      document.querySelector('[data-ui-tool-detail-header] [role="note"][aria-label="Done"]') &&
+        !document.querySelector('[data-ui-tool-detail-header] .MuiChip-root'),
+      "Tool details header did not show borderless v4 Done status badge on open",
     );
     if (keepFixture) await show("long-result", window.innerWidth >= 1000);
     return [

@@ -461,28 +461,21 @@ test("follow morphs between F and G with an unread badge only when held with unr
   }
 });
 
-test("PaneControlDock progressively compacts keycaps and folds secondary actions when narrow", () => {
+test("PaneControlDock wraps at narrower widths while keeping every shortcut keycap visible", () => {
   assert.equal(resolveDockDensity(640, 10.4), "full");
   assert.equal(resolveDockDensity(480, 10.4), "compact");
   assert.equal(resolveDockDensity(320, 10.4), "narrow");
   // Larger root font scale raises the pixel breakpoints proportionally.
   assert.equal(resolveDockDensity(640, 13), "compact");
 
-  const compactHtml = renderFollow({ densityOverride: "compact", cursor: messageCursor });
-  const compactButtons = dockButtons(compactHtml);
-  assert.equal(compactButtons.length, 12);
-  for (const button of compactButtons.slice(1)) {
-    assert.doesNotMatch(button, /<kbd/);
-    assert.match(button, /aria-label="[^"]+\([^)]+\)"/);
-  }
-
-  const narrowHtml = renderFollow({ densityOverride: "narrow", cursor: messageCursor });
-  const narrowButtons = dockButtons(narrowHtml);
-  // Jump trigger, overflow trigger, Follow, Stop, Clear.
-  assert.equal(narrowButtons.length, 5);
-  assert.match(narrowButtons[1]!, /data-dock-overflow-trigger/);
-  for (const button of narrowButtons.slice(2)) {
-    assert.doesNotMatch(button, /<kbd/);
+  for (const density of ["compact", "narrow"] as const) {
+    const html = renderFollow({ densityOverride: density, cursor: messageCursor });
+    const buttons = dockButtons(html);
+    assert.equal(buttons.length, 12);
+    assert.doesNotMatch(html, /data-dock-overflow-trigger/);
+    for (const button of buttons) {
+      assert.match(button, /<kbd/);
+    }
   }
 });
 
@@ -491,7 +484,7 @@ test("History/Explore and lineage controls have a single home in the reader dock
   assert.match(html, /data-desktop-conversation-projection="history"/);
   assert.match(html, /Switch to Explore view \(V\)/);
   assert.match(html, /data-desktop-branch-switcher=""/);
-  assert.match(html, /Branches &amp; lineage \(␣SB\)/);
+  assert.match(html, /Branches &amp; lineage \(T\)/);
   const strip = await read("../tiling/DesktopWorkTabStrip.tsx");
   assert.doesNotMatch(
     strip,
