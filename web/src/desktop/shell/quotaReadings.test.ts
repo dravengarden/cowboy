@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { quotaReadings } from "../useDesktopShellChromeController";
+import { compactQuotaAccountName, quotaReadings } from "../useDesktopShellChromeController";
 import { applyUsageHostPlugins } from "../../usageHostMap";
 import { testFirstPartyHostPlugins } from "../../testFirstPartyHostInventory.test";
 import type { ProviderUsage } from "../../usageLimits";
@@ -27,9 +27,10 @@ test("quota readings preserve actual account windows and vendor identity", () =>
       },
     },
   };
-  const [reading] = quotaReadings([card(usage)]);
+  const [reading] = quotaReadings([{ ...card(usage), title: "OpenAI · Pika" }]);
   assert.equal(reading?.id, "account-1");
-  assert.match(reading?.accountName ?? "", /^OpenAI/);
+  assert.equal(reading?.accountName, "Pika");
+  assert.equal(reading?.tooltipName, "OpenAI · Pika");
   assert.equal(reading?.groups?.[0]?.windows[0]?.remaining, 94);
   assert.ok(reading?.groups?.[0]?.windows[0]?.resetIn);
 });
@@ -45,4 +46,22 @@ test("metered balances are not invented percentages and unknown data remains abs
   assert.equal(reading?.balance, "USD 0.000");
   assert.equal(reading?.groups, undefined);
   assert.deepEqual(quotaReadings([card({ ...usage, status: "unavailable" })]), []);
+});
+
+test("compact quota names retain only distinctive segments", () => {
+  for (const [title, provider, expected] of [
+    ["Claude · Lark", "Anthropic", "Lark"],
+    ["Anthropic · Claude · Lark", "Anthropic", "Lark"],
+    ["OpenAI · Pika", "OpenAI", "Pika"],
+    ["Antigravity · Husky", "Antigravity", "Husky"],
+    ["DeepSeek · Work", "DeepSeek", "Work"],
+    ["CLAUDE CODE - Google / Gemini — Team · West", "Anthropic", "Team · West"],
+    ["Custom · Work", "Custom", "Work"],
+    ["Work", "OpenAI", "Work"],
+    ["Anthropic · Claude", "Anthropic", "Claude"],
+    ["DeepSeek", "DeepSeek", "DeepSeek"],
+    ["", "OpenAI", "OpenAI"],
+  ] as const) {
+    assert.equal(compactQuotaAccountName(title, provider), expected);
+  }
 });

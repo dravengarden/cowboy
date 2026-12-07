@@ -380,25 +380,12 @@ function promptBufferBadge(
   return null;
 }
 
-function statusImeBadge(ime: ReturnType<typeof useImeStatus>) {
-  const imeLabel =
-    ime.phase === "composing"
-      ? ime.autoInserted
-        ? "IME → INSERT"
-        : "IME · COMPOSING"
-      : ime.phase === "committed"
-        ? "IME · COMMITTED"
-        : null;
-
-  return imeLabel
+export function statusImeBadge(ime: ReturnType<typeof useImeStatus>) {
+  return ime.phase === "composing" && ime.autoInserted
     ? {
-        label: imeLabel,
-        color: ime.phase === "committed" ? "success.main" : "info.main",
-        tooltip: ime.autoInserted
-          ? "Cowboy detected native composition and safely entered Vim Insert mode"
-          : ime.phase === "committed"
-            ? "Native IME composition committed"
-            : "Native IME composition is active",
+        label: "IME → INSERT",
+        color: "info.main",
+        tooltip: "Cowboy detected native composition and safely entered Vim Insert mode",
       }
     : null;
 }

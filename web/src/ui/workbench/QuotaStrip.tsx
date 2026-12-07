@@ -32,6 +32,7 @@ export interface QuotaGroupReading {
 export interface QuotaAccountReading {
   readonly id: string;
   readonly accountName: string;
+  readonly tooltipName?: string | undefined;
   /** Stacked multi-provider rows (e.g. Husky → Gemini + Claude/GPT). */
   readonly groups?: readonly QuotaGroupReading[] | undefined;
   /** Single summary window (e.g. Claude 90% · Weekly · 5d7h). */
@@ -340,7 +341,7 @@ function accountWindows(acc: QuotaAccountReading): { group: string; window: Quot
 }
 
 function windowName(label: string): string {
-  return label === "W" ? "weekly" : label;
+  return /^(w|weekly)$/i.test(label) ? "weekly" : label;
 }
 
 /** Tooltip: every group and window, always with its reset time. */
@@ -349,7 +350,11 @@ function accountBreakdown(acc: QuotaAccountReading): string {
     ({ group, window: w }) =>
       `${group ? `${group} · ` : ""}${windowName(w.windowLabel)}: ${String(w.remaining)}% left${w.resetIn ? ` · resets in ${w.resetIn}` : ""}`,
   );
-  return [acc.accountName, ...(acc.balance ? [`Balance: ${acc.balance}`] : []), ...rows].join("\n");
+  return [
+    acc.tooltipName ?? acc.accountName,
+    ...(acc.balance ? [`Balance: ${acc.balance}`] : []),
+    ...rows,
+  ].join("\n");
 }
 
 /**
@@ -654,7 +659,7 @@ function compactAccount(
           ) : null}
           {g.windows.map((w) => (
             <Box
-              key={w.windowLabel}
+              key={windowName(w.windowLabel) === "weekly" ? "W" : w.windowLabel}
               component="span"
               sx={{ display: "inline-flex", alignItems: "baseline", gap: "2px" }}
             >
@@ -666,7 +671,7 @@ function compactAccount(
                   color: tokens.text.muted,
                 }}
               >
-                {w.windowLabel}
+                {windowName(w.windowLabel) === "weekly" ? "W" : w.windowLabel}
               </Box>
               <Box
                 component="span"
