@@ -25,9 +25,9 @@ Finish the Phase 2 work that the §3.8 single-account amendment allows locally, 
 
 ## Baseline
 
-- Repository: Cowboy (`harness-cli project path cowboy`), branch `task/acp-upgrade-and-native-bg`. `BASE` is the commit that adds this revision; the dispatcher passes its full SHA. `BASE` already merges `origin/main` `1f2ab4890`.
-- Each executor works in its own Cowboy worktree created from the SHA the dispatcher names, commits there and reports the SHA plus a per-decision followed/deviated list. The dispatcher integrates into `task/acp-upgrade-and-native-bg`.
-- Parent §0.2 rules apply: foreground `nix develop -c just check-compact` (never a Cowboy `background: true` command), start `nix develop -c just warm` in the background first, iterate with `just test-rust-filter` / `just test-postgres`, never ad-hoc `cargo test -p`.
+- Repository: Matrix (`harness-cli project path cowboy`), branch `task/acp-upgrade-and-native-bg`. `BASE` is the commit that adds this revision; the dispatcher passes its full SHA. `BASE` already merges `origin/main` `1f2ab4890`.
+- Each executor works in its own Matrix worktree created from the SHA the dispatcher names, commits there and reports the SHA plus a per-decision followed/deviated list. The dispatcher integrates into `task/acp-upgrade-and-native-bg`.
+- Parent §0.2 rules apply: foreground `nix develop -c just check-compact` (never a Matrix `background: true` command), start `nix develop -c just warm` in the background first, iterate with `just test-rust-filter` / `just test-postgres`, never ad-hoc `cargo test -p`.
 - Line references below are approximate starting points as of `BASE`; the named symbol is authoritative.
 
 ## Global decisions

@@ -2,19 +2,19 @@
 
 决策日期：2026-10-03。**当前唯一交付方案是 Option 1：强制 HTTPS/WSS、
 账号认证和设备持钥证明。Option 2 暂不进入产品实现、配置或部署。**
-内网部署也使用同一安全基线；Cowboy 不依赖 Stormbird 或 VPN 才能安全运行。
+内网部署也使用同一安全基线；Matrix 不依赖 Stormbird 或 VPN 才能安全运行。
 
 本文收敛产品方向与验收范围。当前协议细节见
 [设备认证与 HTTPS](device-transport-security.md)，既有生产交付见
 [Option 1 发布记录](releases/device-transport-security-2026-10-03.md)。
-通信和安全仍属于 [Cowboy 核心](plugin-spatiotemporal-design.md)，不进入 Plugin 生命周期。
+通信和安全仍属于 [Matrix 核心](plugin-spatiotemporal-design.md)，不进入 Plugin 生命周期。
 
 ## 1. Option 1 的安全模型
 
 ```mermaid
 flowchart LR
     CLIENT["PWA / Native / CLI"] -->|"HTTPS / WSS：校验服务器证书"| TLS["同主机 TLS 终止器"]
-    TLS --> CORE["Cowboy：验证账号凭证和设备持钥证明"]
+    TLS --> CORE["Matrix：验证账号凭证和设备持钥证明"]
     CORE --> AUTHZ["当前权限、资源归属、会话期限与撤销"]
     AUTHZ --> API["API / 实时会话 / 文件"]
 ```
@@ -87,7 +87,7 @@ fixture CA，实际拒绝 HTTPS/WSS 的不受信证书和错误名称，然后�
 
 ## 4. Option 2 roadmap：保留研究，重新打开设计问题
 
-目标仍是可达内网中的简洁连接，用户尽可能只配置 domain/IP。Cowboy 不承担
+目标仍是可达内网中的简洁连接，用户尽可能只配置 domain/IP。Matrix 不承担
 VPN 发现、NAT 穿透、mesh、relay、系统接口/路由或中央组网 control plane。
 这些是范围边界；具体产品协议、配置格式、密钥分发和发布方式尚未确定。
 
@@ -114,7 +114,7 @@ facade 等仅作为候选思路；本次不将它们确立为已批准的实现�
   WASM WireGuard 通过 WSS 与 native peer 完成 15 项检查。
 - [浏览器运行回执](experiments/browser-wireguard-runtime-2026-10-03.json)：
   使用预置 fixture 信任的 HTTPS/WSS；没有证明脱离 HTTPS 的 PWA 首次加载，
-  也没有验证完整 Cowboy 应用或 Safari/物理移动设备。
+  也没有验证完整 Matrix 应用或 Safari/物理移动设备。
 
 Option 2 恢复实施需要先形成可评审的 bootstrap/信任模型与平台验收方案。
 在此之前只保留 roadmap 和实验记录，Option 1 的交付不依赖它。

@@ -300,7 +300,7 @@ function UsageSegmentsDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Desktop/Run Configuration & Usage",
+  title: "Matrix/Desktop/Run Configuration & Usage",
   parameters: { layout: "fullscreen" },
 });
 

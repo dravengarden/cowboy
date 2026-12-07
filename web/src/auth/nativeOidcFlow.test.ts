@@ -447,7 +447,7 @@ test("browser OIDC opens synchronously and preserves the pending SPA action", as
   }
 });
 
-test("a sign-in window the engine refuses to close returns to Cowboy", async () => {
+test("a sign-in window the engine refuses to close returns to Matrix", async () => {
   const previousFetch = globalThis.fetch;
   const previousLocation = Object.getOwnPropertyDescriptor(
     globalThis,

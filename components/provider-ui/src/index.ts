@@ -20,10 +20,10 @@ import {
 } from "./providerCapabilities.ts";
 
 /**
- * Cowboy Provider UI SDK v2.
+ * Matrix Provider UI SDK v2.
  *
  * This package is intentionally renderer-agnostic. Providers ship a closed,
- * data-only UI and logic IR; Cowboy supplies the renderer and privileged
+ * data-only UI and logic IR; Matrix supplies the renderer and privileged
  * effects. No Provider JavaScript is evaluated in the browser.
  */
 
@@ -246,7 +246,7 @@ export interface RuntimeComponentReference {
   slot: string;
 }
 
-/** Closed, linked values resolved by Cowboy inside one exact Provider
+/** Closed, linked values resolved by Matrix inside one exact Provider
  * generation. Strings are literals; object variants cannot execute code. */
 export type RuntimeValue =
   | string
@@ -474,7 +474,7 @@ export interface ProviderManifest {
   };
 }
 
-/** Sanitized manifest projection delivered to ordinary Cowboy UI. Runtime
+/** Sanitized manifest projection delivered to ordinary Matrix UI. Runtime
  * transports, dependency pins, and credential paths stay Provider-private. */
 export type ProviderUiManifest = Pick<
   ProviderManifest,
@@ -631,7 +631,7 @@ export interface ProviderCatalogResponse {
 }
 
 /** Exact active Provider generations on connected Machines that may execute a
- * temporary Cowboy Service authentication flow. Older Controllers omit Machine
+ * temporary Matrix Service authentication flow. Older Controllers omit Machine
  * identity; those entries cannot satisfy an explicit Machine selection. */
 export interface ProviderAuthenticationExecutor {
   machine_id?: string;
@@ -1562,7 +1562,7 @@ export function validateProviderUiManifest(input: unknown): asserts input is Pro
   validateProviderUiManifestContract(input, true);
 }
 
-/** Presentation-mode validation for a package this Cowboy still has to draw.
+/** Presentation-mode validation for a package this Matrix still has to draw.
  *
  * Catalog history deliberately retains packages authored by an older SDK major,
  * and a Machine's installed generation is deliberately rendered from its exact
@@ -1620,7 +1620,7 @@ function validateProviderUiManifestContract(
   }
   if (enforceSdkCompatibility && !isCompatibleProviderSdkVersion(input.sdk_version)) {
     throw new Error(
-      `Provider SDK ${input.sdk_version} is incompatible with Cowboy Provider SDK ${PROVIDER_SDK_VERSION}`,
+      `Provider SDK ${input.sdk_version} is incompatible with Matrix Provider SDK ${PROVIDER_SDK_VERSION}`,
     );
   }
   if (levitationBelowFloor(input.ui.surfaces, String(input.sdk_version), compareProviderVersions)) {
@@ -1710,7 +1710,7 @@ function validateProviderUiManifestContract(
     typeof input.compatibility.auth_contract_fingerprint !== "string" ||
     !isDigest(input.compatibility.auth_contract_fingerprint)
   ) {
-    throw new Error("Provider is incompatible with this Cowboy UI contract");
+    throw new Error("Provider is incompatible with this Matrix UI contract");
   }
   const compaction = input.host.conversation_compaction;
   if (
@@ -2817,7 +2817,7 @@ export function genericPluginCompatibilityProblem(
     return {
       code: "plugin_capability_inventory_unavailable",
       detail:
-        "This Cowboy Machine predates generic Plugin compatibility negotiation. Update Cowboy Machine before installing or upgrading Plugins.",
+        "This Matrix Machine predates generic Plugin compatibility negotiation. Update Matrix Machine before installing or upgrading Plugins.",
     };
   }
   let requirements: PluginCompatibilityRequirements;
@@ -2836,11 +2836,11 @@ export function genericPluginCompatibilityProblem(
     return {
       code: "plugin_capability_inventory_invalid",
       detail:
-        "Cowboy Machine reported an invalid Plugin capability inventory. Update Cowboy Machine before installing or upgrading Plugins.",
+        "Matrix Machine reported an invalid Plugin capability inventory. Update Matrix Machine before installing or upgrading Plugins.",
     };
   }
   const update = (requirement: string): string =>
-    `Plugin ${entry.plugin_id} ${entry.plugin_version} requires ${requirement}. Update Cowboy Machine before installing or upgrading this Plugin.`;
+    `Plugin ${entry.plugin_id} ${entry.plugin_version} requires ${requirement}. Update Matrix Machine before installing or upgrading this Plugin.`;
   const unsupported = (
     value: number,
     minimum: number,
@@ -2885,7 +2885,7 @@ export function genericPluginCompatibilityProblem(
     ) {
       return {
         code: "plugin_sdk_unsupported",
-        detail: update(`Cowboy Plugin SDK ${requirements.plugin_sdk_version}`),
+        detail: update(`Matrix Plugin SDK ${requirements.plugin_sdk_version}`),
       };
     }
   }
@@ -2926,7 +2926,7 @@ export function genericPluginCompatibilityProblem(
   ) {
     return {
       code: "plugin_platform_unsupported",
-      detail: `Plugin ${entry.plugin_id} ${entry.plugin_version} is not published for this Cowboy Machine platform.`,
+      detail: `Plugin ${entry.plugin_id} ${entry.plugin_version} is not published for this Matrix Machine platform.`,
     };
   }
   return undefined;
@@ -2972,7 +2972,7 @@ export function providerCompatibilityProblem(
     return {
       code: "capability_inventory_unavailable",
       detail:
-        "This Cowboy Machine predates Provider compatibility negotiation. Update Cowboy Machine before installing or upgrading Providers.",
+        "This Matrix Machine predates Provider compatibility negotiation. Update Matrix Machine before installing or upgrading Providers.",
     };
   }
   let inventory: ProviderContractInventory;
@@ -2982,13 +2982,13 @@ export function providerCompatibilityProblem(
     return {
       code: "capability_inventory_invalid",
       detail:
-        "Cowboy Machine reported an invalid Provider capability inventory. Update Cowboy Machine before installing or upgrading Providers.",
+        "Matrix Machine reported an invalid Provider capability inventory. Update Matrix Machine before installing or upgrading Providers.",
     };
   }
   const display = entry.manifest.display.name;
   const version = entry.provider_version;
   const update = (requirement: string): string =>
-    `${display} ${version} requires ${requirement}. Update Cowboy Machine before installing or upgrading this Provider.`;
+    `${display} ${version} requires ${requirement}. Update Matrix Machine before installing or upgrading this Provider.`;
   if (
     PROVIDER_PACKAGE_SCHEMA_VERSION < inventory.min_package_schema ||
     PROVIDER_PACKAGE_SCHEMA_VERSION > inventory.max_package_schema
@@ -3017,7 +3017,7 @@ export function providerCompatibilityProblem(
   ) {
     return {
       code: "provider_sdk_unsupported",
-      detail: update(`Cowboy Provider SDK ${entry.manifest.sdk_version}`),
+      detail: update(`Matrix Provider SDK ${entry.manifest.sdk_version}`),
     };
   }
   if (
@@ -3057,7 +3057,7 @@ export function providerCompatibilityProblem(
   ) {
     return {
       code: "platform_unsupported",
-      detail: `${display} ${version} is not published for this Cowboy Machine platform.`,
+      detail: `${display} ${version} is not published for this Matrix Machine platform.`,
     };
   }
   return undefined;

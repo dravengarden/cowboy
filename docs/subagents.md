@@ -1,9 +1,9 @@
 # ACP subagents
 
-Cowboy is an ACP client for subagents (`unstable_subagents`, schema 1.13). The
+Matrix is an ACP client for subagents (`unstable_subagents`, schema 1.13). The
 worker declares `clientCapabilities.subagents: {}` in `initialize`, so an
 adapter runs each subagent as its own child ACP session instead of an opaque
-tool call of the parent. Cowboy shows each child as one live row of the parent
+tool call of the parent. Matrix shows each child as one live row of the parent
 session, routes its permission requests to the person, and can stop it alone.
 
 ## What the adapters send
@@ -22,7 +22,7 @@ an object (Claude `dist/acp-subagents.js` `clientSupportsSubagents`, Codex
 | Parent cancel | Spares background children (`perTaskStopAffordance: true` in the RFD form) | Cascades to children |
 | Nesting | A grandchild is announced on its parent child's session | Same |
 
-Cowboy's Codex delta series (`third_party/codex-acp`) does not touch subagent routing.
+Matrix's Codex delta series (`third_party/codex-acp`) does not touch subagent routing.
 
 Antigravity (`agy` 1.5.x) declares no subagent capability and its own
 subagents run past the turn, so its proxy hosts them instead (design
@@ -93,7 +93,7 @@ the person (`requires_action`) is never quiet. Any later traffic of the child
 publishes it as reporting again. Clients also treat a working row as not
 reporting after a worker exit, crash or a new worker's `starting` lifecycle,
 until a newer snapshot arrives. The row then reads "Not reporting" in a
-neutral tone: Cowboy claims neither success nor failure, and Stop is offered
+neutral tone: Matrix claims neither success nor failure, and Stop is offered
 only while the worker still grants it. An `idle` snapshot without a stop
 reason reads "Ended: outcome unreported", never Done
 ([background-tasks.md](background-tasks.md#32-display-groups-presentation-only)).
@@ -126,7 +126,7 @@ sends nothing. On Desktop, `x` on the selected row opens that confirmation
 The bounded snapshot answers "what is it doing"; the observed transcript shows
 everything the child did, with the same `<Transcript>` as a session or a
 Call's conversation. It is presentation only: nothing here changes how an
-adapter runs a subagent, what Cowboy declares in `initialize`, or what the
+adapter runs a subagent, what Matrix declares in `initialize`, or what the
 parent or child model sees.
 
 **Worker.** `route_subagent_notification` (`src/acp_subagent_routing.rs`)
@@ -247,7 +247,7 @@ harmless there.
 
 ## Stopping one subagent
 
-Web sends `cancel_subagent { session_id, subagent_session_id }`; Cowboy MCP
+Web sends `cancel_subagent { session_id, subagent_session_id }`; Matrix MCP
 exposes the same command as `sessions.cancel_subagent`. The
 Controller refuses it unless the Machine speaks protocol 40
 (`SUBAGENT_CANCEL_PROTOCOL_VERSION`) and the session's live worker reports

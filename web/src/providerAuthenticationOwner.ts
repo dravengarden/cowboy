@@ -315,14 +315,14 @@ export function createProviderAuthenticationOwner(
           if (response.status === 401 || response.status === 403) {
             stop();
             lease.error(
-              "Sign-in status is unavailable. Close this dialog and check your Cowboy access.",
+              "Sign-in status is unavailable. Close this dialog and check your Matrix access.",
             );
             return;
           }
           if (response.status === 428) {
             stop();
             lease.error(
-              "Your Cowboy sign-in needs to be refreshed. Close this dialog, sign in to Cowboy again, then reopen Provider sign-in. The Provider request has not been cancelled.",
+              "Your Matrix sign-in needs to be refreshed. Close this dialog, sign in to Matrix again, then reopen Provider sign-in. The Provider request has not been cancelled.",
             );
             return;
           }

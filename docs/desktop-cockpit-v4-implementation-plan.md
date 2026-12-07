@@ -13,7 +13,7 @@ Status: Approved by owner (2026-12-06). Ready for wave-based delegation via `dis
 ## 1. Goal & Non-Goals
 
 ### Goal
-Replace Cowboy's production Desktop UI (`web/src/desktop/**`, `web/src/SettingsShell.tsx`, desktop chrome in `web/src/app/**`, and desktop boot skeleton) progressively in waves with the approved **Desktop Cockpit v4** design system and interaction contract (L1–L87), preserving 100% production P0/P1 capability parity and passing every repository quality gate (`just check-compact`, `just structure-check`, `just desktop-browser-gate`, `just v4-key-audit`, `just v4-scale-audit`, and `just desktop-perf-profile`).
+Replace Matrix's production Desktop UI (`web/src/desktop/**`, `web/src/SettingsShell.tsx`, desktop chrome in `web/src/app/**`, and desktop boot skeleton) progressively in waves with the approved **Desktop Cockpit v4** design system and interaction contract (L1–L87), preserving 100% production P0/P1 capability parity and passing every repository quality gate (`just check-compact`, `just structure-check`, `just desktop-browser-gate`, `just v4-key-audit`, `just v4-scale-audit`, and `just desktop-perf-profile`).
 
 ### Non-Goals (Hard Boundaries)
 - **Zero Mobile regressions**: Do NOT alter Mobile navigation, Mobile drawers/swipes (`docs/mobile-spatial-presentation.md`), `MobileComposer`, `MobileSettingsRoutesView`, or iOS CM6 `src/mdlive/*` extensions (`web/src/mdlive/PITFALLS.md`). Mobile redesign is a separate future project.
@@ -165,7 +165,7 @@ context:
 decided:
   - Use strictly web/src/ui/ tokens, UI_TYPE, UI_FONT_WEIGHT, ChromeAction, Notice, Overlay, ModalLayer, CloseAction (no color literals, no edge stripes, no corner keycaps).
   - Cover all 6 P-01 states: offline/reconnecting/stale-authority/HOLD UNCONFIRMED + ␣. retry; Web/Native update countdown banner (⌘R); ProductSessionGuard lock (␣TA); quota-exhausted / Account Parked / Uncertain Effect recovery; Prior-Send decision modal; Empty workspace (0 sessions) + read-only system session.
-  - Reorganize DesktopSettingsCenter.tsx to the exact 8-Section IA (L86): remove standalone "Prefer Sol" toggle, remove unbacked notification toggles (Quiet hours/Focus suppression/APNs), add Section 4 Agents & Skills (Cowboy Skills, ReviewSkillConfig, DelegationSkillConfig, AgentTools, ContextRollover, Superagent) and Section 8 Diagnostics sub-cards (Runtime metrics/About, Session Maintenance, Telemetry Binding, Code Buffers, Experiments).
+  - Reorganize DesktopSettingsCenter.tsx to the exact 8-Section IA (L86): remove standalone "Prefer Sol" toggle, remove unbacked notification toggles (Quiet hours/Focus suppression/APNs), add Section 4 Agents & Skills (Matrix Skills, ReviewSkillConfig, DelegationSkillConfig, AgentTools, ContextRollover, Superagent) and Section 8 Diagnostics sub-cards (Runtime metrics/About, Session Maintenance, Telemetry Binding, Code Buffers, Experiments).
 verify:
   - nix develop -c bash -c 'cd storybook && ../node_modules/.bin/tsc --noEmit && cd .. && bash tools/check-docs-index.sh'
 stop_only_if:

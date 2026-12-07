@@ -33,7 +33,7 @@ const DEMO_SESSIONS: readonly (SessionMeta & {
     provider: "antigravity",
     cwd: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11",
     workspace_name: "cowboy",
-    title: "Storybook 11 Cowboy UI Refactor",
+    title: "Storybook 11 Matrix UI Refactor",
     status: "busy",
     machine_id: "hawk",
     execution_binding: { machine_id: "hawk", machine_name: "hawk", remote: false },
@@ -87,7 +87,7 @@ function SessionsAndWorkbenchDemo() {
   const [bufferKind, setBufferKind] = useState<"queued" | "draft" | "scheduled">("queued");
   const [tab, setTab] = useState<"agent" | "review" | "files">("agent");
   const [showLeader, setShowLeader] = useState(false);
-  const [note, setNote] = useState("Click any real Cowboy primitive below");
+  const [note, setNote] = useState("Click any real Matrix primitive below");
 
   return (
     <Stack spacing={2.5} sx={{ p: 3, maxWidth: 920, mx: "auto" }}>
@@ -274,7 +274,7 @@ function SessionsAndWorkbenchDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Workbench/Sessions, Buffers & Accessories",
+  title: "Matrix/Workbench/Sessions, Buffers & Accessories",
   parameters: { layout: "fullscreen" },
 });
 

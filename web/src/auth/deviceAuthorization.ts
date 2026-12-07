@@ -126,7 +126,7 @@ function retryMessage(reason: unknown): string {
   if (
     reason instanceof AuthApiError && [401, 403, 428].includes(reason.status)
   ) {
-    return "Sign in to Cowboy again, then check this request before authorizing it.";
+    return "Sign in to Matrix again, then check this request before authorizing it.";
   }
   return "Could not check this authorization request. Check your connection and try again.";
 }

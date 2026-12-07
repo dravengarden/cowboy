@@ -146,7 +146,7 @@ export function applyDocumentFontScale(root: HTMLElement, fontScale: number, lin
 
 /**
  * Apply the reading settings GLOBALLY: scale the root <html> font-size for
- * rem/em surfaces and publish an explicit length for Cowboy's design tokens.
+ * rem/em surfaces and publish an explicit length for Matrix's design tokens.
  * Unlike rem, that unit follows the chosen scale even when the browser clamps
  * the root font size to its minimum. The reading line-height variable lets the
  * composer (CodeMirror theme + native textarea) match the prose leading.

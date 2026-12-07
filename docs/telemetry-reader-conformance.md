@@ -2,7 +2,7 @@
 
 `just telemetry-reader-conformance <matrix.json> <new-receipt.json>` checks
 actual immutable Controller and Machine executables against disposable,
-populated binding journals. Run it from clean committed Cowboy source in the
+populated binding journals. Run it from clean committed Matrix source in the
 pinned Linux shell. It neither deploys nor opens production writer admission.
 
 The closed schema-one matrix requires `controller` and `machine`, each with

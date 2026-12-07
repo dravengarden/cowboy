@@ -8,7 +8,7 @@ what it ships and what it leaves unchanged.
 Two session capabilities are integrations compiled into core and duplicated in
 Provider Plugins, contrary to CR-0 and CR-1:
 
-- **Matrix memory.** Core stores `matrix.tools` and `matrix.recall` switches
+- **Zion memory.** Core stores `matrix.tools` and `matrix.recall` switches
   (`src/server/agent_tools.rs`, `web/src/agentTools.ts`); `components/memory-client`
   is a Matrix client; `plugins/codex` and `plugins/claude-code` each bridge
   Matrix, and Claude hard-codes the seven Matrix MCP tool names. Enrollment is
@@ -125,7 +125,7 @@ descriptor and exposes its path to the Provider launcher as
 On a Machine that runs the memory relay, `memory.relay` adds the session's
 loopback `endpoint`, its `token` and its private outbox `state_dir`. A launcher
 without a local binding uses it; see
-[Matrix Provider integration](matrix-memory.md#every-machine-and-every-agent).
+[Zion Provider integration](matrix-memory.md#every-machine-and-every-agent).
 
 Provider launchers read only this descriptor and the private binding it names.
 No descriptor (a Machine that predates session extensions) keeps the legacy

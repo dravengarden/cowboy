@@ -6,7 +6,7 @@ export interface ProviderAuthenticationEvent {
 
 /**
  * Only the newest Provider login state is authoritative. The temporary
- * executor reports pending while Cowboy promotes its candidate; signed_in (or
+ * executor reports pending while Matrix promotes its candidate; signed_in (or
  * ready for older executors) means the Service owns the durable credential.
  */
 export function providerAuthenticationCompleted(
@@ -19,7 +19,7 @@ export function providerAuthenticationCompleted(
 
 /** The executor first reports pending while it opens the Provider page, then a
  * challenge. A later pending state means the Provider page completed and
- * Cowboy is promoting the credential into its durable Service generation. */
+ * Matrix is promoting the credential into its durable Service generation. */
 export function providerAuthenticationPromoting(
   events: readonly ProviderAuthenticationEvent[],
 ): boolean {

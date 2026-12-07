@@ -1,4 +1,4 @@
-# cowboy — agent guide
+# Matrix — agent guide
 
 Drive Codex over ACP from anywhere. A single Rust (axum) process serves both
 the API and the embedded React SPA, with
@@ -61,7 +61,7 @@ Frontend specifics live in `web/AGENTS.md`; this is the cross-cutting layer.
   package self-contained.
   Scripts use `node:` and `Bun` APIs and spawn through `tools/lib/command.ts`.
   Do not use `jsr:`/`npm:` specifiers.
-- Upstream packages Cowboy builds from source live in `third_party/<name>/`
+- Upstream packages Matrix builds from source live in `third_party/<name>/`
   as a pinned release plus a delta series. Change them only through
   `tools/third-party.ts` (checkout, export, upgrade); never hand-edit a patch.
   Upstream first: drop a delta once upstream covers it. See
@@ -81,12 +81,12 @@ in `apps/native-shell/README.md`. Keep registry dependency checksums and the
 single-runtime-owner invariant; do not fork swift-rs through
 `[patch.crates-io]`. Source checks alone never prove an iOS release shipped:
 require the exact successful build receipt and App Store Connect / TestFlight upload receipt.
-- Cowboy application releases use project-owned Nix artifacts rather than a
+- Matrix application releases use project-owned Nix artifacts rather than a
   full NixOS generation. From a clean committed task worktree, build the
   narrowest affected output: `.#cowboy-web-release`,
   `.#cowboy-controller-release`, or `.#cowboy-machine-release`. Hand each
-  immutable result to the machine-owned Cowboy component activator. Publishing
-  the Cowboy commit is independent from local activation; the target pins an
+  immutable result to the machine-owned Matrix component activator. Publishing
+  the Matrix commit is independent from local activation; the target pins an
   unpublished successful revision until the task pushes it or deploys a
   descendant revert. `/etc/nixos` and Columbus stable checkouts are never
   deployment sources.
@@ -189,7 +189,7 @@ list and the affected paths, and give a reason for `high`.
   (the Controller enforces this with `astra_max_approval_required` across
   reviews, design reviews, and analyses; omit `preset` to use `sol-6-2-max`, or
   only when genuinely warranted beyond Sol Max ask the user in chat / pass
-  `ask: true` with `notify: true` to request one-time approval in Cowboy UI).
+  `ask: true` with `notify: true` to request one-time approval in Matrix UI).
   **Never call Fable (`fable-max` / `fable-high`) unless the human user
   explicitly requested Fable** — the Controller enforces this with
   `fable_explicit_user_request_required` across reviews, design reviews, and
@@ -220,7 +220,7 @@ list and the affected paths, and give a reason for `high`.
   type into a contract module instead. Run `bun tools/check-module-layers.ts
   --update` after a change that removes edges.
 - **Reboot convergence is a core requirement**: after any Machine (Hawk, OVH,
-  Falcon) reboots successfully, Cowboy must return to service with no human
+  Falcon) reboots successfully, Matrix must return to service with no human
   step. Units start at boot, always restart (exit 75 included) and never stay
   start-limited; cross-host readiness is retried, not fatal; transient state is
   rebuilt and lost lifetimes are recovered without replaying uncertain effects.
@@ -230,7 +230,7 @@ list and the affected paths, and give a reason for `high`.
   `0700` directory. Codex's native sandbox rejects a symlink there, even with
   a correctly permissioned target. See the
   [sandbox directory recovery contract](docs/execution-environments.md#reserved-sandbox-directories-during-storage-moves).
-- Agents use Cowboy MCP first for Cowboy state and control. Load only the
+- Agents use Matrix MCP first for Matrix state and control. Load only the
   needed help topic/domain, reuse its revision, compose reads, and return a small
   projection. Use a stable operation ID and inspect its receipt after uncertainty.
   CLI remains supported for unavailable live MCP capabilities and the explicit
@@ -242,7 +242,7 @@ list and the affected paths, and give a reason for `high`.
   - Long (>3–5 min heuristic) **read-only** work (code/design reviews, broad
     codebase or transcript analyses): dispatch via `calls.start` / `review.start`
     with `notify:true` and end the parent turn cleanly instead of polling
-    `calls.wait`; read `calls.result` when the durable `[Cowboy]` completion
+    `calls.wait`; read `calls.result` when the durable `[Matrix]` completion
     notice arrives (Phase 2A guarantees recovery across restarts and rollovers).
   - Long **write** work: route to an independent isolated session in its own
     worktree (`sessions.create` + `queue.submit` with `notify:true`, or
@@ -263,14 +263,14 @@ list and the affected paths, and give a reason for `high`.
   variable or a separate JSON policy file; validate edits with
   `cowboy config check` before applying or rolling out.
 - New configurable behavior must expose typed discovery and scoped AI control
-  through Cowboy MCP by default, or document a concrete exception. Reuse its
+  through Matrix MCP by default, or document a concrete exception. Reuse its
   existing read/execute/receipt surface and domain writers; discover schemas on
   demand rather than expanding resident tool prompts. Preserve each setting's
   DB or Service/Device config ownership, permissions and activation rules. See
   `docs/agent-api.md` for the account preference contract.
 - The normative Provider-platform contract is `docs/requirements.md`. The
   canonical dependency-audit and release workflow is the repository-owned
-  `.agents/skills/release-cowboy-plugin/`; keep it versioned with Cowboy and
+  `.agents/skills/release-cowboy-plugin/`; keep it versioned with Matrix and
   do not fork it into a user-home skill.
 - **One process serves frontend + backend** → daemon-down = white screen. The
   robustness layers (SW shell cache, AppErrorBoundary, ConnectionBanner, store
@@ -279,7 +279,7 @@ list and the affected paths, and give a reason for `high`.
 - **`web/src/App.tsx` is a 4-space-indent outlier** — never run `biome format --write` on it
   (it would reformat 3700 lines). Match 4-space when editing it.
   (memory: cowboy-web-app-tsx-4space)
-- Web app-shell primitives and the Bun/Vite builder are owned by Cowboy under
+- Web app-shell primitives and the Bun/Vite builder are owned by Matrix under
   `components/app-shell` and `nix/`; fresh worktrees must build without
   links to another repository.
 - The consolidated PostgreSQL and SQLite SQLx baselines are immutable after
@@ -290,8 +290,8 @@ list and the affected paths, and give a reason for `high`.
   diagnosing later service symptoms.
 
 ## Memory / sessions
-- Cowboy does not own the memory store. Standard Codex and Claude can enroll
-  in the separately versioned Matrix service through their signed Provider
+- Matrix does not own the memory store. Standard Codex and Claude can enroll
+  in the separately versioned Zion service through their signed Provider
   adapters; enrolled sessions disable native long-term memory and use explicit
   project/executor bindings. See `docs/architecture/08-memory.md`.
   Unenrolled runtimes retain their native behavior. Provider variants such as
@@ -322,7 +322,7 @@ list and the affected paths, and give a reason for `high`.
   is pushed; the task that deployed it retains responsibility for publication
   or a committed revert.
 - The picker also projects matching central Columbus work items. Selecting one
-  sends a resume prompt into a native Codex task; Cowboy never stores item
+  sends a resume prompt into a native Codex task; Matrix never stores item
   lifecycle or binds it to the session.
 
 ## Frontend
@@ -331,7 +331,7 @@ Mobile keeps frequent controls in a bottom workbench and content above;
 Desktop keeps commands visible and keyboard reachable. Verify rendered task
 flows, not just static source or visual tidiness.
 
-For design tokens, Cowboy-level vs Provider-level component boundaries, and
+For design tokens, Matrix-level vs Provider-level component boundaries, and
 interactive UI prototypes, see [`docs/design-primitives.md`](docs/design-primitives.md)
 and the standalone Storybook 11 workbench in `storybook/` (`cd storybook && npm run storybook` / `npm run verify`).
 

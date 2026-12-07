@@ -96,7 +96,7 @@ function AddPasskeyCard({
             {hasExisting ? "Add another Passkey" : "Add your first Passkey"}
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.4 }}>
-            Give it a recognizable name, such as “iPhone” or “MacBook”. Cowboy never receives the
+            Give it a recognizable name, such as “iPhone” or “MacBook”. Matrix never receives the
             private key.
           </Typography>
         </Box>
@@ -281,7 +281,7 @@ export function ProductPasskeysView(props: ProductPasskeysViewProps): React.JSX.
     return (
       <Stack spacing={2}>
         <SessionPolicySummary me={me} passkeys={policy} policy={sessionPolicy} />
-        <Alert severity="info">Passkeys are disabled by this Cowboy Service.</Alert>
+        <Alert severity="info">Passkeys are disabled by this Matrix Service.</Alert>
       </Stack>
     );
   }
@@ -331,7 +331,7 @@ export function ProductPasskeysView(props: ProductPasskeysViewProps): React.JSX.
         />
       </Stack>
       <Typography variant="body2" color="text.secondary">
-        {props.passkeyDescription} Sign-in is still required, and Cowboy never receives a Passkey
+        {props.passkeyDescription} Sign-in is still required, and Matrix never receives a Passkey
         private key.
       </Typography>
       {props.notice && <Alert severity={props.notice.severity}>{props.notice.message}</Alert>}
@@ -376,7 +376,7 @@ export function ProductPasskeysView(props: ProductPasskeysViewProps): React.JSX.
             />
           ) : (
             <Alert severity="info">
-              Periodic Passkey verification is disabled by this Cowboy Service.
+              Periodic Passkey verification is disabled by this Matrix Service.
             </Alert>
           )}
           {props.showAddAnother ? (

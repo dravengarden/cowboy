@@ -127,10 +127,10 @@ export function PasskeyReauthLock({
       >
         <Stack spacing={2}>
           <Typography id="passkey-lock-title" variant="h5" sx={{ fontWeight: 700 }}>
-            Cowboy is locked
+            Matrix is locked
           </Typography>
           <Typography id="passkey-lock-description" color="text.secondary">
-            Your scheduled Passkey check is due. Cowboy has hidden this screen
+            Your scheduled Passkey check is due. Matrix has hidden this screen
             until you unlock it; running agents continue in the background.
           </Typography>
           {error && <Alert severity="error">{error}</Alert>}

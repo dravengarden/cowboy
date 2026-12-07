@@ -90,8 +90,8 @@ export function ServiceSignInPage({
             </Button>
             <Typography variant="caption" color="text.secondary">
               {challenge.user_code
-                ? "Cowboy copies the device code before opening the Provider page. Paste it only if the page does not fill it automatically. Close the browser to return here; Cowboy will keep waiting securely."
-                : "After completing the Provider page, return to Cowboy. This dialog will keep waiting securely."}
+                ? "Matrix copies the device code before opening the Provider page. Paste it only if the page does not fill it automatically. Close the browser to return here; Matrix will keep waiting securely."
+                : "After completing the Provider page, return to Matrix. This dialog will keep waiting securely."}
             </Typography>
             {resolveProviderAuthenticationPresentation(
                   flow.provider.manifest.authentication,

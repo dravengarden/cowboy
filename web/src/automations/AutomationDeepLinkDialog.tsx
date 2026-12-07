@@ -314,7 +314,7 @@ function ActiveAutomationDeepLinkDialog({ target, onClose }: {
     ? formatActionLabel(intentData.intent.action)
     : runData
       ? `Automation Run · ${runData.automation.title}`
-      : "Cowboy Automation";
+      : "Matrix Automation";
 
   return (
     <Sheet open onClose={onClose} title={title}>

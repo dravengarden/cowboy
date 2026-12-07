@@ -19,7 +19,7 @@ export interface ChromeBarProps {
 }
 
 /**
- * Toggleable top/bottom shell bar owned by Cowboy Core (T1 strip host,
+ * Toggleable top/bottom shell bar owned by Matrix Core (T1 strip host,
  * session command strip, or Vim status bar).
  */
 export function ChromeBar({

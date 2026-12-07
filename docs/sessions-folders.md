@@ -14,13 +14,13 @@ Folder totals count both resource kinds; live activity counts only Sessions.
 
 ## Why folders, and why not a copy of Obsidian's explorer
 
-Cowboy's Sessions list is one flat, user-ordered list. A single developer
+Matrix's Sessions list is one flat, user-ordered list. A single developer
 running many agents accumulates dozens of sessions across projects (`cowboy`,
 `garden`, `stormbird`, …) and machines. Obsidian's file explorer is the
 existence proof for a folder tree that works with a finger and with a
 keyboard, so its interaction grammar (collapse/expand, inline rename,
 context menu, "Move to…" picker, ancestor reveal, keyboard tree motions) is
-reused where it fits. Three things make Cowboy sessions unlike notes and
+reused where it fits. Three things make Matrix sessions unlike notes and
 drive every deviation below:
 
 1. **A session already knows its project.** `workspace_name`/`workspace_id`
@@ -48,7 +48,7 @@ reconnect, projected per principal.
 ```jsonc
 {
   "folders": [
-    { "id": "f-…", "name": "Cowboy", "parent": null, "position": 0, "project": "cowboy" },
+    { "id": "f-…", "name": "Matrix", "parent": null, "position": 0, "project": "cowboy" },
     { "id": "f-…", "name": "IME",    "parent": "f-…", "position": 0, "project": null }
   ],
   "placement": { "<session-id>": "f-…" }
@@ -448,7 +448,7 @@ applied to each new remote-runtime session; see
 [MCP Plugin bindings](mcp-bindings.md#directory-defaults)). `mcp_bindings` is
 CLI/MCP-only for now; the directory sheet does not edit it.
 Presets come from the signed Provider
-catalog and include its supported model/reasoning combinations; Cowboy does not
+catalog and include its supported model/reasoning combinations; Matrix does not
 invent model IDs or copy permission, credential, prompt or tool policies into
 the directory tree. New keys must extend the closed server schema and its UI.
 
@@ -560,7 +560,7 @@ described below.
 ## Trash
 
 Status: implemented 2026-10-22. Scope: sessions, folders and Drafts on both
-surfaces, the Controller retention sweep and the Cowboy agent API.
+surfaces, the Controller retention sweep and the Matrix agent API.
 
 Delete is reversible. A deleted session or folder goes to Trash with its
 structure and stays restorable until the owner's retention ends; only then,
@@ -650,7 +650,7 @@ Retention is `preferences.update` with scope `trash`.
 - Inside, deleted folders keep their structure (subfolders first, then items,
   newest first) and top-level entries are newest first, like "Recently
   deleted". A top-level entry names where it came from ("from Global ›
-  Cowboy"). Every session and folder row carries a countdown pill (`29d`,
+  Matrix"). Every session and folder row carries a countdown pill (`29d`,
   `5h`, `12m`), amber under a day, with the exact deadline as its tooltip and
   a spelled-out accessible label. Rows are dimmed and cannot be dragged.
 - Tapping an entry (or its kebab, or `Enter`/`s` on Desktop) opens its sheet:

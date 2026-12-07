@@ -78,7 +78,7 @@ export function SubscriptionRevocation({
       >
         <Stack spacing={1.5}>
           <Typography variant="body2">
-            This permanently disables this Cowboy account, stops its sessions and removes its native
+            This permanently disables this Matrix account, stops its sessions and removes its native
             logins on every Machine, including Machines that reconnect later. The disabled account
             stays in history so cleanup can be tracked. Other subscriptions are unaffected. Your
             Provider subscription and billing continue.
@@ -86,7 +86,7 @@ export function SubscriptionRevocation({
           {error && <Alert severity="warning">{error}</Alert>}
           {completed && (
             <Alert severity="success">
-              Cowboy cleanup is confirmed for every target. This account remains disabled.
+              Matrix cleanup is confirmed for every target. This account remains disabled.
             </Alert>
           )}
           {started && !completed && (

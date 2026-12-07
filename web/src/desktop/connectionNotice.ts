@@ -1,5 +1,5 @@
 // The Desktop connection notice: what the Prompt header chip says while
-// the Cowboy server cannot be used (docs/offline-first-sync.md §Desktop). The
+// the Matrix server cannot be used (docs/offline-first-sync.md §Desktop). The
 // status line segment stays the always-present indicator; this strip is where
 // the eyes are when writing and sending, so a lasting outage is visible there.
 
@@ -38,7 +38,7 @@ function hintFor(phase: SyncPhase): string | null {
     case "unreachable":
       return "The network is up but the server is not answering. Check the VPN or the server.";
     case "degraded":
-      return "Cowboy stopped answering; waiting for a heartbeat.";
+      return "Matrix stopped answering; waiting for a heartbeat.";
     case "waiting":
       return "Another client holds this account's active seat.";
     default:
@@ -72,7 +72,7 @@ export function connectionNotice(
     return null;
   }
   const title = status.phase === "unreachable"
-    ? "Can't reach Cowboy server"
+    ? "Can't reach Matrix server"
     : status.phase === "offline"
     ? "Offline"
     : syncStatusLabel(status, now) ?? "Reconnecting…";

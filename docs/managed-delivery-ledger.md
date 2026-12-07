@@ -72,7 +72,7 @@ trigger; a replacement worker relies on replay of runner-written preferences.
 ## Native coverage and residual gap
 
 ACP has no idempotency key for `session/prompt`, and neither Codex nor Claude
-deduplicates a resent user turn. The residual gap is Cowboy's own
+deduplicates a resent user turn. The residual gap is Matrix's own
 Controller→Machine hop, so the fix belongs to the Machine broker, the one
 process that survives a Controller restart and sees every write to a worker.
 Antigravity is not a managed-call target (`CALL_TARGETS`, `docs/requirements.md`)

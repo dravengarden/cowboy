@@ -62,7 +62,7 @@ items never use the banner.
 
 - `␣AG` records the origin (session, pane, scroll and cursor) on the jumplist,
   opens the request's session and focuses its dock card.
-- After the answer is confirmed there, Cowboy **returns to the origin
+- After the answer is confirmed there, Matrix **returns to the origin
   automatically**. A snackbar reads `Answered · back in apns-retry-jitter`
   with `⌃⇧-` to go forward again.
 - If you move elsewhere before answering, the automatic return is cancelled;

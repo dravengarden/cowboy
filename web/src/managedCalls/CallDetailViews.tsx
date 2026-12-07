@@ -122,7 +122,7 @@ export function ResultSection({
         ))}
         <Typography variant="caption" color="text.secondary">
           Accepting, fixing or dismissing these findings is recorded by the
-          calling workflow, not by Cowboy.
+          calling workflow, not by Matrix.
         </Typography>
       </Stack>
     );
@@ -342,7 +342,7 @@ export function CallDetailView({
         }}
       >
         <Typography variant="body2">
-          Cowboy asks the child to stop its current turn. If the child finishes
+          Matrix asks the child to stop its current turn. If the child finishes
           first, its real result is kept.
         </Typography>
       </ConfirmSheet>

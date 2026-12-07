@@ -6,16 +6,16 @@
 > inside one independently released, Machine-scoped Provider generation.
 > Ordinary UI installs, upgrades, and uninstalls that Provider unit and does not
 > expose ACP or adapter slots. See
-> [Cowboy core requirements](../requirements.md) and
+> [Matrix core requirements](../requirements.md) and
 > [Installable Provider packages](../plugin-packages.md). Authentication is a
-> separate Cowboy Service-level contract: Machines receive automatic credential
+> separate Matrix Service-level contract: Machines receive automatic credential
 > replicas and never own an independent Provider login.
 
-Cowboy routes sessions and code-intelligence work to independently operated
+Matrix routes sessions and code-intelligence work to independently operated
 macOS and Linux machines. The durable boundary is a small `cowboy-machine` host
 agent. Agent
 CLIs, ACP adapters/workers, and Zed are payloads supervised by that host; they
-are not linked into the Cowboy HTTP daemon and do not share an update
+are not linked into the Matrix HTTP daemon and do not share an update
 generation.
 
 The implementation extends `runtime_wire` fencing, command idempotency,
@@ -26,7 +26,7 @@ second session protocol or proxy ACP itself over the public network.
 
 ```mermaid
 flowchart LR
-    UI["Cowboy clients"] --> CP["Cowboy control plane"]
+    UI["Matrix clients"] --> CP["Matrix control plane"]
     CP -->|"UDS · local"| HM["cowboy-machine · Hawk"]
     MM["cowboy-machine · Mac"] -->|"outbound WSS + machine auth"| CP
     FM["cowboy-machine · Falcon"] -->|"outbound WSS + machine auth"| CP
@@ -42,13 +42,13 @@ flowchart LR
 
 Remote agents initiate the connection. A machine opens no public listener and
 does not need a per-machine public domain. The configured endpoint is the
-Cowboy control-plane domain, for example
+Matrix control-plane domain, for example
 `wss://cowboy.example/api/machine/connect`. This works through NAT and avoids
 turning every development host into an Internet-facing service.
 
 SOCKS is not a runtime transport. It can carry arbitrary TCP, but it provides
 none of the machine identity, lease fencing, command deduplication, event
-replay, capability negotiation, or component lifecycle semantics Cowboy needs.
+replay, capability negotiation, or component lifecycle semantics Matrix needs.
 The local fast path remains a Unix-domain socket. Remote machines use the same
 length-bounded application frames over WebSocket/TLS.
 
@@ -64,7 +64,7 @@ length-bounded application frames over WebSocket/TLS.
 - the existing detached ACP worker pool and its replay/fencing contract;
 - application, validation, acknowledgement, and wipe of Service-issued sealed
   Provider credential replicas without placing plaintext credentials in
-  Cowboy's database or event stream;
+  Matrix's database or event stream;
 
 It does **not** contain provider-specific UI rules or Zed protocol logic. The
 transitional implementation stores those executable concerns in independently
@@ -75,7 +75,7 @@ versioned internal payloads:
 | `acp-runtime` | ACP SDK, worker, provider launch policy | ACP SDK/worker change |
 | `provider-adapter:<id>` | `codex-acp`, `claude-agent-acp`, or a native CLI ACP entry | adapter release |
 | `provider-cli:<id>` | Codex, Claude Code, or Grok Build | Agent Plugin release |
-| `zed-adapter:<abi>` | Cowboy's GPL-isolated stable product adapter | adapter contract change |
+| `zed-adapter:<abi>` | Matrix's GPL-isolated stable product adapter | adapter contract change |
 | `zed-server:<zed-version>` | official server matching one Zed revision | matching Zed client/update |
 
 Each domain has its own desired generation, readiness gate, drain set, rollback
@@ -93,7 +93,7 @@ users never reconcile one private layer as a standalone product operation.
 ## Zed is a version set, not one global binary
 
 Zed remote development requires the remote server version to exactly match the
-connecting Zed client. Cowboy's Code Provider also pins a Zed server and a
+connecting Zed client. Matrix's Code Provider also pins a Zed server and a
 matching `cowboy-zed-adapter` revision. Therefore a machine may retain several
 Zed server generations concurrently:
 
@@ -107,7 +107,7 @@ The Machine Agent never mutates Zed's user-owned `~/.zed_server` directory.
 Zed's native SSH client may continue to own that location. Cowboy-managed Zed
 state stays under the Machine Agent root and is selected by an explicit
 generation lease. This preserves the existing ownership boundary and keeps the
-GPL adapter/process isolated from the MIT Cowboy daemon.
+GPL adapter/process isolated from the MIT Matrix daemon.
 
 ## Provider distribution
 
@@ -125,7 +125,7 @@ auth-replicas/<provider>/<generation>/...  # Service-issued sealed replica
   a single native executable and avoids Node/Homebrew coupling.
 - **Claude Code:** until Anthropic's native installer leaves its documented
   alpha status, install the official npm package into a Machine-owned prefix.
-  Its own auto-updater is disabled; Cowboy stages and activates reviewed
+  Its own auto-updater is disabled; Matrix stages and activates reviewed
   versions explicitly.
 - **ACP adapters:** install as explicit versioned payloads. Session startup
   executes the active immutable path directly; it never installs packages.
@@ -136,7 +136,7 @@ Linux therefore use the same lifecycle. Brew/Nix may bootstrap
 
 ## Authentication
 
-Provider login is owned by the Cowboy Service, not by an execution Machine. The
+Provider login is owned by the Matrix Service, not by an execution Machine. The
 Service runs one Provider login flow, stores the portable credential bundle in
 an encrypted vault, assigns a monotonic `auth_generation`, and automatically
 reconciles that generation to every enrolled, authorized, non-revoked Machine.
@@ -161,7 +161,7 @@ and sends an automatic wipe or revocation generation to every Machine.
 
 Credential refresh is also Service-authoritative. A Provider either refreshes
 inside the Service and issues bounded projections or submits a sealed candidate
-through compare-and-swap; Cowboy commits one next generation and redistributes
+through compare-and-swap; Matrix commits one next generation and redistributes
 it. A Provider whose upstream credential cannot be safely exported, brokered,
 or exchanged is incompatible rather than allowed to fall back to Machine login.
 See [Service-scoped authentication](../plugin-packages.md#service-scoped-authentication).
@@ -177,12 +177,12 @@ Machine protocol v2, and deletes them only after the controller commits and
 acknowledges the sequence watermark. PostgreSQL uniqueness on Machine,
 producer, and sequence makes reconnect replay idempotent.
 
-The UI labels these aggregates `Cowboy measured`; they cover only requests
-observed by reporting Cowboy Machines and never imply provider-wide billing
+The UI labels these aggregates `Matrix measured`; they cover only requests
+observed by reporting Matrix Machines and never imply provider-wide billing
 usage. VictoriaLogs remains operational observability and is not a product data
 source. Protocol v1 Machines remain compatible but do not contribute usage. The
 UI offers bounded 1-hour through 30-day windows; the internal ledger is pruned
-after 30 days by the existing Cowboy database sweeper.
+after 30 days by the existing Matrix database sweeper.
 
 Usage event schema v3 adds only content-free request shape and delivery facts:
 runtime lane, requested and resolved model family/revision, client and upstream
@@ -210,7 +210,7 @@ a token-weighted average cannot hide a bimodal workload.
 
 Low-hit diagnosis is deliberately observational: it classifies only requests
 with at least 8,000 input tokens and a measured hit rate below 10%. Ordered
-lineage is scoped to one Machine and producer. An explicit Cowboy session HMAC
+lineage is scoped to one Machine and producer. An explicit Matrix session HMAC
 or Codex response lineage can distinguish first observations, compaction, model
 or provider-revision changes, explicit request-role changes,
 protocol/translation/reasoning changes, compatibility rewrites, static-prefix
@@ -277,14 +277,14 @@ A gateway-first release creates an unrecoverable telemetry gap even though
 inference remains fail-open.
 
 Successful component activations cannot manually select an ancestor revision:
-the Cowboy and model-gateway activators both require every later candidate to
+the Matrix and model-gateway activators both require every later candidate to
 descend from the active lane revision. Therefore rollback is a new, clean,
 committed release, never a direct move to an old profile. Before maintenance,
 prepare two isolated worktrees based on the current deployed revisions:
 
 - in Columbus, create one descendant revert commit that removes the gateway-v3
   change, then build both gateway release outputs;
-- in Cowboy, create one descendant revert commit that restores the
+- in Matrix, create one descendant revert commit that restores the
   bridge-equivalent application state while retaining the bridge's
   `ignore_missing` migration behavior, then build Web, Machine, and controller
   release outputs.
@@ -322,7 +322,7 @@ records and generation lineages even if their upstream account happens to match.
 The provider adapter may collapse duplicate official balances only when both
 gateways report the same irreversible account fingerprint; distinct accounts
 stay separate. Cowboy-measured usage spans credential rotation because it
-describes calls made through Cowboy, not one current account balance.
+describes calls made through Matrix, not one current account balance.
 
 Cache tuning starts only after each lane has at least seven days and 100
 verified requests. Compare hit tokens, verified coverage, compact frequency,
@@ -331,7 +331,7 @@ before changing prompt or compaction behavior. Reject an optimization if agent
 quality regresses, cache coverage falls, errors rise, or the apparent gain comes
 only from legacy or missing observations.
 
-Login remains capability-driven, but the capability runs at Cowboy Service
+Login remains capability-driven, but the capability runs at Matrix Service
 scope:
 
 - Codex's device-code URL and user code are produced by the Provider's Service
@@ -354,9 +354,9 @@ handle it.
 
 ## Enrollment and transport security
 
-HTTPS alone authenticates the Cowboy server, not the machine. Remote mode uses:
+HTTPS alone authenticates the Matrix server, not the machine. Remote mode uses:
 
-1. a short-lived, single-use enrollment token created in Cowboy;
+1. a short-lived, single-use enrollment token created in Matrix;
 2. a new random Ed25519 key generated through the operating system's OpenSSH
    implementation and stored in a mode-0700 Machine state root with a mode-0600
    private key;
@@ -367,7 +367,7 @@ HTTPS alone authenticates the Cowboy server, not the machine. Remote mode uses:
    an auditable last-seen/source record.
 
 Enrollment is an HTTPS POST; the secret never enters the reconnecting WebSocket
-protocol. Cowboy stores only its SHA-256 digest and consumes it atomically. A
+protocol. Matrix stores only its SHA-256 digest and consumes it atomically. A
 successful connection receives a fresh epoch, so a superseded socket cannot
 mark its replacement offline when it finally closes.
 
@@ -378,7 +378,7 @@ build. It deliberately excludes the mutable display name and inventory. A
 captured signature therefore cannot be replayed as another Machine or reused
 to negotiate downgraded protocol capabilities.
 
-Cowboy exposes the conventional OpenSSH `SHA256:...` public-key fingerprint for
+Matrix exposes the conventional OpenSSH `SHA256:...` public-key fingerprint for
 human verification. An active public key is never replaced by ordinary
 enrollment: rotation is the explicit sequence revoke, create a new one-time
 token, enroll the replacement key, and verify the new fingerprint. Revocation
@@ -412,8 +412,8 @@ There are three deliberately separate compatibility contracts:
 2. **ACP runtime protocol:** the existing `runtime_wire` contract between the
    controller and detached workers. Machine transport carries these frames
    without reinterpreting ACP updates.
-3. **Zed adapter contract:** Cowboy product requests such as open worktree,
-   hover, symbols, and navigation. Raw Zed protobuf never crosses the Cowboy
+3. **Zed adapter contract:** Matrix product requests such as open worktree,
+   hover, symbols, and navigation. Raw Zed protobuf never crosses the Matrix
    control-plane boundary.
 
 ACP SDK code is bundled in the `acp-runtime` payload, not in the stable Machine
@@ -429,7 +429,7 @@ reports:
 
 - online and not draining;
 - the requested Provider generation installed and healthy;
-- the Cowboy Service authentication ready when required and the Machine's
+- the Matrix Service authentication ready when required and the Machine's
   replica acknowledgement equal to the current `auth_generation`;
 - the selected workspace available and trusted;
 - compatible machine/runtime protocol versions;
@@ -444,7 +444,7 @@ and show a recoverable Machine Offline state.
 
 ## Update coordination
 
-Cowboy publishes signed desired manifests; each Machine Agent independently
+Matrix publishes signed desired manifests; each Machine Agent independently
 downloads, verifies, stages, runs the manifest-bound executable probe, and
 reports readiness. Activation is
 explicitly either `manual` (the Machines UI requests reconciliation) or
@@ -459,7 +459,7 @@ generation; failed candidates roll back. Zed worktrees are leased and drain
 independently. Old payloads are retained while referenced by a live process or
 rollback slot, then evicted by size/age policy.
 
-Cowboy itself may update without changing the Machine desired manifest. Machine
+Matrix itself may update without changing the Machine desired manifest. Machine
 Agents may update at a slower cadence as long as protocol ranges overlap. The
 control plane must retain at least one protocol version accepted by every
 enrolled online machine before removing an old version.
@@ -504,7 +504,7 @@ Operational rollout is deliberately separate from implementation. A target is
 selectable only after its one-time enrollment, signed desired manifest,
 Provider installation, current Service auth-replica acknowledgement when
 required, workspace declaration, and capacity report are healthy. An unreachable
-target remains offline; Cowboy never falls back to a different machine or
+target remains offline; Matrix never falls back to a different machine or
 silently runs its session on Hawk.
 
 ## Upstream contracts

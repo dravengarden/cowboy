@@ -2,7 +2,7 @@
 
 `just telemetry-victoria-conformance <matrix.json> <databases.json> <new-receipt.json>`
 checks actual VictoriaLogs, VictoriaMetrics and VictoriaTraces ingestion and
-querying through immutable Cowboy Controller/Machine processes. Run in the
+querying through immutable Matrix Controller/Machine processes. Run in the
 pinned Linux shell from clean committed source. This is an additional gate, not
 a replacement for the mandatory 45-flow
 [protocol/fault receiver gate](telemetry-connected-conformance.md).
@@ -29,7 +29,7 @@ database input has exactly these fields:
 
 These placeholders are not executable examples. Supply independently selected,
 canonical immutable ELF paths, not mutable wrappers or an ambient executable
-lookup. The gate hashes their actual bytes and Cowboy's release manifests and
+lookup. The gate hashes their actual bytes and Matrix's release manifests and
 executable chains. It does not download, install, upgrade or select a database
 version automatically. Independently bind these paths to the intended target;
 accepting a supplied triple alone does not establish production provenance.
@@ -48,7 +48,7 @@ Pairs run sequentially. Process groups, HTTP bodies and captured diagnostics are
 bounded; cleanup is required. No production data, account, endpoint policy,
 Provider credentials, host unit or Agent session is accessed by the test. The
 Victoria Plugin remains a data-only connector, not an installer or a dependency
-on these databases for ordinary Cowboy builds or operation.
+on these databases for ordinary Matrix builds or operation.
 
 ## Required observations
 
@@ -64,7 +64,7 @@ Each pair must:
    separately confirmed binding. Both phases record locally; all three actual
    databases must still be empty.
 2. Explicitly activate an exact-binding background policy. Submit a correlated
-   log/span, counter and histogram through authenticated Cowboy OTLP intake.
+   log/span, counter and histogram through authenticated Matrix OTLP intake.
    Every batch is submitted twice with the same identity to check deduplication.
    Fixture timestamps are moved to the current test window without replacing the
    SDK's encodings, dimensions, values or correlated identities.

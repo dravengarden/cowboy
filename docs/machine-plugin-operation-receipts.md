@@ -125,7 +125,7 @@ or clears a fence. Expired requests can still query their original receipt.
 
 ## Machine reader-floor rollout
 
-1. Build the immutable Machine release from the verified clean Cowboy commit.
+1. Build the immutable Machine release from the verified clean Matrix commit.
 2. In a separately scoped Machine maintenance operation, activate it with the
    default reader-only mode. Verify its component receipt, protocol inventory,
    broker/worker adoption and existing sessions. Do not infer that acceptance

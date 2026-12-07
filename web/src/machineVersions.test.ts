@@ -116,7 +116,7 @@ test("a Service-managed Machine offers no Plugin lifecycle action", async () => 
   }
   assertEquals(management.includes(`machine?.plugin_lifecycle === "managed"`), true);
   assertEquals(
-    management.includes("Plugin membership and updates are managed by Cowboy Service"),
+    management.includes("Plugin membership and updates are managed by Matrix Service"),
     true,
   );
   assertEquals(management.includes("Service update available"), true);

@@ -395,13 +395,13 @@ function ProviderManagement({
         }
         case "begin_service_authentication":
           if (scope !== "service") {
-            throw new Error("Provider authentication is managed at Cowboy Service scope");
+            throw new Error("Provider authentication is managed at Matrix Service scope");
           }
           beginServiceAuthentication(entry);
           return;
         case "logout_service_authentication": {
           if (scope !== "service") {
-            throw new Error("Provider authentication is managed at Cowboy Service scope");
+            throw new Error("Provider authentication is managed at Matrix Service scope");
           }
           const copy = authenticationCopy(
             resolveProviderAuthenticationPresentation(entry.manifest.authentication),
@@ -469,7 +469,7 @@ function ProviderManagement({
       return;
     if (isNativeShell() && !hasNativeAuthenticationBrowser()) {
       owners?.authentication.error(
-        "Update Cowboy in TestFlight or the App Store, reopen the app, then try sign-in again.",
+        "Update Matrix in TestFlight or the App Store, reopen the app, then try sign-in again.",
       );
       return;
     }
@@ -509,13 +509,13 @@ function ProviderManagement({
         <Stack direction="row" spacing={1} alignItems="center" justifyContent="space-between">
           <Box>
             <Typography variant="overline" color="text.secondary">
-              {scope === "service" ? "Cowboy Service authentication" : "Providers"}
+              {scope === "service" ? "Matrix Service authentication" : "Providers"}
             </Typography>
             <Typography variant="caption" color="text.secondary" sx={{ display: "block" }}>
               {scope === "service"
                 ? "Configure once; encrypted credentials synchronize to every enrolled Machine"
                 : machine.plugin_lifecycle === "managed"
-                  ? "Plugin membership and updates are managed by Cowboy Service"
+                  ? "Plugin membership and updates are managed by Matrix Service"
                   : "Installed, upgraded, and uninstalled independently on this Machine"}
             </Typography>
           </Box>
@@ -525,7 +525,7 @@ function ProviderManagement({
       {catalogError ? <Alert severity="error">{catalogError}</Alert> : null}
       {scope === "machine" && machine.plugin_lifecycle === "managed" ? (
         <Alert severity="info" data-service-managed-plugins>
-          Updates are applied by Cowboy Service. Lifecycle buttons are hidden because this Machine
+          Updates are applied by Matrix Service. Lifecycle buttons are hidden because this Machine
           follows its Service declaration.
         </Alert>
       ) : null}

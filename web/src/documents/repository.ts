@@ -134,7 +134,7 @@ export function createDraftRepository(options: RepositoryOptions) {
         if (!response.ok) {
           throw new Error(
             response.status === 404
-              ? "Drafts require the updated Cowboy server"
+              ? "Drafts require the updated Matrix server"
               : "Could not refresh drafts",
           );
         }

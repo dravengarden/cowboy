@@ -97,7 +97,7 @@ const failures = {
 
 function invalid(): never {
   throw new Error(
-    "Incompatible extension response. Refresh Cowboy and try again.",
+    "Incompatible extension response. Refresh Matrix and try again.",
   );
 }
 function record(value: unknown): Record<string, unknown> {

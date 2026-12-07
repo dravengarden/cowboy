@@ -277,7 +277,7 @@ async function runSurface(surface: "mobile" | "desktop", observe?: (surface: str
     await until(() => document.body.textContent!.includes("offline-machine"));
     check(dialogButton("Retry pending cleanup") !== undefined, "another mount observes the original offline cleanup targets");
     dialogButton("Retry pending cleanup")!.click();
-    await until(() => document.body.textContent!.includes("Cowboy cleanup is confirmed"));
+    await until(() => document.body.textContent!.includes("Matrix cleanup is confirmed"));
     check(lifecycleWrites.filter((path) => path.endsWith("/revocation")).length === 1, "cleanup retry never creates another revocation plan");
     check(button("Revoked access")!.disabled, "completed revocation cannot be cleared by metadata enablement");
     // Fresh fixture epoch: another device commits between status and start.

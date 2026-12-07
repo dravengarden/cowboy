@@ -24,7 +24,7 @@ the Controller and Web at the end (`AGENTS.md` "Deploy").
   pub async fn set(state: &AppState, id: &str, revision: u64, enabled: bool) -> Result<Setting, SetError>; // CAS
   pub async fn snapshot_on_create(state: &AppState, id: &str, explicit: Option<bool>, caller: &RequestCaller); // D3
   pub fn source_value(hub: &Hub, from: &str) -> bool;                      // D3: explicit value fork/duplicate/continuation pass at creation
-  pub fn status(state: &AppState, meta: &SessionMeta) -> Option<serde_json::Value>; // D4 cowboy_status: sync, reads the per-owner gate snapshot only
+  pub fn status(state: &AppState, meta: &SessionMeta) -> Option<serde_json::Value>; // D4 matrix_status: sync, reads the per-owner gate snapshot only
   pub mod delivery;   // D4 state machine (t2)
   pub mod gate;       // D6 pause + D7 quota + D8 slots (t3)
   ```
@@ -65,7 +65,7 @@ the Controller and Web at the end (`AGENTS.md` "Deploy").
   into `components/server-runtime/src/server/sol_delegation/guidance.rs`:
 
   ```text
-  Cowboy delegation: Sol delegation is on for this session. Hand suitable tasks to Codex Sol executors with cowboy_execute({action:'control.apply', arguments:{name:'sessions.delegate', input}}) (input shape: cowboy.control.describe('sessions.delegate')) without asking the owner first, unless the owner asked to review a plan.
+  Matrix delegation: Sol delegation is on for this session. Hand suitable tasks to Codex Sol executors with matrix_execute({action:'control.apply', arguments:{name:'sessions.delegate', input}}) (input shape: matrix.control.describe('sessions.delegate')) without asking the owner first, unless the owner asked to review a plan.
   Delegate: implementation, bug fixes with a reproduction, tests, refactors, migrations, build or gate fixes, bulk edits, documentation with a complete spec, and code research that returns findings, when the task is worth a hand-off (about 15 minutes of work or many files).
   Keep: visual UI/UX design, anything needing the owner, work that depends on this conversation and cannot be briefed, integration and acceptance, and security-testing work.
   Plan so Sol finishes in one go: decide every foreseeable choice, give owned paths, exact verification commands and pointers, and arrange logins or approvals with the owner before dispatch.
@@ -73,7 +73,7 @@ the Controller and Web at the end (`AGENTS.md` "Deploy").
   If delegation is refused (quota, paused, busy), do the work yourself. Set owner_requested:true only when the owner explicitly asked for this delegation.
   ```
 
-  Off notice: `Cowboy delegation: Sol delegation is off for this session; do the work yourself unless the owner asks to delegate.`
+  Off notice: `Matrix delegation: Sol delegation is off for this session; do the work yourself unless the owner asks to delegate.`
 
   Both are sent wrapped as `<system-reminder>\n…\n</system-reminder>` in a
   separate trailing text block (design D4).
@@ -106,7 +106,7 @@ executor: codex/sol-6-2-max — live state and notification routing across sever
 
 ```text
 id: t2
-goal: D4 delivery: state key, claim after record_dispatch_provenance, trailing reminder block, confirmation on agent output after the carrying prompt, restart-safe stripping (supervisor requeue and finish_deferred_dispatch), skip commands/compaction/steer, reset on Clear and context renewal, cowboy_status field.
+goal: D4 delivery: state key, claim after record_dispatch_provenance, trailing reminder block, confirmation on agent output after the carrying prompt, restart-safe stripping (supervisor requeue and finish_deferred_dispatch), skip commands/compaction/steer, reset on Clear and context renewal, matrix_status field.
 owns: src/sol_delegation_delivery.rs (new, root crate: schema + strip/reset/confirm helpers); src/session_context.rs (without_preamble also strips the trailing claimed block); src/core/clear_conversation.rs (reset on Clear, via the root helper); src/core/hub_events.rs (confirm on agent output, mirroring renewal_pending); components/server-runtime/src/server/sol_delegation/delivery.rs; components/server-runtime/src/server/background_jobs/dispatch.rs (claim after provenance; strip in finish_deferred_dispatch); components/server-runtime/src/server/session_context/rollover.rs (reset on renewal only); components/server-agent-api/src/server/agent_api/manifest.rs (status field).
 depends_on: [t1]
 context: design D4; session_context.rs Carrier, without_preamble, renewal_pending; dispatch.rs prepare_dispatch_preflight, record_dispatch_provenance, finish_deferred_dispatch; docs/context-rollover.md "Delivery is not bound to a prompt identity".

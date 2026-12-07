@@ -6,7 +6,7 @@ import { readAppSource, readTranscriptSource } from "./appSource.test.ts";
 const appSource = await readAppSource();
 const transcriptSource = await readTranscriptSource();
 
-test("Cowboy haptic intents preserve the product strength hierarchy", () => {
+test("Matrix haptic intents preserve the product strength hierarchy", () => {
   assertEquals(hapticStyleForIntent("navigation"), "selection");
   assertEquals(hapticStyleForIntent("magnetic"), "selection");
   assertEquals(hapticStyleForIntent("confirmation"), "light");

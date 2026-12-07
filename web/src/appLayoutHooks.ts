@@ -3,7 +3,7 @@ import { useKeyboardInset } from "./keyboardInset";
 import { useSheetFocusReveal } from "./sheetFocusReveal";
 
 /**
- * The document-level layout effects every Cowboy surface needs, shared by the
+ * The document-level layout effects every Matrix surface needs, shared by the
  * production root and full-app Storybook harnesses. Boot, auth, update and
  * service-worker wiring stay in `main.tsx`.
  */

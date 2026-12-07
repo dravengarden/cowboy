@@ -29,11 +29,11 @@ function ProviderArchitectureShowcase() {
     >
       <Box>
         <Typography variant="h6" fontWeight={700}>
-          Provider-Level UI Contracts (Pure Data IR Rendered by Cowboy)
+          Provider-Level UI Contracts (Pure Data IR Rendered by Matrix)
         </Typography>
         <Typography variant="body2" color="text.secondary">
           Loaded directly from real first-party `plugins/*/provider.json` manifests. Providers ship
-          zero browser JS — Cowboy owns layout, theme contrast, reduced-motion, and accessibility.
+          zero browser JS — Matrix owns layout, theme contrast, reduced-motion, and accessibility.
         </Typography>
       </Box>
 

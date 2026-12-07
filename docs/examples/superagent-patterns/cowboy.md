@@ -11,11 +11,11 @@ from = "workspace.columbus/delivery.procedure@1"
 file = "patterns/cowboy-delivery.md"
 +++
 
-# Cowboy project profile example
+# Matrix project profile example
 
-Example template; copy into the owning source repository before importing. Bind this profile to the registered Cowboy project.
-Guidance paths resolve in Cowboy, not in the containing Columbus workspace.
+Example template; copy into the owning source repository before importing. Bind this profile to the registered Matrix project.
+Guidance paths resolve in Matrix, not in the containing Columbus workspace.
 
 This replaces only the delivery procedure. The global supervisor remains.
-Model/account, learning mode, participation and grants belong in Cowboy's
+Model/account, learning mode, participation and grants belong in Matrix's
 database, not in this file.

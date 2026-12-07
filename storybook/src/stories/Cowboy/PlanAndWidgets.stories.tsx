@@ -14,7 +14,7 @@ import {
 import type { PlanEntry } from "@cowboy/web/protocol";
 
 const INITIAL_PLAN: PlanEntry[] = [
-  { content: "Audit Cowboy web/src TSX component purity", status: "completed", priority: "high" },
+  { content: "Audit Matrix web/src TSX component purity", status: "completed", priority: "high" },
   { content: "Extract RunConfigurationDialogView, DesktopLeaderMenuView & SessionRowTitleView", status: "completed", priority: "high" },
   { content: "Decouple DeliveryPicker & SessionDestinationTree for Storybook 11", status: "completed", priority: "medium" },
   { content: "Wire PlanDock, Auth, and Provider Accounts into Storybook 11", status: "in_progress", priority: "high" },
@@ -91,11 +91,11 @@ function PlanAndWidgetsDemo() {
 
       <DesktopPanel
         label="Real WidgetCard"
-        description="Published Cowboy widget card with handle badge, relative age, inline height budget, and full-screen inspector trigger"
+        description="Published Matrix widget card with handle badge, relative age, inline height budget, and full-screen inspector trigger"
       >
         <Box sx={{ px: 1.5, pt: 1.25 }}>
           <WidgetCard
-            title="Cowboy UI Refactor Coverage"
+            title="Matrix UI Refactor Coverage"
             summary="Real production views exported via web/src/components/index.ts"
             handle="ui-coverage"
             updatedAtMs={FIXED_NOW - 120_000}
@@ -172,7 +172,7 @@ function PlanAndWidgetsDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Execution/Plan Dock & Widgets",
+  title: "Matrix/Execution/Plan Dock & Widgets",
   parameters: { layout: "fullscreen" },
 });
 

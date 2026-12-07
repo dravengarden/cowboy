@@ -217,7 +217,7 @@ test("the account card shows its notice, usage and the kill switch", () => {
   }));
   for (const text of [
     "Blocked", "Blocked by the owner", "Usage · Not available",
-    "Use of a personal Google account in Cowboy is not supported by Google", "Admitted",
+    "Use of a personal Google account in Matrix is not supported by Google", "Admitted",
     "Unblock", "Sign out…",
   ]) assertStringIncludes(markup, text);
   assert(!markup.includes("Block…") && !markup.includes("Force release") && !markup.includes("In use by"));

@@ -52,7 +52,7 @@ analysis retain their existing snapshot and read-only contracts.
   repository registered on that Machine. The child workspace path is stable; a
   continued conversation is hibernated and refreshed in place, so its binding
   never changes. Repeating a call id returns the original receipt.
-- **Child.** A managed child is an ordinary Cowboy session with a
+- **Child.** A managed child is an ordinary Matrix session with a
   `managed_child` execution binding on the target Machine. Client prompt entry
   points refuse it; the runner submits its single prompt with a reserved
   message id. The worker forwards the Machine-written round as ACP prompt
@@ -126,11 +126,11 @@ analysis retain their existing snapshot and read-only contracts.
 ## Product contract
 
 A parent agent can delegate bounded work to another installed Provider through
-`cowboy codex` or `cowboy claude`. Cowboy owns dispatch, placement evidence,
+`cowboy codex` or `cowboy claude`. Matrix owns dispatch, placement evidence,
 observation, cancellation and the parent/child relationship. The Provider owns
 the native conversation and model/tool execution. The originating project's
 workflow owns the task, prompts, rounds, findings, acceptance and durable project
-artifacts. Cowboy does not implement a second Spec Kit or a generic agent planner.
+artifacts. Matrix does not implement a second Spec Kit or a generic agent planner.
 
 For fresh calls (`calls.start`, `review.start` and `calls.capabilities`
 placement discovery), the Controller tries the parent's eligible runtime
@@ -156,13 +156,13 @@ never moves to another Machine.
 
 Native Codex supplies conversations, review/model execution, sandboxing and
 native subagents; Claude supplies its corresponding conversation/tool surfaces.
-Cowboy already supplies signed Providers, Machine placement, ACP workers,
+Matrix already supplies signed Providers, Machine placement, ACP workers,
 session event streams, authorization and lifecycle supervision. Extend these
 existing surfaces instead of starting an untracked CLI or a second supervisor.
 The residual gap is a parent-scoped cross-Provider launch and observation contract,
 including the target-shell ingress and UI relationship. Remove the adapter when
 native cross-Provider delegation exposes equivalent placement, authority,
-idempotency, cancellation and observation across Cowboy's enrolled Machines.
+idempotency, cancellation and observation across Matrix's enrolled Machines.
 Claude is adapter-backed; common request/lifecycle/UI semantics are shared.
 Provider-specific unsupported capabilities remain explicit refusals.
 
@@ -178,7 +178,7 @@ Service, parent session, parent execution binding revision, target Machine and
 allowed operation set. The grant delegates no more than the parent's authority.
 The target receives a private local gateway binding through the existing
 authenticated Machine channel. A CLI invocation reaches that gateway using
-session-scoped runtime wiring installed by Cowboy, not `cwd` or transcript
+session-scoped runtime wiring installed by Matrix, not `cwd` or transcript
 inspection. The Machine authenticates the call context and forwards the request;
 the Controller independently validates its scope and current revocation state.
 Neither the grant nor Provider authentication appears in argv, reports or logs.
@@ -222,14 +222,14 @@ cowboy call capabilities
 
 It returns supported Providers, purposes, access modes, conversation modes,
 limits and resolved default placement for this authenticated context. Outside a
-managed context it explains that a Cowboy session is required. Ordinary human
+managed context it explains that a Matrix session is required. Ordinary human
 client login is a separate explicit ingress, not an automatic fallback.
 
 ## Agent tools policy
 
 Agent calls cost tokens only when an agent decides a change needs a second
 opinion, and its prompt keeps that rare (see below), so they are on by default.
-A person can still turn them off. Cowboy owns one two-layer policy per agent
+A person can still turn them off. Matrix owns one two-layer policy per agent
 kind (`codex`, `claude-code`):
 
 - **Global defaults** (`agent_tools:<agent>` in Hub settings; Settings → Agent
@@ -238,7 +238,7 @@ kind (`codex`, `claude-code`):
   "off" keeps it until an Owner changes it.
   Built-in defaults: calls on, both targets allowed with the other agent kind
   first, default `auto`, at most 4 concurrent calls and 32 calls per owner
-  turn (see [Call budgets](#call-budgets)); Matrix memory tools and automatic
+  turn (see [Call budgets](#call-budgets)); Zion memory tools and automatic
   recall on.
 - **Session override** (`session_tools:<session>`; the session's **Tools**
   section in the mobile session sheet and the desktop Run configuration modal;
@@ -332,7 +332,7 @@ event whose client message id and stamped origin are the owner's
 budget also uses). The Web composer, an API token, an ACP client and the
 Retry button start one. These never do, because otherwise a notice that
 wakes the agent into one more call would hand it a new budget each time
-(notice → new turn → new call): Cowboy call completion notices and call
+(notice → new turn → new call): Matrix call completion notices and call
 results (`call-notice:`, `managed-call:`), peer-session notices
 (`session-notice:`), a `queue.submit` from another session (`agent-<digest>`),
 scheduled wakeups and scheduled drafts (`__wake__`, `__sched__`), legacy
@@ -521,7 +521,7 @@ can be removed together.
 
 An ordinary Claude or Codex session is told about managed calls once, in its
 system prompt (Claude `--append-system-prompt`; Codex `developer_instructions`
-through the launcher's `-c` options, never replacing a user's or Cowboy's own
+through the launcher's `-c` options, never replacing a user's or Matrix's own
 `developer_instructions`). The paragraph rides every turn, so it is a pointer
 rather than a manual (about 820 characters): it names `cowboy review`, when to
 use it, and `cowboy codex|claude --help` for any other delegation, whose help
@@ -580,7 +580,7 @@ to explicit human user requests (or owner-configured Fable-first Tools
 preferences) and are otherwise refused with
 `fable_explicit_user_request_required` across reviews, design reviews, and
 analyses. Since 2026-12-05, Codex Astra Max (`gpt-*-astra:max`) is restricted
-to explicit human user requests, chat approval, one-time Cowboy UI approval
+to explicit human user requests, chat approval, one-time Matrix UI approval
 (`ask: true` on MCP `review.start`/`calls.start`, or CLI `--ask`), or explicit
 `Astra only` Tools preferences, and is otherwise refused with
 `astra_max_approval_required` across reviews, design reviews, and analyses. The
@@ -653,7 +653,7 @@ stop without fix-confirmation loops), and reserve multi-round iteration (up to
 calls) strictly for truly critical work (`risk: "high"` + concrete reason) while
 genuine `critical`/`high` findings remain. Explicit user requests always take
 precedence (a new user message advances `owner_turn` and opens a fresh budget).
-Neither minimum rounds nor a model pair per aspect belongs in Cowboy. A repeated
+Neither minimum rounds nor a model pair per aspect belongs in Matrix. A repeated
 defect family calls for invariant/root-cause investigation, not a fresh full
 review. Reaching a budget never approves unresolved work.
 
@@ -722,7 +722,7 @@ unknown, including historical calls and older workers. Reused receipts point to
 the original usage and do not duplicate it. These are reported token counts, not
 billing, proof of cache reuse on continuation, or an estimate of waste.
 
-Native Providers own token accounting and review execution. Cowboy only retains
+Native Providers own token accounting and review execution. Matrix only retains
 and projects their evidence across Machine, call ledger and UI boundaries. The
 optional ACP turn usage field is additive: older readers ignore it and new
 readers accept old events without counters. Claude shares this contract when its
@@ -793,7 +793,7 @@ reviewer family, so `review_model_not_allowed`). `agy` has no native schema
 constraint: a generation declaring `--cowboy-output-contract=v1` advertises
 `json_schema` output (an older one is text-only and a structured round is
 `unsupported_capability`). Admission accepts structured output for Antigravity
-only for a review or design review carrying Cowboy's own review schema, and
+only for a review or design review carrying Matrix's own review schema, and
 requires it there, since a text review would be an unchecked verdict (reviews
 pin their generation); any other schema, and a structured analysis,
 is `unsupported_capability` before a child starts. For such a round the proxy
@@ -836,7 +836,7 @@ Design, following the measured weaknesses of one-shot summaries:
 - **The child explores; it is not handed a summary.** The documents are the
   whole round workspace (`history/<session>.txt`): no repository capture, no
   parent files. The child keeps the read-only, network-isolated `ReadOnlyV1`
-  profile and has no Cowboy MCP, grant or other authority over the sessions.
+  profile and has no Matrix MCP, grant or other authority over the sessions.
   It searches and reads the documents with its own tools. `ReadOnlyV1` does
   not confine reads to the workspace: like every analysis call, the child can
   read what its Machine user can read, which never exceeds what the parent's
@@ -865,11 +865,11 @@ Context asks are MCP-only: a Machine gateway refuses a raw `cowboy call`
 request carrying `sessions`, so a newer Machine never sends an older
 Controller a request it cannot decode.
 
-Native coverage: neither Codex nor Claude Code can read another Cowboy
+Native coverage: neither Codex nor Claude Code can read another Matrix
 session's transcript. The narrowest surface is this existing managed-call path
 plus a data-only round workspace. Delete it when native runtimes expose
 scoped, cited cross-thread reads (for example Amp's `read_thread` subagent)
-that Cowboy sessions can target.
+that Matrix sessions can target.
 
 ### Asking the person
 
@@ -1113,7 +1113,7 @@ Concurrent reviewers for the same round can lease the same immutable snapshot.
 
 Persist the parent relationship, request digest, child session id, exact placement,
 launch profile, input lease and lifecycle transition before dispatch. Reuse
-Cowboy's session store, supervisor, worker ownership and event subscriptions;
+Matrix's session store, supervisor, worker ownership and event subscriptions;
 do not add a second process daemon, mutable transcript database or task planner.
 The relationship requires an additive migration; deployed SQL baselines remain
 unchanged. Both SQLite and PostgreSQL need deterministic conformance.
@@ -1164,17 +1164,17 @@ the same instruction through their existing guidance surfaces.
 
 Review-policy changes must update the canonical command and constitution in
 their owning project. The transport must not preserve an obsolete minimum round
-count or reviewer pairing as a second policy. Cowboy grouping labels show
+count or reviewer pairing as a second policy. Matrix grouping labels show
 round/aspect; they do not determine how many rounds or which findings block.
 The handler remains responsible for fixes, verification and task/artifact updates.
-Cowboy never marks a Suger task complete because a child command exited zero.
+Matrix never marks a Suger task complete because a child command exited zero.
 
 The canonical command currently invokes an explicit cached `codex-companion.mjs`
 path. Adding `cowboy codex` to PATH cannot intercept that invocation. The outer
 integration must explicitly map that execution step to the managed call adapter
-in a Cowboy context while retaining its full prompt, fresh-thread semantics,
+in a Matrix context while retaining its full prompt, fresh-thread semantics,
 concurrency and output contract. Do not shadow `node`, replace cached Plugin code,
-rewrite canonical commands, or claim automatic interception. Outside Cowboy,
+rewrite canonical commands, or claim automatic interception. Outside Matrix,
 leave the original companion path intact. An unrecognized workflow revision or
 capability mismatch must report a compatibility error rather than guess.
 

@@ -22,7 +22,7 @@ export interface LoginView {
 class CodeRejected extends Error {
   constructor(status: number) {
     super(status === 401 || status === 403 || status === 428
-      ? "The code was not sent. Refresh your Cowboy sign-in, then reopen this account’s existing sign-in and enter the code again."
+      ? "The code was not sent. Refresh your Matrix sign-in, then reopen this account’s existing sign-in and enter the code again."
       : `The code was not sent (HTTP ${status}). Check status, then enter the code again if this sign-in is still active.`);
   }
 }

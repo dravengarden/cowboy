@@ -28,7 +28,7 @@ test("an unanswered server names the thing to check and when it retries", () => 
   );
   assertEquals(notice, {
     tone: "warning",
-    title: "Can't reach Cowboy server",
+    title: "Can't reach Matrix server",
     hint:
       "The network is up but the server is not answering. Check the VPN or the server.",
     meta:

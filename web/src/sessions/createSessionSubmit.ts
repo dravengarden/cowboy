@@ -73,7 +73,7 @@ export async function postCreateSession({
 export function createSessionFailureMessage(error: unknown): string {
   const unreachable = error instanceof TypeError || globalThis.navigator?.onLine === false;
   if (unreachable) {
-    return "Needs a connection. A new session prepares its workspace on the Machine, so try again when Cowboy is reachable.";
+    return "Needs a connection. A new session prepares its workspace on the Machine, so try again when Matrix is reachable.";
   }
   return error instanceof Error ? error.message : "Session creation failed";
 }

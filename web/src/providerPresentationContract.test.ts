@@ -70,7 +70,7 @@ test("incompatible Provider lifecycle actions are omitted instead of looking act
   assertEquals(surfaceSource.includes("disabled={busy || blocked"), false);
 });
 
-test("Machine compatibility renders once in the Cowboy warning shell", () => {
+test("Machine compatibility renders once in the Matrix warning shell", () => {
   assertEquals(managementSource.includes('(scope === "machine" ? releaseError : "")'), true);
   assertEquals(managementSource.includes("data-provider-release-warning"), true);
   assertEquals(managementSource.includes("error || entry.release_detail"), false);
@@ -78,7 +78,7 @@ test("Machine compatibility renders once in the Cowboy warning shell", () => {
   assertEquals(managementSource.includes("error || compatibilityDetail"), false);
 });
 
-test("Provider management cards keep geometry in the Cowboy component library", () => {
+test("Provider management cards keep geometry in the Matrix component library", () => {
   for (const source of [managementSource, subscriptionSource]) {
     assertEquals(source.includes("<ProviderAccountIdentity"), true);
     assertEquals(source.includes("providerAccountCardSx"), true);
@@ -115,7 +115,7 @@ test("Provider authentication copy dispatches on typed presentation, not Provide
   }
 });
 
-test("Service authentication keeps Cowboy alive while Provider sign-in opens externally", () => {
+test("Service authentication keeps Matrix alive while Provider sign-in opens externally", () => {
   assertEquals(managementSource.includes("providerAuthenticationExecutorEntry("), true);
   assertEquals(managementSource.includes("authenticationPendingMethod"), true);
   assertEquals(managementSource.includes("authenticationError"), true);
@@ -125,7 +125,7 @@ test("Service authentication keeps Cowboy alive while Provider sign-in opens ext
     managementSource.includes("openAuthenticationUrl(challenge.verification_url)"),
     true,
   );
-  assertEquals(managementSource.includes("Update Cowboy in TestFlight or the App Store"), true);
+  assertEquals(managementSource.includes("Update Matrix in TestFlight or the App Store"), true);
   assertEquals(managementSource.includes("closeAuthenticationBrowser()"), true);
 });
 
@@ -201,10 +201,10 @@ test("Service credential management renders one card per typed authentication sc
   assertEquals(managementSource.includes("data-provider-credential-consumer="), false);
   assertEquals(managementSource.includes("Used by ${"), false);
   assertEquals(identitySource.includes("labeled"), true);
-  assertEquals(managementSource.includes("Shared Cowboy Service credential"), true);
+  assertEquals(managementSource.includes("Shared Matrix Service credential"), true);
   assertEquals(
     managementSource.includes(
-      "One Cowboy Service credential shared by ${credentialEntries.length} Providers",
+      "One Matrix Service credential shared by ${credentialEntries.length} Providers",
     ),
     false,
   );

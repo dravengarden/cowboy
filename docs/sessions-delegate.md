@@ -60,16 +60,16 @@ own output tokens). This action makes those steps deterministic.
      to the planner: they never ask the human or start a login, authorization
      or approval flow, and report `needs_context` instead. Version 2 tells executors to wait for
      background commands they started with their own tools; version 1 named
-     Cowboy's `commands.read`, which native-first defaults no longer offer to
+     Matrix's `commands.read`, which native-first defaults no longer offer to
      Codex and Claude executors. The constant comes first so executors on
      the same Provider and model share an identical prompt prefix;
-   - a header: `[Cowboy delegation] task <task_id> from <planner session id>
+   - a header: `[Matrix delegation] task <task_id> from <planner session id>
      ("<planner title>"); owned paths: <owns or "as stated below">`;
    - if `base`: `First, before anything else: git merge --no-edit <sha>` (or
      `git fetch origin <branch> && git merge --no-edit FETCH_HEAD`), and
      report a merge conflict as `blocked` without resolving unrelated code;
    - if `share_calls`: one line per call naming how to read it
-     (`cowboy.calls.result("<id>",{offset:0,chars:12000})`);
+     (`matrix.calls.result("<id>",{offset:0,chars:12000})`);
    - the planner's `brief`.
 3. **Create** through the existing `sessions.create` path with `notify:true`
    (forced) and the composed prompt, inheriting all its authorization, the
@@ -117,7 +117,7 @@ replay.
 
 ## Delegation watch: wake the planner only when it must decide
 
-Principle: Cowboy observes executors deterministically (no tokens) and wakes
+Principle: Matrix observes executors deterministically (no tokens) and wakes
 the planner only when a planner decision is needed or a delegation reached a
 terminal point. Things only the owner can resolve go to the owner directly.
 Every delegation ends in exactly one planner-visible terminal event.
@@ -232,7 +232,7 @@ several executors finish together" are deferred and are **not** part of v1.
 
 1. `sessions.delegate` as specified above, **without `share_calls`** (and
    without automatic `sessions.retry`). Review findings for an executor are
-   written into a Cowboy document or the brief.
+   written into a Matrix document or the brief.
 2. **Pending-work line in the completion notice.** When a watched executor
    turn ends, the notice adds one informational line if the executor still
    has its own pending background work (managed calls, background commands,

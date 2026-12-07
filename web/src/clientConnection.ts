@@ -44,7 +44,7 @@ export function createClientConnection() {
       const deployed = normalized(entry);
       const next = deployed === current ? undefined : deployed;
       if (next && next !== available) {
-        reportClientLog("info", "client_update_available", "A new Cowboy client build is available", {
+        reportClientLog("info", "client_update_available", "A new Matrix client build is available", {
           loaded_entry: current.split("/").pop()!,
           deployed_entry: next.split("/").pop()!,
           trigger,

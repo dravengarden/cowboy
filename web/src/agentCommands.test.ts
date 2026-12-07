@@ -25,7 +25,7 @@ test("Provider-declared compaction has an explicit cold-start fallback", () => {
   assertEquals(resolveCompactionAction(undefined, []), null);
 });
 
-test("clear remains a Provider-independent Cowboy reset", () => {
+test("clear remains a Provider-independent Matrix reset", () => {
   const action = resolveSessionAction("clear", "future-agent", []);
   assertEquals(action?.kind, "reset");
   assertEquals(action?.destructive, true);

@@ -1,6 +1,6 @@
 import { networkLoad } from "./networkUiTelemetry";
 /** Native image elements cannot attach authentication headers. This lifetime
- * loads only protected Cowboy resources through the authenticated fetch path. */
+ * loads only protected Matrix resources through the authenticated fetch path. */
 export function isProtectedImageSource(source: string): boolean {
   try {
     const url = new URL(source, globalThis.location.href);

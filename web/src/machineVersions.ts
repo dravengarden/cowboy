@@ -76,7 +76,7 @@ function retryDelay(nextAttemptAtMs: number | undefined, nowMs: number): string 
 
 /** A legacy provider binary an installed Plugin already replaced. Sessions run
  *  the Plugin's pinned generation, so an update here would maintain a runtime
- *  Cowboy no longer executes — Cowboy never asks anyone to keep an adapter or
+ *  Matrix no longer executes — Matrix never asks anyone to keep an adapter or
  *  CLI current as a separate product component. */
 export function machineSupersessionPresentation(
   supersededBy: string,

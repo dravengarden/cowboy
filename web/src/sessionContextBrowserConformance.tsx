@@ -58,7 +58,7 @@ export async function runSessionContextBrowserConformance(
     machine_id: "hawk",
     cwd: `/worktrees/${index}`,
     workspace_id: "project",
-    workspace_name: "Cowboy",
+    workspace_name: "Matrix",
     status: "exited",
     owner_user_id: "context-fixture",
   }));
@@ -76,7 +76,7 @@ export async function runSessionContextBrowserConformance(
     schedulable: true,
     workspaces: [{
       id: "project",
-      display_name: "Cowboy",
+      display_name: "Matrix",
       canonical_path: "/project",
     }],
     plugins: [{

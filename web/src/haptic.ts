@@ -56,7 +56,7 @@ function fireIntent(intent: CowboyHapticIntent): void {
 }
 
 /**
- * Cowboy's product-level haptic hierarchy. Features choose meaning, never an
+ * Matrix's product-level haptic hierarchy. Features choose meaning, never an
  * arbitrary duration. Strength follows danger / consequence:
  * - navigation: browse, disclose, pick a session, open a tool card
  * - magnetic: a spatial target or sticky boundary has engaged

@@ -83,7 +83,7 @@ export function MachinesContent({
         <Box>
           <Typography fontWeight={760}>Machines</Typography>
           <Typography variant="caption" color="text.secondary">
-            Where Cowboy sessions run
+            Where Matrix sessions run
           </Typography>
         </Box>
       )}
@@ -103,16 +103,16 @@ export function MachinesContent({
       >
         <Stack spacing={1.5} sx={{ pt: 0.5 }}>
           <Typography variant="body2">
-            {deleteTarget?.display_name} will be disconnected and removed from this Cowboy Service.
+            {deleteTarget?.display_name} will be disconnected and removed from this Matrix Service.
           </Typography>
           {deletingLastMachine && (
             <Alert severity="warning">
               This is the last registered computer. Running sessions will disconnect, New session
-              will be unavailable, and Cowboy will return to Connect a computer.
+              will be unavailable, and Matrix will return to Connect a computer.
             </Alert>
           )}
           <Typography variant="caption" color="text.secondary">
-            Other Cowboy Services and this computer&apos;s local files are not affected.
+            Other Matrix Services and this computer&apos;s local files are not affected.
             Reconnecting here requires a new one-time code.
           </Typography>
           {deleteError && <Alert severity="error">{deleteError}</Alert>}
@@ -155,7 +155,7 @@ export function MachinesContent({
               ))}
             </Stack>
             <Alert severity="warning">
-              Current turns will finish first. Cowboy will then replace affected workers gradually.
+              Current turns will finish first. Matrix will then replace affected workers gradually.
               Each session may be briefly unavailable while it reconnects; its transcript and agent
               session are preserved. Machine host or runtime updates may also reconnect the Machine
               service.
@@ -371,7 +371,7 @@ function MachineComponentRow({
   // An installed Plugin ships its own pinned runtime for this
   // slot, so the legacy host binary is not what sessions run.
   // Offering its unpinned `@latest` here would ask for
-  // maintenance of a runtime Cowboy no longer executes.
+  // maintenance of a runtime Matrix no longer executes.
   const supersession =
     component.superseded_by === undefined
       ? undefined
@@ -497,7 +497,7 @@ function MachineCardHeader({
             {` · ${machine.capacity.max_sessions} max`}
           </Typography>
         </Box>
-        <Tooltip title="Delete from this Cowboy Service">
+        <Tooltip title="Delete from this Matrix Service">
           <IconButton size="small" aria-label={`Delete ${machine.display_name}`} onClick={onDelete}>
             <DeleteOutline fontSize="small" />
           </IconButton>

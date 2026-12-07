@@ -51,7 +51,7 @@ tight, collapse a control family into one keyboard-reachable control (a
 ### The primitive set
 
 Every Desktop surface is built from the same six primitives. Learning them is
-learning Cowboy; a new feature only picks which ones it uses.
+learning Matrix; a new feature only picks which ones it uses.
 
 1. **Modes.** A text field or Vim Insert owns its keys. `Esc`/`Ctrl-[` leaves
    it for Normal on the owning item or region; `i`/`Enter` goes back.
@@ -76,7 +76,7 @@ never read raw keys. `desktopKeyIntent` decides ownership first.
 
 ### Leader
 
-`Space` (`␣`) arms the leader wherever Cowboy owns the key: Vim Normal,
+`Space` (`␣`) arms the leader wherever Matrix owns the key: Vim Normal,
 lists, the reader, tablists and chrome. `Cmd+K` (macOS) / `Alt+K` arms the
 same layer from Insert and native fields, where Space must type. Space never
 arms inside text fields or native toggles, during IME composition (Space picks
@@ -229,7 +229,7 @@ device and is never synced.
 
 The workbench has two regions, `review.navigator` and `review.document`;
 `Ctrl+H/L` move between them and the Prompt. The Navigator's tabs (Changes,
-Files, History, Worktrees) are a Cowboy list: `J/K`, `gg/G`, `Ctrl-D/U`, `zz`, `'` labels, `L` or
+Files, History, Worktrees) are a Matrix list: `J/K`, `gg/G`, `Ctrl-D/U`, `zz`, `'` labels, `L` or
 `Enter` opens (a folder expands), `H` collapses or goes to the parent, `[`/`]`
 switch the tab and `/` filters (`Esc`, `↓` or `Enter` return to the list). The
 Document is a read-only codemirror-vim buffer with the Desktop Vim runtime and
@@ -253,7 +253,7 @@ review (both take the focused Navigator row, else the open file), `Q` close
 the file tab, `P` keep it, `[` fold the Navigator. Desktop has no other Review layout.
 From 1320 px of Review width the Inspector (`review.inspector`) sits on the
 right with the open file's Outline, Hunks, Problems and Details; narrower, it
-folds and `␣VO`/`␣VI`/`gO` open it inset. Its rows are a Cowboy list and
+folds and `␣VO`/`␣VI`/`gO` open it inset. Its rows are a Matrix list and
 `Enter` moves the Document's cursor to the row. Problems are the latest
 project-check findings: a source file places them on its lines, a
 working-tree diff only through the verified projection (owned buffers, the
@@ -430,7 +430,7 @@ surface-owned motions. Text inputs and CodeMirror own unmodified input; active
 IME composition owns every key before workspace navigation. The one exception
 is the explicit workspace prefix, which works from native inputs and all
 CodeMirror Vim modes after composition has ended.
-Chrome shortcuts stay with Chrome whenever Cowboy has no matching command. Do
+Chrome shortcuts stay with Chrome whenever Matrix has no matching command. Do
 not install a blanket keydown shield for Find, Open, Downloads, address-bar,
 tab, window, reload, zoom, or DevTools actions. The narrow intentional
 overrides are specified in the collision policy below.
@@ -715,7 +715,7 @@ with several groups prefix each group with its name (`Gemini …  Claude …`),
 never a single letter. Accounts are separated by a hairline rule with air on
 both sides. Reset times live in the tooltip and the `␣TU` inspector.
 
-**Updates.** A new Cowboy app version is announced by the update banner
+**Updates.** A new Matrix app version is announced by the update banner
 (app scope). A Provider runtime update is not an app update: it never takes a
 top-bar pill; it puts an attention dot on Settings and `␣TN` opens Providers.
 
@@ -1175,30 +1175,30 @@ and installed PWAs. Every registered command must pass both checked-in audits:
 `chromeShortcutPolicy.ts` and `macShortcutPolicy.ts`.
 
 - Chrome tab, window, address-bar, history, download, bookmark, navigation,
-  reload, print, find, zoom, and DevTools chords are unavailable to Cowboy.
+  reload, print, find, zoom, and DevTools chords are unavailable to Matrix.
   Examples include `Ctrl/Cmd+N/T/W/L/E/P/R/F/J/H/D/1…0/Tab`, Windows/Linux
   `Ctrl+K`, and `Alt+Left/Right`. Do not rely on `preventDefault()` to make one
   usable.
-- A Chrome chord may be overridden only when the Cowboy action has the same
+- A Chrome chord may be overridden only when the Matrix action has the same
   established semantic or is a standard Vim reader motion in an exclusively
   owned context. The current browser exceptions are `Ctrl/Cmd+S` Save pending/document edits and
   Conversation `Ctrl+D/U/F/B`; macOS additionally treats `Cmd+.` Stop
   as a matching native-style semantic action. Additions require an explicit
   policy entry, tests, visible help, and an update to this section.
-- When Cowboy has no command, do not swallow the event. Chrome Find, Open,
+- When Matrix has no command, do not swallow the event. Chrome Find, Open,
   Downloads, view-source, and other browser behavior must continue to work.
 - macOS destructive and system chords such as `Cmd+Q/W/H/M/Tab/Space`, input
   source chords, screenshots, and Option dead keys stay reserved. Bare `Q` is
   also reserved because it can become `Cmd+Q` while Command is being released.
 - Workspace navigation uses `Cmd+K` on macOS. Chrome does not claim that chord
-  there; Cowboy deliberately overrides macOS's common Add Link semantic for the
+  there; Matrix deliberately overrides macOS's common Add Link semantic for the
   stable workspace prefix. Windows/Linux use `Alt+K` because Chrome owns
   `Ctrl+K` for omnibox search.
 - Prefix navigation works in editors, but active IME composition and exclusive
   modal/menu scopes always win. A direct shortcut cannot overlap a global and a
   contextual command; contextual reuse is allowed only across provably disjoint
   scopes. Each prefix continuation has one stable command meaning.
-- Space is not a browser or system chord; Cowboy takes it only where no
+- Space is not a browser or system chord; Matrix takes it only where no
   text, toggle or IME owns it (see Leader), giving up page scrolling by Space
   in the reader in favour of `Ctrl-D/F`.
 - Tab-stepping continuations `[` `]` are free under the prefix (pane folding
@@ -1206,7 +1206,7 @@ and installed PWAs. Every registered command must pass both checked-in audits:
   entirely). When the prefix modifier is still held, Windows/Linux `Alt+[ ]`
   are not Chrome chords; macOS `Cmd+[` / `Cmd+]` are Chrome Back/Forward,
   which Chromium does not reserve, so the claimed continuation's
-  `preventDefault()` keeps them in Cowboy. Releasing Command before the
+  `preventDefault()` keeps them in Matrix. Releasing Command before the
   continuation avoids the question.
 
 For every new shortcut, update the central shortcut constants, both collision

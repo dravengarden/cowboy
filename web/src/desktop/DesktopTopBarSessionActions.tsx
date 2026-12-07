@@ -520,7 +520,7 @@ export function LegacyDesktopTopBarStrip({
   openReload: () => void;
 }) {
   const providerUpdate = sessionProviderUpdate(session);
-  // Missing Provider options never disable Cowboy's own settings entry point.
+  // Missing Provider options never disable Matrix's own settings entry point.
   const configDisabled = session === undefined;
   const configSummary = options.map(compactOptionName).join(" · ");
   // The strip follows the About layout (Settings → Info → Customize layout).

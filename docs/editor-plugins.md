@@ -9,7 +9,7 @@ Outline extensions, and the Desktop editing comparison with Obsidian.
 
 Obsidian is the reference architecture: a plugin is a manifest plus one
 JavaScript entry, it registers commands, ribbon/toolbar actions, views and
-settings in `onload`, and every registration is released on unload. Cowboy does
+settings in `onload`, and every registration is released on unload. Matrix does
 not run Obsidian plugins natively; it has its own small API.
 
 ### Package and manifest
@@ -123,7 +123,7 @@ installed".
   plugin. Three uncaught errors after load stop it. One plugin's failure never
   affects another plugin, saving or editing.
 
-### Relation to the Cowboy Plugin lifecycle
+### Relation to the Matrix Plugin lifecycle
 
 Machine Plugins (Providers, Code, workspace extensions) are signed Catalog
 packages installed per Machine. Editor plugins are Machine-independent because
@@ -141,7 +141,7 @@ were Catalyst (early access) at that date. Obsidian itself was not run on this
 host; behaviour below comes from Obsidian's documented commands and the
 vendored Obsidian-aligned editor code.
 
-| Area | Obsidian 1.13.7 | Cowboy | Status |
+| Area | Obsidian 1.13.7 | Matrix | Status |
 | --- | --- | --- | --- |
 | Shared editor | One editor for all notes | One component for Drafts and every Session editor | Same |
 | Auto-pair brackets/Markdown | Obsidian closeBrackets fork | Vendored fork (`obsidianAutoPair`) | Same |
@@ -153,7 +153,7 @@ vendored Obsidian-aligned editor code.
 | Rich-text paste | Auto convert HTML (on by default) | **Added on Desktop**: semantic HTML (headings, emphasis, links, lists/tasks, quotes, code, tables, remote images) becomes Markdown in one undo step; unsafe URLs and data URIs are dropped; styled-only HTML pastes plain text | Same on Desktop; touch unchanged |
 | Paste as plain text | Mod+Shift+V | Browser delivers plain text only; conversion is skipped | Same |
 | URL over selection | `[selection](url)` | Same | Same |
-| Image paste | Saves attachment | Attachment + inline image token | Same behaviour, Cowboy storage |
+| Image paste | Saves attachment | Attachment + inline image token | Same behaviour, Matrix storage |
 | Undo continuity | Paste is its own step | `input.paste` never joins typing; plugin edits are one step | Same |
 | Command palette + hotkeys | Palette, user-assignable hotkeys | Palette with every command incl. plugins; no user hotkey assignment | Gap |
 | Plugins | Community/manual install | Manual package install, sandboxed | Different model (see above) |

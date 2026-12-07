@@ -84,7 +84,7 @@ function MobileCodeReviewDemo() {
         </Paper>
       </Box>
 
-      {/* Bottom Mobile Review Workbench (Cowboy efficiency law: tabs + search + comparison + switcher at bottom) */}
+      {/* Bottom Mobile Review Workbench (Matrix efficiency law: tabs + search + comparison + switcher at bottom) */}
       <Box
         component="footer"
         sx={{
@@ -172,7 +172,7 @@ function MobileCodeReviewDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Review/Mobile Code Review",
+  title: "Matrix/Review/Mobile Code Review",
   parameters: { layout: "fullscreen" },
 });
 

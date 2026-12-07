@@ -1,4 +1,4 @@
-# Cowboy core requirements
+# Matrix core requirements
 
 Status: normative plugin and Provider platform contract. Plugin manifest schema
 1, component registry schema 3 (with immutable schema-2 history), Plugin package schema 1, Plugin release schemas
@@ -92,7 +92,7 @@ Every native runtime/executor upgrade must review its initialization and
 model-visible metadata, including newly introduced timezone fields. Recheck
 normal execution, connection failure, uncertain mutations and reconnection.
 Codex uses its native execution extension; Claude is adapter-backed through the
-pinned Mods interface. The residual Cowboy responsibility is authenticated
+pinned Mods interface. The residual Matrix responsibility is authenticated
 Machine binding and faithful context/tool projection; replace the adapter when
 native Claude supports that same binding and projection contract. See
 [execution environments](execution-environments.md#ovh-remote-audit-2026-10-11)
@@ -103,7 +103,7 @@ for the bounded evidence and outstanding acceptance scope.
 Any Machine may reboot at any time: Hawk (Controller, local runtime and
 execution target), OVH (remote runtime), Falcon and MacBook Air (runtime and
 execution targets), together or independently. Once the host itself boots successfully,
-Cowboy MUST return to service without a human step. This is a core product
+Matrix MUST return to service without a human step. This is a core product
 requirement, not an operational preference.
 
 Current macOS implementation gaps must not be reported as acceptance of this
@@ -115,7 +115,7 @@ retroactively. Missing boot evidence remains uncertainty, not permission to
 replace a possibly live executor. A boot UUID fix alone does not provide a
 pre-login macOS service or prove recovery of those legacy contracts.
 
-- Every Cowboy host process starts at boot without a login session (system
+- Every Matrix host process starts at boot without a login session (system
   units, or user units with linger) and is restarted by its service manager
   after any exit that is not a deliberate uninstall. A requested host restart
   (exit status 75) is a restart, never a stop. Start-rate limits must not leave
@@ -152,11 +152,11 @@ even if the queue is paused or the session crashed during the reboot. Evidence f
 |---|---|
 | Plugin release | Catalog: `(plugin_id, plugin_version, artifact_digest)` |
 | Plugin installation | Machine: `(machine_id, plugin_id)` |
-| Provider authentication | Cowboy Service: `(cowboy_service_id, provider_id)` |
+| Provider authentication | Matrix Service: `(cowboy_service_id, provider_id)` |
 | Authentication replica | Derived Machine copy: `(machine_id, provider_id, auth_generation)` |
 | Session runtime | `(session_id, machine_id, provider_id, provider_generation_digest)` |
 | Project | Target Machine: `(machine_id, project_id)`, with independent display name and real directory |
-| AI placement policy | Cowboy Service: permitted Local/Remote placement per Machine and preferred runtime, intersected with Controller-host Provider runtime restrictions |
+| AI placement policy | Matrix Service: permitted Local/Remote placement per Machine and preferred runtime, intersected with Controller-host Provider runtime restrictions |
 
 The [native project contract](native-projects.md) owns registration, discovery
 and new-session selection. Machine protocol 24 adds closed project management;
@@ -164,7 +164,7 @@ the execution transport and Provider lifecycle remain their existing owners.
 Matrix and host-directory naming are not dependencies of remote placement.
 
 An authentication replica is not a Machine login. It is a versioned projection
-of the Cowboy Service's authoritative Provider authentication state.
+of the Matrix Service's authoritative Provider authentication state.
 
 ## Product requirements
 
@@ -235,10 +235,10 @@ separate native-owned lifecycle passes acceptance; it is not that implementation
 
 Owner-operated Machine browser, decided 2026-11-08: the owner may sign in
 through a real, unmodified browser that runs on the account's Machine beside
-the native login, operated from the owner's device through Cowboy's
+the native login, operated from the owner's device through Matrix's
 authenticated remote display ([machine-browser.md](machine-browser.md)). This
 is a narrow, owner-authorized transit exception: while the owner is attached,
-Cowboy forwards their keystrokes, pointer events and explicitly copied
+Matrix forwards their keystrokes, pointer events and explicitly copied
 clipboard text to that Machine-local browser and the browser's display back.
 The Controller and the web client do not persist, index or log that transit,
 do not extract credentials from it, and the only content the client examines
@@ -273,7 +273,7 @@ inside that trust boundary: directory isolation cannot prevent them from reading
 host-owned credentials. Do not promise adversarial isolation from host root or
 remove those capabilities as an implicit prerequisite. Account isolation must
 still prevent accidental credential selection, inherited-environment leakage,
-cross-account refresh, and lifecycle mutations through supported Cowboy paths.
+cross-account refresh, and lifecycle mutations through supported Matrix paths.
 
 Rollout is gated on negative tests with synthetic credentials: cross-account
 read/write, relabelled encrypted envelopes, concurrent login/refresh/logout,
@@ -729,7 +729,7 @@ that login automatically.
 Named account authorization opens an external browser rather than replacing the
 native shell's shared authentication sheet; when the
 [Machine browser](machine-browser.md) is enabled for the account, the dialog
-may instead open the challenge in that browser's viewer, Cowboy's managed
+may instead open the challenge in that browser's viewer, Matrix's managed
 per-account cookie-isolation path (a separate browser profile on the owner's
 device, described below, remains the manual alternative). A failed OS-browser
 launch offers
@@ -806,7 +806,7 @@ Identity admission must observe a fresh native login in a clean, scoped home;
 an existing config directory, email label or cached usage record alone is not
 proof of the credential's account. Upstream issue #87447 reports conflicting
 identity signals in Windows Desktop-hosted sessions; this is a regression case
-to test, not evidence that Cowboy's pinned standalone CLI has the same defect.
+to test, not evidence that Matrix's pinned standalone CLI has the same defect.
 
 Research references (checked 2026-10-17):
 
@@ -822,7 +822,7 @@ Research references (checked 2026-10-17):
 
 Historical reports supply regression scenarios, not proof that the same bug
 persists in the exact installed native CLI. Native CLI profile support owns
-local authentication; Cowboy's residual responsibility is account-bound
+local authentication; Matrix's residual responsibility is account-bound
 scheduling, persistence, distribution and enforced runtime isolation. Replace
 local adapters when native runtimes provide the same verified boundary. Codex
 uses its native authentication extension surfaces; Claude remains adapter-backed
@@ -843,7 +843,7 @@ a breach that may suspend Antigravity and Gemini CLI accounts, and the FAQ says
 "Wrapping `agy` inside third-party coding agents or applications, or automating
 account rotation, is not supported under consumer plans." The owner chose to
 support only standard Google consumer subscriptions (`oauth-personal`), with no
-Gemini API key or Agent Platform method, accepting that account risk. Cowboy
+Gemini API key or Agent Platform method, accepting that account risk. Matrix
 documentation, UI and receipts must therefore never describe this Provider as
 compliant or Google-supported; the engineering objective is a low suspension
 rate.
@@ -852,7 +852,7 @@ These boundaries are mandatory and fail closed:
 
 - Run only the unmodified official `agy` binary at a pinned version obtained
   from Google's versioned release URL with its published SHA-512, installed by
-  each Machine. Cowboy does not redistribute the binary without an applicable
+  each Machine. Matrix does not redistribute the binary without an applicable
   licence and does not spoof client identity.
 - Login and token renewal are performed by the pinned `agy`. The owner's
   2026-12-05 decision replaces the previous Machine-local-only custody
@@ -860,7 +860,7 @@ These boundaries are mandatory and fail closed:
   named credentials live in the Controller's encrypted account vault and
   are sealed to each admitted Machine, as for Codex and Grok. Machines
   propose refreshes through the account-scoped compare-and-swap. The
-  signed `owner_declared_v1` Google identity binds the Cowboy account ID,
+  signed `owner_declared_v1` Google identity binds the Matrix account ID,
   not a vendor subject extracted from the credential; this exception is
   specific to Antigravity. Owner, account, enrollment, runtime policy,
   release and generation admission stay mandatory. Claude's native custody
@@ -885,19 +885,19 @@ These boundaries are mandatory and fail closed:
   quota fallback and IPv4-only containment. Neither probe nor quota read
   prints or persists credential values outside the credential home.
 - `agy` rewrites its own executable when its auto-updater runs, so every
-  Cowboy launch, login and logout sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (the
+  Matrix launch, login and logout sets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (the
   value `1` is ignored).
-- One person's own account per Cowboy account: no sharing, proxying, automatic
+- One person's own account per Matrix account: no sharing, proxying, automatic
   rotation or quota-driven fallback to another account.
 - Owner-paced use (owner decision 2026-11-22, non-critical relaxations
-  2026-11-28: Cowboy is one person's own workspace). The owner's sessions may
+  2026-11-28: Matrix is one person's own workspace). The owner's sessions may
   dispatch prompts into an Antigravity session, and call, peer and
   scheduled-draft notices start its turns as they do for every Provider; this
   replaces the earlier human-paced rule, under which only a person could send.
   The owner accepted the account risk of these agent-started turns, including
   subagents and owner- or agent-scheduled drafts started in them: any ordinary
   session turn is an owner turn. Antigravity is still not offered to unattended
-  background jobs or Cowboy's auto-continue loops. Owner-triggered idle context
+  background jobs or Matrix's auto-continue loops. Owner-triggered idle context
   renewal is enabled (default 120 minutes, user-configurable in Settings; it
   emits zero background requests and renews only when an owner prompt or
   verified owner-scheduled draft arrives after expiry). Antigravity stays
@@ -909,9 +909,9 @@ These boundaries are mandatory and fail closed:
   recorded session history; context asks remain fresh-only across all
   Providers), a workspace text-only `analysis`, or a `review` / `design_review`
   whose structured output uses
-  Cowboy's checked review schema (admitting Claude Opus and Gemini 4 Neon /
+  Matrix's checked review schema (admitting Claude Opus and Gemini 4 Neon /
   Hydrogen reviewer presets while excluding the caller's own model), run in
-  the read-only managed profile (no writes, network tools, Cowboy Agent API or
+  the read-only managed profile (no writes, network tools, Matrix Agent API or
   subagents; its read tools can read what the execution user can), on the
   owner's admitted named default account under that account's controls.
   429/quota responses back off without retry storms.
@@ -938,7 +938,7 @@ These boundaries are mandatory and fail closed:
 ### CR-0: Integrations are versioned plugins over versioned components
 
 Every first-party integration has a generic `plugin.json` manifest with an
-exact ID, SemVer version, kind, entry point, and exact Cowboy component
+exact ID, SemVer version, kind, entry point, and exact Matrix component
 dependencies. Agent integrations use the `agent_provider` kind; their Provider
 contract is a typed payload, not a second release or installation unit.
 Product-login integrations use the data-only `authentication_provider` kind
@@ -965,7 +965,7 @@ snapshots, the read-only sandbox and placement stay core. See
 
 Native cross-Provider capabilities MUST be declared by a signed Provider profile
 and discovered on demand through the existing MCP tools. Native runtimes own
-their tools, authentication and model context; Cowboy owns scoped scheduling
+their tools, authentication and model context; Matrix owns scoped scheduling
 and artifact transport. A media profile MUST retain read-only code execution,
 avoid copying unrelated context, and require verified artifact delivery before
 reporting success. See [managed native capabilities](managed-native-capabilities.md).
@@ -1023,9 +1023,9 @@ capability contracts may validate payloads and provide behavior but cannot own
 a second lifecycle. Code-intelligence Plugins remain outside the Agent
 execution and authentication model.
 
-### CR-1: Cowboy is Provider-agnostic
+### CR-1: Matrix is Provider-agnostic
 
-Cowboy core owns hosting, lifecycle, persistence, scheduling, component
+Matrix core owns hosting, lifecycle, persistence, scheduling, component
 rendering, security, and typed extension contracts. It must not require a new
 agent-specific card, icon branch, loading branch, install flow, settings form,
 or runtime protocol branch when a conforming Provider is added.
@@ -1041,7 +1041,7 @@ independent Agent Provider Plugins; `zed` is an independent
 code-intelligence Plugin. Each builds, versions, signs, publishes, installs,
 upgrades, rolls back, and uninstalls through the same Plugin lifecycle.
 
-A user installs a Plugin version on a selected Machine. Cowboy never asks the
+A user installs a Plugin version on a selected Machine. Matrix never asks the
 user to install an ACP runtime, adapter, gateway, managed Node, or CLI as a
 separate product component. Internal content-addressed blobs may be deduplicated
 and leased without changing this UI or lifecycle boundary.
@@ -1071,19 +1071,19 @@ Component executable bindings are resolved from the same installed generation.
 No fixed Machine-global gateway, host profile path, shell template, or ambient
 runtime download may complete an installable Plugin release.
 
-### CR-4: Cowboy supplies the typed component library
+### CR-4: Matrix supplies the typed component library
 
-The Provider SDK exposes typed Cowboy components and shell slots for logos,
+The Provider SDK exposes typed Matrix components and shell slots for logos,
 icons, loading, cards, setup, settings, information, empty, error, and session
 surfaces. A Provider may compose and lay out approved primitives inside those
-slots. Cowboy retains the application shell, responsive behavior, keyboard and
+slots. Matrix retains the application shell, responsive behavior, keyboard and
 touch semantics, focus, accessibility, theme, localization, error isolation,
 and destructive confirmation.
 
 Providers do not inject React, JavaScript, HTML, CSS, or DOM code. Authoring
-types compile to canonical data-only UI IR that Cowboy validates and renders.
+types compile to canonical data-only UI IR that Matrix validates and renders.
 Provider-specific activity uses a closed indicator union and typed label
-effects; Provider-specific vector color uses bounded gradient records. Cowboy
+effects; Provider-specific vector color uses bounded gradient records. Matrix
 owns the animation implementation, reduced-motion behavior, accessibility, and
 responsive mechanics. The host renderer must dispatch only on schema kinds,
 never on Provider IDs.
@@ -1091,30 +1091,30 @@ never on Provider IDs.
 Provider-specific Transcript thoughts use a separate closed presentation
 contract. A Provider selects one Cowboy-owned `timeline`, `workcell`, `signal`,
 or `terminal` variant, a bounded density, an optional active label, and a
-`plain` or `soft` current-step surface. Cowboy owns marker geometry, typography,
+`plain` or `soft` current-step surface. Matrix owns marker geometry, typography,
 color application, motion, reading-scale behavior, and accessibility. The
 contract cannot carry CSS, DOM, markup, arbitrary dimensions, or executable
 rendering logic.
 
-Service authentication presentation follows the same boundary. Cowboy derives
+Service authentication presentation follows the same boundary. Matrix derives
 the closed `account` or `api_key` presentation from the Provider's typed auth
 method union. Account Providers render sign-in language; Providers whose only
 declared methods are `secret_input` render API-key status, actions, and modal
-copy. Cowboy owns card geometry and interaction mechanics, and Web must not
+copy. Matrix owns card geometry and interaction mechanics, and Web must not
 branch on a Provider ID to choose either presentation.
 
-Ordinary Web renders `information` and `setup` once in a Cowboy Service
+Ordinary Web renders `information` and `setup` once in a Matrix Service
 authentication region, while each Machine renders only `card` and its
 `empty`/`settings` lifecycle surface. An installed Machine card is rendered from
 that exact installed package; a newer Catalog entry is only the upgrade target.
 Runtime-advertised configuration options remain protocol data, but any
 Provider-specific ordering, full-width layout, or session-lifecycle
 availability is declared in that signed package's typed
-`configuration.options` contract. Cowboy UI may supply neutral defaults for
+`configuration.options` contract. Matrix UI may supply neutral defaults for
 portable option concepts; it must not branch on a Provider-specific option ID.
 Provider-specific tool rendering follows the same boundary: the exact package
-may map an upstream tool name to a closed Cowboy renderer through
-`host.tool_presentations`; Cowboy Web must not keep a Provider-ID/tool-name
+may map an upstream tool name to a closed Matrix renderer through
+`host.tool_presentations`; Matrix Web must not keep a Provider-ID/tool-name
 dispatch table.
 
 ### CR-5: Linked behavior remains type-safe
@@ -1122,7 +1122,7 @@ dispatch table.
 Provider UI behavior uses closed state schemas, typed messages, pure reducers,
 derived expressions, and capability-mediated effects. Component props, event
 payloads, reducer results, effects, and effect results are checked during build
-and checked again when Cowboy installs the artifact. Configuration-option
+and checked again when Matrix installs the artifact. Configuration-option
 presentation records are a closed union with unique typed option IDs, bounded
 order values, layout, and availability policies; malformed or duplicate rules
 fail both Rust package validation and TypeScript Catalog validation. Tool
@@ -1135,7 +1135,7 @@ closed tokens, and includes it in the UI contract fingerprint. Unknown host or
 Transcript schema versions, variants, tokens, fields, control characters, and
 oversized active labels fail in both Rust and TypeScript validation.
 
-The UI schema version is part of the runtime type boundary. Cowboy accepts only
+The UI schema version is part of the runtime type boundary. Matrix accepts only
 an explicitly supported interval, rejects fields introduced after the declared
 schema version, and validates every activity frame, phrase, interval, asset
 link, gradient stop, and responsive layout constraint in both the Rust package
@@ -1151,7 +1151,7 @@ lifecycle-neutral effect. Both Rust package validation and TypeScript Catalog
 validation enforce the same mapping before rendering.
 
 The current schema has no executable logic escape hatch. Logic that exceeds the
-closed DSL requires a future versioned SDK schema and corresponding Cowboy host
+closed DSL requires a future versioned SDK schema and corresponding Matrix host
 implementation; a Provider cannot inject JavaScript, WebAssembly, or ambient
 DOM, credential, network, process, filesystem, clock, or randomness access.
 
@@ -1159,7 +1159,7 @@ DOM, credential, network, process, filesystem, clock, or randomness access.
 
 SDK SemVer and a Provider-authored compatibility interval are only pre-filters.
 The SDK pre-filter accepts the same major only and rejects a Provider built
-against a newer SDK than the validating Cowboy host. Cowboy then derives
+against a newer SDK than the validating Matrix host. Matrix then derives
 requirements from the actual UI IR, assets, state machines, effects, host
 profiles, runtime commands, exact dependency links, platform matrix, and
 authentication contract.
@@ -1195,12 +1195,12 @@ version (>=1.7); the historical challenge-proof-v3 envelope is unchanged.
 The Controller repeats both applicable predicates immediately before an install
 or upgrade, and Web may offer only the newest ready release accepted by both.
 An absent, malformed, or insufficient inventory fails closed with a typed
-compatibility code and an update-Machine explanation; Cowboy must not send a
+compatibility code and an update-Machine explanation; Matrix must not send a
 newer package to an older decoder and expose its raw deserialization error.
 
 ### CR-7: Installation is dynamic and Machine-scoped
 
-The Cowboy UI joins Catalog releases with one Machine's platform, contracts,
+The Matrix UI joins Catalog releases with one Machine's platform, contracts,
 current installation, and health. Install and upgrade use immutable references,
 stage side by side, probe before activation, preserve the prior generation on
 failure, and retain leased generations for existing sessions and rollback.
@@ -1240,13 +1240,13 @@ restores the previous runtime and auth links if the commit fails. Reusing a
 retained generation re-hashes its stored runtime artifacts against the signed
 release matrix rather than trusting cache metadata or executable existence.
 
-### CR-8: Authentication is Cowboy Service-scoped
+### CR-8: Authentication is Matrix Service-scoped
 
-Cowboy performs one Provider login for the entire Cowboy Service. Ordinary UI
+Matrix performs one Provider login for the entire Matrix Service. Ordinary UI
 must not offer Machine-specific Provider login, logout, account selection, or
 credential entry. A successful login creates a monotonic `auth_generation` in a
 Service-owned encrypted credential vault; the vault key is not stored in the
-ordinary Cowboy database.
+ordinary Matrix database.
 
 Authentication starts against an exact signed `(provider_id, version,
 artifact_digest, auth_contract_fingerprint)` and may use only a connected
@@ -1261,7 +1261,7 @@ with the newest advertised exact release that declares that method. If no such
 executor exists, the UI must show an actionable install-or-upgrade error rather
 than swallowing the failed request or weakening exact-release validation.
 
-Cowboy automatically reconciles that generation to every enrolled, authorized,
+Matrix automatically reconciles that generation to every enrolled, authorized,
 non-revoked Machine. Each credential bundle is sealed to the target Machine's
 enrollment key, stored in a private Service-managed replica area, and exposed
 only to the matching Provider runtime. Every online Machine acknowledges sealed
@@ -1313,13 +1313,13 @@ Replicas may not drift into independent accounts.
 
 If upstream credentials are non-exportable or Machine-bound, the Provider must
 implement a safe Service broker or token-exchange projection. Otherwise it is
-incompatible with Cowboy Service authentication; Cowboy must not fall back to
+incompatible with Matrix Service authentication; Matrix must not fall back to
 per-Machine manual login.
 
 Service logout blocks new Provider sessions immediately, invalidates the active
 authentication generation, and automatically distributes a signed wipe or
 revocation generation. Provider uninstall on one Machine wipes that Machine's
-materialized Provider state but does not log out the Cowboy Service.
+materialized Provider state but does not log out the Matrix Service.
 
 ### CR-9: Sessions bind exact generations
 
@@ -1355,7 +1355,7 @@ the required Service authentication is ready, and the Machine has acknowledged
 materializing and probing the current authentication generation.
 
 If an Agent rejects a projected credential generation before allocating a
-native ACP session, Cowboy marks only that exact Service generation expired and
+native ACP session, Matrix marks only that exact Service generation expired and
 must not classify the rejection as a worker-generation rollout failure. After
 an explicit successful Service login, the failed registration may compare-and-
 swap to the newer auth generation only when the signed auth contract is
@@ -1434,22 +1434,22 @@ success from absence alone or replays the expired forward command. See
 The canonical Provider dependency-audit and release procedure is the repository
 skill at
 [`../.agents/skills/release-cowboy-plugin/SKILL.md`](../.agents/skills/release-cowboy-plugin/SKILL.md).
-It is versioned, reviewed, and released with Cowboy's Provider contracts. Do not
+It is versioned, reviewed, and released with Matrix's Provider contracts. Do not
 fork or hand-maintain it as a user-home skill.
 
 The skill audits internal dependency updates, updates exact pins, runs Provider
-and Cowboy conformance gates, builds and signs one immutable Plugin release,
+and Matrix conformance gates, builds and signs one immutable Plugin release,
 publishes it, and verifies Catalog availability. It stops before Machine
 installation and never performs Service login as a release side effect.
 
 ### CR-12: Trust is re-established at every boundary
 
 A successful Provider build receipt is evidence, not installation authority.
-Cowboy verifies publisher trust, package and composite digests, signature,
+Matrix verifies publisher trust, package and composite digests, signature,
 archive safety, interfaces, capabilities, complete platform/runtime binding,
 exact dependency versions, and probes again. Credentials, login codes, tokens,
 and credential-bearing state never enter UI IR, logs, telemetry, Catalog
-metadata, Provider artifacts, or ordinary Cowboy database rows.
+metadata, Provider artifacts, or ordinary Matrix database rows.
 
 <a id="cr-13"></a>
 
@@ -1500,7 +1500,7 @@ The Provider platform is not complete until automated acceptance proves:
 - install/uninstall races are fenced, corrupt retained runtime bytes fail
   reactivation, and a returned database/Machine failure restores the exact
   pre-uninstall generation and live-session set;
-- one Cowboy Service login automatically converges the same authentication
+- one Matrix Service login automatically converges the same authentication
   replica to every connected Machine, materializes it on every installed
   Provider, and later converges it to an offline or newly enrolled Machine;
 - concurrent credential refresh cannot fork the authoritative generation;
@@ -1515,7 +1515,7 @@ The Provider platform is not complete until automated acceptance proves:
 
 Plugin package schema 1, Plugin release schemas 1-2, Provider payload schema 2, Agent runtime-binding
 schema 2, UI schemas 1-2, host integration schemas 1-2, Controller contract 2,
-Provider Machine contract 4, Machine protocol 7, and Cowboy Provider SDK 3.0 in
+Provider Machine contract 4, Machine protocol 7, and Matrix Provider SDK 3.0 in
 both Rust and TypeScript are the active contract. The Plugin Catalog embeds all
 independently compiled first-party manifests as
 typed `unbound` entries and accepts installable releases only after an external
@@ -1596,7 +1596,7 @@ Older Machines may still uninstall or reactivate retained exact generations on
 protocol 5, but cannot receive a new generic Plugin envelope.
 
 Exact package workers receive a Machine-verified command map for every private
-component. Cowboy prepends only those generation-local directories to the
+component. Matrix prepends only those generation-local directories to the
 worker path, resolves component-command bindings without a shell, starts
 declared gateways as session-owned sidecars on dynamic loopback ports, requires
 their typed readiness probes, and keeps their process handles for the complete

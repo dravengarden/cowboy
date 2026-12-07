@@ -1,7 +1,7 @@
 # Extensible Engine, Workspace Model & Shared UI System
 
 Status: normative target architecture (Phase 0 active, 2026-12-02). Synthesized
-from two codebase-grounded Codex Astra Max architecture reviews against Cowboy
+from two codebase-grounded Codex Astra Max architecture reviews against Matrix
 `2def8bb3c` and aligned with [`../requirements.md`](../requirements.md),
 [`../design-primitives.md`](../design-primitives.md),
 [`../../web/AGENTS.md`](../../web/AGENTS.md), and
@@ -9,11 +9,11 @@ from two codebase-grounded Codex Astra Max architecture reviews against Cowboy
 
 ## 1. Positioning & Core Ownership Law
 
-Cowboy is a **Vim-like, infinitely extensible personal-computing engine** for
+Matrix is a **Vim-like, infinitely extensible personal-computing engine** for
 high-throughput operators working across machines, AI agents, codebases,
 documents, databases, and remote displays.
 
-> **Core ownership law:** Cowboy Kernel MUST own the interaction contract,
+> **Core ownership law:** Matrix Kernel MUST own the interaction contract,
 > authority boundary, recovery path, and shell escape route wherever the user
 > can **send, approve, delete, spend, or surrender input**.
 
@@ -24,7 +24,7 @@ Packaging and authority split into three distinct tiers:
   device/tailnet transport seam, Machine leases, execution recovery, permission
   resolution, deletion journals, window/focus/input-capture engine, overlay
   stack, and trusted UI host).
-- **Bundled extension:** First-party Cowboy feature with a typed contribution
+- **Bundled extension:** First-party Matrix feature with a typed contribution
   and lazy-loaded compiled renderer built over Core ports (`Conversation`,
   `Code Review`, `Doc/Plan Review`, `Draft/Canvas`, `Tasks/Swarm`, `Automations`
   UI, `DB Explorer`). Hiding its UI never loses user data or pending effects.
@@ -42,7 +42,7 @@ Packaging and authority split into three distinct tiers:
 | **PluginRelease** | Immutable, signed installation unit with exact version/digest/dependency closure. |
 | **RuntimeProvider** | Typed execution role supplied by a Plugin (`agent_provider`, `machine_browser`, `remote_desktop`). |
 | **ItemKind** | Independently addressable product resource (`ItemRef = (service, dataset, kind, id)`): `Session`, `Document`, `AutomationRule`, `RemoteDisplay`, `SavedConnection`. |
-| **SidebarView** | Declarative query/tree view inside Cowboy's Navigator (`Sessions`, `Automations`, `Trash`, filtered kinds). |
+| **SidebarView** | Declarative query/tree view inside Matrix's Navigator (`Sessions`, `Automations`, `Trash`, filtered kinds). |
 | **SurfaceKind** | Typed view/interaction contract rendered inside a `WorkspaceView` tab or split (`Buffer` holds subject/params; `Pane` holds local scroll/selection/focus). |
 | **CapabilityPort** | Versioned, scope-checked observation or effect port enforced at the domain authority boundary. |
 
@@ -66,8 +66,8 @@ Packaging and authority split into three distinct tiers:
 
 ### 2.1 `Workspace` (Replacing Nested `Dir`), T1/T2 Tabs & Explicit Prompt Target Binding
 
-Cowboy replaces legacy arbitrary-depth `Dir` (`session_folders`) nesting with
-first-class **`Workspace`** containers (`Cowboy`, `Garden`, `Stormbird`,
+Matrix replaces legacy arbitrary-depth `Dir` (`session_folders`) nesting with
+first-class **`Workspace`** containers (`Matrix`, `Garden`, `Stormbird`,
 `Inbox`, backwards-compatible with existing top-level folders), keeping UI
 `WorkspaceView` distinct from a Machine execution directory:
 
@@ -91,7 +91,7 @@ first-class **`Workspace`** containers (`Cowboy`, `Garden`, `Stormbird`,
   **Navigator** sidebar, toggleable bottom **StatusLine**, active
   `WorkspaceView`, native fullscreen state, and sole input-capture owner.
 - **T1 tab (`␣1–␣9`)** roots one `WorkspaceView` / layout snapshot (analogous to
-  a Tmux Window: e.g., `[1] Cardea 1+2 Orchestration`, `[2] Cowboy UI`, `[3] OVH
+  a Tmux Window: e.g., `[1] Cardea 1+2 Orchestration`, `[2] Matrix UI`, `[3] OVH
   Browser`).
 - **Native Tiling Work Stage (`1 / 1×2 / 2×1 / 1+2 / 2×2`) & per-pane T2 tabs:**
   - Retires the narrow bolted-on right `Split` column; every pane `[1]–[4]` in

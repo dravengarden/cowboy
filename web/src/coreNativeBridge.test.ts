@@ -16,7 +16,7 @@ const root = globalThis as typeof globalThis & {
 };
 const creation = {
   challenge: "challenge",
-  rp: { id: "cowboy.example", name: "Cowboy" },
+  rp: { id: "cowboy.example", name: "Matrix" },
   user: { id: "user", name: "owner", displayName: "Owner" },
 };
 const assertion = { challenge: "challenge", rpId: "cowboy.example" };

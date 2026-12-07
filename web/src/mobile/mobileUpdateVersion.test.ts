@@ -32,20 +32,20 @@ test("the phone bar narrates a download it does not offer to hurry", () => {
     progress: 0.62,
     requested: false,
   });
-  assertEquals(quiet, { text: "Cowboy cowboy-v1352 · 62%" });
+  assertEquals(quiet, { text: "Matrix cowboy-v1352 · 62%" });
   assertEquals(
     mobileUpdateBanner("cowboy-v1352", { kind: "downloading", requested: false }).text,
-    "Cowboy cowboy-v1352 · downloading…",
+    "Matrix cowboy-v1352 · downloading…",
   );
   assertEquals(
     mobileUpdateBanner(undefined, { kind: "downloading", progress: 0.2, requested: false }).text,
-    "New Cowboy version · 20%",
+    "New Matrix version · 20%",
   );
   // Never 100% before the bits are here, however the fraction rounds.
   assertEquals(
     mobileUpdateBanner("cowboy-v1352", { kind: "downloading", progress: 0.999, requested: false })
       .text,
-    "Cowboy cowboy-v1352 · 99%",
+    "Matrix cowboy-v1352 · 99%",
   );
 });
 

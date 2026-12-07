@@ -489,7 +489,7 @@ export function createMachineBrowserApi(
 export const machineBrowserApi: MachineBrowserApi = createMachineBrowserApi();
 
 const ERROR_TEXT: Record<string, string> = {
-  machine_browser_not_enabled: "Machine browsers are not enabled on this Cowboy Service.",
+  machine_browser_not_enabled: "Machine browsers are not enabled on this Matrix Service.",
   browser_not_enabled: "The browser is not enabled for this account.",
   account_unavailable: "This account is unavailable.",
   browser_key_required:
@@ -511,7 +511,7 @@ const ERROR_TEXT: Record<string, string> = {
   browser_restart_unconfirmed:
     "The browser did not confirm that it stopped, so it was not reopened. Check its state and retry.",
   browser_command_failed: "The Machine did not confirm the command.",
-  dataset_changed: "Your Cowboy account data changed. Reload before continuing.",
+  dataset_changed: "Your Matrix account data changed. Reload before continuing.",
   invalid_viewport: "This screen size is outside the supported range.",
   invalid_argument: "The Service did not accept the request.",
   unavailable: "The Service is temporarily unavailable.",
@@ -531,7 +531,7 @@ const ERROR_TEXT: Record<string, string> = {
   browser_share_machine_unsupported:
     "This group's browser lives (or would start) on a Machine that cannot host one of its accounts. An account that signs in only over IPv4 (such as Antigravity) needs a Machine that enforces IPv4-only browsers, and an account that signs in only on its own Machine needs its Provider installed and allowed there. Keep this account's own browser, or use a group whose browser is on a Machine that meets these.",
   browser_share_machine_unknown:
-    "Cowboy could not confirm right now whether this group's browser Machine can host it (the Machine may be offline). Nothing changed; try again shortly.",
+    "Matrix could not confirm right now whether this group's browser Machine can host it (the Machine may be offline). Nothing changed; try again shortly.",
   browser_share_reset_pending:
     "A reset of this group's browser profile has not finished yet. Membership changes wait until it does; try again shortly.",
   browser_identity_changed:
@@ -539,7 +539,7 @@ const ERROR_TEXT: Record<string, string> = {
   browser_navigation_pending:
     "A browser navigation on this profile has not finished yet. Membership changes wait until it settles; try again shortly.",
   browser_navigate_identity_unsupported:
-    "Update the Cowboy Controller before opening account-bound links in this browser.",
+    "Update the Matrix Controller before opening account-bound links in this browser.",
   invalid_response: "The Service answered in an unexpected shape.",
 };
 
@@ -581,7 +581,7 @@ const REASON_TEXT: Record<string, string> = {
 /** Text for a lifecycle reason; absent reasons give nothing to show. */
 export function browserReasonText(reason: string | null | undefined): string | undefined {
   if (!reason) return undefined;
-  return REASON_TEXT[reason] ?? "The Machine reported a reason this Cowboy does not know yet.";
+  return REASON_TEXT[reason] ?? "The Machine reported a reason this Matrix does not know yet.";
 }
 
 const STATE_LABEL: Record<BrowserState, string> = {

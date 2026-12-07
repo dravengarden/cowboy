@@ -90,7 +90,7 @@ function reviewKeys(onAction: (action: ReviewDocumentAction, view: EditorView) =
 }
 
 /**
- * The Document: CodeMirror 6 with Cowboy's Desktop Vim runtime (IME-safe
+ * The Document: CodeMirror 6 with Matrix's Desktop Vim runtime (IME-safe
  * Normal-mode command sink, the user's vimrc), read-only. A unified diff gets
  * structural line backgrounds and new-side line numbers; a source file its
  * grammar, loaded on demand.

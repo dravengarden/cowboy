@@ -80,14 +80,14 @@ function CowboyReadingSettingsBridge({
     const root = globalThis.document?.documentElement;
     if (!root) return;
 
-    // Sync into Cowboy's real readingSettings stores so useReadingSettings() consumers stay exact.
+    // Sync into Matrix's real readingSettings stores so useReadingSettings() consumers stay exact.
     setFontScale(fontScale);
     setFontVariant(fontVariant);
     setPadding(padding);
 
     const preset = getFontPreset(fontVariant);
     root.dataset.appOwnsFontScale = "true";
-    // Compose Cowboy's global root scale multiplicatively with iOS Dynamic Type scale.
+    // Compose Matrix's global root scale multiplicatively with iOS Dynamic Type scale.
     root.style.fontSize = `calc(${String(fontScale * 100)}% * var(--apple-dynamic-type-scale, 1))`;
     root.style.setProperty("--cowboy-font-scale", String(fontScale));
     root.style.setProperty(
@@ -184,7 +184,7 @@ const preview = definePreview({
   globalTypes: {
     cowboyFontScale: {
       name: "Scale",
-      description: "Cowboy global font scale (applies at <html> and --cowboy-font-scale; default 65%)",
+      description: "Matrix global font scale (applies at <html> and --cowboy-font-scale; default 65%)",
       toolbar: {
         icon: "zoom",
         dynamicTitle: true,
@@ -199,7 +199,7 @@ const preview = definePreview({
     },
     cowboyFontVariant: {
       name: "Font",
-      description: "Cowboy reading font family (--cowboy-reading-font; default Source Serif 4)",
+      description: "Matrix reading font family (--cowboy-reading-font; default Source Serif 4)",
       toolbar: {
         icon: "paragraph",
         dynamicTitle: true,
@@ -214,7 +214,7 @@ const preview = definePreview({
     },
     cowboyPadding: {
       name: "Padding",
-      description: "Cowboy transcript & composer side gutter (--cowboy-reading-padding; default 8px)",
+      description: "Matrix transcript & composer side gutter (--cowboy-reading-padding; default 8px)",
       toolbar: {
         icon: "ruler",
         dynamicTitle: true,
@@ -226,7 +226,7 @@ const preview = definePreview({
     },
     cowboyTheme: {
       name: "Theme",
-      description: "Complete Cowboy colour theme",
+      description: "Complete Matrix colour theme",
       toolbar: {
         icon: "paintbrush",
         dynamicTitle: true,
@@ -247,7 +247,7 @@ const preview = definePreview({
     layout: "fullscreen",
     options: {
       storySort: {
-        order: ["Drafts", "App", "Foundations", "Product", "Cowboy", "Provider"],
+        order: ["Drafts", "App", "Foundations", "Product", "Matrix", "Provider"],
       },
     },
     controls: {
@@ -332,7 +332,7 @@ const preview = definePreview({
 });
 
 // Expose globalTypes and initialGlobals at module top level so Storybook 11's
-// composeConfigs registers all Cowboy reading-settings & theme toolbar menus.
+// composeConfigs registers all Matrix reading-settings & theme toolbar menus.
 export const { globalTypes, initialGlobals } = preview.composed;
 
 export default preview;

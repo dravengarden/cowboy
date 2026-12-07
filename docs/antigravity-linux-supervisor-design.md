@@ -91,7 +91,7 @@ Machine-local.
   that permission lives in the tool executor. Verify effective mount flags
   and propagation before the process can work.
 - **IPC and processes.** Mask `/run`, `/var/run`, per-user buses,
-  systemd and Nix sockets, and Cowboy control endpoints. Export only an
+  systemd and Nix sockets, and Matrix control endpoints. Export only an
   authenticated per-launch bridge where needed, preferably through dedicated
   pipes or a connected private descriptor. A pathname bridge requires a
   private mount, peer verification and launch/role binding. Close inherited
@@ -207,7 +207,7 @@ transport and login across the proxy. Measure proxy and startup overhead.
 ### C. Option 2B-style mediation with native tools disabled
 
 This is a tool/credential architecture. Run the credential holder without a
-workspace or native tools and run scoped tools through a local Cowboy relay.
+workspace or native tools and run scoped tools through a local Matrix relay.
 The relay authorizes every operation against its launch, worktree and mode.
 It must launch executors outside the credential identity and must enforce
 its own process, IPC and egress boundary. An immutable native-tool disable is

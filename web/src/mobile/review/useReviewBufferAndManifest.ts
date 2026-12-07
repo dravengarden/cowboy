@@ -293,7 +293,7 @@ export function useReviewManifestSync({
     refreshManifest();
     // Zed/control-plane activity handles the ordinary fast path. Retain a low
     // frequency check for files changed by shells, editors, or Git outside
-    // Cowboy, and revalidate immediately when Mobile returns to the foreground.
+    // Matrix, and revalidate immediately when Mobile returns to the foreground.
     const timer = globalThis.setInterval(refreshManifest, 30_000);
     const refreshVisible = (): void => {
       if (document.visibilityState === "visible") refreshManifest();

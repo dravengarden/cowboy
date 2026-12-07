@@ -39,7 +39,7 @@ const value: SessionFoldersValue = {
   folders: [
     {
       id: "f-cowboy",
-      name: "Cowboy",
+      name: "Matrix",
       parent: null,
       position: 0,
       project: "cowboy",

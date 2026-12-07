@@ -10,7 +10,7 @@ export interface WrapUpOutboxFields {
 
 /** True when a staged row is Owner-authored (or freshly authored locally
  *  before server round-trip). Confirmed server rows without C-auth `owner`
- *  provenance (Peer, Automation, Cowboy, or legacy pre-C-auth) return false. */
+ *  provenance (Peer, Automation, Matrix, or legacy pre-C-auth) return false. */
 export function isOwnerAuthoredRow(
   row: { readonly status?: unknown; readonly serverOrigin?: WireDeliveryOrigin } | null | undefined,
 ): boolean {

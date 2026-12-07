@@ -177,7 +177,7 @@ function DeliveryTreeAndBrowserDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Workbench/Delivery & Machine Browser",
+  title: "Matrix/Workbench/Delivery & Machine Browser",
   parameters: { layout: "fullscreen" },
 });
 

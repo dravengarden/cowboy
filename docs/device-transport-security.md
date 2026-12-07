@@ -5,10 +5,10 @@ The [security priorities and roadmap](secure-connectivity-design.md) defer
 Option 2 until PWA delivery, bootstrap trust and full application integration
 have a reviewed design. No WireGuard product mode is enabled.
 
-Cowboy authenticates the account and the device independently. Stormbird or a
+Matrix authenticates the account and the device independently. Stormbird or a
 VPN is not required by this protocol. Every external connection uses HTTPS/WSS;
 the client validates the Service certificate using its platform TLS trust store.
-Cowboy never accepts a remote HTTP request, including one with a forged
+Matrix never accepts a remote HTTP request, including one with a forged
 `X-Forwarded-Proto: https` header.
 
 ## Deployment boundary

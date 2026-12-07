@@ -63,7 +63,7 @@ function DesktopSignOutConfirmModal({
         >
           <Stack ref={keysRef} spacing={1.25}>
             <Typography variant="body2" color="text.secondary">
-              Cowboy ends this browser&apos;s session. Other signed-in devices remain active.
+              Matrix ends this browser&apos;s session. Other signed-in devices remain active.
             </Typography>
             {error && (
               <Notice tone="error" compact>

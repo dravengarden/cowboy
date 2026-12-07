@@ -6,7 +6,7 @@ that message does not identify an HTTP status or establish which network hop
 closed the connection. A browser reconnect is a separate transport observation.
 
 Claude Code Plugin 3.1.23 adds a package-owned error rule for the upstream
-partial-response diagnostics. When the ACP process remains alive, Cowboy ends
+partial-response diagnostics. When the ACP process remains alive, Matrix ends
 the failed turn while keeping that process and its native session available for
 the user's next message. It does not automatically resend a prompt that may have
 already executed tools. Authentication errors, permission failures, unknown
@@ -25,10 +25,10 @@ which already defaults to on and is therefore not set here.
 
 This retry happens inside one API request, before the CLI has committed the
 assistant message, so it does not re-execute tools that already ran — which is
-why it is a different and safer lever than resending a prompt from Cowboy. It
+why it is a different and safer lever than resending a prompt from Matrix. It
 does not make a sustained outage succeed; it converts a single dropped stream
-into another attempt, and a wedged attempt is still bounded by Cowboy's idle
-watchdog. The flag is Provider-owned configuration, not a Cowboy behavior
+into another attempt, and a wedged attempt is still bounded by Matrix's idle
+watchdog. The flag is Provider-owned configuration, not a Matrix behavior
 change: the plugin sets it after inherited `CLAUDE_`/`ANTHROPIC_` variables are
 removed (`src/acp.rs` spawns with removal first, then the plugin environment),
 so a host variable can neither enable nor suppress it.
@@ -36,7 +36,7 @@ so a host variable can neither enable nor suppress it.
 ## A rate limit is a stated wait, not a wedge
 
 Keeping 429s inside the retry loop means the CLI answers a limit by sleeping
-until it resets — up to an hour, emitting nothing. Cowboy subscribes to the
+until it resets — up to an hour, emitting nothing. Matrix subscribes to the
 SDK's `api_error` frames (`emitRawSDKMessages` in `src/acp.rs`) so that wait is
 evidence instead of silence: the frame carries `retryInMs`, the limit type and
 the limit's own `resetsAt`.

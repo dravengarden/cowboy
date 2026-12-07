@@ -1,6 +1,6 @@
 # Authoring a third-party MCP Plugin
 
-Cowboy runs MCP servers that it did not write. A publisher outside this
+Matrix runs MCP servers that it did not write. A publisher outside this
 repository builds, signs and publishes an `mcp_server` Plugin; an operator
 installs it on a Machine; a session owner grants it to one session. Each step
 re-verifies the signed bytes. [MCP bindings](mcp-bindings.md) describes the
@@ -32,7 +32,7 @@ must refuse to run outside that profile rather than fall back to local mode.
 A session grant selects a subset; the profile carries it as
 `binding.sources`. The server must refuse an ungranted source before reaching
 it. A granted source uses credentials already provisioned for the execution
-Machine's user. Cowboy never delivers credentials to the server.
+Machine's user. Matrix never delivers credentials to the server.
 
 ## Build, sign and publish
 

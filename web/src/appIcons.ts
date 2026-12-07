@@ -169,7 +169,7 @@ export function parseNativeAppIconState(raw: unknown): NativeAppIconState {
   }
   if (!byId.has(value.current)) {
     throw new Error(
-      "Refresh Cowboy to recognize the native app's current icon.",
+      "Refresh Matrix to recognize the native app's current icon.",
     );
   }
   return {

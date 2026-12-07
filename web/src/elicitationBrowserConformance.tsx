@@ -140,7 +140,7 @@ export async function runElicitationBrowserConformance(): Promise<string[]> {
   render(<Harness elicitation={url} answers={answers} />);
   const link = container.querySelector<HTMLAnchorElement>('[data-elicitation="url"] a');
   check(link?.href === "https://auth.example.com/authorize?x=1", "URL elicitation links to its page");
-  check(link.target === "_blank" && link.rel.includes("noopener"), "the link opens apart from Cowboy");
+  check(link.target === "_blank" && link.rel.includes("noopener"), "the link opens apart from Matrix");
   check(link.textContent?.includes("auth.example.com"), "the link names its host");
   check(submit().textContent?.includes("Done") && !submit().disabled, "Done is available at once");
   submit().click();

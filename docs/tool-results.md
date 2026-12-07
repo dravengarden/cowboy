@@ -1,6 +1,6 @@
 # Tool results across Providers
 
-Cowboy uses the same result model in the transcript, Desktop inspector and
+Matrix uses the same result model in the transcript, Desktop inspector and
 Mobile tool sheet. MCP identity comes from the qualified tool name or the
 explicit ACP server/tool/arguments envelope, independently of the Agent
 Provider. Native `name` and older Provider metadata are both accepted. New
@@ -30,7 +30,7 @@ failure. A completed transport with MCP `isError: true` is displayed as failed.
 
 ## Presentation
 
-- Cowboy help names its topic and renders type definitions as TypeScript.
+- Matrix help names its topic and renders type definitions as TypeScript.
   Actions expose their exact action, arguments and operation identity. CodeAct
   reads/executions show the program with language highlighting and copy.
 - Matrix search/read/write/forget/receipt operations have specific headings.

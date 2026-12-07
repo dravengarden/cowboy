@@ -17,7 +17,7 @@ const NOW = Date.UTC(2026, 11, 1, 13, 30, 0);
 
 const DEMO_UPDATE_SESSION: SessionMeta = {
   id: "demo-prov-update",
-  title: "Cowboy Storybook 11 Pilot",
+  title: "Matrix Storybook 11 Pilot",
   provider: "codex",
   provider_version: "2.44.0",
   status: "running",
@@ -168,7 +168,7 @@ function ProviderManagementShowcase(): React.JSX.Element {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Provider/Provider Management & Catalog",
+  title: "Matrix/Provider/Provider Management & Catalog",
   parameters: { layout: "fullscreen" },
 });
 

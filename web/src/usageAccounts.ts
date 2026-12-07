@@ -183,7 +183,7 @@ export function usageCardManageUrl(card: UsageAccountCard): string | undefined {
 }
 
 /** Direct Machine-browser destination for a card whose resets are performed on
- * the vendor's web page rather than natively by Cowboy (for example xAI/Grok).
+ * the vendor's web page rather than natively by Matrix (for example xAI/Grok).
  * Web-only providers are offered immediately (even while usage is loading);
  * providers with native resets wait until usage resolves `resets_supported: false`. */
 export function usageCardBrowserManageLink(

@@ -93,7 +93,7 @@ commit, not ahead of it.
    receipt path (a root-written receipt cannot be removed from the sticky `/tmp`).
 6. **Dispatch** through the installed owner from a current Columbus worktree:
    `nix develop -c just --justfile machines/justfile cowboy-machine-activate <writer store root>`.
-   The owner refuses a Cowboy revision that does not contain freshly fetched
+   The owner refuses a Matrix revision that does not contain freshly fetched
    `origin/main`; integrate, rebuild and dispatch in one tight sequence. Dispatch
    success is not deployment success.
 7. **Verify** the component receipt (`succeeded`, `committed`), the root unit journal,

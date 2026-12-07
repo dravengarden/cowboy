@@ -49,7 +49,7 @@ test("Provider authentication distinguishes browser waiting from credential prom
       {
         event: "login_state",
         state: "pending",
-        detail: "login completed; promoting credentials to Cowboy Service",
+        detail: "login completed; promoting credentials to Matrix Service",
       },
     ]),
     true,

@@ -50,7 +50,7 @@ export function reportRetainedClosures(sessions: readonly SessionMeta[]): void {
   }
 }
 
-/** Soft-delete one Cowboy session. The row stays in the list, disabled and
+/** Soft-delete one Matrix session. The row stays in the list, disabled and
  * busy, until the authoritative `sessions` broadcast drops it or marks it
  * `closing`; a closing row stays busy until its environment stop resolves. A
  * lost round-trip restores the row and toasts instead of hanging forever. */
@@ -102,12 +102,12 @@ export function setSessionConfigOptions(
 
 /** Stop the running turn. Cancel is live-only (docs/offline-first-sync.md,
  * class C): it cannot be queued for a turn that may have ended by the time
- * the socket returns, so an unreachable Cowboy says so instead of dropping
+ * the socket returns, so an unreachable Matrix says so instead of dropping
  * the tap silently. */
 export function cancelTurn(sessionId: string): boolean {
   if (send({ type: "cancel", session_id: sessionId })) return true;
   notify(
-    "Needs a connection to stop this turn. Cowboy keeps running it until it can be reached.",
+    "Needs a connection to stop this turn. Matrix keeps running it until it can be reached.",
     "warning",
   );
   return false;

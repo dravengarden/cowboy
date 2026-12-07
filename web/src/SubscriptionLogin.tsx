@@ -284,7 +284,7 @@ function RequestMismatchView({
       <Button variant="contained" disabled={busy} onClick={onContinue}>
         Continue saved sign-in
       </Button>
-      <Button onClick={onClose}>Back to Cowboy</Button>
+      <Button onClick={onClose}>Back to Matrix</Button>
     </Stack>
   );
 }
@@ -310,7 +310,7 @@ function UnknownReferenceView({
       <Button disabled={busy} onClick={onCheck}>
         Check status
       </Button>
-      <Button onClick={onClose}>Back to Cowboy</Button>
+      <Button onClick={onClose}>Back to Matrix</Button>
     </Stack>
   );
 }
@@ -337,7 +337,7 @@ function PendingMachineConflictView({
       <Button variant="contained" disabled={busy} onClick={onContinue}>
         Continue saved sign-in
       </Button>
-      <Button onClick={onClose}>Back to Cowboy</Button>
+      <Button onClick={onClose}>Back to Matrix</Button>
     </Stack>
   );
 }

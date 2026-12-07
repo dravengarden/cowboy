@@ -4,11 +4,11 @@
 
 <p align="center">
   <a href="https://dravengarden.github.io/cowboy/">
-    <img src="site/assets/cowboy-readme-mark-v10.svg" width="128" height="112" alt="Cowboy — Lilac Flow — a continuous lilac gradient across the spiral hat">
+    <img src="site/assets/cowboy-readme-mark-v10.svg" width="128" height="112" alt="Matrix — Lilac Flow — a continuous lilac gradient across the spiral hat">
   </a>
 </p>
 
-<h1 align="center">Cowboy</h1>
+<h1 align="center">Matrix</h1>
 
 <p align="center">
   <strong>Run coding agents on your machines. Control them from anywhere.</strong><br>
@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://dravengarden.github.io/cowboy/">
-    <img src="https://img.shields.io/badge/website-live-B99AF3?style=flat-square" alt="Cowboy website">
+    <img src="https://img.shields.io/badge/website-live-B99AF3?style=flat-square" alt="Matrix website">
   </a>
   <a href="https://github.com/dravengarden/cowboy/actions/workflows/website.yml">
     <img src="https://github.com/dravengarden/cowboy/actions/workflows/website.yml/badge.svg" alt="Website build">
@@ -43,24 +43,24 @@
   <a href="https://dravengarden.github.io/cowboy/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-remote-topology-dark-v4.webp">
-      <img src="site/assets/cowboy-remote-topology-light-v3.webp" alt="Cowboy Desktop and Mobile connect through one self-hosted Hub to three generic macOS and Linux Machines running multiple coding agents" width="1100">
+      <img src="site/assets/cowboy-remote-topology-light-v3.webp" alt="Matrix Desktop and Mobile connect through one self-hosted Hub to three generic macOS and Linux Machines running multiple coding agents" width="1100">
     </picture>
   </a>
 </p>
 
 <p align="center"><sub>Clients control. The Hub remembers. Your Machines execute.</sub></p>
 
-Cowboy keeps long-running coding agents close to the work. Self-host one Hub,
+Matrix keeps long-running coding agents close to the work. Self-host one Hub,
 enroll Linux and macOS Machines, and direct Codex, Claude Code, Antigravity,
 Grok, DeepSeek, or your own Plugin from a keyboard-first desktop or touch-first
 mobile workspace. Reconnect later without moving the worktree, credentials, or agent
 process away from the Machine where it started.
 
 > [!IMPORTANT]
-> Cowboy is active, pre-1.0, and source-first. There is no stable binary release
+> Matrix is active, pre-1.0, and source-first. There is no stable binary release
 > yet; build from source and expect interfaces to evolve.
 
-## Why Cowboy
+## Why Matrix
 
 - **One Hub, many Machines.** Place sessions on any enrolled host and switch
   between them without changing IDEs or juggling SSH tabs.
@@ -73,7 +73,7 @@ process away from the Machine where it started.
 - **Plugins are releases, not scripts.** Signed, immutable, Machine-scoped
   generations stage, probe, activate, drain, and roll back explicitly.
 - **The control plane is yours.** Run the Hub, database, Machines, credentials,
-  and release policy on infrastructure you control—there is no shared Cowboy
+  and release policy on infrastructure you control—there is no shared Matrix
   cloud.
 
 ## Quick start
@@ -89,7 +89,7 @@ Machines where your work lives.
 
 ### 1. Build
 
-Clone Cowboy, enter its pinned environment, install checkout-local frontend
+Clone Matrix, enter its pinned environment, install checkout-local frontend
 dependencies, and build a release:
 
 ```sh
@@ -126,7 +126,7 @@ fail-closed production migration into a new SQLite file.
 
 To add another Linux or macOS host, build the target-platform bootstrap with
 <code>just build-machine-bootstrap</code>. Create a one-time enrollment code in
-Cowboy, then run the generated command on that Machine:
+Matrix, then run the generated command on that Machine:
 
 ```sh
 cowboy register https://cowboy.example --background
@@ -153,12 +153,12 @@ installed release.
 | DeepSeek Harness         | DeepSeek  | DeepSeek's native agent harness                        | Local                    |
 | Your Plugin              | You       | Any ACP agent packaged as a `.cowboy-plugin`           | Opt-in                   |
 
-<sub>¹ Antigravity in Cowboy is not a Google-supported configuration.</sub>
+<sub>¹ Antigravity in Matrix is not a Google-supported configuration.</sub>
 
 ## Architecture
 
 <p align="center">
-  <img src="docs/architecture/multi-machine.svg" alt="Desktop and Mobile clients connect to a self-hosted Cowboy Hub, which persists authoritative state and routes work to three Machine-owned runtimes" width="1100">
+  <img src="docs/architecture/multi-machine.svg" alt="Desktop and Mobile clients connect to a self-hosted Matrix Hub, which persists authoritative state and routes work to three Machine-owned runtimes" width="1100">
 </p>
 
 | Boundary              | Owns                                                                 | Does not own                                      |
@@ -180,7 +180,7 @@ component map and end-to-end request flow.
 ### Local and remote execution
 
 Choose a **Project**, grouped by Machine and directory, then an installed AI
-such as **Codex · Machine 01** or **Claude Code · Machine 01**. Cowboy determines
+such as **Codex · Machine 01** or **Claude Code · Machine 01**. Matrix determines
 Local or Remote from the AI runtime and project locations.
 
 Codex and Claude Code each use one Provider Plugin for both modes. In Local
@@ -190,7 +190,7 @@ on the runtime Machine; files, shell commands, and task processes run on the
 project Machine. For example, an AI on Machine 01 can work on a repository on
 Machine 02 without installing another AI Provider on Machine 02.
 
-Cowboy owns the target binding, transport, reconnect, cancellation, and target
+Matrix owns the target binding, transport, reconnect, cancellation, and target
 worktree. Each Provider Plugin adapts its native tools to that environment.
 Code, Review, Git, and uploads follow the same bound target. If the target is
 unavailable, the session never silently switches execution to the runtime
@@ -209,7 +209,7 @@ keyboard/Vim control for sustained engineering work.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-desktop-surface-dark-v3.webp">
-    <img src="site/assets/cowboy-desktop-surface-light-v2.webp" alt="Abstract Cowboy Desktop workspace with a session rail, prompt editor, and live Agent timeline" width="1100">
+    <img src="site/assets/cowboy-desktop-surface-light-v2.webp" alt="Abstract Matrix Desktop workspace with a session rail, prompt editor, and live Agent timeline" width="1100">
   </picture>
 </p>
 
@@ -221,7 +221,7 @@ same durable worker.
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-mobile-dark-v3.webp">
-    <img src="site/assets/cowboy-mobile-light-v2.webp" alt="Abstract Cowboy Mobile surfaces for sessions, Agent work, and code review" width="960">
+    <img src="site/assets/cowboy-mobile-light-v2.webp" alt="Abstract Matrix Mobile surfaces for sessions, Agent work, and code review" width="960">
   </picture>
 </p>
 
@@ -236,11 +236,11 @@ chrome.
 accents. See [app icons and platform behavior](docs/branding-and-app-icons.md)
 for Home Screen installation and native icon switching.
 
-<p align="center"><img src="site/assets/cowboy-colorways-v10.svg" width="760" alt="A selection of Cowboy's fifty icon colorways"></p>
+<p align="center"><img src="site/assets/cowboy-colorways-v10.svg" width="760" alt="A selection of Matrix's fifty icon colorways"></p>
 
 ## Plugin ecosystem
 
-A **Plugin** is Cowboy's only discoverable, installable, upgradable, rollback,
+A **Plugin** is Matrix's only discoverable, installable, upgradable, rollback,
 and uninstall unit. Publishing makes an immutable release available; it never
 silently installs or activates that release on a Machine.
 
@@ -253,7 +253,7 @@ source → signed .cowboy-plugin → Catalog → stage + probe → atomic activa
 | Agent Provider      | Codex, Claude Code, Antigravity, Grok Build, Codex · DeepSeek, Claude Code · DeepSeek, DeepSeek Harness |
 | Code intelligence   | Zed — process-isolated symbols, hover, definitions, and references                                    |
 | Agent calls         | Review — read-only code and design reviews by another agent family                                    |
-| Memory              | Matrix — shared, evidence-backed long-term memory across sessions                                     |
+| Memory              | Zion — shared, evidence-backed long-term memory across sessions                                     |
 | Workspace extension | GitHub — pull requests, issues, and Actions through the Machine's GitHub CLI session                  |
 | Machine browser     | Machine browser — owner-operated Chromium for account sign-in, isolated per account                   |
 | Authentication      | [Better Auth](examples/authentication/better-auth/README.md), Passkeys, Password, Google, Apple — signed data-only local and OIDC sign-in ([overview](examples/authentication/README.md)) |
@@ -269,7 +269,7 @@ The extension boundary is deliberately narrow:
 - failure leaves the previous generation active, while old and new generations
   can drain side by side;
 - sessions stay pinned to their exact Provider and authentication generations;
-- Provider UI is typed, data-only IR rendered by Cowboy—Plugins cannot inject
+- Provider UI is typed, data-only IR rendered by Matrix—Plugins cannot inject
   arbitrary JavaScript, HTML, CSS, or DOM access.
 
 Start with [Installable Plugin packages](docs/plugin-packages.md), then read
@@ -278,7 +278,7 @@ Start with [Installable Plugin packages](docs/plugin-packages.md), then read
 
 ## Safety and ownership
 
-| Invariant                       | Cowboy's contract                                                                  |
+| Invariant                       | Matrix's contract                                                                  |
 | ------------------------------- | ---------------------------------------------------------------------------------- |
 | **Self-hosted state**           | The Hub and SQLite/PostgreSQL data stay on infrastructure you control.              |
 | **Outbound Machine transport**  | Remote Machines dial the Hub; development hosts do not expose a public listener.    |
@@ -349,7 +349,7 @@ the contracts in [docs/requirements.md](docs/requirements.md).
 
 ## Project status
 
-Cowboy is built in public and remains pre-stable. The architecture and test
+Matrix is built in public and remains pre-stable. The architecture and test
 suite are substantial, but packaging, compatibility guarantees, and upgrade
 policy are still converging toward 1.0. Use it from source today; pin the commit
 you deploy and read the repository history before upgrading.
@@ -368,4 +368,4 @@ information to include with a change.
 
 ## License
 
-Cowboy is available under the [MIT License](LICENSE).
+Matrix is available under the [MIT License](LICENSE).

@@ -1,15 +1,15 @@
-# Agent API: Cowboy as a token-frugal MCP surface
+# Agent API: Matrix as a token-frugal MCP surface
 
 Status: product control catalog, durable admission receipts and API coverage
 guards implemented, 2026-10-18. Activation follows the Controller and Machine
-compatibility gates below. Agents prefer MCP for Cowboy state and control; the
+compatibility gates below. Agents prefer MCP for Matrix state and control; the
 CLI remains supported for people, unavailable capabilities and host operations.
 
 ## Problem
 
-Cowboy owns live session state; Matrix owns durable historical evidence. Native
+Matrix owns live session state; Zion owns durable historical evidence. Native
 agents own execution and conversation state. The MCP surface gives an agent
-bounded access to Cowboy's sessions, queue, usage, documents and managed calls.
+bounded access to Matrix's sessions, queue, usage, documents and managed calls.
 The `cowboy review` CLI remains a single-command shortcut to the same review
 contract. Neither surface creates a second review engine or memory store.
 
@@ -44,7 +44,7 @@ compose related reads and select fields before returning them to the agent.
 ## Native coverage and the residual gap
 
 Claude Code's hosted programmatic tool calling excludes MCP tools, and neither
-Codex nor Claude can compose another product's operations server-side. Cowboy
+Codex nor Claude can compose another product's operations server-side. Matrix
 owns sessions, queues, drafts, transcripts and managed calls, so composition
 must run beside that state. The local layer can be deleted when both runtimes
 compose MCP operations natively with equivalent budgets; the flat operations
@@ -52,8 +52,8 @@ would then remain. Claude and Codex share the same stdio MCP server.
 
 ## Transport and authority
 
-Review directory defaults use `cowboy.preferences.schema()` and
-`cowboy.preferences.get("code")`. The existing `preferences.update` action
+Review directory defaults use `matrix.preferences.schema()` and
+`matrix.preferences.get("code")`. The existing `preferences.update` action
 accepts `{scope:"code", folder_id?, expected, change}`: omit `folder_id` for the
 calling session, otherwise select an owned directory. Copy its exact `override`
 object into `expected`; use `change:{inherit:true}` to remove the override, or
@@ -70,7 +70,7 @@ queue. Its receipt says **accepted**, not committed. The 4,096 most recently
 used receipts are retained until eviction or Controller restart. An evicted
 operation still in the sync dedupe window returns `receipt_expired` instead of
 acknowledging an unverified replay.
-`cowboy_receipt({domain:"preferences",operation})` can therefore return unknown;
+`matrix_receipt({domain:"preferences",operation})` can therefore return unknown;
 read current settings before retrying with the same input, expectation and
 operation. A changed expectation or operation is a new user decision.
 Compare/apply and exact-input replay are serialized with browser mutations. This
@@ -114,7 +114,7 @@ closed managed-call `Action` enum. Compatibility is explicit:
 - Discovery reports that authenticated grant's capabilities. A remote session's
   runtime Machine may have a different protocol from its execution Machine;
   querying the runtime's connection would advertise the wrong surface.
-- `cowboy mcp` probes `agent_status` once at startup. Outside a Cowboy session,
+- `cowboy mcp` probes `agent_status` once at startup. Outside a Matrix session,
   with invalid wiring or an explicitly unsupported peer, it advertises no tools
   or resources. A bound parent whose gateway is starting or reconnecting retains
   the four compact tool definitions: worker readiness can depend on MCP
@@ -128,16 +128,18 @@ Managed child sessions have no grant and no Agent API.
 
 | Tool             | Program | Purpose                                               |
 | ---------------- | ------- | ----------------------------------------------------- |
-| `cowboy_status`  | none    | Session view and whether managed calls are enabled    |
-| `cowboy_read`    | TS/JS   | Read-only composition over the operations below       |
-| `cowboy_execute` | none    | One explicit domain action with a stable operation ID |
-| `cowboy_receipt` | none    | Inspect a call or document receipt without a sandbox  |
+| `matrix_status`  | none    | Session view and whether managed calls are enabled    |
+| `matrix_read`    | TS/JS   | Read-only composition over the operations below       |
+| `matrix_execute` | none    | One explicit domain action with a stable operation ID |
+| `matrix_receipt` | none    | Inspect a call or document receipt without a sandbox  |
 
-`cowboy_read({help:"index"})` discovers namespaces; `help:"read"` and
+The legacy `cowboy_read`, `cowboy_execute`, `cowboy_receipt` and `cowboy_status` names remain aliases with identical schemas and receipts. Both `matrix` and `cowboy` CodeAct globals are supported.
+
+`matrix_read({help:"index"})` discovers namespaces; `help:"read"` and
 `help:"actions"` return declarations from the current Controller via the same
-bounded read broker (`cowboy.api.help(topic)`). Help and code are mutually
+bounded read broker (`matrix.api.help(topic)`). Help and code are mutually
 exclusive. No bundled-SDK fallback can falsely advertise a newer capability.
-`cowboy_status` and help return a content revision for reusing known
+`matrix_status` and help return a content revision for reusing known
 declarations. The four tool definitions stay stable for the MCP process; an
 unavailable capability is reported instead of silently falling back. Use
 `help:"session"`, `"sessions"`, `"usage"`, `"calls"`, `"machines"`,
@@ -154,8 +156,8 @@ authorizing a model, and is embedded in the Controller so a catalog refresh
 needs only a Controller release. The help index lists it.
 
 Resource `cowboy://sdk/v1` also obtains the current Controller's strict
-declaration ([`components/server/src/agent_api.rs`](../components/server/src/agent_api.rs) `SDK`). `cowboy_read`
-runs CODE as `async ({cowboy}) => { CODE }`, or a module exporting a default
+declaration ([`components/server/src/agent_api.rs`](../components/server/src/agent_api.rs) `SDK`). `matrix_read`
+runs CODE as `async ({matrix}) => { CODE }`, or a module exporting a default
 function with `format: "module"`; `language: "js"` selects JavaScript.
 
 | Namespace       | Operations                                                                                                                                                                                                                                                                                                                                                                                                                                                 |
@@ -207,11 +209,11 @@ opt-in rollover on notice (Phase 2C).
 ### Completion notices
 
 `calls.start` and `review.start` accept `notify:true`. When that call reaches a
-terminal state, the Controller queues one `[Cowboy] Managed call … finished`
+terminal state, the Controller queues one `[Matrix] Managed call … finished`
 prompt into the parent session through the ordinary next-turn queue: an idle
 parent starts a turn, a busy parent sees it at its next turn, and a paused queue
 holds it. The prompt's call-scoped id (`call-notice:<call_id>`) deduplicates
-repeats, records a Cowboy origin rather than a human one, and never resets the
+repeats, records a Matrix origin rather than a human one, and never resets the
 scheduler's unattended-turn guard. A parent that is closing or gone gets none.
 The agent should end its turn instead of polling `calls.wait`, then read
 `calls.result`. Opted-in notices are persisted in `managed_call_notices` so
@@ -244,10 +246,10 @@ names the queued `prompt` id, the `target` and a `next` step.
 
 A result is bound to the prompt's own turn: the first `TurnEnd` after its
 echoed user message, never the session's later state, so a following prompt
-cannot change it. When that turn ends, the Controller queues one `[Cowboy]
+cannot change it. When that turn ends, the Controller queues one `[Matrix]
 Session … finished the turn for your message …` prompt into the sender through
 the ordinary next-turn queue (`session-notice:<target>:<prompt>`, deduplicated,
-Cowboy origin `session_notice`), with the stop reason and the last 1,200
+Matrix origin `session_notice`), with the stop reason and the last 1,200
 characters of the peer's reply. A peer that stopped without a turn end, a
 prompt that left the queue without reaching the worker, and a deleted peer each
 produce their own notice. Before delivery the Controller rechecks that the
@@ -275,7 +277,7 @@ Use `sessions.delegate` to create an executor from a task brief. Give
 `preset` as `provider/preset`, a `title`, a `task_id`, and a `brief`. Optional
 `cwd` and `machine_id` override the caller's execution workspace and Machine.
 `owns` lists up to 32 repo-relative paths or globs. `base` can name a full commit
-SHA or a branch to merge before beginning the brief. Cowboy prepends the v3
+SHA or a branch to merge before beginning the brief. Matrix prepends the v3
 executor contract, forces notifications on, and returns the creation receipt
 with `task_id`. The child exposes the task metadata under `sessions.info`
 `delegation`. See [sessions.delegate v1](sessions-delegate.md#v1-scope).
@@ -296,7 +298,7 @@ A budget with Goal Mode disabled is invalid. For example:
   goal_mode: true, goal_token_budget: 40000 }
 ```
 
-Cowboy sends the full initial brief, including the executor contract and base
+Matrix sends the full initial brief, including the executor contract and base
 instructions, as Turn 1. It sets a separate concise native objective (at most
 1,500 characters) on that already-started turn; it never submits the goal as
 a second prompt. Retained adapters that cannot attach a goal, or an optional
@@ -355,14 +357,14 @@ watch continues. Advisory reminders raised during the window appear in
 decision and returns the same result on replay. Changing the wait window
 does not resubmit an otherwise identical operation.
 
-Cowboy retains a durable completion notice until the caller shows activity
+Matrix retains a durable completion notice until the caller shows activity
 in the same turn after the MCP reply was handed to its transport. If that
 handoff is unconfirmed by turn end, cancellation, disconnect or Controller
 restart, the notice can still arrive. It names the original operation so the
 caller can ignore a result it already saw.
 
 While a watched turn runs, after 30 minutes of unheld inactivity the watch
-can queue a `[Cowboy] Reminder` into a warm sender, or record a deduplicated
+can queue a `[Matrix] Reminder` into a warm sender, or record a deduplicated
 owner alert for a dormant/idle sender as above. A pause, resource wait, or
 pending human request stops that clock. A queued reminder is withdrawn if
 activity resumes or the watch ends. Approval and question reminders go to
@@ -382,17 +384,17 @@ watches no longer count as open while their notices wait. This reduces
 independent cold planner turns without changing the watched prompt's own
 progress.
 
-The watch polls Hub state every 2 s for at most 24 h. Cowboy saves a restart
+The watch polls Hub state every 2 s for at most 24 h. Matrix saves a restart
 record when the watch starts. After a Controller restart it rechecks ownership
 and resumes a still-queued or running prompt for the remaining time. If the
-completed turn is still visible, Cowboy submits the normal completion notice
+completed turn is still visible, Matrix submits the normal completion notice
 with its original id. If the outcome is unknown or the watch has already
-reached 24 h, Cowboy submits a catch-up with the prompt's current state.
+reached 24 h, Matrix submits a catch-up with the prompt's current state.
 If saving the record fails, the watch still runs for the lifetime of the
-Controller process. On replay or receipt read (`cowboy_receipt`,
+Controller process. On replay or receipt read (`matrix_receipt`,
 `operations.receipt`), an older receipt reports `notify:"recovering"` while its
 restart record exists and `notify:"lost"` once it is absent. Both receipt states
-offer a wait command. Cowboy waits for runtime reconciliation when prompt
+offer a wait command. Matrix waits for runtime reconciliation when prompt
 evidence is missing and retries terminal delivery until the sender's queue
 write is acknowledged or a worker echo is durable. Held outcomes are saved
 before being retired from the open set; assigned waves save the batch id and
@@ -414,16 +416,16 @@ installed CLI can wait with `cowboy api GET`. `cowboy session wait <session>
 `GET /api/sessions/{id}/watches` lists the sender session's active watches.
 Each row records the target and prompt id, `submit` or `create`, the epoch-ms
 start time, queued or running state, pending human attention, and the most
-recent reminder Cowboy admitted, if any. A later withdrawal can remove that
+recent reminder Matrix admitted, if any. A later withdrawal can remove that
 reminder from the sender's queue. The endpoint applies session visibility to
 the sender and target. The `peer_watches_updated` WebSocket event names the
 sender so clients can refresh the list. After a restart the pane repopulates
-as Cowboy re-arms watches for still-queued or running prompts.
+as Matrix re-arms watches for still-queued or running prompts.
 
 Antigravity sessions are paced like every other Provider's
 ([requirements](requirements.md), owner decision 2026-11-22): Agent API
 commands dispatch into them, and call, peer and scheduled notices start their
-turns. The denial of native subagents and schedules names the Cowboy path:
+turns. The denial of native subagents and schedules names the Matrix path:
 read-only delegation through calls, file-editing delegation through another
 session.
 
@@ -517,7 +519,7 @@ not gain this access.
 
 `usage.read(account)` defaults to the `quota` section: the Provider's cached
 `rate_limits` payload. Select `section:"account"` for its reported account/plan
-or balance information, or `section:"activity"` for its cached activity. Cowboy
+or balance information, or `section:"activity"` for its cached activity. Matrix
 preserves Provider fields and units instead of adding another parser. For
 example, `usedPercent` means used, `windowDurationMins` is minutes, and
 `resetsAt` is epoch seconds; `observed_at_ms` is milliseconds. Daily activity is
@@ -683,7 +685,7 @@ host declares that usage account and every such host is pinned to `local`, and
 otherwise fails closed; Antigravity keeps its normal runtime
 restrictions.
 
-`cowboy.accounts.usage(account_id)` reads the same owner-scoped observation as
+`matrix.accounts.usage(account_id)` reads the same owner-scoped observation as
 `GET /api/provider-accounts/{account_id}/usage`. Explicit
 `control.apply("usage.refresh",{account:account_id})` or `POST` to that URL
 waits for the bounded, coalesced refresh. CLI equivalents are
@@ -719,9 +721,9 @@ For example, one read program can resolve the current account and select only
 its reported quota data:
 
 ```ts
-const current = await cowboy.session.usage();
+const current = await matrix.session.usage();
 if (!current.account) return { account: null, usage: current.usage };
-const quota = await cowboy.usage.read(current.account);
+const quota = await matrix.usage.read(current.account);
 return {
   account: current.account,
   observed_at_ms: quota.observed_at_ms,
@@ -772,11 +774,11 @@ session options and Tools defaults/overrides reuse the same owners as the UI.
 
 ### Product control catalog
 
-`cowboy.control.list()` returns domain counts and explicit owner boundaries.
+`matrix.control.list()` returns domain counts and explicit owner boundaries.
 `list("sessions")` lists only that domain; `describe("sessions.configure")`
 returns its input and current availability. Discovery accounts for the live
 product role and execution Machine protocol. It never grants authority. Use
-`cowboy_read({help:"control"})` once, then reuse the API revision.
+`matrix_read({help:"control"})` once, then reuse the API revision.
 
 The catalog covers ordinary session creation, remote placement, configuration,
 wake/hibernate/reload, queue/draft edits and scheduling, shared folders/order,
@@ -865,7 +867,7 @@ diff, or its preview button for the current worktree file (deleted files have no
 preview button). The comparison picker retains Review's branch/committed/
 uncommitted semantics; it is not an authorship claim about which agent wrote
 each change. Agents use native Git to identify paths and the synchronized
-`comparison` value to match that scope; Cowboy owns only UI navigation here.
+`comparison` value to match that scope; Matrix owns only UI navigation here.
 
 An agent never writes shared Tools defaults, stages a continuation of its own
 lineage without inheritance, or starts a fresh session holding a Tools switch it
@@ -907,7 +909,7 @@ a conflict. Slow submissions return a pending receipt after 500 ms, before the
 gateway transport deadline. The admitted task survives caller disconnect. Its
 result is saved independently of the domain effect: a crash between those events
 leaves `pending/outcome:unknown`, **never permission to repeat under a new ID**.
-`cowboy_receipt({domain:"control",operation})` observes this ledger. Results
+`matrix_receipt({domain:"control",operation})` observes this ledger. Results
 over 8 KiB return a compact pointer to
 `control.read("operations.receipt",
 {operation},selection)`; use it to continue
@@ -966,7 +968,7 @@ notifications remain silent. Framing follows the
 
 ## Explicit effects and recovery
 
-`cowboy_execute({action,arguments,operation})` invokes one existing domain
+`matrix_execute({action,arguments,operation})` invokes one existing domain
 writer. It does not evaluate code or promise atomicity across domains.
 
 | Action               | Contract                                                                                                                                        |
@@ -994,12 +996,12 @@ input files, continuation, limits and rollout requirements.
 
 ### Provider account metadata
 
-Provider subscription identities are distinct from Cowboy product users and
-Machine placement. `cowboy_read({help:"accounts"})` loads their small schema on
+Provider subscription identities are distinct from Matrix product users and
+Machine placement. `matrix_read({help:"accounts"})` loads their small schema on
 demand; the four resident MCP tools do not expand into per-setting tools.
 `accounts.list()` returns only the authenticated operator's registry. Writes and
 receipts revalidate the current parent's ownership and active operator role.
-`cowboy_receipt({domain:"accounts",operation})` resolves the same parent-scoped
+`matrix_receipt({domain:"accounts",operation})` resolves the same parent-scoped
 operation after a lost reply. SQLite and PostgreSQL commit registry revision,
 generated account ID and receipt together. Reusing an operation with different
 input fails. Concurrent edits return `revision_conflict` and the current
@@ -1021,7 +1023,7 @@ document separate `CLAUDE_CONFIG_DIR` directories for simultaneous claude.ai
 logins. They explicitly exclude isolation of two Console sign-ins without API
 keys, whose credentials live elsewhere. This supports configuration-directory
 isolation for personal subscriptions; it is not a guarantee against account
-enforcement or authorization to evade limits. Cowboy still requires a verified
+enforcement or authorization to evade limits. Matrix still requires a verified
 identity recipe for the exact signed Provider release before named login, and
 keeps session admission gated until runtime acceptance is complete.
 
@@ -1098,7 +1100,7 @@ generation the account ever had, then delivers it to every admitted Machine.
 Machines propose refreshed credentials; the Service compare-and-swaps them on the
 account vault and redistributes the winner, while a loser is re-projected. A
 refreshed credential's identity evidence must match the account's. Antigravity
-keeps its signed owner-declared Google identity: the subject is the Cowboy
+keeps its signed owner-declared Google identity: the subject is the Matrix
 account UUID, with no credential-derived vendor identity claim. Its new
 named logins use the `google-subscription` method and the vault stores the
 `google-account` twin; the default account remains unavailable.
@@ -1121,8 +1123,8 @@ cowboy account promote-native-login ACCOUNT_ID --machine MACHINE_ID --operation 
 
 HTTP: `POST /api/provider-accounts/{account_id}/promote-native-login` with
 `{machine_id,operation}`; repeat the identical request after uncertainty.
-MCP: `cowboy_execute({action:"accounts.promote_native_login",operation,arguments:{account_id,machine_id}})`
-and `cowboy_receipt({domain:"promotions",operation})`. A committed receipt
+MCP: `matrix_execute({action:"accounts.promote_native_login",operation,arguments:{account_id,machine_id}})`
+and `matrix_receipt({domain:"promotions",operation})`. A committed receipt
 includes the vault generation, not the credential. Reusing the operation with
 another account or Machine is refused. A definite pre-vault refusal is
 recorded as `not_started`; reusing its operation ID returns the same refusal.
@@ -1177,14 +1179,14 @@ prompt to an existing `default` session waits with a "continue it in a new agent
 on a named account" reason. Those sessions stay listable and readable.
 
 Login and receipt responses include a relative `continue_url`. Resolve it
-against the Cowboy origin and give it to the user to continue the same login on
+against the Matrix origin and give it to the user to continue the same login on
 Desktop or Mobile. The fragment contains only account and request IDs, not
 authorization links or codes. Product login is still required. The owner-checked
 `GET /api/provider-accounts/{account_id}/logins/{request_id}` resolves the
 original durable operation across CLI and MCP namespaces; `DELETE` requests
 cancellation of that same operation. Neither route starts another native login.
 The page verifies the current account/dataset before reading the challenge,
-stores only recovery metadata and submits the code directly to Cowboy. Keep
+stores only recovery metadata and submits the code directly to Matrix. Keep
 using the original parent-scoped MCP operation for MCP receipt/cancel calls.
 
 A fresh, explicitly requested native login can retire an older failed attempt
@@ -1206,12 +1208,12 @@ closed. Browser conformance covers both surfaces and themes, lost responses,
 remount recovery and keyboard traversal; it is not physical-iOS or real-account
 acceptance.
 
-Permanent Cowboy access revocation uses `accounts.revoke` with
+Permanent Matrix access revocation uses `accounts.revoke` with
 `{account_id, expected_revision}` and an explicit operation ID. It fences the
 account and captures its cleanup plan atomically; it does not cancel Provider
 billing. Reuse the identical input/operation after an uncertain response. An
 already revoking account refuses a different operation. Read
-`cowboy.accounts.revocation_status(account_id)` for the original plan's state
+`matrix.accounts.revocation_status(account_id)` for the original plan's state
 and exact missing evidence. `accounts.reconcile` with `{account_id}` resumes
 that plan from any same-owner session; the original parent-scoped `{}` form
 remains supported. Discovery never supplies cleanup authority: each stage
@@ -1236,10 +1238,10 @@ retry after remount, and lists offline/unconfirmed targets. Only confirmed
 completion clears the pending status. The account remains permanently disabled;
 metadata enablement cannot undo revocation.
 
-`cowboy_execute({action:"accounts.login_start",operation,arguments:{account_id,
+`matrix_execute({action:"accounts.login_start",operation,arguments:{account_id,
 machine_id,provider_version,generation_digest,method}})`
 starts an explicitly requested native login.
-`cowboy_receipt({domain:"logins",operation})` observes the same parent-scoped
+`matrix_receipt({domain:"logins",operation})` observes the same parent-scoped
 operation. Both recheck the current owner/operator role. SQLite and PostgreSQL
 reserve the immutable request ID and exact input before dispatch. Only the fresh
 claimant may send a native login command. Concurrent retries share one
@@ -1248,7 +1250,7 @@ including after process loss or expiration. Receipts contain no login URL, code
 or credential. Use the existing owner-checked HTTP/CLI flow for interactive
 challenges and code submission.
 
-`cowboy_execute({action:"accounts.login_cancel",operation,arguments:{}})`
+`matrix_execute({action:"accounts.login_cancel",operation,arguments:{}})`
 cancels the original login operation from the same parent session. It first
 persists cancel intent in the existing DB receipt, then uses the HTTP
 cancellation writer. It accepts no alternate request ID, account or Machine. A
@@ -1478,7 +1480,7 @@ scoped to the authenticated owner and calling parent session. Reusing a
 migration ID with different input is refused. These actions require an already
 registered named session and admitted native login; they do not enable public
 named login or creation. The read-only
-`cowboy.accounts.transition_status(operation)` MCP method exposes owner- and
+`matrix.accounts.transition_status(operation)` MCP method exposes owner- and
 parent-scoped durable progress: `planned`, `stop_confirmed`,
 `binding_committed`, or `completed`; missing and foreign-owner operations both
 return `unknown`. It reads one database snapshot without vendor probes, native
@@ -1631,7 +1633,7 @@ unavailable methods remain visible with their reason. Adding metadata does not
 make an unsupported Provider login or gated session runtime available.
 
 `GET /api/provider-accounts/{account_id}/logins` and
-`cowboy.accounts.logins(account_id,{after_machine?,limit?})` discover the latest
+`matrix.accounts.logins(account_id,{after_machine?,limit?})` discover the latest
 native login reservation on each Machine, including attempts started by another
 device, CLI or MCP session. Pages are ordered by Machine ID (default 20, maximum
 50); pass `next_after_machine` as `after_machine` for the next page. Discovery
@@ -1640,7 +1642,7 @@ back to an older completed generation while a replacement is pending. Results
 contain no credentials, native identity, authorization code or OAuth challenge
 URL.
 
-`cowboy.accounts.login_status(account_id,request_id)` uses the same
+`matrix.accounts.login_status(account_id,request_id)` uses the same
 owner-checked continuation as the GUI and may reconcile the existing completion.
 An agent can cancel a discovered attempt with `accounts.login_cancel_request`
 and arguments `{account_id,request_id}`; this resolves and cancels the original
@@ -1664,7 +1666,7 @@ remain authoritative. Closing that view neither asserts process exit nor starts
 another attempt automatically.
 
 For an already recorded revocation intent, MCP can explicitly retry
-`cowboy_execute({action:"accounts.reconcile",arguments:{},operation:ORIGINAL_ID})`
+`matrix_execute({action:"accounts.reconcile",arguments:{},operation:ORIGINAL_ID})`
 from the same parent session. This does not create a revocation intent or enable
 the gated account logout flow. Each remote target has a two-second cooperative
 wait budget and each stage uses at most four concurrent requests. A slow target
@@ -1871,7 +1873,7 @@ transaction lock as account, login and grant admission. Only complete scoped
 evidence can persist `revocation_completed`; concurrent retries and restart
 recovery reuse the original receipt. Completed operations leave automatic
 recovery discovery and reconciliation returns without remote effects. The
-account remains disabled and fenced against re-enabling. This is local Cowboy
+account remains disabled and fenced against re-enabling. This is local Matrix
 cleanup completion, not upstream token revocation or subscription cancellation.
 The diagnostic inventory reports `account_completed` from this receipt and
 `completion_admission: internal_only`; public lifecycle entry is still gated.
@@ -2006,7 +2008,7 @@ opens. Existing sessions deserialize and migrate to `default`.
 ### User preferences and configuration coverage
 
 About's Usage account order and Machine order are user-owned DB state, shared by
-mobile, desktop and agents. `cowboy_read({help:"preferences"})` discovers the
+mobile, desktop and agents. `matrix_read({help:"preferences"})` discovers the
 contract without loading unrelated declarations. `preferences.get("about")`
 returns the revision, values and compact ID/name choices, without usage details
 or resource metrics. `usage_order` and `machine_order` are unique ID arrays:
@@ -2035,14 +2037,14 @@ rollback; the authority registry's stored format is unchanged.
 one transaction, and persists the exact result alongside the operation receipt.
 A revision conflict returns `current`; retry only after reconciling the user's
 intent. An uncertain write reuses identical input and operation, or queries
-`cowboy_receipt({domain:"preferences",operation})`. Receipts are parent-scoped.
+`matrix_receipt({domain:"preferences",operation})`. Receipts are parent-scoped.
 WebSocket invalidations contain only scope/revision and reach only that user. UI
 writes bind the dataset observed by the editor; switching accounts cannot
 redirect an old proposal into the new account.
 
-#### Cowboy MCP Skills (explicit workflow invocation)
+#### Matrix MCP Skills (explicit workflow invocation)
 
-Discover on demand with `cowboy_read({help:"skills"})`. These built-in skills
+Discover on demand with `matrix_read({help:"skills"})`. These built-in skills
 are strategy and defaults, never a new permission or an automatic prompt
 injection. The user's explicit instructions override Skill Config defaults
 within the existing Controller admission rules.
@@ -2055,7 +2057,7 @@ within the existing Controller admission rules.
 
 Read API (no side effects):
 
-- `cowboy.skills.list()` returns `{skills,prompts,ttlMs:300000,cacheScope:"private"}`.
+- `matrix.skills.list()` returns `{skills,prompts,ttlMs:300000,cacheScope:"private"}`.
   `get(uri_or_id)` returns `{skill,ttlMs,cacheScope}`. Skill descriptors carry
   `uri`, `frontmatter:{name,description}`, and `resources:[{uri,digest,size}]`.
 - `read(uri_or_id)` returns `{uri,mimeType,text}`. Immutable
@@ -2148,12 +2150,12 @@ authenticated HTTP/CLI path remains the fallback until those components are
 updated; restart MCP discovery when adopting its new help and receipt domain.
 Retain accepted worker generations during a resident Machine update.
 
-Future Cowboy settings should expose AI-readable schema and an explicit MCP
+Future Matrix settings should expose AI-readable schema and an explicit MCP
 action by default, with a documented reason for any exception. Documented
 exceptions: Device `execution.user_mcp` and `execution.user_mcp_allowlist`
 ([`antigravity-user-mcp-r2-design.md`](antigravity-user-mcp-r2-design.md)) are
 host-level execution security switches; they remain discoverable in the Device
-configuration schema and intentionally expose no AI-callable Cowboy MCP write
+configuration schema and intentionally expose no AI-callable Matrix MCP write
 action (host-owner `device.toml` edits only). Keep storage
 ownership: UI-edited user state belongs in DB; Service/Device configuration
 remains in the unified configuration framework and retains its validation,
@@ -2202,7 +2204,7 @@ Programs run on the Controller host in a fresh process per call:
   with the current per-session holders. A `capacity` refusal is a transient
   admission result, never an empty search.
 
-The runtime reaches Cowboy only through line-delimited frames on its standard
+The runtime reaches Matrix only through line-delimited frames on its standard
 streams. The broker validates every operation and its arguments, allows 16
 calls, bounds each reply to 256 KiB and all traffic to 1 MiB. Results over 16
 KiB fail with `result_too_large` instead of being truncated into malformed JSON;
@@ -2217,7 +2219,7 @@ dispatcher.
 
 ## Stages
 
-0. **Read-only (implemented).** Protocol 30, `cowboy_status`, `cowboy_read`, the
+0. **Read-only (implemented).** Protocol 30, `matrix_status`, `matrix_read`, the
    operations above, `cowboy mcp`. Activation needs a Controller release and a
    Machine maintenance release with an accepted worker pin for the wire floor.
 1. **Explicit writes (implemented).** Protocol 31, four tools, calls and
@@ -2225,7 +2227,7 @@ dispatcher.
    copied over remote call launches. Product catalog effects use a separate
    durable admission ledger with explicit uncertain outcomes (stage 3).
 2. **Automatic delivery (implemented).** Ordinary Codex and Claude sessions
-   register the session Cowboy MCP without changing user configuration or
+   register the session Matrix MCP without changing user configuration or
    copying gateway credentials. Local sessions inherit `COWBOY_CALL_CONTEXT`;
    Codex Remote uses native MCP `environment_id`, and Claude Remote uses its
    existing target MCP relay. Codex asks native for configured server names once

@@ -10,7 +10,7 @@ and executor releases; the source revision is not their deployment receipt.
 
 Sources were Hawk's `cowboy.service` journal, OVH's Machine user-service
 journal (read as its owning `ubuntu` user through the registered `ovh` alias),
-Cowboy MCP session/Machine observations, and existing recovery receipts.
+Matrix MCP session/Machine observations, and existing recovery receipts.
 No running session was interrupted or sent a diagnostic prompt.
 
 The available Controller journal from October 18 through the audit contained
@@ -57,7 +57,7 @@ The following are source findings, not newly reproduced production failures:
    `outbox` and `seen_commands` are in-memory collections. They help surviving
    workers reconnect, but do not alone provide host-reboot durability. Native
    provider transcripts are separate evidence and cannot be assumed to contain
-   every Cowboy receipt, queue mutation, or lifecycle event.
+   every Matrix receipt, queue mutation, or lifecycle event.
 3. **An uncertain recovery start can become a permanent fence.**
    `components/machine/src/machine_cli/execution/recovery.rs` refuses when a
    saved `launch-requested.json` or `started.json` exists but the keeper cannot
@@ -116,7 +116,7 @@ contract proven to preserve the same information. Coordinate spool admission
 with emission: inability to persist cannot silently become ACK eligibility.
 Reserve capacity for lifecycle/control records, bind records to their owner and
 incarnation, enforce retention and deletion rules, and backpressure instead of
-silently evicting unacknowledged entries. This spool owns Cowboy transport
+silently evicting unacknowledged entries. This spool owns Matrix transport
 receipts, not a replacement native transcript or agent memory store.
 
 ### 2. Reconcile each session from evidence
@@ -167,7 +167,7 @@ user work when safe.
 
 ### 4. Make failure and recovery inspectable
 
-Extend existing diagnostics and session inspection, including typed Cowboy MCP
+Extend existing diagnostics and session inspection, including typed Matrix MCP
 discovery, with content-free evidence: blocked dependency, original operation,
 binding/incarnation, last durable sequence, last observation, retry time,
 attempt count, and whether user action is required. Show these in the session UI
@@ -215,7 +215,7 @@ recovery attempts and readiness revalidation. Finally expose the unified health
 projection and run the full multi-session fault matrix. The first change must
 not claim the later guarantees are already implemented.
 
-Codex owns native execution, conversation resume and tool semantics. Cowboy's
+Codex owns native execution, conversation resume and tool semantics. Matrix's
 residual responsibility is its cross-Machine transport, receipts, process
 ownership and workspace binding. Use native APIs and the existing Provider
 adapter surfaces; do not implement a substitute executor or task runtime.

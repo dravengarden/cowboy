@@ -6,7 +6,7 @@ loopback WebSocket fault proxy. It supplements the separate
 [reader](telemetry-reader-conformance.md),
 [writer-policy](telemetry-writer-conformance.md) and
 [background startup](telemetry-background-startup-conformance.md) gates. Run
-from clean committed Cowboy source in the pinned Linux shell.
+from clean committed Matrix source in the pinned Linux shell.
 
 The initial
 [36-result acceptance](releases/telemetry-connected-conformance-2026-09-13.md)

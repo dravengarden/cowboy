@@ -130,7 +130,7 @@ test("Passkey failures preserve server errors and explain browser cancellation",
       new DOMException("cancelled", name),
       "fallback",
     );
-    assert(verifying.includes("has no Cowboy Passkey"));
+    assert(verifying.includes("has no Matrix Passkey"));
     assert(verifying.includes("dismissed"));
     assertEquals(
       passkeyErrorMessage(
@@ -149,7 +149,7 @@ test("Passkey failures preserve server errors and explain browser cancellation",
       "fallback",
       "register",
     ),
-    "That provider already holds a Cowboy Passkey. To add a second, choose a different one in the prompt.",
+    "That provider already holds a Matrix Passkey. To add a second, choose a different one in the prompt.",
   );
   assert(
     passkeyErrorMessage(

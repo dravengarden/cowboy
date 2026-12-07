@@ -523,7 +523,7 @@ export const queuePreviews = new Map<string, Map<string, {
 // reconnect, but that replay reads `pendingForSend()`, which skips a mutation
 // whose durable admission is still open — so a row committed across a socket
 // bounce could be silently dropped by the very resend meant to rescue it and
-// then sit on "Waiting for Cowboy…" forever on a live socket, with no failure
+// then sit on "Waiting for Matrix…" forever on a live socket, with no failure
 // chrome and no Retry. `committing` waits on an IndexedDB request, which has no
 // timeout of its own. Reconcile one watchdog per stalled mutation from
 // `commitQueue`, the single place that already projects every row's status,

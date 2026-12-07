@@ -5,7 +5,7 @@ the already-running cowboy daemon (`http://127.0.0.1:3333` by default); it does
 not start another Hub or another copy of a provider session.
 
 Add three custom agents alongside Zed's official Registry agents so native
-Codex/Claude/Grok remain available and each Cowboy thread stays fixed to its
+Codex/Claude/Grok remain available and each Matrix thread stays fixed to its
 provider:
 
 ```json
@@ -31,7 +31,7 @@ provider:
 ```
 
 `serve-acp` does not require a copied token. On the first connection it creates
-an Ed25519 key locally, opens Cowboy's configured login page, and asks the
+an Ed25519 key locally, opens Matrix's configured login page, and asks the
 signed-in user to approve that public key. The browser may use Cardea,
 password, or any other server-configured login method. The bridge then keeps a
 private rotating credential under `~/.config/cowboy/client-auth/` (mode 0600),
@@ -78,7 +78,7 @@ waits for initial config options so Zed can construct its model/effort controls.
 
 Do not override Registry agent IDs (including `codex-acp`, `claude-acp`, and
 `gemini`) unless replacing a native agent is intentional. Zed's custom-agent settings have no
-icon field, so the independent Cowboy entries use its generic sparkle icon.
+icon field, so the independent Matrix entries use its generic sparkle icon.
 Distinct provider icons require separate published ACP Registry entries.
 
 When Zed is attached to a remote project, the command must resolve on that
@@ -91,14 +91,14 @@ The bridge supports:
 - `initialize`, `session/new`, `session/list`, `session/load`, `session/close`,
   and `session/delete`; `session/close` detaches released Zed threads so the
   bridge stops publishing updates to dead thread entities, and succeeds for a
-  session Cowboy already deleted;
+  session Matrix already deleted;
 - `session/delete` answers only after the Controller acknowledged the deletion
   (the session left its list, or is published as `closing`). A refusal or a
   30-second silence is returned as an error instead of a false success;
 - complete retained-history replay on `session/load`, followed by any
   permission request the running turn is still waiting on, so a reopened
   thread can answer it;
-- title changes: a session Cowboy titles from its first prompt, or that is
+- title changes: a session Matrix titles from its first prompt, or that is
   renamed on another surface, updates the open Zed thread through
   `session_info_update`;
 - prompt streaming, permission requests, cancellation, and session config
@@ -138,7 +138,7 @@ Prompt failures are attributed narrowly. The Controller's addressed
 frame is broadcast to every surface without naming a command, so it fails only
 a prompt the Controller has not dispatched yet; a running turn ends through
 its own turn end and is never failed by another surface's rejected command. A
-session deleted in Cowboy fails its pending prompts with that reason and
+session deleted in Matrix fails its pending prompts with that reason and
 leaves `session/list`.
 
 On a fresh bridge, session listing and loading wait for the Controller's
@@ -156,7 +156,7 @@ For native Remote execution, select both enrolled Machines explicitly:
 ```bash
 cowboy serve-acp --provider codex --runtime-machine ovh \
   --machine hawk --workspace columbus \
-  --daemon-url https://cowboy.stormbird.xyz
+  --daemon-url https://matrix.stormbird.xyz
 ```
 
 The AI runs on `--runtime-machine`; `--machine` owns the registered Project
@@ -170,7 +170,7 @@ route; the host network owns ordinary DNS and sockets.
 
 ## Known TODOs
 
-- `Cowboy · Provider` names with provider icons require published ACP Registry
+- `Matrix · Provider` names with provider icons require published ACP Registry
   entries. Reusing an official provider ID preserves its icon but replaces the
   native agent, so it is not appropriate when both must coexist.
 - Zed-provided MCP servers and `additionalDirectories` are logged but not yet
@@ -179,11 +179,11 @@ route; the host network owns ordinary DNS and sockets.
   subagent/terminal aggregation stays unknown until `codex-acp` forwards
   `subAgentActivity` and `thread/backgroundTerminals/list`; the bridge reports
   `backgroundRunning: null` instead of a false idle.
-- Stock Zed ignores the Cowboy status extension for its native spinner when a
-  turn was started from Cowboy Web. It still receives the transcript updates;
+- Stock Zed ignores the Matrix status extension for its native spinner when a
+  turn was started from Matrix Web. It still receives the transcript updates;
   native out-of-band activity UI requires a small Zed-side integration.
 - Zed Preview 1.11.2 (and Zed `main` as of 2026-07-11) keeps an ACP connection
-  cached as connected after its stdio I/O task has failed. Cowboy keeps its
+  cached as connected after its stdio I/O task has failed. Matrix keeps its
   bridge alive across daemon restarts and supports `session/close`, but it
   cannot repair a pipe that Zed itself has already closed; Zed must evict and
   respawn that cached connection.

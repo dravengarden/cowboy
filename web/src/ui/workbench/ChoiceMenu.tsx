@@ -92,7 +92,7 @@ export interface ChoiceMenuProps<T extends string> {
 }
 
 /**
- * Cowboy's single-choice control for Desktop chrome (design language:
+ * Matrix's single-choice control for Desktop chrome (design language:
  * `web/src/desktop/FOCUS.md`, "Choice menus").
  *
  * - The trigger shows only the current choice plus the chord that opens it,

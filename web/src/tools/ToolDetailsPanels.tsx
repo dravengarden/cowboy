@@ -24,6 +24,7 @@ import { CodeView, Labeled } from "./blocks";
 import { desktopToolSegmentsSx, ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
 import {
   mcpIdentity,
+  mcpPresentationIdentity,
   toolCopyText,
   toolHeading,
   toolTypeName,
@@ -319,10 +320,11 @@ function DesktopToolDetailsFrame(props: ToolDetailsFormatProps): React.JSX.Eleme
     title: item.title,
     rawInput: item.rawInput,
   });
-  const label = mcp
-    ? `${mcp.server} · ${mcp.tool}`
+  const identity = mcp ? mcpPresentationIdentity(mcp) : null;
+  const label = identity
+    ? identity.replace(":", " · ")
     : toolTypeName(provider, item.toolName, item.toolKind);
-  const fullLabel = mcp ? `${variant} · ${mcp.tool}` : variant;
+  const fullLabel = identity ? `${variant} · ${identity.split(":")[1]}` : variant;
   return (
     <Box
       ref={currentRef}

@@ -456,7 +456,7 @@ export function OptimisticUserBubble({
         >
           <CloudUpload sx={{ fontSize: glyphSize(14), color: "info.main" }} />
           <Typography variant="caption" sx={{ color: "info.main" }}>
-            {connected ? "Waiting for Cowboy…" : "Waiting for connection…"}
+            {connected ? "Waiting for Matrix…" : "Waiting for connection…"}
           </Typography>
         </Stack>
       )}

@@ -7,13 +7,13 @@ import {
   mergeCowboySkillCommands,
 } from "./cowboySkillExpansion";
 
-test("registered Cowboy skills expand once and preserve explicit requests", () => {
+test("registered Matrix skills expand once and preserve explicit requests", () => {
   for (const command of COWBOY_SKILL_COMMANDS) {
     const id = command.name.slice(7);
     const expanded = expandCowboySkillCommand(` /${command.name}\nPlease verify.\nKeep scope.`);
     assertEquals(
       expanded,
-      `Use Cowboy MCP skill "${id}" (call cowboy_read({code:'return await cowboy.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).\n\nPlease verify.\nKeep scope.`,
+      `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).\n\nPlease verify.\nKeep scope.`,
     );
     assertEquals(expandCowboySkillCommand(expanded), expanded);
     assertEquals(expandCowboySkillCommand(`/${command.name}`), expanded.split("\n\n")[0]);

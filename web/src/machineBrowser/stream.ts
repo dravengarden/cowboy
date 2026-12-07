@@ -1,5 +1,5 @@
 /** The viewer's half of `GET .../browser/stream`. One WebSocket carries RFB
- * bytes as binary frames and Cowboy control messages as text frames. noVNC is
+ * bytes as binary frames and Matrix control messages as text frames. noVNC is
  * handed a channel object instead of a URL: the channel owns the socket,
  * forwards binary frames to noVNC and routes every text frame to the viewer,
  * so noVNC never sees a control message. See docs/machine-browser.md,
@@ -8,7 +8,7 @@ import type { RfbChannel } from "@novnc/novnc";
 import { type BrowserStateEvent, validBrowserState } from "./api";
 
 export const BROWSER_STREAM_SUBPROTOCOL = "cowboy-browser-v1";
-/** Product sockets close with this code when the Cowboy session must sign in again. */
+/** Product sockets close with this code when the Matrix session must sign in again. */
 export const AUTH_REQUIRED_CLOSE_CODE = 4001;
 /** The Machine expires an attachment 30 s after its last renewal. */
 export const LEASE_RENEWAL_MS = 10_000;

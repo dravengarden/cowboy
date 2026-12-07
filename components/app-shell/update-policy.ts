@@ -1,6 +1,6 @@
 // When a deployed build may replace the running one.
 //
-// One rule set for every Cowboy surface (docs/offline-first-sync.md §Update
+// One rule set for every Matrix surface (docs/offline-first-sync.md §Update
 // policy): a redeploy is applied by the client itself, never by a button the
 // user has to find. The rules exist so that "by itself" never means "while the
 // user was in the middle of something". A surface may also offer to bring that

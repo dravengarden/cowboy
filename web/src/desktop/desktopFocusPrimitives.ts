@@ -1,4 +1,4 @@
-// Single source of truth for Desktop keyboard-focus visuals across Cowboy.
+// Single source of truth for Desktop keyboard-focus visuals across Matrix.
 //
 // Every Desktop workspace region — Sessions, collapsed Sessions rail, Prompt
 // Composer / Draft, Plan, Queue, Drafts, Calls, Conversation, Explore Page

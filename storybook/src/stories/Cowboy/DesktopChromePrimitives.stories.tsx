@@ -20,7 +20,7 @@ const INITIAL_TABS: DesktopTabItemView[] = [
   {
     key: "s-codex",
     kind: "session",
-    title: "Refactor Cowboy UI primitives",
+    title: "Refactor Matrix UI primitives",
     leading: (
       <Stack direction="row" spacing={0.5} alignItems="center">
         <StatusDot status="busy" />
@@ -69,7 +69,7 @@ const INITIAL_TABS: DesktopTabItemView[] = [
 const SAMPLE_SESSIONS: SessionMeta[] = [
   {
     id: "s-codex",
-    title: "Refactor Cowboy UI primitives",
+    title: "Refactor Matrix UI primitives",
     provider: "codex",
     machine_id: "hawk",
     cwd: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11",
@@ -93,7 +93,7 @@ const RAIL_GROUPS: RailGroup[] = [
   {
     id: "folder:cowboy",
     kind: "folder",
-    name: "Cowboy",
+    name: "Matrix",
     current: true,
     sessionCount: 4,
     activity: { working: 2, attention: 1, live: 1 },
@@ -258,7 +258,7 @@ function DesktopChromeDemo() {
             status="busy"
             syncLabel={syncLive ? "LIVE" : "RETRY 4S"}
             syncColor={syncLive ? "success.main" : "warning.main"}
-            syncTooltip={syncLive ? "Connected to Cowboy controller" : "Reconnecting WebSocket"}
+            syncTooltip={syncLive ? "Connected to Matrix controller" : "Reconnecting WebSocket"}
             syncLive={syncLive}
             onRetrySync={() => setSyncLive(true)}
             onOpenCommands={() => setLastAction("Opened Command Palette")}
@@ -308,7 +308,7 @@ function DesktopChromeDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Desktop/Tab Strip, Status Line & Sessions Rail",
+  title: "Matrix/Desktop/Tab Strip, Status Line & Sessions Rail",
   component: DesktopChromeDemo,
   parameters: {
     layout: "fullscreen",

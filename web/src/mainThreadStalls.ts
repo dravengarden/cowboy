@@ -1,7 +1,7 @@
 // Main-thread stall evidence where the `longtask` entry type is missing.
 //
 // WebKit (Safari, the iOS PWA and native shells) exposes no long-task
-// entries, so Cowboy reported no jank at all from those clients. A timer that
+// entries, so Matrix reported no jank at all from those clients. A timer that
 // fires late by much more than its period proves the main thread was busy for
 // that long. Only visible pages count: hidden pages are throttled on purpose.
 

@@ -39,7 +39,7 @@ function TelemetryOverviewSection({
     <>
             <Stack spacing={0.15}>
               <Typography variant="caption" fontWeight={700}>
-                Cowboy telemetry · all Machines
+                Matrix telemetry · all Machines
               </Typography>
               <Typography variant="caption" color="text.secondary">
                 {machineCount > 0

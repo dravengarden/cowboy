@@ -61,7 +61,7 @@ export async function projectJson<T>(
   const response = await fetch(url, { cache: "no-store", ...init });
   if (!response.ok) {
     throw new Error(
-      (await response.text()).trim() || "Cowboy project request failed",
+      (await response.text()).trim() || "Matrix project request failed",
     );
   }
   return await response.json() as T;

@@ -19,7 +19,7 @@ import { ThoughtCard } from "./ThoughtCard";
 import { applySendImagePreviews } from "./sendImagePreviews";
 import { PutBackButton } from "./PutBackButton";
 import { isRefusedInput } from "./turnRecovery";
-import { toolCopyText, mcpHeading, mcpIdentity } from "./tools/presentation";
+import { toolCopyText, mcpHeading, mcpIdentity, mcpPresentationIdentity } from "./tools/presentation";
 import { extractRawShellCommand } from "./tools/shellPreview";
 import { renderBreakablePath, ShellCommandPreview } from "./tools/ShellCommandPreview";
 import { type ContentChunk, isHumanPrompt, type PromptOrigin, type RenderItem } from "./derive";
@@ -261,7 +261,7 @@ export function MessageBubble({
       )}
     </div>
   ));
-  // Non-human user-role prompts (historical Cowboy continuation/schedule, agent runtime)
+  // Non-human user-role prompts (historical Matrix continuation/schedule, agent runtime)
   // stay on the timeline but never use the primary-filled human bubble.
   if (mine && origin && !human) {
     return (
@@ -408,7 +408,7 @@ export function ToolCard({
             )}
           {mcp && (
             <Typography variant="caption" color="text.secondary" sx={TOOL_SUBTITLE_SX}>
-              {mcp.server} · {renderBreakablePath(toolCopyText({ title: mcp.tool, toolName: item.toolName, rawInput: item.rawInput }).split("\n")[0] ?? "")}
+              {mcpPresentationIdentity(mcp).split(":")[0]} · {renderBreakablePath(toolCopyText({ title: mcp.tool, toolName: item.toolName, rawInput: item.rawInput }).split("\n")[0] ?? "")}
             </Typography>
           )}
         </div>

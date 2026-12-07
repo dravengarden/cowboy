@@ -1,5 +1,5 @@
 // Fenced blocks that render as something richer than code while keeping the
-// code block as their fallback: Mermaid diagrams and Cowboy widgets.
+// code block as their fallback: Mermaid diagrams and Matrix widgets.
 
 import type { ReactNode } from "react";
 import { WIDGET_FENCE } from "../../contracts/widget-v1.ts";

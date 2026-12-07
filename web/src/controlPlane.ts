@@ -9,7 +9,7 @@ import {
 } from "./workspaceBinding";
 export type { WorkspaceBinding } from "./workspaceBinding";
 
-// One lifecycle owner for every Cowboy product surface. The current daemon wire
+// One lifecycle owner for every Matrix product surface. The current daemon wire
 // still carries Agent events alongside control state; Review must consume this
 // singleton rather than create another socket/reconnect/update loop. The data
 // planes can split behind this boundary without changing Mobile Shell.
@@ -90,7 +90,7 @@ export function useActiveWorkspaceBinding(): WorkspaceBinding | null {
  * performed by the active agent produce timeline events, so the latest sequence
  * is a useful prompt to revalidate Code's stable HTTP data plane without
  * creating another websocket. The data plane retains a slow polling fallback
- * for edits made outside Cowboy.
+ * for edits made outside Matrix.
  */
 export function useControlPlaneSessionActivity(
   sessionId: string | undefined,

@@ -25,7 +25,7 @@ function maybePortal(sheet: ReactNode, portal: boolean): ReactNode {
   // A picker nested inside a full-screen sheet otherwise inherits iOS
   // WebKit's momentum-scroller containing block. Its fixed scrim then starts
   // below the parent's safe-area/drag header instead of at the viewport edge.
-  // Cowboy owns the top document, so nested workbench pickers may explicitly
+  // Matrix owns the top document, so nested workbench pickers may explicitly
   // escape that inline SDK boundary while ordinary/hosted sheets stay inline.
   return portal && globalThis.document?.body
     ? createPortal(sheet, globalThis.document.body)
@@ -129,7 +129,7 @@ function DesktopTitledSheet({
 // Compact phone/tablet sheets (no `cover`) use a flush bottom-docked
 // action card instead of the tall DetentSheet + floating footer pad.
 /**
- * Cowboy's sheet: a compact bottom card or cover sheet on touch surfaces and a
+ * Matrix's sheet: a compact bottom card or cover sheet on touch surfaces and a
  * centered dialog on Desktop.
  * @ux-role view
  * @ux-usage Pickers, menus and readers on phones; confirmations use

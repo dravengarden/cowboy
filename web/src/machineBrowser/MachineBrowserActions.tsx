@@ -53,7 +53,7 @@ const CONFIRM_TEXT: Record<
   },
   reset: {
     title: "Reset the browser profile?",
-    body: "Cookies, logins and site data of this account’s browser are deleted on its Machine. The account’s Cowboy credentials are not affected.",
+    body: "Cookies, logins and site data of this account’s browser are deleted on its Machine. The account’s Matrix credentials are not affected.",
     action: "Reset profile",
     destructive: true,
   },
@@ -77,7 +77,7 @@ export function confirmText(
     return {
       ...text,
       title: `Reset the shared browser profile (${shared.label})?`,
-      body: "Cookies, logins and site data of this shared browser are deleted on its Machine. No account's Cowboy credentials are affected.",
+      body: "Cookies, logins and site data of this shared browser are deleted on its Machine. No account's Matrix credentials are affected.",
       action: "Reset shared profile",
     };
   }

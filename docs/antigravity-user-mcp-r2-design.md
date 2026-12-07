@@ -13,7 +13,7 @@ Related documents:
 - [`host-isolation-design.md`](host-isolation-design.md) — Target-host same-UID threat model and Part I control-UID boundary
 - [`uncertain-effect-recovery.md`](uncertain-effect-recovery.md) — Uncertain effect durability, L1c drain, and recovery UX
 - [`machine-worker-pin-advance-runbook.md`](machine-worker-pin-advance-runbook.md) — `retained-worker-interface-compatible` and worker pin advance
-- [`agent-api.md`](agent-api.md) — Cowboy MCP schema discovery and write-action policy exceptions
+- [`agent-api.md`](agent-api.md) — Matrix MCP schema discovery and write-action policy exceptions
 
 ---
 
@@ -39,7 +39,7 @@ On 2026-11-26 the owner explicitly approved **Option 1**:
 2. **Explicit residual risk**: Until [`host-isolation-design.md`](host-isolation-design.md)
    Part I establishes a separate control UID / peer-credential boundary, any
    process running as UID `1000` (including `RunCommand` or a user MCP server)
-   shares OS privilege with `~/.claude.json` and same-UID Cowboy control files.
+   shares OS privilege with `~/.claude.json` and same-UID Matrix control files.
    This residual risk is documented here and in
    [`antigravity-parity-round-2.md`](antigravity-parity-round-2.md) (with frozen,
    credential-isolated launch plans scoped to D1 / Part I).
@@ -164,7 +164,7 @@ annotation):
   the startup orphan sweep cleanly. (If a legacy keeper ever received
   `cowboy/*UserMcp`, `codex 0.159.3` returns JSON-RPC `-32601`.)
 
-### 2.3 Device Configuration & Cowboy MCP Policy Exception
+### 2.3 Device Configuration & Matrix MCP Policy Exception
 
 In `src/config.rs` and `src/config/schema.rs`:
 
@@ -178,10 +178,10 @@ In `src/config.rs` and `src/config/schema.rs`:
    - `DEVICE_EXECUTION_USER_MCP_ALLOWLIST`: `execution.user_mcp_allowlist`,
      `Kind::McpServerNames { max_items: 32 }`, default `[]` (empty = allow all
      valid stdio servers from `~/.claude.json`), `Reload::Live`.
-3. **Cowboy MCP policy exception (`docs/agent-api.md:1820-1826`)**: Both fields
+3. **Matrix MCP policy exception (`docs/agent-api.md:1820-1826`)**: Both fields
    are host security switches controlling what target processes Antigravity may
    launch. They are **discoverable in the Device config schema** (`cowboy config
-   schema` / JSON Schema), and **intentionally expose NO AI-callable Cowboy MCP
+   schema` / JSON Schema), and **intentionally expose NO AI-callable Matrix MCP
    write action** — only the host owner editing `device.toml` may change them.
    This exception is also recorded in [`agent-api.md`](agent-api.md).
 4. **Rollback note for `[execution]`**: Older Machines reject unknown TOML
@@ -546,7 +546,7 @@ Because the keeper is authoritative via `cowboy/stopUserMcp`:
 2. **`cowboy/extensionCall`**: Proxy `0.2.40` sends
    `{"name": ..., "arguments": ..., "ackProtocol": 1}`. Worker checks
    `ackProtocol >= 1` **strictly for `Route::UserServer`**; legacy proxies calling
-   a user tool receive a clean refusal (zero `tools/call` sent). Phase-1 Cowboy
+   a user tool receive a clean refusal (zero `tools/call` sent). Phase-1 Matrix
    MCP, folder bindings, and Memory tools remain unchanged (`ackProtocol` not
    required).
 3. **Top-level `cowboyAck` frame field (spoof-proof)**:
@@ -644,7 +644,7 @@ registers a `PendingAck` entry holding `{ call_id, connection_id, ledger, guard:
 ### 5.1 Independent Phase 1 & Demand-Triggered Phase 2
 
 1. **Phase 1 (unchanged, published immediately)**:
-   - Runs Cowboy MCP, folder bindings (required & optional), and Memory tools
+   - Runs Matrix MCP, folder bindings (required & optional), and Memory tools
      under the existing `DISCOVERY_TIMEOUT = 40 s` and `MAX_TOOLS = 128`.
    - `Broker::discovered()` waits **only** for Phase 1 (`45 s` ceiling).
      Required binding failures still refuse session startup; Phase 1 latency and

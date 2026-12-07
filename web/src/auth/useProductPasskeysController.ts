@@ -184,7 +184,7 @@ function createRevokePasskeyAction(deps: PasskeyActionDeps): (id: string) => voi
         });
         deps.setNotice({
           severity: "success",
-          message: "Passkey revoked from this Cowboy account.",
+          message: "Passkey revoked from this Matrix account.",
         });
         void authApi
           .me()

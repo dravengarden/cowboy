@@ -14,7 +14,7 @@ export function desktopWorkspacePrefix(mac: boolean): "Mod+K" | "Alt+K" {
 export const DESKTOP_WORKSPACE_PREFIX = desktopWorkspacePrefix(isMac);
 
 /**
- * The leader (FOCUS.md "Leader"). Space arms it wherever Cowboy owns the key
+ * The leader (FOCUS.md "Leader"). Space arms it wherever Matrix owns the key
  * (Vim Normal, lists, readers, chrome); the platform prefix above arms the
  * same layer from Insert and native fields. Every continuation is drawn as
  * one keycap: the leader glyph plus its key.
@@ -153,7 +153,7 @@ export const DESKTOP_WORKSPACE_KEYS = {
   // Only while a Retry control is on screen (the server is unreachable).
   // Vim's `.` repeats the last action; here it repeats the connection.
   reconnect: ".",
-  // Obsidian binds live-preview ↔ source to Mod+E, which Cowboy cannot have:
+  // Obsidian binds live-preview ↔ source to Mod+E, which Matrix cannot have:
   // Chrome owns it for the address bar and macOS apps for a common editor
   // action (chromeShortcutPolicy / macShortcutPolicy both reject it). The
   // workspace prefix is FOCUS.md's documented fallback, and it keeps the same
@@ -229,7 +229,7 @@ export function desktopLeaderGroupSequence(group: string, key: string): string {
 
 /** One source of truth for shortcut registration and every visible hint. */
 /**
- * Leaves the Machine browser's remote frame for Cowboy's chrome. While the
+ * Leaves the Machine browser's remote frame for Matrix's chrome. While the
  * frame has focus every other key, Esc and browser shortcuts included,
  * belongs to the remote browser, so this chord must be one neither browsers
  * nor sites use: Command-Shift-Esc has no macOS meaning, while
@@ -389,7 +389,7 @@ export function desktopLeaderGroupKey(command: {
     : null;
 }
 
-/** Space arms the leader only where Cowboy, not a text field, owns the key. */
+/** Space arms the leader only where Matrix, not a text field, owns the key. */
 export function isDesktopLeaderSpace(
   event: Pick<KeyboardEvent, "code" | "metaKey" | "ctrlKey" | "altKey" | "shiftKey" | "repeat">,
 ): boolean {

@@ -34,7 +34,7 @@ Round 1 (live in 0.2.27) gave Antigravity:
 - glob search;
 - the continuation hint;
 - the proxy-hosted `Subagent`;
-- Cowboy MCP, Matrix memory and folder bindings through the worker extension
+- Matrix MCP, Matrix memory and folder bindings through the worker extension
   broker.
 
 The closest reference for the rest is Claude's remote runtime
@@ -53,7 +53,7 @@ tools on another.
 | D1 | Repository `.mcp.json` servers | deferred | — |
 | D2 | Repository hooks | deferred | — |
 | D3 | Background commands that outlive a turn | deferred | — |
-| D4 | Pure `cowboy_read`/`cowboy_receipt` and a read-only exemption | deferred | — |
+| D4 | Pure `matrix_read`/`matrix_receipt` and a read-only exemption | deferred | — |
 | W1 | Native fork | won't do: agy has no `session/fork` | — |
 | W2 | Web search/fetch results | won't do: vendor limit | — |
 
@@ -74,7 +74,7 @@ credential and no delivery to the model:
 
 - **Uncertain effects.** A lost reply after an admitted effect is uncertain.
 - **Turn fencing.** The ledger (`src/worker_execution/ledger.rs:6-17`) admits
-  effects only inside the active Cowboy turn.
+  effects only inside the active Matrix turn.
 - **Fail closed.** A label or a note is shown only when it is confirmed. Unknown
   means absent.
 - **Authority.** Tool output, repository text and agent text never carry owner
@@ -284,7 +284,7 @@ Detailed design: [`antigravity-user-mcp-r2-design.md`](antigravity-user-mcp-r2-d
 **Owner decision (2026-11-26, Option 1 — pragmatic same-UID parity):** On target
 hosts such as Hawk and Falcon, the Controller, Machine, execution keeper,
 ordinary `RunCommand` processes, Claude Code's native stdio MCP servers, and
-same-UID Cowboy files all share OS UID `1000`
+same-UID Matrix files all share OS UID `1000`
 ([`host-isolation-design.md`](host-isolation-design.md)). Within one UID, a
 same-UID `bwrap` or filesystem blacklist cannot form a real privilege boundary.
 R2 therefore explicitly adopts Claude Code's existing same-UID trust anchor for

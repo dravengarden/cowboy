@@ -9,7 +9,7 @@ const SEMANTIC_CHROME_SHORTCUTS = new Map<string, ReadonlySet<string>>([
 ]);
 
 /**
- * Chrome-owned chords which a Cowboy command must not claim by default.
+ * Chrome-owned chords which a Matrix command must not claim by default.
  *
  * Mod means Command on macOS and Control on Windows/Linux. The inventory is
  * intentionally broader than the chords Chrome makes impossible to cancel:

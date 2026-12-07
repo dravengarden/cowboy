@@ -3,7 +3,7 @@
  * row and the remote frame below. Maximize fills the whole window and is
  * remembered. A backdrop click never closes it. With focus in the remote
  * frame every key, Esc included, belongs to the remote page; Esc closes the
- * modal only from Cowboy's chrome, and the release chord moves focus there.
+ * modal only from Matrix's chrome, and the release chord moves focus there.
  * See docs/machine-browser.md, "Desktop panel". */
 import { CloseFullscreenRounded, CloseRounded, OpenInFullRounded } from "@mui/icons-material";
 import { Box, Dialog, IconButton, Stack, Tooltip } from "@mui/material";

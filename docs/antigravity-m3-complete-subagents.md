@@ -8,7 +8,7 @@
 
 ## 1. Problem Statement & Goals
 
-In Cowboy today, `agy 1.5.20` declares no ACP `subagents` capability and its native `invoke_subagent` / `define_subagent` / `manage_subagents` / `send_message` tools execute locally on OVH (where the workspace directory is an empty runtime directory, `agy` processes are subject to OVH `MemoryMax=8G` hibernation, and Cowboy sees no ACP subagent lifecycle). Therefore, Cowboy's `antigravity-acp` proxy currently hosts a minimal in-turn `Subagent` + `StopSubagent` facade (`components/provider-runtime/packages/antigravity-acp/subagents.mjs`).
+In Matrix today, `agy 1.5.20` declares no ACP `subagents` capability and its native `invoke_subagent` / `define_subagent` / `manage_subagents` / `send_message` tools execute locally on OVH (where the workspace directory is an empty runtime directory, `agy` processes are subject to OVH `MemoryMax=8G` hibernation, and Matrix sees no ACP subagent lifecycle). Therefore, Matrix's `antigravity-acp` proxy currently hosts a minimal in-turn `Subagent` + `StopSubagent` facade (`components/provider-runtime/packages/antigravity-acp/subagents.mjs`).
 
 That baseline leaves four concrete gaps:
 
@@ -19,10 +19,10 @@ That baseline leaves four concrete gaps:
 
 **Goals of M3**:
 - Expose a unified, backward-compatible 5-tool Antigravity surface: `Subagent`, `SendSubagentMessage`, `ManageSubagents`, `DefineSubagent`, and `StopSubagent`.
-- Preserve **100% of Cowboy's execution `Ledger` invariants** — never admitting Target Machine requests outside an active turn.
-- Require **zero target-execution protocol or `executorDigest` bump** (`cowboy-execution-host` is untouched; reuses existing `Action::Prepare` with `base_session_id` + `include_uncommitted` from protocol 54, existing `PreparationV1` creation-intent lifecycle, and existing `ExecutionBinding` keepers). Adds one fail-closed runtime-broker launch-policy gate (`SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION = 58` on `MACHINE_PROTOCOL_VERSION`) so Tier B `subagent_policy` always travels through trusted launch input (`StartSession` -> worker `--subagent-policy` -> 0600 execution `descriptor`), never optional Cowboy MCP.
-- Reuse Cowboy's **durable completion-notice engine** with dedicated `subagent_turns` + `subagent_notices` tables and a prefix-dispatched `NoticeKind` enum across all notice/recovery/origin paths.
-- Reuse Cowboy's **native `SUBAGENT_UPDATE` (`cowboy_subagent`)** UI rows with Controller-owned Stop routing (`sessions.cancel_subagent`) so Tier B rows work seamlessly even when the parent is hibernated.
+- Preserve **100% of Matrix's execution `Ledger` invariants** — never admitting Target Machine requests outside an active turn.
+- Require **zero target-execution protocol or `executorDigest` bump** (`cowboy-execution-host` is untouched; reuses existing `Action::Prepare` with `base_session_id` + `include_uncommitted` from protocol 54, existing `PreparationV1` creation-intent lifecycle, and existing `ExecutionBinding` keepers). Adds one fail-closed runtime-broker launch-policy gate (`SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION = 58` on `MACHINE_PROTOCOL_VERSION`) so Tier B `subagent_policy` always travels through trusted launch input (`StartSession` -> worker `--subagent-policy` -> 0600 execution `descriptor`), never optional Matrix MCP.
+- Reuse Matrix's **durable completion-notice engine** with dedicated `subagent_turns` + `subagent_notices` tables and a prefix-dispatched `NoticeKind` enum across all notice/recovery/origin paths.
+- Reuse Matrix's **native `SUBAGENT_UPDATE` (`cowboy_subagent`)** UI rows with Controller-owned Stop routing (`sessions.cancel_subagent`) so Tier B rows work seamlessly even when the parent is hibernated.
 
 ---
 
@@ -33,12 +33,12 @@ M3 separates subagent execution into two clean, honest tiers behind one unified 
 | Dimension | Tier A — Fast In-Turn Proxy Subagent | Tier B — Durable Cross-Turn & Isolated-Worktree Subagent |
 |---|---|---|
 | **Selection trigger** | `workspace: "inherit"` AND `background: false` (default) | `workspace: "share"` OR `workspace: "branch"` (required when `background: true`; Tier B has **no** `inherit` mode) |
-| **Runtime host** | Native child `agy` session inside parent's OVH `agy` process (`subagents.mjs`) | First-class Cowboy child Session (`system: false`, tagged `subagent_parent_id: Some(parent)`) with its own `cowboy-execution-host` keeper & `Ledger` |
+| **Runtime host** | Native child `agy` session inside parent's OVH `agy` process (`subagents.mjs`) | First-class Matrix child Session (`system: false`, tagged `subagent_parent_id: Some(parent)`) with its own `cowboy-execution-host` keeper & `Ledger` |
 | **Startup & RAM** | ~1 s, ~10 MB incremental RAM | Normal Antigravity session (~320 MB active on OVH); because `system: false`, **eligible for normal OVH capacity/memory hibernation when idle** (prioritized ahead of ordinary user sessions) |
 | **Target workspace** | Parent's canonical workspace root (`inherit`) | Always an isolated Git worktree prepared by `execution/sessions.rs` via `Action::Prepare { base_session_id: Some(parent_session_id), include_uncommitted: Some(false for share \| true for branch) }`; fails closed unless `WorkspaceLocation::is_isolated_for(child_id)` holds (`worktree_id == child_id && cwd != source_path && !path_is_descendant(cwd, source_path)`) |
-| **Read-only enforcement (`enable_write_tools: false`)** | Facade-enforced at both `tools/list` and `tools/call` (zero shell / write tools exposed on that child channel) | **Trusted-launch-input defense-in-depth** (`StartSession.subagent_policy` -> worker `--subagent-policy` -> 0600 execution `descriptor.subagent_policy`, NEVER optional Cowboy MCP!): (1) trusted Rust `worker_execution` mutation socket refuses mutating `fs/*`, `process/write`, and all `process/start` except fixed-shape read-only `SearchFiles` `rg` and startup readiness probe; (2) `antigravity-acp` `launch.mjs`/`facade.mjs` fail closed on missing/malformed policy and omit/refuse write/command/subagent tools; (3) isolated `share`/`branch` worktree never touches parent's working tree. **Still distinct from target-keeper enforcement** — for target-keeper-enforced read-only cross-turn analysis over a snapshot, use `cowboy_execute calls.start` (`ManagedChildV1` / `read-only-v1`). |
+| **Read-only enforcement (`enable_write_tools: false`)** | Facade-enforced at both `tools/list` and `tools/call` (zero shell / write tools exposed on that child channel) | **Trusted-launch-input defense-in-depth** (`StartSession.subagent_policy` -> worker `--subagent-policy` -> 0600 execution `descriptor.subagent_policy`, NEVER optional Matrix MCP!): (1) trusted Rust `worker_execution` mutation socket refuses mutating `fs/*`, `process/write`, and all `process/start` except fixed-shape read-only `SearchFiles` `rg` and startup readiness probe; (2) `antigravity-acp` `launch.mjs`/`facade.mjs` fail closed on missing/malformed policy and omit/refuse write/command/subagent tools; (3) isolated `share`/`branch` worktree never touches parent's working tree. **Still distinct from target-keeper enforcement** — for target-keeper-enforced read-only cross-turn analysis over a snapshot, use `matrix_execute calls.start` (`ManagedChildV1` / `read-only-v1`). |
 | **Lifetime across parent turns** | **Running** children still stop at parent turn end (parent `Ledger` closes cleanly). **Settled** children stay open in `idle` state (bounded LRU `MAX_IDLE = 16`, zero `agy` work while idle) and reopen via `reopen()` on `SendSubagentMessage` in later parent turns. | Fully cross-turn! Child runs in its own turn & `Ledger` after parent ends its turn, surviving parent hibernation and Controller restarts. |
-| **Completion delivery** | Synchronous return to `Subagent` / `SendSubagentMessage` (up to `wait_seconds` inside parent turn) | Durable `[Cowboy]` completion notice (`subagent-notice:<subagent_id>:<turn_seq>`) stored in `subagent_notices`; explicit post-terminal read withdraws pending notices with `turn_seq <= read_turn_seq` |
+| **Completion delivery** | Synchronous return to `Subagent` / `SendSubagentMessage` (up to `wait_seconds` inside parent turn) | Durable `[Matrix]` completion notice (`subagent-notice:<subagent_id>:<turn_seq>`) stored in `subagent_notices`; explicit post-terminal read withdraws pending notices with `turn_seq <= read_turn_seq` |
 | **UI projection & Stop** | Native ACP `subagent_update` + observed child transcript; Stop routes to parent worker | Controller projects `SUBAGENT_UPDATE` (`incarnation: "durable-subagent-v1"`, monotonic `revision`, `terminalSeq`); UI Stop intercepts Tier B IDs in `cancel_subagent` and routes to `subagents::stop_subagent` even while parent is hibernated |
 | **Nesting / recursion** | Depth-1 enforced by strict allowlist in `facade.mjs` **and** `channelKind: "subagent"` enforcement in `extension_broker.rs` | Depth-1 enforced by Controller (`subagent_parent_id.is_some()` refuses `subagents.*`, `commands.*`, `calls.*`, `review.*`, `sessions.*`, `queue.submit`) **and** facade hides subagent/background tools |
 | **Capability gating** | Always available on `antigravity >= 0.2.55` | Exposed ONLY when Controller + worker `extension_broker.rs` advertise `capabilities.durableSubagents === true` and `capabilities.subagentWorktrees === true` (requires worker pin advance in §7 rollout) |
@@ -72,7 +72,7 @@ Registers a reusable custom subagent type for the current parent session (in-mem
   - `role` (`string`, optional, <= 80 chars; defaults to `description` or `type_name`).
   - `workspace` (`"inherit" | "share" | "branch"`, default `"inherit"`): `"share"` and `"branch"` are advertised in `inputSchema` ONLY when `extensions.supportsSubagentWorktrees()` is `true`; requesting them otherwise fails closed.
   - `background` (`boolean`, default `false`): advertised ONLY when `extensions.supportsSubagentWorktrees()` is `true`.
-    - **`background: true` strictly requires `workspace: "share"` or `"branch"`** (Tier B has no `inherit` mode because `Action::Prepare` always creates an isolated worktree; passing `background: true` with `workspace: "inherit"` or omitted `workspace` is refused with a clear message directing callers to pass `workspace: "share" | "branch"` or use `cowboy_execute calls.start` for read-only cross-turn analysis).
+    - **`background: true` strictly requires `workspace: "share"` or `"branch"`** (Tier B has no `inherit` mode because `Action::Prepare` always creates an isolated worktree; passing `background: true` with `workspace: "inherit"` or omitted `workspace` is refused with a clear message directing callers to pass `workspace: "share" | "branch"` or use `matrix_execute calls.start` for read-only cross-turn analysis).
     - `background: true` cannot be combined with `wait_seconds > 0` or `subagent_id`.
 - **Waiting (`subagent_id` without `prompt`)**:
   - Checks Tier A first, then Tier B.
@@ -104,7 +104,7 @@ Inspects or kills direct subagents across both tiers.
   - `status`: returns full state + latest bounded report/error for one `subagent_id` (explicit tool call withdraws pending Tier B `subagent-notice:` for `turn_seq <= read_turn_seq`).
   - `kill`:
     - Tier A: cancels if running, calls `retire()` + `closeById()`, sets state `killed`, removes from `idleOrder`.
-    - Tier B: calls `subagents.kill` — cancels active turn, stops child session & keeper (`Close`/`AbandonPreparation`), commits durable child deletion (`deleted_at`), transitions `stopping` -> `killed` (`cleanup_state = 'confirmed'`) once both are confirmed, and updates parent's `SUBAGENT_UPDATE` anchor. (Target worktrees and `cowboy/<child>` branches follow Cowboy's existing host worktree retention/GC policy just like ordinary deleted sessions.)
+    - Tier B: calls `subagents.kill` — cancels active turn, stops child session & keeper (`Close`/`AbandonPreparation`), commits durable child deletion (`deleted_at`), transitions `stopping` -> `killed` (`cleanup_state = 'confirmed'`) once both are confirmed, and updates parent's `SUBAGENT_UPDATE` anchor. (Target worktrees and `cowboy/<child>` branches follow Matrix's existing host worktree retention/GC policy just like ordinary deleted sessions.)
   - `kill_all`: kills all live/idle Tier A and Tier B direct subagents of the parent.
 
 ### 3.5 `StopSubagent` (existing, preserved)
@@ -126,13 +126,13 @@ Each child channel binding (`runtime.bindChannel(channel, { sessionId, readOnly,
   - Omits all extension tools at `tools/list` and rejects any extension tool call at `tools/call`.
 - **`allowMcp: true` (`def.enableMcpTools`) — STRICT ALLOWLIST (not a denylist!)**:
   - For ANY child channel (`isChild === true`), `facade.mjs` exposes and admits ONLY:
-    - Read-only Cowboy inspection tools: `cowboy_status`, `cowboy_read`, `cowboy_receipt`
+    - Read-only Matrix inspection tools: `matrix_status`, `matrix_read`, `matrix_receipt`
     - Read-only Matrix memory tools: `memory_search`, `memory_get`, `memory_read`
     - Non-Cowboy folder/user MCP tools (servers other than `"cowboy"` and `"matrix"`)
-  - `cowboy_execute` and `memory_put` / `memory_forget` / `memory_execute` are **omitted and refused outright** for Tier A children — eliminating any bypass for `subagents.*`, `commands.*`, `calls.start`, `review.start`, `sessions.create/duplicate/delete`, `queue.submit`, or `documents.mutate`!
+  - `matrix_execute` and `memory_put` / `memory_forget` / `memory_execute` are **omitted and refused outright** for Tier A children — eliminating any bypass for `subagents.*`, `commands.*`, `calls.start`, `review.start`, `sessions.create/duplicate/delete`, `queue.submit`, or `documents.mutate`!
 - **Worker-side second barrier (`extension_broker.rs`)**:
   - `Extensions.call` passes `channelKind: "subagent"` in `cowboy/extensionCall` params whenever invoked from a child channel (`isChild === true`).
-  - `extension_broker.rs` independently rejects any `cowboy_execute` / `memory_put` / `memory_forget` / `memory_execute` tool call when `channelKind == "subagent"` before forwarding to Controller or Matrix!
+  - `extension_broker.rs` independently rejects any `matrix_execute` / `memory_put` / `memory_forget` / `memory_execute` tool call when `channelKind == "subagent"` before forwarding to Controller or Matrix!
 
 ### 4.2 Mode Semantics (Tier A & Tier B)
 
@@ -238,12 +238,12 @@ Tier B child sessions are created with **`system: false`** and a dedicated **`su
   - `MAX_ACTIVE_TIER_B_PER_MACHINE = 8` (`state IN ('starting', 'running')`)
   - `MAX_TOTAL_TIER_B_PER_MACHINE = 32` (`state <> 'killed'`, bounding resident/worktree footprint per Machine!)
 - **Explicit per-surface policy for `subagent_parent_id.is_some()`** (instead of `system: true` accidents):
-  - **Allowed**: Controller-internal prompt dispatch from `subagents.start` / `subagents.send` ONLY, normal OVH hibernation/resume, normal provider-account revocation & 429 controls, read-only Cowboy MCP (`cowboy_status`/`cowboy_read`/`cowboy_receipt`) and user/folder MCP when `subagent_policy.enable_mcp_tools == true`.
+  - **Allowed**: Controller-internal prompt dispatch from `subagents.start` / `subagents.send` ONLY, normal OVH hibernation/resume, normal provider-account revocation & 429 controls, read-only Matrix MCP (`matrix_status`/`matrix_read`/`matrix_receipt`) and user/folder MCP when `subagent_policy.enable_mcp_tools == true`.
   - **Refused (including external prompt gate!)**:
     - **External prompt gate**: reject ANY prompt entering a `subagent_parent_id.is_some()` session unless submitted by the Controller's internal `subagents.start` / `subagents.send` dispatcher — blocking WebSocket `Send` / `RetryTurn` (`client_commands::submit_command`), WebSocket `MoveDraft` (`refuse_move_draft_target_in`), HTTP `POST /api/sessions/:id/prompt` / `current_turn` (`send_delivery::submit`), `agent_api` `queue.submit` / `sessions.*`, `scheduled_prompts`, `peer_notices`, and direct `session_api` prompt endpoints so `subagent_turns` / `active_turn_seq` CAS stays strictly 1:1.
-    - **Tool & lifecycle gates**: refuse `subagents.*`, `commands.*`, `calls.*`, `review.*`, `sessions.create/duplicate/delete`, `queue.submit`, `cowboy_execute` mutations, `wrap_up`, `rollover`, `superagent` coordination, and direct user Trash (parent Kill / Delete owns lifecycle).
+    - **Tool & lifecycle gates**: refuse `subagents.*`, `commands.*`, `calls.*`, `review.*`, `sessions.create/duplicate/delete`, `queue.submit`, `matrix_execute` mutations, `wrap_up`, `rollover`, `superagent` coordination, and direct user Trash (parent Kill / Delete owns lifecycle).
     - **Folder MCP defaults gate**: in `mcp_bindings::defaults::apply` (`execution/sessions.rs:494`) and `mcp_bindings::defaults::execution_machine` (`defaults.rs:93`), skip applying folder MCP defaults whenever `meta.subagent_parent_id.is_some()` AND `!meta.subagent_policy.map(|p| p.enable_mcp_tools).unwrap_or(false)` (fail-closed if policy missing!).
-  - **Trusted launch-input delivery of `subagent_policy` (NEVER via optional Cowboy MCP!)**:
+  - **Trusted launch-input delivery of `subagent_policy` (NEVER via optional Matrix MCP!)**:
     - Add additive `#[serde(default, skip_serializing_if = "Option::is_none")] pub subagent_policy: Option<SubagentLaunchPolicy>` on `StartSession` (`components/wire/src/runtime_wire.rs`), gated by `SUBAGENT_LAUNCH_POLICY_PROTOCOL_VERSION = 58` (`MACHINE_PROTOCOL_VERSION = 58`; target `cowboy-execution-host` protocol and `executorDigest` remain untouched).
     - Controller populates `StartSession.subagent_policy` from persisted `meta.subagent_policy` for every session with `subagent_parent_id.is_some()`. **Fail-closed**: if `subagent_parent_id.is_some()` lacks a valid persisted `subagent_policy` OR the runtime Machine's negotiated protocol `< 58`, Controller refuses to launch the child (never defaults to writable or MCP-enabled!).
     - Machine broker (`components/machine/src/machine_broker/worker_launch.rs`) verifies the selected worker binary supports `--subagent-policy` (`ensure_worker_accepts_subagent_policy`, failing closed if absent) and passes `--subagent-policy <json>` to `cowboy worker`.
@@ -254,11 +254,11 @@ Tier B child sessions are created with **`system: false`** and a dedicated **`su
          - Startup readiness probe (`projection.mjs:250`): exact `["/bin/sh", "-c", READINESS_PROBE, "sh", <workspace_cwd>]`.
          - Every other `process/start` is refused! (Read-only `SearchFiles` and readiness probing remain 100% functional while arbitrary shell commands are blocked in Rust.)
       3. When `allow_mcp == false`, skips `cowboy` MCP, folder MCP bindings, memory, and user MCP in `sandbox_extensions::derive` and `ExtensionBroker` (`list()` returns zero tools); when `allow_mcp == true`, enforces the strict child allowlist on `cowboy/extensionCall` for the entire worker!
-    - `antigravity-acp` (`launch.mjs`, `facade.mjs`): reads `descriptor.subagent_policy` directly from the trusted 0600 descriptor BEFORE `initialize` (zero reliance on optional Cowboy MCP!). Malformed `descriptor.subagent_policy` fails closed (refuses startup). When present, hides all 5 subagent tools + background command tools on the child root, enforces `rootReadOnly` at `tools/list` and `tools/call` (matching `EXPECTED_TOOLS` for read-only vs read-write subagent root), and skips `Extensions.open` / `openMemory` when `allow_mcp == false`.
+    - `antigravity-acp` (`launch.mjs`, `facade.mjs`): reads `descriptor.subagent_policy` directly from the trusted 0600 descriptor BEFORE `initialize` (zero reliance on optional Matrix MCP!). Malformed `descriptor.subagent_policy` fails closed (refuses startup). When present, hides all 5 subagent tools + background command tools on the child root, enforces `rootReadOnly` at `tools/list` and `tools/call` (matching `EXPECTED_TOOLS` for read-only vs read-write subagent root), and skips `Extensions.open` / `openMemory` when `allow_mcp == false`.
 
 ### 5.3 Crash-Safe Single-Driver Preparation (`PreparationV1` + `execution/sessions.rs`) & Observable Worktree Isolation
 
-Every Tier B `subagents.start` follows Cowboy's single-driver preparation architecture so a crash at ANY line leaves zero leaked worktrees or duplicate `Action::Prepare` races:
+Every Tier B `subagents.start` follows Matrix's single-driver preparation architecture so a crash at ANY line leaves zero leaked worktrees or duplicate `Action::Prepare` races:
 
 0. **Observable isolation predicate (no nonexistent `isolated` field on `BindingV1` / `WorkspaceLocation`)**:
    - `WorkspaceLocation` (`components/wire/src/execution_environment.rs:226-231`) exposes `{ id, worktree_id, source_path, cwd }`.
@@ -286,7 +286,7 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
 5. **Pin mode/model, emit parent `SUBAGENT_UPDATE`, & dispatch Turn 1**:
    - Apply model override (validated within parent's quota group + M2 Orchestrator grant gate if applicable).
    - Increment `snapshot_revision`, emit `SUBAGENT_UPDATE` (`incarnation: "durable-subagent-v1"`, `state: "running"`, `cancellable: true`) onto `parent_session_id`.
-   - Prepend `[Cowboy Subagent Role]` guidance block (`SUBAGENT_GUIDANCE` + `system_prompt` + `workspace_mode`/`workspace_path`/`branch_name`), transition `subagent_sessions` and `subagent_turns(1)` to `'running'`, and submit Turn 1 prompt via the internal subagent dispatcher to `child_session_id`.
+   - Prepend `[Matrix Subagent Role]` guidance block (`SUBAGENT_GUIDANCE` + `system_prompt` + `workspace_mode`/`workspace_path`/`branch_name`), transition `subagent_sessions` and `subagent_turns(1)` to `'running'`, and submit Turn 1 prompt via the internal subagent dispatcher to `child_session_id`.
    - Return immediately if `background: true` or `wait_seconds == 0`; else wait up to `min(wait_seconds, 30)` s (longer waits are looped by `subagent-durable.mjs`).
 
 ### 5.4 Generalized Notice Engine (`NoticeKind`), Turn CAS & Startup Reconciler
@@ -313,7 +313,7 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
      - Marks all non-killed children `state = 'stopping'` and drives async stop + durable child deletion/worktree cleanup; parent retention hard-delete stays fenced until every child reaches `state = 'killed' AND cleanup_state = 'confirmed'`.
    - **Non-circular `cleanup_state = 'confirmed'` proof**:
      - `cleanup_state = 'confirmed'` is defined strictly and non-circularly as:
-       **(a)** Machine-confirmed `Close` / `AbandonPreparation` receipt (which writes the target fence marker and stops the target execution keeper; target worktrees and `cowboy/<child>` branches follow Cowboy's existing host worktree retention/GC policy just like ordinary deleted sessions — no new Machine worktree-deletion action is introduced), **AND**
+       **(a)** Machine-confirmed `Close` / `AbandonPreparation` receipt (which writes the target fence marker and stops the target execution keeper; target worktrees and `cowboy/<child>` branches follow Matrix's existing host worktree retention/GC policy just like ordinary deleted sessions — no new Machine worktree-deletion action is introduced), **AND**
        **(b)** child session durable deletion committed (`deleted_at IS NOT NULL` AND `closing = true` — NOT `trashed_at_ms`, so retention purge selects it and it can never be restored from Trash, and its runtime worker is stopped/reaped).
      - `cleanup_state = 'confirmed'` **never** waits for retention hard-delete/purge (which itself waits for `state = 'killed' AND cleanup_state = 'confirmed'`), preventing any circular wait!
    - **Startup & Periodic Reconciler (`subagents/reconcile.rs`)**:
@@ -328,10 +328,10 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
 
 ### 6.1 Agent API (`components/server-agent-api/src/server/agent_api/subagent_actions.rs`)
 
-- **Read-only (`cowboy_read`, zero side effects)**:
+- **Read-only (`matrix_read`, zero side effects)**:
   - `cowboy.subagents.list()` -> `{ subagents: SubagentSummary[], definitions: SubagentDefinition[] }`
   - `cowboy.subagents.read(subagent_id)` -> `SubagentDetail`
-- **Actions (`cowboy_execute`)**:
+- **Actions (`matrix_execute`)**:
   - `subagents.define`: `{ name, description, system_prompt, enable_write_tools?, enable_mcp_tools? }`
   - `subagents.start` (requires `operation`): `{ prompt, type_name?, role?, workspace, model?, background?, wait_seconds? }` (Controller caps `wait_seconds <= 30`)
   - `subagents.send` (requires `operation`): `{ subagent_id, message, background?, wait_seconds? }` (Controller caps `wait_seconds <= 30`)
@@ -341,7 +341,7 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
 - **Capability Advertisement**:
   - `agent_api::status` emits:
     - `"subagents": { "enabled": <bool>, "worktrees": <bool> }` (`enabled: true` iff caller is not a subagent/managed child; `worktrees: true` iff parent's `BindingV1` satisfies `binding.workspace.is_isolated_for(&parent_session_id)`, target Machine `>= protocol 54`, AND runtime Machine `>= protocol 58`).
-    - Note: Tier B child `subagent_policy` is delivered via **trusted launch input** (`StartSession.subagent_policy` -> worker `--subagent-policy` -> 0600 `descriptor.subagent_policy`), **NOT** via `agent_api::status` / optional Cowboy MCP!
+    - Note: Tier B child `subagent_policy` is delivered via **trusted launch input** (`StartSession.subagent_policy` -> worker `--subagent-policy` -> 0600 `descriptor.subagent_policy`), **NOT** via `agent_api::status` / optional Matrix MCP!
 
 ### 6.2 Worker Broker & Launch Policy (`src/worker_execution/extension_broker.rs`, `src/worker/execution_launch.rs`, `components/machine/src/machine_broker/worker_launch.rs`)
 
@@ -370,7 +370,7 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
    - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `execution-keeper-conformance` (12/12) — `cowboy-execution-host` is unchanged.
    - Advance `inputs.cowboy-workers` to the pushed `origin/main` commit, build & activate **`cowboy-machine-writer-host-release`** on Hawk (and OVH Machine maintenance so OVH broker reaches protocol 58, passes `--subagent-policy`, and OVH workers forward `durableSubagents`/`subagentWorktrees` and enforce `channelKind: "subagent"`).
    - Note: `extension_broker.rs` also forwards the bounded `experimental` capability map, eliminating worker-pin dependency for Stage 3/4 capability flags!
-4. **Step 4 — Live Production Acceptance**: Verify Tier A (`DefineSubagent` + `research` read-only including `SearchFiles` + multi-turn `SendSubagentMessage` across parent turns) and Tier B (`workspace: "share"` + `background: true` -> parent idle -> `[Cowboy]` durable wakeup notice -> `ManageSubagents(kill)` verified target keeper stopped & child `deleted_at` committed, plus read-only Tier B `research` proving `SearchFiles` succeeds while `RunCommand`/`WriteFile` fail closed).
+4. **Step 4 — Live Production Acceptance**: Verify Tier A (`DefineSubagent` + `research` read-only including `SearchFiles` + multi-turn `SendSubagentMessage` across parent turns) and Tier B (`workspace: "share"` + `background: true` -> parent idle -> `[Matrix]` durable wakeup notice -> `ManageSubagents(kill)` verified target keeper stopped & child `deleted_at` committed, plus read-only Tier B `research` proving `SearchFiles` succeeds while `RunCommand`/`WriteFile` fail closed).
 
 ---
 
@@ -378,7 +378,7 @@ Every Tier B `subagents.start` follows Cowboy's single-driver preparation archit
 
 | Area | Automated Verification Required |
 |---|---|
-| **Tier A Multi-Turn, `reopen()` & Depth-1 Allowlist** | Node tests proving: (a) `DefineSubagent` validation, bounds (`<= 32`), reserved-name refusal, built-in `research` read-only enforcement at `tools/list` & `tools/call`; (b) `allowMcp` strict allowlist blocks `cowboy_execute` / `memory_put` / `subagents.*` / `commands.*` / `calls.*` at both `facade.mjs` and `extension_broker.rs`; (c) `reopen()` relinks `session.parentTurn` to the new parent turn, recreates `done`/evidence cursor/turn state, skips `idle` in `prune()`, evicts LRU cleanly via `retire()` + `closeById()`, and closes failed/violated children immediately; (d) plan mode refuses write/MCP children while permitting strictly read-only `research`; (e) `launch.mjs` parses `descriptor.subagent_policy` fail-closed (malformed -> refuse startup, `read_only` -> omits/refuses write/command tools, `allow_mcp: false` -> skips Cowboy MCP & memory). |
+| **Tier A Multi-Turn, `reopen()` & Depth-1 Allowlist** | Node tests proving: (a) `DefineSubagent` validation, bounds (`<= 32`), reserved-name refusal, built-in `research` read-only enforcement at `tools/list` & `tools/call`; (b) `allowMcp` strict allowlist blocks `matrix_execute` / `memory_put` / `subagents.*` / `commands.*` / `calls.*` at both `facade.mjs` and `extension_broker.rs`; (c) `reopen()` relinks `session.parentTurn` to the new parent turn, recreates `done`/evidence cursor/turn state, skips `idle` in `prune()`, evicts LRU cleanly via `retire()` + `closeById()`, and closes failed/violated children immediately; (d) plan mode refuses write/MCP children while permitting strictly read-only `research`; (e) `launch.mjs` parses `descriptor.subagent_policy` fail-closed (malformed -> refuse startup, `read_only` -> omits/refuses write/command tools, `allow_mcp: false` -> skips Matrix MCP & memory). |
 | **Tier B Store, Migrations, Idempotency & Hard-Delete** | `just test-postgres` + SQLite tests proving `0105`/`0080` migrations (exact `subagent_notices` column & index parity with `0104`/`0079`), `copy.rs`, `subagent_turns` `UNIQUE(subagent_id, operation_id)` replay safety for both `start` and `send`, `turn_seq` CAS preventing stale turn-end clobbering, both-sides (`parent_session_id` AND `child_session_id`) retention hard-delete guard requiring `state='killed' AND cleanup_state='confirmed'`, and `NoticeKind` dispatch/dedup/settlement-fenced `result_read` withdrawal (`turn_seq <= read_turn_seq`). |
 | **Tier B Lifecycle, Trusted Policy, Single-Driver `Prepare`, Reclaim & Recovery** | Controller & Machine tests proving: (a) trusted launch policy (`StartSession.subagent_policy` gated by protocol 58 + `ensure_worker_accepts_subagent_policy` + Rust `worker_execution` read-only refusal; missing policy fails closed); (b) single-driver `execution/sessions.rs` `Action::Prepare` reading `session_context`, skipping `mcp_bindings::defaults::apply` when `enable_mcp_tools == false`, and failing closed with `workspace_not_isolated` when `WorkspaceLocation::is_isolated_for` is false; (c) external prompt gate blocks WS `Send`/`MoveDraft`, HTTP `send_delivery`, `queue.submit`, and scheduled prompts on `subagent_parent_id.is_some()` sessions; (d) non-`system` Tier B idle children are eligible and prioritized in `session_reclaim::choose`; (e) Clear performs DB-only CAS under `order_session_clear` with zero remote RPCs and reconciler confirms `cleanup_state = 'confirmed'` non-circularly via Machine receipt + soft-delete; (f) UI Stop routes Tier B IDs to `subagents::stop_subagent` even while parent is hibernated; (g) depth-1 guard refuses `subagents.*`/`commands.*`/`calls.*`/`sessions.*` from Tier B children. |
 | **Capability Gating & Polling Bounds** | Tests proving `facade.mjs` hides `background` & `share`/`branch` until `durableSubagents && subagentWorktrees` (requiring runtime Machine `>= 58`, target Machine `>= 54`, and `WorkspaceLocation::is_isolated_for`), requires `share`/`branch` for `background: true`, loops bounded `<= 30 s` Controller polls honoring parent abort, and keeps legacy `Subagent`/`StopSubagent` callers 100% compatible. |

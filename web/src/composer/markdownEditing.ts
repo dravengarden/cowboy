@@ -207,7 +207,7 @@ function headingLevel(text: string): number {
   return marker ? marker.length - 1 : 0;
 }
 
-/** Cowboy extra: cycles the first selected line none → H1 → H2 → H3 → none for all lines. */
+/** Matrix extra: cycles the first selected line none → H1 → H2 → H3 → none for all lines. */
 export function cycleHeading(doc: string, sel: EditorTextSelection): MarkdownEdit | null {
   const lines = new DocLines(doc);
   const current = headingLevel(lines.lineAt(Math.min(sel.anchor, sel.head)).text);

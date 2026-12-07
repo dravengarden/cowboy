@@ -1,6 +1,6 @@
 # Admin console and product registration
 
-Cowboy's product UI is the session PWA at `/`. This stage is **single-user**:
+Matrix's product UI is the session PWA at `/`. This stage is **single-user**:
 the first visit to `/` on an empty instance asks for the host setup code,
 then creates the only product user (and the matching admin owner). Extra
 users, invites, and open registration are not available.

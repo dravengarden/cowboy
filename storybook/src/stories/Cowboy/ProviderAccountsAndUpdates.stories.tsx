@@ -18,7 +18,7 @@ const DEMO_UPDATE_SESSION: SessionMeta = {
   provider_version: "3.20.94",
   cwd: "/srv/storage/fast0/agent/worktrees/cowboy/storybook-11",
   workspace_name: "cowboy",
-  title: "Storybook 11 Cowboy Pilot",
+  title: "Storybook 11 Matrix Pilot",
   status: "busy",
   provider_update_available: {
     version: "3.20.96",
@@ -82,7 +82,7 @@ function ProviderAccountsDemo() {
 
       <DesktopPanel
         label="ProviderAccountSwitch"
-        description="Switch browser identity independently from Cowboy credential replacement"
+        description="Switch browser identity independently from Matrix credential replacement"
       >
         <Stack sx={{ px: 1.5, pt: 1.25 }}>
           <ProviderAccountSwitch
@@ -111,7 +111,7 @@ function ProviderAccountsDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Provider/Accounts & Release Updates",
+  title: "Matrix/Provider/Accounts & Release Updates",
   parameters: { layout: "fullscreen" },
 });
 

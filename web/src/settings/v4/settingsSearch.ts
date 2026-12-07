@@ -42,7 +42,7 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
     a: "Notification preferences system permission session alerts sound vibration test categories needs input failures tasks finished",
   },
   {
-    a: "Skills directory and configuration Cowboy integration review delegation skills",
+    a: "Skills directory and configuration Matrix integration review delegation skills",
     t: "Agent tools context rollover context renewal calls concurrent calls per turn default agent memory tools images automatic recall",
     r: "Review routing automatic reviewer risk tiers economy routine high",
   },

@@ -42,7 +42,7 @@ page sits behind an interactive Cloudflare challenge that an automated browser
 cannot pass and a person can.
 
 The owner wants the sign-in browser to run where the credentials will be
-used, operated from the phone or desktop through Cowboy, with no resident
+used, operated from the phone or desktop through Matrix, with no resident
 process and no automation signature, and with nothing shared between the
 browsers of different accounts.
 
@@ -50,7 +50,7 @@ browsers of different accounts.
 
 Goal: an optional Plugin gives a Linux Machine a real, unmodified Chromium on
 its own X display, owned per Provider account, started on demand, streamed
-into the Cowboy web UI (phone and desktop) over the existing Machine
+into the Matrix web UI (phone and desktop) over the existing Machine
 connection, and stopped when idle. A sign-in dialog shows its verification
 link only in that account's (or card's) browser; the person completes
 the page and copies anything it shows back into the dialog. Its network
@@ -94,7 +94,7 @@ precedent: the engine is a Plugin, the product is core.
 | Viewer (canvas, decoder, input, clipboard action, mobile sheet) | Core web |
 | "Open sign-in in this account's Machine browser" entry (the only place a verification link is shown) | Core web (ordinary open and navigate routes only) |
 | Resource settings | Core Device/Service configuration |
-| Host sandbox policy (AppArmor bootstrap and sealed profiles) | Host configuration (Columbus `machines/ovh`), outside Cowboy |
+| Host sandbox policy (AppArmor bootstrap and sealed profiles) | Host configuration (Columbus `machines/ovh`), outside Matrix |
 
 Without the Plugin installed on a Machine, the core mechanism admits nothing:
 the Machine advertises no browser capability and `open` answers
@@ -1120,7 +1120,7 @@ account only. A legacy default card has its own per-card enablement instead
 [shared browser profiles](#shared-browser-profiles) change through the same
 writer and never replace a member's own enablement. `GET /api/provider-accounts` reports the gate as
 `machine_browser: "enabled" | "not_enabled"` so account cards can explain a
-closed gate without a per-account read. Cowboy MCP exposes the state read (`accounts.browser`) and the
+closed gate without a per-account read. Matrix MCP exposes the state read (`accounts.browser`) and the
 lifecycle actions through `control.apply` with the same receipts as other
 account operations, per the MCP discovery rule in `AGENTS.md`.
 
@@ -1286,7 +1286,7 @@ whose browser it displays and the Machine it runs on.
   key router stands aside before any leader (Space, the workspace prefix,
   the modal leader) can claim a key there, its keyups included; surfaces
   below the modal (Usage, Settings) stand aside while it is open. Esc closes
-  the modal from Cowboy's chrome, the empty page and Machine chooser
+  the modal from Matrix's chrome, the empty page and Machine chooser
   included, never from the remote viewer. The release chord, registered as
   `DESKTOP_SHORTCUTS.browserRelease` (Command-Shift-Esc on macOS,
   Alt-Shift-Q elsewhere, where Ctrl-Shift-Esc and Alt-Esc belong to the
@@ -1667,7 +1667,7 @@ while ten contacts are down: all ten end at once (XI2 events observed with
 input is allowed again. The viewer's tests run its hooks against noVNC's own
 `Websock` and pin the `rfb.js` internals they rely on.
 
-## Host sandbox policy (outside Cowboy)
+## Host sandbox policy (outside Matrix)
 
 Ubuntu restricts unprivileged user namespaces
 (`kernel.apparmor_restrict_unprivileged_userns=1`), so neither the launcher's
@@ -1864,7 +1864,7 @@ shared: every card keeps its own browser exactly as above.
   blocks its family until a confirmed reset. A member
   belongs to at most one share (primary key `(owner, member)`).
 - **Family rule (hard).** Families come only from a closed, versioned table
-  in Cowboy code (`store::provider_accounts::browser_families`, version 2,
+  in Matrix code (`store::provider_accounts::browser_families`, version 2,
   pinned by a test), never from the mutable Provider catalog: named-account
   Providers `claude-code` → `anthropic`, `codex` → `openai`, `grok` → `xai`,
   `claude-deepseek`, `codex-deepseek` and `deepseek-harness` → `deepseek`,
@@ -1874,7 +1874,7 @@ shared: every card keeps its own browser exactly as above.
   named account's Provider never changes, so neither does its family. A
   Provider or card outside the table has no family and never joins
   (`browser_share_family_unknown`). The table changes only with a reviewed
-  Cowboy change that bumps its version. A share holds at
+  Matrix change that bumps its version. A share holds at
   most one member per family. This is enforced three times: the unique key
   `(owner, share_id, family)`, the mutation (`browser_share_family_conflict`),
   and resolution, which recomputes every member's and binding's family before
@@ -2124,7 +2124,7 @@ shared: every card keeps its own browser exactly as above.
 
 ## Security and privacy
 
-- While the owner is attached, Cowboy forwards their keystrokes, pointer
+- While the owner is attached, Matrix forwards their keystrokes, pointer
   events and explicitly copied clipboard text to the Machine-local browser,
   and the browser's display back. The Controller and the web client handle
   that transit; they do not persist it, index it, or extract credentials from

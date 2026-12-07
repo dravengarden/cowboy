@@ -1,9 +1,9 @@
-# Cowboy Machine operations
+# Matrix Machine operations
 
-Provider login belongs to Cowboy Service scope. One encrypted credential
+Provider login belongs to Matrix Service scope. One encrypted credential
 generation is reconciled automatically to every enrolled Machine; Machine
 surfaces expose only replica and materialization health. See
-[Cowboy core requirements](requirements.md) and
+[Matrix core requirements](requirements.md) and
 [Service-scoped authentication](plugin-packages.md#service-scoped-authentication).
 
 `cowboy-machine` is an outbound-only macOS/Linux host agent. It owns machine
@@ -22,7 +22,7 @@ source edits are not copied. Configured but unavailable remotes fail closed.
 Repeating preparation for the same session reuses that path without discarding
 edits; if the directory disappeared, the task branch restores it. Legacy
 detached worktrees are anchored on that branch only when doing so cannot
-overwrite a divergent branch. Cowboy never automatically removes the worktree
+overwrite a divergent branch. Matrix never automatically removes the worktree
 or its task branch: unpublished changes and resumable session state must survive
 client, controller, and Machine restarts. Permanent session deletion does
 attempt to reclaim directories named `target` in production only after the
@@ -37,10 +37,10 @@ are preserved.
 
 ## Native projects
 
-Cowboy manages project registration, bounded discovery and AI placement in
+Matrix manages project registration, bounded discovery and AI placement in
 Settings → Machines. The [native project contract](native-projects.md) describes
 the Machine-owned registry, Service policies and host Operator commands. Host
-workspace configuration is bootstrap input until the first Cowboy project edit.
+workspace configuration is bootstrap input until the first Matrix project edit.
 
 ## Bootstrap
 
@@ -51,7 +51,7 @@ interactive shell, Homebrew, npm global state, `~/.zed_server`, or a Nix profile
 
 A Machine also reports the legacy provider CLI and adapter binaries it can
 still fall back to. Once a Plugin is installed for that slot, sessions run the
-Plugin's own pinned generation, so Cowboy marks the legacy component
+Plugin's own pinned generation, so Matrix marks the legacy component
 `superseded_by` that Plugin and offers no update for it: an adapter or CLI is
 never a separate product component to keep current. Those host binaries remain
 npm's to manage out of band, and installing or upgrading the Plugin is what
@@ -80,7 +80,7 @@ bootstrap contract. It is a menu-bar accessory with no WebView, Electron,
 Tauri, XPC, or privileged helper. The management window has Dashboard, Install,
 Activity, Account, and Settings surfaces. Dashboard opens the installed
 `top.thundersparrow.cowboy` desktop shell when present, otherwise the configured
-Cowboy Service, starts or stops the exact user LaunchAgent, reports the local
+Matrix Service, starts or stops the exact user LaunchAgent, reports the local
 and Controller Machine state, and checks or applies managed dependency updates.
 Stopping a Machine or rolling a dependency used by active sessions requires an
 explicit confirmation.
@@ -113,11 +113,11 @@ pipe; the one-time enrollment code is never placed in process arguments,
 settings, activity history, or a disk file.
 
 The Account surface uses the configured HTTPS origin's existing product and
-admin endpoints. Auth-required Services offer both the local Cowboy password
+admin endpoints. Auth-required Services offer both the local Matrix password
 and every exact provider advertised by `/api/auth/status`. Cardea opens in the
 default browser with S256 PKCE, returns only a 60-second single-use code through
 the fixed reverse-domain `xyz.stormbird.cowboy.manager://auth/callback` scheme,
-and creates both Cowboy
+and creates both Matrix
 sessions through a second same-origin exchange. Cardea credentials and tokens
 never enter the app. Auth-off Services present sign-in as an optional follow-up
 rather than an installation or ordinary-use gate; the password form stays
@@ -131,7 +131,7 @@ browser storage, or process arguments. Sign-out deletes the Keychain item
 before ending the Service sessions. First-time host setup stays in the browser
 so the host setup code never enters this app. Settings may opt into and select
 the interval for browser Passkey refresh, but WebAuthn verification and the
-30-day browser-cookie rotation happen in Cowboy itself; the Manager keeps its
+30-day browser-cookie rotation happen in Matrix itself; the Manager keeps its
 separate one-day session. Auth-off Services remain usable as the synthetic
 local owner even when administrator sign-in fails, while dependency mutations
 still require the owner/admin session. Dependency checks read the Controller's
@@ -139,7 +139,7 @@ Machine inventory; mutations call the existing signed reconcile or bounded npm
 update commands and never install directly from the macOS app.
 
 The manager uses `SMAppService.mainApp` for its own optional Launch at Login
-setting. This starts only the lightweight menu app. The separate "Run Cowboy
+setting. This starts only the lightweight menu app. The separate "Run Matrix
 Machine in background" control manages the installed Machine LaunchAgent,
 which remains owned by the Rust backend.
 
@@ -151,7 +151,7 @@ just macos-installer-build
 just macos-installer-verify
 ```
 
-The build places `Cowboy Manager.app` under
+The build places `Matrix Manager.app` under
 `apps/macos-installer/dist/`, embeds all three Machine bootstrap commands, and
 uses ad-hoc signing unless `CODE_SIGN_IDENTITY` names a real signing identity.
 Sign every production update with the same stable identity so macOS continues
@@ -161,7 +161,7 @@ enabling Launch at Login. No certificate or signing credential belongs in this
 repository.
 
 On the device, prefer `cowboy register`. Create a one-time code in the UI
-first, copy the command, then paste the token when the CLI asks. Cowboy
+first, copy the command, then paste the token when the CLI asks. Matrix
 assigns the machine id. Interactive input is TTY-masked; after entry the CLI
 confirms only the final four characters. The token stays off the command line
 and out of shell history:
@@ -186,17 +186,17 @@ cowboy register https://cowboy.example --background
 Background mode installs and starts a Service-scoped per-user systemd unit on
 Linux or LaunchAgent on macOS. Foreground mode does not write either background
 service definition.
-Cowboy Service stores only the public key and the token digest. The
+Matrix Service stores only the public key and the token digest. The
 private key never leaves the device. `cowboy identity` reprints the
 OpenSSH `SHA256:…` fingerprint for later comparison. Scripts may pass
 `--token-file` instead of the TTY prompt.
 
 Machine identity deliberately uses OpenSSH SSHSIG rather than accepting
-interchangeable key utilities. Cowboy checks the standard macOS, Linux,
+interchangeable key utilities. Matrix checks the standard macOS, Linux,
 Homebrew, and current `PATH` locations for `ssh-keygen`, canonicalizes each
 candidate, rejects non-files, non-executables, and group/world-writable tools,
 and probes `-Y sign` support before generating or signing. macOS normally
-provides `/usr/bin/ssh-keygen`; Linux packages it as the OpenSSH client. Cowboy
+provides `/usr/bin/ssh-keygen`; Linux packages it as the OpenSSH client. Matrix
 does not fall back to OpenSSL, GPG, age, or an unrelated signature format.
 
 Enrollment codes contain 256 bits of OS randomness, are stored by SHA-256
@@ -252,7 +252,7 @@ are updated through their existing activation path. The worker is built with
 default features separately from the lightweight Machine host and included in
 both the CLI bundle and the native macOS manager bundle.
 
-The equivalent host options are Service-scoped. Each Cowboy Service has an
+The equivalent host options are Service-scoped. Each Matrix Service has an
 independent Machine identity, component and Plugin generations, authentication
 replicas, worktrees, sockets, caches, launcher, and background unit. Registering
 the same computer with another Service must never reuse or overwrite them.
@@ -332,7 +332,7 @@ COWBOY_MACHINE_STATE_DIR=/home/draven/.local/state/cowboy-machine \
 ```
 
 The command opens `provider-usage.sqlite3` read-only and neither starts a
-broker nor contacts Cowboy. Its JSON reports total pending events, explicit
+broker nor contacts Matrix. Its JSON reports total pending events, explicit
 `pendingV3Events` / `v3Drained` and `pendingV4Events` / `v4Drained` downgrade
 gates, and every known producer. Each producer has explicit schema 1 through 4
 rows with pending count, first/last pending sequence, and the last
@@ -389,7 +389,7 @@ the deleted session.
 
 For emergency containment, unload the exact LaunchAgent first and verify that
 no `cowboy-machine`, `cowboy-acp-worker`, or `cowboy-code-adapter` process
-remains. `lsof +L1` must show no deleted Cowboy log held open before the agent is
+remains. `lsof +L1` must show no deleted Matrix log held open before the agent is
 started again. Do not delete Machine state, session worktrees, or enrollment
 identity as part of this containment.
 
@@ -457,7 +457,7 @@ Choose one of:
 
 ### Emergency stop
 
-A replacement can be launched while you work: pausing the session in Cowboy
+A replacement can be launched while you work: pausing the session in Matrix
 (the queue's ⏸ toggle, `paused`) holds only automatic queue delivery, and a
 crashed session already holds its queue. A manual send, Retry, a reload, an
 automatic reload after its Provider account is signed in again, or a Provider
@@ -467,7 +467,7 @@ PID: a replacement runs as another process, so the old PID is already gone
 (the signal fails) or the verifier refuses it.
 
 1. Note whether the session's queue is already paused, then pause it in
-   Cowboy and do not Retry, reload or send to it. Confirm it is crashed with its crash detail shown, idle (no turn,
+   Matrix and do not Retry, reload or send to it. Confirm it is crashed with its crash detail shown, idle (no turn,
    permission request or background task), and that its Machine has been
    connected for a few minutes.
 2. Take the row's `worker_pid` and `generation` from
@@ -493,7 +493,7 @@ Linux (user-systemd workers; on OVH run both commands as `ubuntu` with
 
 ```sh
 # Read-only. Exits 0 only when PID is exactly the user-systemd worker of
-# SESSION with GENERATION on broker SOCKET, as Cowboy reported it.
+# SESSION with GENERATION on broker SOCKET, as Matrix reported it.
 [ $# -eq 4 ] || { echo 'usage: sh verify-worker.sh PID SESSION GENERATION SOCKET' >&2; exit 2; }
 pid=$1 session=$2 generation=$3 socket=$4
 fail() { echo "refused: $*" >&2; exit 1; }
@@ -577,7 +577,7 @@ sleep 5; pgrep -g <pid> && echo 'group still has processes' >&2
 
 Verify: the PID is gone (and on macOS `pgrep -g <pid>` prints nothing); the
 Machine logs `worker stopped by SIGTERM` or `declared worker has no running
-unit; reporting it stopped`; and the session is still crashed in Cowboy with
+unit; reporting it stopped`; and the session is still crashed in Matrix with
 its history and crash detail. Its row stays, marked possibly stale, until
 the Machine next reports its inventory. The next prompt or Retry starts a
 new worker as usual.
@@ -639,7 +639,7 @@ Adapter generations restart independently when their
 content-addressed links change. The Code Adapter revalidates every requested
 root against the Machine's declared trusted workspaces before touching files or
 Git, so remote sessions never fall back to the controller filesystem.
-`max_sessions` and `draining` are reported by the host; Cowboy derives active
+`max_sessions` and `draining` are reported by the host; Matrix derives active
 leases from its persisted session ownership and refuses new placement when the
 envelope is full or draining. Existing sessions remain pinned and resumable.
 Legacy Provider CLI, provider adapter, managed Node, and ACP-runtime component
@@ -653,7 +653,7 @@ stay pinned to their original generation.
 Provider login is initiated once from the Service-level Providers surface, not
 from a Machine. A Provider-declared temporary executor may run on an eligible
 Machine in an isolated home, but it exports only the declared portable bundle;
-after the Service durably commits and redistributes that generation, Cowboy
+after the Service durably commits and redistributes that generation, Matrix
 removes the temporary executor home.
 
 The Service encrypts one monotonic generation per Provider, seals it separately
@@ -667,6 +667,6 @@ and materialization health, never login/logout or credential entry.
 
 Cowboy-managed Zed payloads and state live under the Machine root. Native Zed
 continues to own `~/.zed_server` and its SSH bootstrap chain. The stable tunnel
-carries Cowboy adapter JSON, never Zed protobuf. Provider credential plaintext
+carries Matrix adapter JSON, never Zed protobuf. Provider credential plaintext
 is Service-owned; Machines hold only sealed replicas and the active Provider's
 private materialized projection.

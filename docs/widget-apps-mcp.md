@@ -19,11 +19,11 @@ policies stay separate from phase B's network-denying `/app-shell.html`.
 
 In:
 
-- Views of MCP servers reached through Cowboy's **MCP Plugin bindings**
+- Views of MCP servers reached through Matrix's **MCP Plugin bindings**
   ([`mcp-bindings.md`](mcp-bindings.md)): signed `mcp_server` contracts,
   owner-written session policy, the Controller's parent-authorized relay.
 - **Static** views only: one self-contained HTML file of the signed Plugin
-  release, named with its digest in the signed contract. Cowboy serves those
+  release, named with its digest in the signed contract. Matrix serves those
   verified bytes; nothing a server returns at run time is ever a view.
 
 Out (each needs its own design): servers an agent connects to natively
@@ -136,7 +136,7 @@ change):
 | `call_tools`, read-only tool | Called without a per-call prompt | Refused |
 | `call_tools`, other tool | Confirmation per call showing tool and arguments; an uncertain outcome is reported, never retried (supersedes the "no write tools" line of `widget-apps.md` §11 for granted tools only) | Refused |
 | `message` | `ui/message` → the confirmation used by `useSend` | Refused |
-| `open_links` | `ui/open-link` through Cowboy's opener, HTTPS only | Refused |
+| `open_links` | `ui/open-link` through Matrix's opener, HTTPS only | Refused |
 
 ## 5. Serving a view
 
@@ -196,7 +196,7 @@ do by itself may depend on the parent's timers.
 
 ## 7. Bridge
 
-The view speaks MCP Apps JSON-RPC to `window.parent` (single frame; Cowboy
+The view speaks MCP Apps JSON-RPC to `window.parent` (single frame; Matrix
 already serves the document, so the spec's proxy frame adds nothing).
 
 - Accepted only from that frame's `contentWindow` with origin `"null"`. The
@@ -205,12 +205,12 @@ already serves the document, so the spec's proxy frame adds nothing).
   itself created (blob or data), which inherits its CSP and holds no more
   than the view already had, because: the token is single-use; the view's
   CSP has `connect-src 'none'`; and the **parent page's `frame-src` stays
-  limited to Cowboy's own origin** (an invariant of the product CSP, tested:
+  limited to Matrix's own origin** (an invariant of the product CSP, tested:
   a view navigating its frame to an external origin serving executable HTML
   is blocked).
 - Handshake: the view's `ui/initialize` request is answered immediately with
   `protocolVersion` (the pinned spec revision), `hostInfo`
-  (`{name: "Cowboy", version}`), `hostCapabilities` listing exactly the
+  (`{name: "Matrix", version}`), `hostCapabilities` listing exactly the
   granted capabilities, and `hostContext` (theme, locale, `platform: "web"`,
   container size). Nothing else is sent before
   `ui/notifications/initialized`; then tool input and result are replayed.
@@ -291,12 +291,12 @@ read-only tool runs at once, any other answers `confirm` with a digest bound
 to the lease, tool and exact arguments, and runs only when the confirmed
 request carries it. A dispatched call whose outcome is unknown answers
 `uncertain` and is never retried. `ui/open-link` is admitted by
-`…/open-link` (HTTPS without credentials) and opened through Cowboy's
+`…/open-link` (HTTPS without credentials) and opened through Matrix's
 opener.
 
 ## 9. Compatibility profile and admission
 
-Cowboy's profile is restricted relative to the spec, which asks web hosts for
+Matrix's profile is restricted relative to the spec, which asks web hosts for
 `allow-scripts allow-same-origin` on a separate origin: views run opaque, so
 no `localStorage`, cookies or IndexedDB; `fetch` to a granted origin needs
 CORS that admits `Origin: null`. Each admission records the pinned spec and
@@ -441,9 +441,9 @@ Revision 1 (Astra Max design review, `call-7d83b8fd2f8aa9a796d359da`):
 
 | Finding | Resolution |
 |---|---|
-| Direct navigation runs Plugin code with Cowboy's origin (P1) | Response `sandbox allow-scripts`, `Sec-Fetch-Dest: iframe` required, single-use token; tests (§5, §9). The same response sandbox was added to `/app-shell.html` |
+| Direct navigation runs Plugin code with Matrix's origin (P1) | Response `sandbox allow-scripts`, `Sec-Fetch-Dest: iframe` required, single-use token; tests (§5, §9). The same response sandbox was added to `/app-shell.html` |
 | Resource origins authorize remote scripts (P1) | No remote script, style or font source; `connect` is the only network capability (§3, §5) |
-| Bridge bound to a browsing context, not a document (P1) | Single-use frame tokens, Cowboy origins refused in grants, later loads remove the frame; tests (§5, §7, §9) |
+| Bridge bound to a browsing context, not a document (P1) | Single-use frame tokens, Matrix origins refused in grants, later loads remove the frame; tests (§5, §7, §9) |
 | App-only tools exposed to the agent (P1) | Separate agent and app projections from signed visibility, enforced in discovery and the relay (§3) |
 | Product authentication lacks relay authority (P1) | Calls bound to the widget's recorded relay scope, rechecked at dispatch and delivery, never reopened (§7) |
 | Network grants survive loss of revocation (P1) | 30 s renewable lease; removal on failure, expiry, epoch change, sign-out, disconnection (§6) |

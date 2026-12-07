@@ -17,7 +17,7 @@ function CowboyNode({ element, children }: ComponentRenderProps<{ key: string }>
 
 const registry = { cowboy: CowboyNode } satisfies RendererProps["registry"];
 
-// Feed json-render only host-built links and keys. Cowboy's parsed props
+// Feed json-render only host-built links and keys. Matrix's parsed props
 // bypass its expression, state, and action interpreters.
 function renderTree(root: ParsedNode) {
   const nodes = new Map<string, ParsedNode>();

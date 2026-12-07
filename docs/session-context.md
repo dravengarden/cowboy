@@ -1,6 +1,6 @@
 # Linked session context and fresh agents
 
-Cowboy can link up to 32 owned sessions as context for either an existing agent
+Matrix can link up to 32 owned sessions as context for either an existing agent
 or a new session. Provider and subscription changes create a new native agent.
 Reasoning, permissions and other supported live settings keep their existing
 configuration path.
@@ -72,7 +72,7 @@ agent, so there is one line and the original leaves. Forking copies a
 conversation, so there are two live lines. An accepted handoff moves the
 original to Trash, with Undo on the device that sent it, also when that device
 recovers a lost reply. In Trash it stays
-readable, by the continuation through Cowboy MCP as well, until retention ends;
+readable, by the continuation through Matrix MCP as well, until retention ends;
 its worktree is intact for **Restore** until then. If Trash refuses, or the
 original still has background work, the original stays as read-only history:
 the session list marks it **History** and its Composer gives way to a dock
@@ -94,7 +94,7 @@ is still busy the Composer stays, so the turn can be observed and stopped.
 Deleting or trashing the continuation returns the original to an ordinary
 session. The state is derived from the synced `continued_from` and
 `handoff_resumed` marks; the session API still accepts messages from agents
-and scripts, which is why Continue here has no Cowboy MCP action: the
+and scripts, which is why Continue here has no Matrix MCP action: the
 history state only ever restricts the Web.
 
 While choices are pending, a row directly above the Composer, in the same frame
@@ -146,7 +146,7 @@ The next explicit send checks the saved revision and current authorization. A
 fresh-agent transition requires the source to be idle with no queued prompts or
 native background work. Session Settings disables Replace, and a native Fork, while
 the live queue is non-empty, disables Replace while the prompt carrying this
-session's context runs, and says why instead of waiting for a refusal. It creates a separate Cowboy session through ordinary
+session's context runs, and says why instead of waiting for a refusal. It creates a separate Matrix session through ordinary
 account and placement admission, then sends the message once and opens that
 destination. The original conversation, native identity, account binding and
 files remain available. Linking context alone does not replace an agent.
@@ -212,7 +212,7 @@ in the agent's option order and keeps Back for any value it could not apply.
 ## What changes in place
 
 Audited against the pinned adapters (`claude-agent-acp` 0.93.0,
-`codex-acp` 2.2.2) and Cowboy's execution binding. Live settings use the
+`codex-acp` 2.2.2) and Matrix's execution binding. Live settings use the
 existing session configuration path (`set_config_option`, MCP
 `sessions.configure`, `cowboy api`); a saved value is also replayed on the next
 launch of a dormant agent.
@@ -221,7 +221,7 @@ launch of a dormant agent.
 | --- | --- | --- | --- |
 | Model, reasoning/effort, fast mode | Applied to the running query | Stored; next `turn/start` | In place |
 | Permission/approval mode | Applied to the running query | Stored; next `turn/start` | In place |
-| Memory, Calls, reviewers, send policy, auto-update, Zed browsing folder | Cowboy preferences | Cowboy preferences | In place |
+| Memory, Calls, reviewers, send policy, auto-update, Zed browsing folder | Matrix preferences | Matrix preferences | In place |
 | Subscription (for example Claude · Lynx → Claude · Mink) | — | — | New agent |
 | Provider (Claude ↔ Codex) | — | — | New agent |
 | Project, execution Machine, isolated worktree | — | — | New agent |
@@ -246,7 +246,7 @@ model, reasoning and permissions can change in place instead.
 ## Context and token costs
 
 The Service adds one bounded preamble to the admitted message, containing only
-source IDs, history cursor boundaries and instructions for reading Cowboy MCP.
+source IDs, history cursor boundaries and instructions for reading Matrix MCP.
 The user message remains a normal user message in the UI. Sources are
 inspectable in Context; full native transcripts are never copied into another
 account.
@@ -313,7 +313,7 @@ write remain queued. Clearing context is allowed with a held queue and releases
 it under the normal Pause policy. A bootstrap precedes messages queued during
 its preparation, while continuing to respect Pause.
 
-`accepted` means admitted to Cowboy's normal prompt/queue lifecycle, not that
+`accepted` means admitted to Matrix's normal prompt/queue lifecycle, not that
 the model answered. A failure during preparation preserves the old session.
 `preparing` or `unknown` after a lost response or restart is observation-only;
 it never automatically retries a creation or sends the message again. Inspect
@@ -380,8 +380,8 @@ reuse across accounts, or imitation of another account's identity.
 The existing four-tool MCP surface exposes `sessions.context`,
 `sessions.context_set`, `sessions.context_send` and the extended
 `sessions.create` in its on-demand control catalog. Use
-`cowboy.control.read("sessions.context", {session_id})` and `control.apply`
-through `cowboy_execute`. The authenticated CLI uses the same HTTP contracts:
+`matrix.control.read("sessions.context", {session_id})` and `control.apply`
+through `matrix_execute`. The authenticated CLI uses the same HTTP contracts:
 
 ```sh
 cowboy api GET /api/sessions/SESSION/context
@@ -395,7 +395,7 @@ no new resident MCP tools.
 
 ## Ownership and rollout
 
-Native agents continue to own execution and native memory. Cowboy owns the
+Native agents continue to own execution and native memory. Matrix owns the
 residual cross-provider UI, immutable account/placement admission and access to
 its own stored conversations. The narrow extension is one prompt preamble plus
 existing MCP session reads. Claude and Codex use this same adapter-backed

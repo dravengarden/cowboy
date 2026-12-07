@@ -17,7 +17,7 @@ floor. See `machines/internal/cowboyrelease/release.go` in Columbus, `Run` and
 `SystemdRunArgs`, and the root requirement in `transaction.go`.
 
 Hawk's `machines/hawk/nixos/configuration.nix` explicitly permits `draven` to
-run `ALL` commands as root with `NOPASSWD` and `SETENV`. The Cowboy service
+run `ALL` commands as root with `NOPASSWD` and `SETENV`. The Matrix service
 module intentionally runs Controller and Agent workers as that human user and
 includes the privileged sudo wrapper in the Agent runtime path. This is an
 existing host access policy, not an accidental missing file mode. Restricting

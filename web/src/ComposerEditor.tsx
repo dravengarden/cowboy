@@ -569,7 +569,7 @@ export const ComposerEditor = memo(forwardRef<
         {
           // Escape closes a visible list only. A pending or fully filtered
           // query has nothing on screen, so close it silently and let the
-          // same Escape reach Cowboy's surface (collapse, discard, stop).
+          // same Escape reach Matrix's surface (collapse, discard, stop).
           key: "Escape",
           run: (view: EditorView): boolean => {
             if (completionStatus(view.state) === null) return false;
@@ -681,8 +681,8 @@ export const ComposerEditor = memo(forwardRef<
       // it, and skipped the image ring confirmation (PITFALLS #12, #109).
       // Escape belongs to Vim until it reaches plain Normal mode: Insert exits
       // to Normal, Visual clears its selection, and pending operators/prefixes
-      // cancel. Only a later Normal-mode Escape may reach Cowboy's active
-      // surrounding transaction. With Vim off, Cowboy keeps its direct Escape behavior.
+      // cancel. Only a later Normal-mode Escape may reach Matrix's active
+      // surrounding transaction. With Vim off, Matrix keeps its direct Escape behavior.
       // High precedence keeps the ownership decision ahead of defaultKeymap's
       // clear-selection Escape.
       Prec.high(

@@ -48,7 +48,7 @@ export async function loadProviderCatalog(
       // A rejected Catalog must not change renderers, usage or occupancy.
       const catalog = validateProviderCatalog(payload);
       const hosts = webPluginHosts.commitRead(read, payload.platform?.hosts);
-      if (!hosts) throw new Error("Cowboy Catalog observation was superseded");
+      if (!hosts) throw new Error("Matrix Catalog observation was superseded");
       applyUsageHostPlugins(hosts);
       applyOccupancyHostPlugins(hosts);
       applyVisualHostPlugins(hosts);
@@ -72,7 +72,7 @@ function notifyCatalog(): void {
     try {
       listener();
     } catch {
-      console.warn("Cowboy Catalog observer failed");
+      console.warn("Matrix Catalog observer failed");
     }
   }
 }
@@ -92,7 +92,7 @@ export function resetProviderCatalog(): void {
  * Keep the last validated catalog available if the Service is still recovering. */
 export function refreshProviderCatalog(): void {
   void loadProviderCatalog(true).catch((cause: unknown) => {
-    if (cause instanceof Error && cause.message === "Cowboy Catalog observation was superseded") return;
+    if (cause instanceof Error && cause.message === "Matrix Catalog observation was superseded") return;
     console.warn("Could not refresh Providers", cause);
   });
 }
@@ -164,7 +164,7 @@ export function reconcileProviderCatalog(
       if (still.has(identity)) uncatalogued.add(identity);
     }
   }).catch((cause: unknown) => {
-    if (cause instanceof Error && cause.message === "Cowboy Catalog observation was superseded") return;
+    if (cause instanceof Error && cause.message === "Matrix Catalog observation was superseded") return;
     console.warn("Could not refresh Providers", cause);
   });
 }

@@ -27,7 +27,7 @@ credential files, including a CLI's signed-out document, could become candidates
 
 A rotating credential is single-use: the first refresh invalidates the token
 every other process still holds. Native CLIs coordinate this themselves, but
-they scope that lock to the directory their credentials live in. Cowboy gives
+they scope that lock to the directory their credentials live in. Matrix gives
 each auth generation a private runtime home (CR-9) while linking all of them to
 one credential source, so per-home locks do not intersect and two live
 generations can refresh the same token at once. The loser then fails to

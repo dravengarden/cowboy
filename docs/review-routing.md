@@ -169,13 +169,13 @@ today's family/effort order. For a fresh review:
   - **User-requested reviews**: because turn budgets are keyed by `owner_turn`,
     a new human message explicitly asking for another review or round starts a
     fresh turn budget automatically (without any spoofable bypass flag).
-  - `cowboy.review.routed` records `rounds` on continuation decisions and fresh
+  - `matrix.review.routed` records `rounds` on continuation decisions and fresh
     `review_rounds_exhausted` refusals.
 - On Codex (since 2026-12-05), both `routine` and `risk: "high"` automatically
   route to **`sol-6-2-max`** (Sol Max). **Astra Max (`gpt-*-astra` at `max`
   effort, e.g. `astra-max`) is restricted to explicit human requests or
   explicit human approval** (chat reply approval to an assistant Astra Max
-  question, one-time Cowboy UI approval via `ask: true` / CLI `--ask`, or
+  question, one-time Matrix UI approval via `ask: true` / CLI `--ask`, or
   explicit `Astra only` Tools preference): the Controller checks authoritative
   human prompts (`DeliveryOrigin::Owner`, stripping injected wrappers and
   honoring prefix/postfix negations and conditional rules) and refuses
@@ -285,11 +285,11 @@ Every routing decision and every finished review leaves a journal record
 
 | Event | When | Fields |
 | --- | --- | --- |
-| `cowboy.review.routed` | admission picked or refused a reviewer preset | `request_id`, `purpose`, `provider`, `same_vendor`, `risk`, `explicit_preset`, `preset`, `outcome` (`automatic`, `explicit`, `continued` for an admitted continuation round, or the refusal code; a continuation logs its child's preset) |
-| `cowboy.review.finished` | a review or design review reached a terminal state | `call_id`, `parent_session_id`, `provider`, `purpose`, `state`, `error`, `preset`, `model`, `effort`, `risk`, `reused`, token counts (total, input, cached, uncached, output, reasoning), `duration_ms`, `verdict`, `review_complete`, `findings` and per-severity counts |
+| `matrix.review.routed` | admission picked or refused a reviewer preset | `request_id`, `purpose`, `provider`, `same_vendor`, `risk`, `explicit_preset`, `preset`, `outcome` (`automatic`, `explicit`, `continued` for an admitted continuation round, or the refusal code; a continuation logs its child's preset) |
+| `matrix.review.finished` | a review or design review reached a terminal state | `call_id`, `parent_session_id`, `provider`, `purpose`, `state`, `error`, `preset`, `model`, `effort`, `risk`, `reused`, token counts (total, input, cached, uncached, output, reasoning), `duration_ms`, `verdict`, `review_complete`, `findings` and per-severity counts |
 
 Measurements a worker did not report are omitted, not zero; verdicts other
-than the three standard ones are logged as `other`. `cowboy.review.routed` is
+than the three standard ones are logged as `other`. `matrix.review.routed` is
 a decision record: a duplicate submission of one request can log twice, and a
 named preset absent from the generation is refused earlier
 (`preset_unavailable`) without this event.
@@ -299,8 +299,8 @@ The ledger keeps the full record; `models/field/` aggregates it with
 (`http://192.168.0.96:6302`) stores the raw line; unpack it with logfmt:
 
 ```text
-_time:7d _stream:{_SYSTEMD_UNIT="cowboy.service"} "cowboy.review.routed" | unpack_logfmt | stats by (provider, risk, outcome) count() calls
-_time:7d _stream:{_SYSTEMD_UNIT="cowboy.service"} "cowboy.review.finished" | unpack_logfmt | stats by (model, effort, risk) count() reviews, median(total_tokens) tokens, median(duration_ms) ms, avg(findings) findings
+_time:7d _stream:{_SYSTEMD_UNIT="cowboy.service"} "matrix.review.routed" | unpack_logfmt | stats by (provider, risk, outcome) count() calls
+_time:7d _stream:{_SYSTEMD_UNIT="cowboy.service"} "matrix.review.finished" | unpack_logfmt | stats by (model, effort, risk) count() reviews, median(total_tokens) tokens, median(duration_ms) ms, avg(findings) findings
 ```
 
 ### Analysis and context-ask routing (2026-11-23)
@@ -321,7 +321,7 @@ non-reviewer models never enter review candidates.
 ## Native coverage and residual gap
 
 Codex and Claude choose their own model only for their own turns; neither
-routes a cross-Provider review by risk and cost. The residual gap is Cowboy's
+routes a cross-Provider review by risk and cost. The residual gap is Matrix's
 managed review admission, which already owns preset selection; this replaces
 its ordering rule and Settings surface and adds no new runtime. Delete the
 table when a native reviewer routes by declared risk.
@@ -368,7 +368,7 @@ replaces this estimate.
 ## Appendix: draft Review risk section for Suger
 
 Suger owns its repository guidance; this is a proposal for its `AGENTS.md`,
-not applied from Cowboy.
+not applied from Matrix.
 
 ```markdown
 ## Review risk

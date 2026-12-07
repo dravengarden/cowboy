@@ -36,7 +36,7 @@ export const REVIEW_NAVIGATOR_REGION = "review.navigator";
 export const REVIEW_FILTER_FOCUS_EVENT = "cowboy:review-filter-focus";
 
 /**
- * The Navigator: Changes and Files as MUI tabs over one Cowboy list. Its rows
+ * The Navigator: Changes and Files as MUI tabs over one Matrix list. Its rows
  * are `data-desktop-item`s, so J/K, gg/G, Ctrl-D/U, zz and `'` labels come
  * from the shared list grammar; `L`/`H`/`[`/`]`/`/` are its own commands.
  */

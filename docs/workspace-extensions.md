@@ -1,6 +1,6 @@
 # Workspace extensions
 
-Workspace extensions add repository resources to Cowboy's Code / Review
+Workspace extensions add repository resources to Matrix's Code / Review
 workbench. They use the existing signed Plugin Catalog, exact Machine
 installation, upgrade, rollback and uninstall lifecycle. `workspace_extension`
 is a capability of that lifecycle, not a second extension marketplace.
@@ -16,7 +16,7 @@ This is not compatibility with Zed's native WASM extension ABI.
 A signed, data-only contract declares identity, label, description, exact Plugin
 dependencies (version and artifact digest), supported Machine platforms, a closed connection capability and
 resource views. Views declare a repository-scoped GET endpoint, bounded page
-size, filters and JSON-pointer projections into Cowboy's resource model. Detail
+size, filters and JSON-pointer projections into Matrix's resource model. Detail
 views use the same model with Markdown, metadata and an HTTPS source link.
 No package supplies JavaScript, CSS, HTML, shell commands or arbitrary network
 targets. The shell never dispatches on `github` or any other Plugin ID.
@@ -31,7 +31,7 @@ extension's exact version and digest; dependency changes invalidate the result.
 
 The first connection capability is `github_cli`. It is a host-mediated port to
 an existing user-managed CLI session, not an Agent Provider login or a private
-executable shipped by the extension. Cowboy invokes `gh api --method GET` on
+executable shipped by the extension. Matrix invokes `gh api --method GET` on
 the workspace's Machine. It never exports tokens, copies login files, starts
 login/logout, runs `gh` on the Controller for a remote workspace, or accepts
 browser-supplied argv, an endpoint, credentials or a filesystem root.
@@ -60,7 +60,7 @@ paging, refresh and detail primitives. Desktop uses available pane width;
 mobile uses a full-height touch surface with explicit back navigation.
 
 GitHub 0.1.0 supplies Pull requests, Issues and Actions. Items open readable
-details in Cowboy and an explicit source link opens GitHub. Loading, empty,
+details in Matrix and an explicit source link opens GitHub. Loading, empty,
 offline, missing session, unavailable dependency and access failures belong to
 the host renderer. Manage opens a common Machine selector and exact-version install, upgrade and
 uninstall controls inside the workbench. It starts on the workspace’s Machine.

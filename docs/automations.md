@@ -1,4 +1,4 @@
-# Cowboy Automations
+# Matrix Automations
 
 Status: **Design finalized (Draft v4, post 3-round Codex Astra Max review); Step 0 & Phase 1A implementation in progress.**
 
@@ -9,7 +9,7 @@ Review trail (Codex Astra Max, `design: true`, `risk: "high"`, base `ce289058a4c
 
 Owner decisions incorporated:
 - Feature name: **Automations**.
-- Authoring contract (v1): per-automation context directory with strict declarative **`automation.jsonc`** (`cowboy.automation/v1` JSON IR) + explicit `check` / `stage` / `apply` + human browser approval; preserves a clean path to layer an optional TS DSL compiler (`defineAutomation(...) -> JSON`) in Phase 3 without changing Cowboy core.
+- Authoring contract (v1): per-automation context directory with strict declarative **`automation.jsonc`** (`cowboy.automation/v1` JSON IR) + explicit `check` / `stage` / `apply` + human browser approval; preserves a clean path to layer an optional TS DSL compiler (`defineAutomation(...) -> JSON`) in Phase 3 without changing Matrix core.
 - Separate-product **Desktop** and **Mobile** UX.
 - **Pragmatic Phase 1A baseline**:
   - **Hawk topology**: Keep Hawk's existing single-user (`draven`) deployment without splitting NixOS system accounts; explicitly opt into colocated `trusted_unattended` via host startup flag `--allow-colocated-trusted-unattended` with permanent UI disclosure.
@@ -160,7 +160,7 @@ Every unlisted combination is rejected. `read_only_snapshot` is read-only at bot
 - **Downgrade-Safe Manifest Extension (Step 0)**: Add optional `automation_profiles` map to `RuntimeContract` in `cowboy-provider-sdk` (omitted when empty to preserve historical package fingerprints; leaves closed `managed_profiles` intact). Gate publication on active, recovery, and cold rollback readers plus `cowboy config check` against every retained rollback binary.
 - **Parentless Binding (`ExecutionBinding.phase = "automation_run"`, Step 0)**: Decoded by `ExecutionBinding::automation_run(&self)` while `decode()` and `managed_child()` fail closed on it so predecessor Controllers/brokers never grant ordinary Agent API access. Persist the full binding, `prepared_commit_sha`, `provider_generation_digest`, and `target_executor_digest` on `automation_runs` before preflight and verify exact equality at worker handoff.
 - **Runner-Authenticated Delivery**: Controller-issued opaque `runner_delivery_token` bound to `(run_id, command_id, turn_id, worker_epoch, prompt_content_sha256)` checked across HTTP/WS/MCP/drafts/retries/`ScheduleWakeup`/supervisor and consumed atomically at native ACP handoff (disabling ACP implicit error retries and refusing current-turn steering).
-- **Closed `automation_run` Grant Matrix**: Default-deny at `coordinator.rs`, every nested `cowboy_read` op/resource, action dispatcher, receipt lookup, and MCP relay; inherited extension MCP suppressed; revalidated on every op. Baseline (MCP profiles): `cowboy_status`, `automations.report_outcome` (own `run_id`+`turn_id`), `cowboy_receipt(domain="automations")` (own `run_id`). `cowboy_read_scopes`: `"session"` -> own `session.{info,usage,events,history}`; `"models"` -> `api.help("models")`; `"usage"` -> own pinned `accounts.usage`; `"machines"` -> own execution/runtime summary. Phase 1B `allow_calls` constrains `root`/`sessions`/`child_session_id`, propagates `unattended_origin=true` (blocking Antigravity) & parent `read_confinement`, and preregisters all descendants in `automation_run_descendants` requiring confirmed cleanup on every terminal path.
+- **Closed `automation_run` Grant Matrix**: Default-deny at `coordinator.rs`, every nested `matrix_read` op/resource, action dispatcher, receipt lookup, and MCP relay; inherited extension MCP suppressed; revalidated on every op. Baseline (MCP profiles): `matrix_status`, `automations.report_outcome` (own `run_id`+`turn_id`), `matrix_receipt(domain="automations")` (own `run_id`). `cowboy_read_scopes`: `"session"` -> own `session.{info,usage,events,history}`; `"models"` -> `api.help("models")`; `"usage"` -> own pinned `accounts.usage`; `"machines"` -> own execution/runtime summary. Phase 1B `allow_calls` constrains `root`/`sessions`/`child_session_id`, propagates `unattended_origin=true` (blocking Antigravity) & parent `read_confinement`, and preregisters all descendants in `automation_run_descendants` requiring confirmed cleanup on every terminal path.
 
 ---
 
@@ -186,7 +186,7 @@ Every unlisted combination is rejected. `read_only_snapshot` is read-only at bot
 
 - **Push v2 Rollback Safety (Step 0 + Phase 1A)**: Ship rollback-compatible SW decoder (`web/public/sw.js` accepting both `version: 1` session pushes and `version: 2` `destinationKind: "automation_run"` -> `/?automation=<id>&run=<runId>`) before enabling server v2 delivery; bind `automation_notification_deliveries` to `(endpoint, subscription_generation)` and recheck owner, generation, preferences, `seen_at_ms IS NULL`, and expiry on every retry; broadcast WS `automation_run_seen` on `Mark Seen`.
 - **CLI (`cowboy automation ...`, `--format json`)**: `init`, `schema`, `check`, `diff`, `stage`, `list`, `show`, `runs`, `pause`, `run-now`, plus browser-ceremony-gated `apply --approve`, `approve`, `reject`, `resume` (after `circuit_open`), `archive`.
-- **Cowboy MCP (zero resident bytes)**: `cowboy_read({help: "automations"})`, `automations.{list,get,runs,run_detail,triage}`; ordinary same-Machine `cowboy_execute`: `check`, `stage` (`pending_approval`), `pause`, `run_now` (rate-limited, same Machine), `mark_seen`; `automation_run` grant: closed §4.4 matrix only.
+- **Matrix MCP (zero resident bytes)**: `matrix_read({help: "automations"})`, `automations.{list,get,runs,run_detail,triage}`; ordinary same-Machine `matrix_execute`: `check`, `stage` (`pending_approval`), `pause`, `run_now` (rate-limited, same Machine), `mark_seen`; `automation_run` grant: closed §4.4 matrix only.
 - **Desktop & Mobile UX**:
   - **Desktop**: Sessions rail header unread badge + Sessions-group chord **`SA`** (`workspaceShortcuts.ts`, preserving `A` for Attach) + `Mod+Shift+P` Command Palette -> 3-pane Vim view (Roster | Run Timeline / Global Triage | Inspector with CAS Approve/Reject, full script diff, `Continue in Session`).
   - **Mobile**: 2-page pager (`Agent <-> Review`) untouched; one stable >= 44px row mounted in the moving Sessions rail (`mobileSpatialDrawer.ts`, not the peek), badge updates deferred during `holdStorePresentation`, drawer settles before opening full-screen sheet (Inbox + Automations with Edit-with-Agent via Phase 1A `automations.stage`).

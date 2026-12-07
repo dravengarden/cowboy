@@ -186,7 +186,7 @@ export function ProductLoginPage({
     void request
       .catch((err: unknown) => {
         setError(
-          err instanceof Error ? err.message : "Could not reach Cowboy",
+          err instanceof Error ? err.message : "Could not reach Matrix",
         );
       })
       .finally(() => setBusy(false));
@@ -340,7 +340,7 @@ export function ProductLoginPage({
               letterSpacing: "-0.025em",
             }}
           >
-            Cowboy
+            Matrix
           </Typography>
         </Stack>
         <Box>
@@ -367,7 +367,7 @@ export function ProductLoginPage({
             {needsCode
               ? "This instance has no user yet. Enter the setup code from the host journal or data directory."
               : creating
-              ? "Create the only user on this Cowboy instance."
+              ? "Create the only user on this Matrix instance."
               : "Sign in to your workspace."}
           </Typography>
         </Box>

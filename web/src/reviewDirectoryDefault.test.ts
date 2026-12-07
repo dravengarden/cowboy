@@ -20,7 +20,7 @@ const session: SessionMeta = {
   machine_id: "ovh",
   cwd: "/runtime/task",
   workspace_id: "cowboy",
-  workspace_name: "Cowboy",
+  workspace_name: "Matrix",
   workspace_source_path: "/projects/cowboy",
   execution_binding: {
     schema: 1,
@@ -44,7 +44,7 @@ const machines: MachineSummary[] = [{
   plugins: [],
   workspaces: [{
     id: "cowboy",
-    display_name: "Cowboy",
+    display_name: "Matrix",
     canonical_path: "/projects/cowboy",
   }],
 }];
@@ -54,7 +54,7 @@ test("Review defaults inherit live, distinguish Automatic, and follow directory 
     id: "root",
     name: "Root",
     parent: null,
-    project: "Cowboy",
+    project: "Matrix",
     defaults: { review_directory: "project" },
   });
   tree = m.create(tree, { id: "child", name: "Child", parent: "root" });
@@ -96,7 +96,7 @@ test("Zed directory identities never mistake labels or paths for registered scop
   for (
     const value of [
       "/tmp",
-      "Cowboy",
+      "Matrix",
       "workspace::hawk::",
       "session::",
       "session::a::b",

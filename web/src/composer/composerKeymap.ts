@@ -1,7 +1,7 @@
 import { defaultKeymap } from "@codemirror/commands";
 import type { KeyBinding } from "@codemirror/view";
 
-// Cowboy owns Mod+Enter (submit/advance), Mod+I (italic), and Mod+Shift+K
+// Matrix owns Mod+Enter (submit/advance), Mod+I (italic), and Mod+Shift+K
 // (insert link). Leaving CM6's defaultKeymap bindings in place caused them to
 // insert blank lines, select parent syntax, or delete the whole line whenever
 // an editor surface did not intercept the chord first.

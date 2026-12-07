@@ -1,4 +1,4 @@
-// Public surface of Cowboy's business-free React + MUI app-shell component.
+// Public surface of Matrix's business-free React + MUI app-shell component.
 export { DetentSheet, type DetentSheetProps } from "./detent-sheet.tsx";
 export { ScrollEdges } from "./scroll-edges.tsx";
 export { READER_TOP_FROST_FADE, readerTopEdge, readerTopFrost, readerTopInset } from "./reader-top-edge.ts";

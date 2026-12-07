@@ -141,7 +141,7 @@ async function putSubscription(
       },
     }),
   });
-  if (!response.ok) throw new Error("Cowboy could not save this notification subscription.");
+  if (!response.ok) throw new Error("Matrix could not save this notification subscription.");
   // Advertise active Service Worker Web Push v2 capability so Automation run
   // notifications are eligible for delivery on this browser subscription without
   // overwriting any user-configured Automation notification toggles.
@@ -180,7 +180,7 @@ export async function presentTestNotification(): Promise<boolean> {
       version: 1,
       category: "completed",
       sessionId: "notification-test",
-      title: "Cowboy notifications work",
+      title: "Matrix notifications work",
       body: "You will be alerted when a session needs attention.",
       test: true,
     });

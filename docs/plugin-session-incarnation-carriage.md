@@ -5,7 +5,7 @@ after the [reader](plugin-session-incarnation-reader.md) and the
 [writer](plugin-session-incarnation-writer.md), which is active on Hawk. The change
 is written, tested and **deliberately not on `main`**: it is the local branch
 `incarnation-carriage-20261006` (gated at `eeb37e5e`: two carriage commits on `477768bd` merged with `main` at `f9421bc1`; now `6a38c580`, checked out at `worktrees/incarnation-carriage-20261006`) in
-the Cowboy repository that backs the task worktrees. It has not been pushed because
+the Matrix repository that backs the task worktrees. It has not been pushed because
 pushing a remote branch needs review, and merging it would harm other work (below).
 
 ## Behaviour

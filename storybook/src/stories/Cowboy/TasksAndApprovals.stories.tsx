@@ -208,7 +208,7 @@ function TasksAndApprovalsDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Execution/Background Tasks & Approvals",
+  title: "Matrix/Execution/Background Tasks & Approvals",
   parameters: { layout: "fullscreen" },
 });
 

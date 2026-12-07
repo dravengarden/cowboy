@@ -79,7 +79,7 @@ export function PermissionCard({
  *
  *  Typing the continuation by hand was the only way to resume, every time. The
  *  button sends the same thing the reader would have typed, plus the fact only
- *  Cowboy knows — that the cut was the transport (turnRecovery.ts).
+ *  Matrix knows — that the cut was the transport (turnRecovery.ts).
  *
  *  It also reports the failure once per card, because "this happens now and
  *  then" is not a number: the event is what will say whether this is worth

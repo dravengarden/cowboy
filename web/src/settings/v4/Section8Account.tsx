@@ -303,7 +303,7 @@ function SignOutCardBody(): React.JSX.Element {
   return (
     <Stack spacing={1.25} data-section-8-signout>
       <Typography variant="body2" color="text.secondary">
-        Cowboy removes its session first. Running agents keep working in the background. To end an
+        Matrix removes its session first. Running agents keep working in the background. To end an
         individual other browser without leaving this one, use Session capacity above.
       </Typography>
       <Stack direction="row" flexWrap="wrap" gap={1}>
@@ -316,7 +316,7 @@ function SignOutCardBody(): React.JSX.Element {
               scope: "current",
               providerLogout: false,
               title: "Sign out on this device?",
-              body: "Ends this browser's Cowboy session. Other signed-in devices and running agents continue.",
+              body: "Ends this browser's Matrix session. Other signed-in devices and running agents continue.",
               confirmLabel: "Sign out this device",
             });
           }}
@@ -332,13 +332,13 @@ function SignOutCardBody(): React.JSX.Element {
               setPendingConfirm({
                 scope: "provider",
                 providerLogout: true,
-                title: `Sign out of Cowboy and ${providerLabel}?`,
-                body: `Revokes Cowboy sessions linked to ${providerLabel} and continues to ${providerLabel} sign-out.`,
-                confirmLabel: `Sign out Cowboy & ${providerLabel}`,
+                title: `Sign out of Matrix and ${providerLabel}?`,
+                body: `Revokes Matrix sessions linked to ${providerLabel} and continues to ${providerLabel} sign-out.`,
+                confirmLabel: `Sign out Matrix & ${providerLabel}`,
               });
             }}
           >
-            Sign out of Cowboy and {providerLabel} ›
+            Sign out of Matrix and {providerLabel} ›
           </Action>
         )}
         <Action
@@ -349,19 +349,19 @@ function SignOutCardBody(): React.JSX.Element {
             setPendingConfirm({
               scope: "all",
               providerLogout: false,
-              title: "Sign out all Cowboy sessions?",
-              body: "Ends this device and revokes every other signed-in Cowboy browser and native app session.",
+              title: "Sign out all Matrix sessions?",
+              body: "Ends this device and revokes every other signed-in Matrix browser and native app session.",
               confirmLabel: "Sign out everywhere",
             });
           }}
         >
-          Sign out all Cowboy sessions ›
+          Sign out all Matrix sessions ›
         </Action>
       </Stack>
       {logout?.backchannel_logout && providerLabel && (
         <Typography variant="caption" color="text.secondary">
           This service accepts signed {providerLabel} logout notifications, so provider-initiated
-          sign-out also revokes matching Cowboy sessions.
+          sign-out also revokes matching Matrix sessions.
         </Typography>
       )}
       {pendingConfirm && (
@@ -390,7 +390,7 @@ export function Section8Account(): React.JSX.Element {
           initiallyOpen
         >
           <Notice tone="neutral" title="Local owner mode">
-            Product authentication is disabled on this Cowboy Service. Passkeys, session capacity
+            Product authentication is disabled on this Matrix Service. Passkeys, session capacity
             limits, CLI &amp; ACP credentials, and sign-out controls are inactive.
           </Notice>
         </SettingsCard>
@@ -420,7 +420,7 @@ export function Section8Account(): React.JSX.Element {
             <ProductAccountSecurity />
           ) : (
             <Notice tone="neutral" compact>
-              Passkeys are disabled by this Cowboy Service.
+              Passkeys are disabled by this Matrix Service.
             </Notice>
           )}
         </SettingsCard>
@@ -443,7 +443,7 @@ export function Section8Account(): React.JSX.Element {
         <SettingsCard
           title="Sign out"
           shortcut="O"
-          description="End this device or other Cowboy sessions"
+          description="End this device or other Matrix sessions"
           icon={<LogoutRounded />}
         >
           <SignOutCardBody />

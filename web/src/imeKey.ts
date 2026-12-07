@@ -62,7 +62,7 @@ export function isImeInputType(inputType: string | undefined): boolean {
 /**
  * iOS Pinyin backspace often uses `deleteContentBackward` while
  * `isComposing` is still true — not `deleteCompositionText`. Obsidian
- * never preventDefaults or dispatches in that window. Cowboy must not
+ * never preventDefaults or dispatches in that window. Matrix must not
  * either: a host transaction commits the marked latin (`u o|sa`).
  */
 export function isImeProtectedInput(
@@ -78,7 +78,7 @@ export function isImeProtectedInput(
  * Host writes (`textarea.value` / setSelectionRange) in that gap move the
  * caret in front of the leftover (`调|a`). CM6/Obsidian never write the
  * editable; they set composing=-1 on end and only flush composition after
- * ~50ms if start did not arrive. Cowboy's React textarea must treat that
+ * ~50ms if start did not arrive. Matrix's React textarea must treat that
  * window as still IME-owned. `compositionEndedAt` is 0 when there is no hold.
  */
 export const IME_COMPOSITION_END_HOLD_MS = 50;

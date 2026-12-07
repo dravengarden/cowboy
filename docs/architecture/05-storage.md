@@ -83,7 +83,7 @@ Later schema changes append backend-specific immutable migrations after those
 baselines. They never rewrite the consolidated files, and both backend
 histories advance together through the shared storage contract.
 
-Before applying the consolidated baseline, Cowboy recognizes only the complete,
+Before applying the consolidated baseline, Matrix recognizes only the complete,
 checksum-verified predecessor histories (PostgreSQL 1–33 and SQLite 1–7).
 Those databases receive the new baseline marker without replaying schema or
 data statements. A partial or modified predecessor ledger fails closed.
@@ -103,12 +103,12 @@ large JSON payloads rather than time-range scans.
 SQLite starts from the equivalent current schema in
 `migrations/sqlite/0008_baseline.sql`. Its timestamps are Unix milliseconds and
 JSON is validated TEXT. WAL, foreign keys, a five-second busy timeout, and a
-small connection pool make it suitable for one Cowboy controller. A SQLite file
+small connection pool make it suitable for one Matrix controller. A SQLite file
 must never be shared by multiple controllers or placed on a network filesystem.
 
 ## Store API surface
 
-The rest of Cowboy calls only the backend-neutral `Store`; its private enum
+The rest of Matrix calls only the backend-neutral `Store`; its private enum
 dispatches to `PostgresStorage` or `SqliteStorage`. `StoreWrite`, the reducer,
 retry behavior, DTOs, pagination, and error contracts do not expose the backend.
 

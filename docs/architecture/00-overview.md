@@ -1,6 +1,6 @@
-# Cowboy architecture overview
+# Matrix architecture overview
 
-Cowboy is a remote Agent IDE for directing coding agents across multiple
+Matrix is a remote Agent IDE for directing coding agents across multiple
 machines. Phone and desktop clients connect to one Rust control plane; the
 control plane places each session on an enrolled Machine, and that Machine owns
 a detached ACP worker for the session. The agent keeps running when every UI is
@@ -8,12 +8,12 @@ closed or the controller is restarted.
 
 This document set describes the implementation as it stands. The normative
 Provider package, authentication, installation, and ownership contract is
-[Cowboy core requirements](../requirements.md). Operational growth and migration
+[Matrix core requirements](../requirements.md). Operational growth and migration
 constraints are in [Operations](11-operations.md).
 
 ## The one idea
 
-Cowboy is a **server-authoritative fan-out hub** with Machine-owned execution:
+Matrix is a **server-authoritative fan-out hub** with Machine-owned execution:
 
 1. The Hub assigns the durable session sequence and broadcasts one shared view
    of progress to every connected UI.
@@ -33,7 +33,7 @@ underlying CLI to a lowest-common-denominator chat API.
 flowchart TB
     PHONE["Phone IDE"] --> HTTP["HTTPS + WSS"]
     DESKTOP["Desktop IDE"] --> HTTP
-    HTTP --> HUB["Cowboy Hub<br/>seq · state · fan-out"]
+    HTTP --> HUB["Matrix Hub<br/>seq · state · fan-out"]
     HUB --> STORE[("PostgreSQL / SQLite")]
     HUB <-->|"local UDS or outbound WSS"| MACHINE["cowboy-machine"]
     MACHINE --> WORKER["detached ACP worker<br/>one per session"]
@@ -68,7 +68,7 @@ does not change the current Hub/Machine/worker topology.
 | Plugins and components | `src/plugin.rs`, `plugins/*`, `components/*` | Versioned integration manifests, shared contracts, and coordinated release validation |
 | Agent Providers | `src/provider/*`, `plugins/*/provider.json` | Signed package contracts, launch generations, Service auth, and usage adapters |
 | Storage | `components/store/src/store.rs`, `components/store/src/store/sqlite.rs`, `migrations/*` | PostgreSQL/SQLite durability, restore, pagination, and retention |
-| Code plane | `src/code_review.rs`, `src/code_adapter.rs`, `src/code_cache.rs` | Worktree tree/diff/file/LSP data behind a stable Cowboy API |
+| Code plane | `src/code_review.rs`, `src/code_adapter.rs`, `src/code_cache.rs` | Worktree tree/diff/file/LSP data behind a stable Matrix API |
 | Frontend | `web/src/*` | Desktop, mobile, transcript, composer, Machine, Provider, and code-review surfaces |
 
 The Rust workspace layers these modules into crates. `cowboy-store`

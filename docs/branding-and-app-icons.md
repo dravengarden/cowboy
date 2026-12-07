@@ -1,4 +1,4 @@
-# Cowboy brand and app icons
+# Matrix brand and app icons
 
 The official default is **26 · Lilac Flow** (`curlseal-026`) from the approved
 Curlseal v3 color study. The hat crown and spiral brim share one horizontal

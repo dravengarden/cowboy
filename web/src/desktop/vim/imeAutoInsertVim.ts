@@ -124,7 +124,7 @@ export function createImeAutoInsertVim(): {
   getCM: typeof getCM;
 } {
   // Native IME owns focus and DOM Selection from compositionstart through
-  // compositionend. Vim may change mode in that window, but Cowboy must not
+  // compositionend. Vim may change mode in that window, but Matrix must not
   // move focus or stabilize the caret until the browser commits marked text.
   let composing = false;
   interface CompositionBridge {
@@ -682,7 +682,7 @@ export function createImeAutoInsertVim(): {
         clearImeStatus();
         // Workspace-prefix navigation is focus movement, not an implicit Vim
         // Escape. Preserve Insert/Visual mode, selection, and caret while
-        // another Cowboy region owns focus. Partial operators and macro
+        // another Matrix region owns focus. Partial operators and macro
         // recording still end here so they cannot leak into another region.
         if (
           document.activeElement instanceof Element &&

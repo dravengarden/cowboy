@@ -11,7 +11,7 @@ not completion of P1 or the cross-site executor.
 
 `web/src/pluginHost/` owns the closed projection reader, per-instance observation
 state, view contracts and React slot. `web/src/pluginHost.ts` selects compiled
-Cowboy renderers directly. There is no exported registration API, Plugin JS
+Matrix renderers directly. There is no exported registration API, Plugin JS
 loader, generic native dispatch or `context?: unknown`. Authoring and validation
 of signed Provider UI data still use the existing Provider SDK.
 

@@ -87,7 +87,7 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
     reportClientLog(
       "error",
       "client_update_crash_rollback",
-      "A freshly updated Cowboy build crashed; rolling back",
+      "A freshly updated Matrix build crashed; rolling back",
     );
     const result = await rollbackToPreviousBuild();
     if (!result.ok) {

@@ -3,7 +3,7 @@
 > Historical design. Executable widgets have retired. See [JSON-only widget rendering](widgets.md#json-only-widget-rendering).
 
 Status: design, revision 4 (2026-11-09). The owner chose the direction:
-Cowboy provides a secure sandbox in which agent-written React runs, and
+Matrix provides a secure sandbox in which agent-written React runs, and
 widgets grow into an advanced, extensible surface. Revision 4 answers the
 Astra Max reviews of revisions 2 and 3 (§12). It extends [`widgets.md`](widgets.md);
 the `cowboy.widget/1` JSON nodes stay the lightweight, patchable path for
@@ -14,7 +14,7 @@ status, tables and decisions.
 - **A1 (Web runtime)**: `web/src/widgets/apps/` — the srcdoc sandbox and
   hash-authorized boot (`appSandboxBoot.ts`, `appSandbox.ts`), the trusted
   Worker hosting QuickJS (`runtime/workerEntry.js`), the VM bundle with React,
-  the Cowboy reconciler and Sucrase (`runtime/vmEntry.js`), budgets
+  the Matrix reconciler and Sucrase (`runtime/vmEntry.js`), budgets
   (`runtime/limits.js`, `appTree.ts`), the host renderer (`AppNode.tsx`,
   `AppComponents.tsx`, `AppChart.tsx`), built by `web/appRuntimePlugin.mjs`.
   The `widget-apps` browser suite covers rendering, round-trips and the
@@ -82,7 +82,7 @@ status, tables and decisions.
   answers only the main frame; the Passkey bridge gained that check (its
   request handler checked only the relying party, and the Passkey browser's
   `close` nothing). Android's message listeners already required the main
-  frame and the Cowboy origin; Tauri grants permissions only to the Cowboy
+  frame and the Matrix origin; Tauri grants permissions only to the Matrix
   origin. The review of A4 (`call-586b103e72ad245cedadb960`) found that
   Wry's `ipc` handler forwards subframe messages; the shell now wraps every
   handler registered as `ipc` at registration so it hears only the main
@@ -116,10 +116,10 @@ status, tables and decisions.
 
 Goals:
 
-- An agent can publish an **app**: a React component in TSX that Cowboy
-  compiles and runs, drawn inside a widget row with Cowboy's own components on
+- An agent can publish an **app**: a React component in TSX that Matrix
+  compiles and runs, drawn inside a widget row with Matrix's own components on
   iPhone, iPad and Desktop.
-- An app can never read or act as the person: no Cowboy cookies, storage, DOM,
+- An app can never read or act as the person: no Matrix cookies, storage, DOM,
   credentials, native bridges or network. Text the person types into an app,
   and the data the agent gave it, leave the device only inside a message the
   person confirms.
@@ -160,18 +160,18 @@ storage.
 
 ```
 agent ──widgets.publish──▶ Controller: validate bounds, verify images, store, project row
-Cowboy Web (main thread)
+Matrix Web (main thread)
   AppNode (host): one runtime per app identity; renders the component tree with
-  Cowboy MUI after budget checks; consent broker; lifecycle; watchdog
+  Matrix MUI after budget checks; consent broker; lifecycle; watchdog
     │ readiness handshake, then one MessagePort (credit-limited, bounded frames)
     ▼
   srcdoc <iframe sandbox="allow-scripts">  opaque origin; trusted boot script only
     │ creates and can terminate
     ▼
-  Runtime Worker (trusted Cowboy code): relay + budgets + QuickJS host
+  Runtime Worker (trusted Matrix code): relay + budgets + QuickJS host
     │ evalCode with memory limit, stack limit, interrupt deadline
     ▼
-  QuickJS VM (untrusted): Sucrase compile of the app, React + Cowboy reconciler,
+  QuickJS VM (untrusted): Sucrase compile of the app, React + Matrix reconciler,
   the agent's component; only host functions: emit(ops), send(message), log()
 ```
 
@@ -291,7 +291,7 @@ evaluation.
 
 ### 5.2 Rendering protocol
 
-- Inside the VM, React 19 runs with a small Cowboy reconciler that emits
+- Inside the VM, React 19 runs with a small Matrix reconciler that emits
   operations: `create(id, type)`, `props(id, props)`, `text(id, value)`,
   `insert(parent, id, index)`, `remove(id)`. The Worker validates each batch:
   types in the allowlist, props schema-valid and JSON-only, ids known, tree
@@ -330,7 +330,7 @@ evaluation.
 
 `@cowboy/ui` is the only import besides `react`, `date-fns` and `lodash-es`
 (pure modules, bundled); any other specifier fails to compile with the
-allowlist in the message. The host renders each with Cowboy MUI, themed, with
+allowlist in the message. The host renders each with Matrix MUI, themed, with
 ≥ 44 px touch targets on touch surfaces, after checking these budgets:
 
 | Component | Budget enforced by the host |
@@ -391,7 +391,7 @@ before commit. Hooks: `useHostContext()`
 Apps are enabled by a fail-closed predicate: a tested engine and OS version,
 and, inside a native shell, the shell's reported `appsSandbox: 1` capability
 (present only in builds whose handlers pass the native gate). Older shells,
-untested engines and unknown clients show `fallback` with "Update the Cowboy
+untested engines and unknown clients show `fallback` with "Update the Matrix
 app or open on Desktop".
 
 The `widget-apps` suite, on every enabled engine (hawk Chrome; the iOS/iPadOS
@@ -411,7 +411,7 @@ shell; each Tauri runtime that ships):
   readiness, bootstrap or port messages are ignored; unknown components and
   props, oversized batches and floods terminate the app; a compile-time loop,
   a render-time loop, an allocation loop and an asynchronous churn loop each
-  stop within their budgets while Cowboy stays responsive and keeps unsent
+  stop within their budgets while Matrix stays responsive and keeps unsent
   composer text; withheld credits and a hidden tab suspend the VM; four
   maximum-budget apps on a supported iPhone keep interaction latency under
   200 ms.
@@ -430,7 +430,7 @@ hardens the existing editor plugin sandbox.
 - **A — Interpreter apps** (no network or DNS change): §3–§9.
 - **B — Full-DOM apps on a separate site**: a dedicated registrable domain
   with one subdomain per app, a cookie-free static endpoint without redirects,
-  `frame-ancestors` limited to Cowboy, enabled per engine only where the frame
+  `frame-ancestors` limited to Matrix, enabled per engine only where the frame
   is process-isolated and terminable, with the same consent broker.
 - **C — Third-party MCP Apps**: a spec-conformant sandbox proxy on the phase B
   domain preserving the standard View-facing `postMessage` transport,
@@ -444,7 +444,7 @@ hardens the existing editor plugin sandbox.
    `stormbirdusercontent.xyz`), bought by the owner when phase B starts.
 2. Libraries: phase A as in §6; Three.js and canvas come with phase B; map
    libraries are excluded (network tiles).
-3. Tools: none in phase A; later only Cowboy read-only reads with per-widget
+3. Tools: none in phase A; later only Matrix read-only reads with per-widget
    consent naming the data; write tools never.
 
 ## 12. Review record

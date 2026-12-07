@@ -125,7 +125,7 @@ export type SessionOrigin = "api" | "web";
 export function originLabel(o: SessionOrigin | undefined): string {
   switch (o ?? "api") {
     case "web":
-      return "Cowboy";
+      return "Matrix";
     default:
       return "External";
   }

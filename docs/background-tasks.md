@@ -43,7 +43,7 @@ snapshot; delivery to the client failed:
 
 Desktop and Mobile Tasks also list active [session completion watches](agent-api.md#session-completion-notices)
 under the session that delegated the work. Each row names the destination,
-shows whether Cowboy is watching its brief or a later message, and opens the
+shows whether Matrix is watching its brief or a later message, and opens the
 destination. Pending executor approvals and questions appear under Needs you.
 Rows leave the pane when their watches end.
 
@@ -248,7 +248,7 @@ transcript_anchors(session_id REFERENCES sessions ON DELETE CASCADE,
   concurrent admission cannot replace its `approvalRequestId`; a repaired
   anchor has none, because the decision is not stored with the ledger. Metadata updates come from the
   ledger, never add a row. `origin` is `{kind:"mcp", action, operation}` for
-  `cowboy_execute` `calls.start` / `review.start`, `{kind:"gateway"}` for the
+  `matrix_execute` `calls.start` / `review.start`, `{kind:"gateway"}` for the
   private gateway (`cowboy call` / `cowboy review` in a shell), `{kind:"repaired"}`
   after repair. The Web links only a tool card whose structured `rawInput`
   carries that operation; output text is never parsed.

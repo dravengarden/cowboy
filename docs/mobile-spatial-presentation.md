@@ -1,7 +1,7 @@
 # Mobile spatial presentation
 
 Status: **core product requirement**  
-Scope: Cowboy Mobile PWA — Sessions/Review drawers, product pager, Transcript
+Scope: Matrix Mobile PWA — Sessions/Review drawers, product pager, Transcript
 paint budget, Code Review, composer chrome, and iOS hit-testing  
 Non-goal: Desktop workspace layout, CM6 IME/caret (see
 [`web/src/mdlive/PITFALLS.md`](../web/src/mdlive/PITFALLS.md)), or Provider
@@ -27,7 +27,7 @@ horizontal swipe reveals Sessions on the left or Review on the right. Agent
 and Review are adjacent product pages, not two layouts of one page.
 
 Obsidian Mobile is the existence proof for **finger-tracking** and **settle
-feel**. It is not a license to copy every visual choice. Cowboy's Sessions
+feel**. It is not a license to copy every visual choice. Matrix's Sessions
 rail travels with the peek (`offset - width`) because a pinned rail felt
 frozen under the page. Do not re-pin the rail to "match Obsidian" without
 an explicit product request.
@@ -235,7 +235,7 @@ The rail underneath remains solid `background.default`.
 
 iPadOS 26/27 standalone WebKit can keep painting system status/window chrome
 while reporting `safe-area-inset-top: 0`. The system-owned band is outside the
-DOM and cannot be covered by a page overlay. Cowboy therefore defines
+DOM and cannot be covered by a page overlay. Matrix therefore defines
 `--cowboy-system-top-clearance`: it follows the real inset normally and has a
 24 px minimum only for coarse-pointer standalone displays at least 700 px
 wide and tall, which excludes a landscape iPhone. Review,
@@ -434,7 +434,7 @@ These already failed or were rejected:
 
 ## 7. Uneven silk
 
-Obsidian is already one workspace layer. Cowboy's remaining hitch is not the
+Obsidian is already one workspace layer. Matrix's remaining hitch is not the
 1:1 tracker. **"Sometimes silky, sometimes a dropped frame"** means the first
 tracking frames sometimes rebuild the compositor tree.
 
@@ -471,9 +471,9 @@ because those surfaces *contain* the blur.
 - Unit/source tests lock the contracts in `obsidianDrawerGesture`,
   `transcriptLiveWindow`, `mobilePresentationMotion`,
   `mobileCodeSurface`, and `mobileSpatialDrawer`.
-- Chrome CDP on `https://cowboy.stormbird.xyz/` with an iPhone UA
+- Chrome CDP on `https://matrix.stormbird.xyz/` with an iPhone UA
   (`platform: iPhone`, `maxTouchPoints > 1`, `pointer: coarse`, width
-  under 600 or Cowboy stays Desktop/tablet) can prove 1:1 matrices, a
+  under 600 or Matrix stays Desktop/tablet) can prove 1:1 matrices, a
   shared peek/frost/composer translate, standing `contain: none`, frost
   staying on during a drawer swipe, hit targets, and gradient CSS. It
   cannot prove iOS visual-viewport pin, 60 fps, or keyboard flash.

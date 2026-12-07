@@ -43,7 +43,7 @@ export function nativeOidcStartUrl(
   const expectedOrigin = new URL(origin).origin;
   const url = new URL(provider.start_url, expectedOrigin);
   if (url.origin !== expectedOrigin) {
-    throw new Error("External sign-in must start on this Cowboy server");
+    throw new Error("External sign-in must start on this Matrix server");
   }
   url.search = new URLSearchParams({
     client: "browser-shell",
@@ -264,9 +264,9 @@ export async function runNativeOidc(
 }
 
 /**
- * Return the separate sign-in window to Cowboy once the flow is over.
+ * Return the separate sign-in window to Matrix once the flow is over.
  *
- * Cowboy cannot count on reaching this window at all. Cardea serves
+ * Matrix cannot count on reaching this window at all. Cardea serves
  * `Cross-Origin-Opener-Policy: same-origin`, so the authorization request
  * moves the window into a new browsing context group and severs this handle:
  * `closed` answers `true` while the window is still on screen, and `close()`
@@ -274,14 +274,14 @@ export async function runNativeOidc(
  * closes itself for exactly that reason, and every `closed` check below reads
  * that `true` and returns. What is left here still matters for a
  * window that never reached a Provider: a cancelled or failed flow leaves it
- * on a Cowboy page, where this handle is intact.
+ * on a Matrix page, where this handle is intact.
  *
  * `close()` is the preferred ending, but it is not guaranteed: iOS Safari
  * silently refuses to close a script-opened window that has since navigated.
  * A refused close used to strand the reader on the fixed completion page,
- * which carries no Cowboy navigation and — in a PWA window or a hidden Safari
+ * which carries no Matrix navigation and — in a PWA window or a hidden Safari
  * toolbar — no browser navigation either. Falling back to a same-origin
- * navigation lands them back in Cowboy. The browser itself keeps that fallback
+ * navigation lands them back in Matrix. The browser itself keeps that fallback
  * honest: a window still showing the Provider is cross-origin, so the
  * navigation is refused rather than interrupting a sign-in in progress.
  */
@@ -316,7 +316,7 @@ function returnFromBrowserOidcWindow(popup: Window): void {
 export class SignInWindowBlockedError extends AuthApiError {
   constructor() {
     super(
-      "Cowboy could not open the secure sign-in window. Allow pop-ups, or continue in this window.",
+      "Matrix could not open the secure sign-in window. Allow pop-ups, or continue in this window.",
       400,
     );
     this.name = "SignInWindowBlockedError";
@@ -327,7 +327,7 @@ export class SignInWindowBlockedError extends AuthApiError {
  * Keep browser/PWA state alive while an external Provider verifies the user.
  * The blank window is opened synchronously from the click before PKCE work so
  * iOS does not block it. Its opener is severed before any Provider navigation;
- * Cowboy retains only the capability to close the window after the PKCE-bound
+ * Matrix retains only the capability to close the window after the PKCE-bound
  * WebSocket handoff completes.
  */
 export async function runBrowserOidc(
@@ -342,7 +342,7 @@ export async function runBrowserOidc(
   try {
     popup.opener = null;
     if (popup.opener !== null) {
-      throw new Error("Cowboy could not isolate the secure sign-in window");
+      throw new Error("Matrix could not isolate the secure sign-in window");
     }
   } catch (reason) {
     popup.close();

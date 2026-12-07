@@ -1,7 +1,7 @@
 /**
  * Storybook Review runtime for the full-app harness. Settings are replayable
  * state, actions are one-shot; both drive the app only through the protocol
- * events the mock Cowboy server emits.
+ * events the mock Matrix server emits.
  */
 import {
   registerReviewRuntime,

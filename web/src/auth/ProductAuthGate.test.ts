@@ -137,7 +137,7 @@ test("login page is product chrome and hides register unless accepted", async ()
   const login = await readFile(new URL("ProductLoginPage.tsx", authDir), "utf8");
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
   assert(login.includes("cowboy"));
-  assertEquals(login.includes("Cowboy Admin"), false);
+  assertEquals(login.includes("Matrix Admin"), false);
   assertEquals(login.includes("<Paper"), false);
   assert(login.includes("passwordLoginFields"));
   assert(login.includes("fieldLabels.setup"));
@@ -343,7 +343,7 @@ test("Passkey settings use a progressive, visible mobile account hierarchy", asy
   assert(account.includes("reauthenticate"));
   const gate = await readFile(new URL("ProductAuthGate.tsx", authDir), "utf8");
   assert(gate.includes("isRecentProductAuthRequired(reason)"));
-  assert(externalPage.includes("Tap Done to return to Cowboy"));
+  assert(externalPage.includes("Tap Done to return to Matrix"));
   assert(externalPage.includes("cowboy-passkey://complete"));
   assert(externalPage.includes('finishNative("cancelled")'));
 });

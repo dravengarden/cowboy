@@ -98,7 +98,7 @@ export default defineMain({
           { find: "@cowboy/web", replacement: path.resolve(repoRoot, "web/src") },
           { find: /^@columbus\/storybook-addon-apple-device$/, replacement: path.join(appleDeviceAddon.root, "dist/index.js") },
           { find: /^@columbus\/storybook-addon-apple-device\/(.+)$/, replacement: `${path.join(appleDeviceAddon.root, "dist")}/$1.js` },
-          // Pin React/MUI/Emotion to Cowboy's single web/node_modules tree to avoid duplicate hooks/context.
+          // Pin React/MUI/Emotion to Matrix's single web/node_modules tree to avoid duplicate hooks/context.
           { find: /^react$/, replacement: path.join(webNodeModules, "react") },
           { find: /^react\/(.+)$/, replacement: `${path.join(webNodeModules, "react")}/$1` },
           { find: /^react-dom$/, replacement: path.join(webNodeModules, "react-dom") },

@@ -86,4 +86,4 @@ Add `--provider-runtime-machine antigravity=hawk` next to `antigravity=ovh` in `
 
 ## Release and acceptance (dispatcher)
 
-Merge p1+p2, foreground `check-compact`, push Cowboy `main`. Release Controller and Web; the Machine release needs the worker-pin maintenance boundary (owner approval requested separately with its impact). Activate the Columbus change. Run `accounts.promote_native_login` for Husky from OVH, then verify: a Hawk direct-native session and an OVH split session both work, usage refresh works, and no sign-in was requested.
+Merge p1+p2, foreground `check-compact`, push Matrix `main`. Release Controller and Web; the Machine release needs the worker-pin maintenance boundary (owner approval requested separately with its impact). Activate the Columbus change. Run `accounts.promote_native_login` for Husky from OVH, then verify: a Hawk direct-native session and an OVH split session both work, usage refresh works, and no sign-in was requested.

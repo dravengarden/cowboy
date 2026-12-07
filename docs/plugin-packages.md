@@ -7,7 +7,7 @@ contract. The in-tree
 session generations.
 
 This design implements the normative ownership rules in
-[Cowboy core requirements](requirements.md).
+[Matrix core requirements](requirements.md).
 
 Release schema 4 is reserved for Agent Providers declaring execution environments
 (Plugin SDK 1.11+, Provider SDK 3.1.12+). It preserves optional host bundles and
@@ -33,7 +33,7 @@ traffic. See [telemetry configuration and delivery guarantees](telemetry-plugins
 
 ## Product boundary
 
-A Plugin is the only unit that a Cowboy user can discover, publish, install,
+A Plugin is the only unit that a Matrix user can discover, publish, install,
 upgrade, roll back, or uninstall. Installation is Machine-scoped:
 
 ```text
@@ -54,8 +54,8 @@ slot. `package_digest` covers the canonical data-only `.cowboy-plugin` file;
 platform runtime artifact. The same release may be installed on Hawk, Falcon,
 both, or neither.
 
-Cowboy's ordinary UI exposes the Provider name, artwork, Provider version,
-capabilities, Machine installation health, the Cowboy Service's single
+Matrix's ordinary UI exposes the Provider name, artwork, Provider version,
+capabilities, Machine installation health, the Matrix Service's single
 Provider-authentication state, and Provider-owned surfaces. Authentication is
 not nested under a Machine. The UI does not expose ACP, an adapter package, a
 gateway, a model wire protocol, or any other transport implementation as a
@@ -72,7 +72,7 @@ added later without changing the Provider installation boundary.
 
 ## Package ownership
 
-Each Plugin builds independently against the generic Cowboy Plugin SDK and an
+Each Plugin builds independently against the generic Matrix Plugin SDK and an
 exact versioned component release. Agent Provider Plugins additionally consume
 the Provider capability SDK. A Plugin's exact component-release pin need not
 equal the current tested component matrix: the
@@ -102,7 +102,7 @@ artifact bytes and therefore a new Provider version.
 
 Provider source repositories own their build and quality gates. The published
 SDK supplies authoring types, the typed UI DSL, host bindings, the reference
-verifier, conformance fixtures, and packaging tools. Cowboy repeats
+verifier, conformance fixtures, and packaging tools. Matrix repeats
 all security- and compatibility-critical validation during installation; it
 does not trust a Provider's build receipt.
 
@@ -119,7 +119,7 @@ it cannot invoke a shell, read ambient state, or name an undeclared resource.
 A sidecar declares a stable ID, one `provider_gateway` component, literal
 arguments and environment, an explicit subset of Service-auth environment
 projections, and a `loopback_http_v1` transport with listen flag, health path,
-and bounded timeout. Cowboy validates that every component and binding exists
+and bounded timeout. Matrix validates that every component and binding exists
 on every advertised platform and that gateway capability, gateway behavior,
 private gateway components, and sidecars agree exactly.
 
@@ -169,30 +169,30 @@ and publish through the same generic Plugin lifecycle afterward.
 
 ## Typed UI SDK and component library
 
-Cowboy publishes a versioned Provider UI component library as part of the
+Matrix publishes a versioned Provider UI component library as part of the
 Provider SDK. It is a contract and authoring library, not a second copy of the
-Cowboy application. Provider authors compose typed primitives and Cowboy-owned
+Matrix application. Provider authors compose typed primitives and Cowboy-owned
 shell slots for cards, setup, settings, information, empty, loading, error, and
 session surfaces. Provider packages supply their own content-addressed logo,
 icon, illustration, and loading assets through typed asset references. UI
 schema v2 additionally supplies bounded vector gradients, responsive stack
 wrapping, and a closed activity node.
 
-Cowboy renders `information` and `setup` once in the Service authentication
+Matrix renders `information` and `setup` once in the Service authentication
 region. A Machine card renders `card` plus `empty` before installation or
 `settings` afterward; it never embeds login or logout. When a newer release is
 available, the exact installed manifest continues to own that Machine's card
 and settings layout, while the latest compatible signed release is only the
-upgrade target. Cowboy keeps both Service authentication details and per-Machine
+upgrade target. Matrix keeps both Service authentication details and per-Machine
 Provider lifecycle details collapsed behind compact summaries by default; the
 Provider surfaces render inside the explicit management region.
 
-Authentication copy and actions are also typed. Cowboy maps a Provider with
+Authentication copy and actions are also typed. Matrix maps a Provider with
 only `secret_input` auth methods to the closed `api_key` presentation; every
 other current method graph maps to `account`. The component library renders
 the corresponding missing/configured status, add/replace/clear or
 sign-in/sign-out verbs, secret field, and modal instructions. The Provider does
-not provide arbitrary action labels, CSS, or layout geometry, and Cowboy
+not provide arbitrary action labels, CSS, or layout geometry, and Matrix
 contains no Provider-ID authentication branch. Unavailable actions are omitted
 rather than shown as disabled clutter, while status, version, and the valid
 action share a stable footer slot.
@@ -201,10 +201,10 @@ The activity node separates Provider-authored identity from Cowboy-owned motion
 mechanics. Its indicator is one of `progress_ring`, `glyph_cycle`,
 `terminal_prompt`, `asset_signal`, `asset_pulse`, or `asset_levitate`; its label is typed text or
 a bounded phrase cycle with a `none`, `fade`, or `shimmer` effect. Assets,
-intervals, frames, phrases, colors, and accessible labels are validated. Cowboy
+intervals, frames, phrases, colors, and accessible labels are validated. Matrix
 implements reduced motion, animation timing, layout, theme behavior, and ARIA
 semantics without a Provider-ID branch. The live-turn loading slot is a compact
-status line: Cowboy owns mark size, gap, caption weight, and pulse geometry so a
+status line: Matrix owns mark size, gap, caption weight, and pulse geometry so a
 Provider mark stays a quiet signal rather than a brand stamp. Asset pulses
 breathe opacity only and do not scale. Asset levitation (Provider SDK 3.7.0,
 authored as `mark_levitate`) floats the mark a few pixels above a shadow that
@@ -217,7 +217,7 @@ Transcript thought presentation is a sibling host contract rather than a
 Provider-authored free-form surface because its content and lifecycle come from
 the canonical conversation timeline. Host integration schema v2 requires
 Transcript presentation schema v1. Its thought profile selects exactly one of
-four Cowboy component-library variants:
+four Matrix component-library variants:
 
 | Variant | Cowboy-owned presentation | Intended use |
 |---|---|---|
@@ -228,7 +228,7 @@ four Cowboy component-library variants:
 
 Each profile additionally selects `compact` or `comfortable` density, an
 optional bounded active label, and a `plain` or `soft` current-step surface.
-Those are semantic tokens, not CSS values. Cowboy fixes the marker size,
+Those are semantic tokens, not CSS values. Matrix fixes the marker size,
 alignment, typography, spacing scale, theme blending, motion, reduced-motion
 fallback, and ARIA behavior. Unknown variants, fields, and tokens fail the
 Provider build, Catalog ingestion, Web validator, and Machine installation.
@@ -236,7 +236,7 @@ Provider build, Catalog ingestion, Web validator, and Machine installation.
 The same exact manifest owns Provider-specific presentation of configuration
 options advertised by the runtime. `configuration.options` declares a unique
 option ID, bounded order, `standard` or `full_width` layout, and
-`live_session` or `idle_or_stopped` availability. Cowboy supplies neutral
+`live_session` or `idle_or_stopped` availability. Matrix supplies neutral
 defaults for portable option concepts, but its Desktop and Mobile components
 never name a Provider-specific option. This keeps linked controls data-driven
 without allowing executable UI code.
@@ -251,10 +251,10 @@ The UI contract has three stages:
 
 1. the Provider source uses generated TypeScript or Rust types and a typed DSL;
 2. the Provider build compiles that source to canonical, data-only UI IR;
-3. Cowboy validates the IR and renders it with its installed component library.
+3. Matrix validates the IR and renders it with its installed component library.
 
 The package does not ship arbitrary React components, JavaScript, HTML, CSS, or
-DOM access. Cowboy retains the outer card and modal shells, responsive density,
+DOM access. Matrix retains the outer card and modal shells, responsive density,
 keyboard and touch semantics, focus, accessibility, theme tokens, localization,
 error boundaries, and destructive-action confirmation. A Provider may arrange
 approved primitives inside declared slots and constraints, so its card can have
@@ -262,7 +262,7 @@ a distinct layout without taking over the application shell.
 
 The release-bound `host.json` follows the same boundary for shell-level Plugin slots.
 Its `ui.renderers` object maps every declared slot to one versioned identifier
-from Cowboy's closed renderer set. Host bundles contain only `host.json` and
+from Matrix's closed renderer set. Host bundles contain only `host.json` and
 optional `collector/**` runtime programs; `ui/**` and other browser-executable
 files are rejected and the Controller exposes no Plugin UI file route.
 
@@ -322,7 +322,7 @@ invocation-local loopback endpoints, and injects only the resulting target
 map. Missing lanes may degrade independently; ambiguous slot matches fail
 closed. Collector responses bypass ordinary Machine event history.
 
-Bootstrap collectors and Controller RPC sidecars run only through Cowboy's Plugin
+Bootstrap collectors and Controller RPC sidecars run only through Matrix's Plugin
 JavaScript runtime. The runtime clears the process environment, disables
 configuration, prompts, remote modules, npm, writes, and imports, and accepts
 only scoped read, process, and network grants. A signed host may derive an
@@ -376,7 +376,7 @@ Every component ID resolves to a versioned prop, child, event, and resource
 schema. Assets declare an ID, role, media type, digest, accessible label, and
 either a constrained vector path or inline bytes. Unknown components, fields,
 events, tokens, asset roles, or layout constraints fail the Provider build and
-fail again when Cowboy parses the package. Unknown or duplicate configuration
+fail again when Matrix parses the package. Unknown or duplicate configuration
 option and tool presentation records fail at the same boundaries.
 
 UI and host integration schema versions are negotiated independently from
@@ -395,7 +395,7 @@ application version. Every current Machine includes a strict generic
 signed hello. The generic envelope declares Plugin SDK and manifest,
 package/release, payload-kind, host-bundle, and host-contract schema intervals;
 the Provider envelope declares Provider SDK, package/runtime-binding/UI/host
-intervals and Machine contract. Cowboy Controller applies both relevant closed
+intervals and Machine contract. Matrix Controller applies both relevant closed
 predicates immediately before every install or upgrade and returns a stable
 typed incompatibility code plus safe detail when either is rejected. Web uses
 the same composition to select the newest compatible ready release and omits
@@ -426,7 +426,7 @@ A button can emit only a message accepted by that surface. A reducer may assign
 only fields of the declared type. Visibility, enabled, labels, and host values
 are closed unions with component-specific types. Every message, reducer,
 effect, state field, and asset reference must resolve. Effects cannot access
-credentials, network, files, processes, or Cowboy state directly; the host
+credentials, network, files, processes, or Matrix state directly; the host
 mediates a closed capability union and validates its request.
 
 Lifecycle capabilities have fixed surface ownership. Service login and logout
@@ -435,7 +435,7 @@ upgrade and uninstall only to `settings`; external documentation may appear on
 any surface. The Rust compiler and downloaded-package verifier, plus the
 TypeScript Catalog validator, reject a linked effect that escapes this mapping.
 
-For example, a Provider card may derive `canAuthenticate` from the typed Cowboy
+For example, a Provider card may derive `canAuthenticate` from the typed Matrix
 Service auth state, dispatch `Authenticate { method }`, show a typed progress
 surface, and reduce the Service driver's result into `ready` or `error`. A
 Machine card may consume only typed replica-convergence and installation health;
@@ -448,7 +448,7 @@ WebAssembly, or another executable UI escape hatch.
 
 Static authoring types cannot make an artifact downloaded months later safe by
 themselves. The canonical IR, component schemas, and closed capability contracts
-are therefore the runtime type boundary. Cowboy recomputes messages, state
+are therefore the runtime type boundary. Matrix recomputes messages, state
 transitions, effects, asset references, runtime links, and fingerprints from
 the artifact instead of trusting its declared compatibility summary.
 
@@ -479,7 +479,7 @@ process-grant, and signed-runtime-file validation. The Machine repeats that
 validation when it stages an exact generation; sharing the contract does not
 replace validation at each trust boundary.
 Such a package may appear in the Catalog as `release_state=unbound` so its UI
-can be reviewed, but Cowboy disables install and upgrade. For a production
+can be reviewed, but Matrix disables install and upgrade. For a production
 Agent Plugin release, `plugin-build` creates the data-only package,
 `agent-plugin-runtime-build <plugin-id> <artifact-base-url>` builds every declared target from
 `components/provider-runtime/lock.json` and assigns content-addressed HTTPS
@@ -522,7 +522,7 @@ Plugin package schema 1, Plugin release schemas 1-2, Provider payload schema 2, 
 binding schema 2, UI schemas 1-2, host integration schemas 1-2, logic schema 1,
 auth schema 1, the generic Plugin and Provider SDK versions, Controller contract
 2, Provider Machine contract 4, and Machine protocol 7 are independently
-checked. An SDK version is a coarse authoring filter: Cowboy accepts only the
+checked. An SDK version is a coarse authoring filter: Matrix accepts only the
 same SDK major and a version no newer than the validating host. A newer SDK or a
 different major fails the relevant build, Catalog, pre-install compatibility,
 Machine installation, or Web validation boundary. Structural validation and
@@ -581,12 +581,12 @@ ProviderAuthReplica {
 }
 ```
 
-Cowboy performs the Provider's login flow once at Service scope. The resulting
+Matrix performs the Provider's login flow once at Service scope. The resulting
 portable credential bundle is encrypted in a Service-owned vault and assigned a
 monotonic `auth_generation`. The encrypted vault record is the single durable
 authority for its redacted state, account label, schema fingerprints, generation,
 and ciphertext. Neither the vault key nor Provider authentication rows enter the
-ordinary Cowboy database; Machine inventory reports only replica convergence.
+ordinary Matrix database; Machine inventory reports only replica convergence.
 
 `authentication_scope` is the public, typed credential-sharing boundary derived
 from the package's portable schema. Providers with the same scope (currently the
@@ -597,14 +597,14 @@ renders one credential card and one credential action per scope, with every
 member Provider identified on that card; Machine UI retains each Provider's own
 installation card and runtime settings. A future Provider such as DeepSeek
 Harness joins the existing credential card solely by declaring the same
-compatible portable schema. Cowboy UI must not add a Provider-id-specific
+compatible portable schema. Matrix UI must not add a Provider-id-specific
 grouping rule.
 
 The Service starts that flow with the exact signed Provider version, composite
 digest, and authentication-contract fingerprint selected by the UI. A connected
 Machine may act as the temporary executor only when that exact release is
 active. The exported candidate repeats the version, digest, fingerprint,
-portable schema, and method; Cowboy rejects any upgrade race or identity drift
+portable schema, and method; Matrix rejects any upgrade race or identity drift
 before committing a generation.
 
 The Controller's optional `--provider-runtime-machine` restriction also filters
@@ -648,11 +648,11 @@ same-generation envelopes with different meaning are rejected. Sessions keep
 Provider-owned runtime state under the exact auth projection generation
 recorded at creation. Declared refreshable credential files for compatible
 generations on the same Machine resolve to one writable credential lineage;
-Cowboy must never leave independent copies of a rotating refresh token.
+Matrix must never leave independent copies of a rotating refresh token.
 
 An ACP agent that returns `AuthenticationRequired` while establishing a session
-after Cowboy projected a Service credential has rejected that projection.
-Cowboy marks the exact generation `expired` and preserves that cause instead of
+after Matrix projected a Service credential has rejected that projection.
+Matrix marks the exact generation `expired` and preserves that cause instead of
 falling back to an older worker binary. A later explicit Service login may
 rebind only a failed session that never received a native ACP session ID, and
 only after the same signed auth contract is synchronized to its selected
@@ -702,7 +702,7 @@ generation compare-and-swap. The Machine watches only declared credential
 paths, debounces atomic file replacement, and never puts the secret-bearing
 candidate in diagnostic event history. Within one Machine, compatible runtime
 generations share the declared credential-file lineage while retaining their
-own session databases, rollouts, caches, and other Provider state. Cowboy
+own session databases, rollouts, caches, and other Provider state. Matrix
 validates a candidate against the active signed package and exact Service
 generation, commits one next generation, and redistributes it to every Machine.
 Stale concurrent candidates lose the CAS and are overwritten by the Service
@@ -712,7 +712,7 @@ never silently become different accounts.
 
 When an upstream credential is non-exportable or device-bound, the Provider
 must supply a safe Service broker or token-exchange projection. Otherwise the
-Provider is incompatible with the Service-auth contract. Cowboy does not expose
+Provider is incompatible with the Service-auth contract. Matrix does not expose
 a per-Machine login escape hatch.
 
 Service logout immediately blocks new matching sessions, invalidates the active
@@ -772,11 +772,11 @@ for the remaining acceptance boundaries.
 
 The private Codex adapter archive supplies a bounded configuration launcher:
 the package's `-c` arguments are passed to its exact Codex CLI, since upstream
-`codex-acp` does not consume or forward those arguments. No Cowboy Controller
+`codex-acp` does not consume or forward those arguments. No Matrix Controller
 Provider-ID branch or ambient executable is involved. The normal Codex launcher
 declares the adapter's API-key initialization request only when the projected
 replica environment holds an API key, so a ChatGPT login that expired reaches
-ACP `authRequired` (Cowboy's reconnect state) instead of a failed API-key
+ACP `authRequired` (Matrix's reconnect state) instead of a failed API-key
 login. This is not a Service login/refresh action; see the
 [Codex runtime notes](../plugins/codex/runtime/README.md#authentication-default).
 
@@ -1018,7 +1018,7 @@ Publishing and installation are separate state transitions:
 Provider source
   -> verified immutable release
   -> signed Plugin Catalog entry
-  -> available version in Cowboy UI
+  -> available version in Matrix UI
   -> user selects Machine and version
   -> that Machine stages, probes, and activates the Provider
 ```
@@ -1087,7 +1087,7 @@ Service-managed sealed replica remains synchronized but
 cannot be opened by an absent Provider; this lets reinstall consume the current
 generation without another login. Only Service logout, Machine revocation, or
 credential-generation retirement wipes the sealed replica. Uninstall does not
-log the Cowboy Service out or affect another Machine's replica.
+log the Matrix Service out or affect another Machine's replica.
 
 The confirmation modal names the Machine and Provider, separates idle sessions
 from turns that will be cancelled, states that source projects and user
@@ -1096,7 +1096,7 @@ purge deadline. Active turns require a second explicit checkbox. Reinstalling
 the Provider does not silently undelete sessions.
 
 Project source and session worktrees are not Provider package data and are not
-deleted. After the absolute deadline Cowboy hard-deletes session rows and
+deleted. After the absolute deadline Matrix hard-deletes session rows and
 cascaded events; unreferenced content-addressed event attachments are reclaimed
 when unreferenced, subject to a 24-hour minimum-age race guard. Inactive Provider
 generation bytes are a Machine cache, not retained session data.
@@ -1106,11 +1106,11 @@ generation bytes are a Machine cache, not retained session data.
 Use the repository skill
 [`release-cowboy-plugin`](../.agents/skills/release-cowboy-plugin/SKILL.md)
 to audit a Provider's internal dependencies, upgrade exact pins, run the
-Provider and Cowboy contract gates, build and sign a new immutable artifact,
+Provider and Matrix contract gates, build and sign a new immutable artifact,
 publish it, and verify that the Catalog advertises its digest.
 
 The release workflow stops at Catalog availability. Installing or upgrading the
-new version on a Machine is a separate user action in Cowboy UI. A bulk audit
+new version on a Machine is a separate user action in Matrix UI. A bulk audit
 may inspect every Provider, but each Provider retains an independent checkout,
 commit, version, artifact, signature, test receipt, and release transaction.
 
@@ -1120,7 +1120,7 @@ commit, version, artifact, signature, test receipt, and release transaction.
 envelopes, runtime binding, Ed25519 signing, and verification.
 `components/provider-sdk` owns only the typed Agent capability payload and its
 internal runtime binding; `components/provider-ui` provides the matching strict
-TypeScript component/logic contract and Cowboy renderer. `just plugin-build
+TypeScript component/logic contract and Matrix renderer. `just plugin-build
 <id>` builds one unbound package; `just provider-check` validates the Agent
 runtime lock, npm lock payloads, payload schemas, and all six Agent manifests.
 `just agent-plugin-runtime-build <id> <artifact-base-url>` builds and probes an Agent Plugin's

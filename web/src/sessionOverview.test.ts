@@ -63,7 +63,7 @@ test("session overview fills identity workspace activity and id", () => {
   const rows = rowMap(info({
     machine_id: "hawk",
     origin: "web",
-    workspace_name: "Cowboy",
+    workspace_name: "Matrix",
     workspace_source_path: "/home/draven/columbus/projects/cowboy",
     cwd: "/home/draven/.local/state/cowboy-machine/worktrees/sess-1",
     provider_version: "0.4.2",
@@ -74,8 +74,8 @@ test("session overview fills identity workspace activity and id", () => {
   assertEquals(rows.Status, "Running…");
   assertEquals(rows.Provider, "codex · 0.4.2");
   assertEquals(rows.Machine, "hawk");
-  assertEquals(rows.Origin, "Cowboy");
-  assertEquals(rows.Project, "Cowboy");
+  assertEquals(rows.Origin, "Matrix");
+  assertEquals(rows.Project, "Matrix");
   assertEquals(
     rows.Checkout,
     "/home/draven/columbus/projects/cowboy",

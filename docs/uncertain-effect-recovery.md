@@ -139,7 +139,7 @@ Preconditions, all required:
   (`initialize` with `resumeSessionId` refuses a different one);
 - a later `process/read` of that id answered the executor's own remote error
   whose message is exactly `unknown process id <that id>`. A transport loss,
-  a worker or ledger refusal (`code -32000` with Cowboy's text), or any other
+  a worker or ledger refusal (`code -32000` with Matrix's text), or any other
   message does not qualify.
 
 Then the process has ended and will never run again. The pinned executor
@@ -501,7 +501,7 @@ let a proven outcome clear the durable park without the owner. Round 1 review
 findings are folded in. L2 is implemented later, after its own design review.
 
 - Identity. Each native request the facade sends carries a fresh
-  `cowboy_effect_id` (UUID) in a Cowboy envelope member the worker strips
+  `cowboy_effect_id` (UUID) in a Matrix envelope member the worker strips
   before forwarding. A receipt is keyed by (worker epoch, effect id) and
   stores the method and a digest of the native params. A lookup with a
   mismatched method or digest is refused. Process ids or paths are never keys.

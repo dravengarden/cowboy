@@ -10,7 +10,7 @@ export type SyncPhase =
   | "degraded"
   // This device has no network at all.
   | "offline"
-  // The network is up but the Cowboy server does not answer (VPN or overlay
+  // The network is up but the Matrix server does not answer (VPN or overlay
   // down, service stopped). Named apart from `offline` so the copy sends the
   // user to the right thing to check.
   | "unreachable"
@@ -170,8 +170,8 @@ export function syncStatusLabel(status: SyncStatus, now: number): string | null 
         : "Offline";
     case "unreachable":
       return status.outbox.pending > 0
-        ? `Can't reach Cowboy · ${countLabel(status.outbox.pending, "queued", "queued")}`
-        : "Can't reach Cowboy";
+        ? `Can't reach Matrix · ${countLabel(status.outbox.pending, "queued", "queued")}`
+        : "Can't reach Matrix";
     case "auth_required":
       return "Sign in to sync";
     case "fenced":
@@ -189,21 +189,21 @@ export function syncStatusDetail(status: SyncStatus, now: number): string {
     case "live":
       return status.outbox.held > 0
         ? "Some messages could not be confirmed. Retry, edit, or discard them."
-        : "Connected to Cowboy.";
+        : "Connected to Matrix.";
     case "connecting":
-      return `Trying to reach Cowboy.${queued}`;
+      return `Trying to reach Matrix.${queued}`;
     case "waiting":
-      return "Another client holds this account's active seat. Cowboy retries automatically.";
+      return "Another client holds this account's active seat. Matrix retries automatically.";
     case "degraded":
-      return `Last heard from Cowboy ${relativeAge(now - 0, now) === "just now" ? "a moment ago" : "recently"}; waiting for a heartbeat.`;
+      return `Last heard from Matrix ${relativeAge(now - 0, now) === "just now" ? "a moment ago" : "recently"}; waiting for a heartbeat.`;
     case "offline":
       return `This device is offline; check its network. ${synced ? `Last synced ${synced}. ` : ""}Everything you write is saved on this device.${queued}`;
     case "unreachable":
-      return `The network is up but the Cowboy server is not answering; check the VPN or the server. ${synced ? `Last synced ${synced}. ` : ""}Everything you write is saved on this device.${queued}`;
+      return `The network is up but the Matrix server is not answering; check the VPN or the server. ${synced ? `Last synced ${synced}. ` : ""}Everything you write is saved on this device.${queued}`;
     case "auth_required":
       return status.outbox.pending > 0
         ? `${countLabel(status.outbox.pending, "queued message", "queued messages")} will send after you sign in.`
-        : "Your sign-in needs to be renewed before Cowboy can sync.";
+        : "Your sign-in needs to be renewed before Matrix can sync.";
     case "fenced":
       return "This device was signed in as a different account. Reload to continue.";
   }

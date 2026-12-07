@@ -108,7 +108,7 @@ export function ExperimentsPanelView({
             Session A/B Experiments
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            Read-only configuration &amp; telemetry verdicts. Author specs via Cowboy MCP or{" "}
+            Read-only configuration &amp; telemetry verdicts. Author specs via Matrix MCP or{" "}
             <code>cowboy experiments apply</code>.
           </Typography>
         </Box>

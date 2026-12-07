@@ -113,12 +113,12 @@ function AdminLoginPage({
       <Box sx={{ minHeight: "100vh", display: "grid", placeItems: "center", p: 3 }}>
         <Paper sx={{ p: 4, width: "100%", maxWidth: 420 }}>
           <Stack spacing={2}>
-            <Typography variant="h5">Cowboy Admin</Typography>
+            <Typography variant="h5">Matrix Admin</Typography>
             <Typography color="text.secondary">
               This instance has no user yet. Open / to enter the setup code and create
               the only account. Admin login uses that same account afterward.
             </Typography>
-            <Button variant="contained" href="/">Open Cowboy</Button>
+            <Button variant="contained" href="/">Open Matrix</Button>
           </Stack>
         </Paper>
       </Box>
@@ -138,7 +138,7 @@ function AdminLoginPage({
     >
       <Paper sx={{ p: 4, width: "100%", maxWidth: 420 }}>
         <Stack spacing={2}>
-          <Typography variant="h5">Cowboy Admin</Typography>
+          <Typography variant="h5">Matrix Admin</Typography>
           <Typography color="text.secondary">
             Sign in to the admin console. Admin sessions last 12 hours.
           </Typography>
@@ -208,7 +208,7 @@ function AdminShell({
     <Box sx={{ display: "flex", minHeight: "100vh" }}>
       <AppBar position="fixed" color="inherit" elevation={0} sx={{ borderBottom: 1, borderColor: "divider" }}>
         <Toolbar>
-          <Typography variant="h6" sx={{ fontWeight: 700, flexGrow: 1 }}>Cowboy Admin</Typography>
+          <Typography variant="h6" sx={{ fontWeight: 700, flexGrow: 1 }}>Matrix Admin</Typography>
           <Typography variant="body2" sx={{ mr: 2 }}>{auth.account} · {auth.role}</Typography>
           <Button color="inherit" onClick={onLogout}>Sign out</Button>
         </Toolbar>

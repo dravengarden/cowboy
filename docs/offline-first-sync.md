@@ -8,7 +8,7 @@ Phase 1 implemented on Web the same day; the
 Phase 2 submission ledger, addressed results and idempotent sync, plus the
 Phase 3 prefetch and sessions-list affordances, landed 2026-09-19 (see
 [Implementation status](#implementation-status)). This is
-the app-level contract for how Cowboy Web opens, reads, composes, sends and
+the app-level contract for how Matrix Web opens, reads, composes, sends and
 reconciles when the controller is slow, unreachable, restarting or when the
 device is offline.
 It is UX-first: implementation cost decides phase order, not whether a
@@ -203,7 +203,7 @@ rewritten as freshness sources, not blockers.
 
 The one unavoidable blocking screen is "nothing cached for this dataset":
 first sign-in on this device, or after sign-out. Its offline copy is
-"Cowboy is offline and this device has nothing cached yet" with Retry; it
+"Matrix is offline and this device has nothing cached yet" with Retry; it
 never spins silently.
 
 Boot timelines after this change:
@@ -429,7 +429,7 @@ They do not raise the Mobile connection pill or add another session-list badge.
 
 **Status line segment.** Always present, next to connection and worker state:
 `● Live`, `◌ Reconnecting · 4 s`, `⏳ Waiting for a seat (2nd)`,
-`⊘ Offline · 2 queued`, `⊘ Can't reach Cowboy`, `⚠ 1 needs attention`, led
+`⊘ Offline · 2 queued`, `⊘ Can't reach Matrix`, `⚠ 1 needs attention`, led
 by a dot in the phase tone. Tooltip carries last synced time and the retry
 countdown. Region hints yield width before this segment does, so a narrow
 window never clips the connection state. Click opens the command palette filtered to
@@ -585,9 +585,9 @@ no cached predecessor falls through to the ordinary forward recovery.
 |---|---|---|
 | `connecting` | Reconnecting… | Retrying in 4 s. Your messages will send automatically. |
 | `waiting` | Waiting for a seat (2nd) | Another client holds this account's active seat. |
-| `degraded` | Connection unstable | Last heard from Cowboy 45 s ago. |
+| `degraded` | Connection unstable | Last heard from Matrix 45 s ago. |
 | `offline` | Offline · 2 queued | This device is offline; check its network. Last synced 3 min ago. Everything you write is saved on this device. |
-| `unreachable` | Can't reach Cowboy · 2 queued | The network is up but the Cowboy server is not answering; check the VPN or the server. Last synced 3 min ago. Everything you write is saved on this device. |
+| `unreachable` | Can't reach Matrix · 2 queued | The network is up but the Matrix server is not answering; check the VPN or the server. Last synced 3 min ago. Everything you write is saved on this device. |
 | `auth_required` | Sign in to sync | 3 queued messages will send after you sign in. |
 | `fenced` | Reload required | This device was signed in as a different account. |
 | reconnect flash | Synced | |
@@ -722,17 +722,17 @@ Manual matrix on the physical iPhone PWA and a Desktop window:
 
 Making boot network-independent removed the wait. It did not remove the
 *impression* of one: the app still opened on a centred spinner and then cut to
-a finished screen. Cowboy is client-rendered and per-user, so it cannot be
+a finished screen. Matrix is client-rendered and per-user, so it cannot be
 pre-rendered at build time — but it can pre-render itself. Three layers, each
 a strict improvement on the one below, and each optional:
 
 | Layer | What it paints | When |
 |---|---|---|
-| 1. Boot shell | a static skeleton of Cowboy's own layout (rail, bottom-anchored feed, composer, nav) in `index.html`, coloured from `cowboy:boot-theme` | with the document |
+| 1. Boot shell | a static skeleton of Matrix's own layout (rail, bottom-anchored feed, composer, nav) in `index.html`, coloured from `cowboy:boot-theme` | with the document |
 | 2. Last screen | a sanitized static copy of the resting screen the user left, mounted in a closed shadow root above the app | as soon as Cache Storage answers |
 | 3. Live app | React, replacing content in place | when the active session's content is on screen |
 
-Layer 1 is the floor: whatever else fails, the first frame reads as Cowboy
+Layer 1 is the floor: whatever else fails, the first frame reads as Matrix
 rather than as a blank canvas or a spinner. `BootSkeleton.tsx` renders the
 same markup, so `main.tsx`'s Suspense fallback, the auth gate's pre-probe view
 and the setup gate's pre-list view are all one shape — nothing flashes between
@@ -1002,7 +1002,7 @@ Phase 3 shipped in part with the same release (service worker
   is the agent's JSON-RPC request id and starts over with every agent
   process, so an older resolution under the same number is a different
   request and must not swallow this one. Creating a session
-  while Cowboy is unreachable now says "Needs a connection" in place instead
+  while Matrix is unreachable now says "Needs a connection" in place instead
   of the browser's fetch error, and Stop while unreachable says so too
   instead of dropping the tap (`cancelTurn`, class C; service worker
   `cowboy-v1735`).
@@ -1024,7 +1024,7 @@ separate `service:workspaces` cache is not needed.
 ## Open decisions
 
 - **Cached identity offline.** Decided 2026-10-13: the app opens on the last
-  principal whenever Cowboy cannot be reached, even past the earliest known
+  principal whenever Matrix cannot be reached, even past the earliest known
   session deadline (service worker `cowboy-v1920`). A device that reports
   itself offline opens at once instead of waiting for the probe; an online
   device still waits for the bounded probe and opens on the stale principal

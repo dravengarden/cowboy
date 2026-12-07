@@ -29,7 +29,7 @@ test("an Antigravity turn error shows the proxy's sentence, not its closed code"
   const detail = `antigravity_policy_violation:search_web: ${
     JSON.stringify(
       {
-        message: "A built-in Antigravity tool ran despite Cowboy's gate.",
+        message: "A built-in Antigravity tool ran despite Matrix's gate.",
         cowboy: { antigravity_backend: { class: "ok" }, policy_violation: "search_web" },
       },
       null,
@@ -38,7 +38,7 @@ test("an Antigravity turn error shows the proxy's sentence, not its closed code"
   }`;
   assertEquals(
     prettifyCrashDetail(detail),
-    "A built-in Antigravity tool ran despite Cowboy's gate.",
+    "A built-in Antigravity tool ran despite Matrix's gate.",
   );
 });
 

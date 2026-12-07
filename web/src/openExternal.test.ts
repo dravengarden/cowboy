@@ -92,7 +92,7 @@ test("aborting a native Passkey browser closes the system session", async () => 
   }
 });
 
-test("returning to Cowboy settles a suspended native Passkey browser reply", async () => {
+test("returning to Matrix settles a suspended native Passkey browser reply", async () => {
   const root = globalThis as typeof globalThis & {
     __cowboyOpenPasskeyBrowser?: () => Promise<unknown>;
     __cowboyPasskeyBrowserBridgeVersion?: number;

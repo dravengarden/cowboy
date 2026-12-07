@@ -759,5 +759,5 @@ function parseOutputArgument(args: string[]): string {
 if (import.meta.main) {
   const root = process.cwd();
   const output = await buildSite(root, parseOutputArgument(process.argv.slice(2)));
-  console.log(`Cowboy website built at ${output}`);
+  console.log(`Matrix website built at ${output}`);
 }

@@ -367,7 +367,7 @@ export function TrashMenuSheet({
               value={days}
               disabled={retention.saving}
               onChange={(event): void => saveDays(Number(event.target.value))}
-              helperText="Applies to everything in Trash, including items already there. Every device and Cowboy agents share this setting."
+              helperText="Applies to everything in Trash, including items already there. Every device and Matrix agents share this setting."
               size="small"
             >
               {[...new Set([...TRASH_RETENTION_CHOICES, retention.days])]

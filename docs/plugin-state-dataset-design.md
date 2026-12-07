@@ -21,7 +21,7 @@ Durable state is not one thing today. Four mechanisms coexist:
 | Browser datasets | product-sync dataset (`SHA-256("cowboy.product-sync.v1", Service, user)`), IndexedDB outboxes | Descriptor frozen per product root; a changed dataset permanently fences that owner |
 
 A fifth, orthogonal mechanism decides *who may read*: the host's cold-recovery
-Cowboy pin (active, next-recovery and cold readers). It is the reason resident
+Matrix pin (active, next-recovery and cold readers). It is the reason resident
 fixes must retain an accepted worker bundle.
 
 One more category exists and matters: **advisory** datasets. The cleanup

@@ -21,7 +21,7 @@ whole request is checked: at most 128 edit/undo operations, 4 MiB aggregate
 inserted text, 16,384 aggregate parts, and 256 replica slots. Versions are
 canonical and ordered, ranges are ordered and bounded, inserted text is LF,
 and undo target IDs are unique with bounded counts. Other update variants
-refuse explicitly; the private Cowboy adapter does not send them. This is a
+refuse explicitly; the private Matrix adapter does not send them. This is a
 bound after protobuf transport decoding, not a bound on that preceding decoder.
 
 The native buffer must be writable and have complete retained history. Existing

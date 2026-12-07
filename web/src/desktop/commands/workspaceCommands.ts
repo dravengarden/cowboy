@@ -264,7 +264,7 @@ function sessionCommands(live: MutableRefObject<CommandHostState>): DesktopComma
     {
       id: "sync.retry",
       title: "Reconnect Now",
-      description: "Retry the Cowboy server connection without waiting",
+      description: "Retry the Matrix server connection without waiting",
       group: "Connection",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.reconnect),
       // Offered exactly while a Retry control is on screen.

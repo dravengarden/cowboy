@@ -338,7 +338,7 @@ export async function fetchSessionExperiments(
 
 export async function approveExperimentProposal(
   proposalId: string,
-  reason = "Approved via Cowboy Control Center",
+  reason = "Approved via Matrix Control Center",
 ): Promise<void> {
   const response = await fetch(
     `/api/experiments/proposals/${encodeURIComponent(proposalId)}/approve`,
@@ -356,7 +356,7 @@ export async function approveExperimentProposal(
 
 export async function rejectExperimentProposal(
   proposalId: string,
-  reason = "Rejected via Cowboy Control Center",
+  reason = "Rejected via Matrix Control Center",
 ): Promise<void> {
   const response = await fetch(
     `/api/experiments/proposals/${encodeURIComponent(proposalId)}/reject`,
@@ -371,7 +371,7 @@ export async function rejectExperimentProposal(
 
 export async function pauseExperiment(
   experimentId: string,
-  reason = "Paused via Cowboy Control Center",
+  reason = "Paused via Matrix Control Center",
 ): Promise<void> {
   const response = await fetch(
     `/api/experiments/${encodeURIComponent(experimentId)}/pause`,
@@ -386,7 +386,7 @@ export async function pauseExperiment(
 
 export async function fenceExperiment(
   experimentId: string,
-  reason = "Emergency safety fence activated via Cowboy Control Center",
+  reason = "Emergency safety fence activated via Matrix Control Center",
 ): Promise<void> {
   const response = await fetch(
     `/api/experiments/${encodeURIComponent(experimentId)}/fence`,

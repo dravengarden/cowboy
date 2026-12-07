@@ -306,7 +306,7 @@ export function ProductRecentAuthSheet({
   const title = purpose === "primary"
     ? "Sign in again"
     : purpose === "passkey"
-    ? "Unlock Cowboy"
+    ? "Unlock Matrix"
     : "Verify it’s you";
   const description = purpose === "primary"
     ? locked
@@ -354,7 +354,7 @@ export function ProductRecentAuthSheet({
             primaryMethods.legacySession && (
             <Alert severity="info">
               This session predates sign-in-method tracking. Choose the same
-              method you originally used; Cowboy will bind it to this session
+              method you originally used; Matrix will bind it to this session
               after successful verification.
             </Alert>
           )}
@@ -494,7 +494,7 @@ export function ProductRecentAuthSheet({
                   </ExternalSignInButton>
                   <Typography variant="body2" color="text.secondary">
                     {purpose === "primary"
-                      ? "Cowboy reloads when the secure redirect returns; running agents are unaffected."
+                      ? "Matrix reloads when the secure redirect returns; running agents are unaffected."
                       : "After the secure redirect returns, repeat the Passkey change."}
                   </Typography>
                 </>
@@ -514,7 +514,7 @@ export function ProductRecentAuthSheet({
             <Alert severity="error">
               {purpose === "primary" && primaryMethods.unavailableMethod
                 ? "The original sign-in method is unavailable for this session."
-                : "This Cowboy Service has no verification method available."}
+                : "This Matrix Service has no verification method available."}
             </Alert>
           )}
         </Stack>

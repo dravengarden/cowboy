@@ -3,7 +3,7 @@ const SYSTEM_DEFAULT_MIGRATION_KEY = "cowboy:theme-system-default-v1";
 
 type ThemeStorage = Pick<Storage, "getItem" | "setItem">;
 
-// An earlier Cowboy release wrote `light` for every first visit. Removing that
+// An earlier Matrix release wrote `light` for every first visit. Removing that
 // product default later only fixed fresh browsers: existing installs kept the
 // seeded value and looked like an intentional Light choice forever. Reset that
 // legacy seed once, before the shared theme hook reads it. A later user choice

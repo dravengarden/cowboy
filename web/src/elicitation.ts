@@ -117,7 +117,7 @@ function codePointLength(value: string): number {
   return count;
 }
 
-/** Whether `toolCall` carries a Cowboy elicitation payload (valid or invalid). */
+/** Whether `toolCall` carries a Matrix elicitation payload (valid or invalid). */
 export function hasElicitationPayload(toolCall: unknown): boolean {
   return record(record(record(toolCall)?.["_cowboy"])?.["elicitation"]) !== null;
 }

@@ -146,7 +146,7 @@ export function DeviceAuthorizationPage(): React.JSX.Element {
             globalThis.location.assign("/");
           }}
         >
-          Back to Cowboy
+          Back to Matrix
         </Button>
         <Stack direction="row" spacing={1.5} alignItems="center">
           <Box
@@ -234,7 +234,7 @@ export function DeviceAuthorizationPage(): React.JSX.Element {
             {info && phase === "pending" && (
               <>
                 <Typography color="text.secondary">
-                  Approve only if you just started Cowboy on this computer or
+                  Approve only if you just started Matrix on this computer or
                   app. Approval grants access as your signed-in account; it
                   never shares your password or Passkey.
                 </Typography>

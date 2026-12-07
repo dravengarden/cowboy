@@ -15,7 +15,7 @@ shadow.
 | What does Claude report? | The pinned ACP launch gate in `plugins/claude-code/runtime/idle-compaction.mjs` blocks autonomous idle `/compact`. Native limit-triggered compaction stays enabled. The pinned CLI's cache selection sees `isUsingOverage` and explicit main/subagent TTL settings. Its native traces carry `gen_ai.request.attempt` start events. `api_request` logs carry the total cache creation count and the `ephemeral_5m_input_tokens` / `ephemeral_1h_input_tokens` projection as `cache_creation_5m_tokens` / `cache_creation_1h_tokens`. Both split fields can be zero for a positive total. Overage state and actual retention can be absent even when the log reports a split. |
 | What does Codex report? | Native `0.169.1` emits HTTP attempts and WebSocket sends separately from `response.completed` usage. Responses `input_tokens` already includes `cached_tokens`. Native code defaults omitted cache-read and cache-write details to zero. The request builder uses `prompt_cache_key` and an optional `prompt_cache_options.ttl`, and WebSocket state can route the follow-up to the same backend. The native usage record leaves requested and granted retention tiers, breakpoint TTLs, billing treatment and cache renewal unknown. |
 | What is bounded on a seven-day query? | Each local `otel-*.sqlite` segment has an entry primary key and time, session and trace indexes, with an OTLP BLOB. SQLite `logs analyze --from 7d` calls the same grouped SQL as `metrics` for the requested window and the preceding equal window, each with a five-second SQLite progress deadline. It has a 128-group cap and a bounded evidence-ID lookup. It reads retained evidence from one table per segment. Call reconciliation uses a separate query on the durable ledger. JSONL keeps the 100,000-record and 16 MiB scan limits. SSH RPC has a 20-second and 8 MiB bound. |
-| Where do metrics labels come from? | Browser ingress reconstructs client metric resources and point labels. VictoriaMetrics can promote both to series labels. Egress validates the original OTLP bytes against Cowboy's finite canonical projection, including scopes, exemplars, metric metadata and the fixed client histogram layout. The legacy Prometheus lane validates its sample grammar and finite labels before sending the original body. |
+| Where do metrics labels come from? | Browser ingress reconstructs client metric resources and point labels. VictoriaMetrics can promote both to series labels. Egress validates the original OTLP bytes against Matrix's finite canonical projection, including scopes, exemplars, metric metadata and the fixed client histogram layout. The legacy Prometheus lane validates its sample grammar and finite labels before sending the original body. |
 
 Native source references are pinned to [Codex 0.169.1 request construction](https://github.com/openai/codex/blob/rust-v0.169.1/codex-rs/core/src/client.rs),
 [Responses usage conversion](https://github.com/openai/codex/blob/rust-v0.169.1/codex-rs/codex-api/src/sse/responses.rs)
@@ -133,7 +133,7 @@ available and mark coverage for the affected event days, including late
 arrivals. Closed-day metrics require complete rollup coverage. Each Call
 cohort includes the last complete counts and their covered end, alongside
 the latest reconciliation attempt status, including truncated attempts.
-Only the owning Cowboy service can contribute an event to a rollup.
+Only the owning Matrix service can contribute an event to a rollup.
 SSH uses the same bounded read protocol. Read exact event detail with
 `query` or export it on the independently authorized VictoriaLogs lane
 with `logs export --signal logs`.
@@ -180,7 +180,7 @@ terminal `managed_agent_calls` CAS transition. Each Call carries one immutable
   echo carrying that `completion_id`.
 - `consumed`: confirmed either by a completed `TurnEnd` following the echo (with
   no intervening user turn, including a replayed `TurnEnd` after worker
-  reconnect) or by an authorized `cowboy.calls.result(...)` read (`cowboy_read`)
+  reconnect) or by an authorized `matrix.calls.result(...)` read (`matrix_read`)
   after the sandbox write+flush succeeds, which marks `consumed` (`result_read`)
   and withdraws any still-queued notice. Direct Machine gateway `Action::Result`
   (`cowboy call result`) stays non-consuming without a wire-level post-delivery
@@ -202,7 +202,7 @@ same owner-paced delivery path.
 
 ## Phase 2B pre-dispatch triage
 
-Once Phase 2A durable completion notices are verified, Cowboy and Columbus
+Once Phase 2A durable completion notices are verified, Matrix and Columbus
 guidance decouple long waits from open parent turns before dispatch (without
 modifying signed Plugin manifests outside a signed Plugin release or altering
 in-flight native turns):
@@ -210,7 +210,7 @@ in-flight native turns):
 - **Long (>3–5 min heuristic) read-only work**: dispatch via `calls.start` or
   `review.start` with `notify:true` (CLI: `--notify`) and end the parent turn
   cleanly instead of polling `calls.wait`; read `calls.result` when the durable
-  `[Cowboy]` notice arrives.
+  `[Matrix]` notice arrives.
 - **Long write work**: route to an independent isolated session in its own
   worktree (`sessions.create` + `queue.submit` with `notify:true`, or
   `cowboy session prompt --notify`) and end the parent turn.
@@ -252,7 +252,7 @@ the [worker pin advance runbook](machine-worker-pin-advance-runbook.md).
 
 Claude's worker projects its existing native attempt evidence into the
 Controller's shadow cache collector. The worker joins attempt-start spans and
-matching `api_request` logs, then binds the start to a worker-observed Cowboy
+matching `api_request` logs, then binds the start to a worker-observed Matrix
 turn interval when possible. The Controller checks the admitted epoch,
 provider generation and account. The persisted projection keeps the native
 conversation and interaction identifiers, timestamps, cache reads, cache

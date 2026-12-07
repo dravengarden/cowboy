@@ -45,7 +45,7 @@ const NATIVE_AUTHENTICATION_BROWSER_OPEN_TIMEOUT_MS = 5_000;
 export class NativeAuthenticationBrowserOpenError extends Error {
   constructor(cause: unknown) {
     super(
-      "Cowboy could not open the system browser. Continue in this window to sign in.",
+      "Matrix could not open the system browser. Continue in this window to sign in.",
       { cause },
     );
     this.name = "NativeAuthenticationBrowserOpenError";
@@ -99,7 +99,7 @@ export function openExternalUrl(url: string): void {
   openInBrowser(resolved);
 }
 
-/** Open an interactive Provider sign-in without replacing Cowboy's main view.
+/** Open an interactive Provider sign-in without replacing Matrix's main view.
  * The iOS shell presents SFSafariViewController, Desktop uses the Tauri opener,
  * and browser/PWA callers open a new tab from the originating user gesture. */
 export function openAuthenticationUrl(url: string): void {
@@ -184,12 +184,12 @@ export async function openAuthenticationUrlConfirmed(
     };
     const onOpened = (): void => finish();
     const onFailed = (): void =>
-      finish(new Error("Cowboy could not open the authentication browser"));
+      finish(new Error("Matrix could not open the authentication browser"));
     const onAbort = (): void =>
       finish(signal?.reason ?? new DOMException("Cancelled", "AbortError"));
     const timeout = setTimeout(
       () =>
-        finish(new Error("Cowboy could not open the authentication browser")),
+        finish(new Error("Matrix could not open the authentication browser")),
       NATIVE_AUTHENTICATION_BROWSER_OPEN_TIMEOUT_MS,
     );
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -220,7 +220,7 @@ export function closeAuthenticationBrowser(): void {
   try {
     root.__cowboyCloseAuthenticationBrowser?.();
   } catch {
-    // Closing the Cowboy dialog must never depend on the optional native sheet.
+    // Closing the Matrix dialog must never depend on the optional native sheet.
   }
 }
 
@@ -230,7 +230,7 @@ export function hasNativePasskeyAuthenticationBrowser(): boolean {
     typeof root.__cowboyOpenPasskeyBrowser === "function";
 }
 
-/** Run Cowboy's fixed-origin external Passkey page in an iOS web
+/** Run Matrix's fixed-origin external Passkey page in an iOS web
  * authentication session. Its callback closes the system sheet even while the
  * underlying WKWebView is suspended. An unavailable or partial bridge falls
  * back to the existing Safari-sheet transport; cancellation never does. */

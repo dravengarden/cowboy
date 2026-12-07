@@ -6,7 +6,7 @@ import { reviewContextOptions } from "./reviewContextOptions.ts";
 const machine = {
   id: "hawk", display_name: "Hawk", platform: "linux", architecture: "x86_64", status: "online",
   local: true, connected: true, schedulable: true,
-  workspaces: [{ id: "cowboy", display_name: "Cowboy", canonical_path: "/projects/cowboy" }],
+  workspaces: [{ id: "cowboy", display_name: "Matrix", canonical_path: "/projects/cowboy" }],
 } as unknown as MachineSummary;
 
 function session(id: string, cwd: string, extra: Partial<SessionMeta> = {}): SessionMeta {

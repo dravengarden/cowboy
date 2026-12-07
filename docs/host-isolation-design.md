@@ -323,7 +323,7 @@ Known limits:
 
 **Kill switch.** The Device setting `diagnostics.heartbeat_gap_sampler`
 (default `true`, applies live) stops unit queries and sampling. Gap records
-stay. Agents discover it through Cowboy MCP `configuration.schema("device")`
+stay. Agents discover it through Matrix MCP `configuration.schema("device")`
 once the Controller runs a release carrying the setting. Until then the
 schema comes from the Machine itself (`cowboy config schema --scope device`
 with the Machine's binary). Writing Device configuration stays an operator
@@ -689,7 +689,7 @@ mutually dependent units atomically.
 - **Identity.** A pool of static `cowboy-sbx-<n>` users, never the agent UID.
 - **Filesystem.**
   - `ProtectSystem=strict`, `ProtectHome=tmpfs` and `PrivateTmp/Devices/IPC`;
-  - `TemporaryFileSystem` over Cowboy state;
+  - `TemporaryFileSystem` over Matrix state;
   - grant-scoped worktree binds;
   - Landlock through `exec-confined`.
 - **Network.** Per-unit `IPAddressDeny=any` plus an allowlist, and nftables
@@ -711,7 +711,7 @@ Nothing beyond placement is designed here.
   - I-2 closes this. An interim fix that authorizes `uid == ubuntu` does not
     help while tools share `ubuntu`, so the fix waits for Part I.
 - **Falcon (Machine only).** L0 follows Hawk. Part I is a follow-up.
-- **macbook-air.** A non-goal: it runs no Cowboy component.
+- **macbook-air.** A non-goal: it runs no Matrix component.
 
 ## Flags needing explicit owner confirmation
 

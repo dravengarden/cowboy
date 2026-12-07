@@ -122,7 +122,7 @@ function ProviderMissingCatalogCard({
           <Alert severity="warning">
             {operationError ||
               latestCompatibility?.detail ||
-              "The exact installed Provider package is missing from the Service Catalog. Cowboy will not render a different release's UI."}
+              "The exact installed Provider package is missing from the Service Catalog. Matrix will not render a different release's UI."}
           </Alert>
           <Typography variant="caption" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
             Installed generation: {installed.generation_digest}

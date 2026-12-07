@@ -46,7 +46,7 @@ This is a core visual invariant:
   and thought signals) are optical glyphs, not actions: keep their authored
   pixel size so enlarging reading text does not turn a Grok mark into a heading.
 - Framework defaults are not exempt. MUI `Button` assigns fixed-pixel sizes to
-  start/end icons, so the Cowboy theme overrides those descendants globally.
+  start/end icons, so the Matrix theme overrides those descendants globally.
   Component-level `sx` may choose a different optical size, but it must retain a
   root-relative unit or the shared scale variable.
 - Keep hit-target geometry separate from glyph geometry. Mobile controls retain
@@ -94,7 +94,7 @@ Cowboy-owned state components back all frontend state:
   Desktop deliberately does not consume that state.
 
 Reusable shell primitives live in `components/app-shell`. They and the state
-components are local, versioned Cowboy components covered by the component
+components are local, versioned Matrix components covered by the component
 release gate; no source symlink or external `shared-utils` checkout is needed.
 
 `web/src/protocol.ts` mirrors the Rust `Inbound`/`Outbound`/`Envelope`/`SessionMeta`
@@ -159,7 +159,7 @@ User-role rows are not all human. `derive` attaches a `promptOrigin` (`human` /
 `autoResumed` flag, `<system-reminder>` markup, and Grok Build design-review
 writer follow-ups (`/tmp/grok-…`, `review_file`). Only `actor: human` uses the
 right-aligned primary bubble and starts an Explore question page. Historical
-Cowboy continuation notes and current schedule notes stay on the human rail as
+Matrix continuation notes and current schedule notes stay on the human rail as
 muted cards. Agent
 runtime injections sit on the agent rail: left-aligned, with the provider mark
 (the Grok / xAI logo for Grok) and a short sender label, never a human bubble.
@@ -206,7 +206,7 @@ visible.
 
 Clear / Compact / Stop / Reload / discard / delete / update / Provider
 auth-or-uninstall prompts are compact decisions, not workbenches. On the
-Mobile and tablet products they always rise as Cowboy's Obsidian-style
+Mobile and tablet products they always rise as Matrix's Obsidian-style
 inset card (`ObsidianSheet` via `ConfirmSheet` in `web/src/Sheet.tsx`),
 including iPhone landscape: docked to the bottom with an 8px edge gap,
 safe-area padded inside the card so it occupies the bottom of the

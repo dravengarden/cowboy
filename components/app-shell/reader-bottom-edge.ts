@@ -37,7 +37,7 @@ export function readerBottomEdge(theme: Theme, surfaceColor?: string) {
   };
 }
 
-/** Unified Cowboy floating island material: calm plum-tinted frosted matte
+/** Unified Matrix floating island material: calm plum-tinted frosted matte
  *  glass with a crisp hairline rim and bounded single-pass blur (zero fake
  *  radial spotlight glare, zero stacked pseudo-element blur passes, and
  *  automatic opaque fallback during sheet translation and reduced-transparency

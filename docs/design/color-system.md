@@ -1,7 +1,7 @@
-# Cowboy colour system and themes
+# Matrix colour system and themes
 
 Status: design (2026-12-06), Desktop Cockpit v4. Owner decisions: every colour
-Cowboy draws comes from one strict semantic token set; themes are complete,
+Matrix draws comes from one strict semantic token set; themes are complete,
 IDE-style colour schemes (VS Code / Zed), switched at runtime; the current
 palette becomes the default theme **Draven Garden**; a dozen community themes
 ship beside it. Inventory of today's usage: [`color-usage-audit.md`](color-usage-audit.md).

@@ -3,11 +3,11 @@ import { assertEquals } from "../../../../tools/test-assert.ts";
 
 import { vimEscapeBelongsToApp } from "./vimEscapeOwnership.ts";
 
-test("Cowboy owns Escape directly when Vim is disabled", () => {
+test("Matrix owns Escape directly when Vim is disabled", () => {
   assertEquals(vimEscapeBelongsToApp(false, undefined), true);
 });
 
-test("only plain Vim Normal mode delegates Escape to Cowboy", () => {
+test("only plain Vim Normal mode delegates Escape to Matrix", () => {
   assertEquals(vimEscapeBelongsToApp(true, {}), true);
   assertEquals(vimEscapeBelongsToApp(true, { insertMode: true }), false);
   assertEquals(vimEscapeBelongsToApp(true, { visualMode: true }), false);

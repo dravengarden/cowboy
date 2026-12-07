@@ -1,5 +1,5 @@
 import type { RenderItem } from "../derive";
-import { mcpIdentity } from "./presentation";
+import { mcpIdentity, mcpPresentationIdentity } from "./presentation";
 
 export type ToolItem = Extract<RenderItem, { kind: "tool" }>;
 
@@ -32,12 +32,14 @@ export function toolRuns(items: RenderItem[]): ToolRun[] {
       flush();
       continue;
     }
-    if (mcp && current?.server === mcp.server) {
-      current.tools.push(item);
+    const server = mcp ? mcpPresentationIdentity(mcp).split(":")[0]! : null;
+    const active = current as ToolRun | null;
+    if (server && active?.server === server) {
+      active.tools.push(item);
       continue;
     }
     flush();
-    current = { key: item.key, server: mcp?.server ?? null, tools: [item] };
+    current = { key: item.key, server, tools: [item] };
   }
   flush();
   return runs;

@@ -5,7 +5,7 @@ import { useStoreSelector } from "./store";
 
 /** A parent-scoped managed call summary. Execution state, a structured review
  * result and the calling workflow's disposition of findings are separate
- * facts; only the first two come from Cowboy. */
+ * facts; only the first two come from Matrix. */
 export type ManagedCallState =
   | "queued"
   | "starting"

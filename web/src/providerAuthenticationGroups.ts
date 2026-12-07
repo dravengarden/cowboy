@@ -9,7 +9,7 @@ export interface ProviderAuthenticationGroup<T extends AuthenticationScoped> {
 
 /** Group Service credentials by their signed portable schema boundary.
  * Adding another Provider to a credential family only requires declaring the
- * same authentication_scope in its package; Cowboy UI does not need a
+ * same authentication_scope in its package; Matrix UI does not need a
  * Provider-id-specific branch. */
 export function groupProviderAuthentications<T extends AuthenticationScoped>(
   entries: readonly T[],

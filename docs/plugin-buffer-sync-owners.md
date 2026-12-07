@@ -20,7 +20,7 @@ worktree. The source now adds a separate [Machine core continuation](plugin-mach
 on protocol 20, with a distinct ownership-support probe in the Zed `1.9.0`
 candidate. It does not enable Service/Review effects or change the active Machine.
 
-Preparation must find one original, open Cowboy owner across **every entry
+Preparation must find one original, open Matrix owner across **every entry
 with the same native buffer ID**. Legacy owners count too. Any unresolved owned
 open blocks preparation because its unobserved native buffer may alias the
 target. The adapter retains the buffer's ownership and a distinct process-local,

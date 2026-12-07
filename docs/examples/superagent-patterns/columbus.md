@@ -16,4 +16,4 @@ Example template; copy into the owning source repository before importing. Guida
 repository. Registered external projects keep their own delivery ownership.
 
 A project-specific procedure replaces this routing procedure explicitly, as in
-the Cowboy example. This selection cannot grant machine deployment authority.
+the Matrix example. This selection cannot grant machine deployment authority.

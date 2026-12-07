@@ -136,14 +136,14 @@ test("trashed standalone and session drafts carry timestamps, origin labels, and
     draft("doc-1", "live", true, { trashed_at_ms: 4_000 }),
     draft("sess-draft", null, true, { trashed_at_ms: 5_000, source_session_id: "sess-a" }),
   ];
-  const titles = new Map([["sess-a", "Cowboy UX"]]);
+  const titles = new Map([["sess-a", "Matrix UX"]]);
   const tree = buildTrashTree([], { folders: [folder("live", null)], placement: {} }, drafts, new Set(), 30, titles);
   assertEquals(tree.rows.map((row) => row.key), [
     trashRowKey("draft", "sess-draft"),
     trashRowKey("draft", "doc-1"),
   ]);
   assertEquals(tree.rows[0]?.trashedAt, 5_000);
-  assertEquals(tree.rows[0]?.origin, "Cowboy UX");
+  assertEquals(tree.rows[0]?.origin, "Matrix UX");
   assertEquals(tree.rows[1]?.trashedAt, 4_000);
   assertEquals(tree.rows[1]?.origin, "Global › LIVE");
   assertEquals(tree.soonest, 4_000 + 30 * DAY_MS);

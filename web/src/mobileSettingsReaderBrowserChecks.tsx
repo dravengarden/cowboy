@@ -18,7 +18,7 @@ export async function checkMobileSettingsReader(keep = false): Promise<void> {
     const [open, setOpen] = useState(true);
     return <BrowserProductTheme><CssBaseline /><Sheet open={open} onClose={() => setOpen(false)} forceSheet cover hideMobileTitle mobileDismiss="none"
       actions={<MobileSettingsNavigation section={section} onBack={() => setSection(null)} onClose={() => setOpen(false)} />}>
-      <MobileSettingsRoute id="info" title="About" description="Cowboy information and diagnostics" activeSection={section} onChange={setSection}>
+      <MobileSettingsRoute id="info" title="About" description="Matrix information and diagnostics" activeSection={section} onChange={setSection}>
         <Box data-settings-reader-content><h3 style={{ margin: "0 0 12px" }}>Usage</h3>{Array.from({ length: 14 }, (_, i) => <Box key={i} sx={{ py: 3, borderBottom: 1, borderColor: "divider" }}>Account {i + 1} · Weekly usage</Box>)}</Box>
       </MobileSettingsRoute>
     </Sheet></BrowserProductTheme>;
@@ -30,7 +30,7 @@ export async function checkMobileSettingsReader(keep = false): Promise<void> {
     dialog.style.setProperty("--cowboy-system-top-clearance", "47px");
     const content = dialog.querySelector<HTMLElement>("[data-settings-reader-content]")!;
     const footer = dialog.querySelector<HTMLElement>("[data-mobile-settings-navigation]")!;
-    check(!dialog.textContent?.includes("Cowboy information and diagnostics"), "Detail drops the redundant description");
+    check(!dialog.textContent?.includes("Matrix information and diagnostics"), "Detail drops the redundant description");
     check(content.getBoundingClientRect().top - dialog.getBoundingClientRect().top < 100, "Detail starts directly below the safe-area fade");
     check(footer.textContent === "About", "Current section stays visible in the bottom navigation");
     const frost = getComputedStyle(footer.closest('[data-detent-sheet-footer]')!, "::before");
@@ -54,7 +54,7 @@ export async function checkMobileSettingsReader(keep = false): Promise<void> {
     back.click();
     await wait();
     check(Boolean(dialog.querySelector('[data-mobile-settings-route="info"]')), "Back restores the Settings index");
-    check(dialog.textContent?.includes("Cowboy information and diagnostics") === true, "Index retains useful section descriptions");
+    check(dialog.textContent?.includes("Matrix information and diagnostics") === true, "Index retains useful section descriptions");
     dialog.querySelector<HTMLButtonElement>('[data-mobile-settings-route="info"]')!.click();
     await wait();
     if (!keep) {

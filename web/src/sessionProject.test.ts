@@ -23,20 +23,20 @@ test("session project prefers persisted workspace display name", () => {
   assertEquals(
     sessionProjectLabel(session({
       workspace_id: "cowboy",
-      workspace_name: "Cowboy",
+      workspace_name: "Matrix",
       workspace_source_path: "/home/draven/columbus/projects/cowboy",
     })),
-    "Cowboy",
+    "Matrix",
   );
 });
 
 test("session list uses project identity across machine worktrees", () => {
   assertEquals(
     sessionListProjectLabel(session({
-      workspace_name: "Cowboy",
+      workspace_name: "Matrix",
       cwd: "/home/draven/.local/state/cowboy-machine/worktrees/sess-1",
     })),
-    "Cowboy",
+    "Matrix",
   );
   assertEquals(
     sessionListProjectLabel(session({ workspace_id: "columbus" })),

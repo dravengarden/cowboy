@@ -48,7 +48,7 @@ const LINEAGE_ENTRIES: SwitcherEntry[] = [
     key: "cur:s-current",
     section: "current",
     sessionId: "s-current",
-    title: "Cowboy UI componentization & pure-view refactor",
+    title: "Matrix UI componentization & pure-view refactor",
     provider: "codex",
     kind: "current",
     badge: "Current",
@@ -187,7 +187,7 @@ const SAMPLE_TRASH_ROW = {
   title: "Old spike: experimental canvas renderer",
   depth: 0,
   trashedAt: Date.UTC(2026, 11, 1, 18, 0, 0),
-  origin: "Cowboy / Experiments",
+  origin: "Matrix / Experiments",
   session: {
     id: "s-old",
     title: "Old spike: experimental canvas renderer",
@@ -292,7 +292,7 @@ function LineageCacheExploreDemo() {
             total={4}
             previousDisabled={page <= 1}
             nextDisabled={page >= 4}
-            previousQuestion="Audit Cowboy web/src monoliths and structure baseline"
+            previousQuestion="Audit Matrix web/src monoliths and structure baseline"
             nextQuestion="Verify Storybook 11 builds and live Hawk Chrome stories"
             loadingPrevious={false}
             loadingNext={false}
@@ -324,7 +324,7 @@ function LineageCacheExploreDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Workbench/Lineage, Prompt Cache, Calls & Explore",
+  title: "Matrix/Workbench/Lineage, Prompt Cache, Calls & Explore",
   component: LineageCacheExploreDemo,
   parameters: {
     layout: "fullscreen",

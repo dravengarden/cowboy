@@ -118,7 +118,7 @@ export function ProductDevicesPanel({
 
       <Typography variant="body2" color="text.secondary">
         CLI and ACP clients request their own revocable credential through
-        Cowboy’s normal sign-in page. Browser sessions and Passkeys are managed
+        Matrix’s normal sign-in page. Browser sessions and Passkeys are managed
         under Session protection and are intentionally separate.
       </Typography>
 
@@ -145,7 +145,7 @@ export function ProductDevicesPanel({
             <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
               Run{" "}
               <code>cowboy login {globalThis.location.origin}</code>, or start a
-              Cowboy ACP client, to authorize a separate client.
+              Matrix ACP client, to authorize a separate client.
             </Typography>
           </Box>
         )

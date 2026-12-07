@@ -2,7 +2,7 @@ import type { SkillDirectory, SkillWrite } from "./cowboySkillsModel";
 
 export async function readCowboySkills(signal: AbortSignal): Promise<SkillDirectory> {
   const response = await fetch("/api/cowboy-integration/skills", { cache: "no-store", signal });
-  if (!response.ok) throw new Error("Could not load Cowboy Skills");
+  if (!response.ok) throw new Error("Could not load Matrix Skills");
   return response.json() as Promise<SkillDirectory>;
 }
 

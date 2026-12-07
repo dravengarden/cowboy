@@ -14,7 +14,7 @@ binds the final binaries, integration checks and deliberately unclaimed rollout.
 `aaf5f57dd36c41cf2ed49b13bcb091d52d5aef45`, matching the existing
 [pinned server release](https://github.com/zed-industries/zed/releases/tag/v1.13.0-pre).
 The [upstream text crate](https://github.com/zed-industries/zed/blob/aaf5f57dd36c41cf2ed49b13bcb091d52d5aef45/crates/text/Cargo.toml)
-is compiled only into the existing GPL-isolated adapter, never Cowboy's root
+is compiled only into the existing GPL-isolated adapter, never Matrix's root
 Cargo workspace, Controller, Machine core or Web. No user Zed installation or
 mutable editor state is consumed. The exact engine avoids reimplementing
 concurrent fragment ordering and undo semantics in an approximate offset cache.

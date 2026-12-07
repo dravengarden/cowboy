@@ -4,7 +4,7 @@ Status: implemented. Revision 3 (2026-12-04).
 
 ## Problem
 
-Integrations register many Cowboy projects programmatically. Open Design on
+Integrations register many Matrix projects programmatically. Open Design on
 Hawk registers one non-Git project per design project (`id` `od-<uuid>`,
 label `open-design/<uuid>`) through `cowboy operator project-register`, and
 creates its sessions with `cowboy serve-acp --workspace od-<uuid>`. These
@@ -128,6 +128,6 @@ admission and the management screens are unchanged; how to reveal them).
 ## Columbus follow-up
 
 Once the Controller version has the new key, set
-`projects.picker_hidden = ["od-*"]` in Hawk's Cowboy Service config. A daily
+`projects.picker_hidden = ["od-*"]` in Hawk's Matrix Service config. A daily
 Columbus timer already removes `od-*` registrations whose Open Design project
 directory was deleted.

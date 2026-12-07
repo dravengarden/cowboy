@@ -206,7 +206,7 @@ function OverlayFooter({
 }
 
 /**
- * Single adaptive Overlay presentation contract owned by Cowboy Core:
+ * Single adaptive Overlay presentation contract owned by Matrix Core:
  * - Desktop `inspector`/`form`: space-maximizing workspace modal (`min(1240px, 95vw)` × `min(820px, 88vh)`)
  *   with unified `Keycap` shortcut legend and full keyboard navigation.
  * - Desktop `picker`: generous wide modal (`min(760px, 94vw)`).

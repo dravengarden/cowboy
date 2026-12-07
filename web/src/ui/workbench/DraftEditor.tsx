@@ -50,7 +50,7 @@ type DocAction = "title" | "copy" | "history" | "export" | "width";
 
 /**
  * Draft document (FOCUS.md "Draft document"), modelled on Obsidian and drawn
- * in Cowboy's language:
+ * in Matrix's language:
  * - a quiet view header: breadcrumb on the left; on the right the Source /
  *   Live preview toggle (`␣UE`) and the `⋯` document menu (`␣M`: title `R`,
  *   copy to a session `Y`, history `H`, export `E`, width `W`);

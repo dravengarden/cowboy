@@ -48,7 +48,7 @@ test("About storage distinguishes service and current-device metrics", async () 
   );
   assert(source.includes('data-storage-scope="service"'));
   assert(source.includes('data-storage-scope="client"'));
-  assert(source.includes("Shared Cowboy daemon and durable session store"));
+  assert(source.includes("Shared Matrix daemon and durable session store"));
   assert(source.includes("This browser or app on the current device"));
   const infoStart = source.indexOf("export function InfoContent");
   const storageStart = source.indexOf("\n            Storage\n", infoStart);

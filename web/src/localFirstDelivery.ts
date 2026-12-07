@@ -86,7 +86,7 @@ export const COMMITTING_STALL_MS = 15_000;
 // Every sending row needs an acknowledgement deadline, even after a replay.
 export const SENDING_STALL_MS = 60_000;
 
-export const UNCONFIRMED_DELIVERY_REASON = "Cowboy did not confirm delivery. Your local copy is retained.";
+export const UNCONFIRMED_DELIVERY_REASON = "Matrix did not confirm delivery. Your local copy is retained.";
 
 /**
  * How long a row may rest in each unconfirmed phase before the user is

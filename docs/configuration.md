@@ -1,6 +1,6 @@
 # Configuration
 
-Cowboy owns its configuration. The Service (Controller) and every Device
+Matrix owns its configuration. The Service (Controller) and every Device
 (Machine) each read one independent TOML file through the same framework
 (`src/config.rs`). Settings that need no UI are changed by editing that file;
 nothing about them belongs in Columbus host configuration or the database.
@@ -12,7 +12,7 @@ nothing about them belongs in Columbus host configuration or the database.
 | Service | `<data-dir>/config/cowboy-service.toml` (Hawk: `/var/lib/cowboy/config/`) | `cowboy serve` |
 | Device | `<state-dir>/config/cowboy-device.toml` (OVH: `…/services/svc-…/config/`) | `cowboy-machine` |
 
-The files live in Cowboy's own writable state, not in a Nix store or a host
+The files live in Matrix's own writable state, not in a Nix store or a host
 repository, so an agent can change them without a deployment. A missing file
 means "all defaults"; existing deployments need no change. `config/history/`
 keeps the previous 50 files written by `cowboy config apply`.
@@ -22,9 +22,15 @@ Commented templates listing every setting are generated from the schema:
 [`config/cowboy-device.example.toml`](../config/cowboy-device.example.toml).
 A test fails when they drift from the code.
 
+The canonical control-plane origin is `https://matrix.stormbird.xyz`; the
+legacy `https://cowboy.stormbird.xyz` remains a transition origin. Control-plane
+environment settings prefer `MATRIX_*` and fall back to `COWBOY_*` when unset.
+Zion memory enrollment variables are separate. Existing on-disk names, client
+storage keys, and package IDs are not renamed by the branding transition.
+
 ## Commands
 
-`cowboy config` exists in every Cowboy build, including Device releases.
+`cowboy config` exists in every Matrix build, including Device releases.
 Every subcommand accepts `--format json` with stable fields.
 
 | Command | Purpose |
@@ -133,7 +139,7 @@ The Machine accepts repeatable
 `--workspace-storage-root /absolute/source=/absolute/storage` path wiring.
 Both directories must already exist. After mounting the intended storage, the
 host provisions a regular, storage-owner-owned `.cowboy-storage` file containing
-exactly `cowboy-workspace-storage-v1` and a newline. Cowboy never creates this
+exactly `cowboy-workspace-storage-v1` and a newline. Matrix never creates this
 marker: an empty mountpoint is not sufficient startup admission. The host
 must also gate startup on its mounts (system services can use
 `RequiresMountsFor=`; user services need a mount precheck and retry).
@@ -162,7 +168,7 @@ option does not relocate them.
 Go and Bun share their project cache. Provider homes, credentials and shared
 toolchain installations keep their existing ownership. Already running keepers
 retain their original launch contract; this option does not move active
-worktrees or rewrite admitted environments. Commands outside Cowboy keep their
+worktrees or rewrite admitted environments. Commands outside Matrix keep their
 host defaults unless the caller supplies these variables.
 
 This is operator-owned host path wiring, so it deliberately uses CLI discovery
@@ -272,7 +278,7 @@ The operator edits these fleet-wide defaults in the Service configuration.
 The Agent API cannot change the selectors through `configuration.service_set`.
 
 For example, `commands = ["antigravity:remote", "codex:remote"]` also enables
-Cowboy background commands for remote Codex sessions when the Machine and
+Matrix background commands for remote Codex sessions when the Machine and
 session permissions support them. Commands, subagents, Swarm and Workflows
 remain unavailable for system, closing, trashed, orchestrated child and
 managed child sessions.
@@ -283,7 +289,7 @@ a match in `post_edit_inject` selects `inject`. Otherwise a match in
 `post_edit_observe` selects `shadow`, and an unmatched session uses `off`.
 
 Read a session's defaults, overrides, effective policy and revision from
-`GET /api/sessions/{id}/capabilities` or `tools.capabilities` in Cowboy MCP.
+`GET /api/sessions/{id}/capabilities` or `tools.capabilities` in Matrix MCP.
 An authenticated owner can use `PUT /api/sessions/{id}/capabilities` with a
 body such as `{"revision":0,"values":{"commands":true,"post_edit":"off"}}`.
 Omitted fields keep their overrides and `null` restores the Service default.

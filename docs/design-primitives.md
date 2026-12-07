@@ -1,15 +1,15 @@
-# Cowboy Design Primitives & Storybook 11 Component Architecture
+# Matrix Design Primitives & Storybook 11 Component Architecture
 
-This document distills Cowboy's actual product contracts, frontend codebase
+This document distills Matrix's actual product contracts, frontend codebase
 (`web/src/`, `components/app-shell/`, `components/provider-ui/`, `plugins/*`),
-and UX specifications into concrete **Cowboy Design Primitives**, a complete
+and UX specifications into concrete **Matrix Design Primitives**, a complete
 **Cowboy-level vs. Provider-level component inventory**, and the **Storybook 11**
 architecture used for rapid visual testing, real-component prototyping, and
 executable design artifacts.
 
 It inherits Columbus org-wide principles from
 `columbus/projects/ux-design/PRINCIPLES.md` and
-`columbus/projects/ux-design/DESIGN-PRIMITIVES.md`, and aligns with Cowboy's
+`columbus/projects/ux-design/DESIGN-PRIMITIVES.md`, and aligns with Matrix's
 normative interaction documents:
 
 - [`docs/ux-principles.md`](ux-principles.md) — core product efficiency laws
@@ -21,7 +21,7 @@ normative interaction documents:
   1:1 mobile swipe compositor and drawer physics
 - [`docs/provider-ui-ownership.md`](provider-ui-ownership.md) &
   [`docs/core-web-plugin-host.md`](core-web-plugin-host.md) — Provider IR
-  authoring vs. Cowboy host rendering boundary
+  authoring vs. Matrix host rendering boundary
 - [`docs/branding-and-app-icons.md`](branding-and-app-icons.md) — Curlseal 50
   colorways and invariant semantic palettes
 - [`docs/composer-state-model.md`](composer-state-model.md) &
@@ -32,7 +32,7 @@ normative interaction documents:
 
 ## 1. Product Philosophy: Fighter-Jet Cockpit for Power Users
 
-Cowboy is built for high-throughput super-individuals operating multiple AI
+Matrix is built for high-throughput super-individuals operating multiple AI
 agents across machines — **like a pilot flying a fighter jet**, never watered
 down for passive beginners.
 
@@ -43,12 +43,12 @@ down for passive beginners.
   one-size-fits-all responsive layout.
 - **Infinite extensibility without sacrificing coherence**: New AI Providers,
   MCP/DOM widgets, editor plugins, machines, and accounts plug into bounded
-  Cowboy-owned slots and declarative contracts while Cowboy guarantees layout,
+  Cowboy-owned slots and declarative contracts while Matrix guarantees layout,
   accessibility, motion, theming, and security invariants.
 
 ---
 
-## 2. Cowboy Design Primitives
+## 2. Matrix Design Primitives
 
 ### 2.1 Brand, Theme & Density Primitives
 
@@ -215,22 +215,22 @@ down for passive beginners.
 
 ### 2.5 Infinite Extensibility: Cowboy-Level vs. Provider-Level Boundary
 
-Cowboy enforces a **hard architectural wall** between Cowboy-owned UI and
+Matrix enforces a **hard architectural wall** between Cowboy-owned UI and
 Provider-owned presentation:
 
 | Dimension | Cowboy-Level (`@cowboy/app-shell` + `web/src/`) | Provider-Level (`@cowboy/provider-ui` + `plugins/*/provider.json`) |
 | --- | --- | --- |
-| **Ownership** | Cowboy core product chrome, layout, navigation, theme, accessibility, reduced-motion, keyboard/swipe physics, privileged effects | Per-provider identity, accents, vector marks, activity animations, thought cadence, setup/empty/settings cards, usage windows |
+| **Ownership** | Matrix core product chrome, layout, navigation, theme, accessibility, reduced-motion, keyboard/swipe physics, privileged effects | Per-provider identity, accents, vector marks, activity animations, thought cadence, setup/empty/settings cards, usage windows |
 | **Format** | React 19 + MUI 7 components (pure props + callbacks) | **Pure declarative JSON IR (`ProviderUiManifest`)** authored with `@cowboy/provider-authoring` — zero Provider JS executed in the browser |
-| **Rendering** | Direct React components (`MessageBubble`, `ToolCard`, `DesktopModal`, `Sheet`, `WidgetCard`, `MobileSessionsDock`, `ShortcutKeycap`, etc.) | Cowboy host interpreters (`ProviderSurface`, `ProviderMark`, `ProviderMarkStack`, `ProviderThoughtSteps`, `AssetActivityMark`, `ProviderQuotaStatus`) |
-| **State & Effects** | Managed by Cowboy stores / `ServicesProvider` / hooks | Bounded per-slot `providerUiOwner.ts` state machine; callbacks are core-local references, never serialized Plugin code |
+| **Rendering** | Direct React components (`MessageBubble`, `ToolCard`, `DesktopModal`, `Sheet`, `WidgetCard`, `MobileSessionsDock`, `ShortcutKeycap`, etc.) | Matrix host interpreters (`ProviderSurface`, `ProviderMark`, `ProviderMarkStack`, `ProviderThoughtSteps`, `AssetActivityMark`, `ProviderQuotaStatus`) |
+| **State & Effects** | Managed by Matrix stores / `ServicesProvider` / hooks | Bounded per-slot `providerUiOwner.ts` state machine; callbacks are core-local references, never serialized Plugin code |
 | **Storybook Strategy** | Stories pass typed props & mock callbacks directly to pure views | Stories load **real first-party `plugins/*/provider.json` fixtures** (Claude Code, Codex, Antigravity, Grok, DeepSeek) through `ProviderSurface` / `ProviderThoughtSteps` / `ProviderMark` |
 
 ---
 
-## 3. Complete Cowboy Frontend Component Audit
+## 3. Complete Matrix Frontend Component Audit
 
-Cowboy's frontend spans ~350 `.tsx` modules across `components/app-shell/`,
+Matrix's frontend spans ~350 `.tsx` modules across `components/app-shell/`,
 `components/provider-ui/`, and `web/src/`. Below is their classification into
 the four architectural tiers for Storybook 11 coverage and ongoing extraction.
 
@@ -289,7 +289,7 @@ UI. Split these on-demand whenever redesigning or visually testing them:
 
 ### Tier 2 — Provider-Level Data-Driven Surfaces (`@cowboy/provider-ui`)
 
-All Provider-specific visuals flow through Cowboy's closed host renderers:
+All Provider-specific visuals flow through Matrix's closed host renderers:
 
 | Component | Contract Input | What It Renders |
 | --- | --- | --- |
@@ -317,9 +317,9 @@ All Provider-specific visuals flow through Cowboy's closed host renderers:
 
 ### 4.1 Isolation from Production Builds
 
-Cowboy's Nix release build (`flake.nix` → `cowboy-web-bundle`) hashes root
+Matrix's Nix release build (`flake.nix` → `cowboy-web-bundle`) hashes root
 `bun.lock` and `web/package.json` into a fixed-output derivation. To keep
-production builds lean and avoid `depsHash` churn, Cowboy's Storybook 11
+production builds lean and avoid `depsHash` churn, Matrix's Storybook 11
 workbench lives in a **standalone `storybook/` directory** (outside root
 `workspaces` and `web/package.json`):
 
@@ -355,10 +355,10 @@ storybook/
    iPhone 17, iPhone SE, iPad Pro 11", and Desktop live.
 4. **Hierarchy mirrors ownership**:
    - `Foundations/*` — Tokens, Curlseal themes, focus geometry, typography
-   - `Cowboy/Desktop/*` — Always-visible shortcuts, modals, status/shortcut bars,
+   - `Matrix/Desktop/*` — Always-visible shortcuts, modals, status/shortcut bars,
      prompt workbench chrome
-   - `Cowboy/Mobile/*` — Bottom floating docks, sheets, context islands
-   - `Cowboy/Transcript/*` — Bubbles, thoughts, tools, continuity dividers,
+   - `Matrix/Mobile/*` — Bottom floating docks, sheets, context islands
+   - `Matrix/Transcript/*` — Bubbles, thoughts, tools, continuity dividers,
      handoff strips, widgets
    - `Provider/*` — Pure-data Provider IR cards, marks, activities, thought
      variants, and quota displays across all first-party Providers
@@ -376,7 +376,7 @@ storybook/
 
 ## 5. 4-Layer Decoupling & Pure-View Status (Zero-Drift Production ↔ Storybook)
 
-Cowboy's frontend now enforces a strict 4-layer boundary mechanically via
+Matrix's frontend now enforces a strict 4-layer boundary mechanically via
 `tools/check-ui-boundaries.ts`, `tools/check-structure.ts`, and
 `tools/check-module-layers.ts` (all wired into `just check-compact`):
 
@@ -414,9 +414,9 @@ Cowboy's frontend now enforces a strict 4-layer boundary mechanically via
   - `Foundations/Design Tokens`
   - `Product/Cowboy Desktop` (5 pure-view cockpit presets) &
     `Product/Cowboy Mobile` (6 pure-view iPhone 18 Pro + iPad Pro 13" presets)
-  - `Cowboy/Desktop/*`, `Cowboy/Mobile/*`, `Cowboy/Review/*`, `Cowboy/Execution/*`,
-    `Cowboy/Workbench/*`, `Cowboy/Transcript/*`, `Cowboy/Auth/Login & Passkey Lock`,
-    `Cowboy/Provider/*`, and `Provider/Pure-Data Provider Surfaces` — mounting the
+  - `Matrix/Desktop/*`, `Matrix/Mobile/*`, `Matrix/Review/*`, `Matrix/Execution/*`,
+    `Matrix/Workbench/*`, `Matrix/Transcript/*`, `Matrix/Auth/Login & Passkey Lock`,
+    `Matrix/Provider/*`, and `Provider/Pure-Data Provider Surfaces` — mounting the
     real production Layer 3 views directly with zero copy-paste drift (legacy
     `Prototypes/CowboySurfaces.stories.tsx` retired).
 

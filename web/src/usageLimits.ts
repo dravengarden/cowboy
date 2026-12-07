@@ -246,7 +246,7 @@ function presentGenericError(
   if (transientError(classification)) {
     return usage.refresh?.stale
       ? `${product} usage is temporarily unavailable. Showing the last update.`
-      : `${product} usage is temporarily unavailable. Cowboy will retry automatically.`;
+      : `${product} usage is temporarily unavailable. Matrix will retry automatically.`;
   }
   if (detail) {
     const fetchCopy = usageErrorFetch(provider) ??

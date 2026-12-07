@@ -62,7 +62,7 @@ async function submitCardeaPasskeyAssertion(
   if (!me) {
     return {
       ok: false,
-      message: "Cowboy returned an unexpected session response. Continue with Cardea below.",
+      message: "Matrix returned an unexpected session response. Continue with Cardea below.",
     };
   }
   return { ok: true, me };

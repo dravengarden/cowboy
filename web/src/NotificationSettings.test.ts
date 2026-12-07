@@ -30,7 +30,7 @@ test("fresh browser Settings offers in-app alerts without push onboarding", () =
       assert(html.includes('aria-label="In-app vibration"'));
       assert(!html.includes("Enable notifications"));
       assert(!html.includes("Legacy browser notifications"));
-      assert(!html.includes("Install Cowboy to the Home Screen"));
+      assert(!html.includes("Install Matrix to the Home Screen"));
     }
   } finally {
     updateSystemNotificationPreferences(previous);

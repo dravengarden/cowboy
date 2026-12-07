@@ -18,7 +18,7 @@ class PluginSlotBoundary extends Component<BoundaryProps, { failed: boolean }> {
     return { failed: true };
   }
   override componentDidCatch(_error: Error, _info: ErrorInfo): void {
-    console.warn("Cowboy Plugin presentation failed");
+    console.warn("Matrix Plugin presentation failed");
   }
   override render(): ReactNode {
     return this.state.failed ? this.props.fallback : this.props.children;
