@@ -828,6 +828,11 @@ impl SessionFolders {
         self.placement.insert(session_id, folder_id);
     }
 
+    #[must_use]
+    pub fn contains_folder(&self, id: &str) -> bool {
+        self.folders.iter().any(|folder| folder.id == id)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub fn folders(&self) -> &[SessionFolder] {
         &self.folders

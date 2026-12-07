@@ -80,13 +80,7 @@ impl Hub {
         let mut id = None;
         for _ in 0..8 {
             let candidate = mint();
-            if !self
-                .inner
-                .folders
-                .lock()
-                .folders()
-                .iter()
-                .any(|folder| folder.id == candidate)
+            if !self.inner.folders.lock().contains_folder(&candidate)
                 && !self.sync_already_seen("folders", &format!("create:{candidate}"))
             {
                 id = Some(candidate);
