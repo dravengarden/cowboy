@@ -13,7 +13,8 @@ import type { WorkspaceDraftAction } from "../../documents/WorkspaceDraft";
 import type { SessionMeta } from "../../protocol";
 import { SessionTrashSection } from "../../SessionTrash";
 import { desktopSize, glyphSize } from "../../surface/desktopSize";
-import { ChromeAction, UI_ICON, UI_RADIUS, UI_TYPE, uiSize } from "../../ui";
+import { ChromeAction, uiSize } from "../../ui";
+import { desktopSidebarListSx } from "../../sessions/desktopSidebarListSx";
 import { tokenVar } from "../../ui/themes/variables";
 import { useDesktopCommand, useDesktopCommandActions } from "../commands/DesktopCommandProvider";
 import { desktopCompositionActive } from "../commands/keyIntent";
@@ -26,147 +27,6 @@ import { renderSessionTreeRow } from "../../sessions/SessionListRows";
 import { DesktopSessionRowKeyLegend, SessionListTopBar } from "../../sessions/SessionListTopBar";
 import { handleDesktopSessionListKeyDown } from "../../sessions/useSessionListCommands";
 import { useSessionListState } from "../../sessions/useSessionListState";
-
-function compactDesktopListSx(pinned: boolean): Record<string, unknown> {
-  return {
-    "& [data-desktop-item]:focus-visible": {
-      outline: "none",
-      bgcolor: "action.hover",
-    },
-    py: uiSize(2),
-    "& .cowboy-session-grip, & .cowboy-session-actions": {
-      width: uiSize(20),
-      height: uiSize(24),
-      minWidth: 0,
-      minHeight: 0,
-      borderRadius: `${UI_RADIUS.inset}px`,
-    },
-    "& .cowboy-session-grip-slot": { width: uiSize(16), height: uiSize(24) },
-    "& [data-desktop-row-status]": {
-      opacity: pinned ? 0 : 1,
-      transition: "opacity 120ms ease",
-    },
-    "& [data-desktop-session-row]:hover [data-desktop-row-status]": {
-      opacity: 0,
-      transitionDelay: "250ms",
-    },
-    "& [data-desktop-session-row]:focus-within [data-desktop-row-status]": {
-      opacity: 0,
-      transitionDelay: "0ms",
-    },
-    "& .cowboy-session-grip": { mx: 0 },
-    "& .cowboy-session-actions": { ml: uiSize(2), mr: 0 },
-    "& [data-desktop-folder-row] .cowboy-folder-chevron": {
-      width: uiSize(16),
-      mr: uiSize(3),
-      color: "text.secondary",
-    },
-    "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
-      fontSize: UI_ICON.xs,
-    },
-    "& [data-folder-activity]": {
-      px: uiSize(3),
-      bgcolor: "transparent",
-      height: uiSize(16),
-    },
-    "& [data-session-child-row], & [data-session-child-overflow]": {
-      minHeight: uiSize(28),
-      py: 0,
-      "& .MuiTypography-root": { fontSize: UI_TYPE.sm },
-    },
-    "& [data-session-attention-inbox]": {
-      minHeight: uiSize(18),
-      height: uiSize(18),
-      px: uiSize(3),
-      "& .MuiButton-startIcon": { mr: uiSize(2) },
-      "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
-    },
-    // Prevent animated spinners from overlap-promoting every sibling row to an IOSurface.
-    "& > *": { contain: "layout style paint" },
-    "&:not([data-dragging='true']):not([data-drag-pending='true']) > [data-desktop-item]": {
-      contentVisibility: "auto",
-      containIntrinsicSize: `auto ${uiSize(32)}`,
-    },
-    "&[data-scrolling='true'] *": {
-      transitionDuration: "0s !important",
-      transitionDelay: "0s !important",
-    },
-    "& .cowboy-session-grip:not(.cowboy-folder-chevron)": {
-      opacity: pinned ? 1 : 0,
-      transition: "opacity 120ms ease",
-      "&:hover": { bgcolor: "transparent", color: "text.secondary" },
-    },
-    "& [data-desktop-item]:hover .cowboy-session-grip:not(.cowboy-folder-chevron)": {
-      opacity: 1,
-      transitionDelay: "250ms",
-    },
-    "& [data-desktop-item]:focus-within .cowboy-session-grip:not(.cowboy-folder-chevron), & .cowboy-session-grip:not(.cowboy-folder-chevron):focus-visible":
-      {
-        opacity: 1,
-        transitionDelay: "0ms",
-      },
-    "& .cowboy-session-actions:not(.Mui-disabled):not([data-menu-open='true'])": {
-      opacity: 0,
-      transition: "opacity 120ms ease",
-      "&:hover": { bgcolor: "transparent", color: "text.primary" },
-    },
-    "& [data-desktop-item]:hover .cowboy-session-actions": {
-      opacity: 1,
-      transitionDelay: "250ms",
-    },
-    "& [data-desktop-item]:focus .cowboy-session-actions, & .cowboy-session-actions:focus-visible":
-      {
-        opacity: 1,
-        transitionDelay: "0ms",
-      },
-    "& .cowboy-folder-trailing": {
-      position: "relative",
-      flexShrink: 0,
-      display: "flex",
-      alignItems: "center",
-      justifyContent: "flex-end",
-      minWidth: uiSize(44),
-      ml: uiSize(3),
-    },
-    "& .cowboy-folder-trailing [data-folder-activity]": {
-      mr: uiSize(3),
-      transition: "opacity 120ms ease",
-    },
-    "& .cowboy-folder-trailing .cowboy-row-actions": {
-      position: "absolute",
-      top: 0,
-      bottom: 0,
-      right: 0,
-      display: "flex",
-      alignItems: "center",
-      gap: uiSize(2),
-      opacity: 0,
-      pointerEvents: "none",
-      transition: "opacity 120ms ease",
-      "& .cowboy-session-actions": { ml: 0 },
-    },
-    "& [data-desktop-item]:hover .cowboy-folder-trailing .cowboy-row-actions": {
-      opacity: 1,
-      pointerEvents: "auto",
-      transitionDelay: "250ms",
-    },
-    "& [data-desktop-item]:hover .cowboy-folder-trailing [data-folder-activity]": {
-      opacity: 0,
-      transitionDelay: "250ms",
-    },
-    "& [data-desktop-item]:focus .cowboy-folder-trailing .cowboy-row-actions, & .cowboy-folder-trailing .cowboy-row-actions:focus-within, & .cowboy-folder-trailing[data-menu-open='true'] .cowboy-row-actions":
-      {
-        opacity: 1,
-        pointerEvents: "auto",
-        transitionDelay: "0ms",
-      },
-    "& [data-desktop-item]:focus .cowboy-folder-trailing [data-folder-activity], & .cowboy-folder-trailing:focus-within [data-folder-activity], & .cowboy-folder-trailing[data-menu-open='true'] [data-folder-activity]":
-      {
-        opacity: 0,
-        transitionDelay: "0ms",
-      },
-  };
-}
 
 function buildSessionListSx({
   desktop,
@@ -204,28 +64,31 @@ function buildSessionListSx({
       : mobileDrawer
         ? "calc(84px + env(safe-area-inset-bottom, 0px))"
         : "calc(76px + env(safe-area-inset-bottom, 0px))",
-    "& .cowboy-session-grip": { mx: "-10px" },
-    "& .cowboy-session-grip-slot": { width: 24 },
-    "& .cowboy-session-actions": { ml: 0 },
-    "& .cowboy-folder-chevron": { width: 28, mx: 0 },
-    "@media (pointer: fine) and (hover: hover)": {
-      py: 0.5,
-      "& .cowboy-session-grip, & .cowboy-session-actions": {
-        width: desktopSize(24),
-        minWidth: 0,
-        height: desktopSize(32),
-        minHeight: 0,
-        borderRadius: "6px",
-      },
-      "& .cowboy-session-grip": { mx: desktopSize(-4) },
-      "& .cowboy-session-grip-slot": { width: desktopSize(16), height: desktopSize(32) },
-      "& .cowboy-session-actions": { ml: 0.25, mr: 0 },
-      "& .cowboy-folder-chevron": { width: 24, mx: 0 },
-      "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
-        fontSize: desktop ? UI_ICON.xs : glyphSize(18),
-      },
-    },
-    ...(desktop && compactDesktopListSx(pinned)),
+    ...(desktop
+      ? desktopSidebarListSx(pinned)
+      : {
+          "& .cowboy-session-grip": { mx: "-10px" },
+          "& .cowboy-session-grip-slot": { width: 24 },
+          "& .cowboy-session-actions": { ml: 0 },
+          "& .cowboy-folder-chevron": { width: 28, mx: 0 },
+          "@media (pointer: fine) and (hover: hover)": {
+            py: 0.5,
+            "& .cowboy-session-grip, & .cowboy-session-actions": {
+              width: desktopSize(24),
+              minWidth: 0,
+              height: desktopSize(32),
+              minHeight: 0,
+              borderRadius: "6px",
+            },
+            "& .cowboy-session-grip": { mx: desktopSize(-4) },
+            "& .cowboy-session-grip-slot": { width: desktopSize(16), height: desktopSize(32) },
+            "& .cowboy-session-actions": { ml: 0.25, mr: 0 },
+            "& .cowboy-folder-chevron": { width: 24, mx: 0 },
+            "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
+              fontSize: glyphSize(18),
+            },
+          },
+        }),
   };
 }
 

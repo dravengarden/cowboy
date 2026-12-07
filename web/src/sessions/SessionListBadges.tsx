@@ -1,14 +1,17 @@
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { uiSize, UI_RADIUS, UI_TYPE } from "../ui/tokens/designTokens";
-import { Circle, Schedule } from "@mui/icons-material";
-import {
-  Box,
-  Button,
-  Chip,
-  CircularProgress,
-  Stack,
-  Tooltip,
-} from "@mui/material";
+import { Circle, PendingActionsOutlined, Schedule } from "@mui/icons-material";
+import { Box, Button, Chip, CircularProgress, Stack, Tooltip, Typography } from "@mui/material";
+import { AccountBadge } from "../AccountBadge";
+import { sessionAccountIdentity } from "../accountIdentity";
+import { SessionActionBadge } from "../SessionAttention";
+import { SessionNextMessageBadge } from "../SessionContextCue";
+import { SessionMachineBadge } from "../SessionMachineBadge";
+import { SessionObligationBadge } from "../SessionOfflineBadges";
+import { sessionListProjectLabel } from "../sessionProject";
+import { SessionUpdateBadge } from "../SessionUpdateBadge";
+import type { SubscriptionSnapshot } from "../subscriptionAccounts";
+import { LoadingMark, MicroBadgeLine, type MicroBadgeSpec } from "../ui";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useExploreSessionState } from "../explore/exploreStore";
@@ -22,10 +25,13 @@ import { SkeletonBlock, SkeletonLine } from "../ui/primitives/Loading";
 export function FolderActivityBadges({
   activity,
   total,
+  desktop = false,
 }: {
   activity: FolderActivity;
   total: number;
+  desktop?: boolean;
 }): React.JSX.Element | null {
+  if (desktop) return <DesktopFolderActivity activity={activity} total={total} />;
   const parts: { key: string; count: number; glyph: React.ReactNode; label: string }[] = [
     {
       key: "working",
@@ -90,6 +96,40 @@ export function FolderActivityBadges({
         ))}
       </Stack>
     </Tooltip>
+  );
+}
+
+function DesktopFolderActivity({ activity, total }: { activity: FolderActivity; total: number }) {
+  const badges: MicroBadgeSpec[] = [];
+  if (activity.attention)
+    badges.push({
+      id: "attention",
+      tone: "warning",
+      count: activity.attention,
+      label: `${activity.attention} need attention · ${total} total`,
+      icon: <PendingActionsOutlined />,
+    });
+  if (activity.working)
+    badges.push({
+      id: "working",
+      tone: "accent",
+      count: activity.working,
+      label: `${activity.working} working · ${total} total`,
+      icon: <LoadingMark size={10} decorative />,
+    });
+  if (activity.live)
+    badges.push({
+      id: "live",
+      tone: "success",
+      count: activity.live,
+      label: `${activity.live} ready · ${total} total`,
+      icon: <Circle />,
+    });
+  if (!badges.length) return null;
+  return (
+    <Box data-desktop-folder-activity sx={{ minWidth: 0, display: "flex" }}>
+      <MicroBadgeLine badges={badges} />
+    </Box>
   );
 }
 
@@ -271,11 +311,7 @@ export function LoadingState({ compact = false }: { compact?: boolean }): React.
     return (
       <Stack data-boot-loading spacing={0.75} sx={{ px: 1, py: 1 }} aria-label="Loading sessions">
         {[0, 1, 2, 3, 4].map((i) => (
-          <SkeletonBlock
-            key={i}
-            height={24}
-            sx={{ opacity: 1 - i * 0.16 }}
-          />
+          <SkeletonBlock key={i} height={24} sx={{ opacity: 1 - i * 0.16 }} />
         ))}
         {reloadButton}
       </Stack>
@@ -298,10 +334,7 @@ export function LoadingState({ compact = false }: { compact?: boolean }): React.
     >
       {[0, 1, 2].map((row) => (
         <Stack key={row} spacing={0.75} sx={{ width: "100%", opacity: 1 - row * 0.2 }}>
-          <SkeletonLine
-            size="sm"
-            width={glyphSize(row % 2 === 0 ? 180 : 130)}
-          />
+          <SkeletonLine size="sm" width={glyphSize(row % 2 === 0 ? 180 : 130)} />
           <SkeletonBlock height={row % 2 === 0 ? 46 : 34} radius="bubble" />
         </Stack>
       ))}
@@ -313,3 +346,91 @@ export function LoadingState({ compact = false }: { compact?: boolean }): React.
 // --- Info: per-session dialog + the Settings storage panel ------------------
 // Both read the daemon's HTTP info endpoints (GET, no WS) and surface the
 // capacity numbers the audit flagged — events are the unbounded grower.
+
+export function SessionRowSecondaryMeta({
+  session,
+  accounts,
+  handedOff,
+  foldedChildren,
+  onRequestInfo,
+}: {
+  session: SessionMeta;
+  accounts: SubscriptionSnapshot | undefined;
+  handedOff: ReadonlySet<string>;
+  foldedChildren?: readonly SessionMeta[] | undefined;
+  onRequestInfo: () => void;
+}): React.JSX.Element {
+  const s = session;
+  const account = sessionAccountIdentity(accounts, session);
+  const facts = (
+    <>
+      <SessionActionBadge session={session} foldedChildren={foldedChildren} />
+      <SessionNextMessageBadge sessionId={session.id} />
+      {handedOff.has(session.id) && (
+        <Chip
+          data-session-history
+          size="small"
+          label="History"
+          title="Continued in a new agent; this session is read-only"
+          sx={{
+            height: uiSize(18),
+            flexShrink: 0,
+            fontSize: UI_TYPE.xs,
+            border: "1px solid transparent",
+            boxShadow: "none",
+            color: "text.secondary",
+            bgcolor: (theme) =>
+              cssTint(tokenVar("text.secondary"), theme.palette.mode === "dark" ? 0.22 : 0.14),
+            "& .MuiChip-label": { px: uiSize(6) },
+          }}
+        />
+      )}
+      {session.forked_from && (
+        <Chip
+          data-session-forked
+          size="small"
+          variant="outlined"
+          label="Fork"
+          title="Forks an earlier session's conversation with the same agent"
+          sx={{
+            height: uiSize(18),
+            fontSize: UI_TYPE.xs,
+            flexShrink: 0,
+            "& .MuiChip-label": { px: uiSize(6) },
+          }}
+        />
+      )}
+      <SessionUpdateBadge session={s} />
+      <SessionObligationBadge sessionId={session.id} />
+      <SessionProjectionBadge sessionId={session.id} />
+      {(session.system || (session.origin ?? "api") !== "web") && (
+        <Chip
+          size="small"
+          label={session.system ? "System" : "External"}
+          color={session.system ? "secondary" : "default"}
+          sx={{
+            height: uiSize(18),
+            fontSize: UI_TYPE.xs,
+            flexShrink: 0,
+            "& .MuiChip-label": { px: uiSize(6) },
+          }}
+        />
+      )}
+      <ScheduleBadge meta={session} />
+    </>
+  );
+  return (
+    <Stack
+      direction="row"
+      alignItems="center"
+      sx={{ minWidth: 0, maxWidth: "100%", flexWrap: "wrap", columnGap: 0.5, rowGap: 0.25 }}
+    >
+      <Typography variant="caption" noWrap sx={{ minWidth: 0 }}>
+        {sessionListProjectLabel(s)}
+      </Typography>
+      <SessionMachineBadge session={session} onInfo={onRequestInfo} compact />
+      <AccountBadge account={account} />
+      {facts}
+    </Stack>
+  );
+}

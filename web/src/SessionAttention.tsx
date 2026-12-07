@@ -1,7 +1,8 @@
 import { useMemo, useState } from "react";
 import { Box, Button, ListItemText, Menu, MenuItem, Tooltip } from "@mui/material";
 import PendingActionsOutlined from "@mui/icons-material/PendingActionsOutlined";
-import { UI_TYPE } from "./ui/tokens/designTokens";
+import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
+import { tokenVar } from "./ui/themes/variables";
 import { useCallApproval, useCallApprovalSessionIds } from "./callApproval";
 import { useAwaitingLive } from "./delegation/useDelegatedInputs";
 import type { SessionMeta } from "./protocol";
@@ -160,11 +161,14 @@ export function SessionAttentionMenu({
   onPick,
   folder,
   folders,
+  compact = false,
 }: {
   sessions: readonly SessionMeta[];
   onPick: (id: string) => void;
   folder?: string;
   folders?: SessionFoldersValue;
+  /** The inset Desktop folder row already names the folder and total. */
+  compact?: boolean;
 }): React.JSX.Element | null {
   const calls = useCallApprovalSessionIds();
   const live = useAwaitingLive();
@@ -179,6 +183,7 @@ export function SessionAttentionMenu({
         color="inherit"
         startIcon={<PendingActionsOutlined sx={{ color: "warning.main" }} />}
         data-session-attention-inbox={folder ?? "all"}
+        data-desktop-claims={compact ? "Enter" : undefined}
         aria-haspopup="menu"
         aria-expanded={anchor !== null}
         aria-label={`${pending.length} sessions need action${folder ? " in this folder" : ""}`}
@@ -189,9 +194,21 @@ export function SessionAttentionMenu({
           fontSize: UI_TYPE.xs,
           whiteSpace: "nowrap",
           "@media (pointer: fine)": { minHeight: 32 },
+          ...(compact && {
+            minHeight: uiSize(16),
+            height: uiSize(16),
+            px: uiSize(3),
+            py: 0,
+            borderRadius: `${UI_RADIUS.tail}px`,
+            fontFamily: UI_FONT_FAMILY.mono,
+            color: tokenVar("status.warning.fg"),
+            bgcolor: tokenVar("status.warning.bg"),
+            "& .MuiButton-startIcon": { ml: 0, mr: uiSize(2) },
+            "@media (pointer: fine)": { minHeight: uiSize(16) },
+          }),
         }}
       >
-        {pending.length} need action
+        {compact ? pending.length : <>{pending.length} need action</>}
       </Button>
       {anchor !== null && (
         <Menu anchorEl={anchor} open onClose={() => setAnchor(null)}>

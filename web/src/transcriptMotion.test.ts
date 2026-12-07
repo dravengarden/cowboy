@@ -153,12 +153,12 @@ test("transcript items do not allocate backdrop blur layers inside the scroller"
 });
 
 test("desktop sessions list contains direct children at layout level", async () => {
-  const sessionListSource = await readFile(new URL("./SessionList.tsx", import.meta.url), "utf8");
-  assert(
-    /\.\.\.\(desktop && \{\s*(?:\/\/[^\n]*\n\s*)*"& > \*": \{ contain: "layout" \},/.test(
-      sessionListSource,
-    ),
-  );
+  const { desktopSidebarListSx } = await import("./sessions/desktopSidebarListSx");
+  assertEquals(desktopSidebarListSx(false)["& > *"], { contain: "layout style paint" });
+  for (const path of ["./SessionList.tsx", "./desktop/sidebar/DesktopNavigator.tsx"]) {
+    const source = await readFile(new URL(path, import.meta.url), "utf8");
+    assert(source.includes("desktopSidebarListSx(pinned)"));
+  }
 });
 
 test("desktop transcript outer frame isolates stacking context without changing mobile", () => {

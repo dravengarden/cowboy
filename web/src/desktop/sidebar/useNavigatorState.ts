@@ -3,6 +3,7 @@ import { useMemo, useRef } from "react";
 import type { WorkspaceDraftAction } from "../../documents/WorkspaceDraft";
 import type { SessionMeta } from "../../protocol";
 import { useSessionFoldControl } from "../../SessionFoldControl";
+import type { SessionListRowsContext } from "../../sessions/SessionListRows";
 import { buildSessionListRowStyles } from "../../sessions/sessionListRowStyles";
 import {
   executeFoldersAction,
@@ -25,12 +26,7 @@ function buildSessionListRowsContext(params: {
   ordering: ReturnType<typeof useSessionListOrdering>;
   fold: ReturnType<typeof useSessionFoldControl>;
   styles: ReturnType<typeof buildSessionListRowStyles>;
-  rowLive: React.MutableRefObject<{
-    onPick: (id: string) => void;
-    onDraftCopy: (document: string, session: SessionMeta) => void;
-    onRequestInfo: (s: SessionMeta) => void;
-    activeId: string | null;
-  }>;
+  rowLive: SessionListRowsContext["rowLive"];
   hoverPrefetchTimer: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
   onPick: (id: string) => void;
   onDraftAction: (action: WorkspaceDraftAction) => void;
@@ -102,8 +98,6 @@ export function useNavigatorState({
 }: DesktopNavigatorProps) {
   const listRef = useRef<HTMLUListElement>(null);
   const hoverPrefetchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const rowLive = useRef({ onPick, onDraftCopy, onRequestInfo, activeId });
-  rowLive.current = { onPick, onDraftCopy, onRequestInfo, activeId };
 
   const baseState = useSessionListState({
     sessions,
@@ -156,6 +150,8 @@ export function useNavigatorState({
     loaded,
     ordering,
   });
+  const rowLive = useRef({ onPick, onDraftCopy, onRequestInfo, activeId, runRowCommand });
+  rowLive.current = { onPick, onDraftCopy, onRequestInfo, activeId, runRowCommand };
   const styles = useMemo(
     () => buildSessionListRowStyles(desktop, mobileDrawer),
     [desktop, mobileDrawer],

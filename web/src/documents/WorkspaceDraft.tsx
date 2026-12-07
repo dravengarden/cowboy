@@ -1,15 +1,5 @@
-import {
-  IconButton,
-  List,
-  ListItemButton,
-  ListItemText,
-  Stack,
-} from "@mui/material";
-import {
-  DescriptionOutlined,
-  DragIndicator,
-  MoreVert,
-} from "@mui/icons-material";
+import { Box, IconButton, List, ListItemButton, ListItemText, Stack } from "@mui/material";
+import { DescriptionOutlined, DragIndicator, MoreVert } from "@mui/icons-material";
 import { lazy, type MutableRefObject, Suspense, useState } from "react";
 import { flushSync } from "react-dom";
 import type { SxProps, Theme } from "@mui/material";
@@ -19,21 +9,29 @@ import { FolderNameShell, FolderPickerShell } from "../SessionFolderUi";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import { Sheet } from "../Sheet";
 import { DraftTrashConfirmation } from "./DraftTrashConfirmation";
-import { draftRepository, useDraftLibrary, useWorkspaceDraftFolders, useWorkspaceDraftOrder, useWorkspaceDraftSessions } from "./useWorkspaceDraftStore";
 import {
-  DraftDestinationModal,
-  DraftDestinationSheet,
-} from "../DraftDestinationPicker";
+  draftRepository,
+  useDraftLibrary,
+  useWorkspaceDraftFolders,
+  useWorkspaceDraftOrder,
+  useWorkspaceDraftSessions,
+} from "./useWorkspaceDraftStore";
+import { DraftDestinationModal, DraftDestinationSheet } from "../DraftDestinationPicker";
 import { requestOpenSessionDraft } from "../desktop/promptBuffer";
 import { requestPickSession } from "../sessionPickRequest";
-import {
-  DraftEditor,
-  type DraftFlush,
-  type DraftMobileChrome,
-} from "./DraftEditor";
+import { DraftEditor, type DraftFlush, type DraftMobileChrome } from "./DraftEditor";
 import { DRAFT_DRAG_TYPE, type DraftChange, type DraftMetadata } from "./model";
 import { documentNotice } from "./DocumentNotifications";
 import { recordUndo } from "../undoActions";
+import {
+  DesktopRowLeading,
+  DesktopSidebarRowText,
+  SidebarChromeGroup,
+} from "../sessions/DesktopSidebarRowChrome";
+import { useDesktopRowChrome } from "../sessions/useDesktopRowChrome";
+import { ChromeAction } from "../ui/workbench/ChromeAction";
+import { UI_ICON, uiSize } from "../ui/tokens/designTokens";
+import { tokenVar } from "../ui/themes/variables";
 import { copyDraftToSession, moveDraftToSession } from "./transfer";
 
 const DesktopStatusLine = lazy(async () => {
@@ -46,17 +44,107 @@ export type WorkspaceDraftAction = {
   action: "menu" | "rename" | "move" | "trash" | "copy" | "send" | "use-in-session";
 };
 
-export function WorkspaceDraftRow(
-  { draft, selected, sortable, sx, onPick, onAction, desktop }: {
-    draft: DraftMetadata;
-    selected: boolean;
-    sortable: Sortable;
-    sx: SxProps<Theme>;
-    onPick: () => void;
-    onAction: (action: WorkspaceDraftAction) => void;
-    desktop: boolean;
-  },
-): React.JSX.Element {
+interface WorkspaceDraftRowProps {
+  draft: DraftMetadata;
+  selected: boolean;
+  sortable: Sortable;
+  sx: SxProps<Theme>;
+  onPick: () => void;
+  onAction: (action: WorkspaceDraftAction) => void;
+  desktop: boolean;
+}
+
+function DesktopWorkspaceDraftRow({
+  draft,
+  selected,
+  sortable,
+  sx,
+  onPick,
+  onAction,
+}: WorkspaceDraftRowProps): React.JSX.Element {
+  const key = `draft:${draft.id}`;
+  const chrome = useDesktopRowChrome();
+  return (
+    <ReliableListItemButton
+      disableRipple
+      data-desktop-item={key}
+      data-workspace-kind="draft"
+      data-desktop-current={selected ? "true" : undefined}
+      selected={selected}
+      {...chrome.handlers}
+      ref={sortable.registerItem(key)}
+      style={sortable.itemStyle(key)}
+      onActivate={onPick}
+      sx={[
+        ...(Array.isArray(sx) ? sx : [sx]),
+        { minHeight: uiSize(30), py: uiSize(4), gap: uiSize(4) },
+      ]}
+      draggable
+      onDragStart={(event) => {
+        event.dataTransfer.setData(DRAFT_DRAG_TYPE, draft.id);
+        event.dataTransfer.effectAllowed = "copyMove";
+      }}
+    >
+      <DesktopRowLeading
+        glyph={<DescriptionOutlined sx={{ fontSize: UI_ICON.sm, color: tokenVar("text.muted") }} />}
+        grip={
+          <IconButton
+            disableRipple
+            className="cowboy-session-grip"
+            aria-label={`Drag ${draft.title}`}
+            {...sortable.handleProps(key)}
+            sx={{ width: uiSize(15), height: uiSize(18), p: 0, color: tokenVar("text.muted") }}
+          >
+            <DragIndicator sx={{ fontSize: UI_ICON.sm }} />
+          </IconButton>
+        }
+      />
+      <DesktopSidebarRowText
+        title={draft.title}
+        active={selected}
+        subtitle="Draft"
+        actions={
+          chrome.revealed ? (
+            <Box
+              onPointerDown={(event) => event.stopPropagation()}
+              onClickCapture={(event) => {
+                event.currentTarget
+                  .closest<HTMLElement>("[data-desktop-item]")
+                  ?.focus({ preventScroll: true });
+              }}
+              sx={{ display: "inline-flex" }}
+            >
+              <SidebarChromeGroup label={`${draft.title} actions`}>
+                <ChromeAction
+                  label={`Actions for ${draft.title}`}
+                  shortcut="S"
+                  icon={<MoreVert />}
+                  inScope={chrome.focused}
+                  onClick={() => onAction({ draft, action: "menu" })}
+                />
+              </SidebarChromeGroup>
+            </Box>
+          ) : null
+        }
+      />
+    </ReliableListItemButton>
+  );
+}
+
+export function WorkspaceDraftRow(props: WorkspaceDraftRowProps): React.JSX.Element {
+  if (props.desktop) return <DesktopWorkspaceDraftRow {...props} />;
+  return <MobileWorkspaceDraftRow {...props} />;
+}
+
+function MobileWorkspaceDraftRow({
+  draft,
+  selected,
+  sortable,
+  sx,
+  onPick,
+  onAction,
+  desktop,
+}: WorkspaceDraftRowProps): React.JSX.Element {
   const key = `draft:${draft.id}`;
   return (
     <ReliableListItemButton

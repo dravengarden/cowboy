@@ -1,0 +1,207 @@
+import { test } from "bun:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert.ts";
+import { DesktopFolderIdentity, SessionRowTitleView } from "../SessionRowTitle";
+import { accountIdentity } from "../accountIdentity";
+import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
+import type { FolderRow } from "../sessionTree";
+import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import { desktopItemFocusBoxShadow } from "../desktop/DesktopEmbeddedControl";
+import { SESSION_ROW_KEY_COMMANDS } from "./useSessionListCommands";
+import { DesktopRowProviderIcon, DesktopSessionRowActions } from "./DesktopSidebarRowChrome";
+import { DesktopSessionFactLine, desktopSessionFacts } from "./DesktopSessionRowFacts";
+import { SessionChildFoldBadge } from "./SessionListChildRows";
+import { buildSessionListRowStyles, desktopInsetRowSx } from "./sessionListRowStyles";
+import { desktopSidebarListSx } from "./desktopSidebarListSx";
+import { quietSidebarSession, sidebarProviderFixtures } from "./desktopSidebar.fixture";
+import type { DesktopSessionRowFacts } from "./useDesktopSessionRowFacts";
+
+test("Desktop list rows are inset and fill-only, while Mobile keeps original geometry", () => {
+  const desktop = buildSessionListRowStyles(true, false);
+  assertEquals(desktop.treeGuideSx(3), {});
+  assertEquals(desktop.rowIndentSx(2).ml, uiSize(24));
+  assertEquals(desktop.rowIndentSx(2).pl, uiSize(6));
+  assertEquals(desktop.ROW_END_PR, uiSize(6));
+  assertEquals(desktop.flushRowSx.borderRadius, `${UI_RADIUS.inset}px`);
+  const sx = desktopInsetRowSx();
+  assertEquals(sx.border, 0);
+  assertEquals(
+    sx["&&.Mui-selected, &&[data-desktop-current='true']"].bgcolor,
+    "var(--cb-accent-bg)",
+  );
+  assertEquals(sx["&:focus-within, &.Mui-focusVisible"].bgcolor, "var(--cb-element-selected)");
+  assertEquals(sx["&:focus-within, &.Mui-focusVisible"].boxShadow, desktopItemFocusBoxShadow);
+  assertEquals(
+    sx["&&.Mui-selected:focus-within, &&[data-desktop-current='true']:focus-within"].bgcolor,
+    "var(--cb-element-selectedHover)",
+  );
+  assertEquals(desktopSidebarListSx(false).px, uiSize(6));
+  assertEquals(desktopSidebarListSx(false).py, uiSize(4));
+
+  const mobile = buildSessionListRowStyles(false, true);
+  assertEquals(mobile.flushRowSx, {});
+  assertEquals(mobile.ROW_END_PR, 0);
+  assertEquals(mobile.rowIndentSx(2, 10, 8), {
+    pl: "calc(0px + 10px)",
+    ml: "calc(2 * calc(0px + 14px))",
+    "@media (pointer: fine) and (hover: hover)": { pl: "8px", ml: "24px" },
+  });
+  assert(mobile.treeGuideSx(2)["&::before"]);
+});
+
+test("Desktop folder icons reflect binding and use the semantic accent", () => {
+  const folder = { id: "f", name: "Cardea", project: null, parent: null, position: 0 };
+  const row: FolderRow = {
+    kind: "folder",
+    folder,
+    depth: 0,
+    expanded: true,
+    sessionCount: 4,
+    status: null,
+    activity: { working: 0, attention: 0, live: 0 },
+  };
+  for (const project of [null, "cardea"]) {
+    const markup = renderToStaticMarkup(
+      createElement(DesktopFolderIdentity, { row: { ...row, folder: { ...folder, project } } }),
+    );
+    assertStringIncludes(markup, `data-desktop-folder-icon="${project ? "bound" : "folder"}"`);
+    assertStringIncludes(markup, "var(--cb-accent-solid)");
+    assertStringIncludes(markup, "data-desktop-folder-count");
+    assert(markup.indexOf(">Cardea</") < markup.indexOf("data-desktop-folder-count"));
+  }
+});
+
+test("Desktop renders the validated Provider logo beside its own stable slot; Mobile keeps its existing Provider title", async () => {
+  const originalFetch = globalThis.fetch;
+  resetProviderCatalog();
+  const providers = sidebarProviderFixtures();
+  const provider = providers[0]!;
+  const session = {
+    ...quietSidebarSession,
+    provider: provider.provider_id,
+    provider_version: provider.provider_version,
+    provider_generation_digest: provider.artifact_digest,
+  };
+  try {
+    globalThis.fetch = async () =>
+      Response.json({ providers, authentications: [], authentication_executors: [] });
+    await loadProviderCatalog();
+    const desktop = renderToStaticMarkup(createElement(DesktopRowProviderIcon, { session }));
+    assertStringIncludes(desktop, 'data-desktop-provider-icon="codex"');
+    assertStringIncludes(desktop, 'aria-label="codex fixture icon"');
+    assertStringIncludes(desktop, 'd="M12 2L22 12L12 22L2 12Z"');
+    const mobile = renderToStaticMarkup(createElement(SessionRowTitleView, { session }));
+    assertStringIncludes(mobile, 'aria-label="codex fixture icon"');
+    assertStringIncludes(mobile, ">Release notes</");
+    assert(!mobile.includes("data-desktop-provider-icon"));
+    assert(!mobile.includes("data-desktop-row-facts"));
+  } finally {
+    globalThis.fetch = originalFetch;
+    resetProviderCatalog();
+  }
+});
+
+function factInputs(): DesktopSessionRowFacts {
+  return {
+    awaiting: undefined,
+    attention: null,
+    attentionCount: 0,
+    account: accountIdentity(undefined, "codex", "default"),
+    cue: null,
+    projection: "history",
+    pending: 0,
+    runningCalls: 0,
+    uncached: false,
+    schedule: undefined,
+  };
+}
+
+test("Only actual facts produce Line 2, with tinted semantic chips and counts", () => {
+  const empty = desktopSessionFacts(quietSidebarSession, factInputs(), false);
+  assertEquals(empty, []);
+  assertEquals(renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges: empty })), "");
+  const facts = desktopSessionFacts(
+    {
+      ...quietSidebarSession,
+      paused: true,
+      provider_update_available: { version: "2.0", digest: "next" },
+    },
+    {
+      ...factInputs(),
+      attention: "Approval needed",
+      attentionCount: 2,
+      uncached: true,
+      schedule: "Tomorrow",
+    },
+    false,
+  );
+  assertEquals(
+    facts.map(({ id, tone }) => [id, tone ?? "neutral"]),
+    [
+      ["attention", "warning"],
+      ["paused", "warning"],
+      ["offline", "error"],
+      ["update", "accent"],
+      ["schedule", "neutral"],
+    ],
+  );
+  const markup = renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges: facts }));
+  for (const value of [
+    "data-desktop-row-facts",
+    "data-session-action-needed",
+    "var(--cb-status-warning-bg)",
+    "var(--cb-status-error-bg)",
+    "var(--cb-accent-bg)",
+    "data-session-update-badge",
+    "Scheduled",
+  ])
+    assertStringIncludes(markup, value);
+});
+
+test("Both fold surfaces retain the live relation counts, spinner and expanded contract", () => {
+  const summary = { tasks: 6, forks: 1, active: 1, attention: 1 };
+  for (const desktop of [true, false]) {
+    for (const expanded of [true, false]) {
+      const markup = renderToStaticMarkup(
+        createElement(SessionChildFoldBadge, {
+          parentId: "parent",
+          summary,
+          expanded,
+          desktop,
+          onToggle: () => {},
+        }),
+      );
+      for (const value of [
+        'data-session-child-fold="parent"',
+        'data-session-child-fold-tone="warning"',
+        `aria-expanded="${expanded}"`,
+        'data-session-child-fold-spinner="true"',
+        "↳ 6",
+        "⑂ 1",
+      ])
+        assertStringIncludes(markup, value);
+      assertEquals(markup.includes("data-child-fold-chevron"), desktop);
+    }
+  }
+});
+
+test("Inline row actions advertise the live command bindings, with no invented verbs", () => {
+  const markup = renderToStaticMarkup(
+    createElement(DesktopSessionRowActions, {
+      session: quietSidebarSession,
+      focused: true,
+      runCommand: () => {},
+    }),
+  );
+  for (const [key, command, label] of [
+    ["r", "rename", "Rename"],
+    ["m", "move", "Move to folder or tab"],
+    ["x", "trash", "Move to Trash"],
+    ["s", "settings", "Actions"],
+  ] as const) {
+    assertEquals(SESSION_ROW_KEY_COMMANDS[key], command);
+    assertStringIncludes(markup, `aria-label="${label} (${key.toUpperCase()})"`);
+  }
+  assertStringIncludes(markup, "data-ui-chrome-group");
+});

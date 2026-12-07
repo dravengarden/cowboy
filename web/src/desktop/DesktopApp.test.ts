@@ -16,7 +16,7 @@ test("desktop never mounts a page-wide keyboard target overlay", () => {
 });
 
 test("the open session owns selected material in rail and collapsed layouts", () => {
-  assertEquals(/\.\.\.\(desktop &&\s*s\.id === activeId && \{/.test(appSource), true);
+  assertEquals(appSource.includes("selected={s.id === activeId}"), true);
   assertEquals(appSource.includes(`"&&.Mui-selected, &&[data-desktop-current='true']": {`), true);
   assertEquals(
     appSource.includes(`"&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {`),

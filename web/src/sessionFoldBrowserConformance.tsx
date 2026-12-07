@@ -5,6 +5,7 @@ import { Box, CssBaseline, IconButton } from "@mui/material";
 import { Add, Close, InfoOutlined, Settings } from "@mui/icons-material";
 import { MobileSheetActionGroup } from "@cowboy/app-shell";
 import { BrowserProductTheme } from "./browserProductTheme";
+import { COARSE_POINTER_ROOT_CLASS } from "./platform";
 import { SurfaceProvider } from "./surface/SurfaceProfile";
 import { SessionFoldIcon, useSessionFoldControl } from "./SessionFoldControl";
 import { MobileSessionsDock } from "./MobileSessionsDock";
@@ -13,6 +14,8 @@ import { SessionAttentionMenu } from "./SessionAttention";
 import { SessionList } from "./SessionList";
 import { runFolderCreationBrowserChecks } from "./folderCreationBrowserChecks";
 import { checkSessionAttention } from "./sessionAttentionBrowserChecks";
+import { checkDesktopSidebarRows } from "./sessions/desktopSidebarBrowserChecks";
+export { renderDesktopSidebarPreview } from "./sessions/desktopSidebarBrowserChecks";
 export { renderSessionAttentionPreview } from "./sessionAttentionBrowserChecks";
 export { renderFolderCreationPreview } from "./folderCreationBrowserChecks";
 import {
@@ -256,13 +259,14 @@ async function checkSessionChildFolding(): Promise<void> {
 
 /** Real fold hook, tree projection and action island; isolated data. */
 export async function runSessionFoldBrowserConformance(): Promise<string[]> {
+  const sidebar = await checkDesktopSidebarRows();
   await runFolderCreationBrowserChecks();
   await checkSessionAttention();
   await checkSessionChildFolding();
   const container = document.createElement("div");
   document.body.append(container);
   const root = createRoot(container);
-  const results: string[] = [];
+  const results: string[] = [sidebar];
   const placement: Record<string, string> = {};
   const nested: SessionFoldersValue = {
     folders: [
@@ -413,9 +417,15 @@ export async function runSessionFoldBrowserConformance(): Promise<string[]> {
     const html = document.documentElement;
     const previousSize = html.style.fontSize;
     const previousScale = html.style.getPropertyValue("--cowboy-font-scale");
+    // This is a Mobile footer contract. Headless Desktop browsers report a
+    // fine pointer and choose Desktop's 18-design-px IconButton glyph unless
+    // the test supplies the touch profile used on a phone.
+    const previousTouch = Object.getOwnPropertyDescriptor(navigator, "maxTouchPoints");
+    const previousCoarse = html.classList.contains(COARSE_POINTER_ROOT_CLASS);
     try {
+      Object.defineProperty(navigator, "maxTouchPoints", { configurable: true, value: 1 });
       flushSync(() => root.render(
-        <BrowserProductTheme>
+        <BrowserProductTheme key="mobile-footer">
           <CssBaseline />
           <MobileSheetActionGroup actions={[
             { key: "new", label: "Create", onPress: () => {}, icon: <Add sx={{ fontSize: "1.35em" }} /> },
@@ -444,6 +454,9 @@ export async function runSessionFoldBrowserConformance(): Promise<string[]> {
         }
       }
     } finally {
+      if (previousTouch) Object.defineProperty(navigator, "maxTouchPoints", previousTouch);
+      else Reflect.deleteProperty(navigator, "maxTouchPoints");
+      html.classList.toggle(COARSE_POINTER_ROOT_CLASS, previousCoarse);
       html.style.fontSize = previousSize;
       if (previousScale) html.style.setProperty("--cowboy-font-scale", previousScale);
       else html.style.removeProperty("--cowboy-font-scale");

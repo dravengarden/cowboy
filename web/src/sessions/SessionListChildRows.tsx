@@ -5,7 +5,7 @@ import {
   ExpandMore,
   FolderOutlined,
   MoreVert,
-  NorthEastRounded,
+  OpenInNewOutlined,
   PendingActionsOutlined,
   SubdirectoryArrowRightOutlined,
   UnfoldLess,
@@ -22,7 +22,6 @@ import {
 } from "@mui/material";
 import type React from "react";
 import { Suspense } from "react";
-import { desktopListItemSx } from "../desktop/DesktopEmbeddedControl";
 import { HintTooltip } from "../HintTooltip";
 import { DelayedNetworkProgress } from "../NetworkActionFeedback";
 import type { SessionMeta } from "../protocol";
@@ -30,12 +29,22 @@ import { ReliableListItemButton } from "../ReliableListItemButton";
 import { StatusDot } from "../SessionStatusDot";
 import type { SessionChildOverflowRow, SessionChildRow } from "../sessionTree";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
-import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_WEIGHT,
+  uiSize,
+} from "../ui/tokens/designTokens";
 import type { summarizeSessionChildren } from "./sessionChildGroups";
 import { prefetchSessionRowTail } from "./sessionListActions";
 import type { SessionListRowsContext } from "./SessionListRows";
-import { CURRENT_ROW_FILL, SessionRowMemo } from "./sessionListRowStyles";
+import { SessionRowMemo } from "./sessionListRowStyles";
 import { DesktopSessionShortcut } from "./SessionListTopBar";
+import { LoadingMark } from "../ui/primitives/StatusBadge";
+import { DesktopSessionChildFold } from "./DesktopSessionChildFold";
+import { DesktopRowProviderIcon } from "./DesktopSidebarRowChrome";
 
 const MONO = "ui-monospace, SFMono-Regular, Menlo, monospace";
 
@@ -63,6 +72,17 @@ export function SessionChildFoldBadge({
     event.stopPropagation();
     onToggle(parentId);
   };
+  if (desktop)
+    return (
+      <DesktopSessionChildFold
+        parentId={parentId}
+        summary={summary}
+        expanded={expanded}
+        tone={tone}
+        label={label}
+        trigger={trigger}
+      />
+    );
   return (
     <Box
       component="span"
@@ -162,6 +182,51 @@ export function SessionChildFoldBadge({
   );
 }
 
+function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
+  const s = row.session;
+  const active =
+    s.status === "busy" ||
+    s.status === "starting" ||
+    (s.awaiting?.delegations ?? 0) > 0 ||
+    (s.background_tasks ?? 0) > 0;
+  return (
+    <Box
+      component="span"
+      sx={{
+        display: "inline-flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: uiSize(15),
+        flexShrink: 0,
+      }}
+    >
+      {row.needsAttention ? (
+        <PendingActionsOutlined
+          data-session-child-glyph="attention"
+          sx={{ fontSize: UI_ICON.sm, color: tokenVar("status.warning.fg") }}
+        />
+      ) : row.relation === "forked" ? (
+        <CallSplitOutlined
+          data-session-child-glyph="forked"
+          sx={{ fontSize: UI_ICON.sm, color: tokenVar("status.warning.fg") }}
+        />
+      ) : active ? (
+        <Box component="span" data-session-child-glyph="task" sx={{ display: "inline-flex" }}>
+          <LoadingMark tone="info" size={12} label="Running worker" />
+        </Box>
+      ) : (
+        <SubdirectoryArrowRightOutlined
+          data-session-child-glyph="task"
+          sx={{
+            fontSize: UI_ICON.sm,
+            color: tokenVar(s.status === "running" ? "status.success.fg" : "text.muted"),
+          }}
+        />
+      )}
+    </Box>
+  );
+}
+
 function ChildLeadingGlyph({ row }: { row: SessionChildRow }): React.JSX.Element {
   const s = row.session;
   if (row.needsAttention) {
@@ -221,36 +286,38 @@ function showTaskIdCue(title: string, taskId: string | undefined): boolean {
 function buildChildRowSx({
   row,
   ctx,
-  selected,
   deleting,
   pulse,
 }: {
   row: SessionChildRow;
   ctx: SessionListRowsContext;
-  selected: boolean;
   deleting: boolean;
   pulse: unknown;
 }): Record<string, unknown> {
   const { desktop, styles } = ctx;
+  if (desktop)
+    return {
+      ...styles.flushRowSx,
+      ...styles.rowIndentSx(row.depth, 6, 6),
+      minHeight: uiSize(26),
+      py: uiSize(3),
+      pr: uiSize(6),
+      gap: uiSize(4),
+      containerType: "inline-size",
+      containerName: "sidebar-child-row",
+      fontSize: UI_TYPE.base,
+      borderRadius: `${UI_RADIUS.tail}px`,
+      ...(deleting && { pointerEvents: "none", opacity: 0.55 }),
+      ...(pulse as Record<string, unknown> | undefined),
+    };
   return {
-    ...(desktop && desktopListItemSx()),
     ...styles.flushRowSx,
     ...styles.treeGuideSx(row.depth),
     ...styles.rowIndentSx(row.depth, 10, 8),
-    minHeight: desktop ? 30 : 40,
-    py: desktop ? 0.25 : 0.5,
+    minHeight: 40,
+    py: 0.5,
     pr: styles.ROW_END_PR,
     gap: 0.75,
-    ...(desktop &&
-      selected && {
-        "&&.Mui-selected, &&[data-desktop-current='true']": {
-          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL),
-          boxShadow: "none",
-        },
-        "&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {
-          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL + 0.04),
-        },
-      }),
     "@media (pointer: fine) and (hover: hover)": {
       ...(styles.rowIndentSx(row.depth, 10, 8)[
         "@media (pointer: fine) and (hover: hover)"
@@ -288,8 +355,8 @@ function ChildRowTrailingControls({
         >
           <IconButton
             disableRipple={desktop}
-            className="cowboy-session-actions"
             data-session-child-detach={s.id}
+            data-desktop-claims="Enter"
             aria-label={`Detach ${s.title} to top-level`}
             onPointerDown={(event): void => {
               event.stopPropagation();
@@ -299,13 +366,17 @@ function ChildRowTrailingControls({
               ctx.detachChildSession(s.id);
             }}
             sx={{
-              width: desktopSize(32),
-              height: desktopSize(32),
+              width: uiSize(18),
+              height: uiSize(18),
+              padding: 0,
+              "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
               flexShrink: 0,
-              color: "text.secondary",
+              borderRadius: `${UI_RADIUS.tail}px`,
+              color: tokenVar("text.muted"),
+              "&:hover": { bgcolor: tokenVar("accent.bg"), color: tokenVar("accent.solid") },
             }}
           >
-            <NorthEastRounded sx={{ fontSize: "0.95rem" }} />
+            <OpenInNewOutlined sx={{ fontSize: UI_ICON.xs }} />
           </IconButton>
         </HintTooltip>
       )}
@@ -320,6 +391,7 @@ function ChildRowTrailingControls({
         <IconButton
           disableRipple={desktop}
           className="cowboy-session-actions"
+          data-desktop-claims={desktop ? "Enter" : undefined}
           aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
           disabled={deleting}
           data-menu-open={menuOpen ? "true" : undefined}
@@ -332,10 +404,16 @@ function ChildRowTrailingControls({
             ctx.setMenuAnchor({ row: s, el: event.currentTarget });
           }}
           sx={{
-            width: desktopSize(36),
-            height: desktopSize(36),
+            width: desktop ? uiSize(18) : desktopSize(36),
+            height: desktop ? uiSize(18) : desktopSize(36),
             flexShrink: 0,
             position: "relative",
+            // Retain the explicit detach target and the S row command when
+            // large type leaves insufficient space for a second button.
+            ...(desktop &&
+              !deleting && {
+                "@container sidebar-child-row (max-width: calc(10em + 8px))": { display: "none" },
+              }),
           }}
         >
           {deleting ? (
@@ -426,58 +504,105 @@ export function SessionListChildRow({
             ctx.setPinned(false);
             ctx.rowLive.current.onPick(s.id);
           }}
-          sx={buildChildRowSx({ row, ctx, selected, deleting, pulse })}
+          sx={buildChildRowSx({ row, ctx, deleting, pulse })}
         >
-          <Stack direction="row" alignItems="center" spacing={0.625} sx={{ flex: 1, minWidth: 0 }}>
-            <ChildLeadingGlyph row={row} />
-            {taskIdCue && (
-              <Box
-                component="span"
-                data-session-child-task-id={taskIdCue}
-                sx={{
-                  fontFamily: MONO,
-                  fontSize: "0.6875rem",
-                  fontWeight: 650,
-                  color: "text.secondary",
-                  flexShrink: 0,
-                }}
-              >
-                {taskIdCue}
-              </Box>
-            )}
-            <Typography
-              variant="body2"
-              noWrap
-              sx={{
-                flex: 1,
-                minWidth: 0,
-                fontSize: desktop ? "0.8125rem" : "0.875rem",
-                fontWeight: selected ? 600 : 450,
-                color: selected || row.needsAttention ? "text.primary" : "text.secondary",
-              }}
-            >
-              {s.title}
-            </Typography>
-            {row.relation === "forked" &&
-              (row.needsAttention || s.status === "busy" || s.status === "starting") && (
-                <Box
-                  component="span"
-                  aria-hidden
-                  sx={{
-                    fontFamily: MONO,
-                    fontSize: "0.6875rem",
-                    color: "text.secondary",
-                    flexShrink: 0,
-                  }}
-                >
-                  ⑂
-                </Box>
-              )}
-          </Stack>
+          <ChildRowTitle row={row} desktop={desktop} selected={selected} taskIdCue={taskIdCue} />
           <ChildRowTrailingControls row={row} ctx={ctx} deleting={deleting} menuOpen={menuOpen} />
         </ReliableListItemButton>
       )}
     />
+  );
+}
+
+function ChildRowTitle({
+  row,
+  desktop,
+  selected,
+  taskIdCue,
+}: {
+  row: SessionChildRow;
+  desktop: boolean;
+  selected: boolean;
+  taskIdCue: string | undefined;
+}) {
+  const s = row.session;
+  const title = (
+    <Typography
+      data-desktop-row-title={desktop ? true : undefined}
+      variant="body2"
+      noWrap
+      sx={{
+        flex: 1,
+        minWidth: 0,
+        fontSize: desktop ? UI_TYPE.sm : "0.875rem",
+        fontWeight: desktop
+          ? selected
+            ? UI_WEIGHT.strong
+            : UI_WEIGHT.medium
+          : selected
+            ? 600
+            : 450,
+        color: selected || row.needsAttention ? "text.primary" : "text.secondary",
+      }}
+    >
+      {s.title}
+    </Typography>
+  );
+  return (
+    <Stack
+      direction="row"
+      alignItems="center"
+      spacing={desktop ? 0 : 0.625}
+      sx={{ flex: 1, minWidth: 0, ...(desktop && { gap: uiSize(4), overflow: "hidden" }) }}
+    >
+      {desktop ? <DesktopChildLeadingGlyph row={row} /> : <ChildLeadingGlyph row={row} />}
+      {desktop && <DesktopRowProviderIcon session={s} />}
+      {taskIdCue && (
+        <Box
+          component="span"
+          data-session-child-task-id={taskIdCue}
+          sx={{
+            fontFamily: desktop ? UI_FONT_FAMILY.mono : MONO,
+            fontSize: desktop ? UI_TYPE.xs : "0.6875rem",
+            fontWeight: 650,
+            color: "text.secondary",
+            flexShrink: 0,
+            ...(desktop && {
+              "@container sidebar-child-row (max-width: calc(10em + 8px))": { display: "none" },
+            }),
+          }}
+        >
+          {taskIdCue}
+        </Box>
+      )}
+      {desktop ? (
+        <HintTooltip
+          title={s.title}
+          detail={taskIdCue ? `Task ${taskIdCue}` : undefined}
+          enterDelay={500}
+        >
+          {title}
+        </HintTooltip>
+      ) : (
+        title
+      )}
+      {!desktop &&
+        row.relation === "forked" &&
+        (row.needsAttention || s.status === "busy" || s.status === "starting") && (
+          <Box
+            component="span"
+            aria-hidden
+            sx={{
+              fontFamily: MONO,
+              fontSize: "0.6875rem",
+              color: "text.secondary",
+              flexShrink: 0,
+            }}
+          >
+            ⑂
+          </Box>
+        )}
+    </Stack>
   );
 }
 
@@ -505,22 +630,21 @@ export function SessionListChildOverflowRow({
       style={ctx.sortable.itemStyle(rowKey)}
       onActivate={(): void => ctx.toggleChildShowAll(row.parentId)}
       sx={{
-        ...(desktop && desktopListItemSx()),
         ...styles.flushRowSx,
         ...styles.treeGuideSx(row.depth),
-        ...styles.rowIndentSx(row.depth, 10, 8),
-        minHeight: desktop ? 26 : 36,
-        py: 0.25,
+        ...styles.rowIndentSx(row.depth, desktop ? 6 : 10, desktop ? 6 : 8),
+        minHeight: desktop ? uiSize(24) : 36,
+        py: desktop ? uiSize(3) : 0.25,
         pr: styles.ROW_END_PR,
-        gap: 0.5,
+        gap: desktop ? uiSize(4) : 0.5,
         color: "text.secondary",
         "@media (pointer: fine) and (hover: hover)": {
-          ...(styles.rowIndentSx(row.depth, 10, 8)[
+          ...(styles.rowIndentSx(row.depth, desktop ? 6 : 10, desktop ? 6 : 8)[
             "@media (pointer: fine) and (hover: hover)"
           ] as Record<string, unknown>),
-          pr: 0,
-          py: 0.125,
-          minHeight: 24,
+          pr: desktop ? uiSize(6) : 0,
+          py: desktop ? uiSize(3) : 0.125,
+          minHeight: desktop ? uiSize(24) : 24,
         },
       }}
     >
@@ -529,7 +653,11 @@ export function SessionListChildOverflowRow({
       ) : (
         <UnfoldMore sx={{ fontSize: "0.875rem", flexShrink: 0 }} />
       )}
-      <Typography variant="caption" noWrap sx={{ fontWeight: 550 }}>
+      <Typography
+        variant="caption"
+        noWrap
+        sx={{ fontWeight: 550, ...(desktop && { fontSize: UI_TYPE.sm }) }}
+      >
         {label}
       </Typography>
     </ReliableListItemButton>
@@ -580,7 +708,7 @@ export function SessionRowTrailingControls({
           }}
         />
       )}
-      {childSummary && (
+      {!desktop && childSummary && (
         <SessionChildFoldBadge
           parentId={s.id}
           summary={childSummary}
@@ -594,40 +722,42 @@ export function SessionRowTrailingControls({
           <DesktopSessionShortcut label={jumpLabel} />
         </Suspense>
       )}
-      <HintTooltip
-        title={desktop && !deleting ? "Actions" : ""}
-        detail="M move to · I rename"
-        shortcut="S"
-        placement="left"
-        enterDelay={600}
-        enterNextDelay={600}
-      >
-        <IconButton
-          disableRipple={desktop}
-          className="cowboy-session-actions"
-          aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
-          disabled={deleting}
-          data-menu-open={ctx.menuAnchor?.row.id === s.id ? "true" : undefined}
-          onClick={(e): void => {
-            e.stopPropagation();
-            if (deleting) return;
-            ctx.setMenuAnchor({ row: s, el: e.currentTarget });
-          }}
-          sx={{
-            ml: 0.5,
-            width: desktopSize(44),
-            height: desktopSize(44),
-            flexShrink: 0,
-            position: "relative",
-          }}
+      {!desktop && (
+        <HintTooltip
+          title={desktop && !deleting ? "Actions" : ""}
+          detail="M move to · I rename"
+          shortcut="S"
+          placement="left"
+          enterDelay={600}
+          enterNextDelay={600}
         >
-          {deleting ? (
-            <DelayedNetworkProgress size={desktopSize(18)} />
-          ) : (
-            <MoreVert sx={{ fontSize: "1.5rem" }} />
-          )}
-        </IconButton>
-      </HintTooltip>
+          <IconButton
+            disableRipple={desktop}
+            className="cowboy-session-actions"
+            aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
+            disabled={deleting}
+            data-menu-open={ctx.menuAnchor?.row.id === s.id ? "true" : undefined}
+            onClick={(e): void => {
+              e.stopPropagation();
+              if (deleting) return;
+              ctx.setMenuAnchor({ row: s, el: e.currentTarget });
+            }}
+            sx={{
+              ml: 0.5,
+              width: desktopSize(44),
+              height: desktopSize(44),
+              flexShrink: 0,
+              position: "relative",
+            }}
+          >
+            {deleting ? (
+              <DelayedNetworkProgress size={desktopSize(18)} />
+            ) : (
+              <MoreVert sx={{ fontSize: "1.5rem" }} />
+            )}
+          </IconButton>
+        </HintTooltip>
+      )}
     </>
   );
 }

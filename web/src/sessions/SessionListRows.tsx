@@ -1,25 +1,9 @@
-import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
-import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
-import {
-  CURRENT_ROW_FILL,
-  SessionRowMemo,
-  type SessionListRowStyles,
-} from "./sessionListRowStyles";
-import { Add, ChevronRight, ExpandMore, MoreVert } from "@mui/icons-material";
-import {
-  Box,
-  Chip,
-  IconButton,
-  ListItemText,
-  Stack,
-  type SxProps,
-  type Theme,
-  Typography,
-} from "@mui/material";
+import { cssTint, shadeVar } from "../ui/themes/variables";
+import { UI_TYPE, uiSize } from "../ui/tokens/designTokens";
+import { SessionRowMemo, type SessionListRowStyles } from "./sessionListRowStyles";
+import { ChevronRight, ExpandMore, ExpandMoreOutlined, MoreVert } from "@mui/icons-material";
+import { Box, IconButton, ListItemText, type SxProps, type Theme, Typography } from "@mui/material";
 import type React from "react";
-import { AccountBadge } from "../AccountBadge";
-import { sessionAccountIdentity } from "../accountIdentity";
-import { desktopListItemSx } from "../desktop/DesktopEmbeddedControl";
 import { documentNotice } from "../documents/DocumentNotifications";
 import { DRAFT_DRAG_TYPE } from "../documents/model";
 import { draftRepository } from "../documents/store";
@@ -27,13 +11,8 @@ import { type WorkspaceDraftAction, WorkspaceDraftRow } from "../documents/Works
 import { HintTooltip } from "../HintTooltip";
 import type { SessionMeta } from "../protocol";
 import { ReliableListItemButton } from "../ReliableListItemButton";
-import { SessionActionBadge } from "../SessionAttention";
-import { SessionNextMessageBadge } from "../SessionContextCue";
 import type { useSessionFoldControl } from "../SessionFoldControl";
 import type { SessionFolder, SessionFoldersValue } from "../sessionFolders";
-import { SessionMachineBadge } from "../SessionMachineBadge";
-import { SessionObligationBadge } from "../SessionOfflineBadges";
-import { sessionListProjectLabel } from "../sessionProject";
 import {
   DesktopSessionRowTitle,
   SessionFolderTitle,
@@ -41,23 +20,27 @@ import {
   SessionRowTitle,
 } from "../SessionRowTitle";
 import type { SessionTreeRow } from "../sessionTree";
-import { SessionUpdateBadge } from "../SessionUpdateBadge";
 import { prefetchSessionRowTail } from "./sessionListActions";
 import type { SubscriptionSnapshot } from "../subscriptionAccounts";
 import { desktopSize } from "../surface/desktopSize";
 import type { useSortable } from "../useSortable";
-import {
-  FolderActivityBadges,
-  MovePickLabel,
-  ScheduleBadge,
-  SessionProjectionBadge,
-} from "./SessionListChrome";
+import { FolderActivityBadges, MovePickLabel } from "./SessionListChrome";
 import {
   type SessionChildSummary,
+  SessionChildFoldBadge,
   SessionListChildOverflowRow,
   SessionListChildRow,
   SessionRowTrailingControls,
 } from "./SessionListChildRows";
+
+import { SessionRowSecondaryMeta } from "./SessionListBadges";
+import { DesktopSidebarFolderActions } from "./DesktopSidebarFolderActions";
+import { DesktopSessionRowActions } from "./DesktopSidebarRowChrome";
+import { useDesktopRowChrome } from "./useDesktopRowChrome";
+import type { SessionRowCommand } from "./useSessionListCommands";
+import { DelayedNetworkProgress } from "../NetworkActionFeedback";
+
+type RowChrome = ReturnType<typeof useDesktopRowChrome>;
 
 export interface SessionListRowsContext {
   desktop: boolean;
@@ -94,6 +77,7 @@ export interface SessionListRowsContext {
     onDraftCopy: (document: string, session: SessionMeta) => void;
     onRequestInfo: (s: SessionMeta) => void;
     activeId: string | null;
+    runRowCommand: (command: SessionRowCommand, rowKey: string, el: HTMLElement) => void;
   }>;
   scrollingRef: React.MutableRefObject<boolean>;
   hoverPrefetchTimer: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
@@ -125,37 +109,6 @@ function SessionFolderRowTrailing({
     >
       <FolderActivityBadges activity={row.activity} total={row.sessionCount} />
       <Box className="cowboy-row-actions" sx={desktop ? undefined : { display: "contents" }}>
-        {desktop && ctx.allowNewSession && ctx.onNewInFolder && (
-          <HintTooltip
-            title="New session here"
-            shortcut="A"
-            detail="Uses this directory's defaults"
-            placement="left"
-            enterDelay={600}
-            enterNextDelay={600}
-          >
-            <IconButton
-              disableRipple={desktop}
-              className="cowboy-session-actions"
-              aria-label={`New session in ${f.name}`}
-              data-folder-new-session={f.id}
-              disabled={ctx.movePicking}
-              onClick={(e): void => {
-                e.stopPropagation();
-                ctx.onNewInFolder?.(f.id);
-              }}
-              sx={{
-                ml: 0.5,
-                width: desktopSize(44),
-                height: desktopSize(44),
-                flexShrink: 0,
-                position: "relative",
-              }}
-            >
-              <Add sx={{ fontSize: "1.5rem" }} />
-            </IconButton>
-          </HintTooltip>
-        )}
         <HintTooltip
           title={desktop ? "Actions" : ""}
           detail="M move to · I rename"
@@ -226,20 +179,30 @@ function SessionListFolderRow({
         ctx.sessionFolders,
         ctx.onPick,
       ]}
-      render={() => <FolderRowContent row={row} rowKey={rowKey} ctx={ctx} />}
+      render={() =>
+        desktop ? (
+          <DesktopFolderRowContent row={row} rowKey={rowKey} ctx={ctx} />
+        ) : (
+          <FolderRowContent row={row} rowKey={rowKey} ctx={ctx} />
+        )
+      }
     />
   );
 }
 
-function FolderRowContent({
-  row,
-  rowKey,
-  ctx,
-}: {
+type FolderContentProps = {
   row: Extract<SessionTreeRow, { kind: "folder" }>;
   rowKey: string;
   ctx: SessionListRowsContext;
-}): React.JSX.Element {
+  chrome?: RowChrome;
+};
+
+function DesktopFolderRowContent(props: FolderContentProps) {
+  const chrome = useDesktopRowChrome();
+  return <FolderRowContent {...props} chrome={chrome} />;
+}
+
+function FolderRowContent({ row, rowKey, ctx, chrome }: FolderContentProps): React.JSX.Element {
   const f = row.folder;
   const { styles, sortable, desktop } = ctx;
   return (
@@ -249,6 +212,7 @@ function FolderRowContent({
       data-haptic="selection"
       data-desktop-item={rowKey}
       data-desktop-folder-row="true"
+      {...chrome?.handlers}
       data-move-pick-dim={
         ctx.movePicking && ctx.moveLabelOf(f.id) === undefined ? "true" : undefined
       }
@@ -285,25 +249,28 @@ function FolderRowContent({
       }}
       onActivate={(): void => ctx.setFolderCollapsed([f.id], row.expanded)}
       sx={{
-        ...(desktop && desktopListItemSx()),
         ...styles.flushRowSx,
         ...styles.treeGuideSx(row.depth),
         ...styles.dropHighlightSx(ctx.dropHighlight(row, rowKey)),
         ...styles.rowIndentSx(row.depth),
         pr: styles.ROW_END_PR,
         ...(desktop && {
-          height: uiSize(32),
-          minHeight: uiSize(32),
+          height: uiSize(30),
+          minHeight: uiSize(30),
+          mt: row.depth === 0 ? uiSize(4) : 0,
           py: 0,
-          pr: uiSize(4),
-          "& .MuiListItemText-root": { my: 0, minWidth: 0 },
+          pr: uiSize(6),
+          gap: uiSize(4),
+          containerType: "inline-size",
+          containerName: "sidebar-folder",
+          fontSize: UI_TYPE.base,
         }),
         "@media (pointer: fine) and (hover: hover)": {
           ...(styles.rowIndentSx(row.depth)["@media (pointer: fine) and (hover: hover)"] as Record<
             string,
             unknown
           >),
-          pr: desktop ? uiSize(4) : 0,
+          pr: desktop ? uiSize(6) : 0,
           py: desktop ? 0 : 0.25,
         },
       }}
@@ -311,38 +278,66 @@ function FolderRowContent({
       {ctx.movePicking && ctx.moveLabelOf(f.id) !== undefined && (
         <MovePickLabel label={ctx.moveLabelOf(f.id)!} typed={ctx.movePrefix} />
       )}
+      <FolderRowIdentity row={row} ctx={ctx} />
+      {desktop ? (
+        <DesktopSidebarFolderActions
+          row={row}
+          revealed={chrome?.revealed ?? false}
+          focused={chrome?.focused ?? false}
+          canCreate={ctx.allowNewSession && Boolean(ctx.onNewInFolder)}
+          movePicking={ctx.movePicking || ctx.pinned}
+          menuOpen={ctx.folderMenu?.folder.id === f.id}
+          onNew={() => ctx.onNewInFolder?.(f.id)}
+          onMenu={(el) => ctx.setFolderMenu({ folder: f, el })}
+        />
+      ) : (
+        <SessionFolderRowTrailing row={row} ctx={ctx} />
+      )}
+    </ReliableListItemButton>
+  );
+}
+
+function FolderRowIdentity({ row, ctx }: Pick<FolderContentProps, "row" | "ctx">) {
+  const { desktop } = ctx;
+  const title = (
+    <SessionFolderTitle
+      row={row}
+      desktop={desktop}
+      sessions={ctx.sessions}
+      folders={ctx.sessionFolders}
+      onPick={ctx.onPick}
+    />
+  );
+  return (
+    <>
       <Box
         className="cowboy-session-grip cowboy-folder-chevron"
         aria-hidden
         sx={{
-          width: desktopSize(44),
-          height: desktopSize(44),
+          width: desktop ? uiSize(13.5) : desktopSize(44),
+          height: desktop ? uiSize(13.5) : desktopSize(44),
           flexShrink: 0,
           display: "grid",
           placeItems: "center",
           color: "text.secondary",
         }}
       >
-        {row.expanded ? (
+        {desktop ? (
+          <ExpandMoreOutlined
+            sx={{ fontSize: uiSize(13.5), transform: row.expanded ? undefined : "rotate(-90deg)" }}
+          />
+        ) : row.expanded ? (
           <ExpandMore sx={{ fontSize: "1.5rem" }} />
         ) : (
           <ChevronRight sx={{ fontSize: "1.5rem" }} />
         )}
       </Box>
-      <ListItemText
-        primary={
-          <SessionFolderTitle
-            row={row}
-            desktop={desktop}
-            sessions={ctx.sessions}
-            folders={ctx.sessionFolders}
-            onPick={ctx.onPick}
-          />
-        }
-        slotProps={{ primary: { component: "div" } }}
-      />
-      <SessionFolderRowTrailing row={row} ctx={ctx} />
-    </ReliableListItemButton>
+      {desktop ? (
+        title
+      ) : (
+        <ListItemText primary={title} slotProps={{ primary: { component: "div" } }} />
+      )}
+    </>
   );
 }
 
@@ -359,9 +354,8 @@ function buildSessionRowSx({
   deleting: boolean;
   pulse: SxProps<Theme> | undefined;
 }): Record<string, unknown> {
-  const { desktop, activeId, sortable, styles } = ctx;
+  const { desktop, sortable, styles } = ctx;
   return {
-    ...(desktop && desktopListItemSx()),
     ...styles.flushRowSx,
     ...styles.treeGuideSx(row.depth),
     ...styles.dropHighlightSx(ctx.dropHighlight(row, s.id)),
@@ -371,32 +365,20 @@ function buildSessionRowSx({
       outlineColor: "primary.main",
       outlineOffset: -2,
     },
-    ...(desktop &&
-      s.id === activeId && {
-        "&&.Mui-selected, &&[data-desktop-current='true']": {
-          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL),
-          boxShadow: "none",
-        },
-        "&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {
-          bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), CURRENT_ROW_FILL + 0.04),
-        },
-      }),
     ...styles.rowIndentSx(row.depth),
     pr: styles.ROW_END_PR,
     ...(desktop && {
-      height: uiSize(32),
-      minHeight: uiSize(32),
-      py: 0,
-      pr: uiSize(4),
-      borderLeft: 0,
+      minHeight: uiSize(30),
+      py: uiSize(4),
+      pr: uiSize(6),
     }),
     "@media (pointer: fine) and (hover: hover)": {
       ...(styles.rowIndentSx(row.depth)["@media (pointer: fine) and (hover: hover)"] as Record<
         string,
         unknown
       >),
-      pr: desktop ? uiSize(4) : 0,
-      py: desktop ? 0 : 0.25,
+      pr: desktop ? uiSize(6) : 0,
+      py: desktop ? uiSize(4) : 0.25,
     },
     ...(deleting && { pointerEvents: "none", opacity: 0.55 }),
     ...(pulse as Record<string, unknown> | undefined),
@@ -414,11 +396,19 @@ function SessionRowIdentity({
   ctx,
   deleting,
   foldedChildren,
+  childSummary,
+  childrenExpanded,
+  chrome,
+  jumpLabel,
 }: {
   session: SessionMeta;
   ctx: SessionListRowsContext;
   deleting: boolean;
   foldedChildren: readonly SessionMeta[] | undefined;
+  childSummary: SessionChildSummary | undefined;
+  childrenExpanded: boolean;
+  chrome?: RowChrome | undefined;
+  jumpLabel: string | undefined;
 }) {
   const active = session.id === ctx.activeId;
   const grip = (
@@ -429,9 +419,49 @@ function SessionRowIdentity({
       sortable={ctx.sortable}
     />
   );
+  if (ctx.desktop) {
+    const showActions =
+      !ctx.pinned &&
+      !ctx.movePicking &&
+      !jumpLabel &&
+      (chrome?.revealed || ctx.menuAnchor?.row.id === session.id);
+    return (
+      <DesktopSessionRowTitle
+        session={session}
+        active={active}
+        grip={grip}
+        accounts={ctx.accounts}
+        foldedChildren={foldedChildren}
+        handedOff={ctx.handedOff.has(session.id)}
+        actions={
+          deleting ? (
+            <DelayedNetworkProgress size={uiSize(14)} />
+          ) : showActions ? (
+            <DesktopSessionRowActions
+              session={session}
+              focused={chrome?.focused ?? false}
+              runCommand={(command, row) =>
+                ctx.rowLive.current.runRowCommand(command, session.id, row)
+              }
+            />
+          ) : null
+        }
+        foldControl={
+          childSummary && (
+            <SessionChildFoldBadge
+              parentId={session.id}
+              summary={childSummary}
+              expanded={childrenExpanded}
+              desktop
+              onToggle={ctx.toggleChildExpanded}
+            />
+          )
+        }
+      />
+    );
+  }
   const meta = (
     <SessionRowSecondaryMeta
-      desktop={ctx.desktop}
       session={session}
       accounts={ctx.accounts}
       handedOff={ctx.handedOff}
@@ -439,12 +469,6 @@ function SessionRowIdentity({
       onRequestInfo={() => ctx.rowLive.current.onRequestInfo(session)}
     />
   );
-  if (ctx.desktop)
-    return (
-      <DesktopSessionRowTitle session={session} active={active} grip={grip}>
-        {meta}
-      </DesktopSessionRowTitle>
-    );
   return (
     <>
       {grip}
@@ -513,78 +537,133 @@ function SessionListSessionRow({
         childSummary?.attention ?? 0,
         childrenExpanded,
         childAttentionSig,
+        desktop && ctx.movePicking,
+        desktop && ctx.menuAnchor?.row.id === s.id,
       ]}
-      render={() => (
-        <ReliableListItemButton
-          disableRipple={desktop}
-          key={s.id}
-          data-haptic="selection"
-          data-desktop-item={s.id}
-          data-desktop-session-row={desktop ? "true" : undefined}
-          data-desktop-current={desktop && s.id === activeId ? "true" : undefined}
-          data-desktop-pin-active={desktop && pinned ? "true" : undefined}
-          data-workspace-copy-target={copyTargeted ? "true" : undefined}
-          data-session-deleting={deleting ? "true" : undefined}
-          aria-busy={deleting || undefined}
-          aria-disabled={deleting || undefined}
-          ref={sortable.registerItem(s.id)}
-          style={sortable.itemStyle(s.id)}
-          selected={s.id === activeId}
-          onDragOver={(event): void => {
-            if (desktop && event.dataTransfer.types.includes(DRAFT_DRAG_TYPE)) {
-              event.preventDefault();
-              event.dataTransfer.dropEffect = "copy";
-            }
-          }}
-          onDrop={(event): void => {
-            const documentId = event.dataTransfer.getData(DRAFT_DRAG_TYPE);
-            if (!desktop || !documentId) return;
-            event.preventDefault();
-            ctx.rowLive.current.onDraftCopy(documentId, s);
-          }}
-          onPointerEnter={
-            desktop
-              ? (event): void => {
-                  if (
-                    ctx.scrollingRef.current ||
-                    event.pointerType !== "mouse" ||
-                    s.id === ctx.rowLive.current.activeId
-                  )
-                    return;
-                  clearTimeout(ctx.hoverPrefetchTimer.current);
-                  ctx.hoverPrefetchTimer.current = setTimeout(() => {
-                    if (!ctx.scrollingRef.current) prefetchSessionRowTail(s.id);
-                  }, 150);
-                }
-              : undefined
-          }
-          onPointerLeave={
-            desktop ? (): void => clearTimeout(ctx.hoverPrefetchTimer.current) : undefined
-          }
-          onActivate={(): void => {
-            if (deleting) return;
-            ctx.setPinned(false);
-            ctx.rowLive.current.onPick(s.id);
-          }}
-          sx={buildSessionRowSx({ row, s, ctx, deleting, pulse })}
-        >
-          <SessionRowIdentity
-            session={s}
-            ctx={ctx}
-            deleting={deleting}
-            foldedChildren={foldedChildren}
-          />
-          <SessionRowTrailingControls
-            s={s}
-            ctx={ctx}
-            deleting={deleting}
-            jumpLabel={jumpLabel}
-            childSummary={childSummary}
-            childrenExpanded={childrenExpanded}
-          />
-        </ReliableListItemButton>
-      )}
+      render={() => {
+        const props = {
+          row,
+          ctx,
+          deleting,
+          jumpLabel,
+          pulse,
+          copyTargeted,
+          childSummary,
+          foldedChildren,
+          childrenExpanded,
+        };
+        return desktop ? <DesktopSessionRowContent {...props} /> : <SessionRowContent {...props} />;
+      }}
     />
+  );
+}
+
+type SessionContentProps = {
+  row: Extract<SessionTreeRow, { kind: "session" }>;
+  ctx: SessionListRowsContext;
+  deleting: boolean;
+  jumpLabel: string | undefined;
+  pulse: SxProps<Theme> | undefined;
+  copyTargeted: boolean;
+  childSummary: SessionChildSummary | undefined;
+  foldedChildren: readonly SessionMeta[] | undefined;
+  childrenExpanded: boolean;
+  chrome?: RowChrome | undefined;
+};
+
+function DesktopSessionRowContent(props: SessionContentProps) {
+  const chrome = useDesktopRowChrome();
+  return <SessionRowContent {...props} chrome={chrome} />;
+}
+
+function SessionRowContent({
+  row,
+  ctx,
+  deleting,
+  jumpLabel,
+  pulse,
+  copyTargeted,
+  childSummary,
+  foldedChildren,
+  childrenExpanded,
+  chrome,
+}: SessionContentProps) {
+  const s = row.session;
+  const { desktop, activeId, sortable, pinned } = ctx;
+  return (
+    <ReliableListItemButton
+      disableRipple={desktop}
+      key={s.id}
+      data-haptic="selection"
+      data-desktop-item={s.id}
+      data-desktop-session-row={desktop ? "true" : undefined}
+      {...chrome?.handlers}
+      data-desktop-current={desktop && s.id === activeId ? "true" : undefined}
+      data-desktop-pin-active={desktop && pinned ? "true" : undefined}
+      data-workspace-copy-target={copyTargeted ? "true" : undefined}
+      data-session-deleting={deleting ? "true" : undefined}
+      aria-busy={deleting || undefined}
+      aria-disabled={deleting || undefined}
+      ref={sortable.registerItem(s.id)}
+      style={sortable.itemStyle(s.id)}
+      selected={s.id === activeId}
+      onDragOver={(event): void => {
+        if (desktop && event.dataTransfer.types.includes(DRAFT_DRAG_TYPE)) {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "copy";
+        }
+      }}
+      onDrop={(event): void => {
+        const documentId = event.dataTransfer.getData(DRAFT_DRAG_TYPE);
+        if (!desktop || !documentId) return;
+        event.preventDefault();
+        ctx.rowLive.current.onDraftCopy(documentId, s);
+      }}
+      onPointerEnter={
+        desktop
+          ? (event): void => {
+              if (
+                ctx.scrollingRef.current ||
+                event.pointerType !== "mouse" ||
+                s.id === ctx.rowLive.current.activeId
+              )
+                return;
+              clearTimeout(ctx.hoverPrefetchTimer.current);
+              ctx.hoverPrefetchTimer.current = setTimeout(() => {
+                if (!ctx.scrollingRef.current) prefetchSessionRowTail(s.id);
+              }, 150);
+            }
+          : undefined
+      }
+      onPointerLeave={
+        desktop ? (): void => clearTimeout(ctx.hoverPrefetchTimer.current) : undefined
+      }
+      onActivate={(): void => {
+        if (deleting) return;
+        ctx.setPinned(false);
+        ctx.rowLive.current.onPick(s.id);
+      }}
+      sx={buildSessionRowSx({ row, s, ctx, deleting, pulse })}
+    >
+      <SessionRowIdentity
+        session={s}
+        ctx={ctx}
+        deleting={deleting}
+        foldedChildren={foldedChildren}
+        childSummary={childSummary}
+        childrenExpanded={childrenExpanded}
+        chrome={chrome}
+        jumpLabel={jumpLabel}
+      />
+      <SessionRowTrailingControls
+        s={s}
+        ctx={ctx}
+        deleting={deleting}
+        jumpLabel={jumpLabel}
+        childSummary={childSummary}
+        childrenExpanded={childrenExpanded}
+      />
+    </ReliableListItemButton>
   );
 }
 
@@ -644,113 +723,14 @@ export function renderSessionTreeRow(
         onPick={() => ctx.onPick(`draft:${row.draft.id}`)}
         onAction={ctx.onDraftAction}
         sx={{
-          ...(ctx.desktop && desktopListItemSx()),
           ...ctx.styles.flushRowSx,
           ...ctx.styles.treeGuideSx(row.depth),
           ...ctx.styles.dropHighlightSx(ctx.dropHighlight(row, `draft:${row.draft.id}`)),
           ...ctx.styles.rowIndentSx(row.depth),
-          pr: 0,
+          pr: ctx.desktop ? uiSize(6) : 0,
         }}
       />
     );
   }
   return <SessionListSessionRow key={row.session.id} row={row} ctx={ctx} />;
-}
-
-function SessionRowSecondaryMeta({
-  desktop = false,
-  session,
-  accounts,
-  handedOff,
-  foldedChildren,
-  onRequestInfo,
-}: {
-  desktop?: boolean;
-  session: SessionMeta;
-  accounts: SubscriptionSnapshot | undefined;
-  handedOff: ReadonlySet<string>;
-  foldedChildren?: readonly SessionMeta[] | undefined;
-  onRequestInfo: () => void;
-}): React.JSX.Element {
-  const s = session;
-  const account = sessionAccountIdentity(accounts, session);
-  const facts = (
-    <>
-      <SessionActionBadge session={session} foldedChildren={foldedChildren} />
-      <SessionNextMessageBadge sessionId={session.id} />
-      {handedOff.has(session.id) && (
-        <Chip
-          data-session-history
-          size="small"
-          label="History"
-          title="Continued in a new agent; this session is read-only"
-          sx={{
-            height: uiSize(18),
-            flexShrink: 0,
-            fontSize: UI_TYPE.xs,
-            border: "1px solid transparent",
-            boxShadow: "none",
-            color: "text.secondary",
-            bgcolor: (theme) =>
-              cssTint(tokenVar("text.secondary"), theme.palette.mode === "dark" ? 0.22 : 0.14),
-            "& .MuiChip-label": { px: uiSize(6) },
-          }}
-        />
-      )}
-      {session.forked_from && (
-        <Chip
-          data-session-forked
-          size="small"
-          variant="outlined"
-          label="Fork"
-          title="Forks an earlier session's conversation with the same agent"
-          sx={{
-            height: uiSize(18),
-            fontSize: UI_TYPE.xs,
-            flexShrink: 0,
-            "& .MuiChip-label": { px: uiSize(6) },
-          }}
-        />
-      )}
-      <SessionUpdateBadge session={s} />
-      <SessionObligationBadge sessionId={session.id} />
-      <SessionProjectionBadge sessionId={session.id} />
-      {(session.system || (session.origin ?? "api") !== "web") && (
-        <Chip
-          size="small"
-          label={session.system ? "System" : "External"}
-          color={session.system ? "secondary" : "default"}
-          sx={{
-            height: uiSize(18),
-            fontSize: UI_TYPE.xs,
-            flexShrink: 0,
-            "& .MuiChip-label": { px: uiSize(6) },
-          }}
-        />
-      )}
-      <ScheduleBadge meta={session} />
-    </>
-  );
-  if (desktop) {
-    return (
-      <>
-        {(account.named || !account.available) && <AccountBadge account={account} />}
-        {facts}
-      </>
-    );
-  }
-  return (
-    <Stack
-      direction="row"
-      alignItems="center"
-      sx={{ minWidth: 0, maxWidth: "100%", flexWrap: "wrap", columnGap: 0.5, rowGap: 0.25 }}
-    >
-      <Typography variant="caption" noWrap sx={{ minWidth: 0 }}>
-        {sessionListProjectLabel(s)}
-      </Typography>
-      <SessionMachineBadge session={session} onInfo={onRequestInfo} compact />
-      <AccountBadge account={account} />
-      {facts}
-    </Stack>
-  );
 }

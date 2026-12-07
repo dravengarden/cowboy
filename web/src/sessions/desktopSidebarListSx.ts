@@ -1,0 +1,94 @@
+import { UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+
+/** Shared by the cockpit Navigator and the standalone Sessions list. Legacy
+ * automation/Trash controls keep their compact sizes; workspace rows own
+ * their own chrome rather than inheriting touch-target geometry. */
+export function desktopSidebarListSx(pinned: boolean): Record<string, unknown> {
+  return {
+    px: uiSize(6),
+    py: uiSize(4),
+    "& .cowboy-session-grip, & .cowboy-session-actions": {
+      width: uiSize(20),
+      height: uiSize(24),
+      minWidth: 0,
+      minHeight: 0,
+      p: 0,
+      borderRadius: `${UI_RADIUS.inset}px`,
+    },
+    "& .cowboy-session-grip": { mx: 0 },
+    "& .cowboy-session-grip-slot": { width: uiSize(15), height: uiSize(24) },
+    "& .cowboy-session-actions": { ml: uiSize(2), mr: 0 },
+    "& .cowboy-folder-chevron": { width: uiSize(13.5), height: uiSize(13.5), mx: 0 },
+    "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
+      fontSize: UI_ICON.sm,
+    },
+    "& [data-folder-activity]": {
+      px: uiSize(3),
+      bgcolor: "transparent",
+      height: uiSize(16),
+    },
+    "& [data-session-attention-inbox]": {
+      minHeight: uiSize(18),
+      height: uiSize(18),
+      px: uiSize(3),
+      "& .MuiButton-startIcon": { mr: uiSize(2) },
+      "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
+    },
+    "& [data-desktop-folder-row] [data-session-attention-inbox]": {
+      minHeight: uiSize(16),
+      height: uiSize(16),
+    },
+    // Keep the scroll lane cheap, especially with several moving status
+    // glyphs. During a reorder every row must participate in hit testing.
+    "& > *": { contain: "layout style paint" },
+    "&:not([data-dragging='true']):not([data-drag-pending='true']) > [data-desktop-item]": {
+      contentVisibility: "auto",
+      containIntrinsicSize: `auto ${uiSize(32)}`,
+    },
+    "&[data-scrolling='true'] *": {
+      transitionDuration: "0s !important",
+      transitionDelay: "0s !important",
+    },
+    "& .cowboy-session-grip:not(.cowboy-folder-chevron)": {
+      opacity: pinned ? 1 : 0,
+      transition: "opacity 120ms ease",
+      "&:hover": { bgcolor: "transparent", color: "text.secondary" },
+    },
+    "& [data-desktop-item]:hover .cowboy-session-grip:not(.cowboy-folder-chevron)": {
+      opacity: 1,
+      transitionDelay: "120ms",
+    },
+    "& [data-desktop-item]:focus-within .cowboy-session-grip:not(.cowboy-folder-chevron), & .cowboy-session-grip:not(.cowboy-folder-chevron):focus-visible":
+      { opacity: 1, transitionDelay: "0ms" },
+    "& [data-desktop-row-leading] [data-desktop-row-status]": {
+      opacity: pinned ? 0 : 1,
+      transition: "opacity 120ms ease",
+    },
+    "& [data-desktop-item]:hover [data-desktop-row-leading] [data-desktop-row-status]": {
+      opacity: 0,
+      transitionDelay: "120ms",
+    },
+    "& [data-desktop-item]:focus-within [data-desktop-row-leading] [data-desktop-row-status]": {
+      opacity: 0,
+      transitionDelay: "0ms",
+    },
+    "& [data-desktop-row-leading] .cowboy-session-grip": {
+      position: "absolute",
+      inset: 0,
+      width: "100%",
+      height: "100%",
+      p: 0,
+    },
+    "& .cowboy-session-actions:not(.Mui-disabled):not([data-menu-open='true'])": {
+      opacity: 0,
+      transition: "opacity 120ms ease",
+      "&:hover": { bgcolor: "transparent", color: "text.primary" },
+    },
+    "& [data-desktop-item]:hover .cowboy-session-actions": {
+      opacity: 1,
+      transitionDelay: "120ms",
+    },
+    "& [data-desktop-item]:focus-within .cowboy-session-actions, & .cowboy-session-actions:focus-visible":
+      { opacity: 1, transitionDelay: "0ms" },
+  };
+}

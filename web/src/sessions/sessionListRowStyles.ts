@@ -3,8 +3,43 @@ import { type Theme } from "@mui/material";
 import type React from "react";
 import { memo } from "react";
 import { desktopItemFocusBoxShadow, desktopListItemSx } from "../desktop/DesktopEmbeddedControl";
+import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 
 export const CURRENT_ROW_FILL = 0.12;
+const DESKTOP_SIDEBAR_INDENT = 12;
+
+/** Workspace rows use a fill, not an edge or a standing border. The cursor
+ * ring is paint-only: opening a session and moving the cursor are independent. */
+export function desktopInsetRowSx() {
+  const focus = {
+    bgcolor: tokenVar("element.selected"),
+    outline: "none",
+    boxShadow: desktopItemFocusBoxShadow,
+    "@media (forced-colors: active)": { outline: "2px solid Highlight", outlineOffset: -2 },
+  };
+  const currentFocus = { ...focus, bgcolor: tokenVar("element.selectedHover") };
+  return {
+    border: 0,
+    borderRadius: `${UI_RADIUS.inset}px`,
+    minWidth: 0,
+    bgcolor: "transparent",
+    "&:hover": { bgcolor: tokenVar("element.hover") },
+    "&&.Mui-selected, &&[data-desktop-current='true']": {
+      bgcolor: tokenVar("accent.bg"),
+    },
+    "&&.Mui-selected:hover, &&[data-desktop-current='true']:hover": {
+      bgcolor: tokenVar("accent.bg"),
+    },
+    "&:focus-within, &.Mui-focusVisible": focus,
+    "&&.Mui-selected:focus-within, &&[data-desktop-current='true']:focus-within": currentFocus,
+    // The workspace-wide focus stylesheet also paints programmatically
+    // focused rows. Keep its ring, but use the sidebar's selected fills.
+    "[data-desktop-region='sessions.list'][data-desktop-focused='true'] &.MuiListItemButton-root[data-desktop-item]:focus":
+      focus,
+    "[data-desktop-region='sessions.list'][data-desktop-focused='true'] &.MuiListItemButton-root[data-desktop-item][data-desktop-current='true']:focus":
+      currentFocus,
+  };
+}
 
 export const SessionRowMemo = memo(
   function SessionRowMemo({
@@ -34,7 +69,11 @@ export function buildSessionListRowStyles(
   mobileDrawer: boolean,
 ): SessionListRowStyles {
   const ROW_BASE_PL = mobileDrawer ? "0px" : "max(env(safe-area-inset-left), 4px)";
-  const ROW_END_PR = mobileDrawer ? 0 : "max(env(safe-area-inset-right), 4px)";
+  const ROW_END_PR = desktop
+    ? uiSize(6)
+    : mobileDrawer
+      ? 0
+      : "max(env(safe-area-inset-right), 4px)";
   const INDENT_STEP = `calc(${ROW_BASE_PL} + 14px)`;
   const INDENT_FINE_STEP = 12;
 
@@ -46,27 +85,29 @@ export function buildSessionListRowStyles(
     pl: string;
     ml: string;
     "@media (pointer: fine) and (hover: hover)": { pl: string; ml: string };
-  } => ({
-    pl: `calc(${ROW_BASE_PL} + ${String(extraPl)}px)`,
-    ml: `calc(${String(depth)} * ${INDENT_STEP})`,
-    "@media (pointer: fine) and (hover: hover)": {
-      pl: `${String(extraFinePl)}px`,
-      ml: `${String(depth * INDENT_FINE_STEP)}px`,
-    },
-  });
+  } =>
+    desktop
+      ? {
+          pl: uiSize(6 + extraPl),
+          ml: uiSize(depth * DESKTOP_SIDEBAR_INDENT),
+          "@media (pointer: fine) and (hover: hover)": {
+            pl: uiSize(6 + extraPl),
+            ml: uiSize(depth * DESKTOP_SIDEBAR_INDENT),
+          },
+        }
+      : {
+          pl: `calc(${ROW_BASE_PL} + ${String(extraPl)}px)`,
+          ml: `calc(${String(depth)} * ${INDENT_STEP})`,
+          "@media (pointer: fine) and (hover: hover)": {
+            pl: `${String(extraFinePl)}px`,
+            ml: `${String(depth * INDENT_FINE_STEP)}px`,
+          },
+        };
 
-  const flushRowSx = desktop
-    ? {
-        borderWidth: 0,
-        borderRadius: 0,
-        "&.Mui-focusVisible": {
-          boxShadow: desktopItemFocusBoxShadow,
-        },
-      }
-    : {};
+  const flushRowSx = desktop ? desktopInsetRowSx() : {};
 
   const treeGuideSx = (depth: number): Record<string, unknown> => {
-    if (depth === 0) return {};
+    if (desktop || depth === 0) return {};
     const levels = Array.from({ length: depth }, (_, level) => level);
     return {
       "&::before": {

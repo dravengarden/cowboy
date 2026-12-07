@@ -307,7 +307,7 @@ await fetch("/report/${token}", { method: "POST", body: JSON.stringify(result) }
                   : suite === "dormant-session"
                     ? 32
                     : suite === "session-fold"
-                      ? 8
+                      ? 9
                       : suite === "managed-calls"
                         ? 16
                         : suite === "info-metrics"

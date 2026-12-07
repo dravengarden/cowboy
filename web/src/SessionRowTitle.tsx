@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 import {
+  CloudOffOutlined,
   DragIndicator,
   FolderOpenOutlined,
   FolderOutlined,
+  FolderSpecialOutlined,
   LabelOutlined,
 } from "@mui/icons-material";
 import { Box, Chip, IconButton, Stack, Typography } from "@mui/material";
@@ -15,15 +17,17 @@ import { providerName } from "./providerPresentation";
 import { sessionMachinePresentation } from "./sessionExecution";
 import { sessionListProjectLabel } from "./sessionProject";
 import { desktopSize } from "./surface/desktopSize";
-import {
-  UI_FONT_FAMILY,
-  UI_ICON,
-  UI_RADIUS,
-  UI_TYPE,
-  UI_WEIGHT,
-  uiSize,
-} from "./ui/tokens/designTokens";
+import { UI_FONT_FAMILY, UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
 import { tokenVar } from "./ui/themes/variables";
+import { StatusDot as UiStatusDot } from "./ui/primitives/StatusBadge";
+import {
+  DesktopRowLeading,
+  DesktopRowProviderIcon,
+  DesktopSidebarRowText,
+} from "./sessions/DesktopSidebarRowChrome";
+import { desktopSessionFacts, DesktopSessionFactLine } from "./sessions/DesktopSessionRowFacts";
+import { useDesktopSessionRowFacts } from "./sessions/useDesktopSessionRowFacts";
+import type { SubscriptionSnapshot } from "./subscriptionAccounts";
 import { useSessionModelOption } from "./useSessionMetaStore";
 import type { useSortable } from "./useSortable";
 import { useLiveAwaiting } from "./usePeerWatches";
@@ -141,15 +145,23 @@ export function SessionRailStatus({ session }: { session: SessionMeta }): React.
 export function DesktopSessionRowTitle({
   session: s,
   active,
-  children,
   grip,
+  accounts,
+  handedOff,
+  foldedChildren,
+  foldControl,
+  actions,
 }: {
   session: SessionMeta;
   active: boolean;
-  children: ReactNode;
   grip: ReactNode;
+  accounts: SubscriptionSnapshot | undefined;
+  handedOff: boolean;
+  foldedChildren: readonly SessionMeta[] | undefined;
+  foldControl: ReactNode;
+  actions: ReactNode;
 }): React.JSX.Element {
-  const awaiting = useLiveAwaiting(s.awaiting);
+  const facts = useDesktopSessionRowFacts({ session: s, active, accounts, foldedChildren });
   const configuredModel = useSessionModelOption(s.id);
   const model =
     configuredModel ||
@@ -160,106 +172,103 @@ export function DesktopSessionRowTitle({
   const title = s.title.startsWith(`${s.provider} · `)
     ? s.title.slice(s.provider.length + 3)
     : s.title;
+  const glyph = facts.uncached ? (
+    <CloudOffOutlined
+      aria-label="Not cached on this device"
+      sx={{ fontSize: UI_ICON.sm, color: tokenVar("status.error.fg") }}
+    />
+  ) : facts.attention ? (
+    <UiStatusDot tone="warning" size={7} label={facts.attention} />
+  ) : (
+    <StatusDot
+      status={s.status}
+      awaiting={facts.awaiting}
+      backgroundTasks={s.background_tasks}
+      providerUpdate={s.provider_update}
+      resourceWait={s.resource_wait}
+    />
+  );
   return (
-    <Stack sx={{ flex: 1, minWidth: 0, justifyContent: "center", gap: uiSize(1) }}>
-      <Stack direction="row" alignItems="center" sx={{ minWidth: 0, gap: uiSize(4) }}>
-        <Box
-          component="span"
+    <Stack sx={{ flex: 1, minWidth: 0, justifyContent: "center", gap: uiSize(2) }}>
+      <Box
+        data-desktop-row-line="title"
+        sx={{ display: "flex", alignItems: "center", minWidth: 0, gap: uiSize(4) }}
+      >
+        <DesktopRowLeading glyph={glyph} grip={grip} />
+        <DesktopRowProviderIcon session={s} />
+        <DesktopSidebarRowText
+          title={title}
+          titleHint={s.title}
+          titleDetail={sessionListProjectLabel(s)}
+          active={active}
+          subtitle={subtitle}
+          subtitleDetail={machine.description}
+          subtitleColor={
+            machine.unavailable ? tokenVar("status.warning.fg") : tokenVar("text.muted")
+          }
+          actions={actions}
+          sessionCommands
+        />
+      </Box>
+      <DesktopSessionFactLine
+        badges={desktopSessionFacts(s, facts, handedOff)}
+        fold={foldControl}
+      />
+    </Stack>
+  );
+}
+
+/** The count is part of the folder identity, not a right-aligned badge. */
+export function DesktopFolderIdentity({ row }: { row: FolderRow }): React.JSX.Element {
+  const f = row.folder;
+  const bound = f.project || f.defaults?.project || f.defaults?.review_directory;
+  const Icon = bound ? FolderSpecialOutlined : FolderOutlined;
+  const activity = [
+    row.activity.attention ? `${row.activity.attention} need attention` : null,
+    row.activity.working ? `${row.activity.working} working` : null,
+    row.activity.live ? `${row.activity.live} ready` : null,
+  ];
+  const detail = [bound, `${row.sessionCount} sessions`, ...activity].filter(Boolean).join(" · ");
+  return (
+    <Box
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        minWidth: 0,
+        gap: uiSize(4),
+        overflow: "hidden",
+      }}
+    >
+      <Icon
+        data-desktop-folder-icon={bound ? "bound" : "folder"}
+        sx={{ flexShrink: 0, fontSize: UI_TYPE.base, color: tokenVar("accent.solid") }}
+      />
+      <HintTooltip title={f.name} detail={detail} enterDelay={500}>
+        <Typography
+          noWrap
           sx={{
-            position: "relative",
-            width: uiSize(15),
-            display: "inline-flex",
-            alignItems: "center",
-            justifyContent: "center",
-            flexShrink: 0,
-            "& .cowboy-session-grip-slot": {
-              position: "absolute",
-              inset: 0,
-              width: "100%",
-              height: "100%",
-            },
+            flex: "0 1 auto",
+            minWidth: 0,
+            fontSize: UI_TYPE.sm,
+            fontWeight: UI_WEIGHT.heading,
+            color: tokenVar("text.primary"),
           }}
         >
-          <Box component="span" data-desktop-row-status sx={{ display: "inline-flex" }}>
-            <StatusDot
-              status={s.status}
-              awaiting={awaiting}
-              backgroundTasks={s.background_tasks}
-              providerUpdate={s.provider_update}
-              resourceWait={s.resource_wait}
-            />
-          </Box>
-          {grip}
-        </Box>
-        <HintTooltip title={s.title} detail={sessionListProjectLabel(s)} enterDelay={500}>
-          <Typography
-            noWrap
-            sx={{
-              flex: "1 1 auto",
-              minWidth: 0,
-              fontSize: UI_TYPE.md,
-              lineHeight: 1.25,
-              fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
-            }}
-          >
-            {title}
-          </Typography>
-        </HintTooltip>
-        <HintTooltip title={subtitle} detail={machine.description} enterDelay={500}>
-          <Typography
-            data-desktop-session-subtitle
-            noWrap
-            sx={{
-              flex: "0 1 auto",
-              minWidth: 0,
-              maxWidth: "45%",
-              textAlign: "right",
-              color: machine.unavailable ? "warning.main" : tokenVar("text.muted"),
-              fontSize: UI_TYPE.sm,
-              lineHeight: 1.25,
-            }}
-          >
-            {subtitle}
-          </Typography>
-        </HintTooltip>
-      </Stack>
-      {/* The optional facts line fits inside the same 32px row; an approval
-          or pending send changing state must not grow the sidebar's rows. */}
-      <Box
-        data-desktop-row-facts
+          {f.name}
+        </Typography>
+      </HintTooltip>
+      <Typography
+        data-desktop-folder-count
         sx={{
-          display: "flex",
-          alignItems: "center",
-          minWidth: 0,
-          gap: uiSize(4),
-          pl: uiSize(19),
-          height: uiSize(14),
-          overflowX: "auto",
-          overflowY: "hidden",
-          scrollbarWidth: "none",
-          "&:empty": { display: "none" },
-          "&::-webkit-scrollbar": { display: "none" },
-          "& > *": { flexShrink: 0 },
-          "& .MuiChip-root, & [data-session-calls]": {
-            height: uiSize(13),
-            border: 0,
-            borderRadius: `${UI_RADIUS.tail}px`,
-            fontSize: UI_TYPE.xs,
-            minWidth: 0,
-            bgcolor: "transparent",
-            px: 0,
-          },
-          "& .MuiChip-label": { px: uiSize(2), fontSize: UI_TYPE.xs },
-          "& .MuiTypography-root": { fontSize: UI_TYPE.xs, lineHeight: 1 },
-          "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
+          flexShrink: 0,
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontSize: UI_TYPE.xs,
+          color: tokenVar("text.muted"),
         }}
       >
-        {children}
-        <DelegatedCount awaiting={awaiting} />
-        <SessionCallsBadge sessionId={s.id} />
-        <SessionCacheGlyph sessionId={s.id} active={active} />
-      </Box>
-    </Stack>
+        {row.sessionCount}
+      </Typography>
+    </Box>
   );
 }
 
@@ -279,6 +288,30 @@ export function SessionFolderTitle({
   onPick: (id: string) => void;
 }) {
   const f = row.folder;
+  if (desktop)
+    return (
+      <Box sx={{ display: "flex", flex: 1, minWidth: 0, alignItems: "center", gap: uiSize(4) }}>
+        <DesktopFolderIdentity row={row} />
+        {/* At large text scales the global inbox remains reachable; keep
+            the folder identity and actions from colliding in a narrow pane. */}
+        <Box
+          sx={{
+            display: "flex",
+            flexShrink: 0,
+            "&:empty": { display: "none" },
+            "@container sidebar-folder (max-width: calc(10em + 6px))": { display: "none" },
+          }}
+        >
+          <SessionAttentionMenu
+            sessions={sessions}
+            folder={f.id}
+            folders={folders}
+            onPick={onPick}
+            compact
+          />
+        </Box>
+      </Box>
+    );
   const Icon = row.expanded ? FolderOpenOutlined : FolderOutlined;
   const name = (
     <Typography
@@ -287,35 +320,22 @@ export function SessionFolderTitle({
       sx={{
         minWidth: 0,
         fontWeight: 600,
-        ...(desktop && { flex: 1, fontSize: UI_TYPE.md, fontWeight: UI_WEIGHT.strong }),
       }}
     >
       {f.name}
     </Typography>
   );
   return (
-    <Stack
-      direction="row"
-      spacing={desktop ? 0 : 0.75}
-      alignItems="center"
-      sx={{ minWidth: 0, ...(desktop && { gap: uiSize(4) }) }}
-    >
+    <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
       <Icon
         fontSize="medium"
         sx={{
           flexShrink: 0,
           color: "text.secondary",
-          ...(desktop && { fontSize: UI_ICON.sm }),
         }}
       />
-      {desktop ? (
-        <HintTooltip title={f.name} detail={f.project ?? undefined} enterDelay={500}>
-          {name}
-        </HintTooltip>
-      ) : (
-        name
-      )}
-      {f.project && !desktop && (
+      {name}
+      {f.project && (
         <Chip
           size="small"
           icon={<LabelOutlined sx={{ fontSize: `${uiSize(12.5)} !important` }} />}
@@ -339,11 +359,6 @@ export function SessionFolderTitle({
         sx={{
           flexShrink: 0,
           fontVariantNumeric: "tabular-nums",
-          ...(desktop && {
-            fontFamily: UI_FONT_FAMILY.mono,
-            fontSize: UI_TYPE.sm,
-            color: tokenVar("text.muted"),
-          }),
         }}
       >
         {row.sessionCount}
@@ -377,35 +392,35 @@ export function SessionRowGrip({
         color: "text.disabled",
       }}
     >
-      <DragIndicator sx={{ fontSize: "1.25rem" }} />
+      <DragIndicator sx={{ fontSize: desktop ? UI_ICON.sm : "1.25rem" }} />
     </IconButton>
   );
+  if (desktop)
+    return (
+      <HintTooltip
+        title="Drag to reorder"
+        shortcut="O"
+        detail="Order mode · J/K move · Esc done"
+        placement="right"
+        enterDelay={600}
+        enterNextDelay={600}
+      >
+        {button}
+      </HintTooltip>
+    );
   return (
     <Box
       className="cowboy-session-grip-slot"
       sx={{
         position: "relative",
-        width: desktop ? uiSize(16) : desktopSize(44),
-        height: desktop ? uiSize(24) : desktopSize(44),
+        width: desktopSize(44),
+        height: desktopSize(44),
         flexShrink: 0,
         display: "grid",
         placeItems: "center",
       }}
     >
-      {desktop ? (
-        <HintTooltip
-          title="Drag to reorder"
-          shortcut="O"
-          detail="Order mode · J/K move · Esc done"
-          placement="right"
-          enterDelay={600}
-          enterNextDelay={600}
-        >
-          {button}
-        </HintTooltip>
-      ) : (
-        button
-      )}
+      {button}
     </Box>
   );
 }

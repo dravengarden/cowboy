@@ -13,7 +13,7 @@ import { SessionAttentionMenu } from "../SessionAttention";
 import type { useSessionFoldControl } from "../SessionFoldControl";
 import { ShortcutKeycap } from "../ShortcutKeycap";
 import type { SessionTreeRow } from "../sessionTree";
-import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import { UI_RADIUS, UI_TYPE, uiSize } from "../ui/tokens/designTokens";
 import { MovePickLabel, type MovePickSubject, SessionsSpotlight } from "./SessionListChrome";
 
 export const DesktopSessionShortcut = lazy(async () => {
@@ -196,23 +196,29 @@ function SessionListAttentionInbox({
 }) {
   if (!floating) return <SessionAttentionMenu sessions={sessions} onPick={onPick} />;
   if (hidden) return null;
-  // The inbox stays reachable without allocating another row each time an
-  // approval or question arrives elsewhere.
+  // Keep the attention inbox out of the tree's hit targets. The previous
+  // floating inbox covered folder counts and their revealed row actions.
+  // An empty inbox still costs no vertical space.
   return (
     <Box
       sx={{
-        position: "absolute",
-        right: uiSize(4),
-        top: uiSize(4),
-        zIndex: 2,
-        pointerEvents: "none",
-        "& > *": { pointerEvents: "auto" },
+        display: "flex",
+        flexShrink: 0,
+        justifyContent: "flex-end",
+        px: uiSize(6),
+        pt: uiSize(2),
+        "&:empty": { display: "none" },
         "& [data-session-attention-inbox]": {
-          minHeight: uiSize(24),
-          bgcolor: tokenVar("surface.elevated"),
+          minHeight: uiSize(20),
+          height: uiSize(20),
+          px: uiSize(4),
+          py: 0,
+          fontSize: UI_TYPE.sm,
+          textTransform: "none",
+          bgcolor: tokenVar("surface.panel"),
           border: `1px solid ${tokenVar("border.subtle")}`,
-          borderRadius: `${UI_RADIUS.control}px`,
-          boxShadow: tokenVar("shadow.overlay"),
+          borderRadius: `${UI_RADIUS.inset}px`,
+          "@media (pointer: fine)": { minHeight: uiSize(20) },
         },
       }}
     >

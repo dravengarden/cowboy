@@ -30,7 +30,8 @@ import {
   SessionsSpotlight,
 } from "./sessions/SessionListChrome";
 import { SessionListOverlays } from "./sessions/SessionListOverlays";
-import { renderSessionTreeRow } from "./sessions/SessionListRows";
+import { renderSessionTreeRow, type SessionListRowsContext } from "./sessions/SessionListRows";
+import { desktopSidebarListSx } from "./sessions/desktopSidebarListSx";
 import {
   buildSessionListRowStyles,
   CURRENT_ROW_FILL,
@@ -122,115 +123,31 @@ function buildSessionListSx({
       : mobileDrawer
         ? "calc(84px + env(safe-area-inset-bottom, 0px))"
         : "calc(76px + env(safe-area-inset-bottom, 0px))",
-    "& .cowboy-session-grip": { mx: "-10px" },
-    "& .cowboy-session-grip-slot": { width: 24 },
-    "& .cowboy-session-actions": { ml: 0 },
-    "& .cowboy-folder-chevron": { width: 28, mx: 0 },
-    "@media (pointer: fine) and (hover: hover)": {
-      py: 0.5,
-      "& .cowboy-session-grip, & .cowboy-session-actions": {
-        width: desktopSize(24),
-        minWidth: 0,
-        height: desktopSize(32),
-        minHeight: 0,
-        borderRadius: "6px",
-      },
-      "& .cowboy-session-grip": { mx: desktopSize(-4) },
-      "& .cowboy-session-grip-slot": { width: desktopSize(16), height: desktopSize(32) },
-      "& .cowboy-session-actions": { ml: 0.25, mr: 0 },
-      "& .cowboy-folder-chevron": { width: 24, mx: 0 },
-      "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
-        fontSize: "1.125rem",
-      },
-    },
-    ...(desktop && {
-      // Composite sections retain layout containment; individual rows also isolate paint.
-      "& > *": { contain: "layout" },
-      "& > [data-desktop-item]": { contain: "layout style paint" },
-      // Prevent animated spinners from overlap-promoting every sibling row to an IOSurface.
-      "&:not([data-dragging='true']):not([data-drag-pending='true']) > [data-desktop-item]": {
-        contentVisibility: "auto",
-        containIntrinsicSize: "auto 52px",
-      },
-      "&[data-scrolling='true'] *": {
-        transitionDuration: "0s !important",
-        transitionDelay: "0s !important",
-      },
-      "& .cowboy-session-grip:not(.cowboy-folder-chevron)": {
-        opacity: pinned ? 1 : 0,
-        transition: "opacity 120ms ease",
-        "&:hover": { bgcolor: "transparent", color: "text.secondary" },
-      },
-      "& [data-desktop-item]:hover .cowboy-session-grip:not(.cowboy-folder-chevron)": {
-        opacity: 1,
-        transitionDelay: "250ms",
-      },
-      "& [data-desktop-item]:focus .cowboy-session-grip:not(.cowboy-folder-chevron), & .cowboy-session-grip:not(.cowboy-folder-chevron):focus-visible":
-        {
-          opacity: 1,
-          transitionDelay: "0ms",
-        },
-      "& .cowboy-session-actions:not(.Mui-disabled):not([data-menu-open='true'])": {
-        opacity: 0,
-        transition: "opacity 120ms ease",
-        "&:hover": { bgcolor: "transparent", color: "text.primary" },
-      },
-      "& [data-desktop-item]:hover .cowboy-session-actions": {
-        opacity: 1,
-        transitionDelay: "250ms",
-      },
-      "& [data-desktop-item]:focus .cowboy-session-actions, & .cowboy-session-actions:focus-visible":
-        {
-          opacity: 1,
-          transitionDelay: "0ms",
-        },
-      "& .cowboy-folder-trailing": {
-        position: "relative",
-        flexShrink: 0,
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "flex-end",
-        minWidth: `calc(2 * ${desktopSize(24)} + 6px)`,
-        ml: 0.5,
-      },
-      "& .cowboy-folder-trailing [data-folder-activity]": {
-        mr: desktopSize(6),
-        transition: "opacity 120ms ease",
-      },
-      "& .cowboy-folder-trailing .cowboy-row-actions": {
-        position: "absolute",
-        top: 0,
-        bottom: 0,
-        right: 0,
-        display: "flex",
-        alignItems: "center",
-        gap: "2px",
-        opacity: 0,
-        pointerEvents: "none",
-        transition: "opacity 120ms ease",
-        "& .cowboy-session-actions": { ml: 0 },
-      },
-      "& [data-desktop-item]:hover .cowboy-folder-trailing .cowboy-row-actions": {
-        opacity: 1,
-        pointerEvents: "auto",
-        transitionDelay: "250ms",
-      },
-      "& [data-desktop-item]:hover .cowboy-folder-trailing [data-folder-activity]": {
-        opacity: 0,
-        transitionDelay: "250ms",
-      },
-      "& [data-desktop-item]:focus .cowboy-folder-trailing .cowboy-row-actions, & .cowboy-folder-trailing .cowboy-row-actions:focus-within, & .cowboy-folder-trailing[data-menu-open='true'] .cowboy-row-actions":
-        {
-          opacity: 1,
-          pointerEvents: "auto",
-          transitionDelay: "0ms",
-        },
-      "& [data-desktop-item]:focus .cowboy-folder-trailing [data-folder-activity], & .cowboy-folder-trailing:focus-within [data-folder-activity], & .cowboy-folder-trailing[data-menu-open='true'] [data-folder-activity]":
-        {
-          opacity: 0,
-          transitionDelay: "0ms",
-        },
-    }),
+    ...(desktop
+      ? desktopSidebarListSx(pinned)
+      : {
+          "& .cowboy-session-grip": { mx: "-10px" },
+          "& .cowboy-session-grip-slot": { width: 24 },
+          "& .cowboy-session-actions": { ml: 0 },
+          "& .cowboy-folder-chevron": { width: 28, mx: 0 },
+          "@media (pointer: fine) and (hover: hover)": {
+            py: 0.5,
+            "& .cowboy-session-grip, & .cowboy-session-actions": {
+              width: desktopSize(24),
+              minWidth: 0,
+              height: desktopSize(32),
+              minHeight: 0,
+              borderRadius: "6px",
+            },
+            "& .cowboy-session-grip": { mx: desktopSize(-4) },
+            "& .cowboy-session-grip-slot": { width: desktopSize(16), height: desktopSize(32) },
+            "& .cowboy-session-actions": { ml: 0.25, mr: 0 },
+            "& .cowboy-folder-chevron": { width: 24, mx: 0 },
+            "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
+              fontSize: "1.125rem",
+            },
+          },
+        }),
   };
 }
 
@@ -244,12 +161,7 @@ function buildSessionListRowsContext(params: {
   ordering: ReturnType<typeof useSessionListOrdering>;
   fold: ReturnType<typeof useSessionFoldControl>;
   styles: ReturnType<typeof buildSessionListRowStyles>;
-  rowLive: React.MutableRefObject<{
-    onPick: (id: string) => void;
-    onDraftCopy: (document: string, session: SessionMeta) => void;
-    onRequestInfo: (s: SessionMeta) => void;
-    activeId: string | null;
-  }>;
+  rowLive: SessionListRowsContext["rowLive"];
   hoverPrefetchTimer: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
   onPick: (id: string) => void;
   onDraftAction: (action: WorkspaceDraftAction) => void;
@@ -351,8 +263,6 @@ export function SessionList({
 }): React.JSX.Element {
   const listRef = useRef<HTMLUListElement>(null);
   const hoverPrefetchTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const rowLive = useRef({ onPick, onDraftCopy, onRequestInfo, activeId });
-  rowLive.current = { onPick, onDraftCopy, onRequestInfo, activeId };
 
   const state = useSessionListState({
     sessions,
@@ -429,6 +339,8 @@ export function SessionList({
     el: HTMLElement,
     detail: { toggle?: boolean } = {},
   ): void => executeSessionRowCommand(commandCtx, command, rowKey, el, detail);
+  const rowLive = useRef({ onPick, onDraftCopy, onRequestInfo, activeId, runRowCommand });
+  rowLive.current = { onPick, onDraftCopy, onRequestInfo, activeId, runRowCommand };
   const runRowCommandRef = useRef(runRowCommand);
   runRowCommandRef.current = runRowCommand;
 
