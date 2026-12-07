@@ -23,6 +23,14 @@ import {
 
 export { type DraftDocumentSnapshot, type DraftLibrarySnapshot, DraftMergeError };
 
+function newDocumentId(isKnown: (id: string) => boolean): string {
+  let id: string;
+  do {
+    id = mintShortId("doc", SHORT_ID_TIER_M);
+  } while (isKnown(id));
+  return id;
+}
+
 /** Per-document durable replicas keep large bodies out of the library index.
  * Outbox delta merges preserve other tabs' authored operations. The server
  * arbitrates versions. A refused write is merged three-way with the newer
@@ -273,10 +281,7 @@ export function createDraftRepository(options: RepositoryOptions) {
     attachments: DraftDocument["attachments"] = [],
     extra?: { trashed?: boolean; source_session_id?: string | null },
   ): Promise<string> {
-    let id: string;
-    do {
-      id = mintShortId("doc", SHORT_ID_TIER_M);
-    } while (owners.has(id) || library.entries.some((entry) => entry.id === id));
+    const id = newDocumentId((id) => owners.has(id) || library.entries.some((entry) => entry.id === id));
     await document(id).change({
       type: "create",
       title,
