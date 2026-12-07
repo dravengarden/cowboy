@@ -301,6 +301,19 @@ function handleSessionsMessage(msg: Extract<Outbound, { type: "sessions" }>): vo
       }
 }
 
+// Plain live streaming can only append or coalesce an irrelevant tail.
+// Share a token across these successors, including frame-batched updates.
+export const streamingTimelineIdentity = new WeakMap<Envelope[], object>();
+
+function recordStreamingTimeline(previous: Envelope[], next: Envelope[], env: Envelope): void {
+  if (previous === next || env.kind !== "update") return;
+  const kind = env.update.sessionUpdate;
+  if (kind !== "agent_message_chunk" && kind !== "agent_thought_chunk" && kind !== "usage_update") return;
+  const identity = streamingTimelineIdentity.get(previous) ?? {};
+  streamingTimelineIdentity.set(previous, identity);
+  streamingTimelineIdentity.set(next, identity);
+}
+
 function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
 
       const env = msg.envelope;
@@ -407,7 +420,14 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
           echoedOptimisticCmids,
         );
       }
-      setState({
+      const previousTimeline = rt.state.timelines.get(env.session_id);
+      const nextTimeline = timelines.get(env.session_id);
+      if (previousTimeline && nextTimeline) recordStreamingTimeline(previousTimeline, nextTimeline, env);
+      if (
+        timelines !== rt.state.timelines ||
+        pagination !== rt.state.pagination ||
+        optimisticMessages !== rt.state.optimisticMessages
+      ) setState({
         ...rt.state,
         // Live fan-out covers every running session. Only the MRU working set
         // owns transcript payloads; inactive evictions rehydrate on demand.
