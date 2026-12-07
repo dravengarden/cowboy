@@ -172,7 +172,6 @@ function DesktopEditorInsertCluster({
   onSlash,
   onReference,
   onAttach,
-  sharedFilePicker,
   renderAction,
 }: {
   kind: DesktopEditorFormatRowProps["kind"];
@@ -182,7 +181,6 @@ function DesktopEditorInsertCluster({
   onSlash?: (() => void) | undefined;
   onReference?: (() => void) | undefined;
   onAttach: () => void;
-  sharedFilePicker: boolean;
   renderAction: (spec: DesktopToolbarButtonSpec) => ReactNode;
 }): React.JSX.Element {
   return (
@@ -234,14 +232,7 @@ function DesktopEditorInsertCluster({
         })}
       {renderAction({
         id: "attach",
-        icon: (
-          <>
-            {/* The desktop file chooser remains one action for both kinds
-                of insertion; give its two choices their familiar glyphs. */}
-            {sharedFilePicker && <AlternateEmail />}
-            <AttachFile sx={{ transform: "scale(0.76)" }} />
-          </>
-        ),
+        icon: <AttachFile sx={{ transform: "scale(0.86)" }} />,
         label: "Attach",
         title: "Attach image or file",
         key: DESKTOP_WORKSPACE_KEYS.composerAttach,
@@ -564,7 +555,6 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
       onSlash={onSlash}
       onReference={filePicker ? undefined : onReference}
       onAttach={filePicker ?? onAttach}
-      sharedFilePicker={session && !!filePicker}
       renderAction={renderAction}
     />
   );

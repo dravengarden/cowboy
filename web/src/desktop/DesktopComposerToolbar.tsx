@@ -508,8 +508,8 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           onMoreOpen={setFormatAnchor}
           onMoreClose={() => setFormatAnchor(null)}
           onSlash={slash}
+          onReference={reference}
           onAttach={props.onAttach}
-          filePicker={openFile}
           onFormat={format}
           onToggleSourceMode={toggleComposerSourceMode}
         />
