@@ -2,11 +2,18 @@ import { Box, ButtonBase, keyframes, type SxProps, type Theme } from "@mui/mater
 import type { ReactNode } from "react";
 import {
   UI_FONT_FAMILY,
+  UI_ICON_STEPS,
   UI_MOTION,
   UI_RADIUS,
+  UI_TYPE,
+  UI_TYPOGRAPHY_VARIANTS,
+  UI_WEIGHT,
+  type UiIconSize,
   type UiTone,
+  uiIconDesignPx,
+  uiIconSize,
   uiSize,
-  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+} from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 // Render-time use only, so the StatusGlyph ↔ LoadingMark import cycle is inert.
 import { type GlyphStatus, glyphStatusFromWord, StatusGlyph } from "./StatusGlyph";
@@ -24,7 +31,7 @@ const pulseKeyframes = keyframes`
 export interface StatusDotProps {
   tone?: UiTone | undefined;
   pulse?: boolean | undefined;
-  size?: number | undefined;
+  size?: UiIconSize | undefined;
   label?: string | undefined;
 }
 
@@ -42,14 +49,15 @@ export function StatusDot({
       role={label ? "img" : undefined}
       aria-label={label}
       aria-hidden={label ? undefined : true}
+      data-mobile-css-animation={pulse ? "" : undefined}
       sx={{
         display: "inline-block",
-        width: uiSize(size),
-        height: uiSize(size),
+        width: uiIconSize(size),
+        height: uiIconSize(size),
         borderRadius: `${String(UI_RADIUS.pill)}px`,
         bgcolor: color,
         flexShrink: 0,
-        boxShadow: tone !== "neutral" ? `0 0 0 2px ${tokens.tones[tone].bg}` : "none",
+        boxShadow: tone !== "neutral" ? `0 0 0 ${uiSize(2)} ${tokens.tones[tone].bg}` : "none",
         ...(pulse
           ? {
               animation: `${pulseKeyframes} 1.8s ease-in-out infinite`,
@@ -63,8 +71,10 @@ export function StatusDot({
 
 export interface LoadingMarkProps {
   tone?: UiTone | undefined;
-  size?: number | undefined;
+  size?: UiIconSize | undefined;
   label?: string | undefined;
+  /** When a surrounding status row or glyph already supplies the name. */
+  decorative?: boolean | undefined;
 }
 
 /**
@@ -73,22 +83,25 @@ export interface LoadingMarkProps {
  */
 export function LoadingMark({
   tone = "accent",
-  size = 13,
+  size = "sm",
   label = "Running",
+  decorative = false,
 }: LoadingMarkProps): React.JSX.Element {
   const tokens = useUiTokens();
   const color = tokens.tones[tone].solid;
   return (
     <Box
       component="span"
-      role="status"
-      aria-label={label}
+      role={decorative ? undefined : "status"}
+      aria-label={decorative ? undefined : label}
+      aria-hidden={decorative || undefined}
+      data-mobile-css-animation=""
       sx={{
         display: "inline-block",
-        width: uiSize(size),
-        height: uiSize(size),
+        width: uiIconSize(size),
+        height: uiIconSize(size),
         borderRadius: "50%",
-        border: `1.75px solid ${tokens.tones[tone].bg}`,
+        border: `${uiSize(1.75)} solid ${tokens.tones[tone].bg}`,
         borderTopColor: color,
         borderRightColor: color,
         flexShrink: 0,
@@ -113,7 +126,8 @@ export interface StatusBadgeProps {
   dot?: boolean | undefined;
   loading?: boolean | undefined;
   mono?: boolean | undefined;
-  size?: "xs" | "sm" | undefined;
+  /** Glyph size; the surrounding data badge leaves room for it. */
+  size?: UiIconSize | undefined;
   sx?: SxProps<Theme> | undefined;
 }
 
@@ -151,11 +165,13 @@ export function StatusBadge({
           ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
         ]}
       >
-        <StatusGlyph status={lifecycle} label={label} size={size === "xs" ? 12 : 13} />
+        <StatusGlyph status={lifecycle} label={label} size={size} />
       </Box>
     );
   }
 
+  const iconPx = uiIconDesignPx(size);
+  const compact = iconPx <= UI_ICON_STEPS[0];
   return (
     <Box
       component="span"
@@ -165,16 +181,15 @@ export function StatusBadge({
           display: "inline-flex",
           alignItems: "center",
           gap: uiSize(5),
-          height: size === "xs" ? uiSize(16) : uiSize(18),
-          px: size === "xs" ? uiSize(6) : uiSize(7),
+          height: uiSize(Math.max(16, iconPx + 4.5)),
+          px: compact ? uiSize(6) : uiSize(7),
           borderRadius: `${String(UI_RADIUS.inset)}px`,
           bgcolor: palette.bg,
           border: `1px solid ${palette.border}`,
           color: palette.fg,
-          fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
-          fontSize: size === "xs" ? UI_TYPE.xs : UI_TYPE.sm,
-          fontWeight: UI_WEIGHT.strong,
-          lineHeight: 1,
+          ...UI_TYPOGRAPHY_VARIANTS.chip,
+          ...(mono ? { fontFamily: UI_FONT_FAMILY.mono } : {}),
+          fontSize: compact ? UI_TYPE.xs : UI_TYPE.sm,
           letterSpacing: mono ? "0.01em" : "0.005em",
           fontVariantNumeric: "tabular-nums",
           whiteSpace: "nowrap",
@@ -183,12 +198,17 @@ export function StatusBadge({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {loading ? <LoadingMark tone={tone} size={10} label={label} /> : null}
+      {loading ? <LoadingMark tone={tone} size={size} label={label} /> : null}
       {!loading && dot ? <StatusDot tone={tone} size={6} /> : null}
       {!loading && icon ? (
         <Box
           component="span"
-          sx={{ display: "inline-flex", alignItems: "center", fontSize: UI_TYPE.md }}
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            fontSize: uiIconSize(size),
+            "& .MuiSvgIcon-root": { fontSize: "inherit" },
+          }}
         >
           {icon}
         </Box>

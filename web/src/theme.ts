@@ -1,4 +1,4 @@
-import { uiSize, UI_FONT_FAMILY, UI_TYPE } from "./ui/tokens/designTokens";
+import { uiSize, UI_FONT_FAMILY, UI_ICON, UI_RADIUS, UI_TYPE } from "./ui/tokens/designTokens";
 import { desktopSize } from "./surface/desktopSize";
 import { loadingProgress, loadingProgressKeyframes } from "./loadingProgress";
 import { thoughtLensGlobals } from "./thoughtSurface";
@@ -138,6 +138,19 @@ export function useThemeMode(): ThemeControls {
 // are refreshed by createCowboyTheme.
 const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
   MuiCircularProgress: loadingProgress,
+  MuiSkeleton: {
+    styleOverrides: {
+      root: ({ ownerState }) => ({
+        backgroundColor: tokenVar("element.hover"),
+        ...(ownerState.variant !== "circular" ? { borderRadius: `${UI_RADIUS.inset}px` } : {}),
+        "&::after": { animationPlayState: "inherit" },
+        "@media (prefers-reduced-motion: reduce)": {
+          animation: "none",
+          "&::after": { animation: "none" },
+        },
+      }),
+    },
+  },
   // iOS Safari and the WKWebView shell both paint the UA tap wash on
   // the element under the finger. Opening Session settings mounts the
   // sheet dismiss under that same point, so the wash lands on the
@@ -216,7 +229,7 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
   // control drops below the ~40px tap-target floor, even when size="small"
   // is asked for desktop density — "mobile never small". Desktop keeps it.
   // Unify every icon button to the large session-list TAP TARGET (44px),
-  // while the GLYPH stays 1.5rem (MUI "medium") so it scales WITH the
+  // while the Mobile GLYPH stays 1.5rem (MUI "medium") so it scales WITH the
   // reading font like the rest of the UI — a big box, a font-tracking
   // glyph. `1.5rem` also normalises the icons that asked for `small`
   // (1.25rem) up to one size, and the text "/" skills glyph (1.375rem) is
@@ -342,6 +355,38 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
   // `action.selected` tint, which is enough.)
 };
 
+/** Desktop glyph hierarchy; retain the shared IconButton hit box and touch
+ * rules. Coarse-pointer products keep their established icon geometry. */
+const desktopIconComponents: NonNullable<ThemeOptions["components"]> = {
+  MuiSvgIcon: {
+    styleOverrides: {
+      root: { fontSize: UI_ICON.lg },
+      fontSizeSmall: { fontSize: UI_ICON.md },
+      fontSizeMedium: { fontSize: UI_ICON.lg },
+      fontSizeLarge: { fontSize: UI_ICON.xl },
+      fontSizeInherit: { fontSize: "inherit" },
+    },
+  },
+  MuiListItemIcon: {
+    styleOverrides: {
+      root: {
+        minWidth: uiSize(28),
+        "& .MuiSvgIcon-root": { fontSize: UI_ICON.md },
+      },
+    },
+  },
+  MuiIconButton: {
+    ...cowboyComponents.MuiIconButton,
+    defaultProps: { disableFocusRipple: false },
+    styleOverrides: {
+      root: {
+        ...(cowboyComponents.MuiIconButton?.styleOverrides?.root as Record<string, unknown>),
+        "& .MuiSvgIcon-root": { fontSize: UI_ICON.lg },
+      },
+    },
+  },
+};
+
 /** Cowboy's MUI theme for one resolved appearance palette. `useThemeMode`
  *  builds it from the persisted choice; scenes and fixtures build it for a
  *  fixed mode through `CowboyThemeProvider`. */
@@ -375,6 +420,7 @@ export function createCowboyTheme(
     : {};
   const desktopComponents: NonNullable<ThemeOptions["components"]> = !coarse
     ? {
+        ...desktopIconComponents,
         MuiButton: {
           styleOverrides: {
             root: {

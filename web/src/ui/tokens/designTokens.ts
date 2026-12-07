@@ -28,7 +28,7 @@ export interface UiRadiusTokens {
   readonly sheet: 12;
   /** Named Mobile inset confirmation card. */
   readonly actionSheet: 12;
-  /** Strictly reserved for tiny circular status dots and 4px progress tracks. */
+  /** Strictly reserved for tiny circular status dots and thin progress tracks. */
   readonly pill: 999;
 }
 
@@ -44,6 +44,16 @@ export const UI_RADIUS: UiRadiusTokens = {
   actionSheet: 12,
   pill: 999,
 };
+
+/** Hairlines keep their physical width; focusItem is an inset box-shadow. */
+export const UI_BORDER = {
+  subtle: "1px solid var(--cb-border-subtle)",
+  default: "1px solid var(--cb-border-default)",
+  strong: "1px solid var(--cb-border-strong)",
+  focus: "1px solid var(--cb-border-focus)",
+  focusItem: "inset 0 0 0 1px var(--cb-border-focusItem)",
+  dashed: "1.5px dashed var(--cb-border-focus)",
+} as const;
 
 export const UI_SPACE = {
   xxs: 2,
@@ -125,6 +135,36 @@ export function uiSize(px: number): string {
   return `${String(Number((px / UI_DEFAULT_ROOT_PX).toFixed(4)))}rem`;
 }
 
+/** Functional glyphs, in design px at the default Desktop root font size. */
+export const UI_ICON_STEPS = [11.5, 13.5, 15, 18, 22] as const;
+
+const UI_ICON_PX = {
+  xs: UI_ICON_STEPS[0],
+  sm: UI_ICON_STEPS[1],
+  md: UI_ICON_STEPS[2],
+  lg: UI_ICON_STEPS[3],
+  xl: UI_ICON_STEPS[4],
+} as const;
+
+export const UI_ICON = {
+  xs: uiSize(UI_ICON_PX.xs),
+  sm: uiSize(UI_ICON_PX.sm),
+  md: uiSize(UI_ICON_PX.md),
+  lg: uiSize(UI_ICON_PX.lg),
+  xl: uiSize(UI_ICON_PX.xl),
+} as const;
+
+export type UiIconSize = keyof typeof UI_ICON | number;
+
+export function uiIconSize(size: UiIconSize): string {
+  return typeof size === "number" ? uiSize(size) : UI_ICON[size];
+}
+
+/** For parametric geometry (SVG viewBoxes and the inset of a running ring). */
+export function uiIconDesignPx(size: UiIconSize): number {
+  return typeof size === "number" ? size : UI_ICON_PX[size];
+}
+
 /**
  * The type scale, in px at the default font scale. Every Desktop chrome text and
  * keycap uses one of these steps; nothing smaller than `xs`.
@@ -166,7 +206,7 @@ export function uiTypeEm(step: number, context: number = 13.5): string {
  * menu rows share one title weight); 580-669 -> strong (chips, active tabs,
  * emphasis); 670+ -> heading, except uppercase overline caps (700). `Text`
  * roles: title/section heading, body/caption/reading regular, micro/mono
- * medium, overline 700.
+ * medium, chip strong, overline 700.
  */
 export const UI_WEIGHT = {
   /** Body text, prose, details, inputs. */
@@ -191,6 +231,67 @@ export const UI_FONT_FAMILY = {
   ui: 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif',
   reading: 'var(--cowboy-reading-font, "Source Serif 4", "Noto Serif SC", Georgia, serif)',
   mono: 'ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace',
+} as const;
+
+/** The semantic text roles, shared by Text and other chrome renderers. */
+export const UI_TYPOGRAPHY_VARIANTS = {
+  title: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.xl,
+    fontWeight: UI_WEIGHT.heading,
+    lineHeight: 1.3,
+    letterSpacing: "-0.015em",
+  },
+  section: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.lg,
+    fontWeight: UI_WEIGHT.heading,
+    lineHeight: 1.35,
+    letterSpacing: "-0.01em",
+  },
+  body: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.base,
+    fontWeight: UI_WEIGHT.regular,
+    lineHeight: 1.48,
+  },
+  reading: {
+    fontFamily: UI_FONT_FAMILY.reading,
+    fontSize: UI_TYPE.xl,
+    fontWeight: UI_WEIGHT.regular,
+    lineHeight: "var(--cowboy-reading-line-height, 1.6)",
+  },
+  caption: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.md,
+    fontWeight: UI_WEIGHT.regular,
+    lineHeight: 1.38,
+  },
+  micro: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.sm,
+    fontWeight: UI_WEIGHT.medium,
+    lineHeight: 1.25,
+  },
+  mono: {
+    fontFamily: UI_FONT_FAMILY.mono,
+    fontSize: UI_TYPE.md,
+    fontWeight: UI_WEIGHT.medium,
+    lineHeight: 1.4,
+  },
+  overline: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.xs,
+    fontWeight: UI_WEIGHT.overline,
+    lineHeight: 1.2,
+    letterSpacing: "0.08em",
+    textTransform: "uppercase",
+  },
+  chip: {
+    fontFamily: UI_FONT_FAMILY.ui,
+    ...UI_CHIP_LABEL,
+    lineHeight: 1,
+  },
 } as const;
 
 export interface UiTonePalette {

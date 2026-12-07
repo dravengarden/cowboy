@@ -1,13 +1,12 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
-  UI_FONT_FAMILY,
+  UI_BORDER,
   UI_RADIUS,
   UI_SPACE,
+  UI_TYPOGRAPHY_VARIANTS,
   type UiRadiusTokens,
   uiSize,
-  UI_TYPE,
-  UI_WEIGHT,
 } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
@@ -53,15 +52,7 @@ export function Stack({
   );
 }
 
-export type TextRole =
-  | "title"
-  | "section"
-  | "body"
-  | "reading"
-  | "caption"
-  | "micro"
-  | "mono"
-  | "overline";
+export type TextRole = keyof typeof UI_TYPOGRAPHY_VARIANTS;
 
 export interface TextProps {
   role?: TextRole | undefined;
@@ -74,55 +65,7 @@ export interface TextProps {
   children?: ReactNode | undefined;
 }
 
-const TEXT_ROLE_SX: Record<TextRole, Record<string, unknown>> = {
-  title: {
-    fontFamily: UI_FONT_FAMILY.ui,
-    fontSize: UI_TYPE.xl,
-    fontWeight: UI_WEIGHT.heading,
-    lineHeight: 1.3,
-    letterSpacing: "-0.015em",
-  },
-  section: {
-    fontFamily: UI_FONT_FAMILY.ui,
-    fontSize: UI_TYPE.lg,
-    fontWeight: UI_WEIGHT.heading,
-    lineHeight: 1.35,
-    letterSpacing: "-0.01em",
-  },
-  body: {
-    fontFamily: UI_FONT_FAMILY.ui,
-    fontSize: UI_TYPE.base,
-    fontWeight: UI_WEIGHT.regular,
-    lineHeight: 1.48,
-  },
-  reading: {
-    fontFamily: UI_FONT_FAMILY.reading,
-    fontSize: UI_TYPE.xl,
-    fontWeight: UI_WEIGHT.regular,
-    lineHeight: "var(--cowboy-reading-line-height, 1.6)",
-  },
-  caption: {
-    fontFamily: UI_FONT_FAMILY.ui,
-    fontSize: UI_TYPE.md,
-    fontWeight: UI_WEIGHT.regular,
-    lineHeight: 1.38,
-  },
-  micro: { fontFamily: UI_FONT_FAMILY.ui, fontSize: UI_TYPE.sm, fontWeight: UI_WEIGHT.medium, lineHeight: 1.25 },
-  mono: {
-    fontFamily: UI_FONT_FAMILY.mono,
-    fontSize: UI_TYPE.md,
-    fontWeight: UI_WEIGHT.medium,
-    lineHeight: 1.4,
-  },
-  overline: {
-    fontFamily: UI_FONT_FAMILY.ui,
-    fontSize: UI_TYPE.xs,
-    fontWeight: UI_WEIGHT.overline,
-    lineHeight: 1.2,
-    letterSpacing: "0.08em",
-    textTransform: "uppercase",
-  },
-};
+const TEXT_ROLE_SX = UI_TYPOGRAPHY_VARIANTS;
 
 export function Text({
   role = "body",
@@ -157,6 +100,8 @@ export function Text({
           ...(tabular ? { fontVariantNumeric: "tabular-nums" } : {}),
           ...(truncate
             ? {
+                display: "block",
+                maxWidth: "100%",
                 overflow: "hidden",
                 textOverflow: "ellipsis",
                 whiteSpace: "nowrap",
@@ -198,10 +143,10 @@ export function Surface({
       : variant === "inset"
         ? tokens.surface.inset
         : variant === "subtle"
-        ? tokens.surface.subtle
-        : variant === "elevated"
-          ? tokens.surface.elevated
-          : tokens.surface.panel;
+          ? tokens.surface.subtle
+          : variant === "elevated"
+            ? tokens.surface.elevated
+            : tokens.surface.panel;
   const boxShadow =
     variant === "elevated"
       ? tokens.shadow.panel
@@ -218,7 +163,9 @@ export function Surface({
           color: tokens.text.primary,
           borderRadius: `${String(UI_RADIUS[radius])}px`,
           border: bordered
-            ? `1px solid ${variant === "elevated" ? tokens.border.strong : tokens.border.subtle}`
+            ? variant === "elevated"
+              ? UI_BORDER.strong
+              : UI_BORDER.subtle
             : "none",
           boxShadow,
           p: padding === 0 ? 0 : uiSize(UI_SPACE[padding]),
