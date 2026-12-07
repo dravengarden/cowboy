@@ -349,8 +349,10 @@ export async function runDesktopComposerBrowserConformance(
             )
             .join(" ")}`,
         );
+        const sendCluster =
+          toolbar.querySelector<HTMLElement>("[data-prompt-send-split]") ?? button("send");
         check(
-          button("send").getBoundingClientRect().right >= bounds.right - (10 * font) / 10.4,
+          sendCluster.getBoundingClientRect().right >= bounds.right - (10 * font) / 10.4,
           "Send remains at right edge",
         );
         check(container.querySelector(".cm-content") === editorNode, "Resize retains editor DOM");

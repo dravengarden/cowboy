@@ -186,7 +186,7 @@ function tilingCommands(live: Live): DesktopCommand[] {
       }),
     },
     wt: {
-      when: () => s().prompt.targets.length > 1 || s().prompt.state.pinned,
+      when: () => s().prompt.targets.length > 0 || s().prompt.state.pinned,
       run: () => {
         s().revealPrompt();
         s().setMenu("target");
