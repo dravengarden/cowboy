@@ -165,6 +165,7 @@ pub(super) fn install_controller_and_arm_replays(
     let startup_failures = broker.startup_failures.lock().clone();
     let generation_commands = broker.generation_commands.lock().clone();
     let mut workers = broker.workers.lock();
+    broker.retire_controller_pending_prompts();
     let session_states = broker.session_states.lock();
     let orphaned = post_edit.map_or_else(Vec::new, |(http, tx)| {
         broker

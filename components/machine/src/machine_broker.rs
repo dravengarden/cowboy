@@ -819,6 +819,7 @@ impl Broker {
                 .as_ref()
                 .is_some_and(|current| current.lease == lease)
             {
+                self.retire_controller_pending_prompts();
                 controller.take();
             }
             self.post_edit.remove_controller_collect(lease)
@@ -849,11 +850,12 @@ impl Broker {
             self.arm_direct_worker_stop(session_id);
         }
         if is_drain
-            && self
-                .workers
-                .lock()
-                .get(session_id)
-                .is_some_and(|w| w.snapshot.state == WorkerState::Crashed)
+            && (self.rollout_cutover_unavailable(session_id)
+                || self
+                    .workers
+                    .lock()
+                    .get(session_id)
+                    .is_some_and(|w| w.snapshot.state == WorkerState::Crashed))
         {
             self.flush_pending(session_id);
         }
@@ -3026,24 +3028,6 @@ impl Broker {
             return Vec::new();
         }
         self.rehabilitate_generation(&generation, &provider)
-    }
-
-    fn maybe_cutover(&self, session_id: &str) {
-        if self.desired_generation.lock().is_empty() {
-            return;
-        }
-        if self
-            .sessions
-            .lock()
-            .get(session_id)
-            .is_some_and(|declared| !mcp_launch::relaunchable(declared))
-        {
-            return;
-        }
-        let stop_pid = self.try_admit_rollout_cutover(session_id);
-        if let Some(pid) = stop_pid {
-            self.arm_direct_worker_stop_pid(session_id, pid);
-        }
     }
 
     async fn worker_disconnected(
@@ -5361,6 +5345,42 @@ mod tests {
             broker.replacing.lock().get("sess-1").map(String::as_str),
             Some("gen-1")
         );
+    }
+
+    #[test]
+    fn disconnected_controller_does_not_leave_unhanded_prompt_in_welcome() {
+        let (broker, _launch, _worker_rx) = reconnecting_worker_fixture();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let lease = broker.install_controller(tx);
+        *broker.desired_generation.lock() = "gen-2".into();
+        broker
+            .workers
+            .lock()
+            .get_mut("sess-1")
+            .unwrap()
+            .snapshot
+            .drain_requested = true;
+        broker.route_prompt(
+            "sess-1",
+            WorkerCommand::Prompt {
+                command_id: "held".into(),
+                turn_id: "next".into(),
+                content: vec![],
+                cmid: None,
+                expected_worker_epoch: None,
+                trace: None,
+                echo_artifacts: false,
+                observe_subagents: false,
+                acknowledged_uncertain_sequence: None,
+            },
+        );
+        assert_eq!(broker.snapshots()[0].pending_prompt_count, 1);
+        broker.remove_controller(lease);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        broker.attach_controller(PROTOCOL_VERSION, &tx);
+        assert!(matches!(rx.try_recv(), Ok(Frame::Welcome { workers, .. })
+            if workers.iter().all(|w| w.pending_prompt_count == 0)));
+        assert!(broker.pending_commands.lock().get("sess-1").is_none());
     }
 
     #[test]

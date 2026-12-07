@@ -809,12 +809,12 @@ impl Broker {
     /// Publish refreshed broker queue count after rejecting queued prompts for a
     /// `Crashed` worker so Controller's sighting clears `pending_prompt_count`
     /// and does not defer automatic drain (R11-M1).
-    pub(in crate::machine_broker) fn publish_snapshot_after_crashed_flush(
+    pub(in crate::machine_broker) fn publish_snapshot_after_prompt_refusal(
         &self,
         session_id: &str,
-        removed_prompts_for_crashed: bool,
+        removed_prompts: bool,
     ) {
-        if !removed_prompts_for_crashed {
+        if !removed_prompts {
             return;
         }
         if let Some(worker) = self

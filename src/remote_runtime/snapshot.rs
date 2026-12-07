@@ -256,6 +256,11 @@ pub(super) struct SightingActivity {
 }
 
 impl SightingActivity {
+    fn observe_prompt_retirement(&mut self, watermark: u64, seq: u64, event: &RuntimeEvent) {
+        self.pending_prompt_count =
+            super::retire_snapshot_prompt(self.pending_prompt_count, watermark, seq, event);
+    }
+
     fn observe_background_update(&mut self, update: &serde_json::Value) {
         if let Some(count) = crate::runtime_wire::background_tasks_count(update) {
             self.background_tasks = if self.reports_worker_pins {
@@ -285,13 +290,12 @@ impl SightingActivity {
 
     /// Merge a same-epoch delayed snapshot (`worker.last_runtime_seq <
     /// self.last_runtime_seq`) without regressing newer lifecycle state while
-    /// still applying broker-owned drain/queue/uncertainty metadata (R12-M4).
+    /// still applying broker-owned drain/uncertainty metadata (R12-M4).
     fn merge_snapshot(&mut self, worker: &WorkerSnapshot) {
         if self.worker_epoch == worker.worker_epoch
             && worker.last_runtime_seq < self.last_runtime_seq
         {
             self.drain_requested |= worker.drain_requested;
-            self.pending_prompt_count = worker.pending_prompt_count;
             if let Some(effect) = worker.uncertain_effect.clone() {
                 crate::runtime_wire::merge_uncertain_effect(&mut self.uncertain_effect, effect);
             }
@@ -960,6 +964,7 @@ pub(super) fn observe_crashed_event(
         return;
     }
     entry.last_runtime_seq = effective_watermark.max(runtime_seq);
+    entry.observe_prompt_retirement(effective_watermark, runtime_seq, event);
     match event {
         RuntimeEvent::Ready { .. } => entry.state = WorkerState::Running,
         RuntimeEvent::TurnStarted { .. } => {
@@ -1327,11 +1332,10 @@ pub(super) fn project_snapshot_with_protocol(
         && worker.last_runtime_seq < existing.last_runtime_seq
     {
         // Reject older same-epoch lifecycle fields while keeping broker-owned
-        // drain, queue, incarnation, and uncertainty metadata (R12-M4).
+        // drain, incarnation, and uncertainty metadata (R12-M4).
         let mut merged = existing;
         merged.drain_requested |= worker.drain_requested;
         merged.crashed_drain_active = worker.crashed_drain_active;
-        merged.pending_prompt_count = worker.pending_prompt_count;
         if worker.incarnation.is_some() {
             merged.incarnation.clone_from(&worker.incarnation);
         }

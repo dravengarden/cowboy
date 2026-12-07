@@ -54,6 +54,27 @@ impl Broker {
         }
     }
 
+    /// A controller lease owns commands that have not reached a worker.
+    /// Reconnecting controllers may replay their own outstanding prompts.
+    /// Never discard handoff history: only remove the broker's queued copies.
+    pub(super) fn retire_controller_pending_prompts(&self) {
+        let mut pending = self.pending_commands.lock();
+        let mut dispatched = self.dispatched_prompts.lock();
+        pending.retain(|session_id, queue| {
+            queue.retain(|cmd| {
+                if let WorkerCommand::Prompt { command_id, .. } = cmd {
+                    if dispatched.queued_core_prompts_count(session_id, command_id) == 0 {
+                        dispatched.retire_if_unhanded(session_id, command_id);
+                    }
+                    false
+                } else {
+                    true
+                }
+            });
+            !queue.is_empty()
+        });
+    }
+
     pub(super) fn retire_core_queue_copy(&self, session_id: &str, command_id: &str) {
         let pending = self.pending_commands.lock();
         let queued_worker = pending.get(session_id).is_some_and(|queue| {
@@ -940,9 +961,22 @@ pub(super) fn strip_experiment_for_controller_protocol(
     }
 }
 
+// A draining worker with no current turn cannot accept a fresh prompt.
+// Keeping work queued behind an idle drain would pin the Controller even
+// when a cutover is prevented by missing pin evidence or account admission.
+pub(super) fn idle_draining(worker: &WorkerPeer) -> bool {
+    worker.snapshot.drain_requested
+        && worker.snapshot.current_turn_id.is_none()
+        && matches!(
+            worker.snapshot.state,
+            WorkerState::Running | WorkerState::Draining
+        )
+}
+
 pub(super) fn crashed_or_draining_prompt_refusal(
     worker: &WorkerPeer,
     expected_epoch: Option<&str>,
+    cannot_cutover: bool,
 ) -> Option<&'static str> {
     if worker.crashed_drain_fenced {
         return Some("unhanded: crashed worker is draining; retry on replacement");
@@ -952,8 +986,16 @@ pub(super) fn crashed_or_draining_prompt_refusal(
     {
         return Some("unhanded: crashed worker is draining for rollout; retry on replacement");
     }
+    if worker.snapshot.drain_requested && cannot_cutover {
+        return Some(
+            "unhanded: draining worker cannot be replaced yet; retry after reloading Provider",
+        );
+    }
     if worker.snapshot.drain_requested && expected_epoch.is_some_and(|exp| exp != worker.epoch) {
         return Some("unhanded: worker epoch changed before prompt admission");
+    }
+    if idle_draining(worker) {
+        return Some("unhanded: worker is idle and draining for rollout; retry on replacement");
     }
     None
 }
@@ -1092,9 +1134,10 @@ pub(super) fn purge_queued_prompt_on_refusal(
         pending.remove(session_id);
     }
     removed
-        && workers
-            .get(session_id)
-            .is_some_and(|w| w.snapshot.state == crate::runtime_wire::WorkerState::Crashed)
+        && workers.get(session_id).is_some_and(|w| {
+            w.snapshot.drain_requested
+                || w.snapshot.state == crate::runtime_wire::WorkerState::Crashed
+        })
 }
 
 pub(super) fn sanitize_capability_event(

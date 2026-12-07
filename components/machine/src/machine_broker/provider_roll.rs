@@ -2,6 +2,43 @@
 use super::*;
 
 impl Broker {
+    /// A drain can hold prompts only while a replacement can actually launch.
+    pub(super) fn rollout_cutover_unavailable(&self, session_id: &str) -> bool {
+        let generation_missing = self.desired_generation.lock().is_empty();
+        generation_missing
+            || self
+                .sessions
+                .lock()
+                .get(session_id)
+                .is_some_and(|session| !mcp_launch::relaunchable(session))
+    }
+
+    pub(super) fn maybe_cutover(&self, session_id: &str) {
+        if self.rollout_cutover_unavailable(session_id) {
+            let draining = self
+                .workers
+                .lock()
+                .get(session_id)
+                .is_some_and(|worker| worker.snapshot.drain_requested);
+            if draining {
+                self.flush_pending(session_id);
+            }
+            return;
+        }
+        let stop_pid = self.try_admit_rollout_cutover(session_id);
+        if let Some(pid) = stop_pid {
+            self.arm_direct_worker_stop_pid(session_id, pid);
+        }
+        let idle = self
+            .workers
+            .lock()
+            .get(session_id)
+            .is_some_and(account_unit::idle_draining);
+        if idle && !self.replacing.lock().contains_key(session_id) {
+            self.flush_pending(session_id);
+        }
+    }
+
     // Called under the worker-map lock so a generation rollout that missed
     // this registration must already have updated the desired generation.
     pub(super) fn registration_drain_requested(&self, session: &str, generation: &str) -> bool {

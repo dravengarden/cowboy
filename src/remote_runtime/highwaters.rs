@@ -19,8 +19,7 @@ use tokio::io::AsyncWrite;
 use super::{
     Frame, RuntimeEvent, Shared, WorkerState, fail_config_startup, foreign_session,
     idle_snapshot_guard, native_admission, notice_recovery, reject_foreign_frame,
-    resolve_steering_update, snapshot, sync_config_for_worker, turn_end,
-    update_snapshot_from_event, write_broker_frame,
+    resolve_steering_update, snapshot, sync_config_for_worker, turn_end, write_broker_frame,
 };
 use crate::runtime_trace::SpanRecord;
 
@@ -122,6 +121,112 @@ impl super::RemoteRuntime {
     /// that Machine before installing the runtime in `RuntimeRouter`.
     pub fn attach_highwaters(&self, highwaters: std::sync::Arc<RuntimeHighwaters>) {
         *self.shared.highwaters.lock() = highwaters;
+    }
+}
+
+pub(super) fn update_snapshot_from_event(
+    shared: &Shared,
+    session_id: &str,
+    runtime_seq: u64,
+    event: &RuntimeEvent,
+) {
+    let mut workers = shared.workers.lock();
+    let Some(worker) = workers.get_mut(session_id) else {
+        return;
+    };
+    worker.pending_prompt_count = super::retire_snapshot_prompt(
+        worker.pending_prompt_count,
+        worker.last_runtime_seq,
+        runtime_seq,
+        event,
+    );
+    worker.last_runtime_seq = worker.last_runtime_seq.max(runtime_seq);
+    match event {
+        RuntimeEvent::Ready { agent_session_id } => {
+            worker.state = WorkerState::Running;
+            if agent_session_id.is_some() {
+                worker.agent_session_id.clone_from(agent_session_id);
+            }
+        }
+        RuntimeEvent::Status { state, .. } => {
+            worker.state = *state;
+            if *state == WorkerState::Exited {
+                worker.native_cycle_active = false;
+            }
+            if matches!(state, WorkerState::Exited | WorkerState::Crashed) {
+                worker.native_cycle_id = None;
+            }
+        }
+        RuntimeEvent::TurnStarted { turn_id, .. } => {
+            worker.state = WorkerState::Busy;
+            worker.current_turn_id = Some(turn_id.clone());
+            worker.native_cycle_id = None;
+        }
+        RuntimeEvent::TurnEnded { turn_id, .. } => {
+            if worker.current_turn_id.as_deref() == Some(turn_id) {
+                worker.current_turn_id = None;
+            }
+        }
+        RuntimeEvent::AgentSessionId {
+            agent_session_id, ..
+        } => {
+            worker.agent_session_id = Some(agent_session_id.clone());
+        }
+        RuntimeEvent::PermissionRequest { request_id, .. } => {
+            if !worker.pending_permissions.contains(request_id) {
+                worker.pending_permissions.push(request_id.clone());
+            }
+        }
+        RuntimeEvent::PermissionResolved { request_id, .. } => {
+            worker.pending_permissions.retain(|id| id != request_id);
+        }
+        RuntimeEvent::ConfigOptions { options } => {
+            worker.config_options = Some(options.clone());
+        }
+        RuntimeEvent::ContextUsage { used, size, .. } => {
+            worker.context_used = Some(*used);
+            worker.context_size = Some(*size);
+        }
+        RuntimeEvent::Update { update, .. }
+            if crate::runtime_wire::current_turn_support(update).is_some() =>
+        {
+            worker.supports_current_turn =
+                crate::runtime_wire::current_turn_support(update).unwrap_or(false);
+            worker.delivery_controls.next_checkpoint = update
+                .get("nextCheckpoint")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            shared.apply_wrap_up_capability_update(session_id, update, worker);
+        }
+        RuntimeEvent::Update { update, .. }
+            if crate::runtime_wire::background_tasks_count(update).is_some() =>
+        {
+            worker.apply_background_tasks_update(update);
+        }
+        RuntimeEvent::Update { update, .. }
+            if crate::runtime_wire::native_cycle(update).is_some() =>
+        {
+            let cycle = crate::runtime_wire::native_cycle(update).flatten();
+            worker.native_cycle_active = cycle.is_some();
+            worker.native_cycle_id = cycle;
+        }
+        RuntimeEvent::Update { .. }
+        | RuntimeEvent::ScheduleWakeup { .. }
+        | RuntimeEvent::UndeliveredPrompt { .. }
+        | RuntimeEvent::CommandRejected { .. }
+        | RuntimeEvent::Error { .. } => {}
+    }
+    let exited_worker = matches!(
+        event,
+        RuntimeEvent::Status {
+            state: WorkerState::Exited,
+            ..
+        }
+    )
+    .then(|| worker.clone());
+    drop(workers);
+    if let Some(exited_worker) = exited_worker {
+        snapshot::observe_departing_cleanup_snapshot(shared, &exited_worker);
     }
 }
 
