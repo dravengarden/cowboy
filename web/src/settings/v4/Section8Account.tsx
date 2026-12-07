@@ -1,6 +1,23 @@
-import { LogoutRounded, VerifiedUserOutlined } from "@mui/icons-material";
+import {
+  DevicesOutlined,
+  LogoutRounded,
+  ManageAccountsOutlined,
+  KeyOutlined,
+  LockClockOutlined,
+  VerifiedUserOutlined,
+} from "@mui/icons-material";
 import { Box, Stack, Typography } from "@mui/material";
-import { useCallback, useEffect, useState } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import FocusTrap from "@mui/material/Unstable_TrapFocus";
 import { createPortal } from "react-dom";
 import type { ProductLogoutScope } from "../../auth/authApi";
 import { corePasskeysEnabled } from "../../auth/coreSecurity";
@@ -11,11 +28,12 @@ import { ProductSessionCapacityPanel } from "../../auth/ProductSessionCapacityPa
 import { retryWithRecentProductAuth } from "../../auth/recentAuth";
 import { SessionPolicySummary } from "../../auth/SessionPolicySummary";
 import { currentSessionProtectionItems } from "../../auth/sessionProtection";
-import { useResilienceModalKeys } from "../../desktop/shell/useResilienceModalKeys";
+import { layerAbove } from "../../desktop/commands/desktopKeyOwnership";
+import { isTopmostDialog, modalHandlerShouldSkip } from "../../desktop/commands/modalGuard";
 import { Action, Notice, StatusBadge, useUiTokens } from "../../ui/primitives";
-import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
+import { UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
 import { ModalLayer, Overlay } from "../../ui/workbench";
-import { SettingsCard } from "./SettingsCard";
+import { SettingsCard, SettingsGroup } from "./SettingsCard";
 
 interface SignOutConfirmSpec {
   scope: ProductLogoutScope;
@@ -25,53 +43,108 @@ interface SignOutConfirmSpec {
   confirmLabel: string;
 }
 
-function SignOutConfirmModal({
-  spec,
-  busy,
-  error,
-  onDismiss,
-  onConfirm,
-}: {
+type SignOutConfirmProps = {
   spec: SignOutConfirmSpec;
   busy: boolean;
   error: string | null;
   onDismiss: () => void;
   onConfirm: () => void;
-}): React.JSX.Element | null {
-  const keysRef = useResilienceModalKeys(onConfirm, undefined, !busy);
+};
+
+/** Settings owns the lower ModalLayer. Its active account confirmation must
+ * be mounted beside that layer, not inherit its covered key scope. */
+export const SettingsAccountConfirmHost = createContext<((node: ReactNode) => void) | null>(null);
+
+function SignOutConfirmModal(props: SignOutConfirmProps) {
+  const host = useContext(SettingsAccountConfirmHost);
+  const latest = useRef(props);
+  latest.current = props;
+  const { spec, busy, error } = props;
+  useLayoutEffect(() => {
+    if (!host) return;
+    host(
+      <SignOutConfirmSurface
+        spec={spec}
+        busy={busy}
+        error={error}
+        onDismiss={() => latest.current.onDismiss()}
+        onConfirm={() => latest.current.onConfirm()}
+      />,
+    );
+    return () => host(null);
+  }, [host, spec, busy, error]);
+  return host ? null : <SignOutConfirmSurface {...props} />;
+}
+
+function SignOutConfirmSurface({
+  spec,
+  busy,
+  error,
+  onDismiss,
+  onConfirm,
+}: SignOutConfirmProps): React.JSX.Element | null {
+  const content = useRef<HTMLDivElement>(null);
   if (!globalThis.document?.body) return null;
   return createPortal(
     <Box sx={{ position: "fixed", inset: 0, zIndex: 1400 }}>
       <ModalLayer onDismiss={busy ? () => {} : onDismiss} closeOnEscape={!busy}>
-        <Overlay
-          intent="confirm"
-          size="compact"
-          title={spec.title}
-          subtitle="Running agents keep working in the background"
-          onClose={busy ? undefined : onDismiss}
-          footer={
-            <Action
-              variant="danger"
-              shortcut="⌘↵"
-              pending={busy}
-              disabled={busy}
-              onClick={onConfirm}
-            >
-              {spec.confirmLabel}
-            </Action>
-          }
+        <FocusTrap
+          open
+          isEnabled={() => isTopmostDialog(content.current) && !layerAbove(content.current)}
         >
-          <Stack ref={keysRef} spacing={1.25}>
-            <Typography variant="body2" color="text.secondary">
-              {spec.body}
-            </Typography>
-            {error && (
-              <Notice tone="error" compact>
-                {error}
-              </Notice>
-            )}
-          </Stack>
-        </Overlay>
+          <Box
+            tabIndex={-1}
+            sx={{ outline: "none", minWidth: 0, maxWidth: "100%" }}
+            onKeyDown={(event) => {
+              const native = event.nativeEvent;
+              if (
+                busy ||
+                event.defaultPrevented ||
+                event.repeat ||
+                event.altKey ||
+                event.shiftKey ||
+                !(event.metaKey || event.ctrlKey) ||
+                event.key !== "Enter" ||
+                modalHandlerShouldSkip(native, content.current, { allowPopup: true }) ||
+                layerAbove(content.current)
+              )
+                return;
+              event.preventDefault();
+              event.stopPropagation();
+              onConfirm();
+            }}
+          >
+            <Overlay
+              intent="confirm"
+              size="compact"
+              title={spec.title}
+              subtitle="Running agents keep working in the background"
+              onClose={busy ? undefined : onDismiss}
+              footer={
+                <Action
+                  variant="danger"
+                  shortcut="⌘↵"
+                  pending={busy}
+                  disabled={busy}
+                  onClick={onConfirm}
+                >
+                  {spec.confirmLabel}
+                </Action>
+              }
+            >
+              <Stack ref={content} spacing={1.25}>
+                <Typography variant="body2" color="text.secondary">
+                  {spec.body}
+                </Typography>
+                {error && (
+                  <Notice tone="error" compact>
+                    {error}
+                  </Notice>
+                )}
+              </Stack>
+            </Overlay>
+          </Box>
+        </FocusTrap>
       </ModalLayer>
     </Box>,
     globalThis.document.body,
@@ -154,7 +227,8 @@ function AccountIdentityCardBody(): React.JSX.Element {
       <Box
         sx={{
           display: "grid",
-          gap: uiSize(8),
+          columnGap: uiSize(16),
+          rowGap: uiSize(6),
           gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 160px), 1fr))",
         }}
       >
@@ -162,10 +236,8 @@ function AccountIdentityCardBody(): React.JSX.Element {
           <Box
             key={row.label}
             sx={{
-              p: uiSize(10),
-              borderRadius: `${String(UI_RADIUS.control)}px`,
-              bgcolor: tokens.surface.subtle,
-              border: `1px solid ${tokens.border.subtle}`,
+              py: uiSize(6),
+              borderBottom: `1px solid ${tokens.border.subtle}`,
               minWidth: 0,
             }}
           >
@@ -309,38 +381,74 @@ export function Section8Account(): React.JSX.Element {
   const { me, passkeys } = useProductAuth();
   if (me.auth_enabled === false) {
     return (
-      <SettingsCard title="Account & session protection" shortcut="I" initiallyOpen>
-        <Notice tone="neutral" title="Local owner mode">
-          Product authentication is disabled on this Cowboy Service. Passkeys, session capacity
-          limits, CLI &amp; ACP credentials, and sign-out controls are inactive.
-        </Notice>
-      </SettingsCard>
+      <SettingsGroup title="Account & security" shortcuts="ipsdo">
+        <SettingsCard
+          title="Account & session protection"
+          shortcut="I"
+          description="Local owner mode"
+          icon={<ManageAccountsOutlined />}
+          initiallyOpen
+        >
+          <Notice tone="neutral" title="Local owner mode">
+            Product authentication is disabled on this Cowboy Service. Passkeys, session capacity
+            limits, CLI &amp; ACP credentials, and sign-out controls are inactive.
+          </Notice>
+        </SettingsCard>
+      </SettingsGroup>
     );
   }
   const passkeysEnabled = corePasskeysEnabled(passkeys);
   return (
-    <Stack spacing={1} data-section-8-account>
-      <SettingsCard title="Identity & session protection" shortcut="I" initiallyOpen>
-        <AccountIdentityCardBody />
-      </SettingsCard>
-      <SettingsCard title="Passkeys & periodic verification" shortcut="P">
-        {passkeysEnabled ? (
-          <ProductAccountSecurity />
-        ) : (
-          <Notice tone="neutral" compact>
-            Passkeys are disabled by this Cowboy Service.
-          </Notice>
-        )}
-      </SettingsCard>
-      <SettingsCard title="Session capacity" shortcut="S">
-        <ProductSessionCapacityPanel />
-      </SettingsCard>
-      <SettingsCard title="CLI & ACP devices" shortcut="D">
-        <ProductDevicesPanel />
-      </SettingsCard>
-      <SettingsCard title="Sign out" shortcut="O">
-        <SignOutCardBody />
-      </SettingsCard>
+    <Stack spacing={0} data-section-8-account>
+      <SettingsGroup title="Account & security" shortcuts="ipsdo">
+        <SettingsCard
+          title="Identity & session protection"
+          shortcut="I"
+          description="Current account and browser verification"
+          icon={<ManageAccountsOutlined />}
+          initiallyOpen
+        >
+          <AccountIdentityCardBody />
+        </SettingsCard>
+        <SettingsCard
+          title="Passkeys & periodic verification"
+          shortcut="P"
+          description="Passkeys and session protection policy"
+          icon={<KeyOutlined />}
+        >
+          {passkeysEnabled ? (
+            <ProductAccountSecurity />
+          ) : (
+            <Notice tone="neutral" compact>
+              Passkeys are disabled by this Cowboy Service.
+            </Notice>
+          )}
+        </SettingsCard>
+        <SettingsCard
+          title="Session capacity"
+          shortcut="S"
+          description="Manage signed-in browsers and limits"
+          icon={<LockClockOutlined />}
+        >
+          <ProductSessionCapacityPanel />
+        </SettingsCard>
+        <SettingsCard
+          title="CLI & ACP devices"
+          shortcut="D"
+          description="Client credentials and connected devices"
+          icon={<DevicesOutlined />}
+        >
+          <ProductDevicesPanel />
+        </SettingsCard>
+        <SettingsCard
+          title="Sign out"
+          shortcut="O"
+          description="End this device or other Cowboy sessions"
+          icon={<LogoutRounded />}
+        >
+          <SignOutCardBody />
+        </SettingsCard>
+      </SettingsGroup>
     </Stack>
   );
 }

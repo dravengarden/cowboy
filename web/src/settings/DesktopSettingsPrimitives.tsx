@@ -1,18 +1,12 @@
 import {
   ChatBubbleOutline,
+  TuneRounded,
   ChevronRight,
   Code as CodeIcon,
   SystemUpdateAlt,
 } from "@mui/icons-material";
-import {
-  Box,
-  Button,
-  ButtonBase,
-  Stack,
-  CircularProgress,
-  Typography,
-} from "@mui/material";
-import { useEffect, useMemo, useState } from "react";
+import { Box, Button, ButtonBase, Stack, CircularProgress, Typography } from "@mui/material";
+import { createContext, useContext, useEffect, useMemo, useState } from "react";
 import { AgentToolsSettings } from "../AgentToolsPanel";
 import type { SettingsProductFocus } from "../appSettings";
 import { ProductAccountMenu } from "../auth/ProductAccountMenu";
@@ -24,15 +18,25 @@ import { setComposerDebugSetting, useComposerDebugSetting } from "../composerDeb
 import { setComposerSourceMode, useComposerSourceMode } from "../composerSourceMode";
 import type { ControlCenterTab } from "../desktop/controlCenterTabs";
 import { DesktopPanel } from "../desktop/DesktopPanel";
-import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
 import {
+  uiSize,
+  UI_CHIP_LABEL,
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_WEIGHT,
+} from "../ui/tokens/designTokens";
+import { FirstLineGlyph, Keycap, Text, useUiTokens } from "../ui/primitives";
+import { matchingSettingsRows } from "./v4/settingsSearch";
+import {
+  DEFAULT_VIM_CONFIG_SOURCE,
   parseVimConfig,
   selectedEscapePreset,
   VIM_ESCAPE_PRESETS,
   withEscapePreset,
 } from "../desktop/vim/vimConfig";
 import { FONT_PRESETS, getFontPreset } from "../fonts";
-import { Kbd } from "../Kbd";
 import { AppIconSettings } from "../AppIconSettings";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
 import { DelayedNetworkProgress } from "../NetworkActionFeedback";
@@ -48,7 +52,7 @@ import {
 } from "../readingSettings";
 import { SegmentedTabs } from "../SegmentedTabs";
 import { desktopSize } from "../surface/desktopSize";
-import { desktopFocusBoundary, type Mode as ThemeMode } from "../theme";
+import { type Mode as ThemeMode } from "../theme";
 import { useReliableTouchTap } from "../useReliableTouchTap";
 import {
   setVimConfigSource,
@@ -68,99 +72,225 @@ export type ProviderSettingsIntent = ProviderSettingsTarget & {
   requestId: number;
 };
 
+/** Only the Desktop Center supplies a search scope. The old shared exports
+ * still render normally if used in another Desktop surface. */
+export const SettingsSearchScope = createContext<{
+  section: number;
+  query: string;
+  localOwner: boolean;
+} | null>(null);
+
+export function useSettingsRowVisible(shortcut: string): boolean {
+  const scope = useContext(SettingsSearchScope);
+  return (
+    !scope ||
+    matchingSettingsRows(scope.section, scope.query, scope.localOwner).includes(
+      shortcut.toLowerCase(),
+    )
+  );
+}
+
 export function DesktopSettingsChoice({
-    active,
-    children,
-    onClick,
-    ariaLabel,
+  active,
+  children,
+  onClick,
+  ariaLabel,
+  disabled = false,
 }: {
-    active: boolean;
-    children: React.ReactNode;
-    onClick: () => void;
-    ariaLabel: string;
+  active: boolean;
+  children: React.ReactNode;
+  onClick: () => void;
+  ariaLabel: string;
+  disabled?: boolean;
 }): React.JSX.Element {
-    return (
-        <ButtonBase
-            data-settings-choice
-            aria-label={ariaLabel}
-            aria-pressed={active}
-            onClick={onClick}
-            sx={{
-                minHeight: uiSize(30),
-                minWidth: 0,
-                width: "100%",
-                px: 0.75,
-                borderRadius: 1.25,
-                border: 1,
-                borderColor: active ? "primary.main" : "divider",
-                bgcolor: active ? "action.selected" : "transparent",
-                color: active ? "primary.main" : "text.primary",
-                fontSize: UI_TYPE.md,
-                fontWeight: active ? 700 : 500,
-                justifyContent: "center",
-                overflow: "hidden",
-                transition: "background-color 120ms ease, border-color 120ms ease",
-                "&:hover": { bgcolor: "action.hover", borderColor: "primary.light" },
-                "&:focus-visible": {
-                    outline: (theme) => `2px solid ${desktopFocusBoundary(theme)}`,
-                    outlineOffset: 2,
-                },
-            }}
-        >
-            {children}
-        </ButtonBase>
-    );
+  const tokens = useUiTokens();
+  return (
+    <ButtonBase
+      data-settings-choice
+      aria-label={ariaLabel}
+      aria-pressed={active}
+      disabled={disabled}
+      onClick={onClick}
+      sx={{
+        minHeight: uiSize(22),
+        minWidth: 0,
+        px: uiSize(7),
+        borderRadius: `${UI_RADIUS.inset}px`,
+        bgcolor: active ? tokens.accent.softBg : "transparent",
+        color: active ? tokens.accent.fg : tokens.text.secondary,
+        boxShadow: active ? `inset 0 0 0 1px ${tokens.accent.softBorder}` : "none",
+        fontFamily: UI_FONT_FAMILY.ui,
+        ...UI_CHIP_LABEL,
+        fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
+        whiteSpace: "nowrap",
+        "&:hover:not(:disabled)": {
+          color: tokens.text.primary,
+          bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
+        },
+        "&.Mui-disabled": { opacity: 0.45 },
+        "&.Mui-focusVisible": { boxShadow: `inset 0 0 0 1px ${tokens.border.focusItem}` },
+      }}
+    >
+      {children}
+    </ButtonBase>
+  );
+}
+
+/** Shared focus paint: rows use an inset ring, never layout-affecting borders. */
+export function settingsRowFocusSx(tokens: ReturnType<typeof useUiTokens>) {
+  return {
+    borderRadius: `${UI_RADIUS.control}px`,
+    outline: "none",
+    "&:focus-within, &[data-settings-cursor='true']": {
+      bgcolor: tokens.accent.softBg,
+      boxShadow: `inset 0 0 0 1px ${tokens.border.focusItem}`,
+    },
+  };
+}
+
+export function SettingsRowLabel({
+  label,
+  description,
+  icon,
+}: {
+  label: string;
+  description?: string | undefined;
+  icon?: React.ReactNode;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  return (
+    <Box sx={{ display: "flex", alignItems: "flex-start", gap: uiSize(9), flex: 1, minWidth: 0 }}>
+      <FirstLineGlyph
+        sx={{
+          fontSize: UI_ICON.sm,
+          color: tokens.text.secondary,
+          "& svg": { fontSize: "inherit" },
+        }}
+      >
+        {icon ?? <TuneRounded />}
+      </FirstLineGlyph>
+      <Box
+        title={description}
+        sx={{
+          display: "flex",
+          flexDirection: "column",
+          gap: "1px",
+          minWidth: 0,
+          textAlign: "left",
+        }}
+      >
+        <Text role="caption" weight={UI_WEIGHT.strong}>
+          {label}
+        </Text>
+        {description && (
+          <Text role="micro" tone="muted" truncate>
+            {description}
+          </Text>
+        )}
+      </Box>
+    </Box>
+  );
 }
 
 export function DesktopSettingsRow({
-    shortcut,
-    shortcutAvailable = true,
-    onReset,
-    label,
-    description,
-    children,
+  shortcut,
+  shortcutAvailable = true,
+  onReset,
+  modified = false,
+  label,
+  description,
+  icon,
+  children,
 }: {
-    shortcut: string;
-    shortcutAvailable?: boolean;
-    onReset?: () => void;
-    label: string;
-    description: string;
-    children: React.ReactNode;
-}): React.JSX.Element {
-    return (
-        <Box
-            data-settings-row
-            data-settings-shortcut={shortcut.toLowerCase()}
+  shortcut: string;
+  shortcutAvailable?: boolean;
+  onReset?: (() => void) | undefined;
+  modified?: boolean;
+  label: string;
+  description: string;
+  icon?: React.ReactNode;
+  children: React.ReactNode;
+}): React.JSX.Element | null {
+  const tokens = useUiTokens();
+  const visible = useSettingsRowVisible(shortcut);
+  if (!visible) return null;
+  return (
+    <Box
+      data-settings-row
+      data-settings-shortcut={shortcut.toLowerCase()}
+      tabIndex={-1}
+      aria-label={label}
+      sx={{
+        ...settingsRowFocusSx(tokens),
+        display: "grid",
+        gridTemplateColumns: "minmax(0, 1fr) minmax(0, auto) auto",
+        alignItems: "center",
+        gap: uiSize(10),
+        minHeight: uiSize(40),
+        px: uiSize(10),
+        py: uiSize(6),
+        // The canvas, not the viewport, decides when controls stack.
+        "@container settings-canvas (max-width: 36rem)": {
+          gridTemplateColumns: "minmax(0, 1fr) auto",
+          "& > [data-settings-value]": {
+            gridColumn: "1 / -1",
+            gridRow: 2,
+            justifySelf: "start",
+            pl: uiSize(22),
+          },
+        },
+      }}
+    >
+      <SettingsRowLabel label={label} description={description} icon={icon} />
+      <Box
+        data-settings-value
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "flex-end",
+          flexWrap: "wrap",
+          gap: uiSize(4),
+          minWidth: 0,
+        }}
+      >
+        {children}
+        {onReset && (
+          <ButtonBase
+            data-settings-reset
+            aria-label={`Reset ${label} to default`}
+            title={`Reset ${label} to default (u)`}
+            onClick={onReset}
+            disabled={!modified}
             sx={{
-                display: "grid",
-                gridTemplateColumns: "minmax(116px, 0.55fr) minmax(0, 1.45fr)",
-                gap: 1,
-                alignItems: "center",
-                minHeight: 64,
-                px: 1.5,
-                py: 1,
-                borderRadius: 1.5,
-                border: 1,
-                borderColor: "transparent",
-                "&:has([data-settings-choice]:focus-visible)": {
-                    borderColor: "primary.main",
-                    bgcolor: "action.hover",
-                },
+              width: uiSize(12),
+              height: uiSize(20),
+              borderRadius: `${UI_RADIUS.inset}px`,
+              color: modified ? tokens.accent.fg : tokens.text.muted,
+              "&:hover": { bgcolor: tokens.surface.hover },
+              "&:focus-visible": { outline: `1px solid ${tokens.border.focus}` },
             }}
-        >
-            <Stack direction="row" spacing={1} alignItems="flex-start" sx={{ minWidth: 0 }}>
-                <Kbd
-                    keys={shortcut.toUpperCase()}
-                    availability={shortcutAvailable ? "available" : "inactive"}
-                />
-                <Box sx={{ minWidth: 0 }}>
-                    <Typography variant="body2" fontWeight={700}>{label}</Typography>
-                    <Typography variant="caption" color="text.secondary">{description}</Typography>
-                </Box>
-            </Stack>
-            {onReset ? <Box>{children}<Button size="small" data-settings-reset onClick={onReset}>Reset</Button></Box> : children}
-        </Box>
-    );
+          >
+            <Box
+              component="span"
+              sx={{
+                width: uiSize(5),
+                height: uiSize(5),
+                borderRadius: "50%",
+                bgcolor: "currentColor",
+                opacity: modified ? 1 : 0,
+              }}
+            />
+          </ButtonBase>
+        )}
+      </Box>
+      <Keycap
+        keys={shortcut.toUpperCase()}
+        size="xs"
+        state={shortcutAvailable ? "available" : "inactive"}
+        sx={{ justifySelf: "end" }}
+      />
+    </Box>
+  );
 }
 
 export type MobileSettingsSection =
@@ -300,67 +430,104 @@ export function MobileSettingsRoute({
 // vimrc subset it edits. Mappings apply to every CodeMirror editor; native
 // text fields honour the Insert escape sequences.
 export function DesktopVimConfigRows({
-    shortcutsAvailable,
+  shortcutsAvailable,
 }: {
-    shortcutsAvailable: boolean;
+  shortcutsAvailable: boolean;
 }): React.JSX.Element {
-    const source = useVimConfigSource();
-    const config = useMemo(() => parseVimConfig(source), [source]);
-    const preset = selectedEscapePreset(source);
-    return (
-        <>
-            <DesktopSettingsRow shortcut="I" shortcutAvailable={shortcutsAvailable} label="Leave Insert" description="Typed keys that act as Esc">
-                <Box sx={{ display: "grid", gridTemplateColumns: `repeat(${String(VIM_ESCAPE_PRESETS.length + 1)}, minmax(0, 1fr))`, gap: 0.75 }}>
-                    <DesktopSettingsChoice active={preset === null} onClick={() => setVimConfigSource(withEscapePreset(source, null))} ariaLabel="Esc only">Esc</DesktopSettingsChoice>
-                    {VIM_ESCAPE_PRESETS.map((sequence) => (
-                        <DesktopSettingsChoice key={sequence} active={preset === sequence} onClick={() => setVimConfigSource(withEscapePreset(source, sequence))} ariaLabel={`${sequence} leaves Insert`}>{sequence}</DesktopSettingsChoice>
-                    ))}
-                </Box>
-            </DesktopSettingsRow>
-            <DesktopSettingsRow shortcut="V" shortcutAvailable={shortcutsAvailable} label="Vim config" description="map / noremap lines and set timeoutlen=ms">
-                <Stack spacing={0.5} sx={{ minWidth: 0 }}>
-                    <Box
-                        component="textarea"
-                        data-settings-choice
-                        aria-label="Vim config"
-                        spellCheck={false}
-                        rows={Math.min(8, Math.max(3, source.split("\n").length + 1))}
-                        value={source}
-                        placeholder={'inoremap jj <Esc>\nnnoremap H ^\nset timeoutlen=1000'}
-                        onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) => setVimConfigSource(event.target.value)}
-                        sx={{
-                            width: "100%",
-                            boxSizing: "border-box",
-                            resize: "vertical",
-                            px: 1,
-                            py: 0.75,
-                            borderRadius: 1.25,
-                            border: 1,
-                            borderColor: config.errors.length > 0 ? "warning.main" : "divider",
-                            bgcolor: "transparent",
-                            color: "text.primary",
-                            font: "inherit",
-                            fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-                            fontSize: UI_TYPE.md,
-                            lineHeight: 1.5,
-                            outline: "none",
-                            "&:focus": { borderColor: "primary.main" },
-                        }}
-                    />
-                    {config.errors.map((error) => (
-                        <Typography key={error.line} variant="caption" color="warning.main" sx={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}>
-                            Line {error.line}: {error.message}
-                        </Typography>
-                    ))}
-                    {config.errors.length === 0 && config.mappings.length > 0 && (
-                        <Typography variant="caption" color="text.secondary">
-                            {config.mappings.length} mapping{config.mappings.length === 1 ? "" : "s"} · timeout {config.timeoutMs} ms
-                        </Typography>
-                    )}
-                </Stack>
-            </DesktopSettingsRow>
-        </>
-    );
+  const source = useVimConfigSource();
+  const config = useMemo(() => parseVimConfig(source), [source]);
+  const preset = selectedEscapePreset(source);
+  return (
+    <>
+      <DesktopSettingsRow
+        shortcut="I"
+        shortcutAvailable={shortcutsAvailable}
+        label="Leave Insert"
+        description="Typed keys that act as Esc"
+        onReset={() => setVimConfigSource(withEscapePreset(source, "jj"))}
+        modified={preset !== "jj"}
+      >
+        <Box sx={{ display: "inline-flex", flexWrap: "wrap", gap: "2px" }}>
+          <DesktopSettingsChoice
+            active={preset === null}
+            onClick={() => setVimConfigSource(withEscapePreset(source, null))}
+            ariaLabel="Esc only"
+          >
+            Esc
+          </DesktopSettingsChoice>
+          {VIM_ESCAPE_PRESETS.map((sequence) => (
+            <DesktopSettingsChoice
+              key={sequence}
+              active={preset === sequence}
+              onClick={() => setVimConfigSource(withEscapePreset(source, sequence))}
+              ariaLabel={`${sequence} leaves Insert`}
+            >
+              {sequence}
+            </DesktopSettingsChoice>
+          ))}
+        </Box>
+      </DesktopSettingsRow>
+      <DesktopSettingsRow
+        shortcut="V"
+        shortcutAvailable={shortcutsAvailable}
+        label="Vim config"
+        description="map / noremap lines and set timeoutlen=ms"
+        onReset={() => setVimConfigSource(DEFAULT_VIM_CONFIG_SOURCE)}
+        modified={source !== DEFAULT_VIM_CONFIG_SOURCE}
+      >
+        <Stack spacing={0.5} sx={{ minWidth: 0 }}>
+          <Box
+            component="textarea"
+            data-settings-choice
+            data-desktop-vim="off"
+            aria-label="Vim config"
+            spellCheck={false}
+            rows={Math.min(8, Math.max(3, source.split("\n").length + 1))}
+            value={source}
+            placeholder={"inoremap jj <Esc>\nnnoremap H ^\nset timeoutlen=1000"}
+            onChange={(event: React.ChangeEvent<HTMLTextAreaElement>) =>
+              setVimConfigSource(event.target.value)
+            }
+            sx={{
+              width: uiSize(280),
+              maxWidth: "100%",
+              boxSizing: "border-box",
+              resize: "vertical",
+              px: 1,
+              py: 0.75,
+              borderRadius: 1.25,
+              border: 1,
+              borderColor: config.errors.length > 0 ? "warning.main" : "divider",
+              bgcolor: "transparent",
+              color: "text.primary",
+              font: "inherit",
+              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+              fontSize: UI_TYPE.md,
+              lineHeight: 1.5,
+              outline: "none",
+              "&:focus": { borderColor: "primary.main" },
+            }}
+          />
+          {config.errors.map((error) => (
+            <Typography
+              key={error.line}
+              variant="caption"
+              color="warning.main"
+              sx={{ fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" }}
+            >
+              Line {error.line}: {error.message}
+            </Typography>
+          ))}
+          {config.errors.length === 0 && config.mappings.length > 0 && (
+            <Typography variant="caption" color="text.secondary">
+              {config.mappings.length} mapping{config.mappings.length === 1 ? "" : "s"} · timeout{" "}
+              {config.timeoutMs} ms
+            </Typography>
+          )}
+        </Stack>
+      </DesktopSettingsRow>
+    </>
+  );
 }
 
 export function DesktopSettingsContent({

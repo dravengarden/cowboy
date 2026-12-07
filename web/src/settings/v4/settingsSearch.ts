@@ -1,26 +1,121 @@
 import { SETTINGS_V4_SECTIONS } from "../../desktop/controlCenterTabs";
 
-const keywords = [
-  "theme icon reading font scale padding code web update leader panel",
-  "vim insert source debug review return keys code diff",
-  "notification sound test vibration session permission categories",
-  "skills agents review delegation routing context rollover superagent",
-  "provider account oauth subscriptions authentication",
-  "machine placement projects rollout inventory components plugins intelligence",
-  "usage quota cache logs reset gemini claude gpt",
-  "security account passkey device experiments diagnostics telemetry buffer maintenance runtime about capacity sign out",
+/**
+ * Index the *rows* of the Desktop Settings Center, not mounted panels. Many
+ * disclosure bodies read the Service when mounted, so searching must not
+ * instantiate all eight sections (or start a Provider authentication flow).
+ * A disclosure is the searchable destination for its live child panel.
+ * Keys are the same stable mnemonics used by the rendered rows.
+ */
+const settingsRows: readonly Readonly<Record<string, string>>[] = [
+  {
+    t: "Mode theme appearance system dark light fixed palette",
+    b: "Dark theme preview select palette",
+    c: "Light theme preview select palette",
+    a: "App icon style Flat Flow artwork",
+    i: "App icon color styles choose download install restore default",
+    f: "Reading font transcript prose typeface Source Serif 4",
+    z: "Font scale size application text density",
+    s: "Code font size diff text",
+    p: "Padding transcript composer side gutter",
+    q: "Leader panel which-key placement",
+    w: "Web updates apply downloaded automatic manual",
+    x: "Update countdown seconds delay",
+  },
+  {
+    m: "Vim modal editing keybindings",
+    i: "Leave Insert typed keys Esc jj jk kj",
+    v: "Vim config map noremap timeoutlen mappings",
+    e: "Source mode literal Markdown live preview",
+    d: "Debug mode composer input logs",
+    r: "After answering elsewhere return previous session stay",
+    b: "Review settings code diff directory font size soft wrap Markdown preview context whitespace diagnostics inlay hints semantic highlighting language intelligence",
+  },
+  {
+    a: "Notification preferences system permission session alerts sound vibration test categories needs input failures tasks finished",
+  },
+  {
+    a: "Skills directory and configuration Cowboy integration review delegation skills",
+    t: "Agent tools context rollover superagent calls concurrent calls per turn default agent memory tools images automatic recall",
+    r: "Review routing automatic reviewer risk tiers economy routine high",
+  },
+  {
+    a: "Accounts sign-in OAuth device-code API key subscriptions authentication shared browser groups admission revocation provider",
+    c: "Provider catalog signed releases versions update",
+    m: "Machine plugin installations signed Provider install upgrade uninstall",
+  },
+  {
+    a: "Machine inventory projects rollout placement components plugins language intelligence update",
+  },
+  {
+    a: "Provider usage quota credits cache metrics windows resets Gemini Claude GPT",
+    o: "Usage logs",
+  },
+  {
+    i: "Account identity session protection signed in verification current browser",
+    p: "Passkeys periodic verification security",
+    s: "Session capacity limits other browsers",
+    d: "CLI ACP devices credentials tokens",
+    o: "Sign out logout revoke sessions",
+    e: "Experiments",
+    a: "Runtime metrics About Service client storage sync data",
+    m: "Session maintenance",
+    t: "Telemetry binding",
+    c: "Code buffers cleanup synchronization navigation",
+  },
 ];
 
-export function matchingSettingsSections(query: string): number[] {
-  const words = query.trim().toLowerCase().split(/\s+/);
-  return SETTINGS_V4_SECTIONS.flatMap((label, index) => {
-    const haystack = (label + " " + keywords[index]).toLowerCase();
-    return words.every((word) => haystack.includes(word)) ? [index] : [];
-  });
+function searchTerms(query: string): string[] {
+  return query.toLowerCase().trim().split(/\s+/).filter(Boolean);
 }
+
+export function matchingSettingsRows(section: number, query: string, localOwner = false): string[] {
+  const terms = searchTerms(query);
+  const title = SETTINGS_V4_SECTIONS[section] ?? "";
+  const rows = settingsRows[section] ?? {};
+  const entries =
+    localOwner && section === 7
+      ? Object.entries(rows)
+          .filter(([key]) => !"psdo".includes(key))
+          .map(
+            ([key, text]) =>
+              [
+                key,
+                key === "i"
+                  ? `${text} local owner passkeys session capacity CLI ACP devices credentials sign out logout authentication disabled`
+                  : text,
+              ] as const,
+          )
+      : Object.entries(rows);
+  return entries.flatMap(([key, text]) =>
+    terms.every((term) => `${title} ${text}`.toLowerCase().includes(term)) ? [key] : [],
+  );
+}
+
+export function matchingSettingsSections(query: string, localOwner = false): number[] {
+  return SETTINGS_V4_SECTIONS.flatMap((_, index) =>
+    matchingSettingsRows(index, query, localOwner).length ? [index] : [],
+  );
+}
+
 export function nextSettingsMatch(matches: number[], current: number, direction: -1 | 1): number {
   if (matches.length === 0) return current;
   const index = matches.indexOf(current);
   if (index < 0) return direction === 1 ? matches[0]! : matches.at(-1)!;
   return matches[(index + direction + matches.length) % matches.length]!;
+}
+
+/** Ordered values clamp, segmented unordered values cycle. If a saved value
+ * is no longer offered, enter the available list from the requested edge. */
+export function nextSettingsValueIndex(
+  current: number,
+  count: number,
+  direction: -1 | 1,
+  cyclic = false,
+): number {
+  if (count <= 0) return -1;
+  if (current < 0 || current >= count) return direction === 1 ? 0 : count - 1;
+  return cyclic
+    ? (current + direction + count) % count
+    : Math.max(0, Math.min(count - 1, current + direction));
 }

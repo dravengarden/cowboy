@@ -1,6 +1,11 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
-import { matchingSettingsSections, nextSettingsMatch } from "./settingsSearch";
+import {
+  matchingSettingsRows,
+  matchingSettingsSections,
+  nextSettingsMatch,
+  nextSettingsValueIndex,
+} from "./settingsSearch";
 import { settingsV4Section, SETTINGS_V4_SECTIONS } from "../../desktop/controlCenterTabs";
 
 test("desktop v4 retains legacy deep links without changing the mobile identifiers", () => {
@@ -11,10 +16,44 @@ test("desktop v4 retains legacy deep links without changing the mobile identifie
   assert.equal(settingsV4Section("logs", "agent"), 6);
   assert.equal(settingsV4Section("account", "agent"), 7);
 });
-test("search across sections is case insensitive, supports multiple words and wraps", () => {
-  assert.deepEqual(matchingSettingsSections("CODE"), [0, 1]);
+
+test("search matches real rows across sections, not a union of unrelated row keywords", () => {
+  assert.deepEqual(matchingSettingsSections("CODE"), [0, 1, 4, 7]);
   assert.deepEqual(matchingSettingsSections("review routing"), [3]);
+  assert.deepEqual(matchingSettingsRows(0, "dark theme"), ["t", "b"]);
+  assert.deepEqual(matchingSettingsRows(0, "font scale"), ["z"]);
+  assert.deepEqual(matchingSettingsRows(0, "font padding"), []);
+  assert.deepEqual(matchingSettingsRows(1, "inlay hints"), ["b"]);
+  assert.deepEqual(matchingSettingsRows(4, "device-code"), ["a"]);
+  assert.deepEqual(matchingSettingsRows(7, "passkeys"), ["p"]);
   assert.deepEqual(matchingSettingsSections("nonexistent"), []);
+  assert.deepEqual(matchingSettingsSections(" "), [0, 1, 2, 3, 4, 5, 6, 7]);
   assert.equal(nextSettingsMatch([0, 1], 1, 1), 0);
   assert.equal(nextSettingsMatch([0, 1], 0, -1), 1);
+});
+
+test("local owner mode searches inactive account controls into the explanatory row", () => {
+  assert.deepEqual(matchingSettingsRows(7, "passkey", true), ["i"]);
+  assert.deepEqual(matchingSettingsRows(7, "", true), ["i", "e", "a", "m", "t", "c"]);
+});
+
+test("choice stepping clamps ordered values and cycles segmented values", () => {
+  assert.equal(nextSettingsValueIndex(0, 5, -1), 0);
+  assert.equal(nextSettingsValueIndex(4, 5, 1), 4);
+  assert.equal(nextSettingsValueIndex(2, 5, 1), 3);
+  assert.equal(nextSettingsValueIndex(0, 3, -1, true), 2);
+  assert.equal(nextSettingsValueIndex(2, 3, 1, true), 0);
+  assert.equal(nextSettingsValueIndex(-1, 3, -1, true), 2);
+  assert.equal(nextSettingsValueIndex(0, 0, 1), -1);
+});
+
+test("section row mnemonics never shadow the Settings motion grammar", () => {
+  for (let section = 0; section < SETTINGS_V4_SECTIONS.length; section += 1) {
+    const keys = matchingSettingsRows(section, "");
+    assert.equal(new Set(keys).size, keys.length);
+    assert.equal(
+      keys.some((key) => "ghjklnu".includes(key)),
+      false,
+    );
+  }
 });

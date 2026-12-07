@@ -1,10 +1,20 @@
 import { DesktopThemeShortcutHost } from "./settings/v4/DesktopThemeShortcutHost";
 import { DesktopSettingsCenter } from "./settings/v4/DesktopSettingsCenter";
+import { ThemePicker } from "./settings/v4/ThemePicker";
+import { SettingsAccountConfirmHost } from "./settings/v4/Section8Account";
+import type { ThemeAppearance } from "./ui/themes/types";
 import { CowboyIntegrationSettings } from "./integration/CowboyIntegrationSettings";
 import { MobileSettingsNavigation } from "./MobileSettingsNavigation";
-import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps } from "react";
+import { createPortal } from "react-dom";
 import { SurfaceContext } from "./surface/SurfaceProfile";
-import { GlobalStyles, useMediaQuery } from "@mui/material";
+import { Box, GlobalStyles, useMediaQuery } from "@mui/material";
+import FocusTrap from "@mui/material/Unstable_TrapFocus";
+import { layerAbove } from "./desktop/commands/desktopKeyOwnership";
+import { isTopmostDialog } from "./desktop/commands/modalGuard";
+import { ModalLayer } from "./ui/workbench";
+import { useUiTokens } from "./ui/primitives";
+import { UI_RADIUS } from "./ui/tokens/designTokens";
 import type { SxProps, Theme } from "@mui/material";
 import { type SettingsProductFocus } from "./appSettings";
 import { NotificationSettingsContent } from "./NotificationSettings";
@@ -49,10 +59,9 @@ export type ProviderSettingsIntent = ProviderSettingsTarget & {
     requestId: number;
 };
 
-// Settings surface. Uses the shared BottomSheet (DetentSheet momentum sheet on
-// mobile, centred Dialog on desktop) so it looks/behaves identically to every
-// other app's settings + the portal's launcher. Touch is a preference list;
-// the root page has no in-flow title because the sheet handle already marks
+// Settings surface. Desktop uses the v4 ModalLayer; touch retains the shared
+// DetentSheet and its preference-list navigation.
+// The touch root page has no in-flow title because the sheet handle already marks
 // the surface and the floating footer dismisses it.
 export {
   DesktopAccountTabContent,
@@ -106,6 +115,50 @@ export function isSettingsTextEntryTarget(target: EventTarget | null): target is
     return target instanceof HTMLElement && (
         target.matches("[contenteditable='true']") ||
         target.closest("[contenteditable='true']") !== null
+    );
+}
+
+/** The Desktop workbench owns its frame and shares the v4 modal layer, rather
+ * than inheriting the touch Sheet's padding or Dialog sizing. The focus trap
+ * yields to nested live panels (menus, Provider forms, confirmations). */
+function DesktopSettingsLayer({ onClose, ...props }: Omit<ComponentProps<typeof DesktopSettingsCenter>, "onOpenThemePicker">): React.JSX.Element {
+    const tokens = useUiTokens();
+    const frame = useRef<HTMLDivElement>(null);
+    const [picker, setPicker] = useState<ThemeAppearance | null>(null);
+    const [accountConfirm, setAccountConfirm] = useState<React.ReactNode>(null);
+    return createPortal(
+        <>
+            <Box sx={{ position: "fixed", inset: 0, zIndex: (theme) => theme.zIndex.modal }}>
+                <ModalLayer onDismiss={onClose}>
+                    <FocusTrap open isEnabled={() => isTopmostDialog(frame.current) && !layerAbove(frame.current)}>
+                        <Box ref={frame} tabIndex={-1} role="dialog" aria-modal="true" aria-label="Settings"
+                            sx={{
+                                display: "flex",
+                                flexDirection: "column",
+                                width: "min(calc(100vw - 48px), 1180px)",
+                                height: "calc(100vh - 48px)",
+                                maxWidth: "100%",
+                                maxHeight: "100%",
+                                minHeight: 0,
+                                outline: "none",
+                                bgcolor: tokens.surface.panel,
+                                border: `1px solid ${tokens.border.strong}`,
+                                borderRadius: `${UI_RADIUS.panel}px`,
+                                boxShadow: tokens.shadow.overlay,
+                                overflow: "hidden",
+                            }}>
+                            <SettingsAccountConfirmHost.Provider value={setAccountConfirm}>
+                                <DesktopSettingsCenter {...props} onClose={onClose} onOpenThemePicker={setPicker} />
+                            </SettingsAccountConfirmHost.Provider>
+                        </Box>
+                    </FocusTrap>
+                </ModalLayer>
+            </Box>
+            {/* Sibling layers, not a picker inside the covered Settings key gate. */}
+            {picker && <ThemePicker appearance={picker} onClose={() => setPicker(null)} />}
+            {accountConfirm}
+        </>,
+        document.body,
     );
 }
 
@@ -339,9 +392,20 @@ export function SettingsShell({
             if (secondFrame !== 0) globalThis.cancelAnimationFrame(secondFrame);
         };
     }, [applyDestinationScroll, desktop, open, tab, tabPanelVisible]);
+    if (desktop) {
+        return (
+            <>
+                <DesktopThemeShortcutHost />
+                {open && (
+                    <DesktopSettingsLayer initialTab={initialTab} initialSection={initialSection}
+                        themeMode={themeMode} onSetThemeMode={onSetThemeMode}
+                        providerIntent={initialProviderIntent} onClose={onClose} />
+                )}
+            </>
+        );
+    }
     return (
         <>
-        {desktop && <DesktopThemeShortcutHost />}
         <Sheet
             open={open}
             onClose={onClose}
@@ -361,11 +425,7 @@ export function SettingsShell({
                 : undefined}
         >
             <GlobalStyles styles={controlCenterViewTransitionStyles} />
-            {desktop ? (
-                <DesktopSettingsCenter initialTab={initialTab} initialSection={initialSection}
-                    themeMode={themeMode} onSetThemeMode={onSetThemeMode}
-                    providerIntent={initialProviderIntent} onClose={onClose} />
-            ) : !tabPanelVisible ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : renderedTab === "logs" ? <UsageLogs /> : (
+            {!tabPanelVisible ? null : renderedTab === "notifications" ? <NotificationSettingsContent /> : renderedTab === "providers" ? <ProvidersContent providerIntent={initialProviderIntent} /> : renderedTab === "machines" ? <MachinesContent /> : renderedTab === "integration" ? <CowboyIntegrationSettings /> : renderedTab === "experiments" ? <ExperimentsPanel compact /> : renderedTab === "info" ? <InfoContent /> : renderedTab === "logs" ? <UsageLogs /> : (
             <MobileSettingsRoutesView
                 settingsListRef={settingsListRef}
                 mobileSettingsSection={mobileSettingsSection}

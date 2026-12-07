@@ -1,4 +1,9 @@
-import { RefreshRounded } from "@mui/icons-material";
+import {
+  ComputerOutlined,
+  ExtensionOutlined,
+  ManageAccountsOutlined,
+  RefreshRounded,
+} from "@mui/icons-material";
 import { Box, Stack, Typography } from "@mui/material";
 import { useMemo } from "react";
 import { useMachineBrowserMachines } from "../../machineBrowser/useMachineBrowserMachines";
@@ -9,8 +14,8 @@ import {
 } from "../../ProviderManagement";
 import type { ProviderSettingsIntent } from "../../SettingsShell";
 import { Action, Notice, StatusBadge, useUiTokens } from "../../ui/primitives";
-import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
-import { SettingsCard } from "./SettingsCard";
+import { UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
+import { SettingsCard, SettingsGroup } from "./SettingsCard";
 
 function ProviderCatalogSummary(): React.JSX.Element {
   const { catalog, error, refresh } = useProviderCatalog();
@@ -43,9 +48,9 @@ function ProviderCatalogSummary(): React.JSX.Element {
       {entries.length > 0 && (
         <Box
           sx={{
-            display: "grid",
-            gap: uiSize(8),
-            gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
+            display: "flex",
+            flexDirection: "column",
+            gap: "2px",
           }}
         >
           {entries.map((entry) => {
@@ -55,10 +60,10 @@ function ProviderCatalogSummary(): React.JSX.Element {
                 key={`${entry.provider_id}:${entry.provider_version}`}
                 data-catalog-provider={entry.provider_id}
                 sx={{
-                  p: uiSize(10),
-                  borderRadius: `${String(UI_RADIUS.control)}px`,
-                  bgcolor: tokens.surface.subtle,
-                  border: `1px solid ${tokens.border.subtle}`,
+                  px: uiSize(8),
+                  py: uiSize(7),
+                  borderBottom: `1px solid ${tokens.border.subtle}`,
+                  "&:last-child": { borderBottom: 0 },
                   display: "flex",
                   flexDirection: "column",
                   gap: uiSize(4),
@@ -128,10 +133,9 @@ function MachineProviderInstallations(): React.JSX.Element {
           key={machine.id}
           data-provider-machine-group={machine.id}
           sx={{
-            p: uiSize(12),
-            borderRadius: `${String(UI_RADIUS.control)}px`,
-            bgcolor: tokens.surface.subtle,
-            border: `1px solid ${tokens.border.subtle}`,
+            py: uiSize(8),
+            borderBottom: `1px solid ${tokens.border.subtle}`,
+            "&:last-child": { borderBottom: 0 },
           }}
         >
           <Stack spacing={1}>
@@ -169,25 +173,45 @@ export function Section5ProvidersAccounts({
   providerIntent?: ProviderSettingsIntent | undefined;
 }): React.JSX.Element {
   return (
-    <Stack spacing={1} data-section-5-providers-accounts>
-      <SettingsCard title="Accounts & sign-in" shortcut="A" initiallyOpen>
-        <Notice tone="neutral" compact>
-          Manage multi-account OAuth, device-code, and API key sign-in, shared browser groups,
-          admission controls, and two-phase revocation. Provider placement and account-browser
-          isolation rules are enforced by the Service.
-        </Notice>
-        <ProviderAuthenticationManagement
-          focusProviderId={providerIntent?.providerId}
-          autoBeginAuthentication={providerIntent?.autoBeginAuthentication}
-          authenticationRequestId={providerIntent?.requestId}
-        />
-      </SettingsCard>
-      <SettingsCard title="Provider catalog & releases" shortcut="C">
-        <ProviderCatalogSummary />
-      </SettingsCard>
-      <SettingsCard title="Machine plugin installations" shortcut="M">
-        <MachineProviderInstallations />
-      </SettingsCard>
+    <Stack spacing={0} data-section-5-providers-accounts>
+      <SettingsGroup title="Accounts" shortcuts="a">
+        <SettingsCard
+          title="Accounts & sign-in"
+          shortcut="A"
+          description="Provider identity, access and authentication"
+          icon={<ManageAccountsOutlined />}
+          initiallyOpen
+        >
+          <Notice tone="neutral" compact>
+            Manage multi-account OAuth, device-code, and API key sign-in, shared browser groups,
+            admission controls, and two-phase revocation. Provider placement and account-browser
+            isolation rules are enforced by the Service.
+          </Notice>
+          <ProviderAuthenticationManagement
+            focusProviderId={providerIntent?.providerId}
+            autoBeginAuthentication={providerIntent?.autoBeginAuthentication}
+            authenticationRequestId={providerIntent?.requestId}
+          />
+        </SettingsCard>
+      </SettingsGroup>
+      <SettingsGroup title="Provider software" shortcuts="cm">
+        <SettingsCard
+          title="Provider catalog & releases"
+          shortcut="C"
+          description="Signed releases published by this Service"
+          icon={<ExtensionOutlined />}
+        >
+          <ProviderCatalogSummary />
+        </SettingsCard>
+        <SettingsCard
+          title="Machine plugin installations"
+          shortcut="M"
+          description="Install and update Provider runtimes by Machine"
+          icon={<ComputerOutlined />}
+        >
+          <MachineProviderInstallations />
+        </SettingsCard>
+      </SettingsGroup>
     </Stack>
   );
 }

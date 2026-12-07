@@ -1,3 +1,10 @@
+import {
+  BugReportOutlined,
+  CodeOutlined,
+  KeyboardOutlined,
+  RateReviewOutlined,
+  ReplyRounded,
+} from "@mui/icons-material";
 import { Stack } from "@mui/material";
 import { useVimSetting, setVimSetting } from "../../vimSetting";
 import { useComposerSourceMode, setComposerSourceMode } from "../../composerSourceMode";
@@ -9,76 +16,73 @@ import {
   useAttentionReturn,
 } from "../../desktop/attention/attentionReturn";
 import { ReviewSettingsContent } from "../../mobile/review/ReviewSettings";
-import {
-  DesktopSettingsRow,
-  DesktopSettingsChoice,
-  DesktopVimConfigRows,
-} from "../DesktopSettingsPrimitives";
-import { SettingsCard } from "./SettingsCard";
+import { DesktopSettingsRow, DesktopVimConfigRows } from "../DesktopSettingsPrimitives";
+import { SettingsCard, SettingsGroup } from "./SettingsCard";
 import { Choices } from "./Appearance";
+
+function Toggle({ value, change }: { value: boolean; change: (value: boolean) => void }) {
+  return (
+    <Choices
+      values={["off", "on"] as const}
+      value={value ? "on" : "off"}
+      change={(next) => change(next === "on")}
+      label={(next) => (next === "on" ? "On" : "Off")}
+    />
+  );
+}
 
 export function EditorKeys() {
   const vim = useVimSetting();
   const source = useComposerSourceMode();
   const debug = useComposerDebugSetting();
   const attention = useAttentionReturn();
+  const changeDebug = (next: boolean): void => {
+    setComposerDebugSetting(next);
+    reportComposerDebugModeChanged(next);
+  };
   return (
-    <Stack spacing={1}>
-      <SettingsCard title="Editing" shortcut="A" initiallyOpen>
+    <Stack spacing={0}>
+      <SettingsGroup title="Editing" shortcuts="mived">
         <DesktopSettingsRow
           shortcut="M"
           label="Vim"
-          description="Modal editing"
+          description="Modal editing in the composer"
+          icon={<KeyboardOutlined />}
           onReset={() => setVimSetting(false)}
+          modified={vim}
         >
-          <DesktopSettingsChoice
-            active={vim}
-            onClick={() => setVimSetting(!vim)}
-            ariaLabel="Toggle Vim"
-          >
-            {vim ? "On" : "Off"}
-          </DesktopSettingsChoice>
+          <Toggle value={vim} change={setVimSetting} />
         </DesktopSettingsRow>
         <DesktopVimConfigRows shortcutsAvailable />
         <DesktopSettingsRow
           shortcut="E"
           label="Source mode"
-          description="Literal Markdown"
+          description="Edit literal Markdown instead of the live preview"
+          icon={<CodeOutlined />}
           onReset={() => setComposerSourceMode(false)}
+          modified={source}
         >
-          <DesktopSettingsChoice
-            active={source}
-            onClick={() => setComposerSourceMode(!source)}
-            ariaLabel="Toggle source mode"
-          >
-            {source ? "On" : "Off"}
-          </DesktopSettingsChoice>
+          <Toggle value={source} change={setComposerSourceMode} />
         </DesktopSettingsRow>
         <DesktopSettingsRow
           shortcut="D"
           label="Debug mode"
-          description="Composer input logs"
-          onReset={() => {
-            setComposerDebugSetting(false);
-            reportComposerDebugModeChanged(false);
-          }}
+          description="Verbose composer input logs"
+          icon={<BugReportOutlined />}
+          onReset={() => changeDebug(false)}
+          modified={debug}
         >
-          <DesktopSettingsChoice
-            active={debug}
-            onClick={() => {
-              setComposerDebugSetting(!debug);
-              reportComposerDebugModeChanged(!debug);
-            }}
-            ariaLabel="Toggle debug mode"
-          >
-            {debug ? "On" : "Off"}
-          </DesktopSettingsChoice>
+          <Toggle value={debug} change={changeDebug} />
         </DesktopSettingsRow>
+      </SettingsGroup>
+      <SettingsGroup title="Keyboard & review" shortcuts="rb">
         <DesktopSettingsRow
           shortcut="R"
           label="After answering elsewhere"
           description="Return to the previous session or stay"
+          icon={<ReplyRounded />}
           onReset={() => setAttentionReturn("return")}
+          modified={attention !== "return"}
         >
           <Choices
             values={ATTENTION_RETURN_OPTIONS.map((o) => o.id)}
@@ -87,10 +91,16 @@ export function EditorKeys() {
             label={(id) => ATTENTION_RETURN_OPTIONS.find((o) => o.id === id)!.label}
           />
         </DesktopSettingsRow>
-      </SettingsCard>
-      <SettingsCard title="Review settings" shortcut="B" initiallyOpen>
-        <ReviewSettingsContent />
-      </SettingsCard>
+        <SettingsCard
+          title="Review settings"
+          shortcut="B"
+          description="Code, diff, project directory and language intelligence"
+          icon={<RateReviewOutlined />}
+          initiallyOpen
+        >
+          <ReviewSettingsContent />
+        </SettingsCard>
+      </SettingsGroup>
     </Stack>
   );
 }
