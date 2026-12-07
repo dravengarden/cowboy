@@ -1,4 +1,4 @@
-import { useLayoutEffect } from "react";
+import { useEffect, useLayoutEffect } from "react";
 import { magneticHaptic } from "../haptic";
 import { isImeKeyEvent } from "../imeKey";
 import { getSticky, requestStickToBottom, setSticky, subscribeSticky } from "../stickyStore";
@@ -427,6 +427,61 @@ function createOnScrollHandler(
   return onScroll;
 }
 
+export interface DesktopMessageJumpRequest {
+  /** A canonical key from the loaded transcript, never a server cursor. */
+  readonly key: string;
+  readonly onSettled: () => void;
+}
+
+function createMessageJumpHandler(
+  el: HTMLDivElement,
+  refs: TranscriptSharedRefs,
+  core: ScrollCoreHelpers,
+) {
+  let pending: DesktopMessageJumpRequest | undefined;
+  let frame = 0;
+  const cancel = (request?: DesktopMessageJumpRequest) => {
+    if (request && pending !== request) return;
+    cancelAnimationFrame(frame);
+    pending = undefined;
+  };
+  const start = (request: DesktopMessageJumpRequest) => {
+    cancel();
+    pending = request;
+    refs.prependJumpGuardRef.current = null;
+    core.markNativeScrollActive("desktop_nav");
+    core.detach("desktop_nav");
+    refs.freezeRef.current.key = null;
+    // Expand only the retained local rows. The target may be behind the
+    // live window's recycled spacer; jumping must not request history.
+    refs.expandRecycledRowsRef.current(true);
+    refs.historyPrefetchArmedRef.current = false;
+    let attempts = 0;
+    const seek = () => {
+      if (pending !== request) return;
+      const row = el.querySelector<HTMLElement>(`[data-key="${CSS.escape(request.key)}"]`);
+      if (row) {
+        core.markNativeScrollActive("desktop_nav");
+        row.focus({ preventScroll: true });
+        // Let the native scroller resolve column-reverse offsets and its
+        // scroll padding (including the floating dock clearance).
+        row.scrollIntoView({
+          block: row.getBoundingClientRect().height < el.clientHeight ? "center" : "start",
+          inline: "nearest",
+          behavior: globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth",
+        });
+      } else if (++attempts < 120) {
+        frame = requestAnimationFrame(seek);
+        return;
+      }
+      pending = undefined;
+      request.onSettled();
+    };
+    frame = requestAnimationFrame(seek);
+  };
+  return { start, cancel };
+}
+
 function createNavigationScrollHandlers(
   el: HTMLDivElement,
   refs: TranscriptSharedRefs,
@@ -444,6 +499,7 @@ function createNavigationScrollHandlers(
   } = refs;
   const { tracker, sCtx, sGeom, detach, captureAnchor, saveViewport, markNativeScrollActive } =
     core;
+  const messageJump = createMessageJumpHandler(el, refs, core);
   const onScroll = createOnScrollHandler(el, refs, state, core);
   const scrollAway = (distance: number): void => {
     markNativeScrollActive("desktop_nav");
@@ -507,7 +563,17 @@ function createNavigationScrollHandlers(
     saveViewport();
   };
   const onDesktopNavigation = (rawEvent: Event): void => {
-    const action = (rawEvent as CustomEvent<{ action?: string }>).detail?.action;
+    const { action, request } =
+      (rawEvent as CustomEvent<{ action?: string; request?: DesktopMessageJumpRequest }>).detail ?? {};
+    if (action === "jump-message" && request) {
+      messageJump.start(request);
+      return;
+    }
+    if (action === "cancel-message-jump" && request) {
+      messageJump.cancel(request);
+      return;
+    }
+    messageJump.cancel();
     const { line, halfPage, page } = desktopTranscriptScrollSteps(el);
     if (action === "line-up") scrollAway(line);
     else if (action === "line-down") scrollTowardLatest(line);
@@ -534,6 +600,7 @@ function createNavigationScrollHandlers(
     onExplorePageStart,
     onSaveViewport,
     onDesktopNavigation,
+    cancelMessageJump: messageJump.cancel,
   };
 }
 
@@ -662,6 +729,7 @@ function bindTranscriptScrollListeners(
     globalThis.removeEventListener("blur", input.onPointerEnd);
     unsubscribeSticky();
     el.removeEventListener("cowboy:desktop-transcript-nav", nav.onDesktopNavigation);
+    nav.cancelMessageJump();
     globalThis.removeEventListener(
       "cowboy:explore-current-page-bottom",
       nav.onExploreCurrentPageBottom,
@@ -708,6 +776,17 @@ function bindTranscriptScrollListeners(
 export function useTranscriptScrollListeners(
   desktopNavigation: boolean,
   refs: TranscriptSharedRefs,
+  messageJump?: DesktopMessageJumpRequest,
 ): void {
   useLayoutEffect(() => bindTranscriptScrollListeners(desktopNavigation, refs), []);
+  useEffect(() => {
+    const el = refs.parentRef.current;
+    if (!desktopNavigation || !messageJump || !el) return;
+    const dispatch = (action: string) =>
+      el.dispatchEvent(new CustomEvent("cowboy:desktop-transcript-nav", {
+        detail: { action, request: messageJump },
+      }));
+    dispatch("jump-message");
+    return () => { dispatch("cancel-message-jump"); };
+  }, [desktopNavigation, messageJump]);
 }

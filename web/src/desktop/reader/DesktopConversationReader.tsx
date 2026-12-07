@@ -11,34 +11,27 @@ import {
   PushPinOutlined,
   ReplyOutlined,
   Stop,
-  VerticalAlignBottomRounded,
 } from "@mui/icons-material";
-import { Box, Stack, ToggleButton, ToggleButtonGroup } from "@mui/material";
-import { useContext, useEffect, useState } from "react";
+import { Box, Stack } from "@mui/material";
+import { type ComponentProps, useContext, useId, useRef, useState } from "react";
 import { DesktopModal, DesktopModalBody } from "../DesktopModal";
+import { GitForkIcon } from "../../GitForkIcon";
+import { HintTooltip } from "../../HintTooltip";
 import { Markdown } from "../../Markdown";
+import { DesktopAsleepIndicator } from "../../SessionStatusBarView";
 import { Transcript, type TranscriptProps } from "../../Transcript";
 import { ExploreTranscript } from "../../explore/ExploreSurface";
-import {
-  captureTranscriptViewportAnchor,
-  setTranscriptProjection,
-  useExploreSessionState,
-  type TranscriptProjection,
-} from "../../explore/exploreStore";
+import type { TranscriptProjection } from "../../explore/exploreStore";
 import { ReaderViewport } from "../../ui/workbench/ReaderViewport";
 import {
-  Action,
   CacheImpactMark,
   ChromeAction,
-  ChromeGroup,
   isBareEscape,
   KeyClaim,
   KeyLayerGate,
   KeyScope,
-  Keycap,
   PaneControlDock,
   PaneControlDockDivider,
-  UI_ICON,
   UI_RADIUS,
   UI_TYPE,
   uiSize,
@@ -50,7 +43,16 @@ import { isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
 import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
 import { guardToolbarClick } from "../prompt/PromptChip";
 import type { PaneSlotId } from "../stage/tilingStore";
-import { useDesktopReaderController, type ReaderMessageAction } from "./useDesktopReaderController";
+import {
+  MessageJumpPopover,
+  MessageJumpTrigger,
+  type TranscriptMessage,
+} from "./MessageJumpPopover";
+import {
+  useDesktopReaderController,
+  type ReaderMessageAction,
+  type ReaderMessageCursor,
+} from "./useDesktopReaderController";
 
 export interface ConversationLifecycle {
   stop: { busy: boolean; open: () => void; inScope?: boolean };
@@ -62,117 +64,53 @@ export interface DesktopConversationReaderProps extends TranscriptProps {
   lifecycle?: ConversationLifecycle | undefined;
   onMessageAction?: (id: string, action: "L" | "o") => void;
   onOpenReply?: (id: string) => void;
+  onOpenBranches?: (() => void) | undefined;
 }
 
-/** The work strip and the reader observe the same per-session projection.
- * Switching views captures the viewport anchor, just as the reader does,
- * without mounting another reader or its timeline subscriptions. */
-export function DesktopReaderProjectionToggle({
-  sessionId,
-  inScope,
-  compact,
-}: {
-  sessionId: string;
-  inScope: boolean;
-  compact: boolean;
-}) {
-  const { projection } = useExploreSessionState(sessionId);
-  const tokens = useUiTokens();
-  return (
-    <Stack
-      data-desktop-conversation-projection
-      data-desktop-shortcut-owner
-      direction="row"
-      alignItems="center"
-      gap={uiSize(compact ? 2 : 3)}
-      sx={{
-        height: uiSize(26),
-        px: uiSize(compact ? 2 : 3),
-        flexShrink: 0,
-        bgcolor: tokens.surface.panel,
-        border: `1px solid ${tokens.border.subtle}`,
-        borderRadius: `${UI_RADIUS.control}px`,
-        boxSizing: "border-box",
-      }}
-    >
-      <ToggleButtonGroup
-        exclusive
-        size="small"
-        value={projection}
-        aria-label="Transcript view"
-        onChange={(_event, value: TranscriptProjection | null) => {
-          if (value)
-            setTranscriptProjection(sessionId, value, captureTranscriptViewportAnchor(sessionId));
-        }}
-        sx={{
-          height: uiSize(22),
-          "& .MuiToggleButtonGroup-grouped": {
-            px: compact ? uiSize(3) : uiSize(7),
-            py: 0,
-            border: 0,
-            borderRadius: `${UI_RADIUS.inset}px !important`,
-            fontSize: UI_TYPE.sm,
-            textTransform: "none",
-            color: tokens.text.secondary,
-            "&.Mui-selected, &.Mui-selected:hover": {
-              color: tokens.text.primary,
-              bgcolor: tokens.surface.elevated,
-              boxShadow: tokens.shadow.control,
-            },
-          },
-        }}
-      >
-        <ToggleButton value="history" aria-label="History" title="History">
-          {compact ? <HistoryOutlined sx={{ fontSize: UI_ICON.sm }} /> : "History"}
-        </ToggleButton>
-        <ToggleButton value="explore" aria-label="Explore" title="Explore">
-          {compact ? <AutoStoriesOutlined sx={{ fontSize: UI_ICON.sm }} /> : "Explore"}
-        </ToggleButton>
-      </ToggleButtonGroup>
-      <Keycap keys="V" size="xs" state={inScope ? "available" : "inactive"} />
-    </Stack>
-  );
-}
-
-// Keep the last message and Explore's page controls clear of both dock
-// layers. Reserve the same clearance with or without a message cursor.
-const DOCK_CLEARANCE = uiSize(80);
-
-/** The reader resolves a copy target from the viewport even without an
- * explicitly focused message. Dismiss its contextual chrome until that
- * target changes, without changing the scroll position or the copy target. */
-function useMessageDockCursor(reader: ReturnType<typeof useDesktopReaderController>) {
-  const [dismissedId, setDismissedId] = useState<string | null>(null);
-  const id = reader.cursor?.id ?? null;
-  useEffect(() => {
-    if (dismissedId !== id) setDismissedId(null);
-  }, [dismissedId, id]);
-  return {
-    cursor: dismissedId === id ? null : reader.cursor,
-    clearCursor: () => {
-      setDismissedId(id);
-      // The contextual button is about to unmount. Keep keyboard focus in
-      // the reader instead of letting it fall back to the document body.
-      if (document.activeElement?.closest("[data-ui-pane-control-dock-contextual]"))
-        reader.root.current?.focus({ preventScroll: true });
-    },
-  };
-}
+// A single constant clearance for the floating row, independent of whether
+// a message is focused or the reader is following the live edge.
+const DOCK_CLEARANCE = uiSize(48);
 
 export function DesktopConversationReader({
   onMessageAction,
   onOpenReply,
+  onOpenBranches,
   paneId,
   lifecycle,
   ...props
 }: DesktopConversationReaderProps) {
   const reader = useDesktopReaderController(props, onMessageAction, paneId, onOpenReply);
-  const { cursor, clearCursor } = useMessageDockCursor(reader);
   const layerLive = useContext(DesktopExclusiveLayerContext) === null;
-  const ownsEscape = cursor !== null && reader.inScope && layerLive;
+  const ownsEscape = reader.cursor !== null && reader.inScope && layerLive;
   const bottomInset = props.bottomInset
     ? `max(${props.bottomInset}, ${DOCK_CLEARANCE})`
     : DOCK_CLEARANCE;
+  const viewportOverlay = (
+    <>
+      {props.status === "exited" && <DesktopAsleepIndicator />}
+      <KeyLayerGate live={layerLive}>
+        <FollowBar
+          following={reader.following}
+          paneId={paneId}
+          newCount={reader.newCount}
+          inScope={reader.inScope}
+          paneFocused={reader.focused}
+          cursor={reader.cursor}
+          messages={reader.messages}
+          onMessageAction={reader.act}
+          onClearCursor={reader.clearCursor}
+          onJump={reader.jumpToMessage}
+          projection={reader.projection}
+          onToggleProjection={() =>
+            reader.changeProjection(reader.projection === "history" ? "explore" : "history")
+          }
+          onOpenBranches={onOpenBranches}
+          lifecycle={lifecycle}
+          onClick={() => reader.navigate(reader.following ? "toggle-following" : "latest")}
+        />
+      </KeyLayerGate>
+    </>
+  );
   return (
     <KeyScope focused={reader.inScope}>
       <KeyClaim keys={["Esc"]} active={ownsEscape}>
@@ -194,9 +132,8 @@ export function DesktopConversationReader({
             data-ui-conversation-reader
             data-desktop-claims={ownsEscape ? "Esc" : undefined}
             tabIndex={-1}
-            // Esc dismisses this local surface, not a second global command.
-            // The workspace hub yields the region's explicit claim after
-            // handling an armed leader; inner controls and modals still win.
+            // The workspace hub yields this local Esc claim after handling
+            // an armed leader. An open popover/modal owns Esc before the reader.
             onKeyDown={(event) => {
               if (
                 !ownsEscape ||
@@ -210,7 +147,7 @@ export function DesktopConversationReader({
                 return;
               event.preventDefault();
               event.stopPropagation();
-              clearCursor();
+              reader.clearCursor();
             }}
             sx={{
               position: "relative",
@@ -229,7 +166,13 @@ export function DesktopConversationReader({
               </DesktopModalBody>
             </DesktopModal>
             {reader.projection === "explore" ? (
-              <ExploreTranscript {...props} bottomInset={bottomInset} desktop />
+              <ExploreTranscript
+                {...props}
+                bottomInset={bottomInset}
+                desktop
+                viewportOverlay={viewportOverlay}
+                desktopMessageJump={reader.messageJump}
+              />
             ) : (
               <Transcript
                 {...props}
@@ -237,21 +180,10 @@ export function DesktopConversationReader({
                 desktopNavigation
                 restoreAnchorKey={reader.transitionAnchorKey}
                 onAnchorRestored={reader.anchorRestored}
+                viewportOverlay={viewportOverlay}
+                desktopMessageJump={reader.messageJump}
               />
             )}
-            <KeyLayerGate live={layerLive}>
-              <FollowBar
-                following={reader.following}
-                paneId={paneId}
-                newCount={reader.newCount}
-                inScope={reader.inScope}
-                cursor={cursor}
-                onMessageAction={reader.act}
-                onClearCursor={clearCursor}
-                lifecycle={lifecycle}
-                onClick={() => reader.navigate(reader.following ? "toggle-following" : "latest")}
-              />
-            </KeyLayerGate>
           </Box>
         </ReaderViewport>
       </KeyClaim>
@@ -260,48 +192,88 @@ export function DesktopConversationReader({
 }
 
 const CURSOR_ACTIONS = [
-  { key: "y", label: "Copy", icon: <ContentCopyOutlined /> },
-  { key: "Y", label: "Markdown", icon: <CodeOutlined /> },
-  { key: "B", label: "Fork", icon: <CallSplitOutlined /> },
-  { key: "L", label: "Reply", icon: <ReplyOutlined /> },
-  { key: "o", label: "Open", icon: <OpenInNewOutlined /> },
+  { key: "y", label: "Copy message", icon: <ContentCopyOutlined /> },
+  { key: "Y", label: "Copy as Markdown", icon: <CodeOutlined /> },
+  { key: "B", label: "Fork from this message", icon: <CallSplitOutlined /> },
+  { key: "L", label: "Open message as a reply document", icon: <ReplyOutlined /> },
+  { key: "o", label: "Open resource in this message", icon: <OpenInNewOutlined /> },
 ] as const;
 
-interface MessageFocusProps {
-  cursor: { index: number; total: number };
-  inScope: boolean;
-  onMessageAction?: ((action: ReaderMessageAction) => void) | undefined;
-  onClearCursor?: (() => void) | undefined;
+/** A real disabled button keeps both the slot and its inactive keycap.
+ * The wrapper makes rich hover hints available even on disabled buttons. */
+function DockAction(props: Omit<ComponentProps<typeof ChromeAction>, "text" | "nativeTitle">) {
+  const [hintAnchor, setHintAnchor] = useState<HTMLElement | null>(null);
+  return (
+    <Box
+      component="span"
+      onPointerEnter={(event) => setHintAnchor(event.currentTarget)}
+      onPointerLeave={() => setHintAnchor(null)}
+      onFocus={(event) => setHintAnchor(event.currentTarget)}
+      onBlur={() => setHintAnchor(null)}
+      sx={{ display: "inline-flex" }}
+    >
+      <ChromeAction {...props} nativeTitle={false} />
+      {/* The fixed slots are always mounted, but a tray of eleven closed
+          MUI Poppers is unnecessary work on every reader switch. Mount only
+          the out-of-flow hint for a hovered/focused slot, on its real anchor. */}
+      {hintAnchor && (
+        <HintTooltip
+          open
+          placement="top"
+          title={`${props.label} · ${props.shortcut}`}
+          disableHoverListener
+          disableFocusListener
+          disableTouchListener
+          disableInteractive
+          slotProps={{ popper: { anchorEl: hintAnchor } }}
+          onClose={() => setHintAnchor(null)}
+        >
+          <span aria-hidden style={{ display: "none" }} />
+        </HintTooltip>
+      )}
+    </Box>
+  );
 }
 
-function MessageFocusBar({ cursor, inScope, onMessageAction, onClearCursor }: MessageFocusProps) {
+function MessageFocusActions({
+  cursor,
+  inScope,
+  onMessageAction,
+  onClearCursor,
+}: {
+  cursor: ReaderMessageCursor | null;
+  inScope: boolean;
+  onMessageAction: (action: ReaderMessageAction) => void;
+  onClearCursor: () => void;
+}) {
   return (
-    <Stack data-reader-cursor-controls direction="row" alignItems="center" gap={uiSize(4)}>
-      <Box component="span" role="status" sx={{ px: uiSize(6), flexShrink: 0 }}>
-        Message {cursor.index} / {cursor.total}
-      </Box>
-      <ChromeGroup label="Message actions">
-        {CURSOR_ACTIONS.map(({ key, label, icon }) => (
-          <ChromeAction
-            key={key}
-            label={label}
-            icon={icon}
-            text={label}
-            shortcut={key}
-            inScope={inScope}
-            onClick={() => onMessageAction?.(key)}
-          />
-        ))}
-      </ChromeGroup>
-      {onClearCursor && (
-        <Action
-          variant="ghost"
-          icon={<CloseRounded />}
-          shortcut="Esc"
-          ariaLabel="Dismiss message actions"
-          onClick={onClearCursor}
+    <Stack
+      data-reader-cursor-controls=""
+      role="group"
+      aria-label="Message actions"
+      direction="row"
+      alignItems="center"
+      gap={uiSize(4)}
+    >
+      {CURSOR_ACTIONS.map(({ key, label, icon }) => (
+        <DockAction
+          key={key}
+          label={label}
+          icon={icon}
+          shortcut={key}
+          disabled={!cursor?.actions.includes(key)}
+          inScope={inScope}
+          onClick={() => onMessageAction(key)}
         />
-      )}
+      ))}
+      <DockAction
+        icon={<CloseRounded />}
+        shortcut="Esc"
+        label="Dismiss message actions"
+        disabled={!cursor}
+        inScope={inScope}
+        onClick={onClearCursor}
+      />
     </Stack>
   );
 }
@@ -310,117 +282,241 @@ function LifecycleControls({
   lifecycle,
   inScope,
 }: {
-  lifecycle: ConversationLifecycle;
+  lifecycle?: ConversationLifecycle | undefined;
   inScope: boolean;
 }) {
   return (
     <>
-      <PaneControlDockDivider />
       <Box data-dock-action="stop" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>
-        <ChromeAction
+        <DockAction
           icon={<Stop />}
-          text="Stop"
           label="Stop current turn"
           shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")}
           scope="global"
-          inScope={lifecycle.stop.inScope ?? inScope}
-          tone={lifecycle.stop.busy ? "danger" : "neutral"}
-          disabled={!lifecycle.stop.busy}
-          onClick={lifecycle.stop.open}
+          inScope={lifecycle?.stop.inScope ?? inScope}
+          tone={lifecycle?.stop.busy ? "danger" : "neutral"}
+          disabled={!lifecycle?.stop.busy}
+          onClick={() => lifecycle?.stop.open()}
         />
       </Box>
-      {lifecycle.clear && (
-        <Box data-dock-action="clear" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>
-          <ChromeAction
-            icon={
-              <>
-                <CleaningServicesOutlined />
-                <CacheImpactMark />
-              </>
-            }
-            text="Clear"
-            label="Clear conversation · start with a fresh context"
-            shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")}
-            // The chord belongs to both the reader and its bound Prompt.
-            scope="global"
-            inScope={lifecycle.clear.inScope ?? inScope}
-            onClick={lifecycle.clear.open}
-          />
-        </Box>
-      )}
+      <Box data-dock-action="clear" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>
+        <DockAction
+          icon={
+            <>
+              <CleaningServicesOutlined />
+              <CacheImpactMark />
+            </>
+          }
+          label="Clear conversation · start with a fresh context"
+          shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")}
+          // The chord belongs to both the reader and its bound Prompt.
+          scope="global"
+          inScope={lifecycle?.clear?.inScope ?? inScope}
+          disabled={!lifecycle?.clear}
+          onClick={() => lifecycle?.clear?.open()}
+        />
+      </Box>
     </>
   );
 }
 
-/** Keep the scroll and lifecycle controls in the persistent layer; cursor
- * verbs are a separate floating layer which can only grow upward. */
+function ViewControls({
+  projection,
+  inScope,
+  paneFocused,
+  onToggleProjection,
+  onOpenBranches,
+}: {
+  projection: TranscriptProjection;
+  inScope: boolean;
+  paneFocused: boolean;
+  onToggleProjection: () => void;
+  onOpenBranches?: (() => void) | undefined;
+}) {
+  const history = projection === "history";
+  return (
+    <>
+      <Box data-desktop-conversation-projection={projection} sx={{ display: "flex" }}>
+        <DockAction
+          label={history ? "Switch to Explore view" : "Switch to History view"}
+          icon={history ? <AutoStoriesOutlined /> : <HistoryOutlined />}
+          shortcut="V"
+          active={!history}
+          inScope={inScope}
+          onClick={onToggleProjection}
+        />
+      </Box>
+      <Box data-desktop-branch-switcher="" sx={{ display: "flex" }}>
+        <DockAction
+          label="Branches & lineage"
+          icon={<GitForkIcon />}
+          shortcut="␣SB"
+          inScope={paneFocused}
+          disabled={!onOpenBranches}
+          onClick={() => onOpenBranches?.()}
+        />
+      </Box>
+    </>
+  );
+}
+
+function FollowControl({
+  following,
+  newCount,
+  paneId,
+  inScope,
+  onClick,
+}: {
+  following: boolean;
+  newCount: number;
+  paneId?: PaneSlotId | undefined;
+  inScope: boolean;
+  onClick: () => void;
+}) {
+  const tokens = useUiTokens();
+  const label = following
+    ? "Stay here (hold auto-follow)"
+    : newCount
+      ? `Jump to latest (${newCount} new)`
+      : "Jump to latest";
+  return (
+    <Box
+      data-cockpit-follow={paneId}
+      data-ui-follow-state={following ? "following" : "held"}
+      data-reader-follow-controls=""
+      sx={{ display: "flex" }}
+    >
+      <DockAction
+        icon={
+          <Box
+            component="span"
+            sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(2) }}
+          >
+            {following ? <PushPinOutlined /> : <ArrowDownwardOutlined />}
+            {/* Reserve the badge slot at all times, including its absence. */}
+            <Box
+              component="span"
+              data-reader-new-count=""
+              aria-hidden
+              sx={{
+                width: uiSize(22),
+                height: uiSize(14),
+                visibility: !following && newCount > 0 ? "visible" : "hidden",
+                display: "grid",
+                placeItems: "center",
+                fontSize: UI_TYPE.xs,
+                lineHeight: 1,
+                fontVariantNumeric: "tabular-nums",
+                color: tokens.accent.fg,
+                bgcolor: tokens.accent.softBg,
+                borderRadius: `${UI_RADIUS.inset}px`,
+              }}
+            >
+              {newCount > 99 ? "99+" : newCount}
+            </Box>
+          </Box>
+        }
+        label={label}
+        shortcut={following ? "F" : "G"}
+        inScope={inScope}
+        active={!following}
+        onClick={onClick}
+      />
+    </Box>
+  );
+}
+
+/** All controls live in one row, regardless of cursor or session state. */
 export function FollowBar({
   following,
   newCount,
   onClick,
   paneId,
   inScope = true,
-  cursor = null,
+  paneFocused = inScope,
+  cursor,
+  messages,
   onMessageAction,
   onClearCursor,
+  onJump,
+  projection,
+  onToggleProjection,
+  onOpenBranches,
   lifecycle,
 }: {
   following: boolean;
   paneId?: PaneSlotId | undefined;
   newCount: number;
   onClick: () => void;
-  inScope?: boolean;
-  cursor?: { index: number; total: number } | null;
-  onMessageAction?: ((action: ReaderMessageAction) => void) | undefined;
-  onClearCursor?: (() => void) | undefined;
+  inScope?: boolean | undefined;
+  paneFocused?: boolean | undefined;
+  cursor: ReaderMessageCursor | null;
+  messages: readonly TranscriptMessage[];
+  onMessageAction: (action: ReaderMessageAction) => void;
+  onClearCursor: () => void;
+  onJump: (key: string) => void;
+  projection: TranscriptProjection;
+  onToggleProjection: () => void;
+  onOpenBranches?: (() => void) | undefined;
   lifecycle?: ConversationLifecycle | undefined;
 }) {
+  const [jumpOpen, setJumpOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const jumpId = useId();
+  const dismissJump = (restoreFocus: boolean) => {
+    setJumpOpen(false);
+    if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
+  };
   return (
     <PaneControlDock
-      contextual={
-        cursor && (
-          <MessageFocusBar
-            cursor={cursor}
-            inScope={inScope}
-            onMessageAction={onMessageAction}
-            onClearCursor={onClearCursor}
+      overlay={
+        jumpOpen && (
+          <MessageJumpPopover
+            id={jumpId}
+            messages={messages}
+            currentKey={cursor?.key}
+            triggerRef={triggerRef}
+            onDismiss={dismissJump}
+            onSelect={(key) => {
+              dismissJump(false);
+              onJump(key);
+            }}
           />
         )
       }
     >
-      {/* The registered Toggle Following command clicks the button in this
-          group, never a message verb or lifecycle control. */}
-      <Stack
-        data-cockpit-follow={paneId}
-        data-ui-follow-state={following ? "following" : "held"}
-        data-reader-follow-controls
-        direction="row"
-        alignItems="center"
-        gap={uiSize(6)}
-        sx={{
-          flexShrink: 0,
-          pl: uiSize(6),
-        }}
-      >
-        <Stack direction="row" alignItems="center" gap={uiSize(4)} role="status">
-          {following ? (
-            <VerticalAlignBottomRounded sx={{ fontSize: UI_ICON.sm }} />
-          ) : (
-            <PushPinOutlined sx={{ fontSize: UI_ICON.sm }} />
-          )}
-          {following ? "Following" : newCount ? `Held · ${newCount} new` : "Held"}
-        </Stack>
-        <ChromeAction
-          icon={following ? <PushPinOutlined /> : <ArrowDownwardOutlined />}
-          label={following ? "Hold scroll position" : "Jump to the latest output and follow"}
-          text={following ? "Stay" : "Latest"}
-          shortcut={following ? "F" : "G"}
-          inScope={inScope}
-          active={!following}
-          onClick={onClick}
-        />
-      </Stack>
-      {lifecycle && <LifecycleControls lifecycle={lifecycle} inScope={inScope} />}
+      <MessageJumpTrigger
+        id={jumpId}
+        triggerRef={triggerRef}
+        open={jumpOpen}
+        index={cursor?.index}
+        total={messages.length}
+        onClick={() => setJumpOpen((open) => !open)}
+      />
+      <PaneControlDockDivider />
+      <MessageFocusActions
+        cursor={cursor}
+        inScope={inScope}
+        onMessageAction={onMessageAction}
+        onClearCursor={onClearCursor}
+      />
+      <PaneControlDockDivider />
+      <ViewControls
+        projection={projection}
+        inScope={inScope}
+        paneFocused={paneFocused}
+        onToggleProjection={onToggleProjection}
+        onOpenBranches={onOpenBranches}
+      />
+      <PaneControlDockDivider />
+      <FollowControl
+        following={following}
+        newCount={newCount}
+        paneId={paneId}
+        inScope={inScope}
+        onClick={onClick}
+      />
+      <LifecycleControls lifecycle={lifecycle} inScope={inScope} />
     </PaneControlDock>
   );
 }

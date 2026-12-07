@@ -78,6 +78,38 @@ function ExplorePageLoadingSkeleton({
   );
 }
 
+function EmptyExplorePage({
+  desktop,
+  hasLineage,
+  onBrowse,
+}: {
+  desktop: boolean;
+  hasLineage: boolean;
+  onBrowse: () => void;
+}) {
+  return (
+    <Stack
+      alignItems="center"
+      justifyContent="center"
+      spacing={1}
+      sx={{ flex: 1, color: "text.secondary" }}
+    >
+      <Typography variant="h6">No pages yet</Typography>
+      <Typography variant="body2">Send the first prompt below to begin.</Typography>
+      {desktop && hasLineage && (
+        <Button
+          size="small"
+          variant="outlined"
+          onClick={onBrowse}
+          sx={{ mt: 0.5, textTransform: "none" }}
+        >
+          Browse earlier pages
+        </Button>
+      )}
+    </Stack>
+  );
+}
+
 export function ExploreTranscript(props: ExploreTranscriptProps): React.JSX.Element {
   const { pagination, hasLineage } = useExploreSurfaceStore(props.sessionId);
   const {
@@ -506,6 +538,15 @@ export function ExploreTranscript(props: ExploreTranscriptProps): React.JSX.Elem
     return () => root.removeEventListener("keydown", onKeyDown);
   }, [goFooterNext, goFooterPrevious, props.desktop]);
 
+  // A page restore masks the reading surface, not its persistent dock.
+  // Keep the Desktop mask inside the same viewport as the floating controls.
+  const dockOverlay = props.desktop && props.viewportOverlay ? (
+    <>
+      {pageLoadingId !== null && <ExplorePageLoadingSkeleton ariaLabel="Loading page" overlay />}
+      {props.viewportOverlay}
+    </>
+  ) : undefined;
+
   return (
     <Box
       ref={rootRef}
@@ -658,25 +699,11 @@ export function ExploreTranscript(props: ExploreTranscriptProps): React.JSX.Elem
       <Stack sx={{ flex: 1, minWidth: 0, minHeight: 0, position: "relative" }}>
         {!props.desktop && <MobileExploreTasksFallback sessionId={props.sessionId} />}
         {!current && !props.loading ? (
-          <Stack
-            alignItems="center"
-            justifyContent="center"
-            spacing={1}
-            sx={{ flex: 1, color: "text.secondary" }}
-          >
-            <Typography variant="h6">No pages yet</Typography>
-            <Typography variant="body2">Send the first prompt below to begin.</Typography>
-            {props.desktop && hasLineage && (
-              <Button
-                size="small"
-                variant="outlined"
-                onClick={toggleDesktopDirectory}
-                sx={{ mt: 0.5, textTransform: "none" }}
-              >
-                Browse earlier pages
-              </Button>
-            )}
-          </Stack>
+          <EmptyExplorePage
+            desktop={props.desktop}
+            hasLineage={hasLineage}
+            onBrowse={toggleDesktopDirectory}
+          />
         ) : unresolvedQuestionRoot || restorePageBlocksPresentation ? (
           <ExplorePageLoadingSkeleton ariaLabel="Loading page history" />
         ) : (
@@ -696,6 +723,8 @@ export function ExploreTranscript(props: ExploreTranscriptProps): React.JSX.Elem
             connected={props.connected}
             topInset={props.topInset}
             bottomInset={props.bottomInset}
+            viewportOverlay={dockOverlay}
+            desktopMessageJump={props.desktopMessageJump}
             onScrollableChange={props.onScrollableChange}
             visibleItemKeys={current ? visibleItemKeys : undefined}
             pageFooter={
@@ -722,7 +751,9 @@ export function ExploreTranscript(props: ExploreTranscriptProps): React.JSX.Elem
             shortContentAtTop
           />
         )}
-        {pageLoadingId !== null && <ExplorePageLoadingSkeleton ariaLabel="Loading page" overlay />}
+        {((!current && !props.loading) || unresolvedQuestionRoot || restorePageBlocksPresentation) &&
+          dockOverlay}
+        {!dockOverlay && pageLoadingId !== null && <ExplorePageLoadingSkeleton ariaLabel="Loading page" overlay />}
       </Stack>
     </Box>
   );

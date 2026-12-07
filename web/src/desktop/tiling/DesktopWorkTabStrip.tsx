@@ -19,11 +19,7 @@ import {
   useUiTokens,
 } from "../../ui";
 import { ProviderIcon } from "../../ProviderIcon";
-import { GitForkIcon } from "../../GitForkIcon";
-import { useBranchRelationCount } from "../../lineage/useLineageBranchStore";
 import type { SessionMeta } from "../../protocol";
-import { DesktopReaderProjectionToggle } from "../reader/DesktopConversationReader";
-import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import type { PaneSlot, WorkPaneTab } from "../stage/tilingStore";
 import {
   AGENT_TAB_PREFIX,
@@ -153,50 +149,6 @@ function useWorkStripWidth(scale: number) {
   return { ref, width };
 }
 
-function SessionReaderChrome({
-  pane,
-  session,
-  compact,
-  onOpenBranches,
-}: {
-  pane: PaneSlot;
-  session: SessionMeta;
-  compact: boolean;
-  onOpenBranches: (sessionId: string) => void;
-}) {
-  const stage = useDesktopStage();
-  const workspace = useDesktopWorkspace();
-  const relationCount = useBranchRelationCount(session.id);
-  const focused = stage.state.focusedPaneId === pane.id;
-  return (
-    <>
-      <DesktopReaderProjectionToggle
-        sessionId={session.id}
-        compact={compact}
-        inScope={focused && workspace.focusedRegion === "conversation.transcript"}
-      />
-      {relationCount > 0 && (
-        <Box
-          data-desktop-branch-switcher
-          sx={{ display: "inline-flex", flexShrink: 0 }}
-          onClick={(event) => {
-            if (event.target === event.currentTarget) onOpenBranches(session.id);
-          }}
-        >
-          <ChromeAction
-            label="Branches & lineage"
-            text={compact ? undefined : "Branches"}
-            icon={<GitForkIcon />}
-            shortcut="␣SB"
-            inScope={focused}
-            onClick={() => onOpenBranches(session.id)}
-          />
-        </Box>
-      )}
-    </>
-  );
-}
-
 function MainWorkTab({
   pane,
   root,
@@ -295,16 +247,10 @@ function OpenWorkTabs({ pane, tabs }: { pane: PaneSlot; tabs: readonly WorkPaneT
   );
 }
 
-/** One 32px bar owns work tabs, the selected reader's controls, and window
+/** One 32px bar owns work tabs and window
  * actions. The built-in T2 allocator folds artifact tabs before clipping,
  * and tight split panes fold secondary window controls as a whole. */
-export function DesktopWorkTabStrip({
-  pane,
-  onOpenBranches,
-}: {
-  pane: PaneSlot;
-  onOpenBranches: (sessionId: string) => void;
-}) {
+export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
   const stage = useDesktopStage();
   const tokens = useUiTokens();
   const { ref, width } = useWorkStripWidth(stage.geometry.scale);
@@ -321,8 +267,6 @@ export function DesktopWorkTabStrip({
   const fold = width - tabFloor < 475 ? "all" : width - tabFloor < 640 ? "secondary" : "none";
   const root = stage.root;
   if (!root) return null;
-  const surface = current?.surface;
-  const reader = surface?.kind === "session" ? stage.sessions.get(surface.sessionId) : undefined;
   return (
     <Stack
       ref={ref}
@@ -374,14 +318,6 @@ export function DesktopWorkTabStrip({
         gap={uiSize(compact ? 2 : 4)}
         sx={{ ml: "auto", flexShrink: 0 }}
       >
-        {reader && (
-          <SessionReaderChrome
-            pane={pane}
-            session={reader}
-            compact={compact}
-            onOpenBranches={onOpenBranches}
-          />
-        )}
         {!root.system && (
           <>
             <WorkTabPicker pane={pane} />

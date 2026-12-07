@@ -14,6 +14,7 @@ import { activePaneSurface } from "../stage/tilingStore";
 import { useDesktopStage } from "./stageContext";
 import { DesktopWorkTabStrip } from "./DesktopWorkTabStrip";
 import { BranchSwitcherModal } from "../../LineageBranchSwitcher";
+import { useBranchRelationCount } from "../../lineage/useLineageBranchStore";
 import { useDesktopCommand } from "../commands/commandRegistryStore";
 import { desktopLeaderSequence, DESKTOP_WORKSPACE_KEYS } from "../commands/workspaceShortcuts";
 import { DesktopStageSplitter } from "./DesktopStageSplitter";
@@ -43,14 +44,17 @@ export function surfaceKey(surface: StageSurface | null | undefined): string {
 const StageReader = memo(function StageReader({
   session,
   paneId,
+  onOpenBranches,
 }: {
   session: SessionMeta;
   paneId: PaneSlotId;
+  onOpenBranches: (sessionId: string) => void;
 }) {
   const props = useStageReaderProps(session);
   const stage = useDesktopStage();
   const workspace = useDesktopWorkspace();
   const writable = writableSession(session);
+  const relationCount = useBranchRelationCount(session.id);
   // The bound Prompt stays mounted even when folded. Its hook owns the
   // confirmation events and chords; a reader only owns its own dialog
   // when it is showing a different writable session.
@@ -99,6 +103,7 @@ const StageReader = memo(function StageReader({
         {...props}
         paneId={paneId}
         onOpenReply={onOpenReply}
+        onOpenBranches={relationCount > 0 ? () => onOpenBranches(session.id) : undefined}
         lifecycle={lifecycle}
       />
       {writable && !promptOwns && <PromptSessionConfirm data={confirmation} />}
@@ -106,17 +111,31 @@ const StageReader = memo(function StageReader({
   );
 });
 
-function SessionTile({ session, paneId }: { session: SessionMeta; paneId: PaneSlotId }) {
+function SessionTile({
+  session,
+  paneId,
+  onOpenBranches,
+}: {
+  session: SessionMeta;
+  paneId: PaneSlotId;
+  onOpenBranches: (sessionId: string) => void;
+}) {
   return (
     <>
       {session.system && <DesktopReadOnlySystemSession />}
-      <StageReader session={session} paneId={paneId} />
+      <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
       <DesktopApprovalDock sessionId={session.id} paneId={paneId} />
     </>
   );
 }
 
-function TileContent({ pane }: { pane: PaneSlot }) {
+function TileContent({
+  pane,
+  onOpenBranches,
+}: {
+  pane: PaneSlot;
+  onOpenBranches: (sessionId: string) => void;
+}) {
   const stage = useDesktopStage();
   const surface = activePaneSurface(pane);
   const session = surface?.sessionId ? stage.sessions.get(surface.sessionId) : undefined;
@@ -144,7 +163,7 @@ function TileContent({ pane }: { pane: PaneSlot }) {
   if (!session) return <Notice tone="warning">This session is no longer available.</Notice>;
   switch (surface.kind) {
     case "session":
-      return <SessionTile session={session} paneId={pane.id} />;
+      return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
     case "review":
       // The current Review controller still binds to the top-level worktree.
       // Never render that ambient reader under another session's tab.
@@ -203,8 +222,8 @@ export function gridGeometry(
   };
 }
 
-/** One lineage-command owner for the stage, including when the top bar is
- * hidden. Pointer controls in each pane open that exact reader's lineage;
+/** One lineage-command owner for the stage. Each reader dock opens its
+ * own session's lineage;
  * the leader command follows the currently selected surface's session. */
 function useStageBranches() {
   const stage = useDesktopStage();
@@ -285,8 +304,12 @@ export function DesktopTilingWorkStage() {
             outline: "none",
           }}
         >
-          <DesktopWorkTabStrip pane={pane} onOpenBranches={branches.setSessionId} />
-          <TileContent key={surfaceKey(activePaneSurface(pane))} pane={pane} />
+          <DesktopWorkTabStrip pane={pane} />
+          <TileContent
+            key={surfaceKey(activePaneSurface(pane))}
+            pane={pane}
+            onOpenBranches={branches.setSessionId}
+          />
         </Box>
       ))}
       {grid.columns && (

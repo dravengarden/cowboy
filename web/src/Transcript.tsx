@@ -35,7 +35,10 @@ import { TranscriptContent } from "./transcript/TranscriptContent";
 import { TranscriptScaleContext, useTranscriptScaleContext } from "./transcript/TranscriptMarkdown";
 import { DelegationWaitLine } from "./transcript/DelegationWaitLine";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./transcript/TranscriptTailIndicators";
-import { useTranscriptScrollListeners } from "./transcript/transcriptScrollListeners";
+import {
+  type DesktopMessageJumpRequest,
+  useTranscriptScrollListeners,
+} from "./transcript/transcriptScrollListeners";
 import {
   useTranscriptDetachedAndNonceEffects,
   useTranscriptLiveFollowEffects,
@@ -93,8 +96,63 @@ export interface TranscriptProps {
   restoreAnchorKey?: string | null | undefined;
   onAnchorRestored?: (() => void) | undefined;
   statusBar?: boolean;
+  /** Desktop pane chrome belongs to the bounded reader, above the status footer. */
+  viewportOverlay?: React.ReactNode;
+  desktopMessageJump?: DesktopMessageJumpRequest | undefined;
   magneticHaptics?: boolean;
   suppressTasksInspector?: boolean;
+}
+
+/** Keep the Mobile frame exactly as before. Only a Desktop dock needs a
+ * separate positioned viewport: its bottom boundary is the status footer's
+ * top, not the bottom of the entire transcript frame. */
+function TranscriptFrame({
+  desktopNavigation,
+  topInset,
+  viewportOverlay,
+  footer,
+  children,
+}: {
+  desktopNavigation: boolean;
+  topInset?: string | undefined;
+  viewportOverlay?: React.ReactNode;
+  footer: React.ReactNode;
+  children: React.ReactNode;
+}) {
+  return (
+    <Box
+      sx={(theme) => ({
+        flex: 1,
+        position: "relative",
+        overflow: "hidden",
+        ...transcriptFrameIsolationSx(desktopNavigation),
+        ...readerTopEdge(theme, topInset),
+        display: "flex",
+        flexDirection: "column",
+        minHeight: 0,
+        minWidth: 0,
+      })}
+    >
+      {desktopNavigation && viewportOverlay ? (
+        <Box
+          data-desktop-transcript-viewport=""
+          sx={{
+            position: "relative",
+            display: "flex",
+            flexDirection: "column",
+            flex: 1,
+            minHeight: 0,
+            minWidth: 0,
+            overflow: "hidden",
+          }}
+        >
+          {children}
+          {viewportOverlay}
+        </Box>
+      ) : children}
+      {footer}
+    </Box>
+  );
 }
 
 // Callers key the Transcript by session/page to scope scroll ownership.
@@ -123,6 +181,8 @@ export function Transcript({
   restoreAnchorKey,
   onAnchorRestored,
   statusBar = true,
+  viewportOverlay,
+  desktopMessageJump,
   magneticHaptics = true,
   suppressTasksInspector = false,
 }: TranscriptProps): React.JSX.Element {
@@ -174,7 +234,13 @@ export function Transcript({
     pagingRef: hist.pagingRef,
     refs,
   });
-  useTranscriptScrollListeners(desktopNavigation, refs);
+  useTranscriptScrollListeners(
+    desktopNavigation,
+    refs,
+    desktopMessageJump && pres.items.some((item) => item.key === desktopMessageJump.key)
+      ? desktopMessageJump
+      : undefined,
+  );
   useTranscriptViewportRestore({
     sessionId,
     pageId,
@@ -239,18 +305,23 @@ export function Transcript({
       pres.allItems.every((item) => item.kind === "lifecycle" || item.kind === "forked"),
   });
   return (
-    <Box
-      sx={(theme) => ({
-        flex: 1,
-        position: "relative",
-        overflow: "hidden",
-        ...transcriptFrameIsolationSx(desktopNavigation),
-        ...readerTopEdge(theme, topInset),
-        display: "flex",
-        flexDirection: "column",
-        minHeight: 0,
-        minWidth: 0,
-      })}
+    <TranscriptFrame
+      desktopNavigation={desktopNavigation}
+      topInset={topInset}
+      viewportOverlay={viewportOverlay}
+      footer={
+        statusBar &&
+        emptyPresentation?.kind !== "blocked" &&
+        (status !== "exited" || (optimisticMsgs.length === 0 && emptyPresentation === null)) && (
+          <SessionStatusBar
+            sessionId={sessionId}
+            status={status}
+            desktop={desktopNavigation && viewportOverlay !== undefined}
+            crashDetail={pres.crashDetail}
+            crashKey={pres.crash?.key ?? null}
+          />
+        )
+      }
     >
       <Box
         ref={refs.parentRef}
@@ -392,16 +463,6 @@ export function Transcript({
         onLocate={locateTool}
         historyComplete={hist.paging?.reachedStart ?? true}
       />
-      {statusBar &&
-        emptyPresentation?.kind !== "blocked" &&
-        (status !== "exited" || (optimisticMsgs.length === 0 && emptyPresentation === null)) && (
-          <SessionStatusBar
-            sessionId={sessionId}
-            status={status}
-            crashDetail={pres.crashDetail}
-            crashKey={pres.crash?.key ?? null}
-          />
-        )}
-    </Box>
+    </TranscriptFrame>
   );
 }

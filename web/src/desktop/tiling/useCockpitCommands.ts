@@ -440,7 +440,7 @@ function readerCommands(live: Live): DesktopCommand[] {
       when: transcript,
       run: () =>
         click(
-          `[data-desktop-stage-pane="${pane()}"] [data-desktop-conversation-projection] button[aria-pressed="false"]`,
+          `[data-desktop-stage-pane="${pane()}"] [data-desktop-conversation-projection] button`,
         ),
     },
     {

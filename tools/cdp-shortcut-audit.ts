@@ -361,9 +361,9 @@ try {
     await press("p", "KeyP", 80);
     await waitFor(`${regionNow} === 'prompt.composer'`, "␣P focuses the Prompt for the palette probe");
     const follow = "document.querySelector('[data-cockpit-follow]')";
-    const following = `${follow}?.textContent.startsWith('Following')`;
-    const before = await page.evaluate<boolean | undefined>(following);
-    if (before === undefined) throw new Error("the Session page shows no Follow control");
+    const following = `${follow}?.getAttribute('data-ui-follow-state')`;
+    const before = await page.evaluate<string | null | undefined>(following);
+    if (!before) throw new Error("the Session page shows no Follow control");
     await press("k", "KeyK", 75, mac ? 4 : 1);
     await press("k", "KeyK", 75);
     await waitFor(`${palette} && document.activeElement === ${palette}`, "the palette opens for Toggle Following");

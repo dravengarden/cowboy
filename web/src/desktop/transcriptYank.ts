@@ -55,6 +55,18 @@ export function resolveTranscriptCopyId(region: HTMLElement): string | null {
     region.querySelector<HTMLElement>("[data-desktop-transcript-scroller]") ?? region;
   const viewRect = scroller.getBoundingClientRect();
   const active = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+  // Jump-to-Message explicitly focuses the transcript row. Prefer that
+  // message even during its smooth scroll; a streaming message without a
+  // copy handler must not cause a different message to be copied.
+  if (
+    active?.matches("[data-key][data-desktop-item]") &&
+    region.contains(active) &&
+    active.querySelector("[data-transcript-message-body]")
+  ) {
+    return (
+      active.querySelector<HTMLElement>("[data-message-copy-id]")?.dataset.messageCopyId ?? null
+    );
+  }
   const focusedWrap = active?.closest<HTMLElement>("[data-message-copy-id]") ?? null;
   if (focusedWrap && region.contains(focusedWrap) && focusedWrap.dataset.messageCopyId) {
     const focusedRect = focusedWrap.getBoundingClientRect();

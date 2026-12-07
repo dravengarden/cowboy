@@ -1,6 +1,13 @@
 import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_CHIP_LABEL, UI_ICON, UI_MOTION, UI_RADIUS, uiHitSlop, uiSize } from "../tokens/designTokens";
+import {
+  UI_CHIP_LABEL,
+  UI_ICON,
+  UI_MOTION,
+  UI_RADIUS,
+  uiHitSlop,
+  uiSize,
+} from "../tokens/designTokens";
 import { OpensChevron } from "../primitives/OpensChevron";
 import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
@@ -10,6 +17,8 @@ import { useUiTokens } from "../primitives/useUiTokens";
 export interface ChromeActionProps {
   /** Accessible name and tooltip, e.g. `Reload session runtime`. */
   label: string;
+  /** A caller with a rich hover hint can suppress the native title. */
+  nativeTitle?: boolean | undefined;
   icon: ReactNode;
   /** Leader slot or chord drawn inside the control (FOCUS.md: every control shows its key). */
   shortcut: string;
@@ -45,6 +54,7 @@ export interface ChromeActionProps {
  */
 export function ChromeAction({
   label,
+  nativeTitle = true,
   icon,
   shortcut,
   onClick,
@@ -76,7 +86,7 @@ export function ChromeAction({
     <ButtonBase
       aria-label={`${label} (${shortcut})`}
       aria-pressed={active || undefined}
-      title={`${label} · ${shortcut}`}
+      title={nativeTitle ? `${label} · ${shortcut}` : undefined}
       data-ui-chrome-action={tone}
       disabled={disabled}
       onClick={(event) => {

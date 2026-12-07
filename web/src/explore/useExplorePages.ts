@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Envelope, Status } from "../protocol";
+import type { TranscriptProps } from "../Transcript";
 import { setSticky } from "../stickyStore";
 import { type QueuedMessage, useStoreSelector } from "../store";
 import {
@@ -167,6 +168,8 @@ export interface ExploreTranscriptProps {
   bottomInset?: string | undefined;
   onScrollableChange?: ((scrollable: boolean) => void) | undefined;
   desktop: boolean;
+  viewportOverlay?: TranscriptProps["viewportOverlay"];
+  desktopMessageJump?: TranscriptProps["desktopMessageJump"];
 }
 
 export function usePageProjection(sessionId: string, timeline: Envelope[]): {

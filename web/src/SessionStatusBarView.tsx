@@ -7,9 +7,13 @@ import { prettifyCrashDetail } from "./crashDetail";
 import type { Status } from "./protocol";
 import { ErrorDetails } from "./TranscriptItems";
 import { isRecoverableLiveTurnFailure, isRefusedInput, REFUSED_INPUT_HINT } from "./turnRecovery";
+import { HintTooltip } from "./HintTooltip";
+import { Text, UI_ICON, UI_RADIUS, uiSize, useUiTokens } from "./ui";
 
 export interface SessionStatusBarViewProps {
   status: Status;
+  /** The Desktop reader supplies its own quiet Asleep indicator. */
+  desktop?: boolean;
   crashDetail: string | null;
   crashKey: string | null;
   recoverableLiveWorker?: boolean;
@@ -22,6 +26,7 @@ export interface SessionStatusBarViewProps {
 /** Pure presentational status banner for interrupted, crashed, and asleep sessions. */
 export function SessionStatusBarView({
   status,
+  desktop = false,
   crashDetail,
   crashKey,
   recoverableLiveWorker = false,
@@ -44,6 +49,7 @@ export function SessionStatusBarView({
       ? prettifyCrashDetail(crashDetail)
       : "Agent stopped unexpectedly — send a message to restart it.";
   } else if (status === "exited") {
+    if (desktop) return null;
     tone = "neutral";
     icon = <Bedtime fontSize="small" />;
     text = "Asleep · Settings stay available. Sending wakes the agent.";
@@ -55,6 +61,7 @@ export function SessionStatusBarView({
   return (
     <Stack
       role="status"
+      data-desktop-session-status-bar={desktop ? status : undefined}
       direction="row"
       spacing={1}
       alignItems="center"
@@ -120,5 +127,37 @@ export function SessionStatusBarView({
         )}
       </Box>
     </Stack>
+  );
+}
+
+/** Out-of-flow reader chrome: sleeping does not resize the conversation. */
+export function DesktopAsleepIndicator() {
+  const tokens = useUiTokens();
+  return (
+    <HintTooltip title="Settings stay available. Sending wakes the agent.">
+      <Box
+        data-desktop-asleep-indicator=""
+        role="status"
+        sx={{
+          position: "absolute",
+          top: uiSize(4),
+          right: uiSize(12),
+          zIndex: 4,
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(4),
+          px: uiSize(5),
+          height: uiSize(16),
+          color: tokens.text.muted,
+          bgcolor: tokens.surface.subtle,
+          borderRadius: `${UI_RADIUS.control}px`,
+        }}
+      >
+        <Bedtime sx={{ fontSize: UI_ICON.xs }} />
+        <Text role="micro" tone="muted">
+          Asleep
+        </Text>
+      </Box>
+    </HintTooltip>
   );
 }

@@ -5,16 +5,17 @@ import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, uiSize } from "../tokens/designToke
 
 export interface PaneControlDockProps {
   children: ReactNode;
-  contextual?: ReactNode;
+  /** A transient surface positioned above the row, never another toolbar. */
+  overlay?: ReactNode;
 }
 
 /**
- * A pane's persistent controls and optional contextual actions. Anchor the
- * entire stack to the pane (not its scroller) and let it grow upward. Each
- * row keeps its own intrinsic width, so neither axis of the main bar moves
- * when a contextual row mounts. The gap passes pointer input to the pane.
+ * One floating row in a pane's viewport. The full-height, pointer-transparent
+ * anchor also gives an absolute popover a height boundary in short tiles.
+ * Only the row and its overlay take pointer input; neither consumes space
+ * in the reader's layout.
  */
-export function PaneControlDock({ children, contextual }: PaneControlDockProps) {
+export function PaneControlDock({ children, overlay }: PaneControlDockProps) {
   const tokens = useUiTokens();
   const bar = {
     display: "flex",
@@ -23,6 +24,7 @@ export function PaneControlDock({ children, contextual }: PaneControlDockProps) 
     alignItems: "center",
     gap: uiSize(4),
     maxWidth: "100%",
+    height: `calc(${uiSize(28)} + 2px)`,
     pointerEvents: "auto",
     px: uiSize(4),
     py: uiSize(2),
@@ -33,7 +35,7 @@ export function PaneControlDock({ children, contextual }: PaneControlDockProps) 
     bgcolor: tokens.surface.elevated,
     border: `1px solid ${tokens.border.subtle}`,
     borderRadius: `${UI_RADIUS.panel}px`,
-    boxShadow: tokens.shadow.control,
+    boxShadow: tokens.shadow.overlay,
     boxSizing: "border-box",
     overflowX: "auto",
     overflowY: "hidden",
@@ -45,30 +47,24 @@ export function PaneControlDock({ children, contextual }: PaneControlDockProps) 
       data-ui-pane-control-dock=""
       sx={{
         position: "absolute",
-        bottom: uiSize(10),
-        left: "50%",
-        transform: "translateX(-50%)",
+        inset: 0,
+        "--cowboy-pane-dock-overlay-bottom": `calc(${uiSize(44)} + 2px)`,
         zIndex: 4,
-        // Keep the centering container's width independent of either bar.
-        // A content-sized stack can otherwise move the main row by a
-        // fractional pixel when the wider contextual row comes and goes.
-        width: "100%",
-        maxWidth: "calc(100% - 16px)",
+        px: uiSize(8),
+        pb: uiSize(10),
         pointerEvents: "none",
         display: "flex",
         flexDirection: "column",
         alignItems: "center",
-        gap: uiSize(4),
+        justifyContent: "flex-end",
+        minHeight: 0,
+        minWidth: 0,
       }}
     >
-      {contextual ? (
-        <Box data-ui-pane-control-dock-contextual="" sx={bar}>
-          {contextual}
-        </Box>
-      ) : null}
       <Box data-ui-pane-control-dock-main="" sx={bar}>
         {children}
       </Box>
+      {overlay}
     </Box>
   );
 }

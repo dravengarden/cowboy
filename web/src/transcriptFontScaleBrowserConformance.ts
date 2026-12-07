@@ -111,12 +111,13 @@ async function clickSettingsScale(surface: Surface, percent: number): Promise<vo
 
 async function projection(surface: Surface, next: Projection): Promise<void> {
   if (surface === "desktop") {
-    const button = await waitFor(
-      () => textByLabel("[data-desktop-conversation-projection] button", next),
-      next,
+    const control = "[data-desktop-conversation-projection]";
+    const button = await waitFor(() => document.querySelector<HTMLButtonElement>(`${control} button`), next);
+    if (!document.querySelector(`[data-desktop-conversation-projection="${next}"]`)) button.click();
+    await waitFor(
+      () => document.querySelector(`[data-desktop-conversation-projection="${next}"]`),
+      `active ${next}`,
     );
-    if (button.getAttribute("aria-pressed") !== "true") button.click();
-    await waitFor(() => button.getAttribute("aria-pressed") === "true", `active ${next}`);
   } else {
     query('[aria-label="options"]').click();
     const expand = await waitFor(

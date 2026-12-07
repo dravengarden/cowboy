@@ -314,19 +314,16 @@ test("fold reads only layout changes, with non-shrinking root-scaled icon geomet
   assert.match(chip, /flexShrink: 0/);
 });
 
-test("PaneControlDock grows upward, retaining the main row's independent geometry", () => {
+test("PaneControlDock is a single out-of-flow row with a bounded overlay anchor", () => {
   const geometry = stylesAfter(dockSource, 'data-ui-pane-control-dock=""');
   for (const property of [
     'position: "absolute"',
-    "bottom: uiSize(10)",
-    'left: "50%"',
-    'transform: "translateX(-50%)"',
-    'width: "100%"',
-    'maxWidth: "calc(100% - 16px)"',
+    "inset: 0",
     'pointerEvents: "none"',
     'flexDirection: "column"',
     'alignItems: "center"',
-    "gap: uiSize(4)",
+    'justifyContent: "flex-end"',
+    "--cowboy-pane-dock-overlay-bottom",
   ]) {
     assert(geometry.includes(property), `Dock requires ${property}`);
   }
@@ -341,18 +338,18 @@ test("PaneControlDock grows upward, retaining the main row's independent geometr
     'scrollbarWidth: "none"',
     "tokens.surface.elevated",
     "tokens.border.subtle",
-    "tokens.shadow.control",
+    "tokens.shadow.overlay",
     "UI_RADIUS.panel",
   ]) {
     assert(bar.includes(property), `Dock row requires ${property}`);
   }
-  const render = (contextual?: string) =>
+  const render = (overlay?: string) =>
     renderToStaticMarkup(
       createElement(
         BrowserProductTheme,
         null,
         createElement(PaneControlDock, {
-          contextual,
+          overlay,
           children: createElement(
             "span",
             null,
@@ -363,19 +360,23 @@ test("PaneControlDock grows upward, retaining the main row's independent geometr
       ),
     );
   const rest = render();
-  const focused = render("Contextual controls");
+  const open = render("Floating popup");
   const mainTag = /<div[^>]*data-ui-pane-control-dock-main=""[^>]*>/;
   assert.match(rest, mainTag);
-  assert.equal(rest.match(mainTag)?.[0], focused.match(mainTag)?.[0]);
-  assert(!rest.includes("data-ui-pane-control-dock-contextual"));
-  assert(
-    focused.indexOf("data-ui-pane-control-dock-contextual") <
-      focused.indexOf("data-ui-pane-control-dock-main"),
-  );
-  assert(rest.includes("Persistent controls") && focused.includes("Persistent controls"));
+  assert.equal(rest.match(mainTag)?.[0], open.match(mainTag)?.[0]);
+  for (const html of [rest, open]) {
+    assert.equal((html.match(/data-ui-pane-control-dock-main=""/g) ?? []).length, 1);
+    assert(!html.includes("data-ui-pane-control-dock-contextual"));
+  }
 });
 
 const noop = () => {};
+const dockMessages = [
+  { kind: "message", role: "user", key: "1", chunks: [{ type: "text", text: "Question" }] },
+  { kind: "message", role: "assistant", key: "2", chunks: [{ type: "text", text: "Reply" }] },
+] as const;
+// Keep the actual verb identities and state visible without relying on
+// incidental MUI class names or hidden accessible labels.
 const renderFollow = (overrides: Partial<ComponentProps<typeof FollowBar>> = {}) =>
   renderToStaticMarkup(
     createElement(
@@ -388,75 +389,114 @@ const renderFollow = (overrides: Partial<ComponentProps<typeof FollowBar>> = {})
         onClick: noop,
         onMessageAction: noop,
         onClearCursor: noop,
+        onJump: noop,
+        cursor: null,
+        messages: dockMessages.map((message) => ({ ...message, chunks: [...message.chunks] })),
+        projection: "history",
+        onToggleProjection: noop,
         lifecycle: { stop: { busy: true, open: noop }, clear: { open: noop } },
         ...overrides,
       }),
     ),
   );
 
-test("Following and Held describe scroll position, and the message bar never replaces them", () => {
-  const following = renderFollow();
-  const held = renderFollow({ following: false, newCount: 3, cursor: { index: 2, total: 7 } });
-  assert.match(following, /VerticalAlignBottomRoundedIcon/);
-  assert.match(following, /Hold scroll position \(F\)/);
-  assert.match(following, /<span>Stay<\/span>/);
-  assert.match(following, /PushPinOutlinedIcon/);
-  assert.match(held, /Held · 3 new/);
-  assert.match(held, /Jump to the latest output and follow \(G\)/);
-  assert.match(held, /<span>Latest<\/span>/);
-  assert.match(held, /ArrowDownwardOutlinedIcon/);
-  assert.match(renderFollow({ following: false }), />Held<\/div>/);
-  assert.doesNotMatch(readerSource, /PauseOutlined|"Pause"|Paused/);
-  assert.doesNotMatch(following + held, /PauseOutlined|Pause following|Paused/);
-  const context = between(
-    held,
-    'data-ui-pane-control-dock-contextual=""',
-    'data-ui-pane-control-dock-main=""',
-  );
-  assert.match(context.replaceAll("<!-- -->", ""), /Message 2 \/ 7/);
-  assert.match(context, /aria-label="Message actions"/);
-  for (const [label, key] of [
-    ["Copy", "y"],
-    ["Markdown", "Y"],
-    ["Fork", "B"],
-    ["Reply", "L"],
-    ["Open", "o"],
-  ]) {
-    assert(context.includes(`aria-label="${label} (${key})"`));
+const messageCursor = {
+  id: "session:2",
+  key: "2",
+  index: 2,
+  total: 2,
+  actions: ["y", "Y", "L"] as const,
+};
+const dockButtons = (html: string) =>
+  [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0]);
+const disabled = (button: string) => /\sdisabled=""/.test(button.split(">")[0]!);
+
+test("dock verbs and lifecycle controls stay mounted, icon + keycap only, while idle or focused", () => {
+  const idle = renderFollow({ lifecycle: undefined });
+  const focused = renderFollow({
+    cursor: messageCursor,
+    onOpenBranches: noop,
+    following: false,
+    newCount: 3,
+    projection: "explore",
+  });
+  const idleButtons = dockButtons(idle);
+  const focusedButtons = dockButtons(focused);
+  // Counter, five message verbs, Esc, V, •SB, F/G, Stop, Clear.
+  assert.equal(idleButtons.length, 12);
+  assert.equal(focusedButtons.length, idleButtons.length);
+  for (const buttons of [idleButtons, focusedButtons]) {
+    assert.match(buttons[0]!, /data-message-jump-trigger/);
+    for (const button of buttons.slice(1)) {
+      assert.match(button, /<svg/);
+      assert.match(button, /<kbd/);
+      assert.doesNotMatch(
+        button,
+        /<span>(Copy|Markdown|Fork|Reply|Open|Stop|Clear|Stay|Latest|History|Explore|Branches)<\/span>/,
+      );
+    }
   }
-  assert.match(context, /aria-label="Dismiss message actions"/);
+  assert.match(idleButtons[0]!, /— \/ 2/);
+  assert.match(focusedButtons[0]!, /2 \/ 2/);
+  assert.deepEqual(idleButtons.slice(1, 7).map(disabled), Array(6).fill(true));
+  assert.deepEqual(focusedButtons.slice(1, 7).map(disabled), [
+    false,
+    false,
+    true,
+    false,
+    true,
+    false,
+  ]);
+  assert.equal(disabled(idleButtons[8]!), true);
+  assert.equal(disabled(focusedButtons[8]!), false);
+  assert.equal(disabled(idleButtons[10]!), true);
+  assert.equal(disabled(idleButtons[11]!), true);
+  assert.equal(disabled(focusedButtons[10]!), false);
+  assert.equal(disabled(focusedButtons[11]!), false);
+  assert.match(focusedButtons[10]!, /data-ui-chrome-action="danger"/);
+  assert.match(focusedButtons[11]!, /data-ui-cache-impact/);
+  assert(focusedButtons[10]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")));
+  assert(focusedButtons[11]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")));
+  assert.match(
+    renderFollow({ lifecycle: { stop: { busy: false, open: noop } } }),
+    /data-dock-action="clear"/,
+  );
   assert.match(readerSource, /data-desktop-claims=\{ownsEscape \? "Esc"/);
   assert.match(readerSource, /isBareEscape\(event\.nativeEvent\)/);
+});
+
+test("follow morphs between F and G with an in-place badge, not passive words", () => {
+  const following = renderFollow();
+  const held = renderFollow({ following: false, newCount: 3 });
+  assert.match(following, /Stay here \(hold auto-follow\) \(F\)/);
+  assert.match(following, /PushPinOutlinedIcon/);
+  assert.match(held, /Jump to latest \(3 new\) \(G\)/);
+  assert.match(held, /ArrowDownwardOutlinedIcon/);
   for (const html of [following, held]) {
-    // The existing conversation.toggleFollow selector can only find the
-    // scroll action, never one of the message or lifecycle verbs.
+    assert.doesNotMatch(html, />\s*(Held|Following)(?: · [^<]*)?<\//);
+    assert.match(html, /data-reader-new-count/);
     const group = between(html, 'data-cockpit-follow="1"', 'data-dock-action="stop"');
     assert.equal((group.match(/<button\b/g) ?? []).length, 1);
   }
 });
 
-test("the persistent dock keeps busy and idle Stop plus supported Clear, independent of message focus", () => {
-  const focused = renderFollow({ cursor: { index: 1, total: 1 } });
-  const idle = renderFollow({
-    lifecycle: { stop: { busy: false, open: noop }, clear: { open: noop } },
-  });
-  const stop = (html: string) =>
-    between(html, 'data-dock-action="stop"', 'data-dock-action="clear"');
-  assert.match(stop(focused), /data-ui-chrome-action="danger"/);
-  assert.doesNotMatch(stop(focused), /\sdisabled=""/);
-  assert.match(stop(idle), /data-ui-chrome-action="neutral"/);
-  assert.match(stop(idle), /\sdisabled=""/);
-  assert(stop(focused).includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")));
-  const clear = focused.slice(focused.indexOf('data-dock-action="clear"'));
-  assert.match(clear, /CleaningServicesOutlinedIcon/);
-  assert.match(clear, /data-ui-cache-impact/);
-  assert(clear.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")));
-  assert(
-    !renderFollow({ lifecycle: { stop: { busy: true, open: noop } } }).includes(
-      'data-dock-action="clear"',
-    ),
+test("History/Explore and lineage controls have a single home in the reader dock", async () => {
+  const html = renderFollow({ onOpenBranches: noop });
+  assert.match(html, /data-desktop-conversation-projection="history"/);
+  assert.match(html, /Switch to Explore view \(V\)/);
+  assert.match(html, /data-desktop-branch-switcher=""/);
+  assert.match(html, /Branches &amp; lineage \(␣SB\)/);
+  const strip = await read("../tiling/DesktopWorkTabStrip.tsx");
+  assert.doesNotMatch(
+    strip,
+    /data-desktop-branch-switcher|DesktopReaderProjectionToggle|SessionReaderChrome/,
   );
-  assert(!renderFollow({ lifecycle: undefined }).includes("data-dock-action"));
+  assert.match(
+    await read("../tiling/useCockpitCommands.ts"),
+    /\[data-desktop-conversation-projection\] button`/,
+  );
+  assert.match(stageSource, /id: "session.branches"/);
+  assert.match(stageSource, /desktopLeaderSequence\(DESKTOP_WORKSPACE_KEYS.sessionsBranches\)/);
 });
 
 test("only the Prompt owns command registrations and confirmation requests", () => {

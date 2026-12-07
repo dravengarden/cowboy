@@ -7,11 +7,13 @@ import { TURN_CONTINUATION_PROMPT } from "./turnRecovery";
 export function SessionStatusBar({
   sessionId,
   status,
+  desktop = false,
   crashDetail,
   crashKey,
 }: {
   sessionId: string;
   status: Status;
+  desktop?: boolean;
   crashDetail: string | null;
   /** The live crash's row: Back to Prompt restores what was sent before it. */
   crashKey: string | null;
@@ -23,6 +25,7 @@ export function SessionStatusBar({
   return (
     <SessionStatusBarView
       status={status}
+      desktop={desktop}
       crashDetail={crashDetail}
       crashKey={crashKey}
       recoverableLiveWorker={recoverableLiveWorker}
