@@ -134,9 +134,9 @@ test("Context tabs use the shared segmented tabs", () => {
   );
 });
 
-test("Cowboy Integration has desktop and mobile routes without changing Code settings", () => {
+test("Matrix Integration has desktop and mobile routes without changing Code settings", () => {
   assert(appSource.includes('renderedTab === "integration" ? <CowboyIntegrationSettings />'));
   assert(appSource.includes('id="integration"'));
-  assert(appSource.includes('title="Cowboy Integration"'));
+  assert(appSource.includes('title="Matrix Integration"'));
   assert(appSource.includes("<ReviewSettingsContent"));
 });

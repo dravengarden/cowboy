@@ -67,7 +67,7 @@ on the new generation when next opened. A session that is busy, or that the
 Controller/Machine refuses because work started meanwhile, stays retained and
 under the unchanged acceptance rule; crashed and dormant sessions are not
 touched. The receipt's `hibernation.json` lists both sets. Do not substitute a
-hand-built list: on 2026-10-31 a sweep over the first page of Cowboy MCP
+hand-built list: on 2026-10-31 a sweep over the first page of Matrix MCP
 `sessions.list` (default 50, which then returned no truncation signal) missed
 two retained sessions, and both rollouts were rolled back.
 
@@ -82,7 +82,7 @@ the operator repairs the session (for example its login) before retrying.
 
 If verification fails the driver exits and the timer restores `previous.conf`.
 The receipt keeps `awaiting-acceptance.json`, `committed.json` or
-`rolled-back.json`. The SSH session that runs the driver may itself be a Cowboy
+`rolled-back.json`. The SSH session that runs the driver may itself be a Matrix
 session on OVH and briefly lose its connection while the host restarts; both
 systemd units are independent of it.
 

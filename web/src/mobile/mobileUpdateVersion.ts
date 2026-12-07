@@ -58,7 +58,7 @@ export function mobileUpdateBanner(
       return { text: `Reloading when ready · ${progress}`, action: "Cancel" };
     }
     return {
-      text: version ? `Cowboy ${version} · ${progress}` : `New Cowboy version · ${progress}`,
+      text: version ? `Matrix ${version} · ${progress}` : `New Matrix version · ${progress}`,
     };
   }
   if (phase.kind === "rejected") {

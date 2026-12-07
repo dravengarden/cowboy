@@ -1,6 +1,6 @@
 # Zero-interruption rolling updates
 
-Cowboy separates request handling from ACP process lifetime so a control-plane
+Matrix separates request handling from ACP process lifetime so a control-plane
 or frontend rollout does not terminate an in-flight agent turn.
 
 ## Process ownership
@@ -22,7 +22,7 @@ flowchart LR
   and backend-neutral Store write-behind. It does not parent ACP workers in
   production.
 - `cowboy-machine.service` is owned by the user's systemd manager and reconnects
-  outbound to the Cowboy controller.
+  outbound to the Matrix controller.
 - `cowboy-machine` is a narrow, separately built host. Its broker owns routing and a
   single fenced controller lease, but no transcript business state.
 - Every session is a sibling transient user unit in `cowboy-agents.slice`.
@@ -35,7 +35,7 @@ would terminate Machine and every transient worker even though the system daemon
 remained up.
 
 Machine has `restartIfChanged = false`; a generic Nix switch never restarts it
-in the same uncontrolled batch as Cowboy. Signed components are the portable
+in the same uncontrolled batch as Matrix. Signed components are the portable
 Machine-host lifecycle. On fully managed NixOS hosts where a signing manifest
 has not yet been provisioned, the machine-owned profile transaction is the
 bounded fallback and uses the same explicit maintenance/readiness boundary;
@@ -47,7 +47,7 @@ generic activation never tears down its task-owning members.
 
 The Machine hello is authoritative for the ACP generation the detached broker
 actually serves. Its bootstrap inventory therefore reports the effective
-`--desired-generation` supplied by the immutable release, not the Cowboy crate
+`--desired-generation` supplied by the immutable release, not the Matrix crate
 version. An active signed ACP component supersedes that bootstrap value. The
 controller may echo the reported generation back to the broker, but it must
 never manufacture a second generation from its own build metadata. Machine
@@ -69,7 +69,7 @@ authority. An internal app-shell consumer closes the exemption.
 Resident host fixes use `.#cowboy-machine-host-release`. It builds the current
 Machine/installer/execution host while retaining the worker, app-server proxy,
 Code adapter, Zed pair and JS runtime from the exact `cowboy-workers` flake input.
-That input currently pins Cowboy `406471a2`; it supplies the genuine selected
+That input currently pins Matrix `406471a2`; it supplies the genuine selected
 worker generation, rather than an override of a newly built worker's label.
 The artifact includes `retained-worker-source.json` alongside its current host
 source receipt. Exact Cargo dependency, SDK, runtime/execution wire and Machine
@@ -83,10 +83,10 @@ or install the incoming Agent Plugin versions on main.
 
 1. One worker epoch owns a session at a time. A second epoch is rejected until
    the old epoch is fenced or gone.
-2. Only one Cowboy controller lease is active. A newly connected controller
+2. Only one Matrix controller lease is active. A newly connected controller
    fences the old one.
 3. Worker events have a monotonic `runtime_seq`. Workers retain every unacked
-   event in an in-memory outbox and replay it after Cowboy or Machine reconnects.
+   event in an in-memory outbox and replay it after Matrix or Machine reconnects.
 4. Runtime commands carry stable command IDs. Controller resends and broker
    queues are deduplicated; a live worker never submits one command to ACP twice.
 5. A worker snapshot includes its launch spec, agent session ID, turn ID,
@@ -98,9 +98,9 @@ or install the incoming Agent Plugin versions on main.
 7. Once drain begins, new prompts wait in Machine. Cancel and permission replies
    still reach the old worker so the current turn can reach a safe boundary.
 8. Worker state transitions are sent before command acceptance is ACKed. During
-   graceful shutdown Cowboy drains dispatcher/runtime commands first and closes
+   graceful shutdown Matrix drains dispatcher/runtime commands first and closes
    the Store writer last, eliminating the normal send-vs-deploy race.
-9. On every broker reconnect Cowboy re-declares launch metadata with an
+9. On every broker reconnect Matrix re-declares launch metadata with an
    additive `adopt_only` flag. Machine rebuilds its registry but never interprets
    a worker that is merely late to reconnect as permission to spawn a second
    owner. A subsequent user-driven EnsureSession can still recover a worker
@@ -160,7 +160,7 @@ bound launch never tries the Machine-wide previous generation.
 | HTTP/Hub/control plane | `cowboy.service` | worker process continues and events replay when it still owns the ACP turn; if `session/prompt` died with the controller, Hub records `Interrupted` instead of silently going `Running` |
 | ACP/worker generation | idle workers roll immediately; busy workers drain | current turn and permission responders finish on old generation |
 | Machine host code | Machine restarts after readiness-gated activation | workers and core reconnect to the new broker |
-| Durable database | independent service/file policy | Cowboy health degrades; no runtime ownership change |
+| Durable database | independent service/file policy | Matrix health degrades; no runtime ownership change |
 | host reboot / user-manager loss | all processes stop | existing persisted Interrupted/Crashed recovery applies |
 
 ## Failure handling
@@ -168,7 +168,7 @@ bound launch never tries the Machine-wide previous generation.
 | Failure | Handling |
 |---|---|
 | New web output fails to build | system activation never retargets the symlink; old UI remains |
-| New Cowboy fails its 60 s `/healthz` gate | systemd stops/retries the core; workers remain independent, and an operator may roll the NixOS generation back without losing the turn |
+| New Matrix fails its 60 s `/healthz` gate | systemd stops/retries the core; workers remain independent, and an operator may roll the NixOS generation back without losing the turn |
 | Machine exits | systemd restarts it; peer reconnect loops use bounded backoff without spawning duplicate workers |
 | New Machine starts and immediately crashes | readiness-gated activation retains the previous host generation while detached workers retain turns/events |
 | Machine reports an ACP generation different from its release | activation remains pending and rolls the Machine profile back; no success receipt is written |
@@ -180,12 +180,12 @@ bound launch never tries the Machine-wide previous generation.
 | Prompt arrives during drain | hold and deduplicate it; release only after replacement registers |
 | Core and Machine reconnect in opposite order | bootstrap briefly settles and buffers snapshots/events before Hub reconciliation |
 | Persisted Busy row has only a broker launch placeholder | keep the in-flight guard during the bounded reconciliation window; only a connected worker epoch may adopt it, otherwise finalize one Interrupted marker after grace expiry |
-| Cowboy controller restarts | Machine presence stays `reconnecting` for a 15 s grace; a successful reconnect returns it to `online`, while grace expiry marks it `offline` |
+| Matrix controller restarts | Machine presence stays `reconnecting` for a 15 s grace; a successful reconnect returns it to `online`, while grace expiry marks it `offline` |
 | A declared worker never reconnects for 45 s | stop that session's transient unit and publish `Crashed`; this is the explicit session-level extreme fallback, preventing a second owner |
 | Core shuts down while a prompt is being handed off | drain to worker ACK, or retain broker-owned prompts; only demonstrably unsent prompts return to the durable queue |
 | Unknown/extreme inconsistency | kill the affected worker and use the prior Interrupted/Crashed recovery path |
 
-Normal deployment relies on Cowboy's graceful shutdown to drain the Store
+Normal deployment relies on Matrix's graceful shutdown to drain the Store
 writer before the core exits. The worker outbox survives core and broker
 restarts, not worker process death or host reboot. A hard kill in the narrow
 window between applying an event and durably recording its receipt can retain

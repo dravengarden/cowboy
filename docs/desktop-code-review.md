@@ -49,7 +49,7 @@ Goals, in the order of the UX principles (efficiency first):
    the agent, mark it reviewed — is keyboard-complete and never leaves the
    session page.
 2. A user with basic Vim knowledge is productive without Cowboy-specific
-   memory: the document is a read-only Vim buffer, the lists speak Cowboy's
+   memory: the document is a read-only Vim buffer, the lists speak Matrix's
    list grammar, everything else is `␣V` + one key, drawn on the controls.
 3. Review uses the whole work column and adapts its inner columns to the
    container width, never to a viewport breakpoint.
@@ -186,7 +186,7 @@ Document's own keys first. Root `V` stays taken; the free root letters remain
 ## Keyboard grammar inside Review
 
 Review adds no primitive. Its three regions are the Document (a Vim buffer),
-the Navigator and the Inspector (Cowboy lists). `Ctrl+H/J/K/L` move between
+the Navigator and the Inspector (Matrix lists). `Ctrl+H/J/K/L` move between
 them and to the Prompt and Sessions as between any regions; `␣WW` cycles them.
 No list row carries a bare product letter: Mark and Send are leader actions
 with the focused item as their target, so the shared item verbs (`M` move,
@@ -240,7 +240,7 @@ the same clause that admits Conversation's `Ctrl+D/U/F/B`. `Ctrl-I` is `Tab`,
 which a read-only buffer does not use. `K`, `gd`, `gt`, `]c` are bare letters
 inside an owned Vim context and need no entry.
 
-### Navigator: Cowboy list grammar
+### Navigator: Matrix list grammar
 
 The Navigator is one mounted owner with four MUI `Tabs` — Changes, Files,
 History, Worktrees — and keeps the Mobile semantics for each (comparison,
@@ -315,20 +315,20 @@ in practice the Monaco editor and its diff editor — or stay on CodeMirror 6.
 
 | Criterion | Monaco (VS Code editor) | CodeMirror 6 + `@codemirror/merge` |
 | --- | --- | --- |
-| Already in Cowboy | No. New engine beside the Composer's CM6 | Yes: Composer, Drafts, Mobile Review, `cmTheme`, language loading, `codeSyntaxTheme` |
+| Already in Matrix | No. New engine beside the Composer's CM6 | Yes: Composer, Drafts, Mobile Review, `cmTheme`, language loading, `codeSyntaxTheme` |
 | Vim | `monaco-vim`: a second Vim implementation and config path | `@replit/codemirror-vim`, already configured by the user's vimrc subset |
 | MUI | Own theme engine and widgets (find, hover, menus) outside MUI tokens | Theme from MUI tokens through `cmTheme`; widgets are MUI components |
 | Bundle | ≈ 3–4 MB plus workers in a cache-first PWA whose boot asset list is precached | `@codemirror/merge` ≈ 30 KB on top of what Mobile already loads |
 | Side-by-side | Built in, needs two complete models | `MergeView` (aligned chunks, collapse unchanged, `goToNextChunk`) and `unifiedMergeView` |
 | Data model | Full documents; conflicts with 256 KiB diff pages, windowed files and revision fences | Paged document with decorations today; merge views accept any two documents |
-| Intelligence | Browser-side workers; Cowboy's comes from the Code Review Engine | Server-provided hover/definition/diagnostics, rendered as decorations |
+| Intelligence | Browser-side workers; Matrix's comes from the Code Review Engine | Server-provided hover/definition/diagnostics, rendered as decorations |
 | Mobile | Already rejected (13-code-review); Desktop shares the chunk graph | Shared grammar, hooks and extension builders |
 | What it would add | Minimap, sticky scroll, inline move detection, accept-change widgets | Minimap and sticky scroll are not needed by a Vim user with `]c` and the Hunks list; accept/reject is editing, out of scope |
 
 **Decision: CodeMirror 6, adding `@codemirror/merge` for the split layout.**
 One editor engine, one Vim, one theme, no new worker, and the bounded reading
 model survives. Monaco would buy a polished split view at the price of a second
-engine that does not speak Vim, MUI or Cowboy's paging.
+engine that does not speak Vim, MUI or Matrix's paging.
 
 ### Split view: patch first, sides only when bound
 
@@ -384,7 +384,7 @@ preview cap, plain text first while the grammar loads).
 | Hover | `Popover` with Markdown, anchored at the cursor | `K`, dwell when enabled |
 | Selection footer | `Toolbar` of `Button`s: Send `⏎`, Explain `␣VE`, Review `␣VR`, Mark `␣VM` | always mounted; disabled explanations |
 | File tabs | the Desktop tab-strip primitive with the `␣VB` group and `gt`/`gT` | context menu lists the same commands |
-| Splitters, keycaps, status line, editor | Cowboy primitives | the documented exceptions |
+| Splitters, keycaps, status line, editor | Matrix primitives | the documented exceptions |
 
 Colors, borders and state layers come from theme tokens; both themes are
 verified. Geometry follows `desktopSize`/`glyphSize`, first-level rows use
@@ -425,7 +425,7 @@ comes from a writer that predates it; a line moves Desktop's cursor without
 taking focus. The context stays the Session's own worktree, so the payload
 names no context.
 
-Device-local layout state is UI preference and is not exposed through Cowboy
+Device-local layout state is UI preference and is not exposed through Matrix
 MCP, the same documented exception as `cowboy:desktop-collapsed-panes`. No new
 Service or Device setting is added.
 

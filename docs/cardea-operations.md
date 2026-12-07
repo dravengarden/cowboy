@@ -1,18 +1,18 @@
 ---
 type: guide
-description: App-owned Cowboy Plugin installation through Cardea human-reviewed operations.
+description: App-owned Matrix Plugin installation through Cardea human-reviewed operations.
 ---
 
-# Cardea operations for Cowboy
+# Cardea operations for Matrix
 
-Cowboy's first generic Cardea action is `plugin.install`. Cardea handles device
+Matrix's first generic Cardea action is `plugin.install`. Cardea handles device
 identity, the approved action catalog, exact-plan review, and single-use claims.
-Cowboy owns account mapping, current operator permissions, trusted release
+Matrix owns account mapping, current operator permissions, trusted release
 selection, Machine compatibility, installation preconditions, and execution.
-A Cardea approval cannot grant a Cowboy role or override a local refusal.
-If a grant already maps to a Cowboy device, its local revocation and account
+A Cardea approval cannot grant a Matrix role or override a local refusal.
+If a grant already maps to a Matrix device, its local revocation and account
 ownership apply to generic operations too. The adapter does not require an
-additional Cowboy bearer login for a separately approved Cardea-only profile.
+additional Matrix bearer login for a separately approved Cardea-only profile.
 
 This adapter is disabled by default. Enable `COWBOY_CARDEA_OPERATIONS_ENABLED=true`
 only after the Cardea generic-operation release and this Controller release are
@@ -20,7 +20,7 @@ available, the exact catalog has received human approval, and end-to-end
 acceptance has passed. Product authentication must also be enabled; the local
 authentication-disabled owner shortcut cannot activate this adapter. Existing
 browser administration and explicitly delegated host Operator access remain
-separate authorities. Other Cowboy actions have not yet migrated to Cardea.
+separate authorities. Other Matrix actions have not yet migrated to Cardea.
 
 ## Catalog registration
 
@@ -59,7 +59,7 @@ artifact digest:
 {"machine":"hawk","plugin":"PLUGIN","version":"SIGNED_VERSION","digest":"sha256:EXACT_ARTIFACT_DIGEST"}
 ```
 
-Do not provide `target` or `envelope_digest`; Cowboy fills these from the live
+Do not provide `target` or `envelope_digest`; Matrix fills these from the live
 Machine installation observation and trusted signed release. Service-managed
 Machine components are refused; they retain their host-owned maintenance path.
 
@@ -118,7 +118,7 @@ do not delete uncertain reservations to make space or permit replay.
 
 ## Acceptance
 
-Unit conformance exercises the real Cardea SDK and Cowboy authority boundaries,
+Unit conformance exercises the real Cardea SDK and Matrix authority boundaries,
 including role revoke/regrant, disabled accounts, freeze, stale target,
 purpose substitution, identity expiry, claim expiry, and durable single-owner
 reservations. Transport tests cover signed backend authentication, strict JSON,
@@ -127,6 +127,6 @@ device login, human approval, or an actual Machine installation receipt.
 
 Before enabling production, exercise real catalog review, plan approval and
 denial, native installation receipts, and lost-response reconciliation across
-the deployed Cardea and Cowboy services. Preserve active sessions and the
+the deployed Cardea and Matrix services. Preserve active sessions and the
 independently retained Machine/worker release. Codex and Claude share the same
 CLI/SDK protocol; their live task state remains runtime-owned.

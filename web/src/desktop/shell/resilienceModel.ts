@@ -66,7 +66,7 @@ export function updatePresentation(update: ShellUpdate) {
       };
     case "native":
       return {
-        title: `Cowboy Desktop ${update.version} ready`,
+        title: `Matrix Desktop ${update.version} ready`,
         detail: "Active agent sessions keep running",
         action: "Restart app",
         danger: false,

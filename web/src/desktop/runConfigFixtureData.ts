@@ -74,7 +74,7 @@ export function placementMachines(entry: ProviderCatalogEntry): unknown[] {
     schedulable: true,
     workspaces:
       name === "Hawk"
-        ? [{ id: "project", display_name: "Cowboy", canonical_path: "/project" }]
+        ? [{ id: "project", display_name: "Matrix", canonical_path: "/project" }]
         : [],
     plugins: [
       {

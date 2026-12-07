@@ -19,13 +19,13 @@ const SYSTEM_REMINDER_OPEN = /<system-reminder\b/i;
 
 /** Sol delegation guidance or its off notice (design D4): Cowboy appends it
  * to an ordinary prompt as a separate trailing text block, exactly
- * `<system-reminder>\nCowboy delegation: …\n</system-reminder>`. The model
+ * `<system-reminder>\nCowboy delegation: …\n</system-reminder>` (or Matrix). The model
  * reads it; the person's bubble shows what they wrote. */
 const DELEGATION_REMINDER =
-  /(?:^|\n)[ \t]*<system-reminder>\nCowboy delegation: [^\n]*(?:\n(?!<\/system-reminder>)[^\n]*)*\n<\/system-reminder>\s*$/;
+  /(?:^|\n)[ \t]*<system-reminder>\n(?:Cowboy|Matrix) delegation: [^\n]*(?:\n(?!<\/system-reminder>)[^\n]*)*\n<\/system-reminder>\s*$/;
 
 export function stripDelegationReminder(text: string): string {
-  if (!text.includes("Cowboy delegation: ")) return text;
+  if (!text.includes("Cowboy delegation: ") && !text.includes("Matrix delegation: ")) return text;
   const match = DELEGATION_REMINDER.exec(text);
   return match ? text.slice(0, match.index).trimEnd() : text;
 }
@@ -42,7 +42,7 @@ export function stripLinkedSessionContext(
   const visible = stripDelegationReminder(text);
   if (!cmid) return visible;
   return visible.replace(
-    /^<system-reminder>\nLinked Cowboy sessions: [\s\S]*?<\/system-reminder>\s*/,
+    /^<system-reminder>\nLinked (?:Cowboy|Matrix) sessions: [\s\S]*?<\/system-reminder>\s*/,
     "",
   );
 }

@@ -1,7 +1,7 @@
 import type { ThemeDefinition } from "./types";
 
 /**
- * Draven Garden — Cowboy's default theme (requirements L59). Distilled from
+ * Draven Garden — Matrix's default theme (requirements L59). Distilled from
  * the Lilac Flow / Curlseal palette the owner signed off on:
  *
  * - Dark keeps every surface (#101014 canvas, #1c1c20 panel, #252529

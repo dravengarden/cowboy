@@ -123,7 +123,7 @@ test("mobile reaches source mode through the curatable toolbar registry", () => 
   );
 });
 
-// Obsidian's Mod+E is unavailable to Cowboy, so the toggle uses FOCUS.md's
+// Obsidian's Mod+E is unavailable to Matrix, so the toggle uses FOCUS.md's
 // documented fallback: the platform workspace prefix. Keep this test as the
 // executable record of WHY the binding is a sequence.
 test("source mode uses the workspace prefix because Mod+E is reserved", () => {

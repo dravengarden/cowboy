@@ -39,11 +39,11 @@ Providers, for example a Claude planner handing a plan to a Codex
 `sol-6-2-medium` session and answering its questions. A full *Supervised
 Delegation* protocol (delegation records, child report actions, Cowboy-authored
 child prompts, turn ledgers) went through five high-risk design reviews without
-converging: every revision had to reach deeper into Cowboy internals (turn
+converging: every revision had to reach deeper into Matrix internals (turn
 identity, delivery paths, Clear, deletion writers). On 2026-12-04 the owner
 chose the smaller path described here:
 
-- **Mechanism (Cowboy):** make the existing session completion notice durable,
+- **Mechanism (Matrix):** make the existing session completion notice durable,
   let `sessions.create` arm it for the first prompt, and add bounded advisory
   reminders while a watched turn waits on the human or makes no progress.
 - **Policy (skills):** planning, orthogonal task splitting, topological
@@ -51,14 +51,14 @@ chose the smaller path described here:
 
 Every child turn is started by a prompt (the planner's, or the human's), so one
 watch per planner prompt already covers a multi-round exchange: brief →
-question → answer → … → done. Cowboy still never authors a prompt into the
+question → answer → … → done. Matrix still never authors a prompt into the
 watched session.
 
 ## 1. Current behavior (unchanged semantics)
 
 `control.apply queue.submit` with `notify:true` (or `cowboy session prompt
 --notify`) watches the prompt's own turn: the first `TurnEnd` after its echoed
-user message. When it ends, Cowboy queues one `[Cowboy] Session … finished the
+user message. When it ends, Matrix queues one `[Matrix] Session … finished the
 turn for your message …` prompt into the sender with the stop reason and the
 last 1,200 characters of the reply (`docs/agent-api.md`, "Session completion
 notices"; `peer_notices.rs`; `hub_peer_notice.rs`). Outcomes: finished, stopped
@@ -215,7 +215,7 @@ answer a question that the child put in its reply only after the turn ends
 - Watches are created only by an explicit sender action (`queue.submit` or
   `sessions.create` with `notify:true`). Each produces at most one final notice
   and three reminders.
-- Notices keep Cowboy origin and never reset the scheduler's unattended-turn
+- Notices keep Matrix origin and never reset the scheduler's unattended-turn
   guard, as today. Child turns remain governed by the existing creator grants
   and Provider pacing; nothing here adds a path into the watched session.
 - Watches and notices follow the owner of both endpoints; registration checks
@@ -223,7 +223,7 @@ answer a question that the child put in its reply only after the turn ends
 
 ## 7. Skills (separate deliverable)
 
-Provider-neutral `SKILL.md` shipped with the Cowboy plugin:
+Provider-neutral `SKILL.md` shipped with the Matrix plugin:
 
 - `delegate-task` (planner side): write a self-contained brief (objective,
   owned paths, constraints, verification command); create the executor with
@@ -312,5 +312,5 @@ click, preserving the existing `#task=` navigation for ordinary alerts.
 4. **Explicit skill entry:** `/` picker with deterministic skill injection
    (separate design).
 
-Later candidates (each needs its own design): structured child reports, Cowboy
+Later candidates (each needs its own design): structured child reports, Matrix
 delivered answers or nudges, pinned start commits, cross-Machine watches.

@@ -5,7 +5,7 @@
 // that re-renders `.cm-content` strands the keyboard's composition and every
 // later key is swallowed until the field is refocused (iOS 26 Simulator,
 // PITFALLS #109/#110). Obsidian never edits the document while composing;
-// Cowboy's Send, Clear all, dock Paste and image delete can arrive mid-pinyin.
+// Matrix's Send, Clear all, dock Paste and image delete can arrive mid-pinyin.
 //
 // Blurring the editable is the one clean exit: WebKit commits the marked text
 // as typed, refocuses the element to insert it, and fires `compositionend`.

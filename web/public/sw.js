@@ -59,7 +59,7 @@ self.addEventListener("activate", (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      // Keep the immediately previous Cowboy cache generation as a rolling
+      // Keep the immediately previous Matrix cache generation as a rolling
       // hand-off. An already-open client can request one of its old lazy chunks
       // in the short interval between claim() and controllerchange reload. If
       // activation deletes that cache first, the independently switched web

@@ -262,7 +262,7 @@ function MobileSettingsSecondaryRoutes({
 }): React.JSX.Element {
   return (
     <>
-      <MobileSettingsRoute id="integration" title="Cowboy Integration" description="Cowboy MCP skills and default policies" activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>
+      <MobileSettingsRoute id="integration" title="Matrix Integration" description="Matrix MCP skills and default policies" activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>
         <CowboyIntegrationSettings />
       </MobileSettingsRoute>
       <MobileSettingsRoute
@@ -313,7 +313,7 @@ function MobileSettingsSecondaryRoutes({
       <MobileSettingsRoute
         id="info"
         title="About"
-        description="Cowboy information and diagnostics"
+        description="Matrix information and diagnostics"
         activeSection={mobileSettingsSection}
         onChange={changeMobileSettingsSection}
       >

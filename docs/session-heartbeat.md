@@ -8,7 +8,7 @@ phase A proves it is enforceable and profitable (section 11).
 ## 1. Problem
 
 A planner session (typically Claude, 0.3-0.7M tokens of context) delegates
-work to executor sessions and ends its turn; Cowboy's session completion
+work to executor sessions and ends its turn; Matrix's session completion
 notice wakes it when an executor's turn ends (`docs/agent-api.md`, "Session
 completion notices"). Executor work often runs 1-3 hours. Claude Code's main
 thread prompt cache lives about 60 minutes
@@ -25,7 +25,7 @@ only acknowledges a notice cost one request: ~650k cached read, ~110 output.
 
 ## 2. Goal and constraints (owner, 2026-12-04)
 
-1. No cache miss on a waiting planner's next wake when Cowboy can prevent it.
+1. No cache miss on a waiting planner's next wake when Matrix can prevent it.
 2. No token spent on keeping warm unless it is expected to save more than it
    costs, and every heartbeat costs one model request with a few output
    tokens.
@@ -73,7 +73,7 @@ request also serves as a supervision check.
 - The session is an ordinary owned session: not system, not a managed or
   orchestrated child, not closing, not in Trash.
 - It is idle: no active turn, empty queue, nothing in flight, not paused, no
-  pending Cowboy notice or reminder for it, no resource or account wait.
+  pending Matrix notice or reminder for it, no resource or account wait.
 - Its worker is live on the same worker epoch and Provider generation as its
   last turn (a restarted worker or a Provider update has already lost the
   cached prefix; a heartbeat would pay a full write for nothing).
@@ -98,7 +98,7 @@ just before its `TurnEnd`). `ttl` is the effective cache lifetime:
 
 - Start from the Provider default (`recommended_idle_minutes`, 60 for Claude).
 - Claude Code can use 5-minute retention instead of 1 hour (for example while
-  an account is in overage; `docs/wait-cache-observability.md`). Cowboy keeps
+  an account is in overage; `docs/wait-cache-observability.md`). Matrix keeps
   a per-account learned bound from turn-level cache accounting: the longest
   idle gap that stayed warm and the shortest that went cold (write above the
   3.5 threshold with an unchanged worker epoch and generation). The effective
@@ -131,7 +131,7 @@ The prompt is deterministic and short (target <= 400 tokens), built only from
 Controller state, so the planner needs no tool call:
 
 ```
-[Cowboy heartbeat 3/8] Keeping this session's prompt cache warm while you
+[Matrix heartbeat 3/8] Keeping this session's prompt cache warm while you
 wait. No reply is needed beyond "ok". Open watches:
 - sess-…028 "T1 Tasks pane" codex sol-6-2-medium · running 1h12m · last activity 2m ago
 - sess-…043 "T5 Antigravity" codex sol-6-2-medium · waiting for a tool approval 6m (only the owner can approve)
@@ -142,7 +142,7 @@ completion notices still arrive as usual.
 - Lines are derived from the same registry the Tasks pane uses (state,
   elapsed, last activity, pending approval or question). No reply text from
   executors is included (that arrives with the notice).
-- Origin is Cowboy (`heartbeat`); it never resets the scheduler's
+- Origin is Matrix (`heartbeat`); it never resets the scheduler's
   unattended-turn guard and is not an owner prompt (so it never triggers
   rollover).
 - Client message id `session-heartbeat:<session>:<last_request_seq>`: one
@@ -238,7 +238,7 @@ removed once two consecutive weekly reports agree.
 last 7 days, lists anomalies (missed heartbeats with reasons, extra-request
 heartbeats, wasted chains, learned-ttl drops) and recommends parameter
 changes (`margin`, `k_max`, enablement per Provider). It runs weekly as a
-Cowboy Automation once Automations are available, and until then the planner
+Matrix Automation once Automations are available, and until then the planner
 runs it on request; its runs use a cheap analysis preset, never the planner.
 A breach of any target is reported to the owner with the evidence; the
 service can auto-disable heartbeats for an account whose net saving is
@@ -247,7 +247,7 @@ negative two weeks in a row.
 ## 7. Shadow mode for other Providers
 
 For Codex and Antigravity, cache refresh-on-read and the effective lifetime
-are not proven. Cowboy computes when a heartbeat would have been sent and
+are not proven. Matrix computes when a heartbeat would have been sent and
 records whether the next real wake was warm, without sending anything. A
 Provider is enabled only after shadow data shows wakes after `ttl` go cold
 and a controlled experiment shows a heartbeat keeps them warm.
@@ -325,7 +325,7 @@ quickly, and fall back to the notice otherwise.
 ## 11. Revision 3: phasing after the revision 2 design review
 
 The review (Codex sol-6-2-max, 10 high, 2 medium) established that an
-ordinary Cowboy prompt cannot satisfy constraint 2 or 3: the planner keeps its
+ordinary Matrix prompt cannot satisfy constraint 2 or 3: the planner keeps its
 normal permissions, so a heartbeat can run tools, consume a pending notice
 (`calls.result`), trigger native compaction, retry, or take several requests.
 Prefix reuse also depends on more than worker identity (model/effort changes,
@@ -350,7 +350,7 @@ heartbeat until every gate below holds for a Provider and account.
    reminder, call notice), classify the first request: warm (positive read
    covering the prior prefix), cold (rewrite), or ambiguous; record the gap
    from the previous request start, context size, whether delegated work was
-   progressing, and the invalidation causes visible to Cowboy (worker epoch,
+   progressing, and the invalidation causes visible to Matrix (worker epoch,
    generation, model/effort or tool changes, compaction, date).
 5. **Shadow heartbeat accounting.** Compute, without sending, when phase B
    would have refreshed and what it would have cost and saved for each wait

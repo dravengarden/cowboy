@@ -111,12 +111,12 @@ writers disabled. The 15 pre-maintenance worker PIDs and generation
 `worker-69e13060b36e4b6b698c` were retained.
 
 Columbus commit `ed3ce1af918403c37b556f5e17ca09791625bae6` pinned both cold
-bootstrap readers to that same clean Cowboy revision. Its host transaction was
+bootstrap readers to that same clean Matrix revision. Its host transaction was
 accepted at `2026-09-10T00:16:33Z`; Controller, Machine, both DeepSeek gateways
 and all 15 worker PIDs remained unchanged. Installation state was still absent
 at acceptance. The host checks validate both immutable reader manifests, not
 just flags an older binary also supports. Falcon's pin and admission are
-unchanged. Subsequent writers use Cowboy component transactions, not another
+unchanged. Subsequent writers use Matrix component transactions, not another
 host switch. The separate component receipts are the live activation evidence.
 
 ## Agent fingerprint correction

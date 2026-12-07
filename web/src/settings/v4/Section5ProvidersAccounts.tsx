@@ -25,7 +25,7 @@ function ProviderCatalogSummary(): React.JSX.Element {
     <Stack spacing={1.25} data-section-5-catalog>
       <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
         <Typography variant="caption" color="text.secondary">
-          Signed Provider releases published by this Cowboy Service.
+          Signed Provider releases published by this Matrix Service.
         </Typography>
         <Action
           variant="subtle"

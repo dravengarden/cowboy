@@ -1,6 +1,6 @@
 # Super-agent patterns: scoped Markdown and continuous refinement
 
-Cowboy supervision uses a dedicated, visible Astra Max or Fable Max session to
+Matrix supervision uses a dedicated, visible Astra Max or Fable Max session to
 assess completed turns and ask the original worker to finish already-authorized
 work. Native agents keep owning execution, goals, plans, compaction and history.
 No session participates merely because these files exist.
@@ -49,8 +49,8 @@ repeatedly for work already authorized. A research task remains research.
 
 ## Native access boundary
 
-The coordinator's Cowboy MCP surface allows scoped catalog/document/context
-reads, follow-ups, proposals, help and its own receipts. General Cowboy control,
+The coordinator's Matrix MCP surface allows scoped catalog/document/context
+reads, follow-ups, proposals, help and its own receipts. General Matrix control,
 Calls, preference editing and unrelated session reads are refused. An Off
 coordinator keeps this role until explicitly unbound.
 
@@ -81,11 +81,11 @@ Examples:
 - [Global profile](examples/superagent-patterns/global.md)
 - [Suger workspace](examples/superagent-patterns/suger.md)
 - [Columbus workspace](examples/superagent-patterns/columbus.md)
-- [Cowboy project](examples/superagent-patterns/cowboy.md)
+- [Matrix project](examples/superagent-patterns/cowboy.md)
 - [Follow-through supervisor](examples/superagent-patterns/patterns/follow-through.md)
 - [Suger procedure](examples/superagent-patterns/patterns/suger-delivery.md)
 - [Columbus procedure](examples/superagent-patterns/patterns/columbus-delivery.md)
-- [Cowboy procedure](examples/superagent-patterns/patterns/cowboy-delivery.md)
+- [Matrix procedure](examples/superagent-patterns/patterns/cowboy-delivery.md)
 
 Both file types use `+++` TOML frontmatter followed by Markdown. The pinned TOML
 parser rejects duplicate and unknown fields, including `x-*`. Native `SKILL.md`
@@ -107,7 +107,7 @@ whose bodies the coordinator can load.
 Workspace/project profiles require canonical guidance. Scope must become more
 specific at each inheritance step; cycles, missing parents and implicit
 overrides are invalid. Resolve the parent, disable explicit IDs, add new IDs,
-and apply exact whole-pattern replacements. Never merge paragraphs. A Cowboy
+and apply exact whole-pattern replacements. Never merge paragraphs. A Matrix
 project replacement of `delivery.procedure` retains the global supervisor.
 
 | Pattern field    | Contract                                       |
@@ -147,7 +147,7 @@ use database preferences under scope `superagent`, following
 uses revision comparison and durable operation receipts. HTTP and MCP share
 validation and persistence. No SQL migration or second policy file is needed.
 
-Load `cowboy_read({help:"superagent"})` on demand. Ordinary authorized agents
+Load `matrix_read({help:"superagent"})` on demand. Ordinary authorized agents
 configure via `preferences.get("superagent")` and `preferences.update`, with
 `expected_revision`, a stable operation ID and
 `changes: {configuration: {sources, projects, sessions}}`.
@@ -194,7 +194,7 @@ Actions:
   ID, bounded reason and expected settings revision.
 - `superagent.propose`: session ID, evidence marker, expected revision and at
   most 12 KiB of Markdown. This records a candidate; it cannot adopt it.
-- `cowboy_receipt({domain:"superagent", operation})`: the caller's outcome. An
+- `matrix_receipt({domain:"superagent", operation})`: the caller's outcome. An
   unknown outcome does not permit another attempt under a new ID.
 
 ## Evaluation and delivery
@@ -291,7 +291,7 @@ copying full transcripts or rebuilding a system prompt at every wake. Technical
 investigation stays with the worker.
 
 Native skills already provide progressive disclosure and reusable tool
-sequencing. Native runtimes own compaction; Cowboy adds no compactor, transcript
+sequencing. Native runtimes own compaction; Matrix adds no compactor, transcript
 mirror, task engine or model keepalive. Changed policy must invalidate stale
 instructions even when that costs cache reuse. Do not infer real Provider cache
 hits from byte limits or native resume behavior.
@@ -300,7 +300,7 @@ Measure total/new/cached tokens, useful interventions, incorrect interventions
 and completion quality in an opted-in pilot. This implementation makes no
 measured token-saving or unattended-success claim.
 
-Cowboy's residual gap is cross-session participation, scoped evidence and
+Matrix's residual gap is cross-session participation, scoped evidence and
 intervention admission. No Columbus core runtime is added. Codex and Claude
 share these Markdown/MCP contracts; each keeps its native lifecycle. Stronger
 native tool isolation is currently a gap with the trusted-session boundary
@@ -321,10 +321,10 @@ The research inspected DeepSeek's
 and native [skills](https://learn.chatgpt.com/docs/build-skills) /
 [MCP skill composition](https://developers.openai.com/plugins/concepts/skills).
 The transferable ideas are a persistent coordinator, explicit task ownership and
-reusable procedures; Cowboy keeps native execution ownership.
+reusable procedures; Matrix keeps native execution ownership.
 
 Suger guidance was inspected at `8e381644c4c17ab5c2236f08a2530d3482d3f75a`;
-Columbus and Cowboy guidance were read in their current task checkouts on
+Columbus and Matrix guidance were read in their current task checkouts on
 2026-11-06. These observations do not replace checking current project guidance
 at execution time.
 

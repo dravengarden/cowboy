@@ -75,7 +75,7 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
       id: "worktree",
       cwd: "/runtime/review",
       workspace_id: "cowboy",
-      workspace_name: "Cowboy",
+      workspace_name: "Matrix",
       workspace_source_path: "/projects/cowboy",
       machine_id: "ovh",
       execution_binding: {
@@ -104,7 +104,7 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
         id: "copy",
         cwd: "/runtime/copy",
         workspace_id: "cowboy",
-        workspace_name: "Cowboy",
+        workspace_name: "Matrix",
         workspace_source_path: "/projects/cowboy",
         machine_id: "ovh",
         execution_binding: {
@@ -123,7 +123,7 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
       id: "fallback",
       cwd: "",
       workspace_id: "cowboy",
-      workspace_name: "Cowboy",
+      workspace_name: "Matrix",
       machine_id: "hawk",
       title: "Project association",
       provider: "codex",
@@ -145,13 +145,13 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
     workspaces: [
       {
         id: "cowboy",
-        display_name: "Cowboy",
+        display_name: "Matrix",
         canonical_path: "/projects/cowboy",
       },
       { id: "suger", display_name: "Suger", canonical_path: "/projects/suger" },
       {
         id: "personal",
-        display_name: "Cowboy",
+        display_name: "Matrix",
         canonical_path: "/personal/cowboy",
       },
     ],
@@ -186,7 +186,7 @@ export function renderReviewContextPreview(dense = false, deferDefaults = false,
             ...(branches ? { capabilities: { hibernation: true, native_fork: true } } : {}),
             workspaces: [{
               id: "cowboy",
-              display_name: "Cowboy",
+              display_name: "Matrix",
               canonical_path: "/runtime/cowboy",
             }],
           }],
@@ -789,7 +789,7 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
     check(!fixture.requests.some(r => r.includes("/sessions/worktree/")), "An early Automatic root was pinned before folders loaded");
     fixture.sync("folders", { folders: [], placement: {} }, 1);
     fixture.sync("mobile-review:worktree", {mode:"git",tabs:[],progress:{},positions:{}}, 1);
-    await until(() => !!fixture.container.textContent?.includes("Worktree · Cowboy"), "Reset inherited fixture");
+    await until(() => !!fixture.container.textContent?.includes("Worktree · Matrix"), "Reset inherited fixture");
     await wait(150);
     fixture.requests.length = 0;
     await until(
@@ -797,7 +797,7 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
       "Session changes should be the first screen",
     );
     check(
-      fixture.container.textContent?.includes("Worktree · Cowboy"),
+      fixture.container.textContent?.includes("Worktree · Matrix"),
       "Header lost registered project identity to a generated worktree name",
     );
     await click(labelled("Repository details"));
@@ -953,7 +953,7 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
     fixture.refresh();
     await wait(150);
     check(
-      fixture.container.textContent?.includes("Project code · Cowboy"),
+      fixture.container.textContent?.includes("Project code · Matrix"),
       "Session refresh stole the chosen review context",
     );
     tests.push(
@@ -1067,7 +1067,7 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
     fixture.select("fallback");
     await until(
       () =>
-        fixture.container.textContent?.includes("Project code · Cowboy") ===
+        fixture.container.textContent?.includes("Project code · Matrix") ===
           true,
       "A project-only association should resolve its registered checkout",
     );
@@ -1108,14 +1108,14 @@ export async function runReviewContextBrowserConformance(): Promise<string[]> {
     await click(labelled("Open context. Current project code Suger"));
     await until(() => !!document.querySelector("[data-session-review-directory]")?.textContent?.includes("Inherited from Review root"), "Default provenance is missing");
     await click(document.querySelector("[data-use-review-default]"));
-    await until(() => !!fixture.container.textContent?.includes("Project code · Cowboy"), "Open default must apply the newest inherited directory");
-    await click(labelled("Open context. Current project code Cowboy"));
+    await until(() => !!fixture.container.textContent?.includes("Project code · Matrix"), "Open default must apply the newest inherited directory");
+    await click(labelled("Open context. Current project code Matrix"));
     await click(document.querySelector("[data-edit-review-directory]"));
     await until(() => !!document.querySelector("[data-review-directory-picker]"), "Session default editor should use the shared picker");
     check(document.querySelector('[aria-label="Hawk code directories"]'), "Picker lost machine hierarchy");
     await click(document.querySelector('[data-review-directory="automatic"]'));
     await click(document.querySelector("[data-use-review-default]"));
-    await until(() => !!fixture.container.textContent?.includes("Worktree · Cowboy"), "Automatic should block directory inheritance and use the real session worktree");
+    await until(() => !!fixture.container.textContent?.includes("Worktree · Matrix"), "Automatic should block directory inheritance and use the real session worktree");
     check(getActiveSessionId() === "worktree", "Browsing defaults switched the Agent session");
     await click(labelled("Worktree files"));
     await until(() => !!files()?.textContent?.includes("README.md"), "Automatic worktree files");

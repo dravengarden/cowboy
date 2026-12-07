@@ -60,16 +60,16 @@ const zhMessages = {
   "appearance.title": "一个标志，五十种风格。",
   "appearance.description":
     "默认 Lilac Flow。在设置中选择 25 套纯色或 25 套渐变，主题点缀色同步适配明暗模式。",
-  "appearance.imageAlt": "Cowboy 五十套图标配色中的部分方案",
-  "meta.title": "Cowboy — 远程 Agent IDE",
+  "appearance.imageAlt": "Matrix 五十套图标配色中的部分方案",
+  "meta.title": "Matrix — 远程 Agent IDE",
   "meta.description":
-    "Cowboy 是自托管远程 Agent IDE，可从一个控制平面安全调度你的多台机器上的 Codex、Claude Code、Antigravity、Grok 与 DeepSeek runtime。",
+    "Matrix 是自托管远程 Agent IDE，可从一个控制平面安全调度你的多台机器上的 Codex、Claude Code、Antigravity、Grok 与 DeepSeek runtime。",
   "meta.socialDescription":
     "在一个自托管控制平面中管理你的 Agent 与 Machine，由独立版本、签名并固定的插件驱动。",
   "meta.twitterDescription": "自托管一个安全控制平面，调度你的多台 Machine 上的所有编码 Agent。",
   "skip.content": "跳到正文",
-  "brand.home": "Cowboy 首页",
-  "brand.github": "在 GitHub 上查看 Cowboy",
+  "brand.home": "Matrix 首页",
+  "brand.github": "在 GitHub 上查看 Matrix",
   "nav.primary": "主导航",
   "nav.product": "产品",
   "nav.safety": "安全",
@@ -86,12 +86,12 @@ const zhMessages = {
   "preferences.dark": "深色",
   "preferences.language": "语言",
   "fleet.aria":
-    "实时拓扑：Desktop 与 Mobile 通过一个 Cowboy Hub 连接三台 Machine 和六个 Agent；每台 Machine 同时运行两个 Agent",
+    "实时拓扑：Desktop 与 Mobile 通过一个 Matrix Hub 连接三台 Machine 和六个 Agent；每台 Machine 同时运行两个 Agent",
   "fleet.live": "实时拓扑",
   "fleet.clients": "客户端",
   "fleet.machines": "Machines",
   "fleet.agents": "Agents",
-  "fleet.controlPlane": "Cowboy Hub",
+  "fleet.controlPlane": "Matrix Hub",
   "fleet.yourPlugin": "你的插件",
   "hero.eyebrow": "自托管远程 Agent IDE",
   "hero.agents": "你的 Agent。",
@@ -99,18 +99,18 @@ const zhMessages = {
   "hero.workspace": "一个工作区。",
   "hero.hosted": "由你托管。",
   "hero.lede":
-    "在你的基础设施上自托管 Cowboy，调度每台已加入 Machine 上的 Codex、Claude Code、Antigravity、Grok 与 DeepSeek；稍后重新连接时，worker 仍持续运行在原 Machine 上。",
+    "在你的基础设施上自托管 Matrix，调度每台已加入 Machine 上的 Codex、Claude Code、Antigravity、Grok 与 DeepSeek；稍后重新连接时，worker 仍持续运行在原 Machine 上。",
   "hero.ownership": "你的控制平面。你的数据。你的凭据。永远属于你。",
-  "hero.run": "运行 Cowboy",
+  "hero.run": "运行 Matrix",
   "hero.explore": "探索插件",
-  "hero.signals": "Cowboy 平台特性",
+  "hero.signals": "Matrix 平台特性",
   "hero.signal.acp": "ACP 原生",
   "hero.signal.plugins": "已签名 + 已固定插件",
   "hero.signal.safety": "故障关闭安全",
   "hero.signal.platforms": "Linux + macOS Machines",
   "hero.imageAlt":
-    "Cowboy Desktop 与 Phone 通过一个 Hub 连接多台 macOS 和 Linux Machine 的抽象界面",
-  "facts.aria": "Cowboy 远程控制与安全数据",
+    "Matrix Desktop 与 Phone 通过一个 Hub 连接多台 macOS 和 Linux Machine 的抽象界面",
+  "facts.aria": "Matrix 远程控制与安全数据",
   "facts.controlPlane": "自托管实例",
   "facts.fanout": "Machine 扇出",
   "facts.providers": "Agent 提供方",
@@ -128,21 +128,21 @@ const zhMessages = {
   "product.title.near": "工作运行在哪里，",
   "product.title.where": "你都在现场。",
   "product.intro":
-    "即使浏览器关闭，Cowboy 仍让 Machine 上的 worker 持续运行。之后可从桌面或手机重新连接到同一 Session、状态与 worktree。",
+    "即使浏览器关闭，Matrix 仍让 Machine 上的 worker 持续运行。之后可从桌面或手机重新连接到同一 Session、状态与 worktree。",
   "desktop.label": "01 / Desktop",
   "desktop.title": "键盘优先，一切可见。",
   "desktop.body":
     "密集的 Session 导航、分屏工作区、Vim motion、可见命令和实时工具输出，让 Desktop 成为真正的 IDE，而不是拉伸后的移动布局。",
-  "desktop.keyboardAria": "在 Cowboy Desktop 的每个界面中使用类 Vim 键盘控制",
+  "desktop.keyboardAria": "在 Matrix Desktop 的每个界面中使用类 Vim 键盘控制",
   "desktop.keyboard": "键盘控制一切",
   "desktop.keyboardDetail": "类 Vim · 所有界面均可寻址",
-  "desktop.imageAlt": "正在编写 Markdown Prompt 的三栏 Cowboy Desktop 抽象界面",
+  "desktop.imageAlt": "正在编写 Markdown Prompt 的三栏 Matrix Desktop 抽象界面",
   "mobile.label": "02 / Mobile",
   "mobile.title": "触控优先，同一份运行中的工作。",
   "mobile.body":
     "聚焦的 Agent 视图、原生选择与粘贴、大尺寸触控目标、安全的键盘行为，以及渐进展开的代码工具。",
-  "mobile.imageAlt": "Cowboy Mobile 的 Sessions、Agent 对话与代码智能抽象界面",
-  "capabilities.aria": "Cowboy 核心能力",
+  "mobile.imageAlt": "Matrix Mobile 的 Sessions、Agent 对话与代码智能抽象界面",
+  "capabilities.aria": "Matrix 核心能力",
   "capabilities.machines": "Machines",
   "capabilities.machinesBody": "把工作放到合适的主机",
   "capabilities.agent": "Agent",
@@ -157,17 +157,17 @@ const zhMessages = {
   "execution.title.work": "工作在另一台上。",
   "execution.choose": "先选择项目，再选择 AI",
   "execution.chooseBody":
-    "按 Machine 和目录浏览项目，再选择已安装的 AI。Cowboy 根据 AI 和项目所在的机器自动判断 Local 或 Remote。",
+    "按 Machine 和目录浏览项目，再选择已安装的 AI。Matrix 根据 AI 和项目所在的机器自动判断 Local 或 Remote。",
   "execution.provider": "每个 Provider 一个 Plugin",
   "execution.providerBody":
     "Codex 和 Claude Code 各自通过现有 Plugin 支持两种模式。Remote 模式下，AI runtime 和认证留在一台 Machine；文件、命令和任务进程由项目所在的 Machine 执行。",
   "execution.target": "始终使用同一个绑定目标",
   "execution.targetBody":
-    "Agent 工具、Code、Review、Git 和上传使用同一台项目 Machine。Cowboy 负责路由、重连和取消。目标不可用时，不会静默切换到运行 AI 的机器执行。",
+    "Agent 工具、Code、Review、Git 和上传使用同一台项目 Machine。Matrix 负责路由、重连和取消。目标不可用时，不会静默切换到运行 AI 的机器执行。",
   "ecosystem.title.main": "插件不是附加项。",
   "ecosystem.title.emphasis": "它们就是产品边界。",
   "ecosystem.intro":
-    "每个集成都通过同一套通用生命周期独立版本化、打包、签名、发布、安装、升级、回滚与移除。Cowboy 从类型化契约中读取能力，而不是硬编码供应商界面。",
+    "每个集成都通过同一套通用生命周期独立版本化、打包、签名、发布、安装、升级、回滚与移除。Matrix 从类型化契约中读取能力，而不是硬编码供应商界面。",
   "plugins.filterAria": "筛选插件",
   "plugins.filter.all": "全部",
   "plugins.filter.agent": "Agent 提供方",
@@ -194,7 +194,7 @@ const zhMessages = {
   "plugins.summary.claude-code": "采用标准 Anthropic 账户与配置的 Claude Code",
   "plugins.summary.grok": "使用标准 xAI 认证的官方 Grok Build Agent",
   "plugins.summary.antigravity":
-    "使用个人 Google 账号的官方 Antigravity CLI（Google 不支持在 Cowboy 中使用）",
+    "使用个人 Google 账号的官方 Antigravity CLI（Google 不支持在 Matrix 中使用）",
   "plugins.summary.codex-deepseek": "运行于隔离 DeepSeek runtime、支持 V4 Flash 与 V4 Pro 的 Codex",
   "plugins.summary.claude-deepseek":
     "运行于隔离 DeepSeek runtime、提供百万 token 通道的 Claude Code",
@@ -205,7 +205,7 @@ const zhMessages = {
   "plugins.summary.matrix": "在 Codex 与 Claude 会话之间共享、有证据支撑的长期记忆。",
   "plugins.summary.zion": "在所有 Agent 会话之间共享、有证据支撑的长期记忆。",
   "plugins.summary.review":
-    "通过 Cowboy 托管调用，由另一类 Agent 进行只读的代码审查、设计审查和分析。",
+    "通过 Matrix 托管调用，由另一类 Agent 进行只读的代码审查、设计审查和分析。",
   "plugins.summary.better-auth":
     "通过严格 OIDC 接入自托管 Better Auth（v1.7+）：private_key_jwt Ed25519、EdDSA JWKS、max_age=0、RFC 9207 iss 与 Back-Channel Logout。",
   "plugins.summary.passkey":
@@ -218,7 +218,7 @@ const zhMessages = {
     "可选通过 OTLP 导出至 VictoriaLogs、VictoriaMetrics 和 VictoriaTraces。诊断数据默认保存在自动轮转的本地文件中。",
   "auth.title": "模块化登录。已签名插件，私有凭据。",
   "auth.intro":
-    "身份认证沿用与其他能力相同的已签名纯数据插件契约。插件包只声明协议元数据并选择由 Cowboy 封闭托管的登录渲染器，不包含任何浏览器代码。",
+    "身份认证沿用与其他能力相同的已签名纯数据插件契约。插件包只声明协议元数据并选择由 Matrix 封闭托管的登录渲染器，不包含任何浏览器代码。",
   "auth.betterAuth":
     "自托管 OIDC（v1.7+），支持 private_key_jwt Ed25519、EdDSA JWKS、max_age=0、RFC 9207 iss 与 Back-Channel Logout",
   "auth.local": "可选本地密码登录与 WebAuthn Passkeys，支持主登录及高敏操作二次验证",
@@ -242,7 +242,7 @@ const zhMessages = {
   "lifecycle.title": "统一生命周期，没有移动目标。",
   "lifecycle.intro":
     "构建、Catalog 接入与目标 Machine 校验同一个不可变发布。不兼容的字节会故障关闭，当前 generation 继续运行。",
-  "lifecycle.aria": "Cowboy 插件生命周期",
+  "lifecycle.aria": "Matrix 插件生命周期",
   "lifecycle.build": "构建",
   "lifecycle.buildBefore": "类型化 manifest 与 payload 组成一个纯数据",
   "lifecycle.period": "。",
@@ -254,7 +254,7 @@ const zhMessages = {
   "lifecycle.installBody": "选定的 Machine 以原子方式启用完整 generation。",
   "lifecycle.run": "运行",
   "lifecycle.runBody": "在明确变更前，Session 始终固定到确切的已安装发布。",
-  "manifest.aria": "Cowboy 插件 manifest 示例",
+  "manifest.aria": "Matrix 插件 manifest 示例",
   "contract.typed": "类型化能力",
   "contract.typedTitle": "让插件描述自己。",
   "contract.typedBody":
@@ -271,10 +271,10 @@ const zhMessages = {
   "topology.title.one": "一个地方调度",
   "topology.title.every": "所有 Machine。",
   "topology.intro":
-    "Desktop 与 Mobile 汇入同一个自托管 Cowboy Hub。Hub 在已加入的 Machines 之间路由持久 Session，让你无需切换 IDE 或 SSH tab 即可切换主机，并重连同一个不会被移动或停止的 worker。",
+    "Desktop 与 Mobile 汇入同一个自托管 Matrix Hub。Hub 在已加入的 Machines 之间路由持久 Session，让你无需切换 IDE 或 SSH tab 即可切换主机，并重连同一个不会被移动或停止的 worker。",
   "topology.read": "阅读架构",
   "topology.aria":
-    "Desktop 与 Mobile 通过一个自托管 Cowboy Hub 连接三台 macOS 和 Linux Machine 的系统拓扑",
+    "Desktop 与 Mobile 通过一个自托管 Matrix Hub 连接三台 macOS 和 Linux Machine 的系统拓扑",
   "topology.keyboard": "键盘",
   "topology.touch": "触控",
   "topology.controlPlane": "一个控制平面",

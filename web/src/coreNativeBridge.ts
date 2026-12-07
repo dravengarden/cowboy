@@ -46,11 +46,11 @@ export type CoreNativeAssertionCredential = Credential<{
 }>;
 
 const NATIVE_ERROR_MESSAGES = {
-  not_configured: "This app signature is not configured for Cowboy Passkeys.",
+  not_configured: "This app signature is not configured for Matrix Passkeys.",
   unsupported_os: "This OS version does not support native Passkeys.",
   cancelled: "Passkey verification was cancelled.",
   busy: "Another Passkey request is already active.",
-  invalid_request: "Cowboy provided an invalid native Passkey request.",
+  invalid_request: "Matrix provided an invalid native Passkey request.",
   invalid_response: "The native Passkey bridge returned an invalid response.",
   native_failure: "Native Passkey verification failed.",
 } as const;

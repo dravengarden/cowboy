@@ -172,7 +172,7 @@ export function ProviderUpdateDialog({
               : "This session is updating shortly."
             : repinOnly
             ? "The session is not running. It opens on the new release next time, with the same conversation; nothing starts now."
-            : "Cowboy restarts the agent runtime on the new release and resumes this same conversation. History, queue, drafts, and settings are kept."}
+            : "Matrix restarts the agent runtime on the new release and resumes this same conversation. History, queue, drafts, and settings are kept."}
         </DialogContentText>
         {!scheduled && waits && (
           <DialogContentText>

@@ -33,13 +33,26 @@ export function mcpIdentity(
   return { server, tool, arguments: args };
 }
 
+/** Normalize presentation only; retain the original transcript identity. */
+export function mcpPresentationIdentity({ server, tool }: McpIdentity): string {
+  if (["matrix", "cowboy"].includes(server) && /^(matrix|cowboy)_(read|execute|receipt|status)$/.test(tool)) {
+    return `matrix:${tool.replace(/^cowboy_/, "matrix_")}`;
+  }
+  if (["matrix", "zion"].includes(server) && tool.startsWith("memory_")) {
+    return `zion:${tool}`;
+  }
+  return `${server}:${tool}`;
+}
+
 export function mcpHeading(mcp: McpIdentity): string {
   const args = mcp.arguments;
-  if (mcp.server === "cowboy") {
-    if (mcp.tool === "cowboy_read" && typeof args.help === "string") return `Cowboy help · ${args.help}`;
-    if (mcp.tool === "cowboy_execute" && typeof args.action === "string") return `Cowboy · ${args.action}`;
+  const identity = mcpPresentationIdentity(mcp);
+  if (identity.startsWith("matrix:matrix_")) {
+    if (identity === "matrix:matrix_read" && typeof args.help === "string") return `Matrix help · ${args.help}`;
+    if (identity === "matrix:matrix_execute" && typeof args.action === "string") return `Matrix · ${args.action}`;
+    return humanize(identity.slice("matrix:".length));
   }
-  if (["zion", "matrix"].includes(mcp.server)) {
+  if (identity.startsWith("zion:memory_")) {
     if (mcp.tool === "memory_read" && typeof args.help === "string") return `Zion help · ${args.help}`;
     const titles: Record<string, string> = {
       memory_search: "Search memory", memory_get: "Read memory", memory_put: "Save memory",
@@ -121,7 +134,7 @@ export function toolVariantLabel(
 ): string {
   const mcp = mcpIdentity(toolName, rawInput, title);
   const name = providerName(provider, providerVersion, providerDigest);
-  if (mcp) return `${name} · MCP · ${mcp.server}`;
+  if (mcp) return `${name} · MCP · ${mcpPresentationIdentity(mcp).split(":")[0]}`;
   return `${name} · ${
     toolTypeName(provider, toolName, kind)
   }`;

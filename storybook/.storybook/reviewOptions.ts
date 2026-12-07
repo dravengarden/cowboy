@@ -8,7 +8,7 @@ export const COWBOY_REVIEW_OPTIONS = {
   /** Must equal UNRELIABLE_VIEWPORT_OVERLAP_RATIO (web/src/keyboardGeometry.ts). */
   keyboardDetectRatio: 0.55,
   /**
-   * Review leader chord (modifiers + KeyboardEvent.code). Cowboy binds no
+   * Review leader chord (modifiers + KeyboardEvent.code). Matrix binds no
    * Control+Backquote: the Desktop leader is Space / Cmd+K / Alt+K, Vim maps
    * only Control+letters and a few named keys, and the composer keymaps have
    * no Backquote chord.

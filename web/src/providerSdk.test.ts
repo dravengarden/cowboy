@@ -1551,7 +1551,7 @@ test("a retained older-SDK generation still renders but never installs", () => {
   assertThrows(
     () => validateProviderUiManifest(retained),
     Error,
-    "is incompatible with Cowboy Provider SDK",
+    "is incompatible with Matrix Provider SDK",
   );
   // Presentation must survive the same manifest.
   validateProviderUiPresentation(retained);

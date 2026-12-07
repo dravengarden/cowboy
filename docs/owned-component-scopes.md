@@ -104,7 +104,7 @@ transitive state-sync-idb 1.4.0 peer update. The seven Plugin sources, versions,
 2.9.0 pins and signed artifacts are unchanged. Web binds the new framework-free
 package subpath explicitly in its TypeScript resolution and Vite peer
 deduplication; source remains
-owned by the same Cowboy component. Only a Web release is needed. No native ABI,
+owned by the same Matrix component. Only a Web release is needed. No native ABI,
 Controller protocol or Machine maintenance change is included.
 
 Regression gates cover scope failure/reentrancy/order/drain/instance isolation,

@@ -2,7 +2,7 @@ import { Button, Collapse, Stack, Typography } from "@mui/material";
 import { useState } from "react";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 
-/** Browser identity is separate from the credential being replaced in Cowboy. */
+/** Browser identity is separate from the credential being replaced in Matrix. */
 export function ProviderAccountSwitch(
   { onCopy, onOpen, notice, disabled, requiresCode }: {
     onCopy: () => void;
@@ -64,7 +64,7 @@ export function ProviderAccountSwitch(
                 </li>
                 <li>
                   Sign in with the account you want to use, then return to
-                  Cowboy{requiresCode
+                  Matrix{requiresCode
                     ? " and enter the authorization code below"
                     : " to finish"}.
                 </li>
@@ -79,7 +79,7 @@ export function ProviderAccountSwitch(
             </Stack>
           </Collapse>
           <Typography variant="caption" color="text.secondary">
-            Your existing Cowboy connection stays in place until the new sign-in
+            Your existing Matrix connection stays in place until the new sign-in
             succeeds. Keep this link private; if it expires, start sign-in
             again.
           </Typography>

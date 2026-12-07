@@ -22,7 +22,7 @@ expanded.dispose(); // only the instance's owner may revoke the whole store
 
 Both codec functions are required in v2. A decoder validates untrusted bytes and
 returns a normalized value or throws; there is no implicit JSON type assertion.
-Existing Cowboy preference codecs retain their keys and wire encodings.
+Existing Matrix preference codecs retain their keys and wire encodings.
 
 Construction performs an initial read but installs no global listener. The first
 subscription acquires the storage listener and the last unsubscribe releases it.
@@ -85,6 +85,6 @@ retain nothing.
 
 This is local ownership, not a grant, distributed executor, verified leak
 detector or durable recovery journal. View owners must not dispose shared
-Operation/Session owners. The first consumers are Cowboy's local state-sync
+Operation/Session owners. The first consumers are Matrix's local state-sync
 clients; arbitrary component/native/IndexedDB connection ownership is not yet
 automatically migrated.

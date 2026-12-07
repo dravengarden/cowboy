@@ -13,14 +13,14 @@ regression or a fleet-wide failure rate.
 
 The native records contain `stop_reason: "refusal"`,
 `apiRefusalCategory: "reasoning_extraction"`, and `model_refusal_no_fallback`.
-They are model-service refusals, not Cowboy network, authentication, or process
+They are model-service refusals, not Matrix network, authentication, or process
 failures. For example, request `req_011CfBxpxWagQkwusqpqUWZr` occurred during
 ordinary TypeScript editing; request `req_011CfBzE6jCUUiAzKcNzG6Gb` rejected a
 subsequent “continue” in the diagnostic conversation. The generic
-reverse-engineering explanation is not evidence that Cowboy implements reverse
+reverse-engineering explanation is not evidence that Matrix implements reverse
 engineering.
 
-Cowboy passes the official `claude_code` system-prompt preset with the supported
+Matrix passes the official `claude_code` system-prompt preset with the supported
 `excludeDynamicSections` option. It submits the current user content through
 `session/prompt` and resumes native session state. Displayed thought chunks are
 not reconstructed as new user messages. No such prompt-rewriting defect was
@@ -70,7 +70,7 @@ kinds without reading conversation prose or thinking.
 - **No visible reasoning was reproduced.** The official definition says the
   request asks the model to reproduce its internal reasoning in response text.
   Refused responses contained signed thinking, tool calls, and at most one short
-  text block. Cowboy's own guidance and preset system prompt contain no such
+  text block. Matrix's own guidance and preset system prompt contain no such
   instruction. The first conversation had no raw thinking blocks in tool results;
   its only match was the `agent_thought_chunk` identifier in source code. The
   diagnostic conversation read native transcripts containing signed thinking
@@ -92,7 +92,7 @@ output. Recovery options that remain inside supported behavior are to start a
 new session, or to use officially documented Claude Code refusal fallback
 configuration once it is verified for this CLI version.
 
-## Cowboy defect and repair
+## Matrix defect and repair
 
 The Controller treated every successful protocol response as a completed turn,
 including the structured `Refusal` stop reason. It could drain queued work on
@@ -115,7 +115,7 @@ them. No refusal is inferred from assistant prose. The incident is classified as
 The Web projection treats unfinished tools as interrupted on a structured
 refusal, including historical events. Confirmed tools and the original provider
 diagnostics remain intact. It does not offer a transport-continuation action for
-refusals. This fixes Cowboy's handling, not Anthropic's classifier.
+refusals. This fixes Matrix's handling, not Anthropic's classifier.
 
 These are shared Controller/Web semantics for every Provider that returns the
 same typed stop reason. Claude is adapter-backed; its native runtime continues

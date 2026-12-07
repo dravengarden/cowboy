@@ -64,7 +64,7 @@ Storybook contract: `DesktopUpdateBanner`.
   4. `manual` — `New version vX.Y.Z ready · Downloaded and cached locally` + `ChromeAction tone="primary"` `Reload ⌘R`.
   5. `failed` — `New version vX.Y.Z · download paused · Staying on current build · automatic retry in 60 s` + `ChromeAction` `Retry ⌘R`.
   6. `rejected` — `The new version did not start · Rolled back to the build that works` + `ChromeAction` `Try again ⌘R`.
-  7. `native` — `Cowboy Desktop vX.Y.Z ready · Native shell update staged · active agent sessions keep running` + `ChromeAction tone="primary"` `Restart app ⌘R`.
+  7. `native` — `Matrix Desktop vX.Y.Z ready · Native shell update staged · active agent sessions keep running` + `ChromeAction tone="primary"` `Restart app ⌘R`.
 - **Responsive folding (`L51`, `L63`)**:
   - `< 540` design px: drop secondary detail copy (`· Reloading in 3 s` / `· Downloaded…`), keep headline + action chips.
   - `< 420` design px: drop button text (`Pause`, `Reload now`), keep icon + `⌘R` inline keycap. Never clip `⌘R`.
@@ -103,7 +103,7 @@ Storybook contract: `DesktopQuotaExhaustedStrip`, `DesktopAccountParkedStrip`, `
 - **Uncertain Effect recovery modal (`DesktopUncertainEffectModal`)**:
   - Centered `ModalLayer` + `Overlay intent="confirm"` (`size="compact"`), header `CloseAction` (`× Esc`), **no footer Cancel button** (`L57`, `L79`).
   - Displays bound target identity in a 2-column mono `Surface variant="inset"` grid (`Session`, `Method`, `Sequence`).
-  - Explains check guidance and invariant: *"Acknowledging releases this session's queue; Cowboy never resends the request."*
+  - Explains check guidance and invariant: *"Acknowledging releases this session's queue; Matrix never resends the request."*
   - If the underlying uncertain effect sequence changes while the modal is open, displays `Notice tone="warning"` (*"The uncertain effect changed. Close this and review it again."*) and disables `Action variant="primary"` `I checked the target ⌘↵` (fail-closed).
 
 ---
@@ -132,7 +132,7 @@ Storybook contract: `DesktopEmptyWorkspaceStage`, `DesktopReadOnlySystemSession`
 - **Read-only system session (`active.system === true`)**:
   - Occupies the **full stage with NO Prompt composer pane** (mirroring `L38` standalone treatment).
   - Header carries `LockOutlined`, session title, muted ownership subtitle, `StatusGlyph`, and optional `ChromeAction` `Fork ␣TF` / `Settings ␣, ›`.
-  - Directly under the header sits a compact `Notice tone="neutral"` (`LockOutlined`): *"View-only system session — managed by Cowboy"* / *"Prompts are disabled for controller-managed maintenance and automation transcripts."*
+  - Directly under the header sits a compact `Notice tone="neutral"` (`LockOutlined`): *"View-only system session — managed by Matrix"* / *"Prompts are disabled for controller-managed maintenance and automation transcripts."*
   - Bottom status bar shows mono `VIEW-ONLY` plus scoped reader hints (`KeyScope focused`: `J K Scroll`, `y Copy`, `G Latest`).
 
 ---
@@ -146,7 +146,7 @@ Storybook contract: `DesktopEmptyWorkspaceStage`, `DesktopReadOnlySystemSession`
 | `1` | `appearance` | **Appearance & Reading** | Mode (`System`/`Dark`/`Light`), Dark & Light theme slots (`␣UT`), App icon (Flat/Flow across 50 curated swatches), Reading font (fixed `1.6` line height, bilingual CJK/Latin preview), Font size (`50%`–`100%`, default `65%`, **no >100%**), **Code font size** (`11`–`15 px`), Padding, Leader panel placement (`L76`), Web update mode & countdown, Web client reload. **Never** add line-height or auto-compact threshold. |
 | `2` | `editor` | **Editor & Keys** | Vim keybindings, Leave Insert (`jj`/`jk`/`kj`/Esc only), After answering elsewhere (`Return`/`Stay`), Vim config (`map`/`noremap`, `timeoutlen`), Source mode (`␣UE`), Debug mode, Shortcut guide (`⌘/`), and expandable **Code Review display** panel (Review directory, Soft wrap, Wrap Markdown preview, Diff context, Whitespace changes, Diagnostics, Inlay hints, Semantic highlighting). |
 | `3` | `notifications` | **Notifications** | Real backend controls **only**: System notifications, Send test, Show session names, Needs your input, Failures, Tasks finished, In-app sound, In-app vibration. **Omit** unbacked toggles (`Quiet hours`, `Focus suppression`, separate APNs toggle). |
-| `4` | `agents` | **Agents & Skills** | **No standalone "Prefer Sol" toggle.** Six Sticky Stack panels: **Cowboy Skills** (`CowboyIntegrationSettings` directory, `/cowboy:<skill>`, routing source, `SKILL.md` URI/digest), **Review Skill Config** (`ReviewSkillConfigEditor`: tiers, quota conserve, avoid same family, explicit-only, max rounds), **Delegation Skill Config** (`DelegationSkillConfigEditor`: simple/standard/complex, quota threshold, max parallel, fallback, post-delivery review, keep in planner), **Agent Tools** (per-provider defaults + `CacheImpactMark` ⚡), **Context Rollover**, and **Super-agent**. |
+| `4` | `agents` | **Agents & Skills** | **No standalone "Prefer Sol" toggle.** Six Sticky Stack panels: **Matrix Skills** (`CowboyIntegrationSettings` directory, `/cowboy:<skill>`, routing source, `SKILL.md` URI/digest), **Review Skill Config** (`ReviewSkillConfigEditor`: tiers, quota conserve, avoid same family, explicit-only, max rounds), **Delegation Skill Config** (`DelegationSkillConfigEditor`: simple/standard/complex, quota threshold, max parallel, fallback, post-delivery review, keep in planner), **Agent Tools** (per-provider defaults + `CacheImpactMark` ⚡), **Context Rollover**, and **Super-agent**. |
 | `5` | `providers` | **Providers & Accounts** | Two-level Sticky Stack cards (`L77`) per Provider (Catalog, versions/history, install/update/remove, OAuth/Device-code/API Key/Shared Browser, admission/pause, stop units, clear state, revocation/sign out). Preserves Claude OVH-only placement invariant (`D-10`, `T4.2b`). |
 | `6` | `machines` | **Machines & Placement** | Two-level Sticky Stack cards per Machine (`RAM nn%` labelled meter per `L11`, Projects, Code intelligence, Component rollout, Drain, Refresh, Remove), Default machine, Reload active runtime (`L56`/`L65`). |
 | `7` | `usage` | **Usage & Quotas** | Card order **Gemini → Claude → GPT** → others. Shared Controller-owned usage store note (strictly **zero** new upstream polling). Claude extra usage + reset eligibility query + reset now/schedule (`L65` confirm). Cache metrics, Customize layout (`Shift-J/K`), Usage history/logs. |

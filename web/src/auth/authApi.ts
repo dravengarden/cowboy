@@ -122,7 +122,7 @@ function authApiError(status: number, statusText: string, text: string): AuthApi
         );
       }
     } catch {
-      // Preserve plain-text errors from older Cowboy services and plugins.
+      // Preserve plain-text errors from older Matrix services and plugins.
     }
   }
   return new AuthApiError(text || statusText, status);

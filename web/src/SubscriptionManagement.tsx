@@ -359,7 +359,7 @@ function SubscriptionAccountEditControls({
         )}
       </Stack>
       <Typography variant="caption" color="text.secondary">
-        Disabling blocks access in Cowboy but does not stop running processes or sign out.
+        Disabling blocks access in Matrix but does not stop running processes or sign out.
         Re-enabling requires a new login.
       </Typography>
     </Stack>

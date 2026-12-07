@@ -2,7 +2,7 @@
 
 `just telemetry-writer-conformance <matrix.json> <new-receipt.json>` exercises
 actual Controller and Machine release executables with synthetic private writer
-policies and disposable journals. Run from clean committed Cowboy source in the
+policies and disposable journals. Run from clean committed Matrix source in the
 pinned Linux shell. It never enables a production writer or installs a Plugin.
 
 The [Hawk acceptance record](releases/telemetry-writer-conformance-2026-09-13.md)

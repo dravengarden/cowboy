@@ -1,4 +1,4 @@
-# Browser userspace WireGuard for Cowboy
+# Browser userspace WireGuard for Matrix
 
 **Roadmap status, 2026-10-03:** implementation is deferred in favor of completing
 Option 1. [Security priorities and open questions](secure-connectivity-design.md)
@@ -6,7 +6,7 @@ govern further work. The candidate paths below are research, not an approved
 product design. In particular, this experiment loads its PWA code over trusted
 HTTPS; it does not solve first load, installation or updates without HTTPS.
 
-Research date: 2026-10-03. Scope: the PWA owns its Cowboy tunnel without an
+Research date: 2026-10-03. Scope: the PWA owns its Matrix tunnel without an
 installed VPN client, on an already reachable LAN. The browser/native datagram experiment now passes; no production integration
 or activation is included. This updates the PWA conclusion in the
 [native transport investigation](wireguard-transport.md).
@@ -18,7 +18,7 @@ It cannot create a system TUN interface or send raw UDP through ordinary web
 APIs. A browser-compatible carrier and an application-local network stack bridge
 that gap. The server can accept that carrier itself, so a separate relay network,
 VPN control plane, discovery service or NAT traversal system is unnecessary for
-Cowboy's directly reachable client/server topology.
+Matrix's directly reachable client/server topology.
 
 The earlier conclusion that a PWA necessarily needs an installed VPN client was
 too narrow: it applies to using system routes, not to a userspace tunnel inside
@@ -29,7 +29,7 @@ not become a VPN for other applications.
 
 Tailscale's SSH Console runs its client, WireGuard, gVisor network stack and SSH
 client in WASM. It carries encrypted WireGuard traffic through WebSocket-enabled
-DERP. This is evidence that browser-local WireGuard works; Cowboy does not need
+DERP. This is evidence that browser-local WireGuard works; Matrix does not need
 the surrounding Tailscale coordination system. [Tailscale engineering account](https://tailscale.com/blog/ssh-console).
 
 NetBird's Browser Client likewise runs `wireguard-go` in WASM, with WebSocket
@@ -38,14 +38,14 @@ inner TCP, WireGuard, relay frames, WebSocket and outer TLS. These are Go-based
 browser implementations; IronRDP's Rust module is the RDP client, not NetBird's
 WireGuard engine. [NetBird architecture](https://docs.netbird.io/manage/peers/browser-client/architecture).
 
-| Carrier | Applicability to Cowboy |
+| Carrier | Applicability to Matrix |
 | --- | --- |
 | Direct raw UDP | Unavailable to an ordinary PWA. Chrome Direct Sockets is an Isolated Web App capability, not a portable PWA API. |
-| WSS binary messages | Recommended first experiment: one complete WireGuard packet per binary message, using an endpoint on the Cowboy server. TCP ordering can delay all inner connections under packet loss. |
+| WSS binary messages | Recommended first experiment: one complete WireGuard packet per binary message, using an endpoint on the Matrix server. TCP ordering can delay all inner connections under packet loss. |
 | WebTransport datagrams | Worth a later comparison: preserves datagram semantics over HTTP/3, but requires a WebTransport server and explicit packet-size handling. It cannot talk directly to a standard WireGuard UDP listener. |
 | WebRTC data channel | Possible carrier, but adds signaling and the WebRTC/ICE/DTLS/SCTP stack. It adds work without a demonstrated need for this LAN topology. |
 
-These carrier choices are an architectural recommendation, not measured Cowboy
+These carrier choices are an architectural recommendation, not measured Matrix
 performance results. [Chrome Direct Sockets](https://developer.chrome.com/docs/iwa/direct-sockets),
 [WebTransport specification](https://www.w3.org/TR/webtransport/).
 Safari added WebTransport in **26.4**; blanket claims that Safari cannot support
@@ -55,9 +55,9 @@ it are outdated. Target Safari/PWA versions still require real-device validation
 ## Rust candidates and local compilation evidence
 
 The [compilation receipt](experiments/browser-wireguard-2026-10-03.json) records
-checks using Cowboy's pinned Rust **1.98.1**, extended with the
+checks using Matrix's pinned Rust **1.98.1**, extended with the
 `wasm32-unknown-unknown` standard library through the same pinned Nix inputs.
-All probe crates and dependency patches were temporary; Cowboy's Cargo files
+All probe crates and dependency patches were temporary; Matrix's Cargo files
 and deployed artifacts were not modified.
 
 | Candidate | Evidence | Assessment |
@@ -100,7 +100,7 @@ The browser generated its own key using its CSPRNG. WSS certificate validation
 remained enabled: only the fixture CA was trusted, in a disposable Firefox
 profile. All communication stayed in a private network namespace with only
 loopback. No OS VPN, TUN interface, host route, production credential or live
-Cowboy session was involved.
+Matrix session was involved.
 
 The passing checks cover:
 
@@ -126,45 +126,45 @@ validated inner IP length before delivering the UDP payload. The latter is the
 adapter's responsibility; the crypto engine is not an application framing layer.
 
 This completes the minimal browser-to-Rust data-plane experiment. It does not
-exercise Cowboy's account/device auth, HTTP API or live product WebSocket. Its
+exercise Matrix's account/device auth, HTTP API or live product WebSocket. Its
 `/fixture/*` control endpoints are trusted test setup, not an enrollment design.
 Explicit pause/reset/resume is covered; physical-device background suspension,
 Safari/PWA acceptance, persistent keys and a userspace TCP/TLS stack are still
 outstanding.
 
-## Candidate Cowboy path — deferred
+## Candidate Matrix path — deferred
 
 ```mermaid
 flowchart LR
     A[PWA API and live-session adapter] --> B[Userspace IP/TCP stack]
     B --> C[WireGuard engine in WASM worker]
-    C -->|Encrypted WG packets over WSS| D[Cowboy server carrier endpoint]
+    C -->|Encrypted WG packets over WSS| D[Matrix server carrier endpoint]
     D --> E[Server WireGuard engine]
-    E --> F[Restricted bridge to Cowboy application]
+    E --> F[Restricted bridge to Matrix application]
 ```
 
 The same server owns the WSS endpoint and terminates WireGuard. A WebSocket
 adapter here is a data-plane ingress, not a distributed relay/control service.
 It can feed the userspace engine directly, without creating system interfaces
 or changing host routes. The browser experiment now establishes that carrier/engine path for the fixture
-UDP service. Bridging the real Cowboy application is still outstanding.
+UDP service. Bridging the real Matrix application is still outstanding.
 
 A proposed browser profile would identify a carrier such as
 `wss://cowboy.example.com/api/transport/wireguard`, the pinned server public key,
 the browser-owned private key and static inner addresses. A hostname or IP is
 possible, subject to the browser's TLS certificate validation. `host:51820`
 alone describes a native UDP endpoint and is insufficient for an ordinary PWA.
-These are design fields, not accepted Cowboy configuration today.
+These are design fields, not accepted Matrix configuration today.
 
 Each server still needs a small local list of authorized peer keys/addresses,
 and each browser needs a trusted server key. Manual/static provisioning is
-sufficient for the first experiment. Bind peer authority to Cowboy's existing
+sufficient for the first experiment. Bind peer authority to Matrix's existing
 account/device authentication before any application dispatch. This does not
 require central enrollment, address allocation, discovery or mesh management.
 
 ## Application integration and trust boundaries
 
-WireGuard transports IP packets. Reusing Cowboy's HTTP and live WebSocket
+WireGuard transports IP packets. Reusing Matrix's HTTP and live WebSocket
 protocols therefore needs a userspace IP/TCP stack (for example smoltcp), plus
 HTTP/WebSocket adapters. Sending arbitrary JSON through an encryption primitive
 and calling it WireGuard would not establish a normal WireGuard IP tunnel.
@@ -212,7 +212,7 @@ position.
 
 Resume only after the roadmap's bootstrap/trust and platform design is reviewed.
 A possible later experiment would extend the isolated fixture with a userspace
-TCP stack and a narrowly scoped adapter for one real Cowboy API request and one
+TCP stack and a narrowly scoped adapter for one real Matrix API request and one
 live session. Preserve the
 account/device proof and explicitly test the HttpOnly-cookie-to-tunnel binding,
 request cancellation, expiration and revocation. Do not route arbitrary LAN
@@ -221,5 +221,5 @@ services or add network discovery to this experiment.
 That later work would also measure application bundle/startup cost,
 large-transfer backpressure and packet-loss behavior, and run Safari/PWA
 alongside desktop browsers. The current
-browser/native data-plane result supports this work; full Cowboy transport and
+browser/native data-plane result supports this work; full Matrix transport and
 mobile readiness have not been established.

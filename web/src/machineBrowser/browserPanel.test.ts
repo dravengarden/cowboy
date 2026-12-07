@@ -310,7 +310,7 @@ test("linkUpgradeRequired suppresses viewer mount and primary actions and shows 
       onKeyboard: () => {},
     } as unknown as BrowserFrameProps),
   );
-  assertEquals(upgraded.includes("Update the Cowboy Controller"), true);
+  assertEquals(upgraded.includes("Update the Matrix Controller"), true);
   assertEquals(upgraded.includes("Loading the viewer"), false);
   assertEquals(upgraded.includes("data-machine-browser-empty"), true);
   assertEquals(upgraded.includes("Open browser"), false);

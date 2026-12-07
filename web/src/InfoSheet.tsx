@@ -650,7 +650,7 @@ export function InfoContent({
               Service
             </Typography>
             <Typography variant="caption" color="text.secondary">
-              Shared Cowboy daemon and durable session store
+              Shared Matrix daemon and durable session store
             </Typography>
             <ServiceStorageInfoSection />
           </Stack>

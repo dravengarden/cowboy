@@ -14,7 +14,7 @@ export function providerServiceHost(
 ): ProviderHostContext {
   return {
     provider_version: entry.provider_version,
-    installation_state: "Cowboy Service",
+    installation_state: "Matrix Service",
     authentication_state: auth?.authentication_state ?? "signed out",
     distribution_state: auth?.distribution_state ?? "none",
     machine_name: "",
@@ -79,7 +79,7 @@ export function authenticationCopy(
         empty: "signed out",
         ready: "signed in",
         serviceDetail:
-          "Sign in once to use this account on your Cowboy machines. Your credentials are encrypted before they sync.",
+          "Sign in once to use this account on your Matrix machines. Your credentials are encrypted before they sync.",
         chooseMethod: "Choose a Provider-declared sign-in method.",
         externalAction: "Open sign-in page",
         submit: "Continue",
@@ -88,10 +88,10 @@ export function authenticationCopy(
         waiting: "Getting your sign-in link…",
         promotingTitle: "Securing sign-in…",
         promotingDetail:
-          "The Provider accepted your sign-in. Cowboy Service is securing the credential now.",
+          "The Provider accepted your sign-in. Matrix Service is securing the credential now.",
         completeTitle: "Signed in",
         completeDetail:
-          "Cowboy Service secured the credential and is synchronizing it to every enrolled Machine.",
+          "Matrix Service secured the credential and is synchronizing it to every enrolled Machine.",
       };
     case "api_key": {
       const apiKeyCopy = {
@@ -99,7 +99,7 @@ export function authenticationCopy(
         empty: "API key missing",
         ready: "API key configured",
         serviceDetail:
-          "This API key belongs to Cowboy Service. Cowboy stores one encrypted credential generation and synchronizes it to every enrolled Machine.",
+          "This API key belongs to Matrix Service. Matrix stores one encrypted credential generation and synchronizes it to every enrolled Machine.",
         chooseMethod: "Choose the Provider-declared API key credential.",
         externalAction: "Get API key",
         submit: "Save API key",
@@ -108,10 +108,10 @@ export function authenticationCopy(
         waiting: "Preparing secure API key entry…",
         promotingTitle: "Securing API key…",
         promotingDetail:
-          "Cowboy Service is encrypting and saving the accepted API key now.",
+          "Matrix Service is encrypting and saving the accepted API key now.",
         completeTitle: "API key saved",
         completeDetail:
-          "Cowboy Service secured the API key and is synchronizing it to every enrolled Machine.",
+          "Matrix Service secured the API key and is synchronizing it to every enrolled Machine.",
       };
       if (!shared) return apiKeyCopy;
       return {
@@ -119,7 +119,7 @@ export function authenticationCopy(
         title: "Configure shared API key for",
         empty: "Shared API key missing",
         serviceDetail:
-          "One DeepSeek API key belongs to Cowboy Service and is shared by every compatible DeepSeek Provider. Cowboy stores one encrypted credential generation and synchronizes each Provider projection to every enrolled Machine.",
+          "One DeepSeek API key belongs to Matrix Service and is shared by every compatible DeepSeek Provider. Matrix stores one encrypted credential generation and synchronizes each Provider projection to every enrolled Machine.",
         chooseMethod:
           "Enter the shared DeepSeek API key once. It will configure every compatible Provider.",
       };

@@ -111,7 +111,7 @@ function buildDesktopNewPromptProps(props: ComposerDesktopWorkbenchProps) {
             ? ("Enqueue" as const)
             : ("Send" as const),
     sendDescription: !serverConnected
-      ? "Queue until Cowboy is reachable"
+      ? "Queue until Matrix is reachable"
       : busy || queue.length > 0
         ? "Choose delivery timing and queue position"
         : nextAgentContext

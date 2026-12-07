@@ -89,7 +89,7 @@ export const COMMITTING_STALL_MS = 15_000;
  *
  * Every phase needs exactly one owner. `sending` has always had the
  * acknowledgement timeout; `pending` and `committing` had nothing, so a lost
- * transport or durability event parked a row on "Waiting for Cowboy…" or
+ * transport or durability event parked a row on "Waiting for Matrix…" or
  * "Saving…" indefinitely — no failure chrome, no Retry. Offline is the one
  * legitimate rest: `pending` with the socket down IS the offline-first
  * contract, and failing it would call a healthy queued prompt broken

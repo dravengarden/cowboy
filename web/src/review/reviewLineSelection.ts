@@ -127,7 +127,7 @@ export function reviewExplainPrompt(
     ? `\nThe reader is looking at ${viewedRoot}, not this worktree.`
     : "";
   const ask = kind === "review"
-    ? "Review this code for concrete defects. Start a Cowboy review focused on " +
+    ? "Review this code for concrete defects. Start a Matrix review focused on " +
       "these lines with review.start, then report what it found and what you " +
       "checked yourself. A failed or partial review is not a clean one. "
     : "Explain this code to the person reviewing it: what it does and why " +

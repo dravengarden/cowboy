@@ -19,7 +19,7 @@ tasks are dispatched per §9.
 | F4 | high | `auto/off/all` choices cannot express the owner's Provider × run-mode axis, nor enable one combination (for example `codex:remote`). | D3: each Service key is a list of `<provider>:<mode>` selectors. |
 | F5 | high | Revision 1's release activated `.#cowboy-machine-release`, which advances the worker generation (owner confirmation required), and edited `src/agent_mcp.rs`, which ships only with workers. `main` already differs from the pinned `cowboy-workers` interface (`components/wire/src/machine_protocol.rs`, `managed_calls/protocol.rs`), so `.#cowboy-machine-host-release` cannot be built until the pin advances. | §7: every owner-mandated default ships in a Controller release plus Plugin releases (R1). Machine-side items (preflight, Codex background guard) are merged dormant and activated only in the owner-confirmed Machine release (R2). `src/agent_mcp.rs` is not changed: it already maps absent status keys to `false`. |
 | F6 | high | The new logical `delivery:"steer"` with atomic fallback would compose an asynchronous steer outcome (reported by the worker) with a durable re-queue inside one operation; a crash between them risks duplicate delivery. It saves one in-turn tool call in a rare scenario. | D20: no new delivery mode; the scenario table uses the existing modes and the `not_delivered` receipt. |
-| F7 | high | Drain-time coalescing rewrites the Phase 2A notice ledger (multi-claim, SQL echo projection) and its default 2 s debounce adds latency, against the hard standard. Its motivating incident (three stale `bg-command-notice` wakes) is already removed: Codex/Claude no longer start Cowboy commands, and reading a terminal command already withdraws its notice. | Deferred. D21 adds a record-only drain metric so the remaining opportunity can be measured first. |
+| F7 | high | Drain-time coalescing rewrites the Phase 2A notice ledger (multi-claim, SQL echo projection) and its default 2 s debounce adds latency, against the hard standard. Its motivating incident (three stale `bg-command-notice` wakes) is already removed: Codex/Claude no longer start Matrix commands, and reading a terminal command already withdraws its notice. | Deferred. D21 adds a record-only drain metric so the remaining opportunity can be measured first. |
 | F8 | medium | Revision 1 D22 already exists: `background_commands.rs:614` and `subagents.rs:1083/1125` withdraw notices on terminal reads; `peer_notices.rs:444` withdraws reminders when a watch settles. | Removed. |
 | F9 | medium | "Empty guidance when calls are disabled" cannot work as written: no launch switch carries `calls.enabled` to the Machine (`SessionExtensions` has only memory switches), and `callGuidance` returns the built-in fallback prompt when guidance is empty. | Removed. The review Plugin guidance becomes one ~200-byte pointer line instead of ~920 bytes of policy (D16). The Codex/Claude built-in fallbacks are used only on Machines without a call profile and change at their next routine Plugin release. |
 | F10 | medium | The two Codex unknowns were open, and the proposed Python probe broke the Bun/TypeScript toolchain rule and was not a deterministic gate. | Closed by live probes (§1 E3). D22 specifies the hibernation guard. |
@@ -83,10 +83,10 @@ default, the population most exposed to the flag.
 
 ### Hard standard (owner, non-negotiable)
 
-Cowboy may offer capabilities, but **by default it must not affect the
+Matrix may offer capabilities, but **by default it must not affect the
 agent**: no wasted tokens, no added latency, no degraded agent performance.
-Where a Provider has a native capability, Cowboy's counterpart defaults **off
-and silent**: absent from `cowboy_status` and every help/SDK surface, no
+Where a Provider has a native capability, Matrix's counterpart defaults **off
+and silent**: absent from `matrix_status` and every help/SDK surface, no
 resident prompt text, and refused with a pointer to the native tool if called.
 
 ### Goals
@@ -106,7 +106,7 @@ resident prompt text, and refused with a pointer to the native tool if called.
    submit-time preflight (T5).
 5. A decided delivery mode per delegation scenario and Provider (§4.5), with no
    new delivery mode.
-6. Codex native background commands survive Cowboy hibernation by blocking it
+6. Codex native background commands survive Matrix hibernation by blocking it
    while they run, as Claude's already do (T6).
 
 ### Non-goals
@@ -189,8 +189,8 @@ resident prompt text, and refused with a pointer to the native tool if called.
 
   | Key | Default | Meaning |
   |---|---|---|
-  | `capabilities.commands` | `["antigravity:remote"]` | Cowboy background commands |
-  | `capabilities.subagents` | `["antigravity:remote"]` | Cowboy subagents (incl. proxy `Subagent`) |
+  | `capabilities.commands` | `["antigravity:remote"]` | Matrix background commands |
+  | `capabilities.subagents` | `["antigravity:remote"]` | Matrix subagents (incl. proxy `Subagent`) |
   | `capabilities.swarm` | `[]` | Swarm |
   | `capabilities.workflows` | `[]` | Workflows |
   | `capabilities.code_reads` | `["*:*"]` | `code.diagnostics`/`hover`/`summary` |
@@ -239,7 +239,7 @@ resident prompt text, and refused with a pointer to the native tool if called.
     `swarm`, `workflows` only when enabled (policy && readiness), and
     `orchestrator_accepted` only when true. `src/agent_mcp.rs` and the
     Antigravity proxy already read absence as false.
-  - `call_error`'s `invalid_help` hint says `see cowboy_read({help:"index"})`
+  - `call_error`'s `invalid_help` hint says `see matrix_read({help:"index"})`
     instead of listing every topic.
   - `components/server-runtime/src/agent_api.rs` gains
     `pub struct HelpExposure { commands, subagents, swarm, workflows, code_reads, code_extras: bool }`
@@ -286,11 +286,11 @@ resident prompt text, and refused with a pointer to the native tool if called.
   | subagents | `codex*` | `native_subagents_preferred` | `Use Codex's native subagent tools for subagents.` |
   | subagents | `claude*` | `native_subagents_preferred` | `Use the native Agent tool for subagents.` |
   | subagents | `antigravity` native | `native_subagents_preferred` | `Use the native Antigravity invoke_subagent tool for subagents.` |
-  | commands / subagents | any other (incl. `antigravity` remote) | `capability_disabled` | `Cowboy background commands are disabled for this session.` / `Cowboy subagents are disabled for this session.` |
+  | commands / subagents | any other (incl. `antigravity` remote) | `capability_disabled` | `Matrix background commands are disabled for this session.` / `Matrix subagents are disabled for this session.` |
   | swarm / workflows | any | `capability_disabled` | `Swarm is disabled for this session.` / `Workflows are disabled for this session.` |
-  | code reads (T2) | any | `capability_disabled` | `Cowboy code reads are disabled for this session.` |
+  | code reads (T2) | any | `capability_disabled` | `Matrix code reads are disabled for this session.` |
   | code extras search/outline/symbols (T2) | any | `native_search_preferred` | `Use your native file search and read tools (rg, grep, Grep, Read) instead.` |
-  | code extras checks/check (T2) | any | `capability_disabled` | `Cowboy code checks are disabled for this session.` |
+  | code extras checks/check (T2) | any | `capability_disabled` | `Matrix code checks are disabled for this session.` |
 
   When the policy is on but readiness fails, the existing codes stay. Every
   refusal emits `cowboy.capability.refused {capability, code, provider, run_mode}`.
@@ -390,7 +390,7 @@ resident prompt text, and refused with a pointer to the native tool if called.
 - **D16 — One-line resident pointer (T7).** Review Plugin
   `plugins/review/contract.json` `guidance` becomes exactly:
 
-  > Cross-provider asks, reviews and delegation: use Cowboy MCP calls (help:'calls'; CLI fallback `cowboy {{peer_command}} --help`). Never run hidden `codex exec`, `codex review` or `claude -p`.
+  > Cross-provider asks, reviews and delegation: use Matrix MCP calls (help:'calls'; CLI fallback `cowboy {{peer_command}} --help`). Never run hidden `codex exec`, `codex review` or `claude -p`.
 
   Codex, Claude and Antigravity sessions all receive the call profile guidance
   through `callGuidance`; the built-in Codex/Claude fallbacks apply only when
@@ -462,7 +462,7 @@ resident prompt text, and refused with a pointer to the native tool if called.
   emits `cowboy.call.finished` for every terminal call of every purpose:
   `call_id, parent_session_id, provider, purpose, preset, model, effort, state,
   error, error_detail, reused, queue_wait_ms (started − created), duration_ms`
-  and the token breakdown already read by `cowboy.review.finished` (which stays
+  and the token breakdown already read by `matrix.review.finished` (which stays
   unchanged). `call_notice` for a failed `review_incomplete` call whose
   `result.structured.findings` is non-empty adds: ` Its result still holds N
   findings: read them with calls.result before deciding whether to continue
@@ -577,9 +577,9 @@ frozen). `queue.options` reports each target's exact controls.
   1. After T1–T4 are integrated, merged with the latest `origin/main`, and
      `nix develop -c just check-compact` passes on that exact commit: push to
      `origin/main`, build `.#cowboy-controller-release` from the clean commit,
-     activate it through the machine-owned Cowboy component activator, and
+     activate it through the machine-owned Matrix component activator, and
      verify the component receipt, `/healthz`, `/version` and Machine presence.
-     Then verify from sessions: `cowboy_status` omits
+     Then verify from sessions: `matrix_status` omits
      `commands`/`subagents`/`swarm`/`workflows` for a Codex and a Claude
      session and keeps `commands`/`subagents` for an Antigravity remote
      session; `help("index")` no longer lists the disabled operations; a Codex
@@ -612,7 +612,7 @@ versions (F22).
 
 ```text
 id: T1
-goal: One capability policy (Provider × run-mode Service selectors + per-session override + hard invariants) decides the defaults for commands, subagents, swarm, workflows, code reads/extras and post-edit; cowboy_status omits what is off; creation verbs are refused with fixed native pointers; the owner can override per session; the Antigravity remote freeze is documented.
+goal: One capability policy (Provider × run-mode Service selectors + per-session override + hard invariants) decides the defaults for commands, subagents, swarm, workflows, code reads/extras and post-edit; matrix_status omits what is off; creation verbs are refused with fixed native pointers; the owner can override per session; the Antigravity remote freeze is documented.
 owns:
   - src/config.rs (PatternSyntax::CapabilitySelector)
   - src/config/schema.rs, src/config/tests.rs, config/cowboy-service.example.toml (regenerated)
@@ -788,7 +788,7 @@ executor: codex/sol-6-2-max — Machine protocol bump plus filesystem and symlin
 
 ```text
 id: T6
-goal: A Codex session with a live native background (unified-exec) process reports it as background work, so Cowboy refuses to hibernate or reclaim it, in native and remote mode; the Codex Plugin version and component release record the delta.
+goal: A Codex session with a live native background (unified-exec) process reports it as background work, so Matrix refuses to hibernate or reclaim it, in native and remote mode; the Codex Plugin version and component release record the delta.
 owns:
   - third_party/codex-acp/patches/ (new delta, exported only through tools/third-party.ts, with its upstream-style test)
   - plugins/codex/ version fields (plugin.json and provider.json) and any file the Codex Plugin version rule requires

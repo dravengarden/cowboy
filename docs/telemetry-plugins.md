@@ -10,7 +10,7 @@ background export activation; source support does not enable production policy.
 
 ## Ownership and scope
 
-Cowboy owns instrumentation, validated/redacted events, bounded queues, health
+Matrix owns instrumentation, validated/redacted events, bounded queues, health
 counters, and the durable Runtime Incident Ledger. Diagnostic telemetry is not
 conversation persistence, an authentication store, or the usage/accounting
 ledger. Those durable records do not move to `/tmp`.
@@ -154,16 +154,16 @@ The Victoria example declares Victoria-specific paths. Set `mode = "full"`
 under `[signals.traces]` in Clio to validate trace storage, since Clio defaults
 to `off`. Check Clio's `/healthz` and `/stats` on loopback.
 
-Cowboy sends uncompressed protobuf over TCP. Clio also accepts OTLP JSON
-and gzip from other clients. The Cowboy backend policy takes an HTTP(S)
+Matrix sends uncompressed protobuf over TCP. Clio also accepts OTLP JSON
+and gzip from other clients. The Matrix backend policy takes an HTTP(S)
 base URL and has no Unix socket option.
 
-Use Clio for Cowboy's log and trace lanes. Leave the Cowboy metrics endpoint
+Use Clio for Matrix's log and trace lanes. Leave the Matrix metrics endpoint
 unset for this backend. Clio 0.3.0 stores gauges and delta sums and histograms,
-while Cowboy exports cumulative client sums and histograms and cumulative
-wait-cache sums. Cowboy's metrics allowlist also excludes gauges. Clio reports
-rejected points in OTLP partial-success responses, which Cowboy counts without
-retrying the batch. Cowboy continues to record metrics locally.
+while Matrix exports cumulative client sums and histograms and cumulative
+wait-cache sums. Matrix's metrics allowlist also excludes gauges. Clio reports
+rejected points in OTLP partial-success responses, which Matrix counts without
+retrying the batch. Matrix continues to record metrics locally.
 
 A loopback check against Clio 0.3.0 posted the
 [`otel-client.json` fixtures](../tests/fixtures/otel-client.json) with fresh
@@ -175,12 +175,12 @@ for a cumulative sum.
 The Controller's UI diagnostics are a separate file stream under
 `<data-dir>/ui-logs`. Clio 0.3.0 reads the legacy rows with
 `clio query --dir <data-dir>/ui-logs` but refuses to maintain the legacy
-`active.jsonl` layout. Cowboy falls back to local size and idle-age rotation
+`active.jsonl` layout. Matrix falls back to local size and idle-age rotation
 with one uncompressed backup. Read that backup with
 `clio query --file <data-dir>/ui-logs/active.prev.jsonl`. The stream's
 `policy.json` uses Clio's log-stream keys `retain_seconds`, `rotate_seconds`,
 `segment_bytes`, `max_bytes` and `zstd_level`. Fallback rotation uses
-Cowboy's writer policy and file modification times.
+Matrix's writer policy and file modification times.
 
 The `cowboy-web-ui` stream includes six content-free diagnostic domains:
 `transcript.*`, `richtext.*`, `draft.*`, `queue.*`, `delivery.*`, and
@@ -190,7 +190,7 @@ anomalies attach an incident ID to recent domain breadcrumbs.
 - `clio query --dir /var/lib/cowboy/ui-logs --contains sess-123`
 - `clio query --dir /var/lib/cowboy/ui-logs --contains delivery.anomaly`
 
-Clio's signed alert webhooks are a separate protocol from Cowboy's External
+Clio's signed alert webhooks are a separate protocol from Matrix's External
 Intake dispatch API. Point OTLP traffic at `clio serve`.
 
 ### Plugin selection
@@ -264,7 +264,7 @@ previous duplicate initialization gave usage an empty, disconnected inventory.
    identity, no infinite retry of permanent HTTP rejection, request deadlines,
    and privacy-safe messages/attributes. No composer changes.
 5. Run targeted failure-path tests, SDK/Plugin gates, frontend checks and the
-   full pinned Cowboy gate. Publication and live activation remain separate;
+   full pinned Matrix gate. Publication and live activation remain separate;
    do not send production telemetry to a new destination during implementation.
 
 ## Local-first baseline verification (30734017, 2026-09-08)

@@ -201,7 +201,7 @@ export function MobileSyncPill(): ReactNode {
             {synced !== null && status.phase !== "live" && <span>Last synced {synced}</span>}
             {status.outbox.pending > 0 && (
               <span>
-                {status.outbox.pending} queued · sends automatically when Cowboy is reachable
+                {status.outbox.pending} queued · sends automatically when Matrix is reachable
               </span>
             )}
           </Stack>

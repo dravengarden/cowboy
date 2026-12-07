@@ -237,17 +237,17 @@ export function NotificationSettingsContent({
       <NotificationGroup
         embedded={embedded}
         label="In-app alerts"
-        description="Sound and haptics while Cowboy is open."
+        description="Sound and haptics while Matrix is open."
       >
         <PreferenceRow
           label="In-app sound"
-          description="Play Cowboy's chime when the open app is in the background"
+          description="Play Matrix's chime when the open app is in the background"
           checked={sound}
           onChange={setNotifySetting}
         />
         <PreferenceRow
           label="In-app vibration"
-          description="Use Cowboy haptics when supported by the open app"
+          description="Use Matrix haptics when supported by the open app"
           checked={vibration}
           onChange={setVibrateSetting}
         />

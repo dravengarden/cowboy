@@ -186,7 +186,7 @@ logic while leaving native WKWebView acceptance pending.
 - Use pinned OpenTelemetry JavaScript APIs/SDKs and official OTLP serializers.
   No automatic DOM/console/interaction capture, Zone patching, external browser
   endpoints, or ambient exporter configuration. Business wrappers stay local
-  to Cowboy. Request bodies, prompt text and credentials are never span data.
+  to Matrix. Request bodies, prompt text and credentials are never span data.
 - Browser OTLP/HTTP requests go to authenticated same-origin Controller routes.
   The Controller treats all resource/context/attribute fields as untrusted;
   it validates and redacts them before local recording or Plugin export.

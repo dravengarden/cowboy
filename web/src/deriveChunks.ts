@@ -411,7 +411,7 @@ function sameContentChunk(left: ContentChunk, right: ContentChunk): boolean {
   return false;
 }
 
-/** ACP accept-echoes the prompt Cowboy already painted. Live image echoes are
+/** ACP accept-echoes the prompt Matrix already painted. Live image echoes are
  *  externalized to `/api/artifacts/…`; the agent often replays the original
  *  `data:` payload. Those are the same prompt piece, not a second send. */
 function isPromptReplayChunk(expected: ContentChunk, actual: ContentChunk): boolean {
@@ -420,7 +420,7 @@ function isPromptReplayChunk(expected: ContentChunk, actual: ContentChunk): bool
 }
 
 /** Grok ACP accepts a prompt by re-emitting the same `user_message_chunk`s.
- *  Cowboy already echoed those blocks. A `lifecycle: busy` between the two
+ *  Matrix already echoed those blocks. A `lifecycle: busy` between the two
  *  copies resets the coalesce cursor, so the replay must be dropped or it
  *  becomes a second user bubble. Runtime injections keep no `promptOrigin`
  *  until annotated and must not match this path. */

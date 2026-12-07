@@ -60,7 +60,7 @@ is the single biggest scope-reducer in the design.
 
 It does advertise the presentation capabilities it renders: `session.compaction`,
 `session.notices`, form/URL `elicitation` and `subagents`. With `subagents`, a
-notification may belong to a child session rather than the one Cowboy opened;
+notification may belong to a child session rather than the one Matrix opened;
 `handle_session_notification` routes those through `src/acp_subagents.rs`
 before anything else, so a child's messages, tool calls, usage and
 configuration never reach the parent (see [subagents](../subagents.md)).
@@ -88,10 +88,10 @@ flowchart TB
 ```
 
 - **Resume** uses the agent's own session id (`agent_session_id`, persisted in
-  storage). Cowboy prefers ACP `session/resume`, which restores native state
+  storage). Matrix prefers ACP `session/resume`, which restores native state
   without returning prior messages. Older agents may fall back to
   `session/load`; only that compatibility path suppresses replayed updates
-  because Cowboy already holds the event log. If neither capability exists,
+  because Matrix already holds the event log. If neither capability exists,
   startup fails closed instead of silently replacing the native thread.
 - **Resumability** is narrower than having an id. Providers persist a native
   thread lazily: `session/new` returns an id before any transcript or rollout
@@ -118,7 +118,7 @@ flowchart TB
   options for approval selection, so cowboy synthesizes a `"mode"` config chip
   for the UI. No first-party Provider selects that contract since Gemini's
   retirement; it remains a supported Provider SDK behavior.
-  **Grok** exposes model/reasoning choices through `x.ai/sessionConfig`; Cowboy
+  **Grok** exposes model/reasoning choices through `x.ai/sessionConfig`; Matrix
   projects them as standard chips and maps its permission extension to a
   dedicated Default / Auto / Always Approve selector.
 
@@ -142,7 +142,7 @@ sent it.
 | `actor` | Known `source` values | Who sent it |
 |---|---|---|
 | `human` | `composer` | The person typed or attached it |
-| `cowboy` | `auto-resume` (historical), `schedule` | Cowboy issued the prompt (`__cont__`, `__wake__`, `__sched__`) |
+| `cowboy` | `auto-resume` (historical), `schedule` | Matrix issued the prompt (`__cont__`, `__wake__`, `__sched__`) |
 | `agent` | `runtime`, `review` | The agent runtime injected it (a Grok `<system-reminder>`, or Grok Build's design-review writer follow-up) |
 
 New senders add a `source` string under one of those three actors. They do not
@@ -154,14 +154,14 @@ way. A Grok background-task reminder is stamped `actor: agent`,
 `source: runtime`, `provider: grok`. Grok Build design-review writer
 follow-ups (no reminder tags) are stamped `source: review` and never count
 as a human question.
-Grok also re-emits the accepted prompt as `user_message_chunk`. Cowboy already
+Grok also re-emits the accepted prompt as `user_message_chunk`. Matrix already
 echoed that prompt (with `promptOrigin`), so the inbound copy is dropped.
 `derive` hides the same replay in already-persisted logs: a `lifecycle: busy`
 between the two copies would otherwise become a second user bubble.
 
 **Historical continuation tagging:** a persisted `cmid` starting with the
 retired `__cont__` prefix is `cowboy` / `auto-resume`. The UI renders it as a
-resumed-turn note rather than a user bubble; Cowboy no longer creates these
+resumed-turn note rather than a user bubble; Matrix no longer creates these
 prompts.
 
 ## Turn liveness: activity-based idle recovery
@@ -190,7 +190,7 @@ trust is **last agent-streamed turn progress**:
   `available_commands_update` frames must not reset the clock. A subagent's
   own updates count too: a parent waiting on a working child is not silent.
 - **A wait the provider scheduled is not silence.** Claude's SDK answers a 429
-  by sleeping until the limit resets, streaming nothing meanwhile. Cowboy
+  by sleeping until the limit resets, streaming nothing meanwhile. Matrix
   subscribes to its `api_error` frames, waits out a retry that lands inside the
   idle window, and ends a longer one immediately as a turn failure carrying the
   provider's own reason — model, limit and reset time. See
@@ -255,7 +255,7 @@ this tradeoff deliberately.
 ## SDK and capability boundary
 
 The crate is strict: it rejects unknown `sessionUpdate` variants rather than
-passing them through. Cowboy therefore upgrades the SDK deliberately and uses
+passing them through. Matrix therefore upgrades the SDK deliberately and uses
 typed stable variants where behavior depends on them. `usage_update` is mapped
 directly to ephemeral session usage; it is not detected by serialized field
 names or appended repeatedly to durable history.
@@ -274,5 +274,5 @@ probe runs for it: every way to ask `agy` would be another prompt.
 SDK 2's JSON-RPC request cancellation is enabled for permission waits and the
 stdio bridge's long-running prompts. Experimental session fork, ACP protocol
 v2, and native MCP-over-ACP remain off the production path until their schemas
-stabilize and Cowboy has an explicit ownership model for forked sessions and
+stabilize and Matrix has an explicit ownership model for forked sessions and
 client-provided MCP lifetimes.

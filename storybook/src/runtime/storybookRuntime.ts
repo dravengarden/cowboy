@@ -1,7 +1,7 @@
 /**
- * Storybook-only runtime bridge that gives real Cowboy production components
+ * Storybook-only runtime bridge that gives real Matrix production components
  * the exact same host plugin inventory, `/api/*` JSON endpoints, and browser
- * WebAuthn ceremony responses they receive in production Cowboy — without
+ * WebAuthn ceremony responses they receive in production Matrix — without
  * modifying production `web/src/` code.
  */
 import type { PluginRelease } from "@cowboy/web/admin/adminApi";
@@ -482,7 +482,7 @@ async function handleStorybookApi(
     return jsonResponse(makeUnlockedMe("cardea"));
   }
 
-  // 4. Cowboy Passkey re-auth viewing lock & management
+  // 4. Matrix Passkey re-auth viewing lock & management
   if (pathname === "/api/auth/passkeys/assert/options" && method === "POST") {
     return jsonResponse({
       challenge_id: "story-passkey-challenge-1",
@@ -512,7 +512,7 @@ async function handleStorybookApi(
       challenge_id: "story-passkey-reg-1",
       publicKey: {
         challenge: "Y293Ym95LXJlZ2lzdGVyLWNoYWxsZW5nZQ",
-        rp: { id: STORY_RP_ID(), name: "Cowboy" },
+        rp: { id: STORY_RP_ID(), name: "Matrix" },
         user: {
           id: "dXNyLWRyYXZlbg",
           name: "draven",
@@ -558,12 +558,12 @@ async function handleStorybookApi(
     return jsonResponse(makeUnlockedMe("cardea"));
   }
 
-  // 5. Live Full-App stateful Mock Cowboy Server routes (/api/sync/dataset, sessions, code review, preferences, machines, usage)
+  // 5. Live Full-App stateful Mock Matrix Server routes (/api/sync/dataset, sessions, code review, preferences, machines, usage)
   const serverHandled = await mockCowboyServer.handleHttp(url, init);
   if (serverHandled) return serverHandled;
 
   // Safe JSON fallback for any other `/api/*` request so static Storybook
-  // servers never leak raw 404/501 HTML into Cowboy alert banners. A shape
+  // servers never leak raw 404/501 HTML into Matrix alert banners. A shape
   // the app does not expect can still crash a component, so every unmocked
   // route is reported (console + `__COWBOY_STORYBOOK_UNMOCKED__`) for the
   // Storybook Canvas sweep and for whoever adds the missing mock.

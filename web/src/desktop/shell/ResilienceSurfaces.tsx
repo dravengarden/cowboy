@@ -343,7 +343,7 @@ export function DesktopUncertainEffectModal({
         <Stack ref={keys} gap={uiSize(8)}>
           <Notice tone="neutral">
             Check the target before acknowledging. Acknowledging releases this session's queue;
-            Cowboy never resends the request.
+            Matrix never resends the request.
           </Notice>
           <Box
             component="dl"
@@ -416,7 +416,7 @@ export function DesktopReadOnlySystemSession() {
       tone="neutral"
       compact
       icon={<LockOutlined />}
-      title="View-only system session — managed by Cowboy"
+      title="View-only system session — managed by Matrix"
     >
       Prompts are disabled for controller-managed maintenance and automation transcripts.
     </Notice>

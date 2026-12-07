@@ -14,7 +14,7 @@ Add Google's official Antigravity CLI (`agy`) as a first-party Provider
 (`antigravity`; the retired `gemini` identity can never return) with parity to
 Claude Code and Codex for:
 
-1. integrated login from UI and Agent (Cowboy CLI/MCP), mobile and desktop;
+1. integrated login from UI and Agent (Matrix CLI/MCP), mobile and desktop;
 2. OVH remote mode: native runtime on OVH, workspace tools on the session's
    development Machine (Hawk/Falcon), as for current Claude/Codex split
    execution;
@@ -46,14 +46,14 @@ Unverified (Phase 1): headless keyring behaviour and file-storage fallback,
 updater control, tool allow/deny lists, per-session MCP injection, hooks,
 ACP `load_session`, session modes, usage/quota surfaces, telemetry, footprint.
 
-Cowboy facts:
+Matrix facts:
 
 - Providers are signed packages under `plugins/<id>/`; all speak ACP via
   `src/acp.rs`. `plugins/grok` (native ACP binary, no adapter) is the template.
 - Lock recipe kinds are `npm_archive`, `npm_brotli`, `node_npm` and
   `git_go_static`; publication copies runtime artifacts into the Catalog
   (`tools/publish-plugin-release.ts`). Neither fits a vendor-hosted native
-  binary that Cowboy may not redistribute.
+  binary that Matrix may not redistribute.
 - Native-owned custody is fenced to `claude-code`, and
   `components/wire/src/provider_account.rs` exempts `default` accounts.
 - Split execution requires `provider.execution-jsonrpc.v1` with a binding on
@@ -151,8 +151,8 @@ Remaining Phase 1 items need the dedicated test account.
   falling back to file" and the credential is written to
   `$HOME/.gemini/antigravity-cli/antigravity-oauth-token` (mode 0600). A
   prompt from that HOME succeeded while the real keyring stayed untouched.
-  Cowboy must always launch `agy` (login and runtime) with a per-generation
-  `HOME`, a private `XDG_RUNTIME_DIR` and no inherited D-Bus address. Cowboy
+  Matrix must always launch `agy` (login and runtime) with a per-generation
+  `HOME`, a private `XDG_RUNTIME_DIR` and no inherited D-Bus address. Matrix
   never opens the token file.
 - Free-tier models: Gemini 3.8 Flash (High/Medium/Low, default High), Claude
   Sonnet 4.6, Claude Opus 4.6, GPT-OSS 120B. `session/new` returns
@@ -323,7 +323,7 @@ restart, logout, kill switch, and two-account isolation if Phase 1.3 passed.
   the install probe ran `agy-launch --version` with the Machine user's HOME, so
   only `acp` sessions install hooks; legacy `PATH`/occupancy probes and `npx`
   launches skip Providers without an npm runtime; `invoke_subagent`,
-  `define_subagent` and `manage_subagents` are denied; Cowboy draft schedules
+  `define_subagent` and `manage_subagents` are denied; Matrix draft schedules
   never arm or fire for Antigravity; `accounts.antigravity_admission` (default
   off) gates sign-ins and sessions until acceptance and soak. Deferred: account
   removal deletes the whole native home including `agy` conversations (as for
@@ -336,7 +336,7 @@ restart, logout, kill switch, and two-account isolation if Phase 1.3 passed.
   file; the original home's grant kept working, so logout does not revoke the
   Google grant.
 - Remaining for Phase 3: deploy with the 3.113.0 OVH maintenance, publish the
-  release, Hawk acceptance with the test account (named login through Cowboy,
+  release, Hawk acceptance with the test account (named login through Matrix,
   keyring untouched, sessions, resume, logout), per-account concurrency caps,
   suspension rule and the dedicated kill switch.
 
@@ -346,7 +346,7 @@ Designed in [Antigravity real accounts on OVH](antigravity-real-accounts-design.
 (owner decision 2026-11-18: four real accounts on OVH, test account first).
 
 
-Disable built-in workspace tools, inject a Cowboy MCP facade bound to the
+Disable built-in workspace tools, inject a Matrix MCP facade bound to the
 execution JSON-RPC endpoint, project target context, and refuse initialization
 unless a zero-inference probe proves facade and projection. Declare
 `provider.execution-jsonrpc.v1` only after exact-generation native tests pass for
@@ -396,9 +396,9 @@ continuations and Auto remain unavailable.
   `Bash`. The facade lists only `ReadFile`, `ListDirectory`, `SearchFiles`,
   `RunCommand` and `UpdatePlan`, and refuses every other name; `StopCommand`
   is not offered (the turn's end stops its commands). The surface a managed
-  child must never reach is the Cowboy Agent API: no Cowboy MCP, folder MCP
+  child must never reach is the Matrix Agent API: no Matrix MCP, folder MCP
   or Matrix memory is attached, so it cannot start calls, read sessions or
-  change Cowboy. The system prompt carries the managed routing instead of the
+  change Matrix. The system prompt carries the managed routing instead of the
   session one.
   Repository skills are neither discovered nor listed, and no slash command
   (agy's or a skill's) is offered or expanded.
@@ -411,7 +411,7 @@ continuations and Auto remain unavailable.
   passes on. Only the exact `ordinary` marker gets the ordinary policy; a
   missing, empty or unknown marker gets the managed allow-list, so a hook
   that does not see the marker can only narrow a session. Under the managed
-  allow-list `ask_question`, `search_web`, `read_url_content`, every Cowboy
+  allow-list `ask_question`, `search_web`, `read_url_content`, every Matrix
   MCP or extension tool, subagents, schedules and swarms are denied.
 - The proxy validates everything it can check locally before it starts
   `agy`, and chooses the marker from that validated binding only: the
@@ -432,7 +432,7 @@ continuations and Auto remain unavailable.
   prompt without it, a prompt that is not a nonempty list of text blocks
   (images, resources or mixed content), a round whose `outputSchema` uses a
   keyword the proxy cannot check exactly (anything beyond the keywords
-  Cowboy's review schema uses: type, scalar enum, properties, required,
+  Matrix's review schema uses: type, scalar enum, properties, required,
   additionalProperties, items, count and range bounds; no references,
   combinators, `pattern` or dialect switch; the Controller admits only that
   schema for Antigravity anyway), a slash

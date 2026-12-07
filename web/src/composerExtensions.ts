@@ -32,7 +32,7 @@ import "./mdlive/styles/inline-preview.css";
 // Obsidian sets `EditorView.EDIT_CONTEXT = false` before creating any editor.
 // @codemirror/view otherwise routes Android Chrome input through the
 // EditContext API, where composition events fire on the EditContext object
-// instead of the DOM. Cowboy's composition holds (the textarea↔CM6 host swap,
+// instead of the DOM. Matrix's composition holds (the textarea↔CM6 host swap,
 // the soft-keyboard Backspace chain) listen on the DOM, so keep Android on the
 // same contenteditable input path as iOS and Obsidian. Global by design.
 (EditorView as unknown as { EDIT_CONTEXT?: boolean }).EDIT_CONTEXT = false;
@@ -145,7 +145,7 @@ export function livePreviewExtensions(
   //
   // DROPPED from atomic's composition, each with a strong reason:
   //   • search() / searchKeymap — stock CM6 Find is browser chrome. Desktop
-  //     already refuses Mod+F as a Cowboy command; do not let a vendored keymap
+  //     already refuses Mod+F as a Matrix command; do not let a vendored keymap
   //     reopen that panel.
   //   • history() / historyKeymap / defaultKeymap — cowboy's ComposerEditor base
   //     already provides them; a second history() splits undo.

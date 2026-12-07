@@ -15,7 +15,7 @@ and all 20 Round 3 implementation refinements (`call-a3786da36d6cd20f44ba1423`):
 - **R3-H4:** Accurate transport scope — **zero** diagnostic bytes enter the
   runtime Machine (OVH) <-> Controller primary WebSocket (independent HTTPS
   `POST /api/machine/post-edit-inspect`), while Controller -> Target Machine
-  reuses Cowboy's existing `SessionReadScope` + `zed` `AdapterRequest`
+  reuses Matrix's existing `SessionReadScope` + `zed` `AdapterRequest`
   (loopback on Hawk, identical to Claude/Codex `code.post_edit`).
 - **R3-H5 / R3-H6:** `POST_EDIT_TARGET_SLOTS(4)` permit is moved into the
   spawned target observation task so an HTTP timeout never releases it before
@@ -65,10 +65,10 @@ path isolation that upstream pathname-based `zed` cannot provide under an
 unprivileged host user.
 
 With explicit owner approval (**1A + 2A**), Revision 8 simplifies R4 to reuse
-Cowboy's proven production primitives:
+Matrix's proven production primitives:
 
 - **Decision 1A — Parity with Claude/Codex `code.post_edit` & `SessionReadScope`:**
-  R4 reuses Cowboy's existing `SessionReadScope` + `code_reads::diagnostics::read`
+  R4 reuses Matrix's existing `SessionReadScope` + `code_reads::diagnostics::read`
   + `acquire::acquire` + `zed-adapter` stack unchanged. **Zero** changes to
   `execution_host.rs`, `execution_protocol::Response::Ready`, `session_code`,
   or `plugins/zed/adapter`. R4 explicitly inherits the exact same read-fence
@@ -89,7 +89,7 @@ Cowboy's proven production primitives:
 
 | # | Severity | Round 2 Finding | Rev 8 Closure |
 |---|---|---|---|
-| 1 | High | H1: Pinned directory never binds native Zed `AddWorktree` pathname | **Closed by Decision 1A (§2.1):** R4 drops the custom `zed-adapter` root-pin claim and reuses Cowboy's existing `SessionReadScope` + `diagnostics::read` (identical security boundary to Claude/Codex `code.post_edit` and `cowboy.code.diagnostics`; upstream pathname `AddWorktree` explicitly documented as shared platform boundary). |
+| 1 | High | H1: Pinned directory never binds native Zed `AddWorktree` pathname | **Closed by Decision 1A (§2.1):** R4 drops the custom `zed-adapter` root-pin claim and reuses Matrix's existing `SessionReadScope` + `diagnostics::read` (identical security boundary to Claude/Codex `code.post_edit` and `cowboy.code.diagnostics`; upstream pathname `AddWorktree` explicitly documented as shared platform boundary). |
 | 2 | High | H1: Taint teardown (`Change::Remove`) can disrupt live editor owners | **Eliminated by Decision 1A:** No `Change::Remove` or `zed-adapter` changes in R4; interactive editor buffers and leases are never touched. |
 | 3 | High | H2: Cached `Ready` pin outlives keeper continuity proof | **Eliminated by Decision 1A:** No keeper `Ready` pin cache added; R4 uses existing `SessionReadScope` + `session::current` (parity with Claude/Codex). |
 | 4 | High | H2/H5: New `Response::Ready` field breaks `deny_unknown_fields` on rollback/old workers | **Eliminated by Decision 1A:** `execution_protocol::Response::Ready` is **unchanged**. |
@@ -434,7 +434,7 @@ Modeled directly on `components/server-runtime/src/server/machine_lanes.rs`:
 ### 4.1 `POST /api/machine/post-edit-inspect` & Fenced Step Authorization (H3, H11, H12, R2-H3, R2-M5)
 
 `code.post_edit_inspect` is **not** exposed on `Action::AgentInvoke`,
-`cowboy_execute`, or any model-facing route.
+`matrix_execute`, or any model-facing route.
 
 `POST /api/machine/post-edit-inspect` authenticates and executes as follows:
 

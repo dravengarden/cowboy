@@ -114,7 +114,7 @@ export function OptimisticDraftRowView({
         ) : null}
         {syncing && (
           <Typography variant="caption" sx={{ color: "info.main" }}>
-            {connected ? "Waiting for Cowboy…" : "Waiting for connection…"}
+            {connected ? "Waiting for Matrix…" : "Waiting for connection…"}
           </Typography>
         )}
         {(saving || sending) && (
@@ -124,7 +124,7 @@ export function OptimisticDraftRowView({
         )}
         {failed && (
           <Typography variant="caption" sx={{ color: "error.main" }}>
-            {message.failure ?? "Couldn't reach Cowboy"}
+            {message.failure ?? "Couldn't reach Matrix"}
           </Typography>
         )}
         {message.schedule && (

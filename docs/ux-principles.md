@@ -1,6 +1,6 @@
-# Cowboy core UX principles
+# Matrix core UX principles
 
-Status: core product contract. Applies to every Cowboy surface. Read this
+Status: core product contract. Applies to every Matrix surface. Read this
 before proposing or changing product interaction. The goal is efficient work:
 reduce reach, repeated taps, context switching, waiting, and mistakes while
 keeping the work itself visible.
@@ -33,7 +33,7 @@ labels, without adding a second navigation hierarchy.
   shrink with them. Selected fills and button outlines cover the control, so
   its clickable extent remains clear. Verify taps in the padding as well as
   on the icon or label; a bounding-box measurement alone is insufficient.
-  Mobile navigation keeps Cowboy's rounded, quiet surfaces; MUI semantics do
+  Mobile navigation keeps Matrix's rounded, quiet surfaces; MUI semantics do
   not require default rectangular borders or hard separators. Preserve the
   full touch target inside the rounded control, independently of glyph size.
 - A composed search field has one focus boundary. Do not layer a container
@@ -90,7 +90,7 @@ reachable, adequately sized controls even when their screens are wide.
 
 ## Tight-space and overflow adaptation (mandatory)
 
-Every Cowboy surface — Desktop panes, split views, resizable sidebars, modals,
+Every Matrix surface — Desktop panes, split views, resizable sidebars, modals,
 iPad multitasking columns and narrow phones — MUST explicitly design for
 insufficient horizontal and vertical space from the outset. Tight-space
 adaptation is a permanent product invariant, never an afterthought.

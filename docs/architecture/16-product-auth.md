@@ -1,10 +1,10 @@
 # Product login and self-host identity
 
-Cowboy is a **self-hosted, single-instance** control plane. One household or
+Matrix is a **self-hosted, single-instance** control plane. One household or
 company runs one Service. There is no multi-tenant SaaS and no Service-side
 E2EE. The instance may accept its local password or one explicitly pinned
-Cardea authorization provider; Cardea never creates Cowboy users or chooses
-their roles. Whoever operates the Cowboy instance remains inside the trust
+Cardea authorization provider; Cardea never creates Matrix users or chooses
+their roles. Whoever operates the Matrix instance remains inside the trust
 boundary: the Service already commands Machines to run agents and already
 stores plaintext transcripts.
 
@@ -53,60 +53,60 @@ setup/bootstrap/login. See
 
 ## Cardea authorization (optional provider)
 
-Local Cowboy password login is enabled by default and may be disabled only
+Local Matrix password login is enabled by default and may be disabled only
 when a configured provider remains available. When the legacy
 `COWBOY_CARDEA_OIDC_CONFIG` points to a protected consumer profile,
 `GET /api/auth/status` advertises Cardea as an additional sign-in choice.
-Cowboy uses Authorization Code flow with two independent PKCE boundaries:
+Matrix uses Authorization Code flow with two independent PKCE boundaries:
 
 - Browser login binds a five-minute transaction to a callback-only HttpOnly
   cookie, random state, nonce, and S256 verifier. The callback is the fixed
   `/api/auth/oidc/callback`; no request supplies a return destination.
-- Cowboy authenticates to Cardea's token endpoint with a short-lived Ed25519
+- Matrix authenticates to Cardea's token endpoint with a short-lived Ed25519
   client assertion. Redirects are disabled and response time, type, and size
   are bounded.
 - The five-minute ID token is verified against the exact issuer, audience,
   nonce, signing key id, pinned Ed25519 public key, and configured subject.
-  That subject maps only to the exact pre-existing Cowboy user. An optional
+  That subject maps only to the exact pre-existing Matrix user. An optional
   admin mapping issues the separate admin cookie only for an exact,
   pre-existing admin account.
-- Cowboy Manager adds a second S256 challenge. After the browser callback,
-  Cowboy returns only a 60-second, single-use handoff code to the fixed
+- Matrix Manager adds a second S256 challenge. After the browser callback,
+  Matrix returns only a 60-second, single-use handoff code to the fixed
   reverse-domain `xyz.stormbird.cowboy.manager://auth/callback` URL. The app
   rejects HTTP redirects and never receives or stores a
   Cardea token or client private key.
-- The native Cowboy shells never navigate their sole WebView to Cardea. iOS
+- The native Matrix shells never navigate their sole WebView to Cardea. iOS
   opens the provider in a system Safari sheet and Android in a Custom Tab, both
   through the same page bridge (`__cowboyOpenAuthenticationBrowser`, version 2),
   with independent S256 code and handoff challenges. The system browser owns
   only the five-minute OIDC transaction cookie; after approval the callback
   marks the bounded handoff ready and redirects to a fixed, no-store completion
-  page. The original Cowboy window waits for a
+  page. The original Matrix window waits for a
   provider-scoped WebSocket invalidation and then performs exactly one exchange
   with both retained random secrets before Controller issues product and
   optional admin cookies into that window. The handoff is single-use and a denial,
   expiry, provider mismatch, Origin mismatch, or either PKCE mismatch fails
-  closed. Neither raw secret, Cowboy cookie, Cardea token, nor client key is
+  closed. Neither raw secret, Matrix cookie, Cardea token, nor client key is
   transferred through the authorization URL.
 - A desktop browser runs the same handoff in a script-opened window. The
   completion page ends that window from inside itself, because Cardea serves
   `Cross-Origin-Opener-Policy: same-origin`: reaching the provider moves the
   window into a new browsing context group and severs the opener's handle, which
   from then on reports the window as closed and silently drops `close()` and
-  navigation. The page also carries a plain link back to Cowboy, revealed only
+  navigation. The page also carries a plain link back to Matrix, revealed only
   after the self-close has had its chance, for an engine that refuses it.
 
 The provider profile and client private JWK must both be regular, non-symlink
 files inaccessible to group and others. The profile pins all trust material;
 loading any malformed or over-broad file fails controller startup. Cardea
-proves identity only. Cowboy owns its cookie lifetime, revocation, role, and
+proves identity only. Matrix owns its cookie lifetime, revocation, role, and
 trusted-network auth-off switch.
 
 Every product cookie records the primary method that created that browser
 session: `password` or one exact Authentication Provider ID. A primary
 reauthentication rotates that cookie only when the same method succeeds. It
 cannot silently substitute another provider or a password, even when both map
-to the same Cowboy account. Signing out deletes the binding; the next fresh
+to the same Matrix account. Signing out deletes the binding; the next fresh
 login may choose any enabled method. Sessions created before this field existed
 retain `NULL` and bind exactly once on their next successful primary
 reauthentication because their original source cannot be reconstructed safely.
@@ -121,7 +121,7 @@ required again. The service warns 30 minutes before a Passkey deadline and one
 day before the primary-login deadline. The Account surface publishes these
 effective service values so clients never have to infer policy.
 
-Only trusted input in a visible Cowboy document slides the idle deadline.
+Only trusted input in a visible Matrix document slides the idle deadline.
 Pointer, touch, and keyboard activity is coalesced to at most one authenticated
 WebSocket activity message and durable database write per minute. Agent output,
 streaming events, heartbeats, background tabs, and timer wakeups never count as
@@ -143,7 +143,7 @@ The earliest applicable deadline wins. When due, Controller rejects protected
 REST and `/ws` with `428 Precondition Required`; the PWA lock is presentation,
 not the security boundary. A per-cookie `AuthSession` WebSocket message pushes
 new deadlines immediately after activity or verification, so the UI uses one
-local timeout rather than network polling. During the warning window Cowboy
+local timeout rather than network polling. During the warning window Matrix
 shows a responsive top reminder. Once due it blurs and locks the product view
 inside Cowboy-owned chrome while running agents, drafts, and queued prompts
 continue in the background. Mobile uses a safe-area bottom sheet without
@@ -161,16 +161,16 @@ An iOS shell serving a private tailnet origin cannot rely on Apple's CDN-backed
 Associated Domains entitlement for WebAuthn inside `WKWebView`. It therefore
 opens the fixed `/passkey.html` page
 in a system authentication session. For an assertion, the page invokes WebAuthn
-as soon as the initiating Cowboy tap opens it, so there is no second page-level
+as soon as the initiating Matrix tap opens it, so there is no second page-level
 Continue action before Face ID, Touch ID, or the device passcode. Registration
 keeps its explicit page gesture. An authenticated start binds a 120-second
-transaction to the exact Cowboy user and cookie session plus an S256 challenge.
+transaction to the exact Matrix user and cookie session plus an S256 challenge.
 Safari sees only an opaque token in the URL fragment and can stage a verified
 credential; it cannot persist the Passkey or extend a cookie. The original
-Cowboy window must finalize with the retained verifier and the same session.
+Matrix window must finalize with the retained verifier and the same session.
 Success closes the sheet; cancellation, expiry, session replacement, and PKCE
 mismatch fail closed. Browser dismissal and foreground recovery perform a
-bounded finalize so a suspended WebKit callback cannot leave Cowboy busy. The
+bounded finalize so a suspended WebKit callback cannot leave Matrix busy. The
 system session is presentation only: all account mutation and cookie rotation
 remain Controller-owned.
 
@@ -228,11 +228,11 @@ visible id is never dropped (`[A,B,C]` + `[C,A]` → `[C,B,A]`).
 | `POST` | `/api/auth/login` | public | cookie + `me` |
 | `GET` | `/api/auth/oidc/start` | public | fixed Cardea Authorization Code + PKCE start |
 | `GET` | `/api/auth/providers/{id}/launch`, `/api/auth/oidc/launch` | public | idempotent browser launch entry: redirects signed-in fresh sessions to `/` and starts OIDC otherwise |
-| `GET` | `/api/auth/oidc/callback` | public; transaction cookie | verify Cardea response and issue Cowboy session |
+| `GET` | `/api/auth/oidc/callback` | public; transaction cookie | verify Cardea response and issue Matrix session |
 | `POST` | `/api/auth/oidc/native/exchange` | same-origin; one-time handoff + PKCE | issue Manager product/admin cookies |
 | `POST` | `/api/auth/oidc/native/poll` | same-origin; two retained secrets | poll and consume an iOS browser-shell handoff; issue product/admin cookies only in the original app window |
 | `GET` | `/api/auth/oidc/native/complete` | public | fixed no-store completion page that closes its own window; carries no account or handoff data |
-| `POST` | `/api/auth/logout` | cookie optional; recent proof for `all` / `provider` | revoke `current`, `all`, or current-Provider Cowboy sessions; optionally return the pinned Provider logout URL |
+| `POST` | `/api/auth/logout` | cookie optional; recent proof for `all` / `provider` | revoke `current`, `all`, or current-Provider Matrix sessions; optionally return the pinned Provider logout URL |
 | `GET` | `/api/auth/logout/complete` | public | fixed no-store RP-logout return that clears the local cookie and redirects to `/` |
 | `POST` | `/api/auth/providers/{id}/backchannel-logout` | signed Provider Logout Token | replay-safe Provider-scoped session revocation |
 | `GET` | `/api/auth/me` | product | current principal |
@@ -330,14 +330,14 @@ login; **network / 5xx / 404** keep the cookie.
 
 Not implemented in this chapter. The packaged shell will store a self-host
 HTTPS origin and navigate the webview there. The installed browser PWA
-never shows Source. Do not hard-code `cowboy.stormbird.xyz` as a product
+never shows Source. Do not hard-code `matrix.stormbird.xyz` as a product
 default.
 
 ## Plugins
 
 User-facing "Provider" becomes **Plugin** in a later PR (copy, dual GET
 routes, install ≠ enable). Login does not depend on that rename. Plugin
-bytes are Service-ingested signed packages; Machines download from Cowboy
+bytes are Service-ingested signed packages; Machines download from Matrix
 CAS, not from npm or client-direct GitHub.
 
 ## Hawk enablement checklist
@@ -356,7 +356,7 @@ controller activate is a **planned outage** of `/` and Zed.
 3. Sign in on `/`. `/admin` is login-only after first-run.
 4. Start each `agent_servers.cowboy-*` bridge (or run `cowboy login` once),
    compare the full `SHA256:` fingerprint, and approve the client in the normal
-   Cowboy login. Do not create or copy a personal token.
+   Matrix login. Do not create or copy a personal token.
 5. Hard-reload the PWA (`sw.js` VERSION + `/version`). A WS reconnect keeps
    stale JS.
 6. This instance stays single-user. Extra-user APIs return 403.

@@ -20,7 +20,7 @@ function cleanRustdocFence(markdown: string): string {
     }
     // rustdoc hides setup lines prefixed with `#` inside Rust examples. The
     // language server returns the source markdown, so apply rustdoc's display
-    // semantics before handing it to Cowboy's general Markdown renderer.
+    // semantics before handing it to Matrix's general Markdown renderer.
     if (rustFence && /^\s*#(?:\s.*)?$/.test(line)) return [];
     return [line];
   }).join("\n").replaceAll(/\n{3,}/g, "\n\n").trim();

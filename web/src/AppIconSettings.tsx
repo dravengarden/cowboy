@@ -103,7 +103,7 @@ export function AppIconSettings(): React.JSX.Element {
         <Box
           component="img"
           src={appIconAppearanceAsset(selected, dark)}
-          alt="Current Cowboy icon"
+          alt="Current Matrix icon"
           width={48}
           height={48}
           sx={{ borderRadius: 2 }}

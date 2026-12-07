@@ -58,7 +58,7 @@ function userChunk(envelope: Envelope | undefined): UserChunk | null {
 }
 
 /** A chunk's text as the transcript classifies it: without the linked-session
- *  wrapper Cowboy generates on a tagged first chunk. */
+ *  wrapper Matrix generates on a tagged first chunk. */
 function chunkText(envelope: UserChunk): string {
   const content = envelope.update.content as { type?: unknown; text?: unknown } | undefined;
   return content?.type === "text" && typeof content.text === "string"
@@ -96,7 +96,7 @@ function runEndingAt(timeline: readonly Envelope[], last: number): Run {
   }
   const run = timeline.slice(first, last + 1) as UserChunk[];
   // Only the tagged opening chunk carries the linked-session bootstrap; any
-  // text block may be Cowboy's trailing delegation reminder.
+  // text block may be Matrix's trailing delegation reminder.
   const blocks = run.map((envelope) => {
     const block = envelope.update.content as ContentBlock;
     return block.type === "text" && typeof block.text === "string"

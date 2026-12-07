@@ -1,7 +1,7 @@
 # Session-Level A/B Experimentation, Multi-Version MCP Rollout & Observability
 
-Cowboy provides a first-class, controller-owned, session-level experimentation
-control plane for evaluating changes to Cowboy MCP profiles, Matrix MCP
+Matrix provides a first-class, controller-owned, session-level experimentation
+control plane for evaluating changes to Matrix MCP profiles, Matrix MCP
 surfaces, prompts, prompt-cache policies, and third-party MCP plugins under
 live workloads with strict statistical and security guarantees.
 
@@ -131,7 +131,7 @@ and the `cowboy-experiments` agent skill.
      `clear_safety_fence`) require a durable `experiment_proposals` record
      committed atomically by an explicit human operator (`POST /api/experiments/proposals/{id}/approve`
      or `cowboy experiments approve`).
-   - AI callers on Cowboy MCP (`control.*` `experiments.*` operations in
+   - AI callers on Matrix MCP (`control.*` `experiments.*` operations in
      `components/server-agent-api/src/server/agent_api/control/experiments_control.rs`)
      are governed by `experiments.ai_control_policy`:
      - `read_only`: read operations only.
@@ -198,10 +198,10 @@ and the `cowboy-experiments` agent skill.
 - `cowboy experiments clear-fence <id> --reason "..."`
 - `cowboy experiments conclude <id> [--winner <arm>] --reason "..."`
 
-### Cowboy MCP (`control.*` `experiments.*`)
+### Matrix MCP (`control.*` `experiments.*`)
 Registered in `components/server-runtime/src/agent_api/control.rs` and covered
-by `contracts/agent-api-coverage.json` (invoke reads via `cowboy.control.read`
-and writes via `cowboy_execute({action: "control.apply", operation, arguments: {name, input}})`):
+by `contracts/agent-api-coverage.json` (invoke reads via `matrix.control.read`
+and writes via `matrix_execute({action: "control.apply", operation, arguments: {name, input}})`):
 - Reads: `experiments.list`, `experiments.read`, `experiments.metrics`,
   `experiments.assignments`, `experiments.proposals`,
   `experiments.session_assignments`

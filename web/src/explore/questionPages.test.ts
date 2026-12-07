@@ -57,7 +57,7 @@ test("mobile question pages do not duplicate Page Dock navigation in the transcr
   assertEquals(/pageFooter=\{\s*current\s*&&\s*props\.desktop/u.test(exploreSurfaceSource), true);
 });
 
-test("question rows use the shared Cowboy list selection language", () => {
+test("question rows use the shared Matrix list selection language", () => {
   assertEquals(exploreSurfaceSource.includes("desktopListItemSx()"), true);
   assertEquals(
     exploreSurfaceSource.includes("`inset 3px 0 0 ${theme.palette.primary.main}`"),

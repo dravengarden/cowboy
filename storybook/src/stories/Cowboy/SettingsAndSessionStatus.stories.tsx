@@ -198,7 +198,7 @@ function SettingsAndStatusDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Workbench/Settings, Status Banners & Shared Rows",
+  title: "Matrix/Workbench/Settings, Status Banners & Shared Rows",
   component: SettingsAndStatusDemo,
   parameters: {
     layout: "fullscreen",

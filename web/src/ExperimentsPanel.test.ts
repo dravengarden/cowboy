@@ -12,7 +12,7 @@ import type {
 const sampleSpec = {
   schema: 1,
   id: "cowboy-mcp-v2-compact",
-  name: "Cowboy MCP v2 Compact",
+  name: "Matrix MCP v2 Compact",
   description: "Reduce repeat help and pagination",
   layer: "cowboy_mcp" as const,
   seed: "seed-1",
@@ -72,7 +72,7 @@ const sampleSpec = {
 const sampleExperiment = {
   id: "cowboy-mcp-v2-compact",
   owner_user_id: "owner-1",
-  name: "Cowboy MCP v2 Compact",
+  name: "Matrix MCP v2 Compact",
   description: "Reduce repeat help and pagination",
   layer: "cowboy_mcp" as const,
   state: "running" as const,
@@ -231,7 +231,7 @@ test("ExperimentsPanelView renders read-only telemetry, pending proposal banner,
       onRefresh: () => {},
     }),
   );
-  assert(html.includes("Cowboy MCP v2 Compact"));
+  assert(html.includes("Matrix MCP v2 Compact"));
   assert(html.includes("data-experiment-pending-proposal=\"prop-1\""));
   assert(html.includes("Approve"));
   assert(html.includes("Reject"));

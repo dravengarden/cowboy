@@ -341,7 +341,7 @@ export function ComposerWorkspace({
     else submitWithFeedback(onSucceeded);
   }
   const starting = status === "starting";
-  // Without a live server a send is queued until Cowboy is reachable, so the
+  // Without a live server a send is queued until Matrix is reachable, so the
   // button names that outcome instead of promising an immediate send.
   const currentTurnAvailable = serverConnected && status === "busy" && supportsCurrentTurn;
   const wrapUpAvailable =

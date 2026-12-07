@@ -84,7 +84,7 @@ export interface ThemeDefinition {
   readonly name: string;
   readonly family: string;
   readonly appearance: ThemeAppearance;
-  /** Community lineage; absent for Cowboy's own themes. */
+  /** Community lineage; absent for Matrix's own themes. */
   readonly source?: ThemeSource | undefined;
   readonly palette: ThemePalette;
   /** Replace any derived token by its dotted key (`surface.subtle`). */

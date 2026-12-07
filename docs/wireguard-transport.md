@@ -10,7 +10,7 @@ Research and first interoperability probe, 2026-10-03. Option 1 is deployed;
 Option 2 is a proposed product mode with a working isolated transport probe.
 No production WireGuard interface, route, firewall rule or peer was installed.
 The probe scope is LAN reachability and a statically configured WireGuard data plane;
-Cowboy does not own a VPN control plane. The native probe below does not constrain
+Matrix does not own a VPN control plane. The native probe below does not constrain
 PWA clients to an installed VPN: the follow-up [browser userspace research](browser-wireguard-transport.md)
 now includes a working browser WASM peer over a direct WSS carrier, with
 15 isolated runtime checks.
@@ -23,7 +23,7 @@ Its documented targets include Linux, macOS and Windows, plus mobile library
 targets. The repository uses MPL-2.0 for current contributions; retain its
 license and attribution when packaging. [Upstream repository](https://github.com/mullvad/gotatun).
 
-Pin **0.9.2** for the initial investigation. Cowboy's pinned Rust 1.98.1 builds
+Pin **0.9.2** for the initial investigation. Matrix's pinned Rust 1.98.1 builds
 it successfully; upstream requires Rust 1.95 or later. Do not choose an older
 version merely because it predates API changes: subsequent releases include
 nonce-limit, UDP receive, AllowedIPs, malformed-key and packet-validation fixes.
@@ -78,7 +78,7 @@ retains its private key and receives the other endpoint's public key through a
 trusted channel.
 The operator supplies tunnel addresses and narrow AllowedIPs. No discovery,
 automatic enrollment, address allocator, NAT hole punching, relay, mesh routing
-or central peer inventory is required in Cowboy. Standard `wg`/`wg-quick` can
+or central peer inventory is required in Matrix. Standard `wg`/`wg-quick` can
 configure this data plane. [WireGuard configuration](https://www.wireguard.com/quickstart/).
 
 LAN reachability alone does not encrypt traffic. Option 1 remains the HTTPS
@@ -93,19 +93,19 @@ revoking an application session are separate administrative operations.
 | LAN reachability, UDP firewall access and stable endpoint | Host/network administration |
 | Peer public keys, static tunnel addresses and AllowedIPs | Operator-owned WireGuard profiles |
 | Existing system tunnel, routes and peer removal | OS WireGuard tools or an external VPN client |
-| Optional native tunnel startup/shutdown | A small local Cowboy network helper, if needed |
-| Browser tunnel and direct WSS carrier | Proposed Cowboy WASM worker and server ingress |
-| HTTPS, account/device checks and HTTP/WebSocket service | Existing Cowboy application |
+| Optional native tunnel startup/shutdown | A small local Matrix network helper, if needed |
+| Browser tunnel and direct WSS carrier | Proposed Matrix WASM worker and server ingress |
+| HTTPS, account/device checks and HTTP/WebSocket service | Existing Matrix application |
 
 ## Native/system tunnel choices
 
 **Existing system WireGuard:** the operator brings up the tunnel and points
-Cowboy clients at the reachable HTTPS service hostname or IP. Cowboy needs no
+Matrix clients at the reachable HTTPS service hostname or IP. Matrix needs no
 WireGuard cryptographic library or new application transport protocol in this
 case. This deployment path also works for Browser/PWA with an external VPN
 client. It does not meet the separate goal of a PWA that owns its own tunnel.
 
-**Integrated userspace WireGuard:** if Cowboy should bring up the tunnel itself,
+**Integrated userspace WireGuard:** if Matrix should bring up the tunnel itself,
 GotaTun is the preferred Rust candidate. Accept a local static profile and manage
 only its local lifecycle; do not introduce central registration or allocation.
 GotaTun supports configuration through standard WireGuard UAPI/tools. Linux
@@ -122,7 +122,7 @@ public endpoint.
 ## Earlier static profile proposal — research only
 
 These are design fields for an optional integrated native client, **not currently
-accepted Cowboy options**. Existing system tunnels use their normal WireGuard
+accepted Matrix options**. Existing system tunnels use their normal WireGuard
 configuration instead:
 
 ```toml
@@ -144,7 +144,7 @@ endpoint uses the physical LAN address. DNS changes must not change peer trust.
 
 The server's operator-owned profile contains each allowed device's public key
 and exact tunnel source address, for example `10.77.0.10/32`. Route only the
-Cowboy service address initially; internet forwarding is unnecessary for this
+Matrix service address initially; internet forwarding is unnecessary for this
 scope. Public-key distribution, address changes and peer removal remain explicit
 profile updates through host/network administration.
 
@@ -165,14 +165,14 @@ lifecycle and does not require those OS VPN permissions.
 
 ## Research conclusion and remaining validation
 
-A static LAN WireGuard data plane is feasible without a Cowboy control plane.
+A static LAN WireGuard data plane is feasible without a Matrix control plane.
 The eight isolated interoperability checks already use this topology and static
 peer configuration. They establish Linux transport feasibility, not an integrated
-Cowboy server/client release, mobile readiness or production performance.
+Matrix server/client release, mobile readiness or production performance.
 
 A browser WASM peer now passes 15 runtime checks over a same-server WSS carrier.
 Possible future work, after the roadmap's bootstrap/trust design is resolved,
-would bridge Cowboy's API and live session protocol into that application-local
+would bridge Matrix's API and live session protocol into that application-local
 tunnel. The native probe remains useful reference
 interop evidence but does not exercise that path. The [browser research](browser-wireguard-transport.md)
 records upstream examples, Rust compilation and browser runtime checks,

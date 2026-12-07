@@ -17,5 +17,5 @@ disable = []
 复制到 Suger 所属的配置目录，保持相对位置。
 
 项目的审批、PR、发布和生产数据修改规则以真实 owning guidance 为准。
-不要使用 Columbus 或 Cowboy 的 guidance 代替缺失的 Suger 文件。
+不要使用 Columbus 或 Matrix 的 guidance 代替缺失的 Suger 文件。
 如果路径已经变化，先找到当前权威文件再修改 guidance，不能放入空白占位。

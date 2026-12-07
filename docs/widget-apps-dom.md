@@ -6,7 +6,7 @@ Status: design, revision 5 (2026-11-11). Extends [`widget-apps.md`](widget-apps.
 (phase A, interpreter apps), whose consent broker and outbox this phase reuses.
 Owner decisions: 2026-11-09, apps run on a separate site, then 2026-11-11,
 after the same-origin experiment of §7.3, no separate domain for phase B: the
-shell is a Cowboy route, isolated by the opaque sandbox, its own response
+shell is a Matrix route, isolated by the opaque sandbox, its own response
 headers and Chromium's sandboxed-frame process isolation. `thundersparrow.top`
 stays registered for phase C (§10). Revisions 2-5 answer the design reviews
 (§11).
@@ -16,7 +16,7 @@ stays registered for phase C (§10). Revisions 2-5 answer the design reviews
 Goal: an agent can publish an app that uses the real DOM (HTML, CSS, canvas,
 WebGL, SVG, DOM events), drawn with its own pixels in a widget row.
 
-- **I1, no credentials**: the app never reaches Cowboy's cookies, storage,
+- **I1, no credentials**: the app never reaches Matrix's cookies, storage,
   DOM, tokens, native bridges or Controller API.
 - **I2, no egress**: nothing the app holds, including text the person types,
   leaves the device except inside a `send` the person confirms. Closed by the
@@ -39,7 +39,7 @@ WebGL, SVG, DOM events), drawn with its own pixels in a widget row.
   in the phase B admission table (§7) run DOM apps; everything else shows the
   `fallback`. Phase A admission never implies phase B admission.
 
-Non-goals: third-party MCP Apps (phase C), network or Cowboy tools, storage
+Non-goals: third-party MCP Apps (phase C), network or Matrix tools, storage
 across reloads, links leaving the app.
 
 ## 2. Why phase A cannot simply grow
@@ -55,19 +55,19 @@ the app no network path at all, including to its own host.
 
 ## 3. Network-free boot
 
-Cowboy serves exactly one document for DOM apps: the shell. Nothing the app
+Matrix serves exactly one document for DOM apps: the shell. Nothing the app
 does can make a second request that any server answers usefully.
 
-- `GET /app-shell` (exact path, no query) on Cowboy's own origin returns the
+- `GET /app-shell` (exact path, no query) on Matrix's own origin returns the
   shell, a file of the Web release; any other path below it, any query
   string and any other method get an empty 404. The Controller answers this
-  route with the headers below instead of Cowboy's document headers, and
+  route with the headers below instead of Matrix's document headers, and
   never logs its query.
 - The shell's only script is inline and authorized by its hash. It loads
   nothing over the network: the parent sends the runtime bytes (React, ReactDOM,
   Three, Sucrase, the bridge) over the verified port, and the shell creates its
   own `blob:` URLs for them and for the compiled app module.
-- Response headers of `/app-shell`, replacing (not adding to) Cowboy's:
+- Response headers of `/app-shell`, replacing (not adding to) Matrix's:
   - `Content-Security-Policy: default-src 'none'; script-src 'sha256-<shell>'
     blob: 'wasm-unsafe-eval'; style-src 'unsafe-inline' blob:; img-src blob:
     data:; font-src blob: data:; media-src blob: data:; connect-src 'none';
@@ -86,11 +86,11 @@ does can make a second request that any server answers usefully.
 - Self-navigation (the frame navigating itself, possibly with data in the
   URL) is a request Connection-Allowlist must govern; §7 proves it per engine.
   Any request after the shell fails admission, whatever the route answers.
-- Cowboy's App CSP gains `frame-src 'self'` (its `default-src 'self'` already
+- Matrix's App CSP gains `frame-src 'self'` (its `default-src 'self'` already
   implies it; stated explicitly so a later narrowing cannot drop it); nothing
-  else in the Cowboy policy widens.
-- **The frame is never same-origin.** Because the shell shares Cowboy's
-  origin, `allow-same-origin` on this frame would hand the app Cowboy's
+  else in the Matrix policy widens.
+- **The frame is never same-origin.** Because the shell shares Matrix's
+  origin, `allow-same-origin` on this frame would hand the app Matrix's
   cookies, storage and API. The frame's sandbox is exactly `allow-scripts`,
   enforced by a unit test of the frame host and by a check in the
   conformance suite, and phase B adds no other sandbox token.
@@ -100,12 +100,12 @@ does can make a second request that any server answers usefully.
 - The parent mounts `<iframe sandbox="allow-scripts" allow="<every feature
   ()>" referrerpolicy="no-referrer" src="/app-shell">` with a fresh nonce and
   a fresh generation per mount. Opaque origin: no cookies, storage or service
-  worker. The shell document's request carries Cowboy's cookies like any
+  worker. The shell document's request carries Matrix's cookies like any
   same-origin navigation; the route ignores them and the document cannot read
   them.
 - Handshake, accepted once, with a 5 s timeout:
   1. The shell posts `ready` to `parent` with target origin
-     its own URL's origin (Cowboy's, read from `location` before anything
+     its own URL's origin (Matrix's, read from `location` before anything
      else runs); the parent accepts it only from
      `event.source === frame.contentWindow`, `event.origin === "null"`, for the
      current generation, before any other message from that source.
@@ -155,7 +155,7 @@ does can make a second request that any server answers usefully.
   binds the node type (`app_updated` if it changed).
 - Imports: `react`, `react-dom/client`, `three`, `@cowboy/dom` (`useSend`,
   `useHostContext`, size). The row header says "Full app: runs its own code;
-  Cowboy can stop it" (I3 disclosure).
+  Matrix can stop it" (I3 disclosure).
 
 ## 7. Admission and acceptance
 
@@ -175,7 +175,7 @@ per policy version:
   queries are observed. The app host's own access is observed too.
 - **Channels**: script/style/font/image/media loads (including `@import`,
   `FontFace`, SVG resources, media posters and tracks, Blob-wrapped
-  secondaries) to the sink, the app host and Cowboy; fetch-like APIs;
+  secondaries) to the sink, the app host and Matrix; fetch-like APIs;
   `preconnect`, `dns-prefetch`, `preload`, `modulepreload`, speculation rules
   and prerender; self-navigation with a query, meta refresh, links, top
   navigation, popups, downloads and external schemes; WebRTC data channels
@@ -186,11 +186,11 @@ per policy version:
   (AudioWorklet and PaintWorklet modules follow `script-src`, so blob worklet
   modules are allowed: exercise them, their module dependencies and teardown,
   and admit only with containment shown); browser-mediated
-  services (e.g. Web Speech remote voices) where present; and Cowboy's own
+  services (e.g. Web Speech remote voices) where present; and Matrix's own
   telemetry for guest-originated text.
 - **Containment**: the frame runs out of process (Chromium task manager or
   process introspection), a message flood and a missed heartbeat remove it,
-  and the Cowboy page stays responsive while the app burns CPU.
+  and the Matrix page stays responsive while the app burns CPU.
 
 Initial target: desktop Chrome ≥ 152 (the Mac's disposable Chrome profile
 for the prototype). WebKit (Safari, PWA, iOS shell) stays out until a
@@ -227,7 +227,7 @@ flood recovery, and every engine other than desktop Chrome.
 ### 7.2 Steps 1a and 1b (2026-11-09)
 
 Chrome 155.0.8059.86 (Mac), disposable context; the parent page carried
-Cowboy's App CSP plus `frame-src` for the app host; the child carried the §3
+Matrix's App CSP plus `frame-src` for the app host; the child carried the §3
 headers and `sandbox="allow-scripts"`. An HTTP sink (`https://sink.invalid`,
 answered by DevTools interception, which sits after CSP and
 Connection-Allowlist and before the network, and is not subject to Local
@@ -315,7 +315,7 @@ opened top-level or framed without the attribute; `policy` and
 
 ## 8. Infrastructure
 
-None in production beyond Cowboy: the shell is a Web release file and a
+None in production beyond Matrix: the shell is a Web release file and a
 Controller route. First admission still requires the full §7 evidence, run in
 a disposable Chrome launched for the suite on the test machine (its own
 profile directory, flags and DevTools port; never the person's or the
@@ -323,7 +323,7 @@ bridge's browser):
 
 - Chrome's network log (`--log-net-log`) as the authoritative record of every
   host resolution and socket the browser opened during the probes, and
-  DevTools interception of every URL (any host, Cowboy's included) for
+  DevTools interception of every URL (any host, Matrix's included) for
   request contents;
 - STUN/TURN listeners (UDP, TCP, TLS) for WebRTC, which the network log does
   not cover;
@@ -349,29 +349,29 @@ evidence only.
    admission, with the `widget-apps-dom` suite run against the real route on
    a disposable local stack.
 3. The first admission row (desktop Chrome on the Mac, the version the suite
-   passed on), then real-use checks on Cowboy.
+   passed on), then real-use checks on Matrix.
 
 ## 10. Phase C trust tiers (owner direction, 2026-11-11; not yet approved)
 
 Superseded by the phase C design draft, [`widget-apps-mcp.md`](widget-apps-mcp.md).
 
 Phase C renders MCP Apps (`ui://` resources) from MCP servers. Most of them
-will be Cowboy's own servers; the owner asked that those not be held to the
+will be Matrix's own servers; the owner asked that those not be held to the
 third-party bar. Trust follows who wrote the code, never what content says:
 
 - **Agent-written** (`app`, `dom_app`): untrusted always, since a prompt
   injection can author them; phases A and B as designed.
-- **First-party MCP Apps**: served by MCP servers whose package Cowboy
-  verifies (a signed Cowboy plugin or a server pinned in Cowboy's own
+- **First-party MCP Apps**: served by MCP servers whose package Matrix
+  verifies (a signed Matrix plugin or a server pinned in Matrix's own
   configuration). Same opaque frame and same-origin shell, never
   `allow-same-origin`, but the policy may grant the app's declared network
   origins (`connect-src` and `Connection-Allowlist` list them), its own
   server's tools without a confirmation per call, host-backed storage over the
-  port, and links opened through Cowboy.
+  port, and links opened through Matrix.
 - **Third-party MCP Apps**: everything of the agent-written tier plus the MCP
   Apps contract; declared domains shown to the person; tools confirmed per
   call; and, if an app needs `allow-same-origin` or a real origin, it runs on
-  `thundersparrow.top`, never on Cowboy's origin.
+  `thundersparrow.top`, never on Matrix's origin.
 
 Review of revision 4 (`call-26918e60062dfe76ed7d5b86`): package verification
 is not authority for privileged execution, since a pinned server may be a third

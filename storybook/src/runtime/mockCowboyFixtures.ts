@@ -367,7 +367,7 @@ index 4a912cd..f82d910 100644
       additions: 148,
       deletions: 0,
       content: `/**
- * In-browser Mock Cowboy Server powering real <DesktopApp /> and <MobileApp />
+ * In-browser Mock Matrix Server powering real <DesktopApp /> and <MobileApp />
  * inside Storybook 11 with zero external daemon dependency.
  */
 export interface MockServerStatus {
@@ -383,7 +383,7 @@ index 0000000..903f12a
 +++ b/storybook/src/runtime/mockCowboyServer.ts
 @@ -0,0 +1,18 @@
 +/**
-+ * In-browser Mock Cowboy Server powering real <DesktopApp /> and <MobileApp />
++ * In-browser Mock Matrix Server powering real <DesktopApp /> and <MobileApp />
 + * inside Storybook 11 with zero external daemon dependency.
 + */
 +export interface MockServerStatus {
@@ -486,7 +486,7 @@ function buildWorkspaceTimeline(sessionId: string): Envelope[] {
         sessionUpdate: "agent_thought_chunk",
         content: {
           type: "text",
-          text: "Cowboy's frontend talks to the backend exclusively through `/api/*` and one `/ws` socket (`cowboy-sync-v1`). By bridging both in Storybook's browser runtime, we can render the exact production `<DesktopApp />` and `<MobileApp />` with zero copy-paste drift.",
+          text: "Matrix's frontend talks to the backend exclusively through `/api/*` and one `/ws` socket (`cowboy-sync-v1`). By bridging both in Storybook's browser runtime, we can render the exact production `<DesktopApp />` and `<MobileApp />` with zero copy-paste drift.",
         },
       },
     },
@@ -516,7 +516,7 @@ function buildWorkspaceTimeline(sessionId: string): Envelope[] {
         content: {
           type: "text",
           text: [
-            "The live **Cowboy Full App Sandbox** is running directly on real production code.",
+            "The live **Matrix Full App Sandbox** is running directly on real production code.",
             "",
             "Try any of these right here:",
             "- **Type & send a message** in the real CodeMirror 6 composer below to watch a live streaming turn (thinking → tool call → markdown reply).",
@@ -618,7 +618,7 @@ function buildApprovalTimeline(sessionId: string, withPermission: boolean): Enve
         sessionUpdate: "user_message_chunk",
         content: {
           type: "text",
-          text: "Promote the verified Cowboy Storybook & iOS build artifacts to the staging preview host.",
+          text: "Promote the verified Matrix Storybook & iOS build artifacts to the staging preview host.",
         },
       },
     },
@@ -791,7 +791,7 @@ export function createLiveScenario(scenario: LiveScenarioId): LiveScenarioState 
     folders: [
       {
         id: "fld-cowboy",
-        name: "Cowboy UI",
+        name: "Matrix UI",
         parent: null,
         position: 0,
         project: "cowboy",

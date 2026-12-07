@@ -52,7 +52,7 @@ export function ProductAccountMenu(): React.JSX.Element {
             Sign out
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.4 }}>
-            Cowboy removes its session first. Running agents keep working in
+            Matrix removes its session first. Running agents keep working in
             the background.
           </Typography>
         </Box>
@@ -76,7 +76,7 @@ export function ProductAccountMenu(): React.JSX.Element {
           >
             {busy === "provider"
               ? "Signing out…"
-              : `Sign out of Cowboy and ${providerLabel}`}
+              : `Sign out of Matrix and ${providerLabel}`}
           </Button>
         )}
         <Button
@@ -85,12 +85,12 @@ export function ProductAccountMenu(): React.JSX.Element {
           disabled={busy !== null}
           onClick={() => run("all")}
         >
-          {busy === "all" ? "Signing out…" : "Sign out all Cowboy sessions"}
+          {busy === "all" ? "Signing out…" : "Sign out all Matrix sessions"}
         </Button>
         {logout?.backchannel_logout && providerMethod && (
           <Typography variant="caption" color="text.secondary">
             This service accepts signed {providerLabel} logout notifications,
-            so provider-initiated sign-out also revokes matching Cowboy
+            so provider-initiated sign-out also revokes matching Matrix
             sessions.
           </Typography>
         )}

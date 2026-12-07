@@ -8,7 +8,7 @@ import { useCowboySkills } from "./useCowboySkills";
 function Directory({ data }: { data: SkillDirectory }) {
   return (
     <Stack spacing={2}>
-      <Typography variant="h6">Cowboy Skills</Typography>
+      <Typography variant="h6">Matrix Skills</Typography>
       {data.skills.map((skill) => (
         <Box key={skill.id} sx={{ borderBottom: 1, borderColor: "divider", pb: 1 }}>
           <Stack direction="row" gap={1} flexWrap="wrap">
@@ -97,7 +97,7 @@ export function CowboyIntegrationSettings() {
       </Typography>
       {error && <Alert severity="error">{error}</Alert>}
       {!data ? (
-        <Button onClick={() => void reload()}>Load Cowboy Skills</Button>
+        <Button onClick={() => void reload()}>Load Matrix Skills</Button>
       ) : (
         <>
           <Directory data={data} />

@@ -17,7 +17,7 @@ interface TrashPreferences {
 }
 
 /** The owner's Trash retention (`preferences.trash`), stored on the Controller
- *  so every device and the Cowboy MCP agree. */
+ *  so every device and the Matrix MCP agree. */
 export function useTrashRetention(connected: boolean): {
   readonly days: number;
   readonly saving: boolean;

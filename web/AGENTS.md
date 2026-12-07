@@ -51,7 +51,7 @@ routinely breaks another.
   `bun run test` in `web/` (the cowboy web gate). Do not run a repo-wide
   `biome format --write`. Tests use `bun:test`; `test-preload.ts` supplies the browser
   globals Bun lacks.
-- Browser UI conformance must use the real Cowboy theme through
+- Browser UI conformance must use the real Matrix theme through
   `src/browserProductTheme.tsx` (or `useThemeMode` when testing theme changes).
   Do not replace product overrides with a bare MUI `createTheme()` or copied
   component styles. The isolated `tools/idb-browser-conformance.ts` runner
@@ -114,7 +114,7 @@ the peek, or freeze the session list to make a swipe cheaper.
 
 ## Desktop and mobile are separate products
 
-Follow [Cowboy's core UX principles](../docs/ux-principles.md). Efficiency is
+Follow [Matrix's core UX principles](../docs/ux-principles.md). Efficiency is
 the deciding criterion: Mobile puts frequent control near the bottom without
 covering reading content; Desktop keeps useful commands visible and uses its
 keyboard grammar. The Code Review bottom workbench follows this contract.
@@ -183,7 +183,7 @@ title and controls in a large capsule. Descriptions belong in the Settings index
   shortcuts. Desktop keys come from one primitive set (FOCUS.md "The primitive
   set"): modes, Vim motions, item verbs, the LazyVim-style leader, letter
   labels and a few semantic chords. The leader is `Space` (`␣`) wherever
-  Cowboy owns the key and `Cmd+K` (macOS) / `Alt+K` from Insert and native
+  Matrix owns the key and `Cmd+K` (macOS) / `Alt+K` from Insert and native
   fields; it shows a which-key panel and lights every live `␣X` slot drawn on
   the controls. (The 2026-10-05 user decision replaced the earlier "no Space
   leader" rule.) Never during IME composition or through an exclusive
@@ -196,7 +196,7 @@ title and controls in a large capsule. Descriptions belong in the Settings index
   `sx`. Build custom primitives only where MUI has no suitable interaction
   model, such as pane splitters and the Vim status line.
 - Desktop must never render a page-wide Vimium-style target-hint overlay or
-  reserve bare `f` for one. It duplicates Cowboy's own navigation model and
+  reserve bare `f` for one. It duplicates Matrix's own navigation model and
   obscures the working surface. Scoped labels are the exception: `'` in the
   focused list and the leader inside one modal (FOCUS.md "Labels"). Keep
   actions reachable through native focus, direct Vim motions, visible
@@ -266,7 +266,7 @@ more than its bytes.
 
 ## 4-Layer UI & Business Logic Separation (mechanically enforced)
 
-Keep Cowboy's frontend cleanly separated across four layers so views can be
+Keep Matrix's frontend cleanly separated across four layers so views can be
 redesigned, unit-tested, and rendered directly in Storybook 11 without live
 backend sockets or global store singletons:
 
@@ -329,7 +329,7 @@ backend sockets or global store singletons:
 The installed PWA must open from this device on a weak connection, which is
 slow rather than failed. `public/sw.js` answers navigations from the cached
 shell and refreshes it behind; `ProductAuthGate` mounts from the cached
-principal, and past that principal's deadline it still mounts while Cowboy is
+principal, and past that principal's deadline it still mounts while Matrix is
 unreachable or the device is offline (the login answer, another account or
 the lock wins on contact); the product database adopts its remembered
 dataset; the lazy surface keeps the splash. Any new `await fetch(...)` before first paint brings
@@ -339,7 +339,7 @@ before it promotes a deployed shell. Background and measurements:
 [`docs/offline-first-sync.md`](../docs/offline-first-sync.md).
 
 What that boot PAINTS is three layers, in `index.html`, `BootSkeleton.tsx` and
-`bootSnapshot.ts`: a static skeleton of Cowboy's layout, then the user's real
+`bootSnapshot.ts`: a static skeleton of Matrix's layout, then the user's real
 last screen restored from Cache Storage as an inert closed-shadow-root overlay,
 then the live app cross-fading in over it. Rules worth keeping:
 
@@ -366,7 +366,7 @@ then the live app cross-fading in over it. Rules worth keeping:
    under the nix sandbox on hawk — see the columbus memory on the Vite FOD DNS sandbox,
    recorded for the previous builder).
 4. A web-only host switch atomically retargets `/run/cowboy-web`; it does not
-   restart Cowboy, Machine, or session workers. Verify the new `/version` and
+   restart Matrix, Machine, or session workers. Verify the new `/version` and
    `sw.js`; the PWA foreground update check performs the reload.
 5. Desktop also has a pre-module recovery guard in `index.html`. Keep it before
    `/src/main.tsx`: it is the only layer that can recover an installed Desktop

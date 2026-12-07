@@ -30,21 +30,21 @@ function capacityMessage(
         label: "Too many views",
         title: "Client channel limit reached",
         detail:
-          "This logical client has too many open Cowboy views. Close a duplicate tab or window, then this view will reconnect automatically.",
+          "This logical client has too many open Matrix views. Close a duplicate tab or window, then this view will reconnect automatically.",
       };
     case "lost":
       return {
         label: "Seat released",
         title: "This active seat was released",
         detail:
-          "Another signed-in view reclaimed this client. Cowboy is reconnecting and will wait for the next available seat.",
+          "Another signed-in view reclaimed this client. Matrix is reconnecting and will wait for the next available seat.",
       };
     case "unavailable":
       return {
         label: "Capacity unavailable",
         title: "Capacity service unavailable",
         detail:
-          "Cowboy closed the mutating connection because it could not safely verify the active-client lease. It will retry automatically.",
+          "Matrix closed the mutating connection because it could not safely verify the active-client lease. It will retry automatically.",
       };
   }
 }

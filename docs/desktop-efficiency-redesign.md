@@ -5,7 +5,7 @@ Status: architectural direction; the live interaction contract in
 
 ## Product boundary
 
-Cowboy Desktop and Cowboy Mobile are separate products.
+Matrix Desktop and Matrix Mobile are separate products.
 
 - Desktop optimizes for throughput: keyboard-first operation, dense parallel
   context, visible capability, composable commands, and aggressive use of space.
@@ -86,7 +86,7 @@ Workspace bindings must not steal valid editor Vim sequences.
 
 ### Direct discovery and sequential commands
 
-Cowboy does not add a Space leader layer. Basic Vim motion, a small stable
+Matrix does not add a Space leader layer. Basic Vim motion, a small stable
 workspace prefix (`Cmd+K` on macOS, `Alt+K` on Windows/Linux), contextual key
 slots, `Mod+Shift+P` Command Palette, and `Mod+/` shortcut guide remain visible
 and usable from editor Insert/Normal/Visual modes. Global bare product letters
@@ -114,7 +114,7 @@ and accessibility contract live in `web/src/desktop/FOCUS.md`.
 
 ### No page-wide target overlays
 
-Cowboy Desktop never renders a Vimium-style target-hint layer over the working
+Matrix Desktop never renders a Vimium-style target-hint layer over the working
 surface and never reserves bare `f` for one. A dense page can expose hundreds
 of targets; covering the content with generated key tokens raises visual and
 cognitive load and conflicts with Prompt Vim's native `f<char>` motion.

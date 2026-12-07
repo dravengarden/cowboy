@@ -806,7 +806,7 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
       "",
       "| Tool | Mechanism |",
       "| --- | --- |",
-      "| **Cowboy** | `MessageWithActions` |",
+      "| **Matrix** | `MessageWithActions` |",
       "",
       ...Array.from({ length: 24 }, (_, idx) => `Paragraph line ${String(idx + 1)} with \`snake_case_${String(idx)}\` detail.`),
     ].join("\n");
@@ -887,7 +887,7 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
       copyBtn.click();
       await until(() => writtenPlain.length === 1 && writtenHtml.length === 1, "dual-MIME Copy write");
       check(writtenHtml[0]!.includes("<table") && writtenHtml[0]!.includes("<code>App.tsx</code>") && !writtenHtml[0]!.includes("file:///"), `clean HTML clipboard (${writtenHtml[0]!.slice(0, 120)})`);
-      check(writtenPlain[0]!.includes("Cowboy\tMessageWithActions") && !writtenPlain[0]!.includes("###"), `clean plain text clipboard (${writtenPlain[0]!.slice(0, 120)})`);
+      check(writtenPlain[0]!.includes("Matrix\tMessageWithActions") && !writtenPlain[0]!.includes("###"), `clean plain text clipboard (${writtenPlain[0]!.slice(0, 120)})`);
       await until(() => copyBtn.textContent?.includes("Copied") === true, "Copied button confirmation");
 
       // Click Markdown -> writes verbatim raw Markdown

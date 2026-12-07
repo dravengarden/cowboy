@@ -74,7 +74,7 @@ const message = {
   version: 1,
   category: "permission",
   sessionId: "planner",
-  title: "Cowboy needs your input",
+  title: "Matrix needs your input",
   body: "Review the pending request.",
 };
 

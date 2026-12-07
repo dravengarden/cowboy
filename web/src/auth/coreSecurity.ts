@@ -1,4 +1,4 @@
-/** Local authentication presentation belongs to Cowboy, never a Catalog host.
+/** Local authentication presentation belongs to Matrix, never a Catalog host.
  * These decisions project Service policy; the server still authorizes requests.
  */
 export const PASSWORD_LOGIN_METHOD = "password";

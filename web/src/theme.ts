@@ -2,7 +2,7 @@ import { uiSize, UI_FONT_FAMILY, UI_ICON, UI_RADIUS, UI_TYPE } from "./ui/tokens
 import { desktopSize } from "./surface/desktopSize";
 import { loadingProgress, loadingProgressKeyframes } from "./loadingProgress";
 import { thoughtLensGlobals } from "./thoughtSurface";
-// Cowboy owns the resolved complete theme. MUI receives concrete aliases
+// Matrix owns the resolved complete theme. MUI receives concrete aliases
 // for its internals and CSS vars for component styling.
 import { useLayoutEffect, useMemo } from "react";
 import { createTheme, type Theme, type ThemeOptions } from "@mui/material";
@@ -276,7 +276,7 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
     },
   },
   // MUI's Button start/end-icon rules use fixed 18px/20px glyphs by
-  // default. That breaks Cowboy's global font-size contract: labels grow
+  // default. That breaks Matrix's global font-size contract: labels grow
   // while their action glyphs stay behind. Own the child size with rem so
   // every ordinary Button icon follows the root scale. The physical tap
   // target remains independently bounded below on touch surfaces.
@@ -387,7 +387,7 @@ const desktopIconComponents: NonNullable<ThemeOptions["components"]> = {
   },
 };
 
-/** Cowboy's MUI theme for one resolved appearance palette. `useThemeMode`
+/** Matrix's MUI theme for one resolved appearance palette. `useThemeMode`
  *  builds it from the persisted choice; scenes and fixtures build it for a
  *  fixed mode through `CowboyThemeProvider`. */
 export function createCowboyTheme(

@@ -444,7 +444,7 @@ test("legacy Grok transient RPC errors use generic safe copy", () => {
   }, "Waiting for usage data.");
   assertEquals(
     message,
-    "xAI usage is temporarily unavailable. Cowboy will retry automatically.",
+    "xAI usage is temporarily unavailable. Matrix will retry automatically.",
   );
   assertEquals(message.includes("{"), false);
 });
@@ -461,7 +461,7 @@ test("legacy OpenAI RPC errors never leak through the usage UI", () => {
   const message = providerUsageErrorMessage(usage, "Waiting for usage data.");
   assertEquals(
     message,
-    "OpenAI usage is temporarily unavailable. Cowboy will retry automatically.",
+    "OpenAI usage is temporarily unavailable. Matrix will retry automatically.",
   );
   assertEquals(message.includes("{"), false);
 });

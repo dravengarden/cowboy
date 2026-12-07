@@ -71,7 +71,7 @@ remain separate [completion exits](history/plugin-refactor-completion.md).
 
 During the 2026-09-15 gate, newly published
 [GHSA-2mjx-qc3c-rqvc](https://github.com/rustls/rustls/security/advisories/GHSA-2mjx-qc3c-rqvc)
-rejected the retained Cowboy Rustls 0.23.40 dependency. The minimum and lock now
+rejected the retained Matrix Rustls 0.23.40 dependency. The minimum and lock now
 select the official patched 0.23.45 and its WebPKI 0.103.15 dependency; no advisory
 exception or TLS policy relaxation was added. The Nix vendor staging checksum
 was recomputed and verified with the owned builder. This changes the core

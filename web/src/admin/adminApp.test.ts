@@ -8,7 +8,7 @@ const swUrl = new URL("../../public/sw.js", import.meta.url);
 
 test("first-run admin sends the operator to product setup on /", async () => {
   const source = await readFile(appUrl, "utf8");
-  assertStringIncludes(source, "Open Cowboy");
+  assertStringIncludes(source, "Open Matrix");
   assertStringIncludes(source, "Open / to enter the setup code");
   assertStringIncludes(source, "the only account");
   assertEquals(source.includes("Create admin"), false);

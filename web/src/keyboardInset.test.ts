@@ -97,7 +97,7 @@ test("PWA inset follows the painted box, not a stale innerHeight", () => {
   // Safari tabs: layout already shrank for the keyboard; visualViewport
   // is then shorter by the compact URL pill (offsetTop often 0). That
   // remainder is browser chrome, not cover — padding it is the lavender
-  // band above cowboy.stormbird.xyz.
+  // band above matrix.stormbird.xyz.
   assertEquals(keyboardCoverOverlap(510, 430), 0);
   assertEquals(keyboardCoverOverlap(510, 400), 0);
   assertEquals(keyboardCoverOverlap(510, 400, 10), 0);

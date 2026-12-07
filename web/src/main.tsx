@@ -153,7 +153,7 @@ if (bootFailure) {
   reportClientLog(
     "error",
     "client_update_boot_failed",
-    "A deployed Cowboy build did not start; rolling back",
+    "A deployed Matrix build did not start; rolling back",
     { target_build: bootFailure.to },
   );
   void rollbackToPreviousBuild().then((result) => {
@@ -163,7 +163,7 @@ if (bootFailure) {
       reportClientLog(
         "warn",
         "client_update_rollback_unavailable",
-        "No previous Cowboy build was cached to roll back to",
+        "No previous Matrix build was cached to roll back to",
         { target_build: bootFailure.to },
       );
       return;

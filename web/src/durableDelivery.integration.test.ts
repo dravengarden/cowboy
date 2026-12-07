@@ -227,7 +227,7 @@ test("late hydration preserves live authority and restores only unconfirmed outb
   store.applyPatch(
     snapshotPatch(7, { rows: ["live server row"] }, ["cmid-already-confirmed"]),
   );
-  // Cowboy can receive this patch while IndexedDB is still enumerating keys;
+  // Matrix can receive this patch while IndexedDB is still enumerating keys;
   // the per-session hydrate call starts only after the live base already exists.
   const hydration = store.hydrate();
   store.mutate("submit", { text: "typed after socket open" }, "cmid-live");

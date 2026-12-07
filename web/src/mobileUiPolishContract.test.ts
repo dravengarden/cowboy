@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "bun:test";
 
-test("FloatingActionIsland uses unified Cowboy frosted-matte glass with no radial glare or double blur", async () => {
+test("FloatingActionIsland uses unified Matrix frosted-matte glass with no radial glare or double blur", async () => {
   const bottomSheet = await readFile(new URL("../../components/app-shell/bottom-sheet.tsx", import.meta.url), "utf8");
   const bottomEdge = await readFile(new URL("../../components/app-shell/reader-bottom-edge.ts", import.meta.url), "utf8");
   const contextSummary = await readFile(new URL("../../components/app-shell/sheet-context-summary.tsx", import.meta.url), "utf8");

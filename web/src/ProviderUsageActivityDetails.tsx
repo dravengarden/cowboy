@@ -221,10 +221,10 @@ export function ProviderUsageActivityDetails({
       ) : null}
       {!activityLoading && (requests === undefined || requests === 0) && !telemetryError && (
         <Stack spacing={0.15}>
-          <Typography variant="body2">No Cowboy usage recorded yet.</Typography>
+          <Typography variant="body2">No Matrix usage recorded yet.</Typography>
           <Typography variant="caption" color="text.secondary">
             {machineCount > 0 ? `${String(machineCount)} Machines reporting. ` : ""}
-            Cowboy has not received request telemetry from a Columbus Provider gateway in this
+            Matrix has not received request telemetry from a Columbus Provider gateway in this
             window.
           </Typography>
         </Stack>

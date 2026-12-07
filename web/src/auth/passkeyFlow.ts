@@ -276,7 +276,7 @@ export async function reconcileExternalPasskeyAfterBrowserClose(
 
   if (lastRetryableError) {
     throw new AuthApiError(
-      "Cowboy could not confirm the completed Passkey. Please try again.",
+      "Matrix could not confirm the completed Passkey. Please try again.",
       503,
     );
   }
@@ -402,7 +402,7 @@ async function runExternalPasskey(
         );
         if (result.status === "complete") return result;
         throw new AuthApiError(
-          "Cowboy could not confirm the completed Passkey. Please try again.",
+          "Matrix could not confirm the completed Passkey. Please try again.",
           503,
         );
       }
@@ -535,23 +535,23 @@ export function passkeyErrorMessage(
       // case is the difference between "try again" and knowing what to change.
       return ceremony === "register"
         ? "Passkey setup was dismissed or timed out. Nothing was added; try again."
-        : "No Passkey was used: the prompt was dismissed, it timed out, or the provider that answered has no Cowboy Passkey. Try again and choose the one that holds it.";
+        : "No Passkey was used: the prompt was dismissed, it timed out, or the provider that answered has no Matrix Passkey. Try again and choose the one that holds it.";
     }
     if (reason.name === "InvalidStateError") {
       // The standard way to end up here is doing the right thing — adding a
       // second Passkey — and picking the provider that already has one.
       return ceremony === "register"
-        ? "That provider already holds a Cowboy Passkey. To add a second, choose a different one in the prompt."
+        ? "That provider already holds a Matrix Passkey. To add a second, choose a different one in the prompt."
         : "This Passkey is already registered.";
     }
     if (reason.name === "ConstraintError") {
       return "The Passkey provider could not verify you locally. Set up a device unlock — Touch ID, Windows Hello, or a PIN — then try again.";
     }
     if (reason.name === "NotSupportedError") {
-      return "This browser or Passkey provider cannot create the kind of Passkey Cowboy requires.";
+      return "This browser or Passkey provider cannot create the kind of Passkey Matrix requires.";
     }
     if (reason.name === "SecurityError") {
-      return "This browser cannot use Passkeys for this Cowboy address.";
+      return "This browser cannot use Passkeys for this Matrix address.";
     }
     if (reason.name === "UnknownError") {
       return "The Passkey provider failed without saying why. Try again, or choose a different provider in the prompt.";

@@ -1,4 +1,4 @@
-/** Cowboy's Obsidian-aligned workspace swipe.
+/** Matrix's Obsidian-aligned workspace swipe.
  *
  *  Obsidian mobile does not use an edge-only pan or a 10px Hammer slop on
  *  the note. A one-finger horizontal swipe from anywhere claims the

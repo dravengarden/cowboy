@@ -313,10 +313,10 @@ export function editorPluginIncompatibility(
   manifest: EditorPluginManifest,
 ): string | null {
   if (manifest.api.major !== EDITOR_PLUGIN_API.major) {
-    return `needs editor plugin API ${manifest.api.major}.x; this Cowboy provides ${EDITOR_PLUGIN_API.major}.${EDITOR_PLUGIN_API.minor}`;
+    return `needs editor plugin API ${manifest.api.major}.x; this Matrix provides ${EDITOR_PLUGIN_API.major}.${EDITOR_PLUGIN_API.minor}`;
   }
   if (manifest.api.minor > EDITOR_PLUGIN_API.minor) {
-    return `needs editor plugin API ${manifest.api.major}.${manifest.api.minor}; update Cowboy first`;
+    return `needs editor plugin API ${manifest.api.major}.${manifest.api.minor}; update Matrix first`;
   }
   return null;
 }

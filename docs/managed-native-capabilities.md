@@ -1,7 +1,7 @@
 # Managed native capabilities
 
 The first capability profile supports `image.generate` and `image.edit` through
-the existing four Cowboy MCP tools. The calling agent decides when it needs an
+the existing four Matrix MCP tools. The calling agent decides when it needs an
 image. CLI calls remain supported. Installation and production acceptance are
 separate from the source contract described here.
 
@@ -18,7 +18,7 @@ For each extension:
 
 1. Identify native Provider coverage and the residual cross-Provider,
    cross-machine or workspace gap. Prefer the native tool and narrowest adapter;
-   record when native support would let Cowboy remove that adapter. Classify
+   record when native support would let Matrix remove that adapter. Classify
    Claude support as shared, adapter-backed or an explicit unavailable fallback.
 2. Discover support from installed signed Provider declarations. Keep capability
    and input help on demand, revision-cache unchanged discovery, and reuse the
@@ -31,7 +31,7 @@ For each extension:
    overhead; do not infer billed savings from request bytes alone.
 4. Reuse the Calls lifecycle while implementing capability-specific validation,
    cancellation and exact original-operation recovery. Never replay a model turn
-   to repair uncertain delivery. Add configuration through Cowboy's shared
+   to repair uncertain delivery. Add configuration through Matrix's shared
    scoped config/control mechanism when a behavioral choice is needed.
 5. Preserve observed behavior in focused tests and this documentation. On later
    Provider upgrades, select incremental checks from the actual runtime/contract
@@ -42,7 +42,7 @@ For each extension:
 
 Codex owns the image tool, model, authentication, native conversation and native
 image history. Its signed Provider package declares `image_v1` and
-`provider.managed-image.v1` (Provider SDK 3.1.14). Cowboy owns parent-scoped
+`provider.managed-image.v1` (Provider SDK 3.1.14). Matrix owns parent-scoped
 admission, placement, cancellation, durable receipts and verified file delivery.
 The profile is discovered from the installed package, not inferred from a
 Provider's name. Unsupported Providers fail closed.
@@ -56,7 +56,7 @@ delivery. Replace this adapter glue when the native/ACP surface provides those
 same scoped capabilities and delivery guarantees.
 
 ```ts
-return await cowboy.calls.capabilities({ capability: "image.generate" });
+return await matrix.calls.capabilities({ capability: "image.generate" });
 // Later: pass if_revision with the returned revision to avoid the catalog again.
 ```
 
@@ -81,7 +81,7 @@ availability/limit decision.
 ```
 
 Inspect the receipt under domain `calls` after an uncertain submission. Read
-`cowboy.calls.result(call_id)` for the terminal result, including
+`matrix.calls.result(call_id)` for the terminal result, including
 `result.artifacts`. An artifact includes its content digest, verified PNG size
 and dimensions, HTTP reference, execution Machine id and absolute path on that
 Machine. No base64 is returned to the calling model. An admitted or completed
@@ -105,7 +105,7 @@ Native code execution retains the read-only/no-network sandbox; remote execution
 uses the ordinary native binding and keeper enforcement. This does not prohibit
 the explicitly requested native image service call.
 
-Only a completed native image tool event identifies a generated artifact. Cowboy
+Only a completed native image tool event identifies a generated artifact. Matrix
 decodes and validates its complete PNG with byte, memory and pixel limits. A
 text path, `savedPath`, view-image result or input echo is not a deliverable.
 There are at most four outputs, each at most 8 MiB and 16 megapixels. The
@@ -136,7 +136,7 @@ strict readers are not rollback targets for those sessions.
 Resident MCP tool definitions do not grow. Capability schemas are loaded on
 demand and revision-cached. A start sends the instruction and selected input
 paths; a result sends only a short caption and file metadata. Managed Codex
-calls skip ACP's additional model request for generating a session title: Cowboy
+calls skip ACP's additional model request for generating a session title: Matrix
 already owns their titles. Image threads use a short purpose-specific native
 base instruction, and keep the signed feature restrictions in both process and
 thread configuration.

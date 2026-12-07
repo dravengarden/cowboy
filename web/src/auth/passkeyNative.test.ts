@@ -56,7 +56,7 @@ test("native registration emits standard WebAuthn JSON", async () => {
     const result = await createPasskeyNatively({
       publicKey: {
         challenge: "challenge",
-        rp: { id: "cowboy.example", name: "Cowboy" },
+        rp: { id: "cowboy.example", name: "Matrix" },
         user: { id: "user", name: "owner", displayName: "Owner" },
       },
     });

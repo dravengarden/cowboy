@@ -1,4 +1,4 @@
-// Cowboy's React adapter for the sibling state-store component.
+// Matrix's React adapter for the sibling state-store component.
 import { useSyncExternalStore } from "react";
 import type { ReadableStore } from "./store.ts";
 

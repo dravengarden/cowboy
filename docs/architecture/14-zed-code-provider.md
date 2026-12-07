@@ -1,7 +1,7 @@
 # Isolated Zed Code Provider
 
-Cowboy Code may use Zed's headless project, worktree, buffer, and LSP logic,
-but it must not link that implementation into the MIT-licensed Cowboy daemon.
+Matrix Code may use Zed's headless project, worktree, buffer, and LSP logic,
+but it must not link that implementation into the MIT-licensed Matrix daemon.
 The Zed crates and wire schema used by remote development are
 GPL-3.0-or-later. They therefore live in a separately built and distributed
 `cowboy-zed-adapter` process. Its source is the `zed` plugin under
@@ -18,7 +18,7 @@ The initial compatibility target is:
 
 An upgrade changes both values together, bumps the Zed plugin version, and must
 pass the adapter protocol fixtures plus `just plugin-check` before deployment.
-Cowboy never discovers or executes the mutable
+Matrix never discovers or executes the mutable
 server under `~/.zed_server`. New Plugin releases own the exact adapter/server
 pair and its typed launch/readiness graph. The package's Nix recipes under
 `plugins/zed/runtime` build a static distributable Linux adapter; a regular
@@ -100,9 +100,9 @@ instead of silently treating absent LSP results as success.
 
 ## Stable socket contract
 
-Cowboy talks to the adapter over a private Unix socket. The adapter owns Zed
+Matrix talks to the adapter over a private Unix socket. The adapter owns Zed
 `Envelope`, project/worktree IDs, scan IDs, buffer IDs, language-server IDs,
-reconnect, and replay. Cowboy sees only versioned product messages:
+reconnect, and replay. Matrix sees only versioned product messages:
 
 - idempotently ensure a worktree for manifest/capability discovery without
   acquiring a UI lease;
@@ -120,13 +120,13 @@ snapshot before deltas resume.
 ## Failure behavior
 
 The existing `LocalCodeProvider` remains the file/Git fallback. Adapter failure
-must not blank Code, block Agent traffic, or restart Cowboy. It disables only
+must not blank Code, block Agent traffic, or restart Matrix. It disables only
 language intelligence and provider-driven deltas, exposes the reason in
 capabilities, and retries with bounded backoff. A low-frequency manifest
 reconciliation remains active even after delta streaming is healthy.
 
 The first production slices implement idempotent worktree ensure plus leased
 worktree and read-only buffer open/close operations against the pinned Zed
-server. Cowboy's manifest reports `provider: "zed"` and `state: "ready"` only
+server. Matrix's manifest reports `provider: "zed"` and `state: "ready"` only
 after the ensure response succeeds; individual LSP capabilities remain false
 until their stable adapter messages are implemented.

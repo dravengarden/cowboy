@@ -11,7 +11,7 @@ const frontendDesign = await readFile(
 const providerSurfaceSource = await readProviderSurfaceSource();
 const providerManagementSource = await readProviderManagementSource();
 
-test("functional Button icons follow Cowboy's global font scale", () => {
+test("functional Button icons follow Matrix's global font scale", () => {
   assertEquals(
     themeSource.includes(
       '"& .MuiButton-startIcon.MuiButton-icon > :nth-of-type(1), & .MuiButton-endIcon.MuiButton-icon > :nth-of-type(1)"',
@@ -24,7 +24,7 @@ test("functional Button icons follow Cowboy's global font scale", () => {
   assertEquals(frontendDesign.includes("Do not introduce a fixed-pixel glyph"), true);
 });
 
-test("Provider management marks and labels follow Cowboy's global font scale", () => {
+test("Provider management marks and labels follow Matrix's global font scale", () => {
   assertEquals(
     providerSurfaceSource.includes("? `calc(${size}px * var(--cowboy-font-scale, 1))`"),
     true,

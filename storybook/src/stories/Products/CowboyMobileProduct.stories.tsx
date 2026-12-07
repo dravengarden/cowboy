@@ -94,7 +94,7 @@ interface MobileSession {
 const MOBILE_SESSIONS: MobileSession[] = [
   {
     id: "mob-1",
-    title: "Cowboy Mobile Redesign Prep",
+    title: "Matrix Mobile Redesign Prep",
     provider: "claude-code",
     machine: "hawk",
     branch: "feat/cowboy-ui-refactor-deep",
@@ -113,7 +113,7 @@ const MOBILE_SESSIONS: MobileSession[] = [
         chunks: [
           {
             type: "text",
-            text: "Cowboy Mobile is now interactive inside Storybook:\n\n- Tap the **Sessions** button to slide in folders & sparklines\n- Tap **Review** for the bottom Diff/Source workbench\n- Switch to **Explore** for page-turn reading mode\n- Tap **Settings** for Passkey policy, Quotas & Diagnostic Logs",
+            text: "Matrix Mobile is now interactive inside Storybook:\n\n- Tap the **Sessions** button to slide in folders & sparklines\n- Tap **Review** for the bottom Diff/Source workbench\n- Switch to **Explore** for page-turn reading mode\n- Tap **Settings** for Passkey policy, Quotas & Diagnostic Logs",
           },
         ],
       },
@@ -565,7 +565,7 @@ function CowboyMobileProduct({
           >
             <InputBase
               fullWidth
-              placeholder="Ask Cowboy…"
+              placeholder="Ask Matrix…"
               value={composer}
               onChange={(e) => setComposer(e.target.value)}
               onKeyDown={(e) => {
@@ -759,7 +759,7 @@ function CowboyMobileProduct({
 }
 
 const meta = preview.meta({
-  title: "Product/Cowboy Mobile",
+  title: "Product/Matrix Mobile",
   parameters: { layout: "fullscreen" },
 });
 

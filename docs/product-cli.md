@@ -56,7 +56,7 @@ cowboy send '{"type":"set_paused","session_id":"ID","paused":true}'
 
 `api` signs any HTTP route the Web UI calls and prints the response body.
 `send` delivers one WebSocket command (the `Inbound` protocol in `src/core.rs`)
-and fails if Cowboy refuses it. A Web UI capability without a dedicated
+and fails if Matrix refuses it. A Web UI capability without a dedicated
 subcommand is therefore never out of reach; frequently used ones get a
 subcommand like `session`.
 

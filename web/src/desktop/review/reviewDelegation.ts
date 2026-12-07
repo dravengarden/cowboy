@@ -19,7 +19,7 @@ import type { ReviewWorkbench } from "./useReviewWorkbench";
 export function reviewDelegationPrompt(task: string, path: string, remark: string, root: string | undefined): string {
   const where = root ?? "your current working directory";
   return [
-    "Review this code for concrete defects with one Cowboy managed review. Call review.start exactly once with:",
+    "Review this code for concrete defects with one Matrix managed review. Call review.start exactly once with:",
     `- task: "${task}"`,
     `- base: the full SHA of \`git -C ${where} rev-parse HEAD\` (never shortened)`,
     `- root: ${root ? `"${root}"` : "your current working directory, as an absolute path"}`,

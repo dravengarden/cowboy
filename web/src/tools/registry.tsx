@@ -23,7 +23,7 @@ import {
   ShellCommandView,
   textOfContent,
 } from "./blocks";
-import { mcpIdentity } from "./presentation";
+import { mcpIdentity, mcpPresentationIdentity } from "./presentation";
 import { terminalDisplaySegments } from "./terminalHighlight";
 import { toolResult } from "./result";
 import { StructuredResult } from "./StructuredResult";
@@ -320,8 +320,8 @@ const MCP_WIDGETS: Record<string, McpWidget> = {
     label: "Query",
   },
   "openaiDeveloperDocs:fetch_openai_doc": { primary: "url", label: "Document" },
-  "cowboy:cowboy_execute": { primary: "action", label: "Action", language: "text" },
-  "cowboy:cowboy_receipt": { primary: "operation", label: "Operation ID", language: "text" },
+  "matrix:matrix_execute": { primary: "action", label: "Action", language: "text" },
+  "matrix:matrix_receipt": { primary: "operation", label: "Operation ID", language: "text" },
   "zion:memory_get": { primary: "id", label: "Memory ID", language: "text" },
   "zion:memory_forget": { primary: "id", label: "Memory ID", language: "text" },
   "zion:memory_put": { primary: "body", label: "Memory", language: "markdown" },
@@ -332,7 +332,7 @@ const mcpTool: Renderer = (ctx) => {
   const mcp = mcpIdentity(ctx.toolName, ctx.rawInput, ctx.title);
   if (!mcp) return genericTool(ctx);
   const args = { ...mcp.arguments };
-  const widget = MCP_WIDGETS[`${mcp.server === "matrix" ? "zion" : mcp.server}:${mcp.tool}`] ??
+  const widget = MCP_WIDGETS[mcpPresentationIdentity(mcp)] ??
     (typeof args.help === "string"
       ? { primary: "help", label: "Help topic", language: "text" }
       : typeof args.code === "string"
@@ -372,7 +372,8 @@ const mcpTool: Renderer = (ctx) => {
 
 function ResultBody({ ctx }: { ctx: ToolCtx }): React.JSX.Element {
   const result = useMemo(() => toolResult(ctx.content), [ctx.content]);
-  const memory = ["zion", "matrix"].includes(mcpIdentity(ctx.toolName, ctx.rawInput, ctx.title)?.server ?? "");
+  const mcp = mcpIdentity(ctx.toolName, ctx.rawInput, ctx.title);
+  const memory = mcp !== null && mcpPresentationIdentity(mcp).startsWith("zion:memory_");
   const failed = result.error || ctx.status === "failed";
   const missing = ctx.running
     ? "Waiting for tool result…"

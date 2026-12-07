@@ -1,4 +1,4 @@
-# Cowboy MCP Skills and Universal Skills over MCP
+# Matrix MCP Skills and Universal Skills over MCP
 
 Status: design, revision 4 (2026-12-06), after three high-risk design review
 rounds: `call-826dbe6cc81c172789b25001` (Rev 1 → 2),
@@ -7,7 +7,7 @@ rounds: `call-826dbe6cc81c172789b25001` (Rev 1 → 2),
 
 Supersedes [`sol-delegation-preference.md`](sol-delegation-preference.md) and
 replaces per-agent Review Settings in `Agent behavior` / Session `Tools` with
-configurable Cowboy MCP Skills surfaced under `Settings → Cowboy Integration`.
+configurable Matrix MCP Skills surfaced under `Settings → Matrix Integration`.
 
 ---
 
@@ -23,53 +23,53 @@ configurable Cowboy MCP Skills surfaced under `Settings → Cowboy Integration`.
 | R3-6 | high | Automatic `design` routing contradicted routine strength ceiling & high-risk reason | D3: apply existing `selection.rs` routine strength ceiling after ALL automatic selection paths (including `tiers.design` when `risk == "routine"`, quota substitutions, and `models/routing.json` fallback); keep high-risk `reason` requirement unconditional |
 | R3-7 | high | Admission binding vs continuation generation & quota account | D3: do NOT modify `managed_calls/service.rs` or `runner.rs` generation/account contracts; `skills.review` operates strictly as a priority ordering layer inside existing `selection.rs` / `review_routing.rs` (preserving existing admission, continuation, and runner claim contracts verbatim) |
 | R3-8 | high | Pinned claim live hard eligibility checks in `runner.rs` | D3: resolved by R3-7 — `runner.rs:346-368` live hard eligibility checks (`same_model` / family checks) remain completely untouched |
-| R3-9 | high | `provider_startup_failed` / `capacity` are not pure availability failures | D1/D2: narrow skill-level `availability_fallback` strictly to confirmed quota/rate/preset unavailability (`quota_exhausted`, `rate_limited`, `preset_unavailable`); `refusal`, `cyber_flag`, `provider_startup_failed`, `capacity`, and `outcome_unknown` remain terminal for automatic replacement (requiring `cowboy_receipt` reconciliation when uncertain) |
+| R3-9 | high | `provider_startup_failed` / `capacity` are not pure availability failures | D1/D2: narrow skill-level `availability_fallback` strictly to confirmed quota/rate/preset unavailability (`quota_exhausted`, `rate_limited`, `preset_unavailable`); `refusal`, `cyber_flag`, `provider_startup_failed`, `capacity`, and `outcome_unknown` remain terminal for automatic replacement (requiring `matrix_receipt` reconciliation when uncertain) |
 | R3-10 | high | Skill-driven fallback must remain inside Auto admission boundary | D1/D3: `review/SKILL.md` and `dispatch-plan/SKILL.md` explicitly restrict automatic availability fallback to providers already enabled for Auto in `calls.capabilities()` (never escalating to an unopted provider or overriding fixed `calls.default`) |
 | R3-11 | high | Native Composer passthrough risked incarnation & slash races | D6: in Milestone 1, `/cowboy:<id>` **always** uses clean non-slash Composer expansion (never raw slash passthrough); native SEP-2640 passthrough is explicitly deferred to Milestone 2+3 once incarnation-bound native delivery is proven |
-| R3-12 | high | Controller rollback silently disabling newly saved hard restrictions | D2/D3/§5: resolved by R3-3 & R3-4 — because hard safety guardrails (`astra_gate`, `fable_gate`, `agent_tools`, `rounds.rs`, `runner.rs`) remain unchanged in Controller, rolling back Controller never disables any hard restriction; on an older Controller lacking `cowboy.skills.read`, `cowboy://skills/<id>/config` returns `-32002` and skill invocation stops cleanly rather than guessing defaults |
+| R3-12 | high | Controller rollback silently disabling newly saved hard restrictions | D2/D3/§5: resolved by R3-3 & R3-4 — because hard safety guardrails (`astra_gate`, `fable_gate`, `agent_tools`, `rounds.rs`, `runner.rs`) remain unchanged in Controller, rolling back Controller never disables any hard restriction; on an older Controller lacking `matrix.skills.read`, `cowboy://skills/<id>/config` returns `-32002` and skill invocation stops cleanly rather than guessing defaults |
 | R3-13 | medium | `delegation.explicit_only` advisory vs enforced semantics | D2: explicitly label `delegation.explicit_only` as **auto-selection workflow guidance** (models skipped by `prepare-delegation`/`dispatch-plan` when picking default executors; user's explicit prompt always overrides) |
 | R3-14 | medium | Legacy delivery recovery needed explicit reconciliation entry point without re-appending | D7/Plan `t1a`: keep read-only `confirm_from_history` reconciliation on dispatch and native-fork preparation without creating new claims, and stop `src/session_context.rs:562-599` from re-appending retired claims; test confirmed/unconfirmed/recovered claims across restart and fork |
-| R3-15 | medium | `cowboy.skills.load` & `calls.capabilities()` parity for group cutover | D4: `cowboy.skills.load(id)` includes `migrated: bool` and `routing_source: "skills" | "legacy_tools"`; `calls.capabilities()` reflects the exact same effective policy used at admission |
+| R3-15 | medium | `matrix.skills.load` & `calls.capabilities()` parity for group cutover | D4: `matrix.skills.load(id)` includes `migrated: bool` and `routing_source: "skills" | "legacy_tools"`; `calls.capabilities()` reflects the exact same effective policy used at admission |
 | R3-16 | medium | Composer expansion missed saved drafts, queue activation, and pending-row edits | D6/Plan `t3`: centralize `/cowboy:<id>` non-slash expansion in a shared helper called across Composer submit, saved-draft activation (`web/src/store/queueActions.ts`), pending-row edits, and desktop pending buffers (added to `t3` ownership) |
 | R3-17 | medium | Effective child/turn round limits vs `docs/review-routing.md` | D2/D3: `skills.review.rounds` configures ONLY `high_max` (`1..=3`); `routine_max` (1), per-turn caps, lifetime child cap, and mandatory clean-stop remain owned by `selection/rounds.rs` and published accurately in `calls.capabilities()` |
 | R3-18 | medium | Retired `GET /api/preferences/delegation` envelope compatibility | D7: preserve exact legacy envelope `{ preferences: { scope: "delegation", revision, values: { prefer_sol_for_new_sessions: false, retired: true } }, dataset }` on `GET` while returning definitive `410 Gone` on new `PUT` writes and replaying committed receipts |
-| R3-19 | medium | Raw Markdown + config limits did not prove encoded `cowboy.skills.load` `< 16 KiB` | D2/D4: validate the **complete JSON-encoded `cowboy.skills.load(id)` response size `<= 14_336` bytes** (leaving 2 KiB headroom under 16 KiB) in BOTH static catalog tests AND `preferences/skills.rs` write validation |
+| R3-19 | medium | Raw Markdown + config limits did not prove encoded `matrix.skills.load` `< 16 KiB` | D2/D4: validate the **complete JSON-encoded `matrix.skills.load(id)` response size `<= 14_336` bytes** (leaving 2 KiB headroom under 16 KiB) in BOTH static catalog tests AND `preferences/skills.rs` write validation |
 | R3-20 | medium | `src/agent_mcp.rs:202-225` still awaited `AgentStatus` before RPC loop | D5/Plan `t4`: initialize static skill/prompt discovery in `src/agent_mcp.rs` from trusted local launch descriptors (`CALL_CONTEXT_ENV` + `launch_profile_from_descriptors()`) without blocking startup on `AgentStatus`; keep live `cowboy://skills/<id>/config` and `tools/call` gated on live Controller authorization |
 | R3-21 | medium | Pin exact SEP-2640 upstream commit SHA & concrete JSON-RPC fixtures | D5: pinned to `modelcontextprotocol/ext-skills@c040fe23ec084fbb540390f994a50c8c75e72f7b` (`schema/beta/schema.ts`) with exact JSON-RPC request/result/error fixtures embedded below |
 
 ---
 
-## 1. Normative Design Principles (Cowboy MCP Skills)
+## 1. Normative Design Principles (Matrix MCP Skills)
 
-1. **Zero-impact by default.** Cowboy never injects workflow policies or
+1. **Zero-impact by default.** Matrix never injects workflow policies or
    `<system-reminder>` deltas into new ordinary session prompts, never alters a
    session's system prompt when the owner edits configuration, and never nudges
    an agent to run reviews or delegations on its own.
 2. **Explicit skill invocation (unless a repo's own `AGENTS.md` opts in).**
    Review and delegation workflows activate only when the owner explicitly
-   invokes a Cowboy skill (`/cowboy:review`, `/cowboy:prepare-delegation`,
+   invokes a Matrix skill (`/cowboy:review`, `/cowboy:prepare-delegation`,
    `/cowboy:dispatch-plan`, or explicitly asks in their prompt) — or when a
    repository's own `AGENTS.md` defines a project review policy that the agent
    follows.
-3. **Core Cowboy MCP capabilities and linkage remain first-class.** Moving
-   usage to explicit skills never removes Cowboy's underlying MCP primitives or
+3. **Core Matrix MCP capabilities and linkage remain first-class.** Moving
+   usage to explicit skills never removes Matrix's underlying MCP primitives or
    session relationships. Core delegation and linkage (`sessions.delegate`,
    `delegation_task:<child>`, parent completion watches, `DelegationWaitLine`,
    parent-side executor input/approval projection, `share_calls`) and core
    managed calls (`review.start`, `calls.start`, `calls.capabilities`) stay
-   resident as Cowboy MCP's mechanism layer. Skills are the strategy and
+   resident as Matrix MCP's mechanism layer. Skills are the strategy and
    invocation layer above them.
 4. **Skill Config sets defaults and priority policies only — the user's prompt
-   always wins.** Strict precedence for every Cowboy skill:
+   always wins.** Strict precedence for every Matrix skill:
    `Explicit user prompt > Skill Config (defaults & priority policies) > Built-in skill fallback`,
-   operating strictly **within** Cowboy's existing untouched Controller hard
+   operating strictly **within** Matrix's existing untouched Controller hard
    safety guardrails (`astra_gate`, `fable_gate`, `agent_tools`, `runner.rs`,
    `selection/rounds.rs`). Skill Config never weakens or replaces hard
    Controller guardrails.
-5. **Universal Skills over MCP, native-first per Provider.** Cowboy serves its
+5. **Universal Skills over MCP, native-first per Provider.** Matrix serves its
    skills over MCP using **SEP-2640** (`io.modelcontextprotocol/skills`, pinned
    to `modelcontextprotocol/ext-skills@c040fe23ec084fbb540390f994a50c8c75e72f7b`)
-   plus standard MCP Prompts and batched `cowboy_read` (`cowboy.skills.load`).
+   plus standard MCP Prompts and batched `matrix_read` (`matrix.skills.load`).
    Static, digest-pinned `skill://<id>@<sha256-12>/SKILL.md` bodies are
    separated from mutable owner Config (`cowboy://skills/<id>/config`,
    `ttlMs: 0`) so Config edits never mutate digests, never trigger per-version
@@ -81,9 +81,9 @@ configurable Cowboy MCP Skills surfaced under `Settings → Cowboy Integration`.
 
 | Provider (pinned) | Native SEP-2640 (`io.modelcontextprotocol/skills`) | Runtime adapter behavior | Delivery path |
 | --- | --- | --- | --- |
-| **Claude Code** (`anthropic-claude-code` `2.1.333`, `claude-agent-acp` `0.114.0`) | CLI supports SEP-2640 beta since `2.1.331`. | `plugins/claude-code/runtime/launch.mjs:1039-1049` `nativeCommand()` returns `undefined` for colon-qualified names. | **Milestone 1**: transparent non-slash Composer expansion (`cowboy.skills.load`). **Milestone 2+3**: native SEP-2640 once accepted worker pin + `launch.mjs` update pass live conformance (including memory-enabled sessions). |
-| **Codex** (`openai-codex` `0.173.0`, `codex-acp` `2.13.0`) | Not yet (`planned` in `ext-skills` host matrix). | Supports `tools/list`, `resources/list`, `prompts/list`, `read_mcp_resource`. | **Milestone 1**: transparent non-slash Composer expansion → 1-call `cowboy.skills.load("<id>")`. |
-| **Antigravity** (`google-antigravity-cli` `1.5.22`, Remote `antigravity-acp` & Native) | Not yet. | Frozen Remote façade (`facade.mjs:4437-4496`) advertises `tools` only; Native connects directly to `cowboy mcp`. | **Milestone 1**: transparent non-slash Composer expansion → 1-call `cowboy.skills.load("<id>")` (permanent for frozen Remote). |
+| **Claude Code** (`anthropic-claude-code` `2.1.333`, `claude-agent-acp` `0.114.0`) | CLI supports SEP-2640 beta since `2.1.331`. | `plugins/claude-code/runtime/launch.mjs:1039-1049` `nativeCommand()` returns `undefined` for colon-qualified names. | **Milestone 1**: transparent non-slash Composer expansion (`matrix.skills.load`). **Milestone 2+3**: native SEP-2640 once accepted worker pin + `launch.mjs` update pass live conformance (including memory-enabled sessions). |
+| **Codex** (`openai-codex` `0.173.0`, `codex-acp` `2.13.0`) | Not yet (`planned` in `ext-skills` host matrix). | Supports `tools/list`, `resources/list`, `prompts/list`, `read_mcp_resource`. | **Milestone 1**: transparent non-slash Composer expansion → 1-call `matrix.skills.load("<id>")`. |
+| **Antigravity** (`google-antigravity-cli` `1.5.22`, Remote `antigravity-acp` & Native) | Not yet. | Frozen Remote façade (`facade.mjs:4437-4496`) advertises `tools` only; Native connects directly to `cowboy mcp`. | **Milestone 1**: transparent non-slash Composer expansion → 1-call `matrix.skills.load("<id>")` (permanent for frozen Remote). |
 
 ---
 
@@ -99,19 +99,19 @@ static `SKILL.md` bytes, SHA-256 digests, and immutable URIs:
 | --- | --- | --- | --- |
 | `review` | `/cowboy:review` | `review` | On-demand code review, design review, or read-only analysis via `review.start` / `calls.start`. |
 | `prepare-delegation` | `/cowboy:prepare-delegation` | `delegation` | Decision-complete, orthogonal task planning applying `delegation` defaults unless overridden by the user's prompt. |
-| `dispatch-plan` | `/cowboy:dispatch-plan` | `delegation` | Execute an approved plan or well-specified task via core Cowboy MCP `sessions.delegate` with durable completion watches and parent-side approvals. |
+| `dispatch-plan` | `/cowboy:dispatch-plan` | `delegation` | Execute an approved plan or well-specified task via core Matrix MCP `sessions.delegate` with durable completion watches and parent-side approvals. |
 
 Each `SKILL.md` states:
 1. User prompt instructions always override configured defaults/priorities.
-2. Reuse the `config` returned by `cowboy.skills.load(id)` instead of making a
-   second `cowboy.skills.config` call; call `cowboy.skills.config(group)` only
+2. Reuse the `config` returned by `matrix.skills.load(id)` instead of making a
+   second `matrix.skills.config` call; call `matrix.skills.config(group)` only
    when `SKILL.md` was loaded alone via `resources/read` (and stop cleanly if
    live config is unavailable rather than guessing permissive defaults).
 3. **Closed availability-fallback rule**: automatic fallback applies ONLY to
    `quota_exhausted`, `rate_limited`, or `preset_unavailable`, and ONLY within
    providers already enabled for Auto in `calls.capabilities()`. Provider safety
    refusals (`refusal`, `cyber_flag`, policy stops), `provider_startup_failed`,
-   `capacity`, and `outcome_unknown` (which requires `cowboy_receipt`
+   `capacity`, and `outcome_unknown` (which requires `matrix_receipt`
    reconciliation) are **terminal** for automatic replacement.
 4. **Anti-over-review & caller triage (`review/SKILL.md`)**: explicitly warns
    working agents that **GPT Sol and Astra systematically over-review and
@@ -171,7 +171,7 @@ Stored in the owner-scoped durable preferences store
 - **Strict write validation & encoded budget**:
   - Rejects unknown keys, out-of-range values, invalid `(purpose, provider, family, effort)`,
     any automatic tier entry matching `explicit_only`, or any write where the
-    **complete JSON-encoded `cowboy.skills.load(id)` response** for ANY skill
+    **complete JSON-encoded `matrix.skills.load(id)` response** for ANY skill
     would exceed `14_336` bytes (leaving 2 KiB headroom under `AgentRead`'s 16
     KiB limit).
 - **Fail-closed read**:
@@ -341,19 +341,19 @@ prompts always win).
     findings are resolved and whether the fixes introduced regressions, without
     re-auditing untouched areas or inventing new speculative/minor issues.
 
-### D4. Agent Read API (`cowboy.skills.*`) & HTTP API
+### D4. Agent Read API (`matrix.skills.*`) & HTTP API
 
 #### Agent Read API
 Registered in `components/server-runtime/src/agent_api.rs` (`READ_OPERATIONS`,
 `HELP_TOPICS` `"skills"`, TypeScript SDK), `components/server-agent-api/src/server/agent_api.rs`,
 `agent_api/skills_reads.rs`, `agent_api/manifest.rs`, and `agent_api/blitz_sdk.js`:
 
-- `cowboy.skills.list()` → `{ skills: Skill[], prompts: PromptMeta[], ttlMs: 300000, cacheScope: "private" }`
-- `cowboy.skills.get(uri_or_id)` → `{ skill: Skill, ttlMs: 300000, cacheScope: "private" }`
-- `cowboy.skills.read(uri_or_id)` → `{ uri, mimeType, text }` (`skill://<id>@<short_digest>/SKILL.md`, alias `skill://<id>/SKILL.md`, or live `cowboy://skills/<id>/config`)
-- `cowboy.skills.config(group_or_skill_id)` → `{ group, revision, migrated, routing_source, config }` (resolved via `resolve_skills_owner`; fail-closed on storage/decode error)
-- `cowboy.skills.load(id)` → `{ id, slash_command, uri, digest, skill_md, config_group, config_revision, migrated, routing_source, config }` (complete JSON response validated `<= 14_336` bytes)
-- `cowboy.skills.prompt(name, args?)` → `{ description, messages: [{ role: "user", content: { type: "text", text } }] }`
+- `matrix.skills.list()` → `{ skills: Skill[], prompts: PromptMeta[], ttlMs: 300000, cacheScope: "private" }`
+- `matrix.skills.get(uri_or_id)` → `{ skill: Skill, ttlMs: 300000, cacheScope: "private" }`
+- `matrix.skills.read(uri_or_id)` → `{ uri, mimeType, text }` (`skill://<id>@<short_digest>/SKILL.md`, alias `skill://<id>/SKILL.md`, or live `cowboy://skills/<id>/config`)
+- `matrix.skills.config(group_or_skill_id)` → `{ group, revision, migrated, routing_source, config }` (resolved via `resolve_skills_owner`; fail-closed on storage/decode error)
+- `matrix.skills.load(id)` → `{ id, slash_command, uri, digest, skill_md, config_group, config_revision, migrated, routing_source, config }` (complete JSON response validated `<= 14_336` bytes)
+- `matrix.skills.prompt(name, args?)` → `{ description, messages: [{ role: "user", content: { type: "text", text } }] }`
 
 #### HTTP API (`components/server-routes/` & `components/server-auth/`)
 - `GET /api/cowboy-integration/skills` (authenticated owner route in
@@ -413,7 +413,7 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
 3. **`skills/get`** request `{ "method": "skills/get", "params": { "uri": "skill://review@<digest12>/SKILL.md" } }` → result `{ "skill": { ... }, "ttlMs": 300000, "cacheScope": "private" }`; unknown/stale URI → error `{ "code": -32002, "message": "skill not found" }`; missing/non-string `uri` → `{ "code": -32602, "message": "invalid params: uri required" }`.
 4. **`resources/read`**:
    - Immutable `skill://<id>@<digest12>/SKILL.md` → `{ "contents": [{ "uri": "...", "mimeType": "text/markdown", "text": "..." }] }` (mismatched digest → `-32002`).
-   - Live `cowboy://skills/<id>/config` → calls `cowboy.skills.read(uri)` via `Action::AgentRead`, strictly validates `{ uri, mimeType, text }` strings, returns `{ "contents": [{ "uri": "...", "mimeType": "application/json", "text": "..." }], "ttlMs": 0, "cacheScope": "private" }` (unavailable grant or older Controller → `-32002`).
+   - Live `cowboy://skills/<id>/config` → calls `matrix.skills.read(uri)` via `Action::AgentRead`, strictly validates `{ uri, mimeType, text }` strings, returns `{ "contents": [{ "uri": "...", "mimeType": "application/json", "text": "..." }], "ttlMs": 0, "cacheScope": "private" }` (unavailable grant or older Controller → `-32002`).
    - `resources/list` stays lean (`[cowboy://sdk/v1]`).
 5. **`prompts/list`** → `{ "prompts": [{ "name": "review", "description": "...", "arguments": [{ "name": "request", "description": "Explicit instructions (always override skill defaults)", "required": false }] }] }`.
 6. **`prompts/get`** request `{ "method": "prompts/get", "params": { "name": "review", "arguments": { "request": "focus on auth" } } }` → `{ "description": "...", "messages": [{ "role": "user", "content": { "type": "text", "text": "..." } }] }`; unknown name → `-32602`.
@@ -421,7 +421,7 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
 ### D6. Transparent Composer `/cowboy:<skill>` Expansion (Milestone 1: Always Non-Slash)
 
 1. **Composer `/` picker (`web/`)**:
-   - Fetches static Cowboy skills metadata once (caching static picker entries
+   - Fetches static Matrix skills metadata once (caching static picker entries
      globally; mutable config editor state is strictly scoped to `(owner, dataset)`).
    - Merges `{ name: "cowboy:<id>", description }` into the slash picker
      (deduplicated against `timelineState.availableCommands`).
@@ -429,7 +429,7 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
    - One pure helper `expandCowboySkillCommand(text)` in
      `web/src/integration/cowboySkillExpansion.ts`:
      - Recognizes leading `/cowboy:<id>` (followed by end-of-text or whitespace)
-       for registered Cowboy skills across manual typing, picker selection,
+       for registered Matrix skills across manual typing, picker selection,
        draft editing, draft activation (`web/src/store/queueActions.ts`),
        pending-row edits, desktop pending buffers, and refusal restoration
        (exempting `/cowboy:<id>` from `slashCommandIntent.ts`'s WORD JOINER
@@ -437,7 +437,7 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
      - In Milestone 1, **always** expands at submission/activation into a
        clean, non-slash user message:
        ```text
-       Use Cowboy MCP skill "<id>" (call cowboy_read({code:'return await cowboy.skills.load("<id>")'}) once and follow its instructions; my explicit requirements below always override defaults).
+       Use Matrix MCP skill "<id>" (call matrix_read({code:'return await matrix.skills.load("<id>")'}) once and follow its instructions; my explicit requirements below always override defaults).
 
        <user request>
        ```
@@ -454,7 +454,7 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
   injection, and `session_context.rs:562-599` re-appending of retired claims.
 
 **Explicitly preserved:**
-- **Core Cowboy MCP delegation & linkage**: `sessions.delegate`,
+- **Core Matrix MCP delegation & linkage**: `sessions.delegate`,
   `delegation_task:<child>`, `EXECUTOR_CONTRACT_V3`, `share_calls`, watch
   settlement, `DelegationWaitLine`, ordinary runtime resolution in
   `control/delegate.rs:163-201`, general delegation attribution & pre-truncation
@@ -487,21 +487,21 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
 
 ---
 
-## 4. `Settings → Cowboy Integration` UI Specification
+## 4. `Settings → Matrix Integration` UI Specification
 
 1. **Navigation**:
-   - **Desktop (`CONTROL_CENTER_TABS`)**: Add `{ value: "integration", label: "Cowboy Integration", shortcut: "9" }` (shortcuts `1`–`8` unchanged).
-   - **Mobile (`MobileSettingsSection`)**: Replace `"delegation"` with `"integration"` (`"Cowboy Integration"`, `"Cowboy MCP skills and default policies"`).
+   - **Desktop (`CONTROL_CENTER_TABS`)**: Add `{ value: "integration", label: "Matrix Integration", shortcut: "9" }` (shortcuts `1`–`8` unchanged).
+   - **Mobile (`MobileSettingsSection`)**: Replace `"delegation"` with `"integration"` (`"Matrix Integration"`, `"Matrix MCP skills and default policies"`).
 2. **Removed from existing Settings**:
    - Remove `"Delegation"` mobile route, `DesktopDelegationPanel`,
      `SessionDelegationSection`, and `CreateSolDelegationToggle`.
    - Remove `ReviewPreferenceRows` and `ReviewRoutingTable` from
      `AgentToolsEditor` (both `Settings → Agent behavior` and per-session `Tools`).
    - Keep `Settings → Code & diff` (`ReviewSettingsContent`) untouched.
-3. **`Cowboy Integration` page content**:
+3. **`Matrix Integration` page content**:
    - Principle caption: explicit `/cowboy:<skill>` invocation; Config sets
      defaults and priority policies; user prompt always wins.
-   - **Cowboy Skills directory**: `review` (`/cowboy:review`),
+   - **Matrix Skills directory**: `review` (`/cowboy:review`),
      `prepare-delegation` (`/cowboy:prepare-delegation`), `dispatch-plan`
      (`/cowboy:dispatch-plan`), with slash chip, description, config group
      badge, active routing source indicator (`Skills config` vs `Legacy Tools`),
@@ -530,7 +530,7 @@ pending or the Controller is restarting. Live `cowboy://skills/<id>/config` and
   Ships Waves 1–3 (`t1a`, `t1b`, `t2`, `t3`). Zero active session recycling.
   - Removes Sol delegation UI & new injection while keeping legacy-session
     transition gates active until Clear/rollover; removes old Review Settings
-    UI; launches `Settings → Cowboy Integration` & `skills` Config; delivers
+    UI; launches `Settings → Matrix Integration` & `skills` Config; delivers
     `/cowboy:<skill>` across Claude Code, Codex, and Antigravity via
     transparent non-slash Composer expansion.
 - **Milestone 2 — Machine / Worker pin acceptance & Hawk writer-safe activation**:

@@ -1,13 +1,13 @@
 # Native projects and AI placement
 
-Cowboy owns Projects, their Machines, installed AI Plugins, and session
+Matrix owns Projects, their Machines, installed AI Plugins, and session
 placement. Stormbird supplies connectivity. Matrix directories, SSH aliases,
 `mx`, and copied routing instructions are not part of this workflow.
 
 New Session selects **Project**, then **AI installation**. A choice such as
 `Hawk / columbus / cowboy` has the stable identity `(hawk, cowboy)`; its label
 only controls presentation. `Claude · OVH` selects the installed, ready Claude
-Plugin on OVH. Cowboy derives Remote when the two Machines differ, and Local
+Plugin on OVH. Matrix derives Remote when the two Machines differ, and Local
 when they match. Remote candidates additionally require the exact Provider
 generation to accept the target executor. Missing connectivity, installation,
 authentication or executor compatibility never falls back to local execution.
@@ -27,7 +27,7 @@ an empty registry remains available; offline, draining and full runtimes do not.
 
 The existing signed Codex and Claude Plugins keep their native runtime and
 authentication on the AI Machine. The target Machine owns the worktree and
-execution keeper. No separate remote Plugin is installed. Cowboy creates its
+execution keeper. No separate remote Plugin is installed. Matrix creates its
 private runtime entry automatically; the operator need not create a matching
 directory on OVH. Provider installation and login retain their existing owners.
 
@@ -45,17 +45,17 @@ does not register candidates automatically.
 `<Machine state-dir>/projects.json` is the authoritative registry after the
 first successful edit. Until then, the existing host workspace file and CLI
 roots supply bootstrap inventory. The first edit imports that entire inventory,
-then Cowboy alone owns it. Later host configuration changes cannot resurrect a
+then Matrix alone owns it. Later host configuration changes cannot resurrect a
 removed alias. A malformed managed registry fails closed. Updates use the
 observed revision, private atomic replacement, file and directory fsync, and the
 existing workspace-identity retirement lock. A stale or interrupted response
 requires reading the registry before another edit; clients do not retry effects.
 
 Machines advertise `workspace_owner` together with the revision. Host deployment
-health verifies Cowboy's registry observation after adoption, and the exact Nix
+health verifies Matrix's registry observation after adoption, and the exact Nix
 bootstrap roots before it. Updating host configuration does not replace a
 Cowboy-owned registry. An explicit `project-adopt` operation can transfer the
-unchanged bootstrap inventory, including an empty registry, to Cowboy.
+unchanged bootstrap inventory, including an empty registry, to Matrix.
 
 Removing a project removes admission for new sessions. It does not delete source
 files, worktrees, branches, history or a running session's execution binding.
@@ -79,7 +79,7 @@ have sessions or are the current project.
 
 ## Runtime policy
 
-Cowboy Service persists `<data-dir>/project-placement.json`. Each enrolled
+Matrix Service persists `<data-dir>/project-placement.json`. Each enrolled
 Machine can offer projects, run AI locally, remotely, in either mode, or disable
 new AI placement. Remote policy may restrict target Machines. One Machine can
 be preferred for AI; this is a preference among compatible installations, never
@@ -115,7 +115,7 @@ still use split execution.
 For ordinary non-system session creation on an enrolled Machine, an explicit
 `runtime_machine_id` or directory `runtime_machine` selection wins. If the
 request omits the runtime and the resolved directory defaults have no
-`runtime_machine` field, Cowboy tries the authenticated parent's runtime (if
+`runtime_machine` field, Matrix tries the authenticated parent's runtime (if
 any), then the Provider's preferred runtimes. Candidates must be enrolled,
 connected, not draining, permitted for this project and have the Provider
 installed. If none qualify and host restrictions allow exactly one
@@ -153,8 +153,8 @@ arguments is an explicit host-policy change. This does not fence manually
 launched CLIs, shell tools, credential replicas, or a user's browser network.
 
 Native Codex owns its processes and remote execution protocol; it cannot select
-Cowboy's enrolled Machines for another Provider's login or usage command.
-Cowboy's existing Controller admission is the narrow extension for that
+Matrix's enrolled Machines for another Provider's login or usage command.
+Matrix's existing Controller admission is the narrow extension for that
 cross-machine gap. Claude uses the shared admission with its native Mods
 adapter. Delete this guard when the underlying runtime transport can enforce
 the same per-Provider restriction for sessions, login and account operations.
@@ -206,13 +206,13 @@ latency.
 
 ## Production activation, 2026-10-02
 
-Cowboy `89bf4b72` is active on the Controller, Web, and Hawk/Falcon/OVH
+Matrix `89bf4b72` is active on the Controller, Web, and Hawk/Falcon/OVH
 Machines. Columbus `6a145781` supplies the accepted Hawk/Falcon cold readers
 and OVH's versioned host override and shared guidance. The
 [release receipt](experiments/native-projects-release-2026-10-02.json) records
 the component transactions, actual recovery artifacts, tests and final policy.
 
-Cowboy owns 30 available Hawk projects and 25 Falcon projects, grouped under
+Matrix owns 30 available Hawk projects and 25 Falcon projects, grouped under
 `columbus/...` and `suger/...`. Target validation found four absent Hawk
 bootstrap directories and nine absent Falcon directories, including Matrix;
 their new-session entries were retired without deleting files. OVH advertises
@@ -237,7 +237,7 @@ established in this change. The final readiness checks passed, but this receipt
 does not establish long-duration connection stability, production model
 inference, physical iPhone behavior or WAN/token/turn parity.
 
-The same-day picker follow-up, Cowboy `09338043`, fixes the Controller and
+The same-day picker follow-up, Matrix `09338043`, fixes the Controller and
 browser occupancy projections that still required an AI Machine to host local
 projects. The earlier picker fixture bypassed that occupancy projection and
 missed the production failure. Its replacement exercises both Codex and Claude

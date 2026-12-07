@@ -10,10 +10,10 @@ export interface AuthGateDecision {
   setup_required?: boolean;
   setup_pending?: boolean;
   /** The principal came from this device's last successful status probe,
-   *  because Cowboy could not be reached (docs/offline-first-sync.md). */
+   *  because Matrix could not be reached (docs/offline-first-sync.md). */
   cached?: boolean;
   /** That probe is older than the earliest server deadline it reported. The
-   *  app still opens on its local replica while Cowboy cannot be reached; the
+   *  app still opens on its local replica while Matrix cannot be reached; the
    *  next real answer (login, lock or another account) wins at once. */
   stale?: boolean;
 }
@@ -124,7 +124,7 @@ export function readCachedAuthStatus(
 }
 
 /** The last principal even past its deadline. Only a device that cannot reach
- *  Cowboy may use it: its replica is already on the device, so showing it
+ *  Matrix may use it: its replica is already on the device, so showing it
  *  widens reading, not exposure, and contact decides for real. */
 export function readStaleAuthStatus(
   now = Date.now(),

@@ -35,7 +35,7 @@ contract, policy or profile.
 
 Native MCP clients may request initialize/tools/list before their parent gateway
 is reconciled. `src/agent_mcp.rs::available` already handles this ordering for
-Cowboy's fixed tools. A generic binding must not start an authorized remote
+Matrix's fixed tools. A generic binding must not start an authorized remote
 process to obtain its initial tool schemas, which can deadlock worker startup.
 
 `McpServerContract.discovery` optionally carries the exact signed tool definitions
@@ -148,7 +148,7 @@ The capability probe now requires a valid keeper-reported `cowboyAgentCli` match
 the plan's exact immutable command. Missing legacy pins, malformed identities and
 mismatched commands fail before starting a probe process. Reconnects retain the
 original command/hash/version; changed identity is refused, while JSON key order
-is irrelevant. Both providers use that absolute command for ordinary Cowboy MCP
+is irrelevant. Both providers use that absolute command for ordinary Matrix MCP
 as well as binding MCP. Codex rechecks target identity at final native launch
 without executing a second capability probe. The Controller observes the exact worker plan after adapter startup; an eligible
 ready launch can receive `Grant.mcp`. No provider capability release is activated.
@@ -446,7 +446,7 @@ failed retention rejects preparation. Resident-only configuration omits the pin.
 This is identity plumbing, not MCP readiness. Provider negotiation tied to the
 actual incarnation remains required before producing plans or enabling
 `Grant.mcp`. A startup hash of a mutable file alone is insufficient; a binding-only
-CLI probe cannot prove an older default Cowboy reader understands a new grant
+CLI probe cannot prove an older default Matrix reader understands a new grant
 field.
 
 ### Mandatory worker launch metadata

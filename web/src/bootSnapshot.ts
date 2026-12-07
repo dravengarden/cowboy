@@ -111,7 +111,7 @@ export function scopedSelector(selector: string): string {
 }
 
 /** The `<html>` inline declarations a snapshot may carry: the global font
- * scale (every `rem` depends on it), the canvas colour, and Cowboy's own
+ * scale (every `rem` depends on it), the canvas colour, and Matrix's own
  * custom properties. Mirrors the allow-list in `index.html`. */
 export function restorableHtmlStyle(name: string): boolean {
   return /^(font-size|background-color|--(cowboy|vv|kb|cb)-[\w-]+)$/.test(name);

@@ -16,7 +16,7 @@ test("setup page never asks for a machine id", async () => {
   assertEquals(source.includes("slugMachineId"), false);
   assert(source.includes("cowboy register ${issued.origin}"));
   assert(source.includes("`${command} --background`"));
-  assert(source.includes("Cowboy assigns the machine id"));
+  assert(source.includes("Matrix assigns the machine id"));
   assert(source.includes("JSON.stringify(name ? { display_name: name } : {})"));
 });
 

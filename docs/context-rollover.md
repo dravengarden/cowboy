@@ -12,7 +12,7 @@ token: 1.25x input on a five-minute cache, 2x on Claude's one-hour cache. A
 300k-token Claude session idle for two hours therefore pays for about 600k
 input-equivalent tokens before doing any work.
 
-Cowboy traffic measured on 2026-11-15 (per-turn `TurnUsage` grouped by the gap
+Matrix traffic measured on 2026-11-15 (per-turn `TurnUsage` grouped by the gap
 between the previous `turn_end` and the next human prompt):
 
 | Provider | Gap | Turns | Mean cache write / uncached per turn | Miss ratio |
@@ -33,8 +33,8 @@ DeepSeek misses are cheap and already covered by its cache protection.
 ## Behavior
 
 When an owner-authored message, a scheduled draft with verified Owner
-authorship (`origin == Some(Owner)` and `trigger == Cowboy("schedule_owner")`),
-or a completion notice reaches the dispatcher and all of these hold, Cowboy
+authorship (`origin == Some(Owner)` and `trigger == Matrix("schedule_owner")`),
+or a completion notice reaches the dispatcher and all of these hold, Matrix
 renews the context first. A completion notice is a Cowboy-produced report to
 the session that started the work: a peer turn it prompted
 (`session-notice:`), a managed call (`call-notice:`), a background command, a
@@ -90,7 +90,7 @@ every wake path holds, after re-checking that the session is still dormant
 with the same native id; if it woke meanwhile the recorded renewal is
 withdrawn and the prompt resumes the old context.
 
-Renewal keeps the Cowboy session, worktree, settings, queue and full
+Renewal keeps the Matrix session, worktree, settings, queue and full
 transcript. Under the context write lock it saves a `Rollover` record (the
 boundary, idle time, context size and digest), forgets the native session id
 (so the launch this prompt triggers is `session/new`) and appends a
@@ -133,7 +133,7 @@ Unlike Clear, the Web keeps every earlier row; the divider is an info notice.
   inherits); MCP `sessions.context_rollover` / `sessions.context_rollover_set`.
 - Owner defaults: preferences scope `context_rollover`
   (`enabled`, `min_context_tokens` 8k–2M, `idle_minutes` map of Provider →
-  1–10080 or null). Discover with `cowboy.preferences.schema()`.
+  1–10080 or null). Discover with `matrix.preferences.schema()`.
 - A continuation inherits the source's explicit session choice.
 
 ## Evidence: did it meet expectations?
@@ -164,7 +164,7 @@ the context is smaller.
 | `cowboy.context_rollover.first_turn` | the turn that answers that prompt | `cowboy.context.renewed`, idle, context before, `gen_ai.usage.input_tokens`, `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens`, `cowboy.usage.uncached_input_tokens`, `gen_ai.usage.output_tokens`, `cowboy.duration_ms` (dispatch → turn end, includes a fresh launch) |
 | `cowboy.context_rollover.hibernate` | a worker idle past its cache is hibernated | `cowboy.outcome` (`requested`/`refused`), idle, context, `trigger=before_dispatch` for the on-demand path |
 | `cowboy.context_rollover.digest` | a renewal is recorded | `cowboy.context.boundary_seq`, `cowboy.context.used_tokens`, `cowboy.context.preamble_bytes` (the reminder body handed over instead of the history), `cowboy.context.first_request` (`held`/`durable`/`durable_failed`/`absent`), `cowboy.context.first_request_bytes`, `cowboy.context.recent_requests`, `cowboy.context.recent_requests_bytes`, `cowboy.context.last_reply_bytes` |
-| `cowboy.context_rollover.history_read` | a renewed session reads its own history, refusals included (warn) | `cowboy.operation` (`history`/`search`/`event`), `cowboy.outcome` (`ok` or the refusal code), `cowboy.bytes` returned, `cowboy.context.boundary_seq`, `cowboy.read.depth` (events behind the boundary the read starts), request `cowboy.read.limit`/`chars`/`query_chars`/`kinds` (never the query text), result `cowboy.read.items`/`scanned`/`more`/`reached_start`/`source`, `cowboy.duration_ms` |
+| `cowboy.context_rollover.history_read` | a renewed session reads its own history, refusals included (warn) | `cowboy.operation` (`history`/`search`/`event`), `cowboy.outcome` (`ok` or the refusal code), `cowboy.bytes` returned, `cowboy.context.boundary_seq`, `matrix.read.depth` (events behind the boundary the read starts), request `matrix.read.limit`/`chars`/`query_chars`/`kinds` (never the query text), result `matrix.read.items`/`scanned`/`more`/`reached_start`/`source`, `cowboy.duration_ms` |
 | `cowboy.context_ask.export` | a context ask round exports its history | `cowboy.call.id`, `cowboy.ask.scopes`, `cowboy.bytes`, `cowboy.ask.records`, `cowboy.ask.omitted_scopes` (scopes cut by the export bound), `cowboy.duration_ms` |
 | `cowboy.context_ask.answered` | a context ask's answer is annotated | `cowboy.call.id`, `cowboy.provider.id`, `cowboy.call.preset`, `cowboy.ask.scopes`, `cowboy.ask.stop_reason`, `cowboy.ask.answer_bytes`, input/cached/output tokens, `cowboy.ask.citations.checked`/`verified`, `cowboy.duration_ms` (call start → answer) |
 

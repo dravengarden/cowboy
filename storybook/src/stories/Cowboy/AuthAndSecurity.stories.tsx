@@ -58,7 +58,7 @@ const WORKSPACE_TABS: DesktopTabItemView[] = [
   {
     key: "s-storybook",
     kind: "session",
-    title: "Cowboy UI Refactor & Storybook 11",
+    title: "Matrix UI Refactor & Storybook 11",
     leading: (
       <Stack direction="row" spacing={0.5} alignItems="center">
         <StatusDot status="busy" />
@@ -88,7 +88,7 @@ const DEMO_TOOL: Extract<RenderItem, { kind: "tool" }> = {
   kind: "tool",
   id: "tool-verify-1",
   toolName: "run_command",
-  title: "Verify Cowboy web & server gate",
+  title: "Verify Matrix web & server gate",
   toolKind: "execute",
   status: "completed",
   rawInput: { command: "nix develop -c just check-compact" },
@@ -160,7 +160,7 @@ function ProductLoginDemo() {
                 sx={{ width: 36, height: 36, borderRadius: "10px", display: "block" }}
               />
               <Typography sx={{ fontSize: "max(1.125rem, 18px)", fontWeight: 650 }}>
-                Cowboy
+                Matrix
               </Typography>
             </Stack>
             <Stack direction="row" spacing={1} alignItems="center">
@@ -317,7 +317,7 @@ function PasskeyLockDemo() {
         <Stack spacing={2}>
           <MessageBubble
             role="user"
-            chunks={[{ type: "text", text: "Keep Storybook aligned with real Cowboy production views, static icons, and Passkey unlock flows." }]}
+            chunks={[{ type: "text", text: "Keep Storybook aligned with real Matrix production views, static icons, and Passkey unlock flows." }]}
             provider="codex"
             desktop
           />
@@ -346,7 +346,7 @@ function PasskeyLockDemo() {
         status="busy"
         syncLabel="LIVE"
         syncColor="success.main"
-        syncTooltip="Connected to Cowboy controller"
+        syncTooltip="Connected to Matrix controller"
         syncLive
         onRetrySync={() => {}}
         onOpenCommands={() => {}}
@@ -368,7 +368,7 @@ function PasskeyLockDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Auth/Login & Passkey Lock",
+  title: "Matrix/Auth/Login & Passkey Lock",
   parameters: { layout: "fullscreen" },
 });
 

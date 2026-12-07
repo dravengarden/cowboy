@@ -1,4 +1,4 @@
-# Cowboy shell formatter WASM
+# Matrix shell formatter WASM
 
 This is a project-owned ABI bridge around the core
 `mvdan.cc/sh/v3/syntax` parser and printer. It deliberately does not depend on

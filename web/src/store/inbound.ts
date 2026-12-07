@@ -503,7 +503,7 @@ export function handle(msg: Outbound): void {
         const durationMs = performance.now() - rt.foregroundProbeStartedAt;
         networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "probe_ok", duration_ms: durationMs });
         reportClientMetric("websocket_probe_duration_ms", durationMs);
-        reportClientLog("info", "websocket_probe_succeeded", "Reused the existing Cowboy connection", {
+        reportClientLog("info", "websocket_probe_succeeded", "Reused the existing Matrix connection", {
           nonce: msg.nonce,
           duration_ms: durationMs,
         });

@@ -89,7 +89,7 @@ function DesktopShortcutGrammarShowcase() {
       <Box sx={{ p: 3, maxWidth: 920, mx: "auto", width: "100%", display: "grid", gap: 2.5 }}>
         <Box>
           <Typography variant="h6" fontWeight={700}>
-            Cowboy Desktop Always-Visible Shortcut Grammar
+            Matrix Desktop Always-Visible Shortcut Grammar
           </Typography>
           <Typography variant="body2" color="text.secondary">
             Shared ShortcutKeycap grammar across global chrome, focused regions, and modal actions.
@@ -270,7 +270,7 @@ function DesktopShortcutGrammarShowcase() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Desktop/Shortcuts & Modal",
+  title: "Matrix/Desktop/Shortcuts & Modal",
   component: DesktopShortcutGrammarShowcase,
   tags: ["autodocs"],
 });

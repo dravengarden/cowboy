@@ -363,7 +363,7 @@ export function MachineProjects(
       <ConfirmSheet
         open={Boolean(removing)}
         onClose={() => !busy && setRemoving(undefined)}
-        title="Remove project from Cowboy?"
+        title="Remove project from Matrix?"
         confirm={{
           label: "Remove project",
           color: "error",

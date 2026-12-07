@@ -173,7 +173,7 @@ test("an unanswered server is named apart from a device without network", () => 
   assertEquals(unreachable.phase, "unreachable");
   // The countdown survives so the surface can say when the next try is.
   assertEquals(unreachable.retryAt, now + 4_000);
-  assertEquals(syncStatusLabel(unreachable, now), "Can't reach Cowboy · 1 queued");
+  assertEquals(syncStatusLabel(unreachable, now), "Can't reach Matrix · 1 queued");
   assert(syncStatusDetail(unreachable, now).includes("server is not answering"));
   assertEquals(syncStatusTone("unreachable"), "warning");
 

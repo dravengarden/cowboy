@@ -150,10 +150,10 @@ function PrimitivesSystemShowcase() {
           <StatusBadge label="0 store/api imports" tone="success" dot />
         </Stack>
         <Text role="title" sx={{ fontSize: "1.35rem" }}>
-          Cowboy Unified Design Primitives System
+          Matrix Unified Design Primitives System
         </Text>
         <Text role="body" tone="secondary">
-          One instrument-grade visual grammar shared across Cowboy Core, bundled extensions, and
+          One instrument-grade visual grammar shared across Matrix Core, bundled extensions, and
           Provider surfaces — replacing 8 legacy Row styles, 12+ Badges, 8 Cards, and 7 Overlay
           shells. Switch Light/Dark &amp; Curlseal colorways in the toolbar above.
         </Text>

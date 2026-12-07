@@ -2,10 +2,10 @@
 
 Status: normative public API for product-login extensions.
 
-Cowboy Authentication Providers are signed, data-only `.cowboy-plugin`
+Matrix Authentication Providers are signed, data-only `.cowboy-plugin`
 packages. A package declares an identity protocol and presentation; it does not
 execute in the Controller, read the database, receive a client secret, choose a
-local account, or issue a Cowboy session. Cowboy's built-in drivers retain all
+local account, or issue a Matrix session. Matrix's built-in drivers retain all
 of those effects.
 
 This is intentionally the same Plugin publication boundary used by Agent
@@ -29,7 +29,7 @@ The protected Controller configuration contains:
 - an exact `(plugin_id, plugin_version, artifact_digest)` selection from the
   signed Plugin Catalog;
 - the registered client ID and exact redirect URI;
-- one exact upstream `sub` mapped to one existing Cowboy account; and
+- one exact upstream `sub` mapped to one existing Matrix account; and
 - only the credential fields required by the selected method, referenced by
   absolute mode-`0600` files.
 
@@ -131,7 +131,7 @@ parameters. The callback consumes its transaction before exchanging a code and
 binds the transaction to the exact provider ID.
 
 An Authentication Provider may declare an HTTPS
-`pushed_authorization_request_endpoint`. Cowboy sends the complete request
+`pushed_authorization_request_endpoint`. Matrix sends the complete request
 directly to that endpoint, authenticates it with the configured client method,
 accepts only a bounded JSON `request_uri` plus expiry, and navigates the browser
 with only `client_id` and `request_uri`. This is the generic path for approval
@@ -147,19 +147,19 @@ The driver currently supports these closed methods:
 | `client_secret_post` | Google and compatible confidential clients | Reads the client secret from a protected file |
 | `apple_client_secret_es256` | Sign in with Apple | Generates a five-minute Apple client-secret JWT from a protected P-256 key; no long-lived generated JWT is stored |
 
-ID tokens accept only a package-declared `EdDSA` or `RS256` algorithm. Cowboy
+ID tokens accept only a package-declared `EdDSA` or `RS256` algorithm. Matrix
 validates the exact issuer, audience membership, nonce, expiry, bounded issued
 time, signature, and configured subject. JWKS responses are HTTPS-only and
 size-bounded. A provider email claim is descriptive and never becomes the
 identity key.
 
 After verification, the built-in driver normalizes only security evidence that
-Cowboy can independently validate: Provider ID, exact issuer and subject,
+Matrix can independently validate: Provider ID, exact issuer and subject,
 ID-token issuance time, optional `auth_time`, optional `acr`, and a bounded set
 of unique `amr` values. Missing `auth_time` remains unknown; token issuance time
 must never be substituted as proof of a recent upstream authentication. These
 claims are audit and policy inputs only. The package still cannot select a
-Cowboy account, assert a role, or issue or extend a Cowboy session.
+Matrix account, assert a role, or issue or extend a Matrix session.
 
 Apple `form_post` callbacks are accepted in addition to query callbacks.
 Provider discovery is deliberately not trusted at runtime in v1: endpoints are
@@ -168,14 +168,14 @@ from the signed `jwks_uri` location.
 
 ## Human approval over OIDC
 
-Cardea keeps the public Cowboy driver standard: its package uses OpenID Connect
+Cardea keeps the public Matrix driver standard: its package uses OpenID Connect
 PAR and adds the reviewed `approval_mode=manual` authorization parameter. The
-registered Cowboy backend signs the pushed request, the browser confirms that
+registered Matrix backend signs the pushed request, the browser confirms that
 exact request without entering Cardea credentials, Cardea publishes it to the
 assigned identity's approval inbox, and only a separate Cardea approval may
 release the one-time OIDC code. A Cardea login session alone is not approval.
 Other approval systems should expose the same security properties behind OIDC
-rather than asking Cowboy to execute provider code or accept a
+rather than asking Matrix to execute provider code or accept a
 provider-specific session token.
 
 ## Custom logic and provider state
@@ -185,12 +185,12 @@ Google, Apple, enterprise, or private identity system should expose an OIDC
 facade and keep its provider-owned database behind that service. This gives the
 provider full freedom over enrollment, mail delivery, approval, account
 recovery, and upstream credentials without placing that code or its database
-authority inside Cowboy's session-signing process.
+authority inside Matrix's session-signing process.
 
-Cowboy deliberately does not expose generic `save JSON`, `get JSON`, SQL, or
+Matrix deliberately does not expose generic `save JSON`, `get JSON`, SQL, or
 database-handle APIs to these packages. Such an API would turn a presentation
 and protocol manifest into Controller code execution, make package compromise a
-Cowboy database compromise, and create an ambiguous second source of truth for
+Matrix database compromise, and create an ambiguous second source of truth for
 accounts and sessions.
 
 If a future protocol has a demonstrated need that cannot be represented by a
@@ -208,7 +208,7 @@ of these properties:
   quota, and authentication-transaction records require a short expiry;
 - values are encrypted and integrity-bound to the namespace by the host, while
   every mutation is audited without logging secrets;
-- Cowboy account, grant, role, credential, token, Passkey, and session records
+- Matrix account, grant, role, credential, token, Passkey, and session records
   are never addressable; and
 - stored JSON is always untrusted state. It can never itself mean
   `authenticated`, select a local user, or authorize session issuance.
@@ -216,7 +216,7 @@ of these properties:
 This state service is a reserved extension boundary, not a v1 package
 capability. It will be added only with a concrete non-OIDC protocol, a separate
 versioned contract, quotas, lifecycle semantics, and adversarial tests. Until
-then, a provider service owns provider state and Cowboy owns Cowboy state.
+then, a provider service owns provider state and Matrix owns Matrix state.
 
 ## Login UI
 
@@ -236,20 +236,20 @@ The built-in fallback gives Cardea priority when it is available. Web rejects an
 incomplete or duplicate response order and reconstructs the same safe default so
 a malformed response cannot hide an enabled login method. Native clients can
 consume the same explicit order without inferring it from the Provider array.
-That ordering applies only to a fresh login. Cowboy persists the exact method
+That ordering applies only to a fresh login. Matrix persists the exact method
 used by each browser session and primary reauthentication exposes and accepts
 only that method. Password and provider proofs remain independent even when
-their configured identities resolve to the same Cowboy account; changing proof
+their configured identities resolve to the same Matrix account; changing proof
 sources requires an explicit sign-out and fresh login. A legacy session with no
 recorded source shows all enabled methods once, tells the user to choose its
 original method, and binds the successful choice server-side.
-Cowboy owns the full-page gate, tabs, warning bar, responsive dialog or bottom
+Matrix owns the full-page gate, tabs, warning bar, responsive dialog or bottom
 sheet, locked backdrop, cancellation, and recovery path. A package contributes
 signed protocol and presentation data only; it cannot render arbitrary UI or
-cover Cowboy's security state.
+cover Matrix's security state.
 
 Native clients derive all follow-up routes from the provider's fixed returned
-start URL; packages cannot supply a callback or return destination. Cowboy
+start URL; packages cannot supply a callback or return destination. Matrix
 Manager uses its existing PKCE query and the provider-scoped
 `/native/exchange`. The iOS browser shell uses `client=browser-shell` with two
 independent S256 challenges, opens the start URL outside the app's sole
@@ -258,11 +258,11 @@ one-time cookie exchange. Waiting uses a provider-scoped `/native/events`
 WebSocket whose URL contains no proof; the window sends both raw PKCE proofs
 only as its first WebSocket message. A `ready` event is only an invalidation
 signal, after which the window performs exactly one `/native/poll` exchange to
-consume the handoff and receive its Cowboy cookies.
+consume the handoff and receive its Matrix cookies.
 Closing the native authorization browser dispatches a shell event; the
 original window uses both proofs to cancel the server handoff and clear the
 waiting UI immediately. Only the original window retains those secrets and
-receives Cowboy cookies; the authorization browser receives neither. Legacy
+receives Matrix cookies; the authorization browser receives neither. Legacy
 Cardea keeps the equivalent fixed `/api/auth/oidc/*` aliases.
 
 ## Passkey and session lifetime
@@ -280,7 +280,7 @@ Passkey, password, and Authentication Provider methods. Verification completed
 inside a native shell or the current browser window repeats the pending
 operation once; a full-page provider redirect asks the user to repeat it after
 returning. Cancellation and failed verification leave credential state
-unchanged. Cowboy never converts the HTTP 428 gate into a client-side bypass,
+unchanged. Matrix never converts the HTTP 428 gate into a client-side bypass,
 and a provider response for a different account clears cached product data
 instead of continuing the original operation under another identity.
 
@@ -297,7 +297,7 @@ Repeated Passkey verification is safe only because every refresh is a new,
 origin-bound, user-verifying WebAuthn assertion and the old cookie is revoked
 during rotation. The new cookie retains the original primary-authentication
 timestamp, so Passkey never extends the service's full-login hard cap and never
-extends another device. Cowboy does not treat a stored credential, background
+extends another device. Matrix does not treat a stored credential, background
 timer, agent output, WebSocket heartbeat, or upstream provider session as proof
 of user presence. Disabling periodic verification or revoking the final
 Passkey removes that deadline but does not rewrite the primary cap.
@@ -320,7 +320,7 @@ cookie rotation, and audit. Clients select one presentation transport from a
 shared ordered registry; every direct transport must return the same standard
 WebAuthn credential JSON before the existing completion endpoint accepts it:
 
-- browser/PWA uses `navigator.credentials` at the Cowboy origin, with
+- browser/PWA uses `navigator.credentials` at the Matrix origin, with
   `hints: ["client-device", "hybrid"]` (this-device first) so Chromium does not
   open the hybrid QR sheet when a local fingerprint passkey exists. Installed
   PWAs also request `authenticatorAttachment: "platform"` on registration.
@@ -350,17 +350,17 @@ automatically starts another ceremony. The unchanged native v1 driver's explicit
 An iOS shell without an active Associated Domains entitlement runs the WebAuthn
 prompt in an `ASWebAuthenticationSession`, not its
 embedded `WKWebView`. This preserves the normal origin-bound Safari ceremony.
-Assertion begins automatically from the user's Cowboy tap; registration still
+Assertion begins automatically from the user's Matrix tap; registration still
 requires the explicit trusted-page gesture. The handoff does not transfer the
 product cookie:
 
-1. the authenticated Cowboy window creates an S256 PKCE challenge and starts a
+1. the authenticated Matrix window creates an S256 PKCE challenge and starts a
    120-second transaction bound to the exact user and cookie-session hash;
 2. only a random transaction token is placed in the fragment of the fixed
    `/passkey.html` URL, so it is absent from HTTP requests and referrers;
 3. system Safari performs WebAuthn and can only stage the verified result; and
 4. the original window must present the verifier from the same exact session
-   before Cowboy persists a registration or rotates that window's cookie.
+   before Matrix persists a registration or rotates that window's cookie.
 
 The browser page omits credentials on its API calls, removes the fragment from
 history before invoking WebAuthn, uses a restrictive CSP and no-referrer policy,

@@ -28,7 +28,7 @@ export async function runLoadingProgressBrowserConformance(keepFixture = false):
     <BrowserProductTheme>
       <CssBaseline />
       <Stack spacing={3} sx={{ p: 3, maxWidth: 520 }}>
-        <Typography variant="h6">Loading · Cowboy</Typography>
+        <Typography variant="h6">Loading · Matrix</Typography>
         <Box data-machine-warning-preview>
           {[true, false].map((compact) => <SessionMachineBadge key={String(compact)} compact={compact}
             session={{ id: "warning", title: "Warning", provider: "claude-code", machine_id: "ovh", cwd: "/runtime", status: "interrupted", execution_binding: {} }} />)}
@@ -223,7 +223,7 @@ export async function runLoadingProgressBrowserConformance(keepFixture = false):
         motion.play();
       }
     }), "Status and sending rings rotate the full SVG on the compositor without strokeDashoffset layout churn or center drift");
-    const splash = splashHtml({ title: "Cowboy" });
+    const splash = splashHtml({ title: "Matrix" });
     const shell = document.createElement("div");
     shell.innerHTML = splash.head + splash.body;
     document.body.append(shell);

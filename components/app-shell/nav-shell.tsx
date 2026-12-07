@@ -68,7 +68,7 @@ export interface NavShellProps {
   /** Viewport width below which nav becomes temporary. Default "lg". */
   readonly breakpoint?: Breakpoint;
   /** Mobile navigation presentation. `sheet` follows the bar edge; `sidebar`
-   *  uses a full-height left navigation pane sized like Cowboy's touch rail. */
+   *  uses a full-height left navigation pane sized like Matrix's touch rail. */
   readonly mobilePresentation?: "sheet" | "sidebar";
   /** The navigation body. Render-prop receives {@link NavShellApi}. */
   readonly nav: (api: NavShellApi) => ReactNode;

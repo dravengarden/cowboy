@@ -98,7 +98,7 @@ export function SessionPolicySummary({
                 Session protection
               </Typography>
               <Typography variant="body2" color="text.secondary">
-                This browser and the Cowboy Service policy
+                This browser and the Matrix Service policy
               </Typography>
             </Box>
           </Stack>
@@ -161,7 +161,7 @@ export function SessionPolicySummary({
         </Box>
 
         <Typography variant="caption" color="text.secondary">
-          Browser sessions and Passkeys are shown here. Authorized Cowboy CLI
+          Browser sessions and Passkeys are shown here. Authorized Matrix CLI
           and ACP clients are listed separately; activity never extends the
           Passkey or full sign-in hard deadlines.
         </Typography>

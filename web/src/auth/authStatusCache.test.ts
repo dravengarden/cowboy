@@ -100,7 +100,7 @@ test("the app boots from a still-valid cached principal before any probe answers
   assertEquals(bootAuthDecision(now + 1, storage), null);
 });
 
-test("an unreachable Cowboy opens the last principal even past its deadline", () => {
+test("an unreachable Matrix opens the last principal even past its deadline", () => {
   const storage = memoryStorage();
   const now = 3_000_000;
   const me = { account: "draven", user_id: "user-a", role: "owner" as const };

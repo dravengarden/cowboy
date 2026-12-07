@@ -54,7 +54,7 @@ function restore(): void {
       });
     }
   } catch {
-    // A stale preference must never prevent Cowboy from rendering History.
+    // A stale preference must never prevent Matrix from rendering History.
   }
 }
 

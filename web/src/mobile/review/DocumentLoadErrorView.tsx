@@ -62,7 +62,7 @@ export function DocumentLoadErrorView({
             {missing
               ? "It may have been moved or deleted in the worktree."
               : unsupported
-              ? "Cowboy can preview text, images, SVG, and Mermaid files, but not compiled programs or other binary data."
+              ? "Matrix can preview text, images, SVG, and Mermaid files, but not compiled programs or other binary data."
               : invalid
               ? "The saved path or file snapshot is no longer valid."
               : "The connection may have been interrupted. Your tabs and reading position are preserved."}

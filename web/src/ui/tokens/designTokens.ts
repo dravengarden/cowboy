@@ -410,7 +410,7 @@ export function serializeGuestTheme(
 }
 
 /**
- * Single canonical thin scrollbar stylesheet applied across all Cowboy panes,
+ * Single canonical thin scrollbar stylesheet applied across all Matrix panes,
  * code blocks, transcripts, sidebars, and modals (dark/light aware).
  */
 export function buildUnifiedScrollbarStyles(

@@ -1,4 +1,4 @@
-# Cowboy：跨 Service / Machine 的时空可组合架构
+# Matrix：跨 Service / Machine 的时空可组合架构
 
 Current exit status is consolidated in the [completion ledger](history/plugin-refactor-completion.md).
 The historical slices below are evidence of individual steps, not whole-refactor completion.
@@ -124,7 +124,7 @@ Controller × Machine 的全部九种角色组合。最新
 
 后续 [真实 Victoria 数据库验收](releases/telemetry-victoria-conformance-2026-09-14.md)
 已补齐同版不可变 Logs/Metrics/Traces 程序的隔离验证：九种 Controller/Machine 角色组合全部通过，
-18 轮实际查询验证关联 log/span、18 条精确指标序列和数据库重启后的相同结果；Cowboy 重启不重放。
+18 轮实际查询验证关联 log/span、18 条精确指标序列和数据库重启后的相同结果；Matrix 重启不重放。
 保留原有 45 流程故障验收，并修正夹具的空响应头、native scope 标签和 trace 索引等待窗口。
 该批不操作线上数据库、不激活生产策略；真实 Operator 确认、完整生产配置和 managed 切换仍未完成。
 
@@ -200,9 +200,9 @@ React、Provider ID、Victoria endpoint 或 Zed 实现。
 
 安全必须留在核心：被约束者不能卸载约束机制，安装器不能靠候选包验证自己，恢复不能依赖失败插件才能开始。额外扫描器只提供证据；必需检查缺失时拒绝操作。
 
-Native 指 Cowboy 原生客户端及 OS bridge。Machine 上 Agent/Zed
+Native 指 Matrix 原生客户端及 OS bridge。Machine 上 Agent/Zed
 的本地可执行文件仍可随 Plugin 私有制品交付，两者不能混淆。Tauri 中名字叫 plugin
-的固定编译依赖，也不因此成为 Cowboy 可安装 Plugin。
+的固定编译依赖，也不因此成为 Matrix 可安装 Plugin。
 
 ### 1.2 实际部署拓扑
 
@@ -221,7 +221,7 @@ Machine A Core    Machine B Core
 隔离 Plugin runtime  隔离 Plugin runtime
 ```
 
-一个逻辑 Cowboy Service 可由进程重启后的 Controller 继续承载；同机部署 Service
+一个逻辑 Matrix Service 可由进程重启后的 Controller 继续承载；同机部署 Service
 和 Machine 也不消除这个边界。Machine 继续拥有 detached worker，复用现有
 enrollment、fencing、dedup、adopt 与 replay，不另造一套远程 agent
 supervisor。[现有拓扑](architecture/00-overview.md)
@@ -233,7 +233,7 @@ supervisor。[现有拓扑](architecture/00-overview.md)
 | 对象          | 含义                                              | 不能承担的职责                   |
 | ------------- | ------------------------------------------------- | -------------------------------- |
 | Contract      | 版本化的数据、端口、消息与行为约束                | 本身不提供权限或运行实例         |
-| Component     | 可复用定义/实现；有状态时创建 owned 实例          | 没有独立 Cowboy 安装槽或凭据权威 |
+| Component     | 可复用定义/实现；有状态时创建 owned 实例          | 没有独立 Matrix 安装槽或凭据权威 |
 | PluginRelease | 一个 ID/version/digest/publisher 下的完整制品     | 发布不代表安装、启用或授权       |
 | Composition   | 精确实例、端口、scope、placement 的不可变绑定快照 | 不是所有 Agent 行为的静态工作流  |
 | Operation     | 一次有授权、预算、执行回执与恢复状态的动作        | 不用遥测日志冒充耐久账本         |
@@ -618,7 +618,7 @@ Pure、ReleaseOwned、满足恢复前提的 RestoreIfUnchanged 组合；不能�
 OTel，它按独立外发策略处理，不能向用户声称“完全没有外部痕迹”。
 
 普通模式可在明确授权下使用模型、外发和现有 Agent 原生工具；安装授权不是 I/O
-授权，重复调用仍受用途与预算限制。Cowboy 不代理执行现有 Agent
+授权，重复调用仍受用途与预算限制。Matrix 不代理执行现有 Agent
 自带的全部文件/终端工具，也不重写它们的记忆、账号或 native session 数据。
 
 ### 7.3 持久恢复协议
@@ -750,7 +750,7 @@ iPhone caret/IME 问题不属于本设计已解决的内容。
 
 ## 10. 发布模型：构建依赖、接口依赖和运行依赖分开
 
-组件包可独立版本化和分发，但 Cowboy 安装产品仍只有 Plugin。发布、Site
+组件包可独立版本化和分发，但 Matrix 安装产品仍只有 Plugin。发布、Site
 安装、facet 激活、业务授权是四个不同状态；任何一个成功都不能冒充另外三个成功。
 
 依赖图的边要有明确角色：
@@ -864,7 +864,7 @@ resolver、执行与恢复一起做完整，不先发布一个只会画图、还
 
 Context/Tool
 新领域、自定义业务接口、Wasm、可视化编辑器是后续扩展，不是当前迁移完成的必要条件。没有必要引入
-Node/Cordis/Temporal 作为 Cowboy 核心运行依赖；现有精确打包的 Provider
+Node/Cordis/Temporal 作为 Matrix 核心运行依赖；现有精确打包的 Provider
 私有运行时不因此被禁止。
 
 ### 12.3 安全/native 迁移的硬条件
@@ -915,13 +915,13 @@ RPC。固定核心可以用相同 ownership 原语；纯函数和普通 UI
 树保持轻量；只给实际资源、依赖和跨端操作建立必要记录。高频观察不强制经过通用持久工作流。
 
 借鉴 Cordis 的 context-mediated ownership
-和生命周期组合，不复制其运行时，也不继承未经 Cowboy 验证的安全/恢复保证。异步
-disposer 可以并行，Cowboy
+和生命周期组合，不复制其运行时，也不继承未经 Matrix 验证的安全/恢复保证。异步
+disposer 可以并行，Matrix
 必须显式表达有序清理。[Cordis 生命周期](https://github.com/deepseek-ai/deepseek-harness/blob/c389f96bf3a9b6807cb71ed6bdad5849be0df6d8/docs/cordis-tutorial/02-lifecycle-and-effects.md)
 
 可逆保证受系统边界限制，内部资源释放不能撤回外部
 emission。[时空可组合论文，§6.1](https://arxiv.org/pdf/2608.25512#page=70)
-本文的 Site 划分、固定核心、数据版本与分布式恢复是 Cowboy
+本文的 Site 划分、固定核心、数据版本与分布式恢复是 Matrix
 的设计选择，不声称来自论文的直接证明。
 
 首版优先选择：固定领域接口而非任意动态服务注册；局部事务与明确恢复而非全局原子承诺；数据型

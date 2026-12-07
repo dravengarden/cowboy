@@ -1,7 +1,7 @@
 import { projectConfigOptions } from "./configOptionProjection";
 import type { ConfigOption, MachineSummary, SessionMeta } from "./protocol";
 
-/** Providers whose adapter fork Cowboy verified; the server enforces the same. */
+/** Providers whose adapter fork Matrix verified; the server enforces the same. */
 const FORKABLE_PROVIDERS = new Set(["claude-code", "codex"]);
 
 export type SessionForkFetch = (

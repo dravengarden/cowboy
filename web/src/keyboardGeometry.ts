@@ -134,7 +134,7 @@ export function shouldLearnKeyboardFreeBaseline(
  *  equal to the compact URL pill (iOS 26) sitting *outside* that box —
  *  `offsetTop` is often 0, so subtracting it does nothing. Padding that
  *  chrome remainder (typically 50–110px) is the lavender band between the
- *  composer and `cowboy.stormbird.xyz`. PWA has no pill (remainder ≈ 0);
+ *  composer and `matrix.stormbird.xyz`. PWA has no pill (remainder ≈ 0);
  *  the native shell never publishes `--kb-inset`. Remainders at or below
  *  `keyboardOpenMinOverlapPx` are chrome, not cover. */
 export function keyboardCoverOverlap(

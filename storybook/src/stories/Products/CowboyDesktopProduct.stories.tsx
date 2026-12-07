@@ -122,7 +122,7 @@ interface ProductSession {
 const INITIAL_SESSIONS: ProductSession[] = [
   {
     id: "desk-s1",
-    title: "Cowboy UI Refactor & Storybook 11",
+    title: "Matrix UI Refactor & Storybook 11",
     folder: "columbus / cowboy",
     provider: "claude-code",
     model: "Opus 4.6 · High",
@@ -740,7 +740,7 @@ function CowboyDesktopProduct({
             <Stack spacing={3} sx={{ maxWidth: 980, mx: "auto" }}>
               <Box>
                 <Typography variant="h5" fontWeight={800}>
-                  Cowboy Control Center
+                  Matrix Control Center
                 </Typography>
                 <Typography variant="body2" color="text.secondary">
                   Providers, multi-account quotas, session security policy, and live diagnostic logs.
@@ -1149,7 +1149,7 @@ function CowboyDesktopProduct({
         regionTooltip={`Connected to ${activeSession.machine}`}
         syncLabel={toast ?? "Synced"}
         syncColor="success.main"
-        syncTooltip="Connected to Cowboy Controller"
+        syncTooltip="Connected to Matrix Controller"
         syncLive
         hints={[
           { keys: "Space", label: "Leader" },
@@ -1224,7 +1224,7 @@ function CowboyDesktopProduct({
 }
 
 const meta = preview.meta({
-  title: "Product/Cowboy Desktop",
+  title: "Product/Matrix Desktop",
   parameters: {
     layout: "fullscreen",
     appleDevice: {

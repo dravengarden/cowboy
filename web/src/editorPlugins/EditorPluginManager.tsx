@@ -115,7 +115,7 @@ export function EditorPluginManager(): React.JSX.Element {
       {snapshot.plugins.length === 0 && !plan && (
         <Typography variant="body2" color="text.secondary">
           No plugins yet. Install a .cowboy-plugin package; plugins run isolated
-          from the network and the rest of Cowboy.
+          from the network and the rest of Matrix.
         </Typography>
       )}
       {snapshot.plugins.map((plugin) => (
@@ -163,7 +163,7 @@ function InstallReview(
       {plan.incompatibility
         ? (
           <Alert severity="error">
-            This Cowboy cannot run it: {plan.incompatibility}
+            This Matrix cannot run it: {plan.incompatibility}
           </Alert>
         )
         : (
@@ -206,7 +206,7 @@ function InstallReview(
               color="text.secondary"
               display="block"
             >
-              No network, cookies, other documents or Cowboy data. Only install
+              No network, cookies, other documents or Matrix data. Only install
               packages you trust.
             </Typography>
           </>

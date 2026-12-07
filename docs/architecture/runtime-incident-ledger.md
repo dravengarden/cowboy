@@ -1,6 +1,6 @@
 # Runtime Incident Ledger
 
-Cowboy separates durable incident identity from high-volume evidence.
+Matrix separates durable incident identity from high-volume evidence.
 
 ## Ownership
 
@@ -55,7 +55,7 @@ provider errors after which the ACP process remains usable. Internal retries and
 process diagnostics remain in the worker's journald stream and therefore in
 VictoriaLogs even when they recover before reaching the controller. The Logs UI
 must distinguish this raw-evidence coverage from the durable user-visible
-incident index rather than claiming that Cowboy can observe provider-internal
+incident index rather than claiming that Matrix can observe provider-internal
 retries that a native CLI never emits.
 
 Severity follows observed impact rather than the presence of an error-shaped
@@ -74,7 +74,7 @@ A cache miss is not itself an incident. DeepSeek caching is best effort and a
 normal first request, inactive session, provider eviction, model/configuration
 change, compaction, or gateway restart can all produce low hit rates.
 
-Cowboy emits a cache-disruption log only when one attributed session moves
+Matrix emits a cache-disruption log only when one attributed session moves
 between two successful, measurable requests from at least 90% cache hit to
 below 10% within 30 minutes, both observations contain at least 8K input
 tokens, and content-free static-prefix fingerprints exist on both sides. Failed
@@ -88,10 +88,10 @@ drop. It never stores prompt, response, tool, or reasoning content.
 DeepSeek workers attach a stable SHA-256 session token through a local-only
 request header. Claude Code uses `ANTHROPIC_CUSTOM_HEADERS`; Codex resolves the
 same header from its provider `env_http_headers` configuration. Each gateway
-HMACs the token before emitting telemetry and excludes the Cowboy header from
+HMACs the token before emitting telemetry and excludes the Matrix header from
 the upstream allowlist. This gives new, resumed, retried, and compacted requests
 one explicit attribution key without adding anything to the cacheable prompt
-prefix or persisting the Cowboy session identifier.
+prefix or persisting the Matrix session identifier.
 
 Longer idle gaps are excluded from anomaly logs. In aggregate low-hit analysis,
 a gap of at least six hours is classified as probable eviction before an exact
@@ -128,7 +128,7 @@ credentials or endpoints.
 
 Telemetry is best effort and must never delay prompts, scrolling, session
 switching, or shutdown. A bounded queue drops ordinary evidence under pressure;
-drop counts are exported from Cowboy's native `/metrics` endpoint. Incident
+drop counts are exported from Matrix's native `/metrics` endpoint. Incident
 ledger writes remain durable and idempotent.
 
 The client connection timeline must remain reconstructable across reloads. It

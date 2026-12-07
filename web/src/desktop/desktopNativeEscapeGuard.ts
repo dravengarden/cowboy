@@ -45,7 +45,7 @@ function editorOwnsEscape(target: EventTarget | null): boolean {
 }
 
 /**
- * Keep Escape inside Cowboy instead of letting AppKit/native standalone-window
+ * Keep Escape inside Matrix instead of letting AppKit/native standalone-window
  * handling exit macOS full screen after a component stops propagation.
  *
  * Capture owns the native default for ordinary Desktop UI. The bubble fallback

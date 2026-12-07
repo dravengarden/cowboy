@@ -4,11 +4,11 @@
 
 <p align="center">
   <a href="https://dravengarden.github.io/cowboy/">
-    <img src="site/assets/cowboy-readme-mark-v10.svg" width="128" height="112" alt="Cowboy — Lilac Flow — 帽冠与卷曲帽檐采用统一淡紫渐变">
+    <img src="site/assets/cowboy-readme-mark-v10.svg" width="128" height="112" alt="Matrix — Lilac Flow — 帽冠与卷曲帽檐采用统一淡紫渐变">
   </a>
 </p>
 
-<h1 align="center">Cowboy</h1>
+<h1 align="center">Matrix</h1>
 
 <p align="center">
   <strong>在你的机器上运行编码 Agent，随处控制。</strong><br>
@@ -17,7 +17,7 @@
 
 <p align="center">
   <a href="https://dravengarden.github.io/cowboy/">
-    <img src="https://img.shields.io/badge/website-live-B99AF3?style=flat-square" alt="Cowboy 官网">
+    <img src="https://img.shields.io/badge/website-live-B99AF3?style=flat-square" alt="Matrix 官网">
   </a>
   <a href="https://github.com/dravengarden/cowboy/actions/workflows/website.yml">
     <img src="https://github.com/dravengarden/cowboy/actions/workflows/website.yml/badge.svg" alt="官网构建状态">
@@ -43,23 +43,23 @@
   <a href="https://dravengarden.github.io/cowboy/">
     <picture>
       <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-remote-topology-dark-v4.webp">
-      <img src="site/assets/cowboy-remote-topology-light-v3.webp" alt="Cowboy Desktop 与 Mobile 通过一个自托管 Hub 连接三台通用 macOS 和 Linux Machine，并运行多个编码 Agent" width="1100">
+      <img src="site/assets/cowboy-remote-topology-light-v3.webp" alt="Matrix Desktop 与 Mobile 通过一个自托管 Hub 连接三台通用 macOS 和 Linux Machine，并运行多个编码 Agent" width="1100">
     </picture>
   </a>
 </p>
 
 <p align="center"><sub>客户端负责控制，Hub 负责记忆，你的 Machine 负责执行。</sub></p>
 
-Cowboy 让长时间运行的编码 Agent 始终贴近实际工作。自托管一个 Hub，加入
+Matrix 让长时间运行的编码 Agent 始终贴近实际工作。自托管一个 Hub，加入
 Linux 和 macOS Machine，再从键盘优先的桌面工作区或触控优先的移动工作区调度
 Codex、Claude Code、Antigravity、Grok、DeepSeek 或你自己的插件。稍后重新连接时，
 无需把 worktree、凭据或 Agent 进程移出它最初运行的 Machine。
 
 > [!IMPORTANT]
-> Cowboy 正在积极开发，尚未达到 1.0，并以源码使用为主。目前没有稳定的二进制
+> Matrix 正在积极开发，尚未达到 1.0，并以源码使用为主。目前没有稳定的二进制
 > 发布；请从源码构建，并预期接口仍会继续演进。
 
-## 为什么选择 Cowboy
+## 为什么选择 Matrix
 
 - **一个 Hub，多台 Machine。** 将 Session 放到任意已加入的主机上，无需切换
   IDE 或来回管理 SSH tab，即可在不同 Machine 之间切换。
@@ -72,7 +72,7 @@ Codex、Claude Code、Antigravity、Grok、DeepSeek 或你自己的插件。稍�
 - **插件是发布单元，不是脚本。** 已签名、不可变、以 Machine 为范围的 generation
   会经过暂存、探测、启用、drain 和显式回滚。
 - **控制平面属于你。** Hub、数据库、Machine、凭据和发布策略都运行在你控制的
-  基础设施上；Cowboy 不提供共享云服务。
+  基础设施上；Matrix 不提供共享云服务。
 
 ## 快速开始
 
@@ -86,7 +86,7 @@ Codex、Claude Code、Antigravity、Grok、DeepSeek 或你自己的插件。稍�
 
 ### 1. 构建
 
-克隆 Cowboy，进入固定版本的开发环境，安装当前 checkout 的前端依赖并构建发布：
+克隆 Matrix，进入固定版本的开发环境，安装当前 checkout 的前端依赖并构建发布：
 
 ```sh
 git clone https://github.com/dravengarden/cowboy.git
@@ -117,7 +117,7 @@ Passkeys 或标准 OIDC（包括自托管
 ### 3. 加入 Machine
 
 如需加入另一台 Linux 或 macOS 主机，请运行
-<code>just build-machine-bootstrap</code> 构建目标平台的 bootstrap。在 Cowboy 中
+<code>just build-machine-bootstrap</code> 构建目标平台的 bootstrap。在 Matrix 中
 创建一次性 enrollment code，然后在那台 Machine 上运行生成的命令：
 
 ```sh
@@ -143,12 +143,12 @@ Machine 上；Session 始终固定到精确的已安装 release。
 | DeepSeek Harness         | DeepSeek  | DeepSeek 原生 Agent harness                | 本地            |
 | 你的插件                 | 你        | 任何打包为 `.cowboy-plugin` 的 ACP Agent   | 可选支持        |
 
-<sub>¹ 在 Cowboy 中使用 Antigravity 不属于 Google 官方支持的配置。</sub>
+<sub>¹ 在 Matrix 中使用 Antigravity 不属于 Google 官方支持的配置。</sub>
 
 ## 架构
 
 <p align="center">
-  <img src="docs/architecture/multi-machine.svg" alt="Desktop 与 Mobile 客户端连接自托管 Cowboy Hub；Hub 保存权威状态，并把工作路由到三台由 Machine 持有的 runtime" width="1100">
+  <img src="docs/architecture/multi-machine.svg" alt="Desktop 与 Mobile 客户端连接自托管 Matrix Hub；Hub 保存权威状态，并把工作路由到三台由 Machine 持有的 runtime" width="1100">
 </p>
 
 | 边界                  | 负责                                                                 | 不负责                                      |
@@ -168,7 +168,7 @@ inbound listener；本地 Machine 可以使用 UDS。每个 Session 都会记录
 ### 本地与远端执行
 
 先选择按 Machine 和目录分级展示的 **Project**，再选择已安装的 AI，例如
-**Codex · Machine 01** 或 **Claude Code · Machine 01**。Cowboy 根据 AI runtime
+**Codex · Machine 01** 或 **Claude Code · Machine 01**。Matrix 根据 AI runtime
 和项目所在的机器自动判断 Local 或 Remote。
 
 Codex 和 Claude Code 各自使用一个 Provider Plugin，同时支持两种模式。Local
@@ -177,7 +177,7 @@ Codex 和 Claude Code 各自使用一个 Provider Plugin，同时支持两种模
 由项目所在的 Machine 执行。例如，Machine 01 上的 AI 可以操作 Machine 02 上的
 仓库，Machine 02 无需为此另行安装 AI Provider。
 
-Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Provider Plugin 负责
+Matrix 负责目标绑定、传输、重连、取消与目标 worktree；各 Provider Plugin 负责
 将原生工具适配到该执行环境。Code、Review、Git 和上传使用同一个绑定目标。
 目标不可用时，会话不会静默切换到运行 AI 的 Machine 执行。其他 Provider 需明确
 支持远端执行能力。
@@ -194,7 +194,7 @@ Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-desktop-surface-dark-v3.webp">
-    <img src="site/assets/cowboy-desktop-surface-light-v2.webp" alt="Cowboy Desktop 抽象工作区，包含 Session 导航、prompt 编辑器和实时 Agent timeline" width="1100">
+    <img src="site/assets/cowboy-desktop-surface-light-v2.webp" alt="Matrix Desktop 抽象工作区，包含 Session 导航、prompt 编辑器和实时 Agent timeline" width="1100">
   </picture>
 </p>
 
@@ -205,7 +205,7 @@ Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="site/assets/cowboy-mobile-dark-v3.webp">
-    <img src="site/assets/cowboy-mobile-light-v2.webp" alt="Cowboy Mobile 的 Session、Agent 工作与代码审查抽象界面" width="960">
+    <img src="site/assets/cowboy-mobile-light-v2.webp" alt="Matrix Mobile 的 Session、Agent 工作与代码审查抽象界面" width="960">
   </picture>
 </p>
 
@@ -218,11 +218,11 @@ Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 （25 套纯色、25 套渐变），每套都配有对应的明暗主题点缀色。主屏幕安装与原生图标切换
 方式见[图标与平台说明](docs/branding-and-app-icons.md)。
 
-<p align="center"><img src="site/assets/cowboy-colorways-v10.svg" width="760" alt="Cowboy 五十套图标配色中的部分方案"></p>
+<p align="center"><img src="site/assets/cowboy-colorways-v10.svg" width="760" alt="Matrix 五十套图标配色中的部分方案"></p>
 
 ## 插件生态
 
-**插件（Plugin）** 是 Cowboy 中唯一可发现、可安装、可升级、可回滚和可卸载的
+**插件（Plugin）** 是 Matrix 中唯一可发现、可安装、可升级、可回滚和可卸载的
 单元。发布只会让一个不可变 release 变得可用；它绝不会在 Machine 上静默安装或
 启用该 release。
 
@@ -235,7 +235,7 @@ Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 | Agent Provider | Codex、Claude Code、Antigravity、Grok Build、Codex · DeepSeek、Claude Code · DeepSeek、DeepSeek Harness |
 | 代码智能       | Zed —— 进程隔离的符号、悬停、定义与引用                                                       |
 | Agent 调用     | Review —— 由另一个 Agent 家族执行的只读代码与设计评审                                          |
-| 记忆           | Matrix —— 跨 Session 共享、有证据支撑的长期记忆                                                 |
+| 记忆           | Zion —— 跨 Session 共享、有证据支撑的长期记忆                                                 |
 | 工作区扩展     | GitHub —— 通过 Machine 现有的 GitHub CLI 会话处理 PR、Issue 与 Actions                          |
 | Machine 浏览器 | Machine browser —— 由所有者操作的 Chromium，用于账号登录，按账号隔离                             |
 | 身份认证       | [Better Auth](examples/authentication/better-auth/README.md)、Passkeys、Password、Google、Apple —— 已签名纯数据本地与 OIDC 登录（[总览](examples/authentication/README.md)） |
@@ -249,7 +249,7 @@ Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 - 每台 Machine 都会在启用前暂存并探测一个完整 generation；
 - 失败时继续使用上一代 generation，新旧 generation 可以并行 drain；
 - Session 始终固定到精确的 Provider 和 authentication generation；
-- Provider UI 是由 Cowboy 渲染的类型化纯数据 IR；插件不能注入任意 JavaScript、
+- Provider UI 是由 Matrix 渲染的类型化纯数据 IR；插件不能注入任意 JavaScript、
   HTML、CSS，也不能直接访问 DOM。
 
 建议先阅读[可安装插件包](docs/plugin-packages.md)，再阅读
@@ -258,7 +258,7 @@ Cowboy 负责目标绑定、传输、重连、取消与目标 worktree；各 Pro
 
 ## 安全与所有权
 
-| 不变量                         | Cowboy 的契约                                                                       |
+| 不变量                         | Matrix 的契约                                                                       |
 | ------------------------------ | ----------------------------------------------------------------------------------- |
 | **自托管状态**                 | Hub 与 SQLite/PostgreSQL 数据保留在你控制的基础设施上。                              |
 | **Machine 主动建立连接**       | 远程 Machine 主动连接 Hub；开发主机不暴露 public listener。                         |
@@ -320,7 +320,7 @@ terminal 中分别运行 <code>just dev</code> 和 <code>just dev-web</code>。
 
 ## 项目状态
 
-Cowboy 以公开方式开发，目前仍处于 pre-stable 阶段。架构与测试套件已经较为完整，
+Matrix 以公开方式开发，目前仍处于 pre-stable 阶段。架构与测试套件已经较为完整，
 但打包、兼容性保证和升级策略仍在向 1.0 收敛。现在即可从源码使用；请固定部署的
 commit，并在升级前阅读仓库历史。
 
@@ -336,4 +336,4 @@ commit，并在升级前阅读仓库历史。
 
 ## 许可证
 
-Cowboy 使用 [MIT License](LICENSE)。
+Matrix 使用 [MIT License](LICENSE)。

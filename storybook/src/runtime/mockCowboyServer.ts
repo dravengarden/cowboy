@@ -1162,7 +1162,7 @@ export class MockCowboyServer {
               "",
               `> ${prompt}`,
               "",
-              "- Verified live Storybook Mock Cowboy Server state & WebSocket sync.",
+              "- Verified live Storybook Mock Matrix Server state & WebSocket sync.",
               "- All UI boundaries remain green (`tsxApiImports = 0`, `tsxStoreImports = 66`).",
               "",
               "You can keep chatting, switch sessions/tabs, open **Code Review**, or create a new session anytime.",
@@ -1247,7 +1247,7 @@ export class MockCowboyServer {
 
   // ---------------------------------------------------------------------------
   // Review controls (Storybook Review runtime). Each one drives the app only
-  // through the protocol events a real Cowboy server would send.
+  // through the protocol events a real Matrix server would send.
 
   /** Session the review controls act on: the one the app opened last. */
   reviewSessionId(): string | null {

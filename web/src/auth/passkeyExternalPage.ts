@@ -66,7 +66,7 @@ function showRetryableError(message: string): void {
 
 function showTerminalError(message: string): void {
   terminal = true;
-  setCopy("Passkey was not completed", "Return to Cowboy and try again.");
+  setCopy("Passkey was not completed", "Return to Matrix and try again.");
   if (error) {
     error.textContent = message;
     error.dataset.visible = "true";
@@ -93,7 +93,7 @@ async function performPasskey(): Promise<void> {
     if (!finishNative("complete")) {
       setCopy(
         ceremony.action === "register" ? "Passkey created" : "Passkey verified",
-        "Tap Done to return to Cowboy. Your account will update automatically.",
+        "Tap Done to return to Matrix. Your account will update automatically.",
       );
     }
     if (actions) actions.hidden = true;
@@ -135,7 +135,7 @@ async function run(): Promise<void> {
     void externalPasskeyApi.fail(transactionId).then(() => {
       terminal = true;
       if (!finishNative("cancelled")) {
-        setCopy("Passkey request cancelled", "Return to Cowboy when ready.");
+        setCopy("Passkey request cancelled", "Return to Matrix when ready.");
       }
       if (actions) actions.hidden = true;
     }).catch(() => {
@@ -158,7 +158,7 @@ async function run(): Promise<void> {
       if (!finishNative("complete")) {
         setCopy(
           "Passkey is ready",
-          "Tap Done to return to Cowboy. Your account will update automatically.",
+          "Tap Done to return to Matrix. Your account will update automatically.",
         );
       }
       return;

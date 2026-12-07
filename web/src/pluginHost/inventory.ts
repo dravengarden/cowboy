@@ -104,7 +104,7 @@ function parseHost(row: Record<string, unknown>): Host | undefined {
   };
 }
 function freezeJson(value: unknown, depth = 0): void {
-  if (depth > 32) throw new TypeError("Cowboy host projection is too deep");
+  if (depth > 32) throw new TypeError("Matrix host projection is too deep");
   if (value !== null && typeof value === "object") {
     for (const child of Object.values(value)) freezeJson(child, depth + 1);
     Object.freeze(value);
@@ -115,7 +115,7 @@ function freezeJson(value: unknown, depth = 0): void {
 function decodeInventory(value: unknown): Inventory {
   if (value === undefined) value = [];
   if (!Array.isArray(value) || value.length > MAX_HOSTS) {
-    throw new TypeError("Invalid Cowboy host inventory");
+    throw new TypeError("Invalid Matrix host inventory");
   }
   const hosts = new Map<string, Host>();
   const duplicates = new Set<string>();
@@ -139,7 +139,7 @@ function decodeInventory(value: unknown): Inventory {
     } else hosts.set(host.key, host);
   }
   if (chars > MAX_INVENTORY_CHARS) {
-    throw new TypeError("Cowboy host inventory exceeds its budget");
+    throw new TypeError("Matrix host inventory exceeds its budget");
   }
   const defaults = new Map<string, string>();
   const ambiguous = new Set<string>();
@@ -164,7 +164,7 @@ function decodeInventory(value: unknown): Inventory {
     projections: Object.freeze([...hosts.values()].map((h) => h.projection)),
   };
 }
-const readBrand: unique symbol = Symbol("Cowboy host inventory observation");
+const readBrand: unique symbol = Symbol("Matrix host inventory observation");
 export interface HostInventoryRead {
   readonly signal: AbortSignal;
   readonly [readBrand]: true;
@@ -199,7 +199,7 @@ export function createPluginHostInventory() {
       try {
         listener();
       } catch {
-        console.warn("Cowboy host inventory observer failed");
+        console.warn("Matrix host inventory observer failed");
       }
     }
   };
@@ -220,7 +220,7 @@ export function createPluginHostInventory() {
     },
     beginRead(source: HostInventorySource): HostInventoryRead {
       if (disposed || resetting) {
-        throw new Error("Cowboy host inventory is not accepting observations");
+        throw new Error("Matrix host inventory is not accepting observations");
       }
       const previous = reads.get(source);
       const controller = new AbortController();

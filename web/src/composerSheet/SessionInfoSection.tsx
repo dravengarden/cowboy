@@ -73,7 +73,7 @@ function SessionCacheProtectionSummary({
                     ? `Automatic ${sessionProviderName} cache protection is disabled for this session. Base interval is ${cacheBaseInterval}.`
                     : cacheProtectionUnavailable
                     ? "The owning Machine could not report cache status. Agent work is unaffected."
-                    : "This session is large enough for protection; Cowboy is waiting for a verified ≥90% cache hit before scheduling a keepalive."}
+                    : "This session is large enough for protection; Matrix is waiting for a verified ≥90% cache hit before scheduling a keepalive."}
                 >
                   <Chip
                     size="small"

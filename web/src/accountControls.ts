@@ -16,7 +16,7 @@ export interface AccountLogoutTarget {
   credential_cleared?: boolean | null; history_retained?: boolean | null; detail?: string | null;
 }
 /** The plan the Provider last reported during one of the account's sessions
- * (informational; Cowboy never queries the vendor for it). */
+ * (informational; Matrix never queries the vendor for it). */
 export interface AccountPlan { id: string; name: string; observed_at_ms?: number }
 export interface AccountLogout {
   operation_id: string; revision: number; requested_at_ms: number;

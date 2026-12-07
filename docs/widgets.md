@@ -1,4 +1,4 @@
-# Cowboy Widgets: agent-authored structured UI over Cowboy MCP
+# Matrix Widgets: agent-authored structured UI over Matrix MCP
 
 Status: revision 13 (2026-11-08), implemented in slices (§0). Thirteen
 Astra Max design review rounds ran (findings and resolutions in
@@ -66,7 +66,7 @@ sampled history while agent prose linked an image six times.
 **Direction.** One versioned, typed **JSON widget document**
 (`cowboy.widget/1`, TypeScript contract in
 [`contracts/widget-v1.ts`](../contracts/widget-v1.ts)), published and
-patched through a `widgets` domain of the existing Cowboy MCP surface, kept
+patched through a `widgets` domain of the existing Matrix MCP surface, kept
 authoritative in Controller tables, projected as one anchored transcript row
 that older clients still read as a plain notice, rendered by a Cowboy-owned
 React + MUI renderer whose components adapt to the width they are given, and
@@ -413,10 +413,10 @@ recurring reading tasks; approval ("要不要我…") is the recurring decision.
 
 ### 2.3 Mechanisms the design can reuse
 
-- Cowboy MCP is already used by agents: 855 `cowboy_read` and 231
-  `cowboy_execute` calls in 48 sessions. Help is loaded per topic, results
+- Matrix MCP is already used by agents: 855 `matrix_read` and 231
+  `matrix_execute` calls in 48 sessions. Help is loaded per topic, results
   are bounded (16 KiB) and writes carry a stable operation id with a receipt.
-- Cowboy already owns transcript rows that are replaced in place:
+- Matrix already owns transcript rows that are replaced in place:
   `cowboy_subagent` and `cowboy_call_anchor` (durable `transcript_anchors`,
   first anchor wins, both reducers resolve through one index).
 - The session queue already refuses a duplicate `cmid` for prompts it has
@@ -462,7 +462,7 @@ Goals, in priority order:
 4. **Extend without a new transport.** New component types are additive; an
    unknown node degrades to its fallback; an older client still gets a
    readable line.
-5. **Keep the Cowboy trust rule.** Agent content is data; the renderer owns
+5. **Keep the Matrix trust rule.** Agent content is data; the renderer owns
    all behaviour; a tap never grants the agent more than the person doing
    the same action by hand.
 
@@ -477,7 +477,7 @@ Non-goals:
 - Replacing elicitation or permission prompts. A blocking question keeps
   AskUserQuestion / `request_user_input`; a widget choice is non-blocking
   and persistent, and persistent forms are not in this contract.
-- Live data bindings that make the Web poll Cowboy reads on the agent's
+- Live data bindings that make the Web poll Matrix reads on the agent's
   behalf.
 
 ## 4. Format decision: a typed JSON document, not agent-written React
@@ -487,13 +487,13 @@ Non-goals:
 | Agent writes React/TSX (or any code) | rejected | must be evaluated in the client; breaks the display-as-data rule and the plugin model (no plugin code runs in the Web); the largest token cost per rendered pixel |
 | Agent writes HTML/CSS | rejected | same trust problem, no MUI semantics, no width adaptation |
 | Markdown extensions only (fences, directives) | insufficient alone | updateability, receipts and validated actions come from the transport, not from the shape; kept as the read-only **inline carrier** (§6.4) because it costs no tool round trip |
-| **JSON component tree, TypeScript contract, Cowboy renderer** | **chosen** | validated at both boundaries; versioned; each type renders with product MUI components and adapts to its width; patchable; the same model as elicitation forms and the Provider UI IR |
+| **JSON component tree, TypeScript contract, Matrix renderer** | **chosen** | validated at both boundaries; versioned; each type renders with product MUI components and adapts to its width; patchable; the same model as elicitation forms and the Provider UI IR |
 
 "React and TS" therefore means: the **contract is TypeScript**
 (`contracts/widget-v1.ts`, the source of truth, with a derived JSON Schema
-for non-TS consumers), the **renderer is React + MUI** owned by Cowboy, and
+for non-TS consumers), the **renderer is React + MUI** owned by Matrix, and
 the **agent emits JSON**. Discovery is on demand:
-`cowboy_read({help:"widgets"})` returns the contract as TypeScript the same
+`matrix_read({help:"widgets"})` returns the contract as TypeScript the same
 way other topics do, within the existing per-topic budget test.
 
 ## 5. Document model
@@ -626,7 +626,7 @@ action inside it inert; an unknown property on a known node is ignored.
 `fallback` therefore serves older clients, never the Controller.
 
 Parser boundaries are stated, not assumed. An MCP frame may be up to 1 MiB;
-`cowboy_execute` arguments are re-serialized and capped at 32 KiB, and that
+`matrix_execute` arguments are re-serialized and capped at 32 KiB, and that
 re-serialization is where duplicate keys collapse with the last value
 winning and where the 24 KiB document bound is measured. The inline carrier
 reaches the Web as text and is parsed with `strictJson` (duplicates
@@ -668,7 +668,7 @@ agent-chosen remote address as a zero-click exfiltration channel
 
 ## 6. Transport
 
-### 6.1 The `widgets` domain over Cowboy MCP
+### 6.1 The `widgets` domain over Matrix MCP
 
 Reads: `widgets.list({session_id?, after?, limit?, include_closed?})`
 (`session_id` addresses another same-owner session; pages are packed against
@@ -702,8 +702,8 @@ agent-chosen (`WIDGET_ID_PATTERN`) or generated; publishing an existing id
 returns `exists` with the handle and current revision rather than replacing
 it. Update outcomes: `committed`, `revision_conflict {current}`, `invalid`,
 `unknown_widget`, `closed`, `cleared`, `refused`. Receipts:
-`cowboy_receipt({domain:"widgets", operation})`. Help:
-`cowboy_read({help:"widgets"})` returns the contract as TypeScript, the
+`matrix_receipt({domain:"widgets", operation})`. Help:
+`matrix_read({help:"widgets"})` returns the contract as TypeScript, the
 limits, two composition examples and three rules: a widget that will never
 be updated or answered should be Markdown; a decision applies to the
 revision it names and a moved revision never authorises substitution — read
@@ -1711,7 +1711,7 @@ the surfaces never look alike.
 
 Measured on the sampled history and the worked examples
 (`contracts/widget-v1.examples.ts`, Markdown and widget in the same
-language), counting the **complete `cowboy_execute` envelope and its
+language), counting the **complete `matrix_execute` envelope and its
 result** for the agent side; the same arithmetic is what
 `contracts/widget-v1.test.ts` holds the examples to. Bytes are shown because
 tokenizer traces are the ship gate below, not this table **[unverified]**:

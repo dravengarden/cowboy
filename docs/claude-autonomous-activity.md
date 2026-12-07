@@ -6,7 +6,7 @@ The `upgrade` session (`sess-1789450485879`) received `turn_end: EndTurn`
 at 16:05:47 Asia/Shanghai (event 1446), followed by `lifecycle: running`
 (event 1447). Claude subsequently resumed when a background shell task
 completed. The screenshot's commands are events 1814–1867, starting at
-16:09:19. They arrived without another Cowboy `session/prompt` request or
+16:09:19. They arrived without another Matrix `session/prompt` request or
 `busy` lifecycle edge. The session stayed idle while emitting new tools and
 assistant messages.
 
@@ -95,7 +95,7 @@ every 15 seconds while any are still running. It sends count changes through
 `session_info_update._meta.cowboyBackgroundTasks` and clears the count when
 the session closes. MCP server processes are outside this inventory.
 
-Cowboy uses the count to refuse manual hibernation and automatic reclaim in
+Matrix uses the count to refuse manual hibernation and automatic reclaim in
 both native and remote execution. A forgotten long-running process, such as a
 dev server, keeps its session from being reclaimed until it exits or the agent
 stops it and the next check observes its exit. The session can accept prompts

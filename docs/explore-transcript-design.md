@@ -1,12 +1,12 @@
 # Explore transcript projection
 
 Status: product and interaction design  
-Scope: Cowboy web, iPhone, iPad, and Desktop  
+Scope: Matrix web, iPhone, iPad, and Desktop
 Non-goal: changing ACP history, the native Codex thread, or the existing History UI
 
 ## 1. Product model
 
-Cowboy keeps one canonical session event timeline and offers two projections:
+Matrix keeps one canonical session event timeline and offers two projections:
 
 - **History** is the current transcript. It preserves the existing chronology,
   composer, queue, draft, tools, scroll behavior, and controls.
@@ -179,7 +179,7 @@ row closes the sheet and restores that page's last reading position.
 
 The final virtual page is `New question`. It is not an ACP event until sent.
 
-- It uses Cowboy's existing mobile composer and attachment machinery.
+- It uses Matrix's existing mobile composer and attachment machinery.
 - Tapping New question opens the composer immediately above the Page Dock.
 - Enter inserts a newline.
 - The existing send action submits.

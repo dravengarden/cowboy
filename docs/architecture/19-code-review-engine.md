@@ -2,7 +2,7 @@
 
 **Status: design proposal r3 (2026-11-05), partially implemented.** r3 folds in
 two static design reviews (Fable 5.1, then Codex Astra Max). It reframes the
-current "Zed provider" as one internal part of Cowboy's **Code Review** product.
+current "Zed provider" as one internal part of Matrix's **Code Review** product.
 Users, agents and public APIs see Code Review capabilities only. Each capability
 is implemented by whatever internal component serves it best; Zed is one such
 component today and has no privileged position.
@@ -15,7 +15,7 @@ Related: [mobile Code Review](13-code-review.md),
 
 1. **Code Review is the only product concept.** Zed is never the default answer;
    every capability is evaluated on its merits.
-2. **Deep integration with the agents Cowboy runs**, both directions (see
+2. **Deep integration with the agents Matrix runs**, both directions (see
    [20](20-agent-code-intelligence.md)).
 3. **No regression:** Code-pane latency and availability, GPL process isolation,
    trust gating, owner/authority scopes for code reads, native buffer ownership,

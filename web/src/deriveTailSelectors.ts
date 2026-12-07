@@ -76,7 +76,7 @@ export interface PendingPermission {
   options: PermissionOption[];
   /** The form or link an elicitation asks for; null for a tool permission or invalid form. */
   elicitation: Elicitation | null;
-  /** True when the payload carried an elicitation Cowboy could not validate/render. */
+  /** True when the payload carried an elicitation Matrix could not validate/render. */
   invalidElicitation?: boolean | undefined;
   /** Title of the subagent that asked, when a child session asked. */
   subagent?: string | undefined;

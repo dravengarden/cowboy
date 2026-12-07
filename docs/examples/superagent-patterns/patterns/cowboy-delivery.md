@@ -3,14 +3,14 @@ schema = "cowboy.pattern/v1"
 id = "delivery.procedure"
 revision = 1
 role = "procedure"
-summary = "Verify Cowboy product delivery with component-specific release evidence."
+summary = "Verify Matrix product delivery with component-specific release evidence."
 +++
 
-# Cowboy delivery procedure
+# Matrix delivery procedure
 
 Design example; not installed or activated.
 
-Read the registered Cowboy source's current `AGENTS.md` deployment section. For
+Read the registered Matrix source's current `AGENTS.md` deployment section. For
 an authorized completed product fix, follow its owning quality gate, remote main
 integration and production activation requirements. Do not repeat routine
 approval questions already answered by that policy.

@@ -164,7 +164,7 @@ export function FullscreenComposer({
   // current in-progress text at open time; on close the parent syncs it back.
   const seed = useRef(value).current;
 
-  // Fallback for a host that does not transfer focus while mounting. Cowboy's
+  // Fallback for a host that does not transfer focus while mounting. Matrix's
   // main and row-edit entry points pass false and own one user-gesture/layout
   // transfer; repeated timers disarm the native iOS text menu.
   useEffect(() => {

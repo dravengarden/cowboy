@@ -9,8 +9,8 @@ const storeSource = await readStoreSource();
 test("Machines can be deleted only through the current Service API", () => {
   assert(appSource.includes("function MachinesContent"));
   assert(appSource.includes("/revoke`"));
-  assert(appSource.includes("Delete from this Cowboy Service"));
-  assert(appSource.includes("Other Cowboy Services"));
+  assert(appSource.includes("Delete from this Matrix Service"));
+  assert(appSource.includes("Other Matrix Services"));
   assert(appSource.includes("snapshot.machines"));
   assert(!/setMachines\(\(current\) =>\s*current\.filter/u.test(appSource));
 });

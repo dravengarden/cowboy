@@ -709,7 +709,7 @@ test("unknown login states and revoked status access stop observation without ca
   }
 });
 
-test("expired Cowboy authentication does not silently poll Provider sign-in forever", async () => {
+test("expired Matrix authentication does not silently poll Provider sign-in forever", async () => {
   const f = authFixture();
   try {
     const poll = await f.start();
@@ -718,7 +718,7 @@ test("expired Cowboy authentication does not silently poll Provider sign-in fore
       kind: "primary",
     }, 428);
     await settle();
-    assertStringIncludes(f.owner.snapshot().error, "sign in to Cowboy again");
+    assertStringIncludes(f.owner.snapshot().error, "sign in to Matrix again");
     assertEquals(f.owner.snapshot().value?.flow.requestId, "request-a");
     assertEquals(f.time.timers.size, 0);
     assertEquals(f.calls.length, 2);

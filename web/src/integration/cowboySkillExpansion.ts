@@ -3,7 +3,7 @@ import type { AvailableCommand } from "../protocol";
 export const COWBOY_SKILL_COMMANDS: AvailableCommand[] = [
   {
     name: "cowboy:review",
-    description: "Scoped code review, design review, or read-only analysis with Cowboy.",
+    description: "Scoped code review, design review, or read-only analysis with Matrix.",
   },
   {
     name: "cowboy:prepare-delegation",
@@ -11,7 +11,7 @@ export const COWBOY_SKILL_COMMANDS: AvailableCommand[] = [
   },
   {
     name: "cowboy:dispatch-plan",
-    description: "Execute an approved plan with durable isolated Cowboy delegation.",
+    description: "Execute an approved plan with durable isolated Matrix delegation.",
   },
 ];
 
@@ -42,5 +42,5 @@ export function expandCowboySkillCommand(text: string): string {
   if (!match) return text;
   const id = match[1];
   const request = text.slice(match[0].length).trimStart();
-  return `Use Cowboy MCP skill "${id}" (call cowboy_read({code:'return await cowboy.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).${request ? `\n\n${request}` : ""}`;
+  return `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).${request ? `\n\n${request}` : ""}`;
 }

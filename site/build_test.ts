@@ -328,7 +328,7 @@ test("website privacy guard rejects deployment-specific content", () => {
 
   assertPublicSiteContent(
     "generic product demo",
-    "Machine 01 connects through the public Cowboy control plane",
+    "Machine 01 connects through the public Matrix control plane",
   );
 });
 
@@ -383,7 +383,7 @@ test("repository landing pages use only privacy-safe product artwork", async () 
     "product surfaces should stay readable as a single column on narrow GitHub layouts",
   );
   for (const section of [
-    "## Why Cowboy",
+    "## Why Matrix",
     "## Quick start",
     "## Architecture",
     "## Plugin ecosystem",
@@ -394,7 +394,7 @@ test("repository landing pages use only privacy-safe product artwork", async () 
     assert(readme.includes(section), `repository landing page should include ${section}`);
   }
   for (const section of [
-    "## 为什么选择 Cowboy",
+    "## 为什么选择 Matrix",
     "## 快速开始",
     "## 架构",
     "## 插件生态",
@@ -622,12 +622,12 @@ test("website build produces a complete self-contained Pages artifact", async ()
     );
     assert(
       html.includes('src="assets/cowboy-mobile-light.webp"'),
-      "mobile surface should use the privacy-safe Cowboy illustration",
+      "mobile surface should use the privacy-safe Matrix illustration",
     );
     assert(
       html.includes('class="keyboard-promise"') &&
         html.includes("Keyboard controls everything") &&
-        !html.includes("Example Cowboy desktop commands"),
+        !html.includes("Example Matrix desktop commands"),
       "Desktop should present one Vim-like keyboard promise without shortcut trivia",
     );
     assert(
@@ -671,10 +671,10 @@ test("website build produces a complete self-contained Pages artifact", async ()
     assert(
       html.includes("Self-hosted remote Agent IDE") &&
         html.includes('One workspace.</span></em><br><span data-i18n="hero.hosted">Self-hosted.') &&
-        html.includes("Self-host Cowboy on your infrastructure") &&
+        html.includes("Self-host Matrix on your infrastructure") &&
         script.includes('"hero.hosted":') &&
         script.includes('"hero.ownership":'),
-      "hero should make Cowboy's self-hosted single-instance ownership explicit",
+      "hero should make Matrix's self-hosted single-instance ownership explicit",
     );
     assert(
       html.includes('class="back-to-top" href="#top"') &&

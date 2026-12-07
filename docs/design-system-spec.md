@@ -1,4 +1,4 @@
-# Cowboy Desktop design system specification
+# Matrix Desktop design system specification
 
 This is the normative visual-system contract for Desktop Cockpit v4 and its
 shared UI primitives. It complements [the design primitive inventory](design-primitives.md),
@@ -101,7 +101,7 @@ accept the named icon steps or numeric design px.
 
 ## 3. Borders, surfaces, corners and motion
 
-Colour comes from Cowboy's resolved semantic theme CSS variables. Use
+Colour comes from Matrix's resolved semantic theme CSS variables. Use
 `Surface` and `useUiTokens()` for canvas, subtle, panel, elevated and inset
 surfaces, text, semantic tones and shadows. Selected/current state uses the
 appropriate whole-shape tint; focus/cursor uses the full opaque outline and
@@ -285,7 +285,7 @@ nix develop -c bash tools/check-docs-index.sh
 nix develop -c just build-web
 ```
 
-For rendered acceptance use the real Cowboy theme in light and dark, at
+For rendered acceptance use the real Matrix theme in light and dark, at
 root sizes 10.4 / 13 / 15.6px and Desktop viewport widths 1280 / 1512 / 1920.
 Check that labels and glyphs scale together; narrow rows ellipsize instead
 of overflowing; fixed-height chrome doesn't clip; shortcuts stay visible

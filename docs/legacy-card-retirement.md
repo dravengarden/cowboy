@@ -426,7 +426,7 @@ the cutover only verifies them before releasing:
      the check again.
 2. **Web release** (`.#cowboy-web-release`): the new Web works with the old
    Controller and never opens a retired card's sign-in on the device.
-3. **Close or reload every open Cowboy tab**, so no older tab still holds a
+3. **Close or reload every open Matrix tab**, so no older tab still holds a
    cached legacy sign-in challenge.
 4. **Controller release** (`.#cowboy-controller-release`): runs both gates,
    then the cleanup.

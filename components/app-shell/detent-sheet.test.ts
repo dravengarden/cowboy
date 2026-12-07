@@ -11,7 +11,7 @@ test("drag paints the pointer sample without a frame of lag", () => {
   assert(source.includes("if (sheet.style.transition !== nextTransition)"));
 });
 
-test("cover sheets clear Cowboy's iPad PWA top inset when the host publishes it", () => {
+test("cover sheets clear Matrix's iPad PWA top inset when the host publishes it", () => {
   assert(source.includes("var(--cowboy-system-top-clearance, env(safe-area-inset-top, 0px))"));
   assertEquals(source.includes('const SAFE_TOP = "env(safe-area-inset-top, 0px)"'), false);
 });

@@ -888,7 +888,7 @@ test("auth status keeps login host plugin labels", () => {
 test("200 HTML or shapeless JSON is activating, not login", async () => {
   assertEquals(isHtmlContentType("text/html; charset=utf-8"), true);
   const restoreHtml = withFetch(() =>
-    new Response("<!doctype html><title>Cowboy</title>", {
+    new Response("<!doctype html><title>Matrix</title>", {
       status: 200,
       headers: { "content-type": "text/html; charset=utf-8" },
     })

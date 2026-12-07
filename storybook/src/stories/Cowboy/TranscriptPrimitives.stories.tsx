@@ -68,7 +68,7 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
     >
       <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap" useFlexGap>
         <Typography variant="subtitle2" fontWeight={700}>
-          Cowboy Transcript Primitives
+          Matrix Transcript Primitives
         </Typography>
         <StatusChip label="Doing" color="primary" variant="outlined" />
         <StatusChip label="Done" color="success" variant="outlined" />
@@ -82,7 +82,7 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
         chunks={[
           {
             type: "text",
-            text: "Audit Cowboy's frontend components, separate Cowboy-level from Provider-level surfaces, and wire up Storybook 11 CSF 4.",
+            text: "Audit Matrix's frontend components, separate Cowboy-level from Provider-level surfaces, and wire up Storybook 11 CSF 4.",
           },
         ]}
       />
@@ -94,7 +94,7 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
         streaming
         sections={[
           "Inspected `components/app-shell/`, `components/provider-ui/`, and `web/src/` (~350 TSX modules).",
-          "Verified Cowboy Nix `cowboy-web-bundle` FOD boundary — isolating `storybook/` keeps release builds untouched.",
+          "Verified Matrix Nix `cowboy-web-bundle` FOD boundary — isolating `storybook/` keeps release builds untouched.",
           "Building CSF 4 factories with real `CowboyThemeProvider` and real `plugins/*/provider.json` fixtures…",
         ]}
       />
@@ -120,10 +120,10 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
           {
             type: "text",
             text: [
-              "Separated Cowboy's design primitives into two clean layers:",
+              "Separated Matrix's design primitives into two clean layers:",
               "",
               "- **Cowboy-level**: neutral chrome, 50 Curlseal accents, Desktop Vim shortcuts, Mobile bottom docks & 1:1 swipe compositor.",
-              "- **Provider-level**: pure-data `ProviderUiManifest` IR rendered by Cowboy host components.",
+              "- **Provider-level**: pure-data `ProviderUiManifest` IR rendered by Matrix host components.",
             ].join("\n"),
           },
         ]}
@@ -159,7 +159,7 @@ function TranscriptShowcase({ desktop = false }: { desktop?: boolean }) {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Transcript/Primitives",
+  title: "Matrix/Transcript/Primitives",
   component: TranscriptShowcase,
   tags: ["autodocs"],
 });

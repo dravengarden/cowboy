@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import {
   mcpIdentity,
+  mcpPresentationIdentity,
   providerName,
   toolCopyText,
   toolHeading,
@@ -50,11 +51,11 @@ test("MCP identity keeps qualified names and tools with their own server argumen
   assertEquals(mcpIdentity("", { server: "matrix", tool: "memory_search", arguments: '{"query":"hello"}' })?.arguments.query, "hello");
 });
 
-test("MCP headings describe Cowboy help/actions and Matrix operations across providers", () => {
+test("MCP headings describe Matrix help/actions and Zion operations across providers", () => {
   for (const provider of ["codex", "claude-code", "claude-deepseek", "grok", "future-provider"]) {
     const base = { provider, toolName: "", kind: "search", title: "" };
-    assertEquals(toolHeading({ ...base, rawInput: { server: "cowboy", tool: "cowboy_read", arguments: { help: "calls" } } }), "Cowboy help · calls");
-    assertEquals(toolHeading({ ...base, rawInput: { server: "cowboy", tool: "cowboy_execute", arguments: { action: "review.start" } } }), "Cowboy · review.start");
+    assertEquals(toolHeading({ ...base, rawInput: { server: "cowboy", tool: "cowboy_read", arguments: { help: "calls" } } }), "Matrix help · calls");
+    assertEquals(toolHeading({ ...base, rawInput: { server: "cowboy", tool: "cowboy_execute", arguments: { action: "review.start" } } }), "Matrix · review.start");
     assertEquals(toolHeading({ ...base, toolName: "mcp__matrix__memory_search", rawInput: { query: "UX" } }), "Search memory");
     assertEquals(toolHeading({ ...base, toolName: "mcp__zion__memory_search", rawInput: { query: "UX" } }), "Search memory");
     assertEquals(toolUsesRawOnly({ ...base, rawInput: { server: "matrix", tool: "memory_search", arguments: {} } }), false);
@@ -117,4 +118,18 @@ test("tool copy preserves edit diff evidence", () => {
     rawInput: {},
     content: [{ type: "diff", oldText: "old", newText: "new" }],
   }), "Editing files\n\n--- before\nold\n+++ after\nnew");
+});
+
+test("Matrix control tools and legacy aliases share presentation, not Zion memory", () => {
+  for (const suffix of ["read", "execute", "receipt", "status"]) {
+    const canonical = mcpIdentity(`mcp__matrix__matrix_${suffix}`)!;
+    const legacy = mcpIdentity(`mcp__cowboy__cowboy_${suffix}`)!;
+    assertEquals(mcpPresentationIdentity(canonical), mcpPresentationIdentity(legacy));
+    assertEquals(mcpPresentationIdentity(canonical), `matrix:matrix_${suffix}`);
+    const base = { provider: "codex", kind: "execute", title: "" };
+    assertEquals(toolHeading({ ...base, toolName: `mcp__matrix__matrix_${suffix}` }), toolHeading({ ...base, toolName: `mcp__cowboy__cowboy_${suffix}` }));
+    assertEquals(toolVariantLabel({ ...base, toolName: `mcp__matrix__matrix_${suffix}` }), toolVariantLabel({ ...base, toolName: `mcp__cowboy__cowboy_${suffix}` }));
+  }
+  assertEquals(mcpPresentationIdentity(mcpIdentity("mcp__matrix__memory_get")!), "zion:memory_get");
+  assertEquals(mcpPresentationIdentity(mcpIdentity("mcp__zion__memory_get")!), "zion:memory_get");
 });

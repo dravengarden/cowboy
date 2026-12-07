@@ -58,7 +58,7 @@ export function modalBox(maximized: boolean): {
     : { width: MODAL_WIDTH, height: MODAL_HEIGHT, borderRadius: 3 };
 }
 
-/** Whether an Esc closes the modal: from Cowboy's chrome, the empty page
+/** Whether an Esc closes the modal: from Matrix's chrome, the empty page
  * and the Machine chooser included. With focus in the remote viewer, Esc
  * (like every key) belongs to the remote page. */
 export function escapeClosesModal(focused: Element | null | undefined): boolean {

@@ -89,7 +89,7 @@ export function MachineSetupPage(): React.JSX.Element {
             Connect a computer
           </Typography>
           <Typography color="text.secondary" sx={{ mt: 0.75 }}>
-            Cowboy runs agents on a machine you register, not in this browser. Create a one-time
+            Matrix runs agents on a machine you register, not in this browser. Create a one-time
             code, then run the command on that computer.
           </Typography>
         </Box>
@@ -135,7 +135,7 @@ export function MachineSetupPage(): React.JSX.Element {
                 </Typography>
               </Stack>
             ) : (
-              <Alert severity="success">Computer connected. Opening Cowboy…</Alert>
+              <Alert severity="success">Computer connected. Opening Matrix…</Alert>
             )}
             {waiting || expired ? (
               <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
@@ -161,7 +161,7 @@ export function MachineSetupPage(): React.JSX.Element {
               value={displayName}
               autoFocus
               placeholder="MacBook, studio PC…"
-              helperText="Optional. Cowboy assigns the machine id."
+              helperText="Optional. Matrix assigns the machine id."
               onChange={(event) => setDisplayName(event.target.value)}
               fullWidth
             />

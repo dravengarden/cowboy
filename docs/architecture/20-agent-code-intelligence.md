@@ -32,21 +32,21 @@ consumers of the [Code Review Engine](19-code-review-engine.md) capabilities.
 ## Principles
 
 1. **One warm backend, many consumers.** Agents never start their own LSP for a
-   Cowboy worktree and never see which implementation answers.
+   Matrix worktree and never see which implementation answers.
 2. **Disk is the only write channel.** Agents write through their native tools;
    Cowboy-held language buffers are read-only; no LSP multiplexing.
 3. **Honest answers.** Every answer carries `state`, `precision` and coverage.
    Empty is never "clean" and never "no references".
 4. **Separate authorities.** Observing, acquiring native resources,
    synchronizing them and delivering to a model are four distinct grants.
-5. **Analysis on the Cowboy side, rendering at the edge.** Native adapters
+5. **Analysis on the Matrix side, rendering at the edge.** Native adapters
    (Claude Mod, Codex hook) only render an already available bounded result.
 6. **Code Review failure never touches the turn.**
 
 ## Architecture
 
 ```text
- agent native tool ─► Cowboy executor (execution Machine) ─► disk
+ agent native tool ─► Matrix executor (execution Machine) ─► disk
                               │ receipt                 ▲ watcher
                               ▼                         │
                  Code Observer (execution Machine) ─────┘
@@ -876,7 +876,7 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
   target workspace, the Mod returns the write result unchanged and schedules
   one observation. It runs the session's own `cowboy mcp` on the target
   through the existing hook route (the keeper injects the gateway context; no
-  credential reaches the Provider runtime) with one `cowboy_execute` call of
+  credential reaches the Provider runtime) with one `matrix_execute` call of
   the read-only action `code.post_edit`. That action is the explicit
   `code.diagnostics` read (acquisition, agent-owned refresh, read baselines)
   reduced to at most 10 errors, 5 warnings and 2,000 message characters,
@@ -916,9 +916,9 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
   are trusted while project hooks are refused under the session's
   `trust_level: "trusted"`, and that it reaches the original execution binding
   without credentials in the runtime. Otherwise Codex push is delivered from the
-  Cowboy side at the next safe point.
+  Matrix side at the next safe point.
 
-  Implemented from the Cowboy side; no Codex hook is used. A Controller task
+  Implemented from the Matrix side; no Codex hook is used. A Controller task
   watches Codex-family sessions with Project language servers on that are not
   managed children. When an ACP `edit` tool call completes, its diff and
   location paths (unverified hints) inside the execution worktree choose the
@@ -966,7 +966,7 @@ uniquely resolvable, otherwise candidates or `stale/ambiguous`.
   to five changed files with an extension,
   outside `.git`, `node_modules`, `target`, `dist` and `.cache`, then go through
   the same read, comparison, ledger and delivery as an edit. A session whose
-  observer never started (no earlier post-edit read, no Cowboy MCP grant, or
+  observer never started (no earlier post-edit read, no Matrix MCP grant, or
   an older Machine) reports nothing. Coverage is the observer's: event stream
   only, so absence never means unchanged.
 

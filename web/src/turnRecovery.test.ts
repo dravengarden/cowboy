@@ -26,7 +26,7 @@ test("continuing is offered only where a worker survived the turn", () => {
 });
 
 test("the continuation states the one fact the agent cannot know", () => {
-  // Cowboy never replays the original prompt — tools already ran
+  // Matrix never replays the original prompt — tools already ran
   // (docs/claude-stream-recovery.md) — so the text must say what happened and
   // what is unsafe to assume, not just "continue".
   assert(TURN_CONTINUATION_PROMPT.includes("transport error"));

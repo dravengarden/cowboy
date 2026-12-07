@@ -4,7 +4,7 @@
 // ACP worker and its native session are alive (the plugin's error rule said
 // `keep_worker_alive`, which the controller transports by keeping the session
 // out of `crashed`), the work already done is real, and the conversation can be
-// continued by sending one more message. Cowboy deliberately does not resend the
+// continued by sending one more message. Matrix deliberately does not resend the
 // original prompt — tools have already run, and a replay could run them twice
 // (docs/claude-stream-recovery.md).
 //

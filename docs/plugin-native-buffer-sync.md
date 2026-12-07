@@ -21,7 +21,7 @@ The private adapter pins Zed revision
   computing a diff against the then-current buffer. Its later base-version check
   does not reject an edit made between the caller's observation and that diff.
 - `crates/project/src/lsp_store.rs` accepts language-server workspace edits. A
-  read-only Cowboy editor and one adapter connection do not prove there are no
+  read-only Matrix editor and one adapter connection do not prove there are no
   other native writers.
 
 The current upstream `main` protocol was also inspected on 2026-09-16; it still

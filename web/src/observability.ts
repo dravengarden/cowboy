@@ -91,7 +91,7 @@ export function markClientReloadIntent(reason: string, targetBuild?: string): vo
   } catch {
     // Reload still proceeds when WebKit denies session storage.
   }
-  reportClientLog("info", "client_reload_planned", "Cowboy client reload planned", {
+  reportClientLog("info", "client_reload_planned", "Matrix client reload planned", {
     reason,
     target_build: targetBuild ?? "unknown",
   });
@@ -230,7 +230,7 @@ function reportReloadCompletion(): void {
     globalThis.sessionStorage.removeItem(RELOAD_INTENT_KEY);
     const value = JSON.parse(raw) as Record<string, unknown>;
     const markedAt = typeof value.marked_at_ms === "number" ? value.marked_at_ms : Date.now();
-    reportClientLog("info", "client_reload_completed", "Cowboy client reload completed", {
+    reportClientLog("info", "client_reload_completed", "Matrix client reload completed", {
       reason: typeof value.reason === "string" ? value.reason : "unknown",
       from_build: typeof value.from_build === "string" ? value.from_build : "unknown",
       target_build: typeof value.target_build === "string" ? value.target_build : "unknown",
@@ -272,7 +272,7 @@ async function reportRuntimeIdentity(): Promise<void> {
   } catch {
     attributes.identity_probe = "unavailable";
   }
-  reportClientLog("info", "client_runtime_identity", "Cowboy client runtime identity", attributes);
+  reportClientLog("info", "client_runtime_identity", "Matrix client runtime identity", attributes);
 }
 
 export function installObservability(): void {

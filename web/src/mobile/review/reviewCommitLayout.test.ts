@@ -106,7 +106,7 @@ test("review tabs retain independent fail-safe scroll surfaces", () => {
   assertStringIncludes(commitSource, 'data-mobile-overflow-layer="true"');
 });
 
-test("tab close confirmation uses the medium Cowboy corner radius", () => {
+test("tab close confirmation uses the medium Matrix corner radius", () => {
   const content = appSource.indexOf("data-review-tab-close-confirm");
   const start = appSource.lastIndexOf("<Popover", content);
   const end = appSource.indexOf("</Popover>", content);

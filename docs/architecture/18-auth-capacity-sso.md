@@ -2,7 +2,7 @@
 
 Status: normative product-auth policy and admission contract.
 
-Cowboy separates durable authorization, signed-in browser sessions, live
+Matrix separates durable authorization, signed-in browser sessions, live
 interactive clients, WebSocket channels, and automation. These are different
 resources and must not be collapsed into one ambiguous "device" count.
 
@@ -92,7 +92,7 @@ existing rows drain, while new admission is blocked until the count returns to
 policy.
 
 `single_session_mode: "newest_wins"` is an explicit SSO-style account policy:
-a successful fresh login revokes the account's other Cowboy browser sessions.
+a successful fresh login revokes the account's other Matrix browser sessions.
 The default is `off`; enabling it is not a substitute for upstream provider
 logout.
 
@@ -110,10 +110,10 @@ login is rejected until the account drains. A stable session ID survives cookie
 and Passkey token rotation, so revocation, capacity ownership, and logout remain
 attached to the same browser session.
 
-When no active seat is available, Cowboy keeps the WebSocket in a non-mutating
+When no active seat is available, Matrix keeps the WebSocket in a non-mutating
 waiting state and exposes a fair queue. Users are interleaved before FIFO order
 within each user's lane. A released seat is briefly reserved for the next
-waiter, preventing a reconnect storm from stealing it. Cowboy never silently
+waiter, preventing a reconnect storm from stealing it. Matrix never silently
 disconnects another account. An account may manually reclaim only one of its
 own active clients; the update binds account, client ID, and fencing token in
 one transaction. The target connection immediately rechecks the lease and
@@ -127,26 +127,26 @@ Machines.
 
 ## Logout and independent login methods
 
-Each Cowboy browser session records the exact primary method that created it.
+Each Matrix browser session records the exact primary method that created it.
 Password, Cardea, Google, Apple, and other configured providers remain
-independent proof sources even when they map to the same Cowboy account.
+independent proof sources even when they map to the same Matrix account.
 Primary reauthentication uses that same method; changing methods requires an
 explicit sign-out and fresh login.
 
-Logout has three Cowboy scopes:
+Logout has three Matrix scopes:
 
 - `current` revokes the current logical session;
-- `all` revokes every Cowboy session for the account; and
+- `all` revokes every Matrix session for the account; and
 - `provider` revokes only sessions bound to the current external Provider.
 
-Cowboy revokes local sessions and active leases before returning an optional
+Matrix revokes local sessions and active leases before returning an optional
 Provider RP-initiated logout URL. Provider logout policy is `never`, `offer`, or
 `always`; a Provider without a signed `end_session_endpoint` remains local-only.
-The redirect target is the fixed Cowboy logout-completion route. Cowboy never
+The redirect target is the fixed Matrix logout-completion route. Matrix never
 constructs an arbitrary return URL from request input.
 
 When enabled, OIDC Back-Channel Logout accepts only a signed Logout Token for
-the exact Provider issuer and Cowboy client audience. It requires the standard
+the exact Provider issuer and Matrix client audience. It requires the standard
 logout event, `jti`, bounded `iat`/`exp`, and `sid` or `sub`, rejects `nonce`,
 and consumes the Provider-scoped `jti` transactionally to prevent replay. It
 revokes only sessions whose stored Provider, issuer, subject, or Provider

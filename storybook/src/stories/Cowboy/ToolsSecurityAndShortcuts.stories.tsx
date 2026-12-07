@@ -142,7 +142,7 @@ function ToolsSecurityShortcutsDemo() {
     <Stack spacing={2.5} sx={{ p: 3, maxWidth: 980, mx: "auto" }}>
       <DesktopPanel
         label="Real SessionPolicySummary"
-        description="Current browser session protection grid and Cowboy Service security policy"
+        description="Current browser session protection grid and Matrix Service security policy"
       >
         <Box sx={{ px: 1.5, pt: 1 }}>
           <SessionPolicySummary
@@ -203,7 +203,7 @@ function ToolsSecurityShortcutsDemo() {
             <Stack spacing={1.5} sx={{ px: 1.5, pt: 1 }}>
               <CopyBlock
                 label="Enrollment command"
-                value="cowboy machine enroll --token cb_enroll_9f8e7d6c5b4a3210 --url https://cowboy.stormbird.xyz"
+                value="cowboy machine enroll --token cb_enroll_9f8e7d6c5b4a3210 --url https://matrix.stormbird.xyz"
                 secret
                 hint="Runs in this terminal. Keep it open to verify live registration."
               />
@@ -237,7 +237,7 @@ function ToolsSecurityShortcutsDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Workbench/Agent Tools, Security Policy & Shortcuts",
+  title: "Matrix/Workbench/Agent Tools, Security Policy & Shortcuts",
   component: ToolsSecurityShortcutsDemo,
   parameters: {
     layout: "fullscreen",

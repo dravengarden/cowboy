@@ -112,7 +112,7 @@ export function SessionReloadDialog({
       }
     >
       <DialogContentText>
-        Cowboy will rebuild the agent runtime and load the same session again.
+        Matrix will rebuild the agent runtime and load the same session again.
         Conversation history, session ID, title, working directory, queue,
         drafts, and saved agent configuration are retained. If the new runtime
         no longer supports a saved setting, its supported value is used.

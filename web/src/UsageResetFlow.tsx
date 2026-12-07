@@ -152,7 +152,7 @@ export function useUsageResetFlow(
     fireAt,
     confirmText,
     busy,
-    waiting: waitingUntil === null ? null : `The Provider is pacing usage requests. Cowboy holds it for this reset and sends it in ${
+    waiting: waitingUntil === null ? null : `The Provider is pacing usage requests. Matrix holds it for this reset and sends it in ${
       Math.max(1, Math.ceil((waitingUntil - now) / 1_000))
     }s. No reset has been sent yet.`,
     error: error ?? (changed ? "The available reset changed. Close and confirm again." : null),
@@ -192,8 +192,8 @@ export function UsageResetFields({ flow }: { flow: UsageResetFlow }): React.JSX.
     <>
       <DialogContentText>
         {flow.mode === "schedule"
-          ? "At the selected time, Cowboy will use the earliest-expiring reset then available."
-          : "Cowboy will immediately use the earliest-expiring available reset. This cannot be undone."}
+          ? "At the selected time, Matrix will use the earliest-expiring reset then available."
+          : "Matrix will immediately use the earliest-expiring available reset. This cannot be undone."}
       </DialogContentText>
       {flow.scheduling && <ToggleButtonGroup
         exclusive

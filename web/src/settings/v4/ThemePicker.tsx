@@ -139,7 +139,7 @@ function ThemePickerList({
                 {theme.name}
               </Text>
               <Text role="micro" tone="muted" truncate>
-                {theme.source?.name ?? "Cowboy original"}
+                {theme.source?.name ?? "Matrix original"}
               </Text>
             </Box>
             <ThemeSwatches theme={theme} />

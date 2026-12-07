@@ -122,7 +122,7 @@ export function useKeyboardInset(): void {
       // already excludes the keyboard. visualViewport is then shorter by
       // the compact URL pill, often with offsetTop = 0. keyboardCoverOverlap
       // drops that chrome-sized remainder so we do not pad a lavender band
-      // above cowboy.stormbird.xyz. PWA remainder is ~0; native skips this.
+      // above matrix.stormbird.xyz. PWA remainder is ~0; native skips this.
       const overlap = keyboardCoverOverlap(
         layoutHeight,
         vv.height,

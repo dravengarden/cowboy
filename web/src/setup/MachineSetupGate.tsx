@@ -47,7 +47,7 @@ export function MachineSetupGate({
   }, [pushedMachines, pushedMachinesLoaded]);
 
   // The only unavoidable blocking screen: nothing cached for this dataset and
-  // no answer from Cowboy yet (docs/offline-first-sync.md §Boot). Say so
+  // no answer from Matrix yet (docs/offline-first-sync.md §Boot). Say so
   // honestly once the wait is clearly not a fast connect.
   const sync = useSyncStatus();
   const [slow, setSlow] = useState(false);
@@ -74,8 +74,8 @@ export function MachineSetupGate({
               {sync.phase === "offline"
                 ? "This device is offline and has nothing cached yet."
                 : sync.phase === "unreachable"
-                ? "Can't reach the Cowboy server, and this device has nothing cached yet."
-                : "Still trying to reach Cowboy…"}
+                ? "Can't reach the Matrix server, and this device has nothing cached yet."
+                : "Still trying to reach Matrix…"}
             </Typography>
             <Button
               size="small"

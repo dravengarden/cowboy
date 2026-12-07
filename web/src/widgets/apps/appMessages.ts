@@ -1,4 +1,4 @@
-// Drain confirmations saved by Cowboy clients before executable widgets retired.
+// Drain confirmations saved by Matrix clients before executable widgets retired.
 
 /** One confirmation: frozen when the app asked, sent unchanged. */
 type PendingAppMessage = {
@@ -73,7 +73,7 @@ const REFUSALS: Readonly<Record<string, string>> = {
   app_retired: "Interactive widgets have been retired. This message was not sent.",
   app_updated: "The agent updated this app, so this message was not sent.",
   closed: "The agent closed this widget.",
-  invalid_message: "The app's message contains characters Cowboy will not send.",
+  invalid_message: "The app's message contains characters Matrix will not send.",
   context_pending: "Finish the pending context change first.",
   session_unavailable: "This session cannot take messages now.",
   lease_ended: "This view stopped, so its message was not sent.",

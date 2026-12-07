@@ -55,7 +55,7 @@ with the product-auth router, the SPA fallback, and the middleware layers.
 | `POST /api/admin/users/{id}/password` | admin owner set password |
 | `GET /api/metrics` | admin operator+ diagnostic JSON (not the scrape path) |
 | `GET /metrics` | scrape-only: loopback peer and no forwarded headers, else 404 |
-| `GET /api/usage` | Cached Codex account limits, Claude Agent SDK plan-limit events, and the latest live ACP session usage. Refresh metadata is provider-local so clients can distinguish fresh, stale, and retry-scheduled values. Cowboy never reuses provider OAuth credentials against private endpoints. |
+| `GET /api/usage` | Cached Codex account limits, Claude Agent SDK plan-limit events, and the latest live ACP session usage. Refresh metadata is provider-local so clients can distinguish fresh, stale, and retry-scheduled values. Matrix never reuses provider OAuth credentials against private endpoints. |
 | `POST /api/usage` | manually refresh official provider account usage; all callers share a persisted five-minute account cooldown and one in-process single-flight |
 | `GET /api/workspaces` | selectable session roots plus matching central Columbus work items |
 | `GET /api/plugins` | Plugin Catalog plus the Agent Provider/auth capability projection |
@@ -87,7 +87,7 @@ The New Session picker lets you choose **any registered Columbus project**.
 Those values are discovery roots, not task directories. When creating a
 Machine-backed session, the controller resolves the trusted workspace id and
 the Machine fetches the remote default branch into a worktree keyed by the
-reserved Cowboy session id. Only that prepared path becomes the persisted
+reserved Matrix session id. Only that prepared path becomes the persisted
 `cwd`, so Codex loads the right guidance without inheriting another task's
 uncommitted files. Preparation fails closed; it never silently falls back to
 the stable checkout. The old WebSocket creation command is rejected because it

@@ -8,7 +8,7 @@ Automatic preserves the existing selection: choose an online Machine with an
 active installation matching a signed usage host's exact Plugin version and
 generation digest. A named Machine restricts that same eligibility check to
 the selected identity. An offline or incompatible pinned Machine produces an
-unavailable result; Cowboy never silently falls back to another Machine.
+unavailable result; Matrix never silently falls back to another Machine.
 Existing cached usage remains historical data, not evidence of a fresh query.
 
 Controller-host `--provider-runtime-machine PROVIDER=MACHINE` restrictions
@@ -146,7 +146,7 @@ redeemed exactly once in each of three runs.
 
 Placement: among Machines with an exact released active collector generation
 that host runtime policy admits for the collector and every sidecar Plugin it
-starts, Cowboy picks the one running most of the owner's live sessions on the
+starts, Matrix picks the one running most of the owner's live sessions on the
 account, then the lowest Machine ID, and never inherits the Service account's
 configured usage query Machine. When no Machine qualifies, the reason is the
 first unmet check (host policy, a refresh-free collector release, the Machine
@@ -176,7 +176,7 @@ success must name the confirmed grant; a refusal is unsent only with an explicit
 resets. While a card's own usage reports an available reset that cannot be
 spent, the usage read carries `reset_unavailable_reason` and its fixed
 `reset_unavailable_message` (for example `portable_reset_identity_required` for
-an adopted account that was never signed in through Cowboy), and the card shows
+an adopted account that was never signed in through Matrix), and the card shows
 the message instead of only hiding the action.
 
 ### Named reset schedules
@@ -336,7 +336,7 @@ failures (including HTTP 429) are discarded without retry; they do not trigger
 Provider backoff, and the next attempt still waits for the account interval.
 `Retry-After` is not read by the current collectors, so the configured pacing
 is the only delay. Native CLI requests, token refresh and their retries are not
-bounded by Cowboy beyond the invocation count.
+bounded by Matrix beyond the invocation count.
 
 A confirmed or scheduled usage reset runs the same collector with its native
 usage read, the reset preflight and the reset request. It takes a start from the
@@ -396,7 +396,7 @@ missing restriction fails closed: no Machine is eligible, so a lost or mistyped
 host argument can never move these requests to Hawk, Falcon or a laptop. The
 check runs at selection and again inside the dispatch transaction.
 
-These controls bound Cowboy's collection starts; they do
+These controls bound Matrix's collection starts; they do
 not claim a published subscription polling allowance or guarantee against an
 account restriction. Provider API rate limits are separate from this polling
 policy. See [Anthropic rate limits](https://platform.claude.com/docs/en/api/rate-limits),

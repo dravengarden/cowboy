@@ -1,6 +1,6 @@
 # Plugins and shared components
 
-Cowboy organizes independently versioned integrations as plugins and reusable
+Matrix organizes independently versioned integrations as plugins and reusable
 implementation as components. The machine-readable sources of truth are
 `plugins/*/plugin.json`, `components/plugin-contract/schema.json`,
 `components/plugin-contract/authentication-provider.schema.json`,
@@ -37,7 +37,7 @@ component dependency list. The initial kinds are:
 - `authentication_provider`: a signed, data-only product-login integration.
   Payload schema 1 selects OIDC; schema 2 also selects local password and
   WebAuthn. The Controller owns credentials, account mappings, protocol
-  execution, and Cowboy sessions; the package cannot execute provider code;
+  execution, and Matrix sessions; the package cannot execute provider code;
 - `code_intelligence`: an isolated code-intelligence integration. The first is
   the separately built GPL Zed adapter and its exact private server. Schema 2
   owns both the executable graph and launch/readiness bindings; schema 1 is
@@ -63,11 +63,11 @@ in-process Rust dependency.
 Components contain reusable implementation or contracts, never an independently
 installed product. Every active component is also a distributable package: Cargo
 crates for Rust SDKs and npm source packages with explicit exports for
-TypeScript, schemas, and runtime tooling. Cowboy consumes TypeScript components
+TypeScript, schemas, and runtime tooling. Matrix consumes TypeScript components
 by package name rather than reaching into their source directories. The registry
 includes the plugin contract, versioned plugin host API, Web app shell, reactive
 store, optimistic sync and IndexedDB adapter, Provider SDK/UI/runtime tooling,
-and the Zed code-intelligence contract. Cowboy no longer stages or imports
+and the Zed code-intelligence contract. Matrix no longer stages or imports
 `shared-utils`.
 
 Each component release records:
@@ -185,7 +185,7 @@ Component release 3.179.0 records `cowboy.provider-sdk` 3.8.0,
 "3.8.0"`), and `cowboy.provider-authoring` 1.0.21, releasing the additive
 `runtime.automation_profiles` contract (`AutomationRuntimeProfile`:
 `read_only_v1`, `interactive_v1`, `unattended_v1`, `workspace_write_v1`)
-introduced by Cowboy Automations Step 0 reader floors. All 12 first-party
+introduced by Matrix Automations Step 0 reader floors. All 12 first-party
 plugins advance by one patch version with unchanged runtime bytes (`antigravity`
 0.2.59, `claude-code` 3.20.103, `claude-deepseek` 3.1.120, `codex` 3.6.62,
 `codex-deepseek` 3.1.119, `deepseek-harness` 1.0.76, `github` 0.2.18, `grok`
@@ -226,7 +226,7 @@ Component release 3.177.0 records `cowboy.provider-runtime` 1.3.53
 orchestration (Cowboy-Hosted Swarm): `swarm-durable.mjs`, `facade-tools.mjs`,
 `facade.mjs`, `extensions.mjs`, `launch.mjs`, `proxy.mjs`, `presentation.mjs`,
 and `plan-gate.mjs` add the compact `Swarm` and `SwarmBoard` facade tools over
-Cowboy MCP (`cowboy_read`/`cowboy_execute` with deterministic operation IDs),
+Matrix MCP (`matrix_read`/`matrix_execute` with deterministic operation IDs),
 strict fail-closed `descriptor.swarm_policy` parsing, depth-scoped worker tool
 gating (depth-1 workers expose `Swarm` + `SwarmBoard`; depth-2 helpers expose
 `SwarmBoard` only; read-only and MCP restrictions fail closed), and live
@@ -240,7 +240,7 @@ Component release 3.176.0 records `cowboy.provider-runtime` 1.3.52
 (`cowboy-antigravity-acp` 1.0.44), fixing two live production issues discovered
 during Antigravity M3 acceptance: (1) `extensions.mjs`, `facade.mjs`, and
 `proxy.mjs` now synchronize live Controller capabilities (`commands`,
-`orchestrator_accepted`, `subagents.enabled`/`worktrees`) from `cowboy_status`
+`orchestrator_accepted`, `subagents.enabled`/`worktrees`) from `matrix_status`
 when the first turn opens (and on-demand before Tier B / background calls) and
 emit `notifications/tools/list_changed` (`capabilities.tools.listChanged: true`),
 preventing new or reloaded sessions whose startup `cowboy mcp initialize` raced
@@ -248,7 +248,7 @@ ahead of call-gateway reconciliation from freezing capabilities at `false`; and
 (2) `facade-tools.mjs` (`applyAgyToolBudget`) and `facade.mjs` enforce a
 priority-preserving 52 KiB / 90-tool budget across root and subagent MCP tool
 lists so Priority 1 tools (`ReadFile`, `Subagent`, `memory_put`, core facade,
-Cowboy, and Matrix tools) are never evicted when many user MCP tools exceed
+Matrix, and Matrix tools) are never evicted when many user MCP tools exceed
 `agy`'s ~64 KiB eager declaration limit. `antigravity` advances to 0.2.56, and
 the six companion Providers pinning `cowboy.provider-runtime` advance by one
 patch version with unchanged runtime bytes (`claude-code` 3.20.100,
@@ -433,7 +433,7 @@ advance one patch version.
 
 Component release 3.160.0 records `app-shell` 1.1.46: unifies all Mobile
 floating control islands (`FloatingActionIsland`, `SheetContextSummary`) onto
-a calm Cowboy frosted-matte surface (`floatingIslandSurfaceSx`, removing the
+a calm Matrix frosted-matte surface (`floatingIslandSurfaceSx`, removing the
 radial glare orb and stacked pseudo-element blur), extends `readerBottomEdge`
 to accept sheet surface colors, and restores a centered drag grabber pill on
 non-fullscreen `DetentSheet` surfaces. It is a Web-only component; no Plugin
@@ -554,7 +554,7 @@ Component release 3.143.0 records provider-runtime 1.3.27, whose
 confirmed for it (the new session's configuration, then the full configuration
 the last replayed parent setting answered with; agy's own configuration updates for
 a session the proxy opened are withheld unless the child started with nothing
-replayed onto it), names the skills Cowboy cannot run in every session's routing
+replayed onto it), names the skills Matrix cannot run in every session's routing
 (a managed call's included) and offers the `Subagent` substitute only to the
 owner's session, and tells a subagent it does the work itself. Antigravity
 0.2.29 pins it. The other six Providers pinning provider-runtime advance one
@@ -630,7 +630,7 @@ unchanged.
 Component release 3.136.0 records provider-runtime 1.3.20, whose
 `cowboy-antigravity-acp` 1.0.18 follows the owner-paced rule (2026-11-22):
 its routing projection and denial reasons tell Antigravity to pass
-`notify:true` and end the turn, because Cowboy now starts its next turn with
+`notify:true` and end the turn, because Matrix now starts its next turn with
 the notice, and `RunCommand` names how long one continuation may wait.
 Antigravity 0.2.21 pins it. The other six Providers pinning provider-runtime
 advance one patch version (claude-code 3.20.66, claude-deepseek 3.1.83,
@@ -681,7 +681,7 @@ advance one patch version (claude-code 3.20.61, claude-deepseek 3.1.79,
 codex 3.6.20, codex-deepseek 3.1.79, deepseek-harness 1.0.37, grok 3.2.19).
 
 Component release 3.131.0 records provider-runtime 1.3.15, whose
-`cowboy-antigravity-acp` 1.0.13 answers Cowboy's review schema through a
+`cowboy-antigravity-acp` 1.0.13 answers Matrix's review schema through a
 stated contract, an exact check and at most two nonce-bound corrections,
 sending only a validated reply ([managed calls](managed-agent-calls.md)).
 Antigravity 0.2.15 pins it and declares `--cowboy-output-contract=v1`; the
@@ -699,7 +699,7 @@ declares `provider.managed-profiles.v1` with one `read_only_v1` profile (no
 descriptor, the binding's managed record (exact profile and parent session)
 and its agreement with the launch flag; it learns managed mode from that
 binding and the target keeper's announcement. A managed child gets only the
-facade's read tools and `RunCommand`, no Cowboy MCP, folder MCP, memory,
+facade's read tools and `RunCommand`, no Matrix MCP, folder MCP, memory,
 repository skills or slash commands, text-only prompts carrying their managed
 round (no output schema) and exactly one native session, to which every
 request, cancel, permission and update is bound. The `PreToolUse` hook
@@ -725,7 +725,7 @@ deepseek-harness 1.0.34, grok 3.2.15).
 Component release 3.122.0 records provider-runtime 1.3.8, whose
 `cowboy-antigravity-acp` 1.0.6 makes `agy`'s native `/compact` (the Web's
 compact action) visible: the proxy reports it as ACP's typed
-`compaction_update` and restates the session's Cowboy context (routing,
+`compaction_update` and restates the session's Matrix context (routing,
 environment, repository and extension guidance) on the first owner prompt
 after a completed compaction. Antigravity 0.2.7 pins it and tightens its mark
 view box to `19.67 20 140 140`, matching the optical size of the Claude and
@@ -738,8 +738,8 @@ provider-ui 3.8.0, provider-authoring 1.0.19), which adds the levitating
 activity indicator (`mark_levitate`, normalized to `asset_levitate`); a
 package using it requires SDK 3.7.0, so older Controllers, Webs and Machines
 skip it. Antigravity 0.2.6 uses it (a 2.6 s period), takes the official arch
-mark, and gains the session extensions of a Claude or Codex session (Cowboy
-MCP, MCP bindings, Matrix memory; design "Session extensions"): it declares
+mark, and gains the session extensions of a Claude or Codex session (Matrix
+MCP, MCP bindings, Zion memory; design "Session extensions"): it declares
 `provider.mcp-bindings.v1`, and provider-runtime 1.3.7 ships
 `cowboy-antigravity-acp` 1.0.5 with `@cowboy/memory-client` 0.2.2 (an
 injectable transport) as a component module of its archive. Every Plugin pins the
@@ -872,7 +872,7 @@ Component release 3.111.0 records provider-sdk 3.4.0, plugin-sdk 1.17.0,
 provider-ui 3.5.0 and provider-authoring 1.0.16. Native identity gains the
 `owner_declared_v1` recipe: the owner names the subscription when adding the
 account, the Machine reads no login file, and the identity subject is the named
-Cowboy account ID, which the Controller requires to match the account that
+Matrix account ID, which the Controller requires to match the account that
 authorized the login. It cannot serve the default account. Runtime contracts
 gain an optional `network` policy; `ipv4_only_v1` makes the Machine launch the
 worker unit with `RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK` and refuse
@@ -1174,7 +1174,7 @@ Scoped release 3.63.0 records app-shell 1.1.33 for the already-committed
 `9daa4cdb`; no Plugin depends on that component.
 
 `cowboy-plugin-pack build` reads the Plugin manifest's `component_release`; it
-does not read Cowboy's component registry or assume a Cowboy checkout as its
+does not read Matrix's component registry or assume a Matrix checkout as its
 working directory. `just plugin-isolation-check <id>` copies the Plugin source
 into an unrelated temporary directory and builds there. `provider-check`
 exercises every first-party Plugin. This is the acceptance proof for moving
@@ -1182,7 +1182,7 @@ a Plugin to its own repository and release pipeline.
 
 External publishers can use `nix build .#cowboy-plugin-pack` to obtain a
 closure-pinned SDK CLI, including its signature tool. The `version` command
-reports the exact SDK version; no Cowboy working directory is needed to build an
+reports the exact SDK version; no Matrix working directory is needed to build an
 external package. Cardea's repository owns its own release recipes using this
 tool, rather than copying the SDK or relying on an ambient compiler.
 
@@ -1302,7 +1302,7 @@ source, version, and historical component-release pin.
 Scoped release 3.27.0 records provider-runtime 1.1.5. Claude Code advances from
 2.1.278 to 2.1.280 and Claude Agent ACP from 0.79.0 to 0.81.0, including the
 adapter's exact Agent SDK 0.3.280 lock. The CLI release adds Claude Opus 5.5
-(`claude-opus-5-5`), so the Agent model list gains it without a Cowboy contract
+(`claude-opus-5-5`), so the Agent model list gains it without a Matrix contract
 change. Both Anthropic Providers share the one runtime lock entry per component
 id, so `claude-deepseek` moves with `claude-code`; all six Agent Plugins take the
 new closure and independent patch versions, and Zed again retains its unchanged

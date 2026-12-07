@@ -31,7 +31,7 @@ atomic external-writer exclusion or a distributed file mirror.
 
 ## Execution and compatibility
 
-As of Plugin 3.19.6, startup discovers Cowboy's immutable, keeper-owned Rust
+As of Plugin 3.19.6, startup discovers Matrix's immutable, keeper-owned Rust
 file utility through `COWBOY_EXECUTION_FILE_HELPER`. Native `process/start`
 executes it with separate argv fields. It requires no Python, interpreter
 startup or project imports. The range operation writes no target files, closes

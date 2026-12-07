@@ -1,6 +1,6 @@
 # Mobile Code Review
 
-Cowboy Code is a mobile-first, read-only review product. It shares Cowboy's
+Matrix Code is a mobile-first, read-only review product. It shares Matrix's
 control-plane connection and active session binding, but owns a separate data
 plane. Agent transcript traffic must never block a tree, diff, file, or
 language-intelligence response, and Code failures must not affect an Agent
@@ -15,7 +15,7 @@ turn.
 - Mobile Agent and Mobile Code may share protocol types, cache primitives,
   theming, sheet controls, and connection state. Their screen layout and
   interaction code remain separate.
-- The browser consumes a stable Cowboy protocol. It must not consume Zed's
+- The browser consumes a stable Matrix protocol. It must not consume Zed's
   internal protocol directly.
 - The browser's review domain (Code API client, diff and owned-buffer
   projections, review context, checks, settings and progress) lives in
@@ -23,13 +23,13 @@ turn.
   Desktop ([desktop-code-review](../desktop-code-review.md),
   `web/src/desktop/review/`) each build their own surfaces on it.
 
-Cowboy exposes two Machine-side adapters behind that stable product API. The
+Matrix exposes two Machine-side adapters behind that stable product API. The
 versioned `cowboy-code-adapter` serves filesystem and Git operations on remote
 Machines; the GPL-isolated Zed adapter serves leased buffers and language
 intelligence. Zed's private protocol never reaches the controller or browser,
 and the Zed adapter/server pair is pinned and upgraded together.
 
-Cowboy's Zed instance uses isolated user data, cache, runtime, and server
+Matrix's Zed instance uses isolated user data, cache, runtime, and server
 settings. It may read the repository's `.zed/settings.json` because project
 settings describe the worktree. It does not inherit Hawk Zed's UI settings.
 Selected language servers and extensions may be shared through an explicit,
@@ -108,7 +108,7 @@ large worktree does not require expanding its hierarchy.
 
 The effective exclusion policy is the union of:
 
-1. safe Cowboy instance defaults for generated and metadata directories;
+1. safe Matrix instance defaults for generated and metadata directories;
 2. repository `.gitignore` and Git exclude files;
 3. project `.zed/settings.json` `file_scan_exclusions`;
 4. Code-specific user additions.
@@ -118,7 +118,7 @@ explicitly browsable (matching Zed's default project-panel behavior), but are
 never speculatively scanned unless `file_scan_inclusions` opts them back in.
 An ignored child that is itself a Git worktree becomes a new soft-ignore
 boundary, so Columbus project checkouts remain discoverable and preloadable.
-Inclusions never override Cowboy's heavyweight defaults, security checks, or
+Inclusions never override Matrix's heavyweight defaults, security checks, or
 the session worktree boundary.
 
 The v1 data plane is exposed under `/api/code/sessions/{id}`:
@@ -376,7 +376,7 @@ own context, and an old document is cleared before reads can use the new root.
 File tabs and reading positions retain their existing per-context ownership.
 
 Use CodeMirror 6 in read-only mode, loaded only after the first file opens. It
-already ships with Cowboy and virtualizes the document viewport, supports
+already ships with Matrix and virtualizes the document viewport, supports
 incremental parsing, selection, wrapping, gutters, diagnostics, and merge
 views. Load language packages on demand and do expensive decoration work only
 for visible ranges.
@@ -415,7 +415,7 @@ first, not rows of the diff document.
 to start a managed review of the selected lines and report it; a reader has no
 call authority of their own, and a fork is an agent that does. A fork keeps the conversation, so
 it already knows why the code changed and reuses the Provider's prompt cache; it
-has Cowboy MCP for other sessions; and its own worktree holds the source's
+has Matrix MCP for other sessions; and its own worktree holds the source's
 uncommitted files, so nothing it does reaches the source. `latest_completed`
 forks from the newest finished turn, so asking does not wait for a running one.
 The selection goes as the fork's first message and the reader lands in that

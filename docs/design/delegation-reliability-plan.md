@@ -1,6 +1,6 @@
 # Delegation Reliability, Cache Stability, and Screening-Safe Prompts Plan
 
-**Status:** Decision-complete implementation plan (2026-12-05), baseline Cowboy `origin/main` `f9c7994d5` and Columbus `9b10ca7e6`. Ready for task-by-task execution via `sessions.delegate`.
+**Status:** Decision-complete implementation plan (2026-12-05), baseline Matrix `origin/main` `f9c7994d5` and Columbus `9b10ca7e6`. Ready for task-by-task execution via `sessions.delegate`.
 
 ---
 
@@ -18,9 +18,9 @@ Specifically, resolve all ten verified defects:
 - **D — Delegation settings parity & prefix reuse:** `sessions.delegate` inherits the planner's effective Tools, capabilities, MCP bindings, and folder before the executor worker starts; removes the delegation-only widening rejection; records `"contract": "v2"`; orders the static `EXECUTOR_CONTRACT_V2` block ahead of dynamic task metadata.
 - **E — Disguised empty turns & abandoned executor retention:** Delegated completion notices carry deterministic per-turn facts (tool-call count); idle delegated executors with no open watch hibernate after 30 minutes regardless of provider rollover default or `context_used`, and capacity reclaim prioritizes them alongside subagents.
 - **F — Workspace preparation TLS/HTTPS blips:** Expand transient transport failure matching in `session_workspace` so HTTPS/TLS/libcurl/HTTP2/5xx errors use the existing bounded retry loop on `ls-remote` and `fetch`.
-- **G — Full verification gate admission & PM1735 Cargo cache bloat:** `justfile` `compact` waits and retries on `columbus-scratch admit` exit `75` for non-speculative recipes; Columbus `native_cargo.py` discovers Cowboy session and managed workspaces, registers cross-device owners writing into PM1735 `cargo-build`, admits `.rustc_info.json`-only caches lacking `CACHEDIR.TAG`, and raises the Cargo GC per-pass cap and record limit.
+- **G — Full verification gate admission & PM1735 Cargo cache bloat:** `justfile` `compact` waits and retries on `columbus-scratch admit` exit `75` for non-speculative recipes; Columbus `native_cargo.py` discovers Matrix session and managed workspaces, registers cross-device owners writing into PM1735 `cargo-build`, admits `.rustc_info.json`-only caches lacking `CACHEDIR.TAG`, and raises the Cargo GC per-pass cap and record limit.
 - **H & I — Planner token cost & mid-wave Controller restarts:** Keep planner context lean via `deep-plan`/`dispatch-plan` rules (fresh lean dispatcher per wave, compact briefs referencing the committed plan, zero re-report messages, batch Controller deploys at wave boundaries) without introducing a risky multi-`cmid` notice ledger.
-- **J — Screening-safe prompts & guidance:** Rewrite Cowboy review/delegation prompt templates and Columbus review/plan/dispatch guidance in neutral reliability/concurrency/engineering wording, with a concise wording rule and minimal-file-pointer discipline.
+- **J — Screening-safe prompts & guidance:** Rewrite Matrix review/delegation prompt templates and Columbus review/plan/dispatch guidance in neutral reliability/concurrency/engineering wording, with a concise wording rule and minimal-file-pointer discipline.
 
 ### Non-Goals
 
@@ -93,7 +93,7 @@ Every foreseeable fork is closed below.
   - In `peer_notices/recovery.rs`:
     - `restart_action`: `Queued | Running` → `Watch { remaining, ran }`; `Finished` → `Finished`; `Stopped(status)` → `Finished(Outcome::Stopped(status))`; `Gone` → `Finished(Outcome::Gone)`; only `Unknown` or expired `MAX_WATCH` produces `RestartAction::Unknown`.
     - Rewrite `catch_up_text` to remove `"send a new message with notify:true if you need to keep watching."` and replace with:
-      `"[Cowboy] Cowboy restarted while watching your message {prompt} to session {target}{title}; current state: {state}. Inspect it with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}}) before deciding whether to follow up."`
+      `"[Matrix] Matrix restarted while watching your message {prompt} to session {target}{title}; current state: {state}. Inspect it with matrix_read: matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}}) before deciding whether to follow up."`
   - *Reason:* Eliminates every restart-induced false unknown notice and every long-turn `Outcome::Ended` reply-tail loss while keeping hot-path polls DB-free.
 
 ### Problem B — Codex Request Telemetry
@@ -116,12 +116,12 @@ Every foreseeable fork is closed below.
   - In `plugins/codex/runtime/launch.mjs`:
     - For every ordinary launch (`!inspection && isAbsolute(process.env.CODEX_PATH ?? "")`), enumerate `nativeMcpServers` once (reused for `bindings` and `injectedMcpServerNames` so `codex mcp list --json` runs at most once per launch).
     - Compute the awaited list as the deduplicated union of:
-      1. every native server where `enabled === true`, `/^[A-Za-z0-9_-]+$/.test(name)` holds (matching `CowboyMcpStartup.ts`'s strict validator so one unusual name never invalidates the whole array), and the server was not disabled by `-c mcp_servers.<name>.enabled=false` or Cowboy's collision-avoidance rule (exclude `"cowboy"` when `agentApiServerName` chose a fallback name like `"cowboy_session"`);
+      1. every native server where `enabled === true`, `/^[A-Za-z0-9_-]+$/.test(name)` holds (matching `CowboyMcpStartup.ts`'s strict validator so one unusual name never invalidates the whole array), and the server was not disabled by `-c mcp_servers.<name>.enabled=false` or Matrix's collision-avoidance rule (exclude `"cowboy"` when `agentApiServerName` chose a fallback name like `"cowboy_session"`);
       2. every injected Cowboy/Matrix/binding server name matching `/^[A-Za-z0-9_-]+$/`.
     - Pass this union to `applyAwaitedMcpServers(...)`. Keep `managedMain` calling `applyAwaitedMcpServers([])`. Keep all user MCP servers enabled.
     - Existing 15 s `CODEX_MCP_STARTUP_AWAIT` (`src/acp.rs:1262`) bounds the wait; no timeout or `third_party/codex-acp` change needed.
   - In `apply_delegation_parity` (T2, Controller side): when `target.provider == "codex"` and the session's pinned provider package declares `COWBOY_CODEX_PROMPT_SUGGESTIONS == "1"` in `manifest.runtime.environment`, set `config_preference("prompt-suggestions", json!("off"))` before worker start. This eliminates one extra high-effort `thread/sample` call per delegated turn with zero capability change and zero risk to older Codex generations.
-  - Leave `TitleGenerator` untouched: `codex-acp` exposes no config option for it (turning it off would require a new `third_party/codex-acp` patch and full adapter rebuild), Cowboy already ignores `auto_title` once `sessions.delegate` sets the title, and a single tiny title call is negligible next to `prompt-suggestions` and cache misses. Revisit only if post-fix telemetry (Problem B) shows material token spend.
+  - Leave `TitleGenerator` untouched: `codex-acp` exposes no config option for it (turning it off would require a new `third_party/codex-acp` patch and full adapter rebuild), Matrix already ignores `auto_title` once `sessions.delegate` sets the title, and a single tiny title call is negligible next to `prompt-suggestions` and cache misses. Revisit only if post-fix telemetry (Problem B) shows material token spend.
   - *Reason:* Eliminates mid-turn `tools[]` drift and per-turn high-effort prediction calls with zero third-party patch churn.
 
 ### Problem D — Delegation Parity, v2 Contract, and Prefix-First Layout
@@ -149,7 +149,7 @@ Every foreseeable fork is closed below.
       ```text
       {EXECUTOR_CONTRACT_V2}
 
-      [Cowboy delegation] task {task} from {parent.id} ({parent_title_json}); owned paths: {paths}
+      [Matrix delegation] task {task} from {parent.id} ({parent_title_json}); owned paths: {paths}
 
       {optional base merge line}
       {brief}
@@ -192,12 +192,12 @@ Every foreseeable fork is closed below.
 
 ### Problem G — Full Gate Wait/Retry and Hawk Cargo Cache GC
 
-- **D11 — Wait and retry on exit `75` in Cowboy `justfile` `compact` recipe.**
+- **D11 — Wait and retry on exit `75` in Matrix `justfile` `compact` recipe.**
   - Keep `columbus-scratch admit` (`reclaim.py`) non-blocking with exit `75` (`EX_TEMPFAIL`) so speculative callers and existing `reclaim.py` tests stay unchanged.
-  - In Cowboy's `justfile` `compact` recipe (L1358–1370):
+  - In Matrix's `justfile` `compact` recipe (L1358–1370):
     - When `{{RECIPE}} == "warm-lanes"` (`--speculative`), keep exiting `0` immediately on exit `75`.
     - For all other recipes (`check-gate`, etc.), wrap `columbus-scratch admit -- just compact-run {{RECIPE}} 8>&-` in a retry loop on exit `75`: announce once on stderr (`"{{RECIPE}}: PM1735 build admission busy or low space (exit 75); waiting..."`), sleep 15 s between retries, bounded by `COWBOY_ADMISSION_WAIT_SECS:-1800` (30 min). Any exit code other than `75` propagates immediately.
-    - Default `COWBOY_GATE_SLOTS` on `/srv/storage/fast0/*` to `1` when unset (matching `heavy-build.lock`'s single exclusive slot so parallel Cowboy gates queue cleanly on the slot before invoking `columbus-scratch admit`, while still retrying exit `75` if another repo or GC holds `heavy-build.lock` or free space is briefly below 214 GiB).
+    - Default `COWBOY_GATE_SLOTS` on `/srv/storage/fast0/*` to `1` when unset (matching `heavy-build.lock`'s single exclusive slot so parallel Matrix gates queue cleanly on the slot before invoking `columbus-scratch admit`, while still retrying exit `75` if another repo or GC holds `heavy-build.lock` or free space is briefly below 214 GiB).
   - *Reason:* Simplest fix in one 15-line bash block; eliminates exit-75 gate skips across all executors without altering `reclaim.py`'s contract.
 
 - **D12 — Columbus `native_cargo.py` discovery, cross-device owners, marker admission, and GC throughput.**
@@ -205,9 +205,9 @@ Every foreseeable fork is closed below.
     1. `discover_owners()` only queries `git worktree list` on `/home/draven/columbus`, `/home/draven/suger`, and their `projects/*`, missing standalone managed-call clones under `/home/draven/.local/state/cowboy-machine/execution/*/managed/*/workspace` and orphaned session directories under `/srv/storage/fast0/agent/sessions/*` and `/home/draven/.local/state/cowboy-machine/worktrees/*`.
     2. `owner_manifests()` puts every worktree whose `st_dev != fast0` (`/home/draven/.local/state/cowboy-machine/...`, `/srv/storage/nvme0/...` — `175` `protected_foreign` entries in `observer.json`) into `protected_foreign`, which **neither registers them nor lets `adopt_unowned` collect them**, pinning their PM1735 build caches forever.
     3. `cache_identity()` requires `CACHEDIR.TAG`, rejecting 7 large `flycheck0`/`gate-clippy` caches (~81 GiB total, including 18.3 GiB for `sess-1796196664673`) that contain valid `.rustc_info.json` and Cargo locks without `CACHEDIR.TAG`.
-    4. `collect()` caps per-pass reclamation at `r.MAX_BYTES = 64 GiB` once per hour (`limited: true`), slower than parallel Cowboy tasks generate intermediates.
+    4. `collect()` caps per-pass reclamation at `r.MAX_BYTES = 64 GiB` once per hour (`limited: true`), slower than parallel Matrix tasks generate intermediates.
   - *Fixes in `machines/hawk/nixos/services/agent-scratch/native_cargo.py`:*
-    1. Extend `discover_owners()` with optional Cowboy session roots (`COWBOY_SESSION_ROOTS`: `/srv/storage/fast0/agent/sessions/*`, `/home/draven/.local/state/cowboy-machine/worktrees/*`, `/home/draven/.local/state/cowboy-machine/execution/*/managed/*/workspace`), skipping missing roots and keeping the `repositories` override parameter clean for unit tests.
+    1. Extend `discover_owners()` with optional Matrix session roots (`COWBOY_SESSION_ROOTS`: `/srv/storage/fast0/agent/sessions/*`, `/home/draven/.local/state/cowboy-machine/worktrees/*`, `/home/draven/.local/state/cowboy-machine/execution/*/managed/*/workspace`), skipping missing roots and keeping the `repositories` override parameter clean for unit tests.
     2. Add `validate_owner(owner)` validating `owner.resolve() == owner`, `stat.S_ISDIR`, and `st_uid == os.getuid()` **without** requiring `owner.st_dev == fast0_device` (`owner_identity = [st_dev, st_ino]` already binds device + inode). In `owner_manifests()` and `register()`, register every owner (same-device or cross-device) whose Cargo `build_directory` resolves under `BASE` on PM1735 (`directory(cache, device)` still strictly enforces PM1735 device + mount identity on the cache being mutated!). Keep `protected_foreign` only as a fallback if a manifest cannot be registered.
     3. In `cache_identity(cache, device)`, accept a `BASE/[0-9a-f]{2}/[0-9a-f]{14}` directory if **either** `CACHEDIR.TAG` (valid header) **or** `.rustc_info.json` (regular file, owned by `uid`, on `device`, valid JSON object with keys `{"rustc_fingerprint", "outputs", "successes"}`) is present (if both exist, both must be valid); `profiles()` still requires valid Cargo locks before registration or collection.
     4. Define `CARGO_MAX_BYTES = 256 * r.GIB` in `native_cargo.py` and use it as the non-pilot cap in `collect()` (leaving `reclaim.py`'s `MAX_BYTES = 64 * GIB` unchanged). Raise `MAX_RECORDS` from `512` to `1024` (already within `READ_RECORDS = 2048` so rollback stays readable).
@@ -220,15 +220,15 @@ Every foreseeable fork is closed below.
   - *Cheap, high-leverage fix in Columbus `deep-plan/SKILL.md` and `dispatch-plan/SKILL.md`:*
     1. **Lean dispatcher per wave:** Commit the plan to the repo, then run execution waves from a fresh lean dispatcher session (referencing the committed plan file and current commit SHA). Start a fresh dispatcher session for the next wave whenever planner context exceeds ~150–200k tokens (prevents the 929k-context × 17-turn = 211M cached-token blowup).
     2. **Compact briefs:** Reference the committed plan file + task section + minimal files to read rather than pasting large excerpts into every `sessions.delegate` brief.
-    3. **Use `sessions.delegate` (not raw `sessions.create`)** and **never send status-check / re-report messages** to running executors (durable watches + `cowboy_read` replace all manual polling/re-reporting).
+    3. **Use `sessions.delegate` (not raw `sessions.create`)** and **never send status-check / re-report messages** to running executors (durable watches + `matrix_read` replace all manual polling/re-reporting).
     4. **Batch Controller deploys at wave boundaries (Problem I):** Never deploy/restart the Controller while delegated executors or managed reviews are active; finish and integrate the wave, run the combined gate once, and deploy once at the wave boundary (or once after all waves).
     5. **Strict gate rule (Problem G):** Full verification gates must exit `0`; exit `75` means wait and retry, never acceptable.
   - *Reason:* Delivers a 10–20× reduction in planner cached-token reads per wake with zero ledger complexity or duplicate-notice risk.
 
 ### Problem J — Screening-Safe Prompts and Guidance
 
-- **D14 — Neutral wording across every Cowboy template and Columbus guidance file.**
-  - *Audit note:* In this read-only planning call without network access, live `calls.list` records could not be queried directly; all five prompt/guidance surfaces in Cowboy and Columbus were audited directly from source. After deploy, correlate any remaining `error.detail == "cyber_flag"` rows in `calls.list` with their `focus`/`reason` text to verify drop-off.
+- **D14 — Neutral wording across every Matrix template and Columbus guidance file.**
+  - *Audit note:* In this read-only planning call without network access, live `calls.list` records could not be queried directly; all five prompt/guidance surfaces in Matrix and Columbus were audited directly from source. After deploy, correlate any remaining `error.detail == "cyber_flag"` rows in `calls.list` with their `focus`/`reason` text to verify drop-off.
   - *Exact template rewrites:*
     1. `components/wire/src/managed_calls.rs::review_instruction`:
        - `design == true` (with base): `"Review the changed design documents in the captured worktree for gaps, contradictions and operational flaws."`
@@ -240,17 +240,17 @@ Every foreseeable fork is closed below.
        - Append: `"Write focus and reason in neutral engineering terms (correctness, durability, concurrency, access settings, account state) to avoid provider content-screening refusals."`
     3. `plugins/codex/runtime/launch.mjs::AGENT_CALLS_PROMPT` (bundled in T6):
        - Replace `"(security, permissions, concurrency, persistence or migrations, data deletion, money, large cross-cutting refactors)"` with `"(durability, access settings, concurrency, persistence or migrations, deletion paths, billing limits, large cross-cutting refactors)"`.
-    4. `plugins/review/contract.json`: Already shortened by `nf-T7` to the neutral 1-line pointer (`Cross-provider asks, reviews and delegation: use Cowboy MCP calls...`). Do not touch before `nf-T7` lands; T6 verifies it remains neutral after `nf-T7` merges and leaves `review` unbumped if already clean.
-    5. `AGENTS.md` (`## Review risk`, Cowboy) and `conventions/review.md` (Columbus): Rewrite high-risk scope lists in neutral engineering terms (`durable storage and deletion paths`, `account handling, access settings, Operator delegation, provider account state`, `usage limits and billing`), update `Code reviewer` lead sentence, and add a short **"Neutral wording for focus, reason, and task briefs"** section specifying preferred engineering vocabulary and minimal-file-pointer discipline.
+    4. `plugins/review/contract.json`: Already shortened by `nf-T7` to the neutral 1-line pointer (`Cross-provider asks, reviews and delegation: use Matrix MCP calls...`). Do not touch before `nf-T7` lands; T6 verifies it remains neutral after `nf-T7` merges and leaves `review` unbumped if already clean.
+    5. `AGENTS.md` (`## Review risk`, Matrix) and `conventions/review.md` (Columbus): Rewrite high-risk scope lists in neutral engineering terms (`durable storage and deletion paths`, `account handling, access settings, Operator delegation, provider account state`, `usage limits and billing`), update `Code reviewer` lead sentence, and add a short **"Neutral wording for focus, reason, and task briefs"** section specifying preferred engineering vocabulary and minimal-file-pointer discipline.
     6. `machines/hawk/nixos/.agents/skills/{deep-plan,dispatch-plan}/SKILL.md`: Replace sensitive scope words (`cost, access settings`) and embed the neutral-wording + minimal-file-pointer rule in both planning and dispatch instructions.
   - *No code filter / auto-retry:* Prompt wording alone is the fix; `runner/outcome.rs` already classifies any residual provider screening refusal cleanly.
-  - *Reason:* Removes the exact trigger phrases Cowboy and Columbus were injecting into Codex reviews and delegated briefs with zero runtime overhead.
+  - *Reason:* Removes the exact trigger phrases Matrix and Columbus were injecting into Codex reviews and delegated briefs with zero runtime overhead.
 
 ### Concurrent Work & Plugin Release Boundary
 
 - **D15 — Keep `plugins/codex/runtime/*` changes in the final post-`3.184.0` release task (T6).**
   - `tools/check-plugin-components.ts:302` fails `just plugin-check` (and therefore `just check-compact`) if any file under `plugins/<id>/` changes without bumping `plugins/<id>/plugin.json` and updating `components/registry.json`.
-  - Because `nf-publish` (3.184.0) and `nf-T7` currently own `components/registry.json`, `components/worker-registry-input.json`, and `plugins/review/*`, Wave 1 tasks (`T1`–`T4` in Cowboy, `T5` in Columbus) touch **zero** `plugins/*` or registry files and pass `just check-compact` cleanly on their own.
+  - Because `nf-publish` (3.184.0) and `nf-T7` currently own `components/registry.json`, `components/worker-registry-input.json`, and `plugins/review/*`, Wave 1 tasks (`T1`–`T4` in Matrix, `T5` in Columbus) touch **zero** `plugins/*` or registry files and pass `just check-compact` cleanly on their own.
   - Once `nf-publish` (3.184.0) and `nf-T7` land on `origin/main`, **T6** applies the `plugins/codex/runtime/*` MCP-await + fallback wording edits, bumps `plugins/codex/{plugin.json,provider.json}` (+0.0.1), and appends **one** component release (`3.185.0`) in `components/registry.json` + `components/worker-registry-input.json` so `just plugin-check` and `just check-compact` exit `0` in one turn.
   - *Reason:* Zero file contention with concurrent planners and zero unwinnable verification gates.
 
@@ -322,11 +322,11 @@ executor: codex/sol-6-2-max — touches Postgres/SQLite durable event queries, r
 
 ---
 
-### Task `T2` — Delegation Settings Parity, v2 Contract, Prefix-First Prompt, and Cowboy Screening-Safe Templates (Problems D + C-controller + J-cowboy)
+### Task `T2` — Delegation Settings Parity, v2 Contract, Prefix-First Prompt, and Matrix Screening-Safe Templates (Problems D + C-controller + J-cowboy)
 
 ```text
 id: T2
-goal: Give delegated executors exact effective parity with the planner's Tools, capabilities, MCP bindings, and folder before worker launch; disable prompt-suggestions on delegated Codex sessions; record contract v2 with static-first prompt ordering; drop the delegation-only widening rejection; and rewrite Cowboy review/delegation prompt templates and review-risk docs in neutral wording.
+goal: Give delegated executors exact effective parity with the planner's Tools, capabilities, MCP bindings, and folder before worker launch; disable prompt-suggestions on delegated Codex sessions; record contract v2 with static-first prompt ordering; drop the delegation-only widening rejection; and rewrite Matrix review/delegation prompt templates and review-risk docs in neutral wording.
 owns:
   - components/server-runtime/src/server.rs (re-export SessionCreationInheritance if needed)
   - components/server-runtime/src/server/session_api.rs
@@ -431,7 +431,7 @@ executor: codex/sol-6-2-medium — isolated module and unit tests with clear loc
 
 ```text
 id: T4
-goal: Retry transient HTTPS/TLS/libcurl/HTTP2/5xx Git transport errors during workspace preparation while keeping session_workspace.rs under its structure baseline, and make Cowboy's justfile compact gate wait and retry on columbus-scratch admit exit 75 instead of aborting.
+goal: Retry transient HTTPS/TLS/libcurl/HTTP2/5xx Git transport errors during workspace preparation while keeping session_workspace.rs under its structure baseline, and make Matrix's justfile compact gate wait and retry on columbus-scratch admit exit 75 instead of aborting.
 owns:
   - components/store/src/session_workspace.rs
   - components/store/src/session_workspace/git_transport.rs (new)
@@ -470,7 +470,7 @@ executor: codex/sol-6-2-medium — focused extraction, string-matcher + unit tes
 
 ```text
 id: T5
-goal: Fix Hawk's native Cargo cache GC so Cowboy session/managed worktrees, cross-device owners, and .rustc_info.json-only caches are discovered and reclaimed within the 280 GiB budget; update Columbus review conventions and deep-plan/dispatch-plan skills with lean-dispatcher rules, wave-boundary deploys, strict exit-0 gates, and neutral wording.
+goal: Fix Hawk's native Cargo cache GC so Matrix session/managed worktrees, cross-device owners, and .rustc_info.json-only caches are discovered and reclaimed within the 280 GiB budget; update Columbus review conventions and deep-plan/dispatch-plan skills with lean-dispatcher rules, wave-boundary deploys, strict exit-0 gates, and neutral wording.
 owns (in Columbus repo /home/draven/columbus, workspace id "columbus"):
   - machines/hawk/nixos/services/agent-scratch/native_cargo.py
   - machines/hawk/nixos/services/agent-scratch/test_native_cargo.py
@@ -480,8 +480,8 @@ owns (in Columbus repo /home/draven/columbus, workspace id "columbus"):
   (Edit files only; do NOT run just sys-build or just sys-activate — planner builds and activates.)
 depends_on: []
 context:
-  - Work in the isolated Columbus worktree (workspace id "columbus"); no Cowboy commit merge needed.
-  - Read Cowboy docs/design/delegation-reliability-plan.md §2 D12, D13, D14 (from /srv/storage/fast0/agent/sessions/sess-1796359393574-cowboy-plan/docs/design/delegation-reliability-plan.md once committed, or from the brief).
+  - Work in the isolated Columbus worktree (workspace id "columbus"); no Matrix commit merge needed.
+  - Read Matrix docs/design/delegation-reliability-plan.md §2 D12, D13, D14 (from /srv/storage/fast0/agent/sessions/sess-1796359393574-cowboy-plan/docs/design/delegation-reliability-plan.md once committed, or from the brief).
   - Read minimal Columbus files:
     - machines/hawk/nixos/services/agent-scratch/native_cargo.py:55-260, 330-485, 656-745, 1180-1355
     - machines/hawk/nixos/services/agent-scratch/test_native_cargo.py (inspect structure and existing fixtures)
@@ -491,7 +491,7 @@ context:
 decided:
   - D12, D13, D14 exactly as written.
   - In native_cargo.py:
-    - Add Cowboy session root discovery in discover_owners() for /srv/storage/fast0/agent/sessions/*, /home/draven/.local/state/cowboy-machine/worktrees/*, and /home/draven/.local/state/cowboy-machine/execution/*/managed/*/workspace (configurable/overridable in tests so unit tests never inspect host paths).
+    - Add Matrix session root discovery in discover_owners() for /srv/storage/fast0/agent/sessions/*, /home/draven/.local/state/cowboy-machine/worktrees/*, and /home/draven/.local/state/cowboy-machine/execution/*/managed/*/workspace (configurable/overridable in tests so unit tests never inspect host paths).
     - Validate owner paths with validate_owner(owner) (canonical, owned by uid, regular directory) without requiring owner.st_dev == fast0_device, so cross-device owners whose Cargo build_directory lands under BASE on fast0 are registered and collected instead of pinned in protected_foreign. Keep strict fast0 device and mount-id checks on BASE and every cache path mutated.
     - In cache_identity(), admit a valid BASE/[0-9a-f]{2}/[0-9a-f]{14} directory if either valid CACHEDIR.TAG or valid .rustc_info.json (dict with keys rustc_fingerprint, outputs, successes) is present; if both exist, validate both; reject directories with neither. Keep profiles() lock validation intact.
     - Set CARGO_MAX_BYTES = 256 * r.GIB for non-pilot collect() passes (do not alter reclaim.py MAX_BYTES) and raise MAX_RECORDS from 512 to 1024.
@@ -502,7 +502,7 @@ decided:
   - In deep-plan/SKILL.md and dispatch-plan/SKILL.md:
     - Switch dispatch examples from raw sessions.create to sessions.delegate.
     - Add lean-dispatcher rule (commit plan, dispatch waves from a fresh lean session, hand off to a fresh dispatcher when context exceeds ~150-200k tokens, write compact briefs referencing the committed plan and minimal files).
-    - Add strict no-re-report rule (never send status-check messages to running executors; rely on durable notices and cowboy_read).
+    - Add strict no-re-report rule (never send status-check messages to running executors; rely on durable notices and matrix_read).
     - Add wave-boundary deploy rule (never self-deploy the Controller mid-wave while watches or reviews are open; batch one deploy per wave boundary).
     - Add strict gate rule (full verification gates must exit 0; exit 75 means wait and retry, never acceptable).
     - Embed the neutral-wording rule for briefs, focus, and reason; replace "cost, security" with "cost, access settings".
@@ -548,17 +548,17 @@ context:
 decided:
   - D5, D14, D15 exactly as written.
   - Enumerate codex mcp list --json at most once per ordinary launch via nativeMcpServers() returning { name, enabled }.
-  - Await all enabled native servers whose name matches /^[A-Za-z0-9_-]+$/, excluding any server disabled via -c mcp_servers.<name>.enabled=false and excluding "cowboy" when Cowboy MCP collision-avoidance renamed it to cowboy_session*, unioned with all injected Cowboy/Matrix/binding servers.
+  - Await all enabled native servers whose name matches /^[A-Za-z0-9_-]+$/, excluding any server disabled via -c mcp_servers.<name>.enabled=false and excluding "cowboy" when Matrix MCP collision-avoidance renamed it to cowboy_session*, unioned with all injected Cowboy/Matrix/binding servers.
   - Apply awaited servers for ALL ordinary launches (!inspection && isAbsolute(CODEX_PATH)), not only when cowboyMcp || memory is true. Keep managedMain awaiting [].
   - Update Codex's fallback AGENT_CALLS_PROMPT in launch.mjs to D14's neutral wording.
   - Bump plugins/codex version by +0.0.1 in both plugins/codex/plugin.json and plugins/codex/provider.json (leave codex-deepseek and all other unaffected plugins unchanged).
   - Append one new component release (next minor/patch above active_release, e.g. 3.185.0) in components/registry.json using bun tools/check-plugin-components.ts --print-closure, and regenerate components/worker-registry-input.json via bun tools/worker-registry-input.ts --write (or matching update flag).
   - Tests required:
-    - Enabled user MCP servers (e.g. chrome-devtools, openaiDeveloperDocs) are awaited alongside Cowboy MCP.
+    - Enabled user MCP servers (e.g. chrome-devtools, openaiDeveloperDocs) are awaited alongside Matrix MCP.
     - Disabled user MCP servers (enabled: false or -c mcp_servers.<name>.enabled=false) are NOT awaited.
     - Non-matching server names (e.g. "a.b") are filtered out so valid servers still await.
     - Collision-disabled "cowboy" is excluded when "cowboy_session" is injected.
-    - Ordinary launch without Cowboy MCP or Matrix still awaits enabled user servers.
+    - Ordinary launch without Matrix MCP or Matrix still awaits enabled user servers.
     - Managed profiles still pass [] to applyAwaitedMcpServers.
     - Neutral AGENT_CALLS_PROMPT assertion in launch.test.mjs.
 verify:
@@ -577,14 +577,14 @@ executor: codex/sol-6-2-medium — focused JS launcher update, unit tests, and m
 
 > **Planner amendment (2026-12-05):** Wave 1A and Wave 1B start together: `T1`-`T5` are dispatched in parallel because their owned paths are disjoint. Until `T4` lands, an executor whose `nix develop -c just check-compact` exits `75` re-runs it after waiting (for example `until nix develop -c just check-compact; do s=$?; [ $s -eq 75 ] || exit $s; sleep 60; done`); it never reports exit `75` as a result. The planner session that wrote this plan dispatches and integrates; it stays lean by reading only executor reports and diffs.
 
-Use a **fresh lean dispatcher session** once this plan is committed (Problem H). Cap parallel executors at 3–4 (all Wave 1 tasks have disjoint ownership; T5 runs in Columbus while T1–T4 run in Cowboy).
+Use a **fresh lean dispatcher session** once this plan is committed (Problem H). Cap parallel executors at 3–4 (all Wave 1 tasks have disjoint ownership; T5 runs in Columbus while T1–T4 run in Matrix).
 
 | Wave | Tasks (parallel) | Repo | Planner integration & release actions after wave finishes |
 | --- | --- | --- | --- |
-| **Prep** | Commit `docs/design/delegation-reliability-plan.md` + register it in `docs/INDEX.md` | Cowboy | Record `<plan_sha>`. Start a fresh lean dispatcher session for Wave 1. |
-| **Wave 1A** | `T4` (Cowboy gate wait/retry + workspace TLS retry) + `T5` (Columbus Cargo GC + conventions/skills) | Cowboy + Columbus | 1. Merge `T5` in a clean Columbus worktree, run Columbus `just sys-build` and `just sys-activate ./result`, and trigger one manual `systemctl start columbus-native-cargo-gc.service` to drain PM1735 back under 280 GiB before heavy Cowboy gates.<br>2. Merge `T4` onto integration branch in Cowboy so subsequent gates inherit exit-75 wait/retry; run `nix develop -c just check-compact`. |
-| **Wave 1B** | `T1` (A + E), `T2` (D + C-ctrl + J), `T3` (B) | Cowboy | *(May launch in parallel with Wave 1A if PM1735 headroom permits, or immediately after T4+T5 land so every executor gets reliable gates and neutral skills.)*<br>1. Verify each executor's `STATUS`, `EVIDENCE`, and `git show --stat <commit>`.<br>2. Optional single cross-vendor review (Antigravity `gemini-neon-high`, `risk: "routine"`) of `T1` if desired; other tasks rely on deterministic gates.<br>3. Merge `T1`, `T2`, `T3`, `T4` into one clean integration commit on latest `origin/main`; run **one** combined `nix develop -c just check-compact` (exit 0) + `nix develop -c just test-postgres` (verifying `prompt_evidence` on PostgreSQL!).<br>4. **Deploy 1 (Wave 1 boundary — Controller only):** Build `.#cowboy-controller-release` from the verified integration commit and activate once via the machine-owned activator. Verify receipt, `/healthz`, `/version`, and Machine presence. (Activates A, D, E, C-controller, J-cowboy immediately with zero active-session churn.) |
-| **Wave 2** | `T6` (C-plugin MCP await + J-plugin + component release `3.185.0`) | Cowboy | **Gate:** Wait until `nf-publish` (3.184.0) and `nf-T7` are merged into `origin/main`.<br>1. Dispatch `T6` with `base: { commit: "<merged_sha>" }`.<br>2. Merge `T6` onto `origin/main`, run **one** combined `nix develop -c just check-compact` (exit 0), push to `origin/main`.<br>3. **Plugin publish (Codex `3.6.68`):** Build, sign, and publish the updated `codex` plugin via `.agents/skills/release-cowboy-plugin/` and install on Hawk/OVH via `cowboy operator`.<br>4. **Machine/worker maintenance release (batched with `nf-machine-pin`):** When scheduling the next explicit Machine maintenance boundary (which already advances the worker pin for `nf-machine-pin`), build `.#cowboy-machine-release` from `origin/main` so `T3` (`codex.rs` worker telemetry) and `T4` (`session_workspace.rs` Machine TLS retries) activate together in one maintenance window. |
+| **Prep** | Commit `docs/design/delegation-reliability-plan.md` + register it in `docs/INDEX.md` | Matrix | Record `<plan_sha>`. Start a fresh lean dispatcher session for Wave 1. |
+| **Wave 1A** | `T4` (Matrix gate wait/retry + workspace TLS retry) + `T5` (Columbus Cargo GC + conventions/skills) | Matrix + Columbus | 1. Merge `T5` in a clean Columbus worktree, run Columbus `just sys-build` and `just sys-activate ./result`, and trigger one manual `systemctl start columbus-native-cargo-gc.service` to drain PM1735 back under 280 GiB before heavy Matrix gates.<br>2. Merge `T4` onto integration branch in Matrix so subsequent gates inherit exit-75 wait/retry; run `nix develop -c just check-compact`. |
+| **Wave 1B** | `T1` (A + E), `T2` (D + C-ctrl + J), `T3` (B) | Matrix | *(May launch in parallel with Wave 1A if PM1735 headroom permits, or immediately after T4+T5 land so every executor gets reliable gates and neutral skills.)*<br>1. Verify each executor's `STATUS`, `EVIDENCE`, and `git show --stat <commit>`.<br>2. Optional single cross-vendor review (Antigravity `gemini-neon-high`, `risk: "routine"`) of `T1` if desired; other tasks rely on deterministic gates.<br>3. Merge `T1`, `T2`, `T3`, `T4` into one clean integration commit on latest `origin/main`; run **one** combined `nix develop -c just check-compact` (exit 0) + `nix develop -c just test-postgres` (verifying `prompt_evidence` on PostgreSQL!).<br>4. **Deploy 1 (Wave 1 boundary — Controller only):** Build `.#cowboy-controller-release` from the verified integration commit and activate once via the machine-owned activator. Verify receipt, `/healthz`, `/version`, and Machine presence. (Activates A, D, E, C-controller, J-cowboy immediately with zero active-session churn.) |
+| **Wave 2** | `T6` (C-plugin MCP await + J-plugin + component release `3.185.0`) | Matrix | **Gate:** Wait until `nf-publish` (3.184.0) and `nf-T7` are merged into `origin/main`.<br>1. Dispatch `T6` with `base: { commit: "<merged_sha>" }`.<br>2. Merge `T6` onto `origin/main`, run **one** combined `nix develop -c just check-compact` (exit 0), push to `origin/main`.<br>3. **Plugin publish (Codex `3.6.68`):** Build, sign, and publish the updated `codex` plugin via `.agents/skills/release-cowboy-plugin/` and install on Hawk/OVH via `cowboy operator`.<br>4. **Machine/worker maintenance release (batched with `nf-machine-pin`):** When scheduling the next explicit Machine maintenance boundary (which already advances the worker pin for `nf-machine-pin`), build `.#cowboy-machine-release` from `origin/main` so `T3` (`codex.rs` worker telemetry) and `T4` (`session_workspace.rs` Machine TLS retries) activate together in one maintenance window. |
 
 > **Why Wave 1A before/with Wave 1B:** Landing `T5` (Columbus Cargo GC) and `T4` (`justfile` wait/retry) first clears the 734 GiB → <280 GiB PM1735 backlog and eliminates exit-75 gate aborts for `T1`, `T2`, `T3`, and `T6`.
 
@@ -594,7 +594,7 @@ Use a **fresh lean dispatcher session** once this plan is committed (Problem H).
 
 | Fix | Primary token / cost failure eliminated | Expected savings | How to measure after deploy |
 | --- | --- | --- | --- |
-| **A — Durable watch & restart recovery** | False "outcome is unknown" notices causing planner wakes + full-turn executor re-report loops; long-turn `Outcome::Ended` requiring `sessions.history` reads | **100%** of post-restart re-report turns (typically 1–3 wasted executor turns + 1–3 wasted planner wakes per restart wave) | Count `[Cowboy] Cowboy restarted while watching` and `result is no longer in memory` occurrences in session transcripts over 7 days (target: `0` for active/completed turns); verify `peer_watches` recovery logs show `rearmed` or normal completion. |
+| **A — Durable watch & restart recovery** | False "outcome is unknown" notices causing planner wakes + full-turn executor re-report loops; long-turn `Outcome::Ended` requiring `sessions.history` reads | **100%** of post-restart re-report turns (typically 1–3 wasted executor turns + 1–3 wasted planner wakes per restart wave) | Count `[Matrix] Matrix restarted while watching` and `result is no longer in memory` occurrences in session transcripts over 7 days (target: `0` for active/completed turns); verify `peer_watches` recovery logs show `rearmed` or normal completion. |
 | **B — Codex OTLP telemetry** | Blindness to Codex cache-hit rate and per-spawn spend (`0` `cowboy.provider.request_usage` rows in 7 days) | Diagnostic enabler (unlocks exact measurement of C, D, and per-task ROI) | Query `cowboy.provider.request_usage` with `provider = 'codex'` after Machine/worker activation (`producer_dropped == 0` for timestamp records); join `cowboy.session.id` against `settings` rows `delegation_task:*` to report input, `cache_read`, and output tokens per `task_id`. |
 | **C — Codex MCP await + prompt-suggestions off** | Mid-turn `tools[]` mutation invalidating Turn 1 prompt cache + one extra high-effort `thread/sample` call per delegated turn | **15–40%** fewer uncached Codex input tokens on turn 1–2 + **1 high-effort response saved per delegated turn** | Using fixed Codex telemetry (B): compare Turn 1–2 `cache_read / input` ratio and requests-per-turn count on delegated Codex sessions before vs after `codex 3.6.68` + Controller deploy (target: zero `thread/sample` auxiliary requests on delegated sessions; stable `tools[]` from request 1). |
 | **D — Delegation parity + static-first prefix** | Failed/retried delegations (`tools_widening_denied`, missing tools/MCP) + missed cross-executor prefix cache hits | Eliminates wasted failed-spawn turns; improves Turn 1 prefix cache hits across parallel executors in a wave | Compare `sessions.delegate` rejection rate (`tools_widening_denied` → `0`) and Turn 1 `cache_read` ratio across parallel wave executors via `cowboy.provider.request_usage`. |

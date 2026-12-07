@@ -19,7 +19,7 @@ flowchart TB
     style MH fill:#fef9c3,stroke:#ca8a04
 ```
 
-- **`cowboy-web`** uses Cowboy's local `nix/bun-vite-app.nix` builder — a
+- **`cowboy-web`** uses Matrix's local `nix/bun-vite-app.nix` builder — a
   deps-only FOD (installed `node_modules`, keyed by `depsHash`) plus a normal
   offline build. UI and state components are publishable source packages under
   `components/`; they and `web` are members of the root Bun workspace and are
@@ -34,7 +34,7 @@ flowchart TB
   broker, runtime wire contract, installer, and entry point. It builds with
   `--no-default-features --features machine-host`; the control-plane package
   does not compile or install Machine-host entry points, so an
-  ordinary Cowboy code change does not alter the broker's store path.
+  ordinary Matrix code change does not alter the broker's store path.
 - **`cowboy-web`** is switched by atomically replacing `/run/cowboy-web`; the
   backend reads assets at request time and computes ETags/version IDs from their
   bytes.
@@ -114,7 +114,7 @@ Use independent custom IDs (`cowboy-codex`, `cowboy-claude`, and
 `cowboy-grok`) when the native Registry agents must remain available. Zed
 gives those settings its generic sparkle icon because custom agents have no
 icon field. Reusing the official provider IDs preserves their icons but replaces
-the native agents; distinct Cowboy provider icons require published Registry
+the native agents; distinct Matrix provider icons require published Registry
 entries.
 
 The stdio ACP process outlives daemon WebSocket disconnects. It publishes a
@@ -132,7 +132,7 @@ idle.
 
 The aggregate machine flake carries only a pinned cold-start recovery release.
 Ordinary application changes do not update its lock. From a clean committed
-Cowboy task worktree, build the narrowest affected project-owned release:
+Matrix task worktree, build the narrowest affected project-owned release:
 
 ```bash
 nix build .#cowboy-web-release --out-link result-web
@@ -141,7 +141,7 @@ nix build .#cowboy-machine-release --out-link result-machine
 ```
 
 The target's machine-owned activator moves a stable Nix profile, verifies the
-running release, rolls back failure, pins the Cowboy commit, and records a
+running release, rolls back failure, pins the Matrix commit, and records a
 receipt. Web activation changes only the atomic `/run/cowboy-web` link;
 controller activation restarts only `cowboy.service`; Machine activation is an
 explicit maintenance transaction. A commit may be activated before it is
@@ -159,7 +159,7 @@ the API and Zed-over-SSH share one identity). A lingered user manager owns
 transient per-session workers. Agent-owned local state remains in the user's
 normal tool-managed home.
 
-Do not hot-deploy Cowboy with `systemctl edit --runtime` or a store-path
+Do not hot-deploy Matrix with `systemctl edit --runtime` or a store-path
 `ExecStart` override. Such a drop-in outranks the newly activated NixOS unit and
 can leave an older controller running behind a healthy endpoint. Temporary
 integration releases use the same committed component transaction; push
@@ -186,7 +186,7 @@ system profile moved but before `/run/current-system` and restarted units
 converged. A dropped approval channel therefore proves neither success nor
 failure.
 
-After committing the Cowboy change, build its immutable release and dispatch it
+After committing the Matrix change, build its immutable release and dispatch it
 into an independent root systemd unit through the current machine interface:
 
 ```bash
@@ -205,4 +205,4 @@ history, rolls back failed health checks, and writes a component receipt. Verify
 the receipt and unit journal; never blindly repeat an activation. Web releases
 reload installed PWAs through the service worker VERSION, which the Nix web
 build sets from the source commit time; never edit it in `web/public/sw.js`.
-They restart neither Cowboy nor the detached runtime.
+They restart neither Matrix nor the detached runtime.

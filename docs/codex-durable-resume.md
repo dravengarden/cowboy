@@ -3,7 +3,7 @@
 ## Decision
 
 Fix resume at the Codex Provider transport boundary. Keep ACP as the integration
-contract and keep native storage owned by Codex. Do not modify Cowboy's
+contract and keep native storage owned by Codex. Do not modify Matrix's
 transcript database, rewrite live native rollouts, increase the 240-second
 deadline, or create a replacement native session after a failed restore.
 
@@ -127,7 +127,7 @@ Read behavior has three separate budgets:
 Lazy pages alone do not bound a cold projection rebuild. Add observability for
 projection lag, checkpoint bytes, selected media bytes and restore stage timing.
 Retain the existing append-only rollout and `LocalThreadStore` architecture;
-there is no evidence that Cowboy needs a new conversation database or transport.
+there is no evidence that Matrix needs a new conversation database or transport.
 
 ## Compatibility and native migration
 
@@ -142,7 +142,7 @@ safely.
 Ship reader support before enabling reference writers. Keep live/wire
 compatibility separate from storage compatibility. Candidate native versions
 require Linux, macOS and retained-generation acceptance, including shared
-authentication-home access. Do not rely only on Cowboy's Provider auth-contract
+authentication-home access. Do not rely only on Matrix's Provider auth-contract
 fingerprint: it does not describe the native storage format.
 
 Reuse Codex's owned migration machinery in
@@ -168,13 +168,13 @@ Required acceptance before enabling writes or migrating existing threads:
 ## Explicit recovery and batching
 
 An optional **Continue in new session** action is a distinct user decision. It
-creates a new Cowboy session and native thread in the same worktree. It never
+creates a new Matrix session and native thread in the same worktree. It never
 copies the old native ID into a resume request. Keep the old session and queued
 prompts available; do not silently replay them or mark them completed.
 
 Build a reviewable handoff from workspace assets and known task state. Include:
 
-- Source Cowboy session and native thread IDs for provenance only, with an
+- Source Matrix session and native thread IDs for provenance only, with an
   explicit instruction not to resume or fork that native thread.
 - Exact Machine/worktree, repository branch and dirty-state summary; do not
   checkout, reset or clean the shared worktree as part of continuation.

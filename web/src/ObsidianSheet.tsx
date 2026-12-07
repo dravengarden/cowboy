@@ -1,4 +1,4 @@
-// Cowboy compact modal — a flush bottom sheet, cowboy-tinted.
+// Matrix compact modal — a flush bottom sheet, cowboy-tinted.
 //
 // Shared DetentSheet stays the cover/workbench surface (Settings, New Session).
 // Compact decisions and inspectors (Confirm, Symbols, Info, Move draft) use

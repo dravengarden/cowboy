@@ -34,13 +34,13 @@ const RESIZE_DEBOUNCE_MS = 250;
 export function viewerEndMessage(end: ViewerEnd): string {
   switch (end.kind) {
     case "auth_required":
-      return "Sign in again to continue; the browser stream closed because your Cowboy session needs verification.";
+      return "Sign in again to continue; the browser stream closed because your Matrix session needs verification.";
     case "security_failure":
       return end.reason
         ? `The Machine refused the display connection: ${end.reason}`
         : "The Machine refused the display connection.";
     case "credentials_required":
-      return "The Machine’s display asked for credentials, which Cowboy does not supply.";
+      return "The Machine’s display asked for credentials, which Matrix does not supply.";
     case "device_proof_failed":
       return "This device could not prove its identity for the stream. Reload and try again.";
     default:

@@ -101,7 +101,7 @@ have a deadline. Repeated receipts do not extend it. A stale confirmation uses
 the latest accepted queue snapshot to locate the delivered row. Timeout means
 unconfirmed echo, not proof that execution failed, and never resubmits work.
 
-These are Cowboy transport and presentation responsibilities shared by Codex
+These are Matrix transport and presentation responsibilities shared by Codex
 and the Claude adapter; native runtimes still own turns and tool effects. No
 Provider release, execution protocol or native model contract changes here.
 
@@ -155,7 +155,7 @@ proxy path will remain loss-free.
 Claude Plugin 3.19.3 replaces repeated large transcript uploads with verified
 appends. Native Claude still owns history on the runtime Machine; project hooks
 still receive a complete, private snapshot on the execution Machine. For
-transcripts of at least 128 KiB on a target with Cowboy's file helper, the adapter retains one
+transcripts of at least 128 KiB on a target with Matrix's file helper, the adapter retains one
 latest base in memory and one private cache file per execution binding (each
 bounded by the existing 8 MiB transcript limit). No transcript content enters
 durable adapter state or telemetry. Retained older keepers without the helper
@@ -453,7 +453,7 @@ binary implements bounded snapshot assembly, whole-file-stamped range reads
 and symlink resolution. The keeper supplies its immutable absolute executable
 path as `COWBOY_EXECUTION_FILE_HELPER` in the owned executor environment; this is
 private executable wiring, not a behavioral setting or operator PATH lookup.
-The reserved Cowboy environment namespace cannot be supplied through an
+The reserved Matrix environment namespace cannot be supplied through an
 operator's target environment configuration. No helper is uploaded into a
 project or downloaded on demand.
 
@@ -472,7 +472,7 @@ expecting incremental behavior from existing bindings. An older retained
 keeper remains compatible through bounded full copies and ordinary file reads;
 it does not regain Python dependencies. Projects may still explicitly use
 Python in their own commands or hooks. Development and acceptance fixtures
-also use Python; neither is an implicit Cowboy production runtime dependency.
+also use Python; neither is an implicit Matrix production runtime dependency.
 
 The [owned utility deployment receipt](experiments/cowboy-owned-file-helper-2026-10-09.json)
 records native acceptance without an interpreter on PATH, Hawk activation and
@@ -535,7 +535,7 @@ or force-triggering a panic. Unit coverage rejects transient transport failures
 and refuses reuse of a launch contract from another boot.
 
 Codex and Claude still own their native conversations and turn semantics. This
-reconciliation belongs to Cowboy's external target-process lifecycle, outside
+reconciliation belongs to Matrix's external target-process lifecycle, outside
 those native runtimes; both providers share it.
 
 The reboot fixture covers both a cold agent and an idle agent that remains on
@@ -610,7 +610,7 @@ prompt survives restart and executes exactly once after its inspection pause lif
 
 A ready replacement keeper alone does not prove that worker replacement finished.
 After a Controller interruption, a surviving worker's exact previous binding can
-reconstruct the original `execution-wake-*` operation. Cowboy must observe that
+reconstruct the original `execution-wake-*` operation. Matrix must observe that
 same target-owned receipt and finish replacement before ordinary ensure or prompt
 delivery. This also checks retained declarations of exited workers. Unknown or
 nonmatching recovery identities remain fenced for explicit inspection.

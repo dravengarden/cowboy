@@ -5,7 +5,7 @@ import { COARSE_POINTER_ROOT_CLASS } from "./platform";
 import { desktopKeyIntent } from "./desktop/commands/keyIntent";
 import { DESKTOP_TAB_SELECT_EVENT } from "./desktop/commands/modalNavigation";
 
-// The one Cowboy segmented switcher: equal pill
+// The one Matrix segmented switcher: equal pill
 // segments with no track, the selected one filled with `action.selected` and
 // labelled in the brand colour, optional leading icons. Every view switcher
 // (Create, sign-in, Repository, Settings sections, …) renders through this so

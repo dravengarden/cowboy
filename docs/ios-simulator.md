@@ -1,8 +1,8 @@
-# Cowboy iOS Simulator controls
+# Matrix iOS Simulator controls
 
 The full native shell, build entry and Simulator helper belong to this
 repository. No installed Codex plugin or fixed Mac shell directory is needed.
-Build from a clean Cowboy Git worktree on the Mac; see
+Build from a clean Matrix Git worktree on the Mac; see
 [native shell](../apps/native-shell/README.md). Exchange source revisions through
 Git, not SCP.
 
@@ -20,7 +20,7 @@ export COWBOY_SIM_UDID="<selected Simulator UUID>"
 bash tools/cowboysim.sh launch
 bash tools/cowboysim.sh status
 bash tools/cowboysim.sh eval 'document.title'
-bash tools/cowboysim.sh aeval 'return await window.__COWBOY_NATIVE_PLUGIN_HOST.invoke("webauthn", {action:"capabilities",rp_id:"cowboy.stormbird.xyz"})'
+bash tools/cowboysim.sh aeval 'return await window.__COWBOY_NATIVE_PLUGIN_HOST.invoke("webauthn", {action:"capabilities",rp_id:"matrix.stormbird.xyz"})'
 bash tools/cowboysim.sh shot /tmp/cowboy-simulator.png
 ```
 
@@ -29,9 +29,9 @@ bridge using Simulator child environment variables. It does not modify global
 Simulator preferences or install a new app. Choose a distinct
 `COWBOY_SIM_DEVPORT` for concurrently running tasks.
 
-From Hawk, use Cowboy's direct SSH wrapper. Configure the stable `macbook-air`
+From Hawk, use Matrix's direct SSH wrapper. Configure the stable `macbook-air`
 SSH alias, or select another trusted alias with `COWBOY_SIM_MAC_HOST`.
-The remote path is required and must identify the root of a Cowboy Git worktree:
+The remote path is required and must identify the root of a Matrix Git worktree:
 
 ```sh
 export COWBOY_SIM_REMOTE_WORKTREE="/absolute/path/to/session-cowboy-worktree"
@@ -48,7 +48,7 @@ does not resolve personal plugin caches, copy source, or accept unknown SSH keys
 Before accepting evidence, confirm the chosen UUID, bridge response, URL,
 native-host version and user agent. The local loader starts at
 `tauri://localhost` and then intentionally navigates to
-`https://cowboy.stormbird.xyz`; the remote origin alone does not prove the App is
+`https://matrix.stormbird.xyz`; the remote origin alone does not prove the App is
 a PWA or a native shell. Check `window.__cowboyNativeShell` and
 `window.__COWBOY_NATIVE_PLUGIN_HOST` as well.
 
@@ -63,7 +63,7 @@ just native-shell-smoke dist/native-shell/<exact-build>/receipt.json --remote
 
 The default checks the actual native App/ABI but may finish on the bundled
 loader. `--remote` additionally waits for that loader's own navigation to the
-exact Cowboy HTTPS origin and a rendered logged-out sign-in form. It checks
+exact Matrix HTTPS origin and a rendered logged-out sign-in form. It checks
 positive remote haptics IPC, rejection of local files and the local-only Settings
 URL, plus one credential-free, non-cached `GET /api/auth/status`. It never forces
 navigation, submits a form, starts a Passkey/OIDC ceremony, or accesses an account.
@@ -106,7 +106,7 @@ from the iOS 17+ path.
 
 ### 2026-09-15 regression evidence
 
-An isolated iPad Pro 11-inch Simulator on iOS 26.5 loaded Cowboy's production
+An isolated iPad Pro 11-inch Simulator on iOS 26.5 loaded Matrix's production
 Composer and keyboard hooks in an in-flow Web fixture. A disposable native
 host compiled the actual `CowboyNativeTweaks.mm`; it recorded the parent,
 WebView, keyboard guide, native scroll insets and DOM geometry independently.

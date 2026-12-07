@@ -601,7 +601,7 @@ const barSx = {
   minHeight: 46,
 } as const;
 
-// Keep the iOS minimum target while letting the vector itself inherit Cowboy's
+// Keep the iOS minimum target while letting the vector itself inherit Matrix's
 // root `rem` scale. Real SVG icons share one optical box, unlike text glyphs
 // whose baselines made − / + / ✕ appear at different heights.
 const ctrlBtnSx: NonNullable<React.ComponentProps<typeof IconButton>["sx"]> = {

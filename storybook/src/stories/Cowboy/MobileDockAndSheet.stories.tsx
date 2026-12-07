@@ -6,7 +6,7 @@ import { ConfirmSheet, MobileSessionsDock, Sheet, StatusChip } from "@cowboy/web
 
 const MOCK_SESSIONS = [
   { id: "s1", title: "Storybook 11 Apple Device Addon", host: "hawk", status: "Doing", active: true },
-  { id: "s2", title: "Cowboy html_app & ux-pack cleanup", host: "hawk", status: "Done", active: false },
+  { id: "s2", title: "Matrix html_app & ux-pack cleanup", host: "hawk", status: "Done", active: false },
   { id: "s3", title: "Cardea macOS Passkey & Desktop UX", host: "falcon", status: "Doing", active: false },
   { id: "s4", title: "Stormbird sing-box telemetry rotation", host: "ovh", status: "Done", active: false },
   { id: "s5", title: "LiveView Select coarse-pointer scaling", host: "hawk", status: "Done", active: false },
@@ -177,7 +177,7 @@ function MobileDockAndSheetDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Mobile/Sessions Dock & Sheets",
+  title: "Matrix/Mobile/Sessions Dock & Sheets",
   component: MobileDockAndSheetDemo,
   tags: ["autodocs"],
 });

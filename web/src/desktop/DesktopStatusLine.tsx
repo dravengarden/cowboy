@@ -332,7 +332,7 @@ export function statusImeBadge(ime: ReturnType<typeof useImeStatus>) {
     ? {
         label: "IME → INSERT",
         color: "info.main",
-        tooltip: "Cowboy detected native composition and safely entered Vim Insert mode",
+        tooltip: "Matrix detected native composition and safely entered Vim Insert mode",
       }
     : null;
 }

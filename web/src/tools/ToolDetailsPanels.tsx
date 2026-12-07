@@ -29,7 +29,7 @@ import {
 import { CodeView, Labeled } from "./blocks";
 import { ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
 import {
-  mcpIdentity,
+  mcpIdentity, mcpPresentationIdentity,
   toolCopyText,
   toolHeading,
   toolTypeName,
@@ -342,7 +342,7 @@ function DesktopToolDetailsFrame(props: ToolDetailsFormatProps): React.JSX.Eleme
     title: item.title,
     rawInput: item.rawInput,
   });
-  const label = mcp ? `${variant} · ${mcp.tool}` : variant;
+  const label = mcp ? `${variant} · ${mcpPresentationIdentity(mcp).split(":")[1]}` : variant;
   return (
     <Box
       ref={currentRef}

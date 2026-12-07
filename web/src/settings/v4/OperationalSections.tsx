@@ -50,7 +50,7 @@ export function AgentsSkills() {
       <SettingsCard
         title="Skills directory and configuration"
         shortcut="A"
-        description="Installed Cowboy skills and their configuration"
+        description="Installed Matrix skills and their configuration"
         icon={<AutoAwesomeOutlined />}
         initiallyOpen
       >

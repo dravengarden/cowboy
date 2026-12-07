@@ -44,7 +44,7 @@ test("global palette projects real sessions, live docs, commands and settings wi
   const items = desktopPaletteItems({
     commands: [theme, command],
     sessions: [
-      session("one", "Cowboy desktop"),
+      session("one", "Matrix desktop"),
       { ...session("gone", "Trashed"), trashed_at_ms: 40 },
     ],
     drafts: [draft, { ...draft, id: "deleted", deleted: true }],

@@ -4,7 +4,7 @@
 // handler for Markdown. It ships a fork with Markdown-specific same-character
 // rules, plus a selection-only wrapper for `= ~ $ %`. The upstream handler plus
 // the vendored atomic-editor `extendEmphasisPair` produced visible damage in
-// Cowboy: typing `**bold**` ended as `**bold**|****`, and `中文**bold**`
+// Matrix: typing `**bold**` ended as `**bold**|****`, and `中文**bold**`
 // ended with a stray `*`, because upstream pairs a same-character token
 // whenever the next character is not a word character.
 //

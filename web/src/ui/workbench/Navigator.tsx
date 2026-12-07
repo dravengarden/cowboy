@@ -269,7 +269,7 @@ function NavigatorHeaderRow({
 
 /**
  * Shell-owned Left Sidebar Navigator container wrapped in zero-shift `FocusFrame`.
- * Cowboy owns the activity rail, zero-height-when-idle inline filter header,
+ * Matrix owns the activity rail, zero-height-when-idle inline filter header,
  * keyboard focus perimeter, and collapsible footer; Providers contribute
  * `SidebarView` trees inside `children`.
  */

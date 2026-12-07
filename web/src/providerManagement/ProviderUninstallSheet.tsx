@@ -71,7 +71,7 @@ export function ProviderUninstallSheet({
           <Typography variant="body2">
             {uninstallPlan.affected_sessions.length - uninstallPlan.active_session_ids.length} idle
             and {uninstallPlan.active_session_ids.length} active session
-            {uninstallPlan.affected_sessions.length === 1 ? "" : "s"} will leave ordinary Cowboy
+            {uninstallPlan.affected_sessions.length === 1 ? "" : "s"} will leave ordinary Matrix
             views immediately. Active turns are explicitly cancelled; they are not silently drained.
           </Typography>
           {uninstallPlan.affected_sessions.length > 0 ? (
@@ -90,14 +90,14 @@ export function ProviderUninstallSheet({
             Permanent purge deadline: {absolutePurgeTime(uninstallPlan.purge_after_ms)}
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            Until then Cowboy retains the affected transcripts, queued messages and drafts,
+            Until then Matrix retains the affected transcripts, queued messages and drafts,
             attachments, session metadata, and exact runtime identifiers as soft-deleted data.
             Reinstalling does not automatically restore them; the deadline is absolute and is not
             extended by retries.
           </Typography>
           <Typography variant="caption" color="text.secondary">
-            Source projects, repositories, session worktrees, and files outside Cowboy's session
-            database are not deleted. Cowboy Service authentication remains signed in, while this
+            Source projects, repositories, session worktrees, and files outside Matrix's session
+            database are not deleted. Matrix Service authentication remains signed in, while this
             Machine's private credential projection is wiped.
           </Typography>
           {uninstallPlan.active_session_ids.length > 0 ? (

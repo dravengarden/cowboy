@@ -3,11 +3,11 @@
 > **Current implementation:** signed, independently built Provider packages are
 > the product and Machine installation unit. ACP, adapters, gateways, and agent
 > CLIs are package-private dependencies and are not ordinary UI concepts.
-> Authentication is Cowboy Service-scoped and automatically synchronizes
+> Authentication is Matrix Service-scoped and automatically synchronizes
 > encrypted, versioned replicas to Machines. The historical launch-registry
 > details retained later in this chapter document only the old-session fallback
 > that can be removed after its final generation drains. See
-> [Cowboy core requirements](../requirements.md) and
+> [Matrix core requirements](../requirements.md) and
 > [Installable Provider packages](../plugin-packages.md).
 
 A **Provider** is a signed package containing typed UI/logic contracts,
@@ -46,7 +46,7 @@ local/drain path.
 ### Transcript presentation variants
 
 Provider SDK 2.3 moves reasoning-step presentation behind host integration
-schema 2. The Provider selects a closed Cowboy component-library variant and
+schema 2. The Provider selects a closed Matrix component-library variant and
 bounded tokens; it does not supply React, HTML, CSS, dimensions, or animation
 code. The first-party packages choose by agent interaction language:
 
@@ -68,7 +68,7 @@ chrome only; its executable and authentication generations remain exact.
 
 Provider SDK 3.0 adds a closed UI projection over the existing authentication
 method graph. An all-`secret_input` Provider renders the `api_key` presentation;
-other current method graphs render `account`. The shared Cowboy card shell owns
+other current method graphs render `account`. The shared Matrix card shell owns
 the logo/title region and one footer containing status, version, and only the
 currently valid actions. Consequently Claude and Codex retain account sign-in
 language, while both DeepSeek Providers render API-key missing/configured and
@@ -100,11 +100,11 @@ gateway holds the key and reports each successful fetch as a billed
 custom headers, so the launcher places the opaque session identity in the
 gateway URLs (`/cowboy-session/<id>/`) and the gateway restores it locally.
 
-Grok keeps its own native state under `~/.grok`. Cowboy enables Grok's
+Grok keeps its own native state under `~/.grok`. Matrix enables Grok's
 cross-session memory but never reads or writes that store. Current Grok releases
-enable native subagent tools by default, so Cowboy deliberately does not pass the
+enable native subagent tools by default, so Matrix deliberately does not pass the
 removed legacy `--subagents` flag. Machine-created worktrees have already
-passed Cowboy's configured trusted-workspace check; only those worker
+passed Matrix's configured trusted-workspace check; only those worker
 processes receive `GROK_FOLDER_TRUST=0`, allowing Grok to load repository rules
 and hooks without adding persistent entries to the user's folder-trust store.
 Grok 1.0.3 also skips automatic project-rule discovery for Machine worktrees
@@ -148,14 +148,14 @@ taken from the same digest-pinned source) and points `model_catalog_json` at it
 through a `component_file` binding; every Machine and platform reads the same
 catalog bytes.
 
-`antigravity` runs Google's closed-source `agy`, which Cowboy may not
+`antigravity` runs Google's closed-source `agy`, which Matrix may not
 redistribute. Its `vendor_archive` runtime-lock recipe pins Google's versioned
 release URL, the vendor-published SHA-512 and the SHA-256 every Machine checks;
 the signed release binds that vendor URL, so each Machine downloads and
 verifies the archive itself and publication never copies it into the Catalog
 (`tools/vendor-runtime-artifacts.ts` accepts only an exact lock match). A
 Cowboy-owned `owned_archive` recipe ships the `agy-launch` shell launcher with
-Cowboy's `hooks.json`. The launcher disables `agy`'s self-rewriting
+Matrix's `hooks.json`. The launcher disables `agy`'s self-rewriting
 auto-update (`AGY_CLI_DISABLE_AUTO_UPDATE=true`), points D-Bus at a socket that
 cannot exist so the token stays a 0600 file in the account home, installs the
 hooks that deny `schedule`, `swarm`, `run_workflow` and the subagent tools
@@ -167,7 +167,7 @@ refused), but the owner's 2026-12-05 decision makes named credentials vault-back
 native login or owner-only promotion of a retained Machine login commits
 its portable twin at account scope and above all historical native
 generations. Refreshes compare-and-swap that vault lineage. The signed
-owner-declared identity is the Cowboy account ID, and the source native
+owner-declared identity is the Matrix account ID, and the source native
 home is never modified by promotion. Its manifest
 signs `provider.native-custody.v1` so older readers refuse it, legacy
 package-less `npx`/`PATH` launches and probes skip it, its scheduled drafts
@@ -180,7 +180,7 @@ switch that fences the account's daemon units on its Machines.
 
 Since Antigravity 0.2.44 (release 3.164.0), `account_sandbox_v1` and the
 `cowboy-account-sandbox` root daemon are retired. Each Antigravity session
-runs directly inside its Cowboy ACP worker's `systemd-run --user` unit.
+runs directly inside its Matrix ACP worker's `systemd-run --user` unit.
 Historical native-bound sessions retain the account's persistent
 `<state-dir>/provider-auth/accounts/<id>/providers/antigravity/native/home`;
 vault-bound sessions run in their account's portable runtime projection, with
@@ -276,7 +276,7 @@ uses the worker's loopback endpoint
 (`Endpoint::start_with_options`, bearer token, 14 MiB frames, carrying optional
 extension summaries and managed-continuation bindings). The endpoint keeps the
 trusted process ledger: every `process/start` is recorded under the current
-Cowboy turn before it is forwarded, and process starts and filesystem mutations
+Matrix turn before it is forwarded, and process starts and filesystem mutations
 outside an active turn are refused (the readiness Git probe only while the
 worker starts its session); a cancellation, turn end or teardown fences the
 turn and terminates its processes best-effort. The turn's `TurnEnded` is
@@ -301,7 +301,7 @@ that fallback and its fixed 61137/61138 assumptions can be deleted.
 
 ### DeepSeek session context budgets
 
-Cowboy projects a host-owned context option only for a model whose current
+Matrix projects a host-owned context option only for a model whose current
 DeepSeek capability is known. The Web UI presents it as `Working context` and
 shows both the selected window and the runtime's actual compaction point.
 DeepSeek-V4.1-Flash (`deepseek-flash`, which DeepSeek also serves under the
@@ -319,9 +319,9 @@ The two agent runtimes consume a selected budget differently:
 | `claude-deepseek` | `830K` | `CLAUDE_CODE_AUTO_COMPACT_WINDOW` equals the selected budget, except `830K` compacts at the safer `819,200` token line; output remains capped at `128K` |
 | `codex-deepseek` | `680K` | `model_context_window` equals the selected budget and `model_auto_compact_token_limit` is 95% of it (`646K` at the default); `830K` remains an explicit large-context choice |
 
-The selection belongs to one Cowboy session. Changing it while the session is
+The selection belongs to one Matrix session. Changing it while the session is
 idle persists the preference, recycles only that worker, and resumes the same
-native agent session id with the new process-level configuration. Cowboy rejects
+native agent session id with the new process-level configuration. Matrix rejects
 the change during a live or dispatching turn. The synthetic option never crosses
 ACP, and neither gateway receives invented model aliases or routing parameters.
 Older sessions without a stored choice use the lane default above.
@@ -338,7 +338,7 @@ miss/partial, or never enrolled), the Controller's idle hibernation pass verifie
 the inactive gateway state fail-closed and hands the session off to dormant idle
 renewal. The controller persists only the policy. The owning gateway
 keeps the last eligible upstream request in bounded process memory and never
-stores its prompt, response, tools, or reasoning in Cowboy telemetry or logs.
+stores its prompt, response, tools, or reasoning in Matrix telemetry or logs.
 
 An eligible idle session is refreshed by replaying that exact request with
 streaming enabled and the smallest supported output allowance. The replay is a
@@ -389,24 +389,24 @@ package-less portable behavior, and a Service configuration that still lists
 `gemini` in `plugins.disabled` remains valid.
 
 Grok uses the official Grok Build CLI as both private Provider CLI and ACP
-agent; there is no second adapter package. Cowboy starts one isolated process
+agent; there is no second adapter package. Matrix starts one isolated process
 per session and disables its process-local updater. `grok login --device-auth`
-runs only as a temporary Service-auth executor: Cowboy exports the declared
+runs only as a temporary Service-auth executor: Matrix exports the declared
 portable bundle, commits one encrypted generation, synchronizes it to Machines,
 and removes the executor credential after acceptance.
 
 Grok's current ACP compatibility surface returns model and reasoning choices in
 `_meta["x.ai/sessionConfig"]` and changes either through `session/set_model`
-with `_meta.reasoningEffort`. Cowboy maps those values to ordinary `model` and
+with `_meta.reasoningEffort`. Matrix maps those values to ordinary `model` and
 `reasoning_effort` config controls, while leaving the selected model dynamic so
-a Grok CLI update can replace the default catalog. Cowboy also projects Grok's
+a Grok CLI update can replace the default catalog. Matrix also projects Grok's
 logical `x.ai/yolo_mode_changed` extension (wire
 `_x.ai/yolo_mode_changed`) as a `permission_mode` selector with Default, Auto,
 and Always Approve choices. New sessions use the live model, `high` effort,
 and Always Approve as their durable default combination. Native session modes
 remain a separate `session_mode` control.
 
-Grok does not emit ACP's standard `usage_update`. Cowboy reads the current
+Grok does not emit ACP's standard `usage_update`. Matrix reads the current
 session's exact context snapshot from the adapter-local `x.ai/session/info`
 extension (wire `_x.ai/session/info`) after startup, successful turns, and
 model/effort changes, then maps
@@ -418,7 +418,7 @@ runtime error.
 Account usage is queried only through Grok Build's namespaced
 `_x.ai/billing` ACP request. The returned shared weekly/monthly percentage,
 reset time, and subscription tier feed the xAI account card. Older CLI versions
-that return JSON-RPC `Method not found` show billing as unavailable; Cowboy does
+that return JSON-RPC `Method not found` show billing as unavailable; Matrix does
 not import browser cookies or call an undocumented web endpoint as a fallback.
 
 ## Resume is discovered, not declared
@@ -433,7 +433,7 @@ adapter, not a hardcoded table.
 
 Codex itself supports an ephemeral side conversation, but the published
 `@agentclientprotocol/codex-acp` adapter does not currently advertise or expose
-that operation over ACP. Cowboy intentionally does **not** approximate it with a
+that operation over ACP. Matrix intentionally does **not** approximate it with a
 normal prompt, the main-session queue, or a visible forked session: all three
 would violate the feature's contract by disturbing the active task, polluting
 its transcript, or leaving persistent session state.
@@ -447,7 +447,7 @@ structured, capability-negotiated ACP operation with these semantics:
 - unsupported providers omit the affordance rather than simulating it;
 - capability detection, not a provider/version string, controls availability.
 
-Until then `/side` and `/btw` must not be added to Cowboy's fallback command
+Until then `/side` and `/btw` must not be added to Matrix's fallback command
 list. A future implementation should consume the adapter-advertised capability
 and keep the shared domain operation separate from the Desktop and Mobile UI.
 
@@ -464,9 +464,9 @@ flowchart LR
     style GR fill:#f3e8ff,stroke:#9333ea
 ```
 
-These mappings are declared by the signed `runtime.behavior` contract. Cowboy
+These mappings are declared by the signed `runtime.behavior` contract. Matrix
 implements a closed, versioned profile union and never selects one by Provider
-ID. Adding a Provider may reuse an existing profile without a Cowboy change;
+ID. Adding a Provider may reuse an existing profile without a Matrix change;
 adding genuinely new host semantics requires a new SDK/host contract version,
 and older hosts reject it instead of guessing.
 
@@ -485,10 +485,10 @@ and older hosts reject it instead of guessing.
 ## Out-of-process Provider runtime
 
 An installed release supplies its own generation-local executable graph and
-launch command. Cowboy starts that runtime as a subprocess and communicates
+launch command. Matrix starts that runtime as a subprocess and communicates
 through the package-declared protocol. A trusted third-party release that uses
 the existing schemas and behavior profiles can therefore enter the Catalog and
-install without recompiling Cowboy. Its ACP, adapter, gateway, or CLI topology
+install without recompiling Matrix. Its ACP, adapter, gateway, or CLI topology
 remains private to the package.
 
 Provider SDK 2.1 adds closed `component_command` and `sidecar_url` runtime

@@ -376,7 +376,7 @@ function ToolDetailsInspectorShowcase(): React.JSX.Element {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Execution/Diagnostic Logs & Tool Details",
+  title: "Matrix/Execution/Diagnostic Logs & Tool Details",
   parameters: { layout: "fullscreen" },
 });
 

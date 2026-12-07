@@ -22,7 +22,7 @@ function machine(): MachineSummary {
     schedulable: true,
     workspaces: [{
       id: "cowboy",
-      display_name: "Cowboy",
+      display_name: "Matrix",
       canonical_path: "/cowboy",
     }],
     components: [

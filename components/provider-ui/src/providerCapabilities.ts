@@ -24,7 +24,7 @@ export function knownCapabilities(
   );
 }
 
-/** The Provider supports this Cowboy's Controller and Machine contracts. */
+/** The Provider supports this Matrix's Controller and Machine contracts. */
 export function validateProviderCompatibility(compatibility: Record<string, unknown>): void {
   if (
     typeof compatibility.min_controller_contract !== "number" ||
@@ -38,6 +38,6 @@ export function validateProviderCompatibility(compatibility: Record<string, unkn
     typeof compatibility.ui_component_fingerprint !== "string" ||
     typeof compatibility.auth_contract_fingerprint !== "string"
   ) {
-    throw new Error("Provider is incompatible with this Cowboy contract");
+    throw new Error("Provider is incompatible with this Matrix contract");
   }
 }

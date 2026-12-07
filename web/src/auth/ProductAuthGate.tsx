@@ -215,7 +215,7 @@ function ProductAuthRetryPage({
           cowboy
         </Typography>
         <Alert severity="warning">
-          Can&apos;t reach Cowboy. Retrying — this is not a sign-in problem.
+          Can&apos;t reach Matrix. Retrying — this is not a sign-in problem.
         </Alert>
         <RetryButton onRetry={onRetry} probing={probing} label="Retry now" />
       </Stack>
@@ -472,7 +472,7 @@ export function ProductAuthGate({
     }
     const decision = classifyAuthStatus(probe);
     rememberLiveFrontendPerformancePolicy(probe.kind === "ok" ? probe.body : undefined);
-    // Cowboy unreachable: a still-valid cached principal opens the app on its
+    // Matrix unreachable: a still-valid cached principal opens the app on its
     // local replica instead of a retry page. Contact later decides for real.
     await applyDecision(meRef.current ? decision : cachedAuthDecision(decision) ?? decision);
   }, [applyDecision]);

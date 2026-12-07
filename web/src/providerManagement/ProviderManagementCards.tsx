@@ -51,7 +51,7 @@ export function ProviderManagementIdentity({
     <ProviderAccountIdentity
       manifests={items.map((item) => item.manifest)}
       title={title}
-      summary={shared ? "Shared Cowboy Service credential" : summary}
+      summary={shared ? "Shared Matrix Service credential" : summary}
       actions={actions}
     >
       <ProviderAccountStatus label={statusLabel} tone={statusTone}

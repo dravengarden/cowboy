@@ -184,7 +184,7 @@ function RecoveryAndPermissionsShowcase(): React.JSX.Element {
               sections={[
                 "Checked module layer graph: all 11 store/* modules form a strict topological DAG with 0 new cycles.",
                 "Verified tools/check-structure.ts reports 0 web/ file entries and 0 web/ hooks entries above limits.",
-                "Preparing Storybook 11 full-product presets for Cowboy Desktop and Mobile.",
+                "Preparing Storybook 11 full-product presets for Matrix Desktop and Mobile.",
               ]}
               streaming={false}
             />
@@ -196,7 +196,7 @@ function RecoveryAndPermissionsShowcase(): React.JSX.Element {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Transcript/Empty States, Loading & Recovery",
+  title: "Matrix/Transcript/Empty States, Loading & Recovery",
   parameters: { layout: "fullscreen" },
 });
 

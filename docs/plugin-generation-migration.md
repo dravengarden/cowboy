@@ -64,13 +64,13 @@ worker's option snapshot with fresh command IDs. Unsupported preferences stay
 stored but are not sent. Other sessions and same-release reloads retain their
 pending settings. Snapshot acknowledgements require the exact Provider/auth
 identity and any requested native ID, including when a busy worker is allowed
-to drain on an older Cowboy worker generation. The Supervisor test now uses an
+to drain on an older Matrix worker generation. The Supervisor test now uses an
 actual recorded auth generation (7), distinct from the proposed current
 generation (999), to verify that reload retains the original runtime-home
 identity.
 
 Six bounded in-memory ACP byte-stream tests drive the production `run_session`
-and notification handlers against a deterministic peer and real Cowboy Hub:
+and notification handlers against a deterministic peer and real Matrix Hub:
 resume is preferred over load; load replay does not duplicate saved messages;
 fresh post-load messages are accepted; failed resume/load never falls back to
 new; absent resume support fails before session creation; genuine new sessions
@@ -87,7 +87,7 @@ preserve unsent input on startup failure, and cancel held input without sending
 it after startup. Standard, synthesized-mode and Grok configuration paths all
 carry completion fences; queue acceptance alone never releases a prompt.
 
-These tests establish Cowboy protocol behavior, not restoration of a particular
+These tests establish Matrix protocol behavior, not restoration of a particular
 upstream CLI's on-disk native history, complete Controller/Machine installation,
 or release acceptance. The live native-history evidence below is a separate
 acceptance check. The signed 3.1.14/1.2.2 production installation is recorded
@@ -102,7 +102,7 @@ sessions: `sess-1788587997563` and `sess-1788749947513`. Each explicitly selecte
 installed 3.1.14 (`sha256:293ae7ce9aeee75a1dbb88557d66466c4e9b35786988bb324c8d854d5d43fb55`)
 from 3.1.8. Both returned 202 and reached Running with their original native ID
 and auth generation 5. Read-only evidence proves the native JSONL byte prefix,
-the Cowboy event prefix, cwd, title, drafts, queue and persisted preferences
+the Matrix event prefix, cwd, title, drafts, queue and persisted preferences
 are unchanged. Current upstream configuration options confirm both saved
 model/reasoning selections. No model prompt was sent, no cookie or Provider
 credential was copied, and no active turn was stopped.
@@ -115,7 +115,7 @@ Private, create-only receipts under
 - `native-history-sess-1788749947513-observed-1788804451453.json`:
   SHA-256 `94bfcbee212d93a632006353dc048c2c1498d343ba30049a2aacb84ddb810619`.
 
-Each references its before-receipt and native history prefix hash. Cowboy
+Each references its before-receipt and native history prefix hash. Matrix
 events are hashed inside the read-only SQLite reader with `sha3_query` using
 the identical explicit sequence-bound SQL before and after; transcript text
 does not enter the receipt. Initial schema-1 evidence used different SQL text
@@ -180,7 +180,7 @@ only the current 3.1.8 turn awaiting its idle-only upgrade.
 
 `legacy-cleanup-accepted-1788817918522.json`, SHA-256
 `091fe55cf18662641d8e594b97e42a9a744cf34dd14e4ddaa06d5b0e4b4d2862`,
-records the accepted cleanup under the same evidence directory. Cowboy records
+records the accepted cleanup under the same evidence directory. Matrix records
 remain recoverable during normal three-day retention and become purge-eligible
 at approximately `2026-09-10T21:50:12Z`; the existing six-hour sweeper owns their
 event deletion. Native homes, shared credentials and source files remain

@@ -32,7 +32,7 @@ export function useSubscriptionSignInHandoff(hash: string) {
           AbortSignal.any([abort.signal, productSessionSignal()]),
         );
         if (!response.ok) {
-          throw new Error("Could not load this subscription. Check your Cowboy login and retry.");
+          throw new Error("Could not load this subscription. Check your Matrix login and retry.");
         }
         const value: unknown = await response.json();
         if (!validSubscriptionSnapshot(value, owner)) {
@@ -40,7 +40,7 @@ export function useSubscriptionSignInHandoff(hash: string) {
         }
         const found = value.registry.accounts.find((entry) => entry.id === accountId);
         if (!found) {
-          throw new Error("This subscription is not available to the current Cowboy account.");
+          throw new Error("This subscription is not available to the current Matrix account.");
         }
         if (
           !abort.signal.aborted &&

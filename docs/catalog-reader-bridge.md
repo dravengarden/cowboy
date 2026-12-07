@@ -21,7 +21,7 @@ is not evidence of an activated production floor.
 
 ## Historical outer-envelope bridge
 
-The separate bridge branch is a narrow backport onto deployed Cowboy revision
+The separate bridge branch is a narrow backport onto deployed Matrix revision
 `c293e0e91d00744cf4d82034c1be789b30c5e44c`. It prepares that legacy Controller to
 coexist with append-only publication of newer Plugin formats; it does not
 upgrade a Provider, SDK, Machine protocol, authentication implementation, host

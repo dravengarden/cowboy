@@ -1,6 +1,6 @@
 # Host-local OpenTelemetry evidence
 
-Cowboy stores diagnostic evidence on the machine that observes it. A disconnected
+Matrix stores diagnostic evidence on the machine that observes it. A disconnected
 OVH worker or execution keeper must remain diagnosable without first delivering
 its logs to the Hawk Controller. Local retention and network export are separate
 policies. This document describes the implementation, not a deployment receipt.
@@ -11,14 +11,14 @@ The canonical records are the official OpenTelemetry `LogRecord`, `Span` and
 `Metric` protobuf messages. Each stored BLOB is a real OTLP `Export*ServiceRequest`,
 using the repository's pinned `opentelemetry-proto` dependency. `cowboy logs export`
 writes this protobuf, suitable for an explicitly authorized OTLP/HTTP pipeline.
-Query JSON is Cowboy's versioned projection, **not** OTLP JSON. See the
+Query JSON is Matrix's versioned projection, **not** OTLP JSON. See the
 [OTel log model](https://opentelemetry.io/docs/specs/otel/logs/data-model/) and
 [OTLP encoding contract](https://opentelemetry.io/docs/specs/otlp/).
 
 SQLite supplies local indexes, concurrent process coordination and durable
 transactions without another daemon. Stores consist of bounded, rotated SQLite
 segments. They use rollback journals, `synchronous=FULL`, automatic vacuum and a
-short directory lock shared by every Cowboy writer/reader. A query opens the
+short directory lock shared by every Matrix writer/reader. A query opens the
 database where it lives; never put this directory on a shared network filesystem
 or copy a live database for remote analysis. A Collector is optional downstream
 infrastructure, not a prerequisite for recording evidence.
@@ -49,7 +49,7 @@ bounded records. Setting local-only diagnostics does not stop business events,
 usage accounting, or an independently enabled Controller Plugin.
 
 Native Codex continues owning execution, sessions, native diagnostics and agent
-reasoning. The narrow extension is Cowboy's existing process/transport boundary,
+reasoning. The narrow extension is Matrix's existing process/transport boundary,
 not a replacement agent runtime or an automatic diagnosis model. The residual gap
 is cross-process/cross-host retention, correlation and bounded source queries.
 Claude uses the shared Machine/worker instrumentation; its provider-native
@@ -87,7 +87,7 @@ healthy. It is conservative history, not exact per-window failure accounting.
 Expiry uses **observed ingestion time**, preserving source timestamps separately;
 cleanup deletes individual expired rows and returns pages to the filesystem.
 It runs within the maintenance interval while any writer is alive. To expire
-evidence when every Cowboy process is stopped, schedule `logs maintain` with the
+evidence when every Matrix process is stopped, schedule `logs maintain` with the
 host's native scheduler, under the owning account. Capacity pressure can evict
 oldest segments sooner than the time limit; results expose those counters.
 No diagnostic storage can promise recovery of queued evidence after SIGKILL or
@@ -111,7 +111,7 @@ Warnings and errors never store their free text: a message can carry an
 upstream response, a path or agent output. Instead the frequent ones carry a
 `reason` from a closed vocabulary (`src/logs/reason.rs`), recorded as OTel
 `error.type`: typed errors classify by type (I/O kind, timeout, WebSocket
-close), Cowboy's own startup errors by their fixed wording, and anything else
+close), Matrix's own startup errors by their fixed wording, and anything else
 as `unclassified`. `metrics`/`analyze` group failures by event; query
 `--event` with `error.type` to see why. journald on the same host still holds
 the full text for its own retention.
@@ -256,7 +256,7 @@ also accepts an explicit `--ssh` alias for same-host SSH acceptance. Production
 and external Collector acceptance require their own exact release receipts.
 
 The [October 4 activation receipt](experiments/local-otel-activation-2026-10-04.json)
-records Cowboy `660a714b` on Hawk, Falcon and OVH, including live local writers
+records Matrix `660a714b` on Hawk, Falcon and OVH, including live local writers
 and four-source query/metrics/analysis acceptance. Hawk retained 12 original
 workers and handed one idle session to the exact new generation; OVH retained
 all seven. Every accepted live writer reported zero drops and storage failures.

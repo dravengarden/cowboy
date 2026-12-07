@@ -62,10 +62,10 @@ export function UncertainEffectAcknowledge({ session, effect, onDone, size = "sm
       </Stack>}>
       <Stack spacing={1}>
         <Typography variant="body2">
-          The reply to a <Box component="code">{shown?.method ?? effect.method}</Box> request was lost, so Cowboy cannot tell whether it changed its target.
+          The reply to a <Box component="code">{shown?.method ?? effect.method}</Box> request was lost, so Matrix cannot tell whether it changed its target.
         </Typography>
         <Typography variant="body2">
-          {uncertainEffectGuidance(shown?.method ?? effect.method).check} Acknowledging releases this session's queue; Cowboy never resends the request.
+          {uncertainEffectGuidance(shown?.method ?? effect.method).check} Acknowledging releases this session's queue; Matrix never resends the request.
         </Typography>
         {stale && <Alert severity="warning" data-uncertain-effect-changed>The uncertain effect changed. Close this and review it again.</Alert>}
         {error && <Alert severity="warning">{error}</Alert>}

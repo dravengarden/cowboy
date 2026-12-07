@@ -75,7 +75,7 @@ export function AccountControlsPanel({ control, observation, disabled, onChange 
     </Typography>}
     {logout && <Typography variant="caption" color={control.logout?.state === "signed_out" ? "text.secondary" : "warning.main"} data-account-logout={control.logout?.state}>{logout}</Typography>}
     {requiresAdmission && control.provider_id === "antigravity" && <Typography variant="caption" color="text.secondary" data-account-notice>
-      Use of a personal Google account in Cowboy is not supported by Google.
+      Use of a personal Google account in Matrix is not supported by Google.
     </Typography>}
     {requiresAdmission && <FormControlLabel sx={{ ml: 0 }} disabled={off}
       control={<Switch size="small" checked={control.admitted} onChange={(event) => void run(event.target.checked ? "admit" : "unadmit")} />}

@@ -257,7 +257,7 @@ function DesktopCodeReviewDemo() {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Review/Desktop Code Review",
+  title: "Matrix/Review/Desktop Code Review",
   parameters: { layout: "fullscreen" },
 });
 

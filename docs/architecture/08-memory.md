@@ -2,7 +2,7 @@
 
 Zion owns long-term extraction, consolidation, retrieval, revision, forgetting
 and checkpointing. It is a separate product and filesystem instance repository,
-not a Cowboy database table or Controller endpoint. Native agents still own
+not a Matrix database table or Controller endpoint. Native agents still own
 their conversation history, compaction, authentication and execution.
 
 Memory is available to every Agent on every Machine that has the `zion` (or legacy `matrix`)
@@ -18,7 +18,7 @@ ACP worker provides the same behavior for them and leaves their native memory
 as it is.
 
 A Machine with a local Zion binding talks to it directly. Every other Machine
-reaches the home Machine through its authenticated Cowboy connection, so memory
+reaches the home Machine through its authenticated Matrix connection, so memory
 uses the route the Machine already has and needs no tunnel, proxy setting or
 credential. The Controller derives the session's identity from its own record.
 Explicit mappings on the home Machine join workspaces to one logical Zion

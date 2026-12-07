@@ -179,7 +179,7 @@ function CodeBlock({
   const diffLines = diffLanguage ? code.split("\n") : [];
   // Only apply diff row treatment to a real prefixed patch. This also makes a
   // hand-written ```diff-typescript fence degrade safely if it contains plain
-  // source rather than the structured diff format Cowboy emits.
+  // source rather than the structured diff format Matrix emits.
   const sourceAwareDiff = Boolean(diffLanguage) &&
     diffLines.some((line) => line.startsWith("+") || line.startsWith("-")) &&
     diffLines.every((line) => line === "" || /^[ +-]/u.test(line));

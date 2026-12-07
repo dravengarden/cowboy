@@ -35,7 +35,7 @@ hand suitable tasks to a Codex Sol executor (`sessions.delegate`) and chooses
 the Sol reasoning effort per task. When it is off, behavior is exactly as
 today.
 
-Hard standard (owner): a Cowboy feature must not affect the agent by default,
+Hard standard (owner): a Matrix feature must not affect the agent by default,
 must not waste tokens, and must not cause avoidable prompt-cache misses.
 
 ### Non-goals
@@ -162,7 +162,7 @@ Key `session_sol_delegation_delivery:<id>`:
 - The text is never in the system prompt or MCP instructions, and toggling
   never restarts the worker. New text sits after the cached prefix, so a
   toggle costs only its own tokens.
-- `cowboy_status` adds `sol_delegation:{available, reason}` only while
+- `matrix_status` adds `sol_delegation:{available, reason}` only while
   effective. It is synchronous and reads only an in-memory per-owner gate
   snapshot (last resolved Codex account and its last gate result, updated by
   gate checks and usage updates) and the pause record; with no snapshot yet

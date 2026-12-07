@@ -20,7 +20,7 @@ export interface ClientFailure {
 }
 
 const CONNECTION_MESSAGE =
-  "Connection interrupted. Cowboy will retry reading the latest data automatically.";
+  "Connection interrupted. Matrix will retry reading the latest data automatically.";
 
 export function isTransientFailure(failure: ClientFailure | undefined): boolean {
   return failure?.kind === "network" || failure?.kind === "timeout" || failure?.kind === "gateway";
@@ -71,7 +71,7 @@ export function classifyReadFailure(cause: unknown, fallback: string): ClientFai
     if (status === 401 || status === 403) {
       return {
         kind: "auth",
-        message: "Cowboy refused authentication. Check your sign-in state.",
+        message: "Matrix refused authentication. Check your sign-in state.",
         diagnostic: "http_auth",
         status,
       };
@@ -119,7 +119,7 @@ export function classifyMutationFailure(cause: unknown, fallback: string): Clien
     return {
       ...failure,
       kind: "outcome_unknown",
-      message: "Connection lost or response unavailable. The request may have reached Cowboy.",
+      message: "Connection lost or response unavailable. The request may have reached Matrix.",
       diagnostic: "mutation_outcome_unknown",
     };
   }

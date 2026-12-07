@@ -99,7 +99,7 @@ export function useDesktopPromptController(
     sendDescription: nextAgentContext
       ? "Send message and switch to the selected agent"
       : !serverConnected
-        ? "Queue until Cowboy is reachable"
+        ? "Queue until Matrix is reachable"
         : busy || queue.length > 0
           ? "Queue message for the next turn"
           : sessionState.paused

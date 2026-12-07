@@ -1,6 +1,6 @@
 # Agent-driven Plugin release and upgrade
 
-Cowboy separates publishing an immutable release from installing it on a
+Matrix separates publishing an immutable release from installing it on a
 registered Machine. Agents with delegated host authority can perform both
 through owned commands, without copying a browser session or editing live
 installation pointers.

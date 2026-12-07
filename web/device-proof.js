@@ -88,7 +88,7 @@
       kind === "auth"
         ? "Device authentication was refused."
         : kind === "rejected"
-          ? "Cowboy could not provide a valid device challenge."
+          ? "Matrix could not provide a valid device challenge."
           : "Connection interrupted while preparing device authentication.";
     // Shared with the page's recovery classifier. Do not infer authentication
     // failure from an engine-specific network exception or retry a real 401.
@@ -271,7 +271,7 @@
     const target = new URL(url, globalThis.location.origin);
     if (target.protocol === "wss:") target.protocol = "https:";
     if (target.origin !== globalThis.location.origin || target.protocol !== "https:") {
-      throw new Error("Device proofs require the Cowboy HTTPS origin");
+      throw new Error("Device proofs require the Matrix HTTPS origin");
     }
     const [keys, boot] = await Promise.all([
       step("Device identity", identity()),

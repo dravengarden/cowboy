@@ -105,7 +105,7 @@ export function installNativeCompositionTracker(): void {
   }, true);
 }
 
-/** Clear the post-composition hold after Cowboy deliberately aborts a
+/** Clear the post-composition hold after Matrix deliberately aborts a
  *  composition (e.g. Vim `jj` Insert escape under CJK IME) so Normal-mode keys
  *  such as Space work immediately. */
 export function clearNativeCompositionHold(): void {

@@ -58,7 +58,7 @@ read again, exactly as native Claude refuses it.
       would write it;
    2. creates missing parent directories, for a new file only;
    3. takes an exclusive `flock` on the parent directory, which serializes
-      concurrent Cowboy writers;
+      concurrent Matrix writers;
    4. reads the file and refuses anything but a regular file of at most
       4 MiB;
    5. returns `applied` at once if the file already hashes to `expect`, so
@@ -111,7 +111,7 @@ stored on the Device:
 - files larger than `file_buffers.max_file_size`, whether before or after the
   edit;
 - every file when `file_buffers.enabled = false`;
-- read-only (managed child) sessions and targets without Cowboy's file
+- read-only (managed child) sessions and targets without Matrix's file
   helper.
 
 A range Read (files of 128 KiB or more) transfers only the selected lines and
@@ -175,7 +175,7 @@ the list replaces the defaults, so keep any defaults you still want.
 | File deleted since it was read | Edit reports "File does not exist"; Write creates it again by a second compare-and-swap against its absence, as natively |
 | Directory deleted since the read | The helper cannot lock it and changes nothing; the same two outcomes follow from the target's state |
 | Write of identical bytes | Nothing is rewritten; the mtime moves, as a native write moves it |
-| Another Cowboy session editing the same file | Serialized by the directory lock; the second sees `conflict` |
+| Another Matrix session editing the same file | Serialized by the directory lock; the second sees `conflict` |
 | File created by someone else while creating it | Hard-link publish fails; `conflict`, their file kept |
 | Lost reply, retried or recovered | Target digest decides; never applied twice |
 | Cancellation mid-apply | Published or not, never partial; stale temporary file swept later |

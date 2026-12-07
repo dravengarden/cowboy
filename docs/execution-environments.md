@@ -113,7 +113,7 @@ or every possible tool result. No network policy or live session was changed.
   private; the tool/Mods boundaries retain generic failure and uncertain-result
   messages. New regression cases inject regional metadata and error details.
 
-Inherited proxy variables are not globally removed by Cowboy's generic Provider
+Inherited proxy variables are not globally removed by Matrix's generic Provider
 launcher: other placements can legitimately use them. OVH's service environment
 and network policy therefore remain part of deployment acceptance. This audit
 does not prove the contents of arbitrary file reads, shell commands, project
@@ -123,20 +123,20 @@ conventions. No country-word filtering or falsified tool output is used.
 
 ## Ownership decision
 
-Cowboy must understand the environment. A Provider-only SSH wrapper would leave
+Matrix must understand the environment. A Provider-only SSH wrapper would leave
 Code, Review, uploads, process cancellation, reconnect and cleanup pointed at
 the OVH entry repository. It would also let a resumed session silently execute
 against a different target.
 
 | Concern                                                                         | Owner                                               | Delivery                                     |
 | ------------------------------------------------------------------------------- | --------------------------------------------------- | -------------------------------------------- |
-| Environment identity, selection, authorization and durable session binding      | Cowboy core                                         | Controller and Machine components            |
-| Authenticated routing, streams, cancellation, operation identities and recovery | Cowboy core                                         | Existing Machine transport and lifecycle     |
+| Environment identity, selection, authorization and durable session binding      | Matrix core                                         | Controller and Machine components            |
+| Authenticated routing, streams, cancellation, operation identities and recovery | Matrix core                                         | Existing Machine transport and lifecycle     |
 | Target worktree, file identity and process ownership                            | Target Machine                                      | Machine-owned execution implementation       |
 | Codex environment protocol and Claude tool translation                          | Respective Agent Provider                           | Existing signed Agent Plugins                |
-| Code, Review, resource views and target health                                  | Cowboy core and their existing capability consumers | Existing Web, Controller and Code boundaries |
+| Code, Review, resource views and target health                                  | Matrix core and their existing capability consumers | Existing Web, Controller and Code boundaries |
 | Physical placement and provisioned logical interfaces                           | Columbus / Stormbird                                | Machine-owned infrastructure configuration   |
-| Project identities, display groups and runtime policy                           | Cowboy core                                         | Native Machine registry and Service policy    |
+| Project identities, display groups and runtime policy                           | Matrix core                                         | Native Machine registry and Service policy    |
 
 Do not add a separately installed SSH Plugin for these native Machines. Do not
 put arbitrary process execution into `workspace_extension`: that contract is
@@ -148,8 +148,8 @@ the existing signed lifecycle. It cannot own a second installer or supervisor.
 ```mermaid
 flowchart LR
     Runtime["OVH: native Agent runtime and subscription"] --> Provider["OVH: existing Provider Plugin"]
-    Provider --> Channel["Cowboy: bound Machine channel"]
-    Binding["Cowboy: durable session/environment binding"] --> Channel
+    Provider --> Channel["Matrix: bound Machine channel"]
+    Binding["Matrix: durable session/environment binding"] --> Channel
     Binding --> Code["Code / Review / uploads / cancellation"]
     Code --> Channel
     Channel --> Executor["Hawk or Falcon: Machine executor"]
@@ -172,7 +172,7 @@ reaches into an installed target Agent's private generation.
 The executor's environment is closed: the Machine copies only a fixed base set
 (`HOME`, `PATH`, locale, `TMPDIR`, `SHELL` and the XDG directories) plus the
 names its operator lists in `--execution-env` / `COWBOY_MACHINE_EXECUTION_ENV`,
-typically host tool locations such as a worktree or cache root. Cowboy, Codex
+typically host tool locations such as a worktree or cache root. Matrix, Codex
 and Provider namespaces, credential-shaped names (`*_KEY`, `*_TOKEN`, ...) and
 loader or shell startup hooks are refused on both the Machine and the keeper.
 
@@ -231,7 +231,7 @@ Unknown or malformed bindings refuse runtime start, adoption, configuration
 replay and native event projection. Recognized bindings additionally require the
 session's exact signed Provider generation to accept the executor digest and
 protocol. A bound worker requires runtime wire 2; old worker fallback is
-refused. New-session placement follows Cowboy’s native Machine policy.
+refused. New-session placement follows Matrix’s native Machine policy.
 `COWBOY_EXECUTION_RUNTIME_MACHINE` supplies only the bootstrap preference; the
 saved policy becomes authoritative. Active/recovery/cold execution readers
 remain a prerequisite for compatible deployment.
@@ -266,7 +266,7 @@ Consumers use the same core resolver:
   state. Uncommitted task files survive disconnects and component upgrades.
 
 The New Session surface selects Project, then an installed AI such as
-`Claude · OVH`. Cowboy derives Local/Remote from their Machines and checks the
+`Claude · OVH`. Matrix derives Local/Remote from their Machines and checks the
 exact installation against the target executor. The compact summary states
 where AI runs and where files/commands execute. Both creation APIs enforce the
 Service policy. See [native projects](native-projects.md) for registration,
@@ -290,7 +290,7 @@ its binding. Never implement switching with a process-global variable or assume
 Codex `0.159.3` includes environment selection, remote filesystem and process
 interfaces, target instruction loading, and `codex exec-server`. Its upstream
 tests include `environments.toml` invoking `ssh ... exec-server --listen stdio`.
-The candidate Cowboy Codex adapter forwards the core binding through a private
+The candidate Matrix Codex adapter forwards the core binding through a private
 worker endpoint when starting a thread and on every turn after native resume.
 This belongs to its owned source patch and signed release; core routing does not
 branch on a Provider ID.
@@ -624,7 +624,7 @@ loopback. Supply the complete native executable/resource layout with
 `--native-cli`, its exact `--version` and `--sha256`, and a new absolute
 `--receipt` path. It refuses ordinary host networking and inherits no runtime
 credentials. This complements the cross-host executor probe below; it does not
-exercise an enrolled Cowboy Machine channel or a Provider release.
+exercise an enrolled Matrix Machine channel or a Provider release.
 
 The [2026-10-01 receipt](experiments/execution-environments-2026-10-01.json)
 records two successful runs with the probe process on OVH and native Codex
@@ -647,7 +647,7 @@ Falcon executable alone reported `executorVersion: 0.0.0`, despite `--version`
 printing `0.159.3`; retaining the original `codex-package.json` and `bin` layout
 fixed the handshake. The version check was not weakened. Also, both hosts
 reported the same upstream `providerId`, which describes a build rather than
-Cowboy Machine identity. Neither that field nor a displayed version is target
+Matrix Machine identity. Neither that field nor a displayed version is target
 authorization or an exact executable digest. The Falcon binary/metadata fixture
 was temporary and has been removed; it was not a complete Plugin installation or
 a sandbox-runtime acceptance test.
@@ -666,9 +666,9 @@ nix develop -c python3 tools/execution_environment_probe.py \
 ```
 
 The command can instead be an already authorized SSH stdio invocation. This
-probe does not enroll a Machine, create a Cowboy session, install or upgrade a
+probe does not enroll a Machine, create a Matrix session, install or upgrade a
 Plugin, modify authentication, or ask a model to perform work. Its receipt
-explicitly excludes subscription, token-cost, reconnect and Cowboy integration
+explicitly excludes subscription, token-cost, reconnect and Matrix integration
 acceptance. The executable digest must be checked separately when transporting
 the executable for a disposable target probe.
 

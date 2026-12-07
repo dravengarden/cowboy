@@ -85,7 +85,7 @@ Repeated or decreasing Open IDs are refused before native acquisition, so an old
 attempt cannot settle a replacement record. ID wrap and exhausted peer history
 fail closed. This does not recover a forgotten result or authorize a restart.
 Zed 1.36.0 source `23a6aafc7f163a68a47d7798630f48bfe7bb1052` passed the
-complete Cowboy gate, 166 adapter tests (two ignored), and the server's native
+complete Matrix gate, 166 adapter tests (two ignored), and the server's native
 GPUI/filesystem/LSP gates (66/3/4 tests). A real server fixture issued 1,024
 additional Opens of the same native buffer, evicted the original result and
 required `FORGOTTEN`. Server 1.13.0 failed that regression with `UNKNOWN`;

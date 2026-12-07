@@ -170,7 +170,7 @@ const frostSheen = (mode: "light" | "dark", isTop: boolean): string => {
 // render above it for free — no per-control z-index overrides needed anywhere.
 const Z = 1250;
 const SAFE_BOTTOM = FLOATING_CONTROLS_BOTTOM; // the edge every floating island shares
-// Prefer Cowboy's iPad PWA floor when the host publishes it. Standalone
+// Prefer Matrix's iPad PWA floor when the host publishes it. Standalone
 // WebKit often reports a zero safe-area while still painting status chrome
 // over the grabber; env() remains the fallback for hosts without the var.
 const SAFE_TOP =

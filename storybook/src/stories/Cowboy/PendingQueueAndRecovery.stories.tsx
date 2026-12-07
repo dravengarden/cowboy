@@ -127,7 +127,7 @@ function PendingQueueAndRecoveryShowcase(): React.JSX.Element {
 }
 
 const meta = preview.meta({
-  title: "Cowboy/Workbench/Pending Queue & Recovery",
+  title: "Matrix/Workbench/Pending Queue & Recovery",
   parameters: { layout: "fullscreen" },
 });
 

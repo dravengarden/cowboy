@@ -183,7 +183,7 @@ function CowboyLiveAppHost({
 }
 
 const meta = preview.meta({
-  title: "App/Cowboy Live App",
+  title: "App/Matrix Live App",
   component: CowboyLiveAppHost,
   parameters: {
     layout: "fullscreen",

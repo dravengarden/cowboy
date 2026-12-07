@@ -156,7 +156,7 @@ test("the review keyboard detect ratio is the app's unreliable-viewport ratio", 
   assertEquals(isUnreliableVisualViewport(1000, 1000 - 551), true);
 });
 
-test("the review options name Cowboy's native shell flag and a valid leader", () => {
+test("the review options name Matrix's native shell flag and a valid leader", () => {
   assertEquals(COWBOY_REVIEW_OPTIONS.nativeShellFlag, "__cowboyNativeShell");
   assert(/^(?:(?:Control|Alt|Shift|Meta)\+)+[A-Za-z0-9]+$/.test(COWBOY_REVIEW_OPTIONS.leader));
 });

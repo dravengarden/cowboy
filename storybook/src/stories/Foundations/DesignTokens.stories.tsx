@@ -73,7 +73,7 @@ function DesignTokensBoard() {
           <StatusBadge label={`Mode: ${theme.palette.mode}`} tone="info" mono />
         </Stack>
         <Text role="title" sx={{ fontSize: "1.3rem" }}>
-          Cowboy Design Tokens, Radii &amp; Multi-Accent Colorways
+          Matrix Design Tokens, Radii &amp; Multi-Accent Colorways
         </Text>
         <Text role="body" tone="secondary">
           Crisp instrument radii (no oversized bubbly corners), invariant semantic status colors,
@@ -83,7 +83,7 @@ function DesignTokensBoard() {
         </Text>
       </Stack>
 
-      {/* 1. Live Cowboy Reading Settings */}
+      {/* 1. Live Matrix Reading Settings */}
       <Surface variant="panel" radius="panel" padding="md">
         <Stack gap="sm">
           <Text role="overline" tone="muted">
@@ -108,7 +108,7 @@ function DesignTokensBoard() {
               color: tokens.text.primary,
             }}
           >
-            Cowboy uses <strong>{activeFont.label}</strong> at{" "}
+            Matrix uses <strong>{activeFont.label}</strong> at{" "}
             <strong>{String(Math.round(reading.fontScale * 100))}%</strong> root scale with{" "}
             <strong>{String(reading.padding)}px</strong> side gutter and{" "}
             <strong>{String(reading.lineHeight)}</strong> line height — 中英文混排阅读体验与生产环境完全一致。

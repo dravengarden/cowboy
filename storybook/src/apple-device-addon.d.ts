@@ -1,6 +1,6 @@
 // The addon is resolved from APPLE_DEVICE_ADDON_PATH at build time (see
 // .storybook/main.ts), so its published types are not on the type-check path.
-// These declarations cover the subset Cowboy uses.
+// These declarations cover the subset Matrix uses.
 declare module "@columbus/storybook-addon-apple-device" {
   import type { AddonTypes, PreviewAddon } from "storybook/internal/csf";
   export default function addonAppleDevice(): PreviewAddon<AddonTypes>;

@@ -1,10 +1,10 @@
-// Compact Cowboy modal motion — Obsidian's mobile action sheet, tinted.
+// Compact Matrix modal motion — Obsidian's mobile action sheet, tinted.
 //
 // DetentSheet (shared) settles at 320ms with cubic-bezier(0.22, 1, 0.36, 1).
 // That curve has a long floaty tail, and ConfirmSheet's overlay footer pads
 // ~110px of empty body under a short prompt. Obsidian's mobile menu is the
 // existence proof the user asked to align with: an inset, content-hugging
-// card that settles on the same iOS cubic the Cowboy drawers already use.
+// card that settles on the same iOS cubic the Matrix drawers already use.
 
 /** Same compositor cubic as `MOBILE_DRAWER_SETTLE_EASING` / Obsidian panels. */
 export const OBSIDIAN_SHEET_SETTLE_EASING = "cubic-bezier(0.32, 0.72, 0, 1)";

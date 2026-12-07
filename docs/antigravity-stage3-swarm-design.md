@@ -8,18 +8,18 @@
 
 ## 1. Problem Statement & Goals
 
-Native Antigravity (`agy`) exposes a built-in Swarm surface (`swarm`, `post_message`, `read_board`, `swarm_wait`, `claim_next`) plus companion `swarm_pane` (Overview plan + screenshot timeline) and `swarm_monitor` (3-minute `schedule` cron stall watchdog). In Cowboy today (`hook.mjs:103-107`, `docs/antigravity-real-accounts-design.md:1572`), all of these built-ins are denied because:
+Native Antigravity (`agy`) exposes a built-in Swarm surface (`swarm`, `post_message`, `read_board`, `swarm_wait`, `claim_next`) plus companion `swarm_pane` (Overview plan + screenshot timeline) and `swarm_monitor` (3-minute `schedule` cron stall watchdog). In Matrix today (`hook.mjs:103-107`, `docs/antigravity-real-accounts-design.md:1572`), all of these built-ins are denied because:
 
 1. **Wrong machine & empty workspace**: `agy` runs inside a unit-private empty directory on the runtime Machine (OVH), not on the Target Machine (Hawk) where the user's Git repository lives.
-2. **Process-bound lifetime violates OVH hibernation**: Native swarm workers and `swarm_wait` / `schedule` monitors live inside one `agy` process tree, which Cowboy hibernates on idle (`MemoryMax=8G`) and stops on turn end (`Ledger` invariant: no Target Machine execution outside an active turn).
-3. **No durable shared state or observability**: Native `.system_generated/swarm/plan.json` and in-process message boards are invisible to Cowboy's Controller, Web/Desktop UI, crash recovery, Clear/Delete fences, and provider-account controls.
+2. **Process-bound lifetime violates OVH hibernation**: Native swarm workers and `swarm_wait` / `schedule` monitors live inside one `agy` process tree, which Matrix hibernates on idle (`MemoryMax=8G`) and stops on turn end (`Ledger` invariant: no Target Machine execution outside an active turn).
+3. **No durable shared state or observability**: Native `.system_generated/swarm/plan.json` and in-process message boards are invisible to Matrix's Controller, Web/Desktop UI, crash recovery, Clear/Delete fences, and provider-account controls.
 4. **No safety or resource-cap enforcement**: Unbounded worker spawning, recursive helpers, or peer `@mention` ping-pong loops would exhaust OVH memory and consumer account quotas.
 
 **Goals of Stage 3**:
-- Deliver **Cowboy-Hosted Swarm** as a Controller-owned, durable multi-agent orchestration layer over Cowboy's existing execution, worktree (`Action::Prepare`), and durable notice-delivery primitives.
-- **Zero `cowboy-execution-host` or `executorDigest` changes**: Reuse existing Target Machine `Action::Prepare` (protocol 54 `base_session_id` + `include_uncommitted`) and `Action::Close`. Add one additive trusted worker launch gate (`SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` on `MACHINE_PROTOCOL_VERSION`) so Swarm worker permissions, read-only enforcement, depth limits, and extension allowlists travel through trusted launch input (`StartSession.swarm_policy` -> `--swarm-policy` -> 0600 execution `descriptor`), never optional Cowboy MCP.
+- Deliver **Cowboy-Hosted Swarm** as a Controller-owned, durable multi-agent orchestration layer over Matrix's existing execution, worktree (`Action::Prepare`), and durable notice-delivery primitives.
+- **Zero `cowboy-execution-host` or `executorDigest` changes**: Reuse existing Target Machine `Action::Prepare` (protocol 54 `base_session_id` + `include_uncommitted`) and `Action::Close`. Add one additive trusted worker launch gate (`SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` on `MACHINE_PROTOCOL_VERSION`) so Swarm worker permissions, read-only enforcement, depth limits, and extension allowlists travel through trusted launch input (`StartSession.swarm_policy` -> `--swarm-policy` -> 0600 execution `descriptor`), never optional Matrix MCP.
 - **Eliminate blocking `swarm_wait` turns and LLM monitor crons**: Replace blocking waits with **Owner-Paced Async Wakeup** (capacity-gated `NoticeKind::Swarm` notices tracked by per-channel `delivered_seq` so digests are never re-delivered), and replace the native 3-minute `swarm_monitor` LLM worker with a **zero-token deterministic Controller Stall Watchdog**.
-- **Fit cleanly inside `agy`'s 64 KiB MCP tool budget**: Expose a tight **2-tool MCP facade** (`Swarm` + `SwarmBoard`, ~2.2 KiB total schema) gated dynamically via `cowboy_status` / `capabilities.experimental.cowboySwarm`.
+- **Fit cleanly inside `agy`'s 64 KiB MCP tool budget**: Expose a tight **2-tool MCP facade** (`Swarm` + `SwarmBoard`, ~2.2 KiB total schema) gated dynamically via `matrix_status` / `capabilities.experimental.cowboySwarm`.
 - **Full SQLite + PostgreSQL parity**, crash-safe single-driver `PreparationV1`, non-circular confirmed cleanup, unified machine-wide child capacity caps (shared atomically with Stage 2 Tier B subagents under one global lock order), and first-class Web/Desktop Swarm Pane UI (Overview + Roster + Live Board + Owner steering).
 
 ---
@@ -28,13 +28,13 @@ Native Antigravity (`agy`) exposes a built-in Swarm surface (`swarm`, `post_mess
 
 ### 2.1 Relationship to Stage 2 (M3 Durable Subagents)
 
-Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration layers that share Cowboy's underlying session, worktree, capacity-cap, child-isolation, and notice infrastructure without conflating their semantics:
+Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration layers that share Matrix's underlying session, worktree, capacity-cap, child-isolation, and notice infrastructure without conflating their semantics:
 
 | Dimension | Stage 2 — Durable Subagents (`M3`) | Stage 3 — Cowboy-Hosted Swarm |
 |---|---|---|
 | **Topology** | Strictly star-shaped depth-1 (Parent <-> Child) | Coordinator (`depth=0`) + named workers (`depth=1`) + helpers (`depth=2`) over a shared durable Message Board |
 | **Communication** | Direct `SendSubagentMessage` + 1:1 completion notice to parent | Append-only `#seq` Message Board with channels, per-channel `(last_read_seq, delivered_seq, pending_wake_seq)` cursors (`swarm_read_cursors`), `@mention` / `@all` routing, task queue (`claim_next`), and capacity-gated multi-member async wakeups |
-| **Worker capabilities** | Leaf-only (`cowboy_execute` completely blocked on worker) | Scoped `swarm.*` board/roster actions allowed in worker `extension_broker.rs` + Controller `agent_api` (`depth=1` may spawn/manage own helpers; `depth=2` board-only) |
+| **Worker capabilities** | Leaf-only (`matrix_execute` completely blocked on worker) | Scoped `swarm.*` board/roster actions allowed in worker `extension_broker.rs` + Controller `agent_api` (`depth=1` may spawn/manage own helpers; `depth=2` board-only) |
 | **Workspace modes** | Tier A `inherit` (in-turn proxy); Tier B `share` / `branch` | Durable `inherit` (read-only snapshot worktree), `share` (clean HEAD worktree), `branch` (dirty working-tree worktree) |
 | **Runtime identity (worker-only)** | `SessionMeta.subagent_parent_id` + `SessionMeta.subagent_policy` + `StartSession.subagent_policy` (protocol 58) | **Workers only** carry `SessionMeta.{swarm_id, swarm_coordinator_id, swarm_member_id, swarm_member_name, swarm_policy}` + `StartSession.swarm_policy` (protocol 59). **Coordinators NEVER carry these `SessionMeta` fields** (looked up via `swarms.coordinator_session_id`). |
 | **Shared child guard** | Unified `Hub::is_orchestrated_child` / `SessionMeta::is_orchestrated_child` predicate (`subagent_parent_id.is_some() || swarm_member_id.is_some()`, plus `is_managed_child` where applicable) enforced by a grep-ratchet test | Same unified predicate (zero drift between Stage 2 and Stage 3 gate coverage) |
@@ -50,8 +50,8 @@ Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration lay
 2. **Store (`components/store/src/store/child_capacity.rs`, `swarms.rs`, `migrations/0106_swarms.sql`, `migrations/sqlite/0081_swarms.sql`, plus Stage 2 `subagents/queries.rs` cap & lock-order unification)**:
    - Additive tables (`swarms`, `swarm_members`, `swarm_messages`, `swarm_read_cursors`, `swarm_tasks`, `swarm_notices`), shared unified machine-cap helper (`child_capacity.rs`) wired into BOTH `subagents/queries.rs` and `swarms.rs`, `copy.rs` export/import, and both-sides retention hard-delete protection.
 3. **Agent API (`components/server-agent-api/src/server/agent_api/swarm_actions.rs`)**:
-   - Read-only `cowboy_read` helpers (`cowboy.swarm.status()`, `cowboy.swarm.board(...)`, `cowboy.swarm.models()`).
-   - Mutating `cowboy_execute` actions (`swarm.add`, `swarm.post`, `swarm.read`, `swarm.claim`, `swarm.complete_task`, `swarm.model`, `swarm.kill`, `swarm.title`, `swarm.plan`, `swarm.close`) with strict server-side role/depth/immutable-ID ownership enforcement and idempotent `operation_id` replay.
+   - Read-only `matrix_read` helpers (`cowboy.swarm.status()`, `cowboy.swarm.board(...)`, `cowboy.swarm.models()`).
+   - Mutating `matrix_execute` actions (`swarm.add`, `swarm.post`, `swarm.read`, `swarm.claim`, `swarm.complete_task`, `swarm.model`, `swarm.kill`, `swarm.title`, `swarm.plan`, `swarm.close`) with strict server-side role/depth/immutable-ID ownership enforcement and idempotent `operation_id` replay.
    - Advertises `"swarm": { "enabled", "worktrees", "max_workers", "max_depth" }` in `agent_api::status` and `capabilities.experimental.cowboySwarm` in `cowboy mcp initialize`.
 4. **Wire & Machine (`components/wire`, `components/machine`, `src/worker_execution/`, `src/remote_runtime.rs`)**:
    - Additive `StartSession.swarm_policy: Option<SwarmLaunchPolicy>` gated by `SWARM_LAUNCH_POLICY_PROTOCOL_VERSION = 59` (`MACHINE_PROTOCOL_VERSION = 59`).
@@ -107,7 +107,7 @@ Stage 2 (`subagents`) and Stage 3 (`swarms`) are complementary orchestration lay
 
 ### 3.3 Workspace Modes (`inherit` | `share` | `branch`) — Zero Target-Executor Changes
 
-Cowboy's `cowboy-execution-host` isolates every session in its own Git worktree via `Action::Prepare` (protocol 54), and `Action::Close` tears down that session's keeper and worktree. Sharing one mutable directory across concurrent sessions would violate `Ledger` isolation, `git index.lock` safety, and `Action::Close` ownership.
+Matrix's `cowboy-execution-host` isolates every session in its own Git worktree via `Action::Prepare` (protocol 54), and `Action::Close` tears down that session's keeper and worktree. Sharing one mutable directory across concurrent sessions would violate `Ledger` isolation, `git index.lock` safety, and `Action::Close` ownership.
 
 Therefore, Stage 3 maps all three native `workspace` modes cleanly onto existing `Action::Prepare` with **zero `cowboy-execution-host` or `executorDigest` changes**:
 
@@ -136,7 +136,7 @@ Therefore, Stage 3 maps all three native `workspace` modes cleanly onto existing
      - Persists `swarm_members.model` (for workers) and `hub.set_config_preference(&self_session_id, "model", Value::String(model))`, dispatches `AgentCommand::SetConfigOption` when supported, appends a `system` board note, and does **not** self-wake.
 
 #### Session Forking (`add(..., fork: "<member>" | "coordinator")`)
-- **Truthful Current-Provider Behavior**: In Cowboy today (`components/server-runtime/src/server/session_context/fork.rs:8`), `FORKABLE_PROVIDERS = ["claude-code", "codex"]`; Antigravity (`agy`) does not yet expose a verified native ACP `session/fork`.
+- **Truthful Current-Provider Behavior**: In Matrix today (`components/server-runtime/src/server/session_context/fork.rs:8`), `FORKABLE_PROVIDERS = ["claude-code", "codex"]`; Antigravity (`agy`) does not yet expose a verified native ACP `session/fork`.
 - **Two-Mode Fork Contract**:
   1. **Native fork path (future / forkable providers)**: Reserved when `provider` is in `FORKABLE_PROVIDERS` and source is idle at a confirmed native thread.
   2. **Transcript-snapshot handoff (`fork_mode = "transcript_snapshot"`, default for Antigravity today)**:
@@ -282,7 +282,7 @@ Every 30 seconds, `swarms/reconcile.rs` runs three deterministic passes over eve
 
 ### 5.1 Trusted Launch Policy (`MACHINE_PROTOCOL_VERSION = 59`)
 
-Never rely on optional Cowboy MCP to tell a Swarm worker its role or restrictions. Following the exact fail-closed architecture established in Stage 2 (protocol 58):
+Never rely on optional Matrix MCP to tell a Swarm worker its role or restrictions. Following the exact fail-closed architecture established in Stage 2 (protocol 58):
 
 1. **Wire Contract (`components/wire/src/runtime_wire.rs`, `machine_protocol.rs`)**:
    - Bump `MACHINE_PROTOCOL_VERSION` from `58` to `59`, adding `pub const SWARM_LAUNCH_POLICY_PROTOCOL_VERSION: u16 = 59;`.
@@ -315,7 +315,7 @@ Never rely on optional Cowboy MCP to tell a Swarm worker its role or restriction
      - Always connects the `cowboy` MCP server for Swarm workers (required for board communication even when `enable_mcp_tools == false`; `agent_mcp.rs` `resources/list` / `resources/read` serves only the static `cowboy://sdk/v1` SDK doc with zero cross-session state), while skipping folder/user MCP bindings and Matrix memory when `enable_mcp_tools == false`.
      - On Controller, `mcp_bindings/defaults.rs` (`defaults::apply` and `defaults::execution_machine`) AND `execution/sessions.rs:495` (`skip_mcp_defaults`) skip folder MCP defaults whenever **`meta.swarm_member_id.is_some()`** AND `!meta.swarm_policy.as_ref().map(|p| p.enable_mcp_tools).unwrap_or(false)` (fail-closed if policy missing; never affects Coordinators!).
      - Enforces `is_swarm_worker_allowed_extension_tool(depth, server, original_tool, arguments, is_memory)` on BOTH `list()` and `call_guarded()`:
-       - `server == "cowboy"`: allows ONLY `cowboy_status`, `cowboy_read`, `cowboy_receipt`, and `cowboy_execute` **iff** `arguments["action"]` is a string in the static allowlist:
+       - `server == "cowboy"`: allows ONLY `matrix_status`, `matrix_read`, `matrix_receipt`, and `matrix_execute` **iff** `arguments["action"]` is a string in the static allowlist:
          - `depth == 1`: `swarm.post`, `swarm.read`, `swarm.status`, `swarm.models`, `swarm.add`, `swarm.kill`, `swarm.model`, `swarm.claim`, `swarm.complete_task`
          - `depth == 2`: `swarm.post`, `swarm.read`, `swarm.status`, `swarm.models`, `swarm.claim`, `swarm.complete_task`
        - `server == "matrix"` / memory: read-only (`memory_search`, `memory_get`, `memory_read`) only when `enable_mcp_tools == true`.
@@ -329,8 +329,8 @@ Defense in depth: even if a worker process were compromised, Controller enforces
 - **`agent_api/actions.rs` (worker-only predicate = `meta.swarm_member_id.is_some()`)**:
   - Sessions with `meta.swarm_member_id.is_some()` are **strictly limited** to the exact depth-scoped `swarm.*` action allowlist above + `receipts.get` (for `domain == "swarm"`) + read-only `code.post_edit` (only when `enable_write_tools == true`). All other actions (`subagents.*`, `commands.*`, `calls.*`, `review.*`, `control.apply`, `sessions.*`, `accounts.*`, `superagent.*`) return `swarm_worker_action_forbidden`.
   - Every `swarm.*` action resolves `swarm_id`, `member_id`, and `actor_name` authoritatively from `meta` (never from caller-supplied arguments!).
-- **`cowboy_read` Scope**:
-  - For sessions with `meta.swarm_member_id.is_some()`, `cowboy_read` permits ONLY `cowboy.swarm.*` and `cowboy.status` — refusing `sessions.*`, `drafts.*`, `calls.*`, `subagents.*`, `commands.*`, and cross-session inspection.
+- **`matrix_read` Scope**:
+  - For sessions with `meta.swarm_member_id.is_some()`, `matrix_read` permits ONLY `cowboy.swarm.*` and `matrix.status` — refusing `sessions.*`, `drafts.*`, `calls.*`, `subagents.*`, `commands.*`, and cross-session inspection.
 - **Unified Orchestrated-Child External Prompt, Lifecycle & Broadcast Gate**:
   - Introduce **one canonical predicate**: `Hub::is_orchestrated_child(&self, session_id)` / `SessionMeta::is_orchestrated_child(&self)` (`subagent_parent_id.is_some() || swarm_member_id.is_some()`, plus `is_managed_child` where applicable) and enforce it across EVERY existing child gate site PLUS new sites:
     1. `components/server-runtime/src/server/client_commands.rs` (`Send`, `RetryTurn`, `MoveDraft`, `ActivateDraft`, `Steer`, `Drain`, `Requeue`, `ClearConversation`, `SetConfigOption`, scheduled-draft delivery)
@@ -510,7 +510,7 @@ To preserve ample headroom inside `AGY_MCP_TOOL_BUDGET_BYTES = 52_000` (`applyAg
 2. **`SwarmBoard`** (exposed to Coordinator, `depth == 1` workers, and `depth == 2` helpers):
    - `action`: `"read" | "post" | "claim_next" | "complete_task" | "status"`
    - Optional fields: `since` (`>= 0`, defaults to cursor), `limit` (`1..100`), `channel`, `message`, `mentions`, `task_id`, `summary`, `screenshot` (`{ path, caption }`).
-   - Explicitly instructs: *"Do not poll or wait in a loop; after posting, end your turn and Cowboy will wake you automatically when mentioned."*
+   - Explicitly instructs: *"Do not poll or wait in a loop; after posting, end your turn and Matrix will wake you automatically when mentioned."*
 
 ### 7.2 Routing Projection & Hook Updates (`projection.mjs`, `hook.mjs`, `launch.mjs`)
 
@@ -524,7 +524,7 @@ To preserve ample headroom inside `AGY_MCP_TOOL_BUDGET_BYTES = 52_000` (`applyAg
 
 ## 8. Web & Desktop UI Integration
 
-Stage 3 extends Cowboy's existing Tasks pane (`DesktopTasksView` / `MobileTasksSheet`) and session sidebar cleanly:
+Stage 3 extends Matrix's existing Tasks pane (`DesktopTasksView` / `MobileTasksSheet`) and session sidebar cleanly:
 
 - **Sidebar & Session-List Filtering**: `SessionMeta::for_client()` adds worker-only `swarm_id`, `swarm_coordinator_id`, `swarm_member_id`, and `swarm_member_name` (never set on Coordinator). Server-side `session_broadcast.rs:60` and Web/iOS sidebar filter out `is_orchestrated_child` (`subagent_parent_id != null || swarm_member_id != null`).
 - **REST & Live Update Contract** (all authorized via `http_policy.rs::authorize_session_route`, member mutations keyed strictly on immutable `member_id`):
@@ -547,7 +547,7 @@ Stage 3 extends Cowboy's existing Tasks pane (`DesktopTasksView` / `MobileTasksS
 
 ### 9.1 Staged Zero-Downtime Rollout
 
-1. **Step 1 — Plugin (`antigravity-acp`)**: Ship backward-compatible `Swarm` / `SwarmBoard` facade (hidden until `capabilities.experimental.cowboySwarm.enabled` / `cowboy_status.swarm.enabled` is true) + `descriptor.swarm_policy` reader. Older Controllers/Machines see zero behavior change.
+1. **Step 1 — Plugin (`antigravity-acp`)**: Ship backward-compatible `Swarm` / `SwarmBoard` facade (hidden until `capabilities.experimental.cowboySwarm.enabled` / `matrix_status.swarm.enabled` is true) + `descriptor.swarm_policy` reader. Older Controllers/Machines see zero behavior change.
 2. **Step 2 — Controller (`cowboy-server`)**: Deploy additive migrations `0106_swarms.sql` / `0081_swarms.sql`, shared `child_capacity.rs` helper (with unified global lock order), Swarm coordinator/reconciler/watchdog, `NoticeKind::Swarm`, `swarm.*` Agent API, REST/WS endpoints, and Web UI. `agent_api::status.swarm.enabled` stays `false` until runtime Machine reaches protocol 59!
 3. **Step 3 — `cowboy-workers` Pin Promotion & Machine Rollout (Protocol 59)**:
    - Verify `executorDigest` mechanical equality gate (`old_pin` vs `new_pin`) and `just execution-keeper-conformance` (12/12) — `cowboy-execution-host` is untouched.
@@ -560,7 +560,7 @@ Stage 3 extends Cowboy's existing Tasks pane (`DesktopTasksView` / `MobileTasksS
 | Layer | Automated & Live Verification Required |
 |---|---|
 | **Store, Migrations & Shared Machine Cap (`0106`/`0081`, `child_capacity.rs`, `copy.rs`)** | `just test-postgres` + SQLite contract tests: `0106`/`0081` schema parity (`swarm_read_cursors` with `delivered_seq`, `swarm_notices.parent_session_id` + `covered_cursors_json`, `swarms.write_fence`/`budget_notified_at_ms`/`budget_alert_override_used_at_ms`, `swarm_members.held`/`budget_notified_at_ms`, PG `deleted_at` vs SQLite `deleted_at_ms`), `copy.rs` round-trip, killed-name reuse without inheriting `spawned_by_id`/`claimed_by_id`/notice slots, `(swarm_id, operation_id, shard_index)` idempotency, concurrent PG Tier B + Swarm admission proving global lock order (`pg_advisory_xact_lock -> registry -> rows`) never deadlocks and enforces unified 8-active / 32-total cap, `admit_swarm_wake_tx` cap/budget/`write_fence`/`held` enforcement & FIFO drain skipping blocked candidates, `projection.rs::NOTICE_TABLES` advancing `delivered_seq` **strictly on `consumed(reason='turn_completed')`** (NOT on `accepted`, withdrawal, or cancel), oldest-first contiguous prefix digest test with `> 12` pending mentions, default `read` UPSERT paging past `limit` with an absent cursor row, real claim-safe withdrawal (`pending_commit_lock` + `clear_all_notice_claims` + `withdraw_queued_by_cmid`), `claim_next` single-winner concurrency, task requeue on kill/fail, both-sides retention hard-delete guard. |
-| **Trusted Launch Policy, Protocol 59 & Worker Security** | Rust tests proving: `StartSession` rejects dual `subagent_policy` + `swarm_policy`; `remote_runtime.rs` gates `EnsureSession`, `RecoverExecutionSession`, and `ReadmitAccountSession` on protocol `>= 59` (never fail-open on protocol 58); persisted swarm identity never launches with `swarm_policy: None`; Coordinator `SessionMeta` never carries `swarm_id`/`swarm_member_id`/`swarm_policy`; `ensure_worker_accepts_swarm_policy` rejects older worker binaries; `read_only_gate` blocks `fs/writeFile` and arbitrary `process/start` for `inherit`/`read_only` swarm workers; `extension_broker.rs` allows ONLY depth-scoped `swarm.*` `cowboy_execute` actions on workers and blocks `calls.*`/`subagents.*`/`commands.*`/`control.apply`/`memory_put`. |
+| **Trusted Launch Policy, Protocol 59 & Worker Security** | Rust tests proving: `StartSession` rejects dual `subagent_policy` + `swarm_policy`; `remote_runtime.rs` gates `EnsureSession`, `RecoverExecutionSession`, and `ReadmitAccountSession` on protocol `>= 59` (never fail-open on protocol 58); persisted swarm identity never launches with `swarm_policy: None`; Coordinator `SessionMeta` never carries `swarm_id`/`swarm_member_id`/`swarm_policy`; `ensure_worker_accepts_swarm_policy` rejects older worker binaries; `read_only_gate` blocks `fs/writeFile` and arbitrary `process/start` for `inherit`/`read_only` swarm workers; `extension_broker.rs` allows ONLY depth-scoped `swarm.*` `matrix_execute` actions on workers and blocks `calls.*`/`subagents.*`/`commands.*`/`control.apply`/`memory_put`. |
 | **Controller Coordinator, Wakeup, Budgets, Watchdog & All Gate Sites** | Integration tests proving: completed-turn digest advances `delivered_seq` so Coordinator/worker never self-wakes in a loop even without calling `SwarmBoard(read)`, while Stop->Resume and Plan-Mode fence->clear DO re-wake on withdrawn/cancelled digests; post-commit event-batch `TurnEnd` hook re-wakes immediately without racing `swarm_notices_one_active_idx`; conditional `starting -> working` CAS parks a preparing worker into `waiting` with board brief if `write_fence` or `held` arrived mid-`Action::Prepare`; Coordinator wakeups obey 2 s cooldown, `total_wakeups` budget, and exact one-shot persisted `budget_alert_override_used_at_ms`; `read(since > cursor)` leaves `last_read_seq`/`delivered_seq` unchanged while posting never advances either; `TurnEnd` silent-turn note targets `spawned_by_id` directly (falling back to coordinator if killed); `is_orchestrated_child` blocks all 14 gate sites (including `execution/sessions.rs:799` `delete_now`, `session_broadcast.rs:60`, `subagents.rs:235`, `hub_wrap_up.rs:168,213,325,451,529`, `external_intake.rs`) + grep-ratchet test; `execution::sessions::delete` (`sessions.rs:871-878`) and `server/session_trash.rs:85` close active swarms; `revocation/pass.rs` `stop_account_swarms` blocks revocation completion until all swarm members are confirmed cleaned up; DB-only Clear CAS + non-circular `Action::Close` cleanup confirmation. |
 | **Antigravity ACP Proxy & Tool Budget** | Node tests proving: `Swarm`/`SwarmBoard` hidden until `swarm.enabled === true`; `applyAgyToolBudget` keeps Priority-1 tools well under 52 KiB even with 128 user MCP tools; `descriptor.swarm_policy` fails closed on malformed input and hides `Subagent*` on workers; `hook.mjs` denies native `swarm`/`post_message`/`read_board`/`swarm_wait`/`claim_next` with updated guidance; `projection.mjs` switches cleanly between coordinator and worker projections. |
 | **Web UI** | Web typecheck, lint, and unit/component tests proving: `swarm_member_id != null` hidden from sidebar/session lists; Swarm Overview/Roster/Board rendering, channel filtering, Owner compose, non-destructive Stop/Resume and destructive Kill keyed on `member_id`. |

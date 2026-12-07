@@ -85,7 +85,7 @@ test("the maximize choice is remembered, and a failing storage is harmless", () 
   assertEquals(readMaximized(undefined), false);
 });
 
-test("Esc closes the modal only from Cowboy's chrome, never from the remote frame", () => {
+test("Esc closes the modal only from Matrix's chrome, never from the remote frame", () => {
   const element = (inFrame: boolean) => ({
     closest: (selector: string) =>
       inFrame && selector === "[data-machine-browser-viewer]" ? {} : null,

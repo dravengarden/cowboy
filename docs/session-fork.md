@@ -4,12 +4,12 @@ In the product, **Fork** means keeping both sessions live, unlike
 [Replace](session-context.md), which moves the work and retires the source. It
 runs in one of two ways, which follow from the target.
 
-A native fork is a new Cowboy session that continues the same native
+A native fork is a new Matrix session that continues the same native
 conversation on a separate branch. The source session and its native thread
 stay intact; both can then diverge independently. The Provider adapter copies
 its own native transcript with ACP `session/fork`, so the new session keeps the
 complete model context and can reuse the Provider prompt cache. A linked fork
-is a new agent that reads the source through Cowboy MCP.
+is a new agent that reads the source through Matrix MCP.
 
 ## User flow
 
@@ -46,7 +46,7 @@ changes.
   pre-targeted to that turn), as well as to agents and scripts with
   `message_id` (below). Mobile keeps the reading Transcript free of inline fork
   rows.
-- `sessions.fork` in Cowboy MCP and `POST /api/sessions/:id/fork` expose the
+- `sessions.fork` in Matrix MCP and `POST /api/sessions/:id/fork` expose the
   same operation to agents and scripts. `latest_completed` forks from the
   answer that ended the newest finished turn, without waiting for a running
   one; **Explain** in [Code Review](architecture/13-code-review.md) uses it.
@@ -172,6 +172,6 @@ base in workspace preparation.
 
 ## Deletion
 
-Deleting a fork removes only its Cowboy session and worktree. Codex
+Deleting a fork removes only its Matrix session and worktree. Codex
 `session/delete` archives native threads rather than erasing them, so native
 cleanup follows each Provider's own retention.

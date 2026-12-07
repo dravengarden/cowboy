@@ -23,7 +23,7 @@ those are [later slices](#later-slices). Calls stays the common lifecycle
   use, so a model finds out by being refused.
 
 Neither Codex nor Claude Code routes a task to another Provider's account on
-another Machine, so this policy stays Cowboy's until a native registry offers the
+another Machine, so this policy stays Matrix's until a native registry offers the
 same scoped routing. Claude is shared: it is all Controller-side.
 
 ## Switches follow enforceable boundaries
@@ -75,7 +75,7 @@ returning the original call whatever the policy says now):
    restrictions still apply, and a self-call with calls off is refused without a
    prompt, because Allow once cannot grant a family target.
 
-A self-call is not recursion: the image profile has no Cowboy tools. It counts
+A self-call is not recursion: the image profile has no Matrix tools. It counts
 against the same parent session limits, which remain soft, advisory count-then-insert
 checks; concurrent submissions can pass them together. Atomic reservation is P6.
 

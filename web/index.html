@@ -21,7 +21,7 @@
     <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#101014" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="default" />
-    <meta name="apple-mobile-web-app-title" content="Cowboy" />
+    <meta name="apple-mobile-web-app-title" content="Matrix" />
     <meta name="cowboy-web-build" content="development" />
     <link rel="manifest" href="/manifest.webmanifest?v=cowboy-v1736" />
     <link rel="icon" href="/cowboy-favicon-v10.ico" sizes="any" />
@@ -30,7 +30,7 @@
          query strings, so a redeploy cannot update Add to Home Screen. -->
     <link rel="apple-touch-icon" sizes="180x180" href="/cowboy-app-icon-180-v10.png" />
     <link rel="apple-touch-icon-precomposed" sizes="180x180" href="/cowboy-app-icon-180-v10.png" />
-    <title>Cowboy</title>
+    <title>Matrix</title>
     <style>
       /* Hard reset so the root flex container has a 100% canvas to work on
          no matter what the browser's default margins / DPI / dvh quirks
@@ -64,7 +64,7 @@
       @media (display-mode: standalone) and (any-pointer: coarse) and (min-width: 700px) and (min-height: 700px) {
         :root {
           /* A quiet, solid-backed band keeps iPad window chrome away from
-             Cowboy titles and transient controls when WebKit loses the inset.
+             Matrix titles and transient controls when WebKit loses the inset.
              min-height keeps a landscape iPhone (at most 440 px tall) out.
              max() preserves a larger real safe area when the OS provides one.
              The status-strip material uses the same floor so Transcript and
@@ -127,7 +127,7 @@
          theme.ts background.default + text.secondary (light / dark) so there's
          no flash when React takes over. Kept self-contained here (static, no
          runtime logic) rather than imported from the shared shell, so it has no
-         build-time dependency on Cowboy's local app-shell component. */
+         build-time dependency on Matrix's local app-shell component. */
       #app-splash {
         position: fixed;
         inset: 0;
@@ -164,7 +164,7 @@
       }
       /* Boot shell (docs/offline-first-sync.md §Boot presentation): the app's
          own layout as a static skeleton, so the first frame already reads as
-         Cowboy and content REPLACES placeholders instead of a spinner giving
+         Matrix and content REPLACES placeholders instead of a spinner giving
          way to a finished screen. The same markup is rendered by React while a
          gate or the lazy surface resolves (BootSkeleton.tsx), so nothing
          flashes between the document and the app. Colours follow the app's
@@ -535,9 +535,9 @@
             const root = document.getElementById("root");
             if (!root) return;
             root.innerHTML = `
-              <div id="app-splash" aria-label="Recovering Cowboy" role="status">
+              <div id="app-splash" aria-label="Recovering Matrix" role="status">
                 <div class="app-splash-spinner" aria-hidden="true"><span></span></div>
-                <div class="app-splash-title">${manual ? "Cowboy needs a fresh reload" : "Updating Cowboy…"}</div>
+                <div class="app-splash-title">${manual ? "Matrix needs a fresh reload" : "Updating Matrix…"}</div>
                 ${manual ? '<button id="cowboy-recovery-retry" type="button">Retry update</button>' : ""}
               </div>`;
             const retry = document.getElementById("cowboy-recovery-retry");

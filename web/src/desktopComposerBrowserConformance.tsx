@@ -665,7 +665,7 @@ export async function runDesktopComposerBrowserConformance(
     }
     check(!commands.list().some(c => ["composer.schedule", "composer.saveDraft", "composer.savePending", "document.useInSession", "document.copyToSession"].includes(c.id)), "Retired commands are not registered in the normal prompt");
     results.push("No schedule or parked draft commands in the normal Prompt palette");
-    // Space leader (FOCUS.md "Leader"): armed only where Cowboy owns the
+    // Space leader (FOCUS.md "Leader"): armed only where Matrix owns the
     // key, lights every live slot, and leaves typed spaces alone.
     {
       const region = container.querySelector<HTMLElement>(

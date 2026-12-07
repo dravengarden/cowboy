@@ -4,7 +4,7 @@ export type NewSessionWorkspace = {
   help: string;
 };
 
-/** Use the Machine-owned inventory order; Cowboy has no preferred repository. */
+/** Use the Machine-owned inventory order; Matrix has no preferred repository. */
 export function defaultNewSessionWorkspace<T extends NewSessionWorkspace>(
   workspaces: readonly T[],
 ): T | undefined {
