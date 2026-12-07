@@ -1,4 +1,5 @@
 import type { SessionMeta } from "../protocol";
+import { openAppSettings } from "../appSettings";
 import { useShellActions, runShellAction } from "./tiling/useStageResilience";
 import { useOptionalStage } from "./tiling/stageContext";
 import { useDesktopCommandActions, type DesktopCommand } from "./commands/DesktopCommandProvider";
@@ -37,6 +38,13 @@ export { usageColumns } from "./DesktopTopBarUsage";
 
 /** Same cadence as the session quota notice (ProviderQuotaStatus). */
 const USAGE_POLL_MS = 60_000;
+
+/** The Cockpit owns a single Settings workbench, including usage. Keep the
+ * standalone dialog for callers of the legacy, non-headless top bar. */
+export function openDesktopUsage(headless: boolean, openLegacy: () => void): void {
+  if (headless) openAppSettings({ tab: "info" });
+  else openLegacy();
+}
 
 function useCockpitTopBarCommands(
   sessionId: string,
@@ -340,7 +348,10 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
     [catalog, snapshot, accounts.data, sessions, native.accounts],
   );
   const updatedAgo = relativeUpdateTime(snapshot?.refreshed_at_ms ?? 0, clock);
-  const openUsage = useCallback((): void => setOpenSurface("usage"), []);
+  const openUsage = useCallback(
+    () => openDesktopUsage(headless, () => setOpenSurface("usage")),
+    [headless],
+  );
   const openUpdate = () => setOpenSurface("update");
   const openReload = () => {
     if (session) setOpenSurface("reload");
@@ -389,7 +400,7 @@ export const DesktopTopBarControls = memo(function DesktopTopBarControls({
         optionPresentations={optionPresentations}
       />
 
-      {usageOpen && (
+      {!headless && usageOpen && (
         <DesktopUsageModal
           updatedAgo={updatedAgo}
           usagePanelRef={usagePanelRef}

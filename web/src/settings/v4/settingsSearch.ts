@@ -1,4 +1,11 @@
+import { useEffect, useState } from "react";
 import { SETTINGS_V4_SECTIONS } from "../../desktop/controlCenterTabs";
+import {
+  peekSubscriptionAccounts,
+  type SubscriptionAccount,
+  useSubscriptionAccounts,
+} from "../../subscriptionAccounts";
+import { accountProviderLabel, usageAccountId } from "../../usageLimits";
 
 /**
  * Index the *rows* of the Desktop Settings Center, not mounted panels. Many
@@ -48,8 +55,8 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
     a: "Machine inventory projects rollout placement components plugins language intelligence update",
   },
   {
-    a: "Provider usage quota credits cache metrics windows resets Gemini Claude GPT",
-    o: "Usage logs",
+    r: "Refresh usage all accounts quota updated collection",
+    o: "Usage logs history historical records",
   },
   {
     i: "Account identity session protection signed in verification current browser",
@@ -69,7 +76,39 @@ function searchTerms(query: string): string[] {
   return query.toLowerCase().trim().split(/\s+/).filter(Boolean);
 }
 
-export function matchingSettingsRows(section: number, query: string, localOwner = false): string[] {
+type UsageSearchAccount = Pick<SubscriptionAccount, "id" | "label" | "provider_id" | "revoking">;
+
+/** Stable across a refresh or search filter. Leave the Vim grammar and the
+ * Refresh (R) / Logs (O) mnemonics to the workbench. Extra accounts remain
+ * ordinary j/k + Enter motion stops after the alphabet is exhausted. */
+export function usageSettingsAccountRows(accounts: readonly UsageSearchAccount[]) {
+  const used = new Set("ghjklnuro");
+  return accounts
+    .filter((account) => !account.revoking)
+    .sort((a, b) => a.label.localeCompare(b.label) || a.id.localeCompare(b.id))
+    .map((account) => {
+      const candidates =
+        account.label.toLowerCase().replace(/[^a-z]/g, "") + "abcdefghijklmnopqrstuvwxyz";
+      const shortcut = [...candidates].find((letter) => !used.has(letter));
+      if (shortcut) used.add(shortcut);
+      const provider = usageAccountId(account.provider_id) ?? account.provider_id;
+      return {
+        accountId: account.id,
+        key: shortcut ?? `usage:${account.id}`,
+        shortcut,
+        text: `${account.label} ${account.provider_id} ${accountProviderLabel(provider)} provider usage quota credits balance cache metrics windows resets schedule browser`,
+      };
+    });
+}
+
+/** Every consumer, including the keyboard router, sees the same read-only
+ * account inventory. Searching never mounts the usage/reset/browser panels. */
+export function matchingSettingsRows(
+  section: number,
+  query: string,
+  localOwner = false,
+  accounts?: readonly UsageSearchAccount[],
+): string[] {
   const terms = searchTerms(query);
   const title = SETTINGS_V4_SECTIONS[section] ?? "";
   const rows = settingsRows[section] ?? {};
@@ -86,16 +125,60 @@ export function matchingSettingsRows(section: number, query: string, localOwner 
                   : text,
               ] as const,
           )
-      : Object.entries(rows);
+      : section === 6
+        ? [
+            ...usageSettingsAccountRows(
+              accounts ?? peekSubscriptionAccounts()?.registry.accounts ?? [],
+            ).map(({ key, text }) => [key, text] as const),
+            ...Object.entries(rows),
+          ]
+        : Object.entries(rows);
   return entries.flatMap(([key, text]) =>
     terms.every((term) => `${title} ${text}`.toLowerCase().includes(term)) ? [key] : [],
   );
 }
 
-export function matchingSettingsSections(query: string, localOwner = false): number[] {
+export function matchingSettingsSections(
+  query: string,
+  localOwner = false,
+  accounts?: readonly UsageSearchAccount[],
+): number[] {
   return SETTINGS_V4_SECTIONS.flatMap((_, index) =>
-    matchingSettingsRows(index, query, localOwner).length ? [index] : [],
+    matchingSettingsRows(index, query, localOwner, accounts).length ? [index] : [],
   );
+}
+
+export function useSettingsSearch(
+  section: number,
+  setSection: (value: number) => void,
+  localOwner: boolean,
+) {
+  // Keep the search index live for named usage accounts even when a
+  // different section is open. This is the shared owner-scoped inventory,
+  // not a mount of the collection or account action panels.
+  const { data: accountInventory } = useSubscriptionAccounts();
+  const [query, setQuery] = useState("");
+  const matches = matchingSettingsSections(
+    query,
+    localOwner,
+    accountInventory?.registry.accounts ?? [],
+  );
+  const sectionMatches = matches.includes(section);
+  const firstMatch = matches[0];
+  useEffect(() => {
+    if (query && !sectionMatches && firstMatch !== undefined) setSection(firstMatch);
+  }, [firstMatch, query, sectionMatches, setSection]);
+
+  function changeQuery(next: string) {
+    setQuery(next);
+    const sections = matchingSettingsSections(
+      next,
+      localOwner,
+      accountInventory?.registry.accounts ?? [],
+    );
+    if (!sections.includes(section) && sections[0] !== undefined) setSection(sections[0]);
+  }
+  return { query, setQuery, matches, sectionMatches, changeQuery };
 }
 
 export function nextSettingsMatch(matches: number[], current: number, direction: -1 | 1): number {

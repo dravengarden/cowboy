@@ -2,8 +2,6 @@ import {
   AutoAwesomeOutlined,
   BuildOutlined,
   ComputerOutlined,
-  DataUsageOutlined,
-  DescriptionOutlined,
   MonitorHeartOutlined,
   NotificationsOutlined,
   RateReviewOutlined,
@@ -13,14 +11,11 @@ import {
   TerminalOutlined,
 } from "@mui/icons-material";
 import { Stack } from "@mui/material";
-import { Action, Notice, Text } from "../../ui/primitives";
+import { Text } from "../../ui/primitives";
 import { AgentToolsSettings } from "../../AgentToolsPanel";
 import { NotificationSettingsContent } from "../../NotificationSettings";
 import { CowboyIntegrationSettings } from "../../integration/CowboyIntegrationSettings";
 import { MachinesContent } from "../SettingsMachinesPanel";
-import { UsageInfoSection } from "../../InfoSheet";
-import { useInfoContentController } from "../../usage/useInfoSheetController";
-import { UsageLogs } from "../../UsageLogs";
 import { ExperimentsPanel } from "../../ExperimentsPanel";
 import { SessionMaintenancePanel } from "../../SessionMaintenancePanel";
 import { TelemetryBindingPanel } from "../../TelemetryBindingPanel";
@@ -32,6 +27,7 @@ import { ProductSyncDataNotice } from "../../ProductSyncDataNotice";
 import { ReviewRoutingTable } from "./ReviewRoutingTable";
 import { SettingsCard, SettingsGroup } from "./SettingsCard";
 import { Section8Account } from "./Section8Account";
+import { UsageQuotasSection } from "./UsageQuotasSection";
 
 export function Notifications() {
   return (
@@ -94,47 +90,8 @@ export function MachinesPlacement() {
     </SettingsGroup>
   );
 }
-function UsageCards() {
-  const { accounts, usage, issues, retryReads } = useInfoContentController();
-  return (
-    <Stack spacing={1}>
-      {issues.map(({ key, failure }) => (
-        <Notice key={key} tone="warning">
-          {failure.message} <Action onClick={() => void retryReads()}>Retry</Action>
-        </Notice>
-      ))}
-      <UsageInfoSection
-        accounts={accounts}
-        usage={usage}
-        order={["google", "antigravity", "gemini", "anthropic", "claude", "openai", "codex"]}
-        layoutAction={null}
-      />
-    </Stack>
-  );
-}
 export function UsageQuotas({ logs }: { logs: boolean }) {
-  return (
-    <SettingsGroup title="Usage & history" shortcuts="ao">
-      <SettingsCard
-        title="Provider usage and cache metrics"
-        shortcut="A"
-        description="Live usage, quota windows, credits and cache"
-        icon={<DataUsageOutlined />}
-        initiallyOpen={!logs}
-      >
-        <UsageCards />
-      </SettingsCard>
-      <SettingsCard
-        title="Usage logs"
-        shortcut="O"
-        description="Historical usage records"
-        icon={<DescriptionOutlined />}
-        initiallyOpen={logs}
-      >
-        <UsageLogs />
-      </SettingsCard>
-    </SettingsGroup>
-  );
+  return <UsageQuotasSection logs={logs} />;
 }
 export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
   return (

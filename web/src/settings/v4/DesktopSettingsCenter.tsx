@@ -35,7 +35,7 @@ import type { Mode } from "../../theme";
 import type { ThemeAppearance } from "../../ui/themes/types";
 import type { ProviderSettingsIntent } from "../../SettingsShell";
 import { SettingsSearchScope } from "../DesktopSettingsPrimitives";
-import { matchingSettingsRows, matchingSettingsSections } from "./settingsSearch";
+import { matchingSettingsRows, useSettingsSearch } from "./settingsSearch";
 import { useSettingsKeys } from "./useSettingsKeys";
 import { Appearance } from "./Appearance";
 import { EditorKeys } from "./EditorKeys";
@@ -391,12 +391,15 @@ export function DesktopSettingsCenter(props: CenterProps) {
   const { me } = useProductAuth();
   const localOwner = me.auth_enabled === false;
   const [section, setSection] = useState(settingsV4Section(initialTab, initialSection));
-  const [query, setQuery] = useState("");
+  const { query, setQuery, matches, sectionMatches, changeQuery } = useSettingsSearch(
+    section,
+    setSection,
+    localOwner,
+  );
   const [help, setHelp] = useState(false);
   const [breadcrumb, setBreadcrumb] = useState("");
   const [editing, setEditing] = useState(false);
   const [covered, setCovered] = useState(false);
-  const matches = matchingSettingsSections(query, localOwner);
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -422,11 +425,6 @@ export function DesktopSettingsCenter(props: CenterProps) {
     onClose,
   });
 
-  function changeQuery(next: string) {
-    setQuery(next);
-    const sections = matchingSettingsSections(next, localOwner);
-    if (!sections.includes(section) && sections[0] !== undefined) setSection(sections[0]);
-  }
   return (
     <Box
       ref={root}
@@ -502,7 +500,7 @@ export function DesktopSettingsCenter(props: CenterProps) {
                 containerName: "settings-canvas",
               }}
             >
-              {matches.includes(section) ? (
+              {sectionMatches ? (
                 <>
                   <SectionHeader
                     section={section}
