@@ -8,9 +8,11 @@ import {
   MoreHoriz,
   LockOutlined,
 } from "@mui/icons-material";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { QueueEditHoldStatus } from "../queueEditingHold";
 import { Notice, StatusGlyph, Text, uiSize, useUiTokens } from "../ui";
+import { useDesktopCommandActions } from "./commands/DesktopCommandProvider";
+import { desktopLeaderSequence } from "./commands/workspaceShortcuts";
 import { PromptChip } from "./prompt/PromptChip";
 
 export interface DesktopPromptBufferBarProps {
@@ -64,6 +66,18 @@ function BufferTransferMenu(props: DesktopPromptBufferBarProps) {
       run: props.onPromoteToDocument,
     },
   ].filter((item) => item.run);
+  const { register } = useDesktopCommandActions();
+  useEffect(() => register({
+    id: "prompt.bufferTransfer",
+    title: "Move or return message",
+    group: "Prompt actions",
+    contexts: ["prompt"],
+    regions: ["prompt.composer"],
+    sequence: desktopLeaderSequence("TM"),
+    allowInEditor: true,
+    when: () => !!moreRef.current,
+    run: () => moreRef.current?.click(),
+  }), [register]);
   if (!entries.length) return null;
   return (
     <>
@@ -71,6 +85,8 @@ function BufferTransferMenu(props: DesktopPromptBufferBarProps) {
         ref={moreRef}
         spec={{
           id: "buffer-transfer",
+          path: "TM",
+          dropdown: anchor !== null ? "open" : true,
           label: "Move or return message",
           icon: <MoreHoriz />,
           onClick: () => setAnchor(moreRef.current),

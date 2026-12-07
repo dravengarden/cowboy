@@ -92,6 +92,7 @@ export function ThoughtCard({
                 "& [data-thought-step-content] [data-md-root]": {
                   fontSize: "inherit",
                   lineHeight: "inherit",
+                  "& [data-md-p=true]": { lineHeight: "inherit" },
                 },
               }
             : THOUGHT_CONTENT_SX

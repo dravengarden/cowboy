@@ -18,6 +18,7 @@ import {
   LockOpenOutlined,
   DragIndicator,
   Add,
+  SettingsOutlined,
 } from "@mui/icons-material";
 import type { QueuedMessage } from "../../store/types";
 import { DeliveryPicker } from "../../DeliveryPicker";
@@ -26,7 +27,6 @@ import { QueuedAttachmentChips } from "../../QueuedAttachmentChips";
 import { fireLabel } from "../../scheduleTime";
 import { isOwnerAuthoredRow } from "../../wrapUpDelivery";
 import {
-  Action,
   Keycap,
   KeyScope,
   Notice,
@@ -432,23 +432,46 @@ function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Con
           }}
         />
       )}
-      {queued && <Action onClick={() => setSettings(true)}>Queue delivery</Action>}
+      {queued && (
+        <PromptChip
+          spec={{
+            id: "queue-settings",
+            label: "Queue delivery",
+            icon: <SettingsOutlined />,
+            path: "TD",
+            opens: true,
+            onClick: () => setSettings(true),
+          }}
+        />
+      )}
       {settings && (
         <QueuePolicyDialog sessionId={props.sessionId} close={() => setSettings(false)} />
       )}
       {!queued && props.items.length > 1 && (
-        <Action onClick={ctrl.openSendAll} disabled={!!props.activeEditId}>
-          Send all
-        </Action>
+        <PromptChip
+          spec={{
+            id: "send-all",
+            label: "Send all",
+            icon: <Send />,
+            path: "TS",
+            opens: true,
+            disabled: !!props.activeEditId,
+            onClick: ctrl.openSendAll,
+          }}
+        />
       )}
       {props.items.length > 0 && (
-        <Action
-          variant="ghost"
-          onClick={ctrl.openClear}
-          disabled={!!props.activeEditId || (queued && props.items.some((r) => r.currentTurn))}
-        >
-          {queued ? "Clear queue" : "Trash all"}
-        </Action>
+        <PromptChip
+          spec={{
+            id: "clear-all",
+            label: queued ? "Clear queue" : "Trash all",
+            icon: <DeleteOutline />,
+            path: "TC",
+            opens: true,
+            disabled: !!props.activeEditId || (queued && props.items.some((r) => r.currentTurn)),
+            onClick: ctrl.openClear,
+          }}
+        />
       )}
       {ctrl.reordering && (
         <Text role="micro" tone="secondary">
@@ -456,9 +479,15 @@ function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Con
         </Text>
       )}
       {ctrl.releaseNativeHold && (
-        <Action variant="secondary" onClick={ctrl.releaseNativeHold}>
-          Release delivery hold
-        </Action>
+        <PromptChip
+          spec={{
+            id: "release-hold",
+            label: "Release delivery hold",
+            icon: <LockOpenOutlined />,
+            path: "TH",
+            onClick: ctrl.releaseNativeHold,
+          }}
+        />
       )}
     </Box>
   );

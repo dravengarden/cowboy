@@ -2,6 +2,8 @@ import { Box, ButtonBase, type ButtonBaseProps } from "@mui/material";
 import type { MouseEvent, ReactNode } from "react";
 import {
   Keycap,
+  DropdownCaret,
+  OpensChevron,
   type KeycapState,
   UI_RADIUS,
   UI_CHIP_LABEL,
@@ -24,6 +26,8 @@ export interface PromptChipSpec {
   active?: boolean | undefined;
   disabled?: boolean | undefined;
   onClick: () => void;
+  dropdown?: boolean | "open" | undefined;
+  opens?: boolean | undefined;
   foldRank?: number | undefined;
 }
 
@@ -84,6 +88,8 @@ export function PromptChip({
       aria-label={label}
       title={keys ? `${label} · ${keys}` : label}
       aria-pressed={button["aria-pressed"] ?? (active || undefined)}
+      aria-expanded={spec.dropdown ? spec.dropdown === "open" : button["aria-expanded"]}
+      aria-haspopup={spec.dropdown ? "menu" : button["aria-haspopup"]}
       disabled={disabled}
       tabIndex={measure ? -1 : button.tabIndex}
       onPointerDown={(event) => {
@@ -141,6 +147,7 @@ export function PromptChip({
           </Box>
         )}
       </Box>
+      {spec.dropdown && <DropdownCaret open={spec.dropdown === "open"} />}
       {keys && (
         <Keycap
           keys={keys}
@@ -149,6 +156,7 @@ export function PromptChip({
           surface={tone === "primary" ? "onSolid" : "default"}
         />
       )}
+      {spec.opens && <OpensChevron />}
     </ButtonBase>
   );
 }

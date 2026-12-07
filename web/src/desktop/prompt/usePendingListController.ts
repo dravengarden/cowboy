@@ -204,7 +204,27 @@ function useListCommands(
           ?.closest("[data-desktop-item]")
           ?.querySelector(`[data-desktop-item-action="${action}"]:not(:disabled)`),
     });
+    const headerCommand = (id: string, title: string, path: string): DesktopCommand => {
+      const button = () => document.querySelector<HTMLButtonElement>(
+        `[data-desktop-region="${region}"] [data-composer-action="${id}"]:not(:disabled)`,
+      );
+      return {
+        id: `pending.${kind}.${id}`,
+        title,
+        group: "Pending messages",
+        contexts: ["prompt"],
+        regions: [region],
+        sequence: desktopLeaderSequence(path),
+        when: () => latest.current.props.open && !!button(),
+        run: () => button()?.click(),
+      };
+    };
     const commands: DesktopCommand[] = [
+      headerCommand("clear-all", kind === "queued" ? "Clear queue" : "Trash all", "TC"),
+      ...(kind === "queued" ? [
+        headerCommand("queue-settings", "Queue delivery", "TD"),
+        headerCommand("release-hold", "Release delivery hold", "TH"),
+      ] : [headerCommand("send-all", "Send all", "TS")]),
       rowCommand(
         "enqueue",
         kind === "queued" ? "Send queued message" : "Enqueue draft",

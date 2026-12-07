@@ -110,8 +110,8 @@ function ProviderThoughtMark({
       component="span"
       data-thought-provider-mark="true"
       sx={{
-        width: SIGNAL_THOUGHT_MARK_SIZE,
-        height: SIGNAL_THOUGHT_MARK_SIZE,
+        width: desktopSize(SIGNAL_THOUGHT_MARK_SIZE),
+        height: desktopSize(SIGNAL_THOUGHT_MARK_SIZE),
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
@@ -465,7 +465,7 @@ export function ProviderThoughtSteps({
                   sx={{
                     position: "absolute",
                     left: "50%",
-                    top: `calc(0.5lh + ${geometry.size / 2}px)`,
+                    top: `calc(0.5lh + ${desktopSize(geometry.size / 2)})`,
                     bottom: -2,
                     width: "1px",
                     transform: "translateX(-50%)",
@@ -497,7 +497,7 @@ export function ProviderThoughtSteps({
                   backgroundClip: "text",
                   color: "transparent",
                   animation: `${thoughtShimmer} 2.8s linear infinite`,
-                  "& p, & p *": { color: "inherit" },
+                  "& [data-md-p=true], & [data-md-p=true] *": { color: "inherit" },
                   "@media (prefers-reduced-motion: reduce)": {
                     animation: "none",
                     backgroundImage: "none",
@@ -505,7 +505,7 @@ export function ProviderThoughtSteps({
                     WebkitTextFillColor: "currentColor",
                   },
                 }),
-                "& p": {
+                "& [data-md-p=true]": {
                   m: 0,
                   fontStyle: "normal",
                   fontWeight: current ? 600 : 500,

@@ -237,3 +237,27 @@ test("a fallback shares its leader key with exactly one ordinary command", () =>
     "already belongs to tabs.open.1",
   );
 });
+
+test("pending header and buffer menu shortcuts are scoped and distinct", async () => {
+  const header = await readFile(new URL("../prompt/PromptPendingList.tsx", import.meta.url), "utf8");
+  const controller = await readFile(new URL("../prompt/usePendingListController.ts", import.meta.url), "utf8");
+  const buffer = await readFile(new URL("../DesktopPromptBufferBar.tsx", import.meta.url), "utf8");
+  const commands: RegisteredShortcut[] = [];
+  for (const [id, path, region] of [
+    ["clear-all", "TC", "prompt.queued"],
+    ["clear-all", "TC", "prompt.draft"],
+    ["send-all", "TS", "prompt.draft"],
+    ["queue-settings", "TD", "prompt.queued"],
+    ["release-hold", "TH", "prompt.queued"],
+    ["buffer-transfer", "TM", "prompt.composer"],
+  ] as const) {
+    const command = { id: region + id, sequence: ["Mod+K", ...path], regions: [region] };
+    assertEquals(shortcutRegistrationConflict(command, commands), null);
+    commands.push(command);
+    const source = region === "prompt.composer" ? buffer : header;
+    assertStringIncludes(source, `id: "${id}"`);
+    assertStringIncludes(source, `path: "${path}"`);
+    assertStringIncludes(region === "prompt.composer" ? buffer : controller, `"${path}"`);
+  }
+  assertStringIncludes(buffer, 'dropdown: anchor !== null ? "open" : true');
+});

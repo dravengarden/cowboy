@@ -24,6 +24,7 @@ import { StatusGlyph } from "./primitives/StatusGlyph";
 import { Text } from "./primitives/layout";
 import { ChoiceMenu } from "./workbench/ChoiceMenu";
 import { ChromeAction } from "./workbench/ChromeAction";
+import { PromptChip } from "../desktop/prompt/PromptChip";
 import { StatusSegment } from "./workbench/ChromeBar";
 import { Navigator } from "./workbench/Navigator";
 import { RunConfigStrip } from "./workbench/RunConfigStrip";
@@ -610,5 +611,47 @@ test("transcript's three loading stages retain announcements, wave shapes and re
     assertStringIncludes(failed, "height:44px;");
     assertStringIncludes(failed, "Retry earlier messages");
     assert(!failed.includes("MuiSkeleton-root"));
+  }
+});
+
+test("Desktop sidebar and prompt chrome keep the v4 frame and directional affordances", () => {
+  const sidebar = readFileSync(new URL("../desktop/DesktopSidebarAction.tsx", import.meta.url), "utf8");
+  const chip = readFileSync(new URL("../desktop/prompt/PromptChip.tsx", import.meta.url), "utf8");
+  for (const source of [sidebar, chip]) {
+    assertStringIncludes(source, "height: uiSize(24)");
+    assertStringIncludes(source, "UI_RADIUS.control");
+    assertStringIncludes(source, "tokens.surface.panel");
+  }
+  assertStringIncludes(sidebar, "desktopLeaderLabel(leaderPath(shortcut))");
+  assertStringIncludes(sidebar, "cowboy-sidebar-slot");
+  assert(chip.indexOf("<DropdownCaret") < chip.indexOf("<Keycap"));
+  assert(chip.indexOf("<Keycap") < chip.indexOf("<OpensChevron"));
+});
+
+test("thought markdown edges reset after block spacing and marks use a scaled lane", () => {
+  const markdown = readFileSync(new URL("../markdown/markdownStyles.ts", import.meta.url), "utf8");
+  const provider = readFileSync(new URL("../ProviderTranscript.tsx", import.meta.url), "utf8");
+  const thought = readFileSync(new URL("../ThoughtCard.tsx", import.meta.url), "utf8");
+  for (const block of ["data-md-p", "data-md-list", "data-md-quote"]) {
+    assert(markdown.indexOf(block) < markdown.indexOf("& :first-child"));
+    assert(markdown.indexOf(block) < markdown.indexOf("& :last-child"));
+  }
+  assertStringIncludes(provider, "width: desktopSize(SIGNAL_THOUGHT_MARK_SIZE)");
+  assertStringIncludes(provider, "& [data-md-p=true]");
+  assertStringIncludes(thought, 'height: "1lh"');
+  assertStringIncludes(thought, 'lineHeight: "inherit"');
+});
+
+test("prompt menu renders the caret, keycap and open state in both themes", () => {
+  for (const mode of ["light", "dark"] as const) {
+    const markup = render(createElement(PromptChip, {
+      spec: { id: "buffer-transfer", label: "Move or return message", icon: createElement(AddRounded),
+        path: "TM", dropdown: "open", onClick: () => {} },
+    }), mode).replace(/<style\b[^>]*>[\s\S]*?<\/style>/g, "");
+    assertStringIncludes(markup, 'aria-expanded="true"');
+    assertStringIncludes(markup, 'aria-haspopup="menu"');
+    assertStringIncludes(markup, 'data-ui-dropdown-caret');
+    assertStringIncludes(markup, 'data-ui-keycap');
+    assert(markup.indexOf("data-ui-dropdown-caret") < markup.indexOf("data-ui-keycap"));
   }
 });

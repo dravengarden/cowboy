@@ -34,8 +34,6 @@ export function markdownCodeFontSize(contextStep: number): string {
 
 export const MARKDOWN_BASE_SX = {
   wordBreak: "break-word",
-  "& :first-child": { mt: 0 },
-  "& :last-child": { mb: 0 },
   "& [data-md-p='true']": { my: 0.5, lineHeight: "inherit" },
   "& [data-md-list='true']": { pl: 3, my: 0.5 },
   "& [data-md-inline-code='true']": {
@@ -61,6 +59,8 @@ export const MARKDOWN_BASE_SX = {
   "& h4, & h5, & h6": { fontSize: "1em", lineHeight: 1.4 },
   "& .katex": { maxWidth: "100%" },
   "& .katex-display": { maxWidth: "100%", overflowX: "auto", overflowY: "hidden", py: 0.25, my: 1, WebkitOverflowScrolling: "touch" },
+  "& :first-child": { mt: 0 },
+  "& :last-child": { mb: 0 },
   "& .katex-error": { color: "inherit !important", overflowWrap: "anywhere", whiteSpace: "normal" },
 } as const;
 

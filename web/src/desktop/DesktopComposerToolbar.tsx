@@ -96,6 +96,7 @@ function deliverySpecs(
   saveReady: boolean,
   scheduleReady: boolean,
   openMore: () => void,
+  moreOpen: boolean,
 ): PromptChipSpec[] {
   const { session } = props;
   const canSteer = ready && session.stop.busy && props.canCurrentTurn && !!props.onCurrentTurn;
@@ -192,6 +193,7 @@ function deliverySpecs(
       : []),
     {
       id: "overflow",
+      dropdown: moreOpen ? "open" : true,
       icon: <MoreHoriz />,
       label: "More prompt actions",
       path: "E",
@@ -371,7 +373,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     formatMenu: () => setFormatAnchor(formatRef.current),
     format,
   });
-  const specs = deliverySpecs(props, ready, saveReady, scheduleReady, openMore);
+  const specs = deliverySpecs(props, ready, saveReady, scheduleReady, openMore, moreAnchor !== null);
   const menu = [
     ...specs.filter((spec) => folded.includes(spec.id)),
     {

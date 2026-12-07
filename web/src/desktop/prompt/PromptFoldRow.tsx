@@ -8,7 +8,7 @@ import { PromptChip, type PromptChipSpec, promptKey } from "./PromptChip";
  * The key face, reading, membership and priority can. */
 export function promptLayoutSignature(specs: readonly PromptChipSpec[]): string {
   return specs
-    .map((s) => `${s.id}:${s.reading ?? ""}:${promptKey(s) ?? ""}:${s.foldRank ?? ""}`)
+    .map((s) => `${s.id}:${s.reading ?? ""}:${promptKey(s) ?? ""}:${s.foldRank ?? ""}:${!!s.dropdown}:${!!s.opens}`)
     .join("|");
 }
 
@@ -58,7 +58,17 @@ export function PromptFoldRow({
   }, []);
   const send = specs.find((spec) => spec.id === "send");
   return (
-    <Box sx={{ position: "relative", minWidth: 0, px: uiSize(8), py: uiSize(3) }}>
+    <Box
+      sx={{
+        position: "relative",
+        minWidth: 0,
+        px: uiSize(8),
+        py: uiSize(3),
+        // Keep the largest mandatory chip reachable beside pinned Send
+        // when the pane is extremely narrow at a large font scale.
+        "@container (max-width: 360px)": { px: uiSize(1) },
+      }}
+    >
       <Box
         ref={bar}
         data-ui-fold-bar="prompt-actions"

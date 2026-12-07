@@ -2,10 +2,8 @@ import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { forwardRef, type ReactNode } from "react";
 import { HintTooltip } from "../HintTooltip";
-import { desktopSize } from "../surface/desktopSize";
-import { LeaderKeycap } from "./commands/DesktopKeycap";
-import { DESKTOP_WORKSPACE_PREFIX } from "./commands/workspaceShortcuts";
-import { DESKTOP_INSET_RADIUS } from "./DesktopEmbeddedControl";
+import { Keycap, UI_RADIUS, UI_ICON, UI_CHIP_LABEL, uiSize, uiHitSlop, useUiTokens } from "../ui";
+import { desktopLeaderLabel, DESKTOP_WORKSPACE_PREFIX } from "./commands/workspaceShortcuts";
 
 /**
  * Sx for a bar of sidebar entries: when the bar is narrower than `fitRem`
@@ -30,10 +28,10 @@ function leaderPath(shortcut: string): string {
 /**
  * One entry of the Desktop Sessions bars (VS Code's activity bar on top and
  * its view title bar) or of the collapsed Sessions rail. It is the same
- * control as a pane header's fold button: a 16-unit glyph and its quiet
- * leader slot side by side in a 24-unit capsule, so every entry, the fold
+ * control as a pane header's fold button: a semantic glyph and its
+ * leader slot side by side in a 24px framed chip, so every entry, the fold
  * included, shares one height, one gap and one keycap. All of it is sized in
- * `desktopSize` units and follows the global font size.
+ * `uiSize` units and follows the global font size.
  */
 export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
   label: string;
@@ -62,6 +60,7 @@ export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
   },
   ref,
 ): React.JSX.Element {
+  const tokens = useUiTokens();
   return (
     <HintTooltip
       title={label}
@@ -75,6 +74,7 @@ export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
         <ButtonBase
           {...data}
           ref={ref}
+          data-ui-chrome-action="neutral"
           aria-label={label}
           aria-keyshortcuts={shortcut}
           aria-current={active ? "page" : undefined}
@@ -86,29 +86,31 @@ export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
           sx={[
             {
               position: "relative",
-              height: desktopSize(28),
-              minWidth: desktopSize(28),
-              px: desktopSize(4),
-              gap: desktopSize(3),
+              height: uiSize(24),
+              ...uiHitSlop(24),
+              minWidth: uiSize(24),
+              pl: uiSize(6),
+              pr: uiSize(3),
+              gap: uiSize(4),
               flexShrink: 0,
-              borderRadius: `${DESKTOP_INSET_RADIUS}px`,
-              color: active ? "text.primary" : "text.secondary",
-              bgcolor: active
-                ? (theme) => cssTint(tokenVar("accent.solid"), theme.palette.mode === "dark" ? 0.18 : 0.12)
-                : "transparent",
+              ...UI_CHIP_LABEL,
+              borderRadius: `${UI_RADIUS.control}px`,
+              color: active ? tokens.accent.fg : tokens.text.secondary,
+              bgcolor: active ? tokens.accent.softBg : tokens.surface.panel,
               border: 1,
-              borderColor: "transparent",
+              borderColor: active ? tokens.accent.softBorder : tokens.border.subtle,
               WebkitAppRegion: "no-drag",
               transition: "background-color 120ms ease, border-color 120ms ease, color 120ms ease",
               "& > .MuiSvgIcon-root": {
-                fontSize: desktopSize(16),
-                width: desktopSize(16),
-                height: desktopSize(16),
+                fontSize: UI_ICON.sm,
+                width: UI_ICON.sm,
+                height: UI_ICON.sm,
                 ...(active ? { color: "primary.main" } : {}),
               },
               "&:hover": {
                 color: "text.primary",
-                bgcolor: cssTint(tokenVar("accent.solid"), active ? 0.16 : 0.07),
+                bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
+                borderColor: active ? tokens.accent.softBorder : tokens.border.strong,
               },
               "&.Mui-disabled": { color: "text.disabled" },
               "&.Mui-focusVisible": {
@@ -124,12 +126,12 @@ export const DesktopSidebarAction = forwardRef<HTMLButtonElement, {
               slots (SIDEBAR_SLOT_FIT) rather than clip its entries; the
               tooltip, which-key and the palette still name every key. */}
           <span className="cowboy-sidebar-slot" style={{ display: "inline-flex" }}>
-            <LeaderKeycap
-              leaderKey={leaderPath(shortcut)}
-              {...(disabled ? { availability: "inactive" as const } : {})}
+            <Keycap
+              keys={desktopLeaderLabel(leaderPath(shortcut))}
+              size="xs"
+              state={disabled ? "inactive" : active ? "active" : "available"}
             />
           </span>
-
         </ButtonBase>
       </span>
     </HintTooltip>

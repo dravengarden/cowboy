@@ -337,6 +337,7 @@ function ConnectedToolbar(props: Props): React.JSX.Element {
         ref={moreRef}
         spec={{
           id: "document-menu",
+          dropdown: moreAnchor ? "open" : true,
           label: "Document menu",
           icon: <MoreHoriz />,
           path: "M",
