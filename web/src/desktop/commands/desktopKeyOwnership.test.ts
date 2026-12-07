@@ -263,3 +263,9 @@ test("legacy keycap layer gate scopes caps to the actual top exclusive layer", a
     true,
   );
 });
+
+test("message jump and lineage letters never consume browser chords", () => {
+  for (const key of ["m", "M", "t", "T"]) {
+    assert.equal(isBrowserChord(event(key, null, { metaKey: true }), { mac: true }), true);
+  }
+});

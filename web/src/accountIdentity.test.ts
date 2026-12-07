@@ -47,3 +47,17 @@ test("only a card family's default is a retired legacy account", () => {
   expect(accountIdentity(older, "claude-code", "default").label).toBe("Retired legacy account");
   expect(accountIdentity(older, "antigravity", "default").label).toBe("Service account");
 });
+
+test("portable DeepSeek providers resolve the same recorded Mole account", () => {
+  const data: SubscriptionSnapshot = {
+    ...inventory,
+    registry: { revision: 1, defaults: {}, accounts: [{ id: "mole", provider_id: "claude-deepseek", label: "DeepSeek · Mole", enabled: true }] },
+    portable_scopes: [["claude-deepseek", "deepseek-harness", "codex-deepseek"]],
+  };
+  for (const provider of ["deepseek-harness", "codex-deepseek"]) {
+    expect(sessionAccountIdentity(data, { provider, provider_account_id: "mole", owner_user_id: "owner" })).toMatchObject({
+      label: "DeepSeek · Mole", short: "Mole", available: true,
+    });
+  }
+  expect(accountIdentity(data, "codex", "mole")).toMatchObject({ label: "Account unavailable", available: false });
+});

@@ -128,3 +128,23 @@ test("the floating control is placed inside the bounded Desktop viewport, before
     /\{children\}\s*\{viewportOverlay\}\s*<\/Box>\s*\) : children\}\s*\{footer\}/,
   );
 });
+
+test("message jump trigger displays its M keycap", async () => {
+  const { MessageJumpTrigger } = await import("./MessageJumpPopover");
+  const html = renderToStaticMarkup(
+    createElement(
+      BrowserProductTheme,
+      null,
+      createElement(MessageJumpTrigger, {
+        id: "jump",
+        triggerRef: createRef<HTMLButtonElement>(),
+        open: false,
+        index: 2,
+        total: 3,
+        inScope: true,
+        onClick: () => {},
+      }),
+    ),
+  );
+  assert.match(html, /<kbd[^>]*>M<\/kbd>/);
+});

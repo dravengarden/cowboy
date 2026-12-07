@@ -1,5 +1,5 @@
 import type { SessionMeta } from "./protocol";
-import { retiredDefaultProvider, type SubscriptionSnapshot } from "./subscriptionAccounts";
+import { accountServes, retiredDefaultProvider, type SubscriptionSnapshot } from "./subscriptionAccounts";
 
 export interface AccountIdentity {
   id?: string;
@@ -24,7 +24,7 @@ export function accountIdentity(
     id, label: "Account not loaded", short: "Account …",
     description: "Account details have not been loaded.", named: true, available: false,
   };
-  const account = named ? accounts?.registry.accounts.find((item) => item.id === id && item.provider_id === provider) : undefined;
+  const account = named ? accounts?.registry.accounts.find((item) => item.id === id && accountServes(accounts, item.provider_id, provider)) : undefined;
   const label = named ? account?.label : undefined;
   // Only a card family's default was a legacy card; its old sessions keep
   // this name and cannot run. Other Providers keep their Service account.
