@@ -161,7 +161,7 @@ async fn resolve_spawn_context(
             let (swarm_id, ensure_swarm_title) = match existing {
                 Some(sw) => (sw.swarm_id, None),
                 None => (
-                    format!("swm-{:032x}", rand::random::<u128>()),
+                    cowboy::model::short_id::mint_s("swm"),
                     Some(if meta.title.trim().is_empty() {
                         "Swarm".to_owned()
                     } else {
@@ -282,10 +282,10 @@ fn build_shard_specs(
                 format!("invalid swarm worker name {shard_name:?}"),
             ));
         }
-        let member_id = format!("smem-{:032x}", rand::random::<u128>());
+        let member_id = cowboy::model::short_id::mint_s("smem");
         let task_id = shard_task
             .as_ref()
-            .map(|_| format!("task-{:016x}", rand::random::<u64>()));
+            .map(|_| cowboy::model::short_id::mint_m("task"));
         let task_title = shard_task
             .as_ref()
             .map(|t| t.chars().take(120).collect::<String>());

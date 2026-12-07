@@ -7,7 +7,6 @@ use std::sync::Arc;
 
 use agent_client_protocol::v1::schema::ContentBlock;
 use cowboy_provider_sdk::AutomationRuntimeProfile;
-use uuid::Uuid;
 
 use super::super::super::{AppState, ResolvedProviderGeneration};
 use super::super::{ServicePolicy, auth, check_trusted_unattended_placement, now_ms};
@@ -118,9 +117,9 @@ pub(super) async fn execute_claimed_run(
         return;
     };
 
-    let session_id = format!("asess_{}", Uuid::new_v4().simple());
-    let turn_id = format!("aturn_{}", Uuid::new_v4().simple());
-    let worker_epoch = format!("awkr_{}", Uuid::new_v4().simple());
+    let session_id = state.supervisor.reserve_automation_session_id();
+    let turn_id = cowboy::model::short_id::mint_m("aturn");
+    let worker_epoch = cowboy::model::short_id::mint_m("awkr");
     let command_id = format!("auto:{}:{turn_id}", run.id);
 
     let prepared = match prepare_on_execution_machine(
@@ -707,7 +706,7 @@ async fn prepare_on_execution_machine(
         execution_machine_id: revision.execution_machine_id.clone(),
         runtime_machine_id: revision.runtime_machine_id.clone(),
         workspace_id,
-        workspace_incarnation_id: format!("winc_{}", Uuid::new_v4().simple()),
+        workspace_incarnation_id: cowboy::model::short_id::mint_m("winc"),
         cwd,
         profile: runtime_profile,
         provider_generation_digest: provider_generation_digest.to_owned(),

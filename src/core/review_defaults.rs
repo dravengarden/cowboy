@@ -58,6 +58,47 @@ impl Hub {
         self.inner.folders.lock().set_folders(folders);
     }
 
+    /// Agent API folder creation uses the ordinary folder writer. Claim
+    /// the short ID under the sync gate so a random collision cannot look
+    /// like a replay of a different folder's `create` mutation.
+    pub fn create_folder_with_short_id(
+        &self,
+        actor: &FolderActor,
+        args: serde_json::Value,
+    ) -> Result<String, String> {
+        self.create_folder_with_minter(actor, args, || crate::model::short_id::mint_s("f"))
+    }
+
+    fn create_folder_with_minter(
+        &self,
+        actor: &FolderActor,
+        mut args: serde_json::Value,
+        mut mint: impl FnMut() -> String,
+    ) -> Result<String, String> {
+        let object = args.as_object_mut().ok_or("Expected an object")?;
+        let _guard = self.inner.sync_apply_gate.lock();
+        let mut id = None;
+        for _ in 0..8 {
+            let candidate = mint();
+            if !self
+                .inner
+                .folders
+                .lock()
+                .folders()
+                .iter()
+                .any(|folder| folder.id == candidate)
+                && !self.sync_already_seen("folders", &format!("create:{candidate}"))
+            {
+                id = Some(candidate);
+                break;
+            }
+        }
+        let id = id.ok_or("could not allocate a unique folder id")?;
+        object.insert("id".into(), serde_json::Value::String(id.clone()));
+        self.sync_apply_as_locked(actor, "folders", format!("create:{id}"), "create", &args)?;
+        Ok(id)
+    }
+
     pub fn folder_defaults(
         &self,
         actor: &crate::session_folders::FolderActor,
@@ -212,6 +253,38 @@ impl Hub {
 mod tests {
     use super::Receipts;
     use crate::core::{Hub, SessionOrigin};
+
+    #[test]
+    fn short_folder_creation_retries_existing_id_before_sync_replay() {
+        let hub = Hub::new();
+        let actor = crate::session_folders::FolderActor::local();
+        let args = serde_json::json!({"name": "Folder"});
+        assert_eq!(
+            hub.create_folder_with_minter(&actor, args.clone(), || "f-zzzzzz".into())
+                .unwrap(),
+            "f-zzzzzz"
+        );
+        let mut ids = ["f-zzzzzz", "f-123456"].into_iter();
+        let next = hub
+            .create_folder_with_minter(&actor, args, || ids.next().unwrap().to_owned())
+            .unwrap();
+        assert_eq!(next, "f-123456");
+        assert_eq!(
+            hub.sync_value("folders")["folders"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let id = hub
+            .create_folder_with_short_id(&actor, serde_json::json!({"name":"Another"}))
+            .unwrap();
+        assert!(crate::model::short_id::is_prefixed_crockford(
+            &id,
+            "f",
+            crate::model::short_id::TIER_S
+        ));
+    }
 
     #[test]
     fn language_trust_cannot_survive_off_on_or_session_replacement() {

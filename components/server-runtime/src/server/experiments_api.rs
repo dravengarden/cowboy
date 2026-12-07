@@ -948,11 +948,11 @@ pub async fn clear_fence(
         .reason
         .filter(|r| !r.trim().is_empty())
         .unwrap_or_else(|| "safety fence cleared by operator".to_owned());
-    let proposal_id = format!("prop-clear-fence-{}", uuid::Uuid::new_v4());
+    let proposal_id = cowboy::model::short_id::mint_s("prop");
     let operation_id = req
         .operation_id
         .filter(|o| !o.trim().is_empty())
-        .unwrap_or_else(|| format!("op-clear-fence-{proposal_id}"));
+        .unwrap_or_else(|| cowboy::model::short_id::mint_l("op"));
     let principal = principal_json(&auth);
     let create = CreateProposalInput {
         proposal_id: proposal_id.clone(),
@@ -1040,8 +1040,8 @@ pub async fn conclude(
         Ok(r) => r,
         Err(error) => return map_store_error(&error),
     };
-    let proposal_id = format!("prop-conclude-{}", uuid::Uuid::new_v4());
-    let operation_id = format!("op-conclude-{proposal_id}");
+    let proposal_id = cowboy::model::short_id::mint_s("prop");
+    let operation_id = cowboy::model::short_id::mint_l("op");
     let principal = principal_json(&auth);
     let create = CreateProposalInput {
         proposal_id: proposal_id.clone(),
@@ -1095,7 +1095,7 @@ pub async fn conclude(
         .unwrap_or_else(|| json!({}))
         .to_string();
     let snap = ExperimentDecisionSnapshotRecord {
-        snapshot_id: format!("snap-{}", uuid::Uuid::new_v4()),
+        snapshot_id: cowboy::model::short_id::mint_s("snap"),
         experiment_id: experiment.id.clone(),
         owner_user_hash: salted_owner_hash(&auth.principal.user_id, &experiment.id),
         experiment_revision: experiment.revision,

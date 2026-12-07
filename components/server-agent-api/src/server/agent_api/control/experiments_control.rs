@@ -331,7 +331,7 @@ async fn handle_propose_transition(
     }
     let proposal = store
         .create_experiment_proposal(&CreateProposalInput {
-            proposal_id: format!("prop-{}", uuid::Uuid::new_v4()),
+            proposal_id: cowboy::model::short_id::mint_s("prop"),
             experiment_id: exp.id.clone(),
             owner_user_id: auth.principal.user_id.clone(),
             expected_revision,

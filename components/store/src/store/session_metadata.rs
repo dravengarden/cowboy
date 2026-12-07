@@ -16,6 +16,7 @@ impl SessionRow {
             sidebar_detached: false,
             trigger: None,
             id: self.id,
+            created_at_ms: Some(self.created_at_ms),
             provider: self.provider,
             provider_version: self.provider_version,
             provider_generation_digest: self.provider_generation_digest,
@@ -98,6 +99,31 @@ pub fn decode_last_usage(
 }
 
 impl Store {
+    /// Existing identities that must not be reissued by random session
+    /// allocation. This includes durable preparations/receipts and retained
+    /// history which may not have a live `sessions` row after restart.
+    pub async fn retained_session_ids(&self) -> Result<Vec<String>> {
+        let query = "SELECT id FROM sessions \
+                     UNION SELECT destination_session_id FROM session_duplicate_receipts \
+                     UNION SELECT source_session_id FROM session_duplicate_receipts \
+                     UNION SELECT substr(key, 14) FROM settings WHERE key LIKE 'session_fork:%' \
+                     UNION SELECT session_id FROM turn_cache_facts \
+                     UNION SELECT session_id FROM session_cache_events \
+                     UNION SELECT child_session_id FROM managed_agent_calls \
+                     UNION SELECT child_session_id FROM subagent_sessions \
+                     UNION SELECT session_id FROM swarm_members \
+                     UNION SELECT session_id FROM workflow_agents \
+                     UNION SELECT child_session_id FROM session_lineage_edges \
+                     UNION SELECT parent_session_id FROM session_lineage_edges \
+                     UNION SELECT source_session_id FROM archived_lineage_segments \
+                     UNION SELECT session_id FROM session_experiment_assignments";
+        let ids = match &self.backend {
+            StorageBackend::Postgres(db) => sqlx::query_scalar(query).fetch_all(&db.pool).await?,
+            StorageBackend::Sqlite(db) => sqlx::query_scalar(query).fetch_all(&db.pool).await?,
+        };
+        Ok(ids)
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     pub async fn close_for_test(&self) {
         match &self.backend {
@@ -764,8 +790,8 @@ impl PostgresStorage {
         let result = sqlx::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
-             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 0, $15, $16, $17, $18) \
+             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id, created_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 0, $15, $16, $17, $18, COALESCE(to_timestamp($19::bigint::double precision / 1000), now())) \
              ON CONFLICT (id) DO NOTHING",
         )
         .bind(&m.id)
@@ -791,6 +817,7 @@ impl PostgresStorage {
         .bind(m.owner_user_id.as_deref())
         .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(m.provider_account_id.as_str())
+        .bind(m.created_at_ms)
         .execute(&mut *tx)
         .await
         .with_context(|| format!("INSERT session {}", m.id))?;

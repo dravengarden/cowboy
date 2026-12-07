@@ -340,6 +340,7 @@ impl From<SqliteProductDeviceRefreshTokenRow> for ProductDeviceRefreshToken {
 #[derive(sqlx::FromRow)]
 struct SqliteSessionRow {
     id: String,
+    created_at_ms: i64,
     provider: String,
     provider_version: String,
     provider_generation_digest: String,
@@ -2265,7 +2266,7 @@ impl SqliteStorage {
     #[allow(clippy::too_many_lines)] // Keep account quarantine before per-session history restoration.
     pub(super) async fn load_all(&self) -> Result<Vec<LoadedSession>> {
         let session_rows: Vec<SqliteSessionRow> = sqlx::query_as(
-            "SELECT id, provider, provider_version, provider_generation_digest, \
+            "SELECT id, created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
              execution_binding, cwd, title, origin, status, agent_session_id, \
              system, next_seq, queue, drafts, \

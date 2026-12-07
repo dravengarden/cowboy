@@ -129,15 +129,7 @@ fn valid_machine_id(value: &str) -> bool {
 /// Allocate a new Machine id. Callers that omit `machine_id` from enrollment
 /// mint one of these instead of asking a person to invent a slug.
 pub fn generate_machine_id() -> Result<String> {
-    let mut random = [0_u8; 8];
-    std::fs::File::open("/dev/urandom")
-        .context("opening OS randomness")?
-        .read_exact(&mut random)
-        .context("reading OS randomness")?;
-    Ok(format!(
-        "m-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-        random[0], random[1], random[2], random[3], random[4], random[5], random[6], random[7]
-    ))
+    Ok(crate::model::short_id::mint_s("m"))
 }
 
 fn valid_product_user_id(value: &str) -> bool {
@@ -3389,7 +3381,7 @@ impl PostgresStorage {
     #[allow(clippy::too_many_lines)] // one bounded session restore transaction
     pub async fn load_all(&self) -> Result<Vec<LoadedSession>> {
         let session_rows: Vec<SessionRow> = sqlx::query_as::<_, SessionRow>(
-            "SELECT id, provider, provider_version, provider_generation_digest, \
+            "SELECT id, round(extract(epoch FROM created_at) * 1000)::bigint AS created_at_ms, provider, provider_version, provider_generation_digest, \
              provider_account_id, provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, workspace_source_path, \
              execution_binding, cwd, title, origin, status, agent_session_id, \
              system, next_seq, queue, drafts, \
@@ -8731,6 +8723,7 @@ impl SessionFolderRow {
 #[derive(sqlx::FromRow)]
 struct SessionRow {
     id: String,
+    created_at_ms: i64,
     provider: String,
     provider_version: String,
     provider_generation_digest: String,

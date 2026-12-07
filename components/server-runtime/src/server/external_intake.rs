@@ -275,7 +275,7 @@ async fn dispatch(
             .into_response();
     }
 
-    let dispatch_id = format!("intk_{}", uuid::Uuid::new_v4().simple());
+    let dispatch_id = cowboy::model::short_id::mint_m("intk");
     let correlation_key = req
         .episode_key
         .as_deref()

@@ -166,6 +166,72 @@ fn session_meta_sidebar_parent_fields_are_optional_on_the_wire() {
     );
 }
 
+#[test]
+fn session_meta_creation_stamp_is_optional_and_round_trips() {
+    let mut meta = sample_session_meta();
+    let legacy = serde_json::to_value(&meta).unwrap();
+    assert!(legacy.get("created_at_ms").is_none());
+    assert!(
+        serde_json::from_value::<crate::model::SessionMeta>(legacy)
+            .unwrap()
+            .created_at_ms
+            .is_none()
+    );
+    meta.created_at_ms = Some(1_700_000_000_123);
+    let value = serde_json::to_value(meta.for_client()).unwrap();
+    assert_eq!(value["created_at_ms"], 1_700_000_000_123_i64);
+    assert_eq!(
+        serde_json::from_value::<crate::model::SessionMeta>(value)
+            .unwrap()
+            .created_at_ms,
+        Some(1_700_000_000_123)
+    );
+}
+
+#[test]
+fn short_ids_and_legacy_ids_pass_existing_wire_validators() {
+    for id in [
+        "sess-1700000123456",
+        "sess-abcde234",
+        "sess-12345678",
+        "asess_0123456789abcdef0123456789abcdef",
+        "asess-abcde234",
+    ] {
+        assert!(crate::web_push::safe_session_id(id), "{id}");
+        assert!(crate::managed_calls::valid_id(id), "{id}");
+        assert!(
+            crate::runtime_wire::SubagentLaunchPolicy {
+                parent_session_id: id.to_owned(),
+                enable_write_tools: false,
+                enable_mcp_tools: false,
+            }
+            .validate()
+            .is_ok(),
+            "{id}"
+        );
+    }
+    for id in [
+        "call-0123456789abcdef01234567",
+        "call-zzzzzzzz",
+        "grant-0123456789abcdef01234567",
+        "grant-01234567",
+        "sub-0123456789abcdef0123456789abcdef",
+        "sub-abcdefgh",
+        "bg-0123456789abcdef0123456789abcdef",
+        "bg-23456789",
+        "auto_0123456789abcdef0123456789abcdef",
+        "auto-abc123",
+        "arun_0123456789abcdef0123456789abcdef",
+        "arun-abcde23456",
+        "f-1eea4d47-17ad-4f45-acfb-314159265358",
+        "f-zw1234",
+        "op-1eea4d47-17ad-4f45-acfb-314159265358",
+        "op-0123456789",
+    ] {
+        assert!(crate::managed_calls::valid_id(id), "{id}");
+    }
+}
+
 /// An unowned session as the Controller lists it.
 fn sample_session_meta() -> crate::model::SessionMeta {
     use crate::core::{SessionMeta, SessionOrigin, Status};
@@ -180,6 +246,7 @@ fn sample_session_meta() -> crate::model::SessionMeta {
         sidebar_detached: false,
         trigger: None,
         id: "sess-1".to_owned(),
+        created_at_ms: None,
         provider: "codex".to_owned(),
         provider_version: String::new(),
         provider_generation_digest: String::new(),

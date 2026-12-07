@@ -70,7 +70,7 @@ pub(super) async fn prompt(client: &Client, args: PromptArgs) -> Result<()> {
     } = args;
     SendDelivery::resolve(Some(delivery), false, front).map_err(anyhow::Error::msg)?;
     let user_supplied_operation = operation.is_some();
-    let operation = operation.unwrap_or_else(|| format!("cli:{}", uuid::Uuid::new_v4()));
+    let operation = operation.unwrap_or_else(|| crate::model::short_id::mint_l("op"));
     eprintln!("operation: {operation}");
     let target = if let Some(raw_target) = explicit_target {
         let Some((worker_epoch, turn_id)) = raw_target.split_once(':') else {
@@ -156,7 +156,7 @@ pub(super) async fn prompt_notified(args: PromptArgs) -> Result<()> {
     };
     let operation = args
         .operation
-        .unwrap_or_else(|| format!("cli-{}", uuid::Uuid::new_v4()));
+        .unwrap_or_else(|| crate::model::short_id::mint_l("op"));
     if !crate::managed_calls::valid_id(&operation) {
         bail!("--operation with --notify may use only letters, digits, '-', '_' and '.'");
     }

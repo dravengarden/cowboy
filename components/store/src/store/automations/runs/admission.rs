@@ -8,7 +8,7 @@
 
 use anyhow::{Result, ensure};
 
-use super::super::queries::{AUTOMATION_COLS, AutomationRow, REVISION_COLS, RevisionRow, new_id};
+use super::super::queries::{AUTOMATION_COLS, AutomationRow, REVISION_COLS, RevisionRow};
 use super::super::types::{
     AdmissionLimits, AdmitManualRunInput, AdmitRunOutcome, AutomationRecord,
     AutomationRevisionRecord, AutomationRunRecord, AutomationState, ClaimScheduledSlotInput,
@@ -211,7 +211,7 @@ macro_rules! automation_admission_impl {
                             let run = Self::insert_run_tx(
                                 tx,
                                 &InsertRunParams {
-                                    run_id: &new_id("arun"),
+                                    run_id: &crate::model::short_id::mint_l("arun"),
                                     automation,
                                     revision,
                                     trigger_source,
@@ -231,7 +231,7 @@ macro_rules! automation_admission_impl {
                         let run = Self::insert_run_tx(
                             tx,
                             &InsertRunParams {
-                                run_id: &new_id("arun"),
+                                run_id: &crate::model::short_id::mint_l("arun"),
                                 automation,
                                 revision,
                                 trigger_source: TriggerSource::QueuedFollowup,
@@ -270,7 +270,7 @@ macro_rules! automation_admission_impl {
                         let run = Self::insert_run_tx(
                             tx,
                             &InsertRunParams {
-                                run_id: &new_id("arun"),
+                                run_id: &crate::model::short_id::mint_l("arun"),
                                 automation,
                                 revision,
                                 trigger_source,
@@ -356,7 +356,7 @@ macro_rules! automation_admission_impl {
                 let replacement = Self::insert_run_tx(
                     tx,
                     &InsertRunParams {
-                        run_id: &new_id("arun"),
+                        run_id: &crate::model::short_id::mint_l("arun"),
                         automation,
                         revision,
                         trigger_source,
@@ -434,7 +434,7 @@ macro_rules! automation_admission_impl {
                     let run = Self::insert_run_tx(
                         tx,
                         &InsertRunParams {
-                            run_id: &new_id("arun"),
+                            run_id: &crate::model::short_id::mint_l("arun"),
                             automation,
                             revision,
                             trigger_source,
@@ -462,7 +462,7 @@ macro_rules! automation_admission_impl {
                 let run = Self::insert_run_tx(
                     tx,
                     &InsertRunParams {
-                        run_id: &new_id("arun"),
+                        run_id: &crate::model::short_id::mint_l("arun"),
                         automation,
                         revision,
                         trigger_source,

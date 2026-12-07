@@ -196,6 +196,11 @@ list and the affected paths, and give a reason for `high`.
   analyses; use `opus-max` for high-risk Claude reviews instead.
 
 ## Architecture gotchas
+- **Agent-facing IDs ([CR-13](docs/requirements.md#cr-13))**: mint opaque,
+  non-secret entity IDs as prefixed lowercase Crockford Base32 (6/8/10
+  characters by tier) via `model::short_id`; keep legacy IDs valid forever
+  and order sessions by `created_at_ms`, not the ID. Do not shorten secrets,
+  digests or Provider account identities at the Controller-only boundary.
 - **Structure ratchet** (`just structure-check`, part of `just check`): no
   production file, function or TSX hook count over its limit (Rust file 1,500
   lines, TS/TSX file 800, function 150, hooks 40) may appear or grow beyond

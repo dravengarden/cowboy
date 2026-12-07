@@ -31,7 +31,7 @@ async fn run_trash_folder_only(
         .hub
         .preview_trash_folder_only(&actor, &folder_id, now)
         .map_err(|msg| (StatusCode::CONFLICT, msg))?;
-    let receipt_id = format!("fto-{}", uuid::Uuid::new_v4().simple());
+    let receipt_id = cowboy::model::short_id::mint_m("fto");
     let moved_sessions: Vec<MovedSessionReceipt> = delta
         .moved_sessions
         .iter()

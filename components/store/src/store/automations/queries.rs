@@ -4,7 +4,6 @@
 
 use anyhow::{Context as _, Result, bail, ensure};
 use sqlx::Row as _;
-use uuid::Uuid;
 
 use super::types::{
     AdvanceScheduleNeutralInput, ApprovalChallengeRecord, ApprovalStatus, AutomationRecord,
@@ -226,10 +225,6 @@ impl ReceiptRow {
             created_at_ms: self.created_at_ms,
         }
     }
-}
-
-pub(super) fn new_id(prefix: &str) -> String {
-    format!("{prefix}_{}", Uuid::new_v4().simple())
 }
 
 pub(super) fn persisted_revision_bytes(input: &StageRevisionInput) -> i64 {
@@ -488,7 +483,7 @@ macro_rules! automation_queries_impl {
                 .fetch_one(&mut *tx)
                 .await?;
 
-                let revision_id = new_id("arev");
+                let revision_id = crate::model::short_id::mint_m("arev");
                 Self::insert_revision_tx(
                     &mut tx,
                     &revision_id,
@@ -600,7 +595,7 @@ macro_rules! automation_queries_impl {
                     "quota_exceeded: owner already has {active_count} automations (limit {})",
                     input.max_automations_per_owner
                 );
-                let id = new_id("auto");
+                let id = crate::model::short_id::mint_s("auto");
                 sqlx::query(
                     "INSERT INTO automations ( \
                         id, owner_user_id, slug, title, description, state, \
@@ -748,7 +743,7 @@ macro_rules! automation_queries_impl {
                 &self,
                 input: &CreateChallengeInput,
             ) -> Result<ApprovalChallengeRecord> {
-                let challenge_id = new_id(match input.kind {
+                let challenge_id = crate::model::short_id::mint_m(match input.kind {
                     ChallengeKind::Intent => "aint",
                     ChallengeKind::Challenge => "achg",
                 });

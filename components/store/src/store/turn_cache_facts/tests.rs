@@ -31,6 +31,7 @@ fn sample_meta(id: &str, owner: &str, provider: &str, account: &str) -> SessionM
         sidebar_detached: false,
         trigger: None,
         id: id.to_owned(),
+        created_at_ms: None,
         provider: provider.to_owned(),
         provider_version: "1.2.3".to_owned(),
         provider_generation_digest: "gen-digest".to_owned(),

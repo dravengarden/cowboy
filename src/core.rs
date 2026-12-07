@@ -35,6 +35,7 @@ mod review_defaults;
 pub use review_defaults::LanguageServerTrust;
 mod session_continuation;
 mod session_fork;
+mod session_ids;
 mod session_lineage;
 mod session_parent;
 pub use session_fork::{FORK_ORIGIN_UPDATE, ForkPoint, ForkRecord, ForkState};
@@ -1649,6 +1650,7 @@ type InFlightConfig = HashMap<String, (serde_json::Value, std::time::Instant)>;
 struct HubInner {
     mcp_launch: Mutex<Option<std::sync::Arc<mcp_launch::Resolver>>>,
     sessions: Mutex<HashMap<String, Session>>,
+    reserved_session_ids: Mutex<HashSet<String>>,
     context_edits: Mutex<HashSet<String>>,
     /// User Clears begun per session ([`Hub::clear_epoch`]).
     clear_epochs: Mutex<HashMap<String, u64>>,
@@ -1838,6 +1840,7 @@ impl Hub {
             inner: std::sync::Arc::new(HubInner {
                 mcp_launch: Mutex::new(None),
                 sessions: Mutex::new(HashMap::new()),
+                reserved_session_ids: Mutex::new(HashSet::new()),
                 settings: Mutex::new(HashMap::new()),
                 rollover_policy_epoch: std::sync::atomic::AtomicU64::new(0),
                 context_edits: Mutex::new(HashSet::new()),
@@ -2228,7 +2231,7 @@ impl Hub {
             .filter(|worker| worker.has_connected_owner())
             .map(|worker| (worker.session_id.as_str(), worker))
             .collect();
-        self.seed_restored_queue_ids(&sessions);
+        self.seed_restored_ids(&sessions);
 
         // Sessions whose turn was cut off by the restart (persisted `Busy`).
         // Collected under the lock, marked after it's released — `push` below
@@ -2991,6 +2994,7 @@ impl Hub {
             sidebar_detached: false,
             trigger: None,
             id: id.clone(),
+            created_at_ms: Some(session_ids::next_creation_time_ms()),
             provider,
             provider_account_id,
             provider_version,
@@ -3065,6 +3069,7 @@ impl Hub {
             if sessions.contains_key(&id) {
                 return false;
             }
+            self.inner.reserved_session_ids.lock().insert(id.clone());
             let mut order = self.inner.order.lock();
             sessions.insert(
                 id.clone(),

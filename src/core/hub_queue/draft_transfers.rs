@@ -232,9 +232,9 @@ impl Hub {
             return Err("Another pending queue update is in progress; try again".into());
         }
         let id = if is_recovery {
-            format!("recovery-{}", uuid::Uuid::new_v4().simple())
+            crate::model::short_id::mint_m("recovery")
         } else {
-            format!("draft-{}", uuid::Uuid::new_v4().simple())
+            crate::model::short_id::mint_m("draft")
         };
         let row = QueuedMessage {
             id: id.clone(),

@@ -127,15 +127,6 @@ pub fn ledger_unavailable() -> Value {
     value
 }
 
-fn random_id(prefix: &str) -> String {
-    let mut bytes = [0u8; 12];
-    rand::RngCore::fill_bytes(&mut rand::rngs::OsRng, &mut bytes);
-    format!(
-        "{prefix}-{}",
-        bytes.iter().map(|b| format!("{b:02x}")).collect::<String>()
-    )
-}
-
 /// Current authority for a parent, derived only from Controller state.
 pub(super) fn current_authority(
     state: &AppState,
@@ -250,7 +241,7 @@ fn reconcile(state: &Arc<AppState>) {
             };
             let entry = grants.entry(parent.clone()).or_insert_with(|| GrantEntry {
                 grant: Grant {
-                    grant_id: random_id("grant"),
+                    grant_id: cowboy::model::short_id::mint_m("grant"),
                     parent_session_id: parent.clone(),
                     // Every admitted Machine speaks the Agent API and
                     // action protocols (MACHINE_PROTOCOL_FLOOR).
@@ -1036,7 +1027,7 @@ async fn start(
         Ok(ready) => ready,
         Err(refused) => return replay::or_refuse(state, ledger, retry, refused).await,
     };
-    let call_id = random_id("call");
+    let call_id = cowboy::model::short_id::mint_m("call");
     let child_id = state.supervisor.reserve_session_id();
     let choice = crate::managed_calls::service::Choice {
         preset: target.recorded_preset(),

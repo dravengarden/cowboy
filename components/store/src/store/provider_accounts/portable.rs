@@ -25,6 +25,23 @@ macro_rules! locked_revocation { ($tx:expr, $owner:expr, $operation:expr) => {{
     receipt
 }}; }
 
+// Both backends preserve the registration's creation stamp; only their
+// timestamp column and conversion differ.
+macro_rules! insert_portable_session {
+    ($tx:ident, $m:ident, $created_column:literal, $created_expr:literal) => {{
+        sqlx::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ")"))
+            .bind(&$m.id).bind(&$m.provider).bind(&$m.provider_version).bind(&$m.provider_generation_digest)
+            .bind($m.provider_auth_generation.map(i64::try_from).transpose()?)
+            .bind($m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
+            .bind(&$m.machine_id).bind($m.workspace_id.as_deref()).bind($m.workspace_name.as_deref())
+            .bind($m.workspace_source_path.as_deref()).bind(&$m.cwd).bind(crate::store::strip_nul_str(&$m.title))
+            .bind(crate::store::origin_to_str($m.origin)).bind(crate::store::status_to_str($m.status))
+            .bind($m.system).bind($m.owner_user_id.as_deref())
+            .bind($m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
+            .bind($m.provider_account_id.as_str()).bind($m.created_at_ms).execute(&mut *$tx).await?;
+    }};
+}
+
 /// The durable kill switch is checked on the owner's transaction, never
 /// via a second Store connection (which could deadlock on SQLite).
 macro_rules! observe_account_admitted {
@@ -218,7 +235,7 @@ impl Store {
             | Use::Existing(_)
             | Use::Observe => {}
         }
-        macro_rules! admit { ($db:expr, $enroll_fn:path) => {{
+        macro_rules! admit { ($db:expr, $enroll_fn:path, $created_column:literal, $created_expr:literal) => {{
             let mut tx = $db.pool.begin().await?;
             let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx).await?;
@@ -245,16 +262,7 @@ impl Store {
                         _ => (None, None),
                     };
                     ensure!(m.status == crate::agent_model::Status::Starting, "portable_session_scope_mismatch");
-                    sqlx::query("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)")
-                        .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
-                        .bind(m.provider_auth_generation.map(i64::try_from).transpose()?)
-                        .bind(m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
-                        .bind(&m.machine_id).bind(m.workspace_id.as_deref()).bind(m.workspace_name.as_deref())
-                        .bind(m.workspace_source_path.as_deref()).bind(&m.cwd).bind(crate::store::strip_nul_str(&m.title))
-                        .bind(crate::store::origin_to_str(m.origin)).bind(crate::store::status_to_str(m.status))
-                        .bind(m.system).bind(m.owner_user_id.as_deref())
-                        .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
-                        .bind(m.provider_account_id.as_str()).execute(&mut *tx).await?;
+                    insert_portable_session!(tx, m, $created_column, $created_expr);
                     let enrolled = $enroll_fn(&mut tx, m, enrollment).await?;
                     if let Some(slot) = enrolled_out {
                         *slot = enrolled;
@@ -276,12 +284,18 @@ impl Store {
             result
         }}; }
         match &self.backend {
-            StorageBackend::Postgres(db) => {
-                admit!(db, crate::store::experiments::enroll_session_in_tx_pg);
-            }
-            StorageBackend::Sqlite(db) => {
-                admit!(db, crate::store::experiments::enroll_session_in_tx_sqlite);
-            }
+            StorageBackend::Postgres(db) => admit!(
+                db,
+                crate::store::experiments::enroll_session_in_tx_pg,
+                "created_at",
+                "COALESCE(to_timestamp($19::bigint::double precision / 1000), now())"
+            ),
+            StorageBackend::Sqlite(db) => admit!(
+                db,
+                crate::store::experiments::enroll_session_in_tx_sqlite,
+                "created_at_ms",
+                "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)"
+            ),
         }
         Ok(())
     }

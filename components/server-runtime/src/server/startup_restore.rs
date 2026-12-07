@@ -26,6 +26,12 @@ pub async fn restore_hub_from_store(store: &Store, hub: &Hub) -> anyhow::Result<
     // Warm restore — sessions + events come back exactly as the daemon
     // left them, so on a fresh process every WS client's first snapshot
     // is correct.
+    hub.remember_session_ids(
+        store
+            .retained_session_ids()
+            .await
+            .context("loading retained session identities")?,
+    );
     let loaded = store.load_all().await.context("loading persisted state")?;
     let mut restored: Vec<_> = loaded
         .into_iter()
@@ -403,10 +409,6 @@ pub async fn open_persistence(
             Some(policy) => Some(policy.activate(&store).await),
             None => None,
         };
-        let session_id_floor = store
-            .next_session_number()
-            .await
-            .context("seeding session id counter")?;
         let health = Arc::new(PersistenceHealth::default());
         let (sink, rx) = StoreSink::channel(STORE_QUEUE_CAPACITY, Arc::clone(&health));
         let hub = Hub::with_store(Some(sink));
@@ -462,7 +464,7 @@ pub async fn open_persistence(
             health: Some(health),
             writer_task: Some(writer_task),
             purge_task: Some(purge_task),
-            session_id_floor,
+            session_id_floor: 1, // Legacy Supervisor constructor argument.
             plugin_lifecycle_fences,
             telemetry_binding_fence,
             managed_export_activation,

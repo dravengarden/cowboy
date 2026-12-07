@@ -515,8 +515,31 @@ mod tests {
         assert_multi_step_advance(&store, &first, &request).await;
         assert_notice_reconciliation(&store, &first, &request).await;
         assert_owner_turn_counts(&store, &first, &request).await;
+        assert_short_and_legacy_call_ids(&store, &first, &request).await;
         drop(store);
         let _ = std::fs::remove_dir_all(root);
+    }
+
+    async fn assert_short_and_legacy_call_ids(store: &Store, template: &Record, input: &Request) {
+        let parent = crate::store::fixtures::session("sess-zzzzzzzz");
+        store.insert_session(&parent).await.unwrap();
+        for (call, child) in [
+            ("call-0123456789abcdef01234567", "sess-1700000000000"),
+            ("call-abcdefgh", "sess-abcdefgh"),
+        ] {
+            let mut request = input.clone();
+            request.request_id = format!("request-{call}");
+            let mut record = template.clone();
+            record.call_id = call.to_owned();
+            record.child_session_id = child.to_owned();
+            record.placement.parent_session_id.clone_from(&parent.id);
+            record.request_id.clone_from(&request.request_id);
+            record.request_digest = request.digest();
+            store.admit_managed_call(&record, &request).await.unwrap();
+            let loaded = store.managed_call(&parent.id, call).await.unwrap().unwrap();
+            assert_eq!(loaded.call_id, call);
+            assert_eq!(loaded.child_session_id, child);
+        }
     }
 
     /// Consecutive transitions commit together, or not at all.

@@ -13,7 +13,6 @@ use anyhow::{Context as _, Result, bail, ensure};
 use clap::{Args, Subcommand, ValueEnum};
 use reqwest::Method;
 use serde_json::{Value, json};
-use uuid::Uuid;
 
 use super::{Client, ConnectArgs};
 use crate::automations::capture::{CapturedContextBundle, capture_context_dir};
@@ -298,7 +297,7 @@ async fn run_remote(
             automation,
             operation,
         } => {
-            let op = operation.unwrap_or_else(|| format!("op-{}", Uuid::new_v4()));
+            let op = operation.unwrap_or_else(|| crate::model::short_id::mint_l("op"));
             let path = automation_path(&automation, "/pause")?;
             let val: Value = serde_json::from_str(
                 &client
@@ -320,7 +319,7 @@ async fn run_remote(
             automation,
             operation,
         } => {
-            let op = operation.unwrap_or_else(|| format!("op-{}", Uuid::new_v4()));
+            let op = operation.unwrap_or_else(|| crate::model::short_id::mint_l("op"));
             let path = automation_path(&automation, "/run-now")?;
             let val: Value = serde_json::from_str(
                 &client
@@ -425,7 +424,7 @@ async fn stage_dir(
     let target = automation.unwrap_or(&captured.spec.slug);
     let op = operation
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("op-{}", Uuid::new_v4()));
+        .unwrap_or_else(|| crate::model::short_id::mint_l("op"));
     let path = automation_path(target, "/stage")?;
     let body = stage_payload(&captured, &op);
     let raw = client.expect(Method::POST, &path, Some(&body)).await?;
@@ -454,7 +453,7 @@ async fn create_challenge(
     let body = json!({
         "action": action,
         "revision_id": revision_id,
-        "operation_id": format!("op-{}", Uuid::new_v4()),
+        "operation_id": crate::model::short_id::mint_l("op"),
     });
     let raw = client.expect(Method::POST, &path, Some(&body)).await?;
     serde_json::from_str(&raw).context("decoding approval intent response")

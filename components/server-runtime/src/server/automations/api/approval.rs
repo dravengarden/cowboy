@@ -121,7 +121,7 @@ pub async fn create_intent(
     let op_id = req
         .operation_id
         .filter(|s| !s.is_empty() && s.len() <= 128)
-        .unwrap_or_else(|| format!("op-{}", Uuid::new_v4().simple()));
+        .unwrap_or_else(|| cowboy::model::short_id::mint_l("op"));
     let now = now_ms();
     let expires_at_ms = now.saturating_add(auth::CHALLENGE_TTL_MS);
     match store
@@ -318,7 +318,7 @@ pub async fn create_challenge(
     let op_id = req
         .operation_id
         .filter(|s| !s.is_empty() && s.len() <= 128)
-        .unwrap_or_else(|| format!("op-{}", Uuid::new_v4().simple()));
+        .unwrap_or_else(|| cowboy::model::short_id::mint_l("op"));
     let expires_at_ms = now.saturating_add(auth::CHALLENGE_TTL_MS);
     match store
         .create_automation_approval_challenge(&CreateChallengeInput {

@@ -1451,6 +1451,42 @@ exact dependency versions, and probes again. Credentials, login codes, tokens,
 and credential-bearing state never enter UI IR, logs, telemetry, Catalog
 metadata, Provider artifacts, or ordinary Cowboy database rows.
 
+<a id="cr-13"></a>
+
+### CR-13: Agent-facing identifiers use short prefixed Crockford Base32
+
+New Cowboy-owned entity IDs exposed to agents or people use
+`<prefix>-<body>` with the lowercase Crockford Base32 alphabet
+`0123456789abcdefghjkmnpqrstvwxyz` (no `i`, `l`, `o`, or `u`). Generate
+unbiased five-bit groups from OS randomness; for deterministically identified
+entities encode the leading bits of the existing digest. Select the tier for
+the expected scope, cardinality and lifetime of the entity:
+
+| Tier | Body length | Entropy | Examples of prefixes |
+| --- | --- | --- | --- |
+| S | 6 | 30 bits | `f`, `auto`, `m`, `swm`, `smem`, `prop`, `snap` |
+| M | 8 | 40 bits | `sess`, `asess`, `aturn`, `awkr`, `winc`, `call`, `grant`, `sub`, `wf`, `inc`, `bg`, `draft`, `recovery`, `sd`, `fto`, `task`, `arev`, `aint`, `achg`, `intk` |
+| L | 10 | 50 bits | `arun`, `op` |
+
+IDs are opaque keys, not capabilities or secrets. Preserve uniqueness through
+collision checks and existing durable key constraints; an allocation must not
+replace another entity. Keep credential and authorization values, capabilities,
+nonces, cryptographic digests, native Provider identities and internal
+temporary paths outside this shortening policy. Already-short queue IDs
+(`q1`, `q2`, …) remain unchanged.
+
+Never derive recency or creation order from an ID. Sessions project optional
+`created_at_ms` in their metadata from the existing durable creation time;
+new sessions stamp it when registered and preserve it when restored.
+Use timestamps for ordering, with numeric `sess-N` comparison only as a
+compatibility fallback for older metadata without a creation stamp.
+
+Generation is forward-only: all legacy IDs remain valid in storage, lookups,
+routes, receipts, and wire validation. Never rewrite an existing identity or
+make new-format validators reject legacy records. Migration of
+`ProviderAccountId` to `acc-<6>` is deferred to the next explicitly accepted
+worker/wire maintenance boundary.
+
 ## Minimum acceptance suite
 
 The Provider platform is not complete until automated acceptance proves:

@@ -5,24 +5,16 @@ use crate::session_folders::defaults::{DefaultKey, ResolvedDefaults};
 pub async fn create(
     State(state): State<Arc<AppState>>,
     Extension(auth): Extension<AuthenticatedProductRequest>,
-    Json(mut body): Json<serde_json::Value>,
+    Json(body): Json<serde_json::Value>,
 ) -> Response {
     if !auth.principal.can_reorder() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(object) = body.as_object_mut() else {
-        return (StatusCode::BAD_REQUEST, "Expected an object").into_response();
-    };
-    let id = format!("f-{}", uuid::Uuid::new_v4());
-    object.insert("id".into(), serde_json::Value::String(id.clone()));
-    match state.hub.sync_apply_as(
-        &folder_actor(&state, &auth.principal),
-        "folders",
-        format!("create:{id}"),
-        "create",
-        &body,
-    ) {
-        Ok(()) => (StatusCode::CREATED, Json(serde_json::json!({"id":id}))).into_response(),
+    match state
+        .hub
+        .create_folder_with_short_id(&folder_actor(&state, &auth.principal), body)
+    {
+        Ok(id) => (StatusCode::CREATED, Json(serde_json::json!({"id":id}))).into_response(),
         Err(error) => (StatusCode::BAD_REQUEST, error).into_response(),
     }
 }

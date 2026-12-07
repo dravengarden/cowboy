@@ -5,6 +5,7 @@
 
 #![allow(clippy::too_many_lines)]
 
+use crate::model::short_id::{TIER_L, TIER_M, TIER_S, is_prefixed_crockford};
 use crate::store::Store;
 use crate::store::automations::{
     AdmissionLimits, AdmitManualRunInput, AdmitRunOutcome, ApprovalStatus, AutomationState,
@@ -121,6 +122,8 @@ async fn run_core_store_contract(store: &Store) {
     let input = sample_stage_input("u-1", "daily-news", "op-stage-1", "r1");
     let staged = store.stage_automation_revision(&input).await.unwrap();
     assert!(!staged.replayed);
+    assert!(is_prefixed_crockford(&staged.automation.id, "auto", TIER_S));
+    assert!(is_prefixed_crockford(&staged.revision.id, "arev", TIER_M));
     assert_eq!(staged.automation.state, AutomationState::PendingApproval);
     assert_eq!(staged.revision.approval_status, ApprovalStatus::Pending);
 
@@ -154,6 +157,7 @@ async fn run_core_store_contract(store: &Store) {
         })
         .await
         .unwrap();
+    assert!(is_prefixed_crockford(&intent.challenge_id, "aint", TIER_M));
     assert!(
         store
             .consume_automation_approval_challenge(&ConsumeChallengeInput {
@@ -202,6 +206,7 @@ async fn run_core_store_contract(store: &Store) {
         .await
         .unwrap();
 
+    assert!(is_prefixed_crockford(&ch.challenge_id, "achg", TIER_M));
     // Posting challenge for A to URL target B must fail!
     assert!(
         store
@@ -315,6 +320,37 @@ async fn postgres_core_approval_and_first_stage_contract() {
 }
 
 #[tokio::test]
+async fn legacy_automation_ids_remain_addressable_after_short_id_migration() {
+    let store = test_store().await;
+    let old = "auto_0123456789abcdef0123456789abcdef";
+    store.execute_sql_for_test(
+        "INSERT INTO automations(id, owner_user_id, slug, title, state, created_at_ms, updated_at_ms) \
+         VALUES ('auto_0123456789abcdef0123456789abcdef', 'u-1', 'legacy', 'Legacy', 'pending_approval', 1, 1)"
+    ).await.unwrap();
+    let auto = store.get_automation("u-1", old).await.unwrap().unwrap();
+    assert_eq!(auto.id, old);
+    let mut stage = sample_stage_input("u-1", "legacy", "legacy-stage", "r1");
+    stage.existing_automation_id = Some(old.to_owned());
+    let staged = store.stage_automation_revision(&stage).await.unwrap();
+    assert_eq!(staged.automation.id, old);
+    assert!(is_prefixed_crockford(&staged.revision.id, "arev", TIER_M));
+    // Run rows created by an older Controller use underscores and 32 hex
+    // characters. Lookups retain those exact identities.
+    store.execute_sql_for_test(&format!(
+        "INSERT INTO automation_runs(id, automation_id, revision_id, owner_user_id, trigger_source, execution_machine_id, runtime_machine_id, state, created_at_ms, updated_at_ms) \
+         VALUES ('arun_0123456789abcdef0123456789abcdef', '{old}', '{}', 'u-1', 'manual', 'hawk', 'hawk', 'completed', 2, 2)",
+        staged.revision.id
+    )).await.unwrap();
+    let run = store
+        .get_automation_run("arun_0123456789abcdef0123456789abcdef")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(run.automation_id, old);
+    assert_eq!(run.revision_id, staged.revision.id);
+}
+
+#[tokio::test]
 async fn pause_preserves_circuit_latch_and_blocks_manual_run_until_browser_resume() {
     let store = test_store().await;
     let (auto_id, rev_id) = stage_and_approve(&store, "u-1", "circuit-auto").await;
@@ -347,6 +383,7 @@ async fn pause_preserves_circuit_latch_and_blocks_manual_run_until_browser_resum
         let AdmitRunOutcome::Admitted { run, .. } = out else {
             panic!("expected Admitted, got {out:?}");
         };
+        assert!(is_prefixed_crockford(&run.id, "arun", TIER_L));
         let settled = store
             .settle_automation_run_terminal(&SettleRunInput {
                 run_id: run.id,

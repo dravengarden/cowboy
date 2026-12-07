@@ -654,7 +654,7 @@ pub async fn start_subagent(
     }));
     let outcome = store
         .admit_subagent_start(AdmitSubagentStart {
-            subagent_id: format!("sub-{:032x}", rand::random::<u128>()),
+            subagent_id: cowboy::model::short_id::mint_m("sub"),
             parent_session_id: parent_session_id.to_owned(),
             child_session_id: state.supervisor.reserve_session_id(),
             operation_id: operation_id.to_owned(),
@@ -1318,10 +1318,13 @@ pub async fn submit_subagent_notice_if_enqueued(
 
 #[must_use]
 pub fn is_durable_subagent_id(subagent_id: &str) -> bool {
-    subagent_id.len() == 36
-        && subagent_id
-            .strip_prefix("sub-")
-            .is_some_and(|hex| hex.bytes().all(|b| b.is_ascii_hexdigit()))
+    cowboy::model::short_id::is_prefixed_crockford(
+        subagent_id,
+        "sub",
+        cowboy::model::short_id::TIER_M,
+    ) || subagent_id
+        .strip_prefix("sub-")
+        .is_some_and(|hex| hex.len() == 32 && hex.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
 /// Legacy clients must echo the exact Controller task target before Stop.
@@ -1429,6 +1432,27 @@ fn refuse_serialized_subagent(state: &AppState, parent: &SessionMeta) -> Result<
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn durable_subagent_id_accepts_legacy_hex_and_short_crockford() {
+        for id in [
+            "sub-0123456789abcdef0123456789abcdef",
+            "sub-0123456789ABCDEF0123456789ABCDEF",
+            "sub-zzzzzzzz",
+            "sub-12345678",
+        ] {
+            assert!(super::is_durable_subagent_id(id), "{id}");
+        }
+        for id in [
+            "sub-abcdefg",
+            "sub-abcdefghj",
+            "sub-ii234567",
+            "sub-ABCDEFGH",
+            "x-abcdefgh",
+        ] {
+            assert!(!super::is_durable_subagent_id(id), "{id}");
+        }
+    }
+
     use super::*;
 
     fn register_test_session(hub: &Hub, id: &str) {

@@ -197,9 +197,9 @@ fn verify_compatible_native_donor(
 // Postgres and SQLite insert the same record and enroll it under the caller's
 // existing native-binding transaction.
 macro_rules! insert_enrolled_native_session {
-    ($usage:expr, $profile:expr, $tx:ident, $enroll_fn:path) => {
+    ($usage:expr, $profile:expr, $tx:ident, $enroll_fn:path, $created_column:literal, $created_expr:literal) => {
         if let BindingUse::Insert(m, enrollment, enrolled_out) = $usage {
-            sqlx::query("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18)")
+            sqlx::query(concat!("INSERT INTO sessions(id,provider,provider_version,provider_generation_digest,provider_auth_generation,provider_behavior,machine_id,workspace_id,workspace_name,workspace_source_path,cwd,title,origin,status,next_seq,system,owner_user_id,execution_binding,provider_account_id,", $created_column, ") VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,0,$15,$16,$17,$18,", $created_expr, ")"))
                 .bind(&m.id).bind(&m.provider).bind(&m.provider_version).bind(&m.provider_generation_digest)
                 .bind(i64::try_from($profile.generation)?)
                 .bind(m.provider_behavior.as_ref().map(serde_json::to_value).transpose()?)
@@ -208,7 +208,7 @@ macro_rules! insert_enrolled_native_session {
                 .bind(crate::store::origin_to_str(m.origin)).bind(crate::store::status_to_str(m.status))
                 .bind(m.system).bind(m.owner_user_id.as_deref())
                 .bind(m.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
-                .bind(m.provider_account_id.as_str()).execute(&mut *$tx).await?;
+                .bind(m.provider_account_id.as_str()).bind(m.created_at_ms).execute(&mut *$tx).await?;
             let enrolled = $enroll_fn(&mut $tx, m, enrollment).await?;
             if let Some(slot) = enrolled_out {
                 *slot = enrolled;
@@ -681,7 +681,7 @@ impl Store {
             .identity
             .fingerprint(&profile.provider_id)
             .map_err(anyhow::Error::msg)?;
-        macro_rules! admit { ($db:expr, $revoked:literal, $track_root_release:path, $enroll_fn:path) => {{
+        macro_rules! admit { ($db:expr, $revoked:literal, $track_root_release:path, $enroll_fn:path, $created_column:literal, $created_expr:literal) => {{
             let mut tx = $db.pool.begin().await?;
             let locked = sqlx::query("UPDATE provider_account_registries SET revision=revision WHERE owner_user_id=$1")
                 .bind(owner).execute(&mut *tx).await?;
@@ -793,7 +793,7 @@ impl Store {
                         .execute(&mut *tx).await?;
                 }
             }
-            insert_enrolled_native_session!(usage, profile, tx, $enroll_fn);
+            insert_enrolled_native_session!(usage, profile, tx, $enroll_fn, $created_column, $created_expr);
             let result = action(resolved_donor).await?;
             tx.commit().await?;
             result
@@ -804,7 +804,9 @@ impl Store {
                     db,
                     "revoked_at",
                     track_pg,
-                    crate::store::experiments::enroll_session_in_tx_pg
+                    crate::store::experiments::enroll_session_in_tx_pg,
+                    "created_at",
+                    "COALESCE(to_timestamp($19::bigint::double precision / 1000), now())"
                 );
             }
             StorageBackend::Sqlite(db) => {
@@ -812,7 +814,9 @@ impl Store {
                     db,
                     "revoked_at_ms",
                     track_sq,
-                    crate::store::experiments::enroll_session_in_tx_sqlite
+                    crate::store::experiments::enroll_session_in_tx_sqlite,
+                    "created_at_ms",
+                    "COALESCE($19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)"
                 );
             }
         }

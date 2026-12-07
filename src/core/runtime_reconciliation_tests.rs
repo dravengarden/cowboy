@@ -172,6 +172,7 @@ pub(super) fn restored_busy(id: &str) -> RestoredSession {
             sidebar_detached: false,
             trigger: None,
             id: id.to_owned(),
+            created_at_ms: None,
             provider: "codex".to_owned(),
             provider_version: String::new(),
             provider_generation_digest: String::new(),

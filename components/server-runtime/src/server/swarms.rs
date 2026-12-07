@@ -441,7 +441,7 @@ async fn ensure_or_load_coordinator_swarm(
         .unwrap_or("Swarm");
     store
         .ensure_active_swarm(crate::store::swarms::EnsureSwarmRequest {
-            swarm_id: format!("swm-{:032x}", rand::random::<u128>()),
+            swarm_id: cowboy::model::short_id::mint_s("swm"),
             coordinator_session_id: session_id.to_owned(),
             owner_user_id: meta
                 .owner_user_id
@@ -531,7 +531,7 @@ pub async fn swarm_plan(
     let plan_json = serde_json::to_string(&plan)
         .map_err(|e| SwarmError::new("invalid_argument", e.to_string()))?;
     let mut rows = Vec::with_capacity(tasks.len());
-    for (idx, t) in tasks.into_iter().enumerate() {
+    for t in tasks {
         let title = t.title.trim().to_owned();
         if title.is_empty() {
             continue;
@@ -539,7 +539,7 @@ pub async fn swarm_plan(
         let task_id = t
             .task_id
             .filter(|s| !s.trim().is_empty())
-            .unwrap_or_else(|| format!("task-{}-{idx}", now_ms()));
+            .unwrap_or_else(|| cowboy::model::short_id::mint_m("task"));
         let ch = t
             .channel
             .filter(|s| !s.trim().is_empty())

@@ -282,7 +282,12 @@ impl Hub {
             mode == Beside::Spawn
                 && (self.hidden(id)
                     || (self.spawned_from(id).as_deref() == Some(source)
-                        && created_before(id, destination)))
+                        && self
+                            .inner
+                            .sessions
+                            .lock()
+                            .get(id)
+                            .is_some_and(|session| created_before(&session.meta, &target))))
         };
         insert_after(&mut display_order, source, destination, &spawned);
         let order: Vec<_> = display_order.iter().rev().cloned().collect();
@@ -553,15 +558,22 @@ fn resumed_key(session_id: &str) -> String {
     )
 }
 
-/// Whether `earlier` was created before `later`. Session ids come from one
-/// increasing counter, so their numbers are the order in which creations began
-/// even when overlapping creations are filed in another order. An id outside
-/// that form is taken as older.
-fn created_before(earlier: &str, later: &str) -> bool {
-    let number = |id: &str| id.strip_prefix("sess-")?.parse::<u64>().ok();
-    match (number(earlier), number(later)) {
-        (Some(earlier), Some(later)) => earlier < later,
-        _ => true,
+/// Compare creation metadata, not the opaque IDs. Equal timestamp readings
+/// (legacy storage could round to whole seconds) keep already-filed spawns
+/// ahead of the new placement. An older projection without a stamp precedes
+/// a stamped one; if both lack stamps, retain the legacy counter ordering.
+fn created_before(earlier: &super::SessionMeta, later: &super::SessionMeta) -> bool {
+    match (earlier.created_at_ms, later.created_at_ms) {
+        (Some(earlier), Some(later)) => earlier <= later,
+        (None, Some(_)) => true,
+        (Some(_), None) => false,
+        (None, None) => {
+            let number = |id: &str| id.strip_prefix("sess-")?.parse::<u64>().ok();
+            match (number(&earlier.id), number(&later.id)) {
+                (Some(earlier), Some(later)) => earlier < later,
+                _ => true,
+            }
+        }
     }
 }
 

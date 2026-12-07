@@ -237,7 +237,7 @@ pub async fn start_command(
         params.cwd.as_deref(),
         params.timeout_seconds,
     );
-    let command_id = format!("bg-{}", uuid::Uuid::new_v4().simple());
+    let command_id = cowboy::model::short_id::mint_m("bg");
     let cwd_display = params
         .cwd
         .clone()

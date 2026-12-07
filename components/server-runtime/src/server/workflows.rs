@@ -23,7 +23,7 @@ use crate::machine_protocol::background_command::Scope;
 use crate::machine_protocol::workflow::{
     Command as MachineWorkflowCommand, DEFAULT_LEASE_TTL_MS, DEFAULT_TIMEOUT_SECONDS,
     MAX_ARGS_JSON_BYTES, MAX_DESCRIPTION_BYTES, MAX_INLINE_SCRIPT_BYTES, MAX_TIMEOUT_SECONDS,
-    Response as MachineWorkflowResponse, TerminalReport, WORKFLOW_ID_PREFIX,
+    Response as MachineWorkflowResponse, TerminalReport,
 };
 use crate::store::NoticeDeliveryState;
 use crate::store::workflows::{
@@ -575,11 +575,8 @@ async fn admit_start_workflow_record(
     let definitions_json = serde_json::to_string(&defs).unwrap_or_else(|_| "[]".to_owned());
 
     let now = now_ms();
-    let workflow_id = format!(
-        "{WORKFLOW_ID_PREFIX}{}",
-        &uuid::Uuid::new_v4().simple().to_string()[..16]
-    );
-    let run_incarnation = format!("inc-{}", &uuid::Uuid::new_v4().simple().to_string()[..12]);
+    let workflow_id = cowboy::model::short_id::mint_m("wf");
+    let run_incarnation = cowboy::model::short_id::mint_m("inc");
     let target_machine_id = binding.environment.machine_id.clone();
     let runtime_machine_id = info.meta.machine_id.clone();
     let sync_wait_reserved = wait_ms > 0;

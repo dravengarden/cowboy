@@ -25,8 +25,6 @@ use launch_gate::refuse_trashed;
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::acp::AgentCommand;
 use crate::core::{Hub, SessionOrigin, SessionRegistration, Status};
@@ -68,7 +66,6 @@ pub struct Supervisor {
     hub: Hub,
     workspace_root: PathBuf,
     router: Arc<RuntimeRouter>,
-    counter: AtomicU64,
     lifecycle: Mutex<()>,
     runtime_restrictions: Arc<crate::project_placement::RuntimeRestrictions>,
     runtime_preferences: Arc<crate::project_placement::RuntimePreferences>,
@@ -84,20 +81,6 @@ pub struct Supervisor {
 pub type WakeListener = Arc<dyn Fn(&str) + Send + Sync>;
 /// A cold prompt holds its admission lease until Starting has been published.
 pub type WakeAdmission = Arc<dyn Fn(&str) -> Result<Box<dyn Send>, String> + Send + Sync>;
-
-fn initial_counter(hub: &Hub, persistent_floor: u64, clock_floor: u64) -> u64 {
-    let live_floor = hub
-        .session_list()
-        .iter()
-        .filter_map(|meta| {
-            meta.id
-                .strip_prefix("sess-")
-                .and_then(|suffix| suffix.parse::<u64>().ok())
-        })
-        .max()
-        .map_or(1, |value| value.saturating_add(1));
-    live_floor.max(persistent_floor).max(clock_floor)
-}
 
 fn session_configuration(
     meta: &crate::model::SessionMeta,
@@ -126,20 +109,14 @@ impl Supervisor {
     pub fn new(
         hub: Hub,
         workspace_root: PathBuf,
-        persistent_floor: u64,
+        // Retain the legacy constructor argument for existing callers.
+        _persistent_floor: u64,
         router: Arc<RuntimeRouter>,
     ) -> Self {
-        let clock_floor = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .ok()
-            .and_then(|duration| u64::try_from(duration.as_millis()).ok())
-            .unwrap_or(1);
-        let initial = initial_counter(&hub, persistent_floor, clock_floor);
         Self {
             hub,
             workspace_root,
             router,
-            counter: AtomicU64::new(initial),
             lifecycle: Mutex::new(()),
             runtime_restrictions: Arc::default(),
             runtime_preferences: Arc::default(),
@@ -266,7 +243,18 @@ impl Supervisor {
     /// Reserve the stable Cowboy id before a selected Machine prepares its
     /// session-specific workspace.
     pub fn reserve_session_id(&self) -> String {
-        format!("sess-{}", self.counter.fetch_add(1, Ordering::Relaxed))
+        self.reserve_session_id_with(|| crate::model::short_id::mint_m("sess"))
+    }
+
+    /// Automation run sessions share the same identity reservation fence.
+    pub fn reserve_automation_session_id(&self) -> String {
+        self.reserve_session_id_with(|| crate::model::short_id::mint_m("asess"))
+    }
+
+    fn reserve_session_id_with(&self, mint: impl FnMut() -> String) -> String {
+        self.hub
+            .reserve_session_id_with(mint)
+            .expect("could not reserve a unique session ID in eight attempts")
     }
 
     /// Register a session before Machine-local workspace preparation begins.
@@ -2511,20 +2499,54 @@ mod tests {
     }
 
     #[test]
-    fn session_counter_honors_live_persistent_and_clock_floors() {
+    fn reserve_session_id_mints_tier_m_and_retries_collisions() {
+        use crate::model::short_id::{TIER_M, is_prefixed_crockford};
+
         let hub = Hub::new();
         hub.create_local_session(
-            "sess-99".to_owned(),
+            "sess-zzzzzzzz".to_owned(),
             "codex".to_owned(),
             "/tmp".to_owned(),
             "test".to_owned(),
             SessionOrigin::Api,
             false,
         );
+        hub.remember_session_ids(["sess-aaaaaaaa".to_owned()]);
+        let supervisor = Supervisor::new(hub.clone(), "/tmp".into(), 1, RuntimeRouter::new());
+        let mut candidates = ["sess-zzzzzzzz", "sess-aaaaaaaa", "sess-bbbbbbbb"].into_iter();
+        let id = supervisor.reserve_session_id_with(|| candidates.next().unwrap().to_owned());
+        assert_eq!(id, "sess-bbbbbbbb");
+        assert!(candidates.next().is_none());
 
-        assert_eq!(initial_counter(&hub, 50, 25), 100);
-        assert_eq!(initial_counter(&hub, 196, 25), 196);
-        assert_eq!(initial_counter(&hub, 196, 10_000), 10_000);
+        // A reservation is held before publication, not just after creation.
+        let mut candidates = ["sess-bbbbbbbb", "sess-cccccccc"].into_iter();
+        assert_eq!(
+            supervisor.reserve_session_id_with(|| candidates.next().unwrap().to_owned()),
+            "sess-cccccccc"
+        );
+        let minted = supervisor.reserve_session_id();
+        assert!(is_prefixed_crockford(&minted, "sess", TIER_M));
+        assert_ne!(supervisor.reserve_session_id(), minted);
+        assert!(hub.delete_session("sess-zzzzzzzz"));
+        assert!(
+            hub.reserve_session_id_with(|| "sess-zzzzzzzz".into())
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn reserve_session_id_bounds_collision_retries() {
+        let hub = Hub::new();
+        hub.remember_session_ids(["sess-zzzzzzzz".to_owned()]);
+        let mut attempts = 0;
+        assert!(
+            hub.reserve_session_id_with(|| {
+                attempts += 1;
+                "sess-zzzzzzzz".to_owned()
+            })
+            .is_none()
+        );
+        assert_eq!(attempts, 8);
     }
 
     #[tokio::test]

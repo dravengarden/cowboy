@@ -122,7 +122,7 @@ primary phone/desktop product path.
 - [`releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md`](releases/antigravity-facade-rtt-3-135-rollout-2026-11-22.md) — Component release 3.135.0 rollout (Antigravity facade round trips) — 2026-11-22
 - [`releases/antigravity-subagents-3-134-rollout-2026-11-22.md`](releases/antigravity-subagents-3-134-rollout-2026-11-22.md) — Component release 3.134.0 rollout (Antigravity subagents) — 2026-11-22
 - [`releases/native-calls-images-2026-10-18.md`](releases/native-calls-images-2026-10-18.md) — Native image Calls source, signed Plugin closure, exact-artifact validation, worker maintenance and recovery boundaries
-- [`requirements.md`](requirements.md) — Normative Provider package, authentication, installation, ownership and OVH Remote deployment invariants
+- [`requirements.md`](requirements.md) — Normative Provider package, authentication, installation, ownership, short entity ID (CR-13) and OVH Remote deployment invariants
 - [`secure-connectivity-design.md`](secure-connectivity-design.md) — Option 1 security/reliability priorities and deferred Option 2 roadmap with unresolved PWA bootstrap questions
 - [`plugin-spatiotemporal-design.md`](plugin-spatiotemporal-design.md) — Target architecture: fixed core, typed components and Plugin composition across Service/Machine; first read-only structural slice implemented
 - [`plugin-composition-checker.md`](plugin-composition-checker.md) — Implemented core diagnostic, generated Rust/TS contracts, graph rules and remaining authority/recovery work

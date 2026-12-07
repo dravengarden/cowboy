@@ -202,12 +202,19 @@ fn a_purged_earlier_spawn_does_not_reverse_the_visible_order() {
 }
 
 #[test]
-fn spawns_filed_out_of_order_still_read_in_creation_order() {
+fn legacy_unstamped_spawns_keep_counter_order_when_filed_out_of_order() {
     let hub = Hub::new();
     filed_creator(&hub, "work");
-    // Ids come from one counter; overlapping creations can be filed in any order.
+    // Older projections can lack a creation stamp; counter IDs still work.
     for id in ["sess-11", "sess-12", "sess-13"] {
         session(&hub, id, "me", "cowboy");
+        hub.inner
+            .sessions
+            .lock()
+            .get_mut(id)
+            .unwrap()
+            .meta
+            .created_at_ms = None;
     }
     for id in ["sess-12", "sess-11", "sess-13"] {
         assert!(hub.place_spawned("creator", id, &me()).unwrap());
@@ -232,6 +239,91 @@ fn spawns_filed_out_of_order_still_read_in_creation_order() {
             "session:sess-13"
         ]
     );
+}
+
+#[test]
+fn new_spawns_filed_out_of_order_follow_creation_stamps_not_crockford_ids() {
+    let hub = Hub::new();
+    filed_creator(&hub, "work");
+    let ids = ["sess-zzzzzzzz", "sess-01234567", "sess-abcdefgh"];
+    for id in ids {
+        session(&hub, id, "me", "cowboy");
+    }
+    let times = ids.map(|id| hub.session_info(id).unwrap().meta.created_at_ms.unwrap());
+    assert!(times[0] < times[1] && times[1] < times[2]);
+    for id in [ids[2], ids[0], ids[1]] {
+        assert!(hub.place_spawned("creator", id, &me()).unwrap());
+    }
+    assert_eq!(displayed(&hub)[1..5], ["creator", ids[0], ids[1], ids[2]]);
+    let rows = workspace(&hub);
+    let at = rows.iter().position(|id| id == "session:creator").unwrap();
+    assert_eq!(
+        rows[at..at + 4],
+        [
+            "session:creator",
+            "session:sess-zzzzzzzz",
+            "session:sess-01234567",
+            "session:sess-abcdefgh"
+        ]
+    );
+}
+
+#[test]
+fn mixed_legacy_and_random_spawns_compare_creation_metadata_first() {
+    let hub = Hub::new();
+    filed_creator(&hub, "work");
+    let ids = [
+        "sess-1700000000000",
+        "sess-1700000001000",
+        "sess-12345678",
+        "sess-zzzzzzzz",
+    ];
+    for id in ids {
+        session(&hub, id, "me", "cowboy");
+    }
+    // A pre-upgrade projection had no metadata. It must not be compared
+    // numerically with a random ID that happens to consist of digits.
+    hub.inner
+        .sessions
+        .lock()
+        .get_mut(ids[0])
+        .unwrap()
+        .meta
+        .created_at_ms = None;
+    for id in [ids[3], ids[2], ids[0], ids[1]] {
+        assert!(hub.place_spawned("creator", id, &me()).unwrap());
+    }
+    assert_eq!(
+        displayed(&hub)[1..6],
+        ["creator", ids[0], ids[1], ids[2], ids[3]]
+    );
+}
+
+#[test]
+fn legacy_and_short_folder_ids_keep_ordinary_placement_and_lookup() {
+    let hub = Hub::new();
+    let old = "f-1eea4d47-17ad-4f45-acfb-314159265358";
+    let new = "f-zw1234";
+    filed_creator(&hub, old);
+    session(&hub, "sess-zzzzzzzz", "me", "cowboy");
+    assert!(
+        hub.place_spawned("creator", "sess-zzzzzzzz", &me())
+            .unwrap()
+    );
+    assert_eq!(placement(&hub, "sess-zzzzzzzz").as_deref(), Some(old));
+    apply(
+        &hub,
+        "folders",
+        "create",
+        json!({"id":new,"name":"New","parent":old}),
+    );
+    apply(
+        &hub,
+        "folders",
+        "place",
+        json!({"session_ids":["sess-zzzzzzzz"],"folder":new}),
+    );
+    assert_eq!(placement(&hub, "sess-zzzzzzzz").as_deref(), Some(new));
 }
 
 #[test]

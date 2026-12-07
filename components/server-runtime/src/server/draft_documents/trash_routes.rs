@@ -7,6 +7,7 @@ use crate::store::draft_documents::{
     DraftChange, DraftDocument, DraftKind, DraftMutation, DraftResult, PurgeDraftError,
     PurgeDraftTarget,
 };
+use sha2::Sha256;
 
 pub(super) fn verify_operator_dataset(
     state: &Arc<AppState>,
@@ -256,16 +257,15 @@ fn prepare_archive_payload(
         })?;
     let is_recovery = row.id.starts_with("recovery-");
     let durable_row_key = row.cmid.as_deref().unwrap_or(&row.id);
-    let doc_id = format!(
-        "sd-{}",
-        &crate::admin::hex_sha256(
-            format!(
-                "{owner}:{session_id}:{durable_row_key}:{}",
-                request.operation_id
-            )
-            .as_bytes()
-        )[..32]
+    let digest = Sha256::digest(
+        format!(
+            "{owner}:{session_id}:{durable_row_key}:{}",
+            request.operation_id
+        )
+        .as_bytes(),
     );
+    let doc_id =
+        cowboy::model::short_id::mint_deterministic("sd", &digest, cowboy::model::short_id::TIER_M);
     let archive_hash = crate::admin::hex_sha256(
         &serde_json::to_vec(&serde_json::json!({
             "session_id": session_id,
@@ -710,5 +710,48 @@ pub async fn restore_to_session(
             StatusCode::INTERNAL_SERVER_ERROR,
             "Draft restore task ended unexpectedly",
         ),
+    }
+}
+
+#[cfg(test)]
+mod id_tests {
+    use super::*;
+    use cowboy::model::short_id::{TIER_M, is_prefixed_crockford};
+
+    #[test]
+    fn archived_session_draft_id_is_short_and_deterministic() {
+        let row = serde_json::from_value(serde_json::json!({
+            "id": "q1", "text": "draft text", "cmid": "client-1"
+        }))
+        .unwrap();
+        let prepare = |operation: &str| {
+            prepare_archive_payload(
+                "owner",
+                "sess-abcde234",
+                &row,
+                TrashSessionDraftRequest {
+                    operation_id: operation.to_owned(),
+                    expected_text: "draft text".to_owned(),
+                    expected_content: vec![],
+                    expected_schedule: None,
+                    title: String::new(),
+                    attachments: vec![],
+                },
+            )
+            .unwrap()
+        };
+        let first = prepare("op-0123456789");
+        let retry = prepare("op-0123456789");
+        assert_eq!(first.mutation.document_id, retry.mutation.document_id);
+        assert!(is_prefixed_crockford(
+            &first.mutation.document_id,
+            "sd",
+            TIER_M
+        ));
+        assert_ne!(
+            first.mutation.document_id,
+            prepare("op-123456789a").mutation.document_id
+        );
+        assert_eq!(first.archive_hash, retry.archive_hash);
     }
 }

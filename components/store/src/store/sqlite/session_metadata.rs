@@ -17,6 +17,7 @@ impl SqliteSessionRow {
             sidebar_detached: false,
             trigger: None,
             id: self.id,
+            created_at_ms: Some(self.created_at_ms),
             provider: self.provider,
             provider_version: self.provider_version,
             provider_generation_digest: self.provider_generation_digest,
@@ -282,8 +283,8 @@ impl SqliteStorage {
         let result = sqlx::query(
             "INSERT INTO sessions(id, provider, provider_version, provider_generation_digest, \
              provider_auth_generation, provider_behavior, machine_id, workspace_id, workspace_name, \
-             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16, ?17, ?18) \
+             workspace_source_path, cwd, title, origin, status, next_seq, system, owner_user_id, execution_binding, provider_account_id, created_at_ms) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, 0, ?15, ?16, ?17, ?18, COALESCE(?19, CAST(strftime('%s', 'now') AS INTEGER) * 1000)) \
              ON CONFLICT (id) DO NOTHING",
         )
         .bind(&meta.id)
@@ -312,6 +313,7 @@ impl SqliteStorage {
         .bind(meta.owner_user_id.as_deref())
         .bind(meta.execution_binding.as_ref().map(crate::execution_environment::ExecutionBinding::record))
         .bind(meta.provider_account_id.as_str())
+        .bind(meta.created_at_ms)
         .execute(&mut *tx)
         .await
         .with_context(|| format!("INSERT SQLite session {}", meta.id))?;

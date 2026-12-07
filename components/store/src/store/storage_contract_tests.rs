@@ -14,8 +14,10 @@ pub(super) use super::fixtures::session;
 fn generated_machine_id_matches_wire_rules() {
     let id = generate_machine_id().expect("random Machine id");
     assert!(valid_machine_id(&id), "{id}");
-    assert!(id.starts_with("m-"), "{id}");
-    assert_eq!(id.len(), 18, "{id}");
+    assert!(
+        crate::model::short_id::is_prefixed_crockford(&id, "m", crate::model::short_id::TIER_S),
+        "{id}"
+    );
 }
 
 async fn execution_binding_restore_contract(url: &str, root: &std::path::Path) {
@@ -1516,12 +1518,65 @@ async fn assert_product_user_contract(store: &Store) -> Result<()> {
     Ok(())
 }
 
+/// Both backends must restore the exact registration stamp, even when
+/// registration and durable insert order differ. Retained soft deletions
+/// cannot be selected by random identity allocation.
+async fn assert_session_creation_stamp_contract(store: &Store) -> Result<()> {
+    let mut first = session("sess-zzzzzzzz");
+    let mut second = session("sess-abcdefgh");
+    first.created_at_ms = Some(1_700_000_000_123);
+    second.created_at_ms = Some(1_700_000_000_124);
+    store.insert_session(&second).await?;
+    store.insert_session(&first).await?;
+    let loaded = store.load_all().await?;
+    let ids = loaded
+        .iter()
+        .filter(|row| row.meta.id == first.id || row.meta.id == second.id)
+        .map(|row| (row.meta.id.as_str(), row.meta.created_at_ms))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        ids,
+        [
+            (first.id.as_str(), first.created_at_ms),
+            (second.id.as_str(), second.created_at_ms)
+        ]
+    );
+    // A retry must not change the durable creation time.
+    let mut replay = first.clone();
+    replay.created_at_ms = Some(1_700_000_000_200);
+    store.insert_session(&replay).await?;
+    assert_eq!(
+        store
+            .load_all()
+            .await?
+            .iter()
+            .find(|row| row.meta.id == first.id)
+            .unwrap()
+            .meta
+            .created_at_ms,
+        first.created_at_ms
+    );
+    store.delete_session(&first.id).await?;
+    assert!(
+        store
+            .load_all()
+            .await?
+            .iter()
+            .all(|row| row.meta.id != first.id)
+    );
+    let reserved = store.retained_session_ids().await?;
+    assert!(reserved.contains(&first.id) && reserved.contains(&second.id));
+    store.delete_session(&second.id).await?;
+    Ok(())
+}
+
 #[allow(clippy::too_many_lines)] // one shared end-to-end contract for every storage backend
 async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
     store.migrate().await?;
     assert_machine_contract(store).await?;
     assert_provider_action_contract(store).await?;
     assert_product_user_contract(store).await?;
+    assert_session_creation_stamp_contract(store).await?;
     let mut pinned_session = session(session_id);
     pinned_session.provider_account_id = uuid::Uuid::new_v4().to_string().try_into().unwrap();
     store.insert_session(&pinned_session).await?;
@@ -1714,6 +1769,10 @@ async fn run_storage_contract(store: &Store, session_id: &str) -> Result<()> {
         .find(|loaded| loaded.meta.id == session_id)
         .context("storage contract session was not restored")?;
     assert_eq!(restored.meta.status, Status::Running);
+    assert!(
+        restored.meta.created_at_ms.is_some(),
+        "legacy rows recover their database creation time"
+    );
     assert_eq!(
         restored.meta.agent_session_id.as_deref(),
         Some("agent-thread")

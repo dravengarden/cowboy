@@ -5,6 +5,7 @@
 //! `cowboy-model` crate exists).
 
 pub mod settings_keys;
+pub mod short_id;
 
 use std::collections::HashSet;
 
@@ -251,6 +252,9 @@ pub struct SessionMeta {
     #[serde(default, skip_serializing_if = "SessionAttention::is_empty")]
     pub attention: SessionAttention,
     pub id: String,
+    /// Creation time (epoch ms), independent of the opaque session ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at_ms: Option<i64>,
     pub provider: String,
     /// The session this one continues as a new agent. Persisted as the
     /// `session_continued_from:` setting and restored onto the projection.

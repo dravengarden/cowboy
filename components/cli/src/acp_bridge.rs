@@ -2915,6 +2915,7 @@ mod tests {
             sidebar_detached: false,
             trigger: None,
             id: "sess-1".to_owned(),
+            created_at_ms: None,
             provider: "codex".to_owned(),
             provider_version: String::new(),
             provider_generation_digest: String::new(),
