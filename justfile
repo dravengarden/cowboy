@@ -606,6 +606,11 @@ execution-lifetime-conformance CLI VERSION SHA256 RECEIPT:
 execution-keeper-conformance KEEPER CLI VERSION SHA256 RECEIPT:
     unshare --user --map-current-user --keep-caps --net bash -euc 'ip link set lo up; exec python3 tools/execution_keeper_conformance.py "$@"' conformance --parent-net-namespace "$(readlink /proc/self/ns/net)" --keeper "{{KEEPER}}" --native-cli "{{CLI}}" --version "{{VERSION}}" --sha256 "{{SHA256}}" --receipt "{{RECEIPT}}"
 
+# Exact packaged native agents with a disposable independent Zion service.
+# The source and release artifacts are inputs; no real credentials or network.
+zion-native-conformance ZION_SOURCE NATIVE_ROOT RECEIPT:
+    unshare --user --map-current-user --keep-caps --net --pid --fork --mount-proc bash -euc 'ip link set lo up; exec setpriv --inh-caps=-all --ambient-caps=-all python3 tools/zion_native_conformance.py "$@"' conformance --zion-source "{{ZION_SOURCE}}" --native-root "{{NATIVE_ROOT}}" --receipt "{{RECEIPT}}"
+
 # Actual native Provider launcher -> worker WS -> Machine manager -> keeper.
 # The PID namespace owns all detached fixture processes; no production auth.
 execution-worker-conformance INPUT RECEIPT:

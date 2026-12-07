@@ -17,7 +17,12 @@
     "tools/claude",
     "tools/execution_",
     "tools/remote_",
+    "tools/zion_execution_fixture.py",
+    "tools/zion_native_conformance.py",
     "tools/matrix_execution_fixture.py",
+    "tools/matrix_native_conformance.py",
+    "plugins/zion/",
+    "plugins/matrix/",
     "components/server-runtime/src/server/execution.rs",
     "components/server-runtime/src/server/execution/",
     "src/bin/cowboy-acp-worker.rs",
@@ -317,7 +322,12 @@
         "components/provider-runtime/execution-probe.mjs",
         "components/provider-runtime/mcp-bindings.mjs",
         "components/provider-runtime/diagnostics-client.mjs",
-        "components/provider-runtime/post-edit-notes.mjs"
+        "components/provider-runtime/post-edit-notes.mjs",
+        "tools/matrix_execution_fixture.py",
+        "plugins/zion/contract.json",
+        "plugins/zion/plugin.json",
+        "plugins/matrix/contract.json",
+        "plugins/matrix/plugin.json"
       ],
       "native": [
         "claude",
@@ -519,7 +529,12 @@
         "plugins/codex/runtime/otel-observation.mjs",
         "plugins/codex/runtime/otel-headers.mjs",
         "tools/third-party.ts",
-        "tools/lib/command.ts"
+        "tools/lib/command.ts",
+        "tools/matrix_execution_fixture.py",
+        "plugins/zion/contract.json",
+        "plugins/zion/plugin.json",
+        "plugins/matrix/contract.json",
+        "plugins/matrix/plugin.json"
       ],
       "native": [
         "codex",
@@ -701,6 +716,46 @@
       "native": [
         "codex",
         "exec-server",
+        "node"
+      ]
+    },
+    "zion-native": {
+      "kind": "packaged",
+      "command": "just zion-native-conformance <zion source> <native-root> <new receipt>",
+      "entry": "tools/zion_native_conformance.py",
+      "paths": [
+        "tools/matrix_native_conformance.py",
+        "tools/matrix_execution_fixture.py",
+        "components/memory-client/",
+        "components/plugin-contract/memory-backend.schema.json",
+        "components/plugin-sdk/src/session_extension.rs",
+        "components/provider-runtime/build.ts",
+        "components/provider-runtime/build-helpers.ts",
+        "components/provider-runtime/owned-sources.ts",
+        "components/provider-runtime/packages/claude-agent-acp/",
+        "components/provider-runtime/packages/codex-acp/",
+        "plugins/zion/contract.json",
+        "plugins/zion/plugin.json",
+        "plugins/matrix/contract.json",
+        "plugins/matrix/plugin.json",
+        "plugins/claude-code/runtime/launch.mjs",
+        "plugins/claude-code/runtime/configuration.mjs",
+        "plugins/claude-code/runtime/context-mod.js",
+        "plugins/claude-code/runtime/mcp.mjs",
+        "plugins/claude-code/runtime/memory.mjs",
+        "plugins/claude-code/runtime/build.ts",
+        "plugins/codex/runtime/build.ts",
+        "plugins/codex/runtime/launch.mjs",
+        "plugins/codex/runtime/memory.mjs",
+        "third_party/codex-acp/",
+        "third_party/claude-agent-acp/",
+        "tools/third-party.ts",
+        "tools/lib/third-party.ts",
+        "tools/lib/command.ts"
+      ],
+      "native": [
+        "codex",
+        "claude",
         "node"
       ]
     }

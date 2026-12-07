@@ -24,7 +24,7 @@ import zlib
 from execution_environment_claude_probe import Claude, ScriptedApi, WorkspaceFixture, tool as native_tool
 from execution_environment_probe import Executor, ProbeFailure, require
 from plugin_runtime_conformance import closed_environment
-from matrix_execution_fixture import MatrixFixture
+from zion_execution_fixture import ZionFixture
 from claude_shell_cases import CASES as SHELL_CASES, normalize as shell_normalize
 from claude_file_cases import CASES as FILE_CASES, effects as file_effects, normalize as file_normalize, setup as file_setup
 from claude_pdf_cases import CASES as PDF_CASES, normalize as pdf_normalize, notes as pdf_notes, setup as pdf_setup
@@ -1577,9 +1577,9 @@ def main():
         "DISABLE_TELEMETRY": "1", "DISABLE_ERROR_REPORTING": "1",
     })
     fixture = WorkspaceFixture(args.target)
-    memory = MatrixFixture(inputs, args.runtime.parent, args.descriptor, "claude", environment)
+    memory = ZionFixture(inputs, args.runtime.parent, args.descriptor, "claude", environment)
     if memory.enabled:
-        api.steps.insert(0, tool("mcp__matrix__" + memory.tool, memory.arguments))
+        api.steps.insert(0, tool(memory.tool_name, memory.arguments))
     def native(resume=None):
         # The packaged ACP adapter disallows only AskUserQuestion without form
         # elicitation; the bound launcher owns every other tool restriction.
@@ -1608,7 +1608,7 @@ def main():
             if inputs.get("require_cowboy_mcp"):
                 target_mcp.update("mcp__cowboy__" + name for name in
                                   ("cowboy_status", "cowboy_read", "cowboy_execute", "cowboy_receipt"))
-            require(not any(name.startswith("mcp__") and name not in target_mcp and not (memory.enabled and name in {"mcp__matrix__memory_search", "mcp__matrix__memory_get", "mcp__matrix__memory_put", "mcp__matrix__memory_forget", "mcp__matrix__memory_read", "mcp__matrix__memory_execute", "mcp__matrix__memory_receipt"}) for name in names), "Unowned MCP tool definitions remain advertised")
+            require(not any(name.startswith("mcp__") and name not in target_mcp and name not in memory.allowed_tools for name in names), "Unowned MCP tool definitions remain advertised")
             # Native's default set (2.1.287): no Glob, Grep or TodoWrite; the
             # task list, web and review tools run where the session runs.
             require(not names or ({"Read", "Edit", "Write", "Bash", "NotebookEdit"} <= names

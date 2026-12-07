@@ -396,8 +396,16 @@ mod tests {
             false
         ));
         for server in ["zion", "matrix"] {
-            assert!(is_child_allowed_extension_tool(server, "memory_search", false));
-            assert!(!is_child_allowed_extension_tool(server, "memory_put", false));
+            assert!(is_child_allowed_extension_tool(
+                server,
+                "memory_search",
+                false
+            ));
+            assert!(!is_child_allowed_extension_tool(
+                server,
+                "memory_put",
+                false
+            ));
         }
         assert!(is_child_allowed_extension_tool(
             "matrix",

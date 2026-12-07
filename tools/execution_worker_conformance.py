@@ -20,7 +20,7 @@ import zlib
 from execution_environment_codex_turn_probe import Api, command, final
 from execution_environment_probe import Executor, ProbeFailure, require
 from plugin_runtime_conformance import closed_environment
-from matrix_execution_fixture import MatrixFixture
+from zion_execution_fixture import ZionFixture
 
 
 def complete_turn(client, thread, prompt="Run the fixture."):
@@ -200,9 +200,9 @@ def main():
         "COWBOY_EXECUTION_DESCRIPTOR": str(args.descriptor),
     })
     home = Path(environment["CODEX_HOME"])
-    memory = MatrixFixture(inputs, args.runtime.parent, args.descriptor, "codex", environment)
+    memory = ZionFixture(inputs, args.runtime.parent, args.descriptor, "codex", environment)
     if memory.enabled:
-        api.steps.insert(0, {"type": "custom_tool_call", "call_id": "fixture-memory", "namespace": "functions", "name": "exec", "input": "text(await tools.mcp__matrix__" + memory.tool + "(" + json.dumps(memory.arguments) + "));"})
+        api.steps.insert(0, {"type": "custom_tool_call", "call_id": "fixture-memory", "namespace": "functions", "name": "exec", "input": "text(await tools." + memory.tool_name + "(" + json.dumps(memory.arguments) + "));"})
     home.mkdir()
     (home / "config.toml").write_text(
         'model = "gpt-6-astra"\nmodel_provider = "cowboy_fixture"\n'

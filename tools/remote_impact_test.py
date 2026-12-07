@@ -2,11 +2,15 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import unittest
 
 from claude_native_behavior_probe import stable
 from execution_claude_worker_conformance import PHASES
 from remote_impact import imports, impact, pinned_changes
+from execution_environment_probe import ProbeFailure
+from zion_execution_fixture import ZionFixture, MEMORY_TOOLS, LEGACY_TOOLS, memory_source, write_binding
+from zion_native_conformance import valid_tool_inventory
 
 ROOT = Path(__file__).resolve().parent.parent
 CHECK_MAP = json.loads((ROOT / "tools/remote_check_map.json").read_text())
@@ -25,7 +29,7 @@ class ImpactTest(unittest.TestCase):
 
     def test_a_claude_native_bump_selects_only_claude_suites(self):
         selected = suites(["plugins/claude-code/provider.json"], native_changed=["claude"])
-        self.assertEqual(set(selected), {"claude-remote-check", "claude-worker", "claude-task-stop"})
+        self.assertEqual(set(selected), {"claude-remote-check", "claude-worker", "claude-task-stop", "zion-native"})
         claude = CHECK_MAP["suites"]["claude-worker"]
         self.assertEqual(selected["claude-worker"]["phases"],
                          sorted(set(claude["phases"]) - set(claude["native_covered"])))
@@ -36,7 +40,7 @@ class ImpactTest(unittest.TestCase):
     def test_a_codex_native_bump_selects_only_codex_suites(self):
         selected = suites(["plugins/codex/provider.json"], native_changed=["codex"])
         self.assertEqual(set(selected), {"codex-adapter-check", "codex-worker", "codex-turn", "child-stop",
-                                         "codex-hooks", "codex-image"})
+                                         "codex-hooks", "codex-image", "zion-native"})
 
     def test_an_executor_bump_runs_every_executor_suite_in_full(self):
         selected = suites(["components/execution-runtime/lock.json"])
@@ -60,13 +64,13 @@ class ImpactTest(unittest.TestCase):
         self.assertIn("claude-managed", suites(["components/machine/src/execution_host/read_only.rs"]))
 
     def test_a_codex_launcher_change_stays_in_its_lane(self):
-        self.assertEqual(set(suites(["plugins/codex/runtime/launch.mjs"])), {"codex-adapter-check", "codex-worker", "codex-image"})
+        self.assertEqual(set(suites(["plugins/codex/runtime/launch.mjs"])), {"codex-adapter-check", "codex-worker", "codex-image", "zion-native"})
 
     def test_the_codex_adapter_source_inputs_select_the_codex_suites(self):
         for path in ["third_party/codex-acp/patches/0001-native-launch-arguments.patch",
                      "third_party/codex-acp/upstream.json", "tools/third-party.ts",
                      "tools/lib/third-party.ts", "tools/lib/command.ts"]:
-            self.assertEqual(set(suites([path])), {"codex-adapter-check", "codex-worker", "codex-image"}, path)
+            self.assertEqual(set(suites([path])), {"codex-adapter-check", "codex-worker", "codex-image", "zion-native"}, path)
 
     def test_the_execution_transport_runs_every_suite_built_on_it(self):
         selected = suites(["components/machine/src/execution_host/ledger.rs"])
@@ -82,7 +86,15 @@ class ImpactTest(unittest.TestCase):
 
     def test_the_shared_memory_client_runs_both_worker_suites(self):
         selected = suites(["components/memory-client/index.mjs"])
-        self.assertEqual(set(selected), {"claude-remote-check", "claude-worker", "codex-worker"})
+        self.assertEqual(set(selected), {"claude-remote-check", "claude-worker", "codex-worker", "zion-native"})
+
+    def test_memory_fixture_aliases_select_both_worker_and_native_gates(self):
+        for path in ["tools/zion_execution_fixture.py", "tools/matrix_execution_fixture.py",
+                     "plugins/zion/contract.json", "plugins/matrix/contract.json"]:
+            selected = suites([path])
+            self.assertEqual(set(selected), {"claude-worker", "codex-worker", "zion-native"}, path)
+        for path in ["tools/zion_native_conformance.py", "tools/matrix_native_conformance.py"]:
+            self.assertEqual(set(suites([path])), {"zion-native"}, path)
 
     def test_the_keeper_binary_runs_every_keeper_suite(self):
         self.assertEqual(set(suites(["components/machine/src/bin/cowboy-execution-host.rs"])), {
@@ -90,7 +102,7 @@ class ImpactTest(unittest.TestCase):
 
     def test_the_codex_acp_launcher_runs_its_handshake_probe(self):
         selected = suites(["components/provider-runtime/packages/codex-acp/launch.mjs"])
-        self.assertEqual(set(selected), {"codex-adapter-check", "codex-worker", "handshake-recovery"})
+        self.assertEqual(set(selected), {"codex-adapter-check", "codex-worker", "handshake-recovery", "zion-native"})
         self.assertIn("handshake-recovery", suites(["components/provider-runtime/lock.json"], native_changed=["node"]))
 
     def test_a_codex_runtime_manifest_change_runs_the_session_fixture_built_from_it(self):
@@ -134,6 +146,39 @@ class ImpactTest(unittest.TestCase):
     def test_files_outside_remote_execution_select_nothing(self):
         changed = ["docs/remote-tools-coverage-audit-2026-10-05.md", "src/config.rs", "web/src/App.tsx"]
         self.assertEqual(impact(changed, CHECK_MAP), {"native_changed": [], "suites": {}, "unmapped": []})
+
+
+class MemoryFixtureTest(unittest.TestCase):
+    def test_backend_source_is_explicit_and_unambiguous(self):
+        self.assertEqual(memory_source({"zion_source": "/fixture/zion"}), ("zion", "/fixture/zion"))
+        self.assertEqual(memory_source({"matrix_source": "/fixture/matrix"}), ("matrix", "/fixture/matrix"))
+        with self.assertRaises(ProbeFailure):
+            memory_source({"zion_source": "/fixture/zion", "matrix_source": "/fixture/matrix"})
+        disabled = ZionFixture({}, None, None, "codex", {})
+        self.assertFalse(disabled.enabled)
+        self.assertEqual(disabled.allowed_tools, set())
+        self.assertEqual(disabled.accept([]), [])
+
+    def test_zion_binding_exercises_canonical_private_lookup(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            environment = {"XDG_CONFIG_HOME": str(root / "config")}
+            config = {"schema": 1, "provider": "codex"}
+            path = write_binding(environment, root, "zion", "codex", config)
+            self.assertEqual(path, root / "config/cowboy/memory/zion/codex.json")
+            self.assertEqual(json.loads(path.read_text()), config)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("COWBOY_MATRIX_CONFIG", environment)
+            legacy = write_binding(environment, root, "matrix", "claude", {"schema": 1, "provider": "claude"})
+            self.assertEqual(environment["COWBOY_MATRIX_CONFIG"], str(legacy))
+            self.assertEqual(legacy.stat().st_mode & 0o777, 0o600)
+
+    def test_zion_requires_exactly_the_four_declared_tools(self):
+        self.assertTrue(valid_tool_inventory("zion", MEMORY_TOOLS))
+        self.assertFalse(valid_tool_inventory("zion", LEGACY_TOOLS))
+        self.assertFalse(valid_tool_inventory("zion", MEMORY_TOOLS[:-1]))
+        self.assertTrue(valid_tool_inventory("matrix", LEGACY_TOOLS, extended=True))
+        self.assertTrue(valid_tool_inventory("matrix", MEMORY_TOOLS))
 
 
 class PinnedChangesTest(unittest.TestCase):
