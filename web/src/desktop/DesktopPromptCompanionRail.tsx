@@ -167,9 +167,9 @@ function CompanionTabs({
       sx={{
         display: "flex",
         alignItems: "center",
-        gap: uiSize(6),
-        px: uiSize(8),
-        py: uiSize(6),
+        gap: uiSize(3),
+        px: uiSize(6),
+        minHeight: uiSize(30),
         minWidth: 0,
         overflowX: "auto",
         flexWrap: "nowrap",
@@ -182,6 +182,7 @@ function CompanionTabs({
           icon: <ChecklistOutlined />,
           reading: planCount ?? "0/0",
           path: "L",
+          ghost: true,
           active: planOpen,
           disabled: !hasPlan,
           onClick: () => toggle("plan"),
@@ -192,16 +193,10 @@ function CompanionTabs({
         spec={{
           id: "companion-queue",
           label: paused ? "Queue · automatic drain paused" : "Queue · messages waiting",
-          icon: paused ? (
-            <>
-              <LayersOutlined />
-              <Pause />
-            </>
-          ) : (
-            <LayersOutlined />
-          ),
+          icon: paused ? <Pause /> : <LayersOutlined />,
           reading: String(queueCount),
           path: "Q",
+          ghost: true,
           active: tab === "queued",
           onClick: () => toggle("queued"),
         }}
@@ -215,6 +210,7 @@ function CompanionTabs({
           icon: <EditNoteOutlined />,
           reading: String(draftCount),
           path: "D",
+          ghost: true,
           active: tab === "draft",
           onClick: () => toggle("draft"),
         }}

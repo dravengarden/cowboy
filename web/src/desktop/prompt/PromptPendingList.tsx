@@ -395,97 +395,139 @@ function QueuePolicyDialog({ sessionId, close }: { sessionId: string; close: () 
   );
 }
 
+function pendingSummary(props: PendingListProps, ctrl: Controller): string {
+  if (ctrl.reordering) return "J/K move · Esc done";
+  if (props.kind === "draft") return `${props.items.length} drafts`;
+  const rows = props.items.filter((row) => !row.currentTurn);
+  const held = rows.filter(
+    (row) => row.id === ctrl.manual.held || row.id === ctrl.manual.manual.current,
+  ).length;
+  const failed = rows.filter((row) => row.status === "failed").length;
+  const phase = props.paused
+    ? "Auto-drain paused"
+    : props.status === "busy"
+      ? "After this turn"
+      : ctrl.connected && rows.length > 0
+        ? "Draining"
+        : "Queue";
+  return [
+    phase,
+    `${rows.length} queued`,
+    held ? `${held} held` : "",
+    failed ? `${failed} failed` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 function PendingListHeader({ props, ctrl }: { props: PendingListProps; ctrl: Controller }) {
   const [settings, setSettings] = useState(false);
   const queued = props.kind === "queued";
+  const summary = pendingSummary(props, ctrl);
   return (
     <Box
       sx={{
         display: "flex",
-        gap: uiSize(4),
+        gap: uiSize(2),
         alignItems: "center",
-        flexWrap: "wrap",
-        px: uiSize(6),
-        pb: uiSize(4),
+        minWidth: 0,
+        minHeight: uiSize(28),
+        px: uiSize(2),
+        "& [data-composer-action]": { flexShrink: 0 },
       }}
     >
-      {queued ? (
+      <Box title={summary} sx={{ flex: 1, minWidth: 0, overflow: "hidden" }}>
+        <Text role="micro" tone="secondary" as="div" truncate>
+          {summary}
+        </Text>
+      </Box>
+      <Box
+        sx={{
+          display: "flex",
+          minWidth: 0,
+          gap: uiSize(2),
+          overflowX: "auto",
+          scrollbarWidth: "none",
+        }}
+      >
+        {!queued && (
+          <PromptChip
+            spec={{
+              id: "new-draft",
+              label: "New session draft",
+              icon: <Add />,
+              shortcut: "N",
+              ghost: true,
+              onClick: props.onNewDraft,
+            }}
+          />
+        )}
+        {queued && (
+          <PromptChip
+            spec={{
+              id: "queue-settings",
+              label: "Queue delivery",
+              icon: <SettingsOutlined />,
+              path: "TD",
+              ghost: true,
+              onClick: () => setSettings(true),
+            }}
+          />
+        )}
+        {settings && (
+          <QueuePolicyDialog sessionId={props.sessionId} close={() => setSettings(false)} />
+        )}
+        {!queued && props.items.length > 1 && (
+          <PromptChip
+            spec={{
+              id: "send-all",
+              label: "Send all",
+              icon: <Send />,
+              path: "TS",
+              ghost: true,
+              disabled: !!props.activeEditId,
+              onClick: ctrl.openSendAll,
+            }}
+          />
+        )}
+        {props.items.length > 0 && (
+          <PromptChip
+            spec={{
+              id: "clear-all",
+              label: queued ? "Clear queue" : "Trash all",
+              icon: <DeleteOutline />,
+              path: "TC",
+              ghost: true,
+              disabled: !!props.activeEditId || (queued && props.items.some((r) => r.currentTurn)),
+              onClick: ctrl.openClear,
+            }}
+          />
+        )}
+        {ctrl.releaseNativeHold && (
+          <PromptChip
+            spec={{
+              id: "release-hold",
+              label: "Release delivery hold",
+              icon: <LockOpenOutlined />,
+              path: "TH",
+              ghost: true,
+              onClick: ctrl.releaseNativeHold,
+            }}
+          />
+        )}
+      </Box>
+      {queued && (
         <PromptChip
           spec={{
             id: "queue-pause",
             label: props.paused ? "Resume queue" : "Pause queue",
             icon: props.paused ? <PlayArrow /> : <Pause />,
+            text: props.paused ? "Resume" : "Pause",
             path: "TP",
+            ghost: true,
             active: props.paused,
             disabled: !ctrl.connected,
             onClick: ctrl.togglePause,
-          }}
-        />
-      ) : (
-        <PromptChip
-          spec={{
-            id: "new-draft",
-            label: "New session draft",
-            icon: <Add />,
-            shortcut: "N",
-            onClick: props.onNewDraft,
-          }}
-        />
-      )}
-      {queued && (
-        <PromptChip
-          spec={{
-            id: "queue-settings",
-            label: "Queue delivery",
-            icon: <SettingsOutlined />,
-            path: "TD",
-            opens: true,
-            onClick: () => setSettings(true),
-          }}
-        />
-      )}
-      {settings && (
-        <QueuePolicyDialog sessionId={props.sessionId} close={() => setSettings(false)} />
-      )}
-      {!queued && props.items.length > 1 && (
-        <PromptChip
-          spec={{
-            id: "send-all",
-            label: "Send all",
-            icon: <Send />,
-            path: "TS",
-            opens: true,
-            disabled: !!props.activeEditId,
-            onClick: ctrl.openSendAll,
-          }}
-        />
-      )}
-      {props.items.length > 0 && (
-        <PromptChip
-          spec={{
-            id: "clear-all",
-            label: queued ? "Clear queue" : "Trash all",
-            icon: <DeleteOutline />,
-            path: "TC",
-            opens: true,
-            disabled: !!props.activeEditId || (queued && props.items.some((r) => r.currentTurn)),
-            onClick: ctrl.openClear,
-          }}
-        />
-      )}
-      {ctrl.reordering && (
-        <Text role="micro" tone="secondary">
-          J/K move · Esc done
-        </Text>
-      )}
-      {ctrl.releaseNativeHold && (
-        <PromptChip
-          spec={{
-            id: "release-hold",
-            label: "Release delivery hold",
-            icon: <LockOpenOutlined />,
-            path: "TH",
-            onClick: ctrl.releaseNativeHold,
           }}
         />
       )}

@@ -9,6 +9,7 @@ import {
   CleaningServicesOutlined,
   Compress,
   EditNoteOutlined,
+  KeyboardArrowDownRounded,
   MoreHoriz,
   Schedule,
   Send,
@@ -20,7 +21,7 @@ import type { Status } from "../protocol";
 import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { toggleComposerSourceMode, useComposerSourceMode } from "../composerSourceMode";
 import { DesktopCacheGlanceButton } from "../SessionCacheGlanceCue";
-import { CacheImpactMark, KeyScope, Keycap, Progress, uiSize } from "../ui";
+import { CacheImpactMark, KeyScope, Keycap, Progress, useUiTokens } from "../ui";
 import { useDesktopWorkspace } from "./DesktopWorkspaceController";
 import { DesktopExclusiveLayerContext } from "./commands/desktopLayerState";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
@@ -90,6 +91,16 @@ function compactReading(compact: NonNullable<DesktopSessionActions["compact"]>) 
   return Math.max(0, Math.min(100, Math.round((compact.used * 100) / compact.size)));
 }
 
+function quietDeliveryActions(specs: readonly PromptChipSpec[]): PromptChipSpec[] {
+  return specs.map((spec) => ({
+    ...spec,
+    ghost: spec.tone !== "primary",
+    // At normal Prompt widths keep only context, overflow and Send/Stop.
+    // Wider panes recover the optional inline actions with their keys.
+    foldBelow: spec.foldRank !== undefined && spec.id !== "compact" ? 500 : undefined,
+  }));
+}
+
 function deliverySpecs(
   props: ToolbarViewProps,
   ready: boolean,
@@ -97,12 +108,14 @@ function deliverySpecs(
   scheduleReady: boolean,
   openMore: () => void,
   moreOpen: boolean,
+  openDelivery: () => void,
+  deliveryReady: boolean,
 ): PromptChipSpec[] {
   const { session } = props;
   const canSteer = ready && session.stop.busy && props.canCurrentTurn && !!props.onCurrentTurn;
   const compact = session.compact;
   const percent = compact && compactReading(compact);
-  return [
+  const specs: PromptChipSpec[] = [
     ...(session.stop.busy
       ? [
           {
@@ -193,7 +206,7 @@ function deliverySpecs(
       : []),
     {
       id: "overflow",
-      dropdown: moreOpen ? "open" : true,
+      active: moreOpen,
       icon: <MoreHoriz />,
       label: "More prompt actions",
       path: "E",
@@ -211,12 +224,26 @@ function deliverySpecs(
     {
       id: "send",
       tone: "primary",
+      join: "left",
       label: props.primaryAction === "save" ? "Save queued changes" : props.sendDescription,
-      icon: <Send />,
+      icon: props.sendIcon ?? <Send />,
       active: props.progress,
       shortcut: "Mod+Enter",
       disabled: !ready,
       onClick: props.onSubmit,
+    },
+  ];
+  return [
+    ...quietDeliveryActions(specs),
+    {
+      id: "delivery",
+      tone: "primary",
+      join: "right",
+      label: "Choose delivery mode",
+      icon: <KeyboardArrowDownRounded />,
+      shortcut: "Alt+Enter",
+      disabled: !deliveryReady,
+      onClick: openDelivery,
     },
   ];
 }
@@ -322,21 +349,34 @@ function FileMenu({
 export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.Element {
   const { session } = props;
   const workspace = useDesktopWorkspace();
+  const tokens = useUiTokens();
   const sourceMode = useComposerSourceMode();
   const overlayOwnsKeys = useContext(DesktopExclusiveLayerContext) !== null || props.overlayOpen;
   const formatRef = useRef<HTMLButtonElement>(null);
   const moreRef = useRef<HTMLButtonElement>(null);
+  const deliveryRef = useRef<HTMLButtonElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [formatAnchor, setFormatAnchor] = useState<HTMLElement | null>(null);
   const [fileAnchor, setFileAnchor] = useState<HTMLElement | null>(null);
   const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
+  const [deliveryAnchor, setDeliveryAnchor] = useState<HTMLElement | null>(null);
   const [folded, setFolded] = useState<readonly string[]>([]);
   const scoped = !overlayOwnsKeys && workspace.focusedRegion === "prompt.composer";
   const ready = props.sendable && !props.pending;
   const canInsert = props.canInsert;
   const saveReady = (props.canSave ?? props.sendable) && !props.pending;
   const scheduleReady = (props.canSchedule ?? true) && ready;
-  const openMore = (): void => setMoreAnchor(moreRef.current);
+  const deliveryReady = (ready && props.canForce) || saveReady || scheduleReady;
+  const openDelivery = (): void => {
+    // Keep the native delivery picker a single gesture when there is an
+    // actual delivery choice. At idle, Save/Schedule still have a split menu.
+    if (ready && props.canForce) props.onForce();
+    else setDeliveryAnchor(deliveryRef.current);
+  };
+  const openMore = (): void => {
+    moreRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    setMoreAnchor(moreRef.current);
+  };
   const openFile = (): void =>
     setFileAnchor(
       toolbarRef.current?.querySelector<HTMLElement>('[data-composer-action="attach"]') ??
@@ -355,7 +395,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     scheduleReady,
     canInsert,
     canJumpFront: ready && props.canJumpFront,
-    canForce: ready && props.canForce,
+    canForce: deliveryReady,
     canSteer: Boolean(ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
     canFork: !!props.onFork,
     submit: props.onSubmit,
@@ -367,17 +407,26 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     file: openFile,
     attach: props.onAttach,
     front: props.onJumpFront,
-    delivery: props.onForce,
+    delivery: openDelivery,
     fork: () => props.onFork?.(),
     more: openMore,
     formatMenu: () => setFormatAnchor(formatRef.current),
     format,
   });
-  const specs = deliverySpecs(props, ready, saveReady, scheduleReady, openMore, moreAnchor !== null);
+  const specs = deliverySpecs(
+    props,
+    ready,
+    saveReady,
+    scheduleReady,
+    openMore,
+    moreAnchor !== null,
+    openDelivery,
+    deliveryReady,
+  );
   const menu = [
     ...specs.filter((spec) => folded.includes(spec.id)),
     {
-      id: "delivery",
+      id: "delivery-mode",
       icon: <CallMergeRounded />,
       label: "Choose delivery mode",
       shortcut: "Alt+Enter",
@@ -385,6 +434,9 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
       onClick: props.onForce,
     },
   ];
+  const deliveryMenu = specs.filter(({ id }) =>
+    ["draft", "schedule", "run-next", "steer"].includes(id),
+  );
   return (
     <KeyScope focused={scoped}>
       <Box
@@ -393,8 +445,8 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
         sx={{
           containerType: "inline-size",
           containerName: "prompt-format",
-          borderTop: 1,
-          borderColor: "divider",
+          borderTop: `1px solid ${tokens.border.subtle}`,
+          bgcolor: tokens.surface.subtle,
           minWidth: 0,
           flexShrink: 0,
           "& [data-composer-action-label]": { display: "none" },
@@ -425,6 +477,9 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           <PromptFoldRow
             specs={specs}
             moreRef={moreRef}
+            deliveryRef={deliveryRef}
+            deliveryOpen={deliveryAnchor !== null}
+            cacheCue={props.cacheCue}
             inScope={scoped}
             stopInScope={!overlayOwnsKeys}
             renderSend={(spec) => (
@@ -441,18 +496,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
             }
           />
         </Box>
-        {props.cacheCue && (
-          <Box
-            sx={{
-              display: "flex",
-              justifyContent: "flex-end",
-              px: uiSize(8),
-              "&:empty": { display: "none" },
-            }}
-          >
-            {props.cacheCue}
-          </Box>
-        )}
         <FileMenu
           anchor={fileAnchor}
           close={() => setFileAnchor(null)}
@@ -460,6 +503,11 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           attach={props.onAttach}
         />
         <ActionMenu anchor={moreAnchor} close={() => setMoreAnchor(null)} specs={menu} />
+        <ActionMenu
+          anchor={deliveryAnchor}
+          close={() => setDeliveryAnchor(null)}
+          specs={deliveryMenu}
+        />
         {session.dialogs}
       </Box>
     </KeyScope>

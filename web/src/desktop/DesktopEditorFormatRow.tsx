@@ -1,6 +1,14 @@
 import { type ReactNode, type RefObject } from "react";
 import { Box, Button, Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/material";
-import { AlternateEmail, AttachFile, MoreHoriz, RawOn } from "@mui/icons-material";
+import {
+  AlternateEmail,
+  AttachFile,
+  CodeOutlined,
+  KeyboardArrowDownRounded,
+  MoreHoriz,
+  NotesOutlined,
+  RawOn,
+} from "@mui/icons-material";
 import { COMPOSER_COMMANDS, COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { EditorPluginToolbar } from "../editorPlugins/EditorPluginToolbar";
 import { HintTooltip } from "../HintTooltip";
@@ -13,10 +21,11 @@ import {
 } from "./commands/workspaceShortcuts";
 import { desktopToolbarActionSx } from "./desktopToolbarAction";
 import { guardToolbarClick, PromptChip } from "./prompt/PromptChip";
-import { UI_ICON, uiSize } from "../ui";
+import { UI_ICON, uiSize, useUiTokens } from "../ui";
 import { isMac } from "../platform";
 
 export const DESKTOP_QUICK_FORMATS = ["bold", "italic", "code", "link", "bulletList"] as const;
+const SESSION_QUICK_FORMATS = [...DESKTOP_QUICK_FORMATS, "codeBlock", "quote", "heading"];
 
 export const DESKTOP_FORMAT_COMMANDS = COMPOSER_COMMANDS.filter(
   (command) => !["slash", "mention", "attach", "sourceMode"].includes(command.id),
@@ -114,6 +123,12 @@ export function DesktopToolbarActionButton({
           size="small"
           sx={{
             ...desktopToolbarActionSx,
+            ...(hideKeycap && {
+              px: uiSize(4),
+              py: 0,
+              height: uiSize(24),
+              color: "text.secondary",
+            }),
             bgcolor: pressed ? "action.selected" : "transparent",
           }}
         >
@@ -157,6 +172,7 @@ function DesktopEditorInsertCluster({
   onSlash,
   onReference,
   onAttach,
+  sharedFilePicker,
   renderAction,
 }: {
   kind: DesktopEditorFormatRowProps["kind"];
@@ -166,10 +182,11 @@ function DesktopEditorInsertCluster({
   onSlash?: (() => void) | undefined;
   onReference?: (() => void) | undefined;
   onAttach: () => void;
+  sharedFilePicker: boolean;
   renderAction: (spec: DesktopToolbarButtonSpec) => ReactNode;
 }): React.JSX.Element {
   return (
-    <Box data-composer-insert sx={{ display: "flex", gap: 0.25 }}>
+    <Box data-composer-insert sx={{ display: "flex", gap: uiSize(1), flexShrink: 0 }}>
       {onSlash &&
         renderAction({
           id: "slash",
@@ -217,7 +234,14 @@ function DesktopEditorInsertCluster({
         })}
       {renderAction({
         id: "attach",
-        icon: <AttachFile sx={{ transform: "scale(0.76)" }} />,
+        icon: (
+          <>
+            {/* The desktop file chooser remains one action for both kinds
+                of insertion; give its two choices their familiar glyphs. */}
+            {sharedFilePicker && <AlternateEmail />}
+            <AttachFile sx={{ transform: "scale(0.76)" }} />
+          </>
+        ),
         label: "Attach",
         title: "Attach image or file",
         key: DESKTOP_WORKSPACE_KEYS.composerAttach,
@@ -332,6 +356,8 @@ function editorActionRenderer({
           icon: spec.icon,
           shortcut: spec.shortcut,
           path: spec.key,
+          text: spec.id === "source" ? spec.label : undefined,
+          ghost: true,
           disabled: spec.disabled,
           active: spec.pressed,
           onClick: spec.onClick,
@@ -356,7 +382,12 @@ function FormattingCommands({
   props: DesktopEditorFormatRowProps;
   renderAction: (spec: DesktopToolbarButtonSpec) => ReactNode;
 }) {
-  const { kind, writable = true, formatIds = DESKTOP_QUICK_FORMATS, onFormat } = props;
+  const {
+    kind,
+    writable = true,
+    formatIds = kind === "session" ? SESSION_QUICK_FORMATS : DESKTOP_QUICK_FORMATS,
+    onFormat,
+  } = props;
   return (
     <>
       {formatIds.map((id) => {
@@ -425,6 +456,79 @@ function extraFormatItems({
   );
 }
 
+function EditorFormatMenuTrigger({
+  kind,
+  menuId,
+  moreRef,
+  moreAnchor,
+  onMoreOpen,
+  scoped,
+}: DesktopEditorFormatRowProps) {
+  return (
+    <HintTooltip
+      title="More formatting"
+      shortcut={desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.composerMore)}
+    >
+      <Button
+        ref={moreRef}
+        aria-label="More formatting"
+        aria-keyshortcuts={desktopWorkspaceSequence("M")}
+        aria-haspopup="menu"
+        aria-controls={moreAnchor ? menuId : undefined}
+        aria-expanded={moreAnchor ? "true" : undefined}
+        data-composer-action="more"
+        size="small"
+        color="inherit"
+        onPointerDown={(event) => {
+          if (event.button === 0) event.preventDefault();
+        }}
+        onClick={(event) => onMoreOpen(event.currentTarget)}
+        sx={{
+          ...desktopToolbarActionSx,
+          ...(kind === "session" && { px: uiSize(3), py: 0, height: uiSize(24) }),
+        }}
+      >
+        {kind === "session" ? <KeyboardArrowDownRounded /> : <MoreHoriz />}
+        {kind !== "session" && (
+          <LeaderKeycap
+            leaderKey={DESKTOP_WORKSPACE_KEYS.composerMore}
+            scopeAvailable={scoped}
+            {...(moreAnchor ? { availability: "active" as const } : {})}
+          />
+        )}
+      </Button>
+    </HintTooltip>
+  );
+}
+
+const sessionFormatSx = {
+  overflowX: "auto",
+  overflowY: "hidden",
+  scrollbarWidth: "none",
+  flexShrink: 0,
+  minWidth: 0,
+  "& [data-format-tier]": { display: "none" },
+  // These budgets follow the pane's own width and font scale, not viewport
+  // width. The More formatting menu exposes every shed command and its chord.
+  "@container prompt-format (min-width: 21rem)": {
+    "& [data-format-tier='primary']": { display: "inline-flex" },
+  },
+  "@container prompt-format (min-width: 25rem)": {
+    "& [data-format-tier='secondary']": { display: "inline-flex" },
+  },
+  "@container prompt-format (min-width: 32rem)": {
+    "& [data-format-tier='extra']": { display: "inline-flex" },
+  },
+  // At unusually narrow/font-heavy panes Source and slash remain in More
+  // formatting with their keys, not clipped by the editor.
+  "@container prompt-format (max-width: 16rem)": {
+    "& [data-composer-action='source']": { display: "none" },
+  },
+  "@container prompt-format (max-width: 12rem)": {
+    "& [data-composer-action='slash']": { display: "none" },
+  },
+};
+
 /** Shared Desktop editing row used by New Prompt, Session Drafts, Queue item
  *  editing, and independent Draft documents so every writing surface exposes
  *  the same formatting controls, plugins, attachments, and Source toggle. */
@@ -437,10 +541,7 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
     canAttach,
     writable = true,
     sourceMode,
-    scoped,
-    moreRef,
     moreAnchor,
-    onMoreOpen,
     onMoreClose,
     onSlash,
     onReference,
@@ -451,7 +552,31 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
     trailing,
   } = props;
   const renderAction = editorActionRenderer(props);
-
+  const tokens = useUiTokens();
+  const session = kind === "session";
+  const formats = <FormattingCommands props={props} renderAction={renderAction} />;
+  const insert = (
+    <DesktopEditorInsertCluster
+      kind={kind}
+      canInsert={canInsert}
+      canAttach={canAttach}
+      writable={writable}
+      onSlash={onSlash}
+      onReference={filePicker ? undefined : onReference}
+      onAttach={filePicker ?? onAttach}
+      sharedFilePicker={session && !!filePicker}
+      renderAction={renderAction}
+    />
+  );
+  const source = renderAction({
+    id: "source",
+    icon: session ? sourceMode ? <CodeOutlined /> : <NotesOutlined /> : <RawOn />,
+    label: session ? (sourceMode ? "Raw" : "Rich") : "Source",
+    title: sourceMode ? "Switch to live preview" : "Switch to Source mode",
+    key: DESKTOP_WORKSPACE_KEYS.toggleSourceMode,
+    pressed: sourceMode,
+    onClick: onToggleSourceMode,
+  });
   return (
     <>
       <Box
@@ -461,79 +586,23 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
         sx={{
           display: "flex",
           alignItems: "center",
-          flexWrap: kind === "session" ? "nowrap" : "wrap",
-          ...(kind === "session" && {
-            overflow: "hidden",
-            flexShrink: 0,
-            minWidth: 0,
-            "& [data-format-tier]": { display: "none" },
-            "@container prompt-format (min-width: 29rem)": {
-              "& [data-format-tier='primary']": { display: "inline-flex" },
-            },
-            "@container prompt-format (min-width: 37rem)": {
-              "& [data-format-tier='secondary']": { display: "inline-flex" },
-            },
-            "@container prompt-format (min-width: 45rem)": {
-              "& [data-format-tier='extra']": { display: "inline-flex" },
-            },
-            // At unusually narrow/font-heavy panes Source and slash remain in
-            // More formatting with their keys, not clipped by the editor.
-            "@container prompt-format (max-width: 16rem)": {
-              "& [data-composer-action='source']": { display: "none" },
-            },
-            "@container prompt-format (max-width: 12rem)": {
-              "& [data-composer-action='slash']": { display: "none" },
-            },
-          }),
-          gap: 0.25,
-          px: 1,
-          pt: 0.5,
-          pb: 0.25,
+          flexWrap: session ? "nowrap" : "wrap",
+          ...(session
+            ? {
+                ...sessionFormatSx,
+                minHeight: uiSize(32),
+                borderBottom: `1px solid ${tokens.border.subtle}`,
+                gap: uiSize(1),
+                px: uiSize(6),
+              }
+            : { gap: 0.25, px: 1, pt: 0.5, pb: 0.25 }),
         }}
       >
-        <DesktopEditorInsertCluster
-          kind={kind}
-          canInsert={canInsert}
-          canAttach={canAttach}
-          writable={writable}
-          onSlash={onSlash}
-          onReference={filePicker ? undefined : onReference}
-          onAttach={filePicker ?? onAttach}
-          renderAction={renderAction}
-        />
-        <Divider orientation="vertical" flexItem sx={{ my: 0.75, mx: 0.5 }} />
-        <FormattingCommands props={props} renderAction={renderAction} />
-        <HintTooltip
-          title="More formatting"
-          shortcut={desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.composerMore)}
-        >
-          <Button
-            ref={moreRef}
-            aria-label="More formatting"
-            aria-keyshortcuts={desktopWorkspaceSequence("M")}
-            aria-haspopup="menu"
-            aria-controls={moreAnchor ? menuId : undefined}
-            aria-expanded={moreAnchor ? "true" : undefined}
-            data-composer-action="more"
-            size="small"
-            color="inherit"
-            onPointerDown={(event) => {
-              if (event.button === 0) event.preventDefault();
-            }}
-            onClick={(event) => onMoreOpen(event.currentTarget)}
-            sx={desktopToolbarActionSx}
-          >
-            <MoreHoriz />
-            {kind !== "session" && (
-              <LeaderKeycap
-                leaderKey={DESKTOP_WORKSPACE_KEYS.composerMore}
-                scopeAvailable={scoped}
-                {...(moreAnchor ? { availability: "active" as const } : {})}
-              />
-            )}
-          </Button>
-        </HintTooltip>
-        {kind === "session" ? (
+        {session ? formats : insert}
+        <Divider orientation="vertical" flexItem sx={{ my: uiSize(8), mx: uiSize(3) }} />
+        {session ? insert : formats}
+        {!session && <EditorFormatMenuTrigger {...props} />}
+        {session ? (
           <Box
             sx={{
               display: "flex",
@@ -550,15 +619,14 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
         )}
         <Box sx={{ flex: 1 }} />
         {trailing}
-        {renderAction({
-          id: "source",
-          icon: <RawOn />,
-          label: "Source",
-          title: sourceMode ? "Switch to live preview" : "Switch to Source mode",
-          key: DESKTOP_WORKSPACE_KEYS.toggleSourceMode,
-          pressed: sourceMode,
-          onClick: onToggleSourceMode,
-        })}
+        {session ? (
+          <Box sx={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
+            {source}
+            <EditorFormatMenuTrigger {...props} />
+          </Box>
+        ) : (
+          source
+        )}
       </Box>
       <DesktopEditorMoreMenu
         kind={kind}

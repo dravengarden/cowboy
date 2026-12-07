@@ -7,7 +7,10 @@ import {
   ViewStreamOutlined,
   WindowOutlined,
 } from "@mui/icons-material";
-import { ChoiceMenu, type ChoiceMenuOption, uiSize } from "../../ui";
+import { Box } from "@mui/material";
+import { ChoiceMenu, type ChoiceMenuOption, StatusDot, Text, uiSize } from "../../ui";
+import type { SessionMeta } from "../../protocol";
+import { type UiTone } from "../../ui/tokens/designTokens";
 import type { TilingPreset } from "../stage/tilingStore";
 import { useDesktopStage } from "./stageContext";
 
@@ -48,18 +51,32 @@ export function DesktopLayoutMenu() {
   );
 }
 
+function targetTone(session: SessionMeta | undefined, pinned: boolean): UiTone {
+  if (!session) return "neutral";
+  if (pinned || session.status === "interrupted") return "warning";
+  if (session.status === "crashed") return "error";
+  if (session.status === "busy" || session.status === "starting") return "accent";
+  return session.status === "running" ? "success" : "neutral";
+}
+
 export function DesktopPromptTargetMenu() {
   const stage = useDesktopStage();
   const { prompt } = stage;
   const { pinned, target } = prompt.state;
-  // A pinned but no-longer-writable target must stay visible and unlockable.
-  if (prompt.targets.length < 2 && !pinned) return null;
   const options: ChoiceMenuOption<string>[] = prompt.targets.map((candidate) => {
     const session = stage.sessions.get(candidate.sessionId);
+    const title =
+      candidate.sessionId === stage.root?.id ? "Main" : (session?.title ?? candidate.sessionId);
     return {
       id: candidate.sessionId,
-      title:
-        candidate.sessionId === stage.root?.id ? "Main" : (session?.title ?? candidate.sessionId),
+      title,
+      short: `[${candidate.paneId}] → ${title}`,
+      icon: (
+        <StatusDot
+          size={6}
+          tone={targetTone(session, pinned && candidate.sessionId === target?.sessionId)}
+        />
+      ),
       detail: `Pane ${candidate.paneId} · ${session?.provider ?? ""}`,
     };
   });
@@ -67,36 +84,51 @@ export function DesktopPromptTargetMenu() {
     options.push({
       id: target.sessionId,
       title: stage.sessions.get(target.sessionId)?.title ?? "Unavailable target",
+      short: `[${target.paneId}] → Unavailable`,
+      icon: <StatusDot size={6} tone="warning" />,
       detail: "Not writable",
     });
   return (
-    <ChoiceMenu
-      label="Prompt target"
-      chord="␣WT"
-      options={options}
-      value={target?.sessionId}
-      tone={pinned ? "warning" : "accent"}
-      status={pinned ? <LockOutlined sx={{ fontSize: uiSize(13) }} /> : undefined}
-      open={stage.menu === "target"}
-      onOpenChange={(open) => stage.setMenu(open ? "target" : null)}
-      onChange={(id) => {
-        const next = prompt.targets.find((candidate) => candidate.sessionId === id);
-        if (next) prompt.select(next);
-        stage.setMenu(null);
-      }}
-      actions={[
-        {
-          id: "pin",
-          title: pinned ? "Unlock target" : "Pin target",
-          key: "P",
-          icon: <LockOutlined />,
-          active: pinned,
-        },
-      ]}
-      onAction={() => {
-        prompt.togglePin();
-        stage.setMenu(null);
-      }}
-    />
+    <Box sx={{ minWidth: 0, display: "flex", flexShrink: 1 }}>
+      <ChoiceMenu
+        label="Prompt target"
+        chord="␣WT"
+        options={options}
+        value={target?.sessionId}
+        triggerIcon={
+          !target ? (
+            <Box sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(5) }}>
+              <StatusDot size={6} />
+              <Text role="caption" truncate>
+                Unavailable
+              </Text>
+            </Box>
+          ) : undefined
+        }
+        tone={pinned ? "warning" : "accent"}
+        align="start"
+        status={pinned ? <LockOutlined sx={{ fontSize: uiSize(13) }} /> : undefined}
+        open={stage.menu === "target"}
+        onOpenChange={(open) => stage.setMenu(open ? "target" : null)}
+        onChange={(id) => {
+          const next = prompt.targets.find((candidate) => candidate.sessionId === id);
+          if (next) prompt.select(next);
+          stage.setMenu(null);
+        }}
+        actions={[
+          {
+            id: "pin",
+            title: pinned ? "Unlock target" : "Pin target",
+            key: "P",
+            icon: <LockOutlined />,
+            active: pinned,
+          },
+        ]}
+        onAction={() => {
+          prompt.togglePin();
+          stage.setMenu(null);
+        }}
+      />
+    </Box>
   );
 }

@@ -1,10 +1,10 @@
 import { Box, Stack } from "@mui/material";
-import { KeyboardDoubleArrowLeft } from "@mui/icons-material";
-import { ChromeAction, Notice, Text, uiSize, useUiTokens } from "../../ui";
+import { FullscreenOutlined, KeyboardDoubleArrowLeft, Refresh } from "@mui/icons-material";
+import { ChromeAction, Notice, uiSize, useUiTokens } from "../../ui";
 import { DesktopComposer } from "../DesktopComposer";
-import { DesktopConnectionNotice } from "../DesktopConnectionNotice";
-import { DesktopRegionShortcut } from "../DesktopRegionShortcut";
-import { DESKTOP_FOCUS_PROMPT_SHORTCUT } from "../commands/workspaceShortcuts";
+import { useDesktopCommandActions } from "../commands/DesktopCommandProvider";
+import { DesktopPromptRunConfigStrip } from "../prompt/DesktopPromptRunConfigStrip";
+import { guardToolbarClick } from "../prompt/PromptChip";
 import { useDesktopStage } from "./stageContext";
 import { DesktopPromptTargetMenu } from "./DesktopStageMenus";
 import { DesktopHeldPromptRows } from "./DesktopHeldPromptRows";
@@ -26,6 +26,7 @@ function PromptEditor({ session }: { session: SessionMeta }) {
 export function DesktopStagePrompt() {
   const stage = useDesktopStage();
   const tokens = useUiTokens();
+  const { execute } = useDesktopCommandActions();
   const target = stage.prompt.bound ? stage.sessions.get(stage.prompt.bound.sessionId) : undefined;
   const show = stage.geometry.promptW > 0;
   // Keep the keyed editor mounted during Zoom/Zen/Fold. A visibility change
@@ -56,26 +57,37 @@ export function DesktopStagePrompt() {
           data-desktop-pane-header
           direction="row"
           alignItems="center"
-          gap={uiSize(5)}
+          gap={uiSize(3)}
+          onClickCapture={guardToolbarClick}
           sx={{
             flexShrink: 0,
-            height: uiSize(36),
+            height: uiSize(32),
             px: uiSize(6),
             borderBottom: `1px solid ${tokens.border.subtle}`,
             bgcolor: tokens.surface.subtle,
             minWidth: 0,
             overflowX: "auto",
+            "& [data-ui-chrome-action='neutral']": {
+              bgcolor: "transparent",
+              borderColor: "transparent",
+              "&:hover": { bgcolor: tokens.surface.hover, borderColor: "transparent" },
+            },
           }}
         >
-          <Text role="overline" sx={{ whiteSpace: "nowrap" }}>
-            Prompt
-          </Text>
           <DesktopPromptTargetMenu />
           <Box sx={{ flex: 1, minWidth: 0 }} />
-          <DesktopRegionShortcut
-            shortcut={DESKTOP_FOCUS_PROMPT_SHORTCUT}
-            title="Focus Prompt"
-            singleKeycap={DESKTOP_FOCUS_PROMPT_SHORTCUT}
+          <ChromeAction
+            icon={<Refresh />}
+            shortcut="␣TL"
+            label="Reload focused session runtime"
+            disabled={!stage.focusedTab?.surface.sessionId}
+            onClick={() => execute("topbar.reload", { anyScope: true })}
+          />
+          <ChromeAction
+            icon={<FullscreenOutlined />}
+            shortcut="␣WZ"
+            label="Zoom focused pane"
+            onClick={() => execute("workspace.toggleZoom", { anyScope: true })}
           />
           <ChromeAction
             icon={<KeyboardDoubleArrowLeft />}
@@ -84,14 +96,12 @@ export function DesktopStagePrompt() {
             onClick={stage.togglePrompt}
           />
         </Stack>
+        {target && <DesktopPromptRunConfigStrip session={target} />}
         {target ? (
           <Box
             data-cockpit-prompt-editor
             sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}
           >
-            <Box sx={{ px: uiSize(7), flexShrink: 0, minWidth: 0 }}>
-              <DesktopConnectionNotice />
-            </Box>
             <DesktopHeldPromptRows key={`held:${target.id}`} sessionId={target.id} />
             <PromptEditor key={`editor:${target.id}`} session={target} />
           </Box>

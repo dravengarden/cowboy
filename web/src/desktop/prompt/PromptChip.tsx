@@ -22,13 +22,20 @@ export interface PromptChipSpec {
   shortcut?: string | undefined;
   path?: string | undefined;
   reading?: string | undefined;
+  text?: string | undefined;
   tone?: "neutral" | "primary" | "danger" | "error" | undefined;
+  /** Quiet action, with a tinted fill for pressed state but no frame. */
+  ghost?: boolean | undefined;
+  /** Square the joined edge of the two halves of split Send. */
+  join?: "left" | "right" | undefined;
   active?: boolean | undefined;
   disabled?: boolean | undefined;
   onClick: () => void;
   dropdown?: boolean | "open" | undefined;
   opens?: boolean | undefined;
   foldRank?: number | undefined;
+  /** Secondary actions belong in More until the bar has this much design-px room. */
+  foldBelow?: number | undefined;
 }
 
 export function promptKey(spec: Pick<PromptChipSpec, "shortcut" | "path">): string | undefined {
@@ -78,8 +85,8 @@ export function PromptChip({
         : active
           ? { bg: tokens.accent.softBg, fg: tokens.accent.fg, border: tokens.accent.softBorder }
           : { bg: tokens.surface.panel, fg: tokens.text.secondary, border: tokens.border.subtle };
-  const keyState: KeycapState =
-    disabled || !inScope ? "inactive" : active ? "active" : "available";
+  const keyState: KeycapState = disabled || !inScope ? "inactive" : active ? "active" : "available";
+  const radius = `${UI_RADIUS.control}px`;
   return (
     <ButtonBase
       {...button}
@@ -106,14 +113,23 @@ export function PromptChip({
         gap: uiSize(4),
         height: uiSize(24),
         boxSizing: "border-box",
-        ...uiHitSlop(24),
+        ...uiHitSlop(24, spec.join ? "block" : "both"),
         pl: uiSize(6),
         pr: uiSize(3),
         flexShrink: 0,
         whiteSpace: "nowrap",
-        borderRadius: `${UI_RADIUS.control}px`,
-        border: `1px solid ${palette.border}`,
-        bgcolor: palette.bg,
+        borderRadius:
+          spec.join === "left"
+            ? `${radius} 0 0 ${radius}`
+            : spec.join === "right"
+              ? `0 ${radius} ${radius} 0`
+              : radius,
+        border: `1px solid ${spec.ghost ? "transparent" : palette.border}`,
+        borderLeftColor:
+          spec.join === "right" && tone === "primary"
+            ? `color-mix(in oklch, ${tokens.accent.contrastText} 28%, ${palette.border})`
+            : undefined,
+        bgcolor: spec.ghost && !active ? "transparent" : palette.bg,
         color: palette.fg,
         ...UI_CHIP_LABEL,
         opacity: disabled ? 0.45 : 1,
@@ -147,6 +163,7 @@ export function PromptChip({
           </Box>
         )}
       </Box>
+      {spec.text && <Box component="span">{spec.text}</Box>}
       {spec.dropdown && <DropdownCaret open={spec.dropdown === "open"} />}
       {keys && (
         <Keycap

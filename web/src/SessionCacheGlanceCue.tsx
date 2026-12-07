@@ -1,14 +1,11 @@
 import { cssTint, paletteToneVar } from "./ui/themes/variables";
-import { UI_TYPE } from "./ui/tokens/designTokens";
+import { UI_RADIUS, uiSize } from "./ui/tokens/designTokens";
 import { useEffect, useMemo, useState } from "react";
-import { Box, Button, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, ButtonBase, Stack, Tooltip, Typography } from "@mui/material";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
-import {
-  fetchSessionCacheMetrics,
-  type SessionCacheMetricsResponse,
-} from "./cacheMetricsApi";
+import { fetchSessionCacheMetrics, type SessionCacheMetricsResponse } from "./cacheMetricsApi";
 import { useCacheProtectionStatus } from "./ContextRolloverSettings";
-import { desktopToolbarActionSx } from "./desktop/desktopToolbarAction";
+import { useUiTokens } from "./ui";
 import type { MetricTone } from "./InfoMetricVisuals";
 import { currentProviderEntry, useProviderCatalog } from "./providerCatalog";
 import { deriveCacheGlanceCue } from "./sessionCacheUi";
@@ -20,7 +17,7 @@ function glanceDotColor(tone: MetricTone): string {
   return tone === "neutral" ? "text.disabled" : `${tone}.main`;
 }
 
-/** Calm Layer-1 Prompt Cache glance button for Desktop Composer toolbar.
+/** Calm inline Prompt Cache glance button beside the Context reading.
  *  Neutral in normal warm state; highlights only on expiry, active paid keepalive,
  *  or host-policy cold-resume advisory. Click jumps straight to Run Configuration -> Context. */
 export function DesktopCacheGlanceButton({
@@ -28,6 +25,7 @@ export function DesktopCacheGlanceButton({
 }: {
   sessionId: string;
 }): React.JSX.Element | null {
+  const tokens = useUiTokens();
   const [data, setData] = useState<SessionCacheMetricsResponse | null>(null);
   const [refreshTick, setRefreshTick] = useState(0);
   const [clockMs, setClockMs] = useState(() => Date.now());
@@ -113,9 +111,7 @@ export function DesktopCacheGlanceButton({
 
   return (
     <Tooltip title={tooltipContent}>
-      <Button
-        size="small"
-        color="inherit"
+      <ButtonBase
         data-composer-action="cache-glance"
         data-cache-glance-attention={attentionTone ?? undefined}
         aria-label={`Prompt cache: ${cue.shortLabel}`}
@@ -123,32 +119,29 @@ export function DesktopCacheGlanceButton({
           if (event.button === 0) event.preventDefault();
         }}
         onClick={(): void => openSessionSettings("cache", sessionId)}
-        sx={[
-          desktopToolbarActionSx,
-          (_theme) =>
-            attentionTone !== null
-              ? {
-                  color: `${attentionTone}.main`,
-                  bgcolor: cssTint(paletteToneVar(attentionTone), 0.08),
-                  "&:hover": { bgcolor: cssTint(paletteToneVar(attentionTone), 0.14) },
-                }
-              : { color: "text.secondary" },
-        ]}
+        sx={{
+          width: "100%",
+          height: uiSize(24),
+          flexShrink: 0,
+          color: tokens.text.secondary,
+          borderRadius: `${UI_RADIUS.inset}px`,
+          bgcolor:
+            attentionTone === null ? "transparent" : cssTint(paletteToneVar(attentionTone), 0.08),
+          "&:hover": { bgcolor: tokens.surface.hover },
+          "&.Mui-focusVisible": { outline: `2px solid ${tokens.border.focus}`, outlineOffset: -2 },
+        }}
       >
         <Box
           aria-hidden="true"
           sx={{
-            width: 6,
-            height: 6,
+            width: uiSize(6),
+            height: uiSize(6),
             borderRadius: "50%",
             bgcolor: glanceDotColor(cue.tone),
             flexShrink: 0,
           }}
         />
-        <Box component="span" sx={{ fontSize: UI_TYPE.xs, whiteSpace: "nowrap" }}>
-          {cue.shortLabel}
-        </Box>
-      </Button>
+      </ButtonBase>
     </Tooltip>
   );
 }
