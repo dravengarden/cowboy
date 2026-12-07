@@ -1,11 +1,9 @@
 import {
   CloseRounded,
-  HelpOutline,
   InsightsOutlined,
   KeyboardOutlined,
   NotificationsActiveOutlined,
   Refresh,
-  TerminalOutlined,
 } from "@mui/icons-material";
 import { Box, ButtonBase, Stack, Tooltip } from "@mui/material";
 import { ChromeBar, StatusSegment } from "../ui/workbench/ChromeBar";
@@ -13,7 +11,6 @@ import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { QuotaStrip, type QuotaAccountReading } from "../ui/workbench/QuotaStrip";
 import {
   ChromeAction,
-  Keycap,
   LoadingMark,
   UI_FONT_FAMILY,
   UI_ICON,
@@ -164,7 +161,8 @@ export interface DesktopStatusLineViewProps {
   fenced?: boolean | undefined;
   onReload?: (() => void) | undefined;
   modeLabel: string;
-  modeColor: string;
+  /** Legacy embedding prop; the badge's tone is derived from modeLabel. */
+  modeColor?: string;
   modeTooltip: string;
   paneLabel: string;
   stageReading?: StatusLineStageReading | undefined;
@@ -175,6 +173,7 @@ export interface DesktopStatusLineViewProps {
   macro?: { register: string; stop: () => void } | null;
   hints: readonly StatusLineHint[];
   allHighPriority?: boolean;
+  /** Session lifecycle is shown in the tab and Prompt header, not here. */
   status?: Status | undefined;
   syncLabel: string;
   syncColor: string;
@@ -183,98 +182,78 @@ export interface DesktopStatusLineViewProps {
   syncPhase?: SyncPhase | undefined;
   onRetrySync?: (() => void) | undefined;
   onOpenCommands?: (() => void) | undefined;
+  /** Legacy embedding prop; the shortcut guide is reached through Commands or its chord. */
   onOpenShortcuts?: (() => void) | undefined;
 }
 
 function StatusLineModeBadge({
   modeLabel,
-  modeColor,
   modeTooltip,
-}: Pick<DesktopStatusLineViewProps, "modeLabel" | "modeColor" | "modeTooltip">) {
-  const tokens = useUiTokens();
+}: Pick<DesktopStatusLineViewProps, "modeLabel" | "modeTooltip">) {
   const tone =
     modeLabel === "INSERT"
       ? "success"
-      : modeLabel === "NORMAL"
-        ? "neutral"
-        : modeLabel.startsWith("VISUAL")
-          ? "warning"
-          : "accent";
-  const palette = tokens.tones[tone];
+      : modeLabel === "RESIZE" || modeLabel === "CAPTURE" || modeLabel.startsWith("VISUAL")
+        ? "warning"
+        : "accent";
   return (
     <Tooltip title={modeTooltip}>
-      <Box
-        component="span"
-        data-desktop-mode-badge
-        sx={{
-          display: "inline-flex",
-          alignItems: "center",
-          justifyContent: "center",
-          flexShrink: 0,
-          height: uiSize(20),
-          minWidth: uiSize(62),
-          px: uiSize(5),
-          borderRadius: `${UI_RADIUS.inset}px`,
-          bgcolor: palette.bg,
-          border: `1px solid ${palette.border}`,
-          color: tone === "accent" ? modeColor : palette.fg,
-          boxSizing: "border-box",
-          fontFamily: UI_FONT_FAMILY.mono,
-          fontSize: UI_TYPE.sm,
-          fontWeight: UI_WEIGHT.strong,
-          whiteSpace: "nowrap",
-        }}
-      >
-        {modeLabel}
+      <Box component="span" data-desktop-mode-badge sx={{ display: "inline-flex", flexShrink: 0 }}>
+        <StatusSegment label={modeLabel} tone={tone} solid />
       </Box>
     </Tooltip>
   );
 }
 
 function StatusLineStageSegments({ reading }: { reading: StatusLineStageReading }) {
-  const tokens = useUiTokens();
   return (
     <>
       {reading.prompt && (
-        <StatusLineSegment
-          label={
-            <Box
-              component="span"
-              sx={{ maxWidth: uiSize(220), overflow: "hidden", textOverflow: "ellipsis" }}
-            >
-              {reading.prompt.label}
-            </Box>
-          }
-          tooltip={reading.prompt.label}
-          color={tokens.tones[reading.prompt.warning ? "warning" : "info"].fg}
-          mono
+        <Tooltip title={reading.prompt.label}>
+          <Box
+            component="span"
+            sx={{
+              display: "inline-flex",
+              maxWidth: uiSize(220),
+              flexShrink: 0,
+              "& > span": { minWidth: 0 },
+              "& > span > span": { overflow: "hidden", textOverflow: "ellipsis" },
+            }}
+          >
+            <StatusSegment
+              label={reading.prompt.label}
+              tone={reading.prompt.warning ? "warning" : "info"}
+            />
+          </Box>
+        </Tooltip>
+      )}
+      {reading.layoutLabel && (
+        <StatusSegment
+          label={reading.layoutLabel}
+          tone={reading.layoutLabel.startsWith("ZOOM:") ? "warning" : "neutral"}
         />
       )}
-      {reading.layoutLabel && <StatusLineSegment label={reading.layoutLabel} mono />}
     </>
   );
 }
 
 function StatusLineAnswer({ attention }: { attention: StatusLineStageReading["attention"] }) {
-  // Keep an existing slot when nothing is waiting. Attention must not shift
-  // quota or the connection/command controls sideways when a request arrives.
+  if (attention.count === 0) return null;
+  // The sync and leader instruments stay at the right edge. Quota can use
+  // the room for Answer until there is actually something to answer.
   return (
-    <Box
-      data-desktop-answer-slot
-      sx={{ width: uiSize(94), flexShrink: 0, display: "flex", justifyContent: "flex-end" }}
-    >
-      {attention.count > 0 &&
-        (attention.onAnswer ? (
-          <ChromeAction
-            icon={<NotificationsActiveOutlined />}
-            label={`Answer ${attention.targetLabel ?? "waiting request"} (${attention.count} waiting)`}
-            text="Answer"
-            shortcut="␣A"
-            onClick={attention.onAnswer}
-          />
-        ) : (
-          <StatusSegment label={`${attention.count} waiting`} tone="warning" />
-        ))}
+    <Box data-desktop-answer-slot sx={{ flexShrink: 0, display: "flex", alignItems: "center" }}>
+      {attention.onAnswer ? (
+        <ChromeAction
+          icon={<NotificationsActiveOutlined />}
+          label={`Answer ${attention.targetLabel ?? "waiting request"} (${attention.count} waiting)`}
+          text="Answer"
+          shortcut="␣A"
+          onClick={attention.onAnswer}
+        />
+      ) : (
+        <StatusSegment label={`${attention.count} waiting`} tone="warning" />
+      )}
     </Box>
   );
 }
@@ -301,7 +280,8 @@ function StatusLineSyncSlot({
   | "syncPhase"
   | "onRetrySync"
 >) {
-  const action = fenced ? onReload : !syncLive ? onRetrySync : undefined;
+  const reload = fenced ? onReload : undefined;
+  const retry = !fenced && !syncLive ? onRetrySync : undefined;
   const disconnected = fenced || syncPhase === "offline" || syncPhase === "unreachable";
   return (
     <Stack
@@ -326,47 +306,64 @@ function StatusLineSyncSlot({
           direction="row"
           alignItems="center"
           gap={uiSize(5)}
-          sx={{ flex: 1, minWidth: 0, fontFamily: UI_FONT_FAMILY.mono, fontSize: UI_TYPE.sm }}
+          sx={{
+            flex: "0 1 auto",
+            minWidth: 0,
+            fontFamily: UI_FONT_FAMILY.mono,
+            fontSize: UI_TYPE.sm,
+          }}
         >
-          {disconnected ? (
-            <CloseRounded aria-hidden sx={{ fontSize: UI_ICON.xs, flexShrink: 0 }} />
-          ) : (
-            <Box
-              component="span"
-              aria-hidden
-              sx={{
-                width: uiSize(7),
-                height: uiSize(7),
-                borderRadius: "50%",
-                bgcolor: syncLive ? "currentColor" : "transparent",
-                border: "1px solid currentColor",
-                boxSizing: "border-box",
-                flexShrink: 0,
-              }}
+          {reload ? (
+            <ChromeAction
+              label="Reload to reconnect"
+              text="Reload"
+              icon={<CloseRounded sx={{ color: syncColor }} />}
+              shortcut={desktopShortcutCaps("Mod+R")[0] ?? "⌘R"}
+              onClick={reload}
             />
+          ) : (
+            <>
+              {disconnected ? (
+                <CloseRounded aria-hidden sx={{ fontSize: UI_ICON.xs, flexShrink: 0 }} />
+              ) : (
+                <Box
+                  component="span"
+                  aria-hidden
+                  sx={{
+                    width: uiSize(7),
+                    height: uiSize(7),
+                    borderRadius: "50%",
+                    bgcolor: syncLive ? "currentColor" : "transparent",
+                    border: "1px solid currentColor",
+                    boxSizing: "border-box",
+                    flexShrink: 0,
+                  }}
+                />
+              )}
+              <Box
+                component="span"
+                sx={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
+              >
+                {syncLabel}
+              </Box>
+            </>
           )}
-          <Box
-            component="span"
-            sx={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}
-          >
-            {syncLabel}
-          </Box>
         </Stack>
       </Tooltip>
-      {action && (
+      {retry && (
         <Box
-          data-desktop-sync-retry={fenced ? undefined : true}
+          data-desktop-sync-retry
           sx={{ display: "flex", flexShrink: 0 }}
           onClick={(event) => {
-            if (event.target === event.currentTarget) action();
+            if (event.target === event.currentTarget) retry();
           }}
         >
           <ChromeAction
-            label={fenced ? "Reload to reconnect" : "Retry sync"}
-            text={fenced ? "Reload" : "Retry"}
+            label="Retry sync"
+            text="Retry"
             icon={<Refresh />}
-            shortcut={fenced ? (desktopShortcutCaps("Mod+R")[0] ?? "⌘R") : "␣."}
-            onClick={action}
+            shortcut="␣."
+            onClick={retry}
           />
         </Box>
       )}
@@ -376,42 +373,19 @@ function StatusLineSyncSlot({
 
 function StatusLineCommands({
   onOpenCommands,
-  onOpenShortcuts,
-}: Pick<DesktopStatusLineViewProps, "onOpenCommands" | "onOpenShortcuts">) {
+}: Pick<DesktopStatusLineViewProps, "onOpenCommands">) {
   const leader = useDesktopLeaderOptional();
+  const commands = desktopShortcutCaps(DESKTOP_SHORTCUTS.commands).join(" ");
+  const shortcuts = desktopShortcutCaps(DESKTOP_SHORTCUTS.shortcuts).join(" ");
   return (
-    <Stack direction="row" alignItems="center" sx={{ flexShrink: 0 }}>
-      <StatusLineSegment
-        label={
-          <Stack direction="row" gap={uiSize(4)} alignItems="center">
-            <KeyboardOutlined sx={{ fontSize: UI_ICON.sm }} />
-            <DesktopKeycap keyLabel="␣" quiet />
-          </Stack>
-        }
-        tooltip="Open the Desktop leader"
-        onClick={leader ? () => leader.open() : onOpenCommands}
-      />
-      <StatusLineSegment
-        label={
-          <Stack direction="row" gap={uiSize(4)} alignItems="center">
-            <TerminalOutlined sx={{ fontSize: UI_ICON.sm }} />
-            <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.commands} quiet compact />
-          </Stack>
-        }
-        tooltip="Open the Desktop command palette"
-        onClick={onOpenCommands}
-      />
-      <StatusLineSegment
-        label={
-          <Stack direction="row" gap={uiSize(4)} alignItems="center">
-            <HelpOutline sx={{ fontSize: UI_ICON.sm }} />
-            <DesktopShortcut shortcut={DESKTOP_SHORTCUTS.shortcuts} quiet compact />
-          </Stack>
-        }
-        tooltip={`Open the Desktop keyboard shortcut guide (${DESKTOP_SHORTCUTS.shortcuts})`}
-        onClick={onOpenShortcuts}
-      />
-    </Stack>
+    <ChromeAction
+      label={`Open the Desktop leader · Commands ${commands} (Open the Desktop command palette) · Shortcuts ${shortcuts} (Open the Desktop keyboard shortcut guide)`}
+      icon={<KeyboardOutlined />}
+      shortcut="␣"
+      active={leader?.armed}
+      disabled={!leader && !onOpenCommands}
+      onClick={leader ? () => leader.open() : () => onOpenCommands?.()}
+    />
   );
 }
 
@@ -429,67 +403,95 @@ function StatusLineQuota({
       sx={{
         display: "inline-flex",
         alignItems: "center",
-        minWidth: uiSize(42),
-        flexShrink: 1,
-        overflow: "hidden",
+        justifyContent: "flex-end",
+        // The rail takes the remaining room; the framed card only takes its
+        // natural width. Reserve enough for the folded count and keycap.
+        width: quota?.length ? uiSize(82) : undefined,
+        flex: quota?.length ? "1 0 auto" : "0 0 auto",
+        minWidth: 0,
       }}
     >
       {quota && quota.length > 0 ? (
-        <QuotaStrip
-          accounts={quota}
-          density="compact"
-          frameless
-          shortcut="␣TU"
-          onInspect={onOpenUsage}
-          sx={{ minWidth: 0, flexShrink: 1 }}
-        />
+        <QuotaStrip accounts={quota} density="compact" shortcut="␣TU" onInspect={onOpenUsage} />
       ) : (
-        <StatusLineSegment
-          label={
-            <Stack direction="row" gap={uiSize(4)} alignItems="center">
-              {quotaLoading ? (
-                <LoadingMark size="sm" decorative />
-              ) : (
-                <InsightsOutlined sx={{ fontSize: UI_ICON.sm }} />
-              )}
-              <Keycap keys="␣TU" size="xs" />
-            </Stack>
-          }
-          tooltip={quotaLoading ? "Loading usage… · Open usage limits" : "Open usage limits"}
-          onClick={onOpenUsage}
+        <ChromeAction
+          icon={quotaLoading ? <LoadingMark size="sm" decorative /> : <InsightsOutlined />}
+          label={quotaLoading ? "Loading usage… · Open usage limits" : "Open usage limits"}
+          shortcut="␣TU"
+          onClick={() => onOpenUsage?.()}
+          disabled={!onOpenUsage}
         />
       )}
     </Box>
   );
 }
 
+function StatusLinePane({
+  paneLabel,
+  hints,
+  allHighPriority,
+}: Pick<DesktopStatusLineViewProps, "paneLabel" | "hints" | "allHighPriority">) {
+  // Region shortcuts are still discoverable, without occupying a center
+  // rail that competes with the context and quota readings on every render.
+  const ordered = allHighPriority
+    ? hints
+    : [
+        ...hints.filter((hint) => hint.priority === "high"),
+        ...hints.filter((hint) => hint.priority !== "high"),
+      ];
+  const title = [
+    "Focused workspace pane",
+    ...ordered.map((hint) => `${hint.label}: ${desktopShortcutCaps(hint.keys).join(" → ")}`),
+  ].join("\n");
+  return (
+    <Tooltip
+      title={
+        <Box component="span" sx={{ whiteSpace: "pre-line" }}>
+          {title}
+        </Box>
+      }
+    >
+      <Box component="span" sx={{ display: "inline-flex", flexShrink: 0 }}>
+        <StatusSegment label={paneLabel} />
+      </Box>
+    </Tooltip>
+  );
+}
+
 function StatusLineContext({
   paneLabel,
+  hints,
+  allHighPriority,
   stageReading,
   regionSegment,
   regionTooltip,
   bufferBadge,
   imeBadge,
   macro,
-  status,
 }: Pick<
   DesktopStatusLineViewProps,
   | "paneLabel"
+  | "hints"
+  | "allHighPriority"
   | "stageReading"
   | "regionSegment"
   | "regionTooltip"
   | "bufferBadge"
   | "imeBadge"
   | "macro"
-  | "status"
 >) {
   return (
     <Stack
       direction="row"
+      gap={uiSize(6)}
       alignItems="center"
       sx={{ minWidth: 0, overflowX: "auto", overflowY: "hidden", scrollbarWidth: "none" }}
     >
-      <StatusLineSegment label={paneLabel} tooltip="Focused workspace pane" mono />
+      <StatusLinePane
+        paneLabel={paneLabel}
+        hints={hints}
+        allHighPriority={allHighPriority ?? false}
+      />
       {stageReading && <StatusLineStageSegments reading={stageReading} />}
       {regionSegment && <StatusLineSegment label={regionSegment} tooltip={regionTooltip} mono />}
       {bufferBadge && (
@@ -535,13 +537,12 @@ function StatusLineContext({
           onClick={macro.stop}
         />
       )}
-      {status && <StatusLineSegment label={status.toUpperCase()} tooltip="Session status" mono />}
     </Stack>
   );
 }
 
 /** Single-line Desktop bottom status bar. Context and quota may yield
- * detail in tight widths; the fixed sync and Answer slots do not reflow. */
+ * detail in tight widths; the fixed sync slot never reflows its neighbors. */
 export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.JSX.Element {
   return (
     <Box
@@ -555,25 +556,25 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
         height={28}
         yieldSide="trailing"
         sx={{
-          px: uiSize(6),
-          gap: uiSize(4),
           overflowX: "auto",
           overflowY: "hidden",
           scrollbarWidth: "none",
-          // Protect the mode badge and the trailing fixed controls. Context
-          // scrolls inside its rail and QuotaStrip folds its own readings.
-          "& > :first-child": { flex: "0 1 auto", minWidth: uiSize(116), gap: uiSize(4) },
-          "& > :nth-child(2)": { flex: "1 1 0", justifyContent: "flex-start" },
-          "& > :last-child": { flex: "0 1 auto", minWidth: "min-content", gap: uiSize(4) },
+          // The trailing rail grows into all remaining room, with a minimum
+          // sized by its fixed instruments and the folded quota floor.
+          // Context can scroll when tight, then the bar itself can scroll
+          // at extreme widths instead of clipping Retry or the leader.
+          "& > :first-child": { flex: "0 1 auto", minWidth: uiSize(116) },
+          "& > :last-child": {
+            flex: "1 0 auto",
+            minWidth: 0,
+            overflow: "visible",
+          },
         }}
         leading={
           <>
             <StatusLineModeBadge {...props} />
             <StatusLineContext {...props} />
           </>
-        }
-        center={
-          <StatusLineHints hints={props.hints} allHighPriority={props.allHighPriority ?? false} />
         }
         trailing={
           <>

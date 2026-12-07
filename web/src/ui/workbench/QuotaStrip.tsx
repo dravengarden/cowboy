@@ -45,7 +45,7 @@ export interface QuotaStripProps {
   accounts: readonly QuotaAccountReading[];
   /**
    * - `full`: Desktop always-visible 2-line instrument cluster in TopBar (`36px` tall).
-   * - `compact`: Single-line StatusLine fallback when TopBar is hidden (`␣T`).
+   * - `compact`: Framed single-line StatusLine telemetry (`␣TU`).
    * - `pill`: Lightweight Mobile floating top chip showing tightest/active quotas.
    */
   density?: "full" | "compact" | "pill" | undefined;
@@ -176,8 +176,7 @@ function FullQuotaGroupRow({
             <Box
               component="span"
               sx={{
-                color:
-                  w.remaining <= 30 ? quotaToneColor(w.remaining, tokens) : tokens.text.muted,
+                color: w.remaining <= 30 ? quotaToneColor(w.remaining, tokens) : tokens.text.muted,
                 opacity: 0.85,
                 fontSize: UI_TYPE.xs,
               }}
@@ -473,6 +472,9 @@ function CompactQuotaButton({
         {
           display: "inline-flex",
           alignItems: "center",
+          // Anchor overflow to the trailing edge so useQuotaFit measures
+          // excess content and the strip folds before any clipping.
+          justifyContent: "flex-start",
           gap: uiSize(10),
           height: frameless ? uiSize(22) : uiSize(24),
           px: frameless ? uiSize(6) : uiSize(8),
@@ -505,8 +507,8 @@ function CompactQuotaButton({
 /**
  * Always-visible Multi-Account Quota Telemetry Instrument Cluster.
  *
- * - Desktop Status Bar (`density="compact" frameless` or `density="full" frameless`):
- *   Native lualine telemetry segment without boxy outer chrome.
+ * - Desktop Status Bar (`density="compact"`):
+ *   Framed single-line telemetry chip; fits its readings into available space.
  * - Desktop TopBar (`density="full"`): Crisp hairline-divided 2-line telemetry cluster.
  * - Mobile Floating Top (`density="pill"`): Compact floating pill surfacing low-remaining warnings.
  */

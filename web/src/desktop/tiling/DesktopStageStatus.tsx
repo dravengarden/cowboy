@@ -20,7 +20,7 @@ export function DesktopStageStatus() {
     : stage.root
       ? stage.state.zoomedPaneId
         ? `ZOOM:${stage.state.zoomedPaneId}`
-        : `GRID:${stage.state.preset}`
+        : `GRID:${stage.state.preset.toUpperCase()}`
       : undefined;
   const promptLabel = stage.hasPrompt
     ? `PROMPT → ${name}${stage.prompt.state.pinned ? " (PIN)" : ""}`

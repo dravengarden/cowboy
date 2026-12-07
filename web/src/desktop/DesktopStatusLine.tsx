@@ -24,7 +24,7 @@ import {
   syncStatusTone,
   withHeld,
 } from "../syncStatus";
-import { useVimMode, VIM_MODE_COLOR } from "../vimModeStore";
+import { useVimMode } from "../vimModeStore";
 import { useVimSetting } from "../vimSetting";
 import { useComposerSourceMode } from "../composerSourceMode";
 // The single status-line / toolbar prompt-buffer status updates live.
@@ -431,14 +431,7 @@ function statusLineMode(
       : promptEditorContext && vimEnabled
         ? vimMode
         : mode;
-  const modeColor = resizingLayout
-    ? "primary.main"
-    : workspaceCommandMode
-      ? "secondary.main"
-      : promptEditorContext && vimEnabled
-        ? (VIM_MODE_COLOR[vimMode] ?? "primary.main")
-        : "primary.main";
-  return { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode, modeColor };
+  return { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode };
 }
 export const DesktopStatusLine = memo(function DesktopStatusLine({
   sessionId,
@@ -454,7 +447,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const quotaState = useDesktopShellChromeController();
   const workspace = useDesktopWorkspace();
   const commands = useDesktopCommandActions();
-  const { focusedPane, focusedRegion, mode } = workspace;
+  const { focusedPane, focusedRegion } = workspace;
   const { topBarHints, hasApprovalChoice, hasSessionItems } =
     useStatusLineSubscriptions(focusedRegion);
   const promptStatus = useDesktopPromptStatus();
@@ -467,7 +460,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const workView = useDesktopWorkViewState();
   const projection = useExploreSessionState(sessionId ?? "").projection;
   const { rawSync, sync, syncLive, now, syncLabel, syncTone } = useStatusLineSync(sessionId);
-  const { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode, modeColor } =
+  const { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode } =
     statusLineMode(workspace, vimEnabled, vimMode);
   const needsRegionElement = focusedRegion === "prompt.queued" || focusedRegion === "prompt.draft";
   const regionElement = needsRegionElement
@@ -549,11 +542,10 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   return (
     <DesktopStatusLineView
       modeLabel={effectiveMode.toUpperCase()}
-      modeColor={modeColor}
       modeTooltip={
-        promptEditorContext && vimEnabled
+        promptEditorContext && vimEnabled && !resizingLayout && !workspaceCommandMode
           ? `Editor Vim mode: ${vimMode}`
-          : `Workspace mode: ${mode}`
+          : `Workspace mode: ${effectiveMode}`
       }
       paneLabel={paneLabel.toUpperCase()}
       stageReading={stageReading}
@@ -569,7 +561,6 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       onOpenUsage={() => {
         commands.execute("topbar.usage", { anyScope: true });
       }}
-      status={status}
       syncLabel={syncLabel}
       syncPhase={sync.phase}
       syncColor={
@@ -582,9 +573,6 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       onReload={() => globalThis.location.reload()}
       onOpenCommands={(): void => {
         commands.execute("commandPalette.open");
-      }}
-      onOpenShortcuts={(): void => {
-        commands.execute("shortcuts.open");
       }}
     />
   );
