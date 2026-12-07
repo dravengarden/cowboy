@@ -1,8 +1,9 @@
 import { desktopSize, glyphSize } from "../surface/desktopSize";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { useToolLineWrap } from "./lineWrapPreference";
+import { LineLayoutControl } from "./ToolLineLayoutControl";
 import { Box, ButtonBase, Chip, CircularProgress, IconButton, Stack, Tooltip, Typography, useMediaQuery, useTheme } from "@mui/material";
-import { CheckRounded, ContentCopyRounded, SwapHorizRounded, WrapTextRounded } from "@mui/icons-material";
+import { CheckRounded, ContentCopyRounded } from "@mui/icons-material";
 import { Markdown } from "../Markdown";
 import { ProtectedImage } from "../ProtectedImage";
 import { imageBlockPreviewUrl } from "../attachments";
@@ -21,6 +22,8 @@ import {
 } from "../codeRendering";
 import { HintTooltip } from "../HintTooltip";
 import { jsonTextValue, record, resultText, toolResult } from "./result";
+
+export { LineLayoutControl } from "./ToolLineLayoutControl";
 
 // Reusable presentational primitives for tool cards. They compose the existing
 // lazy `Markdown` (which wraps react-syntax-highlighter) for all syntax
@@ -80,61 +83,6 @@ export function CopyTextButton({ text, label }: { text: string; label: string })
           : <ContentCopyRounded sx={{ fontSize: glyphSize(18) }} />}
       </IconButton>
     </Tooltip>
-  );
-}
-
-/** One line-layout interaction across every tool body. Touch surfaces expose
- * one roomy toggle; Desktop keeps both states visible for faster scanning. */
-export function LineLayoutControl({
-  wrapped,
-  onChange,
-  label,
-}: {
-  wrapped: boolean;
-  onChange: (wrapped: boolean) => void;
-  label: string;
-}): React.JSX.Element {
-  const touch = useMediaQuery("(hover:none), (pointer:coarse)");
-  if (touch) {
-    return (
-      <Tooltip title={wrapped ? "Use horizontal scrolling" : "Wrap long lines"}>
-        <ButtonBase
-          aria-label={`${label}: ${wrapped ? "use horizontal scrolling" : "wrap long lines"}`}
-          aria-pressed={wrapped}
-          onClick={(): void => onChange(!wrapped)}
-          sx={{
-            minWidth: 44,
-            minHeight: 44,
-            px: 0.875,
-            gap: 0.375,
-            borderRadius: 1,
-            fontSize: "0.6875rem",
-            color: "text.secondary",
-            bgcolor: "action.hover",
-            "&:active": { bgcolor: "action.selected" },
-          }}
-        >
-          {wrapped
-            ? <WrapTextRounded sx={{ fontSize: "1.25em" }} />
-            : <SwapHorizRounded sx={{ fontSize: "1.25em" }} />}
-          {wrapped ? "Wrap" : "Scroll"}
-        </ButtonBase>
-      </Tooltip>
-    );
-  }
-  return (
-    <Box role="group" aria-label={label} sx={{ display: "flex", bgcolor: "action.hover", borderRadius: 1, p: 0.25 }}>
-      {([false, true] as const).map((value) => (
-        <ButtonBase
-          key={String(value)}
-          aria-pressed={wrapped === value}
-          onClick={(): void => onChange(value)}
-          sx={{ minHeight: 28, px: 0.875, borderRadius: 0.75, fontSize: "0.6875rem", color: wrapped === value ? "text.primary" : "text.disabled", bgcolor: wrapped === value ? "background.paper" : "transparent", boxShadow: wrapped === value ? 1 : 0 }}
-        >
-          {value ? "Wrap" : "Scroll"}
-        </ButtonBase>
-      ))}
-    </Box>
   );
 }
 

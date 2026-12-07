@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals } from "../../../tools/test-assert.ts";
 import { createCowboyTheme } from "../theme";
 import { resolvedTheme, themeForAppearance } from "../ui/themes/registry";
+import { LineLayoutControl, ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
 import { ToolDetailsDesktopDialog } from "./ToolDetailsDesktopDialog";
 import { ToolDetailsFormatBody, ToolDetailsHistoryRail } from "./ToolDetailsPanels";
 import type { ToolItem, ToolRun } from "./runs";
@@ -170,4 +171,32 @@ test("the v4 canvas is Desktop-only; Mobile retains its existing view selector a
       assert(html.includes("min-height:32px"), "Mobile retains the original view segment size");
     }
   }
+});
+
+test("Desktop inspector keeps Scroll and Wrap visible even on a touch-capable display, without changing Mobile", () => {
+  const theme = createCowboyTheme(resolvedTheme(themeForAppearance("light")));
+  theme.components = {
+    ...theme.components,
+    MuiUseMediaQuery: { defaultProps: { ssrMatchMedia: () => ({ matches: true }) } },
+  };
+  const paint = (desktop: boolean) =>
+    markupOnly(
+      renderToStaticMarkup(
+        h(
+          ThemeProvider,
+          { theme },
+          h(
+            ToolInspectorDesktopLayout.Provider,
+            { value: desktop },
+            h(LineLayoutControl, { wrapped: false, onChange: noop, label: "Command line layout" }),
+          ),
+        ),
+      ),
+    );
+  const desktop = paint(true);
+  assert(desktop.includes('role="group"') && desktop.includes('aria-label="Command line layout"'));
+  assert(desktop.includes(">Scroll</button>") && desktop.includes(">Wrap</button>"));
+  const mobile = paint(false);
+  assert(mobile.includes('aria-label="Command line layout: wrap long lines"'));
+  assert(!mobile.includes('role="group"') && !mobile.includes(">Wrap</button>"));
 });

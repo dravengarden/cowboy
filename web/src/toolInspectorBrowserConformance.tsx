@@ -286,14 +286,10 @@ async function verifyDesktopV4Inspector(
       [command, output].every((label) => getComputedStyle(label).textTransform === "uppercase"),
     "command/output lost compact overlines",
   );
-  check(
-    frame.querySelector("[aria-label='Command line layout'], [aria-label^='Command line layout:']"),
-    "command line layout missing",
-  );
-  check(
-    frame.querySelector("[aria-label='Output line layout'], [aria-label^='Output line layout:']"),
-    "output line layout missing",
-  );
+  for (const label of ["Command", "Output"]) {
+    const group = frame.querySelector(`[role="group"][aria-label="${label} line layout"]`);
+    check(group && [...group.querySelectorAll("button")].map((button) => button.textContent).join(",") === "Scroll,Wrap", `Desktop ${label.toLowerCase()} must retain both line-layout options`);
+  }
 
   const cap = (key: string) => dialog.querySelectorAll(`kbd[aria-label='${key}']`);
   for (const key of ["j", "k", "Esc", "↵"])

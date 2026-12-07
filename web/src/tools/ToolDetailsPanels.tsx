@@ -27,6 +27,7 @@ import {
   useUiTokens,
 } from "../ui";
 import { CodeView, Labeled } from "./blocks";
+import { ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
 import {
   mcpIdentity,
   toolCopyText,
@@ -57,7 +58,12 @@ type ToolDetailsFormatProps = {
 };
 
 export function ToolDetailsFormatBody(props: ToolDetailsFormatProps): React.JSX.Element {
-  if (props.desktop) return <DesktopToolDetailsFrame {...props} />;
+  if (props.desktop)
+    return (
+      <ToolInspectorDesktopLayout.Provider value={true}>
+        <DesktopToolDetailsFrame {...props} />
+      </ToolInspectorDesktopLayout.Provider>
+    );
   const { item, raw, rawOnly, provider, providerVersion, providerDigest, onToggleRaw } = props;
   return (
     <Box sx={{ borderTop: 1, borderColor: "divider", pt: 1 }}>
@@ -273,7 +279,7 @@ function desktopDetailStyles(tokens: CowboyUiTokens) {
         "@media (pointer: coarse)": { minHeight: 44, height: "auto" },
       },
     },
-    "@media (pointer: fine)": {
+    "@media (pointer: fine), (pointer: none)": {
       "& button[aria-label^='Copy '].MuiIconButton-root, & .MuiIconButton-root[aria-label$=' copied']":
         {
           width: uiSize(28),
