@@ -8,7 +8,7 @@ import { type SessionFoldersValue, TOP_LEVEL_PLACEMENT, folderIsWithin, normaliz
 import { reuseUnchangedSessions } from "../sessionIdentity";
 import { syncedKeyList } from "../sessionTree";
 import { isTrashedFolder, liveFolderView, splitTrashedSessions } from "../trashModel";
-import { newUuid } from "../uuid";
+import { mintShortId, SHORT_ID_TIER_S } from "../shortId";
 import { type ArgsOf } from "@cowboy/state-sync";
 import { useEffect } from "react";
 import { EMPTY_MOBILE_REVIEW_STATE, type MobileReviewMutation, type State, type TrashSelection } from "./types";
@@ -234,7 +234,10 @@ export function createSessionFolder(
   defaults: import("../folderDefaults").FolderDefaults = {},
 ): string | null {
   if (normalizeSessionFolderName(name) === null) return null;
-  const id = `f-${newUuid()}`;
+  let id: string;
+  do {
+    id = mintShortId("f", SHORT_ID_TIER_S);
+  } while (foldersSync.view().folders.some((folder) => folder.id === id));
   foldersSync.mutate("create", { id, name, parent, project, defaults });
   return id;
 }

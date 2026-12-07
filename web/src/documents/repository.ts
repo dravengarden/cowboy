@@ -1,3 +1,4 @@
+import { mintShortId, SHORT_ID_TIER_M } from "../shortId";
 import type { Mutation } from "@cowboy/state-sync";
 import { decodeDraft, type DraftDocument, type DraftMetadata, draftMetadata } from "./model";
 import {
@@ -272,7 +273,10 @@ export function createDraftRepository(options: RepositoryOptions) {
     attachments: DraftDocument["attachments"] = [],
     extra?: { trashed?: boolean; source_session_id?: string | null },
   ): Promise<string> {
-    const id = crypto.randomUUID();
+    let id: string;
+    do {
+      id = mintShortId("doc", SHORT_ID_TIER_M);
+    } while (owners.has(id) || library.entries.some((entry) => entry.id === id));
     await document(id).change({
       type: "create",
       title,

@@ -236,6 +236,7 @@ test("offline create and edits survive reload and replay exactly once", async ()
   f.offline(true);
   const first = f.create();
   const id = await first.create("离线文档", null, "document", "initial");
+  assertEquals(/^doc-[0123456789abcdefghjkmnpqrstvwxyz]{8}$/.test(id), true);
   await first.document(id).change({
     type: "write",
     body: "离线编辑 📝",
@@ -953,4 +954,33 @@ test("R3: stale purge receipt never evicts newer incarnation, unhydrated outbox 
   await primary.dispose();
   await peerA.repository.dispose();
   await peerB.dispose();
+});
+
+test("legacy UUID and sd drafts remain editable, movable and trashable", async () => {
+  const f = fixture();
+  const ids = ["12345678-1234-4234-8234-123456789abc", "sd-legacy"];
+  for (const id of ids) {
+    f.server.set(id, projectDraft(null, {
+      document_id: id,
+      expected_revision: 0,
+      authored_at_ms: 1,
+      change: { type: "create", kind: "document", title: "Legacy", parent_id: null, body: "old", attachments: [] },
+    })!);
+  }
+  const repo = f.create();
+  await repo.start();
+  const parent = await repo.create("Folder", null, "folder");
+  for (const id of ids) {
+    const owner = repo.document(id);
+    await owner.refresh();
+    assertEquals(owner.get().document?.body, "old");
+    await owner.change({ type: "write", body: "updated", attachments: [] });
+    await owner.change({ type: "move", parent_id: parent });
+    await owner.change({ type: "trash" });
+    await settle(() => owner.get().phase === "saved");
+    assertEquals(f.server.get(id)?.body, "updated");
+    assertEquals(f.server.get(id)?.parent_id, parent);
+    assertEquals(f.server.get(id)?.deleted, true);
+  }
+  await repo.dispose();
 });

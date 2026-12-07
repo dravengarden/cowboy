@@ -208,6 +208,7 @@ export interface ChildPendingInput {
 }
 
 export interface SessionMeta {
+  created_at_ms?: number;
   parent_session_id?: string;
   parent_relation?: "delegation" | "spawned";
   delegation_task_id?: string;

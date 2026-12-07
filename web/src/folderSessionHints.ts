@@ -22,7 +22,10 @@ export interface FolderSessionHints {
 }
 
 function createdAt(session: SessionMeta): number {
-  const match = /^sess-(\d+)/.exec(session.id);
+  if (session.created_at_ms !== undefined) {
+    return Number.isFinite(session.created_at_ms) ? session.created_at_ms : 0;
+  }
+  const match = /^sess-(\d+)$/.exec(session.id);
   return match ? Number(match[1]) : 0;
 }
 

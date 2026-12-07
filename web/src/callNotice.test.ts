@@ -34,3 +34,8 @@ test("other text and cmids are not call notices", () => {
   expect(isCallNoticeCmid("q-123")).toBe(false);
   expect(isCallNoticeCmid(undefined)).toBe(false);
 });
+
+test("short call IDs remain compatible with completion notices", () => {
+  expect(parseCallNotice("[Cowboy] Managed call call-7k3m9p2x finished: completed.")?.callId).toBe("call-7k3m9p2x");
+  expect(isCallNoticeCmid("call-notice:call-7k3m9p2x")).toBe(true);
+});

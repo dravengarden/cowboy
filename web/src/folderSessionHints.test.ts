@@ -131,3 +131,17 @@ test("saving defaults pins only what the directory does not already pin", () => 
     { provider: "claude-code", preset: null },
   );
 });
+
+test("mixed session IDs use durable timestamps, not numeric prefixes", () => {
+  const legacy = session("sess-1796000000000");
+  const modern = session("sess-7k3m9p2x", { created_at_ms: 1796000000001 });
+  const unstamped = session("sess-9999999x");
+  const mixed = {
+    ...tree,
+    placement: { [legacy.id]: "fwk", [modern.id]: "fwk", [unstamped.id]: "fwk" },
+  };
+  assertEquals(folderSessionHints([legacy, modern, unstamped], mixed, "fwk")?.session.id, modern.id);
+  assertEquals(folderSessionHints([legacy, { ...modern, created_at_ms: 1 }], mixed, "fwk")?.session.id, legacy.id);
+  assertEquals(folderSessionHints([unstamped, session("sess-100")], { ...mixed, placement: { ...mixed.placement, "sess-100": "fwk" } }, "fwk")?.session.id, "sess-100");
+  assertEquals(folderSessionHints([{ ...legacy, created_at_ms: NaN }, modern], mixed, "fwk")?.session.id, modern.id);
+});
