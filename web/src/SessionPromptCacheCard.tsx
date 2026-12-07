@@ -1,5 +1,6 @@
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { Alert, Box, Stack } from "@mui/material";
+import { UI_TYPE } from "./ui/tokens/designTokens";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import {
   buildDisjointCacheSegments,
@@ -282,7 +283,7 @@ export function SessionPromptCacheCard({
           sx={{
             py: 0.5,
             px: 1.1,
-            "& .MuiAlert-message": { py: 0.25, fontSize: "0.75rem", lineHeight: 1.45 },
+            "& .MuiAlert-message": { py: 0.25, fontSize: UI_TYPE.sm, lineHeight: 1.45 },
           }}
         >
           {coldResumeAdvisory}

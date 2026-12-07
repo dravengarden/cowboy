@@ -1,4 +1,5 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
+import { uiSize, UI_TYPE } from "./ui/tokens/designTokens";
 import Chip from "@mui/material/Chip";
 import Schedule from "@mui/icons-material/Schedule";
 import Upgrade from "@mui/icons-material/Upgrade";
@@ -29,17 +30,17 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
         aria-label={description}
         icon={queued ? <Schedule /> : <Upgrade />}
         sx={{
-          height: "1.25rem",
+          height: uiSize(18),
           flexShrink: 0,
-          fontSize: "0.6875rem",
+          fontSize: UI_TYPE.xs,
           fontVariantNumeric: "tabular-nums",
           border: "1px solid transparent",
           color: "info.main",
           bgcolor: (theme) => cssTint(tokenVar("status.info.solid"), theme.palette.mode === "dark" ? 0.22 : 0.14),
-          "& .MuiChip-icon": { fontSize: "0.8125rem", ml: "0.3rem", mr: "-0.2rem", color: "inherit" },
+          "& .MuiChip-icon": { fontSize: uiSize(12), ml: uiSize(4), mr: `-${uiSize(3)}`, color: "inherit" },
           // A version is short and meaningless when cut; never ellipsize it.
           maxWidth: "none",
-          "& .MuiChip-label": { px: "0.45rem", overflow: "visible" },
+          "& .MuiChip-label": { px: uiSize(6), overflow: "visible" },
         }}
       />
     </HintTooltip>

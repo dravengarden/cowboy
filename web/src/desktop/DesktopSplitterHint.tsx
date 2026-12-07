@@ -1,5 +1,6 @@
 import { Box, Stack, Typography } from "@mui/material";
 import { ShortcutKeycap } from "../ShortcutKeycap";
+import { UI_TYPE } from "../ui/tokens/designTokens";
 
 export function DesktopSplitterHint(): React.JSX.Element {
   return (
@@ -33,7 +34,7 @@ export function DesktopSplitterHint(): React.JSX.Element {
       <ShortcutKeycap keyLabel="L" variant="context" accent availability="active" />
       <Box
         component="span"
-        sx={{ color: "text.secondary", fontSize: "0.625rem", ml: "2px !important" }}
+        sx={{ color: "text.secondary", fontSize: UI_TYPE.xs, ml: "2px !important" }}
       >
         · Tab
       </Box>

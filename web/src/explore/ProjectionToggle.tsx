@@ -1,4 +1,4 @@
-import { desktopSize } from "../surface/desktopSize";
+import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
 import { AutoStoriesOutlined, HistoryOutlined } from "@mui/icons-material";
 import {
   Box,
@@ -59,7 +59,7 @@ export function DesktopProjectionToggle({
         // ToggleButtonGroup below owns the History/Explore selection.
         ...desktopEmbeddedControlSx(),
         mr: 0.75,
-        height: desktopSize(28),
+        height: uiSize(26),
         p: "2px",
         gap: 0.25,
         display: "inline-flex",
@@ -76,15 +76,15 @@ export function DesktopProjectionToggle({
         }}
         aria-label="Transcript view"
         sx={{
-          height: desktopSize(24),
+          height: uiSize(22),
           "& .MuiToggleButtonGroup-grouped": {
-            minWidth: desktopSize(62),
-            px: 1.1,
+            minWidth: uiSize(56),
+            px: uiSize(8),
             py: 0,
             border: 0,
             borderRadius: `${DESKTOP_INSET_RADIUS}px !important`,
             textTransform: "none",
-            fontSize: "0.72rem",
+            fontSize: UI_TYPE.sm,
             color: "text.secondary",
             "&.Mui-selected": {
               color: "text.primary",

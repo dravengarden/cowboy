@@ -86,11 +86,12 @@ test("focused Topbar paints the region without selecting every inherit control",
 
 test("desktop shortcut keycap geometry follows root font size", () => {
   assertEquals(
-    shortcutKeycapSource.includes('? (rendered.length > 2 ? "1.5rem" : "1.125rem")'),
+    shortcutKeycapSource.includes("minWidth: compact ? uiSize(14) : uiSize(16),"),
     true,
   );
-  assertEquals(shortcutKeycapSource.includes('height: compact ? "1.125rem"'), true);
-  assertEquals(shortcutKeycapSource.includes('px: compact ? "0.175rem" : "0.25rem"'), true);
+  assertEquals(shortcutKeycapSource.includes("height: compact ? uiSize(14) : uiSize(16),"), true);
+  assertEquals(shortcutKeycapSource.includes("px: compact ? uiSize(4) : uiSize(5),"), true);
+  assertEquals(shortcutKeycapSource.includes("fontSize: `${UI_TYPE.xs} !important`,"), true);
 });
 
 test("repeated desktop shortcut keycaps do not allocate backdrop blur layers", () => {

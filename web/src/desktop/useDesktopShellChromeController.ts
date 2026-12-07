@@ -1,4 +1,6 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
+import { DEFAULT_ABOUT_VALUES, useAboutPreferences } from "../aboutPreferences";
+import { useProviderCatalog } from "../providerCatalog";
 import { useStoreSelector } from "../store";
 import { accountProviderLabel, usageRefreshing } from "../usageLimits";
 import { registeredUsageAccounts, sameSessionQuotaInputs } from "../usageAccounts";
@@ -9,9 +11,12 @@ import {
   usageWidgetForAccount,
   usageWidgetHasBalance,
   formatCompactCurrency,
+  type UsageWidgetProvider,
   type UsageWidgetWindow,
 } from "../usageWidget";
+import { topBarWidgetProviders } from "./DesktopTopBarUsage";
 import { usageCountdown } from "./topBarDensity";
+import { loadUsageSnapshot } from "./useDesktopStoreControllers";
 import type { UsageAccountCard } from "../usageAccounts";
 
 function quotaWindow(window: UsageWidgetWindow) {
@@ -21,38 +26,55 @@ function quotaWindow(window: UsageWidgetWindow) {
     resetIn: usageCountdown(window.resetsAt),
   };
 }
+
+function quotaReadingFor(
+  card: UsageAccountCard,
+  widget: UsageWidgetProvider,
+): QuotaAccountReading {
+  const identity = {
+    id: card.id,
+    accountName: `${accountProviderLabel(card.usage.provider)} · ${card.title}`,
+  };
+  if (usageWidgetHasBalance(widget)) {
+    return { ...identity, balance: formatCompactCurrency(widget.balance, widget.currency) };
+  }
+  return {
+    ...identity,
+    groups: widget.groups?.map((group) => ({
+      label: group.label,
+      windows: group.windows.map(quotaWindow),
+    })) ?? [{ label: "", windows: (widget.windows ?? [widget]).map(quotaWindow) }],
+  };
+}
+
 export function quotaReadings(cards: readonly UsageAccountCard[]): QuotaAccountReading[] {
   return cards.flatMap((card): QuotaAccountReading[] => {
     const widget = usageWidgetForAccount(card.usage);
-    if (!widget) return [];
-    const identity = {
-      id: card.id,
-      accountName: `${accountProviderLabel(card.usage.provider)} · ${card.title}`,
-    };
-    if (usageWidgetHasBalance(widget))
-      return [{ ...identity, balance: formatCompactCurrency(widget.balance, widget.currency) }];
-    return [
-      {
-        ...identity,
-        groups: widget.groups?.map((group) => ({
-          label: group.label,
-          windows: group.windows.map(quotaWindow),
-        })) ?? [{ label: "", windows: (widget.windows ?? [widget]).map(quotaWindow) }],
-      },
-    ];
+    return widget ? [quotaReadingFor(card, widget)] : [];
   });
 }
-/** Subscribe to the same Controller-owned snapshots as the existing top bar.
- * No refresh timer or upstream request is introduced here. */
+
+/** Subscribe to the Controller-owned usage & catalog snapshots for the bottom status line. */
 export function useDesktopShellChromeController() {
   const snapshot = useStoreSelector((state) => state.usage);
+  const connected = useStoreSelector((state) => state.connected);
   const sessions = useStoreSelector((state) => state.sessions, sameSessionQuotaInputs);
   const accounts = useSubscriptionAccounts();
   const native = useNativeAccountUsage(accounts.data?.registry.revision);
+  const { catalog } = useProviderCatalog();
+  const layout = useAboutPreferences(connected);
+  const layoutValues = layout.data?.preferences.values ?? DEFAULT_ABOUT_VALUES;
+  useEffect(() => {
+    if (snapshot !== null) return;
+    void loadUsageSnapshot().catch(() => undefined);
+  }, [snapshot]);
   const quota = useMemo(
     () =>
-      quotaReadings(registeredUsageAccounts(snapshot, accounts.data, sessions, native.accounts)),
-    [snapshot, accounts.data, sessions, native.accounts],
+      topBarWidgetProviders(
+        registeredUsageAccounts(snapshot, accounts.data, sessions, native.accounts),
+        layoutValues,
+      ).map(({ account, provider }) => quotaReadingFor(account, provider)),
+    [catalog, snapshot, accounts.data, sessions, native.accounts, layoutValues],
   );
   return {
     quota,

@@ -1,4 +1,5 @@
 import { cssTint, paletteToneVar } from "./ui/themes/variables";
+import { UI_TYPE } from "./ui/tokens/designTokens";
 import { useEffect, useMemo, useState } from "react";
 import { Box, Button, Stack, Tooltip, Typography } from "@mui/material";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
@@ -144,7 +145,7 @@ export function DesktopCacheGlanceButton({
             flexShrink: 0,
           }}
         />
-        <Box component="span" sx={{ fontSize: "0.75rem", whiteSpace: "nowrap" }}>
+        <Box component="span" sx={{ fontSize: UI_TYPE.xs, whiteSpace: "nowrap" }}>
           {cue.shortLabel}
         </Box>
       </Button>

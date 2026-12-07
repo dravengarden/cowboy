@@ -1,5 +1,6 @@
 import type { EditorView } from "@codemirror/view";
 import { Box, ListItemText, Menu, MenuItem, Popover, Typography } from "@mui/material";
+import { UI_TYPE } from "../../../ui/tokens/designTokens";
 import { useEffect, useRef, useState } from "react";
 import { notify } from "../useDesktopReviewStore";
 import type { CodeHover, CodeLocation } from "../../../review/codeApi";
@@ -30,9 +31,9 @@ function cursorPoint(view: EditorView): { row: number; column: number; anchor: A
 }
 
 function HoverBody({ hover }: { hover: CodeHover | "loading" | "error" }): React.JSX.Element {
-  if (hover === "loading") return <Typography sx={{ fontSize: "0.78rem", color: "text.secondary" }}>Asking the language server…</Typography>;
+  if (hover === "loading") return <Typography sx={{ fontSize: UI_TYPE.md, color: "text.secondary" }}>Asking the language server…</Typography>;
   if (hover === "error" || hover.contents.length === 0) {
-    return <Typography sx={{ fontSize: "0.78rem", color: "text.secondary" }}>Nothing is known about this symbol.</Typography>;
+    return <Typography sx={{ fontSize: UI_TYPE.md, color: "text.secondary" }}>Nothing is known about this symbol.</Typography>;
   }
   return (
     <>
@@ -43,7 +44,7 @@ function HoverBody({ hover }: { hover: CodeHover | "loading" | "error" }): React
           sx={{
             m: 0,
             mb: 1,
-            fontSize: "0.78rem",
+            fontSize: UI_TYPE.md,
             whiteSpace: "pre-wrap",
             wordBreak: "break-word",
             ...(block.language ? { fontFamily: "monospace", bgcolor: "action.hover", p: 1, borderRadius: 1 } : {}),
@@ -159,7 +160,7 @@ export function ReviewLanguageLayer({ review, language }: {
           >
             <ListItemText
               primary={`${item.path}:${String(item.start.row + 1)}`}
-              slotProps={{ primary: { sx: { fontSize: "0.78rem", fontFamily: "monospace" } } }}
+              slotProps={{ primary: { sx: { fontSize: UI_TYPE.md, fontFamily: "monospace" } } }}
             />
           </MenuItem>
         ))}

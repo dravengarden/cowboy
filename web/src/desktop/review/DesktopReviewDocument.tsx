@@ -1,4 +1,5 @@
 import { cssTint, tokenVar } from "../../ui/themes/variables";
+import { UI_TYPE } from "../../ui/tokens/designTokens";
 import { CheckCircle, CheckCircleOutline, Close, RateReviewOutlined, SendOutlined } from "@mui/icons-material";
 import {
   Alert,
@@ -183,7 +184,7 @@ function ReviewFileTabs({
                       {tabLabel(tab.document)}
                     </Box>
                     {tab.document.kind !== "source" && (
-                      <Box component="span" sx={{ fontSize: "0.65rem", color: "text.secondary" }}>
+                      <Box component="span" sx={{ fontSize: UI_TYPE.xs, color: "text.secondary" }}>
                         {tab.document.kind === "commit"
                           ? `@${tab.document.oid.slice(0, 7)}`
                           : tab.document.kind === "pr"
@@ -220,7 +221,7 @@ function ReviewFileTabs({
                 px: 1,
                 minWidth: 0,
                 textTransform: "none",
-                fontSize: "0.75rem",
+                fontSize: UI_TYPE.sm,
                 color: "text.secondary",
                 "&.Mui-selected": { color: "text.primary" },
               }}
@@ -246,7 +247,7 @@ function ReviewFileTabs({
 
 /** Explain or review the open file in a fork of the source Session. */
 function DelegateButtons({ onDelegate }: { onDelegate: (kind: "explain" | "review") => void }): React.JSX.Element {
-  const sx = { textTransform: "none", fontSize: "0.72rem", flexShrink: 0, gap: 0.5 } as const;
+  const sx = { textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0, gap: 0.5 } as const;
   return (
     <>
       <Button size="small" color="inherit" onClick={() => onDelegate("explain")} data-review-explain sx={sx}>
@@ -298,44 +299,44 @@ function ReviewDocumentFooter({
   return (
     <Toolbar variant="dense" disableGutters data-review-document-footer sx={{ minHeight: desktopSize(34), minWidth: 0, px: 1, gap: 0.75, borderTop: 1, borderColor: "divider", flexShrink: 0, overflowX: "auto", scrollbarWidth: "none", "&::-webkit-scrollbar": { display: "none" } }}>
       <HintTooltip title={document.path} enterDelay={400}>
-        <Typography noWrap sx={{ fontSize: "0.75rem", minWidth: "6em", flex: 1, ...REVIEW_TRUNCATED_PATH_SX }}>
+        <Typography noWrap sx={{ fontSize: UI_TYPE.sm, minWidth: "6em", flex: 1, ...REVIEW_TRUNCATED_PATH_SX }}>
           <ReviewPathText path={document.path} />
         </Typography>
       </HintTooltip>
       {ready?.added !== undefined && (
-        <Typography sx={{ fontFamily: "monospace", fontSize: "0.72rem", flexShrink: 0 }}>
+        <Typography sx={{ fontFamily: "monospace", fontSize: UI_TYPE.sm, flexShrink: 0 }}>
           <Box component="span" sx={{ color: "success.main" }}>+{ready.added}</Box>{" "}
           <Box component="span" sx={{ color: "error.main" }}>−{ready.removed ?? 0}</Box>
         </Typography>
       )}
       {ready?.context && (
-        <Typography sx={{ fontSize: "0.72rem", color: "text.secondary", flexShrink: 0 }} data-review-diff-context={ready.context}>
+        <Typography sx={{ fontSize: UI_TYPE.sm, color: "text.secondary", flexShrink: 0 }} data-review-diff-context={ready.context}>
           {ready.context === "file" ? "Whole file" : "Patch context only"} <LeaderKeycap leaderKey="VZ" />
         </Typography>
       )}
-      <Typography sx={{ fontSize: "0.72rem", color: "text.secondary", flexShrink: 0 }} data-review-cursor-line={status.line}>
+      <Typography sx={{ fontSize: UI_TYPE.sm, color: "text.secondary", flexShrink: 0 }} data-review-cursor-line={status.line}>
         Ln {status.line}
       </Typography>
       {status.hunk && status.hunk.total > 0 && (
-        <Typography sx={{ fontSize: "0.72rem", color: "text.secondary", flexShrink: 0 }} data-review-hunk-position>
+        <Typography sx={{ fontSize: UI_TYPE.sm, color: "text.secondary", flexShrink: 0 }} data-review-hunk-position>
           Hunk {status.hunk.index}/{status.hunk.total} <DesktopKeycap keyLabel="]c" quiet />
         </Typography>
       )}
       {status.reviewed !== undefined && (
-        <Button size="small" color={status.reviewed ? "success" : "inherit"} onClick={onMark} data-review-mark aria-pressed={status.reviewed} startIcon={status.reviewed ? <CheckCircle /> : <CheckCircleOutline />} sx={{ textTransform: "none", fontSize: "0.72rem", flexShrink: 0, gap: 0.5 }}>
+        <Button size="small" color={status.reviewed ? "success" : "inherit"} onClick={onMark} data-review-mark aria-pressed={status.reviewed} startIcon={status.reviewed ? <CheckCircle /> : <CheckCircleOutline />} sx={{ textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0, gap: 0.5 }}>
           {status.reviewed ? "Reviewed" : "Mark reviewed"}
           <LeaderKeycap leaderKey="VM" />
         </Button>
       )}
       <DelegateButtons onDelegate={onDelegate} />
       {onComment && (
-        <Button size="small" color="inherit" disabled={canComment === false || !ready} onClick={onComment} data-review-add-note startIcon={<RateReviewOutlined />} sx={{ textTransform: "none", fontSize: "0.72rem", flexShrink: 0, gap: 0.5 }}>
+        <Button size="small" color="inherit" disabled={canComment === false || !ready} onClick={onComment} data-review-add-note startIcon={<RateReviewOutlined />} sx={{ textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0, gap: 0.5 }}>
           Note
           <DesktopKeycap keyLabel="c" quiet />
         </Button>
       )}
       <ReviewNotesTrayButton sessionId={agentSessionId} onFocusPrompt={onFocusPrompt ?? ((): void => undefined)} />
-      <Button size="small" color="inherit" onClick={onSend} data-review-send startIcon={<SendOutlined />} sx={{ textTransform: "none", fontSize: "0.72rem", flexShrink: 0, gap: 0.5 }}>
+      <Button size="small" color="inherit" onClick={onSend} data-review-send startIcon={<SendOutlined />} sx={{ textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0, gap: 0.5 }}>
         Send to Prompt
         <DesktopKeycap keyLabel="⏎" quiet />
       </Button>
@@ -412,7 +413,7 @@ export function DesktopReviewDocument({
         </Alert>
       )}
       {document && !ready && load?.state !== "error" && (
-        <Typography sx={{ p: 2, fontSize: "0.8rem", color: "text.secondary" }}>Reading {document.path}…</Typography>
+        <Typography sx={{ p: 2, fontSize: UI_TYPE.md, color: "text.secondary" }}>Reading {document.path}…</Typography>
       )}
       {document && load?.state !== "error" && (
         // Mounted across documents, so a file change never drops Vim's focus;
