@@ -8,7 +8,7 @@ import {
   KeyboardDoubleArrowRight,
   ViewSidebarOutlined,
 } from "@mui/icons-material";
-import { AppBar, Box, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
+import { AppBar, Box, ButtonBase, IconButton, Stack, Toolbar, Tooltip, Typography } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
 import { flushSync } from "react-dom";
@@ -27,7 +27,8 @@ import { ProviderIcon } from "../ProviderIcon";
 import { StatusDot } from "../SessionStatusDot";
 import { desktopSize } from "../surface/desktopSize";
 import { ChromeAction } from "../ui/workbench/ChromeAction";
-import { uiSize } from "../ui/tokens/designTokens";
+import { useUiTokens } from "../ui/primitives/useUiTokens";
+import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import { useDesktopStage } from "../desktop/tiling/stageContext";
 
 import { useDesktopAttention } from "../desktop/attention/attentionContext";
@@ -530,6 +531,7 @@ type AppCockpitTopBarProps = Pick<
 export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
   const stage = useDesktopStage();
   const attention = useDesktopAttention();
+  const tokens = useUiTokens();
   const session = stage.prompt.bound
     ? (stage.sessions.get(stage.prompt.bound.sessionId) ?? null)
     : stage.root;
@@ -537,6 +539,7 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
     attention?.cancelAutoReturn();
     stage.nav.pick(id);
   };
+  const sidebarOpen = stage.geometry.sidebarW > 0;
   return (
     <>
       {stage.state.chrome.topTabs && (
@@ -553,7 +556,7 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
             width: "100%",
             boxSizing: "border-box",
             flexShrink: 0,
-            gap: uiSize(4),
+            gap: uiSize(6),
             px: uiSize(6),
             bgcolor: tokenVar("surface.subtle"),
             borderBottom: `1px solid ${tokenVar("border.subtle")}`,
@@ -569,11 +572,42 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
             },
           }}
         >
-          <ChromeAction
-            icon={<ViewSidebarOutlined />}
-            label={stage.geometry.sidebarW > 0 ? "Fold Sessions" : "Expand Sessions"}
-            shortcut="␣ZS"
-            onClick={stage.toggleSidebar}
+          <HintTooltip
+            title={sidebarOpen ? "Fold Sessions" : "Expand Sessions"}
+            shortcut={DESKTOP_SHORTCUTS.toggleSessions}
+            placement="bottom"
+          >
+            <ButtonBase
+              data-ui-sidebar-toggle="true"
+              aria-label={sidebarOpen ? "Fold Sessions (␣ZS)" : "Expand Sessions (␣ZS)"}
+              aria-pressed={sidebarOpen}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={stage.toggleSidebar}
+              sx={{
+                width: uiSize(24),
+                height: uiSize(24),
+                borderRadius: `${String(UI_RADIUS.inset)}px`,
+                flexShrink: 0,
+                bgcolor: sidebarOpen ? tokens.accent.softBg : "transparent",
+                border: `1px solid ${sidebarOpen ? tokens.accent.softBorder : "transparent"}`,
+                color: sidebarOpen ? tokens.accent.main : tokens.text.secondary,
+                "&:hover": {
+                  bgcolor: sidebarOpen ? tokens.accent.softBg : tokens.surface.hover,
+                  color: tokens.text.primary,
+                },
+              }}
+            >
+              <ViewSidebarOutlined sx={{ fontSize: uiSize(13.5) }} />
+            </ButtonBase>
+          </HintTooltip>
+          <Box
+            aria-hidden
+            sx={{
+              width: "1px",
+              height: uiSize(14),
+              bgcolor: tokens.border.subtle,
+              flexShrink: 0,
+            }}
           />
           <Suspense fallback={null}>
             <DesktopTabStrip

@@ -151,7 +151,13 @@ export function DesktopCockpitGlobalActions({
   const close = () => setMenuOpen(false);
   return (
     <Stack direction="row" alignItems="center" gap={uiSize(4)} sx={{ flexShrink: 0 }}>
-      {root && <DesktopExtensionsActivity topbar sessionId={root.id} machineId={root.machine_id} />}
+      {root && (
+        <WorkspaceExtensionsButton
+          context={root.id}
+          machineId={root.machine_id}
+          renderTrigger={() => null}
+        />
+      )}
       <DesktopSidebarAction
         ref={gear}
         data-desktop-global-action="settings"

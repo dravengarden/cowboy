@@ -23,6 +23,7 @@ import { HintTooltip } from "../HintTooltip";
 import { DESKTOP_TOP_STRIP_HEIGHT } from "./DesktopEmbeddedControl";
 import { useTabActions, useTabCommands } from "./shell/useDesktopTabActions";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
+import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { useDesktopCommand } from "./commands/DesktopCommandProvider";
 import { desktopLeaderSequence } from "./commands/workspaceShortcuts";
 import { useUiScale } from "../ui/primitives/useUiScale";
@@ -366,6 +367,8 @@ function DesktopTab({
   setDrop,
   setMenu,
 }: DesktopTabProps) {
+  const leader = useDesktopLeaderOptional();
+  const leaderArmed = leader?.armed === true && leader.layer === "root";
   return (
     <HintTooltip
       title={item.title}
@@ -426,7 +429,11 @@ function DesktopTab({
           {item.title}
         </Box>
         {index < 10 && (
-          <LeaderKeycap leaderKey={String((index + 1) % 10)} scopeAvailable={digits} />
+          <LeaderKeycap
+            leaderKey={String((index + 1) % 10)}
+            scopeAvailable={digits}
+            availability={leaderArmed ? "active" : selected && digits ? "available" : "inactive"}
+          />
         )}
         {(item.pinned || closable) && (
           <Box

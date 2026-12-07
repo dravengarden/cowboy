@@ -99,7 +99,7 @@ export function TabStripActionsButton({
           gap: uiSize(4),
           height: uiSize(24),
           px: uiSize(5),
-          borderRadius: `${UI_RADIUS.control}px`,
+          borderRadius: `${UI_RADIUS.inset}px`,
           border: `1px solid ${tokenVar("border.subtle")}`,
           color: tokenVar("text.secondary"),
           bgcolor: "transparent",
