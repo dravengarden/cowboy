@@ -105,7 +105,7 @@ fn project(
         {
             section
         }
-        _ => return Err("invalid_argument".into()),
+        _ => return Err("invalid_argument: section must be quota, account or activity".into()),
     };
     let usage = observation(account);
     let data = usage.and_then(|usage| match section {

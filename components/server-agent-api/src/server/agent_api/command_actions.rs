@@ -14,7 +14,7 @@ use super::super::background_commands::{
     StartParams, read_command, start_command, stop_command,
 };
 use super::super::capability_exposure::{self, Capability};
-use super::{arg_str, only_keys};
+use super::{ActionError, arg_str, only_keys};
 use crate::core::{Hub, SessionMeta};
 use crate::machine_protocol::background_command::{MAX_READ_BYTES, MAX_READ_WAIT_MS};
 use crate::store::background_commands::{BackgroundCommandRecord, BackgroundCommandState};
@@ -201,8 +201,21 @@ fn read_view(res: &ReadResult) -> Value {
 
 fn map_command_error(err: CommandError) -> Result<Value, &'static str> {
     match err {
-        CommandError::Refused { code, message } => Ok(refused(&code, &message)),
-        CommandError::Uncertain { message } => Ok(refused("outcome_unknown", &message)),
+        CommandError::Refused { code, message } => {
+            let message = if matches!(
+                code.as_str(),
+                "storage_error" | "environment_error" | "spawn_failed"
+            ) {
+                super::errors::action_hint("commands.start", &code)
+            } else {
+                message
+            };
+            Ok(refused(&code, &message))
+        }
+        CommandError::Uncertain { .. } => Ok(refused(
+            "outcome_unknown",
+            &super::errors::action_hint("commands.start", "outcome_unknown"),
+        )),
         CommandError::Internal(_) => Err("unavailable"),
     }
 }
@@ -223,12 +236,12 @@ pub(super) async fn execute_start(
     args: Value,
     operation: &str,
     invocation: &Invocation,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if !capability_exposure::policy(state, meta).commands {
         let (code, message) = capability_exposure::refusal(Capability::Commands, meta);
         return Ok(refused(code, message));
     }
-    let input: StartInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let input: StartInput = serde_json::from_value(args).map_err(ActionError::from)?;
     if input.command.trim().is_empty() || input.command.len() > MAX_COMMAND_BYTES {
         return Ok(refused(
             "invalid_argument",
@@ -267,7 +280,7 @@ pub(super) async fn execute_start(
             &state.hub.cleared_workers(&meta.id),
         )
     {
-        return Err("permission_denied");
+        return Err("permission_denied".into());
     }
     let store = state.store.as_ref().ok_or("unavailable")?;
     let expected_clear_generation = store
@@ -321,7 +334,7 @@ pub(super) async fn execute_start(
             "command_id": command_id,
             "operation": operation_id,
         })),
-        Err(err) => map_command_error(err),
+        Err(err) => map_command_error(err).map_err(Into::into),
     }
 }
 
@@ -337,11 +350,11 @@ pub(super) async fn execute_stop(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     let _ = target_context(meta)?;
-    let input: StopInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let input: StopInput = serde_json::from_value(args).map_err(ActionError::from)?;
     if !crate::managed_calls::valid_id(&input.command_id) {
-        return Err("invalid_argument");
+        return Err(ActionError::argument("command_id must be an id string"));
     }
     let reason = input
         .reason
@@ -350,7 +363,7 @@ pub(super) async fn execute_stop(
         .unwrap_or("stopped_by_caller");
     match stop_command(state, &meta.id, &input.command_id, reason).await {
         Ok(rec) => Ok(success(command_view(&rec))),
-        Err(err) => map_command_error(err),
+        Err(err) => map_command_error(err).map_err(Into::into),
     }
 }
 
@@ -374,11 +387,11 @@ pub(super) async fn execute_read(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     let _ = target_context(meta)?;
-    let input: ExecuteReadInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let input: ExecuteReadInput = serde_json::from_value(args).map_err(ActionError::from)?;
     if !crate::managed_calls::valid_id(&input.command_id) {
-        return Err("invalid_argument");
+        return Err(ActionError::argument("command_id must be an id string"));
     }
     if input.wait_seconds.is_some() && input.wait_ms.is_some() {
         return Ok(refused(
@@ -407,7 +420,7 @@ pub(super) async fn execute_read(
     .await
     {
         Ok(res) => Ok(success(read_view(&res))),
-        Err(err) => map_command_error(err),
+        Err(err) => map_command_error(err).map_err(Into::into),
     }
 }
 

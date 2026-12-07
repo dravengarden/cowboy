@@ -10,7 +10,7 @@ pub(super) fn trace(params: &Value) -> Result<Option<TraceContext>, (i64, String
         .map(TraceContext::extract)
         .transpose()
         .map(Option::flatten)
-        .map_err(|_| (-32602, "invalid trace context".into()))
+        .map_err(|_| (-32602, "invalid trace context; omit the optional trace metadata or supply a valid traceparent".into()))
 }
 
 fn method_label(method: &str) -> &'static str {

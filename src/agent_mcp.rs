@@ -106,6 +106,7 @@ mod binding;
 mod discovery;
 mod observation;
 mod overflow;
+mod problems;
 mod skills;
 pub use overflow::{OVERFLOW_ROOT, overflow_read_code, overflow_read_uri};
 
@@ -243,15 +244,14 @@ fn action(name: &str, arguments: &Value) -> Result<Action, String> {
         "cowboy_status" => "agent_status",
         "cowboy_read" => "agent_read",
         "cowboy_execute" => "agent_invoke",
-        _ => return Err(format!("unknown tool {name}")),
+        _ => return Err(problems::UNKNOWN_TOOL.into()),
     });
-    let action: Action = serde_json::from_value(tagged).map_err(|error| {
-        // Serde names the offending field or type, never another caller's data.
-        format!("invalid arguments: {error}")
-    })?;
-    if let Err(error) = action.validate() {
+    let action: Action =
+        serde_json::from_value(tagged).map_err(|error| problems::argument_message(name, &error))?;
+    if action.validate().is_err() {
         return Err(read_problem(&action)
-            .map_or_else(|| format!("invalid arguments: {error}"), str::to_owned));
+            .map(str::to_owned)
+            .unwrap_or_else(|| problems::invalid_contract(name)));
     }
     Ok(action)
 }
@@ -332,6 +332,9 @@ pub fn resident_tools() -> Value {
 /// One compact text block: the gateway envelope minus its wire schema.
 fn tool_result(mut reply: Value) -> Value {
     let failed = reply.get("state").and_then(Value::as_str) != Some("ok");
+    if failed {
+        problems::complete(&mut reply);
+    }
     if let Some(object) = reply.as_object_mut() {
         object.remove("schema");
         if !failed {
@@ -433,7 +436,7 @@ async fn handle_request(
                 let types = reply
                     .pointer("/value/types")
                     .and_then(Value::as_str)
-                    .ok_or((-32002, "Controller SDK unavailable".into()))?;
+                    .ok_or((-32002, "Controller SDK unavailable; retry resources/read or cowboy_read({help:\"read\"}) when the session is connected".into()))?;
                 Ok(
                     json!({"contents": [{"uri": SDK_URI, "mimeType": "text/typescript", "text": types}]}),
                 )
@@ -442,13 +445,13 @@ async fn handle_request(
             }
         }
         "tools/call" => call_tool(params, enabled, actions).await,
-        _ => Err((-32601, "method not found".into())),
+        _ => Err((-32601, "method not found; use tools/list, resources/list, skills/list or prompts/list to discover this server".into())),
     }
 }
 
 async fn call_tool(params: &Value, enabled: bool, actions: bool) -> Result<Value, (i64, String)> {
     if !enabled {
-        return Err((-32602, "Cowboy agent tools are unavailable here".into()));
+        return Err((-32602, "Cowboy agent tools are unavailable here; use them in a live Cowboy session with its advertised tools/list".into()));
     }
     let name = params
         .get("name")
@@ -458,18 +461,16 @@ async fn call_tool(params: &Value, enabled: bool, actions: bool) -> Result<Value
         name,
         "cowboy_status" | "cowboy_read" | "cowboy_execute" | "cowboy_receipt"
     ) {
-        return Err((-32602, "unknown tool".into()));
+        return Err((-32602, problems::UNKNOWN_TOOL.into()));
     }
     if !actions && matches!(name, "cowboy_execute" | "cowboy_receipt") {
-        return Ok(tool_result(
-            json!({"state":"error","error":{"code":"unsupported_capability"}}),
-        ));
+        return Ok(tool_result(problems::error("unsupported_capability")));
     }
     if name == "cowboy_read" && params["arguments"].get("help").is_some() {
         let mut reply = match help_topic(&params["arguments"]) {
             Some(_) => discover(&params["arguments"]).await,
             None => {
-                json!({"state":"error","error":{"code":"invalid_help","message":HELP_USAGE}})
+                json!({"schema":1,"state":"error","error":{"code":"invalid_help","message":HELP_USAGE}})
             }
         };
         if !actions && let Some(value) = reply.get_mut("value") {
@@ -484,14 +485,12 @@ async fn call_tool(params: &Value, enabled: bool, actions: bool) -> Result<Value
         Ok(action) => action,
         Err(message) => {
             return Ok(tool_result(
-                json!({"state":"error","error":{"code":"invalid_argument","message":message}}),
+                json!({"schema":1,"state":"error","error":{"code":"invalid_argument","message":message}}),
             ));
         }
     };
     let Ok(context) = wiring() else {
-        return Ok(tool_result(
-            json!({"state":"error","error":{"code":"context_unavailable"}}),
-        ));
+        return Ok(tool_result(problems::error("context_unavailable")));
     };
     let mut reply = exchange_agent_action(context, action).await;
     if name == "cowboy_status" && reply["state"] == "ok" {
@@ -555,7 +554,9 @@ async fn exchange_peer_wait(
     {
         Ok(reply) => reply,
         Err(_) => {
-            json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
+            let mut reply = problems::error("outcome_unknown");
+            reply["error"]["admission"] = json!("unknown");
+            reply
         }
     }
 }
@@ -613,11 +614,11 @@ async fn discover(arguments: &Value) -> Value {
     let action = match action("cowboy_read", arguments) {
         Ok(action) => action,
         Err(message) => {
-            return json!({"state":"error","error":{"code":"invalid_help","message":message}});
+            return json!({"schema":1,"state":"error","error":{"code":"invalid_help","message":message}});
         }
     };
     let Ok(context) = wiring() else {
-        return json!({"state":"error","error":{"code":"context_unavailable"}});
+        return problems::error("context_unavailable");
     };
     let timeout = action.wait_ms();
     exchange(context, action, timeout).await
@@ -738,13 +739,25 @@ async fn serve_io(
             }
             write_reply(
                 &output,
-                &rpc_error(Value::Null, -32600, "message too large"),
+                &rpc_error(
+                    Value::Null,
+                    -32600,
+                    "message too large; one JSON-RPC message may be at most 1 MiB",
+                ),
             )
             .await?;
             continue;
         }
         let Ok(message) = serde_json::from_slice::<Value>(&line) else {
-            write_reply(&output, &rpc_error(Value::Null, -32700, "parse error")).await?;
+            write_reply(
+                &output,
+                &rpc_error(
+                    Value::Null,
+                    -32700,
+                    "parse error; send one valid JSON-RPC 2.0 object per line",
+                ),
+            )
+            .await?;
             continue;
         };
         let valid_id = message
@@ -755,7 +768,7 @@ async fn serve_io(
             || !message["method"].is_string()
             || !valid_id
         {
-            write_reply(&output, &rpc_error(Value::Null, -32600, "invalid request")).await?;
+            write_reply(&output, &rpc_error(Value::Null, -32600, "invalid request; use a JSON-RPC 2.0 object with a method and a string or integer request id")).await?;
             continue;
         }
         // Notifications never have replies. Cancellation does not roll back
@@ -772,7 +785,15 @@ async fn serve_io(
             .get("params")
             .is_some_and(|params| !params.is_object())
         {
-            write_reply(&output, &rpc_error(id, -32602, "invalid params")).await?;
+            write_reply(
+                &output,
+                &rpc_error(
+                    id,
+                    -32602,
+                    "invalid params; use a JSON object matching the method schema from discovery",
+                ),
+            )
+            .await?;
             continue;
         }
         let method = message

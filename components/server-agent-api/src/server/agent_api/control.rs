@@ -27,6 +27,8 @@ pub(super) use apply::apply;
 use apply::{operation_digest, submission_reply};
 mod delegate;
 mod substate_routes;
+mod validation;
+use validation::{command_value, uri};
 
 static EFFECTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(16)));
 
@@ -68,16 +70,16 @@ async fn identity(
     Ok(auth)
 }
 
-fn target(hub: &crate::core::Hub, parent: &SessionMeta, input: &Value) -> Result<(), &'static str> {
+fn target(hub: &crate::core::Hub, parent: &SessionMeta, input: &Value) -> Result<(), ActionError> {
     if let Some(id) = input.get("session_id") {
         let id = id
             .as_str()
             .filter(|id| crate::managed_calls::valid_id(id))
-            .ok_or("invalid_argument")?;
+            .ok_or_else(|| ActionError::argument("session_id must be an id string"))?;
         if hub.session_info(id).is_none_or(|info| {
             info.meta.system || info.meta.closing || info.meta.owner_user_id != parent.owner_user_id
         }) {
-            return Err("not_found");
+            return Err("not_found".into());
         }
     }
     Ok(())
@@ -178,16 +180,16 @@ fn scoped_targets(
     parent: &SessionMeta,
     name: &str,
     input: &Value,
-) -> Result<(), &'static str> {
+) -> Result<(), ActionError> {
     // Preserve the old input contract for matching operation receipt replay.
     // New operations definitively refuse without resolving the target.
     if name == "sessions.sol_delegation_set" {
         return sol_delegation::validate_input(input);
     }
     if name == "sessions.sol_delegation" {
-        only_keys(input, &["session_id"]).map_err(|_| "invalid_argument")?;
-        if arg_str(input, "session_id").map_err(|_| "invalid_argument")? != parent.id {
-            return Err("not_owner");
+        only_keys(input, &["session_id"]).map_err(ActionError::validation)?;
+        if arg_str(input, "session_id").map_err(ActionError::validation)? != parent.id {
+            return Err("not_owner".into());
         }
     }
     target(hub, parent, input)?;
@@ -195,14 +197,19 @@ fn scoped_targets(
         target(hub, parent, &json!({"session_id":id}))?;
     }
     if let Some(ids) = input.get("session_ids") {
-        for id in ids.as_array().ok_or("invalid_argument")? {
+        for id in ids
+            .as_array()
+            .ok_or_else(|| ActionError::argument("session_ids must be an array of session IDs"))?
+        {
             target(hub, parent, &json!({"session_id":id}))?;
         }
     }
     if name != "sync.apply" {
         return Ok(());
     }
-    let state = input["state"].as_str().ok_or("invalid_argument")?;
+    let state = input["state"]
+        .as_str()
+        .ok_or_else(|| ActionError::argument("state must be a supported sync scope string"))?;
     let args = &input["args"];
     if let Some(id) = web::session_id_from_sync_state(state) {
         return target(hub, parent, &json!({"session_id":id}));
@@ -215,13 +222,15 @@ fn scoped_targets(
             } else {
                 "session_ids"
             };
-            for id in args[field].as_array().ok_or("invalid_argument")? {
+            for id in args[field].as_array().ok_or_else(|| {
+                ActionError::argument(format!("{field} must be an array of session IDs"))
+            })? {
                 target(hub, parent, &json!({"session_id":id}))?;
             }
             Ok(())
         }
         "folders" | "workspace-order" => Ok(()), // scoped FolderActor in the existing writer
-        _ => Err("invalid_argument"),
+        _ => Err("invalid_argument".into()),
     }
 }
 
@@ -410,11 +419,11 @@ fn tools_widening(
     parent: &SessionMeta,
     name: &str,
     input: &Value,
-) -> Result<(), &'static str> {
+) -> Result<(), ActionError> {
     const DENIED: &str = "tools_widening_denied";
     match name {
         // Clearing shared defaults can restore what this session's policy denies.
-        "tools.defaults_set" => Err(DENIED),
+        "tools.defaults_set" => Err(DENIED.into()),
         "configuration.service_set"
             if input["changes"].as_object().is_some_and(|changes| {
                 changes
@@ -422,7 +431,7 @@ fn tools_widening(
                     .any(|key| key.starts_with("capabilities.") || key.starts_with("delegation."))
             }) =>
         {
-            Err(DENIED)
+            Err(DENIED.into())
         }
         "tools.session_set" => {
             let target = input["session_id"].as_str().ok_or("invalid_argument")?;
@@ -430,9 +439,9 @@ fn tools_widening(
             // Every target: a copy or a created session shares no lineage, so
             // limiting this to the lineage would let either grant the other.
             let update =
-                serde_json::from_value(input["body"].clone()).map_err(|_| "invalid_argument")?;
+                serde_json::from_value(input["body"].clone()).map_err(ActionError::from)?;
             if web::agent_tools::override_widens(hub, &target, &update) {
-                return Err(DENIED);
+                return Err(DENIED.into());
             }
             Ok(())
         }
@@ -442,7 +451,7 @@ fn tools_widening(
                 .as_str()
                 .unwrap_or(&parent.provider);
             if web::agent_tools::fresh_session_widens(hub, parent, provider) {
-                return Err(DENIED);
+                return Err(DENIED.into());
             }
             Ok(())
         }
@@ -452,7 +461,7 @@ fn tools_widening(
                 .as_str()
                 .unwrap_or(&parent.provider);
             if web::agent_tools::fresh_session_widens(hub, parent, provider) {
-                return Err(DENIED);
+                return Err(DENIED.into());
             }
             Ok(())
         }
@@ -468,7 +477,7 @@ fn tools_widening(
             } else {
                 stored_next_agent(hub, &source.id)?.is_some_and(|next| !next.inherit_settings)
             };
-            if sheds { Err(DENIED) } else { Ok(()) }
+            if sheds { Err(DENIED.into()) } else { Ok(()) }
         }
         _ => Ok(()),
     }
@@ -480,7 +489,7 @@ fn write_gate(
     name: &str,
     input: &Value,
     is_delegation: bool,
-) -> Result<(), &'static str> {
+) -> Result<(), ActionError> {
     machine_scope(&state.hub, &state.colocated_machines, parent, name, input)?;
     experiments_control::check_ai_write_policy(state, parent, name, input)?;
     // Capability overrides also need the live Service selectors; the
@@ -488,9 +497,9 @@ fn write_gate(
     if name == "tools.capabilities_set" {
         let target = input["session_id"].as_str().ok_or("invalid_argument")?;
         let target = state.hub.session_info(target).ok_or("not_found")?.meta;
-        let update =
-            serde_json::from_value(input["body"].clone()).map_err(|_| "invalid_argument")?;
-        return web::capability_exposure::ensure_narrowing(state, &target, update);
+        let update = serde_json::from_value(input["body"].clone()).map_err(ActionError::from)?;
+        return web::capability_exposure::ensure_narrowing(state, &target, update)
+            .map_err(Into::into);
     }
     // Only the internal delegation path initializes the child with the
     // planner's effective Tools instead of the destination Provider defaults.
@@ -848,119 +857,6 @@ async fn run_command(
     )
 }
 
-fn command_value(name: &str, input: &Value, operation: &str) -> Result<Value, &'static str> {
-    if name == "sessions.review_open" {
-        only_keys(input, &["session_id", "path", "line"]).map_err(|_| "invalid_argument")?;
-        let session = arg_str(input, "session_id").map_err(|_| "invalid_argument")?;
-        let path = input["path"].as_str().ok_or("invalid_argument")?;
-        let mut args = json!({"path": path, "reveal": true});
-        if let Some(line) = input.get("line") {
-            let line = line
-                .as_u64()
-                .filter(|line| (1..=u64::from(u32::MAX)).contains(line))
-                .ok_or("invalid_argument")?;
-            args["line"] = json!(line);
-        }
-        return command_value(
-            "sync.apply",
-            &json!({
-                "state": format!("mobile-review:{session}"),
-                "name": "open",
-                "args": args
-            }),
-            operation,
-        );
-    }
-    let (kind, fields) = command(name).ok_or("unknown_operation")?;
-    let mut fields_value = input.as_object().ok_or("invalid_argument")?.clone();
-    if fields_value
-        .keys()
-        .any(|key| !fields.split_whitespace().any(|field| field == key))
-    {
-        return Err("invalid_argument");
-    }
-    if matches!(name, "queue.edit" | "drafts.edit") && !fields_value.contains_key("content") {
-        return Err("invalid_argument");
-    }
-    if name == "queue.submit" {
-        let delivery = fields_value
-            .remove("delivery")
-            .map(serde_json::from_value::<crate::send_delivery::SendDelivery>)
-            .transpose()
-            .map_err(|_| "invalid_argument")?;
-        let delivery = crate::send_delivery::SendDelivery::resolve(
-            delivery,
-            input["force"].as_bool().unwrap_or(false),
-            input["front"].as_bool().unwrap_or(false),
-        )?;
-        if matches!(
-            delivery,
-            crate::send_delivery::SendDelivery::CurrentTurn
-                | crate::send_delivery::SendDelivery::NextCheckpoint
-                | crate::send_delivery::SendDelivery::WrapUp
-        ) {
-            return Err("invalid_argument");
-        }
-        fields_value.insert(
-            "force".into(),
-            json!(delivery == crate::send_delivery::SendDelivery::Interrupt),
-        );
-    }
-    fields_value.insert("type".into(), json!(kind));
-    if name == "sync.apply" {
-        fields_value.insert("id".into(), json!(operation));
-    } else {
-        fields_value.insert("cmid".into(), json!(operation));
-    }
-    let value = Value::Object(fields_value);
-    serde_json::from_value::<crate::core::Inbound>(value.clone())
-        .map_err(|_| "invalid_argument")?;
-    Ok(value)
-}
-
-fn uri(pattern: &str, input: &Value) -> Result<String, &'static str> {
-    let object = input.as_object().ok_or("invalid_argument")?;
-    let mut path = pattern.to_owned();
-    for (key, value) in object {
-        if key == "query" || key == "body" {
-            continue;
-        }
-        let placeholder = format!("{{{key}}}");
-        if !pattern.contains(&placeholder) {
-            return Err("invalid_argument");
-        }
-        let id = value
-            .as_str()
-            .filter(|v| {
-                !v.is_empty()
-                    && v.len() <= 512
-                    && !matches!(*v, "." | "..")
-                    && v.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_:.@".contains(&b))
-            })
-            .ok_or("invalid_argument")?;
-        path = path.replace(&placeholder, id);
-    }
-    if path.contains(['{', '}']) {
-        return Err("invalid_argument");
-    }
-    if let Some(query) = object.get("query") {
-        let query = query.as_object().ok_or("invalid_argument")?;
-        let mut encoded = url::form_urlencoded::Serializer::new(String::new());
-        for (key, value) in query {
-            let value = match value {
-                Value::String(s) => s.clone(),
-                Value::Number(_) | Value::Bool(_) => value.to_string(),
-                _ => return Err("invalid_argument"),
-            };
-            encoded.append_pair(key, &value);
-        }
-        path.push('?');
-        path.push_str(&encoded.finish());
-    }
-    Ok(path)
-}
-
 async fn dispatch_plugin_lifecycle(
     state: &Arc<AppState>,
     parent: &SessionMeta,
@@ -1016,7 +912,7 @@ async fn dispatch_plugin_lifecycle(
         _ => {
             only_keys(input, &["machine", "plugin", "body"])?;
             let request =
-                serde_json::from_value(input["body"].clone()).map_err(|_| "invalid_argument")?;
+                serde_json::from_value(input["body"].clone()).map_err(ActionError::from)?;
             web::plugin_uninstall::confirmed_uninstall(
                 Arc::clone(&state.plugins),
                 machine,
@@ -1179,7 +1075,7 @@ async fn dispatch(
             .ok_or("invalid_argument")?
             .remove("session_id");
         let mut request: web::SessionPromptRequest =
-            serde_json::from_value(body).map_err(|_| "invalid_argument")?;
+            serde_json::from_value(body).map_err(ActionError::from)?;
         crate::send_delivery::SendDelivery::resolve(
             request.delivery,
             request.force,
@@ -1444,7 +1340,8 @@ pub(super) async fn receipt(
     Ok(receipt_view(receipt_full(state, parent, operation).await?))
 }
 
-fn receipt_view(value: Value) -> Value {
+fn receipt_view(mut value: Value) -> Value {
+    errors::complete_control_receipt(&mut value);
     if value["notify"] == "delivered_inline"
         || serde_json::to_vec(&value).is_ok_and(|bytes| bytes.len() <= 8 * 1024)
     {
@@ -1546,11 +1443,13 @@ mod tests {
         let name = "sessions.sol_delegation_set";
         let own = "sessions.sol_delegation";
         assert_eq!(
-            scoped_targets(&state.hub, &parent, own, &json!({"session_id":"other"})),
+            scoped_targets(&state.hub, &parent, own, &json!({"session_id":"other"}))
+                .map_err(|error| error.code),
             Err("not_owner")
         );
         assert_eq!(
-            scoped_targets(&state.hub, &parent, own, &json!({"session_id":parent.id})),
+            scoped_targets(&state.hub, &parent, own, &json!({"session_id":parent.id}))
+                .map_err(|error| error.code),
             Ok(())
         );
         let store = state.store.as_ref().unwrap();
@@ -1586,7 +1485,9 @@ mod tests {
         let mut altered = legacy_request;
         altered["input"]["body"]["enabled"] = json!(true);
         assert_eq!(
-            apply(state, &parent, altered, "legacy", (0, false)).await,
+            apply(state, &parent, altered, "legacy", (0, false))
+                .await
+                .map_err(|error| error.code),
             Err("operation_conflict")
         );
 
@@ -1648,7 +1549,8 @@ mod tests {
                         "configuration.service_set",
                         &json!({"changes":{(key):value}}),
                         false
-                    ),
+                    )
+                    .map_err(|error| error.code),
                     Err("tools_widening_denied"),
                 );
             }
@@ -1722,7 +1624,7 @@ mod tests {
         for id in [&parent.id, &target.id] {
             let input = json!({"session_id":id,"body":{"revision":0,"values":{"commands":true}}});
             assert_eq!(
-                write_gate(state, &parent, write, &input, false),
+                write_gate(state, &parent, write, &input, false).map_err(|error| error.code),
                 Err("tools_widening_denied")
             );
         }
@@ -1735,7 +1637,8 @@ mod tests {
                     "changes":{"capabilities.commands":["*:*"]},
                 }),
                 false,
-            ),
+            )
+            .map_err(|error| error.code),
             Err("tools_widening_denied")
         );
         let wide = json!({"revision":0,"values":{"commands":true,"post_edit":"inject","code_reads":false}});
@@ -1770,7 +1673,8 @@ mod tests {
                 write,
                 &json!({"session_id":target.id,"body":null_widens}),
                 false,
-            ),
+            )
+            .map_err(|error| error.code),
             Err("tools_widening_denied")
         );
         let narrow = json!({"revision":1,"values":{"commands":null,"post_edit":"off"}});
@@ -1781,7 +1685,8 @@ mod tests {
                 write,
                 &json!({"session_id":target.id,"body":narrow}),
                 false,
-            ),
+            )
+            .map_err(|error| error.code),
             Ok(())
         );
         let (status, narrowed) = send(agent.clone(), write, &target.id, narrow).await;

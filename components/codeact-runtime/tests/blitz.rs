@@ -185,7 +185,7 @@ export default async function ({ cowboy }: { cowboy: any }) {
 export default async function ({ cowboy }) {
   let limitHit = null;
   for (let i = 0; i < 17; i++) {
-    try { await cowboy.echo({ i }); } catch (e) { limitHit = [i, e.code]; break; }
+    try { await cowboy.echo({ i }); } catch (e) { limitHit = [i, e.code, e.message]; break; }
   }
   return limitHit;
 }
@@ -194,15 +194,18 @@ export default async function ({ cowboy }) {
         .execute(limit_src, false, 10_000, TEST_SDK, &host)
         .await;
     assert_eq!(out["state"], "ok", "limit output: {out}");
-    assert_eq!(out["value"], json!([16, "call_limit"]));
+    assert_eq!(out["value"][0], 16);
+    assert_eq!(out["value"][1], "call_limit");
+    assert!(out["value"][2].as_str().unwrap().contains("16 SDK calls"));
 
     let big_src = r#"
 export default async function ({ cowboy }) {
-  try { await cowboy.big(); return "unbounded"; } catch (e) { return e.code; }
+  try { await cowboy.big(); return "unbounded"; } catch (e) { return [e.code, e.message]; }
 }
 "#;
     let out = pool.execute(big_src, false, 10_000, TEST_SDK, &host).await;
-    assert_eq!(out["value"], json!("reply_too_large"));
+    assert_eq!(out["value"][0], "reply_too_large");
+    assert!(out["value"][1].as_str().unwrap().contains("256 KiB"));
 
     // 3. Syntax / compile error
     let out = pool
@@ -229,6 +232,7 @@ export default async function ({ cowboy }) {
         .await;
     assert_eq!(out["state"], "error");
     assert_eq!(out["error"]["code"], "timeout");
+    assert!(out["error"]["message"].as_str().unwrap().contains("60000"));
 
     // 5. Dropping an in-flight future cancels the sandbox cooperatively and leaves pool healthy
     let started = Instant::now();

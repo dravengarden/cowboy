@@ -13,7 +13,7 @@ use super::super::workflows::{
     StartWorkflowRequest, WorkflowError, get_workflow_detail_view, list_workflows_view,
     session_supports_workflows, start_workflow, stop_workflow,
 };
-use super::only_keys;
+use super::{ActionError, only_keys};
 use crate::core::SessionMeta;
 
 fn success(value: Value) -> Value {
@@ -21,7 +21,24 @@ fn success(value: Value) -> Value {
 }
 
 fn refused(err: WorkflowError) -> Value {
-    json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": err.message}})
+    let message = match err.code {
+        "storage_error"
+        | "invalid_args"
+        | "invalid_model"
+        | "invalid_policy"
+        | "schema_corrupt"
+        | "schema_validation_failed"
+        | "workflow_start_refused"
+        | "workflow_start_uncertain"
+        | "runtime_prepare_failed"
+        | "invalid_preparation"
+        | "worker_registration_failed"
+        | "model_switch_failed"
+        | "model_switch_unconfirmed"
+        | "dispatch_failed" => super::errors::action_hint("workflows", err.code),
+        _ => err.message,
+    };
+    json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": message}})
 }
 
 /// Whether `meta` may host Stage 4 Target-hosted workflows as a root session.
@@ -68,12 +85,12 @@ pub(super) async fn execute_start(
     meta: &SessionMeta,
     args: Value,
     operation: &str,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if !capability_exposure::policy(state, meta).workflows {
         let (code, message) = capability_exposure::refusal(Capability::Workflows, meta);
         return Ok(refused(WorkflowError::new(code, message)));
     }
-    let req: StartWorkflowRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let req: StartWorkflowRequest = serde_json::from_value(args).map_err(ActionError::from)?;
     match start_workflow(state, &meta.id, req, operation).await {
         Ok(val) => Ok(success(val)),
         Err(err) => Ok(refused(err)),
@@ -93,14 +110,14 @@ pub(super) async fn execute_stop(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if meta.is_orchestrated_child() {
         return Ok(refused(WorkflowError::new(
             "child_session_forbidden",
             "orchestrated child sessions cannot stop workflows",
         )));
     }
-    let parsed: StopWorkflowArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let parsed: StopWorkflowArgs = serde_json::from_value(args).map_err(ActionError::from)?;
     match stop_workflow(
         state,
         &meta.id,
@@ -131,14 +148,14 @@ pub(super) async fn execute_agent_finish(
     meta: &SessionMeta,
     args: Value,
     worker_epoch: Option<String>,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if meta.workflow_agent_id.is_none() {
         return Ok(refused(WorkflowError::new(
             "workflow_agent_only",
             "workflows.agent_finish may only be called by a workflow child agent",
         )));
     }
-    let parsed: AgentFinishArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let parsed: AgentFinishArgs = serde_json::from_value(args).map_err(ActionError::from)?;
     match submit_agent_finish(
         state,
         &meta.id,

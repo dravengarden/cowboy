@@ -16,7 +16,7 @@ use super::super::code_api::{
 };
 use super::super::code_reads::session;
 use super::super::{AppState, CodeReadScope};
-use super::only_keys;
+use super::{ActionError, only_keys};
 use crate::core::SessionMeta;
 
 mod acquire;
@@ -219,9 +219,11 @@ fn limit(args: &Value) -> Result<Option<usize>, &'static str> {
     match args.get("limit") {
         None | Some(Value::Null) => Ok(None),
         Some(limit) => Ok(Some(
-            usize::try_from(limit.as_u64().ok_or("invalid_argument")?)
-                .map_err(|_| "invalid_argument")?
-                .clamp(1, MAX_AGENT_LIMIT),
+            usize::try_from(limit.as_u64().ok_or(
+                "invalid_argument: limit must be a nonnegative integer (clamped to 1..=200)",
+            )?)
+            .map_err(|_| "invalid_argument")?
+            .clamp(1, MAX_AGENT_LIMIT),
         )),
     }
 }
@@ -260,7 +262,7 @@ pub(super) async fn post_edit(
     state: &AppState,
     meta: &SessionMeta,
     args: &Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     let policy = capability_exposure::policy(state, meta);
     let (mut value, observation, start) =
         post_edit_value(state, meta, args, policy.post_edit).await?;
@@ -322,12 +324,12 @@ async fn post_edit_value(
     meta: &SessionMeta,
     args: &Value,
     mode: PostEditMode,
-) -> Result<(Value, Option<Value>, std::time::Instant), &'static str> {
+) -> Result<(Value, Option<Value>, std::time::Instant), ActionError> {
     let start = std::time::Instant::now();
     if mode == PostEditMode::Off {
         return Ok((post_edit::empty(), None, start));
     }
-    only_keys(args, &["paths", "changed"]).map_err(|_| "invalid_argument")?;
+    only_keys(args, &["paths", "changed"]).map_err(ActionError::validation)?;
     let paths = if args.get("changed") == Some(&Value::Bool(true)) && args.get("paths").is_none() {
         // Files a shell command changed since the last read, from the
         // standing observer; a session without one reports nothing.
@@ -342,10 +344,13 @@ async fn post_edit_value(
         }
         changed
     } else {
-        paths(args).map_err(|_| "invalid_argument")?
+        paths(args).map_err(ActionError::validation)?
     };
     if paths.len() > post_edit::MAX_PATHS {
-        return Err("invalid_argument");
+        return Err(ActionError::argument(format!(
+            "paths takes at most {} files",
+            post_edit::MAX_PATHS
+        )));
     }
     let scope = session::resolve(
         &state.hub,
@@ -355,7 +360,7 @@ async fn post_edit_value(
     )
     .ok_or("unavailable")?;
     let CodeReadScope::Session(observed) = &scope else {
-        return Err("unavailable");
+        return Err("unavailable".into());
     };
     super::super::managed_calls::touch_code_observation(state, observed).await;
     // Later shell-made changes are reported from this position on, set as
@@ -363,7 +368,7 @@ async fn post_edit_value(
     codex_push::sync_cursor(state, &meta.id).await;
     let value = diagnostics::read(state, observed, paths).await;
     if !session::current(&state.hub, &state.machine_control, observed) {
-        return Err("code_context_changed");
+        return Err("code_context_changed".into());
     }
     let mut projected = post_edit::project(&value);
     post_edit::attach_writes(&mut projected, &value, |path| {
@@ -381,22 +386,24 @@ pub(super) async fn check(
     meta: &SessionMeta,
     args: &Value,
     operation: &str,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if disabled_read(capability_exposure::policy(state, meta), "code.check").is_some() {
         capability_exposure::refusal(Capability::CodeChecks, meta);
-        return Err("capability_disabled: Cowboy code checks are disabled for this session.");
+        return Err(
+            "capability_disabled: Cowboy code checks are disabled for this session.".into(),
+        );
     }
-    only_keys(args, &["check"]).map_err(|_| "invalid_argument")?;
+    only_keys(args, &["check"]).map_err(ActionError::validation)?;
     let check = args
         .get("check")
         .and_then(Value::as_str)
-        .ok_or("invalid_argument")?;
+        .ok_or_else(|| ActionError::argument("check must be a declared check ID string"))?;
     match start_check(&state.code, &meta.id, check, operation).await {
         Ok(CheckStarted::New(run)) => Ok(json!({"status":"accepted","run":run})),
         Ok(CheckStarted::Existing(run)) => Ok(json!({"status":"existing","run":run})),
-        Err(error) if error.starts_with("restricted") => Err("restricted"),
-        Err(error) if error.starts_with("no declared check") => Err("not_found"),
-        Err(_) => Err("unavailable"),
+        Err(error) if error.starts_with("restricted") => Err("restricted".into()),
+        Err(error) if error.starts_with("no declared check") => Err("not_found".into()),
+        Err(_) => Err("unavailable".into()),
     }
 }
 
@@ -409,16 +416,23 @@ fn params(args: &Value) -> Result<ContentSearchParams, String> {
         case_sensitive: optional_bool(args, "case_sensitive")?,
         path: match args.get("path") {
             None | Some(Value::Null) => None,
-            Some(path) => Some(path.as_str().ok_or("invalid_argument")?.to_owned()),
+            Some(path) => Some(
+                path.as_str()
+                    .ok_or("invalid_argument: path must be a string")?
+                    .to_owned(),
+            ),
         },
         limit: limit(args)?,
     })
 }
 
-fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, &'static str> {
+fn optional_bool(args: &Value, key: &str) -> Result<Option<bool>, String> {
     match args.get(key) {
         None | Some(Value::Null) => Ok(None),
-        Some(value) => value.as_bool().map(Some).ok_or("invalid_argument"),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| format!("invalid_argument: {key} must be a boolean")),
     }
 }
 
@@ -499,7 +513,10 @@ mod tests {
             );
         }
         assert_eq!(
-            check(state, &meta, &json!({}), "test").await.unwrap_err(),
+            check(state, &meta, &json!({}), "test")
+                .await
+                .unwrap_err()
+                .code,
             "capability_disabled: Cowboy code checks are disabled for this session."
         );
         assert_eq!(
@@ -513,7 +530,7 @@ mod tests {
                 json!({"schema":1,"revision":2,"code_reads":true,"code_extras":true,"post_edit":mode}),
             );
             assert_eq!(
-                post_edit(state, &meta, &json!({})).await.unwrap_err(),
+                post_edit(state, &meta, &json!({})).await.unwrap_err().code,
                 "invalid_argument"
             );
             assert_eq!(
@@ -523,7 +540,10 @@ mod tests {
                 "invalid_argument: query must be a string"
             );
             assert_eq!(
-                check(state, &meta, &json!({}), "test").await.unwrap_err(),
+                check(state, &meta, &json!({}), "test")
+                    .await
+                    .unwrap_err()
+                    .code,
                 "invalid_argument"
             );
             assert_eq!(deliveries::list(&meta.id)["deliveries"], json!([]));

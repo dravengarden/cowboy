@@ -419,6 +419,18 @@ fn exact_operation_help(op: &str) -> Option<&'static str> {
              // provider, not agent; omit preset to route. risk:'high' needs reason. notify:true for long asks.\n\
              // sessions is standalone history analysis. Delegate edits with control.apply sessions.delegate.\n",
         ),
+        "session.event" => Some(
+            "// await cowboy.session.event(seq, {path?, describe?, offset?, chars?, limit?, expected?})\n\
+             // Inspect raw JSON: event(seq) without path describes the root shape.\n\
+             // Then pass a string JSON pointer in path (e.g. '/update/content/text') with offset/chars (default 1000, max 4000).\n\
+             // Objects/arrays page with offset/limit; use describe:true for shape. Continue from page.range.next; expected:revision detects changes.\n",
+        ),
+        "sessions.event" => Some(
+            "// await cowboy.sessions.event(id, seq, {path?, describe?, offset?, chars?, limit?, expected?})\n\
+             // Inspect raw JSON of a visible session: event(id, seq) without path describes the root shape.\n\
+             // Then pass a string JSON pointer in path (e.g. '/update/content/text') with offset/chars (default 1000, max 4000).\n\
+             // Objects/arrays page with offset/limit; use describe:true for shape. Continue from page.range.next; expected:revision detects changes.\n",
+        ),
         "widgets.publish" => Some(
             "// cowboy_execute({action:'widgets.publish',operation,arguments:{widget_id?,document:WidgetDocument}})\n\
              // Returns widget_id, handle, revision and state_version. Read help('widgets') for WidgetDocument and Node types.\n",
@@ -697,6 +709,8 @@ pub fn revision() -> &'static str {
             "review.start",
             "calls.start",
             "calls.result",
+            "session.event",
+            "sessions.event",
             "widgets.publish",
         ] {
             hash.update(name.as_bytes());
@@ -769,13 +783,11 @@ export type EventDetailQuery = {path?:string;offset?:number;chars?:number;limit?
 export type EventDetail = {seq:Seq;source:"durable"|"memory";revision:string;page:{path:string;kind:string;data:unknown;range:TextRange}};
 export type SearchQuery = {query:string;before?:Seq;limit?:number;chars?:number};
 export type SearchPage = {matches:{seq:Seq;path:string;text:string;offset:number;revision:string}[];scanned:number;next_before:Seq|null;reached_start:boolean;source:string};
-// search: literal smart-case JSON (including tools), first hit/event; no cross-event match.
-// Scan<=4096/1.5s; hits default20/max64, excerpts default200/max1000 (>=query length).
-// Follow next_before even if empty. event: raw JSON pointer.
-// Text offset/chars default1000/max4000; objects/arrays offset/limit default50/max200.
-// 32KiB/page; describe:true=shape. Continue with expected:detail.revision; conflict -> restart event.
-// Resume {...query,...page.next} even if empty; seq..to preserves raw blocks.
-// Overlapping tool spans: never page by item.to.
+// search: smart-case literal JSON incl tools, first hit/event; no cross-event match.
+// Scan<=4096/1.5s; hits 20/max64, chars 200/max1000 (>=query length); follow next_before even if empty.
+// event(seq): raw JSON, omit path=root shape; then path:"/update/content/text" + offset/chars (1000/max4000).
+// Objects/arrays offset/limit 50/max200; 32KiB/page; describe:true=shape; expected:revision; conflict -> restart.
+// Resume {...query,...page.next} even if empty; seq..to raw blocks; never page by item.to.
 "#,
 SESSION_SDK: r#"
 export interface Cowboy {
@@ -1314,6 +1326,8 @@ mod tests {
             "review.start",
             "calls.start",
             "calls.result",
+            "session.event",
+            "sessions.event",
             "widgets.publish",
         ] {
             let card = help(op).unwrap();
@@ -1329,6 +1343,23 @@ mod tests {
         assert!(help("calls,,review").is_none());
         assert!(help("calls,calls").is_none());
         assert!(help("process").is_none() && help("process.run").is_none());
+    }
+
+    #[test]
+    fn event_help_describes_root_before_selecting_string_windows() {
+        for topic in ["session.event", "sessions.event", "session", "sessions"] {
+            let card = help(topic).unwrap();
+            let types = card["types"].as_str().unwrap();
+            for hint in [
+                "root shape",
+                "/update/content/text",
+                "offset/chars",
+                "offset/limit",
+            ] {
+                assert!(types.contains(hint), "{topic}: {types}");
+            }
+            assert_eq!(card["revision"], revision_for(&HelpExposure::ALL));
+        }
     }
 
     #[test]

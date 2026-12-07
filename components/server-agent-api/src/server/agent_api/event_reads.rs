@@ -210,12 +210,12 @@ pub(super) async fn search(
     let query = args["query"]
         .as_str()
         .filter(|q| !q.is_empty() && q.len() <= 256 && !q.contains('\0'))
-        .ok_or("invalid_argument")?;
+        .ok_or("invalid_argument: query must be non-empty text up to 256 bytes without NUL")?;
     let before = arg_u64(args, "before", i64::MAX as u64, i64::MAX as u64)?;
     let limit = page_limit(args, 20, 64)?;
     let chars = arg_chars(args, 200, 1000)? as usize;
     if chars < query.chars().count() {
-        return Err("invalid_argument".into());
+        return Err("invalid_argument: chars must be at least the query length (Unicode characters; max 1000)".into());
     }
     let visible = |meta: &SessionMeta| {
         !meta.system && !meta.closing && meta.owner_user_id == parent.owner_user_id
@@ -376,13 +376,13 @@ pub(super) async fn read(
     let seq = args["seq"]
         .as_u64()
         .filter(|seq| *seq < i64::MAX as u64)
-        .ok_or("invalid_argument")?;
+        .ok_or("invalid_argument: seq must be an integer from 0 to 9223372036854775806")?;
     let allowed = |meta: &SessionMeta| {
         !meta.system && !meta.closing && meta.owner_user_id == parent.owner_user_id
     };
     let (mut events, _) = hub
         .log_window(id, None, Some(seq + 1), 1, allowed)
-        .ok_or("not_found")?;
+        .ok_or("not_found: session not found or not visible; discover current IDs with cowboy.sessions.list()")?;
     events.retain(|event| event.seq == seq);
     let mut source = "memory";
     if events.is_empty()
@@ -398,18 +398,18 @@ pub(super) async fn read(
     // A close or ownership change during storage I/O must not release content.
     hub.session_info(id)
         .filter(|info| allowed(&info.meta))
-        .ok_or("not_found")?;
+        .ok_or("not_found: session not found or not visible; discover current IDs with cowboy.sessions.list()")?;
     let event = events
         .into_iter()
         .find(|event| event.seq == seq)
-        .ok_or("not_found")?;
+        .ok_or("not_found: event seq not found in this session; use events/history/search to locate a current seq")?;
     let value = serde_json::to_value(event.event).map_err(|_| "unavailable")?;
     let revision = crate::managed_calls::canonical_digest(&value);
     if args
         .get("expected")
         .is_some_and(|expected| expected.as_str() != Some(revision.as_str()))
     {
-        return Err("revision_conflict".into());
+        return Err("revision_conflict: the event revision changed; re-read the event without expected and use its new revision".into());
     }
     let page = json_reads::select(&value, args)?;
     Ok(json!({"seq":seq,"source":source,"revision":revision,"page":page}))
@@ -479,12 +479,18 @@ mod tests {
         let relative = select(&value, &json!({"path":"update/content/1/uri"})).unwrap();
         assert_eq!(relative["path"], "/update/content/1/uri");
         assert_eq!(relative["data"], "cowboy-attachment://sha256");
-        assert_eq!(
-            select(&value, &json!({"path":"bad"})),
-            Err("not_found".into())
-        );
-        for args in [json!({"path":"/bad~2"}), json!({"path":0})] {
-            assert_eq!(select(&value, &args), Err("invalid_argument".into()));
+        let missing = select(&value, &json!({"path":"bad"})).unwrap_err();
+        assert!(missing.starts_with("not_found: JSON pointer \"/bad\" does not exist"));
+        assert!(missing.contains("nearest existing ancestor") && missing.contains("update"));
+        for (args, hint) in [
+            (json!({"path":"/bad~2"}), "~0"),
+            (json!({"path":0}), "string JSON pointer"),
+        ] {
+            let error = select(&value, &args).unwrap_err();
+            assert!(
+                error.starts_with("invalid_argument: ") && error.contains(hint),
+                "{error}"
+            );
         }
     }
 }

@@ -460,11 +460,11 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
         "preset":"codex/sol-max", "title":"Execute", "task_id":"t2", "brief":"Implement the change."
     })).unwrap();
     assert_eq!(
-        write_gate(state, &parent, "sessions.create", &create, false),
+        write_gate(state, &parent, "sessions.create", &create, false).map_err(|error| error.code),
         Err("tools_widening_denied")
     );
     assert_eq!(
-        write_gate(state, &parent, "sessions.create", &create, true),
+        write_gate(state, &parent, "sessions.create", &create, true).map_err(|error| error.code),
         Ok(())
     );
     assert!(web::mcp_bindings::defaults::requires_bound_execution(hub, &parent).unwrap());
@@ -1185,6 +1185,7 @@ mod machine_scope_and_tools {
             "tools.session_set",
             &json!({"session_id":id,"body":body}),
         )
+        .map_err(|error| error.code)
     }
 
     fn stage(hub: &Hub, id: &str, machine: &str, runtime: &str, inherit: bool) {
@@ -1223,34 +1224,38 @@ mod machine_scope_and_tools {
                 &parent,
                 "tools.defaults_set",
                 &json!({"settings":null})
-            ),
+            )
+            .map_err(|error| error.code),
             DENIED
         );
         let shed =
             json!({"session_id":"continued","body":{"next_agent":{"inherit_settings":false}}});
         assert_eq!(
-            tools_widening(&hub, &parent, "sessions.context_set", &shed),
+            tools_widening(&hub, &parent, "sessions.context_set", &shed)
+                .map_err(|error| error.code),
             DENIED
         );
         let send = json!({"session_id":"continued"});
         stage(&hub, "continued", "hawk", "hawk", false);
         assert_eq!(
-            tools_widening(&hub, &parent, "sessions.context_send", &send),
+            tools_widening(&hub, &parent, "sessions.context_send", &send)
+                .map_err(|error| error.code),
             DENIED
         );
         stage(&hub, "continued", "hawk", "hawk", true);
         assert_eq!(
-            tools_widening(&hub, &parent, "sessions.context_send", &send),
+            tools_widening(&hub, &parent, "sessions.context_send", &send)
+                .map_err(|error| error.code),
             Ok(())
         );
         let create = json!({"body":{"provider":"codex"}});
         assert_eq!(
-            tools_widening(&hub, &parent, "sessions.create", &create),
+            tools_widening(&hub, &parent, "sessions.create", &create).map_err(|error| error.code),
             Ok(())
         );
         calls_off(&hub, "parent");
         assert_eq!(
-            tools_widening(&hub, &parent, "sessions.create", &create),
+            tools_widening(&hub, &parent, "sessions.create", &create).map_err(|error| error.code),
             DENIED
         );
     }
@@ -1374,7 +1379,7 @@ mod machine_scope_and_tools {
         let create = json!({"body":{"provider":"codex"}});
         let shed = json!({"session_id":"parent","body":{"inherit_settings":false}});
         assert_eq!(
-            tools_widening(&hub, &parent, "sessions.create", &create),
+            tools_widening(&hub, &parent, "sessions.create", &create).map_err(|error| error.code),
             Ok(())
         );
         hub.set_setting(
@@ -1383,7 +1388,7 @@ mod machine_scope_and_tools {
         );
         for (name, input) in [("sessions.create", &create), ("sessions.duplicate", &shed)] {
             assert_eq!(
-                tools_widening(&hub, &parent, name, input),
+                tools_widening(&hub, &parent, name, input).map_err(|error| error.code),
                 Err("tools_widening_denied"),
                 "{name}"
             );
@@ -1399,7 +1404,7 @@ fn agent_api_rejects_wrap_up_delivery_for_peer_and_automation_callers() {
         "op-wrap-1",
     )
     .unwrap_err();
-    assert_eq!(err, "invalid_argument");
+    assert_eq!(err.code, "invalid_argument");
 
     assert!(crate::wrap_up::is_antigravity_provider("antigravity"));
     assert!(!crate::wrap_up::is_antigravity_provider("codex"));

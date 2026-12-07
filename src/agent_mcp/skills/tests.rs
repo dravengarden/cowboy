@@ -103,49 +103,49 @@ async fn exact_rpc_fixtures() {
             "skills/get",
             json!({}),
             -32602,
-            "invalid params: uri required",
+            "invalid params: uri must be a string; use a URI from skills/list or resources/list",
         ),
         (
             "skills/get",
             json!({"uri":1}),
             -32602,
-            "invalid params: uri required",
+            "invalid params: uri must be a string; use a URI from skills/list or resources/list",
         ),
         (
             "skills/get",
             json!({"uri":"skill://review@000000000000/SKILL.md"}),
             -32002,
-            "skill not found",
+            "skill not found; use skills/list to discover a valid skill://<id>/SKILL.md URI (legacy skill://<id>@<12-hex-digest>/SKILL.md must match exactly)",
         ),
         (
             "resources/read",
             json!({"uri":"skill://review@000000000000/SKILL.md"}),
             -32002,
-            "resource not found",
+            "resource not found; use skills/get or skills/list for skill://<id>/SKILL.md, cowboy://skills/<id>/config for live settings, or resources/list for cowboy://sdk/v1; overflow links must still be valid",
         ),
         (
             "resources/read",
             json!({"uri":false}),
             -32602,
-            "invalid params: uri required",
+            "invalid params: uri must be a string; use a URI from skills/list or resources/list",
         ),
         (
             "prompts/get",
             json!({}),
             -32602,
-            "invalid params: unknown prompt",
+            "invalid params: unknown prompt; discover a valid name with prompts/list",
         ),
         (
             "prompts/get",
             json!({"name":"unknown"}),
             -32602,
-            "invalid params: unknown prompt",
+            "invalid params: unknown prompt; discover a valid name with prompts/list",
         ),
         (
             "prompts/get",
             json!({"name":"review","arguments":{"request":1}}),
             -32602,
-            "invalid params: prompt arguments",
+            "invalid params: prompt arguments; use the argument names and types from prompts/list",
         ),
     ] {
         assert_eq!(
@@ -237,7 +237,7 @@ async fn startup_child() {
             assert_eq!(
                 reply,
                 json!({"jsonrpc":"2.0","id":1,"error":{
-                "code":-32002,"message":"resource not found"}})
+                "code":-32002,"message":"resource not found; use skills/get or skills/list for skill://<id>/SKILL.md, cowboy://skills/<id>/config for live settings, or resources/list for cowboy://sdk/v1; overflow links must still be valid"}})
             );
         }
     }

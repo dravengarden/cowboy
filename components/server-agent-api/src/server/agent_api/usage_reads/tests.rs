@@ -135,7 +135,7 @@ fn quota_preserves_provider_semantics_and_freshness_separately_from_activity() {
             "usage.read",
             &json!({"account":"future-account","section":"invalid"})
         ),
-        Err("invalid_argument".into())
+        Err("invalid_argument: section must be quota, account or activity".into())
     );
 }
 
@@ -168,9 +168,10 @@ fn json_pages_bound_large_history_and_allow_discovery_without_copying_it() {
     .unwrap();
     assert_eq!(keys["data"], json!({"b":2}));
     assert_eq!(keys["range"]["next"], 2);
-    assert_eq!(
-        json_page(Some(&data), &json!({"path":"invalid"})),
-        Err("not_found".into())
+    let missing = json_page(Some(&data), &json!({"path":"invalid"})).unwrap_err();
+    assert!(missing.starts_with("not_found: JSON pointer \"/invalid\" does not exist"));
+    assert!(
+        missing.contains("a/b") && missing.contains("history") && missing.contains("describe:true")
     );
     for args in [
         json!({"path":"/~2"}),
@@ -185,14 +186,22 @@ fn json_pages_bound_large_history_and_allow_discovery_without_copying_it() {
                 .starts_with("invalid_argument")
         );
     }
-    assert_eq!(
-        json_page(Some(&data), &json!({"path":"/missing"})),
-        Err("not_found".into())
+    assert!(
+        json_page(Some(&data), &json!({"path":"/missing"}))
+            .unwrap_err()
+            .starts_with("not_found:")
     );
-    assert_eq!(
-        json_page(Some(&data), &json!({"offset":3})),
-        Err("invalid_cursor".into())
-    );
+    let cursor = json_page(Some(&data), &json!({"offset":3})).unwrap_err();
+    for hint in [
+        "invalid_cursor:",
+        "offset 3",
+        "object",
+        "total 2",
+        "keys",
+        "describe:false",
+    ] {
+        assert!(cursor.contains(hint), "{cursor}");
+    }
 }
 
 #[test]

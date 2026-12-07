@@ -24,12 +24,12 @@ impl Spawn {
     /// Refuse a malformed body before the call is admitted, so the caller gets a
     /// definite rejection instead of a receipt of unknown effect. The body must
     /// also be one the product handler accepts.
-    pub(super) fn check(input: &Value) -> Result<(), &'static str> {
+    pub(super) fn check(input: &Value) -> Result<(), ActionError> {
         let mut probe = input.clone();
         Self::prepare(&mut probe)?;
         serde_json::from_value::<web::NewSessionRequest>(probe["body"].clone())
             .map(drop)
-            .map_err(|_| "invalid_argument")
+            .map_err(ActionError::from)
     }
 
     /// Agent creation follows the managed-worktree path of the GUI, so it can

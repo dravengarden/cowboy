@@ -153,7 +153,7 @@ pub(super) fn discover(surface: &Surface) -> Result<Value, (i64, String)> {
 }
 
 fn discovery_error() -> (i64, String) {
-    (-32603, "discovery unavailable".into())
+    (-32603, "discovery unavailable; retry server/discover or use tools/list in the connected Cowboy session".into())
 }
 
 /// A v2 client carries its version in each request, not in transport state.

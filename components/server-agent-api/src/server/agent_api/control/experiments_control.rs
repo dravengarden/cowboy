@@ -58,17 +58,15 @@ fn principal_json(auth: &web::AuthenticatedProductRequest, parent: &SessionMeta)
     .to_string()
 }
 
-fn query_string(input: &Value, allowed: &[&str]) -> Result<String, &'static str> {
+fn query_string(input: &Value, allowed: &[&str]) -> Result<String, ActionError> {
     let Some(query) = input.get("query") else {
         return Ok(String::new());
     };
+    only_keys(query, allowed).map_err(ActionError::validation)?;
     let map = query.as_object().ok_or("invalid_argument")?;
     let mut encoded = url::form_urlencoded::Serializer::new(String::new());
     let mut any = false;
     for (k, v) in map {
-        if !allowed.contains(&k.as_str()) {
-            return Err("invalid_argument");
-        }
         if v.is_null() {
             continue;
         }
@@ -76,7 +74,11 @@ fn query_string(input: &Value, allowed: &[&str]) -> Result<String, &'static str>
             Value::String(s) => s.clone(),
             Value::Number(n) => n.to_string(),
             Value::Bool(b) => b.to_string(),
-            _ => return Err("invalid_argument"),
+            _ => {
+                return Err(ActionError::argument(
+                    "query values must be strings, numbers or booleans",
+                ));
+            }
         };
         encoded.append_pair(k, &raw);
         any = true;
@@ -88,15 +90,21 @@ fn query_string(input: &Value, allowed: &[&str]) -> Result<String, &'static str>
     })
 }
 
-fn clean_id(input: &Value, key: &str) -> Result<String, &'static str> {
+fn clean_id(input: &Value, key: &str) -> Result<String, ActionError> {
     let raw = input
         .get(key)
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= 128)
-        .ok_or("invalid_argument")?;
+        .ok_or_else(|| {
+            ActionError::argument(format!(
+                "{key} must be a non-empty ID string of at most 128 bytes"
+            ))
+        })?;
     if raw.contains('/') || raw.contains("..") || raw.contains('?') || raw.contains('#') {
-        return Err("invalid_argument");
+        return Err(ActionError::argument(format!(
+            "{key} must not contain /, .., ? or #"
+        )));
     }
     Ok(raw.to_owned())
 }
@@ -212,9 +220,15 @@ async fn handle_create(
         .get("body")
         .and_then(Value::as_object)
         .ok_or("invalid_argument")?;
-    let exp_spec: ExperimentSpec =
-        serde_json::from_value(body.get("spec").cloned().ok_or("invalid_argument")?)
-            .map_err(|e| format!("invalid_experiment_spec: {e}"))?;
+    let exp_spec: ExperimentSpec = serde_json::from_value(
+        body.get("spec").cloned().ok_or("invalid_argument")?,
+    )
+    .map_err(|e| {
+        format!(
+            "invalid_experiment_spec: {}",
+            String::from(ActionError::from(e)).trim_start_matches("invalid_argument: ")
+        )
+    })?;
     let reason = body
         .get("reason")
         .and_then(Value::as_str)
@@ -255,9 +269,15 @@ async fn handle_update_draft(
         .get("expected_revision")
         .and_then(Value::as_i64)
         .ok_or("invalid_argument")?;
-    let exp_spec: ExperimentSpec =
-        serde_json::from_value(body.get("spec").cloned().ok_or("invalid_argument")?)
-            .map_err(|e| format!("invalid_experiment_spec: {e}"))?;
+    let exp_spec: ExperimentSpec = serde_json::from_value(
+        body.get("spec").cloned().ok_or("invalid_argument")?,
+    )
+    .map_err(|e| {
+        format!(
+            "invalid_experiment_spec: {}",
+            String::from(ActionError::from(e)).trim_start_matches("invalid_argument: ")
+        )
+    })?;
     if exp_spec.id != experiment_id {
         return Err("invalid_argument".into());
     }
@@ -305,7 +325,7 @@ async fn handle_propose_transition(
         .get("action")
         .and_then(Value::as_str)
         .ok_or("invalid_argument")?;
-    let action = ProposalAction::parse(action_raw).map_err(|_| "invalid_argument")?;
+    let action = ProposalAction::parse(action_raw).map_err(|_| "invalid_argument: action must be start, resume, set_weights, conclude or clear_safety_fence")?;
     let reason = body
         .get("reason")
         .and_then(Value::as_str)

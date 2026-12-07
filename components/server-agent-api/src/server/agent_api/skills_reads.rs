@@ -13,7 +13,9 @@ fn string_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
     args.get(key)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty() && s.len() <= 256)
-        .ok_or_else(|| format!("invalid_argument: {key} must be a nonempty string"))
+        .ok_or_else(|| {
+            format!("invalid_argument: {key} must be a nonempty string of at most 256 bytes")
+        })
 }
 
 fn get_skill(id_or_uri: &str) -> Result<&'static catalog::Skill, String> {

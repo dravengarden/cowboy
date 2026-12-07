@@ -556,13 +556,15 @@ struct DocumentInput {
     change: DraftChange,
 }
 
-fn document_input(args: Value) -> Result<DocumentInput, &'static str> {
+fn document_input(args: Value) -> Result<DocumentInput, ActionError> {
     // The legacy product writer defaults omitted attachments to an empty list.
     // Agent replacement must be explicit; ordinary edits use write_text.
     if args["change"]["type"] == "write" && args["change"].get("attachments").is_none() {
-        return Err("invalid_argument");
+        return Err(ActionError::argument(
+            "change.attachments is required for change.type:write; use write_text for text-only edits",
+        ));
     }
-    serde_json::from_value(args).map_err(|_| "invalid_argument")
+    serde_json::from_value(args).map_err(ActionError::from)
 }
 
 #[derive(Deserialize)]
@@ -642,7 +644,7 @@ pub(in crate::server) async fn invoke(
                 .await
             && !fences.is_empty()
         {
-            return error("capability_fenced_safety");
+            return action_error(action, "capability_fenced_safety".into());
         }
         if let Ok(assignments) = store.list_session_experiment_assignments(&meta.id).await {
             active_assignment = assignments.into_iter().find(|a| {
@@ -657,10 +659,11 @@ pub(in crate::server) async fn invoke(
     } else {
         action
     };
-    let out = match execute(state, meta, ledger, action, args, operation, &invocation).await {
+    let mut out = match execute(state, meta, ledger, action, args, operation, &invocation).await {
         Ok(value) => value,
-        Err(code) => error(code),
+        Err(error) => action_error(inner_op, error),
     };
+    errors::complete_action_reply(inner_op, &mut out);
     let is_ok = out.get("state").and_then(Value::as_str) == Some("ok");
     let err_code = (!is_ok)
         .then(|| {
@@ -748,9 +751,9 @@ async fn review_directory_update(
     meta: &SessionMeta,
     args: Value,
     operation: &str,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     let input: crate::review_directory::Change =
-        serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+        serde_json::from_value(args).map_err(ActionError::from)?;
     let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;
     let review_operation = review_operation(&owner, &meta.id, operation);
     let operation = document_operation(&meta.id, operation);
@@ -764,7 +767,7 @@ async fn review_directory_update(
         .map_err(|_| "unavailable")?
         .is_some()
     {
-        return Err("operation_conflict");
+        return Err("operation_conflict".into());
     }
     state.hub.review_directory_update(
         &review_defaults::actor(&owner),
@@ -774,28 +777,6 @@ async fn review_directory_update(
     )?;
     Ok(success(
         json!({"status":"accepted","scope":input.scope,"durable_receipt":false}),
-    ))
-}
-
-async fn transition_plan(
-    state: &Arc<AppState>,
-    meta: &SessionMeta,
-    args: Value,
-    operation: &str,
-) -> Result<Value, &'static str> {
-    let mut input: crate::store::provider_accounts::transitions::Request =
-        serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    if !crate::managed_calls::valid_id(&input.target_login_operation) {
-        return Err("invalid_argument");
-    }
-    input.target_login_operation = document_operation(&meta.id, &input.target_login_operation);
-    let owner = account_owner(state, meta).await?;
-    let operation = document_operation(&meta.id, operation);
-    super::super::provider_accounts::transitions::plan(&state.accounts, &owner, &operation, input)
-        .await?;
-    Ok(success(
-        super::super::provider_accounts::transitions::status(&state.accounts, &owner, &operation)
-            .await?,
     ))
 }
 
@@ -909,7 +890,9 @@ async fn start_call(
     {
         Ok(policy) => policy,
         Err(code) => {
-            return call_result(json!({"error":{"code":code,"admission":"not_submitted"}}));
+            return call_result(
+                json!({"state":"error","error":{"code":code,"admission":"not_submitted"}}),
+            );
         }
     };
     let mut action = match call_action_from_input(action, input, operation, &build_policy) {
@@ -975,15 +958,15 @@ async fn preference_update(
     meta: &SessionMeta,
     args: Value,
     operation: &str,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     let _guard = PREFERENCE_WRITES.lock().await;
     if crate::review_directory::scope_arg(&args["scope"]).is_some() {
         return review_directory_update(state, meta, args, operation).await;
     }
     let input: crate::store::preferences::PreferenceChange =
-        serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+        serde_json::from_value(args).map_err(ActionError::from)?;
     if crate::store::preferences::person_only_scope(&input.scope) {
-        return Err("owner_only_preference");
+        return Err("owner_only_preference".into());
     }
     let owner = if input.scope == crate::superagent::SCOPE {
         document_owner(&state.hub, state.store.as_ref(), meta).await?
@@ -994,7 +977,7 @@ async fn preference_update(
         .hub
         .review_default_receipt(&review_operation(&owner, &meta.id, operation))
     {
-        return Err("operation_conflict");
+        return Err("operation_conflict".into());
     }
     let value = super::super::preferences::update_value(
         state,
@@ -1020,7 +1003,7 @@ async fn execute(
     args: Value,
     operation: Option<&str>,
     invocation: &super::super::agent_api_bridge::Invocation,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     read_parent(&state.hub, state.store.as_ref(), meta)
         .await
         .map_err(|_| "permission_denied")?;
@@ -1029,7 +1012,7 @@ async fn execute(
         && !matches!(action, "superagent.follow_up" | "superagent.propose")
         && !(action == "receipts.get" && args["domain"] == "superagent")
     {
-        return Err("superagent_scope_denied");
+        return Err("superagent_scope_denied".into());
     }
     check_orchestrated_child_action(meta, action, &args)?;
     if action == "receipts.get" {
@@ -1054,10 +1037,10 @@ async fn execute(
         .filter(|id| super::manifest::validate_operation_id(id))
         .ok_or("invalid_operation")?;
     if operation.starts_with("sa-") {
-        return Err("reserved_operation_prefix");
+        return Err("reserved_operation_prefix".into());
     }
     if !super::manifest::is_declared_action(action) {
-        return Err("unknown_operation");
+        return Err("unknown_operation".into());
     }
     match action {
         "commands.start" => {
@@ -1118,100 +1101,16 @@ async fn execute(
                 super::control::apply(state, meta, args, operation, peer_wait).await?,
             ))
         }
-        "accounts.transition_plan" => transition_plan(state, meta, args, operation).await,
-        "accounts.transition_reconcile" => {
-            if args.as_object().is_none_or(|args| !args.is_empty()) {
-                return Err("invalid_argument");
-            }
-            let owner = account_owner(state, meta).await?;
-            Ok(success(
-                super::super::provider_accounts::transitions::reconcile(
-                    &state.accounts,
-                    &owner,
-                    &document_operation(&meta.id, operation),
-                )
-                .await?,
-            ))
-        }
-        "accounts.reconcile" => {
-            #[derive(serde::Deserialize)]
-            #[serde(deny_unknown_fields)]
-            struct Resume {
-                account_id: Option<crate::provider_account::ProviderAccountId>,
-            }
-            let input: Resume = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-            let owner = account_owner(state, meta).await?;
-            if let Some(account) = input.account_id {
-                return Ok(success(
-                    super::super::provider_accounts::lifecycle::resume(
-                        &state.accounts,
-                        &owner,
-                        &account,
-                    )
-                    .await?,
-                ));
-            }
-            Ok(success(
-                super::super::provider_accounts::reconcile(
-                    &state.accounts,
-                    &owner,
-                    &document_operation(&meta.id, operation),
-                )
-                .await?,
-            ))
-        }
-        "accounts.login_cancel_request" => {
-            super::account_actions::cancel_request(state, meta, args).await
-        }
-        "accounts.login_cancel" => {
-            if args.as_object().is_none_or(|args| !args.is_empty()) {
-                return Err("invalid_argument");
-            }
-            let owner = account_owner(state, meta).await?;
-            Ok(success(
-                super::super::provider_accounts::login::cancel_operation(
-                    &state.accounts,
-                    &owner,
-                    &document_operation(&meta.id, operation),
-                )
-                .await?,
-            ))
-        }
-        "accounts.revoke" => {
-            let input = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-            let owner = account_owner(state, meta).await?;
-            let value = super::super::provider_accounts::lifecycle::start(
-                &state.accounts,
-                &owner,
-                &document_operation(&meta.id, operation),
-                input,
-            )
-            .await?;
-            if value.get("error").is_some() {
-                Ok(json!({"state":"error","error":value["error"],"current":value["current"]}))
-            } else {
-                Ok(success(value))
-            }
-        }
-        "accounts.login_start" | "accounts.promote_native_login" => {
-            super::account_actions::login(state, meta, action, operation, args).await
-        }
-        "accounts.update" => {
-            let input: crate::store::provider_accounts::Mutation =
-                serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-            let owner = account_owner(state, meta).await?;
-            let value = super::super::provider_accounts::update_value(
-                &state.accounts,
-                &owner,
-                &document_operation(&meta.id, operation),
-                &input,
-            )
-            .await?;
-            if value.get("error").is_some() {
-                Ok(json!({"state":"error","error":value["error"],"current":value["current"]}))
-            } else {
-                Ok(success(value))
-            }
+        "accounts.transition_plan"
+        | "accounts.transition_reconcile"
+        | "accounts.reconcile"
+        | "accounts.login_cancel_request"
+        | "accounts.login_cancel"
+        | "accounts.revoke"
+        | "accounts.login_start"
+        | "accounts.promote_native_login"
+        | "accounts.update" => {
+            super::account_actions::execute(state, meta, action, args, operation).await
         }
         "code.check" => Ok(success(
             super::code_reads::check(state, meta, &args, operation).await?,
@@ -1220,29 +1119,39 @@ async fn execute(
         "calls.start" | "review.start" => {
             Ok(start_call(state, meta, ledger, action, args, operation).await)
         }
-        "calls.cancel" => {
-            only_keys(&args, &["call_id"]).map_err(|_| "invalid_argument")?;
-            let id = arg_str(&args, "call_id").map_err(|_| "invalid_argument")?;
-            // Cancellation's idempotent identity is the immutable call itself.
-            if operation != id {
-                return Err("operation_must_be_call_id");
-            }
-            Ok(call_result(
-                super::super::managed_calls::dispatch_calls(
-                    state,
-                    meta,
-                    ledger,
-                    Action::Cancel { call_id: id.into() },
-                )
-                .await,
-            ))
-        }
+        "calls.cancel" => cancel_call(state, meta, ledger, &args, operation).await,
         "widgets.publish" | "widgets.update" => {
-            super::widgets::invoke(state, meta, action, args, operation, invocation).await
+            super::widgets::invoke(state, meta, action, args, operation, invocation)
+                .await
+                .map_err(Into::into)
         }
         "documents.mutate" => documents_mutate(state, meta, args, operation).await,
-        _ => Err("unknown_operation"),
+        _ => Err("unknown_operation".into()),
     }
+}
+
+async fn cancel_call(
+    state: &Arc<AppState>,
+    meta: &SessionMeta,
+    ledger: &Ledger,
+    args: &Value,
+    operation: &str,
+) -> Result<Value, ActionError> {
+    only_keys(args, &["call_id"]).map_err(ActionError::validation)?;
+    let id = arg_str(args, "call_id").map_err(ActionError::validation)?;
+    // Cancellation's idempotent identity is the immutable call itself.
+    if operation != id {
+        return Err("operation_must_be_call_id".into());
+    }
+    Ok(call_result(
+        super::super::managed_calls::dispatch_calls(
+            state,
+            meta,
+            ledger,
+            Action::Cancel { call_id: id.into() },
+        )
+        .await,
+    ))
 }
 
 async fn documents_mutate(
@@ -1250,7 +1159,7 @@ async fn documents_mutate(
     meta: &SessionMeta,
     args: Value,
     operation: &str,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     let input = document_input(args)?;
     let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;
     let mutation = DraftMutation {
@@ -1318,22 +1227,34 @@ async fn documents_mutate(
     }
 }
 
+fn receipt_input(args: Value, operation: Option<&str>) -> Result<ReceiptInput, ActionError> {
+    if operation.is_some() {
+        return Err(ActionError::argument(
+            "cowboy_receipt takes domain and operation inside arguments, not a separate operation ID",
+        ));
+    }
+    let input: ReceiptInput = serde_json::from_value(args).map_err(ActionError::from)?;
+    if !super::manifest::validate_operation_id(&input.operation) {
+        return Err(ActionError::argument(
+            "operation must be the original ID (1–128 letters, digits, dots, underscores or hyphens)",
+        ));
+    }
+    if !super::manifest::validate_receipt_domain(&input.domain) {
+        return Err(ActionError::argument(
+            "domain must be a lowercase receipt domain (1–64 bytes, starting with a letter); discover domains in help:actions",
+        ));
+    }
+    Ok(input)
+}
+
 async fn receipt(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     ledger: &Ledger,
     args: Value,
     operation: Option<&str>,
-) -> Result<Value, &'static str> {
-    if operation.is_some() {
-        return Err("invalid_argument");
-    }
-    let input: ReceiptInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
-    if !super::manifest::validate_operation_id(&input.operation)
-        || !super::manifest::validate_receipt_domain(&input.domain)
-    {
-        return Err("invalid_argument");
-    }
+) -> Result<Value, ActionError> {
+    let input = receipt_input(args, operation)?;
     match input.domain.as_str() {
         "superagent" => {
             let owner = meta.owner_user_id.as_deref().ok_or("permission_denied")?;
@@ -1365,10 +1286,13 @@ async fn receipt(
                 .map_err(|_| "unavailable")?;
             Ok(success(receipt.unwrap_or(json!({"status":"unknown"}))))
         }
-        "workflows" => super::workflow_actions::receipt(state, meta, &input.operation).await,
+        "workflows" => super::workflow_actions::receipt(state, meta, &input.operation)
+            .await
+            .map_err(Into::into),
         "logins" | "promotions" => {
             super::account_actions::login_receipt(state, meta, &input.domain, &input.operation)
                 .await
+                .map_err(Into::into)
         }
         "accounts" => {
             let owner = account_owner(state, meta).await?;
@@ -1435,9 +1359,15 @@ async fn receipt(
                 None => Ok(success(json!({"status":"unknown"}))),
             }
         }
-        "commands" => super::command_actions::receipt(state, meta, &input.operation).await,
-        "automations" => super::automation_actions::receipt(state, meta, &input.operation).await,
-        "widgets" => super::widgets::receipt(state, meta, &input.operation).await,
+        "commands" => super::command_actions::receipt(state, meta, &input.operation)
+            .await
+            .map_err(Into::into),
+        "automations" => super::automation_actions::receipt(state, meta, &input.operation)
+            .await
+            .map_err(Into::into),
+        "widgets" => super::widgets::receipt(state, meta, &input.operation)
+            .await
+            .map_err(Into::into),
         "documents" => {
             let owner = document_owner(&state.hub, state.store.as_ref(), meta).await?;
             let id = state
@@ -1452,7 +1382,9 @@ async fn receipt(
                 None => json!({"status":"unknown"}),
             }))
         }
-        _ => Err("invalid_argument"),
+        _ => Err(ActionError::argument(
+            "unknown receipt domain; discover receipt domains in help:actions",
+        )),
     }
 }
 
@@ -1471,7 +1403,9 @@ mod tests {
             "changes":{"prefer_sol_for_new_sessions":true},
         });
         assert_eq!(
-            preference_update(state, &meta, input.clone(), "agent-default").await,
+            preference_update(state, &meta, input.clone(), "agent-default")
+                .await
+                .map_err(|error| error.code),
             Err("owner_only_preference")
         );
         let change = serde_json::from_value(input).unwrap();
@@ -1577,7 +1511,9 @@ mod tests {
         let meta = fixture.add("parent", "claude-code", false).await;
         let input = json!({"scope":"skills","expected_revision":0,"changes":{"review":null}});
         assert_eq!(
-            preference_update(state, &meta, input.clone(), "agent-skills").await,
+            preference_update(state, &meta, input.clone(), "agent-skills")
+                .await
+                .map_err(|error| error.code),
             Err("owner_only_preference")
         );
         assert_eq!(

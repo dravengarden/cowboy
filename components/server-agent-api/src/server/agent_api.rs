@@ -40,6 +40,8 @@ pub use code_reads::maintain_holdings;
 pub use code_reads::post_edit_inspect::api_machine_post_edit_inspect;
 mod command_actions;
 mod control;
+mod errors;
+use errors::{ActionError, action_error, bounded, call_error, error};
 mod event_reads;
 mod json_reads;
 mod manifest;
@@ -69,10 +71,6 @@ pub(super) struct Program {
     pub typescript: bool,
     pub module: bool,
     pub timeout_ms: u64,
-}
-
-fn error(code: &str) -> Value {
-    json!({"schema":1,"state":"error","error":{"code":code}})
 }
 
 use manifest::control_supported;
@@ -302,12 +300,12 @@ fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
     match map.keys().find(|key| !allowed.contains(&key.as_str())) {
         None => Ok(()),
         Some(key) if allowed.is_empty() => Err(format!(
-            "invalid_argument: {} is not accepted; this read takes no options",
-            bounded(key, 40)
+            "invalid_argument: {} is not accepted; this operation takes no options",
+            errors::rejected_field(key)
         )),
         Some(key) => Err(format!(
             "invalid_argument: {} is not accepted; options are {}",
-            bounded(key, 40),
+            errors::rejected_field(key),
             allowed.join(", ")
         )),
     }
@@ -741,6 +739,7 @@ impl SessionHost<'_> {
             |result| result_window(result, args),
         )
         .await
+        .map(errors::pending_call_result)
     }
 
     async fn read_call_result(
@@ -764,6 +763,7 @@ impl SessionHost<'_> {
             |result| result_window(result, args),
         )
         .await
+        .map(errors::pending_call_result)
     }
     async fn preference_read(&self, args: &Value) -> Result<Value, String> {
         only_keys(args, &["scope"])?;
@@ -879,14 +879,8 @@ impl SessionHost<'_> {
     async fn calls(&self, action: Action) -> Result<Value, String> {
         let mut value =
             super::managed_calls::dispatch_calls(self.state, self.meta, self.ledger, action).await;
-        if value.get("state").and_then(Value::as_str) == Some("error")
-            && value.get("call_id").is_none()
-        {
-            let code = value
-                .pointer("/error/code")
-                .and_then(Value::as_str)
-                .unwrap_or("unavailable");
-            return Err(code.to_owned());
+        if let Some(error) = errors::managed_call_failure(&value) {
+            return Err(error);
         }
         if let Some(object) = value.as_object_mut() {
             // CLI-only fields: the program needs no argv or wire schema.
@@ -952,7 +946,7 @@ fn message_page(messages: &[QueuedMessage], args: &Value) -> Result<Value, Strin
                 .iter()
                 .position(|message| message.id == id)
                 .map(|index| index + 1)
-                .ok_or_else(|| "invalid_cursor".to_owned())
+                .ok_or_else(|| "invalid_cursor: after message id not found in current queue/drafts; restart without after".to_owned())
         })
         .transpose()?
         .unwrap_or(0);
@@ -1023,7 +1017,7 @@ fn optional_bool(args: &Value, key: &str) -> Result<bool, String> {
     match args.get(key) {
         None => Ok(false),
         Some(Value::Bool(value)) => Ok(*value),
-        Some(_) => Err("invalid_argument".into()),
+        Some(_) => Err(format!("invalid_argument: {key} must be a boolean")),
     }
 }
 
@@ -1326,50 +1320,6 @@ fn coalesce(window: &[Envelope], fold_tools: bool) -> Vec<Item> {
 }
 
 // ---------------------------------------------------------------------------
-/// A failed operation keeps its stable code and gains a bounded message that
-/// names the operation and, for argument errors, what the broker received.
-/// Without it agents retried the same malformed call under a bare code.
-fn call_error(op: &str, echo: &str, error: String) -> Value {
-    // An operation may append "code: detail"; the code alone stays stable.
-    let (code, detail) = match error.split_once(": ") {
-        Some((code, detail)) => (code.to_owned(), format!(": {}", bounded(detail, 300))),
-        None => (error, String::new()),
-    };
-    let hint = match code.as_str() {
-        "invalid_argument" | "not_found" => {
-            let namespace = op
-                .split('.')
-                .next()
-                .filter(|namespace| crate::agent_api::HELP_TOPICS.contains(namespace))
-                .unwrap_or("index");
-            format!(
-                "; received {}; see cowboy_read({{help:\"{namespace}\"}})",
-                bounded(echo, 300)
-            )
-        }
-        "invalid_preset" => "; give the preset as provider/preset".to_owned(),
-        "invalid_task_id" => {
-            "; use 1 to 64 letters, digits, dots, underscores or hyphens".to_owned()
-        }
-        "invalid_base" => "; give a full commit SHA or a valid branch name".to_owned(),
-        "invalid_help" => "; see cowboy_read({help:\"index\"})".to_owned(),
-        "unknown_operation" => "; discover names with cowboy.control.list(domain)".to_owned(),
-        "selection_too_large" => {
-            "; pass {describe:true} first, then a deeper path or smaller limit/chars".to_owned()
-        }
-        "page_required" => {
-            "; pass an explicit limit and continue from the returned cursor".to_owned()
-        }
-        "text_window_required" => {
-            // List reads (messages, queue, drafts) window each row with chars
-            // only; a single text read also pages with offset.
-            "; pass {chars:1000} (max 4000; calls.result up to 12000, auto-fitted to 16 KiB); a single text read also takes {offset} and continues from range.next".to_owned()
-        }
-        _ => String::new(),
-    };
-    json!({"code": code, "message": format!("{op}: {code}{detail}{hint}")})
-}
-
 /// The three largest top-level fields (or array items) of an oversized
 /// result, so the caller can project it in one retry instead of guessing.
 fn largest_fields(result: &Value) -> Value {
@@ -1394,13 +1344,6 @@ fn largest_fields(result: &Value) -> Value {
             .map(|(field, bytes)| json!({"field":field,"bytes":bytes}))
             .collect(),
     )
-}
-
-fn bounded(text: &str, chars: usize) -> String {
-    match text.char_indices().nth(chars) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_owned(),
-    }
 }
 
 fn finish(done: bool, mut frame: Value, spill: impl FnOnce(&Value) -> Option<Value>) -> Value {
@@ -1434,13 +1377,22 @@ fn finish(done: bool, mut frame: Value, spill: impl FnOnce(&Value) -> Option<Val
                         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
             })
             .unwrap_or("program_error");
-        let mut error = json!({"code": code});
+        let mut error = errors::read_problem(code);
         if let Some(message) = failure
             .and_then(|error| error.get("message"))
             .and_then(Value::as_str)
             .filter(|message| !message.is_empty())
         {
-            error["message"] = json!(message.chars().take(2000).collect::<String>());
+            error["message"] =
+                if matches!(code, "program_error" | "compile_error" | "result_not_json") {
+                    json!(format!(
+                        "{}; {}",
+                        bounded(message, 1700),
+                        error["message"].as_str().unwrap_or_default()
+                    ))
+                } else {
+                    json!(message.chars().take(2000).collect::<String>())
+                };
         }
         json!({"schema":1,"state":"error","error":error})
     };

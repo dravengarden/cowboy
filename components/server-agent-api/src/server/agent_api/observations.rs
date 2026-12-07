@@ -2,6 +2,10 @@
 //! projections; never open files, contact a worker or refresh a collector here.
 use super::*;
 
+const MACHINE_SECTION: &str =
+    "invalid_argument: section must be resources, plugins, workspaces or capabilities";
+const CONFIGURATION_SCOPE: &str = "invalid_argument: scope must be service, session, tools or mcp";
+
 pub(super) async fn read(
     state: &AppState,
     parent: &SessionMeta,
@@ -55,7 +59,7 @@ pub(super) async fn read(
             let section = match args.get("section") {
                 None => "resources",
                 Some(Value::String(section)) => section,
-                _ => return Err("invalid_argument".into()),
+                _ => return Err(MACHINE_SECTION.into()),
             };
             let value = match section {
                 "resources" => json!(machine.resources),
@@ -64,7 +68,7 @@ pub(super) async fn read(
                 "capabilities" => {
                     json!({"capabilities":machine.capabilities,"plugin_lifecycle":machine.plugin_lifecycle,"platform":machine.platform,"architecture":machine.architecture})
                 }
-                _ => return Err("invalid_argument".into()),
+                _ => return Err(MACHINE_SECTION.into()),
             };
             json!({"machine":id,"section":section,"page":json_reads::select(&value,args)?})
         }
@@ -76,7 +80,7 @@ pub(super) async fn read(
             let scope = match args["scope"].as_str() {
                 Some("service") => crate::config::Scope::Service,
                 Some("device") => crate::config::Scope::Device,
-                _ => return Err("invalid_argument".into()),
+                _ => return Err("invalid_argument: scope must be service or device".into()),
             };
             json!({"scope":args["scope"],"storage":"config_file","page":json_reads::select(&crate::config::json_schema(scope),args)?})
         }
@@ -93,10 +97,10 @@ pub(super) async fn read(
                     "describe",
                 ],
             )?;
-            let scope = args["scope"].as_str().ok_or("invalid_argument")?;
+            let scope = args["scope"].as_str().ok_or(CONFIGURATION_SCOPE)?;
             let value = if scope == "service" {
                 if args.get("session_id").is_some() {
-                    return Err("invalid_argument".into());
+                    return Err("invalid_argument: omit session_id with scope:service".into());
                 }
                 state.service_config.current().to_json()
             } else {
@@ -119,7 +123,11 @@ pub(super) async fn read(
                     }
                     "tools" => super::super::agent_tools::session_view(state, &info.meta),
                     "mcp" => super::super::mcp_bindings::observation(state, &info.meta),
-                    _ => return Err("invalid_argument".into()),
+                    _ => {
+                        return Err(
+                            "invalid_argument: scope must be service, session, tools or mcp".into(),
+                        );
+                    }
                 };
                 state
                     .hub

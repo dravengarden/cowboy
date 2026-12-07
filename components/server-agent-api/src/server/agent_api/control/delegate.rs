@@ -138,8 +138,8 @@ impl Delegate {
         actor: &crate::session_folders::FolderActor,
         parent: &SessionMeta,
         input: Value,
-    ) -> Result<(Value, Value), &'static str> {
-        let request: Self = serde_json::from_value(input).map_err(|_| "invalid_argument")?;
+    ) -> Result<(Value, Value), ActionError> {
+        let request: Self = serde_json::from_value(input).map_err(ActionError::from)?;
         let preset = request.preset.as_str().ok_or("invalid_preset")?;
         let (provider, _) = preset
             .split_once('/')
@@ -160,7 +160,9 @@ impl Delegate {
                     || path.split('/').any(|part| part == "..")
             })
         {
-            return Err("invalid_argument");
+            return Err(ActionError::argument(
+                "brief must be at most 64 KiB and owns at most 32 non-empty worktree-relative paths without parent traversal",
+            ));
         }
         let own_machine = execution_machine(parent).ok_or("machine_scope_denied")?;
         let machine = request.machine_id.as_deref().unwrap_or(&own_machine);
@@ -181,7 +183,9 @@ impl Delegate {
         } else {
             request.owns.join(", ")
         };
-        let goal = request.goal(provider, task, &paths)?;
+        let goal = request.goal(provider, task, &paths).map_err(|_| ActionError::argument(format!(
+            "goal_mode:true is only valid for codex; goal_token_budget requires an enabled goal and must be 1..={MAX_GOAL_TOKEN_BUDGET}"
+        )))?;
         let contract = if goal.is_some() {
             EXECUTOR_CONTRACT_V3_GOAL
         } else {
@@ -783,7 +787,7 @@ mod tests {
         );
         explicit["owner_requested"] = json!("yes");
         assert_eq!(
-            Delegate::prepare(&hub, &actor, &parent, explicit),
+            Delegate::prepare(&hub, &actor, &parent, explicit).map_err(|error| error.code),
             Err("invalid_argument")
         );
         let prompt = create["body"]["initial_prompt"].as_str().unwrap();
@@ -804,12 +808,12 @@ mod tests {
         );
         input["task_id"] = json!("a/b");
         assert_eq!(
-            Delegate::prepare(&hub, &actor, &parent, input.clone()),
+            Delegate::prepare(&hub, &actor, &parent, input.clone()).map_err(|error| error.code),
             Err("invalid_task_id")
         );
         input["preset"] = json!("sol-max");
         assert_eq!(
-            Delegate::prepare(&hub, &actor, &parent, input),
+            Delegate::prepare(&hub, &actor, &parent, input).map_err(|error| error.code),
             Err("invalid_preset")
         );
     }

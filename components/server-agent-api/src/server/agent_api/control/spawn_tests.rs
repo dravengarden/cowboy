@@ -215,14 +215,17 @@ fn a_refused_creation_or_a_vanished_creator_never_fails_the_session() {
 #[test]
 fn a_malformed_body_is_refused_before_admission() {
     assert_eq!(
-        Spawn::check(&json!({"body":{"title":"  "}})),
+        Spawn::check(&json!({"body":{"title":"  "}})).map_err(|error| error.code),
         Err("invalid_argument")
     );
     assert_eq!(
-        Spawn::check(&json!({"body":{"origin":"api"}})),
+        Spawn::check(&json!({"body":{"origin":"api"}})).map_err(|error| error.code),
         Err("invalid_argument")
     );
-    assert_eq!(Spawn::check(&json!({"body":{"title":"Fine"}})), Ok(()));
+    assert_eq!(
+        Spawn::check(&json!({"body":{"title":"Fine"}})).map_err(|error| error.code),
+        Ok(())
+    );
     // The product handler's own request type decides the rest, so nothing it
     // would reject is admitted first.
     for body in [
@@ -231,7 +234,7 @@ fn a_malformed_body_is_refused_before_admission() {
         json!({"machine_id":7}),
     ] {
         assert_eq!(
-            Spawn::check(&json!({ "body": body })),
+            Spawn::check(&json!({ "body": body })).map_err(|error| error.code),
             Err("invalid_argument"),
             "{body}"
         );
@@ -239,7 +242,8 @@ fn a_malformed_body_is_refused_before_admission() {
     assert_eq!(
         Spawn::check(
             &json!({"body":{"folder_id":"","preset":"codex/fast","context_sources":["sess-1"]}})
-        ),
+        )
+        .map_err(|error| error.code),
         Ok(())
     );
     // The check never changes the caller's input.

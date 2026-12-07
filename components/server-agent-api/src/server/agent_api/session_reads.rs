@@ -88,7 +88,9 @@ pub(super) fn list(
     let status = match args.get("status") {
         None | Some(Value::Null) => None,
         Some(Value::String(status)) if status.len() <= 32 => Some(status.as_str()),
-        Some(_) => return Err("invalid_argument".into()),
+        Some(_) => {
+            return Err("invalid_argument: status must be a string of at most 32 bytes".into());
+        }
     };
     let limit = page_limit(args, 50, 200)?;
     let after = after_id(args)?;
@@ -130,7 +132,10 @@ pub(super) async fn history(
     let query = EventQuery::parse(&args)?;
     let before = query.before.unwrap_or(i64::MAX as u64);
     if before > i64::MAX as u64 {
-        return Err("invalid_argument".into());
+        return Err(format!(
+            "invalid_argument: before must be an integer 0..={}",
+            i64::MAX
+        ));
     }
     let allowed = |meta: &SessionMeta| visible(meta, parent.owner_user_id.as_deref());
     let (events, reached_start, source) = if let Some(store) = store {

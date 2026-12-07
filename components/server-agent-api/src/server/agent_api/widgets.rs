@@ -52,7 +52,11 @@ fn invalid(error: &widgets::Invalid) -> Value {
 }
 
 fn outcome(code: &str, extra: Value) -> Value {
-    let mut value = json!({"schema":1,"state":"error","error":{"code":code}});
+    let message = extra["message"].as_str().map_or_else(
+        || errors::action_hint("widgets.update", code),
+        str::to_owned,
+    );
+    let mut value = json!({"schema":1,"state":"error","error":{"code":code,"message":message}});
     if let (Some(map), Value::Object(extra)) = (value.as_object_mut(), extra) {
         map.extend(extra);
     }

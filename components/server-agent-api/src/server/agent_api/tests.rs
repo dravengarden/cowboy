@@ -174,7 +174,7 @@ fn queued_messages_are_bounded_and_cursor_loss_is_explicit() {
     assert_eq!(page[0]["id"], "message-20");
     assert_eq!(
         message_page(&messages, &json!({"after":"removed"})),
-        Err("invalid_cursor".into())
+        Err("invalid_cursor: after message id not found in current queue/drafts; restart without after".into())
     );
     for args in [json!({"limit":0}), json!({"limit":101}), json!({"chars":0})] {
         assert!(message_page(&messages, &args).is_err());
@@ -1134,7 +1134,7 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
     let limit_out = sandbox
         .execute(
             &Program {
-                code: "for (let i = 0; i < 17; i++) { try { await cowboy.session.info(); } catch (e) { return [i, e.code]; } } return 'unbounded';".into(),
+                code: "for (let i = 0; i < 17; i++) { try { await cowboy.session.info(); } catch (e) { return [i, e.code, e.message]; } } return 'unbounded';".into(),
                 typescript: false,
                 module: false,
                 timeout_ms: 10_000,
@@ -1142,12 +1142,19 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
             &host,
         )
         .await;
-    assert_eq!(limit_out["value"], json!([16, "call_limit"]));
+    assert_eq!(limit_out["value"][0], 16);
+    assert_eq!(limit_out["value"][1], "call_limit");
+    assert!(
+        limit_out["value"][2]
+            .as_str()
+            .unwrap()
+            .contains("16 SDK calls")
+    );
 
     let big_out = sandbox
         .execute(
             &Program {
-                code: "try { await cowboy.documents.read('d'); } catch (e) { return e.code; }"
+                code: "try { await cowboy.documents.read('d'); } catch (e) { return [e.code, e.message]; }"
                     .into(),
                 typescript: false,
                 module: false,
@@ -1156,7 +1163,13 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
             &host,
         )
         .await;
-    assert_eq!(big_out["value"], json!("reply_too_large"));
+    assert_eq!(big_out["value"][0], "reply_too_large");
+    let message = big_out["value"][1].as_str().unwrap();
+    assert!(
+        message.contains("documents.read")
+            && message.contains("256 KiB")
+            && message.contains("describe:true")
+    );
 
     let syn_out = sandbox
         .execute(
@@ -1183,6 +1196,12 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
         )
         .await;
     assert_eq!(to_out["error"]["code"], "timeout");
+    assert!(
+        to_out["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("60000")
+    );
 
     drop(sandbox);
     drop(run_root_dir);

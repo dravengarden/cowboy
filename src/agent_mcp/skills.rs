@@ -11,9 +11,10 @@ use serde_json::{Value, json};
 type RpcResult<T> = Result<T, (i64, String)>;
 
 pub(super) fn uri(params: &Value) -> RpcResult<&str> {
-    params["uri"]
-        .as_str()
-        .ok_or((-32602, "invalid params: uri required".into()))
+    params["uri"].as_str().ok_or((
+        -32602,
+        "invalid params: uri must be a string; use a URI from skills/list or resources/list".into(),
+    ))
 }
 
 fn catalog(enabled: bool) -> &'static Catalog {
@@ -53,7 +54,7 @@ fn catalog_result(value: impl serde::Serialize, key: &str) -> RpcResult<Value> {
 }
 
 fn catalog_error() -> (i64, String) {
-    (-32603, "skill catalog unavailable".into())
+    (-32603, "skill catalog unavailable; retry skills/list or use cowboy_read({help:\"skills\"}) when connected".into())
 }
 
 pub(super) fn discover(method: &str, params: &Value, enabled: bool) -> RpcResult<Value> {
@@ -65,10 +66,10 @@ pub(super) fn discover(method: &str, params: &Value, enabled: bool) -> RpcResult
         ),
         "skills/get" => {
             let uri = SkillUri::new(canonical_uri(uri(params)?))
-                .map_err(|_| (-32002, "skill not found".into()))?;
+                .map_err(|_| (-32002, "skill not found; use skills/list to discover a valid skill://<id>/SKILL.md URI (legacy skill://<id>@<12-hex-digest>/SKILL.md must match exactly)".into()))?;
             let skill = catalog(enabled)
                 .get("", &uri)
-                .map_err(|_| (-32002, "skill not found".into()))?;
+                .map_err(|_| (-32002, "skill not found; use skills/list to discover a valid skill://<id>/SKILL.md URI (legacy skill://<id>@<12-hex-digest>/SKILL.md must match exactly)".into()))?;
             catalog_result(skill, "skill")
         }
         "prompts/list" => Ok(json!({
@@ -79,17 +80,21 @@ pub(super) fn discover(method: &str, params: &Value, enabled: bool) -> RpcResult
                 .as_str()
                 .and_then(by_id)
                 .filter(|_| enabled)
-                .ok_or((-32602, "invalid params: unknown prompt".into()))?;
+                .ok_or((
+                    -32602,
+                    "invalid params: unknown prompt; discover a valid name with prompts/list"
+                        .into(),
+                ))?;
             skill
                 .prompt(&params["arguments"])
-                .map_err(|_| (-32602, "invalid params: prompt arguments".into()))
+                .map_err(|_| (-32602, "invalid params: prompt arguments; use the argument names and types from prompts/list".into()))
         }
         _ => unreachable!(),
     }
 }
 
 fn not_found() -> (i64, String) {
-    (-32002, "resource not found".into())
+    (-32002, "resource not found; use skills/get or skills/list for skill://<id>/SKILL.md, cowboy://skills/<id>/config for live settings, or resources/list for cowboy://sdk/v1; overflow links must still be valid".into())
 }
 
 pub(super) async fn read(uri: &str, enabled: bool) -> RpcResult<Value> {

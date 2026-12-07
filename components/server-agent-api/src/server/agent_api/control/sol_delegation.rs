@@ -1,14 +1,14 @@
 //! Legacy input validation and durable refusal for the retired toggle.
 use super::*;
 
-pub(super) fn validate_input(input: &Value) -> Result<(), &'static str> {
-    only_keys(input, &["session_id", "body"]).map_err(|_| "invalid_argument")?;
-    let id = arg_str(input, "session_id").map_err(|_| "invalid_argument")?;
+pub(super) fn validate_input(input: &Value) -> Result<(), ActionError> {
+    only_keys(input, &["session_id", "body"]).map_err(ActionError::validation)?;
+    let id = arg_str(input, "session_id").map_err(ActionError::validation)?;
     if !crate::managed_calls::valid_id(id) {
-        return Err("invalid_argument");
+        return Err("invalid_argument".into());
     }
     serde_json::from_value::<web::sol_delegation::Update>(input["body"].clone())
-        .map_err(|_| "invalid_argument")?;
+        .map_err(ActionError::from)?;
     Ok(())
 }
 

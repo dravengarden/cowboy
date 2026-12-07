@@ -13,7 +13,7 @@ use super::super::subagents::{
     SubagentError, define_subagent, kill_subagents, parent_supports_subagent_worktrees,
     read_subagent, send_subagent_message, start_subagent, stop_subagent_turn, subagent_view,
 };
-use super::{arg_str, only_keys};
+use super::{ActionError, arg_str, only_keys};
 use crate::core::SessionMeta;
 
 fn success(value: Value) -> Value {
@@ -21,8 +21,18 @@ fn success(value: Value) -> Value {
 }
 
 fn refused(err: SubagentError) -> Value {
+    let message = match err.code {
+        "storage_error"
+        | "reserved_type_name"
+        | "unknown_subagent_type"
+        | "invalid_model"
+        | "runtime_prepare_failed"
+        | "invalid_preparation"
+        | "child_registration_failed" => super::errors::action_hint("subagents.start", err.code),
+        _ => err.message,
+    };
     let mut value =
-        json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": err.message}});
+        json!({"schema": 1, "state": "error", "error": {"code": err.code, "message": message}});
     if err.code == "account_busy" {
         value["error"]["retryable"] = json!(true);
     }
@@ -96,12 +106,11 @@ pub(super) async fn execute_define(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if let Some(refusal) = creation_refusal(state, meta) {
         return Ok(refusal);
     }
-    let req: DefineSubagentRequest =
-        serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let req: DefineSubagentRequest = serde_json::from_value(args).map_err(ActionError::from)?;
     match define_subagent(state, &meta.id, req).await {
         Ok(def) => Ok(success(json!({"definition": def}))),
         Err(err) => Ok(refused(err)),
@@ -113,11 +122,11 @@ pub(super) async fn execute_start(
     meta: &SessionMeta,
     args: Value,
     operation: &str,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if let Some(refusal) = creation_refusal(state, meta) {
         return Ok(refusal);
     }
-    let req: StartSubagentRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let req: StartSubagentRequest = serde_json::from_value(args).map_err(ActionError::from)?;
     match start_subagent(state, &meta.id, operation, req).await {
         Ok((view, replayed)) => Ok(success(json!({"subagent": view, "replayed": replayed}))),
         Err(err) => Ok(refused(err)),
@@ -129,11 +138,11 @@ pub(super) async fn execute_send(
     meta: &SessionMeta,
     args: Value,
     operation: &str,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if let Some(refusal) = creation_refusal(state, meta) {
         return Ok(refusal);
     }
-    let req: SendSubagentRequest = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let req: SendSubagentRequest = serde_json::from_value(args).map_err(ActionError::from)?;
     match send_subagent_message(state, &meta.id, operation, req).await {
         Ok((view, replayed)) => Ok(success(json!({"subagent": view, "replayed": replayed}))),
         Err(err) => Ok(refused(err)),
@@ -154,8 +163,8 @@ pub(super) async fn execute_read(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
-) -> Result<Value, &'static str> {
-    let req: ReadActionArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+) -> Result<Value, ActionError> {
+    let req: ReadActionArgs = serde_json::from_value(args).map_err(ActionError::from)?;
     let wait_secs = req
         .wait_seconds
         .unwrap_or(0)
@@ -181,8 +190,8 @@ pub(super) async fn execute_stop(
     meta: &SessionMeta,
     args: Value,
     operation: &str,
-) -> Result<Value, &'static str> {
-    let req: StopActionArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+) -> Result<Value, ActionError> {
+    let req: StopActionArgs = serde_json::from_value(args).map_err(ActionError::from)?;
     match stop_subagent_turn(
         state,
         &meta.id,
@@ -210,8 +219,8 @@ pub(super) async fn execute_kill(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
-) -> Result<Value, &'static str> {
-    let req: KillActionArgs = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+) -> Result<Value, ActionError> {
+    let req: KillActionArgs = serde_json::from_value(args).map_err(ActionError::from)?;
     match kill_subagents(state, &meta.id, req.subagent_ids, req.all).await {
         Ok(views) => Ok(success(json!({"subagents": views}))),
         Err(err) => Ok(refused(err)),

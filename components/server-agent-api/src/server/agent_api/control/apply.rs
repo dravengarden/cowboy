@@ -13,14 +13,14 @@ pub(in crate::server::agent_api) async fn apply(
     args: Value,
     operation: &str,
     (peer_wait_ms, peer_wait_supported): (u64, bool),
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     let started = tokio::time::Instant::now();
     if !control_supported(state, parent) {
-        return Err("unsupported_capability");
+        return Err("unsupported_capability".into());
     }
-    let mut input: Apply = serde_json::from_value(args.clone()).map_err(|_| "invalid_argument")?;
+    let mut input: Apply = serde_json::from_value(args.clone()).map_err(ActionError::from)?;
     if !catalog::find(&input.name).ok_or("unknown_operation")?.write {
-        return Err("read_only");
+        return Err("read_only".into());
     }
     let auth = identity(state, parent, true).await?;
     let delegation = if input.name == "sessions.delegate" {
@@ -69,7 +69,7 @@ pub(in crate::server::agent_api) async fn apply(
                     .await?;
             return Ok(receipt_view(receipt));
         }
-        Admission::Conflict => return Err("operation_conflict"),
+        Admission::Conflict => return Err("operation_conflict".into()),
         Admission::New => {}
     }
     let limit = if peer_wait_supported {
@@ -123,7 +123,7 @@ pub(in crate::server::agent_api) async fn apply(
             .await
             {
                 Ok(value) => value,
-                Err(code) => json!({"status":"unknown","error":code}),
+                Err(code) => errors::dispatch_refusal(&input.name, code),
             }
         };
         // Successful creation transfers the reservation to its watch inside
@@ -148,7 +148,9 @@ pub(in crate::server::agent_api) async fn apply(
         current_identity(&state, &parent, &auth).await?;
         Ok(receipt_view(result))
     });
-    submission_reply_at(task, pending, reply_deadline).await
+    submission_reply_at(task, pending, reply_deadline)
+        .await
+        .map_err(Into::into)
 }
 
 pub(super) fn operation_digest(mut args: Value) -> String {
@@ -311,6 +313,167 @@ mod tests {
         assert_eq!(
             settled_operation(store, &parent, "ordinary").await["error"],
             "unknown_workspace"
+        );
+    }
+
+    #[tokio::test]
+    async fn execute_and_receipt_report_safe_actionable_validation_errors() {
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("planner-errors", "codex", false).await;
+        state.hub.set_setting(
+            crate::admin::PERMISSIONS_SETTING.into(),
+            json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
+        );
+        let worker = serde_json::from_value(json!({
+            "session_id":parent.id, "worker_epoch":"worker-one", "generation":"worker-build",
+            "state":"running",
+            "launch":{
+                "session_id":parent.id,"provider":parent.provider,
+                "provider_version":parent.provider_version,
+                "provider_generation_digest":parent.provider_generation_digest,
+                "provider_behavior":parent.provider_behavior,"cwd":parent.cwd,
+                "generation":"worker-build"
+            }
+        }))
+        .unwrap();
+        let runtime =
+            crate::remote_runtime::RemoteRuntime::for_test(state.hub.clone(), vec![worker]);
+        runtime.connect_for_test();
+        state
+            .runtime_router
+            .install(parent.machine_id.clone(), runtime);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let _connection = state.machine_control.install(
+            parent.machine_id.clone(),
+            "connection".into(),
+            true,
+            crate::machine_protocol::MACHINE_PROTOCOL_VERSION,
+            tx,
+        );
+        assert!(control_supported(state, &parent));
+
+        let ledger = Ledger::for_parent(
+            state.store.as_ref().unwrap().clone(),
+            &state.service_id,
+            &parent,
+        )
+        .unwrap();
+        let invocation = web::agent_api_bridge::Invocation {
+            clear_epoch: state.hub.clear_epoch(&parent.id),
+            grant_id: "test-grant".into(),
+            worker_epoch: None,
+            peer_wait_ms: 0,
+            peer_wait_supported: false,
+        };
+        const PRIVATE: &str = "private-input-not-for-error";
+        let valid = json!({"name":"sessions.delegate","input":{
+            "preset":"codex/sol-6-2-medium", "task_id":"task", "title":"Build", "brief":PRIVATE
+        }});
+        let mut cases = Vec::new();
+        for (key, value, code, hint) in [
+            (
+                "preset",
+                json!(PRIVATE),
+                "invalid_preset",
+                "provider/preset",
+            ),
+            (
+                "task_id",
+                json!(format!("{PRIVATE}/bad")),
+                "invalid_task_id",
+                "1 to 64",
+            ),
+            ("base", json!({"commit":PRIVATE}), "invalid_base", "SHA"),
+            (
+                "wait_ms_before_async",
+                json!(PRIVATE),
+                "invalid_argument",
+                "argument types",
+            ),
+            (
+                "surplus",
+                json!(PRIVATE),
+                "invalid_argument",
+                "surplus is not accepted",
+            ),
+        ] {
+            let mut request = valid.clone();
+            request["input"][key] = value;
+            cases.push((
+                "control.apply",
+                request,
+                Some("delegate-validation"),
+                code,
+                hint,
+            ));
+        }
+        cases.extend([
+            (
+                "calls.cancel",
+                json!({"call_id":PRIVATE}),
+                Some("wrong-operation"),
+                "operation_must_be_call_id",
+                "operation to equal arguments.call_id",
+            ),
+            (
+                "calls.cancel",
+                json!({"call_id":PRIVATE, "surplus":PRIVATE}),
+                Some("cancel-validation"),
+                "invalid_argument",
+                "surplus is not accepted; options are call_id",
+            ),
+            (
+                "calls.cancel",
+                json!({"call_id":{"secret":PRIVATE}}),
+                Some("cancel-validation"),
+                "invalid_argument",
+                "call_id must be an id string",
+            ),
+            (
+                "receipts.get",
+                json!({"domain":PRIVATE,"operation":"read-validation"}),
+                None,
+                "invalid_argument",
+                "receipt domain",
+            ),
+            (
+                "receipts.get",
+                json!({"domain":"control","operation":PRIVATE,"extra":PRIVATE}),
+                None,
+                "invalid_argument",
+                "extra is not accepted",
+            ),
+        ]);
+        for (action, args, operation, code, hint) in cases {
+            let reply = actions::invoke(
+                state,
+                &parent,
+                &ledger,
+                action,
+                args,
+                operation,
+                invocation.clone(),
+            )
+            .await;
+            assert_eq!(reply["schema"], 1, "{reply}");
+            assert_eq!(reply["state"], "error", "{reply}");
+            assert_eq!(reply["error"]["code"], code, "{reply}");
+            let message = reply["error"]["message"].as_str().unwrap();
+            assert!(message.contains(hint), "{message}");
+            assert!(message.contains("cowboy_read"), "{message}");
+            assert!(!reply.to_string().contains(PRIVATE), "{reply}");
+        }
+        // Malformed delegation is refused before the operation is admitted.
+        assert!(
+            state
+                .store
+                .as_ref()
+                .unwrap()
+                .agent_operation_receipt(OWNER_ID, &parent.id, "delegate-validation")
+                .await
+                .unwrap()
+                .is_none()
         );
     }
 }

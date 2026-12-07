@@ -245,7 +245,9 @@ fn results_are_one_compact_text_block() {
     let failed = tool_result(json!({"schema":1,"state":"error","error":{"code":"timeout"}}));
     assert_eq!(failed["isError"], true);
     let text: Value = serde_json::from_str(failed["content"][0]["text"].as_str().unwrap()).unwrap();
-    assert_eq!(text, json!({"state":"error","error":{"code":"timeout"}}));
+    assert_eq!(text["state"], "error");
+    assert_eq!(text["error"]["code"], "timeout");
+    assert!(text["error"]["message"].as_str().unwrap().contains("60000"));
 }
 
 #[tokio::test]
@@ -363,9 +365,9 @@ async fn discovery_uses_the_controller_and_older_machines_keep_only_read_tools()
     // malformed reads say what was wrong instead of a bare code.
     assert!(action("cowboy_read", &json!({"help":"calls","timeout_ms":15000})).is_ok());
     let err = action("cowboy_read", &json!({"code":"return 1","revision":"abc"})).unwrap_err();
-    assert!(err.contains("unknown field `revision`"), "{err}");
+    assert!(err.contains("revision is not accepted"), "{err}");
     let err = action("cowboy_read", &json!({})).unwrap_err();
-    assert!(err.contains("missing field `code`"), "{err}");
+    assert!(err.contains("code is required"), "{err}");
     let unavailable = handle("tools/call", &json!({"name":"cowboy_execute","arguments":{"action":"review.start","arguments":{},"operation":"test"}}), old).await.unwrap();
     assert_eq!(unavailable["isError"], true);
     for arguments in [
@@ -558,7 +560,14 @@ async fn stateless_discovery_and_historical_initialize_use_one_surface() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err, (-32602, "invalid trace context".into()));
+    assert_eq!(
+        err,
+        (
+            -32602,
+            "invalid trace context; omit the optional trace metadata or supply a valid traceparent"
+                .into()
+        )
+    );
 }
 
 #[test]
@@ -603,4 +612,76 @@ fn overflow_links_are_only_controller_envelope_metadata() {
         json!({"schema":1,"state":"ok","value":{"resource_link":link}}),
     );
     assert_eq!(guest["content"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn shim_errors_point_to_discovery_and_receipts_without_echoing_values() {
+    let unknown = handle("tools/call", &json!({"name":"other-tool"}), true)
+        .await
+        .unwrap_err();
+    assert_eq!(unknown.0, -32602);
+    for tool in [
+        "cowboy_status",
+        "cowboy_read",
+        "cowboy_execute",
+        "cowboy_receipt",
+    ] {
+        assert!(unknown.1.contains(tool));
+    }
+    let old = Surface {
+        enabled: true,
+        actions: false,
+        ..Surface::default()
+    };
+    let reply = handle("tools/call", &json!({"name":"cowboy_execute"}), old)
+        .await
+        .unwrap();
+    let error: Value = serde_json::from_str(reply["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(error["error"]["code"], "unsupported_capability");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cowboy_status")
+    );
+    let overflow = handle(
+        "resources/read",
+        &json!({"uri":"cowboy://overflow/invalid"}),
+        true,
+    )
+    .await
+    .unwrap_err();
+    assert_eq!(overflow.0, -32002);
+    assert!(overflow.1.contains("expired") && overflow.1.contains("narrower projection"));
+
+    let failed = tool_result(
+        json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}}),
+    );
+    let error: Value =
+        serde_json::from_str(failed["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(error["error"]["code"], "outcome_unknown");
+    assert_eq!(error["error"]["admission"], "unknown");
+    assert!(
+        error["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("cowboy_receipt")
+    );
+    assert!(
+        problems::error("context_unavailable")["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("connected Cowboy session")
+    );
+
+    const PRIVATE: &str = "private-value-never-echo";
+    for args in [
+        json!({"action": [PRIVATE], "arguments":{}, "operation":"x"}),
+        json!({"action":"control.apply", "operation":PRIVATE, "peer_wait_ms":PRIVATE}),
+        json!({"action":"control.apply", "arguments": [PRIVATE], "operation":"x"}),
+    ] {
+        let message = action("cowboy_execute", &args).unwrap_err();
+        assert!(!message.contains(PRIVATE), "{message}");
+        assert!(message.contains("help:\"actions\""), "{message}");
+    }
 }

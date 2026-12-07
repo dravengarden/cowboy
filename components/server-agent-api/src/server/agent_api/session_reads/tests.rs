@@ -283,7 +283,7 @@ async fn archived_history_is_paged_without_hydrating_or_waking_the_session() {
             &json!({"session_id":"archived","seq":80,"expected":"old"})
         )
         .await,
-        Err("revision_conflict".into())
+        Err("revision_conflict: the event revision changed; re-read the event without expected and use its new revision".into())
     );
     let found = super::super::event_reads::search(
         &hub,
@@ -342,7 +342,7 @@ async fn archived_history_is_paged_without_hydrating_or_waking_the_session() {
     foreign.owner_user_id = Some("other".into());
     assert_eq!(
         super::super::event_reads::read(&hub, Some(&store), &foreign, true, &detail_args).await,
-        Err("not_found".into())
+        Err("not_found: session not found or not visible; discover current IDs with cowboy.sessions.list()".into())
     );
     assert_eq!(
         super::super::event_reads::search(
@@ -470,4 +470,77 @@ fn session_list_pages_signal_truncation_and_resume_after_the_cursor() {
     assert_eq!(filtered["next"], Value::Null);
     assert!(list(&hub, Some("me"), &json!({"limit":0})).is_err());
     assert!(list(&hub, Some("me"), &json!({"cursor":"s1"})).is_err());
+}
+
+#[tokio::test]
+async fn sessions_event_errors_explain_json_shape_and_string_windows_clamp() {
+    let hub = Hub::new();
+    session(&hub, "parent", Some("owner"), false);
+    session(&hub, "child", Some("owner"), false);
+    let parent = hub.session_info("parent").unwrap().meta;
+    let (events, _) = hub.log_window("child", None, None, 20, |_| true).unwrap();
+    let seq = events
+        .iter()
+        .find(|event| matches!(event.event, Event::Update { .. }))
+        .unwrap()
+        .seq;
+    let args = json!({"session_id":"child","seq":seq,"offset":3500,"chars":4000});
+    let error = super::super::event_reads::read(&hub, None, &parent, true, &args)
+        .await
+        .unwrap_err();
+    let error = call_error("sessions.event", &args.to_string(), error);
+    assert_eq!(error["code"], "invalid_cursor");
+    let message = error["message"].as_str().unwrap();
+    for hint in [
+        "offset 3500",
+        "object",
+        "total",
+        "path",
+        "describe:true",
+        "keys",
+        "update",
+        "chars only windows string paths",
+        "received",
+        "cowboy_read({help:\"sessions\"})",
+    ] {
+        assert!(message.contains(hint), "{message}");
+    }
+    let mut args = args;
+    args["path"] = json!("/update/content/text");
+    let window = super::super::event_reads::read(&hub, None, &parent, true, &args)
+        .await
+        .unwrap();
+    let total = "other session reply".chars().count();
+    assert_eq!(window["page"]["data"], "");
+    assert_eq!(
+        window["page"]["range"],
+        json!({"offset":total,"total":total,"next":null})
+    );
+    args["offset"] = json!(1.5);
+    assert!(
+        super::super::event_reads::read(&hub, None, &parent, true, &args)
+            .await
+            .unwrap_err()
+            .starts_with("invalid_argument: offset")
+    );
+    args["offset"] = json!(-1);
+    assert!(
+        super::super::event_reads::read(&hub, None, &parent, true, &args)
+            .await
+            .unwrap_err()
+            .starts_with("invalid_argument: offset")
+    );
+    let missing = json!({"session_id":"child","seq":seq+100});
+    let error = super::super::event_reads::read(&hub, None, &parent, true, &missing)
+        .await
+        .unwrap_err();
+    assert!(
+        error.starts_with("not_found: event seq not found"),
+        "{error}"
+    );
+    let absent = json!({"session_id":"missing","seq":seq});
+    let error = super::super::event_reads::read(&hub, None, &parent, true, &absent)
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("not_found: session not found"), "{error}");
 }

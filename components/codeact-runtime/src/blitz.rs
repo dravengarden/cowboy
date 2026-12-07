@@ -24,7 +24,9 @@ use tokio::net::UnixListener;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
-use crate::{CallBudget, Host, MAX_BROKER_BYTES, MAX_CALLS, MAX_REPLY_BYTES, ReplyBudget, error};
+use crate::{
+    CallBudget, Host, MAX_BROKER_BYTES, MAX_CALLS, MAX_REPLY_BYTES, ReplyBudget, error, problem,
+};
 
 const MAX_COMPILED_BYTES: usize = 256 * 1024;
 const MAX_CONCURRENT_CALLS: usize = 4;
@@ -66,13 +68,13 @@ export default {
       const res = await env.PROGRAM.fetch("http://program/run", { method: "POST" });
       const text = await readBounded(res.body, MAX_ENVELOPE);
       if (text === null) {
-        frame = { done: false, error: { code: "result_too_large", message: "Result exceeded limit" }, logs: "" };
+        frame = { done: false, error: { code: "result_too_large", message: "Result exceeded the inline limit (16 KiB); return only needed fields or paginate the read" }, logs: "" };
       } else {
         const parsed = JSON.parse(text);
         if (parsed && typeof parsed === "object" && typeof parsed.done === "boolean") {
           frame = parsed;
         } else {
-          frame = { done: false, error: { code: "program_error", message: "Malformed program frame" }, logs: "" };
+          frame = { done: false, error: { code: "program_error", message: "Malformed program frame; return a JSON-serializable value from the async program" }, logs: "" };
         }
       }
     } catch (err) {
@@ -848,7 +850,8 @@ impl BlitzPool {
             let msg = String::from_utf8_lossy(&diag);
             let msg = msg.trim();
             let message = if msg.is_empty() {
-                "compile failed".to_owned()
+                "compile failed; check JavaScript/TypeScript syntax and the SDK program format"
+                    .to_owned()
             } else {
                 msg.chars().take(2000).collect()
             };
@@ -866,7 +869,7 @@ impl BlitzPool {
             self.release_supervisor(sup).await;
             return Err(host.finish(
                 false,
-                json!({"done": false, "error": {"code": "compile_error", "message": "Compiled program exceeded size limit"}, "logs": ""}),
+                json!({"done": false, "error": {"code": "compile_error", "message": "Compiled program exceeded 256 KiB; split it into smaller cowboy_read programs"}, "logs": ""}),
             ));
         }
         match String::from_utf8(compiled_bytes) {
@@ -1119,7 +1122,7 @@ async fn handle_broker_connection<H: Host>(
     )
     .await
     else {
-        let _ = write_http_json(&mut stream, 400, br#"{"error":{"code":"protocol"}}"#).await;
+        let _ = write_http_problem(&mut stream, 400, "protocol", None).await;
         return;
     };
     if !try_charge_or_mark_exceeded(
@@ -1130,22 +1133,21 @@ async fn handle_broker_connection<H: Host>(
         cancel_flag,
     ) {
         if budget_exceeded.load(Ordering::Acquire) {
-            let _ =
-                write_http_json(&mut stream, 200, br#"{"error":{"code":"budget_exceeded"}}"#).await;
+            let _ = write_http_problem(&mut stream, 200, "budget_exceeded", None).await;
         }
         return;
     }
     let Ok(req) = serde_json::from_slice::<Value>(&body) else {
-        let _ = write_http_json(&mut stream, 200, br#"{"error":{"code":"protocol"}}"#).await;
+        let _ = write_http_problem(&mut stream, 200, "protocol", None).await;
         return;
     };
     let Some(op) = req.get("op").and_then(Value::as_str) else {
-        let _ = write_http_json(&mut stream, 200, br#"{"error":{"code":"protocol"}}"#).await;
+        let _ = write_http_problem(&mut stream, 200, "protocol", None).await;
         return;
     };
     let args = req.get("args").cloned().unwrap_or(Value::Null);
     if calls.fetch_add(1, Ordering::AcqRel) >= MAX_CALLS {
-        let _ = write_http_json(&mut stream, 200, br#"{"error":{"code":"call_limit"}}"#).await;
+        let _ = write_http_problem(&mut stream, 200, "call_limit", Some(op)).await;
         return;
     }
 
@@ -1160,15 +1162,15 @@ async fn handle_broker_connection<H: Host>(
     {
         Ok(Ok(value)) => json!({"ok": value}),
         Ok(Err(code)) => json!({"error": host.call_error(op, &echo, code)}),
-        Err(_) => json!({"error": {"code": "timeout"}}),
+        Err(_) => json!({"error": problem("timeout", Some(op))}),
     };
     let reserved = call_budget.take_reserved();
 
     let mut bytes = serde_json::to_vec(&reply).unwrap_or_default();
     let oversized = bytes.len() > MAX_REPLY_BYTES;
     if oversized {
-        bytes =
-            serde_json::to_vec(&json!({"error": {"code": "reply_too_large"}})).unwrap_or_default();
+        bytes = serde_json::to_vec(&json!({"error": problem("reply_too_large", Some(op))}))
+            .unwrap_or_default();
     }
 
     let mut held = reserved;
@@ -1285,3 +1287,16 @@ async fn write_http_json(
     stream.write_all(body).await?;
     stream.flush().await
 }
+
+async fn write_http_problem(
+    stream: &mut tokio::net::UnixStream,
+    status: u16,
+    code: &str,
+    op: Option<&str>,
+) -> std::io::Result<()> {
+    let body = json!({"error":problem(code, op)}).to_string();
+    write_http_json(stream, status, body.as_bytes()).await
+}
+
+#[cfg(test)]
+mod broker_tests;

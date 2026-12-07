@@ -23,6 +23,7 @@ use serde_json::{Value, json};
 
 use super::super::AppState;
 use super::super::automations::{ServicePolicy, api, now_ms};
+use super::ActionError;
 use super::actions::document_owner;
 use crate::automations::capture::{build_canonical_bundle, read_regular_tree_under};
 use crate::automations::spec::AutomationSpecV1;
@@ -368,7 +369,7 @@ pub(super) async fn execute_check(
     state: &Arc<AppState>,
     meta: &SessionMeta,
     args: Value,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct CheckInput {
@@ -377,7 +378,7 @@ pub(super) async fn execute_check(
         #[serde(default)]
         dir: Option<String>,
     }
-    let input: CheckInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let input: CheckInput = serde_json::from_value(args).map_err(ActionError::from)?;
     let policy = ServicePolicy::from_state(state).validation_policy();
     if let Some(dir) = input.dir {
         let files = capture_dir_on_caller_machine(state, meta, &dir).await?;
@@ -396,7 +397,9 @@ pub(super) async fn execute_check(
             }
         }));
     }
-    let spec = input.spec.ok_or("invalid_argument")?;
+    let spec = input
+        .spec
+        .ok_or_else(|| ActionError::argument("supply spec or dir"))?;
     let diags = spec.validate(policy);
     Ok(json!({
         "schema": 1,
@@ -415,9 +418,11 @@ pub(super) async fn execute(
     action: &str,
     args: Value,
     operation: &str,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     if action == "automations.report_outcome" {
-        return execute_report_outcome(state, meta, args).await;
+        return execute_report_outcome(state, meta, args)
+            .await
+            .map_err(Into::into);
     }
     if action == "automations.check" {
         return execute_check(state, meta, args).await;
@@ -433,7 +438,7 @@ pub(super) async fn execute(
             struct PauseInput {
                 automation: String,
             }
-            let input: PauseInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+            let input: PauseInput = serde_json::from_value(args).map_err(ActionError::from)?;
             let (auto, replayed) = api::pause_inner(
                 state,
                 &owner,
@@ -455,8 +460,7 @@ pub(super) async fn execute(
             struct RunNowInput {
                 automation: String,
             }
-            let input: RunNowInput =
-                serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+            let input: RunNowInput = serde_json::from_value(args).map_err(ActionError::from)?;
             let value = api::run_now_inner(
                 state,
                 &owner,
@@ -475,14 +479,13 @@ pub(super) async fn execute(
                 automation: String,
                 run_id: String,
             }
-            let input: MarkSeenInput =
-                serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+            let input: MarkSeenInput = serde_json::from_value(args).map_err(ActionError::from)?;
             let run = api::mark_seen_inner(state, &owner, &input.automation, &input.run_id)
                 .await
                 .map_err(|(_, code, _)| code)?;
             Ok(json!({ "schema": 1, "state": "ok", "value": { "run": run } }))
         }
-        _ => Err("unknown_operation"),
+        _ => Err("unknown_operation".into()),
     }
 }
 
@@ -493,7 +496,7 @@ async fn execute_stage(
     placement: CallerMachinePlacement,
     args: Value,
     scoped_op: String,
-) -> Result<Value, &'static str> {
+) -> Result<Value, ActionError> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
     struct McpStageInput {
@@ -512,7 +515,7 @@ async fn execute_stage(
         #[serde(default)]
         runtime_machine_id: Option<String>,
     }
-    let input: McpStageInput = serde_json::from_value(args).map_err(|_| "invalid_argument")?;
+    let input: McpStageInput = serde_json::from_value(args).map_err(ActionError::from)?;
     let files = if let Some(dir) = input.dir {
         let policy = ServicePolicy::from_state(state).validation_policy();
         let captured = capture_dir_on_caller_machine(state, meta, &dir).await?;
@@ -522,7 +525,7 @@ async fn execute_stage(
     } else if !input.files.is_empty() {
         input.files
     } else {
-        return Err("invalid_argument");
+        return Err(ActionError::argument("supply dir or non-empty files"));
     };
     let slug_hint = input
         .automation

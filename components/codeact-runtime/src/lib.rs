@@ -14,8 +14,44 @@ use tokio::time::Instant;
 const MAX_CALLS: usize = 16;
 const MAX_REPLY_BYTES: usize = 256 * 1024;
 const MAX_BROKER_BYTES: usize = 1024 * 1024;
+/// Fixed recovery guidance for failures produced by either contained broker.
+fn problem(code: &str, op: Option<&str>) -> Value {
+    let hint = match code {
+        "call_limit" => {
+            "at most 16 SDK calls per program; split the reads into separate cowboy_read programs"
+        }
+        "reply_too_large" => {
+            "the single-reply limit is 256 KiB; use describe:true, a deeper path, or a smaller limit/chars on the SDK call"
+        }
+        "budget_exceeded" => {
+            "the aggregate broker byte limit is 1 MiB per program; read less data or split into smaller programs"
+        }
+        "timeout" => {
+            "the read deadline expired; reduce the scope or set a larger timeout_ms (maximum 60000)"
+        }
+        "result_too_large" => {
+            "the inline return limit is 16 KiB; return only a projection of needed fields or paginate the read"
+        }
+        "runtime_unavailable" => {
+            "the contained read runtime is unavailable; retry later and report persistent failures to the operator"
+        }
+        "runtime_failed" | "sandbox_failed" => {
+            "the contained read runtime failed; try a smaller SDK program and report persistent failures to the operator"
+        }
+        "protocol" | "runtime_protocol" => {
+            "the runtime could not exchange a valid SDK message; use cowboy_read({help:\"read\"}) and the provided SDK rather than constructing broker messages"
+        }
+        _ => "inspect the SDK contract with cowboy_read({help:\"index\"}) before retrying",
+    };
+    let message = match op {
+        Some(op) => format!("{}: {hint}", op.chars().take(128).collect::<String>()),
+        None => hint.to_owned(),
+    };
+    json!({"code":code,"message":message})
+}
+
 fn error(code: &str) -> Value {
-    json!({"schema":1,"state":"error","error":{"code":code}})
+    json!({"schema":1,"state":"error","error":problem(code, None)})
 }
 
 /// Shared broker traffic budget for one CodeAct program execution.
@@ -343,7 +379,7 @@ impl Sandbox {
                     let mut bytes = serde_json::to_vec(&reply).unwrap_or_default();
                     let oversized = bytes.len() > MAX_REPLY_BYTES;
                     if oversized {
-                        bytes = serde_json::to_vec(&json!({"id":id,"error":{"code":"reply_too_large"}})).unwrap_or_default();
+                        bytes = serde_json::to_vec(&json!({"id":id,"error":problem("reply_too_large", Some(&op))})).unwrap_or_default();
                     }
                     let mut held = reserved;
                     let mut authorized_ok = false;
@@ -407,7 +443,10 @@ impl Sandbox {
                     let args = frame.get("args").cloned().unwrap_or_else(||json!({}));
                     let budget_ref = &budget;
                     pending.push(async move {
-                        if !permitted { return (id, op, args, json!({"id":id,"error":{"code":"call_limit"}}), 0); }
+                        if !permitted {
+                            let reply = json!({"id":id,"error":problem("call_limit", Some(&op))});
+                            return (id, op, args, reply, 0);
+                        }
                         let echo = args.to_string();
                         let remaining = deadline.saturating_duration_since(Instant::now());
                         let call_budget = CallBudget::new(budget_ref);
@@ -473,7 +512,11 @@ impl Sandbox {
                 let mut value = error("runtime_failed");
                 let text = String::from_utf8_lossy(&stderr);
                 if !text.trim().is_empty() {
-                    value["error"]["message"] = json!(text.chars().take(1000).collect::<String>());
+                    value["error"]["message"] = json!(format!(
+                        "{}; runtime diagnostic: {}",
+                        value["error"]["message"].as_str().unwrap_or_default(),
+                        text.chars().take(1000).collect::<String>()
+                    ));
                 }
                 value
             }
