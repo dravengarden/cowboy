@@ -21,7 +21,9 @@ function canonicalShortcut(shortcut: string): string {
     stroke.shift ? "shift" : null,
     stroke.mod ? "mod" : null,
     stroke.key === "esc" ? "escape" : stroke.key,
-  ].filter(Boolean).join("+");
+  ]
+    .filter(Boolean)
+    .join("+");
 }
 
 function hasIntersection(
@@ -32,15 +34,33 @@ function hasIntersection(
   return left.some((value) => right.includes(value));
 }
 
-function scopesOverlap(
-  left: RegisteredShortcut,
-  right: RegisteredShortcut,
-): boolean {
+/** Match DesktopWorkspaceController's region ownership. The top bar is
+ * a workspace region outside the panes, not the last focused pane. Unknown
+ * regions remain conservative until their ownership is defined. */
+function regionContext(region: string): string | undefined {
+  if (region.startsWith("sessions.")) return "sessions";
+  if (region.startsWith("prompt.")) return "prompt";
+  if (/^(conversation|review|tasks)\./.test(region)) return "conversation";
+  if (region === "topbar.controls") return "topbar";
+  return undefined;
+}
+
+function effectiveContexts(command: RegisteredShortcut): readonly string[] | undefined {
+  if (command.contexts || !command.regions) return command.contexts;
+  const contexts = command.regions.map(regionContext);
+  return contexts.every((context): context is string => context !== undefined)
+    ? contexts
+    : undefined;
+}
+
+function scopesOverlap(left: RegisteredShortcut, right: RegisteredShortcut): boolean {
   if (left.surface && right.surface && left.surface !== right.surface) {
     return false;
   }
-  return hasIntersection(left.contexts, right.contexts) &&
-    hasIntersection(left.regions, right.regions);
+  return (
+    hasIntersection(effectiveContexts(left), effectiveContexts(right)) &&
+    hasIntersection(left.regions, right.regions)
+  );
 }
 
 function isGlobal(command: RegisteredShortcut): boolean {
@@ -49,8 +69,7 @@ function isGlobal(command: RegisteredShortcut): boolean {
 
 function isBareProductLetter(shortcut: string): boolean {
   const stroke = parseShortcut(shortcut);
-  return !stroke.mod && !stroke.ctrl && !stroke.alt && !stroke.shift &&
-    /^[a-z]$/i.test(stroke.key);
+  return !stroke.mod && !stroke.ctrl && !stroke.alt && !stroke.shift && /^[a-z]$/i.test(stroke.key);
 }
 
 /**
@@ -62,37 +81,33 @@ export function shortcutRegistrationConflict(
   command: RegisteredShortcut,
   registered: Iterable<RegisteredShortcut>,
 ): string | null {
-  if (
-    command.shortcut && isGlobal(command) &&
-    isBareProductLetter(command.shortcut)
-  ) {
+  if (command.shortcut && isGlobal(command) && isBareProductLetter(command.shortcut)) {
     return `${command.shortcut} is a forbidden global bare product letter`;
   }
 
   for (const existing of registered) {
     if (existing.id === command.id) continue;
     if (
-      command.shortcut && existing.shortcut &&
-      canonicalShortcut(command.shortcut) ===
-        canonicalShortcut(existing.shortcut) &&
+      command.shortcut &&
+      existing.shortcut &&
+      canonicalShortcut(command.shortcut) === canonicalShortcut(existing.shortcut) &&
       scopesOverlap(command, existing)
     ) {
       return `${command.shortcut} overlaps ${existing.id}`;
     }
     if (
-      command.sequence && existing.sequence &&
+      command.sequence &&
+      existing.sequence &&
       command.sequence.length === existing.sequence.length &&
-      command.sequence.every((stroke, index) =>
-        canonicalShortcut(stroke) ===
-          canonicalShortcut(existing.sequence?.[index] ?? "")
+      command.sequence.every(
+        (stroke, index) =>
+          canonicalShortcut(stroke) === canonicalShortcut(existing.sequence?.[index] ?? ""),
       ) &&
       // A fallback and the command it yields to share the key by design.
       (command.fallback === true) === (existing.fallback === true) &&
       scopesOverlap(command, existing)
     ) {
-      return `${
-        command.sequence.join(" then ")
-      } already belongs to ${existing.id}`;
+      return `${command.sequence.join(" then ")} already belongs to ${existing.id}`;
     }
   }
   return null;

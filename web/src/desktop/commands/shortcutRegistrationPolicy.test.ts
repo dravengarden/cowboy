@@ -13,13 +13,43 @@ function stringList(block: string, field: string): string[] | undefined {
     : undefined;
 }
 
-/** Every literal dotted-id command declaring a direct shortcut in web/src. */
+/** Expand the pending-list helper for both mounted list kinds. Read the
+ * helper's scope and literal call-site shortcuts instead of duplicating them. */
+function pendingRowShortcuts(source: string): RegisteredShortcut[] {
+  const helper = /id: `pending\.\$\{kind\}\.\$\{id\}`,([\s\S]*?)\brun:/.exec(source)?.[1];
+  assert(helper, "pending row helper not scanned");
+  assert(/\bshortcut,/.test(helper), "pending row shortcut parameter not scanned");
+  assert(/const region = `prompt\.\$\{kind\}`/.test(source), "pending region not scanned");
+  assert(/regions: \[region\]/.test(helper), "pending helper region not scanned");
+  const contexts = stringList(helper, "contexts");
+  return [
+    ...source.matchAll(
+      /rowCommand\(\s*"([^"]+)",\s*(?:kind === "queued" \? "[^"]+" : )?"[^"]+",\s*"([^"]+)",\s*"[^"]+"\s*,?\s*\)/g,
+    ),
+  ].flatMap(([, id, shortcut]) => {
+    const queuedOnly = new RegExp('kind === "queued" \\? \\[rowCommand\\("' + id + '"').test(
+      source,
+    );
+    const kinds = queuedOnly ? ["queued"] : ["queued", "draft"];
+    return kinds.map((kind) => ({
+      id: `pending.${kind}.${id}`,
+      shortcut: shortcut!,
+      regions: [`prompt.${kind}`],
+      ...(contexts ? { contexts } : {}),
+    }));
+  });
+}
+
+/** Literal dotted-id commands and helper-built direct shortcuts in web/src. */
 async function declaredDirectShortcuts(): Promise<RegisteredShortcut[]> {
   const root = new URL("../../", import.meta.url);
   const declared: RegisteredShortcut[] = [];
   for (const entry of await readdir(root, { recursive: true })) {
     if (!/\.tsx?$/.test(entry) || /\.test\.tsx?$/.test(entry)) continue;
     const source = await readFile(new URL(entry, root), "utf8");
+    if (entry.endsWith("/usePendingListController.ts")) {
+      declared.push(...pendingRowShortcuts(source));
+    }
     // A declaration runs from its command id to its handler.
     for (const part of source.split(/\bid: (?="[a-z]+\.[A-Za-z.]+",)/).slice(1)) {
       const id = /^"([^"]+)"/.exec(part)?.[1];
@@ -49,14 +79,20 @@ test("declared direct shortcuts never overlap once mounted together", async () =
   // only meet on one surface (a Top Bar letter and the Page view's P) takes
   // the whole Desktop down the first time both mount.
   const declared = await declaredDirectShortcuts();
-  for (
-    const id of [
-      "topbar.providerUpdate",
-      "conversation.toggleQuestionDirectory",
-      "conversation.toggleFollow",
-    ]
-  ) {
-    assert(declared.some((command) => command.id === id), id + " not scanned");
+  for (const id of [
+    "topbar.providerUpdate",
+    "conversation.toggleQuestionDirectory",
+    "conversation.toggleFollow",
+    "pending.queued.hold",
+    "pending.queued.enqueue",
+    "pending.queued.retry",
+    "pending.draft.enqueue",
+    "pending.draft.retry",
+  ]) {
+    assert(
+      declared.some((command) => command.id === id),
+      id + " not scanned",
+    );
   }
   const conflicts = declared.flatMap((command) => {
     const conflict = shortcutRegistrationConflict(command, declared);
@@ -65,17 +101,59 @@ test("declared direct shortcuts never overlap once mounted together", async () =
   assertEquals(conflicts, []);
 });
 
+test("Page Index and pending row hold can mount together", () => {
+  const directory = {
+    id: "conversation.toggleQuestionDirectory",
+    shortcut: "P",
+    contexts: ["conversation"],
+  };
+  const hold = { id: "pending.queued.hold", shortcut: "P", regions: ["prompt.queued"] };
+  for (const command of [hold, { ...hold, contexts: ["prompt"] }]) {
+    assertEquals(shortcutRegistrationConflict(directory, [command]), null);
+    assertEquals(shortcutRegistrationConflict(command, [directory]), null);
+  }
+});
+
+test("implicit region ownership distinguishes panes and preserves real overlaps", () => {
+  const conversation = { id: "conversation.page", shortcut: "P", contexts: ["conversation"] };
+  for (const region of ["prompt.queued", "prompt.draft", "sessions.list", "topbar.controls"]) {
+    assertEquals(
+      shortcutRegistrationConflict(conversation, [
+        { id: "other", shortcut: "P", regions: [region] },
+      ]),
+      null,
+    );
+  }
+  for (const region of ["conversation.transcript", "review.files", "tasks.reader", "unknown"]) {
+    assertStringIncludes(
+      shortcutRegistrationConflict(conversation, [
+        { id: "other", shortcut: "P", regions: [region] },
+      ]) ?? "",
+      "overlaps other",
+    );
+  }
+  assertStringIncludes(
+    shortcutRegistrationConflict({ id: "other", shortcut: "P", regions: ["prompt.queued"] }, [
+      { id: "hold", shortcut: "P", regions: ["prompt.queued"] },
+    ]) ?? "",
+    "overlaps hold",
+  );
+});
+
 test("global bare product letters are forbidden", () => {
   assertStringIncludes(
     shortcutRegistrationConflict({ id: "global", shortcut: "S" }, []) ?? "",
     "global bare product letter",
   );
   assertEquals(
-    shortcutRegistrationConflict({
-      id: "scoped",
-      shortcut: "S",
-      regions: ["sessions"],
-    }, []),
+    shortcutRegistrationConflict(
+      {
+        id: "scoped",
+        shortcut: "S",
+        regions: ["sessions"],
+      },
+      [],
+    ),
     null,
   );
 });
@@ -83,17 +161,15 @@ test("global bare product letters are forbidden", () => {
 test("overlapping direct shortcuts cannot shadow each other", () => {
   const global = { id: "global", shortcut: "Mod+." };
   assertStringIncludes(
-    shortcutRegistrationConflict(
-      { id: "scoped", shortcut: "Mod+.", regions: ["prompt"] },
-      [global],
-    ) ?? "",
+    shortcutRegistrationConflict({ id: "scoped", shortcut: "Mod+.", regions: ["prompt"] }, [
+      global,
+    ]) ?? "",
     "overlaps global",
   );
   assertEquals(
-    shortcutRegistrationConflict(
-      { id: "conversation", shortcut: "R", regions: ["conversation"] },
-      [{ id: "topbar", shortcut: "R", regions: ["topbar"] }],
-    ),
+    shortcutRegistrationConflict({ id: "conversation", shortcut: "R", regions: ["conversation"] }, [
+      { id: "topbar", shortcut: "R", regions: ["topbar"] },
+    ]),
     null,
   );
 });
@@ -101,17 +177,11 @@ test("overlapping direct shortcuts cannot shadow each other", () => {
 test("a prefix continuation has only one command meaning", () => {
   const existing = { id: "sessions", sequence: ["Mod+K", "S"] };
   assertStringIncludes(
-    shortcutRegistrationConflict(
-      { id: "other", sequence: ["Mod+K", "s"] },
-      [existing],
-    ) ?? "",
+    shortcutRegistrationConflict({ id: "other", sequence: ["Mod+K", "s"] }, [existing]) ?? "",
     "already belongs to sessions",
   );
   assertEquals(
-    shortcutRegistrationConflict(
-      { id: "prompt", sequence: ["Mod+K", "P"] },
-      [existing],
-    ),
+    shortcutRegistrationConflict({ id: "prompt", sequence: ["Mod+K", "P"] }, [existing]),
     null,
   );
 });
@@ -125,10 +195,9 @@ test("scoped editors may share one leader meaning in disjoint regions", () => {
     null,
   );
   assertStringIncludes(
-    shortcutRegistrationConflict(
-      { id: "global.slash", sequence: ["Mod+K", "/"] },
-      [{ id: "composer.slash", sequence: ["Mod+K", "/"], regions: ["prompt.composer"] }],
-    ) ?? "",
+    shortcutRegistrationConflict({ id: "global.slash", sequence: ["Mod+K", "/"] }, [
+      { id: "composer.slash", sequence: ["Mod+K", "/"], regions: ["prompt.composer"] },
+    ]) ?? "",
     "already belongs to composer.slash",
   );
 });
@@ -148,8 +217,7 @@ test("Session and Draft surfaces may reuse a leader key", () => {
   };
   assertEquals(shortcutRegistrationConflict(history, [schedule]), null);
   assertStringIncludes(
-    shortcutRegistrationConflict({ ...history, surface: "session" }, [schedule]) ??
-      "",
+    shortcutRegistrationConflict({ ...history, surface: "session" }, [schedule]) ?? "",
     "already belongs to composer.schedule",
   );
 });
@@ -161,8 +229,7 @@ test("a fallback shares its leader key with exactly one ordinary command", () =>
   assertEquals(shortcutRegistrationConflict(tab, [approval]), null);
   // Two ordinary commands, or two fallbacks, still collide.
   assertStringIncludes(
-    shortcutRegistrationConflict({ ...approval, id: "other" }, [tab, approval]) ??
-      "",
+    shortcutRegistrationConflict({ ...approval, id: "other" }, [tab, approval]) ?? "",
     "already belongs to approval.choice.1",
   );
   assertStringIncludes(
