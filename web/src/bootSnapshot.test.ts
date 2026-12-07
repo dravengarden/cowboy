@@ -190,3 +190,80 @@ test("the document declines old snapshots before showing stale editor text", asy
   assert(window.__cowboyBootEligible!(snapshot));
   assertFalse(window.__cowboyBootEligible!({ ...snapshot, v: 1 }));
 });
+
+test("cooperative capture yields before styles and abandons a newly focused editor", async () => {
+  const { captureBootSnapshot } = await import("./bootSnapshot");
+  const originals = new Map<string, PropertyDescriptor | undefined>();
+  const install = (key: string, value: unknown) => {
+    originals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+    Object.defineProperty(globalThis, key, { configurable: true, value });
+  };
+  const documentStub = {
+    activeElement: null as FakeElement | null,
+    visibilityState: "visible",
+    documentElement: {
+      classList: [],
+      className: "",
+      style: { length: 0 },
+      hasAttribute: () => false,
+    },
+    body: { classList: [] },
+    getElementById: () => root,
+    querySelector: () => null,
+    styleSheets: [],
+    adoptedStyleSheets: [],
+  };
+  class FakeElement {
+    tagName = "DIV";
+    isConnected = true;
+    isContentEditable = false;
+    classList = { contains: () => false };
+    children = [];
+    scrollTop = 0;
+    scrollLeft = 0;
+    innerHTML = "<p>Visible transcript</p>";
+    cloneNode() { return new FakeElement(); }
+    querySelector() { return null; }
+    querySelectorAll() { return []; }
+    removeAttribute() {}
+    hasAttribute() { return false; }
+    getBoundingClientRect() { return { left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100 }; }
+  }
+  const root = new FakeElement();
+  const writes: Record<string, unknown>[] = [];
+  try {
+    install("document", documentStub);
+    install("HTMLElement", FakeElement);
+    install("HTMLImageElement", class {});
+    install("innerWidth", 390);
+    install("innerHeight", 844);
+    install("matchMedia", () => ({ matches: false }));
+    install("localStorage", { setItem: () => undefined });
+    install("caches", { open: async () => ({ put: async (_url: string, response: Response) => {
+      writes.push(await response.json());
+    } }) });
+    const context = { user: "fixture", sessionId: null, themeMode: "system", busy: false };
+    assert(await captureBootSnapshot(context));
+    assert(await captureBootSnapshot(context, { cooperative: true }));
+    const withoutTime = ({ savedAt: _savedAt, ...rest }: Record<string, unknown>) => rest;
+    assertEquals(withoutTime(writes[0]!), withoutTime(writes[1]!));
+    for (const tag of ["INPUT", "DIV"]) {
+      const pending = captureBootSnapshot(context, { cooperative: true });
+      const focused = new FakeElement();
+      focused.tagName = tag;
+      focused.isContentEditable = tag === "DIV";
+      documentStub.activeElement = focused;
+      assertFalse(await pending);
+      documentStub.activeElement = null;
+    }
+    const pending = captureBootSnapshot(context, { cooperative: true });
+    documentStub.visibilityState = "hidden";
+    assertFalse(await pending);
+    assertEquals(writes.length, 2);
+  } finally {
+    for (const [key, descriptor] of originals) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
+});
