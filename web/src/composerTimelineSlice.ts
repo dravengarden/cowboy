@@ -1,12 +1,16 @@
 import { latestAvailableCommands } from "./agentCommands";
 import {
   type CurrentPlan,
+  derive,
+  isCompactionCommandText,
   isCompactingTail,
   latestCompactionCompletionSeq,
   latestPlan,
   type PendingPermission,
   pendingPermissions,
 } from "./derive";
+import { chunkOf } from "./deriveChunks";
+import { COMPACTING_NOTICE, messageText } from "./deriveTailSelectors";
 import type {
   AvailableCommand,
   Envelope,
@@ -41,12 +45,102 @@ const EMPTY_SLICE: ComposerTimelineSlice = {
 };
 const CACHE = new WeakMap<Envelope[], ComposerTimelineSlice>();
 
+interface RecentTimeline {
+  timeline: Envelope[];
+  slice: ComposerTimelineSlice;
+  // Terminal alias resolution can remove a tool row and expose a notice.
+  hasCompactingItem: boolean;
+  // A later chunk can invalidate a completion even behind an out-of-band row.
+  lastAssistantIsCompletion: boolean;
+}
+const RECENT = new Map<string, RecentTimeline>();
+const RECENT_LIMIT = 8;
+const NOTICE_TEXTS = [
+  COMPACTING_NOTICE.toLowerCase(),
+  "context compacted.",
+  "context compacted to fit the model's context window.",
+];
+
+function remember(sessionId: string, recent: RecentTimeline): void {
+  RECENT.delete(sessionId);
+  RECENT.set(sessionId, recent);
+  if (RECENT.size > RECENT_LIMIT) RECENT.delete(RECENT.keys().next().value!);
+}
+
+function unchangedByDelta(event: Envelope, recent: RecentTimeline): boolean {
+  if (event.kind !== "update") return false;
+  switch (event.update.sessionUpdate) {
+    case "agent_message_chunk": {
+      if (recent.lastAssistantIsCompletion) return false;
+      const chunk = chunkOf(event.update);
+      if (chunk?.type !== "text") return true;
+      // A complete notice OR a fragment of one can change compaction state.
+      // Strip only decoration accepted by the completion classifier.
+      const text = chunk.text.trim().replace(/^\*+|\*+$/g, "").trim().toLowerCase();
+      return !NOTICE_TEXTS.some((notice) => notice.includes(text));
+    }
+    case "tool_call_update":
+      if (recent.slice.pendingPermissionCount > 0 &&
+        (event.update.status === "completed" || event.update.status === "failed")) return false;
+      return !recent.hasCompactingItem;
+    case "tool_call":
+      return !recent.hasCompactingItem;
+    case "agent_thought_chunk":
+    case "usage_update":
+    case "current_mode_update":
+    case "config_option_update":
+      return true;
+    default:
+      return false;
+  }
+}
+
+// The store coalesces adjacent text chunks by replacing the last envelope.
+// Treat an ordinary growing chunk like an append, but never reuse a slice
+// when the replacement could be a compaction notice or alter its completion.
+function ordinaryTextGrowth(before: Envelope, after: Envelope, recent: RecentTimeline): boolean {
+  if (before.kind !== "update" || after.kind !== "update" ||
+    before.seq !== after.seq || before.update.sessionUpdate !== after.update.sessionUpdate ||
+    before.update.messageId !== after.update.messageId ||
+    !["agent_message_chunk", "agent_thought_chunk"].includes(after.update.sessionUpdate) ||
+    before.update.content?.type !== "text" || after.update.content?.type !== "text") return false;
+  return (after.update.content.text ?? "").startsWith(before.update.content.text ?? "") &&
+    unchangedByDelta(after, recent);
+}
+
+function canReuse(timeline: Envelope[], recent: RecentTimeline): boolean {
+  const previous = recent.timeline;
+  if (recent.slice.compactingTail || timeline.length < previous.length) return false;
+  const tail = previous.length - 1;
+  if (timeline[tail] !== previous[tail] && !ordinaryTextGrowth(previous[tail]!, timeline[tail]!, recent)) return false;
+  if (timeline.length === previous.length && timeline[tail] === previous[tail]) return false;
+  // A batched store frame can replace an interior envelope before appending.
+  // Endpoint identity alone cannot prove immutable prefix ancestry.
+  for (let i = 0; i < tail; i++) {
+    if (timeline[i] !== previous[i]) return false;
+  }
+  for (let i = previous.length; i < timeline.length; i++) {
+    if (!unchangedByDelta(timeline[i]!, recent)) return false;
+  }
+  return true;
+}
+
 export function composerTimelineSlice(
   timeline: Envelope[] | undefined,
+  sessionId?: string,
 ): ComposerTimelineSlice {
-  if (!timeline || timeline.length === 0) return EMPTY_SLICE;
+  if (!timeline || timeline.length === 0) {
+    if (sessionId !== undefined) RECENT.delete(sessionId);
+    return EMPTY_SLICE;
+  }
   const cached = CACHE.get(timeline);
   if (cached) return cached;
+  const recent = sessionId === undefined ? undefined : RECENT.get(sessionId);
+  if (sessionId !== undefined && recent && canReuse(timeline, recent)) {
+    CACHE.set(timeline, recent.slice);
+    remember(sessionId, { ...recent, timeline });
+    return recent.slice;
+  }
   const commands = latestAvailableCommands(timeline);
   const pending = pendingPermissions(timeline);
   const slice: ComposerTimelineSlice = {
@@ -59,6 +153,21 @@ export function composerTimelineSlice(
     contextClearedSeq: latestContextClearedSeq(timeline),
   };
   CACHE.set(timeline, slice);
+  if (sessionId !== undefined) {
+    const items = derive(timeline);
+    const lastAssistant = items.findLast((item) => item.kind === "message" && item.role === "assistant");
+    remember(sessionId, {
+      timeline,
+      slice,
+      hasCompactingItem: items.some((item) => {
+        if (item.kind === "compaction") return item.status === "in_progress";
+        if (item.kind !== "message") return false;
+        const text = messageText(item);
+        return text !== null && (item.role === "assistant" ? text === COMPACTING_NOTICE : isCompactionCommandText(text));
+      }),
+      lastAssistantIsCompletion: lastAssistant !== undefined && Number(lastAssistant.key) === slice.completionSeq,
+    });
+  }
   return slice;
 }
 

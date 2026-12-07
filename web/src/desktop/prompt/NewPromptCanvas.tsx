@@ -1,3 +1,4 @@
+import { useCallback, useRef } from "react";
 import { Box } from "@mui/material";
 import type { useDesktopPromptController } from "./useDesktopPromptController";
 import { PlatformComposerEditor } from "../../composer/PlatformComposerEditor";
@@ -16,6 +17,10 @@ export function NewPromptCanvas({
   autoFocus: boolean;
 }) {
   const tokens = useUiTokens();
+  const addFiles = useRef(ctrl.draft.addFiles);
+  addFiles.current = ctrl.draft.addFiles;
+  const onPasteFiles = useCallback((files: File[]) => addFiles.current(files, { preserveFocus: true }), []);
+  const onPromptSuggestionDismiss = useCallback(() => dismissPromptSuggestion(sessionId), [sessionId]);
   return (
     <Box
       {...ctrl.fileDrop.handlers}
@@ -83,9 +88,9 @@ export function NewPromptCanvas({
           placeholder={ctrl.placeholder}
           vim={ctrl.vim}
           onVimMode={setVimMode}
-          onPasteFiles={(files) => ctrl.draft.addFiles(files, { preserveFocus: true })}
+          onPasteFiles={onPasteFiles}
           promptSuggestion={ctrl.offeredPrompt}
-          onPromptSuggestionDismiss={() => dismissPromptSuggestion(sessionId)}
+          onPromptSuggestionDismiss={onPromptSuggestionDismiss}
         />
       </Box>
     </Box>

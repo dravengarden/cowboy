@@ -13,20 +13,20 @@ import { type QueuedMessage, useConnected, useStoreSelector } from "../store";
 
 const EMPTY_QUEUED_MESSAGES: QueuedMessage[] = [];
 
-export function useComposerStoreSlices(sessionId: string) {
+export function useComposerStoreSlices(sessionId: string, includeDestinations = true) {
   const draftList = useStoreSelector(
     (snapshot) => snapshot.drafts.get(sessionId) ?? EMPTY_QUEUED_MESSAGES,
   );
   const sessionState = useStoreSelector(
-    (snapshot) => composerSessionSlice(snapshot.sessions, sessionId),
+    (snapshot) => composerSessionSlice(snapshot.sessions, sessionId, snapshot.sessionsById, includeDestinations),
     sameComposerSessionSlice,
   );
   const supportsCurrentTurn = useStoreSelector(
     (snapshot) =>
-      snapshot.sessions.find((session) => session.id === sessionId)?.supports_current_turn === true,
+      snapshot.sessionsById.get(sessionId)?.supports_current_turn === true,
   );
   const timelineState = useStoreSelector(
-    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId)),
+    (snapshot) => composerTimelineSlice(snapshot.timelines.get(sessionId), sessionId),
     sameComposerTimelineSlice,
   );
   const plan = timelineState.plan;

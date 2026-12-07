@@ -35,7 +35,11 @@ export function codeMirrorOwnsPrintableKey(
   )
     return false;
   for (const { shortcut, allowInEditor } of commands) {
-    if (shortcut && allowInEditor && matchesShortcut(parseShortcut(shortcut), event, mac)) {
+    // Shift-only chords still match printable input. The parser recognizes
+    // Mod, Ctrl and Alt (case-insensitive, with optional spaces); also
+    // reject explicit Meta chords before the generic shortcut parser.
+    if (!shortcut || !allowInEditor || /(?:^|\+)\s*(?:mod|ctrl|alt|meta)\s*\+/i.test(shortcut)) continue;
+    if (matchesShortcut(parseShortcut(shortcut), event, mac)) {
       return false;
     }
   }

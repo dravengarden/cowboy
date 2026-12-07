@@ -26,6 +26,8 @@ import type { V4NewPromptCallbacks } from "./usePromptBufferActions";
 import { usePromptBinding } from "./usePromptBinding";
 import { requestPromptStop } from "./usePromptSessionActions";
 
+const EMPTY_TRAY: ReturnType<typeof attachmentTrayForSurface> = [];
+
 interface ScheduleSelection {
   sessionId: string;
   id?: string | undefined;
@@ -112,7 +114,7 @@ export function useDesktopPromptController(
   const editorRef = useRef<ComposerEditorHandle>(null);
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-  const selection = useComposerStoreSlices(sessionId);
+  const selection = useComposerStoreSlices(sessionId, false);
   const draft = useComposerDraftController(sessionId, editorRef, { mirrorTextInReact: false });
   const queue = useComposerQueue(sessionId);
   const binding = usePromptBinding(sessionId, editorRef, draft.attachments, targetStore);
@@ -216,7 +218,7 @@ export function useDesktopPromptController(
     schedule,
     moveSrcId,
     setMoveSrcId,
-    trayAttachments: attachmentTrayForSurface(draft.attachments, draft.text),
+    trayAttachments: draft.attachments.length === 0 ? EMPTY_TRAY : attachmentTrayForSurface(draft.attachments, draft.text),
     offeredPrompt:
       !busy && !preparing && draft.attachments.length === 0 ? selection.predictedPrompt : null,
     placeholder: preparing

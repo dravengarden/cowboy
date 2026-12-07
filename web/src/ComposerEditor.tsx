@@ -1,5 +1,6 @@
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -86,7 +87,7 @@ export type { ComposerEditorHandle, ComposerEditorSelection };
 // CodeMirror-6 composer input, styled as a MUI outlined field. Replaces the
 // `<textarea>` (which forced the iOS keyboard Form Assistant bar) and folds the
 // old Popper `@`/`/` pickers into CM autocomplete. (Plan Steps 5-9, 11.)
-export const ComposerEditor = forwardRef<
+export const ComposerEditor = memo(forwardRef<
   ComposerEditorHandle,
   {
     value: string;
@@ -316,7 +317,7 @@ export const ComposerEditor = forwardRef<
   // compositionend (composer/nativeComposition.ts). Typing and toolbar
   // commands never reach this: the accessory buttons keep focus and
   // Obsidian-style commands are ignored while composing.
-  const afterTouchComposition = (
+  const afterTouchComposition = useCallback((
     view: EditorView,
     then: (deferred: boolean) => void,
   ): void => {
@@ -330,9 +331,9 @@ export const ComposerEditor = forwardRef<
         then(deferred);
       },
     );
-  };
+  }, [touchInput]);
 
-  const runViewCommand = (
+  const runViewCommand = useCallback((
     command: MarkdownEditCommand,
     userEvent?: string,
   ): void => {
@@ -352,7 +353,7 @@ export const ComposerEditor = forwardRef<
       });
       view.focus();
     });
-  };
+  }, [afterTouchComposition, sessionId, touchInput]);
 
   useImperativeHandle(ref, () =>
     buildComposerEditorHandle({
@@ -365,6 +366,7 @@ export const ComposerEditor = forwardRef<
       afterTouchComposition,
       runViewCommand,
     }),
+    [vim, sessionId, touchInput, afterTouchComposition, runViewCommand],
   );
 
   const extensions = useMemo<Extension[]>(
@@ -694,6 +696,11 @@ export const ComposerEditor = forwardRef<
     ],
   );
 
+  const boxSx = useMemo(() => buildComposerEditorBoxSx({
+    theme, fill, endInset, flushRightScrollbar, disabled: Boolean(disabled), borderless,
+  }), [theme, fill, endInset, flushRightScrollbar, disabled, borderless]);
+  const notchSx = useMemo(() => buildComposerNotchSx(theme, Boolean(disabled)), [theme, disabled]);
+
   // Pixel-exact MUI `OutlinedInput` (no-label, size="small"), replicated rather
   // than wrapped: the editable is a CM `contenteditable`, not an <input>, so we
   // can't hand it to MUI's InputBase. Instead the chrome is an absolutely-
@@ -710,21 +717,14 @@ export const ComposerEditor = forwardRef<
           cmRef.current?.view?.focus();
         }
       }}
-      sx={buildComposerEditorBoxSx({
-        theme,
-        fill,
-        endInset,
-        flushRightScrollbar,
-        disabled: Boolean(disabled),
-        borderless,
-      })}
+      sx={boxSx}
     >
       {!borderless && (
         <Box
           component="fieldset"
           aria-hidden="true"
           className="composer-notch"
-          sx={buildComposerNotchSx(theme, Boolean(disabled))}
+          sx={notchSx}
         />
       )}
       <CodeMirror
@@ -763,4 +763,4 @@ export const ComposerEditor = forwardRef<
       />
     </Box>
   );
-});
+}));

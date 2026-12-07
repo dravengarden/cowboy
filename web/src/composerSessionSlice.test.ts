@@ -123,3 +123,22 @@ test("composer session slice follows the compaction mark on the reading", () => 
   assertEquals(stale.contextUsed, fresh.contextUsed);
   assert(!sameComposerSessionSlice(fresh, stale));
 });
+
+test("desktop session slice reads only indexed active metadata and list length", () => {
+  const byId = new Map([[active.id, active]]);
+  const sessions = new Proxy(Array.from({ length: 583 }, (_, index) =>
+    index === 0 ? active : { ...other, id: String(index) }), {
+    get(target, key, receiver) {
+      if (key !== "length") throw new Error(`unexpected list read: ${String(key)}`);
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  const slice = composerSessionSlice(sessions, active.id, byId, false);
+  assertEquals(slice.provider, active.provider);
+  assertEquals(slice.hasDestinations, true);
+  assertEquals(slice.destinations, []);
+  assert(sameComposerSessionSlice(slice, composerSessionSlice([active, { ...other, title: "renamed" }], active.id, byId, false)));
+  assertEquals(composerSessionSlice([active], active.id, byId, false).hasDestinations, false);
+  assertEquals(composerSessionSlice([other], active.id, byId, false).hasDestinations, true);
+  assertEquals(composerSessionSlice([], active.id, byId, false).hasDestinations, false);
+});

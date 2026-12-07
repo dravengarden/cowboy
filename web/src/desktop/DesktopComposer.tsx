@@ -131,7 +131,7 @@ function BoundDesktopComposer({
         newPromptCanvas={
           <NewPromptCanvas sessionId={sessionId} ctrl={ctrl} autoFocus={autoFocus} />
         }
-        onMoveDraft={selection.sessionState.destinations.length > 0 ? ctrl.setMoveSrcId : undefined}
+        onMoveDraft={selection.sessionState.hasDestinations ? ctrl.setMoveSrcId : undefined}
         onScheduleDraft={schedule.open}
         onOpenStop={ctrl.onStop}
       />
