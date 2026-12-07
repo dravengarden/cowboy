@@ -24,7 +24,7 @@ import { TriggerSessionsSection } from "../../TriggerSessions";
 import { LoadingState, type MovePickSubject } from "../../sessions/SessionListChrome";
 import { SessionListOverlays } from "../../sessions/SessionListOverlays";
 import { renderSessionTreeRow } from "../../sessions/SessionListRows";
-import { DesktopSessionRowKeyLegend, SessionListTopBar } from "../../sessions/SessionListTopBar";
+import { SessionListTopBar } from "../../sessions/SessionListTopBar";
 import { handleDesktopSessionListKeyDown } from "../../sessions/useSessionListCommands";
 import { useSessionListState } from "../../sessions/useSessionListState";
 
@@ -412,7 +412,6 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
               <LoadingState compact />
             ))}
         </List>
-        {desktop && <DesktopSessionRowKeyLegend />}
         <NavigatorOverlays props={props} state={state} />
       </Stack>
     </>

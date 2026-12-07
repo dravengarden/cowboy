@@ -17,10 +17,10 @@ test("desktop session dialog exposes confirmed runtime reload", () => {
 });
 
 test("a session row opens Replace or fork with the actions modal's own letter", () => {
-  // The row letter matches the modal's `F`, and the key strip names it.
+  // The row letter matches the modal's `F` (single-home hint inside the actions menu).
   assert(appSource.includes('f: "replaceOrFork",'));
-  assert(appSource.includes('["F", "Replace or fork"],'));
   assert(appSource.includes('case "replaceOrFork":'));
+  assert(appSource.includes("Replace or fork"));
   // History, system and managed child conversations have no next agent; a
   // source kept open with Continue here is not history.
   assert(appSource.includes("!handedOff.has(session.id)"));

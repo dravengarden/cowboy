@@ -42,7 +42,6 @@ import {
   DesktopSidebarAction,
   desktopPaneCollapseModule,
   loadDesktopPaneCollapse,
-  DesktopSessionRowKeyLegend,
   SessionListTopBar,
 } from "./sessions/SessionListTopBar";
 import {
@@ -506,7 +505,6 @@ export function SessionList({
             <LoadingState compact />
           ))}
       </List>
-      {desktop && <DesktopSessionRowKeyLegend />}
       {mobileDrawer && (
         <MobileSessionsDock
           phone={phone}
