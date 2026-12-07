@@ -122,6 +122,27 @@ running, failed or queued state, including a top stripe on a rounded card.
 Use a whole-shape tint and hairline or a glyph instead. Timeline connectors
 that represent structure are not state stripes.
 
+### 3.1 Zero-Reflow Transient Surface contract
+
+Transient and conditional UI elements — reconnecting/offline notices, update
+banners, account recovery strips, cross-session attention banners (both line and
+expanded Peek forms), and the conversation reader's Follow/Paused pill — must
+cause **zero layout shift (0 px vertical or horizontal reflow)** across the
+Sidebar, Prompt composer, and Work Stage when they mount, update, or unmount:
+
+- **Mild transient state** (brief reconnects, pending updates) occupies an
+  **existing fixed-size slot** in place (for example, the bottom status bar's
+  `● LIVE` sync segment morphing in place to `○ Reconnecting… · Retry [•.]`, or
+  a semantic dot indicator on the top-bar Settings button).
+- **Rich or persistent transient state** (persistent offline/fenced state,
+  cross-session `DesktopAttentionBanner` / Peek card, `DesktopUpdateBanner`,
+  `DesktopAccountRecoveryStrip`, reader `FollowBar`) renders in an **out-of-flow
+  floating overlay** (`position: absolute` over the stage or reader viewport)
+  using semantic tokens (`surface.elevated`, `border.subtle`/`border.strong`,
+  `shadow.overlay`, `UI_RADIUS.control` or `UI_RADIUS.panel`) and `ChromeAction`
+  / `Action` controls — never raw unstyled MUI `outlined` buttons or normal-flow
+  banners injected above the Prompt editor or transcript.
+
 `UI_RADIUS` is restrained physical geometry: flush 0, tail 3, inset 4,
 control 6, panel 8, bubble/island 10, sheet/actionSheet 12 CSS px. Use inset for
 small nested elements, control for fields/buttons/cards, panel for popovers
