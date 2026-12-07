@@ -120,17 +120,28 @@ export function applyAwaitedMcpServers(names, environment = process.env) {
   else environment[AWAIT_MCP_SERVERS_ENV] = JSON.stringify(names);
 }
 
-export function awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp) {
+export function awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp, memory) {
   const valid = (name) => /^[A-Za-z0-9_-]+$/.test(name);
+  // The native memory bridge disables the other transition alias whenever
+  // it injects memory tools. Do not wait for that disabled native server.
+  const alternateMemoryServer =
+    memory?.enableTools === true
+      ? memory.server === "zion"
+        ? "matrix"
+        : memory.server === "matrix"
+          ? "zion"
+          : undefined
+      : undefined;
   const disabled = (name) =>
     configuration.includes(`mcp_servers.${name}.enabled=false`) ||
+    name === alternateMemoryServer ||
     (name === "cowboy" && cowboyMcp && !injected.includes("cowboy"));
   return [
     ...new Set([
       ...nativeServers
         .filter(({ name, enabled }) => enabled && valid(name) && !disabled(name))
         .map(({ name }) => name),
-      ...injected.filter(valid),
+      ...injected.filter((name) => valid(name) && name !== alternateMemoryServer),
     ]),
   ];
 }
@@ -303,7 +314,9 @@ export async function main(args) {
         ...bindings.map((entry) => entry.name),
       ]
     : [];
-  applyAwaitedMcpServers(awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp));
+  applyAwaitedMcpServers(
+    awaitedMcpServerNames(nativeServers, configuration, injected, cowboyMcp, memory),
+  );
   // Attach OTLP observation ONLY after all local MCP preflight enumerations
   // finish so preflight children never see the credential or -c otel.* overrides.
   if (!inspection && rawObservationEnv) {

@@ -132,6 +132,15 @@ fn retainable(current: Option<u64>, service_account: bool, retained: u64, first:
             .is_some_and(|current| current == retained || (service_account && retained < current))
 }
 
+/// Match the Machine's session-extension selection: Zion and Matrix are one
+/// backend during the transition, but distinct active backends are ambiguous.
+fn memory_backend_ready(mut backends: Vec<String>) -> bool {
+    if backends.iter().any(|id| id == "zion") {
+        backends.retain(|id| id != "matrix");
+    }
+    backends.len() == 1
+}
+
 /// Build live multi-endpoint readiness & experiment enrollment context for a
 /// newly created session across runtime Machine, memory home Machine, and
 /// Cowboy MCP profiles.
@@ -157,17 +166,20 @@ pub(crate) fn build_session_enrollment_input(
         .map(|(_, protocol)| protocol);
     let session_memory_tools_enabled =
         cowboy::controller_hooks::launch_extensions(&state.hub, meta).memory_tools;
-    let runtime_memory_backend_ready = state
-        .machine_control
-        .connected_plugin_inventory()
-        .into_iter()
-        .filter(|entry| {
-            entry.machine_id == meta.machine_id
-                && entry.plugin.plugin_kind == cowboy_plugin_sdk::PluginKind::MemoryBackend
-                && entry.plugin.state == crate::machine_protocol::PluginInstallationState::Active
-        })
-        .count()
-        == 1;
+    let runtime_memory_backend_ready = memory_backend_ready(
+        state
+            .machine_control
+            .connected_plugin_inventory()
+            .into_iter()
+            .filter(|entry| {
+                entry.machine_id == meta.machine_id
+                    && entry.plugin.plugin_kind == cowboy_plugin_sdk::PluginKind::MemoryBackend
+                    && entry.plugin.state
+                        == crate::machine_protocol::PluginInstallationState::Active
+            })
+            .map(|entry| entry.plugin.plugin_id)
+            .collect(),
+    );
     let execution_target_mcp_unsupported =
         meta.execution_binding.is_some() || meta.provider == "antigravity";
     // Controller does not yet receive an attested launch-CLI version and profile
@@ -471,6 +483,26 @@ async fn register_in_scope(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn enrollment_memory_backend_readiness_collapses_only_transition_aliases() {
+        for (ids, ready) in [
+            (&["zion", "matrix"][..], true),
+            (&["matrix", "zion"][..], true),
+            (&["zion", "other"][..], false),
+            (&["matrix", "other"][..], false),
+            (&["zion", "matrix", "other"][..], false),
+            (&["zion"][..], true),
+            (&["matrix"][..], true),
+            (&[][..], false),
+        ] {
+            assert_eq!(
+                super::memory_backend_ready(ids.iter().map(|id| (*id).to_owned()).collect()),
+                ready,
+                "{ids:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_fork_keeps_only_a_service_refresh_generation() {
         // Service (default) account: a token refresh advanced 76 -> 180.

@@ -295,6 +295,35 @@ test("ordinary startup awaits enabled configured and injected servers", () => {
   assert.deepEqual(awaitedMcpServerNames([], [], [], false), []);
 });
 
+test("memory startup does not await the native server disabled by the transition alias", () => {
+  const native = [
+    { name: "matrix", enabled: true },
+    { name: "zion", enabled: true },
+    { name: "other", enabled: true },
+  ];
+  for (const server of ["zion", "matrix"]) {
+    const memory = { server, enableTools: true };
+    const injected = injectedMcpServerNames({ cowboy: false, memory });
+    assert.deepEqual(awaitedMcpServerNames(native, [], injected, false, memory), [server, "other"]);
+    const alternate = server === "zion" ? "matrix" : "zion";
+    assert.deepEqual(awaitedMcpServerNames([], [], [...injected, alternate], false, memory), [
+      server,
+    ]);
+    // Without injected memory tools the bridge does not disable either
+    // alias, and explicitly configured user servers still need startup wait.
+    assert.deepEqual(awaitedMcpServerNames(native, [], [], false, { server, enableTools: false }), [
+      "matrix",
+      "zion",
+      "other",
+    ]);
+  }
+  assert.deepEqual(awaitedMcpServerNames(native, [], ["zion"], false, null), [
+    "matrix",
+    "zion",
+    "other",
+  ]);
+});
+
 test("Cowboy core MCP uses the verified CLI alongside binding servers", () => {
   const args = agentApiConfiguration({
     environmentId: "target",

@@ -63753,7 +63753,7 @@
                 "version": "0.2.4"
               }
             ],
-            "source_digest": "sha256:54ea70cbddfe3e0bd93220dc7995de28384bb829eafaf9ae6c27b8e8873fb655"
+            "source_digest": "sha256:6858d9bc4c84c2ef1d9c72bc78e20676c0af70c53feb8cdfe8fed644a546bf9b"
           },
           "codex-deepseek": {
             "component_release": "3.204.0",
