@@ -238,6 +238,7 @@ pub fn normalize_inner_op(raw: &str) -> &'static str {
         "subagents.list" => "subagents.list",
         "sessions.delegate" => "sessions.delegate",
         "calls.wait" => "calls.wait",
+        "peer.wait" => "peer.wait",
         "calls.inspect" => "calls.inspect",
         _ => "other",
     }

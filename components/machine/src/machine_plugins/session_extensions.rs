@@ -57,7 +57,7 @@ impl MachinePluginStore {
         let validated_mcp_path: Option<&str> = match exp.and_then(|e| e.memory_mcp_path.as_deref())
         {
             None => None,
-            Some(path @ ("/mcp" | "/mcp/direct" | "/mcp/blitz")) => Some(path),
+            Some("/mcp" | "/mcp/direct") => Some("/mcp"),
             Some(other) => anyhow::bail!("unsupported memory mcp_path: {other}"),
         };
         let surface_id = exp.and_then(|e| e.memory_surface_id.as_deref());
@@ -82,31 +82,18 @@ impl MachinePluginStore {
             });
             match package.payload {
                 PluginPayload::MemoryBackend(contract) => {
-                    let effective_tools: Vec<String> = match validated_mcp_path {
-                        Some("/mcp/direct") => contract
-                            .tools
-                            .iter()
-                            .filter(|t| {
-                                matches!(
+                    let effective_tools: Vec<String> = contract
+                        .tools
+                        .iter()
+                        .filter(|t| {
+                            installed.plugin_id != "matrix"
+                                || matches!(
                                     t.as_str(),
                                     "memory_search" | "memory_get" | "memory_put" | "memory_forget"
                                 )
-                            })
-                            .cloned()
-                            .collect(),
-                        Some("/mcp/blitz") => contract
-                            .tools
-                            .iter()
-                            .filter(|t| {
-                                matches!(
-                                    t.as_str(),
-                                    "memory_read" | "memory_execute" | "memory_receipt"
-                                )
-                            })
-                            .cloned()
-                            .collect(),
-                        _ => contract.tools.clone(),
-                    };
+                        })
+                        .cloned()
+                        .collect();
                     let mut entry = json!({
                         "plugin": plugin,
                         "protocol": contract.protocol,
@@ -289,7 +276,7 @@ mod tests {
         assert_eq!(memory["plugin"]["id"], "matrix");
         assert_eq!(memory["plugin"]["digest"], installed.generation_digest);
         assert_eq!(memory["protocol"], "matrix_http_v1");
-        assert_eq!(memory["tools"].as_array().unwrap().len(), 7);
+        assert_eq!(memory["tools"].as_array().unwrap().len(), 4);
         assert_eq!(memory["enable_tools"], true);
         assert_eq!(memory["enable_recall"], false);
         let profile = &descriptor["calls"]["profiles"][0];
@@ -324,7 +311,7 @@ mod tests {
         };
         let direct_desc = store.session_extensions(direct).unwrap();
         assert_eq!(direct_desc["memory"]["surface_id"], "direct_v1");
-        assert_eq!(direct_desc["memory"]["mcp_path"], "/mcp/direct");
+        assert_eq!(direct_desc["memory"]["mcp_path"], "/mcp");
         assert_eq!(direct_desc["memory"]["tools"].as_array().unwrap().len(), 4);
         assert_eq!(direct_desc["cowboy_mcp"]["profile"], "v2_compact");
         store

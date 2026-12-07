@@ -19,10 +19,7 @@
     "memory_search",
     "memory_get",
     "memory_put",
-    "memory_forget",
-    "memory_read",
-    "memory_execute",
-    "memory_receipt"
+    "memory_forget"
   ],
   "recall": true,
   "observe": true

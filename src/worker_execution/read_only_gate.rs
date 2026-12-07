@@ -170,10 +170,7 @@ pub(super) fn is_child_allowed_extension_tool(
     is_memory: bool,
 ) -> bool {
     if is_memory || server == "matrix" {
-        return matches!(
-            original_tool,
-            "memory_search" | "memory_get" | "memory_read"
-        );
+        return matches!(original_tool, "memory_search" | "memory_get");
     }
     if server == "cowboy" {
         return matches!(
@@ -197,11 +194,7 @@ pub(super) fn is_swarm_worker_allowed_list_tool(
     allow_mcp: bool,
 ) -> bool {
     if is_memory || server == "matrix" {
-        return allow_mcp
-            && matches!(
-                original_tool,
-                "memory_search" | "memory_get" | "memory_read"
-            );
+        return allow_mcp && matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_user_server {
         return allow_mcp;
@@ -276,11 +269,7 @@ pub(super) fn is_workflow_agent_allowed_list_tool(
     allow_mcp: bool,
 ) -> bool {
     if is_memory || server == "matrix" {
-        return allow_mcp
-            && matches!(
-                original_tool,
-                "memory_search" | "memory_get" | "memory_read"
-            );
+        return allow_mcp && matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_user_server {
         return allow_mcp;
@@ -416,7 +405,7 @@ mod tests {
             "memory_get",
             true
         ));
-        assert!(is_child_allowed_extension_tool(
+        assert!(!is_child_allowed_extension_tool(
             "matrix",
             "memory_read",
             true

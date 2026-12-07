@@ -970,7 +970,8 @@ pub fn evaluate_operational_guardrail_window(
 
     let mut reasons = Vec::new();
     if powered {
-        if treatment.discovery_calls > 0 && treat_disc_fail_rate > spec.max_discovery_failure_rate {
+        if treatment.discovery_calls >= 20 && treat_disc_fail_rate > spec.max_discovery_failure_rate
+        {
             reasons.push(format!(
                 "discovery_failure_rate_exceeded:{treat_disc_fail_rate:.4}>{:.4}",
                 spec.max_discovery_failure_rate

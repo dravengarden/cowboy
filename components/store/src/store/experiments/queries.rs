@@ -1274,6 +1274,9 @@ macro_rules! impl_experiments_backend {
                          WHERE a.experiment_id = $2 \
                            AND a.session_id = f.session_id \
                            AND a.session_created_at_ms = f.session_created_at_ms \
+                           AND (a.layer NOT IN ('cowboy_mcp', 'matrix_mcp') \
+                             OR (a.layer = 'cowboy_mcp' AND f.server = 'cowboy') \
+                             OR (a.layer = 'matrix_mcp' AND f.server = 'matrix')) \
                        ) \
                      ORDER BY f.session_id, f.session_created_at_ms, f.occurred_at_ms ASC",
                 )

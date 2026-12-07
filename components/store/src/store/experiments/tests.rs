@@ -435,11 +435,40 @@ async fn atomic_enrollment_lineage_matrix_and_fk_account_deletion() {
         }
     );
     // Verify zero secrets stored via sanitized check.
-    let sanitized = fact.sanitized();
+    let sanitized = fact.clone().sanitized();
     assert_eq!(sanitized.model_bucket, "other");
     assert_eq!(sanitized.inner_op, "other");
     assert_eq!(sanitized.help_topic.as_deref(), Some("other"));
     assert_eq!(sanitized.error_code.as_deref(), Some("unclassified"));
+
+    let mut foreign = fact.clone();
+    foreign.event_id = "evt-foreign-matrix".to_owned();
+    foreign.server = McpServerKind::Matrix;
+    foreign.tool_name = "memory_search".to_owned();
+    store
+        .insert_experiment_mcp_call_facts_batch(&[foreign])
+        .await
+        .unwrap();
+    let report = store
+        .compute_experiment_metrics_report(
+            owner,
+            &running.id,
+            "cumulative",
+            None,
+            ExperimentPolicyFloors::default(),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        report
+            .arms
+            .values()
+            .map(|a| a["total_calls"].as_u64().unwrap())
+            .sum::<u64>(),
+        1
+    );
 
     // 6. Instantaneous active safety fence halts experiment, fences running sessions, blocks new debug pins!
     let halted = store
@@ -1010,4 +1039,61 @@ fn telemetry_types_native_first_vocabulary() {
     ] {
         assert_eq!(normalize_error_code(Some(code)), Some(code));
     }
+}
+
+#[test]
+fn discovery_failure_guardrail_requires_twenty_discovery_calls() {
+    let spec = GuardrailsSpec::default();
+    let control = ArmWindowStats {
+        distinct_sessions: 6,
+        total_calls: 50,
+        ..Default::default()
+    };
+    let mut treatment = ArmWindowStats {
+        distinct_sessions: 6,
+        total_calls: 50,
+        discovery_calls: 19,
+        discovery_failures: 1,
+        ..Default::default()
+    };
+    assert!(!evaluate_operational_guardrail_window(&control, &treatment, &spec).tripped);
+    treatment.discovery_calls = 20;
+    assert!(evaluate_operational_guardrail_window(&control, &treatment, &spec).tripped);
+}
+
+#[test]
+fn guardrail_window_excludes_blocking_wait_latency() {
+    use super::queries_metrics::{CallAggState, RawFactRow, fold_call_fact_row};
+    let mut state = CallAggState::default();
+    for (op, duration) in [("calls.wait", 60_000), ("calls.result", 20)] {
+        fold_call_fact_row(
+            RawFactRow {
+                session_id: "s".into(),
+                session_created_at_ms: 1,
+                subagent_id: None,
+                occurred_at_ms: 5,
+                provider: "codex".into(),
+                model_bucket: "other".into(),
+                server: "cowboy".into(),
+                tool_name: "cowboy_read".into(),
+                call_mode: "code".into(),
+                inner_op: op.into(),
+                is_repeat_help: false,
+                is_paginated: false,
+                status: "ok".into(),
+                truncated: false,
+                duration_ms: duration,
+                safety_flag: None,
+            },
+            0,
+            &mut state,
+            &mut BTreeMap::new(),
+        );
+    }
+    let calls = &state.window_calls_by_session[&("s".into(), 1)];
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        calls.iter().filter_map(|c| c.3).collect::<Vec<_>>(),
+        vec![20]
+    );
 }

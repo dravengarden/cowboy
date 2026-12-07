@@ -311,7 +311,7 @@ impl MatrixMcpOverride {
 /// Canonical Matrix surface identifier to HTTP MCP path mapping.
 pub fn matrix_surface_to_path(surface_id: &str) -> Result<&'static str> {
     match surface_id {
-        "legacy_hybrid" => Ok("/mcp"),
+        "legacy_hybrid" | "direct_v2" => Ok("/mcp"),
         "direct_v1" => Ok("/mcp/direct"),
         "blitz_lean" => Ok("/mcp/blitz"),
         _ => anyhow::bail!("unsupported matrix_mcp surface_id: {surface_id}"),
@@ -324,15 +324,7 @@ pub fn matrix_surface_allowed_tools(surface_id: &str) -> &'static [&'static str]
     match surface_id {
         "direct_v1" => &["memory_search", "memory_get", "memory_put", "memory_forget"],
         "blitz_lean" => &["memory_read", "memory_execute", "memory_receipt"],
-        _ => &[
-            "memory_search",
-            "memory_get",
-            "memory_put",
-            "memory_forget",
-            "memory_read",
-            "memory_execute",
-            "memory_receipt",
-        ],
+        _ => &["memory_search", "memory_get", "memory_put", "memory_forget"],
     }
 }
 
@@ -348,7 +340,7 @@ pub struct CowboyMcpOverride {
 /// Valid Cowboy MCP profile identifiers.
 #[must_use]
 pub fn is_valid_cowboy_mcp_profile(profile: &str) -> bool {
-    matches!(profile, "v1_current" | "v2_compact")
+    matches!(profile, "default" | "v1_current" | "v2_compact")
 }
 
 /// Deterministic catalog digest for a Cowboy MCP profile + feature flags.
@@ -1031,7 +1023,7 @@ pub fn arm_requires_machine_delivery(layer: ExperimentLayer, arm: &ArmSpec) -> b
             let Some(cfg) = arm.overrides.cowboy_mcp.as_ref() else {
                 return false;
             };
-            cfg.profile != "v1_current"
+            !matches!(cfg.profile.as_str(), "default" | "v1_current")
                 || !cfg.features.is_empty()
                 || cfg.min_shim_version.as_deref().is_some_and(
                     cowboy_wire::experiment_wire::is_stricter_than_baseline_shim_version,

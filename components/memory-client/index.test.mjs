@@ -307,7 +307,7 @@ test("session extensions select the backend binding and switches", async (t) => 
     legacyPath: legacy,
   });
   assert.equal(old.enableRecall && old.enableTools && old.observe, true);
-  assert.equal(memoryToolNames(old).length, 7);
+  assert.equal(memoryToolNames(old).length, 4);
   // The Matrix Plugin falls back to the legacy enrollment.
   const fallback = await memoryConfiguration("codex", {
     extensions: { schema: 1, memory },
@@ -331,6 +331,16 @@ test("session extensions select the backend binding and switches", async (t) => 
     legacyPath: legacy,
   });
   assert.equal(preferred.state_dir, join(f.root, "bound"));
+  const assigned = await memoryConfiguration("codex", {
+    extensions: { schema: 1, memory: {
+      ...memory, surface_id: "direct_v2", mcp_path: "/mcp",
+      relay: { endpoint: "http://127.0.0.1:3210", token: "assigned", state_dir: join(f.root, "relay") },
+    }},
+    legacyPath: legacy,
+  });
+  assert.equal(assigned.relay, true);
+  assert.equal(assigned.token, "assigned");
+  assert.equal(assigned.mcp_path, "/mcp");
   // Another backend never reads the Matrix enrollment.
   assert.equal(
     await memoryConfiguration("codex", {

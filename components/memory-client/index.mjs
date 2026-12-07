@@ -209,12 +209,7 @@ async function resolveMemory(provider, { extensions, legacyPath } = {}) {
     return config && {
       ...config,
       server: "matrix",
-      tools: [
-        ...MEMORY_TOOLS,
-        "memory_read",
-        "memory_execute",
-        "memory_receipt",
-      ],
+      tools: [...MEMORY_TOOLS],
       enableTools: true,
       enableRecall: true,
       observe: true,
@@ -232,7 +227,11 @@ async function resolveMemory(provider, { extensions, legacyPath } = {}) {
   if (!enableTools && !enableRecall && !observe) return null;
   // A Machine with a local backend uses it directly; every other Machine
   // reaches the backend through its Cowboy connection.
-  let config = await matrixConfiguration(provider, {
+  const path = memory.mcp_path ?? "/mcp";
+  if (!["/mcp", "/mcp/direct"].includes(path)) throw new Error("Invalid memory MCP path");
+  let config = memory.relay && (memory.surface_id || path !== "/mcp")
+    ? relayConfiguration(provider, memory.relay)
+    : await matrixConfiguration(provider, {
     path: join(configHome(), ...BINDING_DIRECTORY, plugin, provider + ".json"),
   });
   if (!config && plugin === "matrix") {
@@ -240,12 +239,14 @@ async function resolveMemory(provider, { extensions, legacyPath } = {}) {
   }
   config ??= relayConfiguration(provider, memory.relay);
   if (!config) return null;
-  const tools = Array.isArray(memory.tools) ? memory.tools : [];
+  let tools = Array.isArray(memory.tools) ? memory.tools : [];
   if (!tools.every((tool) => /^[a-z][a-z0-9_]{0,63}$/.test(tool))) {
     throw new Error("Invalid memory backend tools");
   }
+  if (plugin === "matrix") tools = tools.filter((tool) => MEMORY_TOOLS.includes(tool));
   return {
     ...config,
+    mcp_path: path === "/mcp/direct" ? "/mcp" : path,
     server: plugin,
     tools,
     enableTools: enableTools && tools.length > 0,
@@ -407,7 +408,7 @@ export class MatrixClient {
   mcp() {
     return {
       type: "http",
-      url: new URL("/mcp", this.config.endpoint).href,
+      url: new URL(this.config.mcp_path ?? "/mcp", this.config.endpoint).href,
       headers: {
         Authorization: "Bearer " + this.config.token,
         "X-Matrix-Binding": JSON.stringify(this.binding),

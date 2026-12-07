@@ -56,10 +56,8 @@ impl MemoryBridge {
         }
         let mcp_path = match memory.get("mcp_path") {
             None | Some(Value::Null) => "/mcp".to_owned(),
-            Some(Value::String(path))
-                if matches!(path.as_str(), "/mcp" | "/mcp/direct" | "/mcp/blitz") =>
-            {
-                path.clone()
+            Some(Value::String(path)) if matches!(path.as_str(), "/mcp" | "/mcp/direct") => {
+                "/mcp".to_owned()
             }
             _ => return None,
         };

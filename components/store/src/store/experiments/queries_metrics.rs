@@ -57,7 +57,7 @@ pub(super) struct SessionTurnAgg {
     pub observed_model: Option<String>,
 }
 
-pub(super) type WindowCallMap = BTreeMap<(String, i64), Vec<(bool, bool, bool, u64)>>;
+pub(super) type WindowCallMap = BTreeMap<(String, i64), Vec<(bool, bool, bool, Option<u64>)>>;
 
 /// Raw pre-loaded database rows for `compute_experiment_metrics_report`.
 pub(super) struct RawMetricsInputs {
@@ -192,7 +192,13 @@ pub(super) fn fold_call_fact_row(
             is_err,
             is_discovery,
             is_discovery && is_err,
-            dur_u64,
+            // Historical peer waits were recorded as control.apply or sessions.delegate
+            // without a separate wait flag; conservatively exclude these buckets.
+            (!matches!(
+                row.inner_op.as_str(),
+                "calls.wait" | "peer.wait" | "control.apply" | "sessions.delegate"
+            ))
+            .then_some(dur_u64),
         ));
     }
 }
@@ -273,7 +279,7 @@ fn filter_randomized_and_evaluate_guardrail<'a>(
                 if *disc_err {
                     stats.discovery_failures += 1;
                 }
-                durs.push(*dur);
+                durs.extend(*dur);
             }
         }
     }

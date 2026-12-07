@@ -203,18 +203,7 @@ async fn record_matrix_relay_telemetry(
         ),
         "tools/call" => {
             let tool = msg["params"]["name"].as_str().unwrap_or("other");
-            let mode = match tool {
-                "memory_read" => {
-                    if msg["params"]["arguments"]["help"].is_string() {
-                        crate::store::experiments::McpCallMode::Help
-                    } else {
-                        crate::store::experiments::McpCallMode::Code
-                    }
-                }
-                "memory_execute" => crate::store::experiments::McpCallMode::Execute,
-                "memory_receipt" => crate::store::experiments::McpCallMode::Receipt,
-                _ => crate::store::experiments::McpCallMode::Direct,
-            };
+            let mode = crate::store::experiments::McpCallMode::Direct;
             let op = match tool {
                 "memory_search" => "memory.search",
                 "memory_get" => {
@@ -226,7 +215,6 @@ async fn record_matrix_relay_telemetry(
                 }
                 "memory_put" => "memory.put",
                 "memory_forget" => "memory.forget",
-                "memory_read" => "memory.read",
                 _ => "other",
             };
             (tool.to_owned(), mode, op.to_owned())
@@ -351,6 +339,12 @@ async fn relay(
             }
         }
     }
+    if request.path == "/mcp/blitz" {
+        return Err("invalid_experiment_surface_target");
+    }
+    if request.path == "/mcp/direct" {
+        request.path = "/mcp".to_owned();
+    }
     let effective_path = request.path.clone();
     let home = state
         .service_config
@@ -422,14 +416,15 @@ fn apply_matrix_assignment_target(
         .get("mcp_path")
         .and_then(serde_json::Value::as_str)
         .ok_or("invalid_experiment_surface_target")?;
-    if crate::store::experiments::matrix_surface_to_path(surface_id).ok() != Some(expected_path) {
+    if surface_id == "blitz_lean"
+        || crate::store::experiments::matrix_surface_to_path(surface_id).ok() != Some(expected_path)
+    {
         return Err("invalid_experiment_surface_target");
     }
-    if request.path == "/mcp" {
-        request.path = expected_path.to_owned();
-    } else if request.path != expected_path {
+    if !matches!(request.path.as_str(), "/mcp" | "/mcp/direct") {
         return Err("surface_binding_mismatch");
     }
+    request.path = "/mcp".to_owned();
     identity.surface_id = Some(surface_id.to_owned());
     Ok(())
 }
@@ -443,6 +438,9 @@ fn prepare_home_relay_for_protocol(
     identity: &mut Identity,
     request: &Request,
 ) -> Result<(), &'static str> {
+    if request.path == "/mcp/blitz" {
+        return Err("invalid_experiment_surface_target");
+    }
     if home_protocol >= crate::machine_protocol::EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION {
         return Ok(());
     }
@@ -524,7 +522,7 @@ mod tests {
                     &mut blitz_id,
                     &sample_request("/mcp/blitz"),
                 ),
-                Err("memory_home_machine_upgrade_required")
+                Err("invalid_experiment_surface_target")
             );
 
             // Even unassigned /mcp/direct is rejected below protocol 62.
@@ -538,18 +536,15 @@ mod tests {
                 Err("memory_home_machine_upgrade_required")
             );
 
-            // Verified unassigned /mcp/blitz passes through unchanged on pre-62 home Machines.
             let mut unassigned_blitz = sample_identity(None);
-            let blitz_req = sample_request("/mcp/blitz");
-            prepare_home_relay_for_protocol(legacy_protocol, &mut unassigned_blitz, &blitz_req)
-                .unwrap();
-            assert!(unassigned_blitz.surface_id.is_none());
-            let blitz_cmd = MachineCommand::MemoryRelay {
-                request_id: "mem-blitz".to_owned(),
-                identity: unassigned_blitz,
-                request: blitz_req,
-            };
-            assert_eq!(blitz_cmd.minimum_protocol(), MEMORY_RELAY_PROTOCOL_VERSION);
+            assert_eq!(
+                prepare_home_relay_for_protocol(
+                    legacy_protocol,
+                    &mut unassigned_blitz,
+                    &sample_request("/mcp/blitz")
+                ),
+                Err("invalid_experiment_surface_target")
+            );
 
             // legacy_hybrid is only baseline-equivalent on /mcp, never on /mcp/blitz.
             let mut legacy_on_blitz = sample_identity(Some("legacy_hybrid"));
@@ -559,7 +554,7 @@ mod tests {
                     &mut legacy_on_blitz,
                     &sample_request("/mcp/blitz"),
                 ),
-                Err("memory_home_machine_upgrade_required")
+                Err("invalid_experiment_surface_target")
             );
         }
     }
@@ -646,7 +641,7 @@ mod tests {
         let mut req = sample_request("/mcp");
         apply_matrix_assignment_target(&direct, &mut id, &mut req).unwrap();
         assert_eq!(id.surface_id.as_deref(), Some("direct_v1"));
-        assert_eq!(req.path, "/mcp/direct");
+        assert_eq!(req.path, "/mcp");
 
         let mut wrong_id = sample_identity(None);
         let mut wrong_req = sample_request("/mcp/blitz");

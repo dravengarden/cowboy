@@ -113,8 +113,7 @@ fn discovery_key_scoped(path: &str, scope: &DiscoveryScope, message: &Value) -> 
 
 fn surface_from_path(path: &str) -> &'static str {
     match path {
-        "/mcp/direct" => "direct_v1",
-        "/mcp/blitz" => "blitz_lean",
+        "/mcp" | "/mcp/direct" => "direct_v2",
         _ => "legacy_hybrid",
     }
 }
@@ -431,8 +430,20 @@ impl MemoryRelay {
     async fn forward_mcp_with_source(
         &self,
         session_id: String,
-        request: Request,
+        mut request: Request,
     ) -> (Response, &'static str) {
+        if request.path == "/mcp/blitz" {
+            return (
+                Response {
+                    status: 403,
+                    body: "retired Matrix surface".to_owned(),
+                },
+                "live",
+            );
+        }
+        if request.path == "/mcp/direct" {
+            request.path = "/mcp".to_owned();
+        }
         let path = request.path.clone();
         let message: Value = serde_json::from_str(&request.body).unwrap_or_default();
         let response = self.forward(session_id, request).await;
@@ -536,8 +547,15 @@ async fn serve(
     } else {
         raw_path.to_owned()
     };
+    if effective_path == "/mcp/blitz" {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let request = Request {
-        path: effective_path,
+        path: if effective_path == "/mcp/direct" {
+            "/mcp".to_owned()
+        } else {
+            effective_path
+        },
         body: text,
         headers: MCP_HEADERS
             .iter()
@@ -711,29 +729,37 @@ fn bind_body(request: &Request, binding: &Value) -> Result<String> {
 
 async fn home_request(identity: &Identity, request: &Request) -> Result<Response> {
     request.validate()?;
+    if request.path == "/mcp/blitz" {
+        return Ok(Response {
+            status: 403,
+            body: "retired Matrix surface".to_owned(),
+        });
+    }
     // Home Machine fail-closed surface verification (H6): if Controller pinned
     // an experiment surface_id on Identity, enforce exact path match before forwarding.
     if request.is_mcp_path()
         && let Some(surface_id) = identity.surface_id.as_deref()
     {
-        let expected_path = match surface_id {
-            "legacy_hybrid" => "/mcp",
-            "direct_v1" => "/mcp/direct",
-            "blitz_lean" => "/mcp/blitz",
-            other => bail!("unsupported memory surface_id: {other}"),
-        };
-        ensure!(
-            request.path == expected_path,
-            "surface_binding_mismatch: path {} does not match surface {}",
-            request.path,
-            surface_id
-        );
+        if !matches!(surface_id, "legacy_hybrid" | "direct_v1" | "direct_v2") {
+            return Ok(Response {
+                status: 403,
+                body: "invalid Matrix surface binding".to_owned(),
+            });
+        }
     }
     let config = config_home().context("no configuration directory")?;
     let binding = home_binding(&config, &identity.provider)?;
     let selected = backend_binding(identity, project_for(&binding, identity)?);
     let body = bind_body(request, &selected)?;
-    let url = format!("{}{}", binding.endpoint.trim_end_matches('/'), request.path);
+    let url = format!(
+        "{}{}",
+        binding.endpoint.trim_end_matches('/'),
+        if request.path == "/mcp/direct" {
+            "/mcp"
+        } else {
+            &request.path
+        }
+    );
     let deadline = if request.is_mcp_path() {
         TOOL_DEADLINE
     } else {
@@ -1042,7 +1068,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn blitz_mcp_path_is_relayed_and_keeps_isolated_discovery_cache() {
+    async fn retired_blitz_path_is_refused_even_with_cached_discovery() {
         let root = tempfile::tempdir().unwrap();
         let relay = MemoryRelay::start(root.path()).await.unwrap();
         relay.discovery.lock().learn(
@@ -1062,8 +1088,7 @@ mod tests {
         };
         blitz_req.validate().unwrap();
         let blitz_resp = relay.forward_mcp("s".to_owned(), blitz_req).await;
-        assert_eq!(blitz_resp.status, 200);
-        assert!(blitz_resp.body.contains(r#""name":"status""#));
+        assert_eq!(blitz_resp.status, 403);
         assert!(!blitz_resp.body.contains("memory_search"));
     }
 
@@ -1074,7 +1099,7 @@ mod tests {
         relay.discovery.lock().learn(
             "/mcp",
             &json!({"method": "tools/list"}),
-            r#"{"result":{"tools":[{"name":"memory_search"},{"name":"memory_read"}]}}"#,
+            r#"{"result":{"tools":[{"name":"memory_search"},{"name":"memory_get"}]}}"#,
         );
         relay.discovery.lock().learn(
             "/mcp/direct",
@@ -1202,7 +1227,7 @@ mod tests {
         assert_eq!(resp2.status(), 200);
 
         let seen_paths = responder.await.unwrap();
-        assert_eq!(seen_paths, vec!["/mcp/direct", "/mcp/direct"]);
+        assert_eq!(seen_paths, vec!["/mcp", "/mcp"]);
     }
 
     #[tokio::test]

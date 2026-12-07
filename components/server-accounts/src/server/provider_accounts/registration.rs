@@ -232,6 +232,7 @@ fn endpoint_readiness_for_protocols(
     let runtime_supports_experiments =
         runtime_protocol.is_some_and(|p| p >= EXPERIMENT_EXTENSIONS_PROTOCOL_VERSION);
 
+    readiness.insert("cowboy_mcp:default".to_owned(), EndpointReadiness::ready());
     readiness.insert(
         "cowboy_mcp:v1_current".to_owned(),
         EndpointReadiness::ready(),
@@ -302,12 +303,16 @@ fn endpoint_readiness_for_protocols(
     };
 
     readiness.insert("matrix_mcp:legacy_hybrid".to_owned(), legacy_matrix_ready);
-    for surface in ["direct_v1", "blitz_lean"] {
+    for surface in ["direct_v1", "direct_v2"] {
         readiness.insert(
             format!("matrix_mcp:{surface}"),
             experiment_matrix_ready.clone(),
         );
     }
+    readiness.insert(
+        "matrix_mcp:blitz_lean".to_owned(),
+        EndpointReadiness::unavailable("retired_matrix_surface"),
+    );
     readiness
 }
 
@@ -554,7 +559,7 @@ mod tests {
             Some("execution_target_mcp_profile_unsupported")
         );
         assert!(sandboxed_target["matrix_mcp:direct_v1"].ready);
-        assert!(sandboxed_target["matrix_mcp:blitz_lean"].ready);
+        assert!(!sandboxed_target["matrix_mcp:blitz_lean"].ready);
 
         // Protocol-62 runtime without verified launch-CLI shim attestation keeps
         // v2_compact unavailable (retained protocol-60 0.1.0 CLIs lack v2_compact).
