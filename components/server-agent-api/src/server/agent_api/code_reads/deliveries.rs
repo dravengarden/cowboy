@@ -2,7 +2,8 @@
 //! session's model, kept in bounded Controller memory.
 //!
 //! Each delivery has an idempotent ID, its route (`adapter` computes a result a
-//! Provider adapter appends, Claude's Mod today; `codex_steering` steers the edit's turn), the
+//! Provider adapter appends; `codex_steering` or `antigravity_steering` steers
+//! the edit's turn), the
 //! files and a digest of the delivered JSON. States: `computed` (handed to an
 //! adapter), `steering` (submitted to the turn), `appended` (injected),
 //! `refused` (the turn ended or the worker declined; nothing reached the
@@ -28,6 +29,7 @@ const REPEAT_WINDOW: Duration = Duration::from_secs(600);
 pub(super) enum Route {
     Adapter,
     CodexSteering,
+    AntigravitySteering,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -163,7 +165,11 @@ pub(super) fn list(session: &str) -> Value {
         .map(|entry| {
             json!({
                 "id": entry.id,
-                "route": match entry.route { Route::Adapter => "adapter", Route::CodexSteering => "codex_steering" },
+                "route": match entry.route {
+                    Route::Adapter => "adapter",
+                    Route::CodexSteering => "codex_steering",
+                    Route::AntigravitySteering => "antigravity_steering",
+                },
                 "files": entry.files,
                 "state": entry.state.name(),
                 "reason": entry.reason,
