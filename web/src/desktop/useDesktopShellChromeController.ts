@@ -27,13 +27,48 @@ function quotaWindow(window: UsageWidgetWindow) {
   };
 }
 
-function quotaReadingFor(
-  card: UsageAccountCard,
-  widget: UsageWidgetProvider,
-): QuotaAccountReading {
+/** Keep the distinctive account identity, not the repeated provider branding. */
+export function compactQuotaAccountName(title: string, providerLabel: string): string {
+  const vendors = new Set([
+    "anthropic",
+    "claude",
+    "claude code",
+    "openai",
+    "codex",
+    "antigravity",
+    "deepseek",
+    "gemini",
+    "xai",
+    "grok",
+    "google",
+    providerLabel.trim().toLowerCase(),
+  ]);
+  const segments = title
+    .split("·")
+    .map((part) => part.trim())
+    .filter(Boolean);
+  const distinctive = segments.flatMap((segment) => {
+    const parts = segment.split(/\s+(?:-|\/|—)\s+/);
+    while (parts.length > 1 && vendors.has(parts[0]?.trim().toLowerCase() ?? "")) {
+      segment = segment.replace(/^.*?\s+(?:-|\/|—)\s+/, "").trim();
+      parts.shift();
+    }
+    return vendors.has(segment.toLowerCase()) ? [] : [segment];
+  });
+  return distinctive.join(" · ") || segments.at(-1) || providerLabel;
+}
+
+function quotaReadingFor(card: UsageAccountCard, widget: UsageWidgetProvider): QuotaAccountReading {
+  const providerLabel = accountProviderLabel(card.usage.provider);
+  const tooltipName = [providerLabel, ...card.title.split("·")]
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .filter((part, index, parts) => part.toLowerCase() !== parts[index - 1]?.toLowerCase())
+    .join(" · ");
   const identity = {
     id: card.id,
-    accountName: `${accountProviderLabel(card.usage.provider)} · ${card.title}`,
+    accountName: compactQuotaAccountName(card.title, providerLabel),
+    tooltipName,
   };
   if (usageWidgetHasBalance(widget)) {
     return { ...identity, balance: formatCompactCurrency(widget.balance, widget.currency) };

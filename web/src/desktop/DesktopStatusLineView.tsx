@@ -193,8 +193,8 @@ function StatusLineTrailingSegments({
               component="span"
               aria-hidden
               sx={{
-                width: 6,
-                height: 6,
+                width: uiSize(6),
+                height: uiSize(6),
                 borderRadius: "50%",
                 bgcolor: "currentColor",
                 flexShrink: 0,
@@ -321,8 +321,8 @@ export function DesktopStatusLineView({
                     <Box
                       component="span"
                       sx={{
-                        width: 6,
-                        height: 6,
+                        width: uiSize(6),
+                        height: uiSize(6),
                         borderRadius: "50%",
                         bgcolor: "error.main",
                         boxShadow: `0 0 0 3px ${cssTint(tokenVar("status.error.solid"), 0.12)}`,

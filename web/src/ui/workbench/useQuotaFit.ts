@@ -22,7 +22,7 @@ export function useQuotaFit(
   }, [accounts]);
   useLayoutEffect(() => {
     const el = ref.current;
-    if (el && fit < maxFit && el.scrollWidth > el.clientWidth + 1) setFit(fit + 1);
+    if (el && fit < maxFit && el.scrollWidth > el.clientWidth + 1.5) setFit(fit + 1);
   }, [ref, fit, maxFit, epoch, accounts]);
   useEffect(() => {
     const el = ref.current;
@@ -75,10 +75,18 @@ export function useQuotaFit(
     const check = (): void => {
       const nextRoom = room();
       const nextEl = el.clientWidth;
-      if (nextRoom > lastRoom + 1) refit();
-      else if (nextRoom < lastRoom - 1 || nextEl < elWidth - 1) remeasure();
-      lastRoom = nextRoom;
-      elWidth = nextEl;
+      // Keep the last meaningful measurement so small changes accumulate
+      // without repeatedly restarting the fit over fractional-pixel noise.
+      if (nextRoom > lastRoom + 1.5) {
+        lastRoom = nextRoom;
+        refit();
+      } else if (nextRoom < lastRoom - 1.5) {
+        lastRoom = nextRoom;
+        remeasure();
+      } else if (nextEl < elWidth - 1.5) {
+        remeasure();
+      }
+      if (Math.abs(nextEl - elWidth) > 1.5) elWidth = nextEl;
     };
     const resize = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(check);
     // Siblings appearing or leaving change the room without resizing the host.
@@ -116,7 +124,10 @@ export function useQuotaFit(
               refit();
             }
           });
-    scale?.observe(document.documentElement, { attributes: true, attributeFilter: ["style", "class"] });
+    scale?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["style", "class"],
+    });
     return () => {
       resize?.disconnect();
       children?.disconnect();
