@@ -202,8 +202,8 @@ function deliverySpecs(
       icon: <Stop />,
       label: "Stop current turn",
       shortcut: DESKTOP_SHORTCUTS.stop,
-      tone: "error",
-      held: !session.stop.busy,
+      tone: session.stop.busy ? "error" : "neutral",
+      disabled: !session.stop.busy,
       onClick: session.stop.open,
     },
     {

@@ -13,7 +13,7 @@ import {
 } from "./commands/workspaceShortcuts";
 import { desktopToolbarActionSx } from "./desktopToolbarAction";
 import { guardToolbarClick, PromptChip } from "./prompt/PromptChip";
-import { uiSize } from "../ui";
+import { UI_FONT_FAMILY, UI_ICON, UI_WEIGHT, uiSize } from "../ui";
 import { isMac } from "../platform";
 
 export const DESKTOP_QUICK_FORMATS = ["bold", "italic", "code", "link", "bulletList"] as const;
@@ -181,10 +181,11 @@ function DesktopEditorInsertCluster({
                 alignItems: "center",
                 justifyContent: "center",
                 flexShrink: 0,
-                fontSize: uiSize(15),
-                width: uiSize(15),
-                height: uiSize(15),
-                fontWeight: 700,
+                fontSize: UI_ICON.sm,
+                width: UI_ICON.sm,
+                height: UI_ICON.sm,
+                fontFamily: UI_FONT_FAMILY.mono,
+                fontWeight: UI_WEIGHT.strong,
                 lineHeight: 1,
               }}
             >

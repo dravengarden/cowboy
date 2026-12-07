@@ -1,4 +1,4 @@
-import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
+import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 
 /** Compact Desktop toolbar action: icon, optional label and an inline keycap.
  * Every dimension is root-relative so the whole control follows the global
@@ -15,10 +15,10 @@ export const desktopToolbarActionSx = {
   textTransform: "none",
   whiteSpace: "nowrap",
   fontSize: UI_TYPE.sm,
-  fontWeight: 500,
+  fontWeight: UI_WEIGHT.medium,
   "& .MuiSvgIcon-root": {
-    fontSize: uiSize(15),
-    width: uiSize(15),
-    height: uiSize(15),
+    fontSize: UI_ICON.sm,
+    width: UI_ICON.sm,
+    height: UI_ICON.sm,
   },
 } as const;

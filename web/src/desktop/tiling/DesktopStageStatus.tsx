@@ -2,7 +2,7 @@ import { Box, Stack } from "@mui/material";
 import { NotificationsActiveOutlined } from "@mui/icons-material";
 import { useDesktopAttentionSummary } from "../attention";
 import { DesktopStatusLine } from "../DesktopStatusLine";
-import { ChromeAction, StatusSegment, uiSize, useUiTokens } from "../../ui";
+import { ChromeAction, StatusSegment, UI_ICON, uiSize, useUiTokens } from "../../ui";
 import { useDesktopLeaderOptional } from "../commands/leaderContext";
 import { useDesktopStage } from "./stageContext";
 
@@ -58,7 +58,7 @@ export function DesktopStageStatus() {
         {attention.count > 0 &&
           (attention.target ? (
             <ChromeAction
-              icon={<NotificationsActiveOutlined sx={{ fontSize: uiSize(13) }} />}
+              icon={<NotificationsActiveOutlined sx={{ fontSize: UI_ICON.sm }} />}
               label={`Answer ${attention.target.owner.sessionLabel}`}
               text={String(attention.count)}
               shortcut="␣A"
@@ -66,7 +66,7 @@ export function DesktopStageStatus() {
             />
           ) : (
             <StatusSegment
-              icon={<NotificationsActiveOutlined sx={{ fontSize: uiSize(13) }} />}
+              icon={<NotificationsActiveOutlined sx={{ fontSize: UI_ICON.sm }} />}
               label={`${attention.count} waiting`}
               tone="warning"
             />

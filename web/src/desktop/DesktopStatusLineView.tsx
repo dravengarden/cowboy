@@ -2,7 +2,7 @@ import { ChromeBar } from "../ui/workbench/ChromeBar";
 import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { QuotaStrip, type QuotaAccountReading } from "../ui/workbench/QuotaStrip";
 import { Keycap } from "../ui/primitives/Keycap";
-import { UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
+import { UI_FONT_FAMILY, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Box, ButtonBase, Divider, Stack, Tooltip } from "@mui/material";
 import type { Status } from "../protocol";
@@ -35,10 +35,11 @@ export function StatusLineSegment({
     px: uiSize(7),
     color,
     fontSize: UI_TYPE.sm,
-    fontWeight: UI_WEIGHT.strong,
-    letterSpacing: "0.035em",
+    fontWeight: UI_WEIGHT.medium,
+    letterSpacing: "0.01em",
+    lineHeight: 1,
     whiteSpace: "nowrap",
-    fontFamily: mono && typeof label === "string" ? "monospace" : "inherit",
+    fontFamily: mono ? UI_FONT_FAMILY.mono : UI_FONT_FAMILY.ui,
   } as const;
   const body = onClick ? (
     <ButtonBase

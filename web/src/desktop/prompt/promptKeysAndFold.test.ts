@@ -88,7 +88,7 @@ test("fold keeps all visible inline keys when roomy and Steer yields before othe
 test("fold measurement ignores new render identities and paint, not layout changes", () => {
   const specs: PromptChipSpec[] = [
     { id: "compact", label: "Compact", reading: "51%", icon: null, onClick: () => {}, foldRank: 7 },
-    { id: "stop", label: "Stop", icon: null, shortcut: "Mod+.", held: true, onClick: () => {} },
+    { id: "stop", label: "Stop", icon: null, shortcut: "Mod+.", disabled: true, onClick: () => {} },
   ];
   const signature = promptLayoutSignature(specs);
   assert.equal(
@@ -104,9 +104,12 @@ test("fold measurement ignores new render identities and paint, not layout chang
     signature,
   );
   const [compact, stop] = specs;
+  assert.equal(
+    promptLayoutSignature([compact!, { ...stop!, disabled: false, tone: "error" }]),
+    signature,
+  );
   for (const changed of [
     [{ ...compact!, reading: "100%" }, stop!],
-    [compact!, { ...stop!, held: false }],
     [compact!, { ...stop!, shortcut: "Mod+Enter" }],
     [{ ...compact!, foldRank: 2 }, stop!],
     [stop!, compact!],

@@ -135,14 +135,18 @@ test("top-bar shortcut availability does not select every control", () => {
   assertEquals(composerSource.includes("desktopShortcutActive"), false);
 });
 
-test("desktop Stop holds its slot while idle", () => {
+test("desktop Stop stays visible and disabled while idle", async () => {
+  const chip = await readFile(new URL("./prompt/PromptChip.tsx", import.meta.url), "utf8");
+  assert(chip.includes("disabled={disabled}"));
+  assert(chip.includes("opacity: disabled ? 0.45 : 1"));
+  assertEquals(chip.includes('visibility: "hidden"'), false);
   const start = toolbarSource.indexOf('id: "stop"');
   const stop = toolbarSource.slice(start, toolbarSource.indexOf("})}", start));
   assert(start >= 0);
-  // Idle Stop keeps its width invisibly; it appears, red, while a turn runs.
-  assert(stop.includes("held: !session.stop.busy"));
-  assert(toolbarSource.includes('...(held && { visibility: "hidden" })'));
-  assert(stop.includes('tone: "error"'));
+  // Idle Stop stays muted and disabled; it becomes red while a turn runs.
+  assert(stop.includes("disabled: !session.stop.busy"));
+  assertEquals(stop.includes("held: !session.stop.busy"), false);
+  assert(stop.includes('tone: session.stop.busy ? "error" : "neutral"'));
   assertEquals(toolbarSource.includes("session.stop.busy && action("), false);
 });
 

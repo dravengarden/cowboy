@@ -23,7 +23,6 @@ export interface PromptChipSpec {
   tone?: "neutral" | "primary" | "danger" | "error" | undefined;
   active?: boolean | undefined;
   disabled?: boolean | undefined;
-  held?: boolean | undefined;
   onClick: () => void;
   foldRank?: number | undefined;
 }
@@ -60,7 +59,7 @@ export function PromptChip({
 } & Omit<ButtonBaseProps, "onClick" | "disabled" | "children" | "ref"> & {
     ref?: React.Ref<HTMLButtonElement> | undefined;
   }) {
-  const { id, label, icon, reading, tone = "neutral", active, disabled, held, onClick } = spec;
+  const { id, label, icon, reading, tone = "neutral", active, disabled, onClick } = spec;
   const tokens = useUiTokens();
   const keys = promptKey(spec);
   const palette =
@@ -76,7 +75,7 @@ export function PromptChip({
           ? { bg: tokens.accent.softBg, fg: tokens.accent.fg, border: tokens.accent.softBorder }
           : { bg: tokens.surface.panel, fg: tokens.text.secondary, border: tokens.border.subtle };
   const keyState: KeycapState =
-    disabled || !inScope || held ? "inactive" : active ? "active" : "available";
+    disabled || !inScope ? "inactive" : active ? "active" : "available";
   return (
     <ButtonBase
       {...button}
@@ -85,8 +84,8 @@ export function PromptChip({
       aria-label={label}
       title={keys ? `${label} · ${keys}` : label}
       aria-pressed={button["aria-pressed"] ?? (active || undefined)}
-      disabled={disabled || held}
-      tabIndex={measure || held ? -1 : button.tabIndex}
+      disabled={disabled}
+      tabIndex={measure ? -1 : button.tabIndex}
       onPointerDown={(event) => {
         if (event.button === 0) event.preventDefault();
       }}
@@ -111,7 +110,6 @@ export function PromptChip({
         color: palette.fg,
         ...UI_CHIP_LABEL,
         opacity: disabled ? 0.45 : 1,
-        ...(held && { visibility: "hidden" }),
         "&:hover:not(:disabled)": {
           bgcolor: tone === "primary" ? tokens.accent.solidHover : tokens.surface.hover,
         },

@@ -8,10 +8,7 @@ import { PromptChip, type PromptChipSpec, promptKey } from "./PromptChip";
  * The key face, reading, membership and priority can. */
 export function promptLayoutSignature(specs: readonly PromptChipSpec[]): string {
   return specs
-    .map(
-      (s) =>
-        `${s.id}:${s.reading ?? ""}:${s.held ? "1" : "0"}:${promptKey(s) ?? ""}:${s.foldRank ?? ""}`,
-    )
+    .map((s) => `${s.id}:${s.reading ?? ""}:${promptKey(s) ?? ""}:${s.foldRank ?? ""}`)
     .join("|");
 }
 
