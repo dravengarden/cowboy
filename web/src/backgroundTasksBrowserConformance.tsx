@@ -30,6 +30,7 @@ import { getActiveSessionId, setActiveSessionId } from "./controlPlane";
 import { PICK_SESSION_EVENT, type PickSessionDetail } from "./sessionPickRequest";
 import { MobileTasksSheet } from "./tasks/MobileTasksSheet";
 import { DesktopTasksView } from "./tasks/DesktopTasksView";
+import { mergeUnifiedTasks } from "./tasks/unifiedTasks";
 import { type CallApproval, currentCallApproval, receiveCallApproval } from "./callApproval";
 import { derive } from "./derive";
 import { ProviderQuotaStatusRow } from "./ProviderQuotaStatus";
@@ -172,7 +173,7 @@ function Row({ task, desktop, send }: {
   return <TaskRow task={task} sessionId="s" desktop={desktop} stop={stops.get(task.key)} stopSender={send} />;
 }
 
-export async function runBackgroundTasksBrowserConformance(observe?: () => Promise<void>): Promise<string[]> {
+export async function runBackgroundTasksBrowserConformance(observe?: (state: string) => Promise<void>): Promise<string[]> {
   const passed: string[] = [];
   const sent: string[] = [];
   const send = (session: string, child: string): boolean => {
@@ -498,7 +499,7 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
       check(Math.abs(measured - footer.getBoundingClientRect().height) < 2, "T16 dock clearance matches measured footer height");
       check(Boolean(document.querySelector("[data-mobile-worker-strip]")), "T16 bottom worker switcher strip renders for sibling tasks");
     }
-    await observe?.();
+    await observe?.("mobile-reader");
     const historyAtReader = history.length;
     document.querySelector<HTMLElement>(`[data-mobile-worker-pill="${subagentKey("b")}"]`)!.click();
     await waitFor(() => document.querySelector(`[data-task-reader="${subagentKey("b")}"]`), "T16 1-tap sibling pill switches worker directly");
@@ -923,7 +924,184 @@ export async function runBackgroundTasksBrowserConformance(observe?: () => Promi
     root.unmount();
     container.remove();
   }
+  const [retirement] = await runRetiredOrchestrationBrowserConformance(observe);
+  passed[passed.length - 1] += `; ${retirement}`;
   return passed;
+}
+
+/** Targeted acceptance for the unified Tasks chrome; all transports are fixtures. */
+export async function runRetiredOrchestrationBrowserConformance(
+  observe?: (state: string) => Promise<void>,
+): Promise<string[]> {
+  const commandKey = "target_bg_command:fixture";
+  const commandOutput = "Build in progress on the target Machine.";
+  const retiredRequests: string[] = [];
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (/\/api\/sessions\/[^/]+\/(?:swarm|workflows)(?:[/?]|$)/.test(url)) retiredRequests.push(url);
+    if (url.startsWith(`/api/sessions/s/tasks/${encodeURIComponent(commandKey)}/output?`)) {
+      return Promise.resolve(Response.json({
+        output: commandOutput,
+        next_offset: commandOutput.length,
+        total_bytes: commandOutput.length,
+        output_evicted: false,
+      }));
+    }
+    if (url === "/api/sessions/s/calls/call-1") {
+      return Promise.resolve(Response.json({ schema: 1, call: { ...call(), request: null, result: null } }));
+    }
+    if (url.includes("/bootstrap")) return Promise.resolve(Response.json({ messages: [] }));
+    return Promise.resolve(new Response("not found", { status: 404 }));
+  }) as typeof fetch;
+  const background = backgroundOf(TIMELINE, [call()]);
+  const executor = { id: "executor", title: "Implement export", provider: "codex", cwd: "/tmp", status: "busy" } as const;
+  const watches = buildTaskSummaries({
+    subagents: [], calls: [], pending: [], approval: null,
+    watchTargets: [executor],
+    watches: [{
+      sender: "s", target: executor.id, preset: "Sol Max",
+      started_at_ms: Date.now() - 3000, last_reminder: null,
+      prompt: "Implement export", kind: "create", state: "running", attention: null,
+    }],
+  });
+  // The target command arrives through the same unified projection used
+  // by Antigravity remote sessions.
+  const mixedTasks = mergeUnifiedTasks([...background.tasks, ...watches], {
+    session_id: "s",
+    controller_boot_epoch: "fixture-boot",
+    controller_watermark_seq: 1,
+    complete: true,
+    active_count: 1,
+    unobserved_extra_count: 0,
+    items: [{
+      task_id: commandKey,
+      aliases: ["fixture"],
+      kind: "command",
+      entity_type: "command",
+      source: "target_bg_command",
+      status: "running",
+      needs_user_action: false,
+      outcome_detail: null,
+      reporting_freshness: "live",
+      title: "Build workspace",
+      command_preview: "Build workspace",
+      started_at_ms: Date.now() - 1000,
+      ended_at_ms: null,
+      updated_at_ms: Date.now(),
+      stop_capability: "supported",
+      output_capability: "stream_offset",
+      output_total_bytes: commandOutput.length,
+      child_session_id: null,
+      anchor_seq: null,
+      delivery_worker_epoch: null,
+      delivery_turn_id: null,
+      turn_seq: null,
+      assignment_generation: 1,
+    }],
+  });
+  const mixedBackground = {
+    ...background,
+    tasks: mixedTasks,
+    byKey: new Map(mixedTasks.map((task) => [task.key, task])),
+  };
+  setSubagentTranscriptTransport((_session, child, cursor) =>
+    Promise.resolve(child === "a" && cursor.after === undefined && cursor.before === undefined
+      ? PREVIEW_TRANSCRIPT
+      : { events: [], more_before: false }),
+  );
+  const applyPick = (event: Event): void => {
+    setActiveSessionId((event as CustomEvent<PickSessionDetail>).detail.id);
+  };
+  globalThis.addEventListener(PICK_SESSION_EVENT, applyPick);
+  const container = document.createElement("div");
+  document.body.append(container);
+  const root = createRoot(container);
+  try {
+    for (const desktop of [true, false]) {
+      closeBackgroundTasks();
+      setActiveSessionId("s");
+      if (!desktop) openBackgroundTask("s", null, "bar");
+      flushSync(() => root.render(
+        <SurfaceContext.Provider value={desktop ? DESKTOP : MOBILE}>
+          <BrowserProductTheme>
+            <CssBaseline />
+            {desktop
+              ? (
+                <DesktopWorkspaceProvider>
+                  <DesktopCommandProvider>
+                    <Box sx={{ width: 960, height: 600, display: "flex", flexDirection: "column" }}>
+                      <DesktopTasksView sessionId="s" active providedBackground={mixedBackground} />
+                    </Box>
+                  </DesktopCommandProvider>
+                </DesktopWorkspaceProvider>
+              )
+              : <MobileTasksSheet sessionId="s" background={mixedBackground} />}
+          </BrowserProductTheme>
+        </SurfaceContext.Provider>,
+      ));
+      const rosterSelector = desktop
+        ? "[data-desktop-tasks-layout='split'] [data-desktop-region='tasks.roster']"
+        : "[data-mobile-triage-peek]";
+      const option = (key: string): HTMLElement | null =>
+        document.querySelector<HTMLElement>(`${rosterSelector} [data-task-option="${CSS.escape(key)}"]`);
+      const select = async (key: string): Promise<HTMLElement> => {
+        (await waitFor(() => option(key), `task ${key} is in the roster`)).click();
+        return waitFor(
+          () => document.querySelector<HTMLElement>(`[data-task-reader="${CSS.escape(key)}"]`),
+          `task ${key} opens its reader`,
+        );
+      };
+      const showRoster = async (): Promise<void> => {
+        if (desktop) return;
+        document.querySelector<HTMLElement>("[data-mobile-tasks-all]")!.click();
+        await waitFor(() => document.querySelector(rosterSelector), "All returns to the Tasks roster");
+      };
+
+      await waitFor(() => option(commandKey), "remote Background Command stays in the roster");
+      for (const key of [subagentKey("a"), callKey("call-1"), watches[0]!.key]) {
+        check(option(key), `${desktop ? "Desktop" : "Mobile"} retains ${key}`);
+      }
+      check(!document.querySelector("[data-desktop-tasks-swarm-switch], [data-mobile-swarm-section], [data-mobile-workflows-section], [data-workflow-panel], [data-swarm-panel]"), "retired hosted orchestration chrome is absent");
+      if (!desktop) await observe?.("tasks-mobile-peek");
+      const native = await select(subagentKey("a"));
+      await waitFor(
+        () => native.querySelector("[data-subagent-transcript='a'], [data-task-open-transcript]"),
+        "native observed subagent transcript remains reachable",
+      );
+      native.querySelector<HTMLElement>("[data-task-open-transcript]")?.click();
+      await waitFor(
+        () => native.querySelector("[data-subagent-transcript='a']")?.textContent?.includes("process-global"),
+        "native child-stream content remains readable",
+      );
+      await showRoster();
+      const managed = await select(callKey("call-1"));
+      await waitFor(() => managed.querySelector("[data-call-transcript]"), "Managed Call remains readable");
+      await showRoster();
+      const commandReader = await select(commandKey);
+      await waitFor(() => commandReader.textContent?.includes(commandOutput), "remote command output remains readable");
+      check(commandReader.querySelector("[data-task-detail-stop]"), "active command retains Stop");
+      await observe?.(desktop ? "tasks-desktop" : "tasks-mobile-command");
+      for (const name of ["cowboy:swarm-updated", "cowboy:workflow-updated"]) {
+        window.dispatchEvent(new CustomEvent(name, { detail: { sessionId: "s" } }));
+      }
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      check(retiredRequests.length === 0, `unused hosted reads: ${retiredRequests.join(", ")}`);
+      await showRoster();
+      (await waitFor(() => option(watches[0]!.key), "delegate row remains available")).click();
+      await waitFor(() => getActiveSessionId() === executor.id, "delegate row opens its executor");
+      closeBackgroundTasks();
+      await settle(2);
+    }
+    return ["native subagents, Managed Calls, delegate navigation and remote command output remain available without hosted orchestration reads"];
+  } finally {
+    closeBackgroundTasks();
+    globalThis.removeEventListener(PICK_SESSION_EVENT, applyPick);
+    setSubagentTranscriptTransport(null);
+    root.unmount();
+    container.remove();
+    globalThis.fetch = originalFetch;
+  }
 }
 
 const PREVIEW_TRANSCRIPT = {

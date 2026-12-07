@@ -32,6 +32,16 @@ test("search matches real rows across sections, not a union of unrelated row key
   assert.equal(nextSettingsMatch([0, 1], 0, -1), 1);
 });
 
+test("retired supervision is not indexed while other agent settings remain reachable", () => {
+  assert.deepEqual(matchingSettingsSections("superagent", false, []), []);
+  assert.deepEqual(matchingSettingsSections("super-agent", false, []), []);
+  assert.deepEqual(matchingSettingsRows(3, "context rollover"), ["t"]);
+  assert.deepEqual(matchingSettingsRows(3, "concurrent calls"), ["t"]);
+  assert.deepEqual(matchingSettingsRows(3, "automatic recall"), ["t"]);
+  assert.deepEqual(matchingSettingsRows(3, "review routing"), ["r"]);
+  assert.deepEqual(matchingSettingsRows(3, "delegation skills"), ["a"]);
+});
+
 test("local owner mode searches inactive account controls into the explanatory row", () => {
   assert.deepEqual(matchingSettingsRows(7, "passkey", true), ["i"]);
   assert.deepEqual(matchingSettingsRows(7, "", true), ["i", "e", "a", "m", "t", "c"]);

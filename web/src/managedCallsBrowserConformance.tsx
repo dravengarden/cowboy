@@ -17,6 +17,7 @@ import { type ManagedCallSummary, useManagedCalls } from "./managedCalls";
 import { peekSession, retrySessionHydration } from "./store";
 import { AgentToolsSettings, SessionToolsSection } from "./AgentToolsPanel";
 import { superagentBrowserFixture } from "./superagentBrowserConformance";
+import { DEFAULT_CONTEXT_ROLLOVER_VALUES } from "./contextRolloverPreferences";
 import { CallApprovalOverlay } from "./CallApprovalOverlay";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
 import {
@@ -242,7 +243,7 @@ const findingsResult = {
   },
 };
 
-export async function runManagedCallsBrowserConformance(): Promise<string[]> {
+export async function runManagedCallsBrowserConformance(observe?: (state: string) => Promise<void>): Promise<string[]> {
   const supervision = superagentBrowserFixture();
   bindProductSyncPrincipal("call-account-fixture");
   const originalFetch = globalThis.fetch;
@@ -279,6 +280,17 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
     const url = String(input).replace(/(\/bootstrap)\?since_seq=\d+$/, "$1");
     const supervised = supervision.fetch(url, init);
     if (supervised) return supervised;
+    if (url === "/api/auth/status") return Promise.resolve(Response.json({
+      setup_required: false,
+      registration: { enabled: false, mode: "disabled", accepts_registration: false },
+      providers: [], host_plugins: [],
+      me: { account: "Calls fixture", user_id: "call-account-fixture", role: "owner", auth_enabled: false },
+    }));
+    if (url === "/api/preferences/context_rollover") return Promise.resolve(Response.json({
+      dataset: { dataset_id: "calls-fixture", user_id: "call-account-fixture" },
+      preferences: { scope: "context_rollover", revision: 1, values: DEFAULT_CONTEXT_ROLLOVER_VALUES },
+      providers: [],
+    }));
     if (url === "/api/provider-accounts") return Promise.resolve(Response.json({
       dataset: { dataset_id: "calls-fixture", user_id: "call-account-fixture" },
       registry: { revision: 1, accounts: [], defaults: {} }, session_admission: "enabled",
@@ -802,6 +814,8 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
       ...toolsDefaults, calls: { ...toolsDefaults.calls, review: { ...DEFAULT_REVIEW_PREFERENCES, gpt: ["sol"] } },
     }).calls?.review) === JSON.stringify({ gpt: ["sol"] }), "review preference overrides only GPT");
     tests.push("session-tools-store-only-changes");
+    supervision.assertAbsent("Session tools");
+    tests.push("retired-superagent-has-no-session-controls-or-requests");
 
     // Agent defaults: one switch writes the whole default for that kind.
     root.unmount();
@@ -835,7 +849,9 @@ export async function runManagedCallsBrowserConformance(): Promise<string[]> {
     );
     check(agentWrites[1] === null, "reset must restore built-in defaults");
     tests.push("agent-defaults-save-and-reset");
-    tests.push(...await supervision.run(render));
+    supervision.assertAbsent("Agent tools defaults");
+    await supervision.verifySettings(render, observe);
+    tests.push("retired-superagent-has-no-desktop-or-mobile-settings-controls-search-or-requests");
 
     // A refused call becomes one actionable prompt; answering removes it.
     root.unmount();

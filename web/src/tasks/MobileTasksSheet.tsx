@@ -14,10 +14,6 @@ import { taskToneColor } from "../SubagentCard";
 import { useSubagentTranscript } from "../SubagentTranscript";
 import { taskTone } from "../TaskRow";
 import type { BackgroundTasks } from "../useBackgroundTasks";
-import { countSwarmMembers, useSwarm } from "../useSwarm";
-import { countWorkflows, useWorkflows } from "../useWorkflows";
-import { SwarmPanel } from "./SwarmPanel";
-import { WorkflowPanel } from "./WorkflowPanel";
 import { focusTaskApprovalSurface, quoteTaskToPrompt } from "./taskEvents";
 import { type TaskReaderViewMode, TaskResultReader } from "./TaskResultReader";
 import { TaskRoster } from "./TaskRoster";
@@ -161,52 +157,6 @@ function MobileActivitySegmentBar({
   );
 }
 
-function MobileSwarmSection({ sessionId, open, onOpenMemberSession }: { sessionId: string; open: boolean; onOpenMemberSession: (id: string) => void }): React.JSX.Element | null {
-  const [expanded, setExpanded] = useState(false);
-  const [channelFilter, setChannelFilter] = useState<string | undefined>(undefined);
-  const swarm = useSwarm(sessionId, open, channelFilter);
-  const record = swarm.status?.swarm ?? null;
-  if (!record || !swarm.status) return null;
-  const counts = countSwarmMembers(swarm.status.members);
-  return (
-    <Box data-mobile-swarm-section={record.swarm_id} sx={{ border: 1, borderColor: "divider", borderRadius: 2, overflow: "hidden" }}>
-      <ButtonBase onClick={(): void => setExpanded((prev) => !prev)} sx={{ width: "100%", px: 1.25, py: 0.85, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, textAlign: "left" }}>
-        <Typography variant="body2" fontWeight={650} noWrap>
-          Swarm · {record.title || "Active"}
-        </Typography>
-        <Chip size="small" color={record.state === "active" ? "primary" : "default"} label={`${String(counts.active)}/${String(counts.total)}`} sx={{ height: 20, fontSize: "0.7rem" }} />
-      </ButtonBase>
-      {expanded && (
-        <Box sx={{ maxHeight: "42dvh", display: "flex", flexDirection: "column", borderTop: 1, borderColor: "divider" }}>
-          <SwarmPanel swarm={swarm} channelFilter={channelFilter} onChannelFilterChange={setChannelFilter} onOpenMemberSession={onOpenMemberSession} />
-        </Box>
-      )}
-    </Box>
-  );
-}
-
-function MobileWorkflowsSection({ sessionId, open, onOpenChildSession }: { sessionId: string; open: boolean; onOpenChildSession: (id: string) => void }): React.JSX.Element | null {
-  const [expanded, setExpanded] = useState(false);
-  const workflows = useWorkflows(sessionId, open);
-  if (workflows.workflows.length === 0) return null;
-  const counts = countWorkflows(workflows.workflows);
-  return (
-    <Box data-mobile-workflows-section={sessionId} sx={{ border: 1, borderColor: "divider", borderRadius: 2, overflow: "hidden" }}>
-      <ButtonBase onClick={(): void => setExpanded((prev) => !prev)} sx={{ width: "100%", px: 1.25, py: 0.85, display: "flex", alignItems: "center", justifyContent: "space-between", gap: 1, textAlign: "left" }}>
-        <Typography variant="body2" fontWeight={650} noWrap>
-          Workflows
-        </Typography>
-        <Chip size="small" color={counts.active > 0 ? "primary" : "default"} label={`${String(counts.active)}/${String(counts.total)}`} sx={{ height: 20, fontSize: "0.7rem" }} />
-      </ButtonBase>
-      {expanded && (
-        <Box sx={{ maxHeight: "42dvh", display: "flex", flexDirection: "column", borderTop: 1, borderColor: "divider" }}>
-          <WorkflowPanel workflows={workflows} onOpenChildSession={onOpenChildSession} />
-        </Box>
-      )}
-    </Box>
-  );
-}
-
 export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessionId: string; background: BackgroundTasks; onOpenTool?: ((toolKey: string) => void) | undefined }): React.JSX.Element | null {
   const { tasks, calls, refreshCalls, backgroundActivity } = background;
   const [hideEnded, setHideEnded] = useState(false);
@@ -338,8 +288,6 @@ export function MobileTasksSheet({ sessionId, background, onOpenTool }: { sessio
                         {statusPills.map((pill) => <Chip key={pill} size="small" variant="outlined" label={pill} sx={{ height: 22, fontSize: "0.7rem" }} />)}
                       </Stack>
                     )}
-                    <MobileSwarmSection sessionId={sessionId} open={nav.open} onOpenMemberSession={nav.openChildSession} />
-                    <MobileWorkflowsSection sessionId={sessionId} open={nav.open} onOpenChildSession={nav.openChildSession} />
                     <TaskRoster sessionId={sessionId} tasks={tasks} calls={calls} selectedKey={null} desktop={false} hideEnded={hideEnded} onToggleHideEnded={(): void => setHideEnded((value) => !value)} collapsedKeys={collapsedKeys} onToggleFold={(key): void => setCollapsedKeys((prev) => { const next = new Set(prev); if (next.has(key)) next.delete(key); else next.add(key); return next; })} onSelect={(key): void => {
                       const watch = background.byKey.get(key)?.watch;
                       if (watch) nav.openChildSession(watch.target);

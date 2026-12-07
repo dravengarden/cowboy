@@ -1,44 +1,26 @@
-/** Real participation controls, isolated HTTP; no live sessions or models. */
+/** Retired settings must stay absent even when a Controller has saved supervision data. */
 import type { ReactNode } from "react";
-import { SessionSuperagentSettings } from "./SuperagentSettings";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
+import { ProductAuthGate } from "./auth/ProductAuthGate";
+import { SettingsShell } from "./SettingsShell";
 import type { SuperagentConfig } from "./superagentPreferences";
+import { classifySurface } from "./surface/profile";
+import { SurfaceScope } from "./surface/SurfaceProfile";
 
-async function until<T>(read: () => T | undefined | false, label: string): Promise<T> {
+async function until<T>(read: () => T | null | undefined | false, label: string): Promise<T> {
   for (let n = 0; n < 100; n++) {
     const value = read();
     if (value) return value;
     await new Promise((resolve) => setTimeout(resolve, 30));
   }
-  throw new Error(label);
-}
-
-function field(label: string): HTMLElement | undefined {
-  const node = [...document.querySelectorAll<HTMLLabelElement>("label")].find(
-    (node) => node.textContent === label,
+  throw new Error(
+    `${label}: ${(document.body.textContent ?? "").slice(0, 2000)}; inputs: ${[...document.querySelectorAll("input")].map((input) => input.getAttribute("aria-label") ?? input.type).join(", ")}`,
   );
-  return node ? (document.getElementById(node.htmlFor) ?? undefined) : undefined;
-}
-
-async function choose(label: string, value: string): Promise<void> {
-  const input = await until(() => {
-    const node = field(label);
-    return node?.getAttribute("aria-disabled") !== "true" ? node : undefined;
-  }, `${label} unavailable`);
-  input.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
-  (
-    await until(
-      () =>
-        [...document.querySelectorAll<HTMLElement>("[role=option]")].find(
-          (node) => node.textContent?.trim() === value,
-        ),
-      `${value} option unavailable`,
-    )
-  ).click();
 }
 
 export function superagentBrowserFixture() {
-  let config: SuperagentConfig = {
+  // Legacy preferences can still exist on the Service after the UI retirement.
+  const config: SuperagentConfig = {
     sources: [],
     projects: {
       cowboy: {
@@ -50,164 +32,168 @@ export function superagentBrowserFixture() {
         learning: false,
       },
     },
-    sessions: {},
+    sessions: { parent: { project: "cowboy", mode: "observe", mandate: "" } },
   };
-  let revision = 1;
-  let loseNextResponse = false;
-  const writes: {
-    operation: string;
-    expected_revision: number;
-    changes: { configuration: SuperagentConfig };
-  }[] = [];
-  const receipts = new Map<string, unknown>();
-  const preferences = (compact = false) => ({
-    scope: "superagent",
-    revision,
-    values: { configuration: compact ? { ...config, sources: [] } : config },
-  });
+  const requests: string[] = [];
+  function assertAbsent(surface: string): void {
+    if (/super[- ]?agent/i.test(document.body.textContent ?? "")) {
+      throw new Error(`${surface}: retired Superagent controls rendered`);
+    }
+    if (requests.length) {
+      throw new Error(`${surface}: unexpected supervision requests: ${requests.join(", ")}`);
+    }
+  }
+
   return {
     fetch(url: string, init?: RequestInit): Promise<Response> | undefined {
-      if (url.split("?")[0] === "/api/preferences/superagent") {
+      const path = url.split("?")[0];
+      if (path === "/api/preferences/superagent") {
+        requests.push(url);
         return Promise.resolve(
           Response.json({
-            dataset: {
-              dataset_id: "calls-fixture",
-              user_id: "call-account-fixture",
-            },
-            preferences: preferences(url.includes("compact=true")),
+            dataset: { dataset_id: "calls-fixture", user_id: "call-account-fixture" },
+            preferences: { scope: "superagent", revision: 1, values: { configuration: config } },
           }),
         );
       }
-      if (url.split("?")[0] === "/api/preferences" && init?.method === "PUT") {
-        const input = JSON.parse(String(init.body));
-        if (input.scope !== "superagent") return undefined;
-        writes.push(input);
-        const existing = receipts.get(input.operation);
-        if (existing) return Promise.resolve(Response.json(existing));
-        if (input.expected_revision !== revision) {
-          return Promise.resolve(
-            Response.json(
-              {
-                error: { code: "revision_conflict" },
-                current: preferences(),
-              },
-              { status: 409 },
-            ),
-          );
-        }
-        config = { ...config, ...input.changes.configuration };
-        revision++;
-        const result = {
-          status: "committed",
-          preferences: preferences(url.includes("compact=true")),
-        };
-        receipts.set(input.operation, result);
-        if (loseNextResponse) {
-          loseNextResponse = false;
-          return Promise.reject(new TypeError("Fixture lost the response after commit"));
-        }
-        return Promise.resolve(Response.json(result));
+      if (path === "/api/superagent/activity") {
+        requests.push(url);
+        return Promise.resolve(Response.json({ activity: [], next: null }));
       }
-      if (url === "/api/superagent/activity") {
-        return Promise.resolve(Response.json({ activity: [] }));
+      if (
+        path === "/api/preferences" &&
+        init?.method === "PUT" &&
+        JSON.parse(String(init.body)).scope === "superagent"
+      ) {
+        requests.push(`PUT ${url}`);
+        return Promise.resolve(new Response("unexpected supervision write", { status: 400 }));
       }
       return undefined;
     },
-    async run(render: (node: ReactNode) => unknown): Promise<string[]> {
-      render(<SessionSuperagentSettings sessionId="supervised-worker" />);
-      await until(
-        () => field("Project")?.textContent?.includes("Not enrolled"),
-        "default must not enroll",
+    assertAbsent,
+    async verifySettings(
+      render: (node: ReactNode) => unknown,
+      observe?: (state: string) => Promise<void>,
+    ): Promise<void> {
+      const profile = (desktop: boolean) =>
+        classifySurface({
+          finePointer: desktop,
+          hover: desktop,
+          tabletWidth: desktop,
+          touchCapable: !desktop,
+          desktopHost: desktop,
+        });
+      const shell = (desktop: boolean) => (
+        <SurfaceScope profile={profile(desktop)}>
+          <ProductAuthGate>
+            <SettingsShell
+              key={desktop ? "desktop" : "mobile"}
+              open
+              initialTab={desktop ? "integration" : "settings"}
+              initialSection="agent"
+              themeMode={localStorage.getItem("cowboy-theme-mode") === "dark" ? "dark" : "light"}
+              onSetThemeMode={() => {}}
+              onClose={() => {}}
+            />
+          </ProductAuthGate>
+        </SurfaceScope>
       );
-      await choose("Project", "cowboy");
-      await until(
-        () => config.sessions["supervised-worker"]?.mode === "off",
-        "enrollment must start Off",
+      render(shell(true));
+      const workbench = await until(
+        () => document.querySelector<HTMLElement>("[data-desktop-settings-workbench]"),
+        "Desktop Settings Center did not mount",
       );
-      const scope = await until(
-        () => field("Task scope") as HTMLTextAreaElement | undefined,
-        "task scope missing",
-      );
-      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(
-        scope,
-        "Finish the existing Cowboy task",
-      );
-      scope.dispatchEvent(new Event("input", { bubbles: true }));
-      await choose("Participation", "Coordinate");
-      await until(
-        () => config.sessions["supervised-worker"]?.mode === "coordinate",
-        "coordinate save missing",
-      );
-      if (config.sessions["supervised-worker"]?.mandate !== "Finish the existing Cowboy task") {
-        throw new Error("mode change lost the edited task scope");
-      }
-      config.sessions["supervised-worker"]!.mandate = "Updated scope from another device";
-      revision++;
-      window.dispatchEvent(
-        new CustomEvent(PREFERENCES_CHANGED, { detail: { superagent: revision } }),
-      );
-      await until(
-        () =>
-          (field("Task scope") as HTMLTextAreaElement | undefined)?.value ===
-          "Updated scope from another device",
-        "saved draft must not mask a newer task scope",
-      );
-      render(<></>);
-      render(<SessionSuperagentSettings sessionId="supervised-worker" />);
-      await until(
-        () => field("Participation")?.textContent?.includes("Coordinate"),
-        "remount lost participation",
-      );
-      await choose("Participation", "Inherit project (observe)");
-      await until(
-        () => config.sessions["supervised-worker"]?.mode === null,
-        "reset must store inheritance",
-      );
-      loseNextResponse = true;
-      await choose("Participation", "Off");
-      const retry = await until(
-        () =>
-          [...document.querySelectorAll<HTMLButtonElement>("button")].find(
-            (node) => node.textContent === "Retry",
-          ),
-        "unknown write must expose retry",
-      );
-      const original = writes.at(-1)!;
-      retry.click();
-      await until(() => writes.at(-1) !== original, "retry not submitted");
-      if (
-        writes.at(-1)?.operation !== original.operation ||
-        writes.at(-1)?.expected_revision !== original.expected_revision
-      ) {
-        throw new Error("uncertain write retried with a new identity");
-      }
-      await until(
-        () => field("Participation")?.textContent?.includes("Off"),
-        "receipt did not recover committed value",
-      );
-      revision++;
-      config = {
-        ...config,
-        projects: {
-          cowboy: { ...config.projects.cowboy!, mode: "coordinate" },
-        },
+      const search = workbench.querySelector<HTMLInputElement>(
+        "input[aria-label='Search settings']",
+      )!;
+      const setQuery = (value: string): void => {
+        search.focus();
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(
+          search,
+          value,
+        );
+        search.dispatchEvent(new Event("input", { bubbles: true }));
       };
-      await choose("Participation", "Observe");
-      await until(
-        () => document.body.textContent?.includes("Settings changed on another device"),
-        "stale edit must surface conflict",
-      );
-      await until(
-        () => field("Participation")?.textContent?.includes("Off"),
-        "conflict must reload current preferences",
-      );
-      if (config.sessions["supervised-worker"]?.mode !== "off") {
-        throw new Error("stale edit overwrote server state");
+      const tools = () =>
+        workbench.querySelector<HTMLButtonElement>(
+          "[data-settings-card-toggle][aria-label='Agent tools and context rollover']",
+        );
+      await until(tools, "Agent tools and context rollover disclosure is missing");
+      assertAbsent("Desktop Settings index");
+      for (const query of ["superagent", "Super-agent"]) {
+        setQuery(query);
+        await until(
+          () => workbench.textContent?.includes(`No settings match “${query}”.`),
+          "retired Superagent must not appear in settings search",
+        );
+        if (workbench.querySelector("[data-settings-section], [data-settings-card]")) {
+          throw new Error("search returned a destination for retired Superagent controls");
+        }
       }
-      return [
-        "superagent-explicit-enrollment-inheritance-persistence",
-        "superagent-unknown-write-same-operation-and-conflict",
-      ];
+      await observe?.("settings-retired-search");
+      setQuery("concurrent calls");
+      await until(
+        () =>
+          tools()?.getAttribute("aria-expanded") === "true" &&
+          workbench.querySelector("input[aria-label='Allow agent calls']") &&
+          workbench.querySelector("input[aria-label='Memory tools']") &&
+          workbench.querySelector("[data-context-rollover-preferences] input[type='checkbox']"),
+        "search must still open the live agent tools, memory and context renewal settings",
+      );
+      assertAbsent("Desktop Settings search result");
+      // Clear search, keep the actual section and open its existing T mnemonic.
+      search.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }),
+      );
+      await until(
+        () => !search.value && workbench.querySelector("[data-settings-section='4']"),
+        "Escape must clear search",
+      );
+      workbench
+        .querySelector<HTMLButtonElement>(
+          "[data-settings-card-toggle][aria-label='Skills directory and configuration'][aria-expanded='true']",
+        )
+        ?.click();
+      const toolsRow = await until(tools, "Agent tools row did not return after clearing search");
+      if (toolsRow.getAttribute("aria-expanded") !== "true") {
+        workbench.focus();
+        workbench.dispatchEvent(
+          new KeyboardEvent("keydown", { key: "t", code: "KeyT", bubbles: true, cancelable: true }),
+        );
+      }
+      await until(
+        () =>
+          tools()?.getAttribute("aria-expanded") === "true" &&
+          workbench.querySelector("input[aria-label='Allow agent calls']"),
+        "T mnemonic must still open the Agent tools disclosure",
+      );
+      await until(
+        () => workbench.querySelector("[data-context-rollover-preferences] input[type='checkbox']"),
+        "context rollover must still load after reopening Agent tools",
+      );
+      if (!workbench.querySelector("[data-settings-card-toggle][aria-label='Review routing']")) {
+        throw new Error("the neighboring Review routing row must remain available");
+      }
+      window.dispatchEvent(new CustomEvent(PREFERENCES_CHANGED, { detail: { superagent: 2 } }));
+      await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+      assertAbsent("Desktop Settings Agent tools");
+      await observe?.("settings-agent-tools");
+
+      render(shell(false));
+      const agentRoute = await until(
+        () => document.querySelector<HTMLElement>("[data-mobile-settings-route='agent']"),
+        "Mobile Settings Agent behavior route is missing",
+      );
+      agentRoute.click();
+      await until(
+        () =>
+          document.querySelector(
+            "[data-agent-tools-settings] input[aria-label='Allow agent calls']",
+          ) && document.querySelector("[data-context-rollover-preferences] input[type='checkbox']"),
+        "Mobile Agent behavior retains Agent calls and context renewal",
+      );
+      assertAbsent("Mobile Settings Agent behavior");
+      await observe?.("settings-mobile-agent");
     },
   };
 }

@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { fetchWorkflowDetail, fetchWorkflows, stopWorkflow } from "./api/workflowApi";
-import { selectActiveWorkflowView } from "./tasks/WorkflowPanel";
-import { countWorkflows, isWorkflowActive, type UseWorkflowsResult } from "./useWorkflows";
+import { countWorkflows, isWorkflowActive } from "./useWorkflows";
 
 const originalFetch = globalThis.fetch;
 
@@ -90,55 +89,5 @@ describe("workflowApi", () => {
       { url: "/api/sessions/sess%2Fa/workflows/wf-1", method: "GET" },
       { url: "/api/sessions/sess%2Fa/workflows/wf-1/stop", method: "POST" },
     ]);
-  });
-
-  it("never binds stale previous detail when selection switches to another workflow", () => {
-    const wfA = {
-      workflow_id: "wf-a",
-      parent_session_id: "sess-1",
-      description: "First",
-      cwd: "/repo",
-      state: "running" as const,
-      cleanup_state: "unconfirmed",
-      output_tail: "",
-      output_total_bytes: 0,
-      output_truncated: false,
-      created_at_ms: 1,
-      updated_at_ms: 2,
-    };
-    const wfB = {
-      ...wfA,
-      workflow_id: "wf-b",
-      description: "Second",
-      state: "expired" as const,
-    };
-    const state: UseWorkflowsResult = {
-      workflows: [wfA, wfB],
-      selectedId: "wf-b",
-      detail: {
-        workflow: wfA,
-        events: [
-          {
-            workflow_id: "wf-a",
-            seq: 1,
-            kind: "log",
-            phase_name: null,
-            body: "from A",
-            created_at_ms: 3,
-          },
-        ],
-        agents: [],
-      },
-      loading: false,
-      error: null,
-      busyId: null,
-      selectWorkflow: () => {},
-      refresh: () => {},
-      stopWorkflow: async () => {},
-    };
-    const view = selectActiveWorkflowView(state);
-    expect(view.summary?.workflow_id).toBe("wf-b");
-    expect(view.summary?.state).toBe("expired");
-    expect(view.detail).toBeNull();
   });
 });

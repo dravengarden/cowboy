@@ -1,6 +1,5 @@
 import React, { useState } from "react";
 import { ContextRolloverPreferencesSection } from "./ContextRolloverPreferencesSection";
-import { SessionSuperagentSettings, SuperagentSettings } from "./SuperagentSettings";
 import {
   Box,
   Button,
@@ -296,7 +295,6 @@ export function SessionToolsSection(
           }}
         />
       )}
-      <SessionSuperagentSettings sessionId={sessionId} />
     </Box>
   );
 }
@@ -387,7 +385,6 @@ export function AgentToolsSettings(): React.JSX.Element {
         </>
       )}
       <ContextRolloverPreferencesSection />
-      <SuperagentSettings />
     </Box>
   );
 }

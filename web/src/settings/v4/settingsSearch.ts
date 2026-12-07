@@ -43,7 +43,7 @@ const settingsRows: readonly Readonly<Record<string, string>>[] = [
   },
   {
     a: "Skills directory and configuration Cowboy integration review delegation skills",
-    t: "Agent tools context rollover superagent calls concurrent calls per turn default agent memory tools images automatic recall",
+    t: "Agent tools context rollover context renewal calls concurrent calls per turn default agent memory tools images automatic recall",
     r: "Review routing automatic reviewer risk tiers economy routine high",
   },
   {

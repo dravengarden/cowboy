@@ -57,9 +57,9 @@ export function AgentsSkills() {
         <CowboyIntegrationSettings />
       </SettingsCard>
       <SettingsCard
-        title="Agent tools, context rollover and superagent"
+        title="Agent tools and context rollover"
         shortcut="T"
-        description="Call defaults, memory and coordination"
+        description="Call defaults, memory and context renewal"
         icon={<SmartToyOutlined />}
       >
         <AgentToolsSettings />
