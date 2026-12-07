@@ -5,7 +5,7 @@ import { NavigatorTabGaps } from "./NavigatorTabGaps";
 import type { SidebarView } from "./sidebarViews";
 import { Box, List, Stack, type Theme, Typography } from "@mui/material";
 import type React from "react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { desktopScrollbarSx } from "../../desktop/desktopScrollbar";
 import type { DraftMetadata } from "../../documents/model";
 import type { WorkspaceDraftAction } from "../../documents/WorkspaceDraft";
@@ -85,7 +85,15 @@ function buildSessionListSx({
       },
       "& [data-desktop-folder-row] .cowboy-folder-chevron": { mr: "3.5px" },
       // Prevent animated spinners from overlap-promoting every sibling row to an IOSurface.
-      "& > *": { contain: "layout" },
+      "& > *": { contain: "layout style paint" },
+      "&:not([data-dragging='true']):not([data-drag-pending='true']) > [data-desktop-item]": {
+        contentVisibility: "auto",
+        containIntrinsicSize: "auto 52px",
+      },
+      "&[data-scrolling='true'] *": {
+        transitionDuration: "0s !important",
+        transitionDelay: "0s !important",
+      },
       "& .cowboy-session-grip:not(.cowboy-folder-chevron)": {
         opacity: pinned ? 1 : 0,
         transition: "opacity 120ms ease",
@@ -149,13 +157,13 @@ function buildSessionListSx({
         opacity: 0,
         transitionDelay: "250ms",
       },
-      "& [data-desktop-item]:focus .cowboy-folder-trailing .cowboy-row-actions, & .cowboy-folder-trailing .cowboy-row-actions:focus-within, & .cowboy-folder-trailing .cowboy-row-actions:has([data-menu-open='true'])":
+      "& [data-desktop-item]:focus .cowboy-folder-trailing .cowboy-row-actions, & .cowboy-folder-trailing .cowboy-row-actions:focus-within, & .cowboy-folder-trailing[data-menu-open='true'] .cowboy-row-actions":
         {
           opacity: 1,
           pointerEvents: "auto",
           transitionDelay: "0ms",
         },
-      "& [data-desktop-item]:focus .cowboy-folder-trailing [data-folder-activity], & .cowboy-folder-trailing:has(.cowboy-row-actions:focus-within) [data-folder-activity], & .cowboy-folder-trailing:has([data-menu-open='true']) [data-folder-activity]":
+      "& [data-desktop-item]:focus .cowboy-folder-trailing [data-folder-activity], & .cowboy-folder-trailing:focus-within [data-folder-activity], & .cowboy-folder-trailing[data-menu-open='true'] [data-folder-activity]":
         {
           opacity: 0,
           transitionDelay: "0ms",
@@ -196,6 +204,24 @@ export interface DesktopNavigatorProps {
   desktopHeaderActions?: HTMLElement | null;
 }
 
+function useNavigatorListSx(
+  desktop: boolean,
+  mobileDrawer: boolean,
+  state: ReturnType<typeof useSessionListState>,
+) {
+  return useMemo(
+    () =>
+      buildSessionListSx({
+        desktop,
+        mobileDrawer,
+        pinned: state.pinned,
+        movePicking: state.movePicking,
+        movePick: state.movePick,
+      }),
+    [desktop, mobileDrawer, state.pinned, state.movePicking, state.movePick],
+  );
+}
+
 export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Element {
   const controller = useNavigatorState(props);
   const { state, listRef, fold, ordering, styles, rowsCtx, runRowCommand, runFoldersAction } =
@@ -222,6 +248,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
     allowNewSession = true,
     desktopHeaderActions = null,
   } = props;
+  const listSx = useNavigatorListSx(desktop, mobileDrawer, state);
   return (
     <Stack
       sx={{
@@ -274,6 +301,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
       <List
         dense
         ref={listRef}
+        data-dragging={ordering.sortable.drag ? "true" : undefined}
         data-desktop-fold-action={desktop ? (fold.action ?? undefined) : undefined}
         data-mobile-overflow-layer={mobileDrawer ? "true" : undefined}
         onKeyDownCapture={(event): void =>
@@ -287,13 +315,7 @@ export function DesktopNavigator(props: DesktopNavigatorProps): React.JSX.Elemen
           })
         }
         data-move-picking={state.movePicking ? "true" : undefined}
-        sx={buildSessionListSx({
-          desktop,
-          mobileDrawer,
-          pinned: state.pinned,
-          movePicking: state.movePicking,
-          movePick: state.movePick,
-        })}
+        sx={listSx}
       >
         {(view === "workspace" || state.movePicking) &&
           ordering.sortable.order.map((rowKey) => {

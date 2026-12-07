@@ -99,6 +99,7 @@ export interface SessionListRowsContext {
     onRequestInfo: (s: SessionMeta) => void;
     activeId: string | null;
   }>;
+  scrollingRef: React.MutableRefObject<boolean>;
   hoverPrefetchTimer: React.MutableRefObject<ReturnType<typeof setTimeout> | undefined>;
   onPick: (id: string) => void;
   onDraftAction: (action: WorkspaceDraftAction) => void;
@@ -121,7 +122,11 @@ function SessionFolderRowTrailing({
   const f = row.folder;
   const { desktop } = ctx;
   return (
-    <Box className="cowboy-folder-trailing" sx={desktop ? undefined : { display: "contents" }}>
+    <Box
+      data-menu-open={ctx.folderMenu?.folder.id === f.id ? "true" : undefined}
+      className="cowboy-folder-trailing"
+      sx={desktop ? undefined : { display: "contents" }}
+    >
       <FolderActivityBadges activity={row.activity} total={row.sessionCount} />
       <Box className="cowboy-row-actions" sx={desktop ? undefined : { display: "contents" }}>
         {desktop && ctx.allowNewSession && ctx.onNewInFolder && (
@@ -134,6 +139,7 @@ function SessionFolderRowTrailing({
             enterNextDelay={600}
           >
             <IconButton
+              disableRipple={desktop}
               className="cowboy-session-actions"
               aria-label={`New session in ${f.name}`}
               data-folder-new-session={f.id}
@@ -163,6 +169,7 @@ function SessionFolderRowTrailing({
           enterNextDelay={600}
         >
           <IconButton
+            disableRipple={desktop}
             className="cowboy-session-actions"
             aria-label={`folder actions ${f.name}`}
             data-menu-open={ctx.folderMenu?.folder.id === f.id ? "true" : undefined}
@@ -198,7 +205,50 @@ function SessionListFolderRow({
   const f = row.folder;
   const { styles, sortable, desktop } = ctx;
   return (
+    <SessionRowMemo
+      deps={[
+        f,
+        row.depth,
+        row.expanded,
+        row.sessionCount,
+        row.activity.working,
+        row.activity.attention,
+        row.activity.live,
+        desktop,
+        styles,
+        ctx.pinned,
+        ctx.movePicking,
+        ctx.movePrefix,
+        ctx.moveLabelOf(f.id),
+        ctx.movePicking ? ctx.performMove : null,
+        ctx.dropHighlight(row, rowKey),
+        sortable.drag,
+        ctx.folderMenu?.folder.id === f.id,
+        ctx.allowNewSession,
+        ctx.onNewInFolder,
+        ctx.sessions,
+        ctx.sessionFolders,
+        ctx.onPick,
+      ]}
+      render={() => <FolderRowContent row={row} rowKey={rowKey} ctx={ctx} />}
+    />
+  );
+}
+
+function FolderRowContent({
+  row,
+  rowKey,
+  ctx,
+}: {
+  row: Extract<SessionTreeRow, { kind: "folder" }>;
+  rowKey: string;
+  ctx: SessionListRowsContext;
+}): React.JSX.Element {
+  const f = row.folder;
+  const { styles, sortable, desktop } = ctx;
+  return (
     <ReliableListItemButton
+      disableRipple={desktop}
       key={rowKey}
       data-haptic="selection"
       data-desktop-item={rowKey}
@@ -343,6 +393,7 @@ function SessionRowGrip({
 }): React.JSX.Element {
   const button = (
     <IconButton
+      disableRipple={desktop}
       className="cowboy-session-grip"
       {...(deleting ? {} : sortable.handleProps(sessionId))}
       disabled={deleting}
@@ -493,6 +544,7 @@ function SessionListSessionRow({
       ]}
       render={() => (
         <ReliableListItemButton
+          disableRipple={desktop}
           key={s.id}
           data-haptic="selection"
           data-desktop-item={s.id}
@@ -521,13 +573,16 @@ function SessionListSessionRow({
           onPointerEnter={
             desktop
               ? (event): void => {
-                  if (event.pointerType !== "mouse" || s.id === ctx.rowLive.current.activeId)
+                  if (
+                    ctx.scrollingRef.current ||
+                    event.pointerType !== "mouse" ||
+                    s.id === ctx.rowLive.current.activeId
+                  )
                     return;
                   clearTimeout(ctx.hoverPrefetchTimer.current);
-                  ctx.hoverPrefetchTimer.current = setTimeout(
-                    () => prefetchSessionRowTail(s.id),
-                    150,
-                  );
+                  ctx.hoverPrefetchTimer.current = setTimeout(() => {
+                    if (!ctx.scrollingRef.current) prefetchSessionRowTail(s.id);
+                  }, 150);
                 }
               : undefined
           }

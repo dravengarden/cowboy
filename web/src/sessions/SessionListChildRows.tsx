@@ -133,10 +133,7 @@ export function SessionChildFoldBadge({
       }}
     >
       {summary.tasks > 0 && (
-        <Box
-          component="span"
-          sx={{ display: "inline-flex", alignItems: "center", gap: "2px" }}
-        >
+        <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: "2px" }}>
           {summary.active > 0 && (
             <CircularProgress
               data-session-child-fold-spinner="true"
@@ -290,6 +287,7 @@ function ChildRowTrailingControls({
           enterNextDelay={500}
         >
           <IconButton
+            disableRipple={desktop}
             className="cowboy-session-actions"
             data-session-child-detach={s.id}
             aria-label={`Detach ${s.title} to top-level`}
@@ -320,6 +318,7 @@ function ChildRowTrailingControls({
         enterNextDelay={600}
       >
         <IconButton
+          disableRipple={desktop}
           className="cowboy-session-actions"
           aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
           disabled={deleting}
@@ -385,6 +384,7 @@ export function SessionListChildRow({
       ]}
       render={() => (
         <ReliableListItemButton
+          disableRipple={desktop}
           key={s.id}
           data-haptic="selection"
           data-desktop-item={s.id}
@@ -404,14 +404,17 @@ export function SessionListChildRow({
           onPointerEnter={
             desktop
               ? (event): void => {
-                  if (event.pointerType !== "mouse" || s.id === ctx.rowLive.current.activeId) {
+                  if (
+                    ctx.scrollingRef.current ||
+                    event.pointerType !== "mouse" ||
+                    s.id === ctx.rowLive.current.activeId
+                  ) {
                     return;
                   }
                   clearTimeout(ctx.hoverPrefetchTimer.current);
-                  ctx.hoverPrefetchTimer.current = setTimeout(
-                    () => prefetchSessionRowTail(s.id),
-                    150,
-                  );
+                  ctx.hoverPrefetchTimer.current = setTimeout(() => {
+                    if (!ctx.scrollingRef.current) prefetchSessionRowTail(s.id);
+                  }, 150);
                 }
               : undefined
           }
@@ -425,12 +428,7 @@ export function SessionListChildRow({
           }}
           sx={buildChildRowSx({ row, ctx, selected, deleting, pulse })}
         >
-          <Stack
-            direction="row"
-            alignItems="center"
-            spacing={0.625}
-            sx={{ flex: 1, minWidth: 0 }}
-          >
+          <Stack direction="row" alignItems="center" spacing={0.625} sx={{ flex: 1, minWidth: 0 }}>
             <ChildLeadingGlyph row={row} />
             {taskIdCue && (
               <Box
@@ -497,6 +495,7 @@ export function SessionListChildOverflowRow({
   const label = showFewer ? "Show fewer" : `Show ${String(row.hiddenCount)} more`;
   return (
     <ReliableListItemButton
+      disableRipple={desktop}
       key={rowKey}
       data-haptic="selection"
       data-desktop-item={rowKey}
@@ -604,6 +603,7 @@ export function SessionRowTrailingControls({
         enterNextDelay={600}
       >
         <IconButton
+          disableRipple={desktop}
           className="cowboy-session-actions"
           aria-label={deleting ? `Deleting ${s.title}` : `row actions ${s.id}`}
           disabled={deleting}

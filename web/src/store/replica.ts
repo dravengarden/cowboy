@@ -238,6 +238,11 @@ function subscribeCachedTails(listener: () => void): () => void {
   };
 }
 
+export function useSessionTailCached(sessionId: string): boolean {
+  const snapshot = () => rt.cachedTailSessions.has(sessionId);
+  return useSyncExternalStore(subscribeCachedTails, snapshot, snapshot);
+}
+
 export function useCachedTailSessions(): ReadonlySet<string> {
   return useSyncExternalStore(
     subscribeCachedTails,

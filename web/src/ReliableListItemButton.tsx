@@ -9,15 +9,7 @@ export const ReliableListItemButton = forwardRef<
     onActivate: () => void;
   }
 >(function ReliableListItemButton(
-  {
-    onActivate,
-    sx,
-    onPointerDownCapture,
-    onPointerDown,
-    onPointerEnter,
-    onKeyDown,
-    ...props
-  },
+  { onActivate, sx, onPointerDownCapture, onPointerDown, onPointerEnter, onKeyDown, ...props },
   ref,
 ) {
   const tap = useReliableTouchTap<HTMLDivElement>(onActivate);
@@ -31,7 +23,8 @@ export const ReliableListItemButton = forwardRef<
         if (event.pointerType === "touch") {
           event.currentTarget.dataset.touchActivated = "true";
         } else if (event.pointerType === "mouse") {
-          delete event.currentTarget.dataset.touchActivated;
+          if ("touchActivated" in event.currentTarget.dataset)
+            delete event.currentTarget.dataset.touchActivated;
         }
         onPointerDownCapture?.(event);
       }}
@@ -41,12 +34,14 @@ export const ReliableListItemButton = forwardRef<
       }}
       onPointerEnter={(event): void => {
         if (event.pointerType === "mouse") {
-          delete event.currentTarget.dataset.touchActivated;
+          if ("touchActivated" in event.currentTarget.dataset)
+            delete event.currentTarget.dataset.touchActivated;
         }
         onPointerEnter?.(event);
       }}
       onKeyDown={(event): void => {
-        delete event.currentTarget.dataset.touchActivated;
+        if ("touchActivated" in event.currentTarget.dataset)
+          delete event.currentTarget.dataset.touchActivated;
         onKeyDown?.(event);
       }}
       onPointerMove={tap.onPointerMove}
@@ -67,10 +62,7 @@ export const ReliableListItemButton = forwardRef<
           "&[data-touch-activated='true'].Mui-selected:hover, &[data-touch-activated='true'].Mui-selected.Mui-focusVisible":
             {
               bgcolor: (theme) =>
-                cssTint(
-                  tokenVar("accent.solid"),
-                  theme.palette.action.selectedOpacity,
-                ),
+                cssTint(tokenVar("accent.solid"), theme.palette.action.selectedOpacity),
             },
           "&[data-touch-activated='true']:active": {
             bgcolor: "action.selected",

@@ -1,5 +1,5 @@
 import type React from "react";
-import { useRef } from "react";
+import { useMemo, useRef } from "react";
 import type { WorkspaceDraftAction } from "../../documents/WorkspaceDraft";
 import type { SessionMeta } from "../../protocol";
 import { useSessionFoldControl } from "../../SessionFoldControl";
@@ -69,6 +69,7 @@ function buildSessionListRowsContext(params: {
     revealMovedRow: state.revealMovedRow,
     rowLive: params.rowLive,
     hoverPrefetchTimer: params.hoverPrefetchTimer,
+    scrollingRef: state.scrollingRef,
     onPick: params.onPick,
     onDraftAction: params.onDraftAction,
     onNewInFolder: params.onNewInFolder,
@@ -155,7 +156,10 @@ export function useNavigatorState({
     loaded,
     ordering,
   });
-  const styles = buildSessionListRowStyles(desktop, mobileDrawer);
+  const styles = useMemo(
+    () => buildSessionListRowStyles(desktop, mobileDrawer),
+    [desktop, mobileDrawer],
+  );
   const rowsCtx = buildSessionListRowsContext({
     desktop,
     mobileDrawer,

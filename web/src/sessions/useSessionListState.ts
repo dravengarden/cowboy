@@ -248,6 +248,26 @@ function useSessionListMovePickActions({
   return { startMovePick, performMove, onMovePickKeyRef };
 }
 
+function useListRows(
+  rows: readonly SessionTreeRow[],
+  movePicking: boolean,
+  movePick: MovePickSubject | null,
+) {
+  const listRows = useMemo(
+    () =>
+      movePicking && movePick
+        ? rows.filter((row) => row.kind === "folder" || sessionTreeRowKey(row) === movePick.key)
+        : rows,
+    [movePicking, movePick, rows],
+  );
+  const rowKeys = useMemo(() => listRows.map(sessionTreeRowKey), [listRows]);
+  const rowByKey = useMemo(
+    () => new Map(listRows.map((row): [string, SessionTreeRow] => [sessionTreeRowKey(row), row])),
+    [listRows],
+  );
+  return { listRows, rowKeys, rowByKey };
+}
+
 function useSessionListTreeAndJump({
   sessions,
   drafts,
@@ -349,22 +369,19 @@ function useSessionListTreeAndJump({
       callApprovalSessionIds,
     ],
   );
-  const listRows =
-    movePicking && movePick
-      ? tree.rows.filter((row) => row.kind === "folder" || sessionTreeRowKey(row) === movePick.key)
-      : tree.rows;
-  const rowKeys = listRows.map(sessionTreeRowKey);
-  const rowByKey = new Map(
-    listRows.map((row): [string, SessionTreeRow] => [sessionTreeRowKey(row), row]),
+  const { listRows, rowKeys, rowByKey } = useListRows(tree.rows, movePicking, movePick);
+  const moveTargets = useMemo(
+    () =>
+      computeMoveTargets({
+        movePicking,
+        movePick,
+        sessionFolders,
+        drafts,
+        tree,
+        listRows,
+      }),
+    [movePicking, movePick, sessionFolders, drafts, tree, listRows],
   );
-  const moveTargets = computeMoveTargets({
-    movePicking,
-    movePick,
-    sessionFolders,
-    drafts,
-    tree,
-    listRows,
-  });
   const moveLabelOf = (folder: string | null): string | undefined =>
     moveTargets.find((target) => target.folder === folder)?.label;
 
@@ -390,7 +407,7 @@ function useSessionListTreeAndJump({
   };
 }
 
-function buildSessionNavigationHelpers({
+function useSessionNavigationHelpers({
   sessions,
   sessionFolders,
   tree,
@@ -405,15 +422,18 @@ function buildSessionNavigationHelpers({
   setCollapsed: ReturnType<typeof useCollapsedSessionFolders>[1];
   setMovedRow: (key: string | null) => void;
 }) {
-  const unboundProjects = unboundProjectLabels(sessions, sessionFolders);
-  const projectLabels = ((): string[] => {
-    const out: string[] = [];
+  const unboundProjects = useMemo(
+    () => unboundProjectLabels(sessions, sessionFolders),
+    [sessions, sessionFolders],
+  );
+  const projectLabels = useMemo((): string[] => {
+    const out = new Set<string>();
     for (const s of sessions) {
       const label = sessionProjectLabel(s);
-      if (label && !out.includes(label)) out.push(label);
+      if (label) out.add(label);
     }
-    return out.sort();
-  })();
+    return [...out].sort();
+  }, [sessions]);
 
   const setFolderCollapsed = (ids: readonly string[], value: boolean): void =>
     setCollapsed((previous) => withFoldersCollapsed(previous, ids, value));
@@ -464,6 +484,57 @@ function buildSessionNavigationHelpers({
   };
 }
 
+export function useListScrolling(
+  listRef: React.RefObject<HTMLUListElement | null>,
+  desktop: boolean,
+) {
+  const scrollingRef = useRef(false);
+  useEffect(() => {
+    const list = listRef.current;
+    if (!desktop || !list) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const clear = () => {
+      scrollingRef.current = false;
+      delete list.dataset.scrolling;
+    };
+    const scroll = () => {
+      if (!scrollingRef.current) {
+        scrollingRef.current = true;
+        list.dataset.scrolling = "true";
+      }
+      clearTimeout(timer);
+      timer = setTimeout(clear, 120);
+    };
+    // The sortable measures all row rectangles before publishing its drag state.
+    // Reveal skipped rows on grip capture, before that measurement (including touch holds).
+    const release = () => {
+      delete list.dataset.dragPending;
+    };
+    const prepare = (event: PointerEvent) => {
+      if (
+        event.target instanceof Element &&
+        event.target.closest(".cowboy-session-grip:not(.cowboy-folder-chevron)")
+      ) {
+        list.dataset.dragPending = "true";
+      }
+    };
+    list.addEventListener("pointerdown", prepare, { capture: true, passive: true });
+    window.addEventListener("pointerup", release);
+    window.addEventListener("pointercancel", release);
+    list.addEventListener("scroll", scroll, { passive: true });
+    return () => {
+      list.removeEventListener("pointerdown", prepare, true);
+      window.removeEventListener("pointerup", release);
+      window.removeEventListener("pointercancel", release);
+      release();
+      list.removeEventListener("scroll", scroll);
+      clearTimeout(timer);
+      clear();
+    };
+  }, [listRef, desktop]);
+  return scrollingRef;
+}
+
 export function useSessionListState({
   sessions,
   drafts,
@@ -479,6 +550,7 @@ export function useSessionListState({
   onRequestRename: (s: SessionMeta) => void;
   listRef: React.RefObject<HTMLUListElement | null>;
 }) {
+  const scrollingRef = useListScrolling(listRef, desktop);
   const deletingSessionIds = useStoreSelector((snapshot) => snapshot.deletingSessionIds);
   const connected = useStoreSelector((snapshot) => snapshot.connected);
   const { data: accounts } = useSubscriptionAccounts(connected);
@@ -529,7 +601,7 @@ export function useSessionListState({
     desktop,
   });
 
-  const nav = buildSessionNavigationHelpers({
+  const nav = useSessionNavigationHelpers({
     sessions,
     sessionFolders,
     tree,
@@ -565,6 +637,7 @@ export function useSessionListState({
   );
 
   return {
+    scrollingRef,
     deletingSessionIds,
     accounts,
     pinned,

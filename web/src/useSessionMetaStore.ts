@@ -6,6 +6,7 @@ import {
   requestUsageRefresh,
   submitPrompt,
   useCachedTailSessions,
+  useSessionTailCached,
   useSessionObligations,
   useStoreSelector,
   useSyncStatus,
@@ -18,6 +19,7 @@ export {
   requestUsageRefresh,
   submitPrompt,
   useCachedTailSessions,
+  useSessionTailCached,
   useSessionObligations,
   useSyncStatus,
 };
@@ -121,7 +123,9 @@ export function runningCallsByParent(sessions: readonly SessionMeta[]): Map<stri
 }
 
 export function useRunningChildCallsCount(sessionId: string): number {
-  return useStoreSelector((snapshot) => runningCallsByParent(snapshot.sessions).get(sessionId) ?? 0);
+  return useStoreSelector(
+    (snapshot) => runningCallsByParent(snapshot.sessions).get(sessionId) ?? 0,
+  );
 }
 
 export function useRecoverableLiveWorker(sessionId: string): boolean {

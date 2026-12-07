@@ -1,7 +1,7 @@
 import CloudOffOutlined from "@mui/icons-material/CloudOffOutlined";
 import { ButtonBase, CircularProgress, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
-import { useCachedTailSessions, useSessionObligations, useSyncStatus } from "./useSessionMetaStore";
+import { useSessionTailCached, useSessionObligations, useSyncStatus } from "./useSessionMetaStore";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
 import { requestSyncSheet } from "./syncSheetRequest";
 import {
@@ -37,10 +37,13 @@ export function SessionCacheGlyph({
   active: boolean;
 }): React.JSX.Element | null {
   const status = useSyncStatus();
-  const cached = useCachedTailSessions();
-  return (
-    <SessionCacheGlyphView visible={!active && status.phase !== "live" && !cached.has(sessionId)} />
-  );
+  if (active || status.phase === "live") return null;
+  return <OfflineCacheGlyph sessionId={sessionId} />;
+}
+
+function OfflineCacheGlyph({ sessionId }: { sessionId: string }): React.JSX.Element | null {
+  const cached = useSessionTailCached(sessionId);
+  return <SessionCacheGlyphView visible={!cached} />;
 }
 
 /** The sessions drawer's own connection line while the Hub is not live: the

@@ -80,6 +80,7 @@ export function AppCockpitSidebarChrome({
         tabIndex={-1}
         hidden={!shown}
         sx={{
+          isolation: "isolate",
           width: stage.geometry.sidebarW,
           display: shown ? "flex" : "none",
           flexShrink: 0,
