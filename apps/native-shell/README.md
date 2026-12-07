@@ -9,7 +9,15 @@ a transition alias). No Controller, Machine, Provider implementation or
 downloadable plugin UI is compiled into this thin client.
 
 - Bundle ID / Android Application ID: `top.thundersparrow.matrix`
-- Custom URL scheme: `xyz.stormbird.matrix`
+- Custom URL scheme (Apple `CFBundleURLTypes`): `xyz.stormbird.matrix` —
+  registered for bare app activation from trusted launchers such as Cardea.
+  The Tauri product shell does not register a custom-URL OIDC callback receiver:
+  interactive sign-in in both Apple (`ASWebAuthenticationSession` / system
+  Safari fallback) and Android (`AuthenticationBrowser.kt` partial Custom Tab)
+  uses the remote Web UI's PKCE-bound `browser-shell` handoff, while macOS
+  Matrix Manager (`apps/macos-installer`) owns the `macos-manager` custom-scheme
+  OIDC callback (`xyz.stormbird.matrix.manager`, with legacy
+  `xyz.stormbird.cowboy.manager` fallback).
 - Home Screen display name / `productName`: `Matrix`
 - App Store Connect app name: `Matrix AI` (fallback: `Matrix Agent` / `Stormbird Matrix`)
 - Existing icon artwork assets are retained unchanged during Phase B.

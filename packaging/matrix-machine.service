@@ -1,4 +1,8 @@
-# Canonical user-scoped systemd unit for Matrix Machine.
+# Canonical user-scoped systemd unit template for Matrix Machine.
+# Service-scoped installs generate `cowboy-machine-<service-id>.service` (and
+# `matrix-machine-<service-id>.service` once Wave B-3 refreshes the CLI
+# installer) pointing at `%h/.local/bin/cowboy-machine-launch-<service-id>`
+# (or `%h/.local/bin/matrix-machine-launch-<service-id>`).
 # Legacy `cowboy-machine.service` remains alongside this template during the
 # Phase B transition window; see packaging/README.md.
 [Unit]
@@ -9,6 +13,8 @@ StartLimitIntervalSec=0
 
 [Service]
 Type=simple
+# Replace with `%h/.local/bin/cowboy-machine-launch-<service-id>` (or
+# `%h/.local/bin/matrix-machine-launch-<service-id>`) for service-scoped installs.
 ExecStart=%h/.local/bin/cowboy-machine-launch
 Restart=on-failure
 RestartSec=2
@@ -17,7 +23,7 @@ RestartForceExitStatus=75
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
-ReadWritePaths=%h/.local/state/matrix-machine %h/.local/state/cowboy-machine %t/matrix %t/cowboy
+ReadWritePaths=-%h/.local/state/matrix-machine -%h/.local/state/cowboy-machine -%t/matrix -%t/cowboy
 
 [Install]
 WantedBy=default.target

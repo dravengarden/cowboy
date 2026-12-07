@@ -10,18 +10,60 @@ public protocol InstallerPersistence: AnyObject {
 }
 
 public final class UserDefaultsInstallerPersistence: InstallerPersistence, @unchecked Sendable {
+    public static let legacyDomainName = "xyz.stormbird.cowboy.manager"
+
     private enum Key {
         static let settings = "installer.settings.v1"
         static let history = "installer.history.v1"
         static let pending = "installer.pending.v1"
+        static let legacyMigrationCompleted = "installer.legacyMigrationCompleted.v1"
     }
+
+    private static let migratableKeys = [
+        Key.settings,
+        Key.history,
+        Key.pending,
+    ]
 
     private let defaults: UserDefaults
     private let encoder = JSONEncoder()
     private let decoder = JSONDecoder()
 
-    public init(defaults: UserDefaults = .standard) {
+    public init(
+        defaults: UserDefaults = .standard,
+        legacyDefaults: UserDefaults? = nil
+    ) {
         self.defaults = defaults
+        let resolvedLegacy: UserDefaults?
+        if let legacyDefaults {
+            resolvedLegacy = legacyDefaults
+        } else if defaults === UserDefaults.standard,
+                  Bundle.main.bundleIdentifier != Self.legacyDomainName
+        {
+            resolvedLegacy = UserDefaults(suiteName: Self.legacyDomainName)
+        } else {
+            resolvedLegacy = nil
+        }
+        if let resolvedLegacy {
+            Self.migrateLegacyDefaultsIfNeeded(from: resolvedLegacy, to: defaults)
+        }
+    }
+
+    /// One-time migration from the legacy `xyz.stormbird.cowboy.manager`
+    /// `UserDefaults` domain to the Matrix Manager domain. Existing keys in the
+    /// target domain are never overwritten, and the migration runs at most once.
+    public static func migrateLegacyDefaultsIfNeeded(
+        from legacy: UserDefaults,
+        to target: UserDefaults
+    ) {
+        guard legacy !== target else { return }
+        guard !target.bool(forKey: Key.legacyMigrationCompleted) else { return }
+        for key in migratableKeys {
+            if target.object(forKey: key) == nil, let data = legacy.data(forKey: key) {
+                target.set(data, forKey: key)
+            }
+        }
+        target.set(true, forKey: Key.legacyMigrationCompleted)
     }
 
     public func loadSettings() -> InstallerSettings {

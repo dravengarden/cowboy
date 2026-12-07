@@ -24,6 +24,7 @@
             <key>CFBundleURLSchemes</key>
             <array>
                 <string>xyz.stormbird.matrix.manager</string>
+                <string>xyz.stormbird.cowboy.manager</string>
             </array>
         </dict>
     </array>
