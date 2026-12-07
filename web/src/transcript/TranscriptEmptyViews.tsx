@@ -315,7 +315,7 @@ function ConversationEmptyHero({
         </Box>
         <Typography
           variant="body1"
-          sx={{ fontWeight: 600, fontSize: "1.125rem", color: "text.primary" }}
+          sx={{ fontWeight: 600, fontSize: glyphSize(18), color: "text.primary" }}
         >
           {title}
         </Typography>

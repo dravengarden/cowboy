@@ -4,6 +4,7 @@
 // 1-click Open Tab.
 
 import { cssTint, tokenVar } from "../../ui/themes/variables";
+import { UI_ICON, UI_TYPE } from "../../ui/tokens/designTokens";
 import {
   CheckCircle,
   CheckCircleOutline,
@@ -162,7 +163,7 @@ function StreamDiffLines({
   };
   return (
     <>
-      <Box component="pre" sx={{ m: 0, py: 0.5, fontFamily: "monospace", fontSize: "0.76rem", lineHeight: 1.55 }}>
+      <Box component="pre" sx={{ m: 0, py: 0.5, fontFamily: "monospace", fontSize: UI_TYPE.md, lineHeight: 1.55 }}>
         {rendered.map((line, idx) => {
           const lineId = `${eKey}:${String(idx + 1)}`;
           const isAdd = line.startsWith("+") && !line.startsWith("+++");
@@ -210,10 +211,10 @@ function StreamDiffLines({
           <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>
             {String(remaining)} more patch {remaining === 1 ? "line" : "lines"} hidden to keep rendering responsive.
           </Typography>
-          <Button size="small" variant="text" onClick={(): void => setLineCap((n) => n + STREAM_LINE_WINDOW)} sx={{ textTransform: "none", fontSize: "0.7rem" }}>
+          <Button size="small" variant="text" onClick={(): void => setLineCap((n) => n + STREAM_LINE_WINDOW)} sx={{ textTransform: "none", fontSize: UI_TYPE.xs }}>
             Show {String(Math.min(STREAM_LINE_WINDOW, remaining))} more
           </Button>
-          <Button size="small" variant="outlined" onClick={onOpenFile} sx={{ textTransform: "none", fontSize: "0.7rem" }}>Open full tab</Button>
+          <Button size="small" variant="outlined" onClick={onOpenFile} sx={{ textTransform: "none", fontSize: UI_TYPE.xs }}>Open full tab</Button>
         </Stack>
       )}
     </>
@@ -223,14 +224,14 @@ function StreamDiffLines({
 function StreamNoticeBanner({ path, kind, onOpenFile, onRetry }: { path: string; kind: "truncated" | "stale"; onOpenFile: () => void; onRetry: () => void }): React.JSX.Element {
   return (
     <Stack direction="row" alignItems="center" spacing={0.75} data-review-stream-truncated={kind === "truncated" ? path : undefined} data-review-stream-stale={kind === "stale" ? path : undefined} sx={(theme) => ({ px: 1.25, py: 0.75, borderTop: 1, borderColor: "divider", bgcolor: cssTint(tokenVar("status.warning.solid"), theme.palette.mode === "dark" ? 0.14 : 0.08) })}>
-      <WarningAmberOutlined sx={{ fontSize: "0.95rem", color: "warning.main", flexShrink: 0 }} />
+      <WarningAmberOutlined sx={{ fontSize: UI_ICON.xs, color: "warning.main", flexShrink: 0 }} />
       <Typography variant="caption" sx={{ flex: 1 }}>
         {kind === "stale"
           ? "Patch snapshot does not match the current change fingerprint. Retry or open the full tab before marking reviewed."
           : "Large diff truncated in stream. Open the full editor tab to inspect all lines before marking reviewed."}
       </Typography>
-      {kind === "stale" && <Button size="small" variant="outlined" onClick={onRetry} sx={{ textTransform: "none", fontSize: "0.7rem", flexShrink: 0 }}>Retry</Button>}
-      <Button size="small" variant="outlined" onClick={onOpenFile} sx={{ textTransform: "none", fontSize: "0.7rem", flexShrink: 0 }}>Open full tab</Button>
+      {kind === "stale" && <Button size="small" variant="outlined" onClick={onRetry} sx={{ textTransform: "none", fontSize: UI_TYPE.xs, flexShrink: 0 }}>Retry</Button>}
+      <Button size="small" variant="outlined" onClick={onOpenFile} sx={{ textTransform: "none", fontSize: UI_TYPE.xs, flexShrink: 0 }}>Open full tab</Button>
     </Stack>
   );
 }
@@ -247,14 +248,14 @@ function StreamCardBody(props: {
       {evicted ? (
         <Stack direction="row" spacing={1} alignItems="center" sx={{ p: 1.25 }}>
           <Typography variant="caption" color="text.secondary" sx={{ flex: 1 }}>Unloaded to keep the stream within its {String(MAX_STREAM_CACHE)}-file memory budget.</Typography>
-          <Button size="small" variant="outlined" startIcon={<Refresh sx={{ fontSize: "0.85rem !important" }} />} onClick={onRetry} sx={{ textTransform: "none", fontSize: "0.7rem" }}>Reload diff</Button>
+          <Button size="small" variant="outlined" startIcon={<Refresh sx={{ fontSize: `${UI_ICON.xs} !important` }} />} onClick={onRetry} sx={{ textTransform: "none", fontSize: UI_TYPE.xs }}>Reload diff</Button>
         </Stack>
       ) : (!diff || diff.state === "loading") ? (
-        <Stack direction="row" spacing={1} alignItems="center" sx={{ p: 1.5 }}><CircularProgress size="0.85rem" /><Typography variant="caption" color="text.secondary">Loading diff…</Typography></Stack>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ p: 1.5 }}><CircularProgress size={UI_ICON.xs} /><Typography variant="caption" color="text.secondary">Loading diff…</Typography></Stack>
       ) : diff.state === "error" ? (
         <Stack direction="row" spacing={1} alignItems="center" sx={{ p: 1.5 }}>
           <Typography variant="caption" color="error" sx={{ flex: 1 }}>{diff.message ?? "Could not load diff."}</Typography>
-          <Button size="small" variant="outlined" startIcon={<Refresh sx={{ fontSize: "0.85rem !important" }} />} onClick={onRetry} sx={{ textTransform: "none", fontSize: "0.7rem" }}>Retry</Button>
+          <Button size="small" variant="outlined" startIcon={<Refresh sx={{ fontSize: `${UI_ICON.xs} !important` }} />} onClick={onRetry} sx={{ textTransform: "none", fontSize: UI_TYPE.xs }}>Retry</Button>
         </Stack>
       ) : (
         <>
@@ -288,11 +289,11 @@ function StreamFileCard(props: {
     <Box data-review-stream-file={entry.change.path} data-review-stream-card-key={entryKey(entry)} sx={{ border: 1, borderColor: "divider", borderRadius: "8px", mb: 1.25, overflow: "hidden", opacity: reviewed ? 0.72 : 1 }}>
       <Stack direction="row" alignItems="center" spacing={0.5} sx={(theme) => ({ position: "sticky", top: 0, zIndex: 2, px: 1, minHeight: desktopSize(34), bgcolor: theme.palette.mode === "dark" ? cssTint(tokenVar("surface.panel"), 0.96) : cssTint(tokenVar("surface.canvas"), 0.96), borderBottom: collapsed ? 0 : 1, borderColor: "divider" })}>
         <IconButton size="small" aria-label={collapsed ? "Expand file diff" : "Collapse file diff"} onClick={onToggleCollapse} sx={{ p: 0.25 }}>
-          {collapsed ? <ExpandMore sx={{ fontSize: "1rem" }} /> : <ExpandLess sx={{ fontSize: "1rem" }} />}
+          {collapsed ? <ExpandMore sx={{ fontSize: UI_ICON.xs }} /> : <ExpandLess sx={{ fontSize: UI_ICON.xs }} />}
         </IconButton>
         <Typography variant="caption" noWrap sx={{ fontFamily: "monospace", fontWeight: 650, flex: 1 }}>{entry.change.path}</Typography>
         {(added !== undefined || removed !== undefined) && (
-          <Typography variant="caption" sx={{ fontFamily: "monospace", fontSize: "0.7rem", flexShrink: 0 }}>
+          <Typography variant="caption" sx={{ fontFamily: "monospace", fontSize: UI_TYPE.xs, flexShrink: 0 }}>
             <Box component="span" sx={{ color: "success.main" }}>+{String(added ?? 0)}</Box>{" "}
             <Box component="span" sx={{ color: "error.main" }}>−{String(removed ?? 0)}</Box>
           </Typography>
@@ -300,15 +301,15 @@ function StreamFileCard(props: {
         <Tooltip title={canComment ? "Add review note on this file" : "Wait for a verified, up-to-date diff"}>
           <span>
             <IconButton size="small" disabled={!canComment} aria-label={`Add note on ${entry.change.path}`} onClick={(): void => { if (canComment && ownerSessionId && diff?.text) onCommentLine(buildStreamCommentTarget({ ownerSessionId, reviewSessionId, entry, diffText: diff.text, revision: diff.revision, lineIndex: 0, root: contextMeta.root, machineId: contextMeta.machineId, contextLabel: contextMeta.contextLabel, reviewContextId: contextMeta.reviewContextId })); }} sx={{ p: 0.35 }}>
-              <RateReviewOutlined sx={{ fontSize: "0.9rem" }} />
+              <RateReviewOutlined sx={{ fontSize: UI_ICON.xs }} />
             </IconButton>
           </span>
         </Tooltip>
-        <Button size="small" disabled={!reviewed && !canCreateMark} color={reviewed ? "success" : "inherit"} aria-pressed={reviewed} data-review-stream-mark={entry.change.path} startIcon={reviewed ? <CheckCircle sx={{ fontSize: "0.85rem !important" }} /> : <CheckCircleOutline sx={{ fontSize: "0.85rem !important" }} />} onClick={(): void => { if (reviewed) onClearMark(); else if (canCreateMark && mark) onSetMark(mark); }} sx={{ textTransform: "none", fontSize: "0.7rem", py: 0.15, px: 0.65, minHeight: desktopSize(24) }}>
+        <Button size="small" disabled={!reviewed && !canCreateMark} color={reviewed ? "success" : "inherit"} aria-pressed={reviewed} data-review-stream-mark={entry.change.path} startIcon={reviewed ? <CheckCircle sx={{ fontSize: `${UI_ICON.xs} !important` }} /> : <CheckCircleOutline sx={{ fontSize: `${UI_ICON.xs} !important` }} />} onClick={(): void => { if (reviewed) onClearMark(); else if (canCreateMark && mark) onSetMark(mark); }} sx={{ textTransform: "none", fontSize: UI_TYPE.xs, py: 0.15, px: 0.65, minHeight: desktopSize(24) }}>
           {reviewed ? "Reviewed" : "Mark reviewed"}
         </Button>
         <Tooltip title="Open in full editor tab">
-          <IconButton size="small" aria-label={`Open ${entry.change.path}`} onClick={onOpenFile} sx={{ p: 0.35 }}><OpenInNew sx={{ fontSize: "0.85rem" }} /></IconButton>
+          <IconButton size="small" aria-label={`Open ${entry.change.path}`} onClick={onOpenFile} sx={{ p: 0.35 }}><OpenInNew sx={{ fontSize: UI_ICON.xs }} /></IconButton>
         </Tooltip>
       </Stack>
       {!collapsed && <StreamCardBody ownerSessionId={ownerSessionId} reviewSessionId={reviewSessionId} entry={entry} diff={diff} evicted={evicted} stale={stale} truncated={truncated} canComment={canComment} contextMeta={contextMeta} activeLineId={activeLineId} onActivateLine={onActivateLine} onOpenFile={onOpenFile} onRetry={onRetry} onCommentLine={onCommentLine} />}
@@ -452,12 +453,12 @@ export function ReviewAllChangesStream(props: ReviewAllChangesStreamProps): Reac
   return (
     <Box data-review-all-stream sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column" }}>
       <Stack direction="row" alignItems="center" spacing={0.75} sx={{ px: 1.5, minHeight: desktopSize(34), borderBottom: 1, borderColor: "divider", flexShrink: 0 }}>
-        <ViewDayOutlined sx={{ fontSize: "0.95rem", color: "primary.main" }} />
+        <ViewDayOutlined sx={{ fontSize: UI_ICON.xs, color: "primary.main" }} />
         <Typography variant="caption" noWrap sx={{ fontWeight: 650, flex: 1 }}>
           All changes stream ({String(entries.length)} {entries.length === 1 ? "file" : "files"}) · click or press c / Enter on any line to stage a note
         </Typography>
         <ReviewNotesTrayButton sessionId={agentSessionId} onFocusPrompt={onFocusPrompt} />
-        <Button size="small" color="inherit" onClick={onExitStream} sx={{ textTransform: "none", fontSize: "0.72rem", flexShrink: 0 }}>Single-file tabs</Button>
+        <Button size="small" color="inherit" onClick={onExitStream} sx={{ textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0 }}>Single-file tabs</Button>
       </Stack>
       <Box
         ref={scrollerRef}
@@ -472,7 +473,7 @@ export function ReviewAllChangesStream(props: ReviewAllChangesStreamProps): Reac
         sx={{ flex: 1, minHeight: 0, overflowY: "auto", p: 1.5, outline: "none", ...desktopScrollbarSx }}
       >
         {!comparisonMatched ? (
-          <Stack direction="row" spacing={1} alignItems="center" justifyContent="center" sx={{ p: 3 }}><CircularProgress size="0.9rem" /><Typography variant="body2" color="text.secondary">Loading changes…</Typography></Stack>
+          <Stack direction="row" spacing={1} alignItems="center" justifyContent="center" sx={{ p: 3 }}><CircularProgress size={UI_ICON.xs} /><Typography variant="body2" color="text.secondary">Loading changes…</Typography></Stack>
         ) : entries.length === 0 ? (
           <Typography variant="body2" color="text.secondary" sx={{ p: 3, textAlign: "center" }}>No changes in this comparison.</Typography>
         ) : (

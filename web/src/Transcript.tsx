@@ -16,6 +16,7 @@ import type { Envelope, Status } from "./protocol";
 import { readerTopEdge, readerTopInset } from "./readerTopEdge";
 import { useReadingSettings } from "./readingSettings";
 import { SessionStatusBar } from "./SessionStatusBar";
+import { glyphSize } from "./surface/desktopSize";
 import { ExploreOpenToolBridge } from "./tasks/MobileSessionActivityButton";
 import { ToolDetailsBrowser } from "./ToolDetailsBrowser";
 import { transcriptFrameIsolationSx, transcriptScrollerChildSx } from "./transcriptMotion";
@@ -53,12 +54,14 @@ const DESKTOP_READER_SX = {
   ...desktopScrollbarSx,
   fontFamily: UI_FONT_FAMILY.ui,
   fontSize: UI_TYPE.base,
-  "& [data-message-copy-id]": {
+  // The body exists even while the reply is streaming or the send is optimistic;
+  // copy-action eligibility must never change the reading typography.
+  "& [data-transcript-message-body], & [data-message-copy-id]": {
     fontFamily: UI_FONT_FAMILY.reading,
     fontSize: UI_TYPE.lg,
     lineHeight: 1.6,
+    "& [data-md-root]": { fontSize: UI_TYPE.lg, lineHeight: 1.6 },
   },
-  "& [data-message-copy-id] [data-md-root]": { fontSize: UI_TYPE.lg, lineHeight: 1.6 },
   "& h1, & h2, & h3, & h4, & h5, & h6, & button": { fontFamily: UI_FONT_FAMILY.ui },
   "& code, & pre": { fontFamily: UI_FONT_FAMILY.mono },
 } as const;
@@ -287,7 +290,7 @@ export function Transcript({
           outline: "none",
           overscrollBehavior: "contain",
           overflowAnchor: "none",
-          ...(desktopNavigation ? DESKTOP_READER_SX : {}),
+          ...(desktopNavigation ? DESKTOP_READER_SX : { fontSize: glyphSize(16) }),
           "& > *": transcriptScrollerChildSx(desktopNavigation),
           "& > [data-transcript-loading-fill]": {
             flex: "1 1 0",

@@ -6,6 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { ENTER_LABEL, hasSendMod, MOD_LABEL } from "../../platform";
 import type { CodeDiffScope } from "../../review/codeApi";
 import { desktopSize } from "../../surface/desktopSize";
+import { UI_ICON, UI_TYPE, uiSize } from "../../ui/tokens/designTokens";
 import { DesktopKeycap, LeaderKeycap } from "../commands/DesktopKeycap";
 import { desktopCompositionActive, desktopKeyIntent } from "../commands/keyIntent";
 import { commentTargetIdentity } from "./reviewCommentTarget";
@@ -133,7 +134,7 @@ export function ReviewInlineCommentBar({
       })}
     >
       <Stack direction="row" alignItems="center" spacing={0.75} sx={{ mb: 0.6 }}>
-        <RateReviewOutlined sx={{ fontSize: "0.95rem", color: "primary.main" }} />
+        <RateReviewOutlined sx={{ fontSize: UI_ICON.xs, color: "primary.main" }} />
         <Typography variant="caption" noWrap sx={{ fontWeight: 650, fontFamily: "monospace", flex: 1 }}>
           {location}
         </Typography>
@@ -181,7 +182,7 @@ export function ReviewInlineCommentBar({
           px: 1,
           py: 0.6,
           borderRadius: "6px",
-          fontSize: "0.8rem",
+          fontSize: UI_TYPE.md,
           bgcolor: theme.palette.background.default,
           border: 1,
           borderColor: "divider",
@@ -189,10 +190,10 @@ export function ReviewInlineCommentBar({
         })}
       />
       <Stack direction="row" alignItems="center" justifyContent="flex-end" spacing={0.75} sx={{ mt: 0.6 }}>
-        <Typography variant="caption" color="text.secondary" sx={{ mr: "auto", fontSize: "0.68rem" }}>
+        <Typography variant="caption" color="text.secondary" sx={{ mr: "auto", fontSize: UI_TYPE.xs }}>
           <DesktopKeycap keyLabel={`${MOD_LABEL}${ENTER_LABEL}`} quiet /> save · <DesktopKeycap keyLabel="Esc" quiet /> cancel
         </Typography>
-        <Button size="small" color="inherit" onClick={onCancel} sx={{ textTransform: "none", fontSize: "0.72rem" }}>
+        <Button size="small" color="inherit" onClick={onCancel} sx={{ textTransform: "none", fontSize: UI_TYPE.sm }}>
           Cancel
         </Button>
         <Button
@@ -202,7 +203,7 @@ export function ReviewInlineCommentBar({
           disabled={body.trim().length === 0}
           data-review-comment-save
           onClick={(): void => save()}
-          sx={{ textTransform: "none", fontSize: "0.72rem", borderRadius: "6px" }}
+          sx={{ textTransform: "none", fontSize: UI_TYPE.sm, borderRadius: "6px" }}
         >
           Stage note
         </Button>
@@ -271,13 +272,13 @@ function ReviewNotePopoverRow({
                   saveEdit();
                 }
               }}
-              sx={{ px: 0.75, py: 0.4, borderRadius: "5px", fontSize: "0.76rem", bgcolor: "background.default", border: 1, borderColor: "primary.main" }}
+              sx={{ px: 0.75, py: 0.4, borderRadius: "5px", fontSize: UI_TYPE.md, bgcolor: "background.default", border: 1, borderColor: "primary.main" }}
             />
             <Stack direction="row" justifyContent="flex-end" spacing={0.5}>
-              <Button size="small" color="inherit" onClick={(): void => { setDraft(item.body); setEditing(false); }} sx={{ textTransform: "none", fontSize: "0.68rem", minWidth: 0, px: 0.75 }}>
+              <Button size="small" color="inherit" onClick={(): void => { setDraft(item.body); setEditing(false); }} sx={{ textTransform: "none", fontSize: UI_TYPE.xs, minWidth: 0, px: 0.75 }}>
                 Cancel
               </Button>
-              <Button size="small" variant="contained" disableElevation disabled={!canSave} onClick={saveEdit} sx={{ textTransform: "none", fontSize: "0.68rem", minWidth: 0, px: 0.75, borderRadius: "5px" }}>
+              <Button size="small" variant="contained" disableElevation disabled={!canSave} onClick={saveEdit} sx={{ textTransform: "none", fontSize: UI_TYPE.xs, minWidth: 0, px: 0.75, borderRadius: "5px" }}>
                 Save
               </Button>
             </Stack>
@@ -296,7 +297,7 @@ function ReviewNotePopoverRow({
           onClick={(): void => { setDraft(item.body); setEditing(true); }}
           sx={{ p: 0.25 }}
         >
-          <EditOutlined sx={{ fontSize: "0.85rem" }} />
+          <EditOutlined sx={{ fontSize: UI_ICON.xs }} />
         </IconButton>
       )}
       <IconButton
@@ -305,7 +306,7 @@ function ReviewNotePopoverRow({
         onClick={(): void => removeReviewComment(sessionId, item.id)}
         sx={{ p: 0.25 }}
       >
-        <DeleteOutline sx={{ fontSize: "0.9rem" }} />
+        <DeleteOutline sx={{ fontSize: UI_ICON.xs }} />
       </IconButton>
     </Box>
   );
@@ -335,11 +336,11 @@ export function ReviewNotesTrayButton({
         variant="contained"
         disableElevation
         data-review-notes-tray
-        startIcon={<RateReviewOutlined sx={{ fontSize: "0.9rem !important" }} />}
+        startIcon={<RateReviewOutlined sx={{ fontSize: `${UI_ICON.xs} !important` }} />}
         onClick={(e): void => setAnchor(e.currentTarget)}
         sx={{
           textTransform: "none",
-          fontSize: "0.72rem",
+          fontSize: UI_TYPE.sm,
           flexShrink: 0,
           gap: 0.5,
           borderRadius: "6px",
@@ -376,7 +377,7 @@ export function ReviewNotesTrayButton({
             Staged review notes ({String(comments.length)})
           </Typography>
           {unsaved && (
-            <Chip size="small" label="Memory only" color="warning" variant="outlined" sx={{ height: 20, fontSize: "0.66rem" }} />
+            <Chip size="small" label="Memory only" color="warning" variant="outlined" sx={{ height: uiSize(20), fontSize: UI_TYPE.xs }} />
           )}
           <Button
             size="small"
@@ -385,7 +386,7 @@ export function ReviewNotesTrayButton({
               clearReviewComments(sessionId);
               setAnchor(null);
             }}
-            sx={{ textTransform: "none", fontSize: "0.7rem", color: "text.secondary" }}
+            sx={{ textTransform: "none", fontSize: UI_TYPE.xs, color: "text.secondary" }}
           >
             Clear
           </Button>
@@ -401,7 +402,7 @@ export function ReviewNotesTrayButton({
           variant="contained"
           disableElevation
           data-review-notes-submit-all
-          startIcon={<SendOutlined sx={{ fontSize: "0.9rem !important" }} />}
+          startIcon={<SendOutlined sx={{ fontSize: `${UI_ICON.xs} !important` }} />}
           onClick={submitAll}
           sx={{ textTransform: "none", fontWeight: 650, borderRadius: "6px" }}
         >

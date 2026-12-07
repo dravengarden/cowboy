@@ -1,4 +1,4 @@
-import { uiSize, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
+import { uiSize, UI_ICON, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Close, PushPin } from "@mui/icons-material";
 import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem } from "@mui/material";
@@ -63,7 +63,7 @@ export function TabStripActionsButton({
           alignItems: "center",
           flexShrink: 0,
           ml: "auto",
-          px: "0.625rem",
+          px: uiSize(6.5),
           bgcolor: (t: Theme) =>
             t.palette.mode === "dark"
               ? cssTint(tokenVar("surface.canvas"), 0.92)
@@ -111,7 +111,7 @@ export function TabStripContextMenu({
       <ShortcutKeycap
         keyLabel={desktopLeaderLabel(`${DESKTOP_TAB_GROUP}${key}`)}
         variant="global"
-        sx={{ ml: "1.5rem" }}
+        sx={{ ml: uiSize(15.6) }}
       />
     ) : null;
   return (
@@ -173,7 +173,7 @@ export function TabStripContextMenu({
         <ShortcutKeycap
           keyLabel={desktopLeaderLabel(`${DESKTOP_TAB_GROUP}${DESKTOP_TAB_KEYS.reopen}`)}
           variant="global"
-          sx={{ ml: "1.5rem" }}
+          sx={{ ml: uiSize(15.6) }}
         />
       </MenuItem>
       {actions.move && (
@@ -240,13 +240,13 @@ function DesktopTabPill({
           position: "relative",
           display: "flex",
           alignItems: "center",
-          gap: "0.375rem",
+          gap: uiSize(3.9),
           height: uiSize(28),
-          flex: item.pinned ? "0 0 auto" : "1 1 11rem",
-          minWidth: item.pinned ? 0 : "6.5rem",
-          maxWidth: item.pinned ? "9.5rem" : "14rem",
-          pl: "0.55rem",
-          pr: "0.3rem",
+          flex: item.pinned ? "0 0 auto" : `1 1 ${uiSize(114.4)}`,
+          minWidth: item.pinned ? 0 : uiSize(67.6),
+          maxWidth: item.pinned ? uiSize(98.8) : uiSize(145.6),
+          pl: uiSize(5.72),
+          pr: uiSize(3.12),
           borderRadius: `${UI_RADIUS.control}px`,
           border: 1,
           borderColor: selected
@@ -283,9 +283,9 @@ function DesktopTabPill({
           sx={{
             display: "inline-flex",
             alignItems: "center",
-            gap: "0.25rem",
+            gap: uiSize(2.6),
             flexShrink: 0,
-            "& [data-desktop-tab-icon]": { fontSize: "1rem" },
+            "& [data-desktop-tab-icon]": { fontSize: UI_ICON.xs },
           }}
         >
           {item.leading}
@@ -320,17 +320,17 @@ function DesktopTabPill({
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
-              width: "1.25rem",
-              height: "1.25rem",
+              width: uiSize(13),
+              height: uiSize(13),
               p: 0,
               border: 0,
-              borderRadius: "0.25rem",
+              borderRadius: `${UI_RADIUS.tail}px`,
               bgcolor: "transparent",
               color: "inherit",
               cursor: "pointer",
               opacity: item.pinned ? 0.7 : 1,
               "&:hover": { bgcolor: "action.selected", opacity: 1 },
-              "& .MuiSvgIcon-root": { fontSize: "0.875rem" },
+              "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
             }}
           >
             {item.pinned ? <PushPin /> : <Close />}
@@ -350,7 +350,7 @@ export function DesktopTabStripView({
   onClose,
   onTogglePin,
   onKeep,
-  height = "2.5rem",
+  height = uiSize(26),
 }: {
   items: readonly DesktopTabItemView[];
   currentKey: string | null;
@@ -370,8 +370,8 @@ export function DesktopTabStripView({
         alignItems: "center",
         height,
         minHeight: height,
-        px: "0.5rem",
-        gap: "0.25rem",
+        px: uiSize(5.2),
+        gap: uiSize(2.6),
         overflowX: "auto",
         borderBottom: 1,
         borderColor: "divider",

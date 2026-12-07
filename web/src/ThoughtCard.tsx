@@ -2,6 +2,7 @@ import { UI_TYPE, UI_FONT_FAMILY } from "./ui/tokens/designTokens";
 import { Box } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
+import { glyphSize } from "./surface/desktopSize";
 import { providerPresentationEntry, useProviderCatalog } from "./providerCatalog";
 import type { ProviderUiManifest } from "@cowboy/provider-ui";
 import { ProviderThoughtSteps } from "./ProviderTranscript";
@@ -36,7 +37,7 @@ function thoughtCardPaperSx(
 const THOUGHT_CONTENT_SX = {
   position: "relative",
   zIndex: 1,
-  fontSize: "0.84rem",
+  fontSize: glyphSize(13.5),
   flex: 1,
   minWidth: 0,
 } as const;

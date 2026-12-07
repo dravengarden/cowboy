@@ -6,6 +6,7 @@
 
 import { Component, type ErrorInfo, lazy, memo, type ReactNode, Suspense } from "react";
 import { Box } from "@mui/material";
+import { glyphSize } from "./surface/desktopSize";
 
 const MarkdownImpl = lazy(() => import("./MarkdownImpl"));
 
@@ -41,7 +42,7 @@ function MarkdownSourceFallback({ text, invert }: { text: string; invert: boolea
       sx={{
         m: 0,
         fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-        fontSize: "0.875rem",
+        fontSize: glyphSize(14),
         whiteSpace: "pre-wrap",
         overflowWrap: "anywhere",
         opacity: invert ? 1 : 0.85,

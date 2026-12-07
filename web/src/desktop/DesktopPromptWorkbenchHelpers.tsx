@@ -1,6 +1,7 @@
 import { type ReactNode, type RefObject, Suspense } from "react";
 import { Box, Paper } from "@mui/material";
 import { Check, SaveOutlined, Send } from "@mui/icons-material";
+import { UI_ICON } from "../ui/tokens/designTokens";
 import type { ComposerEditorHandle } from "../ComposerEditor";
 import { DeliveryPicker } from "../DeliveryPicker";
 import { DesktopRegionShortcut } from "../PendingPanel";
@@ -84,9 +85,9 @@ function WorkbenchToolbar(props: DesktopWorkbenchCanvasProps) {
       sendLabel={actions.toolbarPresentation.sendLabel}
       sendIcon={
         actions.toolbarPresentation.sendIconKind === "check" ? (
-          <Check sx={{ fontSize: "1rem" }} />
+          <Check sx={{ fontSize: UI_ICON.sm }} />
         ) : actions.toolbarPresentation.sendIconKind === "send" ? (
-          <Send sx={{ fontSize: "1rem" }} />
+          <Send sx={{ fontSize: UI_ICON.sm }} />
         ) : undefined
       }
       sendDescription={actions.toolbarPresentation.sendDescription}

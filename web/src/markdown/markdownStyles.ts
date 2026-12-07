@@ -1,4 +1,5 @@
 import type { Theme } from "@mui/material";
+import { glyphSize } from "../surface/desktopSize";
 import { CSS_TOKENS as colors, cssTint, tokenVar } from "../ui/themes/variables";
 import {
   UI_FONT_FAMILY,
@@ -53,7 +54,7 @@ export const MARKDOWN_BASE_SX = {
     color: "text.secondary", fontStyle: "italic",
   },
   "& h1, & h2, & h3, & h4, & h5, & h6": {
-    fontFamily: UI_FONT_FAMILY.ui, fontWeight: UI_WEIGHT.heading, mt: 1.2, mb: 0.5, scrollMarginTop: "3rem",
+    fontFamily: UI_FONT_FAMILY.ui, fontWeight: UI_WEIGHT.heading, mt: 1.2, mb: 0.5, scrollMarginTop: glyphSize(48),
   },
   "& h1": { fontSize: uiTypeEm(XXL_STEP, LG_STEP), lineHeight: 1.3 },
   "& h2, & h3": { fontSize: uiTypeEm(XL_STEP, LG_STEP), lineHeight: 1.35 },

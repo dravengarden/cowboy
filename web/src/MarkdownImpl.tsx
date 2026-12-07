@@ -240,11 +240,11 @@ function CodeBlock({
         px: copied ? 0.9 : 0,
         gap: copied ? 0.5 : 0,
         borderRadius: 1.5,
-        fontSize: "0.72rem",
+        fontSize: glyphSize(11.5),
         fontWeight: 600,
         lineHeight: 1,
         whiteSpace: "nowrap",
-        "& .MuiSvgIcon-root": { fontSize: "1rem" },
+        "& .MuiSvgIcon-root": { fontSize: glyphSize(16) },
         color: copied ? colors.status.success.fg : colors.text.secondary,
         bgcolor: copied ? colors.status.success.bg : cssTint(colors.surface.elevated, 0.88),
         // Do not give every code block its own backdrop-filter layer. Long

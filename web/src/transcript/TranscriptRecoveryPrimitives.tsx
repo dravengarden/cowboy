@@ -151,7 +151,7 @@ export const reportedTurnFailures = new Set<string>();
 
 export function ErrorDetails({ detail }: { detail: string }): React.JSX.Element {
   return (
-    <Box component="details" sx={{ mt: 0.5, color: "text.secondary", fontSize: "0.75rem" }}>
+    <Box component="details" sx={{ mt: 0.5, color: "text.secondary", fontSize: glyphSize(12) }}>
       <Box component="summary" sx={{ cursor: "pointer" }}>
         Details
       </Box>

@@ -5,6 +5,7 @@ import { Box, InputBase, List, ListItemButton, ListItemText, Typography } from "
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { desktopSize } from "../../surface/desktopSize";
+import { UI_ICON } from "../../ui/tokens/designTokens";
 import { Overlay, ModalLayer } from "../../ui/workbench/Overlay";
 import {
   createPickerSearch,
@@ -52,7 +53,7 @@ function PaletteSearch({
         minHeight: desktopSize(44),
       }}
     >
-      <Search aria-hidden sx={{ flexShrink: 0, color: "text.secondary", fontSize: "1.2rem" }} />
+      <Search aria-hidden sx={{ flexShrink: 0, color: "text.secondary", fontSize: UI_ICON.sm }} />
       <InputBase
         inputRef={input}
         autoFocus

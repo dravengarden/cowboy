@@ -1,4 +1,4 @@
-import { uiSize, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
+import { uiSize, UI_ICON, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
 import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem, type Theme } from "@mui/material";
 import { useEffect, useId, useRef, useState } from "react";
 import { HintTooltip } from "../HintTooltip";
@@ -57,7 +57,7 @@ export function TabStripOverflowButton({
             justifyContent: "center",
             flexShrink: 0,
             height: uiSize(24),
-            px: "0.5rem",
+            px: uiSize(5.2),
             borderRadius: `${UI_RADIUS.control}px`,
             fontSize: UI_TYPE.sm,
             fontWeight: UI_WEIGHT.strong,
@@ -99,7 +99,7 @@ export function TabStripOverflowButton({
                 alignItems: "center",
                 gap: 0.35,
                 flexShrink: 0,
-                "& [data-desktop-tab-icon]": { fontSize: "0.95rem" },
+                "& [data-desktop-tab-icon]": { fontSize: UI_ICON.xs },
               }}
             >
               {item.leading}
@@ -159,7 +159,7 @@ export function TabStripOverflowEdges({
             position: "absolute",
             top: 0,
             bottom: 1,
-            right: "2.75rem",
+            right: uiSize(28.6),
             width: 24,
             pointerEvents: "none",
             background: (t: Theme) =>

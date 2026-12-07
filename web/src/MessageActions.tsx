@@ -38,6 +38,7 @@ import {
 import { MessageForkButton, MessageWithFork } from "./MessageForkAction";
 import { notifyMessageCopyIssue, useMessageForkEligible } from "./useMessageActionsController";
 import { glyphSize } from "./surface/desktopSize";
+import { UI_ICON, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
 import { RELIABLE_TOUCH_TAP_MOVE_SLOP_PX } from "./touchGestures";
 import type { TurnForkPoint } from "./turnForkPoints";
 import { useReliableTouchTap } from "./useReliableTouchTap";
@@ -107,11 +108,11 @@ function pillButtonSx(
     return {
       position: "relative",
       minWidth: 0,
-      minHeight: mobile ? 40 : "1.375rem",
+      minHeight: mobile ? 40 : uiSize(14.3),
       px: mobile ? 1.5 : 0.75,
       py: 0,
       borderRadius: "999px",
-      fontSize: mobile ? "0.8125rem" : "0.7rem",
+      fontSize: mobile ? glyphSize(13) : UI_TYPE.xs,
       fontWeight: mobile ? 500 : 450,
       letterSpacing: mobile ? "-0.01em" : undefined,
       lineHeight: 1.2,
@@ -120,6 +121,9 @@ function pillButtonSx(
       textTransform: "none",
       whiteSpace: "nowrap",
       transition: "background-color 90ms ease, color 90ms ease, transform 90ms ease",
+      "& .MuiButton-startIcon.MuiButton-icon > :nth-of-type(1)": {
+        fontSize: mobile ? glyphSize(18) : UI_ICON.xs,
+      },
       "& .MuiButton-startIcon": {
         mr: mobile ? 0.65 : 0.4,
         ml: 0,
@@ -262,13 +266,7 @@ function DesktopHoverPill({
           data-message-copy="rich"
           data-desktop-transcript-stop={focusable ? "action" : undefined}
           aria-label={copyDone ? "Copied" : "Copy message"}
-          startIcon={
-            copyDone ? (
-              <Check sx={{ fontSize: glyphSize(13) }} />
-            ) : (
-              <ContentCopy sx={{ fontSize: glyphSize(12) }} />
-            )
-          }
+          startIcon={copyDone ? <Check /> : <ContentCopy />}
           onClick={(): void => onCopy("rich")}
           sx={pillButtonSx(copyDone, false)}
         >
@@ -286,13 +284,7 @@ function DesktopHoverPill({
           data-message-copy="markdown"
           data-desktop-transcript-stop={focusable ? "action" : undefined}
           aria-label={mdDone ? "Copied as Markdown" : "Copy message as Markdown"}
-          startIcon={
-            mdDone ? (
-              <Check sx={{ fontSize: glyphSize(13) }} />
-            ) : (
-              <Code sx={{ fontSize: glyphSize(13) }} />
-            )
-          }
+          startIcon={mdDone ? <Check /> : <Code />}
           onClick={(): void => onCopy("markdown")}
           sx={pillButtonSx(mdDone, false)}
         >
@@ -404,13 +396,7 @@ function MobileFloatingCopyPill({
         color="inherit"
         data-message-copy="rich"
         aria-label={copyDone ? "Copied" : "Copy message"}
-        startIcon={
-          copyDone ? (
-            <Check sx={{ fontSize: glyphSize(15) }} />
-          ) : (
-            <ContentCopy sx={{ fontSize: glyphSize(14) }} />
-          )
-        }
+        startIcon={copyDone ? <Check /> : <ContentCopy />}
         {...copyTap}
         sx={pillButtonSx(copyDone, true)}
       >
@@ -423,13 +409,7 @@ function MobileFloatingCopyPill({
         color="inherit"
         data-message-copy="markdown"
         aria-label={mdDone ? "Copied as Markdown" : "Copy message as Markdown"}
-        startIcon={
-          mdDone ? (
-            <Check sx={{ fontSize: glyphSize(15) }} />
-          ) : (
-            <Code sx={{ fontSize: glyphSize(15) }} />
-          )
-        }
+        startIcon={mdDone ? <Check /> : <Code />}
         {...mdTap}
         sx={pillButtonSx(mdDone, true)}
       >

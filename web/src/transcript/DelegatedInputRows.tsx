@@ -110,7 +110,7 @@ function DelegatedInputHeader({
         size="small"
         variant="text"
         data-delegated-input-open
-        endIcon={<NorthEastRounded sx={{ fontSize: glyphSize(14) }} />}
+        endIcon={<NorthEastRounded />}
         onClick={onOpenTask}
         sx={{
           flexShrink: 0,
@@ -120,10 +120,11 @@ function DelegatedInputHeader({
           mr: -0.75,
           px: 0.75,
           textTransform: "none",
-          fontSize: "0.8125rem",
+          fontSize: glyphSize(13),
           fontWeight: 600,
           color: "text.secondary",
           "& .MuiButton-endIcon": { ml: 0.25 },
+          "& .MuiButton-endIcon.MuiButton-icon > :nth-of-type(1)": { fontSize: glyphSize(14) },
         }}
       >
         Open task
@@ -207,7 +208,7 @@ export function DelegatedInputRowView({
             borderRadius: 1,
             bgcolor: "action.hover",
             fontFamily: MONO,
-            fontSize: "0.8125rem",
+            fontSize: glyphSize(13),
             whiteSpace: "pre-wrap",
             wordBreak: "break-all",
           }}
@@ -231,7 +232,7 @@ export function DelegatedInputRowView({
                 ? <CircularProgress size={desktopSize(14)} thickness={5} color="inherit" />
                 : undefined}
               onClick={choice.run}
-              sx={{ ...approvalButtonSx, flex: "1 1 auto", px: 1.25, fontSize: "0.875rem" }}
+              sx={{ ...approvalButtonSx, flex: "1 1 auto", px: 1.25, fontSize: glyphSize(14) }}
             >
               {choice.label}
             </Button>

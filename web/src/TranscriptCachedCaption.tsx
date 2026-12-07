@@ -7,6 +7,7 @@ import {
   useTranscriptSource,
 } from "./useTranscriptAuxStore";
 import { relativeAge } from "./syncStatus";
+import { glyphSize } from "./surface/desktopSize";
 
 /**
  * One quiet line under the newest row while a transcript is painted from the
@@ -44,7 +45,7 @@ export function TranscriptCachedCaption(
         py: 0.25,
         my: 0.5,
         borderRadius: 999,
-        fontSize: "0.75rem",
+        fontSize: glyphSize(12),
         color: "text.secondary",
         bgcolor: "action.hover",
         userSelect: "none",

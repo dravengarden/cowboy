@@ -1,5 +1,5 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
-import { UI_FONT_FAMILY, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
+import { UI_FONT_FAMILY, UI_TYPE, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
 import type { TurnForkPoint } from "./turnForkPoints";
 import { NoticeRow } from "./NoticeRow";
@@ -277,13 +277,13 @@ export function MessageBubble({
   // keeps a quiet fill so long Markdown still reads as a message.
   if (!mine) {
     return (
-      <Paper elevation={0} sx={ASSISTANT_BUBBLE_SX}>
+      <Paper elevation={0} data-transcript-message-body="true" sx={ASSISTANT_BUBBLE_SX}>
         {body}
       </Paper>
     );
   }
   return (
-    <Paper elevation={0} data-user-bubble="" sx={USER_BUBBLE_SX}>
+    <Paper elevation={0} data-user-bubble="" data-transcript-message-body="true" sx={USER_BUBBLE_SX}>
       <CollapsibleUserBody
         containsImage={chunks.some((chunk) => chunk.type === "image")}
       >
@@ -667,7 +667,7 @@ export const ItemView = memo(function ItemView({
           {item.summary.trim() && (
             <Box
               component="details"
-              sx={{ color: "text.secondary", fontSize: "0.75rem", maxWidth: "100%" }}
+              sx={{ color: "text.secondary", fontSize: desktop ? UI_TYPE.sm : glyphSize(12), maxWidth: "100%" }}
             >
               <Box component="summary" sx={{ cursor: "pointer" }}>Retained summary</Box>
               <Box

@@ -11,7 +11,8 @@ import type { DraftMetadata } from "../../documents/model";
 import type { WorkspaceDraftAction } from "../../documents/WorkspaceDraft";
 import type { SessionMeta } from "../../protocol";
 import { SessionTrashSection } from "../../SessionTrash";
-import { desktopSize } from "../../surface/desktopSize";
+import { desktopSize, glyphSize } from "../../surface/desktopSize";
+import { UI_ICON } from "../../ui/tokens/designTokens";
 import { TriggerSessionsSection } from "../../TriggerSessions";
 import { LoadingState, type MovePickSubject } from "../../sessions/SessionListChrome";
 import { SessionListOverlays } from "../../sessions/SessionListOverlays";
@@ -74,7 +75,7 @@ function buildSessionListSx({
       "& .cowboy-session-actions": { ml: 0.25, mr: 0 },
       "& .cowboy-folder-chevron": { width: 24, mx: 0 },
       "& .cowboy-session-grip .MuiSvgIcon-root, & .cowboy-session-actions .MuiSvgIcon-root": {
-        fontSize: "1.125rem",
+        fontSize: desktop ? UI_ICON.xs : glyphSize(18),
       },
     },
     ...(desktop && {

@@ -1,4 +1,5 @@
 import { cssTint, tokenVar } from "../../ui/themes/variables";
+import { UI_ICON, UI_TYPE } from "../../ui/tokens/designTokens";
 import { Search } from "@mui/icons-material";
 import { Box, Divider, InputBase, Stack, Typography } from "@mui/material";
 import type React from "react";
@@ -120,7 +121,7 @@ export function ShortcutsFilterBar({
           },
         }}
       >
-        <Search aria-hidden sx={{ fontSize: "1.05rem", color: "text.secondary" }} />
+        <Search aria-hidden sx={{ fontSize: UI_ICON.xs, color: "text.secondary" }} />
         <InputBase
           inputRef={inputRef}
           fullWidth
@@ -140,7 +141,7 @@ export function ShortcutsFilterBar({
             "data-desktop-escape": "close",
             "data-desktop-vim": "off",
           }}
-          sx={{ fontSize: "0.85rem" }}
+          sx={{ fontSize: UI_TYPE.md }}
         />
       </Box>
     </Box>

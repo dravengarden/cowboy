@@ -5,7 +5,7 @@ import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import type { RenderItem } from "./derive";
 import { requestNewFrom } from "./sessionSettingsOpen";
 import { useForkEligible } from "./useTranscriptAuxStore";
-import { glyphSize } from "./surface/desktopSize";
+import { UI_ICON, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
 import type { TurnForkPoint } from "./turnForkPoints";
 
 /** Reusable Fork-from-here trigger. Renders either standalone (outlined pill)
@@ -30,7 +30,7 @@ export function MessageForkButton({
         color="inherit"
         data-fork-from-here
         data-desktop-transcript-stop="action"
-        startIcon={<CallSplitOutlined sx={{ fontSize: glyphSize(13) }} />}
+        startIcon={<CallSplitOutlined />}
         onClick={(): void => {
           requestNewFrom(originSessionId, {
             itemKey: forkPoint.itemKey,
@@ -42,11 +42,11 @@ export function MessageForkButton({
         }}
         sx={(theme) => ({
           minWidth: 0,
-          minHeight: "1.375rem",
+          minHeight: uiSize(14.3),
           px: inline ? 0.75 : 0.85,
           py: 0,
           borderRadius: "999px",
-          fontSize: "0.7rem",
+          fontSize: UI_TYPE.xs,
           lineHeight: 1.2,
           color: "text.secondary",
           bgcolor: inline ? "transparent" : theme.palette.background.paper,
@@ -55,6 +55,7 @@ export function MessageForkButton({
           textTransform: "none",
           whiteSpace: "nowrap",
           "& .MuiButton-startIcon": { mr: 0.4 },
+          "& .MuiButton-startIcon.MuiButton-icon > :nth-of-type(1)": { fontSize: UI_ICON.xs },
           "&:hover": {
             color: "primary.main",
             borderColor: inline ? "transparent" : cssTint(tokenVar("accent.solid"), 0.45),

@@ -14,6 +14,7 @@ import { OPEN_BACKGROUND_TASKS_EVENT } from "../backgroundTaskInspectorState";
 import { desktopSize } from "../surface/desktopSize";
 import { useSessionTasksAvailability } from "../tasks/taskEvents";
 import { uiSize, useUiTokens } from "../ui";
+import { UI_ICON, UI_TYPE } from "../ui/tokens/designTokens";
 import { PromptChip } from "./prompt/PromptChip";
 import type { CompanionTab } from "./prompt/usePromptCompanion";
 import {
@@ -53,7 +54,7 @@ function ReviewCommentsTray({
         flexShrink: 0,
       })}
     >
-      <RateReviewOutlined sx={{ fontSize: "0.95rem", color: "primary.main", flexShrink: 0 }} />
+      <RateReviewOutlined sx={{ fontSize: UI_ICON.xs, color: "primary.main", flexShrink: 0 }} />
       <Typography variant="caption" noWrap sx={{ flex: 1, fontWeight: 600 }}>
         {comments.length === 1
           ? "1 staged review note"
@@ -65,7 +66,7 @@ function ReviewCommentsTray({
           label="Memory only"
           color="warning"
           variant="outlined"
-          sx={{ height: 18, fontSize: "0.64rem", flexShrink: 0 }}
+          sx={{ height: uiSize(18), fontSize: UI_TYPE.xs, flexShrink: 0 }}
         />
       )}
       <Button
@@ -73,8 +74,8 @@ function ReviewCommentsTray({
         variant="text"
         data-desktop-review-notes-submit
         onClick={submit}
-        startIcon={<SendOutlined sx={{ fontSize: "0.85rem !important" }} />}
-        sx={{ textTransform: "none", fontSize: "0.72rem", py: 0.15, minHeight: desktopSize(24) }}
+        startIcon={<SendOutlined sx={{ fontSize: `${UI_ICON.xs} !important` }} />}
+        sx={{ textTransform: "none", fontSize: UI_TYPE.sm, py: 0.15, minHeight: desktopSize(24) }}
       >
         Add to Prompt
       </Button>
@@ -120,7 +121,7 @@ function TasksPulseCard({ sessionId }: { sessionId: string }): React.JSX.Element
         "&:hover": { bgcolor: "action.hover" },
       }}
     >
-      <AccountTreeOutlined sx={{ fontSize: "0.95rem", color: tone, flexShrink: 0 }} />
+      <AccountTreeOutlined sx={{ fontSize: UI_ICON.xs, color: tone, flexShrink: 0 }} />
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Typography
           variant="caption"
@@ -131,7 +132,7 @@ function TasksPulseCard({ sessionId }: { sessionId: string }): React.JSX.Element
         <Typography
           variant="caption"
           noWrap
-          sx={{ display: "block", color: tone, fontSize: "0.7rem" }}
+          sx={{ display: "block", color: tone, fontSize: UI_TYPE.xs }}
         >
           {parts.length > 0 ? parts.join(" · ") : "History available · ␣G"}
         </Typography>
@@ -296,7 +297,7 @@ export function DesktopPromptCompanionLayout({
             hidden={!planOpen}
             sx={{
               display: planOpen ? "block" : "none",
-              maxHeight: "min(38vh, 22rem)",
+              maxHeight: `min(38vh, ${uiSize(228.8)})`,
               overflowY: "auto",
             }}
           >

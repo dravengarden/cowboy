@@ -1,5 +1,6 @@
 import { ReviewFocusFrame } from "./v4/ReviewFocusFrame";
 import { ChromeAction } from "../../ui";
+import { UI_TYPE } from "../../ui/tokens/designTokens";
 import { SettingsOutlined, ViewSidebarOutlined, ViewStreamOutlined, MenuOpen } from "@mui/icons-material";
 import { Box, IconButton, Paper, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
@@ -177,7 +178,7 @@ function EmptyDocument({ review, onOpenStream }: { review: ReviewWorkbench; onOp
     : `${String(changes.queue.length)} changed files. Open one with L / Enter / ]f, or review all changes in one stream (␣VT).`;
   return (
     <Box sx={{ height: "100%", display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center", gap: 1.25, p: 4 }}>
-      <Typography sx={{ color: "text.secondary", fontSize: "0.85rem", maxWidth: 420, textAlign: "center" }} data-review-empty>
+      <Typography sx={{ color: "text.secondary", fontSize: UI_TYPE.md, maxWidth: 420, textAlign: "center" }} data-review-empty>
         {message}
       </Typography>
       {hasChanges && (
@@ -194,7 +195,7 @@ function EmptyDocument({ review, onOpenStream }: { review: ReviewWorkbench; onOp
             borderColor: "divider",
             bgcolor: "background.default",
             color: "text.primary",
-            fontSize: "0.78rem",
+            fontSize: UI_TYPE.sm,
             fontWeight: 600,
             cursor: "pointer",
             "&:hover": { bgcolor: theme.palette.action.hover },

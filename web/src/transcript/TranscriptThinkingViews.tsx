@@ -2,9 +2,10 @@ import { CircularProgress, Stack, Typography } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { providerPresentation } from "../providerPresentation";
 import { ProviderRuntimeSurface } from "../ProviderSurface";
+import { glyphSize } from "../surface/desktopSize";
 import { waitingActivityLabel } from "../turnWaiting";
 
-const THINKING_FALLBACK = <CircularProgress data-session-activity="true" size="1rem" />;
+const THINKING_FALLBACK = <CircularProgress data-session-activity="true" size={glyphSize(16)} />;
 
 export function ThinkingIndicator({
   provider,

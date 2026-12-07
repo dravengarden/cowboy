@@ -335,7 +335,7 @@ export function CollapsibleUserBody({
               py: 0,
               opacity: 0.85,
               "& .MuiButton-endIcon": { ml: 0.25 },
-              "& .MuiButton-endIcon > svg": { fontSize: glyphSize(18) },
+              "& .MuiButton-endIcon.MuiButton-icon > :nth-of-type(1)": { fontSize: glyphSize(18) },
               "&:hover": { bgcolor: "transparent", opacity: 1 },
             }}
           >
@@ -376,6 +376,7 @@ export function OptimisticUserBubble({
     <Stack alignItems="flex-end" spacing={0.25} sx={{ alignSelf: "stretch", maxWidth: "100%" }}>
       <Paper
         elevation={0}
+        data-transcript-message-body="true"
         data-optimistic-user-bubble={outgoing ? "outgoing" : inFlight ? "in-flight" : failed ? "failed" : "settled"}
         sx={(theme) => ({
           position: "relative",

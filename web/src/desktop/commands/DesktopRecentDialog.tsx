@@ -1,4 +1,4 @@
-import { UI_WEIGHT } from "../../ui/tokens/designTokens";
+import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
 import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -174,7 +174,7 @@ function RecentFilterBar({
           },
         }}
       >
-        <Search aria-hidden sx={{ fontSize: "1rem", color: "text.secondary" }} />
+        <Search aria-hidden sx={{ fontSize: UI_ICON.xs, color: "text.secondary" }} />
         <InputBase
           inputRef={inputRef}
           fullWidth
@@ -210,7 +210,7 @@ function RecentFilterBar({
             "data-desktop-escape": "close",
             "data-desktop-vim": "off",
           }}
-          sx={{ fontSize: "0.84rem" }}
+          sx={{ fontSize: UI_TYPE.md }}
         />
       </Box>
     </Box>
@@ -257,10 +257,10 @@ function RecentRow({
     >
       {index < 9
         ? <DesktopKeycap keyLabel={String(index + 1)} accent={active} />
-        : <Box sx={{ width: "1.5rem" }} />}
+        : <Box sx={{ width: uiSize(15.6) }} />}
       <Box
         component="span"
-        sx={{ display: "inline-flex", color: "text.secondary", fontSize: "1.15rem" }}
+        sx={{ display: "inline-flex", color: "text.secondary", fontSize: UI_ICON.xs }}
       >
         {item.kind === "draft"
           ? <DescriptionOutlined fontSize="inherit" />

@@ -1,5 +1,5 @@
 import { tokenVar } from "../ui/themes/variables";
-import { UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
+import { UI_ICON, UI_TYPE, UI_WEIGHT, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import {
   type TabMenuAnchor as TabMenu,
   TabStripActionsButton,
@@ -162,11 +162,11 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
         sx={{
           display: "flex",
           alignItems: "center",
-          gap: "0.25rem",
+          gap: uiSize(2.6),
           height: DESKTOP_TOP_STRIP_HEIGHT,
           minHeight: DESKTOP_TOP_STRIP_HEIGHT,
           boxSizing: "border-box",
-          px: "0.375rem",
+          px: uiSize(3.9),
           minWidth: 0,
           overflowX: "auto",
           overflowY: "hidden",
@@ -330,15 +330,15 @@ function DesktopTab({
           position: "relative",
           display: "flex",
           alignItems: "center",
-          gap: "0.375rem",
+          gap: uiSize(3.9),
           // Row 1 is shared with the Navigator header. Fit the tab within
           // that row at every reading scale instead of clipping its top.
           height: `calc(${DESKTOP_TOP_STRIP_HEIGHT} - 2px)`,
-          flex: item.pinned ? "0 0 auto" : "1 1 11rem",
-          minWidth: item.pinned ? 0 : "6.5rem",
-          maxWidth: item.pinned ? "9.5rem" : "14rem",
-          pl: "0.55rem",
-          pr: "0.3rem",
+          flex: item.pinned ? "0 0 auto" : `1 1 ${uiSize(114.4)}`,
+          minWidth: item.pinned ? 0 : uiSize(67.6),
+          maxWidth: item.pinned ? uiSize(98.8) : uiSize(145.6),
+          pl: uiSize(5.72),
+          pr: uiSize(3.12),
           borderRadius: `${UI_RADIUS.control}px`,
           border: 1,
           borderColor: selected ? tokenVar("accent.border") : "transparent",
@@ -352,8 +352,8 @@ function DesktopTab({
             "&::after": {
               content: '""',
               position: "absolute",
-              top: "0.25rem",
-              bottom: "0.25rem",
+              top: uiSize(2.6),
+              bottom: uiSize(2.6),
               width: "2px",
               bgcolor: "primary.main",
               ...(drop.after ? { right: "-1px" } : { left: "-1px" }),
@@ -369,11 +369,11 @@ function DesktopTab({
           sx={{
             display: "inline-flex",
             alignItems: "center",
-            gap: "0.25rem",
+            gap: uiSize(2.6),
             flexShrink: 0,
             // The Provider or Draft glyph only: the status dot keeps
             // its own, smaller size.
-            "& [data-desktop-tab-icon]": { fontSize: "1rem" },
+            "& [data-desktop-tab-icon]": { fontSize: UI_ICON.xs },
           }}
         >
           {item.leading}
@@ -409,18 +409,18 @@ function DesktopTab({
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
-              width: "1.25rem",
-              height: "1.25rem",
+              width: uiSize(13),
+              height: uiSize(13),
               p: 0,
               border: 0,
-              borderRadius: "0.25rem",
+              borderRadius: `${UI_RADIUS.tail}px`,
               bgcolor: "transparent",
               color: "inherit",
               cursor: "pointer",
               // Only the selected closable tab shows a close action.
               opacity: item.pinned ? 0.7 : 1,
               "&:hover": { bgcolor: "action.selected", opacity: 1 },
-              "& .MuiSvgIcon-root": { fontSize: "0.875rem" },
+              "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
             }}
           >
             {item.pinned ? <PushPin /> : <Close />}
