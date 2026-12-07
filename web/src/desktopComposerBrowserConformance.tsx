@@ -313,12 +313,12 @@ export async function runDesktopComposerBrowserConformance(
         );
         check(
           button("stop").disabled &&
-            getComputedStyle(button("stop")).visibility === "hidden" &&
+            getComputedStyle(button("stop")).visibility === "visible" &&
             Boolean(
               button("stop").compareDocumentPosition(button("send")) &
                 Node.DOCUMENT_POSITION_FOLLOWING,
             ),
-          `Idle Stop holds its slot before Send at ${width}/${font}`,
+          `Idle Stop stays visible and disabled before Send at ${width}/${font}`,
         );
         const compact = toolbar.querySelector<HTMLElement>('[data-composer-action="compact"]');
         check(

@@ -74,7 +74,7 @@ test("session insertion tools are icon-only formatting buttons, not tier-hidden 
     assert.match(spec, /hideKeycap: kind === "session"/);
     assert(!spec.includes("formatTier"));
   }
-  assert.match(inserts, /fontSize: uiSize\(15\)/);
+  assert.match(inserts, /fontSize: UI_ICON\.sm/);
   assert.match(formatRow, /kind === "session" && !spec\.formatTier && !spec\.hideKeycap/);
   assert.match(formatRow, /@container prompt-format \(max-width: 12rem\)/);
 
