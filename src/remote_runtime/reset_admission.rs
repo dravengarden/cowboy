@@ -799,6 +799,9 @@ pub(super) async fn complete_current_reset_ack(
             shared.active_reset_owners.lock().get(session_id) == Some(&expected)
         })
     };
+    if accepted && owner_still_matches() {
+        super::notice_recovery::retire_unbound_prompts_after_reset(shared, session_id);
+    }
     if accepted && let Some(worker) = replacement {
         super::adopt_snapshot(shared, &worker).await;
     } else if owner_still_matches() {

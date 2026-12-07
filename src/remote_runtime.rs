@@ -6673,6 +6673,85 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reset_retires_attempted_unbound_prompt_before_idle_replacement() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s".into(),
+            "codex".into(),
+            "/tmp".into(),
+            "test".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        hub.set_agent_session_id("s", "agent-1".into());
+        hub.set_status("s", Status::Running, None);
+        hub.adopt_worker_pending_prompt("s");
+        let mut old = snapshot("s");
+        old.state = WorkerState::Running;
+        old.current_turn_id = None;
+        let runtime = RemoteRuntime::for_test(hub.clone(), vec![old.clone()]);
+        runtime.connect_for_test();
+        runtime.shared.pending.lock().insert(
+            "lost".into(),
+            CoreCommand::Prompt {
+                session_id: "s".into(),
+                command_id: "lost".into(),
+                turn_id: "lost-turn".into(),
+                content: vec![serde_json::json!({"type":"text","text":"uncertain"})],
+                cmid: Some("lost-cmid".into()),
+                trace: None,
+                echo_artifacts: false,
+                observe_subagents: false,
+                expected_worker_epoch: None,
+                acknowledged_uncertain_sequence: None,
+            },
+        );
+        runtime.shared.attempted_sends.lock().insert("lost".into());
+        runtime.shared.sent.lock().insert("lost".into());
+        assert!(idle_snapshot_guard(&runtime.shared, &old).is_none());
+        let supervisor = crate::supervisor::Supervisor::new_remote(
+            hub.clone(),
+            PathBuf::from("/tmp"),
+            0,
+            runtime.clone(),
+        );
+        supervisor.reload_session("s", false).unwrap();
+        assert_eq!(hub.status("s"), Some(Status::Starting));
+        let reset_id = runtime.shared.active_reset_commands.lock()["s"].clone();
+        let mut replacement = old;
+        replacement.worker_epoch = "epoch-2".into();
+        handle_frame(
+            &runtime.shared,
+            Frame::Snapshot {
+                worker: Box::new(replacement),
+            },
+            &mut tokio::io::sink(),
+        )
+        .await
+        .unwrap();
+        assert!(hub.session_has_in_flight_prompt("s"));
+        handle_frame(
+            &runtime.shared,
+            Frame::CommandAck {
+                session_id: "s".into(),
+                command_id: reset_id,
+                accepted: true,
+                reason: None,
+                busy: None,
+            },
+            &mut tokio::io::sink(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(hub.status("s"), Some(Status::Running));
+        assert!(!hub.session_has_in_flight_prompt("s"));
+        assert!(!runtime.shared.pending.lock().contains_key("lost"));
+        let info = hub.session_info("s").unwrap();
+        assert_eq!(info.queue_count, 0);
+        assert_eq!(info.drafts_count, 1);
+    }
+
+    #[tokio::test]
     async fn reset_uses_existing_wire_and_preserves_replacement_declaration() {
         let hub = Hub::new();
         hub.create_local_session(

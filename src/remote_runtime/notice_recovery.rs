@@ -22,7 +22,8 @@ pub(super) use teardown::{
     park_and_retire_ambiguous_pending, recover_pending_prompts_on_disconnect,
     replacement_worker_superseded_epoch, requeue_rejected_command,
     requeue_unsent_notices_on_disconnect, retire_superseded_prompts_for_snapshot,
-    revive_and_try_prompt, set_connected, set_connected_if_active,
+    retire_unbound_prompts_after_reset, revive_and_try_prompt, set_connected,
+    set_connected_if_active,
 };
 
 /// Per-session execution-recovery send fence owned exclusively by

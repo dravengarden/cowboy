@@ -616,6 +616,46 @@ pub(in crate::remote_runtime) fn park_and_retire_ambiguous_pending(
     }
 }
 
+/// An accepted reset proves that an attempted, unbound send can no longer
+/// be deduplicated against the worker it may have reached. Unlike a normal
+/// snapshot, this is an explicit replacement boundary even without an epoch
+/// on the original command. Preserve ordinary prompts as drafts; tracked
+/// notices retain their existing ledger recovery rather than replaying.
+pub(in crate::remote_runtime) fn retire_unbound_prompts_after_reset(
+    shared: &Shared,
+    session_id: &str,
+) {
+    let entries: Vec<_> = {
+        let pending = shared.pending.lock();
+        let attempted = shared.attempted_sends.lock();
+        let fenced = shared.fenced_commands.lock();
+        pending
+            .iter_with_versions()
+            .filter_map(|(key, version, command)| match command {
+                CoreCommand::Prompt {
+                    session_id: owner,
+                    expected_worker_epoch: None,
+                    ..
+                } if owner == session_id && attempted.contains(key) && !fenced.contains(key) => {
+                    Some((key.clone(), version, command.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    for (key, version, command) in entries {
+        park_and_retire_ambiguous_pending(
+            shared,
+            session_id,
+            &key,
+            version,
+            command,
+            "prompt delivery before worker reset is unresolved; retained as draft",
+            None,
+        );
+    }
+}
+
 /// Park and retire any still-pending (including already-`sent`) prompt whose
 /// bound `expected_worker_epoch` was superseded by a live replacement worker
 /// snapshot while the Machine tunnel stayed connected.
