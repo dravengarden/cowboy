@@ -1,4 +1,12 @@
 export * from "./tokens/index";
+export {
+  UI_BORDER,
+  UI_ICON,
+  UI_ICON_STEPS,
+  UI_TYPOGRAPHY_VARIANTS,
+  uiIconSize,
+  type UiIconSize,
+} from "./tokens/designTokens";
 export * from "./primitives/index";
 export * from "./workbench/index";
 export * from "./themes/index";

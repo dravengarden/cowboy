@@ -1,6 +1,39 @@
 import { test } from "bun:test";
 import { Glob } from "bun";
-import { assert } from "../../../tools/test-assert.ts";
+import { readFileSync } from "node:fs";
+import { Skeleton, ThemeProvider } from "@mui/material";
+import { createElement, type ReactElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert.ts";
+import { createCowboyTheme } from "../theme";
+import {
+  LoadingLine,
+  LoadingSweepBar,
+  SkeletonBlock,
+  SkeletonConversation,
+  SkeletonLine,
+} from "./primitives/Loading";
+import { Progress } from "./primitives/Progress";
+import { LoadingMark, StatusBadge, StatusDot } from "./primitives/StatusBadge";
+import { StatusGlyph } from "./primitives/StatusGlyph";
+import { Text } from "./primitives/layout";
+import { resolvedTheme, themeForAppearance } from "./themes/registry";
+import { tokenVar } from "./themes/variables";
+import {
+  UI_BORDER,
+  UI_DEFAULT_ROOT_PX,
+  UI_FONT_FAMILY,
+  UI_ICON,
+  UI_ICON_STEPS,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_TYPOGRAPHY_VARIANTS,
+  UI_WEIGHT,
+  type UiMode,
+  uiIconDesignPx,
+  uiIconSize,
+  uiSize,
+} from "./tokens/designTokens";
 
 // FOCUS.md "One sizing unit": design-system text uses the UI_TYPE scale and
 // chrome lengths go through uiSize(); no hard-coded px/rem sizes creep back.
@@ -10,7 +43,7 @@ const files = [...new Glob("{primitives,workbench}/*.tsx").scanSync(root)];
 test("design-system text sizes come from the UI_TYPE scale", () => {
   const offenders: string[] = [];
   for (const file of files) {
-    const text = require("node:fs").readFileSync(root + file, "utf8") as string;
+    const text = readFileSync(root + file, "utf8");
     text.split("\n").forEach((line, i) => {
       if (/fontSize:\s*["'`][0-9.]+(px|rem)/.test(line)) offenders.push(`${file}:${String(i + 1)}`);
       if (
@@ -29,10 +62,242 @@ test("design-system chrome lengths are root-relative", () => {
   const geometry =
     /\b(height|width|minWidth|minHeight|maxWidth|maxHeight|px|py|pl|pr|pt|pb|mt|mb|ml|mr|mx|my|gap|top|left|right|bottom)\s*:\s*["'`]-?([3-9]|[1-9][0-9]+)(\.[0-9]+)?px["'`]/;
   for (const file of files) {
-    const text = require("node:fs").readFileSync(root + file, "utf8") as string;
+    const text = readFileSync(root + file, "utf8");
     text.split("\n").forEach((line, i) => {
       if (geometry.test(line)) offenders.push(`${file}:${String(i + 1)}`);
     });
   }
   assert(offenders.length === 0, `fixed px chrome lengths (use uiSize):\n${offenders.join("\n")}`);
+});
+
+test("design-system glyphs never use fixed pixel sizes", () => {
+  const offenders: string[] = [];
+  // Numeric MUI fontSize is CSS px. On a raw SVG, static width/height
+  // attributes are likewise pixels, unlike its internal viewBox geometry.
+  const fixedStyle =
+    /(?:^|[,{])\s*((?:fontSize|width|height)\s*:\s*(?:-?\d+(?:\.\d+)?\b|["'`]-?\d+(?:\.\d+)?px["'`]))(?=\s*[,}])/gm;
+  const fixedAttribute =
+    /\b(?:fontSize|width|height)\s*=\s*(?:["']\d+(?:\.\d+)?(?:px)?["']|\{\s*(?:\d+(?:\.\d+)?|["'`]\d+(?:\.\d+)?(?:px)?["'`])\s*\})/g;
+  for (const file of files) {
+    const source = readFileSync(root + file, "utf8");
+    for (const [, style] of source.matchAll(fixedStyle)) {
+      // A hairline is structure, not a glyph; fractional MUI dimensions
+      // are percentages, not CSS px.
+      if (/^(?:width|height)\s*:\s*(?:["']1px["']|0|1|0\.\d+)$/.test(style!)) continue;
+      offenders.push(`${file}: ${style}`);
+    }
+    for (const match of source.matchAll(fixedAttribute)) {
+      offenders.push(`${file}: ${match[0]}`);
+    }
+  }
+  assertEquals(offenders, []);
+});
+
+test("icon tokens expose five root-relative steps and numeric design sizes", () => {
+  assertEquals(UI_DEFAULT_ROOT_PX, 10.4);
+  assertEquals(UI_ICON_STEPS, [11.5, 13.5, 15, 18, 22]);
+  assertEquals(Object.keys(UI_ICON), ["xs", "sm", "md", "lg", "xl"]);
+  for (const [index, key] of (Object.keys(UI_ICON) as (keyof typeof UI_ICON)[]).entries()) {
+    const px = UI_ICON_STEPS[index]!;
+    assertEquals(UI_ICON[key], uiSize(px));
+    assertEquals(uiIconSize(key), UI_ICON[key]);
+    assertEquals(uiIconDesignPx(key), px);
+    assert(/^[0-9.]+rem$/.test(UI_ICON[key]), key);
+  }
+  assertEquals(uiIconSize(7.25), uiSize(7.25));
+  assertEquals(uiIconDesignPx(7.25), 7.25);
+});
+
+test("border tokens refer to the complete semantic border palette", () => {
+  assertEquals(UI_BORDER, {
+    subtle: `1px solid ${tokenVar("border.subtle")}`,
+    default: `1px solid ${tokenVar("border.default")}`,
+    strong: `1px solid ${tokenVar("border.strong")}`,
+    focus: `1px solid ${tokenVar("border.focus")}`,
+    focusItem: `inset 0 0 0 1px ${tokenVar("border.focusItem")}`,
+    dashed: `1.5px dashed ${tokenVar("border.focus")}`,
+  });
+});
+
+test("typography defines every text role from the canonical family, size and weight tokens", () => {
+  assertEquals(Object.keys(UI_TYPOGRAPHY_VARIANTS), [
+    "title",
+    "section",
+    "body",
+    "reading",
+    "caption",
+    "micro",
+    "mono",
+    "overline",
+    "chip",
+  ]);
+  for (const [role, variant] of Object.entries(UI_TYPOGRAPHY_VARIANTS)) {
+    assert(Object.values(UI_FONT_FAMILY).includes(variant.fontFamily), role);
+    assert(Object.values(UI_TYPE).includes(variant.fontSize), role);
+    assert(Object.values(UI_WEIGHT).includes(variant.fontWeight), role);
+    assert(/^[0-9.]+rem$/.test(variant.fontSize), role);
+    assert(variant.lineHeight, role);
+  }
+  assertEquals(UI_TYPOGRAPHY_VARIANTS.reading.fontFamily, UI_FONT_FAMILY.reading);
+  assertEquals(UI_TYPOGRAPHY_VARIANTS.mono.fontFamily, UI_FONT_FAMILY.mono);
+  assertEquals(UI_TYPOGRAPHY_VARIANTS.overline.textTransform, "uppercase");
+  assertEquals(UI_TYPOGRAPHY_VARIANTS.chip.fontWeight, UI_WEIGHT.strong);
+  assert(Object.values(UI_TYPE).every((size) => /^[0-9.]+rem$/.test(size)));
+});
+
+function themeForPointer(coarse: boolean, mode: UiMode = "dark") {
+  const navigatorDescriptor = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  const mediaDescriptor = Object.getOwnPropertyDescriptor(globalThis, "matchMedia");
+  try {
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: { maxTouchPoints: coarse ? 1 : 0 },
+    });
+    Object.defineProperty(globalThis, "matchMedia", {
+      configurable: true,
+      value: () => ({ matches: false }),
+    });
+    return createCowboyTheme(resolvedTheme(themeForAppearance(mode)));
+  } finally {
+    if (navigatorDescriptor) Object.defineProperty(globalThis, "navigator", navigatorDescriptor);
+    else Reflect.deleteProperty(globalThis, "navigator");
+    if (mediaDescriptor) Object.defineProperty(globalThis, "matchMedia", mediaDescriptor);
+    else Reflect.deleteProperty(globalThis, "matchMedia");
+  }
+}
+
+test("Desktop MUI glyph slots use the icon scale without changing Mobile IconButton targets", () => {
+  const desktop = themeForPointer(false).components!;
+  const touch = themeForPointer(true).components!;
+  assertEquals(desktop.MuiSvgIcon?.styleOverrides, {
+    root: { fontSize: UI_ICON.lg },
+    fontSizeSmall: { fontSize: UI_ICON.md },
+    fontSizeMedium: { fontSize: UI_ICON.lg },
+    fontSizeLarge: { fontSize: UI_ICON.xl },
+    fontSizeInherit: { fontSize: "inherit" },
+  });
+  assertEquals(desktop.MuiListItemIcon?.styleOverrides?.root, {
+    minWidth: uiSize(28),
+    "& .MuiSvgIcon-root": { fontSize: UI_ICON.md },
+  });
+  const desktopButton = desktop.MuiIconButton?.styleOverrides?.root as Record<string, unknown>;
+  const touchButton = touch.MuiIconButton?.styleOverrides?.root as Record<string, unknown>;
+  assertEquals(desktopButton["& .MuiSvgIcon-root"], { fontSize: UI_ICON.lg });
+  assertEquals(touchButton["& .MuiSvgIcon-root"], { fontSize: "1.5rem" });
+  assertEquals(desktopButton.width, touchButton.width);
+  assertEquals(desktopButton.height, touchButton.height);
+  assertEquals(touch.MuiSvgIcon, undefined);
+  assertEquals(touch.MuiIconButton?.defaultProps?.disableFocusRipple, true);
+});
+
+function render(element: ReactElement, mode: UiMode = "dark"): string {
+  return renderToStaticMarkup(
+    createElement(ThemeProvider, { theme: themeForPointer(false, mode) }, element),
+  );
+}
+
+test("Text truncate actually clips the default span and a block element", () => {
+  for (const mode of ["light", "dark"] as const) {
+    for (const as of [undefined, "div"] as const) {
+      const html = render(
+        createElement(Text, { as, truncate: true }, "A very long row title"),
+        mode,
+      );
+      assertStringIncludes(html, `<${as ?? "span"} class="MuiBox-root`);
+      for (const rule of [
+        "display:block;",
+        "max-width:100%;",
+        "overflow:hidden;",
+        "text-overflow:ellipsis;",
+        "white-space:nowrap;",
+        "min-width:0;",
+      ]) {
+        assertStringIncludes(html, rule);
+      }
+    }
+    const plain = render(createElement(Text, null, "Inline text"), mode);
+    assert(!plain.includes("text-overflow:ellipsis"));
+  }
+});
+
+test("status and progress glyphs resolve named and design-pixel dimensions", () => {
+  for (const size of ["xl", 14] as const) {
+    const length = uiIconSize(size);
+    for (const element of [
+      createElement(StatusDot, { size }),
+      createElement(LoadingMark, { size }),
+      createElement(StatusGlyph, { status: "done", size }),
+      createElement(StatusGlyph, { status: "running", size }),
+    ]) {
+      const html = render(element);
+      assertStringIncludes(html, `width:${length};`);
+      assertStringIncludes(html, `height:${length};`);
+    }
+    const ring = render(createElement(Progress, { variant: "ring", value: 42, size }));
+    assertStringIncludes(ring, `width:${length};height:${length};display:block`);
+    assertStringIncludes(ring, `viewBox="0 0 ${uiIconDesignPx(size)} ${uiIconDesignPx(size)}"`);
+    const badge = render(createElement(StatusBadge, { label: "v4", loading: true, size }));
+    assertStringIncludes(badge, `width:${length};`);
+  }
+  const mark = render(createElement(LoadingMark));
+  assertStringIncludes(mark, `border:${uiSize(1.75)} solid`);
+});
+
+test("loading rows, sweep and skeleton shapes use quiet motion and root-relative geometry", () => {
+  const action = createElement("button", null, "Continue");
+  const row = render(
+    createElement(LoadingLine, { label: "Loading earlier messages", size: "xs", action }),
+  );
+  assertEquals(row.match(/role="status"/g)?.length, 1);
+  assertStringIncludes(row, `width:${UI_ICON.xs};`);
+  const paused = render(
+    createElement(LoadingLine, { label: "Earlier messages", paused: true, action }),
+  );
+  assert(!paused.includes("data-mobile-css-animation"));
+  assertStringIncludes(paused, ">Continue</button>");
+
+  const sweep = render(createElement(LoadingSweepBar, { label: "Preparing" }));
+  assertStringIncludes(sweep, `height:${uiSize(3)};`);
+  assertStringIncludes(sweep, `background-color:${tokenVar("status.info.solid")};`);
+  assertStringIncludes(sweep, "prefers-reduced-motion: reduce");
+  assert(!sweep.includes("aria-valuenow"));
+
+  const line = render(createElement(SkeletonLine, { width: 40 }));
+  assertStringIncludes(line, `width:${uiSize(40)};`);
+  assertStringIncludes(line, `height:${uiSize(11)};`);
+  assertStringIncludes(line, `border-radius:${UI_RADIUS.inset}px;`);
+  assertStringIncludes(line, "MuiSkeleton-wave");
+  assertStringIncludes(line, "prefers-reduced-motion: reduce");
+  const block = render(
+    createElement(SkeletonBlock, { height: 36, radius: "bubble", tone: "accent", paused: true }),
+  );
+  assertStringIncludes(block, `height:${uiSize(36)};`);
+  assertStringIncludes(block, `border-radius:${UI_RADIUS.bubble}px;`);
+  assertStringIncludes(block, `background-color:${tokenVar("accent.bg")};`);
+  assert(!block.includes("MuiSkeleton-wave"));
+
+  const muiSkeleton = render(createElement(Skeleton, { variant: "rounded" }));
+  assertStringIncludes(muiSkeleton, `border-radius:${UI_RADIUS.inset}px;`);
+  assertStringIncludes(muiSkeleton, `background-color:${tokenVar("element.hover")};`);
+  assertStringIncludes(
+    render(createElement(Skeleton, { variant: "circular" })),
+    "border-radius:50%;",
+  );
+});
+
+test("conversation skeleton fits either clipped edge, aligns user bubbles right and can be still", () => {
+  for (const fadeEdge of ["top", "bottom"] as const) {
+    const html = render(
+      createElement(SkeletonConversation, { compact: true, fadeEdge, paused: true }),
+    );
+    assertStringIncludes(
+      html,
+      `mask-image:linear-gradient(to ${fadeEdge === "top" ? "bottom" : "top"}`,
+    );
+    assertStringIncludes(html, "align-self:flex-end;");
+    assertStringIncludes(html, `height:${uiSize(28)};`);
+    assertStringIncludes(html, `height:${uiSize(11)};`);
+    assert(!html.includes("MuiSkeleton-wave"));
+    assertStringIncludes(html, 'aria-hidden="true"');
+  }
 });

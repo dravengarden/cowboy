@@ -1,4 +1,3 @@
-import { uiSize } from "../tokens/designTokens";
 import { Box, Tooltip } from "@mui/material";
 import {
   CallSplitOutlined,
@@ -11,7 +10,7 @@ import {
   PauseCircleOutlineRounded,
   SubdirectoryArrowRightRounded,
 } from "@mui/icons-material";
-import type { UiTone } from "../tokens/designTokens";
+import { type UiIconSize, type UiTone, uiIconDesignPx, uiIconSize } from "../tokens/designTokens";
 import { LoadingMark } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
 
@@ -86,18 +85,19 @@ export interface StatusGlyphProps {
   status: GlyphStatus;
   /** Tooltip / accessible text; defaults to the status word. */
   label?: string | undefined;
-  size?: number | undefined;
+  size?: UiIconSize | undefined;
 }
 
-export function StatusGlyph({ status, label, size = 13 }: StatusGlyphProps): React.JSX.Element {
+export function StatusGlyph({ status, label, size = "sm" }: StatusGlyphProps): React.JSX.Element {
   const tokens = useUiTokens();
   const meta = GLYPH[status];
   const text = label ?? meta.word;
   const color = meta.tone === "neutral" ? tokens.text.muted : tokens.tones[meta.tone].fg;
-  const iconSx = { fontSize: uiSize(size), color };
+  const iconSize = uiIconSize(size);
+  const iconSx = { fontSize: iconSize, color };
   const glyph =
     status === "running" ? (
-      <LoadingMark tone="accent" size={size - 2} label={text} />
+      <LoadingMark tone="accent" size={Math.max(1, uiIconDesignPx(size) - 2)} decorative />
     ) : status === "done" ? (
       <CheckCircleOutlineRounded sx={iconSx} />
     ) : status === "failed" ? (
@@ -128,6 +128,8 @@ export function StatusGlyph({ status, label, size = 13 }: StatusGlyphProps): Rea
           display: "inline-flex",
           alignItems: "center",
           justifyContent: "center",
+          width: iconSize,
+          height: iconSize,
           flexShrink: 0,
           lineHeight: 0,
         }}

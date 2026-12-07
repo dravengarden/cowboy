@@ -1,5 +1,15 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_WEIGHT,
+  type UiIconSize,
+  type UiTone,
+  uiIconDesignPx,
+  uiIconSize,
+  uiSize,
+} from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export interface ProgressProps {
@@ -9,7 +19,8 @@ export interface ProgressProps {
   tone?: UiTone | undefined;
   label?: string | undefined;
   showPercent?: boolean | undefined;
-  size?: number | undefined;
+  /** Diameter of the ring (named glyph step or design px). */
+  size?: UiIconSize | undefined;
   sx?: SxProps<Theme> | undefined;
 }
 
@@ -29,81 +40,113 @@ export function Progress({
   tone,
   label,
   showPercent = false,
-  size = 18,
+  size = "lg",
   sx,
 }: ProgressProps): React.JSX.Element {
-  const tokens = useUiTokens();
   const clamped = Math.max(0, Math.min(100, Math.round(value)));
   const resolvedTone = resolveAutoTone(clamped, tone);
+  const reading = { clamped, resolvedTone, label, showPercent, sx };
+  return variant === "ring" ? (
+    <ProgressRing {...reading} size={size} />
+  ) : (
+    <ProgressBar {...reading} />
+  );
+}
+
+interface ProgressReading {
+  clamped: number;
+  resolvedTone: UiTone;
+  label: string | undefined;
+  showPercent: boolean;
+  sx: SxProps<Theme> | undefined;
+}
+
+function ProgressRing({
+  clamped,
+  resolvedTone,
+  label,
+  showPercent,
+  size,
+  sx,
+}: ProgressReading & { size: UiIconSize }): React.JSX.Element {
+  const tokens = useUiTokens();
   const strokeColor = tokens.tones[resolvedTone].solid;
-
-  if (variant === "ring") {
-    const stroke = 2.2;
-    const r = (size - stroke) / 2;
-    const c = 2 * Math.PI * r;
-    const offset = c * (1 - clamped / 100);
-    return (
-      <Box
-        role="progressbar"
-        aria-valuenow={clamped}
-        aria-valuemin={0}
-        aria-valuemax={100}
-        aria-label={label ?? `${String(clamped)}%`}
-        sx={[
-          {
-            display: "inline-flex",
-            alignItems: "center",
-            gap: uiSize(6),
-            flexShrink: 0,
-          },
-          ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
-        ]}
+  const diameter = uiIconDesignPx(size);
+  const stroke = 2.2;
+  const r = (diameter - stroke) / 2;
+  const c = 2 * Math.PI * r;
+  const offset = c * (1 - clamped / 100);
+  return (
+    <Box
+      role="progressbar"
+      aria-valuenow={clamped}
+      aria-valuemin={0}
+      aria-valuemax={100}
+      aria-label={label ?? `${String(clamped)}%`}
+      sx={[
+        {
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(6),
+          flexShrink: 0,
+        },
+        ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
+      ]}
+    >
+      <svg
+        style={{ width: uiIconSize(size), height: uiIconSize(size), display: "block" }}
+        viewBox={`0 0 ${String(diameter)} ${String(diameter)}`}
+        aria-hidden="true"
       >
-        <svg
-          style={{ width: uiSize(size), height: uiSize(size), display: "block" }}
-          viewBox={`0 0 ${String(size)} ${String(size)}`}
-          aria-hidden="true"
+        <circle
+          cx={diameter / 2}
+          cy={diameter / 2}
+          r={r}
+          fill="none"
+          stroke={tokens.border.strong}
+          strokeWidth={stroke}
+        />
+        <circle
+          cx={diameter / 2}
+          cy={diameter / 2}
+          r={r}
+          fill="none"
+          stroke={strokeColor}
+          strokeWidth={stroke}
+          strokeDasharray={c}
+          strokeDashoffset={offset}
+          strokeLinecap="round"
+          transform={`rotate(-90 ${String(diameter / 2)} ${String(diameter / 2)})`}
+        />
+      </svg>
+      {showPercent ? (
+        <Box
+          component="span"
+          sx={{
+            fontFamily: UI_FONT_FAMILY.mono,
+            fontSize: UI_TYPE.sm,
+            fontWeight: UI_WEIGHT.strong,
+            fontVariantNumeric: "tabular-nums",
+            color:
+              resolvedTone === "accent" ? tokens.text.secondary : tokens.tones[resolvedTone].fg,
+          }}
         >
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke={tokens.border.strong}
-            strokeWidth={stroke}
-          />
-          <circle
-            cx={size / 2}
-            cy={size / 2}
-            r={r}
-            fill="none"
-            stroke={strokeColor}
-            strokeWidth={stroke}
-            strokeDasharray={c}
-            strokeDashoffset={offset}
-            strokeLinecap="round"
-            transform={`rotate(-90 ${String(size / 2)} ${String(size / 2)})`}
-          />
-        </svg>
-        {showPercent ? (
-          <Box
-            component="span"
-            sx={{
-              fontFamily: UI_FONT_FAMILY.mono,
-              fontSize: UI_TYPE.sm,
-              fontWeight: UI_WEIGHT.strong,
-              fontVariantNumeric: "tabular-nums",
-              color:
-                resolvedTone === "accent" ? tokens.text.secondary : tokens.tones[resolvedTone].fg,
-            }}
-          >
-            {`${String(clamped)}%`}
-          </Box>
-        ) : null}
-      </Box>
-    );
-  }
+          {`${String(clamped)}%`}
+        </Box>
+      ) : null}
+    </Box>
+  );
+}
 
+function ProgressBar({
+  clamped,
+  resolvedTone,
+  label,
+  showPercent,
+  sx,
+}: ProgressReading): React.JSX.Element {
+  const tokens = useUiTokens();
+  const strokeColor = tokens.tones[resolvedTone].solid;
   return (
     <Box
       role="progressbar"
@@ -127,7 +170,11 @@ export function Progress({
         >
           <Box
             component="span"
-            sx={{ fontSize: UI_TYPE.sm, color: tokens.text.secondary, fontWeight: UI_WEIGHT.medium }}
+            sx={{
+              fontSize: UI_TYPE.sm,
+              color: tokens.text.secondary,
+              fontWeight: UI_WEIGHT.medium,
+            }}
           >
             {label}
           </Box>

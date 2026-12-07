@@ -1,0 +1,250 @@
+# Cowboy Desktop design system specification
+
+This is the normative visual-system contract for Desktop Cockpit v4 and its
+shared UI primitives. It complements [the design primitive inventory](design-primitives.md),
+[the Desktop requirements](desktop-cockpit-v4-requirements.md),
+[the keyboard and focus contract](../web/src/desktop/FOCUS.md) and
+[the colour system](design/color-system.md). Efficiency is the goal: keep
+useful controls visible, keep their keycaps attached, and make state legible
+without crowding out the work.
+
+The source of truth for geometry and typography is
+[`web/src/ui/tokens/designTokens.ts`](../web/src/ui/tokens/designTokens.ts).
+Use the tokens and existing primitives, not another scale of local constants.
+These rules govern new work and the migration of existing surfaces; Mobile
+retains its own touch ergonomics and
+[swipe compositor contract](mobile-spatial-presentation.md).
+
+## 1. Typography and one sizing unit
+
+Every Desktop chrome length (height, glyph, padding, gap, keycap, status dot)
+is authored in design px **at the default font scale**. `UI_DEFAULT_ROOT_PX`
+is 10.4 (16 × 65%); `uiSize(designPx)` converts it to a `rem` length.
+The global font setting changes the document root font size, so text, glyphs
+and their controls grow or shrink together. Do not apply the font-scale
+multiplier again to a `rem` length.
+
+`UI_TYPE_STEPS` is the complete text size scale:
+9.5 / 10.5 / 11.5 / 12.5 / 13.5 / 15 / 18 / 22 / 28 design px
+(`UI_TYPE.xs` through `UI_TYPE.display`). Pick the nearest semantic step rather
+than inventing an intermediate size. `uiTypeEm` is for shared reading renderers
+that must scale proportionally with their own text context. MUI Desktop
+typography and control slots use the same `UI_TYPE` scale.
+
+`UI_TYPOGRAPHY_VARIANTS` exposes the full semantic roles consumed by the
+`Text` primitive. Use a role rather than assembling typography on each row.
+
+| Role | Family | Size | Weight (`UI_WEIGHT`) | Line height |
+|---|---|---:|---|---|
+| `title` | UI | `xl` (15) | heading (680) | 1.3 |
+| `section` | UI | `lg` (13.5) | heading (680) | 1.35 |
+| `body` | UI | `base` (12.5) | regular (450) | 1.48 |
+| `reading` | reading | `xl` (15) | regular | `--cowboy-reading-line-height` (1.6) |
+| `caption` | UI | `md` (11.5) | regular | 1.38 |
+| `micro` | UI | `sm` (10.5) | medium (540) | 1.25 |
+| `mono` | monospace | `md` (11.5) | medium | 1.4 |
+| `overline` | UI | `xs` (9.5) | overline (700) | 1.2 |
+| `chip` | UI | `sm` (10.5) | strong (620) | 1 |
+
+The UI family is the platform's system sans stack; reading uses
+`--cowboy-reading-font`; mono uses the system monospace stack. The heading roles
+use their tokenized tight tracking; overline is uppercase with 0.08em tracking.
+Native buttons inherit the application font. Keycaps use the shared compact scale;
+counts can use tabular numbers. Use `Text truncate` for a constrained
+single-line label: it establishes a block box (including the default `span`),
+`maxWidth: "100%"`, `minWidth: 0`, hidden overflow and ellipsis. A shrinking
+flex parent must also allow its text slot to shrink; do not hide an unrelated
+control just to keep a long title on one line.
+
+Borders, hairlines, radii, shadows, viewport margins and user-dragged/measured
+layout dimensions remain in CSS px. Keep Mobile's physical hit targets
+independent of font scaling (`UI_TOUCH_TARGET`: 44px frequent / 48px primary).
+
+## 2. Functional icons and status glyphs
+
+`UI_ICON_STEPS` and `UI_ICON` define the functional glyph scale:
+
+| Name | Design px |
+|---|---:|
+| `xs` | 11.5 |
+| `sm` | 13.5 |
+| `md` | 15 |
+| `lg` | 18 |
+| `xl` | 22 |
+
+Prefer a named token (e.g. `sx={{ fontSize: UI_ICON.md }}`). The helper
+`uiIconSize(size)` resolves either a named step or a numeric design-px size to
+rem. Parametric glyphs (SVG rings, small status dots) may use a different
+design-px number, but the visible CSS dimensions and strokes of a ring
+must follow the root scale. SVG coordinates inside a scaled `viewBox` are
+geometry, not fixed CSS px.
+
+Desktop MUI defaults in [`theme.ts`](../web/src/theme.ts) are:
+
+- `MuiSvgIcon`: root and `medium` = `UI_ICON.lg`, `small` =
+  `UI_ICON.md`, `large` = `UI_ICON.xl`, `inherit` = inherited font size.
+- `MuiListItemIcon`: a `uiSize(28)` minimum slot; its SVG glyph uses
+  `UI_ICON.md`.
+- `MuiIconButton`: child SVG glyphs use `UI_ICON.lg`, retaining the shared
+  button hit box, focus and touch behavior. Coarse-pointer theme defaults
+  retain their established glyph and target geometry.
+
+Do not set a numeric MUI `fontSize`, a fixed-pixel SVG width/height, or a raw
+px icon override. A glyph and its hit target are different things: retain the
+Desktop `UI_HIT_TARGET` floor (icon 28, row 32 design px; `uiHitSlop` when the
+drawn control is smaller) and the Mobile physical targets.
+Use `FirstLineGlyph` for the leading glyph in multiline rows. Lifecycle state
+is a `StatusGlyph` with an accessible name and tooltip (animated while
+running); use `StatusBadge` for data, not lifecycle words as pills. Sizes on
+`LoadingMark`, `StatusDot`, `StatusBadge`, `StatusGlyph` and ring `Progress`
+accept the named icon steps or numeric design px.
+
+## 3. Borders, surfaces, corners and motion
+
+Colour comes from Cowboy's resolved semantic theme CSS variables. Use
+`Surface` and `useUiTokens()` for canvas, subtle, panel, elevated and inset
+surfaces, text, semantic tones and shadows. Selected/current state uses the
+appropriate whole-shape tint; focus/cursor uses the full opaque outline and
+the quiet focus fill. `UI_BORDER` provides the canonical geometry:
+
+| Token | CSS use |
+|---|---|
+| `subtle` | `1px solid var(--cb-border-subtle)` (quiet separators and cards) |
+| `default` | `1px solid var(--cb-border-default)` (ordinary boundary) |
+| `strong` | `1px solid var(--cb-border-strong)` (raised/defined surface) |
+| `focus` | `1px solid var(--cb-border-focus)` (whole focused boundary) |
+| `focusItem` | `inset 0 0 0 1px var(--cb-border-focusItem)` as **box-shadow**, not border (no reflow) |
+| `dashed` | `1.5px dashed var(--cb-border-focus)` (dashed focus/target boundary) |
+
+Use the tone's own semantic border colour for a status-tinted notice. Never
+draw a single-edge accent stripe to indicate selected, focused, warning,
+running, failed or queued state, including a top stripe on a rounded card.
+Use a whole-shape tint and hairline or a glyph instead. Timeline connectors
+that represent structure are not state stripes.
+
+`UI_RADIUS` is restrained physical geometry: flush 0, tail 3, inset 4,
+control 6, panel 8, bubble/island 10, sheet/actionSheet 12 CSS px. Use inset for
+small nested elements, control for fields/buttons/cards, panel for popovers
+and raised panels, and bubble for messages. Preserve the shared
+Desktop surface/inset distinction for selectable rows. `pill` (999px) is only
+for tiny circular marks and thin progress tracks, not arbitrary cards,
+buttons, text placeholders or large rounded panels. Avoid oversized radii,
+double outlines and redundant elevation.
+
+Use `UI_SPACE` (2, 4, 8, 12, 16, 24, 32 design px) with `uiSize`, or
+`Stack` gaps. Use the shared `UI_MOTION` timings for controls and sheets.
+Motion must not change measured chrome geometry; respect reduced motion,
+keep Mobile swipe surfaces cheap to composite and never add a second
+decorative animation to the same signal.
+
+## 4. Canonical loading patterns
+
+Use [`web/src/ui/primitives/Loading.tsx`](../web/src/ui/primitives/Loading.tsx)
+and `LoadingMark` from the shared primitives rather than custom spinners,
+arbitrary MUI skeleton dimensions or animated card edges.
+
+| Primitive | Contract |
+|---|---|
+| `LoadingMark` | Compact indeterminate glyph. Standalone has an accessible status name; use `decorative` when a surrounding status supplies the name. Root-relative diameter and stroke; still under reduced motion. |
+| `LoadingLine` | `label` as secondary caption with the loading mark; optional named/numeric `size`, `tone` and `action` slot. `paused` omits active motion; the label and action still render. |
+| `LoadingSweepBar` | 3 design-px indeterminate preparation track with info-solid sweep and pill corners; no misleading percent. Reduced motion or `paused` keeps a static visible indication. Omit its accessible `label` when another visible prep status describes it. |
+| `SkeletonLine` | Text placeholder, inset corners, height 11 design px by default (`sm` 9 / `md` 11 / `lg` 14). |
+| `SkeletonBlock` | Rectangular placeholder or bubble, root-relative `height` (design px), control radius by default (override with a named `UI_RADIUS` key), neutral or accent `tone`. |
+| `SkeletonConversation` | Inert assistant lines aligned left and user bubbles aligned right, flexible width in the caller's reading column. Optional `compact` density, `fadeEdge="top" | "bottom"`, `paused`, and caller-supplied placeholder turn widths. A top fade anchors the shapes at the lower edge. |
+
+Skeleton widths may be numeric design px or relative CSS lengths (typically
+percentages). MUI Skeleton defaults use the inset radius except for circular
+variants, and a semantic subtle surface tint. Shared shapes use wave animation
+only while active, respect `prefers-reduced-motion: reduce` and are hidden from
+assistive technology. The caller supplies the single accessible loading
+status/busy region. No fake chat messages or interactive placeholders.
+Use the determinate `Progress` bar/ring when real progress exists;
+don't use a percentage for work with unknown duration.
+
+### Transcript: three loading stages
+
+The same shapes apply to all three stages; these are integration rules, not
+three independent animation designs.
+
+1. **Initial hydrate**: when no usable history is present, a `LoadingLine`
+   supplies the restore caption and `SkeletonConversation` supplies the
+   conversation-shaped outline in the padded reading column. Preserve the
+   stalled-load retry action. Usable cached history wins over the placeholder.
+2. **Loading fill / earlier history**: after local/recent messages appear,
+   the fill is a bounded flex filler occupying **only free viewport space**.
+   Compose `LoadingLine` and compact `SkeletonConversation fadeEdge="bottom"`;
+   it shrinks as real rows arrive and never adds scroll range. A paused fill is
+   still, with an earlier-messages caption and its Continue action. Do not
+   show a restore filler merely because the agent is working.
+3. **Scrollback fill**: a measured, in-flow region at the visual top,
+   using compact `SkeletonConversation fadeEdge="top"`. The viewport controller
+   owns outstanding height, pause/failure and retry; replace the outline from
+   its lower edge with measured real older rows, preserving the
+   column-reverse reader's anchor. Do not turn it into a floating overlay or
+   guessed scroll extent.
+
+Session preparation is a different state: a single `LoadingSweepBar` in the
+empty conversation, with the appropriate caption, not a duplicate composer
+spinner replacing Send. Agent execution has its own real activity and status
+glyphs. The initial PWA boot skeleton remains the separate static/cache-first
+boot contract. Keep retry, network/persistence, transcript geometry,
+and restore captions with the product/controller, not in skeleton primitives.
+
+## 5. Four-layer UI and business logic boundary
+
+The product follows the [four-layer frontend contract](../web/AGENTS.md):
+
+1. **L0 — Engine, API and state.** Pure TypeScript derivations, protocol,
+   HTTP transport in `src/api/*`/dedicated API modules, state in `src/store/*`.
+   API modules do not import React, MUI or the runtime store.
+2. **L1 — Services DI.** Plain ports for clock, clipboard, haptics, notifications
+   etc. through `ServicesProvider` / `useServices()`; no runtime API/store
+   imports, no hooks in Context.
+3. **L2 — Controllers.** Thin `.ts` controller hooks adapt the above into
+   typed props/callbacks. Push pure rules and formatting down to L0.
+4. **L3 — Views.** Pure `*View.tsx` and component-barrel exports, render
+   props/callbacks without directly importing runtime API or store or calling
+   `fetch()`. Storybook can render them without a live daemon.
+
+Within the design system the corresponding downward dependency order is
+`ui/tokens` and pure theme engine (L0, **React/MUI-free**), `ui/primitives`
+(L1, generic interaction/geometry), `ui/workbench` (L2, compositions), product
+views (L3). Never import a product controller, API, store or a feature
+component into a token or generic primitive. New loading components are pure
+presentations of state passed in via props, not network or transcript models.
+Use lower-layer imports rather than importing the mixed public `ui` barrel
+from L0.
+
+## 6. Automated guardrails and acceptance
+
+[`web/src/ui/designSystem.test.ts`](../web/src/ui/designSystem.test.ts)
+checks the semantic role, icon and border vocabularies, root-relative
+geometry/typography, truncation, MUI glyph defaults and shared loading
+presentations. Static checks cover `ui/primitives/*.tsx` and
+`ui/workbench/*.tsx` for unscaled text, chrome lengths and fixed pixel glyphs.
+Hairlines and measured layout constraints are distinct from icon dimensions.
+
+`tools/check-ui-boundaries.ts` enforces UI dependency direction and all six
+zero-tolerance product invariants: no-ui-fetch, no-tsx-api, no-tsx-store,
+pure-components-barrel, pure-api-layer, pure-services-layer. Do not weaken
+these checks to accommodate a view change. `tools/check-structure.ts` enforces
+the 800-line TypeScript/TSX file, 150-line function and 40-hook limits without
+growing legacy allowances.
+
+From the repository root in the pinned shell:
+
+```sh
+nix develop -c just test-web
+nix develop -c bun tools/check-ui-boundaries.ts
+nix develop -c bun tools/check-structure.ts
+nix develop -c bash tools/check-docs-index.sh
+nix develop -c just build-web
+```
+
+For rendered acceptance use the real Cowboy theme in light and dark, at
+root sizes 10.4 / 13 / 15.6px and Desktop viewport widths 1280 / 1512 / 1920.
+Check that labels and glyphs scale together; narrow rows ellipsize instead
+of overflowing; fixed-height chrome doesn't clip; shortcuts stay visible
+and attached to actions; focus and selected state are distinct; progress and
+skeletons do not jitter when paused or under reduced motion. Preserve the
+Mobile touch and swipe contracts when changing shared components.
