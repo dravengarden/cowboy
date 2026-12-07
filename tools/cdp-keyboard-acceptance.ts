@@ -538,9 +538,9 @@ try {
     await until("document.querySelector('[data-desktop-leader-menu=\"root\"]')", "which-key panel");
     check(
       await page.evaluate<boolean>(
-        'Boolean(document.querySelector(\'[data-composer-action="attach"] [data-shortcut-state="active"]\'))',
+        'Boolean(document.querySelector(\'[data-composer-action="source"] [data-shortcut-state="active"]\')) && !document.querySelector(\'[data-composer-action="attach"] kbd\')',
       ),
-      "Armed leader lights the ␣F slot",
+      "Armed leader lights the ␣UE slot while rich-text Attach omits its keycap",
     );
     await sleep(250); // let the which-key entrance animation finish
     await shot("1-leader-which-key");

@@ -430,9 +430,11 @@ export async function runDesktopComposerBrowserConformance(
       check(up.defaultPrevented, "The leader Space never activates a button on keyup");
       await tick();
       check(
-        button("attach").querySelector("[data-shortcut-state='active']") &&
-          button("attach").querySelector('kbd[aria-label="Space F"]'),
-        "Armed leader lights the Attach slot as one ␣F keycap",
+        !button("attach").querySelector("kbd") &&
+          !button("slash").querySelector("kbd") &&
+          button("source").querySelector("[data-shortcut-state='active']") &&
+          button("source").querySelector('kbd[aria-label="Space U E"]'),
+        "Armed leader lights the Source slot while rich-text Slash/Attach omit keycaps",
       );
       flushSync(() =>
         region.dispatchEvent(
@@ -655,13 +657,13 @@ export async function runDesktopComposerBrowserConformance(
 
     prefix();
     check(
-      button("attach").querySelector("[data-shortcut-state='active']"),
+      button("source").querySelector("[data-shortcut-state='active']"),
       "Armed leader lights the continuation slot",
     );
     key("Escape", "Escape");
     check(
-      button("attach").querySelector("[data-shortcut-state='available']"),
-      "At rest the in-scope ␣F slot is available, not lit",
+      button("source").querySelector("[data-shortcut-state='available']"),
+      "At rest the in-scope ␣UE slot is available, not lit",
     );
     flushSync(() => workspace.focusRegion("conversation.transcript"));
     const outside = calls.length;
@@ -676,8 +678,17 @@ export async function runDesktopComposerBrowserConformance(
     prefix();
     key("f", "KeyF", { isComposing: true });
     check(calls.length === outside, "Composition owns keys");
+    const textDuringIme = editorRef.current.getValue();
+    const sourceBeforeIme = button("source").getAttribute("aria-pressed");
     check(
-      button("source").disabled && button("bold").disabled,
+      !button("source").disabled && !button("bold").disabled,
+      "Toolbar controls stay visually steady during IME composition",
+    );
+    button("source").click();
+    button("bold").click();
+    check(
+      button("source").getAttribute("aria-pressed") === sourceBeforeIme &&
+        editorRef.current.getValue() === textDuringIme,
       "No source/formatting reconfigure during IME",
     );
     flushSync(() => clearImeStatus());
