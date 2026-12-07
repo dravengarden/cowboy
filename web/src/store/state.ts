@@ -471,8 +471,9 @@ export const qLiveGeneration = new Map<string, number>();
 
 export const qStatus = new Map<string, DeliveryStatus>();
 
-// Why a held row will not send, when the Hub said so (an addressed
-// `command_result`). Absent for an ordinary acknowledgement timeout.
+// Specific reasons a held delivery cannot proceed (Hub refusal, local storage,
+// native turn outcome). Ordinary acknowledgement timeouts have a default
+// presentation reason, not a refusal, so transcript recovery can still park.
 export const qFailure = new Map<string, string>();
 
 export const draftDispatches = new Set<string>();
@@ -508,17 +509,17 @@ export const retiringRecoveryDrafts = new Set<string>();
 export const qRestores = new Map<string, Promise<void>>();
 
 // Presentation starts at the gesture, before dataset discovery or IndexedDB
-// restoration. These previews never enter the transport or durable retry lane.
-// The real mutation takes ownership synchronously once its baseline is ready.
+// restoration. Keep the admission identity until the durable write resolves,
+// but stop projecting the preview once the real mutation takes ownership.
 export const queuePreviews = new Map<string, Map<string, {
   project: (value: QValue) => QValue;
   row?: QueuedMessage;
+  admitted: boolean;
 }>>();
 
 // --- Delivery stall watchdogs ----------------------------------------------
 //
-// `sending` has the acknowledgement timeout above; `pending` and `committing`
-// had no owner at all. `pending` is meant to be re-driven by the next
+// `sending` has the acknowledgement timeout below. `pending` is meant to be re-driven by the next
 // reconnect, but that replay reads `pendingForSend()`, which skips a mutation
 // whose durable admission is still open — so a row committed across a socket
 // bounce could be silently dropped by the very resend meant to rescue it and
@@ -540,9 +541,18 @@ export const stallTimers = new Map<string, {
 // cmid → its pending/timeout timers, so reconcile/retry can clear them. Shared
 // by the chat overlay AND the queue path (`armQTimers`).
 export const optTimers = new Map<string, {
+  readonly session: string;
+  readonly owner: "mutation" | "echo";
   check?: ReturnType<typeof setTimeout>;
   fail?: ReturnType<typeof setTimeout>;
 }>();
+
+export function clearOptTimers(cmid: string): void {
+  const timers = optTimers.get(cmid);
+  if (timers?.check !== undefined) clearTimeout(timers.check);
+  if (timers?.fail !== undefined) clearTimeout(timers.fail);
+  optTimers.delete(cmid);
+}
 
 // --- Queue + draft commands -------------------------------------------------
 //

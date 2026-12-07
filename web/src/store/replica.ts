@@ -21,7 +21,7 @@ import { type ArgsOf, type ClientSnapshot, type LocalPersistence, type Mutators,
 import { IdbPersistenceError } from "@cowboy/state-sync-idb";
 import { useSyncExternalStore } from "react";
 import { type HeldDeliverySummary, NO_OBLIGATIONS, type QValue, type QueuedMessage, type SessionObligations, type State, type TranscriptSource, newCmid, orderMutators, titleMutators } from "./types";
-import { cachedTailListeners, clearBoundaries, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qStatus, reconnect, replica, replicaTails, rt, sessionHydrations, setState, syncBase, syncClients, syncStatusListeners, touchTranscriptSession, transcriptEpoch, transcriptIsCached } from "./state";
+import { cachedTailListeners, clearBoundaries, clearOptTimers, completeQuestionPages, emitInteractive, isRemovedSession, liveness, notify, outage, qClients, qFailure, qStatus, reconnect, replica, replicaTails, rt, sessionHydrations, setState, syncBase, syncClients, syncStatusListeners, touchTranscriptSession, transcriptEpoch, transcriptIsCached } from "./state";
 
 export function withoutReplicaSyncedAt(current: State): Omit<State, "replicaSyncedAt"> {
   const { replicaSyncedAt: _replicaSyncedAt, ...rest } = current;
@@ -334,7 +334,11 @@ export async function restoreHeld(sessionId: string): Promise<readonly string[]>
 export function forgetSettledHeld(sessionId: string, held: readonly string[]): void {
   const pending = new Set((qClients.get(sessionId)?.pending() ?? []).map((mutation) => mutation.id));
   for (const id of held) {
-    if (!pending.has(id) && qStatus.get(id) === "failed") qStatus.delete(id);
+    if (!pending.has(id) && qStatus.get(id) === "failed") {
+      qStatus.delete(id);
+      qFailure.delete(id);
+      clearOptTimers(id);
+    }
   }
 }
 

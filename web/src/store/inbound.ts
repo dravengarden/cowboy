@@ -32,7 +32,7 @@ import { acknowledgeActionProbe, clearBoundaries, completeQuestionPages, configO
 import { discardReplicaTimeline, dropReplicaSession, markTranscriptLive, persistHeld, prefetch, retainReplicaSessions, schedulePrefetch, schedulePrefetchAfterActive, scheduleReplicaTail, withoutReplicaSyncedAt } from "./replica";
 import { commitSessions, mobileReviewClient } from "./workspace";
 import { dropClearedPrefix, fillSnapshotJoinGap, hydrateSession, releaseHistoryTail } from "./history";
-import { commitQueue, deliveryStatusIds, forgetDeliveryFailure, observeRecoveredSend, rescueOrphanedDelivery, retireEchoedRecoveryDrafts, settleStaleRowMutation } from "./queueCore";
+import { commitQueue, forgetDeliveryFailure, observeRecoveredSend, rescueOrphanedDelivery, retireEchoedRecoveryDrafts, settleStaleRowMutation } from "./queueCore";
 import { applyQueuePatch, clearOptTimers, isQueuedSend, reconcileOptimistic, reconcileReadyOptimistic, restoreRefusedQueuedSend } from "./queueRecovery";
 
 function syncSessionDelta(next: SessionMeta[], removed: boolean): void {
@@ -232,16 +232,19 @@ function applyCommandResult(
   mutationRejected(msg.session_id, pending.name, pending.id, (pending.args as { id?: string }).id, msg.outcome);
   if (msg.outcome === "stale") {
     // The session is fine; only the targeted row is gone. Keep an edit's
-    // text, retire the mutation, and say what happened once.
+    // text, retire the mutation, and say what happened once. That recovery
+    // write can itself stall: hold the rejected mutation before awaiting it.
+    qStatus.set(pending.id, "failed");
+    qFailure.set(pending.id, msg.message);
+    commitQueue(msg.session_id);
+    persistHeld(msg.session_id);
     void settleStaleRowMutation(msg.session_id, pending);
     return;
   }
   deliveryDiagnostic("delivery", msg.session_id, "anomaly.send_error", { cmid: msg.cmid, outcome: msg.outcome }, "anomaly");
   const reason = msg.outcome === "not_found" ? "This session no longer exists" : msg.message;
-  for (const id of deliveryStatusIds(pending.id, (pending.args as { row?: QueuedMessage }).row?.cmid)) {
-    qStatus.set(id, "failed");
-    qFailure.set(id, reason);
-  }
+  qStatus.set(pending.id, "failed");
+  qFailure.set(pending.id, reason);
   commitQueue(msg.session_id);
   persistHeld(msg.session_id);
   if (msg.outcome === "not_found") void rescueOrphanedDelivery(msg.session_id, pending);

@@ -1,6 +1,6 @@
 import type { ArgsOf } from "@cowboy/state-sync";
 import { type Attachment, buildContentBlocks } from "../attachments";
-import { type DeliveryOrigin, type DeliveryStatus } from "../localFirstDelivery.ts";
+import { type DeliveryOrigin, type DeliveryStatus, SENDING_STALL_MS } from "../localFirstDelivery.ts";
 import { type MobileReviewState, mobileReviewMutators } from "../mobileReviewState";
 import { type ClientCapacity, type ConfigOption, type ContentBlock, type DraftSchedule, type Envelope, type MachineSummary, type SessionMeta, type WireDeliveryOrigin } from "../protocol";
 import { type DraftActivation, type QueueValue, type QueuedSendArgs, queueMutators } from "../queueMutators.ts";
@@ -49,8 +49,7 @@ export interface QueuedMessage extends WrapUpOutboxFields {
    *  `sending` (awaiting service confirmation), or `failed`. A confirmed server
    *  row carries no status. */
   status?: DeliveryStatus;
-  /** Why the Hub refused this row for good (an addressed `command_result`).
-   *  Absent for an ordinary acknowledgement timeout. */
+  /** Why this local delivery needs attention (a refusal or stalled phase). */
   failure?: string;
   /** Where this local row came from, so a failed send can return there. */
   origin?: DeliveryOrigin;
@@ -233,7 +232,7 @@ export type MeHandshake = "reconnect" | "logout" | "keep";
 // Native remote image prompts can take 30–33s to produce an authoritative echo.
 // Check an unconfirmed send early, but keep a bounded minute for slow transport
 // and provider echo. A deadline still means unconfirmed, never proven lost.
-export const SEND_TIMEOUT_MS = 60_000;
+export const SEND_TIMEOUT_MS = SENDING_STALL_MS;
 
 export const SEND_CHECK_MS = 10_000;
 

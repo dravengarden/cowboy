@@ -82,15 +82,19 @@ export const CONNECTED_PENDING_STALL_MS = 20_000;
  * another tab never settles. */
 export const COMMITTING_STALL_MS = 15_000;
 
+// Image prompts on remote agents may need 30–33 seconds before their echo.
+// Every sending row needs an acknowledgement deadline, even after a replay.
+export const SENDING_STALL_MS = 60_000;
+
+export const UNCONFIRMED_DELIVERY_REASON = "Cowboy did not confirm delivery. Your local copy is retained.";
+
 /**
- * How long a locally-committed row may rest in each unconfirmed phase before
- * the user is handed an escape, or `null` when some other owner already ends
- * the phase.
+ * How long a row may rest in each unconfirmed phase before the user is
+ * handed an escape. Reconcile the acknowledgement timer for `sending` just
+ * like the stall timers for `pending` and `committing`: a transport attempt
+ * or a reconnect is not proof that the timer still exists.
  *
- * Every phase needs exactly one owner. `sending` has always had the
- * acknowledgement timeout; `pending` and `committing` had nothing, so a lost
- * transport or durability event parked a row on "Waiting for Cowboy…" or
- * "Saving…" indefinitely — no failure chrome, no Retry. Offline is the one
+ * Every phase needs exactly one owner. Offline is the one
  * legitimate rest: `pending` with the socket down IS the offline-first
  * contract, and failing it would call a healthy queued prompt broken
  * (docs/offline-first-sync.md: "a timeout is not evidence of failure when the
@@ -106,9 +110,8 @@ export function deliveryStallMs(
       return connected ? CONNECTED_PENDING_STALL_MS : null;
     case "committing":
       return COMMITTING_STALL_MS;
-    // Owned by the acknowledgement timeout armed when the frame left the tab.
     case "sending":
-      return null;
+      return SENDING_STALL_MS;
     // Terminal: already carries Retry / Return / Discard.
     case "failed":
       return null;
