@@ -115,11 +115,11 @@ export function MessageJumpTrigger({
             ...UI_CHIP_LABEL,
             ...uiHitSlop(24),
             height: uiSize(24),
-            width: uiSize(86),
-            px: uiSize(5),
-            gap: uiSize(2),
+            minWidth: uiSize(44),
+            px: uiSize(6),
+            gap: uiSize(3),
             display: "inline-flex",
-            justifyContent: "space-between",
+            justifyContent: "center",
             color: open ? tokens.accent.fg : tokens.text.secondary,
             bgcolor: open ? tokens.accent.softBg : tokens.surface.panel,
             border: `1px solid ${open ? tokens.accent.softBorder : tokens.border.subtle}`,
@@ -129,7 +129,7 @@ export function MessageJumpTrigger({
           }}
         >
           <Text role="mono" tabular truncate sx={{ fontSize: UI_TYPE.sm }}>
-            {index ?? "—"} / {total}
+            {index ?? "—"}/{total}
           </Text>
           <DropdownCaret open={open} />
         </ButtonBase>

@@ -19,6 +19,7 @@ import { DesktopCommandContext } from "../commands/commandRegistryStore";
 import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { clearNativeCompositionHold } from "../commands/keyIntent";
 import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
+import { resolveDockDensity } from "../reader/DockOverflowPopover";
 import { FollowBar } from "../reader/DesktopConversationReader";
 import type { PaneSlot } from "../stage/tilingStore";
 import { clearImeStatus, setImeComposing } from "../vim/imeStatusStore";
@@ -436,8 +437,8 @@ test("dock verbs and lifecycle controls stay mounted, icon + keycap only, while 
       );
     }
   }
-  assert.match(idleButtons[0]!, /— \/ 2/);
-  assert.match(focusedButtons[0]!, /2 \/ 2/);
+  assert.match(idleButtons[0]!, /—\/2/);
+  assert.match(focusedButtons[0]!, /2\/2/);
   assert.deepEqual(idleButtons.slice(1, 7).map(disabled), Array(6).fill(true));
   assert.deepEqual(focusedButtons.slice(1, 7).map(disabled), [
     false,
@@ -454,7 +455,7 @@ test("dock verbs and lifecycle controls stay mounted, icon + keycap only, while 
   assert.equal(disabled(focusedButtons[10]!), false);
   assert.equal(disabled(focusedButtons[11]!), false);
   assert.match(focusedButtons[10]!, /data-ui-chrome-action="danger"/);
-  assert.match(focusedButtons[11]!, /data-ui-cache-impact/);
+  assert.doesNotMatch(focusedButtons[11]!, /data-ui-cache-impact/);
   assert(focusedButtons[10]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")));
   assert(focusedButtons[11]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")));
   assert.match(
@@ -465,18 +466,46 @@ test("dock verbs and lifecycle controls stay mounted, icon + keycap only, while 
   assert.match(readerSource, /isBareEscape\(event\.nativeEvent\)/);
 });
 
-test("follow morphs between F and G with an in-place badge, not passive words", () => {
+test("follow morphs between F and G with an unread badge only when held with unread messages", () => {
   const following = renderFollow();
-  const held = renderFollow({ following: false, newCount: 3 });
+  const heldQuiet = renderFollow({ following: false, newCount: 0 });
+  const heldUnread = renderFollow({ following: false, newCount: 3 });
   assert.match(following, /Stay here \(hold auto-follow\) \(F\)/);
   assert.match(following, /PushPinOutlinedIcon/);
-  assert.match(held, /Jump to latest \(3 new\) \(G\)/);
-  assert.match(held, /ArrowDownwardOutlinedIcon/);
-  for (const html of [following, held]) {
+  assert.doesNotMatch(following, /data-reader-new-count/);
+  assert.doesNotMatch(heldQuiet, /data-reader-new-count/);
+  assert.match(heldUnread, /Jump to latest \(3 new\) \(G\)/);
+  assert.match(heldUnread, /ArrowDownwardOutlinedIcon/);
+  assert.match(heldUnread, /data-reader-new-count/);
+  for (const html of [following, heldQuiet, heldUnread]) {
     assert.doesNotMatch(html, />\s*(Held|Following)(?: · [^<]*)?<\//);
-    assert.match(html, /data-reader-new-count/);
     const group = between(html, 'data-cockpit-follow="1"', 'data-dock-action="stop"');
     assert.equal((group.match(/<button\b/g) ?? []).length, 1);
+  }
+});
+
+test("PaneControlDock progressively compacts keycaps and folds secondary actions when narrow", () => {
+  assert.equal(resolveDockDensity(640, 10.4), "full");
+  assert.equal(resolveDockDensity(480, 10.4), "compact");
+  assert.equal(resolveDockDensity(320, 10.4), "narrow");
+  // Larger root font scale raises the pixel breakpoints proportionally.
+  assert.equal(resolveDockDensity(640, 13), "compact");
+
+  const compactHtml = renderFollow({ densityOverride: "compact", cursor: messageCursor });
+  const compactButtons = dockButtons(compactHtml);
+  assert.equal(compactButtons.length, 12);
+  for (const button of compactButtons.slice(1)) {
+    assert.doesNotMatch(button, /<kbd/);
+    assert.match(button, /aria-label="[^"]+\([^)]+\)"/);
+  }
+
+  const narrowHtml = renderFollow({ densityOverride: "narrow", cursor: messageCursor });
+  const narrowButtons = dockButtons(narrowHtml);
+  // Jump trigger, overflow trigger, Follow, Stop, Clear.
+  assert.equal(narrowButtons.length, 5);
+  assert.match(narrowButtons[1]!, /data-dock-overflow-trigger/);
+  for (const button of narrowButtons.slice(2)) {
+    assert.doesNotMatch(button, /<kbd/);
   }
 });
 

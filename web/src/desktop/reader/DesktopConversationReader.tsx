@@ -24,7 +24,6 @@ import { ExploreTranscript } from "../../explore/ExploreSurface";
 import type { TranscriptProjection } from "../../explore/exploreStore";
 import { ReaderViewport } from "../../ui/workbench/ReaderViewport";
 import {
-  CacheImpactMark,
   ChromeAction,
   isBareEscape,
   KeyClaim,
@@ -48,6 +47,13 @@ import {
   MessageJumpTrigger,
   type TranscriptMessage,
 } from "./MessageJumpPopover";
+import {
+  type DockDensity,
+  type DockOverflowItem,
+  DockOverflowPopover,
+  DockOverflowTrigger,
+  useDockDensity,
+} from "./DockOverflowPopover";
 import {
   useDesktopReaderController,
   type ReaderMessageAction,
@@ -238,11 +244,13 @@ function DockAction(props: Omit<ComponentProps<typeof ChromeAction>, "text" | "n
 function MessageFocusActions({
   cursor,
   inScope,
+  hideKeycap,
   onMessageAction,
   onClearCursor,
 }: {
   cursor: ReaderMessageCursor | null;
   inScope: boolean;
+  hideKeycap: boolean;
   onMessageAction: (action: ReaderMessageAction) => void;
   onClearCursor: () => void;
 }) {
@@ -253,7 +261,7 @@ function MessageFocusActions({
       aria-label="Message actions"
       direction="row"
       alignItems="center"
-      gap={uiSize(4)}
+      gap={uiSize(3)}
     >
       {CURSOR_ACTIONS.map(({ key, label, icon }) => (
         <DockAction
@@ -261,6 +269,7 @@ function MessageFocusActions({
           label={label}
           icon={icon}
           shortcut={key}
+          hideKeycap={hideKeycap}
           disabled={!cursor?.actions.includes(key)}
           inScope={inScope}
           onClick={() => onMessageAction(key)}
@@ -270,6 +279,7 @@ function MessageFocusActions({
         icon={<CloseRounded />}
         shortcut="Esc"
         label="Dismiss message actions"
+        hideKeycap={hideKeycap}
         disabled={!cursor}
         inScope={inScope}
         onClick={onClearCursor}
@@ -281,9 +291,11 @@ function MessageFocusActions({
 function LifecycleControls({
   lifecycle,
   inScope,
+  hideKeycap,
 }: {
   lifecycle?: ConversationLifecycle | undefined;
   inScope: boolean;
+  hideKeycap: boolean;
 }) {
   return (
     <>
@@ -292,6 +304,7 @@ function LifecycleControls({
           icon={<Stop />}
           label="Stop current turn"
           shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")}
+          hideKeycap={hideKeycap}
           scope="global"
           inScope={lifecycle?.stop.inScope ?? inScope}
           tone={lifecycle?.stop.busy ? "danger" : "neutral"}
@@ -301,14 +314,10 @@ function LifecycleControls({
       </Box>
       <Box data-dock-action="clear" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>
         <DockAction
-          icon={
-            <>
-              <CleaningServicesOutlined />
-              <CacheImpactMark />
-            </>
-          }
+          icon={<CleaningServicesOutlined />}
           label="Clear conversation · start with a fresh context"
           shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")}
+          hideKeycap={hideKeycap}
           // The chord belongs to both the reader and its bound Prompt.
           scope="global"
           inScope={lifecycle?.clear?.inScope ?? inScope}
@@ -324,12 +333,14 @@ function ViewControls({
   projection,
   inScope,
   paneFocused,
+  hideKeycap,
   onToggleProjection,
   onOpenBranches,
 }: {
   projection: TranscriptProjection;
   inScope: boolean;
   paneFocused: boolean;
+  hideKeycap: boolean;
   onToggleProjection: () => void;
   onOpenBranches?: (() => void) | undefined;
 }) {
@@ -341,6 +352,7 @@ function ViewControls({
           label={history ? "Switch to Explore view" : "Switch to History view"}
           icon={history ? <AutoStoriesOutlined /> : <HistoryOutlined />}
           shortcut="V"
+          hideKeycap={hideKeycap}
           active={!history}
           inScope={inScope}
           onClick={onToggleProjection}
@@ -351,6 +363,7 @@ function ViewControls({
           label="Branches & lineage"
           icon={<GitForkIcon />}
           shortcut="␣SB"
+          hideKeycap={hideKeycap}
           inScope={paneFocused}
           disabled={!onOpenBranches}
           onClick={() => onOpenBranches?.()}
@@ -365,12 +378,14 @@ function FollowControl({
   newCount,
   paneId,
   inScope,
+  hideKeycap,
   onClick,
 }: {
   following: boolean;
   newCount: number;
   paneId?: PaneSlotId | undefined;
   inScope: boolean;
+  hideKeycap: boolean;
   onClick: () => void;
 }) {
   const tokens = useUiTokens();
@@ -379,6 +394,7 @@ function FollowControl({
     : newCount
       ? `Jump to latest (${newCount} new)`
       : "Jump to latest";
+  const showUnread = !following && newCount > 0;
   return (
     <Box
       data-cockpit-follow={paneId}
@@ -388,42 +404,111 @@ function FollowControl({
     >
       <DockAction
         icon={
-          <Box
-            component="span"
-            sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(2) }}
-          >
-            {following ? <PushPinOutlined /> : <ArrowDownwardOutlined />}
-            {/* Reserve the badge slot at all times, including its absence. */}
+          showUnread ? (
             <Box
               component="span"
-              data-reader-new-count=""
-              aria-hidden
-              sx={{
-                width: uiSize(22),
-                height: uiSize(14),
-                visibility: !following && newCount > 0 ? "visible" : "hidden",
-                display: "grid",
-                placeItems: "center",
-                fontSize: UI_TYPE.xs,
-                lineHeight: 1,
-                fontVariantNumeric: "tabular-nums",
-                color: tokens.accent.fg,
-                bgcolor: tokens.accent.softBg,
-                borderRadius: `${UI_RADIUS.inset}px`,
-              }}
+              sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
             >
-              {newCount > 99 ? "99+" : newCount}
+              <ArrowDownwardOutlined />
+              <Box
+                component="span"
+                data-reader-new-count=""
+                aria-hidden
+                sx={{
+                  px: uiSize(4),
+                  height: uiSize(14),
+                  display: "inline-grid",
+                  placeItems: "center",
+                  fontSize: UI_TYPE.xs,
+                  lineHeight: 1,
+                  fontVariantNumeric: "tabular-nums",
+                  color: tokens.accent.fg,
+                  bgcolor: tokens.accent.softBg,
+                  borderRadius: `${UI_RADIUS.inset}px`,
+                }}
+              >
+                {newCount > 99 ? "99+" : newCount}
+              </Box>
             </Box>
-          </Box>
+          ) : following ? (
+            <PushPinOutlined />
+          ) : (
+            <ArrowDownwardOutlined />
+          )
         }
         label={label}
         shortcut={following ? "F" : "G"}
+        hideKeycap={hideKeycap}
         inScope={inScope}
         active={!following}
         onClick={onClick}
       />
     </Box>
   );
+}
+
+function buildDockOverflowItems({
+  cursor,
+  inScope,
+  paneFocused,
+  projection,
+  onMessageAction,
+  onClearCursor,
+  onToggleProjection,
+  onOpenBranches,
+}: {
+  cursor: ReaderMessageCursor | null;
+  inScope: boolean;
+  paneFocused: boolean;
+  projection: TranscriptProjection;
+  onMessageAction: (action: ReaderMessageAction) => void;
+  onClearCursor: () => void;
+  onToggleProjection: () => void;
+  onOpenBranches?: (() => void) | undefined;
+}): DockOverflowItem[] {
+  const history = projection === "history";
+  return [
+    ...CURSOR_ACTIONS.map(({ key, label, icon }) => ({
+      id: `msg-${key}`,
+      label,
+      icon,
+      shortcut: key,
+      disabled: !cursor?.actions.includes(key),
+      inScope,
+      section: "message" as const,
+      onSelect: () => onMessageAction(key),
+    })),
+    {
+      id: "msg-esc",
+      label: "Dismiss message actions",
+      icon: <CloseRounded />,
+      shortcut: "Esc",
+      disabled: !cursor,
+      inScope,
+      section: "message",
+      onSelect: onClearCursor,
+    },
+    {
+      id: "view-projection",
+      label: history ? "Switch to Explore view" : "Switch to History view",
+      icon: history ? <AutoStoriesOutlined /> : <HistoryOutlined />,
+      shortcut: "V",
+      active: !history,
+      inScope,
+      section: "view",
+      onSelect: onToggleProjection,
+    },
+    {
+      id: "view-branches",
+      label: "Branches & lineage",
+      icon: <GitForkIcon />,
+      shortcut: "␣SB",
+      disabled: !onOpenBranches,
+      inScope: paneFocused,
+      section: "view",
+      onSelect: () => onOpenBranches?.(),
+    },
+  ];
 }
 
 /** All controls live in one row, regardless of cursor or session state. */
@@ -443,6 +528,7 @@ export function FollowBar({
   onToggleProjection,
   onOpenBranches,
   lifecycle,
+  densityOverride,
 }: {
   following: boolean;
   paneId?: PaneSlotId | undefined;
@@ -459,18 +545,44 @@ export function FollowBar({
   onToggleProjection: () => void;
   onOpenBranches?: (() => void) | undefined;
   lifecycle?: ConversationLifecycle | undefined;
+  densityOverride?: DockDensity | undefined;
 }) {
   const [jumpOpen, setJumpOpen] = useState(false);
+  const [overflowOpen, setOverflowOpen] = useState(false);
+  const hostRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const overflowRef = useRef<HTMLButtonElement>(null);
   const jumpId = useId();
+  const overflowId = useId();
+  const density = useDockDensity(hostRef, densityOverride);
+  const hideKeycap = density !== "full";
+  const narrow = density === "narrow";
   const dismissJump = (restoreFocus: boolean) => {
     setJumpOpen(false);
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   };
+  const dismissOverflow = (restoreFocus: boolean) => {
+    setOverflowOpen(false);
+    if (restoreFocus) overflowRef.current?.focus({ preventScroll: true });
+  };
+  const overflowItems = narrow
+    ? buildDockOverflowItems({
+        cursor,
+        inScope,
+        paneFocused,
+        projection,
+        onMessageAction,
+        onClearCursor,
+        onToggleProjection,
+        onOpenBranches,
+      })
+    : [];
   return (
     <PaneControlDock
+      hostRef={hostRef}
+      density={density}
       overlay={
-        jumpOpen && (
+        jumpOpen ? (
           <MessageJumpPopover
             id={jumpId}
             messages={messages}
@@ -482,7 +594,14 @@ export function FollowBar({
               onJump(key);
             }}
           />
-        )
+        ) : narrow && overflowOpen ? (
+          <DockOverflowPopover
+            id={overflowId}
+            items={overflowItems}
+            triggerRef={overflowRef}
+            onDismiss={dismissOverflow}
+          />
+        ) : null
       }
     >
       <MessageJumpTrigger
@@ -491,32 +610,52 @@ export function FollowBar({
         open={jumpOpen}
         index={cursor?.index}
         total={messages.length}
-        onClick={() => setJumpOpen((open) => !open)}
+        onClick={() => {
+          setOverflowOpen(false);
+          setJumpOpen((open) => !open);
+        }}
       />
       <PaneControlDockDivider />
-      <MessageFocusActions
-        cursor={cursor}
-        inScope={inScope}
-        onMessageAction={onMessageAction}
-        onClearCursor={onClearCursor}
-      />
-      <PaneControlDockDivider />
-      <ViewControls
-        projection={projection}
-        inScope={inScope}
-        paneFocused={paneFocused}
-        onToggleProjection={onToggleProjection}
-        onOpenBranches={onOpenBranches}
-      />
+      {narrow ? (
+        <DockOverflowTrigger
+          triggerRef={overflowRef}
+          open={overflowOpen}
+          controlsId={overflowId}
+          onClick={() => {
+            setJumpOpen(false);
+            setOverflowOpen((open) => !open);
+          }}
+        />
+      ) : (
+        <>
+          <MessageFocusActions
+            cursor={cursor}
+            inScope={inScope}
+            hideKeycap={hideKeycap}
+            onMessageAction={onMessageAction}
+            onClearCursor={onClearCursor}
+          />
+          <PaneControlDockDivider />
+          <ViewControls
+            projection={projection}
+            inScope={inScope}
+            paneFocused={paneFocused}
+            hideKeycap={hideKeycap}
+            onToggleProjection={onToggleProjection}
+            onOpenBranches={onOpenBranches}
+          />
+        </>
+      )}
       <PaneControlDockDivider />
       <FollowControl
         following={following}
         newCount={newCount}
         paneId={paneId}
         inScope={inScope}
+        hideKeycap={hideKeycap}
         onClick={onClick}
       />
-      <LifecycleControls lifecycle={lifecycle} inScope={inScope} />
+      <LifecycleControls lifecycle={lifecycle} inScope={inScope} hideKeycap={hideKeycap} />
     </PaneControlDock>
   );
 }

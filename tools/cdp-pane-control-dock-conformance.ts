@@ -188,7 +188,7 @@ try {
   );
   await key("Enter", "Enter", 13);
   await until(
-    `!${pop} && document.activeElement?.dataset.key==="7" && ${trigger}.textContent.includes("3 / 40")`,
+    `!${pop} && document.activeElement?.dataset.key==="7" && ${trigger}.textContent.includes("3/40")`,
     "jump sets #3 message cursor",
   );
   await until(
@@ -237,7 +237,7 @@ try {
   await page.send("Input.insertText", { text: "21" });
   await key("Enter", "Enter", 13);
   await until(
-    `!${pop} && document.activeElement?.dataset.key==="61" && ${trigger}.textContent.includes("21 / 40")`,
+    `!${pop} && document.activeElement?.dataset.key==="61" && ${trigger}.textContent.includes("21/40")`,
     "Explore jumps across loaded pages",
   );
   await key("V", "KeyV", 86, 8);

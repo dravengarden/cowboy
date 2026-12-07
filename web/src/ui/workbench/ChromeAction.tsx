@@ -44,6 +44,8 @@ export interface ChromeActionProps {
   opens?: boolean | undefined;
   /** Opens a dropdown in place: shows the `DropdownCaret` before the keycap (L68); `true` = open. */
   dropdown?: boolean | "open" | undefined;
+  /** Shed the visible keycap when the containing toolbar narrows; shortcut stays in aria-label and tooltip. */
+  hideKeycap?: boolean | undefined;
 }
 
 /**
@@ -67,6 +69,7 @@ export function ChromeAction({
   disabled = false,
   opens = false,
   dropdown,
+  hideKeycap = false,
 }: ChromeActionProps): React.JSX.Element {
   const tokens = useUiTokens();
   const palette =
@@ -101,8 +104,8 @@ export function ChromeAction({
         height: uiSize(24),
         // L36: drawn as the 24px chip, hit as ≥ 28px.
         ...uiHitSlop(24),
-        pl: uiSize(6),
-        pr: uiSize(3),
+        pl: hideKeycap ? uiSize(5) : uiSize(6),
+        pr: hideKeycap ? uiSize(5) : uiSize(3),
         borderRadius: `${String(UI_RADIUS.control)}px`,
         bgcolor: palette.bg,
         border: `1px solid ${palette.border}`,
@@ -157,14 +160,16 @@ export function ChromeAction({
       </Box>
       {text ? <span>{text}</span> : null}
       {dropdown ? <DropdownCaret open={dropdown === "open"} /> : null}
-      <Keycap
-        keys={shortcut}
-        size="xs"
-        surface={tone === "primary" ? "onSolid" : "default"}
-        scope={scope}
-        // A disabled control's key does nothing (FOCUS.md: disabled ⇒ inactive).
-        state={disabled || !inScope ? "inactive" : active ? "active" : "available"}
-      />
+      {!hideKeycap ? (
+        <Keycap
+          keys={shortcut}
+          size="xs"
+          surface={tone === "primary" ? "onSolid" : "default"}
+          scope={scope}
+          // A disabled control's key does nothing (FOCUS.md: disabled ⇒ inactive).
+          state={disabled || !inScope ? "inactive" : active ? "active" : "available"}
+        />
+      ) : null}
       {opens ? <OpensChevron /> : null}
     </ButtonBase>
   );

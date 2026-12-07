@@ -1,5 +1,5 @@
 import { Box } from "@mui/material";
-import type { ReactNode } from "react";
+import type { ReactNode, RefObject } from "react";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, uiSize } from "../tokens/designTokens";
 
@@ -7,6 +7,10 @@ export interface PaneControlDockProps {
   children: ReactNode;
   /** A transient surface positioned above the row, never another toolbar. */
   overlay?: ReactNode;
+  /** Ref on the full-width viewport overlay host for responsive width measurement. */
+  hostRef?: RefObject<HTMLDivElement | null> | undefined;
+  /** Optional responsive density marker for diagnostics and tests. */
+  density?: "full" | "compact" | "narrow" | undefined;
 }
 
 /**
@@ -15,18 +19,18 @@ export interface PaneControlDockProps {
  * Only the row and its overlay take pointer input; neither consumes space
  * in the reader's layout.
  */
-export function PaneControlDock({ children, overlay }: PaneControlDockProps) {
+export function PaneControlDock({ children, overlay, hostRef, density }: PaneControlDockProps) {
   const tokens = useUiTokens();
   const bar = {
     display: "flex",
     flexDirection: "row",
     flex: "0 0 auto",
     alignItems: "center",
-    gap: uiSize(4),
+    gap: uiSize(3),
     maxWidth: "100%",
     height: `calc(${uiSize(28)} + 2px)`,
     pointerEvents: "auto",
-    px: uiSize(4),
+    px: uiSize(3),
     py: uiSize(2),
     fontFamily: UI_FONT_FAMILY.ui,
     fontSize: UI_TYPE.sm,
@@ -44,7 +48,9 @@ export function PaneControlDock({ children, overlay }: PaneControlDockProps) {
   } as const;
   return (
     <Box
+      ref={hostRef}
       data-ui-pane-control-dock=""
+      data-ui-pane-control-dock-density={density}
       sx={{
         position: "absolute",
         inset: 0,
