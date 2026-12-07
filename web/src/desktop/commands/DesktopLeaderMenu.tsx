@@ -222,13 +222,9 @@ function LeaderModalHints({
   );
 }
 
-function LeaderSessionsList({
-  sessions,
-  onClose,
-}: {
-  sessions: ReturnType<typeof useSessionJumpTargets>;
-  onClose: () => void;
-}): React.JSX.Element {
+function LeaderSessionsList({ onClose }: { onClose: () => void }): React.JSX.Element {
+  useSessionJumpTargets();
+  const sessions = currentSessionJumpTargets();
   return (
     <Stack spacing={0.25}>
       {sessions.length === 0 && (
@@ -282,9 +278,6 @@ function DesktopLeaderMenuContent({
 }): React.JSX.Element {
   const registry = useDesktopCommands();
   const workspace = useDesktopWorkspace();
-  // Subscribe to target changes; only visible, unclipped labels are offered.
-  useSessionJumpTargets();
-  const sessions = currentSessionJumpTargets();
   const hints = useDesktopHints();
 
   const run = (command: DesktopCommand): void => {
@@ -355,7 +348,7 @@ function DesktopLeaderMenuContent({
         modalLayer ? (
           <LeaderModalHints hints={hints} onClose={leader.close} />
         ) : sessionsLayer ? (
-          <LeaderSessionsList sessions={sessions} onClose={leader.close} />
+          <LeaderSessionsList onClose={leader.close} />
         ) : undefined
       }
     />

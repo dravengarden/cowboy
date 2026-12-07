@@ -3,7 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sameAppChromeSessions } from "../appSessionChrome";
 import { useClientUpdateSettings } from "../clientUpdatePreferences";
 import { getActiveSessionId, setActiveSessionId, useActiveSessionId } from "../controlPlane";
-import { useOptionalDesktopWorkspace } from "../desktop/DesktopWorkspaceController";
+import { useOptionalDesktopWorkspaceLayout } from "../desktop/DesktopWorkspaceController";
 import { DESKTOP_COMPACT_WIDTH_QUERY } from "../desktopLayout";
 import type { DraftFlush } from "../documents/DraftEditor";
 import { draftMissingDirectory } from "../documents/model";
@@ -57,7 +57,7 @@ function useAppDraftAndStoreSelectors() {
   // presentation helper reads the same dynamic identity registry.
   const { catalog: providerCatalog } = useProviderCatalog();
   const clientUpdateSettings = useClientUpdateSettings();
-  const desktopWorkspace = useOptionalDesktopWorkspace();
+  const desktopWorkspace = useOptionalDesktopWorkspaceLayout();
   const sessions = useStoreSelector((snapshot) => snapshot.sessions, sameAppChromeSessions);
   const trashedSessions = useStoreSelector((snapshot) => snapshot.trashedSessions);
   const lastError = useStoreSelector((snapshot) => snapshot.lastError);

@@ -7,8 +7,9 @@ export interface PinyinField {
 
 const cache = new Map<string, PinyinField[]>();
 export function pinyinFields(id: string, text: string): readonly PinyinField[] {
-  if (!/\p{Script=Han}/u.test(text)) return [];
-  const key = JSON.stringify([id, text]);
+  // oxlint-disable-next-line eslint(no-control-regex) -- ASCII includes control characters.
+  if (/^[\u0000-\u007f]*$/.test(text) || !/\p{Script=Han}/u.test(text)) return [];
+  const key = `${id}\0${text}`;
   const cached = cache.get(key);
   if (cached) return cached;
   const full: PinyinField = { text: "", indices: [] };

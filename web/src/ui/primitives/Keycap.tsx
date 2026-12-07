@@ -1,7 +1,15 @@
+import { useLayoutEffect, useRef } from "react";
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { UI_FONT_FAMILY, UI_MOTION, UI_RADIUS, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import {
+  UI_FONT_FAMILY,
+  UI_MOTION,
+  UI_RADIUS,
+  uiSize,
+  UI_TYPE,
+  UI_WEIGHT,
+} from "../tokens/designTokens";
 import { isGlobalKey, type KeyScopeKind, useKeyLayerLive, useKeyScope } from "./KeyScope";
-import { slotSpotlight, useLeaderSpotlight } from "./LeaderSpotlight";
+import { slotSpotlight, SPOTLIGHT_TARGETS, useLeaderSpotlight } from "./LeaderSpotlight";
 import { useKeyClaim } from "./KeyClaim";
 import { useUiTokens } from "./useUiTokens";
 
@@ -141,6 +149,37 @@ function KeyLabel({
   );
 }
 
+const targetCaps = new WeakMap<Element, Set<HTMLElement>>();
+
+function syncTarget(target: Element, caps: Set<HTMLElement>): void {
+  const reach = [...caps].map((cap) => cap.dataset.slotReach);
+  const value = reach.includes("reachable")
+    ? "reachable"
+    : reach.includes("unreachable")
+      ? "unreachable"
+      : null;
+  if (value) target.setAttribute("data-slot-target-reach", value);
+  else target.removeAttribute("data-slot-target-reach");
+  target.toggleAttribute("data-slot-target-owned", caps.size > 0);
+  if ([...caps].some((cap) => cap.dataset.slotHit === "true"))
+    target.setAttribute("data-slot-target-hit", "true");
+  else target.removeAttribute("data-slot-target-hit");
+}
+
+export function projectKeycapTarget(cap: HTMLElement): (() => void) | undefined {
+  const target = cap.closest(SPOTLIGHT_TARGETS);
+  if (!target) return;
+  const caps = targetCaps.get(target) ?? new Set<HTMLElement>();
+  targetCaps.set(target, caps);
+  caps.add(cap);
+  syncTarget(target, caps);
+  return () => {
+    caps.delete(cap);
+    syncTarget(target, caps);
+    if (!caps.size) targetCaps.delete(target);
+  };
+}
+
 /**
  * Precision machined micro-keycap used uniformly across Desktop chrome,
  * tab bars, command menus, and modal shortcut bars.
@@ -180,12 +219,17 @@ export function Keycap({
       : spot.reach === "reachable"
         ? "active"
         : "inactive";
+  const capRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    return capRef.current ? projectKeycapTarget(capRef.current) : undefined;
+  });
   const isActive = effective === "active";
   const isInactive = effective === "inactive";
 
   return (
     <Box
       component="kbd"
+      ref={capRef}
       data-ui-keycap=""
       aria-label={keys.replaceAll("␣", "Space ")}
       data-shortcut-state={effective}
@@ -213,7 +257,11 @@ export function Keycap({
           whiteSpace: "nowrap",
           userSelect: "none",
           flexShrink: 0,
-          color: isActive ? tokens.keycap.activeFg : isInactive ? tokens.text.muted : tokens.keycap.fg,
+          color: isActive
+            ? tokens.keycap.activeFg
+            : isInactive
+              ? tokens.text.muted
+              : tokens.keycap.fg,
           bgcolor: isActive ? tokens.keycap.activeBg : tokens.keycap.bg,
           border: `1px solid ${isActive ? tokens.keycap.activeBorder : tokens.keycap.border}`,
           boxShadow: isActive ? `0 0 0 1px ${tokens.accent.focusHalo}` : tokens.shadow.control,
@@ -223,7 +271,8 @@ export function Keycap({
                 color: tokens.accent.contrastText,
                 bgcolor: "color-mix(in oklch, var(--cb-accent-onSolid) 16%, transparent)",
                 border: "1px solid color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)",
-                boxShadow: "inset 0 1px 0 color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)",
+                boxShadow:
+                  "inset 0 1px 0 color-mix(in oklch, var(--cb-accent-onSolid) 18%, transparent)",
                 // Inactive keeps the inactive opacity on a solid fill too.
                 opacity: isInactive ? 0.48 : 0.92,
               }

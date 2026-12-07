@@ -1,5 +1,5 @@
 import { Box, ButtonBase } from "@mui/material";
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   UI_FONT_FAMILY,
   UI_MOTION,
@@ -233,6 +233,29 @@ function ResultRow({
   );
 }
 
+/** Progressive prefix rendering: keep keyboard destinations mounted and
+ * extend the prefix before the scroll reader reaches its end. */
+export function progressiveRowLimit(previous: number, selected: number, reset: boolean): number {
+  return Math.max(reset ? 60 : previous, selected + 20);
+}
+
+export function useProgressiveRows(resetKey: unknown, selected: number) {
+  const [window, setWindow] = useState({ resetKey, limit: 60 });
+  const limit = progressiveRowLimit(window.limit, selected, window.resetKey !== resetKey);
+  if (window.resetKey !== resetKey || window.limit !== limit) {
+    setWindow({ resetKey, limit });
+  }
+  return {
+    limit,
+    onScroll: (event: React.UIEvent<HTMLElement>) => {
+      const el = event.currentTarget;
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 240) {
+        setWindow((current) => ({ resetKey, limit: current.limit + 60 }));
+      }
+    },
+  };
+}
+
 export function FuzzyPickerResultsList({
   results,
   activeIndex,
@@ -255,6 +278,7 @@ export function FuzzyPickerResultsList({
   normalKeysLive: boolean;
 }): React.JSX.Element {
   const listRef = useRef<HTMLDivElement | null>(null);
+  const { limit, onScroll } = useProgressiveRows(results, activeIndex);
   useEffect(() => {
     listRef.current
       ?.querySelector<HTMLElement>(`[role="option"][aria-selected="true"]`)
@@ -263,6 +287,7 @@ export function FuzzyPickerResultsList({
   return (
     <Box
       ref={listRef}
+      onScroll={onScroll}
       role="listbox"
       aria-label="Picker results"
       sx={{
@@ -294,20 +319,22 @@ export function FuzzyPickerResultsList({
           </Text>
         </Box>
       ) : (
-        results.map((result, idx) => (
-          <ResultRow
-            key={result.item.id}
-            result={result}
-            idx={idx}
-            selected={idx === activeIndex}
-            fuzzy={fuzzy}
-            now={now}
-            tokens={tokens}
-            onHover={onHover}
-            onSelect={onSelect}
-            normalKeysLive={normalKeysLive}
-          />
-        ))
+        results
+          .slice(0, limit)
+          .map((result, idx) => (
+            <ResultRow
+              key={result.item.id}
+              result={result}
+              idx={idx}
+              selected={idx === activeIndex}
+              fuzzy={fuzzy}
+              now={now}
+              tokens={tokens}
+              onHover={onHover}
+              onSelect={onSelect}
+              normalKeysLive={normalKeysLive}
+            />
+          ))
       )}
     </Box>
   );

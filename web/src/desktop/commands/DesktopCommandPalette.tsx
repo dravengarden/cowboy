@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { desktopSize } from "../../surface/desktopSize";
 import { UI_ICON } from "../../ui/tokens/designTokens";
+import { useProgressiveRows } from "../../ui/workbench/FuzzyPickerViews";
 import { Overlay, ModalLayer } from "../../ui/workbench/Overlay";
 import {
   createPickerSearch,
@@ -105,6 +106,7 @@ function PaletteList({
   run,
 }: PaletteControls): React.JSX.Element {
   const list = useRef<HTMLUListElement>(null);
+  const { limit, onScroll } = useProgressiveRows(query, selected);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
   useEffect(() => {
     list.current
@@ -112,7 +114,12 @@ function PaletteList({
       ?.scrollIntoView({ block: "nearest" });
   }, [selected, entries.length]);
   return (
-    <List ref={list} dense sx={{ maxHeight: "min(52vh, 460px)", overflowY: "auto", pt: 1 }}>
+    <List
+      ref={list}
+      onScroll={onScroll}
+      dense
+      sx={{ maxHeight: "min(52vh, 460px)", overflowY: "auto", pt: 1 }}
+    >
       {entries.length === 0 && (
         <Typography
           data-palette-empty
@@ -123,8 +130,9 @@ function PaletteList({
           {query.trim() ? `No items match “${query.trim()}”.` : "No items available."}
         </Typography>
       )}
-      {entries.map((item, index) => (
+      {entries.slice(0, limit).map((item, index) => (
         <ListItemButton
+          disableRipple
           key={item.id}
           data-palette-index={index}
           selected={item.available && index === selected}
@@ -178,9 +186,10 @@ export function DesktopCommandPalette({
   const [query, setQuery] = useState("");
   const [selected, setSelected] = useState(0);
   const openedAt = useRef(Date.now());
+  const frecency = useMemo(() => loadFrecency(), []);
   const search = useMemo(
-    () => createPickerSearch(items, { now: openedAt.current, frecency: loadFrecency() }),
-    [items],
+    () => createPickerSearch(items, { now: openedAt.current, frecency }),
+    [items, frecency],
   );
   const entries = useMemo(
     () =>
@@ -228,7 +237,7 @@ export function DesktopCommandPalette({
             >
               <Box data-desktop-modal-keys="own" data-desktop-keys="own">
                 <PaletteSearch {...controls} />
-                <PaletteList {...controls} />
+                <PaletteList key={initialScope} {...controls} />
               </Box>
             </Overlay>
           </Box>

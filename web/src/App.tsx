@@ -216,10 +216,12 @@ export function App({
                 minHeight: 0,
                 width: "100%",
                 overflow: "hidden",
-                "&:has([data-detent-sheet='true']) [data-detent-sheet-chrome='true']": {
-                    opacity: 0,
-                    pointerEvents: "none",
-                },
+                ...(mobile && {
+                    "&:has([data-detent-sheet='true']) [data-detent-sheet-chrome='true']": {
+                        opacity: 0,
+                        pointerEvents: "none",
+                    },
+                }),
                 ...(surface === "desktop" && {
                     borderTop: 1,
                     borderColor: "divider",

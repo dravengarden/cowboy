@@ -427,62 +427,78 @@ export function DesktopWorkspaceProvider({
 }): React.JSX.Element {
   const state = useDesktopWorkspaceFocus();
   useDesktopWorkspaceFocusSync(state);
-  const {
-    focusedPane,
-    focusedRegion,
-    mode,
-    setMode,
-    selectedSplitter,
-    setSelectedSplitter,
-    collapsedPanes,
-    focusPane,
-    focusRegion,
-    focusAdjacentPane,
-    focusAdjacentRegion,
-    cycleRegion,
-    togglePane,
-    toggleZoom,
-    expandAllPanes,
-  } = state;
-
-  const value = useMemo<DesktopWorkspaceContextValue>(
+  const { focusedPane, focusedRegion, mode, selectedSplitter, collapsedPanes } = state;
+  const latest = useRef(state);
+  latest.current = state;
+  const actions = useMemo<DesktopWorkspaceActions>(
     () => ({
-      focusedPane,
-      focusedRegion,
-      focusPane,
-      focusRegion,
-      focusAdjacentPane,
-      focusAdjacentRegion,
-      cycleRegion,
-      mode,
-      setMode,
-      selectedSplitter,
-      setSelectedSplitter,
-      collapsedPanes,
-      togglePane,
-      toggleZoom,
-      expandAllPanes,
+      focusPane: (...args) => latest.current.focusPane(...args),
+      focusRegion: (...args) => latest.current.focusRegion(...args),
+      focusAdjacentPane: (...args) => latest.current.focusAdjacentPane(...args),
+      focusAdjacentRegion: (...args) => latest.current.focusAdjacentRegion(...args),
+      cycleRegion: () => latest.current.cycleRegion(),
+      setMode: (...args) => latest.current.setMode(...args),
+      setSelectedSplitter: (...args) => latest.current.setSelectedSplitter(...args),
+      togglePane: (...args) => latest.current.togglePane(...args),
+      toggleZoom: (...args) => latest.current.toggleZoom(...args),
+      expandAllPanes: () => latest.current.expandAllPanes(),
     }),
-    [
-      collapsedPanes,
-      togglePane,
-      toggleZoom,
-      expandAllPanes,
-      cycleRegion,
-      focusAdjacentPane,
-      focusAdjacentRegion,
-      focusPane,
-      focusRegion,
-      focusedPane,
-      focusedRegion,
-      mode,
+    [],
+  );
+  const value = useMemo<DesktopWorkspaceContextValue>(
+    () => ({ ...actions, focusedPane, focusedRegion, mode, selectedSplitter, collapsedPanes }),
+    [actions, focusedPane, focusedRegion, mode, selectedSplitter, collapsedPanes],
+  );
+  // Legacy App props still accept the complete workspace interface. Only
+  // splitter and collapse changes need to invalidate those layout consumers.
+  const layout = useMemo<DesktopWorkspaceContextValue>(
+    () => ({
+      ...actions,
       selectedSplitter,
-    ],
+      collapsedPanes,
+      get focusedPane() {
+        return latest.current.focusedPane;
+      },
+      get focusedRegion() {
+        return latest.current.focusedRegion;
+      },
+      get mode() {
+        return latest.current.mode;
+      },
+    }),
+    [actions, selectedSplitter, collapsedPanes],
   );
-
   return (
-    <DesktopWorkspaceContext.Provider value={value}>{children}</DesktopWorkspaceContext.Provider>
+    <DesktopWorkspaceActionsContext.Provider value={actions}>
+      <DesktopWorkspaceLayoutContext.Provider value={layout}>
+        <DesktopWorkspaceContext.Provider value={value}>
+          {children}
+        </DesktopWorkspaceContext.Provider>
+      </DesktopWorkspaceLayoutContext.Provider>
+    </DesktopWorkspaceActionsContext.Provider>
   );
+}
+
+type DesktopWorkspaceActions = Omit<
+  DesktopWorkspaceContextValue,
+  "focusedPane" | "focusedRegion" | "mode" | "selectedSplitter" | "collapsedPanes"
+>;
+const DesktopWorkspaceActionsContext = createContext<DesktopWorkspaceActions | null>(null);
+const DesktopWorkspaceLayoutContext = createContext<DesktopWorkspaceContextValue | null>(null);
+
+export function useOptionalDesktopWorkspaceLayout(): DesktopWorkspaceContextValue | null {
+  return useContext(DesktopWorkspaceLayoutContext);
+}
+
+export function useOptionalDesktopWorkspaceActions(): DesktopWorkspaceActions | null {
+  return useContext(DesktopWorkspaceActionsContext);
+}
+
+export function useDesktopWorkspaceActions(): DesktopWorkspaceActions {
+  const actions = useOptionalDesktopWorkspaceActions();
+  if (!actions)
+    throw new Error("useDesktopWorkspaceActions must be used inside DesktopWorkspaceProvider");
+  return actions;
 }
 
 export function useDesktopWorkspace(): DesktopWorkspaceContextValue {

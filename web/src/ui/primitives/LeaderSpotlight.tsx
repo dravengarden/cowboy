@@ -1,5 +1,5 @@
 import { Box, GlobalStyles } from "@mui/material";
-import { createContext, type ReactNode, useContext } from "react";
+import { createContext, type ReactNode, useContext, useMemo } from "react";
 import { useUiTokens } from "./useUiTokens";
 import { cssTint } from "../themes/variables";
 
@@ -81,56 +81,58 @@ export function LeaderSpotlightProvider({
   children: ReactNode;
 }): React.JSX.Element {
   const tokens = useUiTokens();
-  const wash = (pct: number) => {
-    const tint = cssTint(tokens.accent.main, pct / 100);
-    return `linear-gradient(${tint}, ${tint})`;
-  };
+  const styles = useMemo(() => {
+    const wash = (pct: number) => {
+      const tint = cssTint(tokens.accent.main, pct / 100);
+      return `linear-gradient(${tint}, ${tint})`;
+    };
+    return {
+      "@keyframes cowboy-slot-hit": {
+        from: {
+          backgroundImage: wash(30),
+          boxShadow: `inset 0 0 0 1.5px ${tokens.accent.main}`,
+        },
+        to: { backgroundImage: wash(0), boxShadow: `inset 0 0 0 1px transparent` },
+      },
+      [`[data-ui-leader] [data-slot-target-owned]`]: {
+        transition: "box-shadow 120ms ease, opacity 120ms ease, background-image 120ms ease",
+      },
+      // Emphasis grows as the choice narrows: right after ␣ many controls
+      // are reachable, so they only take a faint wash; once a group key is
+      // typed the few left also gain the accent hairline.
+      [`[data-ui-leader='armed'] [data-slot-target-reach='reachable']${ENABLED}`]: {
+        backgroundImage: wash(6),
+      },
+      [`[data-ui-leader='armed'][data-ui-leader-depth='group'] [data-slot-target-reach='reachable']${ENABLED}`]:
+        {
+          boxShadow: `inset 0 0 0 1px ${tokens.accent.softBorder}`,
+          backgroundImage: wash(9),
+        },
+      [`[data-ui-leader='armed'] [data-slot-target-reach='unreachable']`]: { opacity: 0.55 },
+      // A control nested in a dimmed control (a tab's close button) is
+      // already dimmed by its parent; never compound to 30%.
+      [`[data-ui-leader='armed'] [data-slot-target-reach='unreachable'] ${TARGETS}`]: {
+        opacity: 1,
+      },
+      // Content never dims: same specificity as the dim rule, and later.
+      [`[data-ui-leader='armed'] [data-ui-content] [data-slot-target-reach]`]: {
+        opacity: 1,
+      },
+      [`[data-ui-leader-hit='true'] [data-slot-target-hit='true']${ENABLED}`]: {
+        animation: "cowboy-slot-hit 240ms ease-out",
+        "@media (prefers-reduced-motion: reduce)": {
+          animation: "none",
+          boxShadow: `inset 0 0 0 1px ${tokens.accent.softBorder}`,
+        },
+      },
+    };
+  }, [tokens.accent.main, tokens.accent.softBorder]);
   return (
     <LeaderSpotlightContext.Provider value={state}>
-      <GlobalStyles
-        styles={{
-          "@keyframes cowboy-slot-hit": {
-            from: {
-              backgroundImage: wash(30),
-              boxShadow: `inset 0 0 0 1.5px ${tokens.accent.main}`,
-            },
-            to: { backgroundImage: wash(0), boxShadow: `inset 0 0 0 1px transparent` },
-          },
-          [`[data-ui-leader] ${TARGETS}`]: {
-            transition: "box-shadow 120ms ease, opacity 120ms ease, background-image 120ms ease",
-          },
-          // Emphasis grows as the choice narrows: right after ␣ many controls
-          // are reachable, so they only take a faint wash; once a group key is
-          // typed the few left also gain the accent hairline.
-          [`[data-ui-leader='armed'] ${TARGETS}${ENABLED}:has([data-slot-reach='reachable'])`]: {
-            backgroundImage: wash(6),
-          },
-          [`[data-ui-leader='armed'][data-ui-leader-depth='group'] ${TARGETS}${ENABLED}:has([data-slot-reach='reachable'])`]:
-            {
-              boxShadow: `inset 0 0 0 1px ${tokens.accent.softBorder}`,
-              backgroundImage: wash(9),
-            },
-          [`[data-ui-leader='armed'] ${TARGETS}:has([data-slot-reach='unreachable']):not(:has([data-slot-reach='reachable']))`]:
-            { opacity: 0.55 },
-          // A control nested in a dimmed control (a tab's close button) is
-          // already dimmed by its parent; never compound to 30%.
-          [`[data-ui-leader='armed'] ${TARGETS}:has([data-slot-reach='unreachable']):not(:has([data-slot-reach='reachable'])) ${TARGETS}`]:
-            { opacity: 1 },
-          // Content never dims: same specificity as the dim rule, and later.
-          [`[data-ui-leader='armed'] [data-ui-content] ${TARGETS}:has([data-slot-reach])`]: {
-            opacity: 1,
-          },
-          [`${TARGETS}${ENABLED}:has([data-slot-hit='true'])`]: {
-            animation: "cowboy-slot-hit 240ms ease-out",
-            "@media (prefers-reduced-motion: reduce)": {
-              animation: "none",
-              boxShadow: `inset 0 0 0 1px ${tokens.accent.softBorder}`,
-            },
-          },
-        }}
-      />
+      <GlobalStyles styles={styles} />
       <Box
         data-ui-leader={state.armed ? "armed" : "rest"}
+        data-ui-leader-hit={state.hit !== null ? "true" : undefined}
         data-ui-leader-depth={state.typed ? "group" : "root"}
         sx={{ display: "contents" }}
       >

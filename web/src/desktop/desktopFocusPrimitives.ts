@@ -190,7 +190,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     // Tier 3: Unified item-level keyboard cursor inside focused regions.
     // Paint-only 1px perimeter border follows rounded and flush edges alike
     // with zero layout shift.
-    "& [data-desktop-item]:focus-visible:has([data-slot-reach='reachable'])": {
+    "& [data-desktop-item]:focus-visible[data-slot-target-reach='reachable']": {
       boxShadow: desktopItemFocusBoxShadow,
     },
     "& [data-desktop-item]:focus-visible": {

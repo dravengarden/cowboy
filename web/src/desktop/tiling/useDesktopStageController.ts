@@ -20,7 +20,7 @@ import {
   type WorkPaneTab,
 } from "../stage/tilingStore";
 import type { SidebarView } from "../sidebar/sidebarViews";
-import { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { useDesktopWorkspaceActions } from "../DesktopWorkspaceController";
 import { useStageNavigation } from "./useStageNavigation";
 import {
   activeTab,
@@ -129,7 +129,7 @@ export function useDesktopStageController(options: DesktopStageOptions) {
     ),
     sessions,
   );
-  const workspace = useDesktopWorkspace();
+  const workspace = useDesktopWorkspaceActions();
   const [navigatorView, setNavigatorView] = useState<SidebarView>("workspace");
   const [menu, setMenu] = useState<"layout" | "target" | null>(null);
   const [newTabPane, setNewTabPane] = useState<PaneSlotId | null>(null);
