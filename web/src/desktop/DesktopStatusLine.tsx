@@ -1,5 +1,9 @@
 import { useDesktopShellChromeController } from "./useDesktopShellChromeController";
-import { DesktopStatusLineView, type StatusLineHint } from "./DesktopStatusLineView";
+import {
+  DesktopStatusLineView,
+  type StatusLineHint,
+  type StatusLineStageReading,
+} from "./DesktopStatusLineView";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { Status } from "../protocol";
 import { memo, useEffect, useState, useSyncExternalStore } from "react";
@@ -440,10 +444,12 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   sessionId,
   status,
   documentMode = false,
+  stageReading,
 }: {
   sessionId?: string | undefined;
   status?: Status | undefined;
   documentMode?: boolean | undefined;
+  stageReading?: StatusLineStageReading | undefined;
 }): React.JSX.Element {
   const quotaState = useDesktopShellChromeController();
   const workspace = useDesktopWorkspace();
@@ -501,7 +507,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       ? [{ keys: "Shift+J/K", label: "Reorder" }]
       : []),
     // A pending approval answers from every focus (FOCUS.md "Approvals").
-    ...(hasApprovalChoice
+    ...(hasApprovalChoice && !stageReading?.attention.onAnswer
       ? [{ keys: DESKTOP_APPROVAL_SHORTCUT, label: "Answer", priority: "high" as const }]
       : []),
     ...(status === "busy"
@@ -534,7 +540,9 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const regionLabel = workspace.selectedSplitter ?? focusedRegion;
 
   const regionSegment =
-    regionLabel && regionLabel.split(".").at(-1) !== paneLabel
+    regionLabel &&
+    regionLabel.split(".").at(-1) !== paneLabel &&
+    !(stageReading && regionLabel === "prompt.composer")
       ? (regionLabel.split(".").at(-1) ?? regionLabel).toUpperCase()
       : null;
   const imeBadge = statusImeBadge(ime);
@@ -548,6 +556,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
           : `Workspace mode: ${mode}`
       }
       paneLabel={paneLabel.toUpperCase()}
+      stageReading={stageReading}
       regionSegment={regionSegment}
       regionTooltip={resizingLayout ? "Selected resize bar" : "Focused region"}
       bufferBadge={bufferBadge}
@@ -562,6 +571,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       }}
       status={status}
       syncLabel={syncLabel}
+      syncPhase={sync.phase}
       syncColor={
         sync.phase === "live" && sync.outbox.held > 0 ? "warning.main" : `${syncTone}.main`
       }

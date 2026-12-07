@@ -203,10 +203,17 @@ function AgentsFlyout({
   );
 }
 
-export function DesktopAgentsGroup({ paneId }: { paneId: PaneSlotId }) {
+export function DesktopAgentsGroup({
+  paneId,
+  compact = false,
+}: {
+  paneId: PaneSlotId;
+  compact?: boolean;
+}) {
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
   const anchor = useRef<HTMLDivElement>(null);
+  const tokens = useUiTokens();
   const tab = activeTab(stage.state, paneId);
   const viewed =
     tab && !tab.id.startsWith(PINNED_AGENT_PREFIX)
@@ -215,17 +222,26 @@ export function DesktopAgentsGroup({ paneId }: { paneId: PaneSlotId }) {
   const open = stage.agentsPane === paneId;
   const needs = agents.rows.some((row) => row.section === "needs");
   const running = agents.rows.some((row) => row.section === "running");
+  const active = Boolean(viewed || open);
   return (
     <>
       <Box
         ref={anchor}
         sx={{
           flexShrink: 0,
-          maxWidth: uiSize(270),
+          maxWidth: uiSize(190),
           "& > button": {
             maxWidth: "100%",
+            bgcolor: active ? tokens.accent.softBg : "transparent",
+            borderColor: active ? tokens.accent.softBorder : "transparent",
+            boxShadow: active ? tokens.shadow.control : "none",
+            "&:hover": {
+              bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
+              borderColor: active ? tokens.accent.softBorder : "transparent",
+            },
             "& > span:nth-of-type(2)": {
               minWidth: 0,
+              maxWidth: uiSize(100),
               overflow: "hidden",
               textOverflow: "ellipsis",
             },
@@ -234,11 +250,23 @@ export function DesktopAgentsGroup({ paneId }: { paneId: PaneSlotId }) {
       >
         <ChromeAction
           label={viewed ? `Agents · ${viewed.title}` : "Agents"}
-          icon={running ? <StatusGlyph status="running" /> : <GroupsOutlined />}
+          icon={
+            <Box
+              component="span"
+              sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
+            >
+              <GroupsOutlined />
+              {running && <StatusGlyph status="running" size="xs" />}
+            </Box>
+          }
           dot={needs ? "warning" : undefined}
-          text={viewed ? `Agents › ${viewed.title}` : `Agents ${agents.rows.length}`}
+          text={
+            viewed && !compact
+              ? `${agents.rows.length} · ${viewed.title}`
+              : String(agents.rows.length)
+          }
           shortcut="␣G"
-          active={!!viewed || open}
+          active={active}
           dropdown={open ? "open" : true}
           onClick={() => {
             stage.focusPane(paneId);

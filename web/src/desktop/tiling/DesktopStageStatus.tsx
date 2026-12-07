@@ -1,90 +1,56 @@
-import { Box, Stack } from "@mui/material";
-import { NotificationsActiveOutlined } from "@mui/icons-material";
+import { Box } from "@mui/material";
+import { useMemo } from "react";
 import { useDesktopAttentionSummary } from "../attention";
 import { DesktopStatusLine } from "../DesktopStatusLine";
-import { ChromeAction, StatusSegment, UI_ICON, uiSize, useUiTokens } from "../../ui";
 import { useDesktopLeaderOptional } from "../commands/leaderContext";
 import { useDesktopStage } from "./stageContext";
 
 export function DesktopStageStatus() {
   const stage = useDesktopStage();
   const attention = useDesktopAttentionSummary();
-  const leader = useDesktopLeaderOptional();
-  const tokens = useUiTokens();
-  if (!stage.state.chrome.statusLine) return null;
+  const openLeader = useDesktopLeaderOptional()?.open;
   const target = stage.prompt.state.target;
   const prompt = stage.prompt.bound ? stage.sessions.get(stage.prompt.bound.sessionId) : undefined;
   const name =
     target?.sessionId === stage.root?.id
       ? "MAIN"
       : (stage.sessions.get(target?.sessionId ?? "")?.title.toUpperCase() ?? "UNAVAILABLE");
+  const layoutLabel = stage.standalone
+    ? "STANDALONE"
+    : stage.root
+      ? stage.state.zoomedPaneId
+        ? `ZOOM:${stage.state.zoomedPaneId}`
+        : `GRID:${stage.state.preset}`
+      : undefined;
+  const promptLabel = stage.hasPrompt
+    ? `PROMPT → ${name}${stage.prompt.state.pinned ? " (PIN)" : ""}`
+    : undefined;
+  const warning = stage.prompt.state.pinned || !stage.prompt.bound;
+  const targetLabel = attention.target?.owner.sessionLabel;
+  const hasTarget = attention.target !== null;
+  // Do not fan streaming stage/controller changes into the status line:
+  // only changes to these visible readings need to invalidate its memo.
+  const stageReading = useMemo(
+    () => ({
+      layoutLabel,
+      prompt: promptLabel ? { label: promptLabel, warning } : undefined,
+      attention: {
+        count: attention.count,
+        targetLabel,
+        onAnswer: hasTarget && openLeader ? () => openLeader("group:a") : undefined,
+      },
+    }),
+    [layoutLabel, promptLabel, warning, attention.count, targetLabel, hasTarget, openLeader],
+  );
+  if (!stage.state.chrome.statusLine) return null;
   return (
-    <Stack
-      direction="row"
-      data-cockpit-status
-      alignItems="center"
-      sx={{
-        flexShrink: 0,
-        minWidth: 0,
-        height: uiSize(29),
-        bgcolor: tokens.surface.subtle,
-        borderTop: `1px solid ${tokens.border.subtle}`,
-        overflow: "hidden",
-      }}
-    >
-      <Stack
-        direction="row"
-        alignItems="center"
-        gap={uiSize(3)}
-        sx={{ minWidth: 0, flex: "0 1 auto", overflowX: "auto", overflowY: "hidden" }}
-      >
-        {stage.standalone ? (
-          <StatusSegment label="STANDALONE" />
-        ) : stage.root ? (
-          <StatusSegment
-            label={
-              stage.state.zoomedPaneId
-                ? `ZOOM:${stage.state.zoomedPaneId}`
-                : `GRID:${stage.state.preset}`
-            }
-          />
-        ) : null}
-        {stage.hasPrompt && (
-          <StatusSegment
-            label={`PROMPT → ${name}${stage.prompt.state.pinned ? " (PIN)" : ""}`}
-            tone={stage.prompt.state.pinned || !stage.prompt.bound ? "warning" : "info"}
-          />
-        )}
-        {attention.count > 0 &&
-          (attention.target ? (
-            <ChromeAction
-              icon={<NotificationsActiveOutlined sx={{ fontSize: UI_ICON.sm }} />}
-              label={`Answer ${attention.target.owner.sessionLabel}`}
-              text={String(attention.count)}
-              shortcut="␣A"
-              onClick={() => leader?.open("group:a")}
-            />
-          ) : (
-            <StatusSegment
-              icon={<NotificationsActiveOutlined sx={{ fontSize: UI_ICON.sm }} />}
-              label={`${attention.count} waiting`}
-              tone="warning"
-            />
-          ))}
-      </Stack>
-      <Box
-        sx={{
-          flex: 1,
-          minWidth: 0,
-          "& [data-desktop-status-line] [data-ui-chrome-bar='bottom']": { borderTop: 0 },
-        }}
-      >
-        <DesktopStatusLine
-          sessionId={prompt?.id ?? stage.root?.id}
-          status={prompt?.status ?? stage.root?.status}
-          documentMode={stage.standalone}
-        />
-      </Box>
-    </Stack>
+    <Box data-cockpit-status sx={{ flexShrink: 0, minWidth: 0 }}>
+      <DesktopStatusLine
+        sessionId={prompt?.id ?? stage.root?.id}
+        status={prompt?.status ?? stage.root?.status}
+        documentMode={stage.standalone}
+        stageReading={stageReading}
+      />
+    </Box>
   );
 }

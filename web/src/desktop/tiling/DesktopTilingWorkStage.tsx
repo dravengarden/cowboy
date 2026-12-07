@@ -1,5 +1,5 @@
 import { Box, Stack } from "@mui/material";
-import { lazy, memo, Suspense, useCallback, useRef } from "react";
+import { lazy, memo, Suspense, useCallback, useMemo, useRef, useState } from "react";
 import { Notice, ChromeAction, Text, uiSize, useUiTokens } from "../../ui";
 import { ComposerRecovery } from "../../PutBackButton";
 import { DesktopConversationReader } from "../reader";
@@ -13,7 +13,9 @@ import type { PaneSlot, PaneSlotId, StageSurface, TilingState } from "../stage/t
 import { activePaneSurface } from "../stage/tilingStore";
 import { useDesktopStage } from "./stageContext";
 import { DesktopWorkTabStrip } from "./DesktopWorkTabStrip";
-import { PaneHeaderChrome } from "./PaneHeaderChrome";
+import { BranchSwitcherModal } from "../../LineageBranchSwitcher";
+import { useDesktopCommand } from "../commands/commandRegistryStore";
+import { desktopLeaderSequence, DESKTOP_WORKSPACE_KEYS } from "../commands/workspaceShortcuts";
 import { DesktopStageSplitter } from "./DesktopStageSplitter";
 import { StageArtifactPane, StageDraftReader } from "./StageArtifactPane";
 import { StageTaskPane } from "./StageTaskPane";
@@ -26,8 +28,9 @@ const DesktopReviewView = lazy(async () => {
 export function surfaceKey(surface: StageSurface | null | undefined): string {
   if (!surface) return "";
   const session = surface.sessionId ?? "";
-  return surface.kind === "session" ? `session:${session}` :
-    `${surface.kind}:${session.length}:${session}:${surface.itemId}`;
+  return surface.kind === "session"
+    ? `session:${session}`
+    : `${surface.kind}:${session.length}:${session}:${surface.itemId}`;
 }
 
 const StageReader = memo(function StageReader({
@@ -41,18 +44,17 @@ const StageReader = memo(function StageReader({
   const stage = useDesktopStage();
   const showTab = useRef(stage.showTab);
   showTab.current = stage.showTab;
-  const onOpenReply = useCallback((id: string) =>
-    showTab.current(paneId, {
-      id: `reply:${id}`,
-      surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
-    }), [paneId, session.id]);
+  const onOpenReply = useCallback(
+    (id: string) =>
+      showTab.current(paneId, {
+        id: `reply:${id}`,
+        surface: { kind: "doc", sessionId: session.id, itemId: `message:${id}` },
+      }),
+    [paneId, session.id],
+  );
   return (
     <ComposerRecovery.Provider value={!session.system}>
-      <DesktopConversationReader
-        {...props}
-        paneId={paneId}
-        onOpenReply={onOpenReply}
-      />
+      <DesktopConversationReader {...props} paneId={paneId} onOpenReply={onOpenReply} />
     </ComposerRecovery.Provider>
   );
 });
@@ -154,10 +156,38 @@ export function gridGeometry(
   };
 }
 
+/** One lineage-command owner for the stage, including when the top bar is
+ * hidden. Pointer controls in each pane open that exact reader's lineage;
+ * the leader command follows the currently selected surface's session. */
+function useStageBranches() {
+  const stage = useDesktopStage();
+  const [sessionId, setSessionId] = useState<string | null>(null);
+  const selectedId = stage.focusedTab?.surface.sessionId;
+  const selected = (selectedId ? stage.sessions.get(selectedId) : undefined) ?? stage.root;
+  const target = selected && !selected.system ? selected.id : null;
+  useDesktopCommand(
+    useMemo(
+      () => ({
+        id: "session.branches",
+        title: "Switch Branch or Lineage",
+        description: "Jump between ancestor conversations and sibling forks",
+        group: "Session",
+        sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.sessionsBranches),
+        surface: "session" as const,
+        when: () => target !== null,
+        run: () => setSessionId(target),
+      }),
+      [target, stage.state.chrome.topTabs],
+    ),
+  );
+  return { sessionId, setSessionId };
+}
+
 export function DesktopTilingWorkStage() {
   const stage = useDesktopStage();
   const attention = useDesktopAttention();
   const workspace = useDesktopWorkspace();
+  const branches = useStageBranches();
   const activate = (id: PaneSlotId) => {
     if (id !== stage.tiling.get().focusedPaneId) attention?.cancelAutoReturn();
     stage.focusPane(id);
@@ -208,8 +238,7 @@ export function DesktopTilingWorkStage() {
             outline: "none",
           }}
         >
-          <PaneHeaderChrome pane={pane} />
-          {!stage.root?.system && <DesktopWorkTabStrip pane={pane} />}
+          <DesktopWorkTabStrip pane={pane} onOpenBranches={branches.setSessionId} />
           <TileContent key={surfaceKey(activePaneSurface(pane))} pane={pane} />
         </Box>
       ))}
@@ -218,6 +247,15 @@ export function DesktopTilingWorkStage() {
       )}
       {grid.rows && (
         <DesktopStageSplitter id="rows" sx={{ gridColumn: grid.rowSplitterColumn, gridRow: "2" }} />
+      )}
+      {branches.sessionId && (
+        <BranchSwitcherModal
+          key={branches.sessionId}
+          sessionId={branches.sessionId}
+          open
+          desktop
+          onClose={() => branches.setSessionId(null)}
+        />
       )}
     </Box>
   );

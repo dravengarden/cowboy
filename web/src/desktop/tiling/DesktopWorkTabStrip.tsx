@@ -6,16 +6,24 @@ import {
   GroupsOutlined,
 } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
+import { useLayoutEffect, useRef, useState } from "react";
 import {
   ChromeAction,
   ChoiceMenu,
   TabStrip,
+  Text,
+  UI_ICON,
   type ChoiceMenuOption,
   type TabStripItem,
   uiSize,
   useUiTokens,
 } from "../../ui";
 import { ProviderIcon } from "../../ProviderIcon";
+import { GitForkIcon } from "../../GitForkIcon";
+import { useBranchRelationCount } from "../../lineage/useLineageBranchStore";
+import type { SessionMeta } from "../../protocol";
+import { DesktopReaderProjectionToggle } from "../reader/DesktopConversationReader";
+import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import type { PaneSlot, WorkPaneTab } from "../stage/tilingStore";
 import {
   AGENT_TAB_PREFIX,
@@ -31,6 +39,7 @@ import {
 import { useDesktopStage } from "./stageContext";
 import { useAgentsGroup } from "./agentsContext";
 import { DesktopAgentsGroup } from "./DesktopAgentsGroup";
+import { PaneHeaderBadge, PaneHeaderChrome } from "./PaneHeaderChrome";
 
 function labelForTab(
   tab: WorkPaneTab,
@@ -109,6 +118,7 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
       label="New work tab"
       chord="␣WN"
       triggerIcon={<AddRounded />}
+      align="end"
       open={stage.newTabPane === pane.id}
       onOpenChange={(open) => {
         stage.focusPane(pane.id);
@@ -124,12 +134,180 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
   );
 }
 
-/** The local T2 working set, with one Agents aggregate instead of a tab for
- * every background worker. Only an explicit pin promotes a child to a tab. */
-export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
+function useWorkStripWidth(scale: number) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(Number.POSITIVE_INFINITY);
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    const measure = () => {
+      const next = element.clientWidth / scale;
+      if (next > 0) setWidth(next);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [scale]);
+  return { ref, width };
+}
+
+function SessionReaderChrome({
+  pane,
+  session,
+  compact,
+  onOpenBranches,
+}: {
+  pane: PaneSlot;
+  session: SessionMeta;
+  compact: boolean;
+  onOpenBranches: (sessionId: string) => void;
+}) {
+  const stage = useDesktopStage();
+  const workspace = useDesktopWorkspace();
+  const relationCount = useBranchRelationCount(session.id);
+  const focused = stage.state.focusedPaneId === pane.id;
+  return (
+    <>
+      <DesktopReaderProjectionToggle
+        sessionId={session.id}
+        compact={compact}
+        inScope={focused && workspace.focusedRegion === "conversation.transcript"}
+      />
+      {relationCount > 0 && (
+        <Box
+          data-desktop-branch-switcher
+          sx={{ display: "inline-flex", flexShrink: 0 }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) onOpenBranches(session.id);
+          }}
+        >
+          <ChromeAction
+            label="Branches & lineage"
+            text={compact ? undefined : "Branches"}
+            icon={<GitForkIcon />}
+            shortcut="␣SB"
+            inScope={focused}
+            onClick={() => onOpenBranches(session.id)}
+          />
+        </Box>
+      )}
+    </>
+  );
+}
+
+function MainWorkTab({
+  pane,
+  root,
+  active,
+}: {
+  pane: PaneSlot;
+  root: SessionMeta;
+  active: boolean;
+}) {
+  const stage = useDesktopStage();
+  const tokens = useUiTokens();
+  const mark = (
+    <ProviderIcon
+      provider={root.provider}
+      providerVersion={root.provider_version}
+      providerDigest={root.provider_generation_digest}
+      fontSize="inherit"
+    />
+  );
+  if (root.system)
+    return (
+      <Stack
+        direction="row"
+        alignItems="center"
+        gap={uiSize(5)}
+        sx={{ flex: 1, minWidth: 0, fontSize: UI_ICON.sm }}
+      >
+        {mark}
+        <Text role="caption" truncate>
+          {root.title}
+        </Text>
+      </Stack>
+    );
+  return (
+    <Box
+      sx={{
+        flexShrink: 0,
+        // Main participates in the T2 tab surface, not a second action rail.
+        "& [data-ui-chrome-action]": {
+          bgcolor: active ? tokens.accent.softBg : "transparent",
+          borderColor: active ? tokens.accent.softBorder : "transparent",
+          boxShadow: active ? tokens.shadow.control : "none",
+          "&:hover": {
+            bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
+            borderColor: active ? tokens.accent.softBorder : "transparent",
+          },
+        },
+      }}
+    >
+      <ChromeAction
+        label={`Main conversation · ${root.title}`}
+        icon={mark}
+        shortcut="␣C"
+        active={active}
+        inScope={stage.state.focusedPaneId === pane.id}
+        onClick={() => stage.showTab(pane.id, mainTab(root.id))}
+      />
+    </Box>
+  );
+}
+
+function OpenWorkTabs({ pane, tabs }: { pane: PaneSlot; tabs: readonly WorkPaneTab[] }) {
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
+  const current = activeTab(stage.state, pane.id);
+  const items: TabStripItem[] = tabs.map((tab) => ({
+    id: tab.id,
+    label: labelForTab(tab, stage, agents),
+    icon: tabIcon(tab.surface.kind),
+    closable: true,
+    pinned: tab.id.startsWith(PINNED_AGENT_PREFIX),
+  }));
+  if (!items.length) return null;
+  return (
+    <TabStrip
+      level="t2"
+      items={items}
+      activeId={current?.id ?? ""}
+      onSelect={(id) => {
+        const tab = tabs.find((candidate) => candidate.id === id);
+        if (tab) stage.showTab(pane.id, tab);
+      }}
+      onClose={(id) => {
+        if (id.startsWith(PINNED_AGENT_PREFIX)) {
+          const row = agents.all.find(
+            (agent) => agent.key === id.slice(PINNED_AGENT_PREFIX.length),
+          );
+          if (row) {
+            agents.togglePin(pane.id, row);
+            return;
+          }
+        }
+        stage.closeTab(pane.id, id);
+      }}
+    />
+  );
+}
+
+/** One 32px bar owns work tabs, the selected reader's controls, and window
+ * actions. The built-in T2 allocator folds artifact tabs before clipping,
+ * and tight split panes fold secondary window controls as a whole. */
+export function DesktopWorkTabStrip({
+  pane,
+  onOpenBranches,
+}: {
+  pane: PaneSlot;
+  onOpenBranches: (sessionId: string) => void;
+}) {
+  const stage = useDesktopStage();
   const tokens = useUiTokens();
+  const { ref, width } = useWorkStripWidth(stage.geometry.scale);
   const current = activeTab(stage.state, pane.id);
   const tabs = pane.tabs.filter(
     (tab) => tab.id !== MAIN_TAB && !tab.id.startsWith(AGENT_TAB_PREFIX),
@@ -138,78 +316,79 @@ export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
     slot.tabs.filter((tab) => tab.id.startsWith(PINNED_AGENT_PREFIX)),
   );
   const unique = [...new Map([...tabs, ...pinned].map((tab) => [tab.id, tab])).values()];
-  const items: TabStripItem[] = unique.map((tab) => ({
-    id: tab.id,
-    label: labelForTab(tab, stage, agents),
-    icon: tabIcon(tab.surface.kind),
-    closable: true,
-    pinned: tab.id.startsWith(PINNED_AGENT_PREFIX),
-  }));
+  const tabFloor = unique.length > 1 ? 194 : unique.length ? 132 : 0;
+  const compact = width - tabFloor < 520;
+  const fold = width - tabFloor < 475 ? "all" : width - tabFloor < 640 ? "secondary" : "none";
   const root = stage.root;
   if (!root) return null;
+  const surface = current?.surface;
+  const reader = surface?.kind === "session" ? stage.sessions.get(surface.sessionId) : undefined;
   return (
     <Stack
+      ref={ref}
+      data-desktop-pane-header
+      data-cockpit-pane-header={pane.id}
       data-cockpit-work-tabs={pane.id}
       direction="row"
       alignItems="center"
-      gap={uiSize(4)}
+      gap={uiSize(compact ? 2 : 4)}
       sx={{
         flexShrink: 0,
-        minHeight: uiSize(34),
+        height: uiSize(32),
+        boxSizing: "border-box",
         minWidth: 0,
-        px: uiSize(6),
+        px: uiSize(compact ? 3 : 6),
         borderBottom: `1px solid ${tokens.border.subtle}`,
         bgcolor: tokens.surface.subtle,
         overflowX: "auto",
         overflowY: "hidden",
-        // Reserve the adaptive strip's active-tab floor plus its +N menu.
-        // If the entire work-tab row is tighter, scroll that row rather
-        // than clipping a tab's title or its close button inside the strip.
-        "& [data-ui-tab-strip='t2']": {
-          minWidth: items.length > 1 ? uiSize(194) : items.length ? uiSize(132) : 0,
-        },
+        scrollbarWidth: "none",
+        // Preserve the selected tab's readable floor and +N menu. At the
+        // smallest split widths the one row itself can still be scrolled.
+        "& [data-ui-tab-strip='t2']": { minWidth: uiSize(tabFloor) },
+        ...(compact && {
+          // Tight panes keep entire glyph/keycap pairs; reclaim padding
+          // before falling back to the horizontal rail.
+          "& [data-ui-chrome-action], & [data-ui-choice-menu]": {
+            pl: uiSize(3),
+            pr: uiSize(2),
+            gap: uiSize(2),
+            // These controls are already wider than their pointer target.
+            // Keep vertical hit slop without stealing the neighboring chip.
+            "&::after": { left: 0, right: 0 },
+          },
+        }),
       }}
     >
-      <ChromeAction
-        label="Main conversation"
-        text="Main"
-        icon={
-          <ProviderIcon
-            provider={root.provider}
-            providerVersion={root.provider_version}
-            providerDigest={root.provider_generation_digest}
-            fontSize="inherit"
-          />
-        }
-        shortcut="␣C"
-        active={current?.id === MAIN_TAB}
-        inScope={stage.state.focusedPaneId === pane.id}
-        onClick={() => stage.showTab(pane.id, mainTab(root.id))}
-      />
-      <DesktopAgentsGroup paneId={pane.id} />
-      {items.length > 0 && (
-        <TabStrip
-          level="t2"
-          items={items}
-          activeId={current?.id ?? ""}
-          onSelect={(id) => {
-            const tab = unique.find((candidate) => candidate.id === id);
-            if (tab) stage.showTab(pane.id, tab);
-          }}
-          onClose={(id) => {
-            if (id.startsWith(PINNED_AGENT_PREFIX)) {
-              const row = agents.all.find(
-                (agent) => agent.key === id.slice(PINNED_AGENT_PREFIX.length),
-              );
-              if (row) agents.togglePin(pane.id, row);
-              else stage.closeTab(pane.id, id);
-            } else stage.closeTab(pane.id, id);
-          }}
-        />
+      <PaneHeaderBadge pane={pane} />
+      <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
+      {!root.system && (
+        <>
+          <DesktopAgentsGroup paneId={pane.id} compact={compact} />
+          <OpenWorkTabs pane={pane} tabs={unique} />
+        </>
       )}
-      <Box sx={{ ml: "auto", flexShrink: 0 }}>
-        <WorkTabPicker pane={pane} />
-      </Box>
+      <Stack
+        direction="row"
+        alignItems="center"
+        gap={uiSize(compact ? 2 : 4)}
+        sx={{ ml: "auto", flexShrink: 0 }}
+      >
+        {reader && (
+          <SessionReaderChrome
+            pane={pane}
+            session={reader}
+            compact={compact}
+            onOpenBranches={onOpenBranches}
+          />
+        )}
+        {!root.system && (
+          <>
+            <WorkTabPicker pane={pane} />
+            <PaneHeaderChrome pane={pane} fold={fold} />
+          </>
+        )}
+      </Stack>
     </Stack>
   );
 }

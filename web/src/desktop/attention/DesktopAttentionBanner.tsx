@@ -134,8 +134,8 @@ function BannerMore({ controller }: { controller: DesktopAttentionController }) 
   );
 }
 
-/** A connected banner, mounted once above the visible stage slots. It is a
- * normal-flow strip; Peek uses the exact same v4 request card as the dock. */
+/** The connected banner paints in the shell's out-of-flow overlay host.
+ * Peek uses the same request card as the dock without resizing the stage. */
 export function DesktopAttentionBanner() {
   const controller = useDesktopAttention();
   return controller ? <DesktopAttentionBannerView controller={controller} /> : null;
@@ -193,9 +193,17 @@ function AttentionBannerLine({
             data-desktop-attention-fold={fold}
             sx={{
               bgcolor: tokens.surface.elevated,
-              borderBottom: `1px solid ${tokens.border.subtle}`,
+              border: `1px solid ${tokens.border.strong}`,
+              borderRadius: `${UI_RADIUS.control}px`,
+              boxShadow: tokens.shadow.overlay,
+              boxSizing: "border-box",
               flexShrink: 0,
               minWidth: 0,
+              width: "100%",
+              maxWidth: uiSize(920),
+              mx: "auto",
+              pointerEvents: "auto",
+              overflow: "hidden",
               fontFamily: UI_FONT_FAMILY.ui,
             }}
           >

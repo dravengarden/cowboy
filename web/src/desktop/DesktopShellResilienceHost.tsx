@@ -1,3 +1,5 @@
+import { Stack } from "@mui/material";
+import { uiSize } from "../ui";
 import {
   useDesktopPriorSendController,
   useDesktopPriorSendDecision,
@@ -15,7 +17,8 @@ import {
 } from "./shell/ResilienceSurfaces";
 export * from "./shell/ResilienceSurfaces";
 
-/** Mount in the Desktop work-stage rail; Mobile and auth retain their own hosts. */
+/** Mount in the Desktop shell's floating resilience rail; Mobile and auth
+ * retain their own hosts. Modals remain independent exclusive layers. */
 export interface DesktopShellResilienceHostProps {
   update?: ComponentProps<typeof DesktopUpdateBanner>;
   account?: ComponentProps<typeof DesktopAccountRecoveryStrip>;
@@ -30,8 +33,12 @@ export function DesktopShellResilienceHost(props: DesktopShellResilienceHostProp
   return (
     <>
       {props.sessionGuardTrigger}
-      {props.update && <DesktopUpdateBanner {...props.update} />}
-      {props.account && <DesktopAccountRecoveryStrip {...props.account} />}
+      {(props.update || props.account) && (
+        <Stack gap={uiSize(6)} alignItems="center" sx={{ width: "100%", pointerEvents: "none" }}>
+          {props.update && <DesktopUpdateBanner {...props.update} />}
+          {props.account && <DesktopAccountRecoveryStrip {...props.account} />}
+        </Stack>
+      )}
       {props.readOnly && <DesktopReadOnlySystemSession />}
       {props.hold && <DesktopHoldUnconfirmedNotice {...props.hold} />}
       {props.empty && <DesktopEmptyWorkspaceStage {...props.empty} />}

@@ -20,13 +20,36 @@ import {
   updatePresentation,
 } from "./resilienceModel";
 
+/** The shell's absolute overlay rail stacks these elevated surfaces over
+ * the working area. Only its actual cards receive pointer events. */
+function floatingResilienceSurface(tokens: ReturnType<typeof useUiTokens>) {
+  return {
+    width: "100%",
+    maxWidth: uiSize(920),
+    mx: "auto",
+    minWidth: 0,
+    bgcolor: tokens.surface.elevated,
+    border: `1px solid ${tokens.border.strong}`,
+    borderRadius: `${UI_RADIUS.control}px`,
+    boxShadow: tokens.shadow.overlay,
+    boxSizing: "border-box",
+    flexShrink: 0,
+    pointerEvents: "auto",
+    overflow: "hidden",
+  } as const;
+}
+
 export function DesktopUpdateBanner({ update }: { update: ShellUpdate }) {
   const { title, detail, action, danger } = updatePresentation(update);
   const tokens = useUiTokens();
   return (
-    <Box data-desktop-update-phase={update.phase} sx={{ position: "relative", flexShrink: 0 }}>
+    <Box
+      data-desktop-update-phase={update.phase}
+      sx={{ ...floatingResilienceSurface(tokens), position: "relative" }}
+    >
       <ChromeBar
         height={32}
+        sx={{ bgcolor: "transparent", borderBottom: 0 }}
         leading={
           <>
             <Update
@@ -107,15 +130,23 @@ export function DesktopAccountRecoveryStrip({ recovery }: { recovery: AccountRec
   const tokens = useUiTokens();
   return (
     <ChromeBar
-      height={30}
-      sx={
-        uncertain ? { bgcolor: tokens.tones.error.bg, borderColor: tokens.tones.error.border } : {}
-      }
+      height={32}
+      sx={floatingResilienceSurface(tokens)}
       leading={
         <>
-          {uncertain ? <ErrorOutline color="error" /> : <WarningAmber color="warning" />}
+          {uncertain ? (
+            <ErrorOutline
+              sx={{ fontSize: uiSize(14), color: tokens.tones.error.fg, flexShrink: 0 }}
+            />
+          ) : (
+            <WarningAmber
+              sx={{ fontSize: uiSize(14), color: tokens.tones.warning.fg, flexShrink: 0 }}
+            />
+          )}
           {recovery.mark}
-          <strong>{recovery.account}</strong>
+          <Box component="strong" sx={{ whiteSpace: "nowrap" }}>
+            {recovery.account}
+          </Box>
           <Box sx={{ overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>
             {recovery.detail}
           </Box>
