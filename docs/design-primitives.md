@@ -146,14 +146,29 @@ down for passive beginners.
      page-wide)
   6. **Direct Chords** (`Mod+Enter` send/confirm, `Mod+S` save, `Mod+.` stop
      from anywhere, `Mod+Shift+P` palette, `Mod+/` help)
-- **Always-visible shortcut grammar** (`ShortcutKeycap`, `DesktopKeycap`,
-  `DesktopShortcutBar`):
+- **Always-visible shortcut grammar & Single-Home Shortcut Hint Primitive
+  (Control-First, Status-Bar-Residual)** (`ShortcutKeycap`, `DesktopKeycap`,
+  `DesktopShortcutBar`, `DesktopStatusLine`):
   - Every reachable Desktop control displays its live keycap slot using one
     shared visual grammar across 4 variants (`default`, `global`, `context`,
     `modal`) and 3 live availability states (`inactive`, `available`, `active`).
   - When Leader is armed, matching on-screen slots light up immediately
     (`data-shortcut-state="active"`), making the which-key menu optional once
     learned.
+  - **Single-Home rule (Control-First, Status-Bar-Residual)**: Prefer placing
+    keycaps directly on interactive buttons and controls (`ChromeAction`,
+    `PromptChip`, tab keycaps, floating `PaneControlDock`). Once an action has
+    a visible keycap on a control (for example `V` History/Explore, `F`
+    Stay/Follow, `G` Latest, `⌘⏎` Send, `⌘S` Draft, `⌥⏎` Delivery, `␣UE`
+    Rich/Raw Source, `⌘.` Stop, `⌘⇧L` Clear, `␣TU` Usage, `␣A` Answer, pane
+    companion buttons), **never duplicate it in the bottom Status Bar**.
+    Reserve the Status Bar's residual hint slot strictly for actions with **no
+    host component** or where attaching a button/keycap is genuinely
+    unsuitable (pure keyboard motions and modal/row verbs such as `J/K Scroll`,
+    `⌃D/U Half page`, `⌃F/B Page`, `gg/G Oldest/latest`, `Tab Widget`, `H/L
+    Close/open`, `Ctrl+H/J/K/L Window`, `Esc Normal`, `H/L Resize` in resize
+    mode, and sidebar/list row verbs), yielding width first so residual hints
+    never compress `QuotaStrip` or `● LIVE`.
 - **Unified Prompt / Queue / Draft editing**: Queue and Draft editors share the
   exact same visual chrome, Vim editing semantics, and keyboard-first delivery
   controls as the main Prompt composer (`DesktopPromptBufferBar`,

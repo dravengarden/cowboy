@@ -947,10 +947,12 @@ session state, not a global top-bar action. While Conversation is focused:
   to the Prompt when it was opened from the bar or `␣G`). Its single keys are
   ignored during IME composition and inside text fields.
 
-Any navigation away from the latest output pauses following. `G`, or enabling
-Following again, returns to the latest output. The status line exposes this
-complete map while the reader owns focus, so the bindings remain discoverable
-without permanent badges in the transcript header.
+Any navigation away from the latest output holds following. `G`, or enabling
+Following again, returns to the latest output. Under the Single-Home Shortcut
+Hint contract (`docs/design-system-spec.md` §3.2), the status line shows only
+buttonless reader motions (`J/K`, `Ctrl+D/U`, `Ctrl+F/B`, `GG/G`, `Tab`, `H/L`)
+while visible controls own their own keycaps (`V` History/Explore, `F`
+Stay/Follow, `G` Latest).
 
 ## Desktop bundle recovery
 
@@ -1037,7 +1039,8 @@ it.
   focuses Prompt (Conversation when Prompt is collapsed), `H`/`Esc` returns
   to the same folder in the rail, and its footer lists those keys. MUI's
   first-letter type-ahead is suppressed for `J/K/H/L`. The status line shows
-  the rail map, Switch (`␣␣`) and Expand list (`␣ZS`).
+  only the buttonless rail motions (`J/K`, `'`, `L/Enter`) and Switch (`␣␣`),
+  while the visible expand button carries `␣ZS`.
 - **Pointer.** Dragging a splitter more than 96 px past a pane's minimum
   previews the collapse by dimming that pane and collapses it on release; the
   stored width is kept for the restore. Panes switch instantly: animating the
@@ -1053,10 +1056,11 @@ disambiguate keys: a key runs only the command whose scope owns the focus. The
 Command Palette searches every registered command (title, id, group and
 description) and runs an explicit pick from any focus, so Toggle Following or a
 Top bar action works from the Prompt; only `when` can still refuse it, and the
-row then shows its `disabledReason`. The status line lists only actions
-available in the current region, and its Top bar legend is read from the
-registry so a conditional action (Verify, Update) is named exactly while it can
-run.
+row then shows its `disabledReason`. Following the Single-Home Shortcut Hint
+contract, the status line lists only residual actions available in the current
+region that have no visible button keycap on screen (motions, modal/row verbs,
+and resize); interactive buttons on the top bar, composer, work tabs, and
+control docks display their own keycaps directly.
 
 The Desktop-only shortcut dialog opens from the status-line shortcut slot or
 `Mod+/`; `Mod+Shift+P` opens the all-command palette. Workspace destinations use

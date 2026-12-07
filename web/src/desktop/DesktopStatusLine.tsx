@@ -6,11 +6,7 @@ import {
 } from "./DesktopStatusLineView";
 import { useExploreSessionState } from "../explore/exploreStore";
 import type { Status } from "../protocol";
-import { memo, useEffect, useState, useSyncExternalStore } from "react";
-import {
-  productSessionAlertVisible,
-  subscribeProductSessionAlertVisible,
-} from "../auth/productSessionAlertHost";
+import { memo, useEffect, useState } from "react";
 import {
   retrySyncNow,
   useDesktopStatusHasSessionItems,
@@ -26,31 +22,17 @@ import {
 } from "../syncStatus";
 import { useVimMode } from "../vimModeStore";
 import { useVimSetting } from "../vimSetting";
-import { useComposerSourceMode } from "../composerSourceMode";
 // The single status-line / toolbar prompt-buffer status updates live.
 import { type DesktopPromptStatus, useDesktopPromptStatus } from "./promptBuffer";
 import { useDesktopWorkspace } from "./DesktopWorkspaceController";
-import {
-  type DesktopCommand,
-  useDesktopCommandActions,
-  useDesktopCommandSelector,
-} from "./commands/DesktopCommandProvider";
-import { topBarRegionHints } from "./topBarRegionHints";
+import { useDesktopCommandActions } from "./commands/DesktopCommandProvider";
 import type { ShortcutAvailability } from "./commands/shortcutAvailability";
 import { useImeStatus } from "./vim/imeStatusStore";
 import { useVimMacroRecording } from "./vim/macroStatusStore";
 import { type DesktopWorkView, useDesktopWorkViewState } from "./review/desktopWorkView";
-import {
-  DESKTOP_FOCUS_PLAN_SHORTCUT,
-  DESKTOP_FOCUS_PROMPT_SHORTCUT,
-  DESKTOP_DOCUMENT_KEYS,
-  DESKTOP_RESIZE_HINT,
-  DESKTOP_APPROVAL_SHORTCUT,
-  DESKTOP_SHORTCUTS,
-  desktopWorkspaceSequence,
-} from "./commands/workspaceShortcuts";
+import { DESKTOP_RESIZE_HINT, DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
 
-interface RegionHint {
+export interface RegionHint {
   keys: string;
   label: string;
   availability?: ShortcutAvailability;
@@ -60,13 +42,17 @@ interface RegionHint {
 // Desktop keeps the segment informational; only Mobile offers "Hide reminder".
 const NO_ACKNOWLEDGED: ReadonlySet<string> = new Set();
 
+// Single-Home Shortcut Hint contract (docs/design-system-spec.md §3.2):
+// Only pure keyboard motions and verbs with no visible button keycap belong in
+// the Status Bar. Controls that already display their own keycaps (`V` Explore,
+// `F` Stay/Follow, `G` Latest, `Mod+Enter` Send, `Mod+S` Draft, `Alt+Enter`
+// Delivery, `␣UE` Rich/Raw Source, `Mod+.` Stop, `␣A` Answer, pane tabs) are
+// intentionally excluded.
 const HISTORY_HINTS: RegionHint[] = [
   { keys: "J/K", label: "Scroll" },
   { keys: "Ctrl+D/U", label: "Half page" },
   { keys: "Ctrl+F/B", label: "Page" },
   { keys: "GG/G", label: "Oldest/latest" },
-  { keys: "V", label: "Explore" },
-  { keys: "F", label: "Follow" },
   { keys: "Tab", label: "Widget" },
   { keys: "H/L", label: "Close/open" },
 ];
@@ -78,8 +64,6 @@ const EXPLORE_HINTS: RegionHint[] = [
   { keys: "GG/G", label: "Oldest/latest" },
   { keys: "P", label: "Pages" },
   { keys: "N", label: "New page" },
-  { keys: "V", label: "History" },
-  { keys: "F", label: "Follow" },
   { keys: "Tab", label: "Widget" },
   { keys: "H/L", label: "Close/open" },
 ];
@@ -93,7 +77,6 @@ const REVIEW_NAVIGATOR_HINTS: RegionHint[] = [
   { keys: "'", label: "Labels" },
   { keys: DESKTOP_SHORTCUTS.reviewMark, label: "Mark" },
   { keys: DESKTOP_SHORTCUTS.reviewContext, label: "Context" },
-  { keys: DESKTOP_SHORTCUTS.focusConversation, label: "Conversation" },
 ];
 
 const TASKS_ROSTER_HINTS: RegionHint[] = [
@@ -102,8 +85,6 @@ const TASKS_ROSTER_HINTS: RegionHint[] = [
   { keys: "[/]", label: "Worker" },
   { keys: "I", label: "Info" },
   { keys: "S", label: "Quote" },
-  { keys: DESKTOP_FOCUS_PROMPT_SHORTCUT, label: "Prompt" },
-  { keys: DESKTOP_SHORTCUTS.focusConversation, label: "Conversation" },
 ];
 
 const TASKS_READER_HINTS: RegionHint[] = [
@@ -115,8 +96,6 @@ const TASKS_READER_HINTS: RegionHint[] = [
   { keys: "O", label: "Session" },
   { keys: "Shift+L", label: "Locate" },
   { keys: "X", label: "Stop" },
-  { keys: DESKTOP_FOCUS_PROMPT_SHORTCUT, label: "Prompt" },
-  { keys: DESKTOP_SHORTCUTS.focusConversation, label: "Conversation" },
 ];
 
 const REVIEW_DOCUMENT_HINTS: RegionHint[] = [
@@ -132,7 +111,6 @@ const REVIEW_DOCUMENT_HINTS: RegionHint[] = [
   { keys: "Enter", label: "Send" },
   { keys: DESKTOP_SHORTCUTS.reviewMark, label: "Mark" },
   { keys: DESKTOP_SHORTCUTS.reviewChanges, label: "Changes" },
-  { keys: DESKTOP_SHORTCUTS.focusConversation, label: "Conversation" },
 ];
 
 const SESSIONS_LIST_HINTS: RegionHint[] = [
@@ -160,28 +138,24 @@ const APPROVAL_HINTS: RegionHint[] = [
   { keys: "Ctrl+K", label: "Transcript" },
 ];
 
-function regionHints(
+export function desktopStatusLineRegionHints(
   region: string | null,
-  status: Status | undefined,
   projection: "history" | "explore",
-  sourceMode: boolean,
-  live: boolean,
   vim: boolean,
-  topBar: readonly RegionHint[],
   promptStatus: DesktopPromptStatus,
   documentMode: boolean,
 ): RegionHint[] {
   switch (region) {
     case "topbar.controls":
-      // The action keys come from the registry (topBarRegionHints), so a
-      // conditional action (Verify, Update) is listed exactly while it runs.
-      return [{ keys: "H/L", label: "Select" }, { keys: "Enter", label: "Open" }, ...topBar];
+      return [
+        { keys: "H/L", label: "Select" },
+        { keys: "Enter", label: "Open" },
+      ];
     case "sessions.rail":
       return [
         { keys: "J/K", label: "Folder" },
         { keys: "'", label: "Labels" },
         { keys: "L/Enter", label: "Open" },
-        { keys: DESKTOP_SHORTCUTS.toggleSessions, label: "Expand list" },
       ];
     case "sessions.list":
       return SESSIONS_LIST_HINTS;
@@ -228,23 +202,11 @@ function regionHints(
       return TASKS_READER_HINTS;
     case "prompt.composer": {
       if (documentMode) {
-        return [
-          ...(vim ? [{ keys: "Esc", label: "Normal" }] : []),
-          { keys: "Mod+Enter", label: "Use in Session…" },
-          { keys: "Mod+S", label: "Save" },
-          { keys: desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.title), label: "Title" },
-          { keys: desktopWorkspaceSequence(DESKTOP_DOCUMENT_KEYS.copy), label: "Copy" },
-          {
-            keys: DESKTOP_SHORTCUTS.toggleSourceMode,
-            label: sourceMode ? "Live preview" : "Source",
-          },
-        ];
+        return vim ? [{ keys: "Esc", label: "Normal" }] : [];
       }
       if (promptStatus.kind === "queued") {
         return [
           { keys: "Esc", label: promptStatus.dirty && vim ? "Normal" : "Close" },
-          { keys: "Mod+S", label: "Save" },
-          { keys: "Mod+Enter", label: "Deliver…" },
           ...(vim
             ? [
                 { keys: "[q/]q", label: "Queue" },
@@ -256,39 +218,66 @@ function regionHints(
       if (promptStatus.kind === "scheduled") {
         return [
           { keys: "Esc", label: promptStatus.dirty && vim ? "Normal" : "Close" },
-          { keys: "Mod+S", label: "Save" },
-          { keys: "Mod+Enter", label: "Deliver…" },
           ...(vim ? [{ keys: "ZQ", label: "Discard" }] : []),
         ];
       }
       if (promptStatus.kind === "draft" || promptStatus.kind === "new-draft") {
-        return [
-          { keys: "Esc", label: "Save & back" },
-          { keys: "Mod+Enter", label: promptStatus.sendLabel },
-          { keys: "Mod+S", label: "Save" },
-          ...(promptStatus.canForce ? [{ keys: "Alt+Enter", label: "Delivery" }] : []),
-        ];
+        return [{ keys: "Esc", label: "Save & back" }];
       }
-      return [
-        // Only Vim turns Esc into a mode change; without it the editor keeps
-        // Esc for its own layers (completion, selection).
-        ...(vim ? [{ keys: "Esc", label: "Normal" }] : []),
-        {
-          keys: "Mod+Enter",
-          label: promptStatus.sendLabel || (status === "busy" || !live ? "Send…" : "Send"),
-        },
-        { keys: "Mod+S", label: "Draft" },
-        // The label names the destination, not the current state: a hint
-        // describes what the key does next.
-        {
-          keys: DESKTOP_SHORTCUTS.toggleSourceMode,
-          label: sourceMode ? "Live preview" : "Source",
-        },
-      ];
+      // Only Vim turns Esc into a mode change; Send, Draft, Delivery and Source
+      // all display keycaps directly on their Prompt controls.
+      return vim ? [{ keys: "Esc", label: "Normal" }] : [];
     }
     default:
       return [];
   }
+}
+
+export function desktopStatusLineHints(options: {
+  focusedRegion: string | null;
+  projection: "history" | "explore";
+  vimEnabled: boolean;
+  promptStatus: DesktopPromptStatus;
+  documentMode: boolean;
+  hasSessionItems: boolean;
+  reorderable: boolean;
+  resizingLayout: boolean;
+  workspaceCommandMode: boolean;
+}): RegionHint[] {
+  if (options.resizingLayout) {
+    return [
+      { keys: "H/L", label: "Resize" },
+      { keys: "Shift+H/L", label: "Large step" },
+      { keys: "Tab", label: "Next bar" },
+      { keys: "Esc/Enter", label: "Done" },
+    ];
+  }
+  if (options.workspaceCommandMode) {
+    // The which-key panel lists every armed key; the status line only says how
+    // to leave the layer.
+    return [
+      { keys: "Backspace", label: "Back", availability: "available" },
+      { keys: "Esc", label: "Cancel", availability: "available" },
+    ];
+  }
+  return [
+    ...desktopStatusLineRegionHints(
+      options.focusedRegion,
+      options.projection,
+      options.vimEnabled,
+      options.promptStatus,
+      options.documentMode,
+    ),
+    // Window motion works from every region and has no host button.
+    ...(options.focusedRegion ? [{ keys: "Ctrl+H/J/K/L", label: "Window" }] : []),
+    ...((options.focusedRegion === "sessions.list" || options.focusedRegion === "sessions.rail") &&
+    options.hasSessionItems
+      ? [{ keys: DESKTOP_SHORTCUTS.switchSession, label: "Switch" }]
+      : []),
+    ...(options.reorderable ? [{ keys: "Shift+J/K", label: "Reorder" }] : []),
+    // Splitters are 1px drag hairlines and cannot host a permanent keycap.
+    { keys: DESKTOP_RESIZE_HINT, label: "Resize" },
+  ];
 }
 
 function statusPaneLabel(
@@ -303,43 +292,6 @@ function statusPaneLabel(
   if (documentMode && pane === "prompt") return "draft";
   // The work pane names the view it shows.
   return pane === "conversation" && workView !== "conversation" ? workView : pane;
-}
-
-const EMPTY_TOP_BAR_HINTS: readonly RegionHint[] = [];
-const EMPTY_TOP_BAR_COMMANDS: readonly DesktopCommand[] = [];
-
-function sameCommandRefs(
-  previous: readonly DesktopCommand[],
-  next: readonly DesktopCommand[],
-): boolean {
-  if (previous === next) return true;
-  if (previous.length !== next.length) return false;
-  for (let i = 0; i < previous.length; i += 1) {
-    if (previous[i] !== next[i]) return false;
-  }
-  return true;
-}
-
-function useStatusLineSubscriptions(focusedRegion: string | null) {
-  useSyncExternalStore(
-    subscribeProductSessionAlertVisible,
-    () => (focusedRegion === "topbar.controls" ? productSessionAlertVisible() : false),
-    () => false,
-  );
-  const topBarCommands = useDesktopCommandSelector(
-    (registered) =>
-      focusedRegion === "topbar.controls"
-        ? registered.filter((command) => command.regions?.includes("topbar.controls"))
-        : EMPTY_TOP_BAR_COMMANDS,
-    sameCommandRefs,
-  );
-  const topBarHints =
-    focusedRegion === "topbar.controls" ? topBarRegionHints(topBarCommands) : EMPTY_TOP_BAR_HINTS;
-  const hasApprovalChoice = useDesktopCommandSelector((registered) =>
-    registered.some((command) => command.id.startsWith("approval.choice.")),
-  );
-  const hasSessionItems = useDesktopStatusHasSessionItems(focusedRegion);
-  return { topBarHints, hasApprovalChoice, hasSessionItems };
 }
 
 function promptBufferBadge(
@@ -435,7 +387,6 @@ function statusLineMode(
 }
 export const DesktopStatusLine = memo(function DesktopStatusLine({
   sessionId,
-  status,
   documentMode = false,
   stageReading,
 }: {
@@ -448,12 +399,10 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const workspace = useDesktopWorkspace();
   const commands = useDesktopCommandActions();
   const { focusedPane, focusedRegion } = workspace;
-  const { topBarHints, hasApprovalChoice, hasSessionItems } =
-    useStatusLineSubscriptions(focusedRegion);
+  const hasSessionItems = useDesktopStatusHasSessionItems(focusedRegion);
   const promptStatus = useDesktopPromptStatus();
   const bufferBadge = documentMode ? null : promptBufferBadge(promptStatus);
   const vimEnabled = useVimSetting();
-  const sourceMode = useComposerSourceMode();
   const vimMode = useVimMode();
   const ime = useImeStatus();
   const macro = useVimMacroRecording();
@@ -466,63 +415,17 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const regionElement = needsRegionElement
     ? document.querySelector<HTMLElement>(`[data-desktop-region="${CSS.escape(focusedRegion)}"]`)
     : null;
-  const promptRegions =
-    focusedPane === "prompt" &&
-    focusedRegion?.startsWith("prompt.") === true &&
-    focusedRegion !== "prompt.composer"
-      ? [
-          { keys: DESKTOP_FOCUS_PLAN_SHORTCUT, label: "Plan" },
-          { keys: DESKTOP_SHORTCUTS.focusCalls, label: "Tasks" },
-          { keys: DESKTOP_SHORTCUTS.focusQueue, label: "Queue" },
-          { keys: DESKTOP_SHORTCUTS.focusDrafts, label: "Drafts" },
-          { keys: DESKTOP_FOCUS_PROMPT_SHORTCUT, label: "Editor" },
-        ]
-      : [];
-  const ordinaryHints: RegionHint[] = [
-    ...promptRegions,
-    ...regionHints(
-      focusedRegion,
-      status,
-      projection,
-      sourceMode,
-      rawSync.phase === "live",
-      vimEnabled,
-      topBarHints,
-      promptStatus,
-      documentMode,
-    ),
-    // Window motion works from every region (FOCUS.md "Window motion").
-    ...(focusedRegion ? [{ keys: "Ctrl+H/J/K/L", label: "Window" }] : []),
-    ...((focusedRegion === "sessions.list" || focusedRegion === "sessions.rail") && hasSessionItems
-      ? [{ keys: DESKTOP_SHORTCUTS.switchSession, label: "Switch" }]
-      : []),
-    ...(regionElement?.dataset.desktopReorderable === "true"
-      ? [{ keys: "Shift+J/K", label: "Reorder" }]
-      : []),
-    // A pending approval answers from every focus (FOCUS.md "Approvals").
-    ...(hasApprovalChoice && !stageReading?.attention.onAnswer
-      ? [{ keys: DESKTOP_APPROVAL_SHORTCUT, label: "Answer", priority: "high" as const }]
-      : []),
-    ...(status === "busy"
-      ? [{ keys: DESKTOP_SHORTCUTS.stop, label: "Stop", priority: "high" as const }]
-      : []),
-    { keys: DESKTOP_RESIZE_HINT, label: "Resize" },
-  ];
-  const hints: RegionHint[] = resizingLayout
-    ? [
-        { keys: "H/L", label: "Resize" },
-        { keys: "Shift+H/L", label: "Large step" },
-        { keys: "Tab", label: "Next bar" },
-        { keys: "Esc/Enter", label: "Done" },
-      ]
-    : workspaceCommandMode
-      ? // The which-key panel lists every armed key; the status line only says
-        // how to leave the layer.
-        [
-          { keys: "Backspace", label: "Back", availability: "available" },
-          { keys: "Esc", label: "Cancel", availability: "available" },
-        ]
-      : ordinaryHints;
+  const hints = desktopStatusLineHints({
+    focusedRegion,
+    projection,
+    vimEnabled,
+    promptStatus,
+    documentMode,
+    hasSessionItems,
+    reorderable: regionElement?.dataset.desktopReorderable === "true",
+    resizingLayout,
+    workspaceCommandMode,
+  });
   const paneLabel = statusPaneLabel(
     resizingLayout,
     focusedRegion,

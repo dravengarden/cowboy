@@ -31,6 +31,9 @@ const commands = await readFile(
 const composerBindings = await readFile(
   new URL("./desktop/commands/DesktopComposerShortcuts.tsx", import.meta.url), "utf8",
 );
+const formatRow = await readFile(
+  new URL("./desktop/DesktopEditorFormatRow.tsx", import.meta.url), "utf8",
+);
 const statusLine = await readFile(
   new URL("./desktop/DesktopStatusLine.tsx", import.meta.url), "utf8",
 );
@@ -149,10 +152,11 @@ test("source mode uses the workspace prefix because Mod+E is reserved", () => {
 });
 
 test("the mode is discoverable without the palette", () => {
-  // Status line while the composer owns focus; the armed leader lists it in
-  // the which-key panel from its registered sequence.
-  assert(statusLine.includes("keys: DESKTOP_SHORTCUTS.toggleSourceMode"));
-  assert(statusLine.includes('sourceMode ? "Live preview" : "Source"'));
+  // Single-Home Shortcut Hint contract: the keycap lives directly on the
+  // Rich/Raw Source button in DesktopEditorFormatRow instead of being repeated
+  // in DesktopStatusLine.
+  assert(formatRow.includes("key: DESKTOP_WORKSPACE_KEYS.toggleSourceMode"));
+  assertEquals(statusLine.includes("keys: DESKTOP_SHORTCUTS.toggleSourceMode"), false);
   // The shortcut guide and the Settings toggle.
   assert(shortcutsDialog.includes("DESKTOP_SHORTCUTS.toggleSourceMode"));
   assert(app.includes('label="Source mode"'));

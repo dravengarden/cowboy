@@ -45,11 +45,14 @@ export function useQuotaFit(
       const position = getComputedStyle(node).position;
       return position !== "absolute" && position !== "fixed";
     };
+    const isYieldFirst = (node: HTMLElement): boolean =>
+      node.dataset.uiYieldFirst === "true" ||
+      node.querySelector(':scope > [data-ui-yield-first="true"]') !== null;
     const neighbours = (): { node: HTMLElement; grows: boolean }[] => {
       const out: { node: HTMLElement; grows: boolean }[] = [];
       for (let at: HTMLElement | null = el; at && at !== host; at = at.parentElement) {
         for (const sib of Array.from(at.parentElement?.children ?? [])) {
-          if (sib === at || !inFlow(sib)) continue;
+          if (sib === at || !inFlow(sib) || isYieldFirst(sib)) continue;
           out.push({ node: sib, grows: Number.parseFloat(getComputedStyle(sib).flexGrow) > 0 });
         }
       }

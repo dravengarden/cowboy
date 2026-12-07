@@ -404,11 +404,10 @@ function StatusLineQuota({
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "flex-end",
-        // The rail takes the remaining room; the framed card only takes its
-        // natural width. Reserve enough for the folded count and keycap.
-        width: quota?.length ? uiSize(82) : undefined,
-        flex: quota?.length ? "1 0 auto" : "0 0 auto",
-        minWidth: 0,
+        // Claim full natural width ahead of yield-first center hints, while
+        // still shrinking down to the folded floor (`82px`) before clipping.
+        flex: "0 1 auto",
+        minWidth: quota?.length ? uiSize(82) : 0,
       }}
     >
       {quota && quota.length > 0 ? (
@@ -431,8 +430,8 @@ function StatusLinePane({
   hints,
   allHighPriority,
 }: Pick<DesktopStatusLineViewProps, "paneLabel" | "hints" | "allHighPriority">) {
-  // Region shortcuts are still discoverable, without occupying a center
-  // rail that competes with the context and quota readings on every render.
+  // Also surface residual region shortcuts on hover so they stay discoverable
+  // when the center hint slot yields to 0px on tight windows.
   const ordered = allHighPriority
     ? hints
     : [
@@ -559,13 +558,13 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
           overflowX: "auto",
           overflowY: "hidden",
           scrollbarWidth: "none",
-          // The trailing rail grows into all remaining room, with a minimum
-          // sized by its fixed instruments and the folded quota floor.
-          // Context can scroll when tight, then the bar itself can scroll
-          // at extreme widths instead of clipping Retry or the leader.
+          // Single-Home Shortcut Hint priority: leading mode/context and
+          // trailing quota/sync claim natural width first; residual center
+          // hints (`flex: 1` = `1 1 0%`) fill only leftover room and yield to
+          // 0px before QuotaStrip folds.
           "& > :first-child": { flex: "0 1 auto", minWidth: uiSize(116) },
           "& > :last-child": {
-            flex: "1 0 auto",
+            flex: "0 1 auto",
             minWidth: 0,
             overflow: "visible",
           },
@@ -575,6 +574,27 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
             <StatusLineModeBadge {...props} />
             <StatusLineContext {...props} />
           </>
+        }
+        center={
+          props.hints.length > 0 ? (
+            <Box
+              data-desktop-status-hints-slot
+              data-ui-yield-first={props.allHighPriority ? undefined : "true"}
+              sx={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                minWidth: 0,
+                width: "100%",
+                overflow: "hidden",
+              }}
+            >
+              <StatusLineHints
+                hints={props.hints}
+                allHighPriority={props.allHighPriority ?? false}
+              />
+            </Box>
+          ) : undefined
         }
         trailing={
           <>

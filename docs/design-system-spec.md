@@ -143,6 +143,29 @@ Sidebar, Prompt composer, and Work Stage when they mount, update, or unmount:
   / `Action` controls — never raw unstyled MUI `outlined` buttons or normal-flow
   banners injected above the Prompt editor or transcript.
 
+### 3.2 Single-Home Shortcut Hint contract (Control-First, Status-Bar-Residual)
+
+Desktop shortcut discoverability follows a single-home ownership rule so the
+bottom Status Bar stays calm and never repeats chrome that is already labeled
+on screen:
+
+- **Control-First**: Whenever an action has a visible interactive control where
+  a keycap fits cleanly (`ChromeAction`, `PromptChip`, work-stage tabs,
+  floating `PaneControlDock` actions), render the keycap directly on that
+  control.
+- **Zero Status-Bar Duplication**: Any shortcut already shown as a keycap on a
+  visible control (`V` History/Explore, `F` Stay/Follow, `G` Latest, `⌘⏎` Send,
+  `⌘S` Draft, `⌥⏎` Delivery, `␣UE` Rich/Raw Source, `⌘.` Stop, `⌘⇧L` Clear,
+  `␣TU` Usage, `␣A` Answer, Prompt companion toggles, top-bar action buttons)
+  must **not** be repeated in `DesktopStatusLine`.
+- **Status-Bar-Residual (Lowest Width Priority)**: Show a shortcut in the
+  Status Bar's center slot **only** when the action has no host component or
+  when placing a button/keycap on the surface is unsuitable (pure keyboard
+  motions, Vim/modal verbs, resize-mode bindings, list-row verbs without inline
+  buttons). The center residual hint slot yields width first (`flex: 1 1 0`,
+  `min-width: 0`) so it never squeezes or folds `QuotaStrip`, `Answer`,
+  `● LIVE`, or `[⌨ ␣]`.
+
 `UI_RADIUS` is restrained physical geometry: flush 0, tail 3, inset 4,
 control 6, panel 8, bubble/island 10, sheet/actionSheet 12 CSS px. Use inset for
 small nested elements, control for fields/buttons/cards, panel for popovers
