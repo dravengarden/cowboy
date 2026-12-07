@@ -1,4 +1,5 @@
 import { cssTint, tokenVar, shadeVar, rimVar } from "./ui/themes/variables";
+import { uiSize, UI_TYPE } from "./ui/tokens/designTokens";
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ShortcutAvailability } from "./desktop/commands/shortcutAvailability";
 
@@ -67,12 +68,10 @@ export function ShortcutKeycap({
         {
           display: "inline-grid",
           placeItems: "center",
-          minWidth: compact
-            ? (rendered.length > 2 ? "1.5rem" : "1.125rem")
-            : (rendered.length > 2 ? "1.75rem" : "1.25rem"),
-          height: compact ? "1.125rem" : "1.25rem",
-          px: compact ? "0.175rem" : "0.25rem",
-          borderRadius: "0.4rem",
+          minWidth: compact ? uiSize(14) : uiSize(16),
+          height: compact ? uiSize(14) : uiSize(16),
+          px: compact ? uiSize(4) : uiSize(5),
+          borderRadius: uiSize(4),
           border: 1,
           borderColor: (_theme) => {
             if (onPrimary) {
@@ -146,7 +145,7 @@ export function ShortcutKeycap({
           fontFamily:
             "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
           // Protect keycap typography even when placed in MUI Button endIcon/startIcon slots.
-          fontSize: variant === "context" ? "0.5625rem !important" : "0.625rem !important",
+          fontSize: `${UI_TYPE.xs} !important`,
           fontWeight: active ? 820 : 750,
           lineHeight: 1,
           whiteSpace: "nowrap",

@@ -106,7 +106,7 @@ export function TabStripOverflowButton({
             </Box>
             <ListItemText
               primary={item.title}
-              slotProps={{ primary: { noWrap: true, sx: { fontSize: "0.8rem" } } }}
+              slotProps={{ primary: { noWrap: true, sx: { fontSize: UI_TYPE.md } } }}
             />
           </MenuItem>
         ))}
@@ -118,7 +118,7 @@ export function TabStripOverflowButton({
               setAnchor(null);
               onCloseAllOverflow(unpinnedKeys);
             }}
-            sx={{ fontSize: "0.78rem", color: "text.secondary" }}
+            sx={{ fontSize: UI_TYPE.md, color: "text.secondary" }}
           >
             Close {String(unpinnedKeys.length)} overflow tabs
           </MenuItem>

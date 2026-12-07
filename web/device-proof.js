@@ -246,6 +246,15 @@
     cachedChallenge = undefined;
   }
 
+  // Explicit user-driven retry or network-return recovery clears a stale outage
+  // cooldown so the next attempt probes immediately instead of failing in 0ms.
+  // An active in-flight recovery is still shared rather than split.
+  function clearChallengeCooldown() {
+    lastChallengeFailure = undefined;
+    retryAfter = 0;
+    failedBursts = 0;
+  }
+
   // Name the failed step. A proof failure happens before dispatch, so the
   // server never sees it; the sign-in bridge shows this message instead.
   async function step(name, operation) {
@@ -374,6 +383,7 @@
   globalThis.CowboyDeviceProof = {
     proof,
     resetChallenge,
+    clearChallengeCooldown,
     install() {
       if (!installed) {
         globalThis.fetch = signedFetch;

@@ -1,6 +1,7 @@
 import { CacheImpactMark } from "../ui/workbench/CacheImpact";
 import { classifyCacheImpact } from "./cacheImpactPolicy";
 import { cssTint, tokenVar } from "../ui/themes/variables";
+import { uiSize, UI_TYPE } from "../ui/tokens/designTokens";
 import { createContext, type HTMLAttributes, useContext, useEffect, useRef } from "react";
 import {
   Box,
@@ -42,9 +43,9 @@ export const RunConfigPaneActiveContext = createContext<boolean>(true);
 
 /** The Model picker: a compact outlined Select in the option grid. */
 const modelSelectSx: SxProps<Theme> = {
-  height: desktopSize(34),
+  height: uiSize(30),
   borderRadius: 1.25,
-  fontSize: "0.75rem",
+  fontSize: UI_TYPE.md,
   fontWeight: 650,
   "& .MuiSelect-select": { px: 1.2, py: 0.75 },
   bgcolor: cssTint(tokenVar("surface.canvas"), 0.42),
@@ -91,11 +92,11 @@ const choiceGroupSx: SxProps<Theme> = {
 // When the row is genuinely too narrow a label wraps at a word
 // instead; the segment never shrinks below its longest word.
 const choiceButtonSx: SxProps<Theme> = {
-  minHeight: desktopSize(28),
+  minHeight: uiSize(26),
   px: 1,
   py: 0.2,
   flex: "1 1 auto",
-  fontSize: "0.6875rem",
+  fontSize: UI_TYPE.sm,
   lineHeight: 1.15,
   textTransform: "none",
   whiteSpace: "normal",
@@ -116,7 +117,7 @@ function UnsavedFrom({
       color="warning.main"
       noWrap
       title={title ?? `Unsaved · the agent runs ${name}`}
-      sx={{ display: "block", fontSize: "0.625rem", fontWeight: 650 }}
+      sx={{ display: "block", fontSize: UI_TYPE.xs, fontWeight: 650 }}
     >
       was {name}
     </Typography>
@@ -347,7 +348,7 @@ export function RecommendedPresetControls({
                       color="primary.main"
                       sx={{
                         flexShrink: 0,
-                        fontSize: "0.625rem",
+                        fontSize: UI_TYPE.xs,
                         fontWeight: 750,
                       }}
                     >
@@ -360,7 +361,7 @@ export function RecommendedPresetControls({
                     variant="caption"
                     color="text.secondary"
                     noWrap
-                    sx={{ display: "block", fontSize: "0.625rem" }}
+                    sx={{ display: "block", fontSize: UI_TYPE.xs }}
                   >
                     {presetDetail(preset) || preset.detail}
                   </Typography>

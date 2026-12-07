@@ -98,6 +98,7 @@ function fixture(fetch: Fetch, random = () => 0.5) {
     device: scope.CowboyDeviceProof as {
       proof(url: string, method?: string): Promise<string>;
       resetChallenge(): void;
+      clearChallengeCooldown(): void;
       install(): void;
     },
     fetch: (input: RequestInfo | URL, init?: RequestInit): Promise<Response> =>
@@ -265,6 +266,34 @@ test("persistent network failure has a shared cooldown, increased across bursts 
   await f.advance(2_000);
   await f.device.proof("/ws");
   assertEquals(requests, 11);
+  assertEquals(f.timers.size, 0);
+});
+
+test("explicit user retry clears outage cooldown without splitting an active recovery", async () => {
+  let offline = true;
+  let requests = 0;
+  const f = fixture(async () => {
+    requests++;
+    if (offline) throw new TypeError("Load failed");
+    return challenge(f.now());
+  });
+  const fail = () => assertRejects(() => f.device.proof("/ws"));
+  const firstBurst = fail();
+  await f.advance(1_500);
+  await firstBurst;
+  assertEquals(requests, 3);
+  // During cooldown, background retries still fail fast without extra requests.
+  await fail();
+  assertEquals(requests, 3);
+  // Once connectivity returns, clearing the cooldown lets explicit retry probe immediately.
+  offline = false;
+  f.device.clearChallengeCooldown();
+  const retried = f.device.proof("/ws");
+  // A second immediate clear + retry shares the in-flight recovery rather than splitting it.
+  f.device.clearChallengeCooldown();
+  const peer = f.device.proof("/ws");
+  assertEquals((await Promise.all([retried, peer])).length, 2);
+  assertEquals(requests, 4);
   assertEquals(f.timers.size, 0);
 });
 

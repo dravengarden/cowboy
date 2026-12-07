@@ -1,3 +1,4 @@
+import { uiSize, UI_FONT_FAMILY, UI_TYPE } from "./ui/tokens/designTokens";
 import { desktopSize } from "./surface/desktopSize";
 import { loadingProgress, loadingProgressKeyframes } from "./loadingProgress";
 import { thoughtLensGlobals } from "./thoughtSurface";
@@ -348,25 +349,119 @@ export function createCowboyTheme(
   resolved: ResolvedTheme,
   baseFontSize: number = OS_BASE_FONT_SIZE,
 ): Theme {
+  const coarse = prefersCoarsePointer();
   const palette = muiPalette(resolved);
   const shadows = Array.from({ length: 25 }, (_, i) =>
     i === 0 ? "none" : i <= 3 ? resolved.nested.shadow.control : i <= 8 ? resolved.nested.shadow.panel : resolved.nested.shadow.overlay,
   ) as Theme["shadows"];
+  // Desktop Cockpit v4 runs at a 65% root font scale by default (1rem = 10.4px = UI_DEFAULT_ROOT_PX)
+  // and authors all v4 primitives against UI_TYPE (root-relative rem). Align MUI's typography
+  // and core control slots to the same UI_TYPE steps on Desktop so every MUI Typography, Button,
+  // Menu, Input, Tooltip, and Chip shares one unified scale and tracks global font size together.
+  const desktopTypography = !coarse
+    ? {
+        h3: { fontSize: UI_TYPE.display },
+        h4: { fontSize: UI_TYPE["3xl"] },
+        h5: { fontSize: UI_TYPE["2xl"] },
+        h6: { fontSize: UI_TYPE.xl },
+        subtitle1: { fontSize: UI_TYPE.lg },
+        subtitle2: { fontSize: UI_TYPE.base },
+        body1: { fontSize: UI_TYPE.base },
+        body2: { fontSize: UI_TYPE.md },
+        button: { fontSize: UI_TYPE.md },
+        caption: { fontSize: UI_TYPE.sm },
+        overline: { fontSize: UI_TYPE.xs },
+      }
+    : {};
+  const desktopComponents: NonNullable<ThemeOptions["components"]> = !coarse
+    ? {
+        MuiButton: {
+          styleOverrides: {
+            root: {
+              ...(cowboyComponents.MuiButton?.styleOverrides?.root as Record<string, unknown>),
+              fontSize: UI_TYPE.md,
+            },
+            sizeSmall: {
+              ...(cowboyComponents.MuiButton?.styleOverrides?.sizeSmall as Record<string, unknown>),
+              fontSize: UI_TYPE.sm,
+            },
+          },
+        },
+        MuiMenuItem: {
+          styleOverrides: {
+            root: ({ theme }) => ({
+              fontSize: UI_TYPE.md,
+              "@media (hover: hover) and (pointer: fine)": {
+                "&:focus-visible": {
+                  backgroundColor: theme.palette.action.focus,
+                },
+              },
+            }),
+          },
+        },
+        MuiListItemText: {
+          styleOverrides: {
+            primary: { fontSize: UI_TYPE.md },
+            secondary: { fontSize: UI_TYPE.sm },
+          },
+        },
+        MuiInputBase: {
+          styleOverrides: {
+            root: { fontSize: UI_TYPE.base },
+            sizeSmall: { fontSize: UI_TYPE.md },
+          },
+        },
+        MuiFormHelperText: {
+          styleOverrides: {
+            root: { fontSize: UI_TYPE.sm },
+          },
+        },
+        MuiTooltip: {
+          defaultProps: browserTooltipListenerPolicy(),
+          styleOverrides: {
+            tooltip: {
+              ...(cowboyComponents.MuiTooltip?.styleOverrides?.tooltip as Record<string, unknown>),
+              fontSize: UI_TYPE.sm,
+            },
+            arrow: cowboyComponents.MuiTooltip?.styleOverrides?.arrow,
+          },
+        },
+        MuiChip: {
+          styleOverrides: {
+            root: {
+              height: uiSize(24),
+              borderRadius: uiSize(12),
+              fontSize: UI_TYPE.sm,
+              "& .MuiChip-icon": { fontSize: uiSize(16) },
+              "& .MuiChip-deleteIcon": { fontSize: uiSize(15) },
+            },
+            sizeSmall: {
+              height: uiSize(20),
+              fontSize: UI_TYPE.xs,
+              "& .MuiChip-icon": { fontSize: uiSize(13.5) },
+              "& .MuiChip-deleteIcon": { fontSize: uiSize(13) },
+            },
+          },
+        },
+        MuiTab: {
+          styleOverrides: {
+            root: { fontSize: UI_TYPE.md },
+          },
+        },
+        MuiTableCell: {
+          styleOverrides: {
+            root: { fontSize: UI_TYPE.md },
+          },
+        },
+      }
+    : {};
   const theme = createTheme({
     cssVariables: { disableCssColorScheme: true },
     shadows,
     typography: {
-      // Use the OS UI font + the OS default body size (16px), not MUI's
-      // bundled-Roboto default. Roboto isn't shipped here, so the default
-      // silently fell back to Helvetica/Arial — visibly NOT the system font,
-      // and a font-swap flash against index.html's `-apple-system` splash.
-      // This stack matches the splash and cmTheme.ts so mount is seamless.
-      // Base size follows the OS's native UI size (osBaseFontSize) instead of
-      // the one-size-fits-all 16px, which read oversized as app chrome on
-      // macOS. MUI's base coefficient defaults to 14.
-      fontFamily:
-        'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif',
+      fontFamily: UI_FONT_FAMILY.ui,
       fontSize: baseFontSize,
+      ...desktopTypography,
     },
     components: {
       ...cowboyComponents,
@@ -374,6 +469,7 @@ export function createCowboyTheme(
       MuiButtonBase: { ...cowboyComponents.MuiButtonBase, defaultProps: { disableRipple: prefersCoarsePointer(), disableTouchRipple: prefersCoarsePointer() } },
       MuiIconButton: { ...cowboyComponents.MuiIconButton, defaultProps: { disableFocusRipple: prefersCoarsePointer() } },
       MuiTooltip: { ...cowboyComponents.MuiTooltip, defaultProps: browserTooltipListenerPolicy() },
+      ...desktopComponents,
     },
     palette,
     shape: { borderRadius: THEME_SHAPE_RADIUS_PX },

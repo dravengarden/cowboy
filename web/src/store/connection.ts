@@ -1,6 +1,6 @@
 import { acknowledgedCommand } from "../acknowledgedCommand";
 import { createBootstrapPresentation } from "../bootstrapPresentation";
-import { browserDeviceProtocol, resetBrowserDeviceChallenge } from "../browserDevice";
+import { browserDeviceProtocol, clearBrowserDeviceChallengeCooldown, resetBrowserDeviceChallenge } from "../browserDevice";
 import { conn } from "../clientConnection";
 import { checkReconnectAdmission, classifySocketClose, shouldStartImmediateReconnect } from "../connectionRecovery.ts";
 import { clearDeliveryOptionsCache } from "../deliveryPolicy";
@@ -117,6 +117,9 @@ function reconnectNow(reason: string): void {
   const stale = rt.socket;
   const silenceMs = liveness.lastMessageAt > 0 ? Math.max(0, Date.now() - liveness.lastMessageAt) : 0;
   const forced = reason === "user_retry" || reason === "auth_cookie_changed" || reason === "bootstrap_timeout";
+  if (reason === "user_retry" || reason === "auth_cookie_changed" || reason === "network_online") {
+    clearBrowserDeviceChallengeCooldown();
+  }
   const recoveryStale = reason === "liveness_stale" && silenceMs > STALE_MS;
   if (!forced && !shouldStartImmediateReconnect(stale?.readyState, rt.socketReady, rt.openingDataset, recoveryStale)) {
     reportClientLog("info", "websocket_reconnect_coalesced", "Cowboy WebSocket reconnect coalesced", {
