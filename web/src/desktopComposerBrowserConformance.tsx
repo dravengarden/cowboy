@@ -301,8 +301,9 @@ export async function runDesktopComposerBrowserConformance(
           );
         }
         check(
-          !toolbar.querySelector('[data-composer-action="reference"]'),
-          "One shared file picker",
+          Boolean(toolbar.querySelector('[data-composer-action="reference"]')) &&
+            button("attach").querySelectorAll("svg").length === 1,
+          "Reference (@) and Attach (paperclip) are separate single-icon actions",
         );
         check(
           button("send").querySelector("svg") &&

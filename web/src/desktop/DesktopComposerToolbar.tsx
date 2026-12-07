@@ -34,6 +34,10 @@ import { usePromptToolbarCommands } from "./prompt/usePromptToolbarCommands";
 import { guardToolbarClick, PromptChip, type PromptChipSpec, promptKey } from "./prompt/PromptChip";
 import { PromptFoldRow } from "./prompt/PromptFoldRow";
 import { shortcutKey } from "./commands/imeShortcut";
+import { activePaneSurface } from "./stage/tilingStore";
+import { useOptionalStage } from "./tiling/stageContext";
+import { writableSession } from "./tiling/stageModel";
+import type { DesktopStageController } from "./tiling/useDesktopStageController";
 
 export interface DesktopComposerToolbarProps {
   sessionId: string;
@@ -95,10 +99,43 @@ function quietDeliveryActions(specs: readonly PromptChipSpec[]): PromptChipSpec[
   return specs.map((spec) => ({
     ...spec,
     ghost: spec.tone !== "primary",
-    // At normal Prompt widths keep only context, overflow and Send/Stop.
+    // At normal Prompt widths keep only context, overflow and Send (plus
+    // Stop when its conversation dock isn't visible).
     // Wider panes recover the optional inline actions with their keys.
     foldBelow: spec.foldRank !== undefined && spec.id !== "compact" ? 500 : undefined,
   }));
+}
+
+/** Cockpit v4 reserves space for the Work Stage in its geometry. Check the
+ * actual visible tiles, not the preferred pane widths: Zoom, a Review or
+ * document tab, or a pinned target in another tab can hide the bound
+ * conversation even though the stage itself is still visible. */
+type ConversationDockStage = Pick<DesktopStageController, "root" | "sessions" | "visiblePanes"> & {
+  prompt: Pick<DesktopStageController["prompt"], "bound">;
+};
+
+export function promptConversationDockVisible(stage: ConversationDockStage | null): boolean {
+  if (!stage || stage.root?.system || !stage.prompt.bound) return false;
+  const sessionId = stage.prompt.bound.sessionId;
+  return (
+    writableSession(stage.sessions.get(sessionId)) &&
+    stage.visiblePanes.some((pane) => {
+      const surface = activePaneSurface(pane);
+      return surface?.kind === "session" && surface.sessionId === sessionId;
+    })
+  );
+}
+
+export function partitionPromptDelivery(
+  specs: readonly PromptChipSpec[],
+  folded: readonly string[],
+  dockVisible: boolean,
+) {
+  return {
+    row: dockVisible ? specs.filter(({ id }) => id !== "stop" && id !== "clear") : specs,
+    overflow: specs.filter(({ id }) => folded.includes(id) || (dockVisible && id === "clear")),
+    delivery: specs.filter(({ id }) => ["draft", "schedule", "run-next", "steer"].includes(id)),
+  };
 }
 
 function deliverySpecs(
@@ -349,6 +386,7 @@ function FileMenu({
 export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.Element {
   const { session } = props;
   const workspace = useDesktopWorkspace();
+  const dockVisible = promptConversationDockVisible(useOptionalStage());
   const tokens = useUiTokens();
   const sourceMode = useComposerSourceMode();
   const overlayOwnsKeys = useContext(DesktopExclusiveLayerContext) !== null || props.overlayOpen;
@@ -423,8 +461,13 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     openDelivery,
     deliveryReady,
   );
+  const {
+    row,
+    overflow,
+    delivery: deliveryMenu,
+  } = partitionPromptDelivery(specs, folded, dockVisible);
   const menu = [
-    ...specs.filter((spec) => folded.includes(spec.id)),
+    ...overflow,
     {
       id: "delivery-mode",
       icon: <CallMergeRounded />,
@@ -434,9 +477,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
       onClick: props.onForce,
     },
   ];
-  const deliveryMenu = specs.filter(({ id }) =>
-    ["draft", "schedule", "run-next", "steer"].includes(id),
-  );
   return (
     <KeyScope focused={scoped}>
       <Box
@@ -468,14 +508,14 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           onMoreOpen={setFormatAnchor}
           onMoreClose={() => setFormatAnchor(null)}
           onSlash={slash}
+          onReference={reference}
           onAttach={props.onAttach}
-          filePicker={openFile}
           onFormat={format}
           onToggleSourceMode={toggleComposerSourceMode}
         />
         <Box data-composer-delivery onClickCapture={guardToolbarClick}>
           <PromptFoldRow
-            specs={specs}
+            specs={row}
             moreRef={moreRef}
             deliveryRef={deliveryRef}
             deliveryOpen={deliveryAnchor !== null}

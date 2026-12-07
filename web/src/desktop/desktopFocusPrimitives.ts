@@ -179,6 +179,20 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       bgcolor: desktopFocusFill,
       boxShadow: "none",
     },
+    // The unified Cockpit top bar exposes global leader shortcuts on its own
+    // controls and never paints a full-width purple focus frame or tint fill.
+    "& [data-cockpit-topbar][data-desktop-focused='true']": {
+      bgcolor: tokenVar("surface.subtle"),
+      boxShadow: "none",
+    },
+    "& [data-cockpit-topbar][data-desktop-focused='true']::after": {
+      borderColor: "transparent",
+      boxShadow: "none",
+      "@media (forced-colors: active)": {
+        border: "1px solid transparent",
+        boxShadow: "none",
+      },
+    },
     "& [data-desktop-region='topbar.controls'][data-desktop-focused='true'] [data-desktop-item]:focus":
       {
         outline: "none",

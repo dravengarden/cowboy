@@ -334,6 +334,16 @@ function useDesktopWorkspaceFocusSync(state: ReturnType<typeof useDesktopWorkspa
           event.target.closest<HTMLElement>("[data-desktop-splitter]")?.dataset.desktopSplitter;
         setSelectedSplitter(isDesktopSplitterId(splitter) ? splitter : null);
       }
+      // Clicking controls inside the Cockpit top bar (tabs, sidebar toggle,
+      // layout/settings menus) should run their action without trapping region
+      // focus on `topbar.controls` or painting a bar-wide focus frame.
+      if (
+        event.type === "pointerdown" &&
+        event.target instanceof Element &&
+        event.target.closest("[data-cockpit-topbar]") !== null
+      ) {
+        return;
+      }
       const pane = paneFromTarget(event.target);
       if (pane) setFocusedPane(pane);
       const region =
