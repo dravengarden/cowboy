@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_ICON, UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 export interface ChromeBarProps {
@@ -141,7 +141,20 @@ export function StatusSegment({
         whiteSpace: "nowrap",
       }}
     >
-      {icon}
+      {icon ? (
+        <Box
+          component="span"
+          sx={{
+            display: "inline-flex",
+            fontSize: UI_ICON.sm,
+            lineHeight: 0,
+            flexShrink: 0,
+            "& .MuiSvgIcon-root": { fontSize: "inherit" },
+          }}
+        >
+          {icon}
+        </Box>
+      ) : null}
       <span>{label}</span>
     </Box>
   );

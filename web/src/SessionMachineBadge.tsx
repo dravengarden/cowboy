@@ -59,7 +59,7 @@ export function SessionMachineBadge({ session, onInfo, compact = false }: {
             width: "1em",
             height: "1em",
             ml: uiSize(4),
-            mr: `-${uiSize(3)}`,
+            mr: uiSize(-3),
             color: "inherit",
           },
           "&:active, &.Mui-focusVisible": { boxShadow: "none" },

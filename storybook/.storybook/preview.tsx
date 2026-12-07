@@ -90,8 +90,12 @@ function CowboyReadingSettingsBridge({
     root.style.fontSize = `calc(${String(fontScale * 100)}% * var(--apple-dynamic-type-scale, 1))`;
     root.style.setProperty("--cowboy-font-scale", String(fontScale));
     root.style.setProperty(
+      "--cowboy-ui-unit",
+      "calc(16px * var(--cowboy-font-scale) * var(--apple-dynamic-type-scale, 1))",
+    );
+    root.style.setProperty(
       "--cowboy-desktop-size-unit",
-      surfaceKind === "desktop" ? "1rem" : "16px",
+      surfaceKind === "desktop" ? "var(--cowboy-ui-unit, 1rem)" : "16px",
     );
     root.style.setProperty("--cowboy-reading-padding", `${String(padding)}px`);
     root.style.setProperty("--cowboy-reading-line-height", String(lineHeight));
@@ -145,7 +149,7 @@ function ReviewAppSettings({
     // Surface geometry, not a Setting: mirrors SurfaceProvider.
     globalThis.document?.documentElement.style.setProperty(
       "--cowboy-desktop-size-unit",
-      surfaceKind === "desktop" ? "1rem" : "16px",
+      surfaceKind === "desktop" ? "var(--cowboy-ui-unit, 1rem)" : "16px",
     );
   }, [surfaceKind]);
   return (

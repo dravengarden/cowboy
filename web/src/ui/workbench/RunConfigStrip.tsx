@@ -2,6 +2,7 @@ import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
   UI_FONT_FAMILY,
+  UI_ICON,
   UI_MOTION,
   UI_RADIUS,
   type UiTone,
@@ -138,7 +139,13 @@ function RunConfigCompact({
       {icon ? (
         <Box
           component="span"
-          sx={{ display: "inline-flex", fontSize: UI_TYPE.base, color: tokens.accent.fg }}
+          sx={{
+            display: "inline-flex",
+            fontSize: UI_ICON.sm,
+            color: tokens.accent.fg,
+            flexShrink: 0,
+            "& .MuiSvgIcon-root": { fontSize: "inherit" },
+          }}
         >
           {icon}
         </Box>
@@ -226,7 +233,13 @@ export function RunConfigStrip({
         {icon ? (
           <Box
             component="span"
-            sx={{ display: "inline-flex", color: tokens.accent.fg, flexShrink: 0 }}
+            sx={{
+              display: "inline-flex",
+              color: tokens.accent.fg,
+              flexShrink: 0,
+              fontSize: UI_ICON.md,
+              "& .MuiSvgIcon-root": { fontSize: "inherit" },
+            }}
           >
             {icon}
           </Box>

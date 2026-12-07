@@ -1,6 +1,6 @@
 import { Box, ButtonBase } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_CHIP_LABEL, UI_MOTION, UI_RADIUS, uiHitSlop, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_CHIP_LABEL, UI_ICON, UI_MOTION, UI_RADIUS, uiHitSlop, uiSize } from "../tokens/designTokens";
 import { OpensChevron } from "../primitives/OpensChevron";
 import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
@@ -120,7 +120,13 @@ export function ChromeAction({
     >
       <Box
         component="span"
-        sx={{ position: "relative", display: "inline-flex", fontSize: UI_TYPE.lg, lineHeight: 0 }}
+        sx={{
+          position: "relative",
+          display: "inline-flex",
+          fontSize: UI_ICON.sm,
+          lineHeight: 0,
+          "& .MuiSvgIcon-root": { fontSize: "inherit" },
+        }}
       >
         {icon}
         {dot ? (

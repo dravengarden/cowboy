@@ -2,10 +2,15 @@ import { test } from "bun:test";
 import { Glob } from "bun";
 import { readFileSync } from "node:fs";
 import { Skeleton, ThemeProvider } from "@mui/material";
+import { AddRounded } from "@mui/icons-material";
 import { createElement, type ReactElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert.ts";
 import { createCowboyTheme } from "../theme";
+import { desktopSize, glyphSize } from "../surface/desktopSize";
+import { Action } from "./primitives/Action";
+import { Notice } from "./primitives/Notice";
+import { Row } from "./primitives/Row";
 import {
   LoadingLine,
   LoadingSweepBar,
@@ -14,9 +19,16 @@ import {
   SkeletonLine,
 } from "./primitives/Loading";
 import { Progress } from "./primitives/Progress";
-import { LoadingMark, StatusBadge, StatusDot } from "./primitives/StatusBadge";
+import { LoadingMark, StatusBadge, StatusDot, Tag } from "./primitives/StatusBadge";
 import { StatusGlyph } from "./primitives/StatusGlyph";
 import { Text } from "./primitives/layout";
+import { ChoiceMenu } from "./workbench/ChoiceMenu";
+import { ChromeAction } from "./workbench/ChromeAction";
+import { StatusSegment } from "./workbench/ChromeBar";
+import { Navigator } from "./workbench/Navigator";
+import { RunConfigStrip } from "./workbench/RunConfigStrip";
+import { TabStrip } from "./workbench/TabStrip";
+import { MobileWorkbenchDock } from "./workbench/WorkbenchDock";
 import { resolvedTheme, themeForAppearance } from "./themes/registry";
 import { tokenVar } from "./themes/variables";
 import {
@@ -30,6 +42,7 @@ import {
   UI_TYPOGRAPHY_VARIANTS,
   UI_WEIGHT,
   type UiMode,
+  uiHitSlop,
   uiIconDesignPx,
   uiIconSize,
   uiSize,
@@ -41,6 +54,7 @@ const root = new URL("./", import.meta.url).pathname;
 const files = [...new Glob("{primitives,workbench}/*.tsx").scanSync(root)];
 
 const productRoot = new URL("../", import.meta.url).pathname;
+const uiLength = /^calc\([0-9.]+ \* var\(--cowboy-ui-unit, 1rem\)\)$/;
 function productViews(glob: string): string[] {
   return [...new Glob(glob).scanSync(productRoot)]
     .filter((file) => !/\.test\.|\.stories\.|Conformance|BrowserChecks|Fixture/i.test(file))
@@ -145,7 +159,32 @@ test("design-system glyphs never use fixed pixel sizes", () => {
   assertEquals(offenders, []);
 });
 
-test("icon tokens expose five root-relative steps and numeric design sizes", () => {
+test("design lengths follow the explicit scale unit, including negative hit slop", () => {
+  assertEquals(uiSize(UI_DEFAULT_ROOT_PX), "calc(1 * var(--cowboy-ui-unit, 1rem))");
+  assertEquals(uiSize(24), "calc(2.3077 * var(--cowboy-ui-unit, 1rem))");
+  assertEquals(uiSize(-2), "calc(-0.1923 * var(--cowboy-ui-unit, 1rem))");
+  assert(!uiSize(-2).includes("-calc("));
+  assertEquals(uiHitSlop(24), {
+    position: "relative",
+    "&::after": { content: '""', position: "absolute", inset: uiSize(-2) },
+  });
+  assertEquals(uiHitSlop(24, "block"), {
+    position: "relative",
+    "&::after": {
+      content: '""',
+      position: "absolute",
+      top: uiSize(-2),
+      bottom: uiSize(-2),
+      left: 0,
+      right: 0,
+    },
+  });
+  assertEquals(uiHitSlop(28), {});
+  assertEquals(glyphSize(16), "calc(1 * var(--cowboy-ui-unit, 1rem))");
+  assertEquals(desktopSize(16), "calc(1 * var(--cowboy-desktop-size-unit, 16px))");
+});
+
+test("icon tokens expose five scale-relative steps and numeric design sizes", () => {
   assertEquals(UI_DEFAULT_ROOT_PX, 10.4);
   assertEquals(UI_ICON_STEPS, [11.5, 13.5, 15, 18, 22]);
   assertEquals(Object.keys(UI_ICON), ["xs", "sm", "md", "lg", "xl"]);
@@ -154,7 +193,7 @@ test("icon tokens expose five root-relative steps and numeric design sizes", () 
     assertEquals(UI_ICON[key], uiSize(px));
     assertEquals(uiIconSize(key), UI_ICON[key]);
     assertEquals(uiIconDesignPx(key), px);
-    assert(/^[0-9.]+rem$/.test(UI_ICON[key]), key);
+    assert(uiLength.test(UI_ICON[key]), key);
   }
   assertEquals(uiIconSize(7.25), uiSize(7.25));
   assertEquals(uiIconDesignPx(7.25), 7.25);
@@ -187,14 +226,14 @@ test("typography defines every text role from the canonical family, size and wei
     assert(Object.values(UI_FONT_FAMILY).includes(variant.fontFamily), role);
     assert(Object.values(UI_TYPE).includes(variant.fontSize), role);
     assert(Object.values(UI_WEIGHT).includes(variant.fontWeight), role);
-    assert(/^[0-9.]+rem$/.test(variant.fontSize), role);
+    assert(uiLength.test(variant.fontSize), role);
     assert(variant.lineHeight, role);
   }
   assertEquals(UI_TYPOGRAPHY_VARIANTS.reading.fontFamily, UI_FONT_FAMILY.reading);
   assertEquals(UI_TYPOGRAPHY_VARIANTS.mono.fontFamily, UI_FONT_FAMILY.mono);
   assertEquals(UI_TYPOGRAPHY_VARIANTS.overline.textTransform, "uppercase");
   assertEquals(UI_TYPOGRAPHY_VARIANTS.chip.fontWeight, UI_WEIGHT.strong);
-  assert(Object.values(UI_TYPE).every((size) => /^[0-9.]+rem$/.test(size)));
+  assert(Object.values(UI_TYPE).every((size) => uiLength.test(size)));
 });
 
 function themeForPointer(coarse: boolean, mode: UiMode = "dark") {
@@ -247,6 +286,151 @@ function render(element: ReactElement, mode: UiMode = "dark", coarse = false): s
     createElement(ThemeProvider, { theme: themeForPointer(coarse, mode) }, element),
   );
 }
+
+// A wrapper font size alone does not beat the Desktop MuiSvgIcon override.
+// Check the rendered class of each bare test icon's slot, not just that the
+// component contains an unrelated overriding CSS rule (such as its caret).
+function assertIconSlots(element: ReactElement, sizes: readonly string[], name: string): void {
+  for (const mode of ["light", "dark"] as const) {
+    const html = render(element, mode);
+    const markup = html.replace(/<style\b[^>]*>[\s\S]*?<\/style>/g, "");
+    const slots = [
+      ...markup.matchAll(
+        /<(?:span|div|button)\b[^>]*class="([^"]+)"[^>]*><svg\b[^>]*data-slot-glyph="true"/g,
+      ),
+    ];
+    assertEquals(slots.length, sizes.length, `${name}: rendered glyph slots`);
+    assertEquals(markup.match(/data-slot-glyph="true"/g)?.length, sizes.length, name);
+    for (const [index, slot] of slots.entries()) {
+      const size = sizes[index]!;
+      const classes = slot[1]!.split(" ");
+      assert(
+        classes.some((cls) => {
+          const rule = html.match(new RegExp(`\\.${cls}\\{([^{}]*)\\}`))?.[1];
+          return (
+            (rule?.includes(`font-size:${size};`) &&
+              html.includes(`.${cls} .MuiSvgIcon-root{font-size:inherit;}`)) ||
+            html.includes(`.${cls} .MuiSvgIcon-root{font-size:${size};}`) ||
+            html.includes(`.${cls}>.MuiSvgIcon-root{font-size:${size};}`)
+          );
+        }),
+        `${name}: glyph ${String(index + 1)} must use ${size}`,
+      );
+    }
+  }
+}
+
+test("compact chrome slots constrain bare MUI icons to the 13.5px step", () => {
+  const icon = createElement(AddRounded, { "data-slot-glyph": "true" });
+  const onClick = () => undefined;
+  const choice = {
+    label: "Test choice",
+    options: [{ id: "one", title: "One", short: "1", icon }],
+    chord: "C",
+    open: false,
+    onOpenChange: onClick,
+    onChange: onClick,
+  };
+  const cases: [string, ReactElement, number][] = [
+    [
+      "ChromeAction",
+      createElement(ChromeAction, { label: "Create", icon, shortcut: "N", onClick }),
+      1,
+    ],
+    ["StatusSegment", createElement(StatusSegment, { label: "State", icon }), 1],
+    [
+      "ChoiceMenu selected",
+      createElement(ChoiceMenu, { ...choice, value: "one", status: icon }),
+      2,
+    ],
+    ["ChoiceMenu command", createElement(ChoiceMenu, { ...choice, triggerIcon: icon }), 1],
+    ["Action", createElement(Action, { icon, trailingIcon: icon }, "Apply"), 2],
+    ["Row", createElement(Row, { title: "Item", leading: icon, trailing: icon }), 2],
+    ["Notice", createElement(Notice, { icon, children: "Notice" }), 1],
+    ["StatusBadge", createElement(StatusBadge, { label: "v4", icon }), 1],
+    ["Tag", createElement(Tag, { label: "Filter", leading: icon, onClick }), 1],
+    [
+      "RunConfigStrip",
+      createElement(RunConfigStrip, { density: "compact", items: [], icon, onOpen: onClick }),
+      1,
+    ],
+    [
+      "TabStrip",
+      createElement(TabStrip, {
+        items: [{ id: "a", label: "A", icon }],
+        activeId: "a",
+        onSelect: onClick,
+      }),
+      1,
+    ],
+    [
+      "Navigator filter",
+      createElement(Navigator, {
+        title: "Items",
+        filterIcon: icon,
+        filterOpen: true,
+        onFilterOpenChange: onClick,
+        children: null,
+      }),
+      1,
+    ],
+  ];
+  for (const [name, element, count] of cases) {
+    assertIconSlots(element, Array(count).fill(UI_ICON.sm), name);
+  }
+});
+
+test("larger and explicitly sized icon slots retain their own glyph steps", () => {
+  const icon = createElement(AddRounded, { "data-slot-glyph": "true" });
+  const onClick = () => undefined;
+  const dock = {
+    slots: [{ id: "a", label: "A", icon }],
+    activeSlotId: "a",
+    onSelectSlot: onClick,
+    onBackToAgent: onClick,
+    agentIcon: icon,
+    identTitle: "Review",
+    identBinding: "a",
+    triggerLabel: "Open",
+    triggerIcon: icon,
+    onTrigger: onClick,
+  };
+  assertIconSlots(
+    createElement(Action, { density: "touch", icon, trailingIcon: icon }),
+    [UI_ICON.lg, UI_ICON.lg],
+    "touch Action",
+  );
+  assertIconSlots(
+    createElement(Action, { density: "comfortable", icon }),
+    [UI_ICON.md],
+    "comfortable Action",
+  );
+  assertIconSlots(
+    createElement(Row, { density: "touch", title: "Item", leading: icon, trailing: icon }),
+    [UI_ICON.md, UI_ICON.md],
+    "touch Row",
+  );
+  assertIconSlots(
+    createElement(StatusBadge, { label: "v4", icon, size: 14 }),
+    [uiSize(14)],
+    "explicit StatusBadge icon size",
+  );
+  assertIconSlots(
+    createElement(RunConfigStrip, { items: [], icon, onOpen: onClick }),
+    [UI_ICON.md],
+    "bar RunConfigStrip",
+  );
+  assertIconSlots(
+    createElement(MobileWorkbenchDock, dock),
+    [UI_ICON.md, UI_ICON.lg, UI_ICON.md],
+    "WorkbenchDock",
+  );
+  assertIconSlots(
+    createElement(MobileWorkbenchDock, { ...dock, compact: true }),
+    [UI_ICON.lg, UI_ICON.md, UI_ICON.md],
+    "compact WorkbenchDock",
+  );
+});
 
 test("Text truncate actually clips the default span and a block element", () => {
   for (const mode of ["light", "dark"] as const) {

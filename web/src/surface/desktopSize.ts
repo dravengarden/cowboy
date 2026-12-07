@@ -10,5 +10,5 @@ export function desktopSize(px: number): string {
  * `desktopSize`). Hit targets and layout keep `desktopSize`; Transcript
  * activity marks keep their authored pixels (docs/architecture/09-frontend.md). */
 export function glyphSize(px: number): string {
-  return `${px / 16}rem`;
+  return `calc(${px / 16} * var(--cowboy-ui-unit, 1rem))`;
 }

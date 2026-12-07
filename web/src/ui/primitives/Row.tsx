@@ -1,13 +1,16 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
+  UI_ICON,
   UI_MOTION,
   UI_RADIUS,
   UI_TOUCH_TARGET,
   type CowboyUiTokens,
   type UiDensity,
   uiSize,
-  UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+  UI_TYPE,
+  UI_WEIGHT,
+} from "../tokens/designTokens";
 import { FirstLineGlyph } from "./FirstLineGlyph";
 import { useUiTokens } from "./useUiTokens";
 
@@ -71,7 +74,11 @@ function RowSlots({
           <FirstLineGlyph
             linePx={isTouch ? TITLE_PX.touch : TITLE_PX.desktop}
             lineHeight={TITLE_LINE_HEIGHT}
-            sx={{ color: selected ? tokens.accent.fg : tokens.text.secondary }}
+            sx={{
+              color: selected ? tokens.accent.fg : tokens.text.secondary,
+              // Keep the first-line height tied to the title, not the icon.
+              "& .MuiSvgIcon-root": { fontSize: isTouch ? UI_ICON.md : UI_ICON.sm },
+            }}
           >
             {leading}
           </FirstLineGlyph>
@@ -131,8 +138,11 @@ function RowSlots({
             gap: uiSize(6),
             flexShrink: 0,
             color: kind === "kv" ? tokens.text.primary : tokens.text.secondary,
-            fontSize: isTouch ? UI_TYPE.md : UI_TYPE.md,
+            fontSize: UI_TYPE.md,
             fontVariantNumeric: "tabular-nums",
+            // A bare trailing glyph uses the row's icon step. Composed
+            // badges and controls in this slot retain their own glyph sizes.
+            "& > .MuiSvgIcon-root": { fontSize: isTouch ? UI_ICON.md : UI_ICON.sm },
           }}
         >
           {trailing}

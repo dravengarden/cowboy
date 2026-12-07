@@ -1,6 +1,6 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, uiHitSlop, uiSize, UI_TYPE } from "../tokens/designTokens";
+import { UI_FONT_FAMILY, UI_ICON, UI_RADIUS, uiHitSlop, uiSize, UI_TYPE } from "../tokens/designTokens";
 import { FocusFrame } from "../primitives/FocusFrame";
 import { Divider, Text } from "../primitives/layout";
 import { Keycap } from "../primitives/Keycap";
@@ -129,7 +129,13 @@ function NavigatorFilterRow({
       >
         <Box
           component="span"
-          sx={{ display: "inline-flex", color: tokens.accent.fg, flexShrink: 0 }}
+          sx={{
+            display: "inline-flex",
+            color: tokens.accent.fg,
+            flexShrink: 0,
+            fontSize: UI_ICON.sm,
+            "& .MuiSvgIcon-root": { fontSize: "inherit" },
+          }}
         >
           {filterIcon ?? <DefaultSearchGlyph />}
         </Box>
@@ -347,14 +353,7 @@ export function Navigator({
                   id: view.id,
                   title: view.label,
                   short: view.label,
-                  icon: (
-                    <Box
-                      component="span"
-                      sx={{ display: "inline-flex", fontSize: UI_TYPE.lg, lineHeight: 0 }}
-                    >
-                      {view.icon}
-                    </Box>
-                  ),
+                  icon: view.icon,
                   detail:
                     view.count !== undefined
                       ? `${String(view.count)} ${view.count === 1 ? "item" : "items"}`

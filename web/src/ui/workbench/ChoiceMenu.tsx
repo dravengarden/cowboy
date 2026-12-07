@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   UI_CHIP_LABEL,
   UI_FONT_FAMILY,
+  UI_ICON,
   UI_RADIUS,
   UI_TYPE,
   UI_VIEWPORT_MARGIN_PX,
@@ -18,6 +19,15 @@ import { KeyClaim } from "../primitives/KeyClaim";
 import { KeyScope } from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
+
+const compactIconSx = {
+  display: "inline-flex",
+  alignItems: "center",
+  flexShrink: 0,
+  fontSize: UI_ICON.sm,
+  lineHeight: 0,
+  "& .MuiSvgIcon-root": { fontSize: "inherit" },
+} as const;
 
 export interface ChoiceMenuOption<T extends string> {
   readonly id: T;
@@ -410,6 +420,8 @@ function ChoiceMenuRows<T extends string>({
     borderRadius: `${String(UI_RADIUS.inset)}px`,
     textAlign: "left" as const,
     bgcolor: focused ? tokens.accent.softBg : "transparent",
+    // A bare trailing icon shares the menu row's glyph step; nested badges keep their size.
+    "& > .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
     "&:hover": { bgcolor: focused ? tokens.accent.softBg : tokens.surface.hover },
   });
 
@@ -441,7 +453,13 @@ function ChoiceMenuRows<T extends string>({
                 gap: uiSize(10),
               }}
             >
-              <FirstLineGlyph sx={{ color: selected ? tokens.accent.fg : tokens.text.secondary }}>
+              <FirstLineGlyph
+                sx={{
+                  color: selected ? tokens.accent.fg : tokens.text.secondary,
+                  // Keep alignment to the caption's first line.
+                  "& .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
+                }}
+              >
                 {option.icon}
               </FirstLineGlyph>
               <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column" }}>
@@ -457,7 +475,7 @@ function ChoiceMenuRows<T extends string>({
             </Box>
             {option.trailing}
             {selected ? (
-              <CheckRounded sx={{ fontSize: uiSize(13.5), color: tokens.accent.fg }} />
+              <CheckRounded sx={{ fontSize: UI_ICON.sm, color: tokens.accent.fg }} />
             ) : null}
             {keyOf(index) ? (
               <Keycap keys={keyOf(index)} size="xs" state={focused ? "active" : "available"} />
@@ -481,8 +499,9 @@ function ChoiceMenuRows<T extends string>({
             sx={rowSx(focused)}
           >
             <Box
+              component="span"
               sx={{
-                display: "inline-flex",
+                ...compactIconSx,
                 color: action.active ? tokens.accent.fg : tokens.text.secondary,
               }}
             >
@@ -548,6 +567,7 @@ function ChoiceMenuTrigger<T extends string>({
       : tone === "accent"
         ? tokens.accent.fg
         : tokens.text.secondary;
+  const icon = current ? (appearance === "title" ? undefined : current.icon) : triggerIcon;
 
   return (
     <ButtonBase
@@ -583,7 +603,11 @@ function ChoiceMenuTrigger<T extends string>({
       }}
     >
       {/* A title names its view in words; the view icons stay in the menu. */}
-      {current ? (appearance === "title" ? null : current.icon) : triggerIcon}
+      {icon ? (
+        <Box component="span" sx={compactIconSx}>
+          {icon}
+        </Box>
+      ) : null}
       {current?.short ? (
         <Box
           component="span"
@@ -604,7 +628,11 @@ function ChoiceMenuTrigger<T extends string>({
           {current.short}
         </Box>
       ) : null}
-      {status}
+      {status ? (
+        <Box component="span" sx={compactIconSx}>
+          {status}
+        </Box>
+      ) : null}
       {/* L68: every trigger that drops a list down in place carries the caret
             (choice menus, command menus, the view title alike); › is for
             controls that open a modal. The caret sits before the keycap. */}

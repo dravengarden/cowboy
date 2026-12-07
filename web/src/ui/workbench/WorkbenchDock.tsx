@@ -2,6 +2,7 @@ import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
   UI_FONT_FAMILY,
+  UI_ICON,
   UI_MOTION,
   UI_RADIUS,
   UI_TOUCH_TARGET,
@@ -14,6 +15,13 @@ import {
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
 import { OpensChevron } from "../primitives/OpensChevron";
 import { useUiTokens } from "../primitives/useUiTokens";
+
+const dockGlyphSx = {
+  display: "inline-flex",
+  fontSize: UI_ICON.md,
+  lineHeight: 1,
+  "& .MuiSvgIcon-root": { fontSize: "inherit" },
+} as const;
 
 export interface WorkbenchSlot {
   readonly id: string;
@@ -116,7 +124,7 @@ function SlotRailTile({
           <StatusDot tone={slot.statusTone} size={5} />
         </Box>
       ) : null}
-      <Box component="span" sx={{ display: "inline-flex", fontSize: UI_TYPE.xl, lineHeight: 1 }}>
+      <Box component="span" sx={dockGlyphSx}>
         {slot.running ? <LoadingMark tone="accent" size={14} /> : slot.icon}
       </Box>
       <Box
@@ -265,7 +273,7 @@ function TacticalRow({
           fontWeight: UI_WEIGHT.heading,
         }}
       >
-        <Box component="span" sx={{ display: "inline-flex", fontSize: UI_TYPE.xl, lineHeight: 1 }}>
+        <Box component="span" sx={dockGlyphSx}>
           {triggerIcon}
         </Box>
         <span>{triggerLabel}</span>
@@ -332,7 +340,9 @@ function SlotRailStrip({
             color: tokens.text.primary,
           }}
         >
-          {agentIcon}
+          <Box component="span" sx={{ ...dockGlyphSx, fontSize: UI_ICON.lg }}>
+            {agentIcon}
+          </Box>
           <Box sx={{ position: "absolute", top: uiSize(4), right: uiSize(4) }}>
             <StatusDot tone={agentRunning ? "accent" : "success"} pulse={agentRunning} size={5} />
           </Box>
@@ -407,7 +417,9 @@ function SlotRailStrip({
             fontWeight: UI_WEIGHT.heading,
           }}
         >
-          {triggerIcon}
+          <Box component="span" sx={dockGlyphSx}>
+            {triggerIcon}
+          </Box>
           <span>{triggerLabel}</span>
         </ButtonBase>
       ) : null}
@@ -642,7 +654,9 @@ function ReturnToAgent({
         justifyContent: "center",
       }}
     >
-      {agentIcon}
+      <Box component="span" sx={{ ...dockGlyphSx, fontSize: UI_ICON.lg }}>
+        {agentIcon}
+      </Box>
       <Box sx={{ position: "absolute", top: uiSize(5), right: uiSize(5) }}>
         <StatusDot tone={agentRunning ? "accent" : "success"} pulse={agentRunning} size={6} />
       </Box>

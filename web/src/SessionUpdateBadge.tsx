@@ -37,7 +37,7 @@ export function SessionUpdateBadge({ session }: { session: SessionMeta }) {
           border: "1px solid transparent",
           color: "info.main",
           bgcolor: (theme) => cssTint(tokenVar("status.info.solid"), theme.palette.mode === "dark" ? 0.22 : 0.14),
-          "& .MuiChip-icon": { fontSize: uiSize(12), ml: uiSize(4), mr: `-${uiSize(3)}`, color: "inherit" },
+          "& .MuiChip-icon": { fontSize: uiSize(12), ml: uiSize(4), mr: uiSize(-3), color: "inherit" },
           // A version is short and meaningless when cut; never ellipsize it.
           maxWidth: "none",
           "& .MuiChip-label": { px: uiSize(6), overflow: "visible" },

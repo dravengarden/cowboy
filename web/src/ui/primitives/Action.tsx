@@ -1,6 +1,7 @@
 import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
+  UI_ICON,
   UI_MOTION,
   UI_RADIUS,
   UI_TOUCH_TARGET,
@@ -110,6 +111,14 @@ export function Action({
   const isBlocked = disabled || pending;
 
   const isTouch = density === "touch";
+  const iconSize = isTouch ? UI_ICON.lg : density === "comfortable" ? UI_ICON.md : UI_ICON.sm;
+  const iconSx = {
+    display: "inline-flex",
+    alignItems: "center",
+    fontSize: iconSize,
+    lineHeight: 0,
+    "& .MuiSvgIcon-root": { fontSize: "inherit" },
+  } as const;
   // Desktop geometry is the chip's (ChromeAction): 24 design px, same radius,
   // padding, label and keycap — a confirm's buttons line up with every chip.
   const minHeight = isTouch
@@ -177,19 +186,13 @@ export function Action({
       {pending ? (
         <LoadingMark tone={variant === "primary" ? "neutral" : "accent"} size={13} />
       ) : icon ? (
-        <Box
-          component="span"
-          sx={{ display: "inline-flex", alignItems: "center", fontSize: isTouch ? "1.1em" : UI_TYPE.lg, lineHeight: 0 }}
-        >
+        <Box component="span" sx={iconSx}>
           {icon}
         </Box>
       ) : null}
       {children ? <span>{children}</span> : null}
       {trailingIcon ? (
-        <Box
-          component="span"
-          sx={{ display: "inline-flex", alignItems: "center", fontSize: "1em" }}
-        >
+        <Box component="span" sx={iconSx}>
           {trailingIcon}
         </Box>
       ) : null}

@@ -134,13 +134,13 @@ export function setFontVariant(id: string): void {
 }
 
 /**
- * Apply the reading settings GLOBALLY: scale the root <html> font-size (so every
- * rem/em surface — MUI Typography, the transcript prose, AND the composer —
- * tracks the font-size setting), and publish the reading line-height as a CSS
- * variable. The composer (CodeMirror theme + native textarea) reads that var to
- * match the prose leading, since neither can read the React settings store. Both
- * now track the setting fully, up and down. px-based layout (MUI spacing,
- * safe-area insets) holds. Mount once at the app root (see main.tsx).
+ * Apply the reading settings GLOBALLY: scale the root <html> font-size for
+ * rem/em surfaces and publish an explicit length for Cowboy's design tokens.
+ * Unlike rem, that unit follows the chosen scale even when the browser clamps
+ * the root font size to its minimum. The reading line-height variable lets the
+ * composer (CodeMirror theme + native textarea) match the prose leading.
+ * px-based layout (MUI spacing, safe-area insets) holds. Mount once at the app
+ * root (see main.tsx).
  */
 export function useGlobalFontScale(): void {
   const { fontScale, lineHeight } = useReadingSettings();
@@ -152,6 +152,7 @@ export function useGlobalFontScale(): void {
     if (!root) return;
     root.style.fontSize = `${String(fontScale * 100)}%`;
     root.style.setProperty("--cowboy-font-scale", String(fontScale));
+    root.style.setProperty("--cowboy-ui-unit", "calc(16px * var(--cowboy-font-scale))");
     root.style.setProperty("--cowboy-reading-line-height", String(lineHeight));
   }, [fontScale, lineHeight]);
 }

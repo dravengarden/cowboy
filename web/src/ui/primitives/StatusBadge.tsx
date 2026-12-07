@@ -2,6 +2,7 @@ import { Box, ButtonBase, keyframes, type SxProps, type Theme } from "@mui/mater
 import type { ReactNode } from "react";
 import {
   UI_FONT_FAMILY,
+  UI_ICON,
   UI_ICON_STEPS,
   UI_MOTION,
   UI_RADIUS,
@@ -261,6 +262,8 @@ export function Tag({
     fontWeight: selected ? UI_WEIGHT.strong : UI_WEIGHT.medium,
     lineHeight: 1,
     whiteSpace: "nowrap",
+    // Leading/trailing bare icons fit the tag without resizing composed slots.
+    "& > .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
     transition: `background-color ${UI_MOTION.fast}, border-color ${UI_MOTION.fast}`,
   };
 

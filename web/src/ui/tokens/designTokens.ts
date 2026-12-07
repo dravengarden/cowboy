@@ -93,7 +93,7 @@ export function uiHitSlop(
 ): Record<string, unknown> {
   const slop = Math.max(0, (UI_HIT_TARGET.icon - drawnPx) / 2);
   if (slop === 0) return {};
-  const grow = `-${uiSize(slop)}`;
+  const grow = uiSize(-slop);
   return {
     position: "relative",
     "&::after": {
@@ -123,16 +123,17 @@ export const UI_MOTION = {
 
 /**
  * Desktop root font size at the default font scale (16px × 0.65). Chrome is
- * authored in pixels *at this default*; `uiSize` turns them into root-relative
+ * authored in pixels *at this default*; `uiSize` turns them into scale-relative
  * lengths so every height, gap, icon, keycap and glyph scales with the user's
  * global font size together — text can never outgrow its control, nor float in
  * an oversized one (FOCUS.md "One sizing unit").
  */
 export const UI_DEFAULT_ROOT_PX = 10.4;
 
-/** A chrome length: `px` at the default font scale, root-relative everywhere. */
+/** A chrome length: `px` at the default font scale. Use the explicit UI unit
+ * rather than the browser's (potentially minimum-font-size-clamped) rem. */
 export function uiSize(px: number): string {
-  return `${String(Number((px / UI_DEFAULT_ROOT_PX).toFixed(4)))}rem`;
+  return `calc(${String(Number((px / UI_DEFAULT_ROOT_PX).toFixed(4)))} * var(--cowboy-ui-unit, 1rem))`;
 }
 
 /** Functional glyphs, in design px at the default Desktop root font size. */

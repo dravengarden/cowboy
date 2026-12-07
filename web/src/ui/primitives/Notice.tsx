@@ -1,6 +1,6 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
-import { UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import { UI_ICON, UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { FirstLineGlyph } from "./FirstLineGlyph";
 import { StatusDot } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
@@ -56,7 +56,11 @@ export function Notice({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      <FirstLineGlyph linePx={11.5} lineHeight={1.45} sx={{ color: palette.fg }}>
+      <FirstLineGlyph
+        linePx={11.5}
+        lineHeight={1.45}
+        sx={{ color: palette.fg, "& .MuiSvgIcon-root": { fontSize: UI_ICON.sm } }}
+      >
         {icon ?? <StatusDot tone={tone} size={6} />}
       </FirstLineGlyph>
       <Box sx={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: "2px" }}>

@@ -2,6 +2,7 @@ import { Box, ButtonBase, Popover, type SxProps, type Theme } from "@mui/materia
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import {
   UI_FONT_FAMILY,
+  UI_ICON,
   UI_MOTION,
   UI_RADIUS,
   type CowboyUiTokens,
@@ -313,7 +314,12 @@ function TabOverflowMenu({
                 ) : item.icon ? (
                   <Box
                     component="span"
-                    sx={{ display: "inline-flex", fontSize: UI_TYPE.lg, flexShrink: 0 }}
+                    sx={{
+                      display: "inline-flex",
+                      fontSize: UI_ICON.sm,
+                      flexShrink: 0,
+                      "& .MuiSvgIcon-root": { fontSize: "inherit" },
+                    }}
                   >
                     {item.icon}
                   </Box>
@@ -535,7 +541,7 @@ export function TabStrip({
       {onAdd ? (
         <ChromeAction
           label={addLabel}
-          icon={<AddRounded sx={{ fontSize: uiSize(13.5) }} />}
+          icon={<AddRounded />}
           shortcut={addShortcut}
           onClick={onAdd}
         />
@@ -627,7 +633,8 @@ function TabLabel({
           sx={{
             display: "inline-flex",
             alignItems: "center",
-            fontSize: UI_TYPE.lg,
+            fontSize: UI_ICON.sm,
+            "& .MuiSvgIcon-root": { fontSize: "inherit" },
             // Relationship words (Fork, Spawned) tint the kind icon instead of a pill.
             color:
               relation && item.badgeTone

@@ -48,7 +48,7 @@ export function SurfaceProvider(
     const previous = root.style.getPropertyValue("--cowboy-desktop-size-unit");
     root.style.setProperty(
       "--cowboy-desktop-size-unit",
-      profile.kind === "desktop" ? "1rem" : "16px",
+      profile.kind === "desktop" ? "var(--cowboy-ui-unit, 1rem)" : "16px",
     );
     return () => {
       if (previous) {
