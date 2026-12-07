@@ -1,5 +1,11 @@
 import { CircularProgress } from "@mui/material";
+import {
+  CheckCircleOutlineOutlined,
+  ErrorOutlineOutlined,
+  HourglassEmptyOutlined,
+} from "@mui/icons-material";
 import { StatusChip } from "../StatusChip";
+import { LoadingMark, MicroBadge, type UiTone } from "../ui";
 
 export function toolStatusLabel(status: string): string {
   if (status === "completed") return "Done";
@@ -27,9 +33,39 @@ export function ToolStatusChip({ status }: { status: string }): React.JSX.Elemen
   );
 }
 
-function toolColor(
-  status: string,
-): "default" | "primary" | "success" | "error" | "warning" {
+export function historyStatusTone(status: string): UiTone {
+  if (status === "completed") return "success";
+  if (status === "failed") return "error";
+  if (status === "interrupted") return "warning";
+  if (status === "pending" || status === "in_progress") return "info";
+  return "neutral";
+}
+
+export function historyStatusIcon(tone: UiTone) {
+  return tone === "success"
+    ? CheckCircleOutlineOutlined
+    : tone === "error" || tone === "warning"
+      ? ErrorOutlineOutlined
+      : HourglassEmptyOutlined;
+}
+
+/** Inspector chrome uses the borderless, tinted glyph badge. The lifecycle
+ * word stays available as its tooltip and accessible name, not a second pill. */
+export function DesktopToolStatusBadge({ status }: { status: string }): React.JSX.Element {
+  const tone = historyStatusTone(status);
+  const running = status === "in_progress" || status === "pending";
+  const Icon = historyStatusIcon(tone);
+  return (
+    <MicroBadge
+      id={status}
+      label={toolStatusLabel(status)}
+      tone={tone}
+      icon={running ? <LoadingMark tone={tone} size={10} decorative /> : <Icon />}
+    />
+  );
+}
+
+function toolColor(status: string): "default" | "primary" | "success" | "error" | "warning" {
   if (status === "completed") return "success";
   if (status === "failed") return "error";
   if (status === "in_progress" || status === "pending") return "primary";

@@ -15,9 +15,11 @@ import {
   Overlay,
   Stack,
   Text,
+  UI_ICON,
   uiSize,
   useUiTokens,
 } from "../ui";
+import { ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
 
 type ToolDetailsDesktopProps = {
   dialogRootRef: RefObject<HTMLDivElement | null>;
@@ -55,7 +57,11 @@ function ToolDetailsDesktopFooter({
       <Stack direction="row" gap="sm" align="center" wrap>
         <Action
           ariaLabel="Previous tool run"
-          icon={<KeyboardArrowUpOutlined />}
+          icon={
+            <KeyboardArrowUpOutlined
+              sx={{ fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm }}
+            />
+          }
           shortcut="k"
           disabled={runIndex === 0}
           onClick={onPreviousRun}
@@ -64,7 +70,11 @@ function ToolDetailsDesktopFooter({
         </Action>
         <Action
           ariaLabel="Next tool run"
-          icon={<KeyboardArrowDownOutlined />}
+          icon={
+            <KeyboardArrowDownOutlined
+              sx={{ fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm }}
+            />
+          }
           shortcut="j"
           disabled={runIndex >= runsLength - 1}
           onClick={onNextRun}
@@ -81,14 +91,22 @@ function ToolDetailsDesktopFooter({
         </Box>
         <Action
           ariaLabel="Locate tool in transcript"
-          icon={<MyLocation />}
+          icon={<MyLocation sx={{ fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm }} />}
           shortcut="↵"
           onClick={onLocate}
         >
           Locate
         </Action>
         {onQuoteToPrompt && (
-          <Action icon={<FormatQuoteOutlined />} shortcut="q" onClick={onQuoteToPrompt}>
+          <Action
+            icon={
+              <FormatQuoteOutlined
+                sx={{ fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm }}
+              />
+            }
+            shortcut="q"
+            onClick={onQuoteToPrompt}
+          >
             Quote to Prompt
           </Action>
         )}
@@ -184,7 +202,9 @@ export function ToolDetailsDesktopDialog(props: ToolDetailsDesktopProps): React.
                   bgcolor: tokens.surface.panel,
                 }}
               >
-                {details}
+                <ToolInspectorDesktopLayout.Provider value={true}>
+                  {details}
+                </ToolInspectorDesktopLayout.Provider>
                 <ScrollEdges />
               </Box>
             </Box>

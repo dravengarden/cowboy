@@ -1,6 +1,6 @@
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { Box, ButtonBase, IconButton, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, IconButton, Stack, Tooltip, Typography } from "@mui/material";
 import { useToolDetailsKeyboard } from "./toolDetailsKeyboard";
 import { Close, MyLocation, NavigateBefore, NavigateNext } from "@mui/icons-material";
 import { type ToolCtx } from "./tools/registry";
@@ -8,9 +8,10 @@ import { providerName, toolCopyText, toolHeading, toolUsesRawOnly } from "./tool
 import { resultText } from "./tools/result";
 import { type ToolItem, type ToolRun } from "./tools/runs";
 import { type RenderItem } from "./derive";
-import { ToolStatusChip, toolStatusLabel } from "./tools/ToolStatusChip";
+import { ToolStatusChip } from "./tools/ToolStatusChip";
 import { FloatingActionIsland } from "@cowboy/app-shell";
 import { Sheet } from "./Sheet";
+import { uiSize } from "./ui";
 import { scrollableAncestor, useToolDetailReveal } from "./useToolDetailReveal";
 
 export { scrollableAncestor };
@@ -23,6 +24,7 @@ export {
   ToolTranscriptContext,
 } from "./tools/ToolTranscriptContext";
 import { ToolDetailsDesktopDialog } from "./tools/ToolDetailsDesktopDialog";
+import { ToolDetailsRunCalls } from "./tools/ToolDetailsRunCalls";
 import { ToolDetailsFormatBody, ToolDetailsHistoryRail } from "./tools/ToolDetailsPanels";
 import { toolIcon, ToolTranscriptContext } from "./tools/ToolTranscriptContext";
 
@@ -36,112 +38,6 @@ function toolCitation(item: ToolItem): string {
   });
   const output = resultText(item.content);
   return `[Tool · ${item.toolName || item.toolKind} · ${item.status}]\n${input}${output ? `\n---\n${output.slice(0, 260)}${output.length > 260 ? "…" : ""}` : ""}`;
-}
-
-function ToolDetailsRunCalls({
-  run,
-  runTitle,
-  itemIndex,
-  selectedKey,
-  provider,
-  select,
-}: {
-  run: ToolRun | undefined;
-  runTitle: string | null;
-  itemIndex: number;
-  selectedKey: string;
-  provider: string;
-  select: (tool: ToolItem) => void;
-}): React.JSX.Element | null {
-  if (!run || run.tools.length <= 1) return null;
-  return (
-    <Box
-      aria-label={`${runTitle ?? "MCP"} run with ${run.tools.length} calls`}
-      sx={{
-        border: 1,
-        borderColor: "divider",
-        borderRadius: 1.5,
-        overflow: "hidden",
-        bgcolor: "action.hover",
-      }}
-    >
-      <Stack
-        direction="row"
-        alignItems="baseline"
-        justifyContent="space-between"
-        sx={{ px: 1.25, pt: 0.875, pb: 0.5 }}
-      >
-        <Typography variant="caption" sx={{ color: "text.secondary", fontWeight: 700 }}>
-          {runTitle}
-        </Typography>
-        <Typography
-          variant="caption"
-          sx={{
-            color: "text.disabled",
-            fontVariantNumeric: "tabular-nums",
-          }}
-        >
-          {itemIndex + 1} / {run.tools.length} calls
-        </Typography>
-      </Stack>
-      <Stack sx={{ pb: 0.375 }}>
-        {run.tools.map((tool, callIndex) => {
-          const selected = tool.key === selectedKey;
-          const callHeading = toolHeading({
-            provider,
-            toolName: tool.toolName,
-            kind: tool.toolKind,
-            title: tool.title,
-            rawInput: tool.rawInput,
-          });
-          return (
-            <ButtonBase
-              key={tool.key}
-              aria-current={selected ? "step" : undefined}
-              onClick={(): void => select(tool)}
-              sx={{
-                width: "100%",
-                minHeight: 42,
-                px: 1.25,
-                display: "grid",
-                gridTemplateColumns: "20px minmax(0, 1fr) auto",
-                gap: 0.75,
-                alignItems: "center",
-                textAlign: "left",
-                bgcolor: selected ? "action.selected" : "transparent",
-              }}
-            >
-              <Typography
-                variant="caption"
-                sx={{
-                  color: selected ? "primary.main" : "text.disabled",
-                  fontWeight: 700,
-                }}
-              >
-                {callIndex + 1}
-              </Typography>
-              <Typography variant="body2" noWrap sx={{ fontWeight: selected ? 700 : 500 }}>
-                {callHeading}
-              </Typography>
-              <Typography
-                variant="caption"
-                sx={{
-                  color:
-                    tool.status === "failed"
-                      ? "error.main"
-                      : tool.status === "in_progress" || tool.status === "pending"
-                        ? "warning.main"
-                        : "text.disabled",
-                }}
-              >
-                {toolStatusLabel(tool.status)}
-              </Typography>
-            </ButtonBase>
-          );
-        })}
-      </Stack>
-    </Box>
-  );
 }
 
 export function ToolDetailsBrowser({
@@ -370,7 +266,10 @@ export function ToolDetailsBrowser({
           : { maxWidth: "none", mx: 0 }),
       }}
     >
-      <Stack spacing={1.25} sx={desktop ? { flex: 1, minWidth: 0 } : undefined}>
+      <Stack
+        spacing={desktop ? 0 : 1.25}
+        sx={desktop ? { flex: 1, minWidth: 0, gap: uiSize(8) } : undefined}
+      >
         <ToolTranscriptContext
           key={`${item.key}-before`}
           items={before}

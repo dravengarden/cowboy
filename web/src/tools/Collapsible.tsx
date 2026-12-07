@@ -1,9 +1,11 @@
 import { glyphSize } from "../surface/desktopSize";
 import { cssTint, tokenVar } from "../ui/themes/variables";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { UI_BORDER, UI_ICON, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui";
+import { type ReactNode, type RefObject, useContext, useEffect, useRef, useState } from "react";
 import { Box, ButtonBase, IconButton, useTheme } from "@mui/material";
 import ExpandLessRounded from "@mui/icons-material/ExpandLessRounded";
 import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
+import { ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
 
 // A reusable fold for any potentially-long tool content (command output, a read
 // file, a diff, raw JSON). It clips to `maxHeight` when collapsed, with a bottom
@@ -14,7 +16,15 @@ import ExpandMoreRounded from "@mui/icons-material/ExpandMoreRounded";
 // (measured) — short output stays plain with no chrome. This is the "不拥挤"
 // mechanism: every block defaults compact, the user opens only what they want.
 
-function FoldToolbar({ sticky, children }: { sticky: boolean; children: ReactNode }): React.JSX.Element {
+function FoldToolbar({
+  sticky,
+  children,
+  desktop,
+}: {
+  sticky: boolean;
+  children: ReactNode;
+  desktop: boolean;
+}): React.JSX.Element {
   return (
     <Box
       data-fold-toolbar
@@ -26,7 +36,7 @@ function FoldToolbar({ sticky, children }: { sticky: boolean; children: ReactNod
         zIndex: 3,
         display: "flex",
         justifyContent: "flex-end",
-        py: 0.25,
+        py: desktop ? uiSize(2) : 0.25,
         minWidth: 0,
         // While stuck over code, only the controls themselves occlude it.
         pointerEvents: "none",
@@ -38,9 +48,9 @@ function FoldToolbar({ sticky, children }: { sticky: boolean; children: ReactNod
           alignItems: "center",
           justifyContent: "flex-end",
           flexWrap: "wrap",
-          gap: 0.5,
+          gap: desktop ? uiSize(4) : 0.5,
           minWidth: 0,
-          borderRadius: 1,
+          borderRadius: desktop ? `${UI_RADIUS.inset}px` : 1,
           pointerEvents: "auto",
           backgroundColor: cssTint(tokenVar("surface.canvas"), 0.88),
         }}
@@ -57,8 +67,6 @@ export function Collapsible({
   forceOverflow = false,
   maxHeight = 280,
   toolbar,
-  // The surface the fade blends into — the tool body is `background.paper`, so
-  // the gradient ends opaque on exactly that colour (no visible seam).
   startOpen = false,
 }: {
   children: ReactNode;
@@ -68,7 +76,6 @@ export function Collapsible({
   toolbar?: ReactNode;
   startOpen?: boolean;
 }): React.JSX.Element {
-  const theme = useTheme();
   const [open, setOpen] = useState(startOpen);
   const [overflows, setOverflows] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -88,9 +95,6 @@ export function Collapsible({
     return () => ro.disconnect();
   }, [forceOverflow, maxHeight]);
 
-  const clamped = overflows && !open;
-  const paper = tokenVar("surface.panel");
-
   const toggle = (): void => {
     const keepFocus = document.activeElement === toggleRef.current;
     setOpen(!open);
@@ -103,48 +107,116 @@ export function Collapsible({
     });
   };
 
+  return (
+    <CollapsibleLayout
+      open={open}
+      overflows={overflows}
+      maxHeight={maxHeight}
+      toolbar={toolbar}
+      rootRef={rootRef}
+      innerRef={innerRef}
+      toggleRef={toggleRef}
+      onToggle={toggle}
+    >
+      {!open && collapsedChildren !== undefined ? collapsedChildren : children}
+    </CollapsibleLayout>
+  );
+}
+
+const desktopFoldControlSx = {
+  color: tokenVar("text.secondary"),
+  borderRadius: `${UI_RADIUS.inset}px`,
+  "&:hover": { color: tokenVar("text.primary"), bgcolor: tokenVar("element.hover") },
+  "&:focus-visible": { outline: UI_BORDER.focus, outlineOffset: -1 },
+  "& .MuiSvgIcon-root": { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm },
+} as const;
+
+// The fold's layout is pure; overflow measurement and focus/scroll recovery
+// remain in Collapsible. Desktop styling never depends on the pointer type.
+export function CollapsibleLayout({
+  open,
+  overflows,
+  maxHeight,
+  toolbar,
+  rootRef,
+  innerRef,
+  toggleRef,
+  onToggle,
+  children,
+}: {
+  open: boolean;
+  overflows: boolean;
+  maxHeight: number;
+  toolbar?: ReactNode;
+  rootRef: RefObject<HTMLDivElement | null>;
+  innerRef: RefObject<HTMLDivElement | null>;
+  toggleRef: RefObject<HTMLButtonElement | null>;
+  onToggle: () => void;
+  children: ReactNode;
+}): React.JSX.Element {
+  const desktop = useContext(ToolInspectorDesktopLayout);
+  const theme = useTheme();
+  const clamped = overflows && !open;
+  // Desktop tool results and their code wells use canvas, not raised panel.
+  const paper = tokenVar(desktop ? "surface.canvas" : "surface.panel");
   const expandButton = (): React.JSX.Element => (
     <ButtonBase
       ref={toggleRef}
       aria-expanded={false}
-      onClick={toggle}
+      onClick={onToggle}
       sx={{
-        minHeight: 44,
+        minHeight: desktop ? uiSize(26) : 44,
         width: "100%",
-        gap: 0.375,
-        color: "primary.main",
-        fontSize: glyphSize(13),
-        fontWeight: 650,
         whiteSpace: "nowrap",
-        "&:hover": { backgroundColor: cssTint(tokenVar("accent.solid"), 0.035) },
-        "&:focus-visible": { outline: `2px solid ${theme.palette.primary.main}`, outlineOffset: 2 },
+        ...(desktop
+          ? {
+              ...desktopFoldControlSx,
+              gap: uiSize(3),
+              fontSize: UI_TYPE.xs,
+              fontWeight: UI_WEIGHT.medium,
+            }
+          : {
+              gap: 0.375,
+              color: "primary.main",
+              fontSize: glyphSize(13),
+              fontWeight: 650,
+              "&:hover": { backgroundColor: cssTint(tokenVar("accent.solid"), 0.035) },
+              "&:focus-visible": {
+                outline: `2px solid ${theme.palette.primary.main}`,
+                outlineOffset: 2,
+              },
+            }),
       }}
     >
       Expand
-      <ExpandMoreRounded sx={{ fontSize: glyphSize(17) }} />
+      <ExpandMoreRounded sx={desktop ? undefined : { fontSize: glyphSize(17) }} />
     </ButtonBase>
   );
 
   return (
     <Box ref={rootRef} sx={{ position: "relative", isolation: "isolate" }}>
       {(toolbar || (overflows && open)) && (
-        <FoldToolbar sticky={overflows && open}>
+        <FoldToolbar sticky={overflows && open} desktop={desktop}>
           {toolbar}
           {overflows && open && (
             <IconButton
               ref={toggleRef}
               aria-label="Collapse content"
               aria-expanded={true}
-              onClick={toggle}
+              onClick={onToggle}
               sx={{
                 flexShrink: 0,
-                width: 44,
-                height: 44,
-                color: "text.secondary",
-                "&:hover": { color: "primary.main" },
+                ...(desktop
+                  ? { ...desktopFoldControlSx, width: uiSize(24), height: uiSize(24), p: 0 }
+                  : {
+                      width: 44,
+                      height: 44,
+                      color: "text.secondary",
+                      "&:hover": { color: "primary.main" },
+                    }),
               }}
             >
-              <ExpandLessRounded sx={{ fontSize: glyphSize(18) }} />
+              <ExpandLessRounded sx={desktop ? undefined : { fontSize: glyphSize(18) }} />
             </IconButton>
           )}
         </FoldToolbar>
@@ -156,7 +228,7 @@ export function Collapsible({
           overflow: "hidden",
         }}
       >
-        {!open && collapsedChildren !== undefined ? collapsedChildren : children}
+        {children}
       </Box>
       {clamped && (
         // Fade only the clipped edge; the compact affordance floats inside the
@@ -168,7 +240,7 @@ export function Collapsible({
             left: 0,
             right: 0,
             bottom: 0,
-            height: 68,
+            height: desktop ? uiSize(44) : 68,
             pointerEvents: "none",
             background: `linear-gradient(to bottom, ${cssTint(paper, 0)}, ${cssTint(paper, 0.92)} 68%, ${paper})`,
           }}
@@ -185,7 +257,7 @@ export function Collapsible({
             pointerEvents: "none",
             display: "flex",
             justifyContent: "center",
-            pb: 0.5,
+            pb: desktop ? uiSize(3) : 0.5,
           }}
         >
           <Box sx={{ pointerEvents: "auto", width: "100%" }}>{expandButton()}</Box>
