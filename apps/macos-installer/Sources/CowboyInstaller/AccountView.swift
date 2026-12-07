@@ -11,13 +11,13 @@ struct AccountView: View {
 
     var body: some View {
         Form {
-            Section("Cowboy Service") {
-                TextField("Service URL", text: controllerBinding)
+            Section("Matrix Service") {
+                TextField("Service URL", text: controllerBinding, prompt: Text("https://matrix.stormbird.xyz"))
                     .textContentType(.URL)
                 HStack {
                     Button("Refresh Status") { model.refreshAll() }
                     if model.controllerURL != nil {
-                        Button("Open Cowboy") { CowboyOpener.open(controllerURL: model.controllerURL) }
+                        Button("Open Matrix") { CowboyOpener.open(controllerURL: model.controllerURL) }
                     }
                 }
             }
@@ -62,7 +62,7 @@ struct AccountView: View {
                             }
                         }
                     }
-                    Text("External sign-in uses Authorization Code flow with PKCE and signs Cowboy Manager into the provider's explicitly mapped Cowboy account. Provider tokens are never stored by this app.")
+                    Text("External sign-in uses Authorization Code flow with PKCE and signs Matrix Manager into the provider's explicitly mapped Matrix account. Provider tokens are never stored by this app.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -71,7 +71,7 @@ struct AccountView: View {
                     && (!optionalSignInAvailable || showsOptionalSignIn) {
                     if !model.accountStatus.signInProviders.isEmpty {
                         Divider()
-                        Text("Or use the Cowboy account password")
+                        Text("Or use the Matrix account password")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -123,7 +123,7 @@ struct AccountView: View {
                 }
 
                 if model.accountStatus.phase == .setupRequired {
-                    Text("First-time account creation remains in Cowboy's browser UI so the host setup code never enters this app.")
+                    Text("First-time account creation remains in Matrix's browser UI so the host setup code never enters this app.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 }
@@ -178,10 +178,10 @@ struct AccountView: View {
 
     private var privacyDescription: String {
         if model.accountStatus.authenticationIsOptional {
-            return "This Service is currently in explicit trusted local-owner mode. A password is sent only to the configured HTTPS Cowboy Service and, when saved, stays in this app's macOS Keychain item."
+            return "This Service is currently in explicit trusted local-owner mode. A password is sent only to the configured HTTPS Matrix Service and, when saved, stays in this app's macOS Keychain item."
         }
         if model.accountStatus.passwordEnabled {
-            return "Login is required. Cowboy passwords are sent only to the configured HTTPS Cowboy Service and can be stored only in this app's macOS Keychain. External providers use Authorization Code flow with PKCE; the app receives only a short-lived one-time handoff code, never provider credentials or tokens."
+            return "Login is required. Matrix passwords are sent only to the configured HTTPS Matrix Service and can be stored only in this app's macOS Keychain. External providers use Authorization Code flow with PKCE; the app receives only a short-lived one-time handoff code, never provider credentials or tokens."
         }
         return "Login is required through an external provider using Authorization Code flow with PKCE. The app receives only a short-lived one-time handoff code, never provider credentials or tokens."
     }

@@ -1,10 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "remote-haptics",
-  "description": "Allow the remote Cowboy UI (loaded over the Stormbird overlay from cowboy.stormbird.xyz) to invoke native OS haptics and open rendered markdown links through the OS. The remote origin needs its own permissions because it is independent of the local loader capability.",
+  "description": "Allow the remote Matrix UI (loaded over the Stormbird overlay from matrix.stormbird.xyz, plus the cowboy.stormbird.xyz transition alias) to invoke native OS haptics and open rendered markdown links through the OS. The remote origin needs its own permissions because it is independent of the local loader capability.",
   "windows": ["main"],
   "remote": {
     "urls": [
+      "https://matrix.stormbird.xyz",
+      "https://matrix.stormbird.xyz/*",
       "https://cowboy.stormbird.xyz",
       "https://cowboy.stormbird.xyz/*"
     ]

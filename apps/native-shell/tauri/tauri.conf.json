@@ -1,10 +1,10 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Cowboy",
+  "productName": "Matrix",
   "version": "0.1.0",
-  "identifier": "top.thundersparrow.cowboy",
+  "identifier": "top.thundersparrow.matrix",
   "build": {
-    "devUrl": "https://cowboy.stormbird.xyz",
+    "devUrl": "https://matrix.stormbird.xyz",
     "frontendDist": "../loader"
   },
   "app": {
@@ -12,7 +12,7 @@
     "windows": [
       {
         "create": false,
-        "title": "Cowboy",
+        "title": "Matrix",
         "width": 1100,
         "height": 800,
         "minWidth": 380,

@@ -9,7 +9,8 @@ static BOOL cowboyIconTrustedMessage(WKScriptMessage *message) {
     WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
     return message.frameInfo.isMainFrame &&
         [origin.protocol isEqualToString:@"https"] &&
-        [origin.host isEqualToString:@"cowboy.stormbird.xyz"] &&
+        ([origin.host isEqualToString:@"matrix.stormbird.xyz"] ||
+         [origin.host isEqualToString:@"cowboy.stormbird.xyz"]) &&
         (origin.port == 0 || origin.port == 443);
 }
 
@@ -45,7 +46,7 @@ static NSDictionary *cowboyAppIconState(void) {
       didReceiveScriptMessage:(WKScriptMessage *)message
                  replyHandler:(void (^)(id, NSString *))reply {
     if (!cowboyIconTrustedMessage(message)) {
-        reply(@{@"ok":@NO, @"error":@"App icon requests require the trusted Cowboy main frame."}, nil);
+        reply(@{@"ok":@NO, @"error":@"App icon requests require the trusted Matrix main frame."}, nil);
         return;
     }
     if (![message.body isKindOfClass:NSDictionary.class]) {
@@ -61,12 +62,12 @@ static NSDictionary *cowboyAppIconState(void) {
     }
     NSString *name = [identifier isEqual:CowboyDefaultIcon] ? nil : [@"Cowboy-" stringByAppendingString:identifier];
     if (name != nil && cowboyBundledAlternateIcons()[name] == nil) {
-        reply(@{@"ok":@NO, @"error":@"This icon is not bundled. Update the native Cowboy app."}, nil);
+        reply(@{@"ok":@NO, @"error":@"This icon is not bundled. Update the native Matrix app."}, nil);
         return;
     }
     UIApplication *app = UIApplication.sharedApplication;
     if (!app.supportsAlternateIcons || app.applicationState != UIApplicationStateActive || self.applying) {
-        reply(@{@"ok":@NO, @"error":@"Icon switching is unavailable. Keep Cowboy open and try again."}, nil);
+        reply(@{@"ok":@NO, @"error":@"Icon switching is unavailable. Keep Matrix open and try again."}, nil);
         return;
     }
     if ((name == nil && app.alternateIconName == nil) || [app.alternateIconName isEqual:name]) {

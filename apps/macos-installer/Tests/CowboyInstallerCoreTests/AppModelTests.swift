@@ -140,7 +140,7 @@ struct AppModelTests {
         #expect(model.dependencyUpdateState.phase == .failed)
         #expect(model.menuBarStatus == MenuBarStatus(
             symbolName: "bolt.horizontal.circle.fill",
-            message: "Cowboy Machine is running",
+            message: "Matrix Machine is running",
             tone: .healthy
         ))
     }
@@ -179,7 +179,7 @@ struct AppModelTests {
         #expect(model.isMachineRunning)
         #expect(model.menuBarStatus == MenuBarStatus(
             symbolName: "exclamationmark.triangle.fill",
-            message: "Cowboy Machine is not responding",
+            message: "Matrix Machine is not responding",
             tone: .attention
         ))
     }
@@ -203,7 +203,7 @@ struct AppModelTests {
         #expect(!model.isMachineRunning)
         #expect(model.menuBarStatus == MenuBarStatus(
             symbolName: "bolt.horizontal.circle.fill",
-            message: "Cowboy Machine is running",
+            message: "Matrix Machine is running",
             tone: .healthy
         ))
     }
@@ -228,7 +228,7 @@ struct AppModelTests {
         #expect(model.remoteMachine == nil)
         #expect(model.menuBarStatus == MenuBarStatus(
             symbolName: "questionmark.circle",
-            message: "Cowboy Machine status is unavailable",
+            message: "Matrix Machine status is unavailable",
             tone: .attention
         ))
     }
@@ -325,7 +325,7 @@ struct AppModelTests {
 
         #expect(model.beginFederatedSignIn(provider: provider) != nil)
         #expect(model.completeFederatedSignIn(
-            callbackURL: URL(string: "xyz.stormbird.cowboy.manager://auth/callback?code=\(String(repeating: "a", count: 64))")!
+            callbackURL: URL(string: "xyz.stormbird.matrix.manager://auth/callback?code=\(String(repeating: "a", count: 64))")!
         ))
         await model.waitForAccountAction()
 
@@ -482,8 +482,8 @@ private func installedStatus(running: Bool) -> InstalledStatus {
         location: "/state",
         serviceOrigin: "https://cowboy.example",
         machineID: "macbook-air",
-        launchAgentLabel: "xyz.stormbird.cowboy-machine",
-        launchAgentPath: "/Users/test/Library/LaunchAgents/xyz.stormbird.cowboy-machine.plist",
+        launchAgentLabel: "xyz.stormbird.matrix-machine",
+        launchAgentPath: "/Users/test/Library/LaunchAgents/xyz.stormbird.matrix-machine.plist",
         launchAgentLoaded: running
     )
 }

@@ -1,11 +1,18 @@
-# Cowboy native shell
+# Matrix native shell
 
-The complete Tauri product shell is owned by this Cowboy checkout. It is not a
+The complete Tauri product shell is owned by this checkout. It is not a
 separate project, a dependency on the old Mac shell directory, or a Codex plugin.
 Tauri/Wry, registry crates and Apple's Xcode/SDK are ordinary framework/toolchain
-dependencies; the running UI intentionally connects to the Cowboy Controller.
-No Controller, Machine, Provider implementation or downloadable plugin UI is
-compiled into this thin client.
+dependencies; the running UI intentionally connects to the Matrix Controller
+(`https://matrix.stormbird.xyz`, with `https://cowboy.stormbird.xyz` retained as
+a transition alias). No Controller, Machine, Provider implementation or
+downloadable plugin UI is compiled into this thin client.
+
+- Bundle ID / Android Application ID: `top.thundersparrow.matrix`
+- Custom URL scheme: `xyz.stormbird.matrix`
+- Home Screen display name / `productName`: `Matrix`
+- App Store Connect app name: `Matrix AI` (fallback: `Matrix Agent` / `Stormbird Matrix`)
+- Existing icon artwork assets are retained unchanged during Phase B.
 
 Desktop links open in the system browser. Markdown provides native Desktop
 context-menu actions for opening and copying links; the shell also handles
@@ -215,7 +222,7 @@ signed APK digest and certificate SHA-256. The keystore and password file stay
 outside every checkout (Hawk: `~/.local/share/cowboy-android-signing/`, mode
 0700). Every future update must be signed with the same key; back it up.
 
-`android/app/src/main/java/top/thundersparrow/cowboy/MainActivity.kt` keeps
+`android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt` keeps
 Tauri's edge-to-edge window but applies system bar, display cutout and IME
 insets to the WebView container. Android 15+ forces edge-to-edge, and the
 remote UI has no Android safe-area contract, so without this the page renders

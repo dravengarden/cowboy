@@ -1,4 +1,4 @@
-package top.thundersparrow.cowboy
+package top.thundersparrow.matrix
 
 import android.net.Uri
 import android.os.Build
@@ -9,7 +9,7 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
-// System haptics for the remote Cowboy UI on Android.
+// System haptics for the remote Matrix UI on Android.
 //
 // tauri-plugin-haptics plays every impact as a 40-60 ms raw vibrator waveform
 // (and notifications as multi-pulse patterns of about a quarter second) behind
@@ -19,16 +19,15 @@ import androidx.webkit.WebViewFeature
 // View.performHapticFeedback: the short, tuned click and tick effects the system
 // keyboard and launcher use, honouring the user's touch-feedback setting and
 // intensity.
-internal class NativeHaptics(private val origin: String) {
+internal class NativeHaptics(private val origins: Set<String>) {
   fun install(webView: WebView) {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
       !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     ) return
-    val origins = setOf(origin)
     WebViewCompat.addWebMessageListener(webView, BRIDGE, origins) {
         view: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean,
         _: JavaScriptReplyProxy ->
-      if (!isMainFrame || sourceOrigin.toString().trimEnd('/') != origin) {
+      if (!isMainFrame || sourceOrigin.toString().trimEnd('/') !in origins) {
         return@addWebMessageListener
       }
       val feedback = feedbackFor(message.data) ?: return@addWebMessageListener

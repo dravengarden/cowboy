@@ -6,7 +6,7 @@
       name="viewport"
       content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"
     />
-    <title>Cowboy</title>
+    <title>Matrix</title>
     <!--
       Native-shell connection loader (iOS Local Network gate).
 
@@ -185,30 +185,30 @@
 
     <div id="error">
       <div class="glyph">📡</div>
-      <h1>无法连接到 Cowboy</h1>
+      <h1>无法连接到 Matrix</h1>
       <p>需要「本地网络」权限才能连接到 hawk。在设置里打开后回到这里即可自动重连。</p>
       <button class="btn btn-primary" id="open-settings">去设置开启</button>
       <button class="btn btn-ghost" id="retry">重试</button>
-      <p id="hint">或手动前往：设置 › Cowboy › 本地网络</p>
+      <p id="hint">或手动前往：设置 › Matrix › 本地网络</p>
     </div>
 
     <div id="offline">
       <div class="glyph">✈️</div>
       <h1>当前设备离线</h1>
-      <p>Cowboy 需要先联网打开一次；之后即使离线也会显示上次的内容。网络恢复后这里会自动连接。</p>
+      <p>Matrix 需要先联网打开一次；之后即使离线也会显示上次的内容。网络恢复后这里会自动连接。</p>
       <button class="btn btn-ghost" id="retry-offline">重试</button>
     </div>
 
     <script>
-      const APP_NAME = "Cowboy";
-      const REMOTE = "https://cowboy.stormbird.xyz";
+      const APP_NAME = "Matrix";
+      const REMOTE = "https://matrix.stormbird.xyz";
       // Written once the app has been reached from this shell. From then on a
       // WebView that exposes Service Workers opens the app without probing: the
       // app's own worker answers from its cached shell while the network is
       // down and the app shows its last state with its connection status
       // (docs/offline-first-sync.md §Boot). A WKWebView without App-Bound
       // Domains has no Service Worker and still needs the network first.
-      const CONNECTED_KEY = "cowboy:loader-connected-at";
+      const CONNECTED_KEY = "matrix:loader-connected-at";
 
       // @loader-plan-start
       // The launch decision, kept pure for tools/native-shell-loader_test.ts:

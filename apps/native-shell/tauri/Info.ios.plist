@@ -9,11 +9,12 @@
 <plist version="1.0">
 <dict>
 	<!-- Home-screen / app-switcher name. iOS prefers CFBundleDisplayName over
-	     CFBundleName; Tauri lowercases the iOS PRODUCT_NAME (→ CFBundleName
-	     "cowboy"), so this is how the capitalized "Cowboy" label is set. The
-	     macOS app name comes from tauri.conf.json productName instead. -->
+	     CFBundleName; Tauri lowercases the iOS PRODUCT_NAME, so this is how
+	     the capitalized "Matrix" label is set (App Store Connect app name:
+	     "Matrix AI"). The macOS app name comes from tauri.conf.json
+	     productName instead. -->
 	<key>CFBundleDisplayName</key>
-	<string>Cowboy</string>
+	<string>Matrix</string>
 	<!-- iOS/iPadOS 27 validates a static Scene configuration before launch.
 	     Tao 0.37 supports the single-scene lifecycle and returns its delegate's
 	     configuration with correct Objective-C autorelease ownership. -->
@@ -37,39 +38,40 @@
 	<!-- Shown by the OS when the web UI's <input type=file> reaches for the
 	     camera / photo library. Without them the picker is denied on a device. -->
 	<key>NSCameraUsageDescription</key>
-	<string>cowboy uses the camera so you can attach a photo to a message.</string>
+	<string>Matrix uses the camera so you can attach a photo to a message.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>cowboy needs photo access so you can attach images to a message.</string>
+	<string>Matrix needs photo access so you can attach images to a message.</string>
 	<!-- The UI lives on hawk over the tailnet (a local-network address), so iOS
 	     shows a one-time "Local Network" prompt on first launch. This string is
 	     its explanation; the bundled loader page (frontendDist) survives the
 	     prompt and auto-reconnects once it's granted. -->
 	<key>NSLocalNetworkUsageDescription</key>
-	<string>Cowboy connects to its server on your local network (hawk) over Stormbird.</string>
+	<string>Matrix connects to its server on your local network (hawk) over Stormbird.</string>
 	<!-- App-Bound Domains: the only way WKWebView exposes Service Workers, which
-	     the Cowboy shell needs so an offline launch opens from the cached app
+	     the Matrix shell needs so an offline launch opens from the cached app
 	     shell (docs/offline-first-sync.md). Pairs with the window option
 	     limitNavigationsToAppBoundDomains in tauri.conf.json: the WebView may
 	     then navigate only to these registrable domains. localhost serves the
-	     bundled loader and Tauri's IPC; stormbird.xyz covers the Cowboy UI and
-	     Cardea. Provider sign-in opens in the system browser, not in here. -->
+	     bundled loader and Tauri's IPC; stormbird.xyz covers the Matrix UI
+	     (and legacy cowboy.stormbird.xyz transition alias) and Cardea.
+	     Provider sign-in opens in the system browser, not in here. -->
 	<key>WKAppBoundDomains</key>
 	<array>
 		<string>localhost</string>
 		<string>stormbird.xyz</string>
 	</array>
 	<!-- Reverse-DNS custom URL scheme for bare app activation from trusted
-	     launchers such as Cardea (`xyz.stormbird.cowboy://`). -->
+	     launchers such as Cardea (`xyz.stormbird.matrix://`). -->
 	<key>CFBundleURLTypes</key>
 	<array>
 		<dict>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>CFBundleURLName</key>
-			<string>xyz.stormbird.cowboy</string>
+			<string>xyz.stormbird.matrix</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>xyz.stormbird.cowboy</string>
+				<string>xyz.stormbird.matrix</string>
 			</array>
 		</dict>
 	</array>

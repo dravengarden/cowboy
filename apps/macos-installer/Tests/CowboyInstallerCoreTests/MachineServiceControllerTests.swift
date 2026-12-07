@@ -4,7 +4,7 @@ import Testing
 
 struct MachineServiceControllerTests {
     @Test
-    func bootstrapsAnUnloadedCowboyLaunchAgent() async throws {
+    func bootstrapsAnUnloadedMatrixLaunchAgent() async throws {
         let fixture = try LaunchAgentFixture()
         defer { fixture.remove() }
         let runner = StubLaunchctlRunner(results: [
@@ -20,8 +20,26 @@ struct MachineServiceControllerTests {
         try await controller.start(fixture.status(running: false))
 
         #expect(await runner.commands == [
-            ["print", "gui/501/xyz.stormbird.cowboy-machine"],
+            ["print", "gui/501/xyz.stormbird.matrix-machine"],
             ["bootstrap", "gui/501", fixture.plist.path],
+        ])
+    }
+
+    @Test
+    func managesLegacyCowboyLaunchAgentDuringTransition() async throws {
+        let fixture = try LaunchAgentFixture(label: "xyz.stormbird.cowboy-machine")
+        defer { fixture.remove() }
+        let runner = StubLaunchctlRunner(results: [.init(status: 0, output: "")])
+        let controller = LaunchctlMachineServiceController(
+            runner: runner,
+            uid: 501,
+            launchAgentDirectory: fixture.directory
+        )
+
+        try await controller.stop(fixture.status(running: true))
+
+        #expect(await runner.commands == [
+            ["bootout", "gui/501/xyz.stormbird.cowboy-machine"],
         ])
     }
 
@@ -44,7 +62,7 @@ struct MachineServiceControllerTests {
     }
 
     @Test
-    func unloadsTheExactCowboyServiceTarget() async throws {
+    func unloadsTheExactMatrixServiceTarget() async throws {
         let fixture = try LaunchAgentFixture()
         defer { fixture.remove() }
         let runner = StubLaunchctlRunner(results: [.init(status: 0, output: "")])
@@ -57,7 +75,7 @@ struct MachineServiceControllerTests {
         try await controller.stop(fixture.status(running: true))
 
         #expect(await runner.commands == [
-            ["bootout", "gui/501/xyz.stormbird.cowboy-machine"],
+            ["bootout", "gui/501/xyz.stormbird.matrix-machine"],
         ])
     }
 
@@ -73,8 +91,8 @@ struct MachineServiceControllerTests {
         )
         let status = InstalledStatus(
             isInstalled: true,
-            launchAgentLabel: "xyz.stormbird.cowboy-machine",
-            launchAgentPath: "/tmp/not-cowboy.plist",
+            launchAgentLabel: "xyz.stormbird.matrix-machine",
+            launchAgentPath: "/tmp/not-matrix.plist",
             launchAgentLoaded: true
         )
 
@@ -104,19 +122,21 @@ private actor StubLaunchctlRunner: LaunchctlRunning {
 private struct LaunchAgentFixture {
     let directory: URL
     let plist: URL
+    let label: String
 
-    init() throws {
+    init(label: String = "xyz.stormbird.matrix-machine") throws {
+        self.label = label
         directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("CowboyLaunchAgentTests.\(UUID().uuidString)", isDirectory: true)
+            .appendingPathComponent("MatrixLaunchAgentTests.\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        plist = directory.appendingPathComponent("xyz.stormbird.cowboy-machine.plist")
+        plist = directory.appendingPathComponent("\(label).plist")
         try Data().write(to: plist)
     }
 
     func status(running: Bool) -> InstalledStatus {
         InstalledStatus(
             isInstalled: true,
-            launchAgentLabel: "xyz.stormbird.cowboy-machine",
+            launchAgentLabel: label,
             launchAgentPath: plist.path,
             launchAgentLoaded: running
         )

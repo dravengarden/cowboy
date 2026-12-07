@@ -1,4 +1,4 @@
-package top.thundersparrow.cowboy
+package top.thundersparrow.matrix
 
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -46,7 +46,7 @@ import org.json.JSONObject
 // picture-in-picture.
 internal class AuthenticationBrowser(
   private val activity: ComponentActivity,
-  private val origin: String,
+  private val origins: Set<String>,
 ) {
   private val handler = Handler(Looper.getMainLooper())
   private var open = false
@@ -67,12 +67,12 @@ internal class AuthenticationBrowser(
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
       !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     ) return
-    // Only the Cowboy main frame may open or close the browser.
-    val origins = setOf(origin)
+    // Only the Matrix main frame (or legacy Cowboy transition alias) may open
+    // or close the browser.
     WebViewCompat.addWebMessageListener(webView, BRIDGE, origins) {
         _: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean,
         replyProxy: JavaScriptReplyProxy ->
-      if (!isMainFrame || sourceOrigin.toString().trimEnd('/') != origin) {
+      if (!isMainFrame || sourceOrigin.toString().trimEnd('/') !in origins) {
         return@addWebMessageListener
       }
       val payload = runCatching { JSONObject(message.data ?: "") }.getOrNull()

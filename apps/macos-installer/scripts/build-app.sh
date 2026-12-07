@@ -5,11 +5,11 @@ script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 app_root="$(cd "$script_dir/.." && pwd)"
 repo_root="$(cd "$app_root/../.." && pwd)"
 configuration="${CONFIGURATION:-release}"
-version="${COWBOY_INSTALLER_VERSION:-0.1.5}"
-build_number="${COWBOY_INSTALLER_BUILD:-6}"
-output_root="${COWBOY_INSTALLER_OUTPUT_DIR:-$app_root/dist}"
-app_bundle="$output_root/Cowboy Manager.app"
-backend_dir="${COWBOY_BOOTSTRAP_DIR:-$repo_root/target/release}"
+version="${MATRIX_INSTALLER_VERSION:-${COWBOY_INSTALLER_VERSION:-0.1.5}}"
+build_number="${MATRIX_INSTALLER_BUILD:-${COWBOY_INSTALLER_BUILD:-6}}"
+output_root="${MATRIX_INSTALLER_OUTPUT_DIR:-${COWBOY_INSTALLER_OUTPUT_DIR:-$app_root/dist}}"
+app_bundle="$output_root/Matrix Manager.app"
+backend_dir="${MATRIX_BOOTSTRAP_DIR:-${COWBOY_BOOTSTRAP_DIR:-$repo_root/target/release}}"
 
 if [[ "${1:-}" == "--build-backend" ]]; then
     (

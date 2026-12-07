@@ -79,24 +79,33 @@ actor DeviceProof {
     }
 
     private static func keychainIdentity(_ origin: String) throws -> P256.Signing.PrivateKey {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: "xyz.stormbird.cowboy.manager.device",
-            kSecAttrAccount as String: origin,
+        let services = [
+            "xyz.stormbird.matrix.manager.device",
+            "xyz.stormbird.cowboy.manager.device",
         ]
-        var lookup = query
-        lookup[kSecReturnData as String] = true
-        lookup[kSecMatchLimit as String] = kSecMatchLimitOne
-        var stored: CFTypeRef?
-        let status = SecItemCopyMatching(lookup as CFDictionary, &stored)
-        if status == errSecSuccess, let data = stored as? Data {
-            return try P256.Signing.PrivateKey(rawRepresentation: data)
+        for service in services {
+            let lookup: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: origin,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]
+            var stored: CFTypeRef?
+            let status = SecItemCopyMatching(lookup as CFDictionary, &stored)
+            if status == errSecSuccess, let data = stored as? Data {
+                return try P256.Signing.PrivateKey(rawRepresentation: data)
+            }
+            guard status == errSecItemNotFound else { throw ServiceCredentialStoreError.keychain(status) }
         }
-        guard status == errSecItemNotFound else { throw ServiceCredentialStoreError.keychain(status) }
         let key = P256.Signing.PrivateKey()
-        var insert = query
-        insert[kSecValueData as String] = key.rawRepresentation
-        insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let insert: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: services[0],
+            kSecAttrAccount as String: origin,
+            kSecValueData as String: key.rawRepresentation,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly,
+        ]
         let added = SecItemAdd(insert as CFDictionary, nil)
         if added == errSecDuplicateItem { return try keychainIdentity(origin) }
         guard added == errSecSuccess else { throw ServiceCredentialStoreError.keychain(added) }

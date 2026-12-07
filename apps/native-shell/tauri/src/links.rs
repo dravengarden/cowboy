@@ -3,7 +3,10 @@ use tauri_plugin_opener::OpenerExt;
 
 fn trusted_document(url: &Url) -> bool {
     (url.scheme() == "https"
-        && url.host_str() == Some("cowboy.stormbird.xyz")
+        && matches!(
+            url.host_str(),
+            Some("matrix.stormbird.xyz" | "cowboy.stormbird.xyz")
+        )
         && url.port_or_known_default() == Some(443))
         || (url.scheme() == "tauri" && url.host_str() == Some("localhost"))
         || (cfg!(windows)
@@ -26,7 +29,7 @@ fn open_from_main(app: &AppHandle, url: &Url) {
     if trusted && browser_url(url) {
         // Never log the URL: Provider authorization links may contain secrets.
         if app.opener().open_url(url.as_str(), None::<&str>).is_err() {
-            eprintln!("Cowboy could not open the external link in the system browser");
+            eprintln!("Matrix could not open the external link in the system browser");
         }
     }
 }
@@ -50,6 +53,7 @@ mod tests {
     #[test]
     fn links_preserve_service_navigation_and_restrict_browser_handoffs() {
         for address in [
+            "https://matrix.stormbird.xyz/",
             "https://cowboy.stormbird.xyz/",
             "tauri://localhost/index.html",
         ] {
@@ -78,12 +82,14 @@ mod tests {
             assert!(!trusted_document(&url));
             assert!(!browser_url(&url));
         }
-        assert!(!trusted_document(
-            &Url::parse("https://cowboy.stormbird.xyz:444/").unwrap()
-        ));
-        assert!(!trusted_document(
-            &Url::parse("https://cowboy.stormbird.xyz.attacker.example/").unwrap()
-        ));
+        for address in [
+            "https://matrix.stormbird.xyz:444/",
+            "https://matrix.stormbird.xyz.attacker.example/",
+            "https://cowboy.stormbird.xyz:444/",
+            "https://cowboy.stormbird.xyz.attacker.example/",
+        ] {
+            assert!(!trusted_document(&Url::parse(address).unwrap()));
+        }
         for address in ["about:blank", "about:srcdoc"] {
             let url = Url::parse(address).unwrap();
             assert!(!trusted_document(&url));

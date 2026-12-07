@@ -24,7 +24,8 @@ static BOOL cowboyTrustedShellMessage(WKScriptMessage *message) {
     WKSecurityOrigin *origin = message.frameInfo.securityOrigin;
     return message.frameInfo.isMainFrame &&
         [origin.protocol isEqualToString:@"https"] &&
-        [origin.host isEqualToString:@"cowboy.stormbird.xyz"] &&
+        ([origin.host isEqualToString:@"matrix.stormbird.xyz"] ||
+         [origin.host isEqualToString:@"cowboy.stormbird.xyz"]) &&
         (origin.port == 0 || origin.port == 443);
 }
 
@@ -380,7 +381,7 @@ static void cowboyLoadProviderImages(
                  replyHandler:(void (^)(id _Nullable, NSString *_Nullable))replyHandler {
     (void)ucc;
     if (!cowboyTrustedShellMessage(message)) {
-        replyHandler(nil, @"Untrusted Cowboy native clipboard origin");
+        replyHandler(nil, @"Untrusted Matrix native clipboard origin");
         return;
     }
     UIPasteboard *pasteboard = UIPasteboard.generalPasteboard;

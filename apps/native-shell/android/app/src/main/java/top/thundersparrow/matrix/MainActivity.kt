@@ -1,4 +1,4 @@
-package top.thundersparrow.cowboy
+package top.thundersparrow.matrix
 
 import android.content.res.Configuration
 import android.graphics.Color
@@ -16,12 +16,12 @@ import androidx.webkit.WebMessageCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 
-// Cowboy's Android shell activity. Tauri generates the surrounding Gradle
+// Matrix's Android shell activity. Tauri generates the surrounding Gradle
 // project; the builder overlays this owned source onto every generated project.
 class MainActivity : TauriActivity() {
   private lateinit var content: View
-  private val authenticationBrowser = AuthenticationBrowser(this, COWBOY_ORIGIN)
-  private val nativeHaptics = NativeHaptics(COWBOY_ORIGIN)
+  private val authenticationBrowser = AuthenticationBrowser(this, TRUSTED_ORIGINS)
+  private val nativeHaptics = NativeHaptics(TRUSTED_ORIGINS)
 
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
@@ -84,19 +84,19 @@ class MainActivity : TauriActivity() {
     if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) ||
       !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
     ) return
-    // Only the Cowboy origin may report a colour; the message carries nothing
-    // but a colour string and grants no other native effect.
-    val origins = setOf(COWBOY_ORIGIN)
-    WebViewCompat.addWebMessageListener(webView, THEME_BRIDGE, origins) {
+    // Only the Matrix origin (or legacy Cowboy transition alias) may report a
+    // colour; the message carries nothing but a colour string and grants no
+    // other native effect.
+    WebViewCompat.addWebMessageListener(webView, THEME_BRIDGE, TRUSTED_ORIGINS) {
         _: WebView, message: WebMessageCompat, sourceOrigin: Uri, isMainFrame: Boolean,
         _: JavaScriptReplyProxy ->
-      if (!isMainFrame || sourceOrigin.toString().trimEnd('/') != COWBOY_ORIGIN) {
+      if (!isMainFrame || sourceOrigin.toString().trimEnd('/') !in TRUSTED_ORIGINS) {
         return@addWebMessageListener
       }
       val color = parseCssColor(message.data) ?: return@addWebMessageListener
       runOnUiThread { applySystemBarColor(color) }
     }
-    WebViewCompat.addDocumentStartJavaScript(webView, THEME_OBSERVER, origins)
+    WebViewCompat.addDocumentStartJavaScript(webView, THEME_OBSERVER, TRUSTED_ORIGINS)
   }
 
   private fun applySystemBarColor(color: Int) {
@@ -124,7 +124,9 @@ class MainActivity : TauriActivity() {
   }
 
   private companion object {
-    const val COWBOY_ORIGIN = "https://cowboy.stormbird.xyz"
+    const val MATRIX_ORIGIN = "https://matrix.stormbird.xyz"
+    const val LEGACY_COWBOY_ORIGIN = "https://cowboy.stormbird.xyz"
+    val TRUSTED_ORIGINS = setOf(MATRIX_ORIGIN, LEGACY_COWBOY_ORIGIN)
     const val THEME_BRIDGE = "cowboyAndroidThemeColor"
     // Matches web/index.html's initial theme-color metas.
     val LIGHT_SURFACE = Color.parseColor("#f7fdff")

@@ -4,6 +4,7 @@
 <dict>
     <key>com.apple.developer.associated-domains</key>
     <array>
+        <string>webcredentials:matrix.stormbird.xyz</string>
         <string>webcredentials:cowboy.stormbird.xyz</string>
     </array>
 </dict>

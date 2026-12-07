@@ -148,13 +148,13 @@ public final class AppModel: ObservableObject {
                 finish(
                     result: .succeeded,
                     phase: .succeeded,
-                    summary: "Cowboy Machine \(receipt.installedVersion) installed",
+                    summary: "Matrix Machine \(receipt.installedVersion) installed",
                     details: receipt.log,
                     targetVersion: request.targetVersion
                 )
                 await refreshRemoteState(checkDependencies: false)
                 if settings.notificationsEnabled {
-                    await notifier.send(title: "Cowboy is ready", body: "Cowboy Machine was installed successfully.")
+                    await notifier.send(title: "Matrix is ready", body: "Matrix Machine was installed successfully.")
                 }
             } catch is CancellationError {
                 finish(
@@ -175,7 +175,7 @@ public final class AppModel: ObservableObject {
                     errorMessage: message
                 )
                 if settings.notificationsEnabled {
-                    await notifier.send(title: "Cowboy needs attention", body: message)
+                    await notifier.send(title: "Matrix needs attention", body: message)
                 }
             }
         }
@@ -221,20 +221,20 @@ public final class AppModel: ObservableObject {
         let status = installedStatus
         serviceActionState = MachineServiceActionState(
             phase: .starting,
-            message: "Starting Cowboy Machine"
+            message: "Starting Matrix Machine"
         )
         serviceActionTask = Task { [weak self] in
             guard let self else { return }
             do {
                 try await machineService.start(status)
                 try await refreshMachineService(untilRunning: true)
-                serviceActionState = MachineServiceActionState(message: "Cowboy Machine is running")
+                serviceActionState = MachineServiceActionState(message: "Matrix Machine is running")
                 await refreshRemoteState(checkDependencies: false)
             } catch {
                 let message = Self.userFacing(error)
                 serviceActionState = MachineServiceActionState(
                     phase: .failed,
-                    message: "Could not start Cowboy Machine",
+                    message: "Could not start Matrix Machine",
                     errorMessage: message
                 )
             }
@@ -251,20 +251,20 @@ public final class AppModel: ObservableObject {
         let status = installedStatus
         serviceActionState = MachineServiceActionState(
             phase: .stopping,
-            message: "Stopping Cowboy Machine"
+            message: "Stopping Matrix Machine"
         )
         serviceActionTask = Task { [weak self] in
             guard let self else { return }
             do {
                 try await machineService.stop(status)
                 try await refreshMachineService(untilRunning: false)
-                serviceActionState = MachineServiceActionState(message: "Cowboy Machine is stopped")
+                serviceActionState = MachineServiceActionState(message: "Matrix Machine is stopped")
                 await refreshRemoteState(checkDependencies: false)
             } catch {
                 let message = Self.userFacing(error)
                 serviceActionState = MachineServiceActionState(
                     phase: .failed,
-                    message: "Could not stop Cowboy Machine",
+                    message: "Could not stop Matrix Machine",
                     errorMessage: message
                 )
             }
@@ -534,7 +534,7 @@ public final class AppModel: ObservableObject {
                 )
                 if settings.notificationsEnabled {
                     await notifier.send(
-                        title: "Cowboy dependencies updated",
+                        title: "Matrix dependencies updated",
                         body: dependencyUpdateState.message
                     )
                 }
@@ -548,7 +548,7 @@ public final class AppModel: ObservableObject {
                     errorMessage: message
                 )
                 if settings.notificationsEnabled {
-                    await notifier.send(title: "Cowboy update needs attention", body: message)
+                    await notifier.send(title: "Matrix update needs attention", body: message)
                 }
             }
             dependencyTask = nil
@@ -594,8 +594,8 @@ public final class AppModel: ObservableObject {
         }
         throw MachineServiceControllerError.commandFailed(
             expected
-                ? "Cowboy Machine was loaded but did not become ready."
-                : "Cowboy Machine did not stop before the timeout."
+                ? "Matrix Machine was loaded but did not become ready."
+                : "Matrix Machine did not stop before the timeout."
         )
     }
 
@@ -604,7 +604,7 @@ public final class AppModel: ObservableObject {
         guard !settings.controllerURL.isEmpty else {
             accountStatus = AccountStatus(
                 phase: .unknown,
-                message: "Set the Cowboy Service URL to check account status."
+                message: "Set the Matrix Service URL to check account status."
             )
             remoteMachine = nil
             return
@@ -623,7 +623,7 @@ public final class AppModel: ObservableObject {
         } catch {
             accountStatus = AccountStatus(
                 phase: .failed,
-                message: "Could not reach Cowboy Service",
+                message: "Could not reach Matrix Service",
                 errorMessage: Self.userFacing(error)
             )
             remoteMachine = nil
@@ -666,7 +666,7 @@ public final class AppModel: ObservableObject {
         let previousStatus = accountStatus
         accountStatus = AccountStatus(
             phase: .checking,
-            message: automatic ? "Restoring all Cowboy accounts" : "Signing in"
+            message: automatic ? "Restoring all Matrix accounts" : "Signing in"
         )
         accountTask = Task { [weak self] in
             guard let self else { return }
@@ -833,7 +833,7 @@ public final class AppModel: ObservableObject {
                 targetVersion: pending.targetVersion,
                 result: .interrupted,
                 summary: summary,
-                details: "Cowboy cannot safely resume the enrollment command. Create a new one-time code and retry."
+                details: "Matrix cannot safely resume the enrollment command. Create a new one-time code and retry."
             ),
             at: 0
         )

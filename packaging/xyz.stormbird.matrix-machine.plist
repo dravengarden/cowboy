@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Canonical macOS LaunchAgent template for Matrix Machine
+  (canonical origin: https://matrix.stormbird.xyz).
+  Replaces legacy `xyz.stormbird.cowboy-machine`; see packaging/README.md for
+  migration steps on existing macOS installations.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>xyz.stormbird.matrix-machine</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>__HOME__/.local/bin/cowboy-machine-launch</string>
+  </array>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>2</integer>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>ProcessType</key>
+  <string>Background</string>
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string>/dev/null</string>
+</dict>
+</plist>
