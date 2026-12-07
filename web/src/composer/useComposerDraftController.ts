@@ -1,3 +1,4 @@
+import { deliveryDiagnostic } from "../deliveryUiTelemetry";
 import { type QueuedMessage, useStoreSelector } from "../store";
 import {
   type RefObject,
@@ -62,6 +63,7 @@ function submitWithRecord(
   send: (cmid: string) => Promise<void>,
 ): Promise<void> {
   const cmid = newSubmissionCmid();
+  deliveryDiagnostic("delivery", sessionId, "send.attempt", { cmid, mode: kind }, "breadcrumb");
   return send(cmid).then(() => {
     recordLastSubmittedPending(sessionId, { kind, cmid, at: Date.now() });
   });
@@ -401,7 +403,7 @@ export function useComposerDraftController(
     action: () => Promise<void>,
     feedback = true,
   ): Promise<void> | null => {
-    if (!sendable || committingRef.current) return null;
+    if (!sendable || committingRef.current) { deliveryDiagnostic("delivery", sessionId, "send.blocked", { reason: committingRef.current ? "committing" : "not_sendable" }); return null; }
     committingRef.current = true;
     const submittedRevision = draftRevisionRef.current;
     const submittedText = textRef.current;
@@ -413,16 +415,16 @@ export function useComposerDraftController(
         // an optimistic render. Keep the source editor intact until it resolves.
         // If the user changed the buffer during that short transaction, preserve
         // the newer buffer rather than clearing it underneath their caret.
-        if (draftRevisionRef.current !== submittedRevision) return;
+        if (draftRevisionRef.current !== submittedRevision) { deliveryDiagnostic("delivery", sessionId, "anomaly.settle_skipped", { outcome: "skipped_edited", captured_len: submittedText.length }, "anomaly"); return; }
         if (mountedRef.current) {
-          clear();
+          clear(); deliveryDiagnostic("delivery", sessionId, "settle", { outcome: "cleared", captured_len: submittedText.length });
           return;
         }
         // This composer was replaced while the send was committing. Whatever
         // the store holds now belongs to its successor: clear it only if it is
         // still exactly what was sent, never something typed since.
         if (getDraft(sessionId).text === submittedText) {
-          setDraft(sessionId, { text: "", attachments: [] });
+          setDraft(sessionId, { text: "", attachments: [] }); deliveryDiagnostic("delivery", sessionId, "settle", { outcome: "unmounted_cleared" });
         }
       }).finally(() => {
         committingRef.current = false;

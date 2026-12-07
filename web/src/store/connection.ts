@@ -1,3 +1,4 @@
+import { networkDiagnostic } from "../networkUiTelemetry";
 import { acknowledgedCommand } from "../acknowledgedCommand";
 import { createBootstrapPresentation } from "../bootstrapPresentation";
 import { browserDeviceProtocol, clearBrowserDeviceChallengeCooldown, resetBrowserDeviceChallenge } from "../browserDevice";
@@ -122,6 +123,7 @@ function reconnectNow(reason: string): void {
   }
   const recoveryStale = reason === "liveness_stale" && silenceMs > STALE_MS;
   if (!forced && !shouldStartImmediateReconnect(stale?.readyState, rt.socketReady, rt.openingDataset, recoveryStale)) {
+    networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "reconnect_coalesced" }, "breadcrumb");
     reportClientLog("info", "websocket_reconnect_coalesced", "Cowboy WebSocket reconnect coalesced", {
       reason,
       ready_state: stale?.readyState ?? -1,
@@ -131,6 +133,8 @@ function reconnectNow(reason: string): void {
     clearReconnectTimer();
     return;
   }
+  networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "reconnect_triggered", silence_ms: silenceMs }, "info");
+  if (recoveryStale || reason === "foreground_probe_timeout") networkDiagnostic(rt.openedSessionId, "anomaly.half_open_recovery", {}, "anomaly");
   reportClientLog("warn", "websocket_reconnect_triggered", "Cowboy WebSocket reconnect triggered", {
     reason,
     ready_state: stale?.readyState ?? -1,
@@ -162,11 +166,13 @@ export function recoverSocket(reason: string): void {
   foregroundProbe.start(
     (nonce) => {
       rt.foregroundProbeStartedAt = startedAt;
+      networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "probe_start" }, "breadcrumb");
       reportClientLog("info", "websocket_probe_started", "Checking the existing Cowboy connection", { reason, nonce });
       current.send(JSON.stringify({ type: "connection_probe", nonce } satisfies Inbound));
     },
     () => {
       if (rt.socket !== current) return;
+      networkDiagnostic(rt.openedSessionId, "anomaly.ws_probe_timeout", {}, "anomaly");
       reportClientLog("warn", "websocket_probe_timeout", "Cowboy foreground probe timed out", {
         reason,
         duration_ms: performance.now() - startedAt,
@@ -249,6 +255,7 @@ function logoutProductSession(): void {
 function scheduleReconnect(delay: number): void {
   if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   if (reconnect.pending) return;
+  networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "reconnect_scheduled" }, "breadcrumb");
   reportClientLog("info", "websocket_reconnect_scheduled", "Cowboy WebSocket reconnect scheduled", {
     delay_ms: delay,
     attempt: outage.attempts + 1,
@@ -402,6 +409,7 @@ function handleBoundSocketReady(ctx: BoundSocketContext): void {
       reportClientMetric("websocket_reconnect_duration_ms", outageDurationMs);
       reportClientMetric("websocket_reconnect_success", 1, { reason: ctx.connectReason });
     }
+    networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "ready" }, "info");
     reportClientLog("info", "websocket_ready", "Cowboy WebSocket admitted and ready", {
       reason: ctx.connectReason,
       attempt: ctx.reconnecting ? outage.attempts : 0,
@@ -454,6 +462,8 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event: CloseEvent): voi
     markQueueEditHoldsUnconfirmed();
     reconcileStallWatchdogsForEverySession();
     outage.begin();
+    networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "close", status: event.code, clean: event.wasClean }, "info");
+    if (!event.wasClean) networkDiagnostic(rt.openedSessionId, "anomaly.ws_close_abnormal", { status: event.code }, "anomaly");
     reportClientLog("warn", "websocket_close", "Cowboy WebSocket disconnected", {
       code: event.code,
       clean: event.wasClean,
@@ -518,7 +528,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
   const reconnecting = outage.active;
   const connectionSpan = startClientSpan("connect", { connection: reconnecting ? "reconnect" : "initial", reason: connectReason });
   if (reconnecting) outage.countAttempt();
-  reportClientLog("info", "websocket_connect_attempt", "Cowboy WebSocket connection attempt", {
+  networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "connect_attempt" }, "breadcrumb"); reportClientLog("info", "websocket_connect_attempt", "Cowboy WebSocket connection attempt", {
     reason: connectReason,
     attempt: reconnecting ? outage.attempts : 0,
     reconnecting,
@@ -540,7 +550,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     reportDeviceProofFailure(error, connectStartedAt, connectReason);
     throw error;
   }
-  reportClientLog("info", "websocket_device_proof_ready", "Cowboy WebSocket device proof prepared", {
+  networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "device_proof_ready" }, "breadcrumb"); reportClientLog("info", "websocket_device_proof_ready", "Cowboy WebSocket device proof prepared", {
     duration_ms: performance.now() - connectStartedAt,
     reason: connectReason,
   });
@@ -556,7 +566,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
   const guards = createSocketGuards({
     onUpgradeTimeout: () => {
       if (rt.socket !== ws || ws.readyState !== WebSocket.CONNECTING) return;
-      reportClientLog("warn", "websocket_connect_timeout", "Cowboy WebSocket upgrade timed out", {
+      networkDiagnostic(rt.openedSessionId, "anomaly.ws_connect_timeout", {}, "anomaly"); reportClientLog("warn", "websocket_connect_timeout", "Cowboy WebSocket upgrade timed out", {
         reason: connectReason,
         attempt: reconnecting ? outage.attempts : 0,
         timeout_ms: SOCKET_UPGRADE_TIMEOUT_MS,
@@ -566,7 +576,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     },
     onBootstrapTimeout: () => {
       if (rt.socket !== ws || ready || ws.readyState !== WebSocket.OPEN) return;
-      reportClientLog("warn", "websocket_bootstrap_timeout", "Cowboy WebSocket bootstrap timed out", {
+      networkDiagnostic(rt.openedSessionId, "anomaly.ws_bootstrap_timeout", {}, "anomaly"); reportClientLog("warn", "websocket_bootstrap_timeout", "Cowboy WebSocket bootstrap timed out", {
         timeout_ms: SOCKET_BOOTSTRAP_TIMEOUT_MS,
       });
       connectionSpan?.end("timeout");
@@ -605,7 +615,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     }
     clearReconnectTimer();
     openedAt = performance.now();
-    reportClientLog("info", "websocket_transport_open", "Cowboy WebSocket transport opened", {
+    networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "open" }, "info"); reportClientLog("info", "websocket_transport_open", "Cowboy WebSocket transport opened", {
       reason: connectReason,
       attempt: reconnecting ? outage.attempts : 0,
       reconnecting,
@@ -639,7 +649,7 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     // Closing a superseded socket can emit an error after its replacement has
     // already connected. It no longer owns global state and is not an outage.
     if (rt.socket !== ws) return;
-    reportClientLog("error", "websocket_error", "Cowboy WebSocket failed", {
+    networkDiagnostic(rt.openedSessionId, "anomaly.ws_error", {}, "anomaly"); reportClientLog("error", "websocket_error", "Cowboy WebSocket failed", {
       reason: connectReason,
       attempt: reconnecting ? outage.attempts : 0,
       ready_state: ws.readyState,
@@ -648,7 +658,6 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
     if (rt.socket === ws) ws.close();
   };
 }
-
 /** Returns whether the command actually went out (socket OPEN). Durable queue
  *  mutations remain pending on `false`; ephemeral transcript sends fail. */
 export function send(cmd: Inbound): boolean {

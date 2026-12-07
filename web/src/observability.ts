@@ -1,3 +1,4 @@
+import { networkDiagnostic } from "./networkUiTelemetry";
 import { longTaskEntriesSupported, STALL_TICK_MS, stallDetector } from "./mainThreadStalls";
 import { newUuid } from "./uuid";
 import { cleanTelemetryAttributes, cleanTelemetryMessage, retryTelemetryStatus, TelemetryQueue } from "./telemetryQueue.ts";
@@ -307,10 +308,12 @@ export function installObservability(): void {
     reportClientIncident("client_unhandled_rejection", CRASH_INCIDENT_SEVERITY, event.reason);
   });
   globalThis.addEventListener("online", () => {
+    networkDiagnostic(undefined, "connectivity", { action: "online" });
     reportClientLog("info", "network_online", "Browser network became available");
     void flushObservability();
   });
   globalThis.addEventListener("offline", () => {
+    networkDiagnostic(undefined, "connectivity", { action: "offline" });
     reportClientLog("warn", "network_offline", "Browser network became unavailable");
   });
   globalThis.addEventListener("pagehide", beaconFlush);

@@ -463,7 +463,16 @@ fn normalize_level(raw: Option<&str>) -> &'static str {
 }
 
 fn valid_code(code: &str) -> bool {
-    (code.starts_with("transcript.") || code.starts_with("richtext."))
+    [
+        "transcript.",
+        "richtext.",
+        "draft.",
+        "queue.",
+        "delivery.",
+        "network.",
+    ]
+    .iter()
+    .any(|prefix| code.starts_with(*prefix) && code.len() > prefix.len())
         && code.len() <= 96
         && code
             .bytes()
@@ -593,6 +602,23 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn admits_ui_domains_only() {
+        for domain in [
+            "transcript",
+            "richtext",
+            "draft",
+            "queue",
+            "delivery",
+            "network",
+        ] {
+            assert!(valid_code(&format!("{domain}.event")));
+            assert!(!valid_code(&format!("{domain}.")));
+            assert!(!valid_code(domain));
+        }
+        assert!(!valid_code("other.foo"));
+    }
+
     #[tokio::test]
     async fn writes_clio_record_v1_and_sanitizes_fields() {
         let temp = tempfile::tempdir().unwrap();
@@ -600,7 +626,7 @@ mod tests {
         fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o750)).unwrap();
         let writer = UiLogWriter::start(temp.path().to_path_buf(), UiLogPolicy::default()).unwrap();
 
-        let batch = UiLogBatch {
+        let mut batch = UiLogBatch {
             platform: Some("ios".into()),
             surface: Some("mobile".into()),
             build: Some("main-abc123.js".into()),
@@ -645,8 +671,18 @@ mod tests {
             ],
         };
 
+        for domain in ["draft", "queue", "delivery", "network"] {
+            batch.events.push(UiLogEvent {
+                ts_ms: None,
+                level: Some("info".into()),
+                code: format!("{domain}.event"),
+                trace_id: Some("s:1234abcd".into()),
+                msg: None,
+                fields: json!({ "doc_len": 12, "prompt": "private", "token": "private" }),
+            });
+        }
         let admitted = writer.submit("user-principal-1", batch).unwrap();
-        assert_eq!(admitted, UiLogAdmission::Accepted(2));
+        assert_eq!(admitted, UiLogAdmission::Accepted(6));
         writer.drain().await;
         assert_eq!(writer.health().pending_bytes(), 0);
 
@@ -667,7 +703,12 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(lines.len(), 2);
+        assert_eq!(lines.len(), 6);
+        for row in &lines[2..] {
+            assert_eq!(row["fields"]["doc_len"], 12);
+            assert!(row["fields"].get("prompt").is_none());
+            assert!(row["fields"].get("token").is_none());
+        }
 
         let first = &lines[0];
         assert_eq!(first["service"], "cowboy-web-ui");

@@ -1,3 +1,4 @@
+import { networkLoad } from "./networkUiTelemetry";
 // Version-scoped immutable HTTP history-page fetcher shared by transcript
 // scrollback and reconnect gap-fill.
 import type { Envelope } from "./protocol";
@@ -25,14 +26,18 @@ export async function fetchHistoryPage(
   version: string,
   signal?: AbortSignal,
 ): Promise<HistoryPage | null> {
+  const started = performance.now();
   try {
     const res = await fetch(
       historyPageUrl(sessionId, beforeSeq, version),
       signal === undefined ? undefined : { signal },
     );
-    if (!res.ok) return null;
-    return (await res.json()) as HistoryPage;
+    if (!res.ok) { networkLoad(sessionId, "history_page", started, false, { kind: "history", before_seq: beforeSeq, status: res.status }); return null; }
+    const page = (await res.json()) as HistoryPage;
+    networkLoad(sessionId, "history_page", started, true, { kind: "history", before_seq: beforeSeq, status: res.status, event_count: page.events.length });
+    return page;
   } catch {
+    if (!signal?.aborted) networkLoad(sessionId, "history_page", started, false, { kind: "history", before_seq: beforeSeq });
     return null;
   }
 }
@@ -42,13 +47,17 @@ export async function fetchPreviousQuestionPage(
   beforeSeq: number,
   version: string,
 ): Promise<HistoryPage | null> {
+  const started = performance.now();
   try {
     const res = await fetch(
       `/api/history/${encodeURIComponent(sessionId)}?before_seq=${String(beforeSeq)}&question_page=true&v=${encodeURIComponent(version)}`,
     );
-    if (!res.ok) return null;
-    return (await res.json()) as HistoryPage;
+    if (!res.ok) { networkLoad(sessionId, "history_page", started, false, { kind: "previous_question", before_seq: beforeSeq, status: res.status }); return null; }
+    const page = (await res.json()) as HistoryPage;
+    networkLoad(sessionId, "history_page", started, true, { kind: "previous_question", before_seq: beforeSeq, status: res.status, event_count: page.events.length });
+    return page;
   } catch {
+    networkLoad(sessionId, "history_page", started, false, { kind: "previous_question" });
     return null;
   }
 }
@@ -58,6 +67,7 @@ export async function fetchQuestionPage(
   pageId: string,
   version: string,
 ): Promise<{ events: Envelope[] } | null> {
+  const started = performance.now();
   try {
     const response = await fetch(
       `/api/sessions/${encodeURIComponent(sessionId)}/question-pages/${encodeURIComponent(pageId)}?v=${encodeURIComponent(version)}`,
@@ -65,9 +75,12 @@ export async function fetchQuestionPage(
       // response captured between the user prompt and the agent answer.
       { cache: "no-store" },
     );
-    if (!response.ok) return null;
-    return (await response.json()) as { events: Envelope[] };
+    if (!response.ok) { networkLoad(sessionId, "history_page", started, false, { kind: "question", status: response.status }); return null; }
+    const page = (await response.json()) as { events: Envelope[] };
+    networkLoad(sessionId, "history_page", started, true, { kind: "question", status: response.status, event_count: page.events.length });
+    return page;
   } catch {
+    networkLoad(sessionId, "history_page", started, false, { kind: "question" });
     return null;
   }
 }

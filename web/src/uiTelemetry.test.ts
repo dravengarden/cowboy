@@ -24,13 +24,27 @@ test("UiTelemetryClient defers idle flush while scroll or IME is busy", async ()
   });
 
   client.setBusy("scroll", true);
-  client.record("transcript", "info", "transcript.scroll.follow", "Detached", {
-    trigger: "touch",
-    from_bottom: 120,
-  }, "s:abc");
-  client.record("transcript", "info", "transcript.scroll.gesture", "Settled", {
-    duration_ms: 340,
-  }, "s:abc");
+  client.record(
+    "transcript",
+    "info",
+    "transcript.scroll.follow",
+    "Detached",
+    {
+      trigger: "touch",
+      from_bottom: 120,
+    },
+    "s:abc",
+  );
+  client.record(
+    "transcript",
+    "info",
+    "transcript.scroll.gesture",
+    "Settled",
+    {
+      duration_ms: 340,
+    },
+    "s:abc",
+  );
   assertEquals(scheduled, null);
   assertEquals(sent.length, 0);
 
@@ -57,17 +71,29 @@ test("UiTelemetryClient attaches breadcrumbs to anomalies and drops sensitive ke
     identity: () => ({ platform: "macos", surface: "desktop", build: "dev" }),
   });
 
-  client.breadcrumb("richtext", "richtext.mdlive.rebuild", "Fast rebuild", {
-    duration_ms: 1.234,
-    doc_lines: 4,
-    prompt: "must-strip",
-    document_text: "must-strip",
-  }, "ed:1");
-  client.anomaly("richtext", "richtext.anomaly.caret_zero", "Caret reset", {
-    doc_len: 42,
-    caret_after: 0,
-    clipboard_raw: "must-strip",
-  }, "ed:1");
+  client.breadcrumb(
+    "richtext",
+    "richtext.mdlive.rebuild",
+    "Fast rebuild",
+    {
+      duration_ms: 1.234,
+      doc_lines: 4,
+      prompt: "must-strip",
+      document_text: "must-strip",
+    },
+    "ed:1",
+  );
+  client.anomaly(
+    "richtext",
+    "richtext.anomaly.caret_zero",
+    "Caret reset",
+    {
+      doc_len: 42,
+      caret_after: 0,
+      clipboard_raw: "must-strip",
+    },
+    "ed:1",
+  );
 
   await Promise.resolve();
   assertEquals(sent.length, 1);
@@ -113,4 +139,33 @@ test("sanitizeUiTraceId strips unsafe characters and prefixes cleanly", () => {
   assertEquals(sanitizeUiTraceId("s", "sess-1234_abc"), "s:sess-1234_abc");
   assertEquals(sanitizeUiTraceId("ed", "bad/id with spaces!"), "ed:badidwithspaces");
   assertEquals(sanitizeUiTraceId("s", ""), undefined);
+});
+
+test("new domains isolate breadcrumb incidents and rate accounting", async () => {
+  const sent: UiTelemetryBatchPayload[] = [];
+  const client = new UiTelemetryClient({
+    rateBudgetPerDomain: 1,
+    scheduleIdle: () => () => {},
+    send: (_url, body) => {
+      sent.push(JSON.parse(body));
+    },
+  });
+  for (const domain of [
+    "transcript",
+    "richtext",
+    "draft",
+    "queue",
+    "delivery",
+    "network",
+  ] as const) {
+    client.breadcrumb(domain, `${domain}.step`, "step");
+    client.record(domain, "info", `${domain}.ok`, "ok");
+    client.record(domain, "info", `${domain}.extra`, "extra");
+  }
+  assertEquals(client.droppedCount, 6);
+  client.anomaly("network", "network.anomaly.failure", "failure");
+  await client.flush();
+  const incident = sent.flatMap((batch) => batch.events).filter((event) => event.fields.incident);
+  assertEquals(incident.length, 4);
+  assert(incident.every((event) => event.code.startsWith("network.")));
 });

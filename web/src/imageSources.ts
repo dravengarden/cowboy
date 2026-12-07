@@ -1,3 +1,4 @@
+import { networkLoad } from "./networkUiTelemetry";
 /** Native image elements cannot attach authentication headers. This lifetime
  * loads only protected Cowboy resources through the authenticated fetch path. */
 export function isProtectedImageSource(source: string): boolean {
@@ -71,6 +72,7 @@ export function setProtectedImageSource(image: HTMLImageElement, source: string)
   const controller = new AbortController();
   let display: ImageDisplayUrl | undefined;
   image.removeAttribute("src");
+  const started = performance.now();
   void fetch(url, { credentials: "same-origin", signal: controller.signal }).then(async (response) => {
     if (!response.ok) throw new Error("Image access failed");
     const blob = await response.blob();
@@ -82,7 +84,9 @@ export function setProtectedImageSource(image: HTMLImageElement, source: string)
     }
     display = prepared;
     image.src = prepared.url;
+    networkLoad(undefined, "image", started, true, { kind: "protected", status: response.status });
   }).catch(() => {
+    if (!controller.signal.aborted) networkLoad(undefined, "image", started, false, { kind: "protected" });
     if (!controller.signal.aborted) image.dispatchEvent(new Event("error"));
   });
   return () => {

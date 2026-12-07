@@ -1,3 +1,4 @@
+import { networkLoad } from "./networkUiTelemetry";
 import { useEffect, useState } from "react";
 import type { DeliveryTarget } from "./currentTurnDelivery";
 
@@ -26,6 +27,7 @@ export async function readDeliveryOptions(
   session: string,
   signal?: AbortSignal,
 ): Promise<DeliveryOptions> {
+  const started = performance.now();
   const response = await fetch(
     `/api/sessions/${encodeURIComponent(session)}/delivery-options`,
     {
@@ -34,7 +36,8 @@ export async function readDeliveryOptions(
         : AbortSignal.timeout(5000),
       cache: "no-store",
     },
-  );
+  ).catch(error => { if (!signal?.aborted) networkLoad(session, "delivery_options", started, false, { op: "read" }); throw error; });
+  networkLoad(session, "delivery_options", started, response.ok, { op: "read", status: response.status });
   if (!response.ok) throw new Error("Delivery options are unavailable.");
   const options = await response.json() as DeliveryOptions;
   optionsCache.set(session, options);
@@ -86,6 +89,7 @@ export async function saveDeliveryPolicy(
   session: string,
   policy: DeliveryPolicy,
 ): Promise<void> {
+  const started = performance.now();
   let response: Response;
   try {
     response = await fetch(
@@ -98,9 +102,10 @@ export async function saveDeliveryPolicy(
       },
     );
     // A conflict or lost acknowledgement requires a fresh authoritative read.
-  } finally {
+  } catch (error) { networkLoad(session, "delivery_options", started, false, { op: "save" }); throw error; } finally {
     globalThis.dispatchEvent(new Event(changed));
   }
+  networkLoad(session, "delivery_options", started, response.ok, { op: "save", status: response.status, conflict: response.status === 409 });
   if (response.status === 409) {
     throw new Error(
       "Queue policy changed elsewhere. Review the current value.",

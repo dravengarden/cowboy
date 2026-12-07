@@ -1,3 +1,4 @@
+import { deliveryDiagnostic } from "../../deliveryUiTelemetry";
 import { useLayoutEffect, useRef, useState } from "react";
 import type { Attachment } from "../../attachments";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
@@ -58,6 +59,7 @@ function capturePending(args: DesktopBufferActionsArgs): PendingCapture | null {
     desktopCompositionActive()
   )
     return null;
+  if (activeBuffer.kind !== "new-draft" && !resolvedRow) deliveryDiagnostic("draft", args.sessionId, "anomaly.source_vanished", { mode: activeBuffer.kind }, "anomaly");
   return {
     handle,
     revision: handle.revision(),

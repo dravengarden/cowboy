@@ -1,3 +1,4 @@
+import { deliveryDiagnostic } from "../../deliveryUiTelemetry";
 import { desktopCompositionActive } from "../commands/keyIntent";
 import { type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { QueuedMessage } from "../../store/types";
@@ -302,6 +303,7 @@ function useBufferFocusTransitions(
     (next: DesktopPromptBuffer, insertAfter = false): void => {
       if (!mounted.current) return;
       const mark = ++transition.current;
+      deliveryDiagnostic("draft", sessionId, "buffer.transition", { action: "switch", mode: next.kind }, "breadcrumb");
       setActiveBuffer(next);
       requestAnimationFrame(() => {
         if (!mounted.current || transition.current !== mark) return;
@@ -312,7 +314,7 @@ function useBufferFocusTransitions(
           });
       });
     },
-    [workspace],
+    [workspace, sessionId],
   );
 
   const closeBuffer = useCallback(
@@ -371,7 +373,7 @@ function useResolvedBuffer(
       (activeBuffer.kind === "queued" || activeBuffer.kind === "draft") &&
       resolved.row.id !== activeBuffer.id
     )
-      setActiveBuffer({ ...activeBuffer, id: resolved.row.id });
+      { deliveryDiagnostic("draft", sessionId, "buffer.transition", { action: "materialized", row_id: resolved.row.id }); setActiveBuffer({ ...activeBuffer, id: resolved.row.id }); }
   }, [activeBuffer, resolved]);
 
   return resolved;
@@ -480,6 +482,7 @@ export function useWorkbenchBufferState({
         return;
       const mark = ++transition.current;
       setPendingSwitch(null);
+      deliveryDiagnostic("draft", sessionId, "buffer.transition", { action: resolution }, "breadcrumb");
       if (resolution === "save") {
         const rowId = resolved?.row.id;
         void (async () => {

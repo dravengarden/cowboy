@@ -1,3 +1,4 @@
+import { networkLoad } from "../networkUiTelemetry";
 import { reportClientLog } from "../observability";
 
 /** Reads a reader waits on; background polls only report failures. */
@@ -30,6 +31,7 @@ export function reportCodeRead(
 ): void {
   const endpoint = codeReadEndpoint(url);
   const duration_ms = Math.round(performance.now() - startedAt);
+  if (status !== 200 || REPORTED_COMPLETIONS.has(endpoint)) networkLoad(endpoint === "other" ? undefined : new URL(url, "http://cowboy.invalid").pathname.split("/")[4], "review", startedAt, status === 200, { kind: endpoint, status, outcome: status === 200 ? "ok" : "error" });
   if (status === 200) {
     if (!REPORTED_COMPLETIONS.has(endpoint)) return;
     reportClientLog("info", "review_read_completed", "Review read completed", {

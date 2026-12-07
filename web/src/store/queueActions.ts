@@ -1,3 +1,4 @@
+import { deliveryDiagnostic } from "../deliveryUiTelemetry";
 import { expandCowboySkillCommand } from "../integration/cowboySkillExpansion";
 import { latestClearBoundary } from "../acknowledgedCommand";
 import { type Attachment } from "../attachments";
@@ -376,7 +377,7 @@ export function resetSession(sessionId: string): Promise<void> {
 // every terminal reflects it within a round-trip (non-optimistic, like
 // setPaused).
 export function setPaused(sessionId: string, paused: boolean): void {
-  rt.ops.send({ type: "set_paused", session_id: sessionId, paused });
+  deliveryDiagnostic("queue", sessionId, "mutation", { action: paused ? "pause" : "resume", outcome: rt.ops.send({ type: "set_paused", session_id: sessionId, paused }) ? "sent" : "offline" });
 }
 
 /** Never enqueue Send & pause until the service confirms the drain is held. */
@@ -667,5 +668,5 @@ export async function queuedToDraft(sessionId: string, id: string): Promise<void
 // session" fix). Server-authoritative: the daemon relocates the whole message
 // and broadcasts both sessions' panels, so every terminal stays in sync.
 export function moveDraft(fromSession: string, id: string, toSession: string): void {
-  rt.ops.send({ type: "move_draft", session_id: fromSession, id, to_session: toSession });
+  deliveryDiagnostic("draft", fromSession, "server.action", { action: "move", draft_id: id, outcome: rt.ops.send({ type: "move_draft", session_id: fromSession, id, to_session: toSession }) ? "sent" : "offline" });
 }
