@@ -1,3 +1,4 @@
+import { networkLoad } from "../networkUiTelemetry";
 import { createAuthoredSendGate } from "../authoredSendGate";
 import { forgetSessionAuthority } from "../backgroundTasks";
 import { dropEventsBefore } from "../canonicalTimeline";
@@ -31,6 +32,7 @@ export function withoutReplicaSyncedAt(current: State): Omit<State, "replicaSync
  * the active transcript before the Hub answers. A live broadcast that arrives
  * first wins; the replica never overwrites live state. */
 export async function hydrateReplica(layoutRestored: Promise<unknown>): Promise<void> {
+  const started = performance.now();
   void replica.listTailSessions().then((ids) => {
     if (!rt.productSessionAbandoned && ids.length > 0) {
       setCachedTailSessions(new Set([...rt.cachedTailSessions, ...ids]));
@@ -41,6 +43,7 @@ export async function hydrateReplica(layoutRestored: Promise<unknown>): Promise<
     replica.loadMachines(),
     layoutRestored,
   ]);
+  networkLoad(undefined, "replica", started, sessionsResult.status === "fulfilled" && machinesResult.status === "fulfilled", { kind: "index", hit: sessionsResult.status === "fulfilled" && sessionsResult.value !== null });
   if (rt.productSessionAbandoned) return;
   if (
     sessionsResult.status === "fulfilled" && sessionsResult.value !== null &&
@@ -75,21 +78,23 @@ export async function hydrateReplica(layoutRestored: Promise<unknown>): Promise<
  * a session is opened; the HTTP bootstrap then merges by seq on top. */
 export async function restoreReplicaTail(sessionId: string): Promise<void> {
   if (rt.state.hydrated.has(sessionId)) return;
+  const started = performance.now();
   const epoch = transcriptEpoch.get(sessionId) ?? 0;
-  const tail = await replica.session(sessionId).loadTail();
+  const tail = await replica.session(sessionId).loadTail().catch(error => { networkLoad(sessionId, "replica", started, false, { kind: "tail" }); throw error; });
   if (
     tail === null || rt.productSessionAbandoned || rt.state.hydrated.has(sessionId) ||
     !transcriptIsCached(sessionId) || (transcriptEpoch.get(sessionId) ?? 0) !== epoch
-  ) return;
+  ) { networkLoad(sessionId, "replica", started, true, { kind: "tail", hit: tail !== null, conflict: false, event_count: tail?.events.length ?? 0 }); return; }
   const clearedBefore = clearBoundaries.get(sessionId);
   const tailEvents = clearedBefore === undefined
     ? tail.events
     : dropEventsBefore(tail.events, clearedBefore);
-  if (clearedBefore !== undefined && tailEvents.length === 0) return;
+  if (clearedBefore !== undefined && tailEvents.length === 0) { networkLoad(sessionId, "replica", started, true, { kind: "tail", hit: true, conflict: false, event_count: 0 }); return; }
   const existing = rt.state.timelines.get(sessionId) ?? [];
   // Live events may already have arrived for this session. A cached tail that
   // disagrees with them belongs to another epoch and is simply skipped.
-  if (existing.length > 0 && replicaTailConflicts(tailEvents, existing)) return;
+  if (existing.length > 0 && replicaTailConflicts(tailEvents, existing)) { networkLoad(sessionId, "replica", started, true, {kind: "tail", hit: true, conflict: true, event_count: tailEvents.length}); return; }
+  networkLoad(sessionId, "replica", started, true, { kind: "tail", hit: true, conflict: false, event_count: tailEvents.length });
   const timelines = mergeEvents(rt.state.timelines, sessionId, [...tailEvents]);
   const hydrated = new Set(rt.state.hydrated).add(sessionId);
   const pagination = rt.state.pagination.has(sessionId)

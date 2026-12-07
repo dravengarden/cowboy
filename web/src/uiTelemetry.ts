@@ -12,7 +12,15 @@
 // 4. Content-free: never log document text, prompts, or clipboard contents.
 
 export type UiTelemetryLevel = "debug" | "info" | "warn" | "error";
-export type UiTelemetryDomain = "transcript" | "richtext";
+export const UI_TELEMETRY_DOMAINS = [
+  "transcript",
+  "richtext",
+  "draft",
+  "queue",
+  "delivery",
+  "network",
+] as const;
+export type UiTelemetryDomain = (typeof UI_TELEMETRY_DOMAINS)[number];
 export type UiTelemetryScalar = string | number | boolean | null;
 export type UiTelemetryFields = Record<string, UiTelemetryScalar | undefined>;
 
@@ -43,11 +51,7 @@ export interface UiTelemetryOptions {
   rateWindowMs?: number;
   rateBudgetPerDomain?: number;
   now?: () => number;
-  send?: (
-    url: string,
-    body: string,
-    keepalive: boolean,
-  ) => Promise<void> | void;
+  send?: (url: string, body: string, keepalive: boolean) => Promise<void> | void;
   scheduleIdle?: (cb: () => void) => () => void;
   identity?: () => {
     platform: "ios" | "macos" | "web";
@@ -57,7 +61,7 @@ export interface UiTelemetryOptions {
 }
 
 const DEFAULT_ENDPOINT = "/api/telemetry/ui-logs";
-const DEFAULT_MAX_QUEUE = 256;
+const DEFAULT_MAX_QUEUE = 384;
 const DEFAULT_MAX_BATCH = 48;
 const DEFAULT_MAX_BODY_BYTES = 56 * 1024;
 const DEFAULT_FLUSH_INTERVAL_MS = 15_000;
@@ -68,7 +72,8 @@ const DEFAULT_RATE_BUDGET = 48;
 const MAX_FIELDS_PER_RECORD = 36;
 const SENSITIVE_KEY_RE =
   /token|secret|password|authorization|cookie|clipboard|prompt|raw_text|document_text|selection_text|content_text|inner_html/i;
-const VALID_CODE_RE = /^(?:transcript|richtext)\.[a-zA-Z0-9_.-]{1,84}$/;
+const VALID_CODE_RE =
+  /^(?:transcript|richtext|draft|queue|delivery|network)\.[a-zA-Z0-9_.-]{1,84}$/;
 const VALID_TOKEN_RE = /^[a-zA-Z0-9_.:-]{1,64}$/;
 
 interface RateState {
@@ -85,35 +90,39 @@ function defaultIdentity(): {
   const ua = globalThis.navigator?.userAgent ?? "";
   const platform: "ios" | "macos" | "web" =
     /iPad|iPhone|iPod/.test(ua) ||
-      (/Macintosh/.test(ua) && (globalThis.navigator?.maxTouchPoints ?? 0) > 1)
+    (/Macintosh/.test(ua) && (globalThis.navigator?.maxTouchPoints ?? 0) > 1)
       ? "ios"
       : /Macintosh/.test(ua)
-      ? "macos"
-      : "web";
+        ? "macos"
+        : "web";
   const coarse = globalThis.matchMedia?.("(pointer: coarse)").matches === true;
   const width = globalThis.innerWidth ?? 0;
   const surface: "mobile" | "tablet" | "desktop" = !coarse
     ? "desktop"
     : width >= 768
-    ? "tablet"
-    : "mobile";
-  const build = globalThis.document
-    ?.querySelector<HTMLScriptElement>('script[type="module"][src]')
-    ?.src.split("/").pop()?.slice(0, 128) ?? "development";
+      ? "tablet"
+      : "mobile";
+  const build =
+    globalThis.document
+      ?.querySelector<HTMLScriptElement>('script[type="module"][src]')
+      ?.src.split("/")
+      .pop()
+      ?.slice(0, 128) ?? "development";
   return { platform, surface, build };
 }
 
 function defaultScheduleIdle(cb: () => void): () => void {
-  const ric = (globalThis as typeof globalThis & {
-    requestIdleCallback?: (
-      callback: () => void,
-      options?: { timeout?: number },
-    ) => number;
-    cancelIdleCallback?: (id: number) => void;
-  }).requestIdleCallback;
-  const cic = (globalThis as typeof globalThis & {
-    cancelIdleCallback?: (id: number) => void;
-  }).cancelIdleCallback;
+  const ric = (
+    globalThis as typeof globalThis & {
+      requestIdleCallback?: (callback: () => void, options?: { timeout?: number }) => number;
+      cancelIdleCallback?: (id: number) => void;
+    }
+  ).requestIdleCallback;
+  const cic = (
+    globalThis as typeof globalThis & {
+      cancelIdleCallback?: (id: number) => void;
+    }
+  ).cancelIdleCallback;
   if (typeof ric === "function") {
     const id = ric(cb, { timeout: 2_000 });
     return () => {
@@ -124,16 +133,10 @@ function defaultScheduleIdle(cb: () => void): () => void {
   return () => globalThis.clearTimeout(timer);
 }
 
-function defaultSend(
-  url: string,
-  body: string,
-  keepalive: boolean,
-): Promise<void> {
+function defaultSend(url: string, body: string, keepalive: boolean): Promise<void> {
   if (globalThis.navigator?.onLine === false) return Promise.resolve();
   const controller = keepalive ? undefined : new AbortController();
-  const timeout = controller
-    ? globalThis.setTimeout(() => controller.abort(), 6_000)
-    : undefined;
+  const timeout = controller ? globalThis.setTimeout(() => controller.abort(), 6_000) : undefined;
   const init: RequestInit & { priority?: "low" } = {
     method: "POST",
     credentials: "same-origin",
@@ -144,7 +147,8 @@ function defaultSend(
     priority: "low",
     ...(controller ? { signal: controller.signal } : {}),
   };
-  return globalThis.fetch(url, init)
+  return globalThis
+    .fetch(url, init)
     .then(() => undefined)
     .catch(() => undefined)
     .finally(() => {
@@ -165,9 +169,7 @@ export function sanitizeUiTraceId(
   return cleaned ? `${prefix}:${cleaned}` : undefined;
 }
 
-function sanitizeFields(
-  input: UiTelemetryFields | undefined,
-): Record<string, UiTelemetryScalar> {
+function sanitizeFields(input: UiTelemetryFields | undefined): Record<string, UiTelemetryScalar> {
   if (!input) return {};
   const out: Record<string, UiTelemetryScalar> = {};
   let count = 0;
@@ -190,10 +192,15 @@ function sanitizeFields(
   return out;
 }
 
-function normalizeLevel(
-  level: UiTelemetryLevel,
-): UiTelemetryRecord["level"] {
+function normalizeLevel(level: UiTelemetryLevel): UiTelemetryRecord["level"] {
   return level === "warn" ? "warning" : level;
+}
+
+function domainMap<T>(create: () => T): Record<UiTelemetryDomain, T> {
+  return Object.fromEntries(UI_TELEMETRY_DOMAINS.map((domain) => [domain, create()])) as Record<
+    UiTelemetryDomain,
+    T
+  >;
 }
 
 export class UiTelemetryClient {
@@ -212,14 +219,8 @@ export class UiTelemetryClient {
   private readonly identity: NonNullable<UiTelemetryOptions["identity"]>;
 
   private queue: UiTelemetryRecord[] = [];
-  private breadcrumbs: Record<UiTelemetryDomain, UiTelemetryRecord[]> = {
-    transcript: [],
-    richtext: [],
-  };
-  private rate: Record<UiTelemetryDomain, RateState> = {
-    transcript: { windowStart: 0, count: 0, dropped: 0 },
-    richtext: { windowStart: 0, count: 0, dropped: 0 },
-  };
+  private breadcrumbs = domainMap<UiTelemetryRecord[]>(() => []);
+  private rate = domainMap<RateState>(() => ({ windowStart: 0, count: 0, dropped: 0 }));
   private busy = { scroll: false, ime: false };
   private signedOut = false;
   private inFlight = false;
@@ -250,8 +251,10 @@ export class UiTelemetryClient {
   }
 
   get droppedCount(): number {
-    return this.queueDropped + this.rate.transcript.dropped +
-      this.rate.richtext.dropped;
+    return (
+      this.queueDropped +
+      UI_TELEMETRY_DOMAINS.reduce((sum, domain) => sum + this.rate[domain].dropped, 0)
+    );
   }
 
   get interactionBusy(): boolean {
@@ -276,8 +279,7 @@ export class UiTelemetryClient {
 
   clear(): void {
     this.queue = [];
-    this.breadcrumbs.transcript = [];
-    this.breadcrumbs.richtext = [];
+    for (const domain of UI_TELEMETRY_DOMAINS) this.breadcrumbs[domain] = [];
     this.cancelIdleFlush?.();
     this.cancelIdleFlush = null;
   }
@@ -410,10 +412,7 @@ export class UiTelemetryClient {
     this.requestIdleFlush();
   }
 
-  private pushBreadcrumb(
-    domain: UiTelemetryDomain,
-    record: UiTelemetryRecord,
-  ): void {
+  private pushBreadcrumb(domain: UiTelemetryDomain, record: UiTelemetryRecord): void {
     const ring = this.breadcrumbs[domain];
     if (ring.length >= this.breadcrumbLimit) ring.shift();
     ring.push(record);
@@ -433,8 +432,12 @@ export class UiTelemetryClient {
 
   requestIdleFlush(): void {
     if (
-      this.signedOut || this.inFlight || this.queue.length === 0 ||
-      this.cancelIdleFlush !== null || this.busy.scroll || this.busy.ime
+      this.signedOut ||
+      this.inFlight ||
+      this.queue.length === 0 ||
+      this.cancelIdleFlush !== null ||
+      this.busy.scroll ||
+      this.busy.ime
     ) {
       return;
     }
@@ -517,10 +520,7 @@ export function isUiTelemetryBusy(): boolean {
   return singleton.interactionBusy;
 }
 
-export function setUiTelemetryBusy(
-  channel: "scroll" | "ime",
-  active: boolean,
-): void {
+export function setUiTelemetryBusy(channel: "scroll" | "ime", active: boolean): void {
   singleton.setBusy(channel, active);
 }
 

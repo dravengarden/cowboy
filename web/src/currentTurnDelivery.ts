@@ -1,3 +1,5 @@
+import { networkLoad } from "./networkUiTelemetry";
+import { currentTurnReporter } from "./deliveryUiTelemetry";
 export type CurrentTurnOutcome =
   | "injected"
   | "submitted"
@@ -81,8 +83,9 @@ export async function captureDeliveryTarget(
   // like the picker's read so one slow request does not refuse the Steer.
   let response: Response | null = null;
   let failure: unknown = null;
-  for (const delay of [0, 400, 1200]) {
+  for (const [index, delay] of [0, 400, 1200].entries()) {
     if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+    const started = performance.now();
     try {
       response = await fetch(
         `/api/sessions/${encodeURIComponent(session)}/delivery-options`,
@@ -91,8 +94,10 @@ export async function captureDeliveryTarget(
           cache: "no-store",
         },
       );
+      networkLoad(session, "delivery_options", started, response.ok, { op: "capture_target", attempt: index + 1, status: response.status });
       if (response.ok) break;
     } catch (error) {
+      networkLoad(session, "delivery_options", started, false, { op: "capture_target", attempt: index + 1 });
       failure = error;
       response = null;
     }
@@ -125,6 +130,7 @@ export async function deliverCurrentTurn(
 ): Promise<CurrentTurnOutcome> {
   const root = `/api/sessions/${encodeURIComponent(session)}`;
   const deadline = Date.now() + 35_000;
+  const settle = currentTurnReporter(session, payload?.nextCheckpoint ? "tool_boundary" : "steer", Boolean(payload?.target), operation);
   try {
     let response = payload === null
       ? await request(`${root}/delivery/${encodeURIComponent(operation)}`, {
@@ -147,18 +153,18 @@ export async function deliverCurrentTurn(
       });
     // Absence after a restored outbox means no delivery is confirmed. Do not
     // POST it now: that would target a different turn after a reload.
-    if (payload === null && response.status === 404) return "unknown";
+    if (payload === null && response.status === 404) return settle("unknown");
     for (let attempt = 0; attempt < 32 && Date.now() < deadline; attempt++) {
-      if (!response.ok) return "unknown";
+      if (!response.ok) return settle("unknown");
       const receipt = await response.json() as { status?: string };
       if (
         receipt.status === "injected" || receipt.status === "submitted" ||
         receipt.status === "not_delivered"
       ) {
-        return receipt.status;
+        return settle(receipt.status);
       }
       if (receipt.status !== "pending") {
-        return "unknown";
+        return settle("unknown");
       }
       await new Promise((resolve) => setTimeout(resolve, 1000));
       response = await request(
@@ -169,5 +175,5 @@ export async function deliverCurrentTurn(
   } catch {
     // A lost POST response is never evidence that the native effect failed.
   }
-  return "unknown";
+  return settle("unknown");
 }

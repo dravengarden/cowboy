@@ -1,3 +1,5 @@
+import { networkDiagnostic } from "../networkUiTelemetry";
+import { deliveryDiagnostic, deliveryEcho, mutationRejected } from "../deliveryUiTelemetry";
 import { projectConfigOptions } from "../configOptionProjection";
 import { notifyLineageChanged } from "../ancestorHistory";
 import { forgetSessionAuthority } from "../backgroundTasks";
@@ -194,6 +196,7 @@ function applySnapshot(msg: Extract<Outbound, { type: "snapshot" }>): void {
       for (const mutation of confirmedMutations) {
         const args = mutation.args as { row?: QueuedMessage };
         const cmid = args.row?.cmid ?? mutation.id;
+        deliveryEcho(msg.session_id, cmid, "snapshot");
         suppressedInFlight.add(cmid);
         clearOptTimers(mutation.id);
         qStatus.delete(mutation.id);
@@ -226,12 +229,14 @@ function applyCommandResult(
   });
   if (client === undefined || pending === undefined) return;
   clearOptTimers(pending.id);
+  mutationRejected(msg.session_id, pending.name, pending.id, (pending.args as { id?: string }).id, msg.outcome);
   if (msg.outcome === "stale") {
     // The session is fine; only the targeted row is gone. Keep an edit's
     // text, retire the mutation, and say what happened once.
     void settleStaleRowMutation(msg.session_id, pending);
     return;
   }
+  deliveryDiagnostic("delivery", msg.session_id, "anomaly.send_error", { cmid: msg.cmid, outcome: msg.outcome }, "anomaly");
   const reason = msg.outcome === "not_found" ? "This session no longer exists" : msg.message;
   for (const id of deliveryStatusIds(pending.id, (pending.args as { row?: QueuedMessage }).row?.cmid)) {
     qStatus.set(id, "failed");
@@ -333,6 +338,7 @@ function handleEventMessage(msg: Extract<Outbound, { type: "event" }>): void {
       const qc = cmid === undefined ? undefined : qClients.get(env.session_id);
       if (cmid !== undefined && qc !== undefined && qc.pending().some((m) => m.id === cmid)) {
         qc.confirm([cmid]);
+        deliveryEcho(env.session_id, cmid, "echo");
         if (qStatus.has(cmid)) {
           clearOptTimers(cmid);
           qStatus.delete(cmid);
@@ -475,6 +481,7 @@ export function handle(msg: Outbound): void {
     case "connection_probe":
       if (acknowledgeActionProbe(msg.nonce)) {
         const durationMs = performance.now() - rt.foregroundProbeStartedAt;
+        networkDiagnostic(rt.openedSessionId, "ws.lifecycle", { action: "probe_ok", duration_ms: durationMs });
         reportClientMetric("websocket_probe_duration_ms", durationMs);
         reportClientLog("info", "websocket_probe_succeeded", "Reused the existing Cowboy connection", {
           nonce: msg.nonce,

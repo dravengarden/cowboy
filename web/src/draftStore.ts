@@ -1,3 +1,4 @@
+import { deliveryDiagnostic, draftLocal } from "./deliveryUiTelemetry";
 // Per-session composer drafts (the IN-PROGRESS prompt — text + staged
 // attachments — before it's sent, queued, or parked as a Draft message).
 //
@@ -111,6 +112,7 @@ function hydrate(): void {
           // put the images back exactly where they were.
           awaitingDatabase.set(sessionId, parsed.text ?? "");
           drafts.set(sessionId, { text: parsed.text ?? "", attachments });
+          draftLocal(sessionId, "restore", drafts.get(sessionId)!, "ls");
           continue;
         }
         // Heal drafts whose image bytes were dropped on a prior quota-save: strip
@@ -121,6 +123,8 @@ function hydrate(): void {
           text: dropOrphanImageTokens(parsed.text ?? "", ids),
           attachments,
         });
+        draftLocal(sessionId, "restore", drafts.get(sessionId)!, "ls");
+        if (drafts.get(sessionId)!.text.length !== (parsed.text ?? "").length) deliveryDiagnostic("draft", sessionId, "anomaly.restore_orphan_refs", {}, "anomaly");
       }
     } catch {
       /* skip a corrupt entry */
@@ -178,6 +182,7 @@ function persist(sessionId: string, draft: Draft | null): boolean {
   if (!ls) return true;
   const key = KEY_PREFIX + sessionId;
   if (!draft) {
+    draftLocal(sessionId, "clear", null, "ls");
     try {
       ls.removeItem(key);
     } catch {
@@ -195,6 +200,7 @@ function persist(sessionId: string, draft: Draft | null): boolean {
     const mirror: DraftMirror = { text: draft.text, attachments: [], attachmentsInDatabase: true };
     try {
       ls.setItem(key, JSON.stringify(mirror));
+      draftLocal(sessionId, "persist", draft, "ls");
       return true;
     } catch {
       /* the previous mirror and the database record still hold the draft */
@@ -215,6 +221,7 @@ function persist(sessionId: string, draft: Draft | null): boolean {
       try {
         ls.setItem(key, JSON.stringify(mirror));
         mirrored = true;
+        draftLocal(sessionId, "persist", draft, "ls");
       } catch {
         /* the database record below still holds the whole draft */
       }
@@ -223,7 +230,8 @@ function persist(sessionId: string, draft: Draft | null): boolean {
       pendingDiscards.delete(sessionId);
       void writeDatabase(sessionId, () =>
         cache.update(() => (isSessionRemoved(sessionId) ? null : stored)),
-      ).catch((): void => {
+      ).then(() => draftLocal(sessionId, "persist", draft, "idb")).catch((): void => {
+        deliveryDiagnostic("draft", sessionId, "anomaly.idb_write_failed", {}, "anomaly");
         databaseDrafts.delete(sessionId);
         // Only if nothing newer replaced this draft while the write failed.
         if (!isSessionRemoved(sessionId) && drafts.get(sessionId) === draft) {
@@ -239,8 +247,10 @@ function persist(sessionId: string, draft: Draft | null): boolean {
 function persistLegacy(ls: Storage, key: string, draft: Draft): boolean {
   try {
     ls.setItem(key, JSON.stringify(draft));
+    draftLocal(key.slice(KEY_PREFIX.length), "persist", draft, "ls");
     return true;
   } catch {
+    deliveryDiagnostic("draft", key.slice(KEY_PREFIX.length), "anomaly.storage_quota_fallback", { attachment_count: draft.attachments.length }, "anomaly");
     // Quota (likely large attachment data) — keep at least the text so a reload
     // doesn't lose what was typed; attachments can be re-added. STRIP the inline
     // image tokens too: their bytes are being dropped, so a kept `![](cowboy-att:id)`
@@ -406,6 +416,7 @@ async function restoreOnce(): Promise<void> {
       record,
       hydratedText,
     );
+    if (restored !== null && live !== undefined && restored.text.length < live.text.length) deliveryDiagnostic("draft", sessionId, "anomaly.restore_orphan_refs", { doc_len: live.text.length, stripped_len: live.text.length - restored.text.length }, "anomaly");
     if (restored === null) {
       // Nothing to adopt, but a draft that kept typing while its bytes were
       // promised still needs its ordinary write.
@@ -420,6 +431,7 @@ async function restoreOnce(): Promise<void> {
       drafts.set(sessionId, restored);
       schedulePersist(sessionId);
     }
+    draftLocal(sessionId, "restore", restored, "idb");
     for (const listener of restoreListeners.get(sessionId) ?? []) listener(restored);
   }
 }
@@ -487,6 +499,7 @@ function persistStrictMirror(sessionId: string, draft: Draft): { ok: boolean; qu
     const mirror: DraftMirror = { text: draft.text, attachments: [], attachmentsInDatabase: true };
     try {
       ls.setItem(key, JSON.stringify(mirror));
+      draftLocal(sessionId, "persist", draft, "ls");
       return { ok: true, queueDb: !awaitingDatabase.has(sessionId) && attachments.length > 0 };
     } catch {
       return { ok: false, queueDb: false };
@@ -496,6 +509,7 @@ function persistStrictMirror(sessionId: string, draft: Draft): { ok: boolean; qu
   // previously saved attachments and inline image tokens are never silently dropped.
   try {
     ls.setItem(key, JSON.stringify(draft));
+    draftLocal(sessionId, "persist", draft, "ls");
     return { ok: true, queueDb: false };
   } catch {
     return { ok: false, queueDb: false };
@@ -512,7 +526,8 @@ function commitStrictDatabaseIfNeeded(sessionId: string, draft: Draft, queueDb: 
   pendingDiscards.delete(sessionId);
   void writeDatabase(sessionId, () =>
     cache.update(() => (isSessionRemoved(sessionId) ? null : stored)),
-  ).catch((): void => {
+  ).then(() => draftLocal(sessionId, "persist", draft, "idb")).catch((): void => {
+    deliveryDiagnostic("draft", sessionId, "anomaly.idb_write_failed", {}, "anomaly");
     databaseDrafts.delete(sessionId);
   });
 }
@@ -664,6 +679,7 @@ function sameStoredAttachments(previous: Draft | undefined, next: Draft): boolea
 /** Drop the local composer draft for one explicitly removed session without
  *  pruning drafts belonging to other sessions in shared localStorage. */
 export function discardDraft(sessionId: string): void {
+  draftLocal(sessionId, "discard", drafts.get(sessionId) ?? null, "ls");
   markSessionRemoved(sessionId);
   drafts.delete(sessionId);
   dirty.delete(sessionId);

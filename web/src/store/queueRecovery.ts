@@ -1,3 +1,4 @@
+import { deliveryDiagnostic, deliveryEcho } from "../deliveryUiTelemetry";
 import { type Attachment } from "../attachments";
 import { discardDurableDelivery, durableDeliveryAttempt } from "../durableDelivery.ts";
 import { type DeliveryOrigin, hasRecoveryDraftForSend, homeForOrigin, recoveredSendId, recoveryDraftCmid, retryDeliveryAttempt } from "../localFirstDelivery.ts";
@@ -335,7 +336,7 @@ function parkedOutgoingCmids(
 export function applyQueuePatch(sessionId: string, version: number, value: unknown, confirmed: string[], resync: boolean, generation?: number): void {
   if (generation !== undefined && generation !== rt.socketGeneration) return;
   const store = qClient(sessionId);
-  if (resync && qLiveGeneration.get(sessionId) === rt.socketGeneration && version < store.version()) return;
+  if (resync && qLiveGeneration.get(sessionId) === rt.socketGeneration && version < store.version()) { deliveryDiagnostic("queue", sessionId, "anomaly.resync_stale", { revision: version }, "anomaly"); return; }
   const wire = value as {
     queue?: WireQueued[];
     drafts?: WireQueued[];
@@ -351,6 +352,7 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
   // Stale patches may still acknowledge a cmid, but their old list cannot
   // retire a transition, recover an orphan, or replace the source-id lookup.
   const acceptsValue = resync || version > store.version();
+  if (acceptsValue) deliveryDiagnostic("queue", sessionId, "sync_patch", { queue_len: next.queue.length, draft_count: next.drafts.length, revision: version }, "breadcrumb");
   const previousDraftIds = new Set(store.baseValue().drafts.map((draft) => draft.id));
   // A prompt guessed as queued may dispatch before the creation receipt. Keep
   // its local content available to bridge the empty queue receipt to the echo.
@@ -384,8 +386,10 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
       clearOptTimers(id);
       qStatus.delete(id);
     }
+    for (const cmid of settled) deliveryEcho(sessionId, cmid, "patch");
     store.confirm(settled);
   }
+  for (const mutation of store.pending()) if (confirmed.includes(mutation.id)) deliveryEcho(sessionId, mutation.id, "patch");
   store.applyPatch(snapshotPatch(version, next, confirmed), { force: resync });
   if (acceptsValue) {
     qLiveGeneration.set(sessionId, rt.socketGeneration);
@@ -474,6 +478,7 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
  * id before the send is held as failed. Never close a socket still uploading. */
 export function checkUnconfirmedDelivery(sessionId: string, cmid: string): void {
   const bufferedBytes = rt.socket?.bufferedAmount ?? 0;
+  deliveryDiagnostic("delivery", sessionId, "anomaly.delayed", { cmid }, "anomaly");
   reportClientLog("warn", "delivery_confirmation_delayed", "Checking an unconfirmed outgoing message", {
     session_id: sessionId, mutation_id: cmid, buffered_bytes: bufferedBytes,
     connected: isConnected(),

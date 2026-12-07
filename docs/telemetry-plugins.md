@@ -182,6 +182,14 @@ with one uncompressed backup. Read that backup with
 `segment_bytes`, `max_bytes` and `zstd_level`. Fallback rotation uses
 Cowboy's writer policy and file modification times.
 
+The `cowboy-web-ui` stream includes six content-free diagnostic domains:
+`transcript.*`, `richtext.*`, `draft.*`, `queue.*`, `delivery.*`, and
+`network.*`. Session-scoped records share the trace `s:<sessionId>`;
+anomalies attach an incident ID to recent domain breadcrumbs.
+
+- `clio query --dir /var/lib/cowboy/ui-logs --contains sess-123`
+- `clio query --dir /var/lib/cowboy/ui-logs --contains delivery.anomaly`
+
 Clio's signed alert webhooks are a separate protocol from Cowboy's External
 Intake dispatch API. Point OTLP traffic at `clio serve`.
 

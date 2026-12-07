@@ -1,3 +1,4 @@
+import { deliveryDiagnostic, deliveryDispatch, observeMutation } from "../deliveryUiTelemetry";
 import { actionErrorMessage } from "../actionErrorMessage";
 import { cachedDeliveryOptions } from "../deliveryPolicy";
 import { durableDeliveryAttempt, sendAfterDurableSnapshot } from "../durableDelivery.ts";
@@ -55,6 +56,7 @@ export async function rescueOrphanedDelivery(
       // held as the recovery source instead of being discarded.
       await rt.ops.qAdd("drafts", home, row.text, row.attachments, { origin: "composer" });
       await rt.ops.discardQueued(orphanSessionId, mutation.id);
+      deliveryDiagnostic("queue", orphanSessionId, "anomaly.orphan_rescued", { op_id: mutation.id }, "anomaly");
       notify("A message for a deleted session was moved to this session's drafts.", "warning");
       return;
     }
@@ -82,6 +84,7 @@ export async function settleStaleRowMutation(
     (row.text.trim() !== "" || row.attachments.length > 0);
   try {
     if (kept) {
+      deliveryDiagnostic("queue", sessionId, "anomaly.parked_stale_edit", { op_id: mutation.id }, "anomaly");
       const kind = mutation.name === "editQueue" ? "queued" : "draft";
       await parkStaleEditOnce(
         sessionId, kind, args.id ?? row.id, row.text, row.attachments,
@@ -206,6 +209,7 @@ function parkUnconfirmedSend(sessionId: string, id: string, phase: DeliveryStatu
     saveRecoveredSendAsDraft(sessionId, id)
   ).then((parked) => {
     if (!parked) return;
+    deliveryDiagnostic("delivery", sessionId, "anomaly.parked", { cmid: id, phase }, "anomaly");
     reportClientLog("info", "unconfirmed_send_parked", "Unconfirmed message saved to drafts", {
       session_id: sessionId, mutation_id: id, phase,
     });
@@ -285,6 +289,7 @@ function transmitQueueMutation(
   }
   const command = commandForQueueMutation(sessionId, m);
   const sent = command !== null && rt.ops.send(command);
+  deliveryDispatch(sessionId, m.name, m.id, sent, rt.socket);
   const mutationRow = (m.args as { row?: QueuedMessage }).row;
   if (SILENT_QUEUE_MUTATORS.has(m.name)) {
     // Edits and schedule changes already painted from the local mutation.
@@ -364,13 +369,16 @@ export function restoreQueue(sessionId: string): Promise<void> {
   const store = qClient(sessionId); // creating it may register this restore
   const existing = qRestores.get(sessionId);
   if (existing !== undefined) return existing;
+  const started = performance.now();
   const restore = restoreHeld(sessionId).catch((error: unknown) => {
     // A lost held record must not fence this queue's writes. Its worst case is
     // a held row that offers an explicit retry instead of staying held.
+    deliveryDiagnostic("queue", sessionId, "anomaly.hydrate_failed", { duration_ms: performance.now() - started, reason: "held" }, "anomaly");
     reportSyncStorageFailure("sync_held_restore_failed", `queue:${sessionId}`, "restore-held", error);
     return [] as readonly string[];
   }).then((held) => store.hydrate().then(() => held)).then((held) => {
     if (rt.productSessionAbandoned) return;
+    deliveryDiagnostic("queue", sessionId, "outbox.hydrate", { entry_count: store.pending().length, pending_count: store.pending().length, parked_count: held.length, duration_ms: performance.now() - started });
     forgetSettledHeld(sessionId, held);
     commitQueue(sessionId);
     // A Hub refusal reason is not persisted, so a held prompt restored from an
@@ -378,7 +386,7 @@ export function restoreQueue(sessionId: string): Promise<void> {
     // draft write itself waits for this restore to finish.
     for (const id of held) parkUnconfirmedSend(sessionId, id, "failed");
     if (rt.socketReady) store.resend();
-  });
+  }).catch(error => { deliveryDiagnostic("queue", sessionId, "anomaly.hydrate_failed", { duration_ms: performance.now() - started }, "anomaly"); throw error; });
   qRestores.set(sessionId, restore);
   return restore;
 }
@@ -420,7 +428,7 @@ export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
     await before?.();
     const store = await durableQueue(sessionId);
     if (sessionActionSnapshot() && ["submitPrompt", "activateDraft", "sendQueued", "forceQueued"].includes(name)) throw new Error("Finish or cancel the pending session action before sending.");
-    return await store.mutateDurably(name, args, id);
+    return await observeMutation(sessionId, name, id, store.get().queue.length, () => store.mutateDurably(name, args, id), (args as { id?: string }).id ?? row?.id, { target: name.endsWith("Draft") ? "drafts" : name === "submitPrompt" ? "transcript" : "queue", connected: isConnected(), attachment_count: row?.attachments.length ?? 0 });
   } catch (error) {
     // A preview is not a saved message. Keep the editor/source row as recovery,
     // and remove only the bubble created by this failed outgoing transition.
@@ -563,6 +571,7 @@ export function failDelivery(sessionId: string, statusIds: readonly string[]): v
     }
   }
   if (!changed) return;
+  deliveryDiagnostic("delivery", sessionId, "anomaly.failed", { entry_count: statusIds.length }, "anomaly");
   commitQueue(sessionId);
   persistHeld(sessionId);
 }
@@ -623,6 +632,7 @@ export function armDeliveryDeadline(
       timers.fail = armDeliveryDeadline(sessionId, mutationId, statusIds, DELIVERY_RECHECK_MS, onTimeout);
       return;
     }
+    deliveryDiagnostic("delivery", sessionId, "anomaly.timeout", { cmid: mutationId }, "anomaly");
     reportClientLog("warn", "delivery_confirmation_timeout", "Outgoing message remains unconfirmed; local copy retained", {
       session_id: sessionId, mutation_id: mutationId, timeout_ms: SEND_TIMEOUT_MS,
     });

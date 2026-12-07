@@ -1,3 +1,4 @@
+import { currentTurnReporter, wireMutation } from "../deliveryUiTelemetry";
 import { expandCowboySkillCommand } from "../integration/cowboySkillExpansion";
 import { latestClearBoundary } from "../acknowledgedCommand";
 import { type Attachment } from "../attachments";
@@ -76,6 +77,7 @@ export async function currentTurnPrompt(
   target?: import("../currentTurnDelivery").DeliveryTarget,
   nextCheckpoint = false,
   consume?: CurrentTurnConsumeSource,
+  cmid?: string,
 ): Promise<void> {
   const session = rt.state.sessions.find((entry) => entry.id === sessionId);
   if (!isConnected() || session?.status !== "busy" || !session.supports_current_turn) {
@@ -84,7 +86,7 @@ export async function currentTurnPrompt(
   try { await requireCurrentAgentContext(sessionId); } catch (error) { contextSendError(sessionId, error); }
   const { captureDeliveryTarget } = await import("../currentTurnDelivery");
   const captured = target ?? await captureDeliveryTarget(sessionId);
-  const cmid = newCmid();
+  cmid ??= newCmid();
   const settled = currentTurns.stage(cmid, captured, nextCheckpoint, consume);
   try {
     await qAdd("queue", sessionId, expandCowboySkillCommand(text.trimEnd()), attachments, {
@@ -141,12 +143,13 @@ export async function submitPrompt(
   return qAdd("queue", sessionId, trimmed, attachments, { origin: "composer", ...(cmid ? { cmid } : {}) });
 }
 
-export async function wrapUpPrompt(sessionId: string, text: string, attachments: Attachment[] = [], target?: QueuedMessage["wrapUpTarget"]): Promise<void> {
-  if (sessionActionSnapshot()) throw new Error("Finish or cancel the pending session action before sending.");
+export async function wrapUpPrompt(sessionId: string, text: string, attachments: Attachment[] = [], target?: QueuedMessage["wrapUpTarget"], cmid?: string): Promise<void> {
+  const settle = currentTurnReporter(sessionId, "wrap_up", Boolean(target), cmid);
+  if (sessionActionSnapshot()) { settle("rejected"); throw new Error("Finish or cancel the pending session action before sending."); }
   const trimmed = expandCowboySkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return;
-  try { await requireCurrentAgentContext(sessionId); } catch (error) { contextSendError(sessionId, error); }
-  return qAdd("queue", sessionId, trimmed, attachments, wrapUpQueueAddOptions(sessionId, target));
+  try { await requireCurrentAgentContext(sessionId); } catch (error) { settle("rejected"); contextSendError(sessionId, error); }
+  return qAdd("queue", sessionId, trimmed, attachments, { ...wrapUpQueueAddOptions(sessionId, target), ...(cmid ? { cmid } : {}) }).then(() => { settle("queued"); }, error => { settle("error"); throw error; });
 }
 
 export async function wrapUpQueued(sessionId: string, id: string, target?: QueuedMessage["wrapUpTarget"], editingToken?: string): Promise<{ status: "queued" | "dispatched"; hinted: boolean }> {
@@ -168,7 +171,7 @@ export async function wrapUpQueued(sessionId: string, id: string, target?: Queue
 }
 
 /** Jump to front of queue without interrupting the running turn. */
-export async function frontPrompt(sessionId: string, text: string, attachments: Attachment[] = []): Promise<void> {
+export async function frontPrompt(sessionId: string, text: string, attachments: Attachment[] = [], cmid?: string): Promise<void> {
   const trimmed = expandCowboySkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return Promise.resolve();
   if (await sendWithContextNotice(sessionId, trimmed, contentOf(trimmed, attachments))) return;
@@ -177,9 +180,9 @@ export async function frontPrompt(sessionId: string, text: string, attachments: 
     && ["running", "exited", "crashed", "interrupted"].includes(sess.status);
   const queueEmpty = (rt.state.queues.get(sessionId)?.length ?? 0) === 0;
   if (shouldUseTranscriptDelivery(dispatchable, queueEmpty)) {
-    return optimisticMessage(sessionId, trimmed, attachments, "composer");
+    return optimisticMessage(sessionId, trimmed, attachments, "composer", cmid);
   } else {
-    return qAdd("queue", sessionId, trimmed, attachments, { mode: "front", origin: "composer" });
+    return qAdd("queue", sessionId, trimmed, attachments, { mode: "front", origin: "composer", ...(cmid ? { cmid } : {}) });
   }
 }
 
@@ -376,7 +379,7 @@ export function resetSession(sessionId: string): Promise<void> {
 // every terminal reflects it within a round-trip (non-optimistic, like
 // setPaused).
 export function setPaused(sessionId: string, paused: boolean): void {
-  rt.ops.send({ type: "set_paused", session_id: sessionId, paused });
+  wireMutation(sessionId, paused ? "pause" : "resume", rt.ops.send({ type: "set_paused", session_id: sessionId, paused }), rt.state.queues.get(sessionId)?.length ?? 0);
 }
 
 /** Never enqueue Send & pause until the service confirms the drain is held. */
@@ -527,13 +530,13 @@ export function activateAllDrafts(sessionId: string): Promise<void> {
 // intent.
 export async function scheduleDraft(
   sessionId: string,
-  opts: { id?: string; text?: string; attachments?: Attachment[]; fireAtMs: number; delivery?: Delivery },
+  opts: { id?: string; text?: string; attachments?: Attachment[]; fireAtMs: number; delivery?: Delivery; cmid?: string },
 ): Promise<void> {
   const { id, text, attachments, fireAtMs, delivery = "back" } = opts;
   const trimmed = expandCowboySkillCommand((text ?? "").trimEnd());
   if (id === undefined) {
     return qAdd("scheduled", sessionId, trimmed, attachments ?? [], {
-      schedule: { fire_at_ms: fireAtMs, delivery },
+      schedule: { fire_at_ms: fireAtMs, delivery }, ...(opts.cmid ? { cmid: opts.cmid } : {}),
     });
   }
   const source = findDraft(sessionId, id);
@@ -667,5 +670,5 @@ export async function queuedToDraft(sessionId: string, id: string): Promise<void
 // session" fix). Server-authoritative: the daemon relocates the whole message
 // and broadcasts both sessions' panels, so every terminal stays in sync.
 export function moveDraft(fromSession: string, id: string, toSession: string): void {
-  rt.ops.send({ type: "move_draft", session_id: fromSession, id, to_session: toSession });
+  wireMutation(fromSession, "moveDraft", rt.ops.send({ type: "move_draft", session_id: fromSession, id, to_session: toSession }), undefined, id);
 }

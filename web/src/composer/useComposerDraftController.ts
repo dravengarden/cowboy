@@ -1,3 +1,4 @@
+import { deliveryDiagnostic, sendBlocked, settlementReporter } from "../deliveryUiTelemetry";
 import { type QueuedMessage, useStoreSelector } from "../store";
 import {
   type RefObject,
@@ -60,8 +61,8 @@ function submitWithRecord(
   sessionId: string,
   kind: "queued" | "draft",
   send: (cmid: string) => Promise<void>,
+  cmid = newSubmissionCmid(),
 ): Promise<void> {
-  const cmid = newSubmissionCmid();
   return send(cmid).then(() => {
     recordLastSubmittedPending(sessionId, { kind, cmid, at: Date.now() });
   });
@@ -398,33 +399,33 @@ export function useComposerDraftController(
   const sendable = (hasText || attachments.length > 0) &&
     !attachments.some((attachment) => attachment.pending);
   const commitTracked = (
-    action: () => Promise<void>,
-    feedback = true,
+    action: (cmid?: string) => Promise<void>,
+    feedback = true, mode = "send",
   ): Promise<void> | null => {
-    if (!sendable || committingRef.current) return null;
+    deliveryDiagnostic("delivery", sessionId, "send.attempt", { mode }, "breadcrumb"); if (!sendable || committingRef.current) { sendBlocked(sessionId, committingRef.current ? "committing" : attachments.some(attachment => attachment.pending) ? "pending_attachments" : "empty"); return null; }
     committingRef.current = true;
     const submittedRevision = draftRevisionRef.current;
-    const submittedText = textRef.current;
+    const submittedText = textRef.current; const cmid = newSubmissionCmid(); const settle = settlementReporter(sessionId, { text: submittedText, attachments: attachmentsRef.current, ...(cmid ? { cmid } : {}), draftRevision: submittedRevision }, mode);
     try {
       if (feedback) haptic();
-      const confirmation = action();
+      const confirmation = action(cmid);
       return confirmation.then(() => {
         // The action's promise is a local durability acknowledgement, not merely
         // an optimistic render. Keep the source editor intact until it resolves.
         // If the user changed the buffer during that short transaction, preserve
         // the newer buffer rather than clearing it underneath their caret.
-        if (draftRevisionRef.current !== submittedRevision) return;
+        if (draftRevisionRef.current !== submittedRevision) { settle("skipped_edited", textRef.current.length, attachmentsRef.current.length); return; }
         if (mountedRef.current) {
-          clear();
+          clear(); settle("cleared", 0, 0, submittedText.length);
           return;
         }
         // This composer was replaced while the send was committing. Whatever
         // the store holds now belongs to its successor: clear it only if it is
         // still exactly what was sent, never something typed since.
         if (getDraft(sessionId).text === submittedText) {
-          setDraft(sessionId, { text: "", attachments: [] });
-        }
-      }).finally(() => {
+          setDraft(sessionId, { text: "", attachments: [] }); settle("unmounted_cleared", 0, 0, submittedText.length);
+        } else settle("skipped_stale", getDraft(sessionId).text.length, getDraft(sessionId).attachments.length);
+      }).catch(error => { deliveryDiagnostic("delivery", sessionId, "anomaly.send_error", { cmid, mode }, "anomaly"); throw error; }).finally(() => {
         committingRef.current = false;
       });
     } catch (error) {
@@ -432,8 +433,8 @@ export function useComposerDraftController(
       throw error;
     }
   };
-  const commit = (action: () => Promise<void>, feedback = true): boolean => {
-    const confirmation = commitTracked(action, feedback);
+  const commit = (action: (cmid?: string) => Promise<void>, feedback = true, mode = "send"): boolean => {
+    const confirmation = commitTracked(action, feedback, mode);
     if (confirmation === null) return false;
     // Keyboard/editor submission has no button to own the pending lifecycle.
     // The optimistic row remains visible; keep a rejected acknowledgement from
@@ -473,42 +474,42 @@ export function useComposerDraftController(
       return true;
     },
     submit: () =>
-      commit(() => submitWithRecord(sessionId, "queued", (cmid) => submitPrompt(sessionId, preparedText(), attachments, cmid))),
+      commit((cmid) => submitWithRecord(sessionId, "queued", (id) => submitPrompt(sessionId, preparedText(), attachments, id), cmid)),
     submitTracked: () =>
-      commitTracked(() => submitWithRecord(sessionId, "queued", (cmid) => submitPrompt(sessionId, preparedText(), attachments, cmid))),
+      commitTracked((cmid) => submitWithRecord(sessionId, "queued", (id) => submitPrompt(sessionId, preparedText(), attachments, id), cmid)),
     currentTurnTracked: (target, nextCheckpoint) =>
-      commitTracked(() => currentTurnPrompt(sessionId, preparedText(), attachments, target, nextCheckpoint)),
+      commitTracked((cmid) => currentTurnPrompt(sessionId, preparedText(), attachments, target, nextCheckpoint, undefined, cmid), true, nextCheckpoint ? "tool_boundary" : "steer"),
     wrapUpTracked: (target) =>
-      commitTracked(() => wrapUpPrompt(sessionId, preparedText(), attachments, target)),
+      commitTracked((cmid) => wrapUpPrompt(sessionId, preparedText(), attachments, target, cmid), true, "wrap_up"),
     jumpToFront: (queueLength) =>
       queueLength > 0 &&
-      commit(() => frontPrompt(sessionId, preparedText(), attachments)),
+      commit((cmid) => frontPrompt(sessionId, preparedText(), attachments, cmid), true, "front"),
     jumpToFrontTracked: (queueLength) =>
       queueLength > 0
-        ? commitTracked(() => frontPrompt(sessionId, preparedText(), attachments))
+        ? commitTracked((cmid) => frontPrompt(sessionId, preparedText(), attachments, cmid), true, "front")
         : null,
     // Parking/scheduling is deliberate state management rather than a send
     // gesture, so preserve the existing no-haptic behaviour.
     saveAsDraft: () =>
       commit(
-        () => submitWithRecord(sessionId, "draft", (cmid) => addDraft(sessionId, textRef.current.trimEnd(), attachments, cmid)),
-        false,
+        (cmid) => submitWithRecord(sessionId, "draft", (id) => addDraft(sessionId, textRef.current.trimEnd(), attachments, id), cmid),
+        false, "draft",
       ),
     saveAsDraftTracked: () =>
       commitTracked(
-        () => submitWithRecord(sessionId, "draft", (cmid) => addDraft(sessionId, textRef.current.trimEnd(), attachments, cmid)),
-        false,
+        (cmid) => submitWithRecord(sessionId, "draft", (id) => addDraft(sessionId, textRef.current.trimEnd(), attachments, id), cmid),
+        false, "draft",
       ),
     scheduleNew: (fireAtMs, delivery) =>
       commit(
-        () =>
+        (cmid) =>
           scheduleDraft(sessionId, {
             text: preparedText(),
             attachments,
             fireAtMs,
-            delivery,
+            delivery, ...(cmid ? { cmid } : {}),
           }),
-        false,
+        false, "schedule",
       ),
   };
 }
