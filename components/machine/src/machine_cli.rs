@@ -147,7 +147,6 @@ impl ControllerConfig {
     }
 }
 
-const DEFAULT_WORKSPACE_CONFIG: &str = "/etc/cowboy-machine/workspaces.json";
 /// Host observations ride the heartbeat, but no more often than this.
 // Every heartbeat: the Controller's memory reclaim acts on fresh headroom.
 const HOST_RESOURCES_INTERVAL: Duration = Duration::from_secs(15);
@@ -274,14 +273,14 @@ enum CliSpawnMode {
 }
 
 #[derive(Debug, Parser)]
-#[command(version)]
+#[command(name = "matrix-machine", version)]
 pub struct Args {
     /// Owned immutable execution component configuration. Omission disables new
     /// environments; already-created keepers retain their exact local contract.
     #[arg(long, requires = "service_id")]
     execution_config: Option<PathBuf>,
     // Keep this stable path for detached workers that survive Machine upgrades.
-    #[arg(long, default_value = "/run/user/1000/cowboy/cowboy-machine.sock")]
+    #[arg(long, default_value_os_t = crate::config::compat::machine_runtime_socket())]
     socket: PathBuf,
     #[arg(long, default_value = "cowboy-acp-worker")]
     worker_command: PathBuf,
@@ -300,30 +299,30 @@ pub struct Args {
     /// Cowboy controller base URL.
     #[arg(
         long,
-        env = "COWBOY_MACHINE_CONTROLLER_URL",
+        env = crate::config::compat::env_name("MATRIX_MACHINE_CONTROLLER_URL", "COWBOY_MACHINE_CONTROLLER_URL"),
         required_unless_present_any = ["provider_usage_status", "check_telemetry_writer_policy", "cache_runtime_artifact", "complete_absent_uninstall", "check_portable_session_deletion"]
     )]
     controller_url: Option<String>,
     /// Stable identity of the Cowboy Service that owns this local namespace.
-    #[arg(long, env = "COWBOY_MACHINE_SERVICE_ID")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_SERVICE_ID", "COWBOY_MACHINE_SERVICE_ID"))]
     service_id: Option<String>,
     /// Enable protocol-ten durable uninstall only after a journal-reader
     /// Machine is the accepted rollback floor. Requires a pinned Service id.
     #[arg(long, requires = "service_id")]
     plugin_operation_admission: bool,
-    #[arg(long, env = "COWBOY_MACHINE_ID", default_value = "local")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_ID", "COWBOY_MACHINE_ID"), default_value = "local")]
     machine_id: String,
-    #[arg(long, env = "COWBOY_MACHINE_DISPLAY_NAME")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_DISPLAY_NAME", "COWBOY_MACHINE_DISPLAY_NAME"))]
     display_name: Option<String>,
     #[arg(
         long,
-        env = "COWBOY_MACHINE_STATE_DIR",
-        default_value = ".cowboy-machine"
+        env = crate::config::compat::env_name("MATRIX_MACHINE_STATE_DIR", "COWBOY_MACHINE_STATE_DIR"),
+        default_value_os_t = crate::config::compat::prefer_matrix_path(".matrix-machine".into(), ".cowboy-machine".into())
     )]
     state_dir: PathBuf,
     /// Session worktree root, for example on a scratch disk. Defaults to
     /// `<state-dir>/worktrees`; sessions already created there stay in place.
-    #[arg(long, env = "COWBOY_MACHINE_WORKTREE_ROOT")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_WORKTREE_ROOT", "COWBOY_MACHINE_WORKTREE_ROOT"))]
     worktree_root: Option<PathBuf>,
     /// Place a source checkout's new worktrees and build caches on another
     /// disk. Repeat /absolute/source=/absolute/storage; both must exist and
@@ -335,7 +334,7 @@ pub struct Args {
     /// environment variable.
     #[arg(
         long = "execution-env",
-        env = "COWBOY_MACHINE_EXECUTION_ENV",
+        env = crate::config::compat::env_name("MATRIX_MACHINE_EXECUTION_ENV", "COWBOY_MACHINE_EXECUTION_ENV"),
         value_delimiter = ','
     )]
     execution_env: Vec<String>,
@@ -371,22 +370,22 @@ pub struct Args {
     /// Machine-local ingestion socket for provider gateways.
     #[arg(
         long,
-        env = "COWBOY_MACHINE_PROVIDER_USAGE_SOCKET",
-        default_value = "/run/cowboy/provider-usage.sock"
+        env = crate::config::compat::env_name("MATRIX_MACHINE_PROVIDER_USAGE_SOCKET", "COWBOY_MACHINE_PROVIDER_USAGE_SOCKET"),
+        default_value_os_t = crate::config::compat::machine_usage_socket()
     )]
     provider_usage_socket: PathBuf,
     /// One-time secret. Prefer the environment variable so it is absent from
     /// shell history; omit after the first successful enrollment.
-    #[arg(long, env = "COWBOY_MACHINE_ENROLLMENT_TOKEN")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_ENROLLMENT_TOKEN", "COWBOY_MACHINE_ENROLLMENT_TOKEN"))]
     enrollment_token: Option<String>,
     /// Mode-0600 one-time token file. It is removed after enrollment.
-    #[arg(long, env = "COWBOY_MACHINE_ENROLLMENT_TOKEN_FILE")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_ENROLLMENT_TOKEN_FILE", "COWBOY_MACHINE_ENROLLMENT_TOKEN_FILE"))]
     enrollment_token_file: Option<PathBuf>,
     /// Trusted remote launch root in `id=/absolute/path` form. Repeat for each
     /// workspace the controller may target.
     #[arg(
         long = "workspace",
-        env = "COWBOY_MACHINE_WORKSPACES",
+        env = crate::config::compat::env_name("MATRIX_MACHINE_WORKSPACES", "COWBOY_MACHINE_WORKSPACES"),
         value_delimiter = ','
     )]
     workspaces: Vec<String>,
@@ -394,28 +393,28 @@ pub struct Args {
     /// compatibility fallback for non-Nix and older installations.
     #[arg(
         long,
-        env = "COWBOY_MACHINE_WORKSPACE_CONFIG",
-        default_value = DEFAULT_WORKSPACE_CONFIG
+        env = crate::config::compat::env_name("MATRIX_MACHINE_WORKSPACE_CONFIG", "COWBOY_MACHINE_WORKSPACE_CONFIG"),
+        default_value_os_t = crate::config::compat::prefer_matrix_path("/etc/matrix-machine/workspaces.json".into(), "/etc/cowboy-machine/workspaces.json".into())
     )]
     workspace_config: PathBuf,
     /// Ed25519/OpenSSH public key allowed to sign managed component artifacts.
-    #[arg(long, env = "COWBOY_MACHINE_ARTIFACT_PUBLIC_KEY")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_ARTIFACT_PUBLIC_KEY", "COWBOY_MACHINE_ARTIFACT_PUBLIC_KEY"))]
     artifact_public_key: Option<PathBuf>,
     /// Unix socket of the Cowboy-managed versioned Zed adapter payload.
-    #[arg(long, env = "COWBOY_MACHINE_ZED_ADAPTER_SOCKET")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_ZED_ADAPTER_SOCKET", "COWBOY_MACHINE_ZED_ADAPTER_SOCKET"))]
     zed_adapter_socket: Option<PathBuf>,
     /// Unix socket of the Cowboy-managed filesystem/Git adapter payload.
-    #[arg(long, env = "COWBOY_MACHINE_CODE_ADAPTER_SOCKET")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_CODE_ADAPTER_SOCKET", "COWBOY_MACHINE_CODE_ADAPTER_SOCKET"))]
     code_adapter_socket: Option<PathBuf>,
     /// Maximum detached ACP sessions accepted by this Machine. Overrides the
     /// Device configuration's `capacity.max_sessions` (default 8).
-    #[arg(long, env = "COWBOY_MACHINE_MAX_SESSIONS")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_MAX_SESSIONS", "COWBOY_MACHINE_MAX_SESSIONS"))]
     max_sessions: Option<u32>,
     /// Keep existing sessions alive while refusing new placement. Overrides
     /// the Device configuration's `capacity.draining` (default false).
     #[arg(
         long,
-        env = "COWBOY_MACHINE_DRAINING",
+        env = crate::config::compat::env_name("MATRIX_MACHINE_DRAINING", "COWBOY_MACHINE_DRAINING"),
         num_args = 0..=1,
         default_missing_value = "true"
     )]
@@ -423,7 +422,7 @@ pub struct Args {
     /// Mark this authenticated Machine as colocated with the controller for
     /// display and scheduling preference only. Runtime traffic still uses the
     /// normal Machine WebSocket protocol.
-    #[arg(long, env = "COWBOY_MACHINE_LOCAL", default_value_t = false)]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_LOCAL", "COWBOY_MACHINE_LOCAL"), default_value_t = false)]
     local: bool,
     /// Declare that PID 1 enforces `IPAddressDeny=::/0` (with only loopback/ULA
     /// IPv6 exceptions) on this user's `user-<uid>.slice`. When live kernel
@@ -432,7 +431,7 @@ pub struct Args {
     /// Fails closed to unit `RestrictAddressFamilies=` on any verification error.
     #[arg(
         long,
-        env = "COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS",
+        env = crate::config::compat::env_name("MATRIX_MACHINE_HOST_IPV4_ONLY_EGRESS", "COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS"),
         default_value_t = false
     )]
     host_ipv4_only_egress: bool,
@@ -440,7 +439,7 @@ pub struct Args {
     /// `user-<uid>.slice` when `--host-ipv4-only-egress` is enabled.
     #[arg(
         long,
-        env = "COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS_SYSTEMCTL",
+        env = crate::config::compat::env_name("MATRIX_MACHINE_HOST_IPV4_ONLY_EGRESS_SYSTEMCTL", "COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS_SYSTEMCTL"),
         default_value = crate::machine_broker::DEFAULT_HOST_IPV4_ONLY_SYSTEMCTL
     )]
     host_ipv4_only_egress_systemctl: PathBuf,
@@ -5259,6 +5258,74 @@ mod workspace_identity_tests {
     }
 
     #[test]
+    fn matrix_machine_cli_env_child() {
+        use clap::Parser as _;
+        use std::path::PathBuf;
+
+        let Ok(mode) = std::env::var("COWBOY_TEST_MACHINE_NAMESPACE") else {
+            return;
+        };
+        let args = super::Args::try_parse_from(["matrix-machine"]).unwrap();
+        let expected = if mode == "legacy" {
+            "/legacy-state"
+        } else {
+            "/matrix-state"
+        };
+        assert_eq!(args.state_dir, PathBuf::from(expected));
+        assert_eq!(
+            args.controller_url.as_deref(),
+            Some(if mode == "legacy" {
+                "https://cowboy.example"
+            } else {
+                "https://matrix.example"
+            })
+        );
+        let explicit =
+            super::Args::try_parse_from(["cowboy-machine", "--state-dir", "/explicit-state"])
+                .unwrap();
+        assert_eq!(explicit.state_dir, PathBuf::from("/explicit-state"));
+        assert_eq!(std::env::var("ZION_CONFIG").as_deref(), Ok("memory"));
+        assert_eq!(
+            std::env::var("MATRIX_CONFIG").as_deref(),
+            Ok("legacy-memory")
+        );
+    }
+
+    #[test]
+    fn matrix_machine_cli_prefers_canonical_values_but_keeps_legacy_flags() {
+        for mode in ["legacy", "matrix", "both"] {
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args([
+                    "--exact",
+                    "machine_cli::workspace_identity_tests::matrix_machine_cli_env_child",
+                ])
+                .env_clear()
+                .env("COWBOY_TEST_MACHINE_NAMESPACE", mode)
+                .env("ZION_CONFIG", "memory")
+                .env("MATRIX_CONFIG", "legacy-memory");
+            if mode != "matrix" {
+                command
+                    .env("COWBOY_MACHINE_STATE_DIR", "/legacy-state")
+                    .env("COWBOY_MACHINE_CONTROLLER_URL", "https://cowboy.example");
+            }
+            if mode != "legacy" {
+                command
+                    .env("MATRIX_MACHINE_STATE_DIR", "/matrix-state")
+                    .env("MATRIX_MACHINE_CONTROLLER_URL", "https://matrix.example");
+            }
+            let result = command.output().unwrap();
+            assert!(
+                result.status.success()
+                    && String::from_utf8_lossy(&result.stdout).contains("1 passed"),
+                "{mode}: {} {}",
+                String::from_utf8_lossy(&result.stdout),
+                String::from_utf8_lossy(&result.stderr),
+            );
+        }
+    }
+
+    #[test]
     fn host_ipv4_only_egress_flag_parses_defaults_and_overrides() {
         use clap::FromArgMatches as _;
         use clap::builder::TypedValueParser as _;
@@ -5313,7 +5380,10 @@ mod workspace_identity_tests {
             .expect("host_ipv4_only_egress arg");
         assert_eq!(
             arg.get_env().and_then(|e| e.to_str()),
-            Some("COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS")
+            Some(crate::config::compat::env_name(
+                "MATRIX_MACHINE_HOST_IPV4_ONLY_EGRESS",
+                "COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS"
+            ))
         );
         let systemctl_arg = cmd
             .get_arguments()
@@ -5321,7 +5391,10 @@ mod workspace_identity_tests {
             .expect("host_ipv4_only_egress_systemctl arg");
         assert_eq!(
             systemctl_arg.get_env().and_then(|e| e.to_str()),
-            Some("COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS_SYSTEMCTL")
+            Some(crate::config::compat::env_name(
+                "MATRIX_MACHINE_HOST_IPV4_ONLY_EGRESS_SYSTEMCTL",
+                "COWBOY_MACHINE_HOST_IPV4_ONLY_EGRESS_SYSTEMCTL"
+            ))
         );
         let parser = clap::builder::BoolValueParser::new();
         assert_eq!(

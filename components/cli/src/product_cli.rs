@@ -1,4 +1,4 @@
-//! Product commands over this computer's `cowboy login`: everything the Web UI
+//! Product commands over this computer's `matrix login`: everything the Web UI
 //! does through the same authenticated HTTP routes and WebSocket commands.
 //! `session` covers the common lifecycle; `api` and `send` reach any other
 //! route or command without waiting for a dedicated subcommand.
@@ -28,11 +28,11 @@ const REFUSAL_WINDOW: Duration = Duration::from_secs(2);
 
 #[derive(Args, Clone)]
 pub struct ConnectArgs {
-    /// Cowboy origin. Defaults to the only origin this computer is logged in to.
-    #[arg(long, env = "COWBOY_ORIGIN", global = true)]
+    /// Matrix origin. Defaults to the only origin this computer is logged in to.
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_ORIGIN", "COWBOY_ORIGIN"), global = true)]
     origin: Option<String>,
-    /// Private device-credential directory used by `cowboy login`.
-    #[arg(long, env = "COWBOY_AUTH_STATE_DIR", global = true)]
+    /// Private device-credential directory used by `matrix login`.
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_AUTH_STATE_DIR", "COWBOY_AUTH_STATE_DIR"), global = true)]
     auth_state_dir: Option<PathBuf>,
 }
 
@@ -306,8 +306,10 @@ impl Client {
                 let origins = logged_in_origins(args.auth_state_dir.clone())?;
                 match origins.as_slice() {
                     [origin] => origin.clone(),
-                    [] => bail!("not logged in; run `cowboy login https://<origin>` first"),
-                    _ => bail!("logged in to several origins; pass --origin or COWBOY_ORIGIN"),
+                    [] => bail!("not logged in; run `matrix login https://<origin>` first"),
+                    _ => bail!(
+                        "logged in to several origins; pass --origin or MATRIX_ORIGIN (legacy COWBOY_ORIGIN)"
+                    ),
                 }
             }
         };
@@ -417,17 +419,17 @@ impl Client {
                 {
                     rejected = authorization.bearer;
                 }
-                Err(error) => return Err(anyhow!(error).context("connecting to Cowboy")),
+                Err(error) => return Err(anyhow!(error).context("connecting to Matrix")),
             }
         }
-        let mut socket = socket.context("Cowboy rejected this computer's login")?;
+        let mut socket = socket.context("Matrix rejected this computer's login")?;
         let mut sessions = Vec::new();
         tokio::time::timeout(BOOTSTRAP_TIMEOUT, async {
             loop {
                 let message = socket
                     .next()
                     .await
-                    .ok_or_else(|| anyhow!("Cowboy closed the connection during bootstrap"))??;
+                    .ok_or_else(|| anyhow!("Matrix closed the connection during bootstrap"))??;
                 let Message::Text(text) = message else {
                     continue;
                 };
@@ -439,7 +441,7 @@ impl Client {
             }
         })
         .await
-        .context("timed out waiting for Cowboy to bootstrap")??;
+        .context("timed out waiting for Matrix to bootstrap")??;
         Ok((socket, sessions))
     }
 
@@ -482,7 +484,7 @@ impl Client {
         .flatten();
         let _ = socket.close(None).await;
         if let Some(refusal) = refusal {
-            bail!("Cowboy refused the command: {refusal}");
+            bail!("Matrix refused the command: {refusal}");
         }
         Ok(())
     }

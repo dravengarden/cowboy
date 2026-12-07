@@ -23,7 +23,7 @@ pub struct ServeAcpArgs {
     pub machine: String,
 
     /// Run the AI on this enrolled Machine while --machine owns the Project.
-    /// Uses Cowboy's native Remote execution interface; no local fallback.
+    /// Uses Matrix's native Remote execution interface; no local fallback.
     #[arg(long, requires = "workspace")]
     pub runtime_machine: Option<String>,
 
@@ -32,7 +32,7 @@ pub struct ServeAcpArgs {
     #[arg(long)]
     pub workspace: Option<String>,
 
-    /// Base URL of the already-running cowboy daemon.
+    /// Base URL of the already-running Matrix daemon.
     #[arg(
         long,
         env = crate::config::compat::env_name("MATRIX_DAEMON_URL", "COWBOY_DAEMON_URL"),
@@ -67,7 +67,7 @@ pub struct ServeArgs {
 
     /// State/data directory (config + secrets; transcript log persists in
     /// `--database-url` or an existing SQLite database in this directory).
-    #[arg(long, visible_alias = "state-dir", env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value = "/var/lib/cowboy")]
+    #[arg(long, visible_alias = "state-dir", env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
     pub data_dir: PathBuf,
 
     /// Built SPA directory. Static assets are loaded at request time instead
@@ -86,7 +86,7 @@ pub struct ServeArgs {
     pub product_auth_enabled: bool,
 
     /// Protected Cardea OIDC consumer profile. When present, the product login
-    /// page offers Cardea alongside the local Cowboy password.
+    /// page offers Cardea alongside the local Matrix password.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_CARDEA_OIDC_CONFIG", "COWBOY_CARDEA_OIDC_CONFIG"))]
     pub cardea_oidc_config: Option<PathBuf>,
 
@@ -95,7 +95,7 @@ pub struct ServeArgs {
     #[arg(long, env = crate::config::compat::env_name("MATRIX_AUTH_CONFIG", "COWBOY_AUTH_CONFIG"))]
     pub auth_config: Option<PathBuf>,
 
-    /// Unix socket of Cowboy's isolated Zed protocol adapter. When omitted,
+    /// Unix socket of Matrix's isolated Zed protocol adapter. When omitted,
     /// code review remains available but language intelligence is reported as
     /// unavailable.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_ZED_ADAPTER_SOCKET", "COWBOY_ZED_ADAPTER_SOCKET"))]
@@ -157,7 +157,7 @@ pub struct ServeArgs {
     #[arg(long, conflicts_with_all = ["check_plugin_hosts", "check_plugin_catalog"])]
     pub check_startup_admission: bool,
 
-    /// `PostgreSQL` or `SQLite` URL for durable Cowboy state. When absent, reuse
+    /// `PostgreSQL` or `SQLite` URL for durable Matrix state. When absent, reuse
     /// the selected data directory's matrix.sqlite3 or cowboy.sqlite3 if
     /// exactly one exists; otherwise a fresh directory has no persistence.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
@@ -392,11 +392,18 @@ mod tests {
                 Some("/matrix-oidc"),
                 Some("/matrix-auth"),
             ),
-            "memory-only" => ("127.0.0.1:3333", "/var/lib/cowboy", None, None, None),
+            "memory-only" => ("127.0.0.1:3333", "", None, None, None),
             _ => panic!("unexpected mode"),
         };
         assert_eq!(args.bind.to_string(), address);
-        assert_eq!(args.data_dir, PathBuf::from(root));
+        assert_eq!(
+            args.data_dir,
+            if mode == "memory-only" {
+                crate::config::compat::service_data_dir()
+            } else {
+                PathBuf::from(root)
+            }
+        );
         assert_eq!(args.database_url(), database);
         assert_eq!(args.cardea_oidc_config, oidc.map(PathBuf::from));
         assert_eq!(args.auth_config, auth.map(PathBuf::from));

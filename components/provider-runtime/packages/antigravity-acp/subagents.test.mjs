@@ -315,7 +315,7 @@ test("only the owner's session is told to delegate; a subagent is told it cannot
   // The note stays, the delegation paragraph that names an unusable tool goes.
   assert.ok(childPrompt.includes(UNAVAILABLE_SKILLS_NOTE));
   assert.equal(childPrompt.includes(ROOT_DELEGATION), false);
-  assert.equal(/use\s+mcp_cowboy_Subagent/.test(childPrompt.replaceAll("\n", " ")), false);
+  assert.equal(/use\s+mcp_matrix_Subagent/.test(childPrompt.replaceAll("\n", " ")), false);
   assert.equal(childPrompt, `${childProjection(rootPrompt)}\n\n${SUBAGENT_GUIDANCE}`);
   assert.match(SUBAGENT_GUIDANCE, /swarm and run-workflow are unavailable to you/);
 });

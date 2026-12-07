@@ -18,7 +18,7 @@ pub struct Skill {
 pub const SKILLS: &[Skill] = &[
     Skill {
         id: "review",
-        description: "Scoped code review, design review, or read-only analysis with Cowboy.",
+        description: "Scoped code review, design review, or read-only analysis with Matrix.",
         config_group: "review",
         skill_md: include_str!("cowboy_skills_catalog/review/SKILL.md"),
     },
@@ -30,7 +30,7 @@ pub const SKILLS: &[Skill] = &[
     },
     Skill {
         id: "dispatch-plan",
-        description: "Execute an approved plan with durable isolated Cowboy delegation.",
+        description: "Execute an approved plan with durable isolated Matrix delegation.",
         config_group: "delegation",
         skill_md: include_str!("cowboy_skills_catalog/dispatch-plan/SKILL.md"),
     },
@@ -89,7 +89,7 @@ impl Skill {
             _ => return Err("invalid_argument"),
         };
         let mut text = format!(
-            "Use Cowboy MCP skill \"{}\" (call cowboy_read({{code:'return await cowboy.skills.load(\"{}\")'}}) once and follow its instructions; my explicit requirements below always override defaults).",
+            "Use Matrix MCP skill \"{}\" (call matrix_read({{code:'return await matrix.skills.load(\"{}\")'}}) once and follow its instructions; my explicit requirements below always override defaults).",
             self.id, self.id
         );
         if !request.is_empty() {
@@ -182,7 +182,7 @@ mod tests {
             .prompt(&json!({"request":"Check the data model."}))
             .unwrap();
         let text = prompt["messages"][0]["content"]["text"].as_str().unwrap();
-        assert!(text.contains("cowboy.skills.load(\"review\")"));
+        assert!(text.contains("matrix.skills.load(\"review\")"));
         assert!(text.ends_with("\n\nCheck the data model."));
         assert!(review.prompt(&json!({"request":true})).is_err());
         assert!(review.prompt(&json!({"unknown":"x"})).is_err());

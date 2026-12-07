@@ -13,6 +13,12 @@ pub(super) fn configure(
         .insert(crate::worker_execution::DESCRIPTOR_ENV.to_owned());
     spec.package_remove_env
         .insert(super::startup_gate::LAUNCH_ENV.to_owned());
+    // Retained workers/Machines supply the trusted legacy context and
+    // descriptor. Ambient aliases must not shadow those launch grants.
+    spec.package_remove_env.extend([
+        "MATRIX_CALL_CONTEXT".to_owned(),
+        "MATRIX_SESSION_EXTENSIONS".to_owned(),
+    ]);
     let file = freeze(args, prepared.mcp_bindings)?;
     if let Some(file) = &file {
         spec.env.insert(

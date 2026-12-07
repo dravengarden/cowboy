@@ -333,6 +333,15 @@
     },
     {
       "names": [
+        "mcp_matrix_matrix_status",
+        "mcp_matrix_matrix_read",
+        "mcp_matrix_matrix_receipt",
+        "mcp_matrix_cowboy_status",
+        "mcp_matrix_cowboy_read",
+        "mcp_matrix_cowboy_receipt",
+        "mcp_cowboy_matrix_status",
+        "mcp_cowboy_matrix_read",
+        "mcp_cowboy_matrix_receipt",
         "mcp_cowboy_cowboy_status",
         "mcp_cowboy_cowboy_read",
         "mcp_cowboy_cowboy_receipt",
@@ -350,6 +359,9 @@
     },
     {
       "names": [
+        "mcp_matrix_matrix_execute",
+        "mcp_matrix_cowboy_execute",
+        "mcp_cowboy_matrix_execute",
         "mcp_cowboy_cowboy_execute",
         "mcp_zion_memory_put",
         "mcp_zion_memory_forget",

@@ -169,8 +169,8 @@ pub struct OperatorArgs {
     /// Controller data directory, on the Controller host under its Service account.
     #[arg(
         long,
-        env = "COWBOY_DATA_DIR",
-        default_value = "/var/lib/cowboy",
+        env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"),
+        default_value_os_t = crate::config::compat::service_data_dir(),
         global = true
     )]
     data_dir: PathBuf,

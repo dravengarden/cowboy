@@ -28,6 +28,7 @@ const call = (name, rawInput, extra = {}) => ({
 
 test("only the facade's tools are recognized", () => {
   assert.equal(facadeTool("mcp_cowboy_ReadFile"), "ReadFile");
+  assert.equal(facadeTool("mcp_matrix_ReadFile"), "ReadFile");
   assert.equal(facadeTool("mcp_cowboy_constructor"), undefined);
   assert.equal(facadeTool("read_file"), undefined);
   assert.equal(facadeTool(undefined), undefined);

@@ -66,6 +66,50 @@ test("a required binding that failed refuses the session", async () => {
   await assert.rejects(Extensions.open(connection));
 });
 
+test("Matrix and legacy core tool routes retain identical child policy, separate from memory", async () => {
+  for (const server of ["matrix", "cowboy"]) {
+    const tools = ["status", "read", "receipt", "execute"].map((suffix) => {
+      const name = `${server}_${suffix}`;
+      return { name, server, tool: name, origin: "cowboy_core" };
+    });
+    tools.push(
+      { name: "memory_get", server: "zion", tool: "memory_get", origin: "cowboy_memory" },
+      { name: "memory_put", server: "zion", tool: "memory_put", origin: "cowboy_memory" },
+    );
+    const extensions = new Extensions({ tools, capabilities: { durableSubagents: true } });
+    assert.equal(extensions.supportsDurableSubagents(), true);
+    for (const alias of ["matrix", "cowboy"]) {
+      for (const suffix of ["status", "read", "receipt"]) {
+        assert.equal(extensions.isChildAllowedTool(`${alias}_${suffix}`), true);
+      }
+      assert.equal(extensions.isChildAllowedTool(`${alias}_execute`), false);
+    }
+    assert.equal(extensions.isChildAllowedTool("memory_get"), true);
+    assert.equal(extensions.isChildAllowedTool("memory_put"), false);
+    const seen = [];
+    await extensions.call(
+      {
+        call: async (method, params) => {
+          seen.push([method, params]);
+          return {};
+        },
+      },
+      "matrix_read",
+      { help: "index" },
+    );
+    assert.deepEqual(seen, [
+      [
+        "cowboy/extensionCall",
+        {
+          name: `${server}_read`,
+          arguments: { help: "index" },
+          ackProtocol: 1,
+        },
+      ],
+    ]);
+  }
+});
+
 test("the memory client's requests reach the worker without a credential", async () => {
   const seen = [];
   const connection = {

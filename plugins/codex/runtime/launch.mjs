@@ -38,10 +38,10 @@ export function splitConfigurationArguments(args) {
 // a hidden `claude -p` that the user never sees and that ignores the session's
 // Tools policy and model choice.
 export const AGENT_CALLS_PROMPT = [
-  "`cowboy review` runs a read-only second opinion on this worktree's change when requested or opted in by project guidance (`--help`). Skip it by default.",
+  "`matrix review` (legacy `cowboy review`) runs a read-only second opinion on this worktree's change when requested or opted in by project guidance (`--help`). Skip it by default.",
   "Fix real findings and mention them briefly; after a `skipped:` line, or if the command is missing, say nothing.",
-  "If the user asks for a review, run `cowboy review --ask`.",
-  "Other delegation: `cowboy claude --help`. Never run hidden `codex exec`, `codex review` or `claude -p`.",
+  "If the user asks for a review, run `matrix review --ask` (or `cowboy review --ask`).",
+  "Other delegation: Matrix MCP (matrix_read, help:'calls') or `matrix claude --help` (legacy `cowboy claude --help`). Never run hidden `codex exec`, `codex review` or `claude -p`.",
 ].join(" ");
 
 // The agent-calls instructions as a native `-c` option, unless the user's
@@ -135,13 +135,18 @@ export function awaitedMcpServerNames(nativeServers, configuration, injected, co
   const disabled = (name) =>
     configuration.includes(`mcp_servers.${name}.enabled=false`) ||
     name === alternateMemoryServer ||
-    (name === "cowboy" && cowboyMcp && !injected.includes("cowboy"));
+    (cowboyMcp && ["cowboy", "matrix"].includes(name) && !injected.includes(name));
   return [
     ...new Set([
       ...nativeServers
         .filter(({ name, enabled }) => enabled && valid(name) && !disabled(name))
         .map(({ name }) => name),
-      ...injected.filter((name) => valid(name) && name !== alternateMemoryServer),
+      // The *native* alternate memory server was disabled. An injected
+      // Matrix control-plane server with that name must still be awaited.
+      ...injected.filter(
+        (name) =>
+          valid(name) && (name !== alternateMemoryServer || (cowboyMcp && name === "matrix")),
+      ),
     ]),
   ];
 }
@@ -275,7 +280,8 @@ export async function main(args) {
   }
   applyDefaultAuthRequest();
   const cowboyMcp = Boolean(
-    process.env.COWBOY_EXECUTION_DESCRIPTOR || process.env.COWBOY_CALL_CONTEXT,
+    process.env.COWBOY_EXECUTION_DESCRIPTOR ||
+      (process.env.MATRIX_CALL_CONTEXT ?? process.env.COWBOY_CALL_CONTEXT),
   );
   // The bridge reads the same configuration again when it starts native.
   const memory = inspection ? null : await memoryConfiguration("codex", { extensions });

@@ -42,23 +42,23 @@ export const MANAGED_FACADE_TOOLS = Object.freeze([
 ]);
 /** The same tools as `agy` names them; nothing else may run. */
 export const MANAGED_ALLOWED_TOOLS = Object.freeze(
-  MANAGED_FACADE_TOOLS.map((name) => `mcp_cowboy_${name}`),
+  MANAGED_FACADE_TOOLS.flatMap((name) => [`mcp_matrix_${name}`, `mcp_cowboy_${name}`]),
 );
 const MANAGED_ALLOWED = new Set(MANAGED_ALLOWED_TOOLS);
 /** Configuration a managed child may change: the signed presets' values. */
 export const MANAGED_CONFIG_OPTIONS = Object.freeze(["model", "thought_level"]);
 
 export const MANAGED_DENIAL_REASON =
-  "This is a read-only Cowboy managed call. Only mcp_cowboy_ReadFile, mcp_cowboy_ListDirectory, " +
-  "mcp_cowboy_SearchFiles, mcp_cowboy_RunCommand (read-only, without network) and " +
-  "mcp_cowboy_UpdatePlan are available; answer from what they show.";
+  "This is a read-only Matrix managed call. Only mcp_matrix_ReadFile, mcp_matrix_ListDirectory, " +
+  "mcp_matrix_SearchFiles, mcp_matrix_RunCommand (read-only, without network) and " +
+  "mcp_matrix_UpdatePlan are available; answer from what they show.";
 
 export const MANAGED_ROUTING = [
-  "This is a read-only Cowboy managed call: answer the request below from the workspace and",
-  "reply with text. The workspace is on another machine; use only the tools of the `cowboy`",
-  "MCP server: mcp_cowboy_ReadFile, mcp_cowboy_ListDirectory, mcp_cowboy_SearchFiles and",
-  "mcp_cowboy_RunCommand (read-only and without network: commands cannot change files). Every",
-  "other tool, including web search, URL reading, questions, subagents and Cowboy calls, is",
+  "This is a read-only Matrix managed call: answer the request below from the workspace and",
+  "reply with text. The workspace is on another machine; use only the tools of the `matrix`",
+  "MCP server: mcp_matrix_ReadFile, mcp_matrix_ListDirectory, mcp_matrix_SearchFiles and",
+  "mcp_matrix_RunCommand (read-only and without network: commands cannot change files). Every",
+  "other tool, including web search, URL reading, questions, subagents and Matrix calls, is",
   "denied; do not try them. Nobody can answer a question during this call. Paths are relative",
   "to the working directory below or absolute anywhere the user can read. The local directory",
   "of this process is not the workspace.",

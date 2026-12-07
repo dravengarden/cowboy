@@ -651,9 +651,9 @@ fn waits_for_runtime(progress: &PromptProgress, elapsed: Duration, reconciling: 
 fn catch_up_text(record: &PeerWatch, title: &str, state: &str) -> String {
     let PeerWatch { target, prompt, .. } = record;
     format!(
-        "[Cowboy] Cowboy restarted while watching your message {prompt} to session {target}{title}; \
-         current state: {state}. Inspect it with cowboy_read: \
-         cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}}) before deciding whether to follow up."
+        "[Cowboy] Matrix restarted while watching your message {prompt} to session {target}{title}; \
+         current state: {state}. Inspect it with matrix_read: \
+         matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}}) before deciding whether to follow up."
     )
 }
 
@@ -1187,7 +1187,7 @@ mod tests {
         .record;
         assert_eq!(
             catch_up_text(&record, " (Build export)", "unknown"),
-            "[Cowboy] Cowboy restarted while watching your message prompt to session executor (Build export); current state: unknown. Inspect it with cowboy_read: cowboy.sessions.history(\"executor\",{limit:6,chars:2000}) before deciding whether to follow up."
+            "[Cowboy] Matrix restarted while watching your message prompt to session executor (Build export); current state: unknown. Inspect it with matrix_read: matrix.sessions.history(\"executor\",{limit:6,chars:2000}) before deciding whether to follow up."
         );
     }
 }

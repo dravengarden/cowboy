@@ -234,7 +234,15 @@ pub fn valid_user_mcp_process_id(id: &str) -> bool {
 
 #[must_use]
 pub fn valid_server_name(name: &str) -> bool {
-    crate::config::valid_mcp_server_name(name) && !name.to_ascii_lowercase().starts_with("cowboy")
+    crate::config::valid_mcp_server_name(name)
+        && !name.to_ascii_lowercase().starts_with("cowboy")
+        && !name.eq_ignore_ascii_case("matrix")
+}
+
+fn is_control_plane_env(name: &str) -> bool {
+    name.to_ascii_uppercase().starts_with("COWBOY_")
+        || name.eq_ignore_ascii_case("MATRIX_CALL_CONTEXT")
+        || name.eq_ignore_ascii_case("MATRIX_SESSION_EXTENSIONS")
 }
 
 /// Standard RFC 2104 HMAC-SHA-256 over the existing `sha2` crate (zero new
@@ -588,7 +596,7 @@ fn clean_base_environment(
     contract_env
         .iter()
         .filter(|(key, value)| {
-            if key.to_ascii_uppercase().starts_with("COWBOY_") {
+            if is_control_plane_env(key) {
                 return false;
             }
             if key.eq_ignore_ascii_case("CODEX_HOME") {
@@ -747,7 +755,7 @@ fn validate_server(
                 || key.len() > 256
                 || key.contains('=')
                 || key.contains('\0')
-                || key.to_ascii_uppercase().starts_with("COWBOY_")
+                || is_control_plane_env(key)
                 || key.eq_ignore_ascii_case("CLAUDE_PROJECT_DIR")
             {
                 return Err("invalid_config");

@@ -4,6 +4,7 @@ import test from "node:test";
 import { AGENT_CALLS_PROMPT, agentCallsPrompt } from "./agent-calls.mjs";
 
 test("the agent-calls prompt routes reviews through Cowboy", () => {
+  assert.match(AGENT_CALLS_PROMPT, /`matrix review`/);
   assert.match(AGENT_CALLS_PROMPT, /`cowboy review`/);
   assert.match(AGENT_CALLS_PROMPT, /Never run hidden `codex exec`, `codex review` or `claude -p`/);
   // A Claude agent never calls its own family.
@@ -39,7 +40,11 @@ test("the installed Review Plugin owns guidance while legacy sessions retain the
   // One resident pointer line; the review policy is read on demand from
   // calls.capabilities().review_selection.
   assert.match(prompt, /Cross-provider asks, reviews and delegation/);
-  assert.match(prompt, /help:'calls'; CLI fallback `cowboy codex --help`/);
+  assert.match(
+    prompt,
+    /Matrix MCP \(matrix_read, help:'calls'\); CLI fallback `matrix codex --help`/,
+  );
+  assert.match(prompt, /`cowboy codex --help`/);
   assert.match(prompt, /Never run hidden `codex exec`, `codex review` or `claude -p`/);
   assert.doesNotMatch(prompt, /review_selection|risk:'high'|opus-max|sol-6-2-max/);
   assert.ok(prompt.length < 240, prompt.length);

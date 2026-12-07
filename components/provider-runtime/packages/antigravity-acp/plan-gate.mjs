@@ -15,7 +15,8 @@
 // `auto`) admit writes, subagents, and unprompted commands/extensions.
 import { createHash } from "node:crypto";
 
-export const FACADE_PREFIX = "mcp_cowboy_";
+export const FACADE_PREFIX = "mcp_matrix_";
+const LEGACY_FACADE_PREFIX = "mcp_cowboy_";
 
 /** Confirmed native modes that allow unrestricted Cowboy tool dispatch. */
 export const UNRESTRICTED_MODES = Object.freeze(new Set(["default", "accept-edits", "auto"]));
@@ -51,17 +52,26 @@ const TERMINAL = new Set(["completed", "failed"]);
 /** Bounded active announcements tracked per session for UI presentation. */
 export const MAX_WAITING = 64;
 
-/** Strip `mcp_cowboy_` from an ACP tool name, or `undefined`. */
+/** Strip either facade namespace from an ACP tool name, or `undefined`. */
 export function stripFacadePrefix(name) {
-  if (typeof name !== "string" || !name.startsWith(FACADE_PREFIX)) return undefined;
-  const bare = name.slice(FACADE_PREFIX.length);
+  if (typeof name !== "string") return undefined;
+  const prefix = [FACADE_PREFIX, LEGACY_FACADE_PREFIX].find((prefix) => name.startsWith(prefix));
+  if (!prefix) return undefined;
+  const bare = name.slice(prefix.length);
   return bare.length > 0 ? bare : undefined;
 }
 
 // Actions with an explicit approval surface and a bounded payload. Read-write
 // reads such as commands.read (which withdraws notices) stay outside read policy.
 const APPROVAL_ACTIONS = new Set(["commands.start", "commands.stop"]);
-const READ_ONLY_COWBOY_TOOLS = new Set(["cowboy_status", "cowboy_read", "cowboy_receipt"]);
+const READ_ONLY_COWBOY_TOOLS = new Set([
+  "matrix_status",
+  "matrix_read",
+  "matrix_receipt",
+  "cowboy_status",
+  "cowboy_read",
+  "cowboy_receipt",
+]);
 const READ_ONLY_MEMORY_TOOLS = new Set(["memory_find", "memory_get", "memory_search"]);
 
 /** The dispatch policy and the ACP permission policy use the same action rules. */
@@ -79,7 +89,7 @@ export function planToolPolicy(toolName, args, route) {
     return action === "read" && args?.peek === true ? "allow" : "refuse";
   }
   if (route?.origin === "cowboy_core") {
-    if (route.tool === "cowboy_execute") {
+    if (route.tool === "matrix_execute" || route.tool === "cowboy_execute") {
       return APPROVAL_ACTIONS.has(action) ? "approve" : "refuse";
     }
     if (action === undefined && READ_ONLY_COWBOY_TOOLS.has(route.tool)) return "allow";
@@ -303,13 +313,12 @@ export class PlanGate {
 
   matchUnbound(call, turn, attempt) {
     const list = this.waiting.get(call.sessionId) ?? [];
-    const name = `${FACADE_PREFIX}${call.name}`;
     const digest = argsDigest(call.args === undefined ? {} : call.args, {
       stripSummary: isBuiltinFacadeTool(call.name),
     });
     const isDiffBearing = call.name === "WriteFile" || call.name === "EditFile";
     const sameTool = list.filter(
-      (item) => item.name === name && item.turn === turn && item.attempt === attempt,
+      (item) => item.toolName === call.name && item.turn === turn && item.attempt === attempt,
     );
     const unbound = sameTool.filter((item) => !item.boundCall && !item.ambiguous);
     let entry;

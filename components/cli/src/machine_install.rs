@@ -101,23 +101,36 @@ pub fn identity_state_dirs(explicit: Option<PathBuf>) -> Result<Vec<PathBuf>> {
         return Ok(vec![path]);
     }
     let home = PathBuf::from(std::env::var_os("HOME").context("HOME is not set")?);
-    let services = home.join(".local/state/cowboy-machine/services");
-    let mut states = if services.is_dir() {
-        std::fs::read_dir(&services)
-            .context("listing Service-scoped Machine identities")?
-            .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-            .filter(|path| path.join("identity_ed25519").is_file())
-            .collect::<Vec<_>>()
-    } else {
-        Vec::new()
-    };
-    states.sort();
-    if states.is_empty() {
-        let legacy = legacy_default_state_dir()?;
-        if legacy.join("identity_ed25519").is_file() {
-            states.push(legacy);
+    identity_state_dirs_at(&home)
+}
+
+fn identity_state_dirs_at(home: &Path) -> Result<Vec<PathBuf>> {
+    let roots =
+        ["matrix-machine", "cowboy-machine"].map(|name| home.join(".local/state").join(name));
+    let mut states = Vec::new();
+    for root in &roots {
+        let services = root.join("services");
+        if services.is_dir() {
+            states.extend(
+                std::fs::read_dir(&services)
+                    .context("listing Service-scoped Machine identities")?
+                    .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                    .filter(|path| path.join("identity_ed25519").is_file()),
+            );
         }
     }
+    if states.is_empty() {
+        states.extend(
+            roots
+                .into_iter()
+                .filter(|path| path.join("identity_ed25519").is_file()),
+        );
+    }
+    // Both roots can be aliases during a host transition; show a given
+    // identity once and keep the Matrix spelling when both identify it.
+    let mut seen = std::collections::HashSet::new();
+    states.retain(|path| seen.insert(std::fs::canonicalize(path).unwrap_or_else(|_| path.clone())));
+    states.sort();
     Ok(states)
 }
 
@@ -350,9 +363,12 @@ fn prepare_install_from_bundle(
     // The admitted probe is executable code; do not publish over new refusal state.
     admission.recheck(args, &state)?;
     bind_service_origin(&state, &normalize_controller_url(&args.controller_url)?)?;
-    let config = home
-        .join(".config/cowboy-machine/services")
-        .join(&args.service_id);
+    let config = crate::config::compat::prefer_matrix_path(
+        home.join(".config/matrix-machine/services")
+            .join(&args.service_id),
+        home.join(".config/cowboy-machine/services")
+            .join(&args.service_id),
+    );
     let runtime = home.join(".local/bin");
     std::fs::create_dir_all(state.join("bootstrap"))?;
     std::fs::create_dir_all(&config)?;
@@ -1308,6 +1324,22 @@ mod tests {
         assert!(validate_socket_paths(&too_long).is_err());
         let multibyte = PathBuf::from(format!("/{}", "é".repeat(49)));
         assert!(validate_socket_paths(&multibyte).is_err());
+    }
+
+    #[test]
+    fn identity_discovery_reads_matrix_and_legacy_service_roots() {
+        let home = tempfile::tempdir().unwrap();
+        let old = home
+            .path()
+            .join(".local/state/cowboy-machine/services/svc-old");
+        let new = home
+            .path()
+            .join(".local/state/matrix-machine/services/svc-new");
+        for path in [&old, &new] {
+            std::fs::create_dir_all(path).unwrap();
+            std::fs::write(path.join("identity_ed25519"), "fixture").unwrap();
+        }
+        assert_eq!(identity_state_dirs_at(home.path()).unwrap(), vec![old, new]);
     }
 
     #[cfg(unix)]

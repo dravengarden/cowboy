@@ -9,6 +9,15 @@ use url::Url;
 use super::{BROWSER_TOOLS, URL_DENIAL_REASON, contains_ascii_url, web_url_arguments};
 
 const READ_ONLY_MCP: &[&str] = &[
+    "mcp_matrix_matrix_status",
+    "mcp_matrix_matrix_read",
+    "mcp_matrix_matrix_receipt",
+    "mcp_matrix_cowboy_status",
+    "mcp_matrix_cowboy_read",
+    "mcp_matrix_cowboy_receipt",
+    "mcp_cowboy_matrix_status",
+    "mcp_cowboy_matrix_read",
+    "mcp_cowboy_matrix_receipt",
     "mcp_cowboy_cowboy_status",
     "mcp_cowboy_cowboy_read",
     "mcp_cowboy_cowboy_receipt",

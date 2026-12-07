@@ -1277,7 +1277,7 @@ fn build_run_prompt(
          - run_id: {}\n\
          - turn_id: {}\n\
          - revision_id: {}{}\n\
-         When finished, call `cowboy_execute` with action `automations.report_outcome` \
+         When finished, call `matrix_execute` with action `automations.report_outcome` \
          (passing your structured AutomationOutcomeV1 JSON).\n\n\
          ---\n\n{}",
         automation.id,

@@ -26,15 +26,15 @@ pub struct StartArgs {
     #[arg(long, default_value_t = 30_000, value_parser = clap::value_parser!(u64).range(0..=60_000))]
     wait_ms: u64,
     /// While the session's policy refuses this call, wait this long for a
-    /// person to allow it in Cowboy, resubmitting the same request.
+    /// person to allow it in Matrix, resubmitting the same request.
     #[arg(long, default_value_t = 100_000, value_parser = clap::value_parser!(u64).range(0..=3_600_000))]
     approval_wait_ms: u64,
     /// One of the called agent's presets (model and reasoning) for this
-    /// call; `cowboy call capabilities` lists them. Default: the session's.
+    /// call; `matrix call capabilities` lists them. Default: the session's.
     #[arg(long)]
     preset: Option<String>,
-    /// When the call ends, Cowboy queues one notice into this session. End
-    /// your turn instead of polling `cowboy call wait`.
+    /// When the call ends, Matrix queues one notice into this session. End
+    /// your turn instead of polling `matrix call wait`.
     #[arg(long)]
     notify: bool,
 }
@@ -47,10 +47,11 @@ pub const START_HELP: &str = r#"Request (JSON on stdin with --request-file -):
    "access":"read-only","conversation":{"mode":"fresh"}}
 
 The command prints a JSON envelope with a call_id. With --notify, end your
-turn: Cowboy posts a notice into this session when the call ends. Otherwise:
-  cowboy call wait <call_id>     until the state is terminal
-  cowboy call result <call_id>   the reply text
-cowboy call capabilities lists whether calls are on, native capabilities and presets.
+turn: Matrix posts a notice into this session when the call ends. Otherwise:
+  matrix call wait <call_id>     until the state is terminal
+  matrix call result <call_id>   the reply text
+matrix call capabilities lists whether calls are on, native capabilities and presets.
+The legacy cowboy invocation is an alias.
 Image calls copy only context.files (up to 4 relative image paths). image_edit
 requires input files or conversation:{"mode":"continue","child_session_id":"..."}.
 Results include verified artifact paths on this execution target, without bytes."#;
@@ -589,8 +590,8 @@ async fn run_review(context: &Wiring, args: &ReviewArgs, focus: &str) -> Result<
     let state = started.get("state").and_then(Value::as_str);
     if args.notify && state != Some("completed") {
         return Ok(format!(
-            "review started: call {call_id}; Cowboy will post a notice in this session when it \
-             ends. End your turn, then read: cowboy call result {call_id}"
+            "review started: call {call_id}; Matrix will post a notice in this session when it \
+             ends. End your turn, then read: matrix call result {call_id}"
         ));
     }
     let settled = if state == Some("completed") {
@@ -927,7 +928,7 @@ mod tests {
         let text = run_review(&wiring, &args, "").await.unwrap();
         assert!(
             text.starts_with("review started: call call-1;")
-                && text.ends_with("cowboy call result call-1"),
+                && text.ends_with("matrix call result call-1"),
             "{text}"
         );
         let seen = seen.lock();

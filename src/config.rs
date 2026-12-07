@@ -56,6 +56,7 @@ pub enum Scope {
 impl Scope {
     #[must_use]
     pub const fn file_name(self) -> &'static str {
+        // Stable published example-file names, also used by old installers.
         match self {
             Self::Service => "cowboy-service.toml",
             Self::Device => "cowboy-device.toml",
@@ -65,7 +66,12 @@ impl Scope {
     /// `<data-dir>/config/…` for the Service, `<state-dir>/config/…` for a Device.
     #[must_use]
     pub fn path_in(self, root: &Path) -> PathBuf {
-        root.join("config").join(self.file_name())
+        let config = root.join("config");
+        let canonical = match self {
+            Self::Service => "matrix-service.toml",
+            Self::Device => "matrix-device.toml",
+        };
+        compat::prefer_matrix_path(config.join(canonical), config.join(self.file_name()))
     }
 
     #[must_use]

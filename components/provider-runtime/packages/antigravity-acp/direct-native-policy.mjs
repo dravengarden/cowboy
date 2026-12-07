@@ -40,6 +40,15 @@ const ORCHESTRATION = new Set([
   "capture_browser_screenshot",
 ]);
 const READ_ONLY_MCP = new Set([
+  "mcp_matrix_matrix_status",
+  "mcp_matrix_matrix_read",
+  "mcp_matrix_matrix_receipt",
+  "mcp_matrix_cowboy_status",
+  "mcp_matrix_cowboy_read",
+  "mcp_matrix_cowboy_receipt",
+  "mcp_cowboy_matrix_status",
+  "mcp_cowboy_matrix_read",
+  "mcp_cowboy_matrix_receipt",
   "mcp_cowboy_cowboy_status",
   "mcp_cowboy_cowboy_read",
   "mcp_cowboy_cowboy_receipt",

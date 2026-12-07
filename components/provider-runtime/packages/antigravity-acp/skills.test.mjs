@@ -358,8 +358,8 @@ test("a managed projection keeps its own routing and names the unavailable skill
   assert.equal(projection.split(UNAVAILABLE_SKILLS_NOTE).length, 2);
   assert.ok(projection.includes(MANAGED_ROUTING));
   // Still a read-only call: no delegation paragraph, no extra tools.
-  assert.equal(projection.includes("mcp_cowboy_Subagent"), false);
-  assert.match(projection, /read-only Cowboy managed call/);
+  assert.equal(projection.includes("mcp_matrix_Subagent"), false);
+  assert.match(projection, /read-only Matrix managed call/);
 });
 
 test("a managed projection lists no repository skills", async (t) => {

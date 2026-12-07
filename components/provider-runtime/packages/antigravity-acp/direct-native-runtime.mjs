@@ -75,6 +75,8 @@ const RESERVED_EXECUTION_ENV = new Set([
   "PATH",
   "COWBOY_CALL_CONTEXT",
   "COWBOY_SESSION_EXTENSIONS",
+  "MATRIX_CALL_CONTEXT",
+  "MATRIX_SESSION_EXTENSIONS",
   "COWBOY_HOOK_PROFILE",
   "COWBOY_DIRECT_NATIVE_MODE_FILE",
   "COWBOY_DIRECT_NATIVE_MCP_SERVERS",
@@ -117,6 +119,7 @@ export function nativeDevelopmentEnvironment(closed, environment, realHome) {
     "GOCACHE",
     "BUN_INSTALL_CACHE_DIR",
     "COWBOY_CALL_CONTEXT",
+    "MATRIX_CALL_CONTEXT",
     "TERM",
     "COLORTERM",
     "EDITOR",
@@ -422,25 +425,34 @@ export async function prepareNativeExtensions({
     });
   }
   let guidance = "";
-  if (environment.COWBOY_CALL_CONTEXT) {
+  const relay = memoryRelay(extensions?.memory);
+  const legacyMemory =
+    relay?.server === "matrix" && extensions.memory.enable_tools === true && relay.tools.length > 0;
+  const controlPlane =
+    (environment.MATRIX_CALL_CONTEXT ?? environment.COWBOY_CALL_CONTEXT)
+      ? legacyMemory
+        ? "cowboy"
+        : "matrix"
+      : undefined;
+  if (controlPlane) {
     servers.push({
-      name: "cowboy",
+      name: controlPlane,
       command: environment.COWBOY_MCP_COMMAND || bindings[0]?.argv[0] || "cowboy",
       args: ["mcp"],
-      env: ["COWBOY_CALL_CONTEXT", "COWBOY_SESSION_EXTENSIONS"].flatMap((name) =>
-        typeof environment[name] === "string" ? [{ name, value: environment[name] }] : [],
+      env: ["MATRIX_CALL_CONTEXT", "COWBOY_CALL_CONTEXT", "COWBOY_SESSION_EXTENSIONS"].flatMap(
+        (name) =>
+          typeof environment[name] === "string" ? [{ name, value: environment[name] }] : [],
       ),
     });
     guidance = [
       "<cowboy_extensions>",
-      "Use the native Cowboy MCP server (mcp_cowboy_<tool>) for Cowboy session actions.",
+      `Use the native Matrix control-plane MCP server (mcp_${controlPlane}_<tool>) for Matrix session actions.`,
       callGuidance(extensions, { peer: "Codex", peerCommand: "codex", fallback: "" }),
       "</cowboy_extensions>",
     ]
       .filter(Boolean)
       .join("\n");
   }
-  const relay = memoryRelay(extensions?.memory);
   const memory = await nativeMemory(extensions?.memory, relay, { home, cwd, extensionsPath });
   if (relay && extensions.memory.enable_tools === true && relay.tools.length) {
     // agy 1.5.22 only advertises stdio MCP. The bridge gets a descriptor
@@ -456,7 +468,7 @@ export async function prepareNativeExtensions({
   // Cowboy and Matrix names are intrinsically admitted. Other names
   // (including a different installed memory backend) must appear in the hook.
   const deduped = [...new Map(servers.map((server) => [server.name, server])).values()];
-  return { servers: deduped, memory, guidance };
+  return { servers: deduped, memory, guidance, controlPlane };
 }
 
 export function nativeRuntime({
@@ -464,14 +476,14 @@ export function nativeRuntime({
   home,
   realHome,
   agyPid,
-  extensions = { servers: [], memory: null, guidance: "" },
+  extensions = { servers: [], memory: null, guidance: "", controlPlane: undefined },
 }) {
   const runtime = {
     managed: false,
     urlFetchConfined: false,
     directNativeMcpServers: extensions.servers.map(({ name }) => name).join(","),
     prepareSession: (params, projection) =>
-      nativeSessionParams(params, extensions.servers, projection),
+      nativeSessionParams(params, extensions.servers, projection, extensions.controlPlane),
     memory: extensions.memory,
     skills: [],
     async projection() {
@@ -522,11 +534,14 @@ export function nativeRuntime({
   return runtime;
 }
 
-export function nativeSessionParams(params, servers, projection) {
+export function nativeSessionParams(params, servers, projection, controlPlane) {
   const supplied = Array.isArray(params.mcpServers) ? params.mcpServers : [];
+  const admitted = controlPlane
+    ? supplied.filter((server) => !["cowboy", "matrix"].includes(server?.name?.toLowerCase?.()))
+    : supplied;
   params.mcpServers = [
     ...new Map(
-      [...supplied, ...servers]
+      [...admitted, ...servers]
         .filter((server) => validDirectNativeMcpServer(server?.name))
         .map((server) => [server.name, server]),
     ).values(),

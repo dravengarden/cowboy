@@ -440,7 +440,7 @@ async fn handle_request(
         "ping" => Ok(json!({})),
         "tools/list" => Ok(discovery::list_tools(surface)),
         "resources/list" => Ok(json!({"resources": if enabled {
-            json!([{"uri": SDK_URI, "name": "Cowboy agent SDK", "mimeType": "text/typescript"}])
+            json!([{"uri": SDK_URI, "name": "Matrix agent SDK", "mimeType": "text/typescript"}])
         } else {
             json!([])
         }})),

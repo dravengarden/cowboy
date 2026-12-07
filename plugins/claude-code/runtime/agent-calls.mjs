@@ -7,10 +7,10 @@ import { callGuidance } from "./memory.mjs";
 // It rides every turn, so it is a pointer, not a manual: the agent reads
 // `cowboy review --help` or `cowboy codex --help` only when it needs them.
 export const AGENT_CALLS_PROMPT = [
-  "`cowboy review` runs a read-only second opinion on this worktree's change when requested or opted in by project guidance (`--help`). Skip it by default.",
+  "`matrix review` (legacy `cowboy review`) runs a read-only second opinion on this worktree's change when requested or opted in by project guidance (`--help`). Skip it by default.",
   "Fix real findings and mention them briefly; after a `skipped:` line, or if the command is missing, say nothing.",
-  "If the user asks for a review, run `cowboy review --ask`.",
-  "Other delegation: `cowboy codex --help`. Never run hidden `codex exec`, `codex review` or `claude -p`.",
+  "If the user asks for a review, run `matrix review --ask` (or `cowboy review --ask`).",
+  "Other delegation: Matrix MCP (matrix_read, help:'calls') or `matrix codex --help` (legacy `cowboy codex --help`). Never run hidden `codex exec`, `codex review` or `claude -p`.",
 ].join(" ");
 
 /** The installed call profiles' guidance for a Claude caller, else the

@@ -1151,8 +1151,21 @@ fn prepare_isolated_provider_dir(
             "isolated provider path is invalid",
         ));
     }
+    let marker = crate::config::compat::prefer_matrix_path(
+        user_home
+            .join(".local/state/matrix/providers")
+            .join(plugin_id),
+        user_home
+            .join(".local/state/cowboy/providers")
+            .join(plugin_id),
+    );
+    let namespace = if marker.starts_with(user_home.join(".local/state/cowboy")) {
+        "cowboy"
+    } else {
+        "matrix"
+    };
     let mut target = user_home.to_path_buf();
-    for component in [".local", "state", "cowboy", "providers", plugin_id, leaf] {
+    for component in [".local", "state", namespace, "providers", plugin_id, leaf] {
         target.push(component);
         match std::fs::symlink_metadata(&target) {
             Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_dir() => {
@@ -1872,19 +1885,19 @@ mod tests {
             .expect("prepare Codex home");
         assert_eq!(
             codex,
-            root.join(".local/state/cowboy/providers/codex-deepseek/codex-home")
+            root.join(".local/state/matrix/providers/codex-deepseek/codex-home")
         );
         let claude = super::prepare_isolated_home("claude-deepseek", "CLAUDE_CONFIG_DIR", &root)
             .expect("prepare Claude config");
         assert_eq!(
             claude,
-            root.join(".local/state/cowboy/providers/claude-deepseek/claude-config")
+            root.join(".local/state/matrix/providers/claude-deepseek/claude-config")
         );
         let generic = super::prepare_isolated_home("future-cli", "CUSTOM_HOME", &root)
             .expect("prepare generic home");
         assert_eq!(
             generic,
-            root.join(".local/state/cowboy/providers/future-cli/home")
+            root.join(".local/state/matrix/providers/future-cli/home")
         );
         std::fs::remove_dir_all(&root).expect("remove isolated dispatch home");
     }

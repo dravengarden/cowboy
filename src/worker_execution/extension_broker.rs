@@ -440,7 +440,7 @@ impl Broker {
         for (index, (result, plan)) in servers.into_iter().zip(&plan.servers).enumerate() {
             match result {
                 Ok(init) => {
-                    if plan.name == "cowboy" {
+                    if !plan.required && super::read_only_gate::is_control_server(&plan.name) {
                         if init.background_commands {
                             discovery.background_commands = true;
                         }
@@ -609,13 +609,23 @@ impl Broker {
                 }
             })
             .map(|tool| {
+                let core = matches!(tool.route, Route::Server(_))
+                    && super::read_only_gate::is_control_server(&tool.server);
+                // Retain the old route label for legacy tool spellings. A
+                // retained Provider's child allowlist knows the Cowboy
+                // server, while new Providers know both names.
+                let server = if core && tool.original.starts_with("cowboy_") {
+                    "cowboy"
+                } else {
+                    &tool.server
+                };
                 json!({
                     "name": tool.name,
-                    "server": tool.server,
+                    "server": server,
                     "tool": tool.original,
                     "origin": match tool.route {
                         Route::Memory => "cowboy_memory",
-                        Route::Server(_) if tool.server == "cowboy" => "cowboy_core",
+                        Route::Server(_) if core => "cowboy_core",
                         Route::Server(_) | Route::UserServer(_) => "user_mcp",
                     },
                     "description": tool.description,

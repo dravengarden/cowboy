@@ -161,6 +161,30 @@ fn is_safe_search_rg(argv: &[&str]) -> bool {
     idx + 4 == argv.len() && argv[idx] == "-e" && argv[idx + 2] == "--"
 }
 
+pub(super) fn is_control_server(server: &str) -> bool {
+    matches!(server, "matrix" | "cowboy")
+}
+
+fn is_control_read(tool: &str) -> bool {
+    matches!(
+        tool,
+        "matrix_status"
+            | "matrix_read"
+            | "matrix_receipt"
+            | "cowboy_status"
+            | "cowboy_read"
+            | "cowboy_receipt"
+    )
+}
+
+fn is_control_execute(tool: &str) -> bool {
+    matches!(tool, "matrix_execute" | "cowboy_execute")
+}
+
+fn is_memory_tool(server: &str, tool: &str, is_memory: bool) -> bool {
+    is_memory || server == "zion" || (server == "matrix" && tool.starts_with("memory_"))
+}
+
 /// Strict depth-1 child allowlist for extension tool calls (`channelKind == "subagent"`
 /// on Tier A OR any worker launched with `subagent_policy.is_some()` on Tier B).
 #[must_use]
@@ -169,14 +193,11 @@ pub(super) fn is_child_allowed_extension_tool(
     original_tool: &str,
     is_memory: bool,
 ) -> bool {
-    if is_memory || matches!(server, "zion" | "matrix") {
+    if is_memory_tool(server, original_tool, is_memory) {
         return matches!(original_tool, "memory_search" | "memory_get");
     }
-    if server == "cowboy" {
-        return matches!(
-            original_tool,
-            "cowboy_status" | "cowboy_read" | "cowboy_receipt"
-        );
+    if is_control_server(server) {
+        return is_control_read(original_tool);
     }
     true
 }
@@ -193,17 +214,14 @@ pub(super) fn is_swarm_worker_allowed_list_tool(
     is_user_server: bool,
     allow_mcp: bool,
 ) -> bool {
-    if is_memory || matches!(server, "zion" | "matrix") {
+    if is_memory_tool(server, original_tool, is_memory) {
         return allow_mcp && matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_user_server {
         return allow_mcp;
     }
-    if server == "cowboy" {
-        return matches!(
-            original_tool,
-            "cowboy_status" | "cowboy_read" | "cowboy_receipt" | "cowboy_execute"
-        );
+    if is_control_server(server) {
+        return is_control_read(original_tool) || is_control_execute(original_tool);
     }
     allow_mcp
 }
@@ -231,7 +249,7 @@ pub(super) fn is_swarm_worker_allowed_call(
     ) {
         return false;
     }
-    if server == "cowboy" && original_tool == "cowboy_execute" {
+    if is_control_server(server) && is_control_execute(original_tool) {
         let Some(action) = arguments.get("action").and_then(Value::as_str) else {
             return false;
         };
@@ -268,17 +286,14 @@ pub(super) fn is_workflow_agent_allowed_list_tool(
     is_user_server: bool,
     allow_mcp: bool,
 ) -> bool {
-    if is_memory || matches!(server, "zion" | "matrix") {
+    if is_memory_tool(server, original_tool, is_memory) {
         return allow_mcp && matches!(original_tool, "memory_search" | "memory_get");
     }
     if is_user_server {
         return allow_mcp;
     }
-    if server == "cowboy" {
-        return matches!(
-            original_tool,
-            "cowboy_status" | "cowboy_read" | "cowboy_receipt" | "cowboy_execute"
-        );
+    if is_control_server(server) {
+        return is_control_read(original_tool) || is_control_execute(original_tool);
     }
     allow_mcp
 }
@@ -303,7 +318,7 @@ pub(super) fn is_workflow_agent_allowed_call(
     ) {
         return false;
     }
-    if server == "cowboy" && original_tool == "cowboy_execute" {
+    if is_control_server(server) && is_control_execute(original_tool) {
         return arguments.get("action").and_then(Value::as_str) == Some("workflows.agent_finish");
     }
     true
@@ -440,6 +455,41 @@ mod tests {
     }
 
     #[test]
+    fn both_control_plane_spellings_have_identical_child_and_memory_policy() {
+        for server in ["matrix", "cowboy"] {
+            for prefix in ["matrix", "cowboy"] {
+                for suffix in ["status", "read", "receipt"] {
+                    let tool = format!("{prefix}_{suffix}");
+                    assert!(is_child_allowed_extension_tool(server, &tool, false));
+                    assert!(is_swarm_worker_allowed_list_tool(
+                        server, &tool, false, false, false
+                    ));
+                    assert!(is_workflow_agent_allowed_list_tool(
+                        server, &tool, false, false, false
+                    ));
+                    assert!(!is_child_allowed_extension_tool(server, &tool, true));
+                }
+                let execute = format!("{prefix}_execute");
+                assert!(!is_child_allowed_extension_tool(server, &execute, false));
+                assert!(!is_child_allowed_extension_tool(server, "unknown", false));
+            }
+        }
+        for server in ["matrix", "zion"] {
+            assert!(is_child_allowed_extension_tool(
+                server,
+                "memory_search",
+                true
+            ));
+            assert!(!is_child_allowed_extension_tool(server, "memory_put", true));
+            assert!(!is_child_allowed_extension_tool(
+                server,
+                "matrix_execute",
+                true
+            ));
+        }
+    }
+
+    #[test]
     fn swarm_worker_extension_allowlist_enforces_depth_and_mcp_gate() {
         let depth1_no_mcp = crate::runtime_wire::SwarmLaunchPolicy {
             swarm_id: "swarm-1".to_owned(),
@@ -528,6 +578,26 @@ mod tests {
             &depth2_with_mcp,
             &json!({"action": "swarm.kill"}),
         ));
+        for server in ["matrix", "cowboy"] {
+            for tool in ["matrix_execute", "cowboy_execute"] {
+                assert!(is_swarm_worker_allowed_call(
+                    server,
+                    tool,
+                    false,
+                    false,
+                    &depth2_with_mcp,
+                    &json!({"action":"swarm.post"}),
+                ));
+                assert!(!is_swarm_worker_allowed_call(
+                    server,
+                    tool,
+                    false,
+                    false,
+                    &depth2_with_mcp,
+                    &json!({"action":"swarm.kill"}),
+                ));
+            }
+        }
 
         // MCP gating: enable_mcp_tools=false blocks Matrix & user servers; true allows read-only Matrix & user servers.
         assert!(!is_swarm_worker_allowed_call(

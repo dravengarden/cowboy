@@ -228,11 +228,11 @@ test("Facade.tools() gates RunWorkflow/StopWorkflow on root and Finish on workfl
 test("routingText drops run-workflow from unavailable skills note only when workflowsEnabled is true", () => {
   const disabled = routingText({ workflowsEnabled: false });
   assert.match(disabled, /run-workflow/);
-  assert.doesNotMatch(disabled, /mcp_cowboy_RunWorkflow/);
+  assert.doesNotMatch(disabled, /mcp_matrix_RunWorkflow/);
 
   const enabled = routingText({ workflowsEnabled: true });
   assert.doesNotMatch(enabled, /slash commands[^.]*run-workflow/);
-  assert.match(enabled, /mcp_cowboy_RunWorkflow/);
+  assert.match(enabled, /mcp_matrix_RunWorkflow/);
 });
 
 test("Facade.call() enforces read_only_inherit, pre-Finish dirty worktree check, and deterministic routing", async () => {

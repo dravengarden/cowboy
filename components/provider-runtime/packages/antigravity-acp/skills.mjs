@@ -4,7 +4,7 @@
 // own empty directory, so the proxy reads them from the session's target
 // through the execution connection, lists them in the projection and offers
 // each as a slash command. A skill is only its `SKILL.md` frontmatter here;
-// the model reads the file itself with mcp_cowboy_ReadFile when it uses one.
+// the model reads the file itself with mcp_matrix_ReadFile when it uses one.
 // Skill text is repository or user content, fenced like guidance.
 import { posix } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -207,7 +207,7 @@ export async function discoverSkills(facade, directories, root, home) {
 }
 
 /** The projection section listing `skills` inside `fence`, or `undefined`. */
-export function skillsSection(skills, fence, { readTool = "mcp_cowboy_ReadFile" } = {}) {
+export function skillsSection(skills, fence, { readTool = "mcp_matrix_ReadFile" } = {}) {
   if (!skills.length) return undefined;
   // Repository skills are selected first under the section bound; what
   // fits is then shown in name order.
@@ -263,7 +263,7 @@ export function expandSkillCommand(
   prompt,
   skills,
   offered = [],
-  { readTool = "mcp_cowboy_ReadFile" } = {},
+  { readTool = "mcp_matrix_ReadFile" } = {},
 ) {
   if (!Array.isArray(prompt)) return prompt;
   const index = prompt.findIndex((block) => block?.type === "text");
