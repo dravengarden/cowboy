@@ -52,6 +52,12 @@ impl RunMode {
     }
 }
 
+/// Background commands compensate only for Antigravity's split execution.
+/// Neither broad Service selectors nor inherited overrides can widen this.
+pub fn commands_supported(meta: &SessionMeta) -> bool {
+    meta.provider == "antigravity" && RunMode::of(meta) == RunMode::Remote
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PostEditMode {
@@ -115,7 +121,7 @@ impl CapabilityPolicy {
         };
         Self {
             run_mode,
-            commands: enabled(&schema::CAPABILITIES_COMMANDS),
+            commands: commands_supported(meta) && enabled(&schema::CAPABILITIES_COMMANDS),
             subagents: enabled(&schema::CAPABILITIES_SUBAGENTS),
             swarm: enabled(&schema::CAPABILITIES_SWARM),
             workflows: enabled(&schema::CAPABILITIES_WORKFLOWS),
@@ -125,7 +131,7 @@ impl CapabilityPolicy {
         }
     }
 
-    fn effective(mut self, update: Option<&Override>, fenced: bool) -> Self {
+    fn effective(mut self, update: Option<&Override>, meta: &SessionMeta, fenced: bool) -> Self {
         if let Some(update) = update {
             self.commands = update.commands.unwrap_or(self.commands);
             self.subagents = update.subagents.unwrap_or(self.subagents);
@@ -135,6 +141,7 @@ impl CapabilityPolicy {
             self.code_extras = update.code_extras.unwrap_or(self.code_extras);
             self.post_edit = update.post_edit.unwrap_or(self.post_edit);
         }
+        self.commands &= commands_supported(meta);
         if fenced {
             self.commands = false;
             self.subagents = false;
@@ -172,7 +179,7 @@ fn fenced(hub: &Hub, meta: &SessionMeta) -> bool {
 pub fn policy(state: &AppState, meta: &SessionMeta) -> CapabilityPolicy {
     let defaults = CapabilityPolicy::defaults(&state.service_config.current(), meta);
     let current = decode(state.hub.setting(&key(&meta.id)));
-    defaults.effective(current.as_ref(), fenced(&state.hub, meta))
+    defaults.effective(current.as_ref(), meta, fenced(&state.hub, meta))
 }
 
 pub fn refusal(capability: Capability, meta: &SessionMeta) -> (&'static str, &'static str) {
@@ -278,6 +285,10 @@ pub struct Update {
 }
 
 impl Update {
+    fn enables_commands(&self) -> bool {
+        self.values.get("commands") == Some(&Value::Bool(true))
+    }
+
     fn apply(self, current: Option<&Override>) -> Result<Override, &'static str> {
         if self.values.contains_key("schema") || self.values.contains_key("revision") {
             return Err("invalid_argument");
@@ -309,15 +320,22 @@ pub(super) fn inherit(hub: &Hub, source: &str, target: &str) {
 pub(super) fn inherit_effective(state: &AppState, source: &SessionMeta, target: &SessionMeta) {
     let config = state.service_config.current();
     let explicit = decode(state.hub.setting(&key(&source.id)));
-    let effective = CapabilityPolicy::defaults(&config, source)
-        .effective(explicit.as_ref(), fenced(&state.hub, source));
+    let effective = CapabilityPolicy::defaults(&config, source).effective(
+        explicit.as_ref(),
+        source,
+        fenced(&state.hub, source),
+    );
     let defaults = CapabilityPolicy::defaults(&config, target);
     let mut document = explicit.unwrap_or_default();
     document.schema = SCHEMA;
     document.revision = 0;
     // Use the effective value even for an explicit field, so a fenced
     // source cannot pass on a capability it does not actually hold.
-    document.commands = inherited_flag(document.commands, effective.commands, defaults.commands);
+    document.commands = inherited_flag(
+        document.commands,
+        effective.commands && commands_supported(target),
+        defaults.commands,
+    );
     document.subagents =
         inherited_flag(document.subagents, effective.subagents, defaults.subagents);
     document.swarm = inherited_flag(document.swarm, effective.swarm, defaults.swarm);
@@ -361,12 +379,17 @@ fn write_inherited(hub: &Hub, target: &str, document: Override) {
     }
 }
 
-fn view(defaults: CapabilityPolicy, current: Option<&Override>, fenced: bool) -> Value {
+fn view(
+    defaults: CapabilityPolicy,
+    current: Option<&Override>,
+    meta: &SessionMeta,
+    fenced: bool,
+) -> Value {
     json!({
         "run_mode": defaults.run_mode,
         "defaults": defaults,
         "override": current,
-        "effective": defaults.effective(current, fenced),
+        "effective": defaults.effective(current, meta, fenced),
         "revision": revision(current),
     })
 }
@@ -379,15 +402,18 @@ pub fn ensure_narrowing(
 ) -> Result<(), &'static str> {
     let current = decode(state.hub.setting(&key(&meta.id)));
     let revision_matches = revision(current.as_ref()) == update.revision;
+    let unsupported_commands = update.enables_commands() && !commands_supported(meta);
     let proposed = update.apply(current.as_ref())?;
     let defaults = CapabilityPolicy::defaults(&state.service_config.current(), meta);
     if revision_matches
-        && widens(
-            defaults,
-            current.as_ref(),
-            &proposed,
-            fenced(&state.hub, meta),
-        )
+        && (unsupported_commands
+            || widens(
+                defaults,
+                current.as_ref(),
+                &proposed,
+                meta,
+                fenced(&state.hub, meta),
+            ))
     {
         return Err(WIDENING_DENIED);
     }
@@ -398,11 +424,12 @@ fn widens(
     defaults: CapabilityPolicy,
     current: Option<&Override>,
     proposed: &Override,
+    meta: &SessionMeta,
     fenced: bool,
 ) -> bool {
     defaults
-        .effective(current, fenced)
-        .widens(defaults.effective(Some(proposed), fenced))
+        .effective(current, meta, fenced)
+        .widens(defaults.effective(Some(proposed), meta, fenced))
 }
 
 pub async fn session(
@@ -421,6 +448,7 @@ pub async fn session(
     Json(view(
         defaults,
         current.as_ref(),
+        &info.meta,
         fenced(&state.hub, &info.meta),
     ))
     .into_response()
@@ -485,6 +513,7 @@ async fn save(
     let Some(next_revision) = update.revision.checked_add(1) else {
         return conflict(current.as_ref());
     };
+    let enables_commands = update.enables_commands();
     let mut proposed = match update.apply(current.as_ref()) {
         Ok(proposed) => proposed,
         Err(code) => {
@@ -516,11 +545,20 @@ async fn save(
     };
     let defaults = CapabilityPolicy::defaults(&state.service_config.current(), &info.meta);
     let fenced = fenced(&state.hub, &info.meta);
+    let agent = matches!(auth.caller, RequestCaller::Agent { .. });
+    // Preserve existing documents for rollback, but refuse new enables
+    // outside the supported cohort (even latent ones on an Agent write).
+    if enables_commands && !commands_supported(&info.meta) {
+        let code = if agent {
+            WIDENING_DENIED
+        } else {
+            "capability_disabled"
+        };
+        return (StatusCode::FORBIDDEN, Json(json!({"error":{"code":code}}))).into_response();
+    }
     // Recheck under the same lock as the CAS so another control request or a
     // Service reload between Agent API admission and dispatch cannot widen.
-    if matches!(auth.caller, RequestCaller::Agent { .. })
-        && widens(defaults, current.as_ref(), &proposed, fenced)
-    {
+    if agent && widens(defaults, current.as_ref(), &proposed, &info.meta, fenced) {
         return (
             StatusCode::FORBIDDEN,
             Json(json!({"error":{"code":WIDENING_DENIED}})),
@@ -542,7 +580,7 @@ async fn save(
                 return conflict(decode(actual).as_ref());
             }
             state.hub.load_settings(vec![(key, value)]);
-            Json(view(defaults, Some(&proposed), fenced)).into_response()
+            Json(view(defaults, Some(&proposed), &info.meta, fenced)).into_response()
         }
         Ok(false) => {
             let Ok(durable) = store.get_setting(&key).await else {
@@ -625,4 +663,9 @@ fn capability_exposure_treats_colocated_binding_as_native() {
         serde_json::to_value(&finalized).unwrap(),
     ));
     assert_eq!(RunMode::of(&meta), RunMode::Native);
+    assert!(!commands_supported(&meta));
+    let cfg = Config::defaults(crate::config::Scope::Service);
+    let defaults = CapabilityPolicy::defaults(&cfg, &meta);
+    let legacy = decode(Some(json!({"schema":1,"revision":1,"commands":true}))).unwrap();
+    assert!(!defaults.effective(Some(&legacy), &meta, false).commands);
 }

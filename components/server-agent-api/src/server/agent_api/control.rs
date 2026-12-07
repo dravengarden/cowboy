@@ -1565,7 +1565,21 @@ mod tests {
         let fixture = Fixture::new(Arc::new(super::super::Bridge)).await;
         let state = &fixture.state;
         let parent = fixture.add("caller", "codex", false).await;
-        let target = fixture.add("unrelated", "codex", false).await;
+        let target = fixture.add("unrelated", "antigravity", true).await;
+        // Exercise explicit owner opt-in and null-restoration independently
+        // of the native-first defaults.
+        let config = crate::config::check_text(
+            crate::config::Scope::Service,
+            r#"
+            schema = 1
+            [capabilities]
+            commands = []
+            code_reads = ["antigravity:remote"]
+            post_edit_observe = ["antigravity:remote"]
+            "#,
+            None,
+        );
+        state.service_config.reload(&config).unwrap();
         state.hub.set_setting(
             crate::admin::PERMISSIONS_SETTING.into(),
             json!({"default_role":"operator","grants":[{"account":"owner","role":"owner"}]}),
@@ -1613,11 +1627,15 @@ mod tests {
         assert!(catalog::find(write).is_some_and(|op| op.write));
         let (status, initial) = send(owner.clone(), read, &target.id, Value::Null).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(initial["run_mode"], "native");
+        assert_eq!(initial["run_mode"], "remote");
         assert_eq!(initial["revision"], 0);
         assert!(initial["override"].is_null());
         assert_eq!(initial["effective"]["commands"], false);
         assert_eq!(initial["defaults"]["post_edit"], "shadow");
+        let (_, native) = send(owner.clone(), read, &parent.id, Value::Null).await;
+        assert_eq!(native["defaults"]["post_edit"], "off");
+        assert_eq!(native["defaults"]["code_reads"], false);
+        assert_eq!(native["effective"]["commands"], false);
 
         // Both own and unrelated targets reject a wider policy through
         // the normal Agent API write gate.
@@ -1628,6 +1646,36 @@ mod tests {
                 Err("tools_widening_denied")
             );
         }
+        // The owner can widen code policy, but even an owner cannot
+        // explicitly enable background commands on a native session.
+        let (status, denied) = send(
+            owner.clone(),
+            write,
+            &parent.id,
+            json!({"revision":0,"values":{"commands":true}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(denied["error"]["code"], "capability_disabled");
+        let (status, denied) = send(
+            agent.clone(),
+            write,
+            &parent.id,
+            json!({"revision":0,"values":{"commands":true}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(denied["error"]["code"], "tools_widening_denied");
+        let (status, selected) = send(
+            owner.clone(),
+            write,
+            &parent.id,
+            json!({"revision":0,"values":{"code_reads":true,"post_edit":"shadow"}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(selected["effective"]["code_reads"], true);
+        assert_eq!(selected["effective"]["post_edit"], "shadow");
         assert_eq!(
             write_gate(
                 state,

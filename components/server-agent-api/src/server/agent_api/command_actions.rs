@@ -3,7 +3,6 @@
 
 use std::sync::Arc;
 
-use cowboy_provider_sdk::PermissionBehavior;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -78,15 +77,6 @@ fn target_context(meta: &SessionMeta) -> Result<TargetContext, &'static str> {
     })
 }
 
-fn provider_supports_commands(meta: &SessionMeta) -> bool {
-    if meta.provider == "antigravity" {
-        return true;
-    }
-    meta.provider_behavior
-        .as_ref()
-        .is_some_and(|b| !matches!(b.permission, PermissionBehavior::PortableV1))
-}
-
 fn confirmed_config_str(hub: &Hub, session_id: &str, config_id: &str) -> Option<String> {
     if hub.config_option_change_pending(session_id, config_id) {
         return None;
@@ -99,7 +89,7 @@ fn confirmed_config_str(hub: &Hub, session_id: &str, config_id: &str) -> Option<
         .map(str::to_owned)
 }
 
-/// Enforce `PermissionBehavior` + confirmed session mode for `commands.start`
+/// Enforce Antigravity split execution and confirmed session mode for `commands.start`
 /// (`docs/antigravity-d3-background-commands.md` §6.1).
 pub(super) fn permission_mode_allowed(hub: &Hub, meta: &SessionMeta) -> Result<(), &'static str> {
     let Some(info) = hub.session_info(&meta.id) else {
@@ -109,6 +99,10 @@ pub(super) fn permission_mode_allowed(hub: &Hub, meta: &SessionMeta) -> Result<(
         || info.meta.closing
         || info.meta.trashed_at_ms.is_some()
         || info.meta.owner_user_id != meta.owner_user_id
+        || !capability_exposure::commands_supported(meta)
+        || !capability_exposure::commands_supported(&info.meta)
+        || info.meta.is_orchestrated_child()
+        || hub.is_managed_child(&meta.id)
     {
         return Err("permission_denied");
     }
@@ -119,26 +113,9 @@ pub(super) fn permission_mode_allowed(hub: &Hub, meta: &SessionMeta) -> Result<(
     {
         return Err("permission_denied");
     }
-    if meta.provider == "antigravity" {
-        return match confirmed_config_str(hub, &meta.id, "mode").as_deref() {
-            Some("default" | "plan") => Ok(()),
-            _ => Err("permission_mode_denied"),
-        };
-    }
-    let Some(permission) = meta.provider_behavior.as_ref().map(|b| &b.permission) else {
-        return Err("permission_mode_denied");
-    };
-    let (config_id, required) = match permission {
-        PermissionBehavior::AcpConfigFullAccessV1 => ("mode", "agent-full-access"),
-        PermissionBehavior::AcpSessionModeBypassPermissionsV1 => ("mode", "bypassPermissions"),
-        PermissionBehavior::AcpSessionModeYoloV1 => ("mode", "yolo"),
-        PermissionBehavior::XaiSessionV1 => ("permission_mode", "always-approve"),
-        PermissionBehavior::PortableV1 => return Err("permission_mode_denied"),
-    };
-    if confirmed_config_str(hub, &meta.id, config_id).as_deref() == Some(required) {
-        Ok(())
-    } else {
-        Err("permission_mode_denied")
+    match confirmed_config_str(hub, &meta.id, "mode").as_deref() {
+        Some("default" | "plan") => Ok(()),
+        _ => Err("permission_mode_denied"),
     }
 }
 
@@ -147,7 +124,7 @@ pub(super) fn permission_mode_allowed(hub: &Hub, meta: &SessionMeta) -> Result<(
 /// `RunCommand`'s `background` parameter when Controller and Target Machine 57
 /// are both ready.
 pub(super) fn commands_ready(state: &AppState, meta: &SessionMeta) -> bool {
-    if state.store.is_none() || !provider_supports_commands(meta) {
+    if state.store.is_none() || !capability_exposure::commands_supported(meta) {
         return false;
     }
     let Ok(ctx) = target_context(meta) else {
@@ -156,7 +133,11 @@ pub(super) fn commands_ready(state: &AppState, meta: &SessionMeta) -> bool {
     let Some(info) = state.hub.session_info(&meta.id) else {
         return false;
     };
-    if info.meta.system || info.meta.closing || info.meta.trashed_at_ms.is_some() {
+    if info.meta.system
+        || info.meta.closing
+        || info.meta.trashed_at_ms.is_some()
+        || !capability_exposure::commands_supported(&info.meta)
+    {
         return false;
     }
     state
@@ -514,8 +495,8 @@ mod tests {
     use super::*;
     use crate::core::{Hub, SessionOrigin, SessionRegistration};
     use cowboy_provider_sdk::{
-        ConfigurationBehavior, ManagedRuntimeProfile, ProviderBehaviorContract, SessionBehavior,
-        TurnEndBehavior,
+        ConfigurationBehavior, ManagedRuntimeProfile, PermissionBehavior, ProviderBehaviorContract,
+        SessionBehavior, TurnEndBehavior,
     };
 
     fn behavior(permission: PermissionBehavior) -> ProviderBehaviorContract {
@@ -536,6 +517,7 @@ mod tests {
         id: &str,
         provider: &str,
         permission: Option<PermissionBehavior>,
+        remote: bool,
         managed: bool,
     ) -> SessionMeta {
         let execution_binding = if managed {
@@ -552,6 +534,8 @@ mod tests {
             Some(crate::execution_environment::ExecutionBinding::from_record(
                 serde_json::to_value(child).unwrap(),
             ))
+        } else if remote {
+            Some(crate::execution_environment::fixture())
         } else {
             None
         };
@@ -563,7 +547,7 @@ mod tests {
             provider_account_id: crate::provider_account::ProviderAccountId::default(),
             provider_auth_generation: None,
             provider_behavior: permission.map(behavior),
-            machine_id: "hawk".into(),
+            machine_id: if remote { "ovh".into() } else { "hawk".into() },
             workspace_id: None,
             workspace_name: None,
             workspace_source_path: None,
@@ -587,6 +571,7 @@ mod tests {
             "s-ag",
             "antigravity",
             Some(PermissionBehavior::PortableV1),
+            true,
             false,
         );
         assert_eq!(
@@ -603,95 +588,61 @@ mod tests {
             Err("permission_mode_denied")
         );
 
-        // Codex AcpConfigFullAccessV1 requires agent-full-access.
-        let codex = register(
-            &hub,
-            "s-codex",
-            "codex",
-            Some(PermissionBehavior::AcpConfigFullAccessV1),
-            false,
-        );
-        hub.set_config_options("s-codex", json!([{"id": "mode", "currentValue": "auto"}]));
-        assert_eq!(
-            permission_mode_allowed(&hub, &codex),
-            Err("permission_mode_denied")
-        );
-        hub.set_config_options(
-            "s-codex",
-            json!([{"id": "mode", "currentValue": "agent-full-access"}]),
-        );
-        assert_eq!(permission_mode_allowed(&hub, &codex), Ok(()));
-
-        // Claude AcpSessionModeBypassPermissionsV1 requires bypassPermissions.
-        let claude = register(
-            &hub,
-            "s-claude",
-            "claude",
-            Some(PermissionBehavior::AcpSessionModeBypassPermissionsV1),
-            false,
-        );
-        hub.set_config_options(
-            "s-claude",
-            json!([{"id": "mode", "currentValue": "bypassPermissions"}]),
-        );
-        assert_eq!(permission_mode_allowed(&hub, &claude), Ok(()));
-
-        // Gemini AcpSessionModeYoloV1 requires yolo.
-        let gemini = register(
-            &hub,
-            "s-gemini",
-            "gemini",
-            Some(PermissionBehavior::AcpSessionModeYoloV1),
-            false,
-        );
-        hub.set_config_options("s-gemini", json!([{"id": "mode", "currentValue": "yolo"}]));
-        assert_eq!(permission_mode_allowed(&hub, &gemini), Ok(()));
-
-        // xAI XaiSessionV1 requires permission_mode == always-approve.
-        let xai = register(
-            &hub,
-            "s-xai",
-            "xai",
-            Some(PermissionBehavior::XaiSessionV1),
-            false,
-        );
-        hub.set_config_options(
-            "s-xai",
-            json!([{"id": "permission_mode", "currentValue": "always-approve"}]),
-        );
-        assert_eq!(permission_mode_allowed(&hub, &xai), Ok(()));
-
-        // Other PortableV1 providers are refused.
-        let other = register(
-            &hub,
-            "s-other",
-            "other",
-            Some(PermissionBehavior::PortableV1),
-            false,
-        );
-        hub.set_config_options(
-            "s-other",
-            json!([{"id": "mode", "currentValue": "default"}]),
-        );
-        assert_eq!(
-            permission_mode_allowed(&hub, &other),
-            Err("permission_mode_denied")
-        );
-
-        // Provider support is independent of exposure. A permitted override
-        // still needs the Provider's confirmed permission contract.
-        let claude_code = register(
-            &hub,
-            "s-claude-code",
-            "claude-code",
-            Some(PermissionBehavior::AcpSessionModeBypassPermissionsV1),
-            false,
-        );
-        assert!(provider_supports_commands(&codex));
-        assert!(provider_supports_commands(&claude_code));
-        assert!(provider_supports_commands(&ag));
-        assert!(provider_supports_commands(&xai));
-        assert!(!provider_supports_commands(&other));
+        // Confirmed permission modes that previously allowed remote Cowboy
+        // commands cannot enable them outside Antigravity split execution.
+        for (provider, permission, key, mode) in [
+            (
+                "antigravity",
+                PermissionBehavior::PortableV1,
+                "mode",
+                "default",
+            ),
+            (
+                "codex",
+                PermissionBehavior::AcpConfigFullAccessV1,
+                "mode",
+                "agent-full-access",
+            ),
+            (
+                "claude-code",
+                PermissionBehavior::AcpSessionModeBypassPermissionsV1,
+                "mode",
+                "bypassPermissions",
+            ),
+            (
+                "gemini",
+                PermissionBehavior::AcpSessionModeYoloV1,
+                "mode",
+                "yolo",
+            ),
+            (
+                "xai",
+                PermissionBehavior::XaiSessionV1,
+                "permission_mode",
+                "always-approve",
+            ),
+            ("other", PermissionBehavior::PortableV1, "mode", "default"),
+        ] {
+            for remote in [false, true] {
+                if provider == "antigravity" && remote {
+                    continue;
+                }
+                let meta = register(
+                    &hub,
+                    &format!("s-{provider}-{remote}"),
+                    provider,
+                    Some(permission.clone()),
+                    remote,
+                    false,
+                );
+                hub.set_config_options(&meta.id, json!([{"id": key, "currentValue": mode}]));
+                assert!(!capability_exposure::commands_supported(&meta));
+                assert_eq!(
+                    permission_mode_allowed(&hub, &meta),
+                    Err("permission_denied")
+                );
+            }
+        }
 
         // Managed children are refused even with Antigravity default mode.
         let child = register(
@@ -699,6 +650,7 @@ mod tests {
             "s-child",
             "antigravity",
             Some(PermissionBehavior::PortableV1),
+            false,
             true,
         );
         hub.set_config_options(
@@ -720,18 +672,6 @@ mod tests {
         };
         let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
         let state = &fixture.state;
-        for provider in ["grok", "xai"] {
-            let meta = register(
-                &state.hub,
-                provider,
-                provider,
-                Some(PermissionBehavior::XaiSessionV1),
-                false,
-            );
-            assert!(provider_supports_commands(&meta));
-            assert!(!capability_exposure::policy(state, &meta).commands);
-        }
-        let meta = fixture.add("commands-parent", "codex", false).await;
         let invocation = Invocation {
             clear_epoch: None,
             grant_id: "grant".into(),
@@ -739,73 +679,110 @@ mod tests {
             peer_wait_ms: 0,
             peer_wait_supported: false,
         };
-        let start = execute_start(
-            state,
-            &meta,
-            json!({"command":"echo hello"}),
-            "new",
-            &invocation,
-        )
-        .await
-        .unwrap();
-        assert_eq!(
-            start,
-            refused(
-                "native_background_preferred",
-                "Use your native exec_command tool (poll it with write_stdin) for background shell commands."
-            )
-        );
-
         let store = state.store.as_ref().unwrap();
-        assert!(matches!(
+        for (provider, remote) in [("codex", false), ("antigravity", true)] {
+            let meta = fixture.add(provider, provider, remote).await;
+            assert_eq!(capability_exposure::policy(state, &meta).commands, remote);
+            let command_id = format!("bg-existing-{provider}");
+            assert!(matches!(
+                store
+                    .admit_background_command(AdmitBackgroundCommand {
+                        command_id: command_id.clone(),
+                        session_id: meta.id.clone(),
+                        owner_user_id: meta.owner_user_id.clone().unwrap(),
+                        provider_account_id: String::new(),
+                        target_machine_id: "hawk".into(),
+                        operation_id: "old".into(),
+                        args_hash: "hash".into(),
+                        expected_clear_generation: Some(0),
+                        command_preview: "echo hello".into(),
+                        cwd: meta.cwd.clone(),
+                        deadline_ms: 2_000_000,
+                        now_ms: 1_000_000,
+                    })
+                    .await
+                    .unwrap(),
+                AdmitBackgroundCommandOutcome::Admitted(_)
+            ));
             store
-                .admit_background_command(AdmitBackgroundCommand {
-                    command_id: "bg-existing".into(),
-                    session_id: meta.id.clone(),
-                    owner_user_id: meta.owner_user_id.clone().unwrap(),
-                    provider_account_id: String::new(),
-                    target_machine_id: "hawk".into(),
-                    operation_id: "old".into(),
-                    args_hash: "hash".into(),
-                    expected_clear_generation: Some(0),
-                    command_preview: "echo hello".into(),
-                    cwd: meta.cwd.clone(),
-                    deadline_ms: 2_000_000,
-                    now_ms: 1_000_000,
+                .settle_background_command(SettleBackgroundCommand {
+                    command_id: command_id.clone(),
+                    state: BackgroundCommandState::Completed,
+                    cleanup_state: BackgroundCleanupState::Confirmed,
+                    exit_code: Some(0),
+                    reason: None,
+                    output_preview: Some("hello".into()),
+                    output_total_bytes: 5,
+                    output_truncated: false,
+                    finished_at_ms: 1_001_000,
+                    now_ms: 1_001_000,
+                    enqueue_notice: false,
+                    notice_text: None,
                 })
                 .await
-                .unwrap(),
-            AdmitBackgroundCommandOutcome::Admitted(_)
-        ));
-        store
-            .settle_background_command(SettleBackgroundCommand {
-                command_id: "bg-existing".into(),
-                state: BackgroundCommandState::Completed,
-                cleanup_state: BackgroundCleanupState::Confirmed,
-                exit_code: Some(0),
-                reason: None,
-                output_preview: Some("hello".into()),
-                output_total_bytes: 5,
-                output_truncated: false,
-                finished_at_ms: 1_001_000,
-                now_ms: 1_001_000,
-                enqueue_notice: false,
-                notice_text: None,
-            })
-            .await
-            .unwrap()
-            .unwrap();
-        let list = read_list(state, &meta, &json!({})).await.unwrap();
-        assert_eq!(list["commands"][0]["command_id"], "bg-existing");
-        let read = read_one(state, &meta, &json!({"command_id":"bg-existing"}))
+                .unwrap()
+                .unwrap();
+
+            // An old Codex enable is now ignored. Antigravity remote may
+            // explicitly turn commands off after having started one.
+            state.hub.set_setting(
+                format!(
+                    "{}{}",
+                    crate::core::settings_keys::SESSION_CAPABILITIES_PREFIX,
+                    meta.id
+                ),
+                json!({"schema":1,"revision":1,"commands":!remote}),
+            );
+            assert!(!capability_exposure::policy(state, &meta).commands);
+            let start = execute_start(
+                state,
+                &meta,
+                json!({"command":"echo hello"}),
+                "new",
+                &invocation,
+            )
             .await
             .unwrap();
-        assert_eq!(read["output"], "hello");
-        let stop = execute_stop(state, &meta, json!({"command_id":"bg-existing"}))
+            assert_eq!(
+                start["error"]["code"],
+                if remote {
+                    "capability_disabled"
+                } else {
+                    "native_background_preferred"
+                }
+            );
+            assert!(
+                store
+                    .background_command_by_operation(&meta.id, "new")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+
+            let list = read_list(state, &meta, &json!({})).await.unwrap();
+            assert_eq!(list["commands"][0]["command_id"], command_id);
+            let args = json!({"command_id":command_id});
+            let read = read_one(state, &meta, &args).await.unwrap();
+            assert_eq!(read["output"], "hello");
+            let read = execute_read(state, &meta, args.clone()).await.unwrap();
+            assert_eq!(read["value"]["output"], "hello");
+            let stop = execute_stop(state, &meta, args).await.unwrap();
+            assert_eq!(stop["state"], "ok");
+            assert_eq!(stop["value"]["status"], "completed");
+            assert_eq!(
+                receipt(state, &meta, "old").await.unwrap()["value"]["command"]["status"],
+                "completed"
+            );
+        }
+        let ag = state.hub.session_info("antigravity").unwrap().meta;
+        assert_eq!(
+            read_one(state, &ag, &json!({"command_id":"bg-existing-codex"})).await,
+            Err("not_found".into())
+        );
+        let stop = execute_stop(state, &ag, json!({"command_id":"bg-existing-codex"}))
             .await
             .unwrap();
-        assert_eq!(stop["state"], "ok");
-        assert_eq!(stop["value"]["status"], "completed");
+        assert_eq!(stop["error"]["code"], "not_found");
     }
 
     #[tokio::test]
@@ -823,7 +800,7 @@ mod tests {
             agent_actions: true,
             mcp: false,
         };
-        let status = |meta| crate::server::agent_api::status(state, meta, &grant);
+        let status = |meta: &SessionMeta| crate::server::agent_api::status(state, meta, &grant);
         let unavailable = status(&ag);
         for absent in ["commands", "swarm", "workflows", "orchestrator_accepted"] {
             assert!(unavailable.get(absent).is_none(), "{absent}");
@@ -867,6 +844,66 @@ mod tests {
         ] {
             assert!(codex.get(absent).is_none(), "{absent}");
         }
+        // Even a ready Machine, permissive Service selectors and a saved
+        // legacy enable must not advertise or admit commands in other modes.
+        let broad = crate::config::check_text(
+            crate::config::Scope::Service,
+            "schema = 1\n[capabilities]\ncommands = [\"*:*\"]",
+            None,
+        );
+        state.service_config.reload(&broad).unwrap();
+        let invocation = Invocation {
+            clear_epoch: None,
+            grant_id: "grant".into(),
+            worker_epoch: None,
+            peer_wait_ms: 0,
+            peer_wait_supported: false,
+        };
+        for (provider, remote, code) in [
+            ("antigravity", false, "native_background_preferred"),
+            ("codex", true, "native_background_preferred"),
+            ("codex-deepseek", false, "native_background_preferred"),
+            ("claude-code", true, "native_background_preferred"),
+            ("claude-deepseek", false, "native_background_preferred"),
+            ("grok", true, "capability_disabled"),
+            ("xai", false, "capability_disabled"),
+        ] {
+            let meta = fixture
+                .add(&format!("{provider}-{remote}"), provider, remote)
+                .await;
+            state.hub.set_setting(
+                format!(
+                    "{}{}",
+                    crate::core::settings_keys::SESSION_CAPABILITIES_PREFIX,
+                    meta.id
+                ),
+                json!({"schema":1,"revision":1,"commands":true}),
+            );
+            assert!(!commands_ready(state, &meta));
+            assert!(status(&meta).get("commands").is_none());
+            let exposure = crate::server::agent_api::manifest::exposure(state, &meta);
+            assert!(!exposure.commands);
+            let start = execute_start(
+                state,
+                &meta,
+                json!({"command":"echo hello"}),
+                "new",
+                &invocation,
+            )
+            .await
+            .unwrap();
+            assert_eq!(start["error"]["code"], code, "{provider}/{remote}");
+            assert!(
+                state
+                    .store
+                    .as_ref()
+                    .unwrap()
+                    .background_command_by_operation(&meta.id, "new")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
         state.hub.set_setting(
             format!(
                 "{}{}",
@@ -877,6 +914,7 @@ mod tests {
         );
         let overridden = status(&ag);
         assert!(overridden.get("commands").is_none());
+        assert_ne!(remote["revision"], overridden["revision"]);
         assert!(overridden.get("subagents").is_none());
         assert_eq!(overridden["swarm"], json!({"enabled":true}));
     }

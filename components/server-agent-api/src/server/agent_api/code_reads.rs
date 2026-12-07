@@ -487,10 +487,7 @@ mod tests {
         let fixture = Fixture::new(std::sync::Arc::new(crate::server::agent_api::Bridge)).await;
         let state = &fixture.state;
         let meta = fixture.add("code-read-policy", "codex", false).await;
-        state.hub.set_setting(
-            format!("{SESSION_CAPABILITIES_PREFIX}{}", meta.id),
-            json!({"schema":1,"revision":1,"code_reads":false,"code_extras":false,"post_edit":"off"}),
-        );
+        // Defaults alone refuse public reads and skip the adapter's observation.
         for op in [
             "code.diagnostics",
             "code.hover",
@@ -538,6 +535,12 @@ mod tests {
                     .await
                     .unwrap_err(),
                 "invalid_argument: query must be a string"
+            );
+            assert!(
+                read(state, &meta, "code.diagnostics", &json!({}))
+                    .await
+                    .unwrap_err()
+                    .starts_with("invalid_argument:")
             );
             assert_eq!(
                 check(state, &meta, &json!({}), "test")

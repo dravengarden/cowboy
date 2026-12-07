@@ -171,6 +171,48 @@ fn capability_exposure_selectors_use_exact_provider_ids_and_modes() {
 }
 
 #[test]
+fn capability_exposure_defaults_are_native_first_and_code_can_opt_in() {
+    let defaults = Config::defaults(Scope::Service);
+    assert_eq!(
+        defaults.get(&schema::CAPABILITIES_COMMANDS).as_ref(),
+        ["antigravity:remote"]
+    );
+    for key in [
+        &schema::CAPABILITIES_CODE_READS,
+        &schema::CAPABILITIES_CODE_EXTRAS,
+        &schema::CAPABILITIES_POST_EDIT_OBSERVE,
+        &schema::CAPABILITIES_POST_EDIT_INJECT,
+    ] {
+        assert!(defaults.get(key).is_empty(), "{}", key.path);
+    }
+    let config = check_text(
+        Scope::Service,
+        r#"
+        schema = 1
+        [capabilities]
+        code_reads = ["codex:native"]
+        post_edit_observe = ["antigravity:remote"]
+        "#,
+        None,
+    )
+    .config
+    .unwrap();
+    assert_eq!(
+        config.get(&schema::CAPABILITIES_CODE_READS).as_ref(),
+        ["codex:native"]
+    );
+    assert_eq!(
+        config.get(&schema::CAPABILITIES_POST_EDIT_OBSERVE).as_ref(),
+        ["antigravity:remote"]
+    );
+    assert!(
+        config
+            .get(&schema::CAPABILITIES_POST_EDIT_INJECT)
+            .is_empty()
+    );
+}
+
+#[test]
 fn picker_hidden_project_patterns_have_a_live_service_schema() {
     let schema = json_schema(Scope::Service);
     let field = schema["fields"]

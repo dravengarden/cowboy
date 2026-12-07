@@ -124,6 +124,35 @@ struct Discovery {
     failed: Option<String>,
 }
 
+impl Discovery {
+    fn capabilities(&self, is_orchestrated_child: bool, managed: bool) -> Value {
+        // The broker is constructed only by Antigravity's split-execution
+        // launch path. Respect the Controller's policy there as well as the
+        // worker's own child fence, even with a retained Controller.
+        let background_commands = !is_orchestrated_child && !managed && self.background_commands;
+        let mut capabilities = json!({
+            "backgroundCommands": background_commands,
+            "orchestratorAccepted": !is_orchestrated_child && self.orchestrator_accepted,
+            "durableSubagents": !is_orchestrated_child && self.durable_subagents,
+            "subagentWorktrees": !is_orchestrated_child && self.subagent_worktrees,
+            "cowboySwarm": !is_orchestrated_child && self.cowboy_swarm,
+            "cowboyWorkflows": !is_orchestrated_child && self.cowboy_workflows,
+        });
+        if !is_orchestrated_child && let Some(experimental) = &self.experimental {
+            let mut experimental = experimental.clone();
+            // Do not forward a second, inconsistent capability through the
+            // legacy experimental map when the explicit switch is off.
+            if !background_commands {
+                experimental.remove("cowboyCommands");
+            }
+            if !experimental.is_empty() {
+                capabilities["experimental"] = Value::Object(experimental);
+            }
+        }
+        capabilities
+    }
+}
+
 struct ServerInit {
     instructions: String,
     tools: Vec<Value>,
@@ -600,17 +629,8 @@ impl Broker {
             .chain(user_found.instructions.iter())
             .map(String::as_str)
             .collect();
-        let mut capabilities = json!({
-            "backgroundCommands": !is_orchestrated_child && found.background_commands,
-            "orchestratorAccepted": !is_orchestrated_child && found.orchestrator_accepted,
-            "durableSubagents": !is_orchestrated_child && found.durable_subagents,
-            "subagentWorktrees": !is_orchestrated_child && found.subagent_worktrees,
-            "cowboySwarm": !is_orchestrated_child && found.cowboy_swarm,
-            "cowboyWorkflows": !is_orchestrated_child && found.cowboy_workflows,
-        });
-        if !is_orchestrated_child && let Some(experimental) = &found.experimental {
-            capabilities["experimental"] = Value::Object(experimental.clone());
-        }
+        let capabilities =
+            found.capabilities(is_orchestrated_child, client.binding.managed.is_some());
         json!({"result": {
             "tools": tools,
             "instructions": instructions.join("\n\n"),
@@ -1392,5 +1412,34 @@ not json
         let bounded = bounded_experimental(&oversized).unwrap();
         assert!(bounded.contains_key("ok"));
         assert!(!bounded.contains_key("huge"));
+    }
+
+    #[test]
+    fn extension_broker_background_commands_follow_remote_policy_and_child_fences() {
+        let discovery = Discovery {
+            background_commands: true,
+            experimental: Some(serde_json::Map::from_iter([
+                ("cowboyCommands".to_owned(), json!({"enabled":true})),
+                ("other".to_owned(), json!({"enabled":true})),
+            ])),
+            ..Discovery::default()
+        };
+        let ordinary = discovery.capabilities(false, false);
+        assert_eq!(ordinary["backgroundCommands"], true);
+        assert_eq!(ordinary["experimental"]["cowboyCommands"]["enabled"], true);
+
+        for (orchestrated, managed) in [(true, false), (false, true)] {
+            let blocked = discovery.capabilities(orchestrated, managed);
+            assert_eq!(blocked["backgroundCommands"], false);
+            assert!(blocked["experimental"].get("cowboyCommands").is_none());
+        }
+        let disabled = Discovery {
+            background_commands: false,
+            ..discovery
+        }
+        .capabilities(false, false);
+        assert_eq!(disabled["backgroundCommands"], false);
+        assert!(disabled["experimental"].get("cowboyCommands").is_none());
+        assert_eq!(disabled["experimental"]["other"]["enabled"], true);
     }
 }

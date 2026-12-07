@@ -439,7 +439,7 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
     hub.set_setting(
         format!("{SESSION_CAPABILITIES_PREFIX}{}", parent.id),
         json!({
-            "schema":1,"revision":4,"code_reads":false,"post_edit":"off","workflows":false
+            "schema":1,"revision":4,"commands":true,"code_reads":false,"post_edit":"off","workflows":false
         }),
     );
     let bindings = json!([{"name":"suger","server":{"plugin_id":"suger",
@@ -545,12 +545,18 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
     assert_eq!(expected.calls.targets[0].agent, "antigravity");
     let expected = capability_exposure::policy(state, &parent);
     assert_eq!(capability_exposure::policy(state, &target), expected);
-    assert!(expected.commands && expected.swarm && expected.code_extras);
+    // A legacy enable cannot be carried into a non-Antigravity delegate.
+    assert!(!expected.commands && expected.swarm && expected.code_extras);
     assert!(!expected.subagents && !expected.workflows && !expected.code_reads);
     assert_eq!(
         hub.setting(&format!("{SESSION_CAPABILITIES_PREFIX}{}", target.id))
             .unwrap()["revision"],
         0
+    );
+    assert_eq!(
+        hub.setting(&format!("{SESSION_CAPABILITIES_PREFIX}{}", target.id))
+            .unwrap()["commands"],
+        false
     );
     assert_eq!(
         web::mcp_bindings::defaults::observation(hub, &target.id),

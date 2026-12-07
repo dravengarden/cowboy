@@ -463,6 +463,124 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn native_first_defaults_hide_code_discovery_and_revision_tracks_opt_in() {
+        use crate::core::settings_keys::SESSION_CAPABILITIES_PREFIX;
+        use crate::server::capability_exposure::test_support::Fixture;
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let meta = fixture.add("native-discovery", "codex", false).await;
+        let grant = Grant {
+            grant_id: "grant".into(),
+            parent_session_id: meta.id.clone(),
+            agent_api: true,
+            agent_actions: true,
+            mcp: false,
+        };
+        let disabled = exposure(state, &meta);
+        assert_eq!(disabled, HelpExposure::default());
+        let before = status(state, &meta, &grant);
+        let read_help =
+            |topic: &str, e: &HelpExposure| help(&json!({"topic":topic}), e, &meta).unwrap();
+        let index = read_help("index", &disabled);
+        assert!(!index["help"].as_array().unwrap().contains(&json!("code")));
+        assert!(
+            !index["help"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("commands"))
+        );
+        for topic in ["index", "read", "actions", "blitz"] {
+            let card = read_help(topic, &disabled);
+            assert_eq!(card["revision"], before["revision"]);
+            let text = card.to_string();
+            for token in READ_OPERATIONS
+                .iter()
+                .chain(INVOKE_OPERATIONS)
+                .copied()
+                .filter(|op| op.starts_with("code.") || op.starts_with("commands."))
+                .chain(["code:CodeApi", "interface CodeApi", "commands: {"])
+            {
+                assert!(!text.contains(token), "{topic} exposes {token}");
+                assert!(
+                    !before.to_string().contains(token),
+                    "status exposes {token}"
+                );
+            }
+        }
+        let sdk = read_help("read", &disabled);
+        let blitz = read_help("blitz", &disabled);
+        // The stdio MCP resource cowboy://sdk/v1 returns precisely the
+        // types from help("read"); the Blitz manifest carries the same SDK.
+        assert_eq!(blitz["sdk"], sdk["types"]);
+        assert_eq!(
+            blitz["manifest_revision"],
+            before["blitz_manifest_revision"]
+        );
+        assert!(!operations(&filtered_manifest(&disabled)).iter().any(|op| {
+            let name = op["name"].as_str().unwrap();
+            name.starts_with("code.") || name.starts_with("commands.")
+        }));
+        for op in READ_OPERATIONS
+            .iter()
+            .chain(INVOKE_OPERATIONS)
+            .filter(|op| op.starts_with("code."))
+        {
+            assert!(
+                help(&json!({"topic":op}), &disabled, &meta).is_err(),
+                "{op}"
+            );
+        }
+
+        // Operators may still opt in to the LSP reads and shadow observation.
+        let selected = crate::config::check_text(
+            crate::config::Scope::Service,
+            "schema = 1\n[capabilities]\ncode_reads = [\"codex:native\"]\npost_edit_observe = [\"codex:native\"]",
+            None,
+        );
+        state.service_config.reload(&selected).unwrap();
+        let enabled = exposure(state, &meta);
+        assert!(enabled.code_reads && !enabled.code_extras);
+        let after = status(state, &meta, &grant);
+        assert_ne!(before["revision"], after["revision"]);
+        assert_ne!(
+            before["blitz_manifest_revision"],
+            after["blitz_manifest_revision"]
+        );
+        let index = read_help("index", &enabled);
+        assert!(
+            index["read"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("code.diagnostics"))
+        );
+        assert!(
+            !index["read"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("code.search"))
+        );
+        assert!(!index.to_string().contains("code.post_edit"));
+        let sdk = read_help("read", &enabled);
+        assert!(sdk["types"].as_str().unwrap().contains("code:CodeApi"));
+        let blitz = read_help("blitz", &enabled);
+        assert_eq!(blitz["revision"], after["revision"]);
+        assert_eq!(blitz["manifest_revision"], after["blitz_manifest_revision"]);
+        assert_eq!(blitz["sdk"], sdk["types"]);
+        assert!(!blitz.to_string().contains("code.post_edit"));
+        state.hub.set_setting(
+            format!("{SESSION_CAPABILITIES_PREFIX}{}", meta.id),
+            json!({"schema":1,"revision":1,"code_reads":false,"post_edit":"off"}),
+        );
+        assert_eq!(exposure(state, &meta), disabled);
+        let restored = status(state, &meta, &grant);
+        assert_eq!(restored["revision"], before["revision"]);
+        assert_eq!(
+            restored["blitz_manifest_revision"],
+            before["blitz_manifest_revision"]
+        );
+    }
+
     #[test]
     fn blitz_sdk_js_covers_every_read_namespace() {
         let sdk_js = include_str!("blitz_sdk.js");

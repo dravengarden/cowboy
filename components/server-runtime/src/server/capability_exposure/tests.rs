@@ -24,8 +24,8 @@ fn default_matrix_matches_exact_provider_and_run_mode() {
             assert_eq!(policy.commands, antigravity_remote);
             assert_eq!(policy.subagents, antigravity_remote);
             assert!(!policy.swarm && !policy.workflows);
-            assert!(policy.code_reads && !policy.code_extras);
-            assert_eq!(policy.post_edit, PostEditMode::Shadow);
+            assert!(!policy.code_reads && !policy.code_extras);
+            assert_eq!(policy.post_edit, PostEditMode::Off);
             assert_eq!(
                 policy.run_mode.as_str(),
                 if remote { "remote" } else { "native" }
@@ -45,7 +45,7 @@ fn selectors_respect_both_axes_and_inject_implies_observe() {
         subagents = ["*:native"]
         swarm = ["codex:*"]
         workflows = ["*:*"]
-        code_reads = []
+        code_reads = ["codex:*"]
         code_extras = ["antigravity:*"]
         post_edit_observe = ["codex-deepseek:remote"]
         post_edit_inject = ["codex:remote"]
@@ -56,22 +56,70 @@ fn selectors_respect_both_axes_and_inject_implies_observe() {
     .unwrap();
     let hub = Hub::new();
     let remote = CapabilityPolicy::defaults(&config, &register(&hub, "remote", "codex", true));
-    assert!(remote.commands && remote.swarm && remote.workflows);
-    assert!(!remote.subagents && !remote.code_reads && !remote.code_extras);
+    assert!(!remote.commands && remote.swarm && remote.workflows);
+    assert!(remote.code_reads && !remote.subagents && !remote.code_extras);
     assert_eq!(remote.post_edit, PostEditMode::Inject);
 
     let native = CapabilityPolicy::defaults(&config, &register(&hub, "native", "codex", false));
     assert!(!native.commands && native.subagents && native.swarm && native.workflows);
+    assert!(native.code_reads);
     assert_eq!(native.post_edit, PostEditMode::Off);
 
     let variant =
         CapabilityPolicy::defaults(&config, &register(&hub, "variant", "codex-deepseek", true));
     assert!(!variant.commands && !variant.swarm && variant.workflows);
+    assert!(!variant.code_reads);
     assert_eq!(variant.post_edit, PostEditMode::Shadow);
 
     let ag = CapabilityPolicy::defaults(&config, &register(&hub, "ag", "antigravity", false));
     assert!(ag.code_extras && ag.subagents && ag.workflows);
+    assert!(!ag.commands && !ag.code_reads);
     assert_eq!(ag.post_edit, PostEditMode::Off);
+}
+
+#[test]
+fn commands_cannot_widen_beyond_antigravity_remote() {
+    let hub = Hub::new();
+    let config = |selectors: &str| {
+        check_text(
+            Scope::Service,
+            &format!("schema = 1\n[capabilities]\ncommands = {selectors}"),
+            None,
+        )
+        .config
+        .unwrap()
+    };
+    let broad = config(r#"["*:*"]"#);
+    let disabled = config("[]");
+    // Legacy explicit overrides may already exist or be inherited.
+    let enable = decode(Some(json!({"schema":1,"revision":1,"commands":true}))).unwrap();
+    let disable = decode(Some(json!({"schema":1,"revision":1,"commands":false}))).unwrap();
+    for provider in [
+        "antigravity",
+        "antigravity-variant",
+        "codex",
+        "codex-deepseek",
+        "claude-code",
+        "claude-deepseek",
+        "grok",
+        "xai",
+        "other",
+    ] {
+        for remote in [false, true] {
+            let meta = register(&hub, &format!("{provider}-{remote}"), provider, remote);
+            let supported = provider == "antigravity" && remote;
+            let broad_defaults = CapabilityPolicy::defaults(&broad, &meta);
+            assert_eq!(broad_defaults.commands, supported);
+            for config in [&broad, &disabled] {
+                let defaults = CapabilityPolicy::defaults(config, &meta);
+                assert_eq!(
+                    defaults.effective(Some(&enable), &meta, false).commands,
+                    supported
+                );
+                assert!(!defaults.effective(Some(&disable), &meta, false).commands);
+            }
+        }
+    }
 }
 
 #[test]
@@ -84,7 +132,7 @@ fn hard_invariants_override_all_four_creation_switches_only() {
         "code_reads":true,"code_extras":true,"post_edit":"inject",
     })))
     .unwrap();
-    let unfenced = defaults.effective(Some(&update), fenced(&hub, &meta));
+    let unfenced = defaults.effective(Some(&update), &meta, fenced(&hub, &meta));
     assert!(unfenced.commands && unfenced.subagents && unfenced.swarm && unfenced.workflows);
     let managed = ExecutionBinding::from_record(json!(ManagedChildV1 {
         schema: 1,
@@ -130,7 +178,7 @@ fn hard_invariants_override_all_four_creation_switches_only() {
         child,
     ] {
         assert!(fenced(&hub, &blocked));
-        let policy = defaults.effective(Some(&update), fenced(&hub, &blocked));
+        let policy = defaults.effective(Some(&update), &blocked, fenced(&hub, &blocked));
         assert!(!policy.commands && !policy.subagents && !policy.swarm && !policy.workflows);
         assert!(policy.code_reads && policy.code_extras);
         assert_eq!(policy.post_edit, PostEditMode::Inject);
@@ -155,10 +203,10 @@ fn partial_patch_preserves_other_fields_and_null_restores_defaults() {
         json!(proposed),
         json!({"schema":1,"revision":3,"code_reads":false,"swarm":false})
     );
-    let effective = defaults.effective(Some(&proposed), false);
+    let effective = defaults.effective(Some(&proposed), &meta, false);
     assert!(!effective.commands && !effective.swarm && !effective.code_reads);
-    assert_eq!(effective.post_edit, PostEditMode::Shadow);
-    assert!(widens(defaults, Some(&current), &proposed, false));
+    assert_eq!(effective.post_edit, PostEditMode::Off);
+    assert!(!widens(defaults, Some(&current), &proposed, &meta, false));
 
     for invalid in [
         json!({"commands":"true"}),

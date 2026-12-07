@@ -18,7 +18,7 @@ schema = 1
 # picker_hidden = []
 
 [capabilities]
-# Sessions that can start Cowboy background commands.
+# Antigravity remote sessions that can start Cowboy background commands. Other Providers and native sessions cannot enable them.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # commands = ["antigravity:remote"]
 # Sessions that can define, start or send to Cowboy subagents.
@@ -32,13 +32,13 @@ schema = 1
 # workflows = []
 # Sessions that can request Cowboy diagnostics, hover and code summaries.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
-# code_reads = ["*:*"]
+# code_reads = []
 # Sessions that can request Cowboy code search, outlines, symbols and checks.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # code_extras = []
 # Sessions that measure post-edit diagnostics in shadow mode.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
-# post_edit_observe = ["*:*"]
+# post_edit_observe = []
 # Sessions that receive Cowboy post-edit diagnostics. Implies observation.
 # array of at most 32 selectors `<provider>:<mode>` with a lowercase Provider ID (1-64 ASCII characters, digits and hyphens allowed, starting with a letter or digit) or `*`, and mode `native`, `remote` or `*`; applies live.
 # post_edit_inject = []

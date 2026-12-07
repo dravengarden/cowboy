@@ -216,9 +216,9 @@ ignored: it admits nothing. Remove it and list the admitted accounts instead.
 | Service | `capabilities.subagents` | `["antigravity:remote"]` | live |
 | Service | `capabilities.swarm` | `[]` | live |
 | Service | `capabilities.workflows` | `[]` | live |
-| Service | `capabilities.code_reads` | `["*:*"]` | live |
+| Service | `capabilities.code_reads` | `[]` | live |
 | Service | `capabilities.code_extras` | `[]` | live |
-| Service | `capabilities.post_edit_observe` | `["*:*"]` | live |
+| Service | `capabilities.post_edit_observe` | `[]` | live |
 | Service | `capabilities.post_edit_inject` | `[]` | live |
 | Service | `delegation.codex_min_remaining_percent` | `1` | live (deprecated) |
 | Service | `delegation.sol_max_active_per_parent` | `3` | live (deprecated) |

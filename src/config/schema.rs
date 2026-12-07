@@ -107,7 +107,6 @@ pub const DELEGATION_SOL_MAX_ACTIVE_PER_PARENT: Key<i64> =
     Key::new(Scope::Service, "delegation.sol_max_active_per_parent");
 
 const ANTIGRAVITY_REMOTE: &[Cow<'static, str>] = &[Cow::Borrowed("antigravity:remote")];
-const EVERY_SESSION: &[Cow<'static, str>] = &[Cow::Borrowed("*:*")];
 
 const fn capability_field(key: &Key<Patterns>, default: Patterns, doc: &'static str) -> Field {
     Field {
@@ -193,7 +192,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
     capability_field(
         &CAPABILITIES_COMMANDS,
         Cow::Borrowed(ANTIGRAVITY_REMOTE),
-        "Sessions that can start Cowboy background commands.",
+        "Antigravity remote sessions that can start Cowboy background commands. Other Providers and native sessions cannot enable them.",
     ),
     capability_field(
         &CAPABILITIES_SUBAGENTS,
@@ -212,7 +211,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
     ),
     capability_field(
         &CAPABILITIES_CODE_READS,
-        Cow::Borrowed(EVERY_SESSION),
+        Cow::Borrowed(&[]),
         "Sessions that can request Cowboy diagnostics, hover and code summaries.",
     ),
     capability_field(
@@ -222,7 +221,7 @@ pub static SERVICE_FIELDS: &[Field] = &[
     ),
     capability_field(
         &CAPABILITIES_POST_EDIT_OBSERVE,
-        Cow::Borrowed(EVERY_SESSION),
+        Cow::Borrowed(&[]),
         "Sessions that measure post-edit diagnostics in shadow mode.",
     ),
     capability_field(
