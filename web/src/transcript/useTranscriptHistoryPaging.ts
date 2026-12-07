@@ -21,6 +21,7 @@ import {
 import {
   evaluateViewportBackfillFrame,
   runScrollbackFillLoop,
+  scrollbackRequestHeight,
   type ScrollbackRunArgs,
   type SessionPagingSnapshot,
 } from "./transcriptHistoryHelpers";
@@ -192,7 +193,7 @@ function createOlderPageRequester(args: {
     const run = ++scrollbackFillRunRef.current;
     scrollbackFillActiveRef.current = true;
     setScrollbackFailed(false);
-    const targetHeight = Math.min(240, Math.max(144, el.clientHeight * 0.24));
+    const targetHeight = scrollbackRequestHeight(el);
     const idleBandHeight =
       el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]")?.getBoundingClientRect()
         .height ?? 0;

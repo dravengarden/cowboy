@@ -29,6 +29,19 @@ import {
 } from "./TranscriptTailIndicators";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
+/** Off-screen prefetch keeps the quiet boundary geometry until rows arrive. */
+export function scrollbackRequestHeight(el: HTMLElement): number {
+  const fromTop = el.scrollHeight - el.clientHeight - columnReverseDistanceFromLatest(el.scrollTop);
+  if (fromTop > el.clientHeight) {
+    const boundary = el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]");
+    const viewport = el.getBoundingClientRect();
+    const bounds = boundary?.getBoundingClientRect();
+    if (!bounds || bounds.bottom <= viewport.top || bounds.top >= viewport.bottom)
+      return SCROLLBACK_IDLE_BOUNDARY_HEIGHT;
+  }
+  return Math.min(240, Math.max(144, el.clientHeight * 0.24));
+}
+
 export interface SessionPagingSnapshot {
   beforeSeq: number | null;
   reachedStart: boolean;

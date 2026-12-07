@@ -26,24 +26,32 @@ export const TranscriptScaleContext = createContext<TranscriptScaleContextValue 
 const COLUMN_WIDTH = "--cowboy-transcript-column-width";
 const USER_PADDING = "--cowboy-transcript-user-padding-inline";
 
-/** Deliver layout writes before the next frame, not inside ResizeObserver:
- * Transcript already observes ancestor rows. Updating their size from a
- * deeper observer callback otherwise leaves an undelivered notification.
+const pendingBoxUpdates = new Set<() => void>();
+let boxFrame: number | null = null;
+
+/** Deliver layout writes together before the next frame, not inside
+ * ResizeObserver: Transcript already observes ancestor rows.
  */
-function observeBox(element: HTMLElement, update: (size: DOMRectReadOnly) => void): () => void {
-  let frame = 0;
+export function observeBox(element: HTMLElement, update: () => void): () => void {
   const observer = new ResizeObserver(([entry]) => {
     if (!entry) return;
-    cancelAnimationFrame(frame);
-    frame = requestAnimationFrame(() => {
-      frame = 0;
-      update(entry.contentRect);
+    pendingBoxUpdates.add(update);
+    if (boxFrame !== null) return;
+    boxFrame = requestAnimationFrame(() => {
+      boxFrame = null;
+      const updates = [...pendingBoxUpdates];
+      pendingBoxUpdates.clear();
+      for (const apply of updates) apply();
     });
   });
   observer.observe(element);
   return () => {
     observer.disconnect();
-    cancelAnimationFrame(frame);
+    pendingBoxUpdates.delete(update);
+    if (pendingBoxUpdates.size === 0 && boxFrame !== null) {
+      cancelAnimationFrame(boxFrame);
+      boxFrame = null;
+    }
   };
 }
 
@@ -113,6 +121,7 @@ const FRAME_TRANSFORM: CSSProperties = {
   // The transform shrinks paint, not the layout/overflow box. Clip only that
   // excess unscaled geometry; inner pre/table viewports still scroll normally.
   overflow: "clip",
+  height: "var(--cowboy-transcript-frame-height, auto)",
 };
 const CONTENT_COMMON = {
   display: "flow-root",
@@ -162,9 +171,30 @@ function readingSize(surface: "desktop" | "mobile", kind: MarkdownKind): string 
   return desktop ? UI_TYPE.lg : glyphSize(16);
 }
 
-/** The transform fallback supplies the visual size to normal flow using the
- * untransformed content box. Concrete px dimensions stay in lockstep with
- * scale changes in Apple WebKit without synchronous per-message layout reads.
+const FRAME_HEIGHT = "--cowboy-transcript-frame-height";
+const FRAME_WIDTH = "--cowboy-transcript-frame-width";
+
+export function syncFrameSize(
+  outer: HTMLElement,
+  inner: HTMLElement,
+  shrink: boolean,
+  scale: number,
+): void {
+  const height = inner.offsetHeight;
+  const width = shrink ? inner.offsetWidth : 0;
+  const setSize = (property: string, size: number): void => {
+    if (size <= 0) return;
+    const next = scaledPx(size, scale);
+    if (outer.style.getPropertyValue(property) !== next)
+      outer.style.setProperty(property, next);
+  };
+  setSize(FRAME_HEIGHT, height);
+  if (shrink) setSize(FRAME_WIDTH, width);
+}
+
+/** Measure committed text before the parent reader restores its anchor.
+ * Observe later intrinsic changes (lazy Markdown, fonts, images, resize)
+ * separately, using the current layout rather than a stale observer entry.
  */
 function useScaledFrame(
   transform: boolean,
@@ -172,46 +202,26 @@ function useScaledFrame(
   scale: number,
   frame: RefObject<HTMLDivElement | null>,
   content: RefObject<HTMLDivElement | null>,
+  text: string,
 ): void {
   const scaleRef = useRef(scale);
   scaleRef.current = scale;
-  const lastSizeRef = useRef<{ width: number; height: number } | null>(null);
-  const apply = (outer: HTMLDivElement, width: number, height: number): void => {
-    const activeScale = scaleRef.current;
-    const nextHeight = scaledPx(height, activeScale);
-    if (outer.style.height !== nextHeight) outer.style.height = nextHeight;
-    if (shrink) {
-      const nextWidth = scaledPx(width, activeScale);
-      if (outer.style.width !== nextWidth) outer.style.width = nextWidth;
-    } else if (outer.style.width !== "") {
-      outer.style.removeProperty("width");
-    }
-  };
   useLayoutEffect(() => {
     const outer = frame.current;
     const inner = content.current;
-    if (!transform || !outer || !inner) {
-      if (outer) {
-        outer.style.removeProperty("height");
-        outer.style.removeProperty("width");
-      }
-      return;
-    }
-    const stop = observeBox(inner, ({ width, height }) => {
-      lastSizeRef.current = { width, height };
-      apply(outer, width, height);
-    });
+    if (!transform || !outer || !inner) return;
+    const stop = observeBox(inner, () => syncFrameSize(outer, inner, shrink, scaleRef.current));
     return () => {
       stop();
-      outer.style.removeProperty("height");
-      outer.style.removeProperty("width");
+      outer.style.removeProperty(FRAME_HEIGHT);
+      outer.style.removeProperty(FRAME_WIDTH);
     };
   }, [transform, shrink, frame, content]);
   useLayoutEffect(() => {
     const outer = frame.current;
-    if (!transform || !outer || !lastSizeRef.current) return;
-    apply(outer, lastSizeRef.current.width, lastSizeRef.current.height);
-  }, [transform, shrink, scale, frame]);
+    const inner = content.current;
+    if (transform && outer && inner) syncFrameSize(outer, inner, shrink, scale);
+  }, [transform, shrink, scale, frame, content, text]);
 }
 
 /** Scale exactly one stable Markdown chunk (including its source fallback).
@@ -228,7 +238,7 @@ export function TranscriptMarkdown({
   const content = useRef<HTMLDivElement>(null);
   const scale = context?.scale ?? 1;
   const activeTransform = context?.mode === "transform" && !isUnscaled(scale);
-  useScaledFrame(activeTransform, shrink, scale, frame, content);
+  useScaledFrame(activeTransform, shrink, scale, frame, content, markdown.text);
   if (!context) return <Markdown {...markdown} />;
   return (
     <div
@@ -237,7 +247,9 @@ export function TranscriptMarkdown({
       style={
         context.mode === "transform"
           ? activeTransform
-            ? FRAME_TRANSFORM
+            ? shrink
+              ? { ...FRAME_TRANSFORM, width: "var(--cowboy-transcript-frame-width, auto)" }
+              : FRAME_TRANSFORM
             : FRAME_TRANSFORM_UNSCALED
           : FRAME_ZOOM
       }
