@@ -38,6 +38,8 @@ export function ApprovalChoiceButton({
   const tokens = useUiTokens();
   const primary = choice.primary && !choice.reject;
   const disabled = busyId !== null || choice.disabled === true;
+  const localKey = index < 9 ? String(index + 1) : path?.slice(1);
+  const shortcut = localLetters ? localKey : path ? `␣${path}` : null;
   return (
     <ButtonBase
       title={choice.label}
@@ -53,7 +55,7 @@ export function ApprovalChoiceButton({
         flexShrink: compact ? 0 : 1,
         minWidth: 0,
         maxWidth: "100%",
-        minHeight: uiSize(compact ? 24 : 28),
+        minHeight: uiSize(compact || localLetters ? 24 : 28),
         pl: uiSize(primary ? 10 : 8),
         pr: uiSize(4),
         py: uiSize(2),
@@ -65,7 +67,7 @@ export function ApprovalChoiceButton({
           : choice.reject
             ? tokens.tones.error.fg
             : tokens.text.primary,
-        fontSize: compact ? UI_TYPE.sm : UI_TYPE.base,
+        fontSize: compact || localLetters ? UI_TYPE.sm : UI_TYPE.base,
         fontWeight: primary ? UI_WEIGHT.heading : UI_WEIGHT.medium,
         whiteSpace: compact ? "nowrap" : "normal",
         textAlign: "left",
@@ -85,9 +87,9 @@ export function ApprovalChoiceButton({
       <Box component="span" sx={{ minWidth: 0, overflowWrap: "anywhere" }}>
         {choice.label}
       </Box>
-      {path ? (
+      {shortcut ? (
         <Keycap
-          keys={localLetters ? path.slice(1) : `␣${path}`}
+          keys={shortcut}
           size="xs"
           surface={primary ? "onSolid" : "default"}
           state={!disabled && available ? "available" : "inactive"}
@@ -125,9 +127,9 @@ export function ApprovalUnfold({
       }}
     >
       {expanded ? (
-        <UnfoldLessRounded sx={{ fontSize: uiSize(14) }} />
+        <UnfoldLessRounded sx={{ fontSize: uiSize(14), width: uiSize(14), height: uiSize(14) }} />
       ) : (
-        <UnfoldMoreRounded sx={{ fontSize: uiSize(14) }} />
+        <UnfoldMoreRounded sx={{ fontSize: uiSize(14), width: uiSize(14), height: uiSize(14) }} />
       )}
       <Keycap keys="␣AE" size="xs" state={available ? "available" : "inactive"} />
     </ButtonBase>

@@ -165,99 +165,78 @@ test("Compact keeps its ring or Compress glyph and reading without the redundant
   assert(between(composerToolbar, 'id: "clear"', 'id: "overflow"').includes("<CacheImpactMark />"));
 });
 
-test("Prompt has a single paper-plane Send button and measures only that button", () => {
-  const row = createElement(DesktopComposerToolbarView, {
-    session: { stop: { busy: false, open: noop }, dialogs: createElement("div") },
-    editorRef: createRef(),
-    sendButtonRef: createRef(),
-    canInsert: true,
-    sendable: true,
-    canJumpFront: false,
-    canForce: false,
-    pending: false,
-    progress: false,
-    sendLabel: "Send",
-    sendDescription: "Send message",
-    unavailableReason: "",
-    overlayOpen: false,
-    onAttach: noop,
-    onJumpFront: noop,
-    onForce: noop,
-    onSubmit: noop,
-  });
-  const html = renderToStaticMarkup(
-    createElement(
-      BrowserProductTheme,
-      null,
+test("Prompt has one Send dropdown with the paper plane and its Mod+Enter keycap", () => {
+  const render = (overrides: Partial<ComponentProps<typeof DesktopComposerToolbarView>> = {}) => {
+    const row = createElement(DesktopComposerToolbarView, {
+      session: { stop: { busy: false, open: noop }, dialogs: createElement("div") },
+      editorRef: createRef(),
+      sendButtonRef: createRef(),
+      canInsert: true,
+      sendable: true,
+      canJumpFront: false,
+      canForce: false,
+      pending: false,
+      progress: false,
+      sendLabel: "Send",
+      sendDescription: "Send message",
+      unavailableReason: "",
+      overlayOpen: false,
+      onAttach: noop,
+      onJumpFront: noop,
+      onForce: noop,
+      onSubmit: noop,
+      ...overrides,
+    });
+    return renderToStaticMarkup(
       createElement(
-        DesktopWorkspaceProvider,
+        BrowserProductTheme,
         null,
-        createElement(DesktopCommandProvider, null, row),
+        createElement(
+          DesktopWorkspaceProvider,
+          null,
+          createElement(DesktopCommandProvider, null, row),
+        ),
       ),
-    ),
-  );
-  assert.equal((html.match(/data-composer-action="send"/g) ?? []).length, 1);
-  assert.doesNotMatch(
-    html,
-    /data-prompt-send-split|data-(composer-action|prompt-measure)="delivery"/,
-  );
-  const send = between(html, 'data-composer-action="send"', "</button>");
-  assert.match(send, /data-testid="SendIcon"/);
-  assert.match(send, /aria-label="Send message"/);
-  assert(send.includes(desktopShortcutCaps("Mod+Enter").join(" ")));
-  assert(!send.includes(desktopShortcutCaps("Alt+Enter").join(" ")));
+    );
+  };
+  for (const props of [
+    { sendLabel: "Send" as const },
+    { sendLabel: "Send & switch" as const },
+    { sendLabel: "Queue" as const, deliveryOpen: true },
+  ]) {
+    const html = render(props);
+    assert.equal((html.match(/data-composer-action="send"/g) ?? []).length, 1);
+    assert.doesNotMatch(
+      html,
+      /data-prompt-send-split|data-(composer-action|prompt-measure)="delivery"/,
+    );
+    const send = between(html, 'data-composer-action="send"', "</button>");
+    assert.match(send, /data-testid="SendIcon"/);
+    assert.match(send, /aria-label="Send message · Choose delivery mode"/);
+    assert.match(send, /aria-haspopup="menu"/);
+    assert.match(send, new RegExp(`aria-expanded="${"deliveryOpen" in props && props.deliveryOpen ? "true" : "false"}"`));
+    assert.match(send, /data-ui-dropdown-caret=""/);
+    assert(send.indexOf("data-ui-dropdown-caret") < send.indexOf("<kbd"));
+    assert(send.includes(desktopShortcutCaps("Mod+Enter").join(" ")));
+    assert(!send.includes(desktopShortcutCaps("Alt+Enter").join(" ")));
+  }
+  const save = between(render({ primaryAction: "save", sendLabel: "Save" }),
+    'data-composer-action="send"', "</button>");
+  assert.doesNotMatch(save, /data-ui-dropdown-caret|aria-haspopup="menu"/);
   assert.match(foldRow, /width: width\(spec\.id\),/);
   assert.match(foldRow, /\{send && renderSend\(send\)\}/);
   assert.doesNotMatch(composerToolbar, /deliveryAnchor|deliveryRef|join: "(left|right)"/);
+  assert.match(foldRow, /px: uiSize\(6\)/);
+  assert.doesNotMatch(foldRow, /max-width: 360px/);
 });
 
-test("the primary Prompt action sends only directly when no delivery choice is needed", () => {
-  const session: SessionMeta = {
-    id: "bound",
-    title: "Bound",
-    cwd: "/workspace",
-    provider: "codex",
-    status: "running",
-  };
-  const props = { status: session.status, sendLabel: "Send" as const };
-  const state = {
-    session,
-    connected: true,
-    queueCount: 0,
-    callApproval: false,
-  };
-  assert.equal(promptSubmitUsesPicker(props, state), false);
-  assert.equal(promptSubmitUsesPicker({ ...props, sendLabel: "Send & switch" }, state), false);
-  for (const sessionChange of [
-    { status: "busy" as const },
-    { status: "starting" as const },
-    { attention: { approvals: 0, questions: 1 } },
-    { attention: { approvals: 1, questions: 0 } },
-    { awaiting: { delegations: 1, oldest_started_at_ms: 1, needs_owner: true, inputs: 1 } },
-    { paused: true },
-  ]) {
-    assert(
-      promptSubmitUsesPicker(props, { ...state, session: { ...session, ...sessionChange } }),
-      JSON.stringify(sessionChange),
-    );
-  }
-  assert(promptSubmitUsesPicker(props, { ...state, connected: false }));
-  assert(
-    promptSubmitUsesPicker(props, { ...state, callApproval: true }),
-    "A pending managed-call approval needs a choice",
-  );
-  assert(
-    promptSubmitUsesPicker(props, { ...state, queueCount: 1 }),
-    "A non-empty queue needs a choice even while the turn is idle",
-  );
-  for (const sendLabel of ["Queue", "Enqueue", "Send…", "Deliver…"] as const) {
-    assert(promptSubmitUsesPicker({ ...props, sendLabel }, state));
-  }
-  assert.equal(
-    promptSubmitUsesPicker({ ...props, primaryAction: "save" }, { ...state, queueCount: 1 }),
-    false,
-    "An explicitly save-only buffer retains its own primary action",
-  );
+test("click and Mod+Enter share the Desktop mode choice; recovered drafts only save", () => {
+  assert(promptSubmitUsesPicker({}));
+  assert(promptSubmitUsesPicker({ primaryAction: "submit" }));
+  assert.equal(promptSubmitUsesPicker({ primaryAction: "save" }), false);
+  assert.match(composerToolbar, /return promptSubmitUsesPicker\(props\) \? props\.onForce : props\.onSubmit/);
+  assert.match(composerToolbar, /onClick: primarySubmit\(props\)/);
+  assert.match(composerToolbar, /submit: primarySubmit\(props\)/);
 });
 
 test("transient composition does not drive toolbar disabled paint but still gates dispatch", async () => {
@@ -482,28 +461,21 @@ test("follow morphs between F and G with an unread badge only when held with unr
   }
 });
 
-test("PaneControlDock progressively compacts keycaps and folds secondary actions when narrow", () => {
+test("PaneControlDock wraps at narrower widths while keeping every shortcut keycap visible", () => {
   assert.equal(resolveDockDensity(640, 10.4), "full");
   assert.equal(resolveDockDensity(480, 10.4), "compact");
   assert.equal(resolveDockDensity(320, 10.4), "narrow");
   // Larger root font scale raises the pixel breakpoints proportionally.
   assert.equal(resolveDockDensity(640, 13), "compact");
 
-  const compactHtml = renderFollow({ densityOverride: "compact", cursor: messageCursor });
-  const compactButtons = dockButtons(compactHtml);
-  assert.equal(compactButtons.length, 12);
-  for (const button of compactButtons.slice(1)) {
-    assert.doesNotMatch(button, /<kbd/);
-    assert.match(button, /aria-label="[^"]+\([^)]+\)"/);
-  }
-
-  const narrowHtml = renderFollow({ densityOverride: "narrow", cursor: messageCursor });
-  const narrowButtons = dockButtons(narrowHtml);
-  // Jump trigger, overflow trigger, Follow, Stop, Clear.
-  assert.equal(narrowButtons.length, 5);
-  assert.match(narrowButtons[1]!, /data-dock-overflow-trigger/);
-  for (const button of narrowButtons.slice(2)) {
-    assert.doesNotMatch(button, /<kbd/);
+  for (const density of ["compact", "narrow"] as const) {
+    const html = renderFollow({ densityOverride: density, cursor: messageCursor });
+    const buttons = dockButtons(html);
+    assert.equal(buttons.length, 12);
+    assert.doesNotMatch(html, /data-dock-overflow-trigger/);
+    for (const button of buttons) {
+      assert.match(button, /<kbd/);
+    }
   }
 });
 
@@ -512,7 +484,7 @@ test("History/Explore and lineage controls have a single home in the reader dock
   assert.match(html, /data-desktop-conversation-projection="history"/);
   assert.match(html, /Switch to Explore view \(V\)/);
   assert.match(html, /data-desktop-branch-switcher=""/);
-  assert.match(html, /Branches &amp; lineage \(␣SB\)/);
+  assert.match(html, /Branches &amp; lineage \(T\)/);
   const strip = await read("../tiling/DesktopWorkTabStrip.tsx");
   assert.doesNotMatch(
     strip,

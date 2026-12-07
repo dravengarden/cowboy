@@ -6,6 +6,7 @@ import { HintTooltip } from "../../HintTooltip";
 import {
   DropdownCaret,
   isBareEscape,
+  Keycap,
   Text,
   UI_CHIP_LABEL,
   UI_FONT_FAMILY,
@@ -66,6 +67,7 @@ export function MessageJumpTrigger({
   open,
   index,
   total,
+  inScope = true,
   onClick,
 }: {
   triggerRef: RefObject<HTMLButtonElement | null>;
@@ -73,6 +75,7 @@ export function MessageJumpTrigger({
   open: boolean;
   index: number | undefined;
   total: number;
+  inScope?: boolean;
   onClick: () => void;
 }) {
   const tokens = useUiTokens();
@@ -116,8 +119,8 @@ export function MessageJumpTrigger({
             ...uiHitSlop(24),
             height: uiSize(24),
             minWidth: uiSize(44),
-            px: uiSize(6),
-            gap: uiSize(3),
+            px: uiSize(8),
+            gap: uiSize(5),
             display: "inline-flex",
             justifyContent: "center",
             color: open ? tokens.accent.fg : tokens.text.secondary,
@@ -132,6 +135,7 @@ export function MessageJumpTrigger({
             {index ?? "—"}/{total}
           </Text>
           <DropdownCaret open={open} />
+          <Keycap keys="M" size="xs" state={inScope && total > 0 ? "available" : "inactive"} />
         </ButtonBase>
       </Box>
     </HintTooltip>

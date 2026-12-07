@@ -27,6 +27,7 @@ import {
   readDeliveryOptionsRetrying,
 } from "./deliveryPolicy";
 import {
+  desktopIdleDeliveryMenu,
   handleDeliveryPickerKey,
   registerDeliveryPickerCommands,
 } from "./deliveryPickerCommands";
@@ -57,6 +58,12 @@ export interface DeliveryPickerProps {
    *  move to the front; "Next turn" (it is queued) and "Send & pause" do not
    *  apply. `queueCount` is then the number of messages ahead of it. */
   queued?: boolean;
+  /** Desktop's held queue editor can save and deliver its existing row.
+   * Unlike the list's push-forward action, it needs a Send/Next turn choice. */
+  queuedEditor?: boolean;
+  /** Preparing, disconnected or awaiting-input sessions still need the
+   * full delivery menu even when they are not executing an active turn. */
+  idleReady?: boolean;
   /** The client's live view (connected, busy, current-turn capable). Steer is
    *  offered from it at once instead of waiting for the options read. */
   steerReady?: boolean;
@@ -92,8 +99,19 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   // closed, so the previous opening's options are still in state on reopen;
   // only a reply for this opening may choose the initial row.
   const optionsCurrent = useRef(false);
+  const idleOpening = useRef(false);
   const open = props.anchor !== null;
-  if (open && !wasOpen.current) opening.current += 1;
+  const idleReady = desktopIdleDeliveryMenu({ desktop, ...props });
+  if (open && !wasOpen.current) {
+    opening.current += 1;
+    interacted.current = false;
+    initializedFocus.current = false;
+    idleOpening.current = idleReady;
+  }
+  // A busy opening must never lose a focused Steer/Queue-first row just
+  // because the turn ended or the queue drained while the menu was open.
+  if (!idleReady) idleOpening.current = false;
+  const compactIdle = idleOpening.current && idleReady;
   wasOpen.current = open;
   const openingKey = open ? `${props.sessionId}:${opening.current}` : "";
   const fresh = Boolean(open && loaded?.key === openingKey);
@@ -137,8 +155,6 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   useEffect(() => {
     if (!open || props.deliveryOptions) return;
     let live = true;
-    interacted.current = false;
-    initializedFocus.current = false;
     // The default row comes from the best-known policy immediately; nothing
     // waits for the network to show or move.
     optionsCurrent.current = true;
@@ -163,7 +179,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     wrapUp,
     unavailable,
     wrapUpUnavailable,
-    preferred,
+    preferred: policyPreferred,
   } = resolveDeliveryPickerState({
     busy: props.busy,
     paused: props.paused,
@@ -180,6 +196,12 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     error,
     options,
   });
+  const preferred =
+    compactIdle ||
+    (props.queuedEditor && (policyPreferred === "front" && props.queueCount === 0 ||
+      !props.busy && !props.paused))
+      ? "next"
+      : policyPreferred;
   const preferredRef = useRef(preferred);
   preferredRef.current = preferred;
   // The list mounts a frame after `open` (MUI portals on its own effect), and
@@ -189,7 +211,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   const focusInitial = (): void => {
     const root = list.current;
     if (!root || initializedFocus.current || interacted.current) return;
-    const row = optionsCurrent.current
+    const row = compactIdle || props.deliveryOptions || optionsCurrent.current
       ? root.querySelector<HTMLElement>(
         `[data-delivery-command="${preferredRef.current}"]`,
       )
@@ -202,8 +224,8 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     }
   };
   useEffect(() => {
-    if (open && options) focusInitial();
-  }, [open, options, preferred]);
+    if (open && (compactIdle || options)) focusInitial();
+  }, [open, options, preferred, compactIdle]);
   // Keep a disabled row focusable after live invalidation. Activation must not
   // advance to a different action just because the original turn has ended.
   const choose = (id: string | undefined): void => {
@@ -294,7 +316,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
           },
           tabIndex: -1,
           "aria-label": "Choose delivery",
-          "aria-busy": !fresh && !error,
+          "aria-busy": !compactIdle && !fresh && !error,
           disabledItemsFocusable: true,
           onKeyDownCapture: (
             event: ReactKeyboardEvent<HTMLUListElement>,
@@ -309,7 +331,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         },
       }}
     >
-      <PrimaryDeliveryRow
+      {!compactIdle && <PrimaryDeliveryRow
         showWrapUp={showWrapUp}
         wrapUp={wrapUp}
         wrapUpUnavailable={wrapUpUnavailable}
@@ -318,8 +340,8 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         paused={props.paused}
         nativeCycle={Boolean(target?.turn_id.startsWith(NATIVE_CYCLE_PREFIX))}
         onChoose={choose}
-      />
-      {!props.queued && (<MenuItem
+      />}
+      {(!props.queued || props.queuedEditor) && (<MenuItem
         data-delivery-command="next"
         onClick={() => choose("next")}
       >
@@ -327,11 +349,11 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
           <ArrowForward />
         </ListItemIcon>
         <ListItemText
-          primary="Next turn"
+          primary={compactIdle ? "Send" : "Next turn"}
           secondary={props.paused ? "Queue stays paused" : undefined}
         />
       </MenuItem>)}
-      <MenuItem
+      {!compactIdle && <MenuItem
         data-delivery-command="front"
         disabled={props.queueCount === 0}
         onClick={() => choose("front")}
@@ -349,8 +371,8 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
             ? "Queue stays paused"
             : undefined}
         />
-      </MenuItem>
-      {(options?.controls.next_checkpoint ||
+      </MenuItem>}
+      {!compactIdle && (options?.controls.next_checkpoint ||
         options?.policy.mode === "tool_boundary") && (
         <MenuItem
           data-delivery-command="checkpoint"
@@ -378,34 +400,38 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         </ListItemIcon>
         <ListItemText
           primary="Send & pause"
-          secondary="Enqueue · current turn continues"
+          secondary={compactIdle ? "Enqueue · queue stays paused" : "Enqueue · current turn continues"}
         />
       </MenuItem>}
-      {desktop && (
-        <Box
-          component="li"
-          role="presentation"
-          data-delivery-picker-hints
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            gap: 0.75,
-            mt: 0.5,
-            px: 1.25,
-            pt: 0.75,
-            pb: 0.25,
-            typography: "caption",
-            color: "text.secondary",
-            fontSize: "0.6875rem",
-            whiteSpace: "nowrap",
-          }}
-        >
-          <DesktopShortcut shortcut="J/K" quiet />Move
-          <DesktopShortcut shortcut="L" quiet />Send
-          <DesktopShortcut shortcut="Esc" quiet />Close
-        </Box>
-      )}
+      {desktop && <DeliveryPickerHints />}
     </Menu>
+  );
+}
+
+function DeliveryPickerHints(): React.JSX.Element {
+  return (
+    <Box
+      component="li"
+      role="presentation"
+      data-delivery-picker-hints
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: 0.75,
+        mt: 0.5,
+        px: 1.25,
+        pt: 0.75,
+        pb: 0.25,
+        typography: "caption",
+        color: "text.secondary",
+        fontSize: "0.6875rem",
+        whiteSpace: "nowrap",
+      }}
+    >
+      <DesktopShortcut shortcut="J/K" quiet />Move
+      <DesktopShortcut shortcut="Enter" quiet />Send
+      <DesktopShortcut shortcut="Esc" quiet />Close
+    </Box>
   );
 }
 

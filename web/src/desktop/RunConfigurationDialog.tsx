@@ -1,49 +1,34 @@
-import { CacheImpactMark } from "../ui/workbench/CacheImpact";
-import { Divider, Stack, Typography } from "@mui/material";
+import { Box, Divider } from "@mui/material";
 import { useRef, useState } from "react";
 import { SessionToolsSection } from "../AgentToolsPanel";
+import { useVisibleClockMs } from "../cache/PromptCacheSections";
 import { ConfigRevertBack } from "../ConfigRevertBack";
-
 import type { ConfigOption, SessionMeta, Status } from "../protocol";
-import { type ProviderConfigOptionPresentation } from "../providerConfigOptions";
+import type { ProviderConfigOptionPresentation } from "../providerConfigOptions";
 import { runConfigPresets } from "../runConfigPresets";
+import { SessionAccountDetails } from "../SessionAccountDetails";
 import { SessionContextSettings } from "../SessionContextSettings";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
 import type { SessionSettingsFocus } from "../sessionSettingsOpen";
-import { useDesktopSessionById } from "./useDesktopStoreControllers";
-import { useRunConfigKeyboard } from "./runConfigNavigation";
-import { useRunConfigDraft } from "./runConfig/useRunConfigDraft";
+import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { DesktopDelegatedQuestions, useDesktopDelegatedQuestionCount } from "./attention";
-import { SessionAccountDetails } from "../SessionAccountDetails";
 import { RunConfigCacheConfirm } from "./runConfig/RunConfigCacheConfirm";
-
-// Run configuration (FOCUS.md "Run configuration"): the full-window
-// workbench for how this agent runs, its tools and its context.
-
-/** The short panes (Agent, then Tools) stack in the left column so their
- *  content, not empty pane bottoms, fills its height; Context takes the
- *  right column, where the session tree grows to the window. One column on
- *  a narrow window. Each pane scrolls on its own and the one holding the
- *  cursor is outlined. DOM order (Agent, Tools, Context) is pane order. */
+import { runConfigContextSx } from "./runConfig/runConfigContextStyles";
+import { runConfigCacheSummary } from "./runConfig/runConfigFacts";
+import { runConfigToolsSx } from "./runConfig/runConfigToolsStyles";
+import { useRunConfigDetails } from "./runConfig/useRunConfigDetails";
+import { useRunConfigDisclosure } from "./runConfig/useRunConfigDisclosure";
+import { useRunConfigDraft } from "./runConfig/useRunConfigDraft";
 import { RunConfigurationDialogView } from "./RunConfigurationDialogView";
+import { useRunConfigKeyboard } from "./runConfigNavigation";
+import { useDesktopSessionById } from "./useDesktopStoreControllers";
+
 export {
   RunConfigurationDialogView,
   type RunConfigurationDialogViewProps,
 } from "./RunConfigurationDialogView";
 
-/** The footer: the panel's keymap, then Apply and the close it guards. */
-export function RunConfigurationDialog({
-  open,
-  onClose,
-  sessionId,
-  session,
-  status,
-  dead,
-  options,
-  optionPresentations,
-  initialFocus = "agent",
-}: {
-  open: boolean;
+interface RunConfigProps {
   onClose: () => void;
   sessionId: string;
   session: SessionMeta | undefined;
@@ -53,75 +38,113 @@ export function RunConfigurationDialog({
   optionPresentations: ReadonlyMap<string, ProviderConfigOptionPresentation>;
   /** Replace or fork opens on its form in the Context pane. */
   initialFocus?: SessionSettingsFocus;
-}): React.JSX.Element | null {
+}
+
+export function RunConfigurationDialog({
+  open,
+  initialFocus = "agent",
+  ...props
+}: RunConfigProps & { open: boolean }): React.JSX.Element | null {
   if (!open) return null;
-  return (
-    <RunConfigurationDialogContent
-      onClose={onClose}
-      sessionId={sessionId}
-      session={session}
-      status={status}
-      dead={dead}
-      options={options}
-      optionPresentations={optionPresentations}
-      initialFocus={initialFocus}
-    />
-  );
+  return <RunConfigurationDialogContent {...props} initialFocus={initialFocus} />;
 }
 
 function RunConfigContextBody({
   sessionId,
   liveSession,
-  initialFocus,
+  cacheOpen,
+  onPolicyChange,
   onNavigateToDefaults,
-  active,
 }: {
   sessionId: string;
   liveSession: SessionMeta | undefined;
-  initialFocus: SessionSettingsFocus;
+  cacheOpen: boolean;
+  onPolicyChange: () => void;
   onNavigateToDefaults: () => void;
-  active: boolean;
 }): React.JSX.Element {
   return (
     <>
       <div data-desktop-keys="own" data-run-config-questions>
-        <DesktopDelegatedQuestions sessionId={sessionId} active={active} />
+        <DesktopDelegatedQuestions sessionId={sessionId} />
       </div>
-      {initialFocus === "cache" && (
+      {cacheOpen && (
         <>
           <SessionPromptCacheCard
             sessionId={sessionId}
+            onPolicyChange={onPolicyChange}
             onNavigateToDefaults={onNavigateToDefaults}
           />
-          {liveSession && <Divider sx={{ my: 1.5 }} />}
+          {liveSession && <Divider />}
         </>
       )}
       {liveSession && (
-        <>
-          {" "}
-          <Stack direction="row" alignItems="center" spacing={0.5}>
-            <Typography variant="caption">Linked context and agent placement</Typography>
-            <CacheImpactMark />
-          </Stack>
+        <Box data-run-config-context-settings sx={runConfigContextSx}>
           <SessionContextSettings session={liveSession} inlineLinks />
-        </>
-      )}
-      {initialFocus !== "cache" && (
-        <>
-          {liveSession && <Divider sx={{ my: 1.5 }} />}
-          <SessionPromptCacheCard
-            sessionId={sessionId}
-            onNavigateToDefaults={onNavigateToDefaults}
-          />
-        </>
+        </Box>
       )}
     </>
   );
 }
 
-function runConfigStart(focus: SessionSettingsFocus): "first" | "new_from" | "cache" {
-  if (focus === "new_from" || focus === "cache") return focus;
-  return "first";
+/** Account state and Back remain actual shared controls. Only their
+ * Desktop Run Config presentation is compact; identity is also in the header. */
+function RunConfigAgentDetails({
+  session,
+  sessionId,
+  options,
+  unsaved,
+}: {
+  session: SessionMeta | undefined;
+  sessionId: string;
+  options: readonly ConfigOption[];
+  unsaved: boolean;
+}) {
+  return (
+    <Box
+      data-run-config-agent-details
+      sx={{
+        "& [data-session-account]": {
+          flexDirection: "row",
+          flexWrap: "wrap",
+          alignItems: "baseline",
+          gap: uiSize(4),
+          py: 0,
+          "& > *": { mt: 0 },
+          "& > .MuiDivider-root, & > .MuiTypography-root:nth-child(2)": { display: "none" },
+          "&[data-session-account='default'] > .MuiTypography-root:nth-child(3)": {
+            display: "none",
+          },
+          "& > .MuiTypography-body2": { fontSize: UI_TYPE.sm, fontWeight: UI_WEIGHT.medium },
+          "& > .MuiTypography-caption": { fontSize: UI_TYPE.xs },
+          "& > :not(.MuiTypography-root)": { flexBasis: "100%" },
+        },
+        "& .MuiAlert-root": {
+          py: uiSize(2),
+          px: uiSize(6),
+          "& .MuiAlert-message": { py: uiSize(3), fontSize: UI_TYPE.xs },
+          "& .MuiAlert-icon": {
+            py: uiSize(3),
+            "& .MuiSvgIcon-root": { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm },
+          },
+        },
+        "& [data-config-revert] .MuiSvgIcon-root": {
+          fontSize: UI_ICON.md,
+          width: UI_ICON.md,
+          height: UI_ICON.md,
+        },
+        "&:empty": { display: "none" },
+      }}
+    >
+      {session && <SessionAccountDetails session={session} />}
+      {!unsaved && <ConfigRevertBack sessionId={sessionId} options={options} />}
+    </Box>
+  );
+}
+
+function runConfigStart(
+  focus: SessionSettingsFocus | "questions",
+): "first" | "new_from" | "cache" | "questions" {
+  return focus === "new_from" || focus === "cache" || focus === "questions" ? focus : "first";
 }
 
 function RunConfigurationDialogContent({
@@ -133,16 +156,7 @@ function RunConfigurationDialogContent({
   options,
   optionPresentations,
   initialFocus,
-}: {
-  onClose: () => void;
-  sessionId: string;
-  session: SessionMeta | undefined;
-  status: Status;
-  dead: boolean;
-  options: readonly ConfigOption[];
-  optionPresentations: ReadonlyMap<string, ProviderConfigOptionPresentation>;
-  initialFocus: SessionSettingsFocus;
-}): React.JSX.Element {
+}: RunConfigProps & { initialFocus: SessionSettingsFocus }): React.JSX.Element {
   const liveSession = useDesktopSessionById(sessionId) ?? session;
   const questions = useDesktopDelegatedQuestionCount(sessionId);
   const [startFocus] = useState<SessionSettingsFocus | "questions">(
@@ -154,37 +168,16 @@ function RunConfigurationDialogContent({
       ? "context"
       : "agent",
   );
-  useRunConfigKeyboard(
-    true,
-    panelRef,
-    startFocus === "questions" ? "questions" : runConfigStart(startFocus),
-  );
+  useRunConfigKeyboard(true, panelRef, runConfigStart(startFocus));
+  const details = useRunConfigDetails(sessionId, liveSession);
+  const disclosure = useRunConfigDisclosure(initialFocus, panelRef);
   const recommendedPresets = runConfigPresets(
     liveSession?.provider,
     options,
     liveSession?.provider_version,
     liveSession?.provider_generation_digest,
   );
-  const {
-    configDraft,
-    draftOptions,
-    draftChanges,
-    unsaved,
-    discardArmed,
-    applying,
-    applyError,
-    editConfig,
-    discardConfig,
-    applyConfig,
-    closeConfig,
-    savedNames,
-    confirming,
-    setConfirming,
-    changes,
-    cache,
-    requestApply,
-    fork,
-  } = useRunConfigDraft(
+  const draft = useRunConfigDraft(
     sessionId,
     options,
     true,
@@ -193,64 +186,74 @@ function RunConfigurationDialogContent({
     liveSession,
     optionPresentations,
   );
+  const clockMs = useVisibleClockMs(30_000);
+  const { currentData, loadedAtMs, liveActiveTurn } = draft.cacheMetrics;
+  const cacheSummary = runConfigCacheSummary(
+    currentData,
+    loadedAtMs > 0 ? Math.max(0, clockMs - loadedAtMs) : 0,
+    liveActiveTurn,
+    draft.cache.rewriteCost,
+  );
   return (
     <>
       <RunConfigurationDialogView
         open
-        onClose={closeConfig}
+        onClose={draft.closeConfig}
         dead={dead}
         status={status}
         options={options}
-        draftOptions={draftOptions}
-        configDraft={configDraft}
+        draftOptions={draft.draftOptions}
+        configDraft={draft.configDraft}
         optionPresentations={optionPresentations}
-        savedNames={savedNames}
+        savedNames={draft.savedNames}
         recommendedPresets={recommendedPresets}
-        unsaved={unsaved}
-        draftChangesCount={draftChanges.length}
-        discardArmed={discardArmed}
-        applying={applying}
-        applyError={applyError}
+        unsaved={draft.unsaved}
+        draftChangesCount={draft.draftChanges.length}
+        discardArmed={draft.discardArmed}
+        applying={draft.applying}
+        applyError={draft.applyError}
         activePane={activePane}
         onActivePaneChange={setActivePane}
         panelRef={panelRef}
-        onEditConfig={editConfig}
-        onApply={requestApply}
-        onDiscard={discardConfig}
+        onEditConfig={draft.editConfig}
+        onApply={draft.requestApply}
+        onDiscard={draft.discardConfig}
+        {...details}
+        cacheSummary={cacheSummary}
+        cacheOpen={disclosure.cacheOpen}
+        onToggleCache={disclosure.toggleCache}
+        onReplace={liveSession ? disclosure.openReplace : undefined}
         agentHeader={
-          <>
-            {" "}
-            {liveSession && <SessionAccountDetails session={liveSession} />}{" "}
-            {!unsaved && <ConfigRevertBack sessionId={sessionId} options={options} />}{" "}
-          </>
+          <RunConfigAgentDetails
+            session={liveSession}
+            sessionId={sessionId}
+            options={options}
+            unsaved={draft.unsaved}
+          />
         }
         toolsContent={
-          <>
-            <Stack direction="row" alignItems="center" spacing={0.5}>
-              <Typography variant="caption">Session tools</Typography>
-              <CacheImpactMark />
-            </Stack>
+          <Box data-run-config-tools sx={runConfigToolsSx}>
             <SessionToolsSection sessionId={sessionId} heading={false} />
-          </>
+          </Box>
         }
         contextContent={
           <RunConfigContextBody
             sessionId={sessionId}
             liveSession={liveSession}
-            initialFocus={initialFocus}
-            active={activePane === "context"}
-            onNavigateToDefaults={closeConfig}
+            cacheOpen={disclosure.cacheOpen}
+            onPolicyChange={draft.refreshCache}
+            onNavigateToDefaults={draft.closeConfig}
           />
         }
       />
-      {confirming && (
+      {draft.confirming && (
         <RunConfigCacheConfirm
-          changes={changes}
-          cache={cache}
+          changes={draft.changes}
+          cache={draft.cache}
           sessionLabel={liveSession?.title || sessionId}
-          onApply={() => void applyConfig()}
-          onCancel={() => setConfirming(false)}
-          onFork={fork.available ? fork.run : undefined}
+          onApply={() => void draft.applyConfig()}
+          onCancel={() => draft.setConfirming(false)}
+          onFork={draft.fork.available ? draft.fork.run : undefined}
         />
       )}
     </>

@@ -1,8 +1,9 @@
 import { desktopSize, glyphSize } from "../surface/desktopSize";
-import { type ReactNode, useCallback, useEffect, useState } from "react";
+import { type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 import { useToolLineWrap } from "./lineWrapPreference";
-import { LineLayoutControl } from "./ToolLineLayoutControl";
-import { Box, ButtonBase, Chip, CircularProgress, IconButton, Stack, Tooltip, Typography, useMediaQuery, useTheme } from "@mui/material";
+import { LineLayoutControl, ShellPresentationControl, type ShellPresentationMode, ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
+import { uiSize } from "../ui";
+import { Box, Chip, IconButton, Stack, Tooltip, Typography, useMediaQuery, useTheme } from "@mui/material";
 import { CheckRounded, ContentCopyRounded } from "@mui/icons-material";
 import { Markdown } from "../Markdown";
 import { ProtectedImage } from "../ProtectedImage";
@@ -199,11 +200,12 @@ export function CodeView({
 /** A shell-aware, display-only view. mvdan/sh is loaded only when this component
  * is opened; parser failure leaves the exact source view untouched. */
 export function ShellCommandView({ command }: { command: string }): React.JSX.Element {
+  const desktop = useContext(ToolInspectorDesktopLayout);
   const touch = useMediaQuery("(hover:none), (pointer:coarse)");
   const phone = useMediaQuery("(max-width:600px)");
   const theme = useTheme();
   const [readable, setReadable] = useState<Awaited<ReturnType<typeof formatShellForDisplay>> | undefined>(undefined);
-  const [mode, setMode] = useState<"readable" | "nested" | "source">("source");
+  const [mode, setMode] = useState<ShellPresentationMode>("source");
   const [wrapped, setWrapped] = useToolLineWrap();
 
   useEffect(() => {
@@ -220,37 +222,29 @@ export function ShellCommandView({ command }: { command: string }): React.JSX.El
     };
   }, [command, phone]);
 
-  const enhanced = readable != null;
-  const nested = !!readable && readable.frames.length > 1;
-  const presentationControlHeight = touch ? 44 : 28;
-  const presentations: { value: typeof mode; content: ReactNode; minWidth: number }[] = [
-    { value: "readable", content: readable === undefined ? <CircularProgress size="0.8125rem" /> : "Readable", minWidth: 70 },
-    ...(nested ? [{ value: "nested" as const, content: "Nested", minWidth: 0 }] : []),
-    { value: "source", content: "Source", minWidth: 0 },
-  ];
-  const controls = (
-    <Stack direction="row" alignItems="center" spacing={0.5} sx={{ ml: "auto" }}>
-      {(readable === undefined || enhanced) && (
-        <Box role="group" aria-label="Shell command presentation" sx={{ display: "flex", height: presentationControlHeight, boxSizing: "border-box", bgcolor: "action.hover", borderRadius: 1, p: 0.25 }}>
-          {presentations.map(({ value, content, minWidth }) => (
-            <ButtonBase
-              key={value}
-              aria-pressed={mode === value}
-              disabled={value !== "source" && !enhanced}
-              onClick={(): void => setMode(value)}
-              sx={{ height: "100%", minHeight: 0, minWidth, px: 0.875, borderRadius: 0.75, fontSize: "0.6875rem", color: mode === value ? "text.primary" : "text.disabled", bgcolor: mode === value ? "background.paper" : "transparent", boxShadow: mode === value ? 1 : 0 }}
-            >
-              {content}
-            </ButtonBase>
-          ))}
-        </Box>
-      )}
-      <LineLayoutControl wrapped={wrapped} onChange={setWrapped} label="Command line layout" />
-      <CopyTextButton text={command} label="Command" />
-    </Stack>
-  );
   return (
-    <Labeled label="Command" action={controls}>
+    <Labeled
+      label="Command"
+      action={
+        <Stack
+          direction="row"
+          alignItems="center"
+          spacing={desktop ? 0 : 0.5}
+          sx={desktop ? { ml: "auto", flexWrap: "wrap", gap: uiSize(4) } : { ml: "auto" }}
+        >
+          <ShellPresentationControl
+            mode={mode}
+            pending={readable === undefined}
+            enhanced={readable != null}
+            nested={!!readable && readable.frames.length > 1}
+            touch={touch}
+            onChange={setMode}
+          />
+          <LineLayoutControl wrapped={wrapped} onChange={setWrapped} label="Command line layout" />
+          <CopyTextButton text={command} label="Command" />
+        </Stack>
+      }
+    >
       {mode === "nested" && readable
         ? (
           <Collapsible maxHeight={touch ? 360 : 320}>

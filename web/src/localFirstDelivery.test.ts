@@ -4,6 +4,7 @@ import {
   canReturnFromPendingRow,
   COMMITTING_STALL_MS,
   CONNECTED_PENDING_STALL_MS,
+  SENDING_STALL_MS,
   deliveryDeadlineDeferred,
   deliveryStallMs,
   destinationForPrompt,
@@ -79,11 +80,15 @@ test("a durability barrier that never settles still releases the row", () => {
   assertEquals(deliveryStallMs("committing", false), COMMITTING_STALL_MS);
 });
 
-test("phases with another owner get no second deadline", () => {
-  // The acknowledgement timeout owns `sending`, and `failed` already carries
-  // Retry / Return / Discard.
-  assertEquals(deliveryStallMs("sending", true), null);
-  assertEquals(deliveryStallMs("sending", false), null);
+test("sending always needs an acknowledgement deadline, even after a socket bounce", () => {
+  // Reconciliation keeps the same timer if it exists, and re-arms a lost
+  // timer. Its callback defers while offline instead of failing the row.
+  assertEquals(deliveryStallMs("sending", true), SENDING_STALL_MS);
+  assertEquals(deliveryStallMs("sending", false), SENDING_STALL_MS);
+  assertEquals(SENDING_STALL_MS, 60_000);
+});
+
+test("terminal phases need no deadline", () => {
   assertEquals(deliveryStallMs("failed", true), null);
   assertEquals(deliveryStallMs(undefined, true), null);
 });

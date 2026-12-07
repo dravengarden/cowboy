@@ -13,7 +13,15 @@ import {
   Stop,
 } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
-import { type ComponentProps, useContext, useId, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { DesktopModal, DesktopModalBody } from "../DesktopModal";
 import { GitForkIcon } from "../../GitForkIcon";
 import { HintTooltip } from "../../HintTooltip";
@@ -36,6 +44,7 @@ import {
   uiSize,
   useUiTokens,
 } from "../../ui";
+import { DesktopCommandContext } from "../commands/commandRegistryStore";
 import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { DesktopExclusiveLayerContext } from "../commands/desktopLayerState";
 import { isKeyOwnedElsewhere } from "../commands/desktopKeyOwnership";
@@ -47,13 +56,7 @@ import {
   MessageJumpTrigger,
   type TranscriptMessage,
 } from "./MessageJumpPopover";
-import {
-  type DockDensity,
-  type DockOverflowItem,
-  DockOverflowPopover,
-  DockOverflowTrigger,
-  useDockDensity,
-} from "./DockOverflowPopover";
+import { type DockDensity, useDockDensity } from "./DockOverflowPopover";
 import {
   useDesktopReaderController,
   type ReaderMessageAction,
@@ -88,14 +91,14 @@ export function DesktopConversationReader({
   const reader = useDesktopReaderController(props, onMessageAction, paneId, onOpenReply);
   const layerLive = useContext(DesktopExclusiveLayerContext) === null;
   const ownsEscape = reader.cursor !== null && reader.inScope && layerLive;
-  const bottomInset = props.bottomInset
-    ? `max(${props.bottomInset}, ${DOCK_CLEARANCE})`
-    : DOCK_CLEARANCE;
+  const [clearance, setClearance] = useState(DOCK_CLEARANCE);
+  const bottomInset = props.bottomInset ? `max(${props.bottomInset}, ${clearance})` : clearance;
   const viewportOverlay = (
     <>
       {props.status === "exited" && <DesktopAsleepIndicator />}
       <KeyLayerGate live={layerLive}>
         <FollowBar
+          onClearance={setClearance}
           following={reader.following}
           paneId={paneId}
           newCount={reader.newCount}
@@ -244,13 +247,11 @@ function DockAction(props: Omit<ComponentProps<typeof ChromeAction>, "text" | "n
 function MessageFocusActions({
   cursor,
   inScope,
-  hideKeycap,
   onMessageAction,
   onClearCursor,
 }: {
   cursor: ReaderMessageCursor | null;
   inScope: boolean;
-  hideKeycap: boolean;
   onMessageAction: (action: ReaderMessageAction) => void;
   onClearCursor: () => void;
 }) {
@@ -269,7 +270,6 @@ function MessageFocusActions({
           label={label}
           icon={icon}
           shortcut={key}
-          hideKeycap={hideKeycap}
           disabled={!cursor?.actions.includes(key)}
           inScope={inScope}
           onClick={() => onMessageAction(key)}
@@ -279,7 +279,6 @@ function MessageFocusActions({
         icon={<CloseRounded />}
         shortcut="Esc"
         label="Dismiss message actions"
-        hideKeycap={hideKeycap}
         disabled={!cursor}
         inScope={inScope}
         onClick={onClearCursor}
@@ -291,11 +290,9 @@ function MessageFocusActions({
 function LifecycleControls({
   lifecycle,
   inScope,
-  hideKeycap,
 }: {
   lifecycle?: ConversationLifecycle | undefined;
   inScope: boolean;
-  hideKeycap: boolean;
 }) {
   return (
     <>
@@ -304,7 +301,6 @@ function LifecycleControls({
           icon={<Stop />}
           label="Stop current turn"
           shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")}
-          hideKeycap={hideKeycap}
           scope="global"
           inScope={lifecycle?.stop.inScope ?? inScope}
           tone={lifecycle?.stop.busy ? "danger" : "neutral"}
@@ -317,7 +313,6 @@ function LifecycleControls({
           icon={<CleaningServicesOutlined />}
           label="Clear conversation · start with a fresh context"
           shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")}
-          hideKeycap={hideKeycap}
           // The chord belongs to both the reader and its bound Prompt.
           scope="global"
           inScope={lifecycle?.clear?.inScope ?? inScope}
@@ -333,14 +328,12 @@ function ViewControls({
   projection,
   inScope,
   paneFocused,
-  hideKeycap,
   onToggleProjection,
   onOpenBranches,
 }: {
   projection: TranscriptProjection;
   inScope: boolean;
   paneFocused: boolean;
-  hideKeycap: boolean;
   onToggleProjection: () => void;
   onOpenBranches?: (() => void) | undefined;
 }) {
@@ -352,7 +345,6 @@ function ViewControls({
           label={history ? "Switch to Explore view" : "Switch to History view"}
           icon={history ? <AutoStoriesOutlined /> : <HistoryOutlined />}
           shortcut="V"
-          hideKeycap={hideKeycap}
           active={!history}
           inScope={inScope}
           onClick={onToggleProjection}
@@ -362,8 +354,7 @@ function ViewControls({
         <DockAction
           label="Branches & lineage"
           icon={<GitForkIcon />}
-          shortcut="␣SB"
-          hideKeycap={hideKeycap}
+          shortcut="T"
           inScope={paneFocused}
           disabled={!onOpenBranches}
           onClick={() => onOpenBranches?.()}
@@ -378,14 +369,12 @@ function FollowControl({
   newCount,
   paneId,
   inScope,
-  hideKeycap,
   onClick,
 }: {
   following: boolean;
   newCount: number;
   paneId?: PaneSlotId | undefined;
   inScope: boolean;
-  hideKeycap: boolean;
   onClick: () => void;
 }) {
   const tokens = useUiTokens();
@@ -438,7 +427,6 @@ function FollowControl({
         }
         label={label}
         shortcut={following ? "F" : "G"}
-        hideKeycap={hideKeycap}
         inScope={inScope}
         active={!following}
         onClick={onClick}
@@ -447,71 +435,45 @@ function FollowControl({
   );
 }
 
-function buildDockOverflowItems({
-  cursor,
-  inScope,
-  paneFocused,
-  projection,
-  onMessageAction,
-  onClearCursor,
-  onToggleProjection,
-  onOpenBranches,
-}: {
-  cursor: ReaderMessageCursor | null;
-  inScope: boolean;
-  paneFocused: boolean;
-  projection: TranscriptProjection;
-  onMessageAction: (action: ReaderMessageAction) => void;
-  onClearCursor: () => void;
-  onToggleProjection: () => void;
-  onOpenBranches?: (() => void) | undefined;
-}): DockOverflowItem[] {
-  const history = projection === "history";
-  return [
-    ...CURSOR_ACTIONS.map(({ key, label, icon }) => ({
-      id: `msg-${key}`,
-      label,
-      icon,
-      shortcut: key,
-      disabled: !cursor?.actions.includes(key),
-      inScope,
-      section: "message" as const,
-      onSelect: () => onMessageAction(key),
-    })),
-    {
-      id: "msg-esc",
-      label: "Dismiss message actions",
-      icon: <CloseRounded />,
-      shortcut: "Esc",
-      disabled: !cursor,
-      inScope,
-      section: "message",
-      onSelect: onClearCursor,
-    },
-    {
-      id: "view-projection",
-      label: history ? "Switch to Explore view" : "Switch to History view",
-      icon: history ? <AutoStoriesOutlined /> : <HistoryOutlined />,
-      shortcut: "V",
-      active: !history,
-      inScope,
-      section: "view",
-      onSelect: onToggleProjection,
-    },
-    {
-      id: "view-branches",
-      label: "Branches & lineage",
-      icon: <GitForkIcon />,
-      shortcut: "␣SB",
-      disabled: !onOpenBranches,
-      inScope: paneFocused,
-      section: "view",
-      onSelect: () => onOpenBranches?.(),
-    },
-  ];
+function useDockCommands(
+  paneFocused: boolean,
+  messages: readonly TranscriptMessage[],
+  onOpenBranches: (() => void) | undefined,
+  setJumpOpen: (update: (open: boolean) => boolean) => void,
+) {
+  const register = useContext(DesktopCommandContext)?.register;
+  const live = useRef({ messages, onOpenBranches });
+  live.current = { messages, onOpenBranches };
+  useEffect(() => {
+    if (!paneFocused || !register) return;
+    const jump = register({
+      id: "conversation.reader.jump",
+      title: "Jump to message",
+      shortcut: "M",
+      group: "Conversation",
+      contexts: ["conversation"],
+      regions: ["conversation.transcript"],
+      when: () => live.current.messages.length > 0,
+      run: () => setJumpOpen((open) => !open),
+    });
+    const branches = register({
+      id: "conversation.reader.branches",
+      title: "Branches & lineage",
+      shortcut: "T",
+      group: "Conversation",
+      contexts: ["conversation"],
+      regions: ["conversation.transcript"],
+      when: () => !!live.current.onOpenBranches,
+      run: () => live.current.onOpenBranches?.(),
+    });
+    return () => {
+      jump();
+      branches();
+    };
+  }, [paneFocused, register, setJumpOpen]);
 }
 
-/** All controls live in one row, regardless of cursor or session state. */
+/** All controls remain mounted at every pane width. */
 export function FollowBar({
   following,
   newCount,
@@ -529,6 +491,7 @@ export function FollowBar({
   onOpenBranches,
   lifecycle,
   densityOverride,
+  onClearance,
 }: {
   following: boolean;
   paneId?: PaneSlotId | undefined;
@@ -546,116 +509,114 @@ export function FollowBar({
   onOpenBranches?: (() => void) | undefined;
   lifecycle?: ConversationLifecycle | undefined;
   densityOverride?: DockDensity | undefined;
+  onClearance?: (value: string) => void;
 }) {
   const [jumpOpen, setJumpOpen] = useState(false);
-  const [overflowOpen, setOverflowOpen] = useState(false);
   const hostRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const overflowRef = useRef<HTMLButtonElement>(null);
   const jumpId = useId();
-  const overflowId = useId();
   const density = useDockDensity(hostRef, densityOverride);
-  const hideKeycap = density !== "full";
-  const narrow = density === "narrow";
+  const wrapped = density !== "full";
+  useLayoutEffect(() => {
+    const host = hostRef.current;
+    const bar = host?.querySelector<HTMLElement>("[data-ui-pane-control-dock-main]");
+    if (!host || !bar) return;
+    const measure = () => {
+      const height =
+        bar.getBoundingClientRect().height +
+        Number.parseFloat(getComputedStyle(host).paddingBottom);
+      host.style.setProperty("--cowboy-pane-dock-overlay-bottom", `${height + 6}px`);
+      onClearance?.(`${height + 8}px`);
+    };
+    measure();
+    if (typeof ResizeObserver !== "function") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [onClearance]);
   const dismissJump = (restoreFocus: boolean) => {
     setJumpOpen(false);
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   };
-  const dismissOverflow = (restoreFocus: boolean) => {
-    setOverflowOpen(false);
-    if (restoreFocus) overflowRef.current?.focus({ preventScroll: true });
-  };
-  const overflowItems = narrow
-    ? buildDockOverflowItems({
-        cursor,
-        inScope,
-        paneFocused,
-        projection,
-        onMessageAction,
-        onClearCursor,
-        onToggleProjection,
-        onOpenBranches,
-      })
-    : [];
+  const toggleJump = () => setJumpOpen((open) => !open);
+  useDockCommands(paneFocused, messages, onOpenBranches, setJumpOpen);
+  const messageActions = (
+    <MessageFocusActions
+      cursor={cursor}
+      inScope={inScope}
+      onMessageAction={onMessageAction}
+      onClearCursor={onClearCursor}
+    />
+  );
   return (
-    <PaneControlDock
-      hostRef={hostRef}
-      density={density}
-      overlay={
-        jumpOpen ? (
-          <MessageJumpPopover
-            id={jumpId}
-            messages={messages}
-            currentKey={cursor?.key}
-            triggerRef={triggerRef}
-            onDismiss={dismissJump}
-            onSelect={(key) => {
-              dismissJump(false);
-              onJump(key);
-            }}
-          />
-        ) : narrow && overflowOpen ? (
-          <DockOverflowPopover
-            id={overflowId}
-            items={overflowItems}
-            triggerRef={overflowRef}
-            onDismiss={dismissOverflow}
-          />
-        ) : null
-      }
+    <Box
+      sx={{
+        position: "absolute",
+        inset: 0,
+        pointerEvents: "none",
+        "& [data-ui-pane-control-dock-main]": {
+          height: "auto",
+          overflow: "visible",
+          flexWrap: "wrap",
+          justifyContent: "center",
+        },
+        "& [data-reader-cursor-controls]": {
+          flexWrap: "wrap",
+          justifyContent: "center",
+          maxWidth: "100%",
+          flexBasis: wrapped ? "100%" : "auto",
+          order: wrapped ? 1 : 0,
+        },
+      }}
     >
-      <MessageJumpTrigger
-        id={jumpId}
-        triggerRef={triggerRef}
-        open={jumpOpen}
-        index={cursor?.index}
-        total={messages.length}
-        onClick={() => {
-          setOverflowOpen(false);
-          setJumpOpen((open) => !open);
-        }}
-      />
-      <PaneControlDockDivider />
-      {narrow ? (
-        <DockOverflowTrigger
-          triggerRef={overflowRef}
-          open={overflowOpen}
-          controlsId={overflowId}
-          onClick={() => {
-            setJumpOpen(false);
-            setOverflowOpen((open) => !open);
-          }}
+      <PaneControlDock
+        hostRef={hostRef}
+        density={density}
+        overlay={
+          jumpOpen ? (
+            <MessageJumpPopover
+              id={jumpId}
+              messages={messages}
+              currentKey={cursor?.key}
+              triggerRef={triggerRef}
+              onDismiss={dismissJump}
+              onSelect={(key) => {
+                dismissJump(false);
+                onJump(key);
+              }}
+            />
+          ) : null
+        }
+      >
+        <MessageJumpTrigger
+          id={jumpId}
+          triggerRef={triggerRef}
+          open={jumpOpen}
+          index={cursor?.index}
+          total={messages.length}
+          inScope={inScope}
+          onClick={toggleJump}
         />
-      ) : (
-        <>
-          <MessageFocusActions
-            cursor={cursor}
-            inScope={inScope}
-            hideKeycap={hideKeycap}
-            onMessageAction={onMessageAction}
-            onClearCursor={onClearCursor}
-          />
-          <PaneControlDockDivider />
-          <ViewControls
-            projection={projection}
-            inScope={inScope}
-            paneFocused={paneFocused}
-            hideKeycap={hideKeycap}
-            onToggleProjection={onToggleProjection}
-            onOpenBranches={onOpenBranches}
-          />
-        </>
-      )}
-      <PaneControlDockDivider />
-      <FollowControl
-        following={following}
-        newCount={newCount}
-        paneId={paneId}
-        inScope={inScope}
-        hideKeycap={hideKeycap}
-        onClick={onClick}
-      />
-      <LifecycleControls lifecycle={lifecycle} inScope={inScope} hideKeycap={hideKeycap} />
-    </PaneControlDock>
+        <PaneControlDockDivider />
+        {messageActions}
+        {!wrapped && <PaneControlDockDivider />}
+        <ViewControls
+          projection={projection}
+          inScope={inScope}
+          paneFocused={paneFocused}
+          onToggleProjection={onToggleProjection}
+          onOpenBranches={onOpenBranches}
+        />
+        <PaneControlDockDivider />
+        <FollowControl
+          following={following}
+          newCount={newCount}
+          paneId={paneId}
+          inScope={inScope}
+          onClick={onClick}
+        />
+        <LifecycleControls lifecycle={lifecycle} inScope={inScope} />
+      </PaneControlDock>
+    </Box>
   );
 }

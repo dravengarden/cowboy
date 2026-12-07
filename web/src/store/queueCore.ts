@@ -2,21 +2,20 @@ import { deliveryDiagnostic, deliveryDispatch, observeMutation } from "../delive
 import { actionErrorMessage } from "../actionErrorMessage";
 import { cachedDeliveryOptions } from "../deliveryPolicy";
 import { durableDeliveryAttempt, sendAfterDurableSnapshot } from "../durableDelivery.ts";
-import { type DeliveryStatus, FROZEN_TIMER_SLACK_MS, deliveryDeadlineDeferred, deliveryStallMs, hasRecoveryDraftForSend, lateEchoRetiresRecoveryDraft, recoveredSendId, recoveryDraftCmid, recoveryDraftMatchesEcho, statusAfterExplicitSend, unconfirmedSendDisposition } from "../localFirstDelivery.ts";
+import { type DeliveryStatus, FROZEN_TIMER_SLACK_MS, UNCONFIRMED_DELIVERY_REASON, deliveryDeadlineDeferred, deliveryStallMs, retryDeliveryAttempt } from "../localFirstDelivery.ts";
 import { reportClientLog } from "../observability";
-import { parkStaleEditOnce } from "../pendingEditRecovery";
 import { productSyncDatabase as syncDatabase } from "../productSyncDatabase";
-import { type Envelope, type Inbound } from "../protocol";
+import { type Inbound } from "../protocol";
 import { buildQueueMutationCommand } from "../queueMutationCommand";
-import { QUEUE_TRANSITION_MUTATORS, emptyQueueValue } from "../queueMutators.ts";
-import { promptEchoText, rememberSendImagePreviews } from "../sendImagePreviews";
+import { emptyQueueValue } from "../queueMutators.ts";
+import { rememberSendImagePreviews } from "../sendImagePreviews";
 import { sessionActionSnapshot } from "../sessionActionWait";
-import { isTurnActivityUpdate } from "../turnWaiting.ts";
 import { type ArgsOf, type ReplicatedStore, replicatedStore, snapshotPatch } from "@cowboy/state-sync";
-import { CHAT_CREATION_MUTATORS, DELIVERY_RECHECK_MS, type QValue, type QueuedMessage, SEND_CHECK_MS, SEND_TIMEOUT_MS, SILENT_QUEUE_MUTATORS, contentOf, qMut } from "./types";
-import { draftDispatches, holdStorePresentation, isConnected, notify, olderFailedByNewCmid, optTimers, parkedSends, qClients, qFailure, qRestores, qStatus, queuePreviews, recoveringFailedSends, recoveryAfterPrompt, retiringRecoveryDrafts, rt, setInteractiveState, setState, stallTimers, suppressedInFlight, syncBase } from "./state";
+import { DELIVERY_RECHECK_MS, type QValue, type QueuedMessage, SEND_CHECK_MS, SEND_TIMEOUT_MS, contentOf, qMut } from "./types";
+import { clearOptTimers, currentTurns, draftDispatches, holdStorePresentation, isConnected, notify, optTimers, qClients, qFailure, qRestores, qStatus, queuePreviews, rt, setInteractiveState, stallTimers, suppressedInFlight, syncBase } from "./state";
 import { forgetSettledHeld, persistHeld, queueOutboxPersistence, reportSyncStorageFailure, restoreHeld } from "./replica";
 import { hydrateSession } from "./history";
+import { parkUnconfirmedSend } from "./queueParking";
 
 export function forgetDeliveryFailure(...ids: readonly (string | undefined)[]): void {
   for (const id of ids) {
@@ -24,222 +23,22 @@ export function forgetDeliveryFailure(...ids: readonly (string | undefined)[]): 
   }
 }
 
-/** Project the local delivery status onto a row, with the Hub's reason when it
- * refused the row for good. A row that is retried or confirmed loses the stale
- * reason instead of carrying it into its next timeout. */
-export function withDelivery(row: QueuedMessage, status: DeliveryStatus): QueuedMessage {
-  const failure = status === "failed" && row.cmid !== undefined
-    ? qFailure.get(row.cmid)
+/** Status belongs to an unresolved operation, not the row it happened to
+ * annotate. Rebased edits can carry a stale local status inside their row. */
+export function withDelivery(row: QueuedMessage, status: DeliveryStatus | undefined, id = row.cmid): QueuedMessage {
+  const failure = status === "failed"
+    ? (id === undefined ? undefined : qFailure.get(id)) ?? UNCONFIRMED_DELIVERY_REASON
     : undefined;
-  if (failure !== undefined) return { ...row, status, failure };
-  if (row.failure === undefined) return { ...row, status };
-  const next = { ...row, status };
-  delete next.failure;
-  return next;
+  if (row.status === status && row.failure === failure) return row;
+  const { status: _status, failure: _failure, ...content } = row;
+  return {
+    ...content,
+    ...(status !== undefined ? { status } : {}),
+    ...(failure !== undefined ? { failure } : {}),
+  };
 }
 
-/** A prompt whose session was deleted has no surface left to show it on. Park
- * its content in the session the user is looking at, then retire the orphan. */
-export async function rescueOrphanedDelivery(
-  orphanSessionId: string,
-  mutation: { id: string; args: unknown },
-): Promise<void> {
-  const row = (mutation.args as { row?: QueuedMessage }).row;
-  const home = rt.openedSessionId;
-  try {
-    if (
-      row !== undefined && home !== undefined && home !== orphanSessionId &&
-      rt.state.sessions.some((session) => session.id === home) &&
-      (row.text.trim() !== "" || row.attachments.length > 0)
-    ) {
-      // Persist the replacement first: if this write fails the orphan stays
-      // held as the recovery source instead of being discarded.
-      await rt.ops.qAdd("drafts", home, row.text, row.attachments, { origin: "composer" });
-      await rt.ops.discardQueued(orphanSessionId, mutation.id);
-      deliveryDiagnostic("queue", orphanSessionId, "anomaly.orphan_rescued", { op_id: mutation.id }, "anomaly");
-      notify("A message for a deleted session was moved to this session's drafts.", "warning");
-      return;
-    }
-    if (row === undefined) {
-      // A move or edit of a row in a session that no longer exists has nothing
-      // left to act on and no content of its own to keep.
-      await rt.ops.discardQueued(orphanSessionId, mutation.id);
-    }
-  } catch (error) {
-    console.warn("orphaned delivery rescue failed", error);
-  }
-}
-
-/** A replayed edit or removal whose row already left the queue or drafts
- * (docs/offline-first-sync.md, conflict 5). An edit keeps its text as a new
- * draft; a removal has nothing left to do. Either way the mutation retires. */
-export async function settleStaleRowMutation(
-  sessionId: string,
-  mutation: { id: string; name: string; args: unknown },
-): Promise<void> {
-  const args = mutation.args as { id?: string; row?: QueuedMessage };
-  const row = args.row;
-  const edit = mutation.name === "editQueue" || mutation.name === "editDraft";
-  const kept = edit && row !== undefined &&
-    (row.text.trim() !== "" || row.attachments.length > 0);
-  try {
-    if (kept) {
-      deliveryDiagnostic("queue", sessionId, "anomaly.parked_stale_edit", { op_id: mutation.id }, "anomaly");
-      const kind = mutation.name === "editQueue" ? "queued" : "draft";
-      await parkStaleEditOnce(
-        sessionId, kind, args.id ?? row.id, row.text, row.attachments,
-        rt.state.drafts.get(sessionId) ?? [],
-        (qClients.get(sessionId)?.pending() ?? []).map((m) => m.id),
-        (cmid) => rt.ops.qAdd("drafts", sessionId, row.text, row.attachments, { origin: "composer", cmid }),
-      );
-    }
-    await rt.ops.discardQueued(sessionId, mutation.id);
-    if (row?.cmid !== undefined) {
-      qStatus.delete(row.cmid);
-      forgetDeliveryFailure(row.cmid);
-      commitQueue(sessionId);
-    }
-    if (mutation.name === "editQueue" || mutation.name === "removeQueue") {
-      notify(
-        kept
-          ? "That message was already sent. Your edit is saved as a draft."
-          : "That message was already sent.",
-        "warning",
-      );
-    } else if (kept) {
-      notify("That draft no longer exists. Your edit is saved as a new draft.", "warning");
-    }
-  } catch (error) {
-    console.warn("stale row settlement failed", error);
-  }
-}
-
-export function observeRecoveredSend(env: Envelope): void {
-  if (env.kind === "update" && env.update.sessionUpdate === "user_message_chunk") {
-    if (env.cmid === undefined) return;
-    retireEchoedRecoveryDrafts(env.session_id, [env]);
-    const pending = qClients.get(env.session_id)?.pending() ?? [];
-    const index = pending.findIndex((mutation) => mutation.id === env.cmid ||
-      (mutation.args as { row?: QueuedMessage }).row?.cmid === env.cmid);
-    const captured = olderFailedByNewCmid.get(env.cmid);
-    olderFailedByNewCmid.delete(env.cmid);
-    const localBubble = rt.state.optimisticMessages.get(env.session_id)?.some((row) => row.cmid === env.cmid);
-    // Other devices' prompts cannot resolve this device's failed sends.
-    if (index < 0 && captured === undefined && !localBubble) {
-      recoveryAfterPrompt.delete(env.session_id);
-      return;
-    }
-    const older = captured ?? pending.slice(0, Math.max(0, index)).filter((mutation) =>
-      CHAT_CREATION_MUTATORS.has(mutation.name) && qStatus.get(mutation.id) === "failed"
-    ).map((mutation) => mutation.id);
-    recoveryAfterPrompt.set(env.session_id, older);
-    return;
-  }
-  const older = recoveryAfterPrompt.get(env.session_id);
-  if (older === undefined) return;
-  const working = env.kind === "permission_request" ||
-    (env.kind === "update" && env.update.sessionUpdate !== "user_message_chunk" &&
-      isTurnActivityUpdate(env.update.sessionUpdate) && env.update.sessionUpdate !== "context_cleared");
-  if (working) {
-    recoveryAfterPrompt.delete(env.session_id);
-    if (rt.state.lastError?.sessionId === env.session_id) {
-      const next = { ...rt.state };
-      delete next.lastError;
-      setState(next);
-    }
-    for (const id of older) {
-      void saveRecoveredSendAsDraft(env.session_id, id).catch(() => {
-        reportClientLog("warn", "failed_send_recovery_deferred", "Earlier unconfirmed message remains available", { session_id: env.session_id });
-      });
-    }
-  } else if (env.kind === "turn_end" || (env.kind === "lifecycle" &&
-    (env.status === "crashed" || env.status === "interrupted"))) recoveryAfterPrompt.delete(env.session_id);
-}
-
-export async function saveRecoveredSendAsDraft(sessionId: string, id: string): Promise<boolean> {
-  const key = `${sessionId}:${id}`;
-  if (recoveringFailedSends.has(key)) return false;
-  const pending = qClients.get(sessionId)?.pending().find((mutation) => mutation.id === id);
-  const row = (pending?.args as { row?: QueuedMessage } | undefined)?.row;
-  if (
-    pending === undefined || row === undefined || qStatus.get(id) !== "failed"
-  ) return false;
-  if (row.currentTurn) return false;
-  recoveringFailedSends.add(key);
-  try {
-    // Save first, then retire the old retry obligation. This never submits the
-    // old content to the agent and a storage failure leaves the source intact.
-    const cmid = recoveryDraftCmid(id);
-    const client = qClients.get(sessionId);
-    const visible = client?.get().drafts ?? [];
-    // Match deterministic local copies by identity. Anonymous recovery rows
-    // must come from the unchanged service value: an optimistic edit can still
-    // carry the old rawContent blocks even though its text now differs.
-    const existing = visible.some((draft) => draft.cmid === cmid) ||
-      hasRecoveryDraftForSend(
-        (client?.baseValue().drafts ?? []).filter((draft) => visible.includes(draft)),
-        id, row,
-      );
-    if (!existing) await rt.ops.qAdd("drafts", sessionId, row.text, row.attachments, { origin: "composer", cmid });
-    await rt.ops.discardQueued(sessionId, id);
-    if (row.cmid !== undefined) {
-      rt.ops.patchMessage(sessionId, row.cmid, "drop");
-      if (qClients.get(sessionId)?.get().drafts.some((draft) => draft.cmid === cmid)) {
-        parkedSends.set(row.cmid, { draftCmid: cmid, text: row.text, attachments: row.attachments.length });
-      }
-    }
-    return true;
-  } finally { recoveringFailedSends.delete(key); }
-}
-
-/** Park a send whose deadline ended in this session's drafts when its
- * disposition says so; anything else keeps the held red row. A failed park
- * leaves the held row in place, so the content is never lost. */
-function parkUnconfirmedSend(sessionId: string, id: string, phase: DeliveryStatus): void {
-  const mutation = qClients.get(sessionId)?.pending().find((m) => m.id === id);
-  if (mutation === undefined) return;
-  if ((mutation.args as { row?: QueuedMessage }).row?.currentTurn) return;
-  const echoCmid = (mutation.args as { row?: QueuedMessage }).row?.cmid;
-  const refused = qFailure.has(id) || (echoCmid !== undefined && qFailure.has(echoCmid));
-  if (unconfirmedSendDisposition({ mutation: mutation.name, phase, refused }) !== "draft") return;
-  // The live stream may have missed the echo (a resumed zombie socket, a
-  // reload). The session snapshot confirms an accepted prompt, which retires
-  // the mutation so nothing below parks or announces it.
-  void hydrateSession(sessionId).catch(() => undefined).then(() =>
-    saveRecoveredSendAsDraft(sessionId, id)
-  ).then((parked) => {
-    if (!parked) return;
-    deliveryDiagnostic("delivery", sessionId, "anomaly.parked", { cmid: id, phase }, "anomaly");
-    reportClientLog("info", "unconfirmed_send_parked", "Unconfirmed message saved to drafts", {
-      session_id: sessionId, mutation_id: id, phase,
-    });
-    notify("Message wasn't delivered. Saved to drafts.", "info");
-  }).catch((error: unknown) => {
-    reportClientLog("warn", "unconfirmed_send_park_failed", error, { session_id: sessionId, mutation_id: id });
-  });
-}
-
-export function retireEchoedRecoveryDrafts(sessionId: string, events: readonly Envelope[]): void {
-  for (const draft of qClients.get(sessionId)?.get().drafts ?? []) {
-    const sendId = draft.cmid === undefined ? null : recoveredSendId(draft.cmid);
-    if (sendId === null || retiringRecoveryDrafts.has(draft.id)) continue;
-    const echo = promptEchoText(events, sendId);
-    if (echo === undefined) continue;
-    const parked = parkedSends.get(sendId);
-    parkedSends.delete(sendId);
-    const unchanged = parked === undefined
-      ? recoveryDraftMatchesEcho(draft.text, echo)
-      : lateEchoRetiresRecoveryDraft(parked, draft);
-    if (!unchanged) continue;
-    retiringRecoveryDrafts.add(draft.id);
-    reportClientLog("info", "parked_draft_retired", "Parked message was delivered; duplicate draft removed", {
-      session_id: sessionId, mutation_id: sendId,
-    });
-    void rt.ops.removeDraft(sessionId, draft.id).catch((error: unknown) => {
-      reportClientLog("warn", "parked_draft_retire_failed", error, { session_id: sessionId, mutation_id: sendId });
-    }).finally(() => retiringRecoveryDrafts.delete(draft.id));
-  }
-}
+export { observeRecoveredSend, rescueOrphanedDelivery, retireEchoedRecoveryDrafts, saveRecoveredSendAsDraft, settleStaleRowMutation } from "./queueParking";
 
 export function commandForQueueMutation(sessionId: string, m: { name: string; id: string; args: unknown }): Inbound | null {
   return buildQueueMutationCommand(sessionId, m, qClients.get(sessionId)?.baseValue().drafts ?? [], rt.state.sessions, contentOf, cachedDeliveryOptions(sessionId)?.wrap_up_draft_supported === true);
@@ -247,84 +46,81 @@ export function commandForQueueMutation(sessionId: string, m: { name: string; id
 
 export function needsDraftSource(sessionId: string): boolean {
   return qClients.get(sessionId)?.pending().some((mutation) =>
-    awaitsDraftSource(sessionId, mutation)
+    (qStatus.get(mutation.id) ?? "pending") === "pending" && awaitsDraftSource(sessionId, mutation)
   ) === true;
 }
 
-export function dispatchQueueMutation(sessionId: string, m: { name: string; id: string; args: unknown }): void {
-  // Reconnect replay must not restart a timed-out delivery behind the user's
-  // failed bubble. Explicit Retry releases this hold below.
-  if (qStatus.get(m.id) === "failed") return;
-  if (m.name !== "activateDraft" || commandForQueueMutation(sessionId, m) === null) {
-    transmitQueueMutation(sessionId, m);
+type QueueMutation = { name: string; id: string; args: unknown };
+
+/** The transport callback is reached only after durable admission (also on
+ * resend). A late continuation must not revive a confirmed/discarded/held id. */
+export function dispatchQueueMutation(sessionId: string, m: QueueMutation, retry = false): void {
+  const store = qClients.get(sessionId);
+  if (rt.productSessionAbandoned || !store?.pending().some((mutation) => mutation.id === m.id)) return;
+  // Reaching dispatch proves the initial durability barrier has landed. A
+  // failed row can now be retried normally instead of waiting on admission.
+  const previews = queuePreviews.get(sessionId);
+  const admitted = previews?.get(m.id)?.admitted === true;
+  if (admitted && previews !== undefined) {
+    previews.delete(m.id);
+    if (!previews.size) queuePreviews.delete(sessionId);
+  }
+  if (qStatus.get(m.id) === "failed") {
+    if (admitted) persistHeld(sessionId);
     return;
   }
-  const store = qClients.get(sessionId);
-  if (store === undefined || draftDispatches.has(m.id)) return;
+  if (draftDispatches.has(m.id)) return;
+  if (m.name !== "activateDraft" || qStatus.get(m.id) === "sending" || commandForQueueMutation(sessionId, m) === null) {
+    transmitQueueMutation(sessionId, m, retry);
+    return;
+  }
   draftDispatches.add(m.id);
   qStatus.set(m.id, "committing");
   commitQueue(sessionId);
   void sendAfterDurableSnapshot(store, m.id, () => {
-    // Same hold as the reconnect replay above: a barrier the stall watchdog
-    // already gave up on must not send behind the user's failed row.
-    if (qStatus.get(m.id) === "failed") return;
-    transmitQueueMutation(sessionId, m);
+    if (!rt.productSessionAbandoned && qStatus.get(m.id) !== "failed") transmitQueueMutation(sessionId, m, retry);
   })
     .catch((error: unknown) => {
-      if (!store.pending().some((mutation) => mutation.id === m.id)) return;
-      qStatus.set(m.id, "failed");
-      commitQueue(sessionId);
-      notify(actionErrorMessage(error, "Draft send could not be saved locally"));
+      if (rt.productSessionAbandoned || !store.pending().some((mutation) => mutation.id === m.id)) return;
+      qFailure.set(m.id, actionErrorMessage(error, "Draft send could not be saved locally"));
+      failDelivery(sessionId, [m.id]);
     }).finally(() => draftDispatches.delete(m.id));
 }
 
 function transmitQueueMutation(
   sessionId: string,
-  m: { name: string; id: string; args: unknown },
+  m: QueueMutation,
+  retry = false,
 ): void {
-  const currentRow = (m.args as { row?: QueuedMessage }).row;
-  if (currentRow?.currentTurn) {
-    void rt.ops.transmitCurrentTurn(sessionId, m.id, currentRow);
+  const row = (m.args as { row?: QueuedMessage }).row;
+  if (row?.currentTurn) {
+    void rt.ops.transmitCurrentTurn(sessionId, m.id, row);
     return;
   }
-  const command = commandForQueueMutation(sessionId, m);
-  const sent = command !== null && rt.ops.send(command);
+  let command: Inbound | null;
+  let sent: boolean;
+  try {
+    command = commandForQueueMutation(sessionId, m);
+    sent = command !== null && rt.ops.send(command);
+  } catch {
+    // A transport/encoding error is not a failed IndexedDB write. The durable
+    // mutation is still the recovery source; never let mutateDurably's caller
+    // mistake the exception for a rollback.
+    qFailure.set(m.id, "Could not send to Cowboy. Your local copy is retained.");
+    failDelivery(sessionId, [m.id]);
+    return;
+  }
   deliveryDispatch(sessionId, m.name, m.id, sent, rt.socket);
-  const mutationRow = (m.args as { row?: QueuedMessage }).row;
-  if (SILENT_QUEUE_MUTATORS.has(m.name)) {
-    // Edits and schedule changes already painted from the local mutation.
-    // Advance their visible phase after the durable barrier; removes have
-    // no remaining row to annotate.
-    if (mutationRow !== undefined) {
-      qStatus.set(m.id, statusAfterExplicitSend(sent));
-      // Same watchdog contract as every other visible phase: an edit whose
-      // frame left the tab must not rest on "Sending…" when no echo arrives.
-      // `pending` here is picked up by the stall deadline in `commitQueue`.
-      if (sent) armQTimers(sessionId, m.id, mutationRow.cmid);
-      commitQueue(sessionId);
-    }
-    if (command === null && isConnected()) void hydrateSession(sessionId);
-    return;
-  }
-  const attempt = QUEUE_TRANSITION_MUTATORS.has(m.name)
-    ? {
-      status: statusAfterExplicitSend(sent),
-      armConfirmationTimeout: sent,
-    }
-    : durableDeliveryAttempt(sent);
+  if (!qClients.get(sessionId)?.pending().some((mutation) => mutation.id === m.id)) return;
+  const attempt = retry && command !== null ? retryDeliveryAttempt(sent) : durableDeliveryAttempt(sent);
   qStatus.set(m.id, attempt.status);
-  const echoCmid = mutationRow?.cmid;
-  if (echoCmid !== undefined && echoCmid !== m.id) {
-    qStatus.set(echoCmid, attempt.status);
-  }
+  // commitQueue owns the deadlines, including a missing acknowledgement timer
+  // after a replay. Re-sending the same id may not reset its sending deadline.
   commitQueue(sessionId);
-  if (attempt.armConfirmationTimeout) {
-    armQTimers(sessionId, m.id, echoCmid);
-  }
+  if (retry) persistHeld(sessionId);
   if (command === null && isConnected()) {
-    // Lazy socket bootstrap omits unfocused queues. A duplicate add_draft is
-    // idempotent but has no echo, so actively recover a lost creation patch
-    // through the existing deduplicated/retried HTTP bootstrap path.
+    // Lazy socket bootstrap omits unfocused queues. Recover the source id even
+    // if the creation patch was lost.
     void hydrateSession(sessionId);
   }
 }
@@ -418,6 +214,13 @@ export async function durableQueue(
   return store;
 }
 
+export class QueueAdmissionDiscarded extends Error {
+  constructor() {
+    super("Local delivery was discarded.");
+    this.name = "AbortError";
+  }
+}
+
 export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
   sessionId: string,
   name: K,
@@ -431,16 +234,21 @@ export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
   if (rt.productSessionAbandoned) throw new Error("product sync owner is closed");
   const previews = queuePreviews.get(sessionId) ?? new Map();
   const row = (args as { row?: QueuedMessage }).row;
-  previews.set(id, {
+  const preview = {
     project: (value: QValue) =>
       (qMut[name] as (value: QValue, args: unknown) => QValue)(value, args),
     ...(row !== undefined ? { row } : {}),
-  });
+    admitted: false,
+  };
+  previews.set(id, preview);
   queuePreviews.set(sessionId, previews);
+  qStatus.set(id, "committing");
   commitQueue(sessionId);
   try {
     await before?.();
+    if (previews.get(id) !== preview) throw new QueueAdmissionDiscarded();
     const store = await durableQueue(sessionId);
+    if (previews.get(id) !== preview) throw new QueueAdmissionDiscarded();
     if (sessionActionSnapshot() && ["submitPrompt", "activateDraft", "sendQueued", "forceQueued"].includes(name)) throw new Error("Finish or cancel the pending session action before sending.");
     return await observeMutation(sessionId, name, id, store.get().queue.length, () => store.mutateDurably(name, args, id), (args as { id?: string }).id ?? row?.id, { target: name.endsWith("Draft") ? "drafts" : name === "submitPrompt" ? "transcript" : "queue", connected: isConnected(), attachment_count: row?.attachments.length ?? 0 });
   } catch (error) {
@@ -458,8 +266,8 @@ export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
     }
     throw error;
   } finally {
-    previews.delete(id);
-    if (previews.size === 0) queuePreviews.delete(sessionId);
+    if (previews.get(id) === preview) previews.delete(id);
+    if (previews.size === 0 && queuePreviews.get(sessionId) === previews) queuePreviews.delete(sessionId);
     if (!rt.productSessionAbandoned) commitQueue(sessionId);
   }
 }
@@ -500,9 +308,31 @@ function sameQueueRows(previous: readonly QueuedMessage[] | undefined, next: rea
     previous?.length === next.length && next.every((row, i) => previous[i] === row);
 }
 
+interface ActiveDelivery {
+  id: string;
+  row?: QueuedMessage;
+  phase: DeliveryStatus;
+  mutation?: QueueMutation;
+}
+
+/** The authoritative owners of local delivery phases. Previews matter too:
+ * dataset discovery and the initial outbox read can stall before pending(). */
+function activeDeliveries(sessionId: string): ActiveDelivery[] {
+  const deliveries: ActiveDelivery[] = [];
+  for (const mutation of qClients.get(sessionId)?.pending() ?? []) {
+    const row = (mutation.args as { row?: QueuedMessage }).row;
+    deliveries.push({ id: mutation.id, phase: qStatus.get(mutation.id) ?? "pending", mutation, ...(row ? { row } : {}) });
+  }
+  for (const [id, preview] of queuePreviews.get(sessionId) ?? []) {
+    if (!preview.admitted && !deliveries.some((delivery) => delivery.id === id)) {
+      deliveries.push({ id, phase: qStatus.get(id) ?? "committing", ...(preview.row ? { row: preview.row } : {}) });
+    }
+  }
+  return deliveries;
+}
+
 /** Render queue + drafts for one session: the sync client's view (server base +
- *  rebased optimistic adds), with the local `status` merged onto each still-
- *  pending optimistic row. */
+ *  rebased optimistic adds), with the local status merged from its owner. */
 export function commitQueue(sessionId: string): void {
   const c = qClients.get(sessionId);
   let view: QValue = c ? c.get() : emptyQueueValue<QueuedMessage>();
@@ -510,42 +340,33 @@ export function commitQueue(sessionId: string): void {
   const previews = queuePreviews.get(sessionId);
   for (const [id, preview] of previews ?? []) {
     if (pending.some((mutation) => mutation.id === id)) {
-      // Local apply now owns this row; do not apply the preview twice, or
-      // resurrect it when a fast service acknowledgement retires the mutation.
-      previews?.delete(id);
-    } else {
+      // Retain the admission guard until the write resolves, but never paint
+      // this preview again, even if a fast acknowledgement removed the op.
+      preview.admitted = true;
+    } else if (!preview.admitted) {
       view = preview.project(view);
     }
   }
+  const deliveries = activeDeliveries(sessionId);
   if (!view.queue.length && !view.drafts.length && !view.inFlight?.length &&
-    !pending.length && !previews?.size &&
+    !deliveries.length &&
     !rt.state.queues.has(sessionId) && !rt.state.drafts.has(sessionId) &&
     !rt.state.optimisticMessages.has(sessionId) && !rt.obligationsBySession.has(sessionId)) {
-    reconcileStallWatchdogs(sessionId);
+    reconcileStallWatchdogs(sessionId, deliveries);
     return;
   }
-  const pend = new Set(pending.map((m) => m.id));
-  const pendingRowStatuses = new Map<string, DeliveryStatus>();
-  for (const mutation of pending) {
-    const row = (mutation.args as { row?: QueuedMessage }).row;
-    if (row !== undefined) {
-      pendingRowStatuses.set(
-        row.id,
-        qStatus.get(mutation.id) ?? "pending",
-      );
-    }
+  const pendingRowStatuses = new Map<string, ActiveDelivery>();
+  for (const delivery of deliveries) {
+    if (delivery.row === undefined) continue;
+    pendingRowStatuses.set(delivery.row.id, delivery);
+    if (delivery.row.cmid !== undefined) pendingRowStatuses.set(delivery.row.cmid, delivery);
   }
-  for (const [id, preview] of previews ?? []) {
-    if (preview.row !== undefined) {
-      pendingRowStatuses.set(preview.row.id, qStatus.get(id) ?? "committing");
-    }
-  }
+  const ownerOf = (row: QueuedMessage): ActiveDelivery | undefined =>
+    pendingRowStatuses.get(row.cmid ?? row.id) ?? pendingRowStatuses.get(row.id);
   const withStatus = (rows: readonly QueuedMessage[]): QueuedMessage[] =>
-    rows.map((r) => {
-      const status = (r.cmid === undefined ? undefined : qStatus.get(r.cmid)) ??
-        pendingRowStatuses.get(r.id) ??
-        (r.cmid !== undefined && pend.has(r.cmid) ? "pending" : undefined);
-      return status !== undefined ? withDelivery(r, status) : r;
+    rows.map((row) => {
+      const owner = ownerOf(row);
+      return withDelivery(row, owner?.phase, owner?.id);
     });
   const queues = new Map(rt.state.queues);
   const drafts = new Map(rt.state.drafts);
@@ -563,12 +384,11 @@ export function commitQueue(sessionId: string): void {
     message.cmid === undefined ||
     (!suppressedInFlight.has(message.cmid) && !inFlightCmids.has(message.cmid))
   ).map((message) => {
-    const status = message.cmid === undefined ? undefined : qStatus.get(message.cmid);
-    if (status === undefined) return message;
-    const next = withDelivery(message, status);
-    return next.status === message.status && next.failure === message.failure
-      ? message
-      : next;
+    const owner = ownerOf(message);
+    if (owner !== undefined) return withDelivery(message, owner.phase, owner.id);
+    // Once the mutation has retired, a retained bubble can only be waiting
+    // for its echo, not for an unowned durability barrier.
+    return message.status === "committing" ? withDelivery(message, "sending") : message;
   });
   const bubbles = [...kept];
   for (const row of view.inFlight ?? []) {
@@ -579,16 +399,14 @@ export function commitQueue(sessionId: string): void {
     if (row.cmid !== undefined) {
       rememberSendImagePreviews(row.cmid, row.attachments, row.text);
     }
-    bubbles.push(withDelivery(
-      row,
-      (row.cmid !== undefined ? qStatus.get(row.cmid) : undefined) ?? row.status ?? "pending",
-    ));
+    const owner = ownerOf(row);
+    bubbles.push(withDelivery(row, owner?.phase ?? "pending", owner?.id));
   }
   if (!pending.length && !rt.obligationsBySession.has(sessionId) &&
     sameQueueRows(rt.state.queues.get(sessionId), q) &&
     sameQueueRows(rt.state.drafts.get(sessionId), d) &&
     sameQueueRows(rt.state.optimisticMessages.get(sessionId), bubbles)) {
-    reconcileStallWatchdogs(sessionId);
+    reconcileStallWatchdogs(sessionId, deliveries);
     return;
   }
   const optimisticMessages = new Map(rt.state.optimisticMessages);
@@ -600,45 +418,49 @@ export function commitQueue(sessionId: string): void {
   reconcileStallWatchdogs(sessionId);
 }
 
-/** The one way an unconfirmed row reaches its terminal, escapable phase: red
- * chrome with Retry / Return / Discard. Both watchdogs end here; a transcript
- * prompt is then parked in drafts by `parkUnconfirmedSend`. */
+/** A timeout may also own a preview or a restored mutation with an implicit
+ * pending phase. Neither needs to have had a qStatus entry before failing. */
 export function failDelivery(sessionId: string, statusIds: readonly string[]): void {
-  let changed = false;
-  for (const id of statusIds) {
-    if (qStatus.has(id) && qStatus.get(id) !== "failed") {
-      qStatus.set(id, "failed");
-      changed = true;
+  const failed = activeDeliveries(sessionId).filter((delivery) => statusIds.includes(delivery.id));
+  if (!failed.length) return;
+  for (const { id, row } of failed) {
+    qStatus.set(id, "failed");
+    if (row?.currentTurn) {
+      if (!qFailure.has(id)) qFailure.set(id, "Delivery unknown. Retry checks the receipt without resending.");
+      currentTurns.finish(id, "unknown");
     }
   }
-  if (!changed) return;
-  deliveryDiagnostic("delivery", sessionId, "anomaly.failed", { entry_count: statusIds.length }, "anomaly");
+  deliveryDiagnostic("delivery", sessionId, "anomaly.failed", { entry_count: failed.length }, "anomaly");
   commitQueue(sessionId);
-  persistHeld(sessionId);
+  // A preview may be waiting for restoreHeld itself; do not overwrite the
+  // previous page's held decisions before reading its outbox baseline.
+  if (failed.some((delivery) => delivery.mutation !== undefined)) persistHeld(sessionId);
 }
 
-export function deliveryStatusIds(
-  mutationId: string,
-  echoCmid: string | undefined,
-): readonly string[] {
-  return echoCmid === undefined || echoCmid === mutationId
-    ? [mutationId]
-    : [mutationId, echoCmid];
-}
-
-/** Arm the acknowledgement timeout for an optimistic queue row. The loader is
- * already visible before persistence starts, so there is no delayed shimmer. */
-export function armQTimers(
-  sessionId: string,
-  mutationId: string,
-  echoCmid?: string,
-): void {
-  rt.ops.clearOptTimers(mutationId);
-  const statusIds = deliveryStatusIds(mutationId, echoCmid);
-  optTimers.set(mutationId, {
-    check: setTimeout(() => rt.ops.checkUnconfirmedDelivery(sessionId, mutationId), SEND_CHECK_MS),
-    fail: armDeliveryDeadline(sessionId, mutationId, statusIds, SEND_TIMEOUT_MS),
+/** Arm (or adopt) an acknowledgement timeout, whether the mutation still
+ * owns the row or a confirmed handoff left a bubble waiting for its echo. */
+function armConfirmationTimers(sessionId: string, id: string, owner: "mutation" | "echo"): void {
+  const existing = optTimers.get(id);
+  if (existing?.session === sessionId && existing.owner === owner && existing.fail !== undefined) return;
+  clearOptTimers(id);
+  optTimers.set(id, {
+    session: sessionId,
+    owner,
+    check: setTimeout(() => {
+      if (isConnected()) rt.ops.checkUnconfirmedDelivery(sessionId, id);
+    }, SEND_CHECK_MS),
+    fail: armDeliveryDeadline(sessionId, id, owner, SEND_TIMEOUT_MS),
   });
+}
+
+export function armQTimers(sessionId: string, id: string): void {
+  armConfirmationTimers(sessionId, id, "mutation");
+}
+
+export function armEchoTimers(sessionId: string, cmid: string): void {
+  // The mutation's deadline must not be displaced by the echo's deadline.
+  if (activeDeliveries(sessionId).some((delivery) => delivery.row?.cmid === cmid || delivery.id === cmid)) return;
+  armConfirmationTimers(sessionId, cmid, "echo");
 }
 
 /** True when a deadline armed at `armedAt` fired without a fair chance to see
@@ -655,133 +477,158 @@ function deliveryDeadlineShouldWait(armedAt: number, delayMs: number): boolean {
   });
 }
 
-export function armDeliveryDeadline(
+function armDeliveryDeadline(
   sessionId: string,
-  mutationId: string,
-  statusIds: readonly string[],
+  id: string,
+  owner: "mutation" | "echo",
   delayMs: number,
-  onTimeout?: () => void,
 ): ReturnType<typeof setTimeout> {
   const armedAt = Date.now();
   const timer = setTimeout(() => {
-    const timers = optTimers.get(mutationId);
+    const timers = optTimers.get(id);
     if (timers?.fail !== timer) return;
+    if (rt.productSessionAbandoned) { clearOptTimers(id); return; }
     if (deliveryDeadlineShouldWait(armedAt, delayMs)) {
-      // Re-check through the authoritative snapshot and give the resumed
-      // connection a fresh, fully observed window.
-      rt.ops.checkUnconfirmedDelivery(sessionId, mutationId);
-      timers.fail = armDeliveryDeadline(sessionId, mutationId, statusIds, DELIVERY_RECHECK_MS, onTimeout);
+      // Keep the deadline owned even if the snapshot/probe itself fails.
+      timers.fail = armDeliveryDeadline(sessionId, id, owner, DELIVERY_RECHECK_MS);
+      if (isConnected()) rt.ops.checkUnconfirmedDelivery(sessionId, id);
       return;
     }
-    deliveryDiagnostic("delivery", sessionId, "anomaly.timeout", { cmid: mutationId }, "anomaly");
+    clearOptTimers(id);
+    const active = activeDeliveries(sessionId);
+    const delivery = active.find((candidate) => candidate.id === id);
+    if ((owner === "mutation" && delivery?.phase !== "sending") ||
+      (owner === "echo" && active.some((candidate) => candidate.id === id || candidate.row?.cmid === id))) {
+      reconcileStallWatchdogs(sessionId, active);
+      return;
+    }
+    deliveryDiagnostic("delivery", sessionId, "anomaly.timeout", { cmid: id }, "anomaly");
     reportClientLog("warn", "delivery_confirmation_timeout", "Outgoing message remains unconfirmed; local copy retained", {
-      session_id: sessionId, mutation_id: mutationId, timeout_ms: SEND_TIMEOUT_MS,
+      session_id: sessionId, mutation_id: id, timeout_ms: SEND_TIMEOUT_MS,
     });
-    if (onTimeout !== undefined) {
-      onTimeout();
-      rt.ops.clearOptTimers(mutationId);
+    if (owner === "echo") {
+      rt.ops.patchMessage(sessionId, id, (row: QueuedMessage) =>
+        row.status === "sending" || row.status === "pending" ? withDelivery(row, "failed") : row);
       return;
     }
-    failDelivery(sessionId, statusIds);
-    rt.ops.clearOptTimers(mutationId);
-    parkUnconfirmedSend(sessionId, mutationId, "sending");
+    failDelivery(sessionId, [id]);
+    parkUnconfirmedSend(sessionId, id, "sending");
   }, delayMs);
   return timer;
 }
 
-function clearStallTimer(mutationId: string): void {
-  const entry = stallTimers.get(mutationId);
+function clearStallTimer(id: string): void {
+  const entry = stallTimers.get(id);
   if (entry === undefined) return;
   clearTimeout(entry.timer);
-  stallTimers.delete(mutationId);
+  stallTimers.delete(id);
 }
 
-/** An activation whose server-side source id has not arrived yet. Already owned
- * by the bounded bootstrap retry in `hydrateSession`, which ends in `failed`;
- * a second watchdog would only preempt it with a worse diagnosis. */
-export function awaitsDraftSource(
-  sessionId: string,
-  m: { name: string; id: string; args: unknown },
-): boolean {
+/** An edit or activation whose source draft has not received its server id. */
+export function awaitsDraftSource(sessionId: string, m: QueueMutation): boolean {
   return (m.name === "activateDraft" || m.name === "editDraft") &&
     commandForQueueMutation(sessionId, m) === null;
 }
 
-function reconcileStallWatchdogs(sessionId: string): void {
+const deliveryOwners = new Map<string, ReadonlySet<string>>();
+
+function retireDeliveryStatuses(sessionId: string, owned: ReadonlySet<string>): void {
+  for (const id of deliveryOwners.get(sessionId) ?? []) {
+    if (owned.has(id)) continue;
+    qStatus.delete(id);
+    qFailure.delete(id);
+  }
+  if (owned.size) deliveryOwners.set(sessionId, owned);
+  else deliveryOwners.delete(sessionId);
+}
+
+/** Reconcile both kinds of deadlines from the current owners. In particular,
+ * a phase may survive a reconnect, a lost timer or a receipt for another op
+ * on the same row. A transport callback is no longer the only way to arm it. */
+function reconcileStallWatchdogs(sessionId: string, active = activeDeliveries(sessionId)): void {
   const connected = isConnected();
   const watched = new Set<string>();
-  for (const mutation of qClients.get(sessionId)?.pending() ?? []) {
-    const phase = qStatus.get(mutation.id) ?? "pending";
-    const delay = deliveryStallMs(phase, connected);
-    if (delay === null || awaitsDraftSource(sessionId, mutation)) continue;
-    watched.add(mutation.id);
-    // Re-entering the same phase must not extend an already-running deadline,
-    // or a chatty re-render would postpone the escape indefinitely.
-    if (stallTimers.get(mutation.id)?.phase === phase) continue;
-    clearStallTimer(mutation.id);
-    const armedAt = Date.now();
-    stallTimers.set(mutation.id, {
-      session: sessionId,
-      phase,
-      timer: setTimeout(() => {
-        stallTimers.delete(mutation.id);
-        // A frozen or just-resumed page re-arms the same phase from now. A
-        // local write does not wait on the network, only on a frozen page.
-        const wait = phase === "committing"
-          ? Date.now() - armedAt > delay + FROZEN_TIMER_SLACK_MS
-          : deliveryDeadlineShouldWait(armedAt, delay);
-        if (wait) reconcileStallWatchdogs(sessionId);
-        else resolveStalledDelivery(sessionId, mutation.id, phase);
-      }, delay),
-    });
+  const awaitingAck = new Set<string>();
+  const owned = new Set<string>();
+  const ownedRows = new Set<string>();
+  if (!rt.productSessionAbandoned) {
+    for (const delivery of active) {
+      const { id, row, phase } = delivery;
+      owned.add(id);
+      if (row?.cmid !== undefined) ownedRows.add(row.cmid);
+      const delay = deliveryStallMs(phase, connected);
+      if (delay === null) continue;
+      if (phase === "sending") {
+        awaitingAck.add(id);
+        armQTimers(sessionId, id);
+      } else {
+        watched.add(id);
+        armStallWatchdog(sessionId, delivery, delay);
+      }
+    }
+    for (const row of rt.state.optimisticMessages.get(sessionId) ?? []) {
+      if (row.cmid === undefined || owned.has(row.cmid) || ownedRows.has(row.cmid) ||
+        (row.status !== "sending" && row.status !== "pending")) continue;
+      awaitingAck.add(row.cmid);
+      armEchoTimers(sessionId, row.cmid);
+    }
   }
-  // Collect before clearing: `clearStallTimer` deletes from the map being read.
-  const retired: string[] = [];
+  retireDeliveryStatuses(sessionId, owned);
   for (const [id, entry] of stallTimers) {
-    if (entry.session === sessionId && !watched.has(id)) retired.push(id);
+    if (entry.session === sessionId && !watched.has(id)) clearStallTimer(id);
   }
-  for (const id of retired) clearStallTimer(id);
+  for (const [id, entry] of optTimers) {
+    if (entry.session === sessionId && !awaitingAck.has(id)) clearOptTimers(id);
+  }
 }
 
-/** Going offline retires the `pending` deadline (waiting is correct with the
- * socket down); coming back arms it behind the reconnect replay. */
+function armStallWatchdog(sessionId: string, delivery: ActiveDelivery, delay: number): void {
+  const { id, phase } = delivery;
+  // Repeated commits/replay of the same phase may not extend its deadline.
+  if (stallTimers.get(id)?.phase === phase) return;
+  clearStallTimer(id);
+  const armedAt = Date.now();
+  const timer = setTimeout(() => {
+    if (stallTimers.get(id)?.timer !== timer) return;
+    stallTimers.delete(id);
+    // A local write does not wait on the network, only on a frozen page.
+    const wait = phase === "committing"
+      ? Date.now() - armedAt > delay + FROZEN_TIMER_SLACK_MS
+      : deliveryDeadlineShouldWait(armedAt, delay);
+    if (wait) reconcileStallWatchdogs(sessionId);
+    else resolveStalledDelivery(sessionId, id, phase);
+  }, delay);
+  stallTimers.set(id, { session: sessionId, phase, timer });
+}
+
+/** Offline pending rows wait; reconnect arms missing deadlines after replay.
+ * An initial restore can still be stuck before a queue client even exists. */
 export function reconcileStallWatchdogsForEverySession(): void {
-  for (const sessionId of qClients.keys()) reconcileStallWatchdogs(sessionId);
+  const sessions = new Set([...qClients.keys(), ...queuePreviews.keys(), ...rt.state.optimisticMessages.keys()]);
+  for (const sessionId of sessions) reconcileStallWatchdogs(sessionId);
 }
 
-/** A stalled transport frame gets one silent, idempotent re-drive before the row
- * fails. Deliberately not `retryQueued`: an explicit Retry re-anchors the row to
- * the end of the queue, and transport recovery must never reorder work the user
- * did not touch.
- *
- * A stalled durability barrier gets no re-drive. An IndexedDB request cannot be
- * cancelled and the rollback would need the same wedged database, so all this
- * watchdog can honestly do is stop the spinner from claiming progress and offer
- * the decision to the user. Releasing the dispatch guard keeps that Retry real;
- * a late acknowledgement is held behind the failed row exactly like a reconnect
- * replay is. */
-function resolveStalledDelivery(
-  sessionId: string,
-  mutationId: string,
-  phase: DeliveryStatus,
-): void {
-  const mutation = qClients.get(sessionId)?.pending().find((m) =>
-    m.id === mutationId
-  );
-  // Confirmed, discarded or moved on while the deadline ran.
-  if (mutation === undefined || (qStatus.get(mutationId) ?? "pending") !== phase) return;
-  const statusIds = deliveryStatusIds(
-    mutationId,
-    (mutation.args as { row?: QueuedMessage }).row?.cmid,
-  );
+/** A connected pending mutation gets one silent, idempotent re-drive before
+ * failure. Never bypass an unfinished durability barrier or reorder the row. */
+function resolveStalledDelivery(sessionId: string, id: string, phase: DeliveryStatus): void {
+  if (rt.productSessionAbandoned) return;
+  const delivery = activeDeliveries(sessionId).find((candidate) => candidate.id === id);
+  if (delivery === undefined || delivery.phase !== phase) return;
   if (phase === "committing") {
-    for (const id of statusIds) qFailure.set(id, "Couldn't save on this device");
-    draftDispatches.delete(mutationId);
-  } else if (isConnected()) {
-    transmitQueueMutation(sessionId, mutation);
-    // The frame left the tab: the acknowledgement timeout owns it from here.
-    if (qStatus.get(mutationId) !== phase) return;
+    qFailure.set(id, "Couldn't finish saving on this device. Retry or discard.");
+    // Keep the barrier guard: Retry may wait on the existing write, but must
+    // never send it before it is durable or start a competing continuation.
+  } else if (isConnected() && delivery.mutation !== undefined &&
+    !queuePreviews.get(sessionId)?.has(id) && !draftDispatches.has(id)) {
+    dispatchQueueMutation(sessionId, delivery.mutation);
+    const current = activeDeliveries(sessionId).find((candidate) => candidate.id === id);
+    if (current === undefined || current.phase !== phase) return;
+    if (awaitsDraftSource(sessionId, delivery.mutation)) {
+      qFailure.set(id, "Draft source could not be synchronized. Retry when connected.");
+    }
+  } else if (!isConnected()) {
+    return;
   }
-  failDelivery(sessionId, statusIds);
-  parkUnconfirmedSend(sessionId, mutationId, phase);
+  failDelivery(sessionId, [id]);
+  parkUnconfirmedSend(sessionId, id, phase);
 }

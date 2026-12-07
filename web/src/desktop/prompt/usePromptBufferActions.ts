@@ -29,6 +29,7 @@ export interface V4NewPromptCallbacks extends NewPromptCallbacks {
    * the shared ComposerDesktopWorkbench still use their existing callbacks. */
   onDeliver?: (request: PromptDeliveryRequest) => boolean;
   onFork?: (() => void) | undefined;
+  hasUnsentPrompt?: boolean;
   getDraftVersion?: () => object;
   onCompositionStart?: (() => void) | undefined;
   onCompositionEnd?: (() => void) | undefined;
@@ -165,7 +166,7 @@ interface PickerSource {
   newDraftVersion?: object | undefined;
 }
 
-function v4ToolbarPresentation(
+export function v4ToolbarPresentation(
   base: ReturnType<typeof useDesktopBufferActions>["toolbarPresentation"],
   args: DesktopBufferActionsArgs,
   delivering: boolean,
@@ -176,6 +177,7 @@ function v4ToolbarPresentation(
     ...(activeBuffer.kind === "queued"
       ? {
           primaryAction: "submit" as const,
+          sendIconKind: "send" as const,
           sendDescription:
             args.status === "busy" || args.status === "starting" || args.paused
               ? "Save changes · stays queued for the next turn"
@@ -186,6 +188,7 @@ function v4ToolbarPresentation(
               : ("Send" as const),
         }
       : {}),
+    canForce: activeBuffer.kind !== "draft" && base.sendable && !base.pending && !delivering,
     pending: base.pending || delivering,
     progress: base.progress || delivering,
   };
@@ -266,13 +269,18 @@ export function usePromptBufferActions(
       });
   };
   const handleForce = (): void => {
+    if (closingRef.current || desktopCompositionActive() || activeBuffer.kind === "draft") return;
+    if (activeBuffer.kind === "new" && (!newPrompt.sendable || newPrompt.pending)) return;
     if (activeBuffer.kind === "new" && !newPrompt.onDeliver) {
       newPrompt.onForce();
       return;
     }
     const anchor = sendButtonRef.current;
     const pending = capturePending(args);
-    if (!anchor || closingRef.current || (activeBuffer.kind !== "new" && !pending)) return;
+    if (!anchor || (activeBuffer.kind !== "new" && (!pending || pending.handle.isSaving()))) return;
+    // The exceptional-width row can scroll as a whole. Keyboard delivery
+    // must anchor to the same visible Send edge as a pointer activation.
+    anchor.scrollIntoView({ block: "nearest", inline: "nearest" });
     setPicker({
       anchor,
       source: { kind: activeBuffer.kind, row: args.resolvedRow },
@@ -308,6 +316,9 @@ export function usePromptBufferActions(
   };
   return {
     ...base,
+    handleEscape: () => {
+      if (!closingRef.current && !desktopCompositionActive()) base.handleEscape();
+    },
     deliveryAnchor: picker?.anchor ?? null,
     pinnedDeliverySource: picker?.source ?? null,
     closeDelivery: () => setPicker(null),
@@ -317,7 +328,7 @@ export function usePromptBufferActions(
       args.onOpenStop();
     },
     handleForce,
-    handleSubmit: () => activeBuffer.kind === "draft" ? base.handleSaveAndClose() : run("back"),
+    handleSubmit: () => activeBuffer.kind === "draft" ? base.handleSaveAndClose() : handleForce(),
     handleCurrentTurn: () => run("steer"),
     handleJumpFront: () => run("front"),
     handleDiscard,

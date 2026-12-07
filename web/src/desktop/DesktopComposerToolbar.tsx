@@ -15,10 +15,7 @@ import {
   SkipNextRounded,
 } from "@mui/icons-material";
 import type { ComposerEditorHandle } from "../ComposerEditor";
-import type { SessionMeta, Status } from "../protocol";
-import { useCallApproval } from "../callApproval";
-import { sessionAttentionLabel } from "../sessionAttentionModel";
-import { useConnected } from "../useDeliveryAndQueueStore";
+import type { Status } from "../protocol";
 import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { toggleComposerSourceMode, useComposerSourceMode } from "../composerSourceMode";
 import { DesktopCacheGlanceButton } from "../SessionCacheGlanceCue";
@@ -39,7 +36,6 @@ import { activePaneSurface } from "./stage/tilingStore";
 import { useOptionalStage } from "./tiling/stageContext";
 import { writableSession } from "./tiling/stageModel";
 import type { DesktopStageController } from "./tiling/useDesktopStageController";
-import { useDesktopPromptRailCounts, useDesktopSessionById } from "./useDesktopStoreControllers";
 
 export interface DesktopComposerToolbarProps {
   sessionId: string;
@@ -50,7 +46,7 @@ export interface DesktopComposerToolbarProps {
   sendable: boolean;
   canSave?: boolean;
   canJumpFront: boolean;
-  /** Legacy contextual-force hint; explicit delivery is available whenever Send is ready. */
+  /** Delivery stays available whenever a sendable, non-save buffer is ready. */
   canForce: boolean;
   canCurrentTurn?: boolean;
   onCurrentTurn?: () => void;
@@ -62,6 +58,7 @@ export interface DesktopComposerToolbarProps {
   sendDescription: string;
   unavailableReason: string;
   overlayOpen: boolean;
+  deliveryOpen?: boolean;
   onAttach: () => void;
   onSave?: (() => void) | undefined;
   onJumpFront: () => void;
@@ -70,67 +67,22 @@ export interface DesktopComposerToolbarProps {
   onFork?: (() => void) | undefined;
 }
 
-/** Choose the primary action from the bound session's state, not from whether
- * the runtime offers Steer. The Workbench's onSubmit commits directly and
- * onForce opens its existing, source-pinned delivery picker. */
+/** Desktop Send is always a mode choice. Recovered draft edits are save-only. */
 export function promptSubmitUsesPicker(
-  props: Pick<DesktopComposerToolbarProps, "status" | "primaryAction" | "sendLabel">,
-  {
-    session,
-    connected,
-    queueCount,
-    callApproval,
-  }: {
-    session: SessionMeta | undefined;
-    connected: boolean;
-    queueCount: number;
-    callApproval: boolean;
-  },
+  props: Pick<DesktopComposerToolbarProps, "primaryAction">,
 ): boolean {
-  if (props.primaryAction === "save") return false;
-  const status = session?.status ?? props.status;
-  return (
-    status === "busy" ||
-    status === "starting" ||
-    props.sendLabel === "Queue" ||
-    props.sendLabel === "Enqueue" ||
-    props.sendLabel === "Send…" ||
-    props.sendLabel === "Deliver…" ||
-    queueCount > 0 ||
-    callApproval ||
-    // Standalone toolbar consumers without a loaded session supply their own
-    // delivery presentation. A bound session must also account for connectivity
-    // and attention, including requests that outlive the running turn.
-    (!!session &&
-      (!connected ||
-        !!session.paused ||
-        !!sessionAttentionLabel(
-          session,
-          false,
-          session.awaiting?.inputs ?? Number(!!session.awaiting?.needs_owner),
-        )))
-  );
+  return props.primaryAction !== "save";
+}
+
+function primarySubmit(props: ToolbarViewProps): () => void {
+  return promptSubmitUsesPicker(props) ? props.onForce : props.onSubmit;
 }
 
 export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): React.JSX.Element {
   const { actions, confirmation } = usePromptSessionActions(props.sessionId, props.status);
-  const session = useDesktopSessionById(props.sessionId);
-  const { queued } = useDesktopPromptRailCounts(props.sessionId);
-  const connected = useConnected();
-  const callApproval = useCallApproval(props.sessionId) !== null;
-  const opensDelivery = promptSubmitUsesPicker(props, {
-    session,
-    connected,
-    queueCount: queued,
-    callApproval,
-  });
   return (
     <DesktopComposerToolbarView
       {...props}
-      sendLabel={opensDelivery ? "Deliver…" : props.sendLabel}
-      sendDescription={opensDelivery ? "Choose delivery mode" : props.sendDescription}
-      sendIcon={opensDelivery ? undefined : props.sendIcon}
-      onSubmit={opensDelivery ? props.onForce : props.onSubmit}
       session={{ ...actions, dialogs: <PromptSessionConfirm data={confirmation} /> }}
       cacheCue={<DesktopCacheGlanceButton sessionId={props.sessionId} />}
     />
@@ -200,7 +152,8 @@ function deliverySpecs(
   openMore: () => void,
   moreOpen: boolean,
 ): PromptChipSpec[] {
-  const { session } = props;
+  const { session, deliveryOpen } = props;
+  const opensDelivery = promptSubmitUsesPicker(props);
   const canSteer = props.primaryAction !== "save" && ready && session.stop.busy && props.canCurrentTurn && !!props.onCurrentTurn;
   const compact = session.compact;
   const percent = compact && compactReading(compact);
@@ -304,12 +257,13 @@ function deliverySpecs(
     {
       id: "send",
       tone: "primary",
-      label: props.sendDescription,
+      label: opensDelivery ? `${props.sendDescription} · Choose delivery mode` : props.sendDescription,
       icon: props.sendIcon ?? <Send />,
+      dropdown: opensDelivery ? (deliveryOpen ? "open" : true) : undefined,
       active: props.progress,
       shortcut: "Mod+Enter",
       disabled: !ready,
-      onClick: props.onSubmit,
+      onClick: primarySubmit(props),
     },
   ];
   return quietDeliveryActions(specs);
@@ -450,13 +404,14 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   const reference = (): void => props.editorRef.current?.insertTrigger("@");
   usePromptToolbarCommands({
     ready,
+    opensDelivery: promptSubmitUsesPicker(props),
     saveReady,
     canInsert,
     canJumpFront: ready && props.canJumpFront,
     canForce: ready && props.primaryAction !== "save",
     canSteer: Boolean(ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
     canFork: !!props.onFork,
-    submit: props.onSubmit,
+    submit: primarySubmit(props),
     steer: () => props.onCurrentTurn?.(),
     save: () => props.onSave?.(),
     hasSave: Boolean(props.onSave),
@@ -540,7 +495,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
                 ref={props.sendButtonRef}
                 inScope={scoped}
                 aria-busy={props.pending || undefined}
-                aria-haspopup={props.sendLabel === "Deliver…" ? "menu" : undefined}
               />
             )}
             onFolded={(next) =>

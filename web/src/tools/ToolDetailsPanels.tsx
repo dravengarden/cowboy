@@ -1,10 +1,4 @@
-import {
-  CheckCircleOutlineOutlined,
-  CheckOutlined,
-  ContentCopyOutlined,
-  ErrorOutlineOutlined,
-  HourglassEmptyOutlined,
-} from "@mui/icons-material";
+import { CheckOutlined, ContentCopyOutlined } from "@mui/icons-material";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { Box, ButtonBase, Skeleton, Stack, Typography } from "@mui/material";
 import { type ReactNode, type RefObject, useEffect, useState } from "react";
@@ -13,6 +7,7 @@ import { glyphSize } from "../surface/desktopSize";
 import {
   Action,
   type CowboyUiTokens,
+  SkeletonLine,
   StatusDot,
   Text,
   UI_FONT_FAMILY,
@@ -22,12 +17,11 @@ import {
   UI_TYPE,
   UI_TYPOGRAPHY_VARIANTS,
   UI_WEIGHT,
-  type UiTone,
   uiSize,
   useUiTokens,
 } from "../ui";
 import { CodeView, Labeled } from "./blocks";
-import { ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
+import { desktopToolSegmentsSx, ToolInspectorDesktopLayout } from "./ToolLineLayoutControl";
 import {
   mcpIdentity,
   toolCopyText,
@@ -39,7 +33,12 @@ import { ToolBody, type ToolCtx } from "./registry";
 import type { ToolItem, ToolRun } from "./runs";
 import { ShellCommandPreview } from "./ShellCommandPreview";
 import { extractRawShellCommand } from "./shellPreview";
-import { ToolStatusChip, toolStatusLabel } from "./ToolStatusChip";
+import {
+  DesktopToolStatusBadge,
+  historyStatusIcon,
+  historyStatusTone,
+  toolStatusLabel,
+} from "./ToolStatusChip";
 import { toolIcon } from "./ToolTranscriptContext";
 
 type ToolDetailsFormatProps = {
@@ -136,23 +135,32 @@ function ToolDetailsContent({
 }: ToolDetailsFormatProps): React.JSX.Element {
   const Label = desktop ? DesktopCodeSection : Labeled;
   return !detailReady ? (
-    // The tool inspector is also a touch reading surface: keep its
-    // short text lines at the shared 16px-root reading scale.
-    <Stack spacing={0.75} role="status" aria-label="Loading tool details">
-      {["92%", "78%", "86%"].map((width) => (
-        <Skeleton
-          key={width}
-          aria-hidden
-          variant="rounded"
-          animation="wave"
-          width={width}
-          height={glyphSize(12)}
-          sx={{ borderRadius: `${UI_RADIUS.inset}px`, flexShrink: 0 }}
-        />
-      ))}
+    // Keep the shared 16px-root reading scale on Mobile; Desktop's
+    // placeholders follow the same v4 unit as the frame around them.
+    <Stack
+      spacing={desktop ? 0 : 0.75}
+      sx={desktop ? { gap: uiSize(6) } : undefined}
+      role="status"
+      aria-label="Loading tool details"
+    >
+      {["92%", "78%", "86%"].map((width) =>
+        desktop ? (
+          <SkeletonLine key={width} width={width} />
+        ) : (
+          <Skeleton
+            key={width}
+            aria-hidden
+            variant="rounded"
+            animation="wave"
+            width={width}
+            height={glyphSize(12)}
+            sx={{ borderRadius: `${UI_RADIUS.inset}px`, flexShrink: 0 }}
+          />
+        ),
+      )}
     </Stack>
   ) : raw ? (
-    <Stack spacing={1}>
+    <Stack spacing={desktop ? 0 : 1} sx={desktop ? { gap: uiSize(8) } : undefined}>
       {item.rawInput !== undefined && (
         <Label label="Input">
           <CodeView
@@ -226,9 +234,6 @@ function DesktopCodeSection({
 // inside this Desktop canvas; never change the Mobile reader's controls.
 const BLOCK_HEADER =
   ".MuiStack-root:first-child:has(> .MuiTypography-caption:first-child):has([aria-label$=' line layout'], [aria-label*=' line layout:'], [aria-label='Shell command presentation'], button[aria-label^='Copy '], button[aria-label$=' copied'])";
-const SEGMENTS =
-  "[role='group']:is([aria-label='Tool detail view'], [aria-label='Shell command presentation'], [aria-label$=' line layout'])";
-
 function desktopDetailStyles(tokens: CowboyUiTokens) {
   return {
     [`& .MuiBox-root:has(> ${BLOCK_HEADER})`]: {
@@ -249,44 +254,13 @@ function desktopDetailStyles(tokens: CowboyUiTokens) {
       ...UI_TYPOGRAPHY_VARIANTS.overline,
       color: tokens.text.muted,
     },
-    [`& ${SEGMENTS}`]: {
-      display: "inline-flex",
-      alignItems: "center",
-      flexShrink: 0,
-      height: "auto",
-      p: "1px",
-      border: `1px solid ${tokens.border.subtle}`,
-      borderRadius: `${UI_RADIUS.inset}px`,
-      bgcolor: tokens.surface.canvas,
-      "& > button": {
-        px: uiSize(7),
-        borderRadius: `${UI_RADIUS.tail}px`,
-        fontSize: UI_TYPE.xs,
-        fontWeight: UI_WEIGHT.medium,
-        whiteSpace: "nowrap",
-        bgcolor: "transparent",
-        color: tokens.text.muted,
-        boxShadow: "none",
-        "&[aria-pressed='true']": {
-          bgcolor: tokens.surface.elevated,
-          color: tokens.text.primary,
-          fontWeight: UI_WEIGHT.strong,
-          boxShadow: tokens.shadow.control,
-        },
-        "&:focus-visible": { outline: `1px solid ${tokens.border.focus}` },
-        minHeight: uiSize(22),
-        height: uiSize(22),
-        "@media (pointer: coarse)": { minHeight: 44, height: "auto" },
+    "& button[aria-label^='Copy '].MuiIconButton-root, & .MuiIconButton-root[aria-label$=' copied']":
+      {
+        width: uiSize(28),
+        height: uiSize(28),
+        borderRadius: `${UI_RADIUS.inset}px`,
+        "& .MuiSvgIcon-root": { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm },
       },
-    },
-    "@media (pointer: fine), (pointer: none)": {
-      "& button[aria-label^='Copy '].MuiIconButton-root, & .MuiIconButton-root[aria-label$=' copied']":
-        {
-          width: uiSize(28),
-          height: uiSize(28),
-          borderRadius: `${UI_RADIUS.inset}px`,
-        },
-    },
   } as const;
 }
 
@@ -303,6 +277,9 @@ function ToolPayloadCopy({ item, raw }: { item: ToolItem; raw: boolean }): React
         variant="subtle"
         iconOnly
         ariaLabel={copied ? "Tool payload copied" : "Copy tool payload"}
+        sx={{
+          "& .MuiSvgIcon-root": { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm },
+        }}
         icon={copied ? <CheckOutlined /> : <ContentCopyOutlined />}
         onClick={() => {
           // Serialize only on demand, not while the live result/skeleton is
@@ -342,7 +319,10 @@ function DesktopToolDetailsFrame(props: ToolDetailsFormatProps): React.JSX.Eleme
     title: item.title,
     rawInput: item.rawInput,
   });
-  const label = mcp ? `${variant} · ${mcp.tool}` : variant;
+  const label = mcp
+    ? `${mcp.server} · ${mcp.tool}`
+    : toolTypeName(provider, item.toolName, item.toolKind);
+  const fullLabel = mcp ? `${variant} · ${mcp.tool}` : variant;
   return (
     <Box
       ref={currentRef}
@@ -363,7 +343,7 @@ function DesktopToolDetailsFrame(props: ToolDetailsFormatProps): React.JSX.Eleme
       <Box
         data-ui-tool-detail-header=""
         sx={{
-          minHeight: "max(30px, " + uiSize(30) + ")",
+          minHeight: uiSize(28),
           px: uiSize(10),
           py: uiSize(3),
           display: "flex",
@@ -375,27 +355,31 @@ function DesktopToolDetailsFrame(props: ToolDetailsFormatProps): React.JSX.Eleme
           borderBottom: `1px solid ${tokens.border.subtle}`,
         }}
       >
-        <Stack direction="row" alignItems="center" spacing={0.75} sx={{ flex: 1, minWidth: 0 }}>
+        <Stack
+          direction="row"
+          alignItems="center"
+          sx={{ flex: 1, minWidth: uiSize(90), gap: uiSize(6) }}
+        >
           <Box
             sx={{
               display: "inline-flex",
               flexShrink: 0,
-              fontSize: UI_ICON.md,
+              "& .MuiSvgIcon-root": { fontSize: UI_ICON.md, width: UI_ICON.md, height: UI_ICON.md },
               color: tokens.text.muted,
             }}
           >
             {toolIcon(mcp ? "mcp" : item.toolKind, true)}
           </Box>
-          <Box title={label} sx={{ minWidth: 0 }}>
+          <Box title={fullLabel} sx={{ minWidth: 0 }}>
             <Text role="mono" tone="secondary" truncate sx={{ fontSize: UI_TYPE.sm }}>
               {label}
             </Text>
           </Box>
-          <ToolStatusChip status={item.status} />
+          <DesktopToolStatusBadge status={item.status} />
         </Stack>
-        <Stack direction="row" alignItems="center" spacing={0.5} sx={{ flexShrink: 0 }}>
+        <Stack direction="row" alignItems="center" sx={{ flexShrink: 0, gap: uiSize(4) }}>
           {!rawOnly && (
-            <Box role="group" aria-label="Tool detail view">
+            <Box role="group" aria-label="Tool detail view" sx={desktopToolSegmentsSx}>
               {[false, true].map((isRaw) => (
                 <ButtonBase
                   key={String(isRaw)}
@@ -410,19 +394,11 @@ function DesktopToolDetailsFrame(props: ToolDetailsFormatProps): React.JSX.Eleme
           <ToolPayloadCopy key={item.key} item={item} raw={raw} />
         </Stack>
       </Box>
-      <Box sx={{ p: uiSize(10), minWidth: 0, flex: 1 }}>
+      <Box sx={{ p: uiSize(8), minWidth: 0, flex: 1 }}>
         <ToolDetailsContent {...props} />
       </Box>
     </Box>
   );
-}
-
-function historyStatusTone(status: string): UiTone {
-  if (status === "completed") return "success";
-  if (status === "failed") return "error";
-  if (status === "interrupted") return "warning";
-  if (status === "pending" || status === "in_progress") return "info";
-  return "neutral";
 }
 
 function ToolDetailsHistoryRow({
@@ -458,12 +434,7 @@ function ToolDetailsHistoryRow({
         ?.replace(/\s+/g, " ")
         .trim() || heading;
   const tone = historyStatusTone(tool.status);
-  const StatusIcon =
-    tone === "success"
-      ? CheckCircleOutlineOutlined
-      : tone === "error" || tone === "warning"
-        ? ErrorOutlineOutlined
-        : HourglassEmptyOutlined;
+  const StatusIcon = historyStatusIcon(tone);
   return (
     <ButtonBase
       data-tool-run-index={index}
@@ -490,7 +461,14 @@ function ToolDetailsHistoryRow({
       }}
     >
       <StatusIcon
-        sx={{ mt: "2px", fontSize: UI_ICON.md, flexShrink: 0, color: tokens.tones[tone].fg }}
+        sx={{
+          mt: uiSize(2),
+          fontSize: UI_ICON.md,
+          width: UI_ICON.md,
+          height: UI_ICON.md,
+          flexShrink: 0,
+          color: tokens.tones[tone].fg,
+        }}
       />
       <Box sx={{ flex: 1, minWidth: 0 }}>
         <Box

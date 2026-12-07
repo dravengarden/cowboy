@@ -1,4 +1,5 @@
 import { test, expect } from "bun:test";
+import "../store";
 import { applyQueuePatch } from "./queueRecovery";
 import { commitQueue, qClient } from "./queueCore";
 import { qClients, rt } from "./state";

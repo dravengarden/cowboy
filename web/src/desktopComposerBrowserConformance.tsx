@@ -1,4 +1,4 @@
-import { runPromptBrowserConformance } from "./desktop/prompt/promptBrowserConformance";
+import { reachableControl, runPromptBrowserConformance } from "./desktop/prompt/promptBrowserConformance";
 import { checkInputVim } from "./desktop/inputVimBrowserConformance";
 import { checkImeShortcutChrome } from "./desktop/imeShortcutBrowserConformance";
 import { checkDeliveryPicker } from "./deliveryPickerBrowserConformance";
@@ -64,29 +64,6 @@ function laidOutControl(item: HTMLElement): boolean {
     getComputedStyle(item).visibility === "visible" &&
     !item.closest("[inert],[aria-hidden=true]")
   );
-}
-
-/** L50 permits a mandatory strip to scroll once no secondary chip remains
- * to fold. A reachable chip must still fit whole within that scrollport. */
-function reachableControl(item: HTMLElement, bounds: DOMRect): boolean {
-  const rect = item.getBoundingClientRect();
-  for (let parent = item.parentElement; parent; parent = parent.parentElement) {
-    if (!/auto|scroll/.test(getComputedStyle(parent).overflowX)) continue;
-    const port = parent.getBoundingClientRect();
-    if (rect.left >= port.left - 1 && rect.right <= port.right + 1) continue;
-    if (parent.clientWidth < rect.width - 1) return false;
-    const saved = parent.scrollLeft;
-    parent.scrollLeft += rect.right > port.right ? rect.right - port.right : rect.left - port.left;
-    const reached = item.getBoundingClientRect();
-    parent.scrollLeft = saved;
-    return (
-      reached.left >= bounds.left - 1 &&
-      reached.right <= bounds.right + 1 &&
-      reached.left >= port.left - 1 &&
-      reached.right <= port.right + 1
-    );
-  }
-  return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
 }
 
 function actionMenuItem(label: string): HTMLElement {
@@ -249,92 +226,110 @@ async function checkSmartPromptDelivery(): Promise<string> {
       ),
     );
   const picker = () => document.querySelector<HTMLElement>('[data-delivery-command="next"]');
-  const expectPicker = async (before: number, detail: string, sendNext = false) => {
+  const expectPicker = async (
+    before: number,
+    detail: string,
+    idle: boolean,
+    choice?: "send" | "send_and_pause",
+  ) => {
     for (let attempt = 0; attempt < 60 && !picker(); attempt++) await tick();
     check(picker() && calls.length === before, `${detail} opens Deliver without submitting`);
-    if (sendNext) flushSync(() => picker()?.click());
-    else press("Escape", "Escape");
+    check(sendButtonRef.current?.getAttribute("aria-expanded") === "true", "Send caret opens");
+    const rows = Array.from(document.querySelectorAll<HTMLElement>("[data-delivery-command]"));
+    if (idle) {
+      check(
+        rows.length === 2 && rows[0] === picker() && rows[0].textContent?.trim() === "Send" &&
+          rows[1]?.textContent?.includes("Send & pause") && document.activeElement === rows[0],
+        "Idle pre-highlights Send before Send & pause",
+      );
+      press("j", "KeyJ");
+      check(document.activeElement === rows[1], "j moves to Send & pause");
+      press("ArrowUp", "ArrowUp");
+      check(document.activeElement === rows[0], "ArrowUp moves back to Send");
+      if (choice === "send_and_pause") press("ArrowDown", "ArrowDown");
+      if (choice) press("Enter", "Enter");
+      else press("Escape", "Escape");
+    } else {
+      check(rows.some(row => row.dataset.deliveryCommand === "front"), "Non-idle exposes full delivery modes");
+      if (choice) flushSync(() => picker()?.click());
+      else press("Escape", "Escape");
+    }
     await waitForMenuClose();
+    check(!document.querySelector('[data-ui-overlay="confirm"]'), "Delivery choice needs no secondary confirmation");
+    check(sendButtonRef.current?.getAttribute("aria-expanded") === "false", "Send caret closes");
     check(
-      sendNext ? calls.length === before + 1 && calls.at(-1) === "send" : calls.length === before,
-      sendNext ? "Choosing Next turn submits exactly once" : "Closing Deliver never submits",
+      choice ? calls.length === before + 1 && calls.at(-1) === choice : calls.length === before,
+      choice ? "Choosing a delivery submits exactly once" : "Closing Deliver never submits",
     );
     flushSync(focusPrompt);
     editorRef.current?.focusEnd();
   };
   try {
-    for (const { name, session, queue, connected, choose } of [
-      { name: "Idle", session: base, queue: [], connected: true, choose: false },
+    for (const { name, session, queue, connected, idle } of [
+      { name: "Idle", session: base, queue: [], connected: true, idle: true },
       {
         name: "Busy",
         session: { ...base, status: "busy" as const },
         queue: [],
         connected: true,
-        choose: true,
+        idle: false,
       },
       {
         name: "Awaiting input",
         session: { ...base, attention: { approvals: 0, questions: 1 } },
         queue: [],
         connected: true,
-        choose: true,
+        idle: false,
       },
-      { name: "Non-empty queue", session: base, queue: [queued], connected: true, choose: true },
-      { name: "Offline", session: base, queue: [], connected: false, choose: true },
+      { name: "Non-empty queue", session: base, queue: [queued], connected: true, idle: false },
+      { name: "Offline", session: base, queue: [], connected: false, idle: false },
       {
         name: "Paused",
         session: { ...base, paused: true },
         queue: [],
         connected: true,
-        choose: true,
+        idle: false,
       },
     ]) {
       await render(session, queue, connected);
       const send = sendButtonRef.current;
       check(send && !send.disabled, `${name} has a ready Send button`);
       check(
-        send.getAttribute("aria-haspopup") === (choose ? "menu" : null),
-        `${name} reports the actual primary action`,
+        send.getAttribute("aria-haspopup") === "menu" &&
+          send.querySelector("[data-ui-dropdown-caret]") &&
+          send.getAttribute("aria-expanded") === "false",
+        `${name} always exposes the delivery dropdown`,
       );
-      for (const activate of [
-        () => flushSync(() => send.click()),
-        () => press("Enter", "Enter", mod),
-      ]) {
-        const before = calls.length;
-        activate();
-        await tick();
-        if (choose) await expectPicker(before, name);
-        else
-          check(
-            calls.length === before + 1 && calls.at(-1) === "send" && !picker(),
-            "Idle sends once, without a menu",
-          );
-      }
-      if (!choose) {
-        const before = calls.length;
+      const before = calls.length;
+      flushSync(() => send.click());
+      await expectPicker(before, `${name} click`, idle);
+      press("Enter", "Enter", mod);
+      await expectPicker(before, `${name} Mod+Enter`, idle, "send");
+      if (idle) {
+        const beforeOverride = calls.length;
         press("Enter", "Enter", { altKey: true });
-        await expectPicker(before, "Idle Alt+Enter");
+        await expectPicker(beforeOverride, "Idle Alt+Enter", true, "send_and_pause");
         const overflow = host.querySelector<HTMLButtonElement>('[data-composer-action="overflow"]');
         check(overflow, "More prompt actions");
         flushSync(() => overflow.click());
         await tick();
         const choose = actionMenuItem("Choose delivery mode");
-      check(
-        choose.querySelector("kbd")?.getAttribute("aria-label") ===
-          desktopShortcutCaps("Alt+Enter").join(" "),
-        "More retains delivery override chord, even while idle",
-      );
-      check(
-        ![...document.querySelectorAll('[role="menuitem"]')].some(
-          item => /save as.*draft|schedule/i.test(item.textContent ?? ""),
-        ),
-        "No parked draft or scheduling actions in overflow",
-      );
-      flushSync(() => choose.click());
-        await expectPicker(before, "Idle More → Choose delivery mode", true);
+        check(
+          choose.querySelector("kbd")?.getAttribute("aria-label") ===
+            desktopShortcutCaps("Alt+Enter").join(" "),
+          "More retains delivery override chord, even while idle",
+        );
+        check(
+          ![...document.querySelectorAll('[role="menuitem"]')].some(
+            item => /save as.*draft|schedule/i.test(item.textContent ?? ""),
+          ),
+          "No parked draft or scheduling actions in overflow",
+        );
+        flushSync(() => choose.click());
+        await expectPicker(beforeOverride + 1, "Idle More → Choose delivery mode", true);
       }
     }
-    return "The production single Send button and Mod+Enter send idle prompts directly, open Deliver for busy/awaiting/queued/offline/paused prompts, and keep the idle override in Alt+Enter and More";
+    return "Desktop Send click and Mod+Enter always open Deliver; idle pre-highlights Send, and immediate mode selection or Escape retains the single button and caret";
   } finally {
     root.unmount();
     host.remove();
@@ -564,14 +559,15 @@ export async function runDesktopComposerBrowserConformance(
             button("send").querySelector("kbd")?.getAttribute("aria-label") ===
               desktopShortcutCaps("Mod+Enter").join(" ") &&
             !button("send").textContent?.includes("Send") &&
-            button("send").ariaLabel === "Send message",
+            button("send").ariaLabel === "Send message · Choose delivery mode" &&
+            button("send").querySelector("[data-ui-dropdown-caret]"),
           "Send uses the paper plane and keycap, with an accessible label",
         );
         check(
           !toolbar.querySelector(
             '[data-prompt-send-split], [data-composer-action="delivery"], [data-prompt-measure="delivery"]',
           ) && toolbar.querySelectorAll('[data-composer-action="send"]').length === 1,
-          "Exactly one Send button, with no chevron or hidden delivery-width reservation",
+          "Exactly one Send dropdown, with no split action or separate hidden width reservation",
         );
         check(
           button("stop").disabled &&
@@ -613,8 +609,8 @@ export async function runDesktopComposerBrowserConformance(
         );
         const sendRight = button("send").getBoundingClientRect().right;
         check(
-          sendRight >= bounds.right - (10 * font) / 10.4 && sendRight <= bounds.right + 1,
-          "Send remains at right edge",
+          sendRight >= bounds.right - (10 * font) / 10.4 && sendRight <= bounds.right - (3 * font) / 10.4,
+          "Send remains at right edge with breathing room",
         );
         check(container.querySelector(".cm-content") === editorNode, "Resize retains editor DOM");
         check(
@@ -764,7 +760,7 @@ export async function runDesktopComposerBrowserConformance(
         key("a", "KeyA");
         await waitForMenuClose();
       }
-      check(calls.at(-1) === id, `${id} click shares action`);
+      check(calls.at(-1) === (id === "send" ? "force" : id), `${id} click shares action`);
     }
     // Rich text is direct chords, never the leader.
     for (const [id, chord] of Object.entries(DESKTOP_COMPOSER_FORMAT_CHORDS)) {
@@ -839,7 +835,7 @@ export async function runDesktopComposerBrowserConformance(
         "Pending submit blocks repeat click",
       );
       check(
-        button("send").ariaLabel === (options.sendDescription ?? "Send message") &&
+        button("send").ariaLabel === `${options.sendDescription ?? "Send message"} · Choose delivery mode` &&
           button("send").querySelector("svg"),
         "State has truthful accessible Send/Queue label and invariant glyph",
       );
@@ -859,11 +855,11 @@ export async function runDesktopComposerBrowserConformance(
     click("save-edit");
     check(calls.at(-1) === "save-edit", "Save edits without sending");
     click("send");
-    check(calls.at(-1) === "send", "Send changes for next turn");
+    check(calls.at(-1) === "force", "Send opens delivery choices for queued edit");
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
     check(calls.at(-1) === "save-edit", "Queue Mod+S runs save");
     key("Enter", "Enter", isMac ? { metaKey: true } : { ctrlKey: true });
-    check(calls.at(-1) === "send", "Queue Mod+Enter runs delivery");
+    check(calls.at(-1) === "force", "Queue Mod+Enter opens the same delivery choices");
     container.style.width = "320px";
     await tick();
     const qRow = container.querySelector<HTMLElement>("[data-ui-fold-bar='prompt-actions']")!;

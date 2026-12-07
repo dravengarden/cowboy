@@ -115,7 +115,7 @@ export function PromptChip({
         boxSizing: "border-box",
         ...uiHitSlop(24, spec.join ? "block" : "both"),
         pl: uiSize(6),
-        pr: uiSize(3),
+        pr: uiSize(tone === "primary" ? 6 : 3),
         flexShrink: 0,
         whiteSpace: "nowrap",
         borderRadius:
@@ -133,6 +133,7 @@ export function PromptChip({
         color: palette.fg,
         ...UI_CHIP_LABEL,
         opacity: disabled ? 0.45 : 1,
+        ...(tone === "primary" && { "& [data-ui-dropdown-caret]": { color: "inherit" } }),
         "&:hover:not(:disabled)": {
           bgcolor: tone === "primary" ? tokens.accent.solidHover : tokens.surface.hover,
         },

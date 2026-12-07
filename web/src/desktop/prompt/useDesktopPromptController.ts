@@ -24,6 +24,8 @@ import { usePromptSendController } from "./usePromptSendController";
 import type { V4NewPromptCallbacks } from "./usePromptBufferActions";
 import { usePromptBinding } from "./usePromptBinding";
 import { requestPromptStop } from "./usePromptSessionActions";
+import { useDesktopWorkspaceActions } from "../DesktopWorkspaceController";
+import { handoffToNewPrompt } from "../editorInsert";
 
 const EMPTY_TRAY: ReturnType<typeof attachmentTrayForSurface> = [];
 
@@ -31,14 +33,16 @@ function usePromptFocusRequest(
   sessionId: string,
   editorRef: React.RefObject<ComposerEditorHandle | null>,
 ) {
+  const { focusRegion } = useDesktopWorkspaceActions();
   useEffect(() => {
     const focus = (event: Event): void => {
       if (!sessionSettingsEventMatches(event, sessionId)) return;
-      requestAnimationFrame(() => editorRef.current?.focusEnd());
+      if (handoffToNewPrompt(focusRegion) === "focused")
+        requestAnimationFrame(() => editorRef.current?.focusEnd());
     };
     document.addEventListener(COMPOSER_FOCUS_EVENT, focus);
     return () => document.removeEventListener(COMPOSER_FOCUS_EVENT, focus);
-  }, [editorRef, sessionId]);
+  }, [editorRef, focusRegion, sessionId]);
 }
 
 export function useDesktopPromptController(
@@ -86,7 +90,8 @@ export function useDesktopPromptController(
     sendable: draft.sendable && binding.binding !== null,
     canInsert: !dead && binding.binding !== null,
     canJumpFront: queue.length > 0,
-    canForce: !preparing && (busy || sessionState.paused || queue.length > 0),
+    canForce: draft.sendable && binding.binding !== null && !send.pending,
+    hasUnsentPrompt: draft.text.trim().length > 0 || draft.attachments.length > 0,
     canCurrentTurn: currentTurnAvailable,
     pending: send.pending,
     progress: send.pending,

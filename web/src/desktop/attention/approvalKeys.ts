@@ -49,3 +49,14 @@ export function approvalChoicePaths(choices: readonly ApprovalKeyChoice[]): (str
     return path;
   });
 }
+
+/** Context questions advertise the wire-choice ordinal in their own card.
+ * The existing letter aliases remain local to that question; digits never
+ * become global Answer or tab shortcuts. */
+export function localApprovalChoiceIndex(paths: readonly (string | null)[], key: string): number {
+  if (/^[1-9]$/.test(key)) {
+    const index = Number(key) - 1;
+    return index < paths.length ? index : -1;
+  }
+  return paths.findIndex((path) => path?.slice(1) === key.toUpperCase());
+}

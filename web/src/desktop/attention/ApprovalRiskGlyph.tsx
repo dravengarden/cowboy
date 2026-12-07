@@ -42,7 +42,13 @@ export function ApprovalRiskGlyph({ risk, tile = false }: { risk: ApprovalRisk; 
           : {}),
       }}
     >
-      <Icon sx={{ fontSize: uiSize(tile ? 18 : 14) }} />
+      <Icon
+        sx={{
+          fontSize: uiSize(tile ? 18 : 14),
+          width: uiSize(tile ? 18 : 14),
+          height: uiSize(tile ? 18 : 14),
+        }}
+      />
     </Box>
   );
 }

@@ -8,6 +8,7 @@ import { desktopCompositionActive } from "../commands/keyIntent";
 
 interface ToolbarCommands {
   ready: boolean;
+  opensDelivery: boolean;
   saveReady: boolean;
   hasSave: boolean;
   canInsert: boolean;
@@ -59,7 +60,13 @@ export function usePromptToolbarCommands(props: ToolbarCommands): void {
       run: () => state.current[action](),
     });
     const commands: DesktopCommand[] = [
-      command("submit", "Send prompt", { shortcut: "Mod+Enter" }, "submit", "ready"),
+      command(
+        "submit",
+        props.opensDelivery ? "Choose delivery mode" : "Save recovered draft",
+        { shortcut: "Mod+Enter" },
+        "submit",
+        "ready",
+      ),
       command(
         "currentTurn",
         "Steer into current turn",
@@ -111,5 +118,5 @@ export function usePromptToolbarCommands(props: ToolbarCommands): void {
     if (props.hasSave) commands.push(command("savePending", "Save changes to pending message", { shortcut: DESKTOP_SHORTCUTS.saveDraft }, "save", "saveReady"));
     const cleanup = commands.map(register);
     return () => cleanup.forEach((remove) => remove());
-  }, [register, props.hasSave]);
+  }, [register, props.hasSave, props.opensDelivery]);
 }

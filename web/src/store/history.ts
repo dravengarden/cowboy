@@ -12,8 +12,8 @@ import { mergeEvents } from "../storeTimeline";
 import { retainTimelineState, retainedEventCountForRows } from "../timelineRetention";
 import { transcriptNeedsHydration, transcriptRetryDelay } from "../transcriptHydrationPolicy";
 import { ACTIVE_HISTORY_HIGH_WATER, ACTIVE_HISTORY_RENDER_ROWS, ACTIVE_HISTORY_TAIL, INACTIVE_HISTORY_TAIL, SESSION_HYDRATION_RETRY_DELAYS_MS } from "./types";
-import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qStatus, rt, sessionHydrationRetryTimers, sessionHydrations, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
-import { setTranscriptSyncState } from "./replica";
+import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, rt, sessionHydrationRetryTimers, sessionHydrations, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
+import { persistHeld, setTranscriptSyncState } from "./replica";
 
 function fetchHistoryPage(
   sessionId: string,
@@ -389,16 +389,20 @@ export async function hydrateSession(
           }, delay);
           sessionHydrationRetryTimers.set(sessionId, retry);
         }
-        if (retryableFailure && rt.ops.needsDraftSource(sessionId) && retryAttempt >= SESSION_HYDRATION_RETRY_DELAYS_MS.length) {
+        if (retryableFailure && rt.state.connected && rt.ops.needsDraftSource(sessionId) && retryAttempt >= SESSION_HYDRATION_RETRY_DELAYS_MS.length) {
           let newlyFailed = false;
           for (const mutation of qClients.get(sessionId)?.pending() ?? []) {
-            if (rt.ops.awaitsDraftSource(sessionId, mutation) && qStatus.get(mutation.id) !== "failed") {
+            if (rt.ops.awaitsDraftSource(sessionId, mutation) && (qStatus.get(mutation.id) ?? "pending") === "pending") {
               qStatus.set(mutation.id, "failed");
+              qFailure.set(mutation.id, "Draft source could not be synchronized. Retry when connected.");
               newlyFailed = true;
             }
           }
           rt.ops.commitQueue(sessionId);
-          if (newlyFailed) notify("Draft source could not be synchronized. Retry sending when connected.");
+          if (newlyFailed) {
+            persistHeld(sessionId);
+            notify("Draft source could not be synchronized. Retry sending when connected.");
+          }
         }
       }
     }

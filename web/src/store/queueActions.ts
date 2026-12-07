@@ -15,7 +15,7 @@ import { ContextNavigationNotice, loadSessionContext, requireCurrentAgentContext
 import { bulkActivatableDrafts, postWrapUpQueued, wrapUpQueueAddOptions } from "../wrapUpDelivery";
 import { type QValue, type QueuedMessage, contentOf, newCmid, sameQueuedContent } from "./types";
 import { currentTurnChains, currentTurnRequests, currentTurns, isConnected, notify, qClients, qFailure, qStatus, rt, setInteractiveState, setState, waitForState } from "./state";
-import { prepareAuthoredSend } from "./replica";
+import { persistHeld, prepareAuthoredSend } from "./replica";
 import { hydrateSession } from "./history";
 import { commitQueue, durableQueue, failDelivery, forgetDeliveryFailure, mutateQueueDurably } from "./queueCore";
 import { discardQueued, isQueuedSend, optimisticMessage, patchMessage, qAdd, reconcileOptimistic, returnFailedQueued } from "./queueRecovery";
@@ -31,6 +31,12 @@ export function transmitCurrentTurn(sessionId: string, id: string, row: QueuedMe
 
 async function performCurrentTurn(sessionId: string, id: string, row: QueuedMessage): Promise<void> {
   if (!qClients.get(sessionId)?.pending().some((mutation) => mutation.id === id)) return;
+  // A request queued behind an earlier receipt poll may have timed out
+  // before it even starts. Do not inject it behind a held delivery.
+  if (qStatus.get(id) === "failed" || rt.productSessionAbandoned) {
+    currentTurns.finish(id, "unknown");
+    return;
+  }
   if (currentTurnRequests.has(id)) return;
   currentTurnRequests.add(id);
   qStatus.set(id, "sending");
@@ -49,6 +55,7 @@ async function performCurrentTurn(sessionId: string, id: string, row: QueuedMess
       qClients.get(sessionId)?.confirm([id]);
       qStatus.delete(id);
       forgetDeliveryFailure(id);
+      persistHeld(sessionId);
       patchMessage(sessionId, id, (message) => {
         const { status: _status, failure: _failure, ...delivered } = message;
         return delivered;
@@ -61,8 +68,10 @@ async function performCurrentTurn(sessionId: string, id: string, row: QueuedMess
       failDelivery(sessionId, [id]);
     }
   } catch {
-    qFailure.set(id, "Delivery unknown. Retry checks the receipt without resending.");
-    failDelivery(sessionId, [id]);
+    if (qClients.get(sessionId)?.pending().some((mutation) => mutation.id === id)) {
+      qFailure.set(id, "Delivery unknown. Retry checks the receipt without resending.");
+      failDelivery(sessionId, [id]);
+    }
   } finally {
     currentTurns.finish(id, outcome);
     currentTurnRequests.delete(id);
@@ -299,7 +308,6 @@ export async function requestSendQueued(sessionId: string, id: string): Promise<
     origin: "queue",
   };
   qStatus.set(opId, "committing");
-  qStatus.set(echoCmid, "committing");
   try {
     await mutateQueueDurably(sessionId,
       "sendQueued",
@@ -308,7 +316,7 @@ export async function requestSendQueued(sessionId: string, id: string): Promise<
     );
   } catch (error) {
     qStatus.delete(opId);
-    qStatus.delete(echoCmid);
+    if (!qClients.get(sessionId)?.pending().some((mutation) => mutation.id === echoCmid)) qStatus.delete(echoCmid);
     commitQueue(sessionId);
     throw error;
   }
@@ -646,7 +654,6 @@ export async function queuedToDraft(sessionId: string, id: string): Promise<void
     ...(row.schedule !== undefined ? { schedule: row.schedule } : {}),
   };
   qStatus.set(opId, "committing");
-  if (presented.cmid !== undefined) qStatus.set(presented.cmid, "committing");
   revealPendingArrival({
     kind: "draft",
     id: presented.id,
@@ -660,7 +667,7 @@ export async function queuedToDraft(sessionId: string, id: string): Promise<void
     );
   } catch (error) {
     qStatus.delete(opId);
-    if (presented.cmid !== undefined) qStatus.delete(presented.cmid);
+    if (presented.cmid !== undefined && !qClients.get(sessionId)?.pending().some((mutation) => mutation.id === presented.cmid)) qStatus.delete(presented.cmid);
     commitQueue(sessionId);
     throw error;
   }

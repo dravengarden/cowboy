@@ -94,7 +94,7 @@ export function attentionBrowserFixtureState() {
         prompt_revision: 2,
         ttl_ms: 20_000,
       }),
-    addQuestion: () => {
+    addQuestion: (requestId = "question", seq = 3) => {
       const sessions = rt.state.sessions.map((row) =>
         row.id === "child" ? { ...row, attention: { approvals: 0, questions: 1 } } : row,
       );
@@ -103,9 +103,9 @@ export function attentionBrowserFixtureState() {
         ...(timelines.get("child") ?? []),
         {
           session_id: "child",
-          seq: 3,
+          seq,
           kind: "permission_request",
-          request_id: "question",
+          request_id: requestId,
           tool_call: {
             title: "Choose the fixture option",
             rawInput: { question: "Choose", options: ["Local", "Remote"] },
@@ -127,7 +127,7 @@ export function attentionBrowserFixtureState() {
           [worker.id, [request(worker.id, "ls -la")]],
         ]),
       ),
-    resolve: (id: string, option: string) => {
+    resolve: (id: string, option: string, requestId = "req", seq = 2) => {
       const sessions = rt.state.sessions.map((row) =>
         row.id === id ? { ...row, attention: { approvals: 0, questions: 0 } } : row,
       );
@@ -136,9 +136,9 @@ export function attentionBrowserFixtureState() {
         ...(timelines.get(id) ?? []),
         {
           session_id: id,
-          seq: 2,
+          seq,
           kind: "permission_resolved",
-          request_id: "req",
+          request_id: requestId,
           option_id: option,
         },
       ]);

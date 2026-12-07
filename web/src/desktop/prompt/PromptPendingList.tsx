@@ -362,7 +362,8 @@ function QueuePolicyDialog({ sessionId, close }: { sessionId: string; close: () 
 
 function pendingSummary(props: PendingListProps, ctrl: Controller): string {
   if (ctrl.reordering) return "J/K move · Esc done";
-  if (props.kind === "draft") return `${props.items.length} recovered drafts`;
+  if (props.kind === "draft")
+    return `${props.items.length} recovered draft${props.items.length === 1 ? "" : "s"}`;
   const rows = props.items.filter((row) => !row.currentTurn);
   const held = rows.filter(
     (row) => row.id === ctrl.manual.held || row.id === ctrl.manual.manual.current,
@@ -554,6 +555,7 @@ export function PromptPendingList(props: PendingListProps) {
       hidden={!props.open}
       sx={{
         display: props.open ? "flex" : "none",
+        flex: 1,
         flexDirection: "column",
         minHeight: 0,
         overflow: "hidden",
@@ -569,7 +571,8 @@ export function PromptPendingList(props: PendingListProps) {
             overflowY: "auto",
             px: uiSize(6),
             pb: uiSize(4),
-            maxHeight: "min(38vh, 22rem)",
+            flex: 1,
+            minHeight: 0,
             ...desktopScrollbarSx,
           }}
         >

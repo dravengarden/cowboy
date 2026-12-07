@@ -118,7 +118,7 @@ export function DesktopPromptBufferBar(props: DesktopPromptBufferBarProps): Reac
         <PromptChip
           spec={{
             id: "buffer-back",
-            label: "Return to New Prompt",
+            label: "Back to previous view",
             icon: <ArrowBack />,
             shortcut: "Esc",
             onClick: props.onBack,

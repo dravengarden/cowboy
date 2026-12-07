@@ -31,7 +31,7 @@ export function AttentionProviderMark({ request }: { request: AttentionRequest }
       provider={request.owner.provider}
       providerVersion={request.owner.providerVersion}
       providerDigest={request.owner.providerDigest}
-      sx={{ fontSize: uiSize(14), flexShrink: 0 }}
+      sx={{ fontSize: uiSize(14), width: uiSize(14), height: uiSize(14), flexShrink: 0 }}
     />
   ) : null;
 }

@@ -189,8 +189,14 @@ async function runPromptToolbarConformance(): Promise<string[]> {
     await tick();
     press("Enter", "Enter", mod);
     press("Enter", "Enter", { ...mod, shiftKey: true });
-    assert(calls.join(",") === "send,steer", "Direct Send and Steer enter disjoint handlers");
-    assert(!container.querySelector('[data-composer-action="draft"], [data-composer-action="schedule"]'), "Prompt has no draft or schedule action");
+    assert(
+      calls.join(",") === "delivery,steer",
+      "Choose delivery and explicit Steer enter disjoint handlers",
+    );
+    assert(
+      !container.querySelector('[data-composer-action="draft"], [data-composer-action="schedule"]'),
+      "Prompt has no draft or schedule action",
+    );
     press("s", "KeyS", mod);
     assert(calls.length === 2, "Save chord does not park a new prompt");
     click("stop");
@@ -218,7 +224,7 @@ async function runPromptToolbarConformance(): Promise<string[]> {
     return [
       "Real CM6 identity and selection",
       "V4 prompt toolbar geometry",
-      "Independent Send and Steer chords",
+      "Independent delivery picker and Steer chords",
       "Retired draft and schedule actions absent",
       "Exclusive interrupt confirmation",
       "Repeat chord and idle Steer visibility",
@@ -230,31 +236,75 @@ async function runPromptToolbarConformance(): Promise<string[]> {
   }
 }
 
+/** L50 permits a mandatory strip to scroll once no secondary chip remains
+ * to fold. A reachable chip must still fit whole within that scrollport. */
+export function reachableControl(item: HTMLElement, bounds: DOMRect): boolean {
+  const rect = item.getBoundingClientRect();
+  for (let parent = item.parentElement; parent; parent = parent.parentElement) {
+    if (!/auto|scroll/.test(getComputedStyle(parent).overflowX)) continue;
+    const port = parent.getBoundingClientRect();
+    if (rect.left >= port.left - 1 && rect.right <= port.right + 1) continue;
+    if (parent.clientWidth < rect.width - 1) return false;
+    const saved = parent.scrollLeft;
+    parent.scrollLeft += rect.right > port.right ? rect.right - port.right : rect.left - port.left;
+    const reached = item.getBoundingClientRect();
+    parent.scrollLeft = saved;
+    return (
+      reached.left >= bounds.left - 1 &&
+      reached.right <= bounds.right + 1 &&
+      reached.left >= port.left - 1 &&
+      reached.right <= port.right + 1
+    );
+  }
+  return rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1;
+}
+
 async function checkToolbarWidths(container: HTMLElement): Promise<void> {
   const visible = (element: HTMLElement): boolean =>
     getComputedStyle(element).visibility === "visible" &&
     element.getClientRects().length > 0 &&
     !element.closest("[inert]");
-  for (const width of [960, 600, 420, 340]) {
-    container.style.width = `${width}px`;
-    await tick();
-    const toolbar = container.querySelector<HTMLElement>("[data-desktop-composer-toolbar]")!;
-    const bounds = toolbar.getBoundingClientRect();
-    assert(toolbar.scrollWidth <= toolbar.clientWidth + 1, `Toolbar width ${width}`);
-    const send = toolbar.querySelector<HTMLButtonElement>('[data-composer-action="send"]');
-    assert(send && visible(send) && send.querySelector("kbd"), `Send keeps keycap at ${width}`);
-    assert(
-      !send.textContent?.includes("Queue") && !send.textContent?.includes("Send"),
-      "Send is icon-only",
-    );
-    for (const button of toolbar.querySelectorAll<HTMLElement>("button")) {
-      if (!visible(button)) continue;
-      const rect = button.getBoundingClientRect();
-      assert(
-        rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1,
-        `No clipped visible button at ${width}: ${button.getAttribute("aria-label")}`,
-      );
+  const oldFont = document.documentElement.style.fontSize;
+  try {
+    for (const font of [8.32, 13]) {
+      document.documentElement.style.fontSize = `${font}px`;
+      for (const width of [960, 600, 420, 340, 280, 220]) {
+        container.style.width = `${width}px`;
+        await tick();
+        const toolbar = container.querySelector<HTMLElement>("[data-desktop-composer-toolbar]")!;
+        const bounds = toolbar.getBoundingClientRect();
+        assert(toolbar.scrollWidth <= toolbar.clientWidth + 1, `Toolbar width ${width}/${font}`);
+        const send = toolbar.querySelector<HTMLButtonElement>('[data-composer-action="send"]');
+        assert(
+          send && visible(send) && send.querySelector("kbd"),
+          `Send keeps keycap at ${width}/${font}`,
+        );
+        assert(
+          send.querySelector("[data-ui-dropdown-caret]"),
+          `Send keeps caret at ${width}/${font}`,
+        );
+        const sendBounds = send.getBoundingClientRect();
+        assert(
+          sendBounds.left >= bounds.left + 2 &&
+            sendBounds.right <= bounds.right - Math.max(2, (3 * font) / 10.4) &&
+            sendBounds.right >= bounds.right - (10 * font) / 10.4,
+          `Send is fully visible and keeps right padding at ${width}/${font}`,
+        );
+        assert(
+          !send.textContent?.includes("Queue") && !send.textContent?.includes("Send"),
+          "Send is icon-only",
+        );
+        for (const button of toolbar.querySelectorAll<HTMLElement>("button")) {
+          if (!visible(button)) continue;
+          assert(
+            reachableControl(button, bounds),
+            `Every inline control fits or remains reachable at ${width}/${font}: ${button.getAttribute("aria-label")}`,
+          );
+        }
+      }
     }
+  } finally {
+    document.documentElement.style.fontSize = oldFont;
   }
 }
 

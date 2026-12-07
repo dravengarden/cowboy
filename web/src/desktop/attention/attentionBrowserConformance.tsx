@@ -175,7 +175,29 @@ async function checkCallAndContext(
     ),
     "Context letter answers the child's actual option",
   );
-  return ["presented call approval", "Context local letter answer"];
+  state.resolve("child", "remote", "question", 4);
+  await settle();
+  state.addQuestion("numbered-question", 5);
+  await settle();
+  const numbered = read("[data-ui-exclusive-layer] [data-approval-session='child']");
+  check(numbered, "A new question appears in Context");
+  check(
+    numbered.querySelector('kbd[aria-label="1"]') && numbered.querySelector('kbd[aria-label="2"]'),
+    "Context choices advertise local ordinal keys",
+  );
+  numbered.focus();
+  await key("2", "Digit2");
+  check(
+    state.answers.some(
+      (answer) =>
+        answer.type === "permission" &&
+        answer.session_id === "child" &&
+        answer.request_id === "numbered-question" &&
+        answer.option_id === "remote",
+    ),
+    "Context digit answers the exact new request",
+  );
+  return ["presented call approval", "Context local letter answer", "Context numbered choice"];
 }
 
 /** Real hub, store selectors, dock and attention host. Only the backing
