@@ -72,7 +72,17 @@ export function MarkdownTable({ children }: { children?: ReactNode }): React.JSX
         maxWidth: "100%",
         my: 1,
         WebkitOverflowScrolling: "touch",
-        "& table": { borderCollapse: "collapse", width: "max-content" },
+        // Use separate borders with zero spacing instead of border-collapse:
+        // Apple WebKit drops collapsed 1px table borders inside transform: scale(...)
+        // transcript containers, leaving mobile tables completely borderless.
+        "& table": {
+          borderCollapse: "separate",
+          borderSpacing: 0,
+          width: "max-content",
+          borderTop: "1px solid",
+          borderLeft: "1px solid",
+          borderColor: "divider",
+        },
       }}
     >
       <table>{children}</table>
@@ -84,14 +94,18 @@ export function MarkdownTable({ children }: { children?: ReactNode }): React.JSX
 // lives on an inner block. Short cells keep their natural single-line width
 // (the table is `max-content`); a prose cell wraps at the measure. On a phone
 // `80vw` wins, so one long cell never needs more than a screen of panning.
-const MARKDOWN_TABLE_CELL_MEASURE = "min(36em, 80vw)";
+// Inside a scaled transcript (`zoom` or `transform: scale()`), TranscriptMarkdown
+// supplies `--cowboy-table-cell-vw` pre-divided by the active scale so `80vw`
+// remains 80% of the visual viewport rather than shrinking with font scale.
+const MARKDOWN_TABLE_CELL_MEASURE = "min(36em, var(--cowboy-table-cell-vw, 80vw))";
 
 function MarkdownTableHead({ children }: { children?: ReactNode }): React.JSX.Element {
   return (
     <Box
       component="th"
       sx={{
-        border: 1,
+        borderRight: "1px solid",
+        borderBottom: "1px solid",
         borderColor: "divider",
         px: 1,
         py: 0.5,
@@ -108,7 +122,14 @@ function MarkdownTableCell({ children }: { children?: ReactNode }): React.JSX.El
   return (
     <Box
       component="td"
-      sx={{ border: 1, borderColor: "divider", px: 1, py: 0.5, verticalAlign: "top" }}
+      sx={{
+        borderRight: "1px solid",
+        borderBottom: "1px solid",
+        borderColor: "divider",
+        px: 1,
+        py: 0.5,
+        verticalAlign: "top",
+      }}
     >
       <Box sx={{ maxWidth: MARKDOWN_TABLE_CELL_MEASURE }}>{children}</Box>
     </Box>

@@ -146,12 +146,19 @@ function contentStyle(
   // Pass concrete numeric values directly instead of var(--cowboy-transcript-zoom)
   // inside transform/zoom/calc-division: Apple WebKit can skip invalidating
   // transform:scale(var(...)) when a root custom property changes, leaving the
-  // widened layout box unscaled and clipped at the right edge.
-  if (context.mode === "zoom") return { ...base, zoom: context.scale };
+  // widened layout box unscaled and clipped at the right edge. Both zoom and
+  // transform scale viewport units (`vw`), so pre-divide the 80vw table-cell
+  // measure to keep one cell capped at 80% of the visual viewport.
+  const tableCellVw = `${Number((80 / context.scale).toFixed(4))}vw`;
+  const scaledBase = {
+    ...base,
+    "--cowboy-table-cell-vw": tableCellVw,
+  } as CSSProperties;
+  if (context.mode === "zoom") return { ...scaledBase, zoom: context.scale };
   const invFactor = Number((1 / context.scale).toFixed(6));
   const invPercent = `${Number((100 / context.scale).toFixed(4))}%`;
   return {
-    ...base,
+    ...scaledBase,
     transform: `scale(${context.scale})`,
     transformOrigin: "top left",
     ...(shrink

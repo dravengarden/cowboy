@@ -73,6 +73,7 @@ test("streaming, settled and optimistic chunks use concrete scaling without CSS-
         assertEquals(message.includes("var(--cowboy-transcript-zoom"), false);
         const scaled = mode === "zoom" ? "zoom:0.65" : "transform:scale(0.65)";
         assertStringIncludes(message, scaled);
+        assertStringIncludes(message, "--cowboy-table-cell-vw:123.0769vw");
         if (mode === "transform" && role === "assistant") {
           assertStringIncludes(message, "width:153.8462%");
         }
@@ -104,6 +105,7 @@ test("streaming, settled and optimistic chunks use concrete scaling without CSS-
       );
       assertEquals(unscaled.includes("transform:scale"), false);
       assertEquals(unscaled.includes("overflow:clip"), false);
+      assertEquals(unscaled.includes("--cowboy-table-cell-vw"), false);
       const optimistic = scoped(
         createElement(OptimisticUserBubble, {
           sessionId: "fixture",

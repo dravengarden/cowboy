@@ -43,6 +43,8 @@ export const MARKDOWN_BASE_SX = {
     fontSize: MARKDOWN_CODE_FONT_SIZE,
     fontFamily: UI_FONT_FAMILY.mono,
     wordBreak: "break-word",
+    WebkitBoxDecorationBreak: "clone",
+    boxDecorationBreak: "clone",
   },
   // Code inside a heading keeps the heading's step rather than shrinking off-scale.
   "& :is(h1, h2, h3, h4, h5, h6) [data-md-inline-code='true']": { fontSize: "inherit" },
