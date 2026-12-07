@@ -441,6 +441,7 @@ test("direct-native args become ACP rawInput for file, command, MCP and web tool
   const command = presentDirectNativeToolCall(
     call("run_command", undefined, { args: { CommandLine: "pwd", toolSummary: "Where am I?" } }),
   );
+  assert.equal(command.kind, "execute");
   assert.equal(command.rawInput.description, "Where am I?");
   const mcp = call("mcp_cowboy_cowboy_status", undefined, {
     args: { toolSummary: "Status", field: "value" },
@@ -465,4 +466,32 @@ test("direct-native args become ACP rawInput for file, command, MCP and web tool
   assert.equal(namedUpdate.title, "Search new needle");
   assert.equal(namedUpdate.kind, "read");
   assert.deepEqual(namedUpdate.rawInput, { Query: "new needle" });
+});
+
+test("native commands fill the execute kind independently of summaries and preserve explicit kinds", () => {
+  for (const kind of [undefined, "other", "execute", "read"]) {
+    for (const rawInput of [
+      undefined,
+      { CommandLine: "pwd" },
+      { CommandLine: "pwd", toolSummary: "  Print directory  " },
+      { CommandLine: "pwd", toolSummary: "unused", description: "Existing description" },
+    ]) {
+      const original = call("run_command", rawInput, { kind });
+      const shown = presentDirectNativeToolCall(original);
+      assert.equal(shown.kind, kind === "read" ? "read" : "execute");
+      assert.equal(
+        shown.rawInput?.description,
+        rawInput?.description ?? rawInput?.toolSummary?.trim(),
+      );
+      assert.equal(original.kind, kind);
+      assert.equal(original.rawInput, rawInput);
+    }
+  }
+  assert.deepEqual(
+    presentDirectNativeToolCall(
+      { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed" },
+      { known: "run_command" },
+    ),
+    { sessionUpdate: "tool_call_update", toolCallId: "c1", status: "completed", kind: "execute" },
+  );
 });

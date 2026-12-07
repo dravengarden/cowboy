@@ -117,6 +117,9 @@ pub(super) struct SessionActivity {
     pub(super) background_tasks: u32,
     /// The SDK's own level, before subagents are folded in.
     pub(super) native_background_tasks: u32,
+    /// Exact direct-native level, or zero when the proxy cannot count its
+    /// work. Unknown liveness is tracked independently in `WorkerPins`.
+    pub(super) direct_native_background_tasks: u32,
     /// A native goal can be active in the idle gap between autonomous turns.
     pub(super) native_goal_active: bool,
     pub(super) native_goal_turn: Option<String>,
@@ -145,6 +148,7 @@ impl Default for SessionActivity {
             native_busy: false,
             background_tasks: 0,
             native_background_tasks: 0,
+            direct_native_background_tasks: 0,
             native_goal_active: false,
             native_goal_turn: None,
             goal_reply: crate::runtime_wire::delegation_goal::GoalReply::default(),
@@ -168,10 +172,11 @@ impl SessionActivity {
     }
 
     /// The reported background level. The SDK may already count a
-    /// subagent's task, so the two levels are not added.
+    /// subagent's task, so overlapping observed levels are not added.
     fn reported_background_tasks(&self) -> u32 {
         self.native_background_tasks
             .max(self.working_subagents)
+            .max(self.direct_native_background_tasks)
             .saturating_add(u32::from(self.native_goal_active))
     }
 

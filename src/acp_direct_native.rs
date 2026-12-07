@@ -1,11 +1,12 @@
-//! Latch observed direct-native background work until the session closes.
+//! Observe direct-native background work until its owner confirms settlement.
 
 use agent_client_protocol::JsonRpcNotification;
 
-use super::ClientState;
 use super::background_pins::{SessionActivity, Source, publish_background_tasks};
+use super::{ClientState, observed_at_ms};
 use crate::agent_sink::AgentSink;
 use crate::provider::LaunchSpec;
+use crate::runtime_wire::worker_task;
 
 const DIRECT_NATIVE_ARG: &str = "--cowboy-execution-mode=direct-native";
 
@@ -15,6 +16,60 @@ const DIRECT_NATIVE_ARG: &str = "--cowboy-execution-mode=direct-native";
 pub(super) struct DirectNativeActivity {
     session_id: String,
     state: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    known_count: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    tasks: Option<Vec<DirectNativeTask>>,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectNativeTask {
+    entity_type: String,
+    task_id: String,
+    status: String,
+    title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    outcome: Option<String>,
+}
+
+impl DirectNativeTask {
+    fn project(&self) -> Option<worker_task::Task> {
+        use worker_task::{EntityType, Status, Task};
+
+        if self.task_id.is_empty() || self.task_id.chars().take(257).count() > 256 {
+            return None;
+        }
+        let status = match self.status.as_str() {
+            "queued" => Status::Queued,
+            "starting" => Status::Starting,
+            "running" => Status::Running,
+            "waiting_input" => Status::WaitingInput,
+            "stopping" => Status::Stopping,
+            "done" => Status::Done,
+            "failed" => Status::Failed,
+            "stopped" => Status::Stopped,
+            "expired" => Status::Expired,
+            "interrupted" => Status::Interrupted,
+            _ => return None,
+        };
+        Some(Task {
+            entity_type: match self.entity_type.as_str() {
+                "terminal" => EntityType::Terminal,
+                "subagent" => EntityType::Subagent,
+                _ => EntityType::Tool,
+            },
+            task_id: self.task_id.clone(),
+            assignment_generation: None,
+            can_cancel_terminal: false,
+            status,
+            title: self.title.chars().take(240).collect(),
+            outcome: self
+                .outcome
+                .as_ref()
+                .map(|value| value.chars().take(240).collect()),
+        })
+    }
 }
 
 pub(super) fn session_activity(spec: &LaunchSpec) -> SessionActivity {
@@ -49,17 +104,34 @@ fn observe(
         return;
     }
     let pins = match notification.state.as_str() {
-        "active" => None,
+        "active" => notification.known_count.filter(|count| *count > 0),
         "idle" => Some(0),
         _ => return,
     };
-    // The connection is dedicated to this worker. Only the proxy's clean
-    // session close can clear its pin; a prompt or another source reporting
-    // zero background work says nothing about a native daemon.
+    // The connection is dedicated to this worker. Only this proxy's report
+    // can clear its pin; a prompt or another source reporting zero says
+    // nothing about a native daemon. Legacy active frames remain unknown.
+    activity.direct_native_background_tasks = pins.unwrap_or_default();
     activity
         .pins
         .observe(session_id, Source::DirectNativeObserved, pins);
     publish_background_tasks(sink, session_id, activity);
+    if let Some(entries) = &notification.tasks {
+        sink.report_worker_tasks(
+            session_id,
+            worker_task::Report {
+                source: worker_task::Source::DirectNativeObserved,
+                owner: notification.session_id.clone(),
+                tasks: entries
+                    .iter()
+                    .take(64)
+                    .filter_map(DirectNativeTask::project)
+                    .collect(),
+                observed_at_ms: observed_at_ms(),
+                fresh: true,
+            },
+        );
+    }
 }
 
 #[cfg(test)]
@@ -77,7 +149,7 @@ mod tests {
 
     const SESSION: &str = "sess-1";
 
-    struct LocalSink(Hub);
+    struct LocalSink(Hub, parking_lot::Mutex<Vec<worker_task::Report>>);
 
     impl AgentSink for LocalSink {
         fn observe_local_worker_background(
@@ -88,6 +160,10 @@ mod tests {
         ) {
             self.0
                 .observe_worker_background_level(session_id, legacy, Some(pins));
+        }
+        fn report_worker_tasks(&self, session_id: &str, report: worker_task::Report) {
+            assert_eq!(session_id, SESSION);
+            self.1.lock().push(report);
         }
         fn push(&self, _: &str, _: Event) {
             panic!("pin publication must not add a transcript entry");
@@ -142,7 +218,7 @@ mod tests {
         let (worker, _) = shared();
         let hub = controller_hub();
         hub.observe_worker_background_snapshot(&worker.snapshot());
-        LocalSink(hub)
+        LocalSink(hub, parking_lot::Mutex::default())
     }
 
     #[test]
@@ -177,6 +253,191 @@ mod tests {
     }
 
     #[test]
+    fn direct_native_exact_counts_fold_into_the_legacy_level_and_unknown_is_fail_closed() {
+        let sink = local_sink();
+        let mut activity = launch_activity("antigravity", DIRECT_NATIVE_ARG);
+        activity.native_background_tasks = 2;
+        activity.working_subagents = 1;
+        activity.pins.observe(SESSION, Source::NativeAcp, Some(2));
+        let exact: DirectNativeActivity = serde_json::from_value(json!({
+            "sessionId": "native-session", "state": "active", "knownCount": 4,
+        }))
+        .unwrap();
+        observe(&sink, SESSION, &mut activity, &exact);
+        assert_eq!(activity.pins.total(), Some(6));
+        assert_eq!(activity.direct_native_background_tasks, 4);
+        assert_eq!(sink.0.worker_background_level(SESSION), 4);
+        assert_eq!(sink.0.worker_pins(SESSION), Some(6));
+        // Neither an omitted count, explicit null, nor an inconsistent
+        // active/zero report may release the direct-native pin.
+        for count in [None, Some(0)] {
+            let mut unknown = notification("active");
+            unknown.known_count = count;
+            observe(&sink, SESSION, &mut activity, &unknown);
+            assert_eq!(activity.direct_native_background_tasks, 0);
+            assert_eq!(activity.pins.total(), None);
+            assert_eq!(sink.0.worker_pins(SESSION), None);
+            assert_eq!(sink.0.worker_background_level(SESSION), 2);
+        }
+        let explicit_null = serde_json::from_value(json!({
+            "sessionId": "native-session", "state": "active", "knownCount": null,
+        }))
+        .unwrap();
+        observe(&sink, SESSION, &mut activity, &explicit_null);
+        assert_eq!(activity.pins.total(), None);
+
+        let mut idle = notification("idle");
+        idle.known_count = Some(99);
+        observe(&sink, SESSION, &mut activity, &idle);
+        assert_eq!(activity.direct_native_background_tasks, 0);
+        assert_eq!(sink.0.worker_background_level(SESSION), 2);
+        assert_eq!(sink.0.worker_pins(SESSION), Some(2));
+        assert!(
+            sink.1.lock().is_empty(),
+            "absent membership is not an empty report"
+        );
+    }
+
+    fn task_notification(
+        state: &str,
+        count: Option<u32>,
+        entries: &[Value],
+    ) -> DirectNativeActivity {
+        serde_json::from_value(json!({
+            "sessionId": "native-session",
+            "state": state,
+            "knownCount": count,
+            "tasks": entries,
+        }))
+        .unwrap()
+    }
+
+    fn task_value(entity_type: &str, task_id: &str, status: &str) -> Value {
+        json!({
+            "entityType": entity_type,
+            "taskId": task_id,
+            "status": status,
+            "title": "Task title",
+        })
+    }
+
+    #[test]
+    fn direct_native_task_projection_maps_states_and_replaces_membership_even_at_the_same_count() {
+        use worker_task::{EntityType, Status as TaskStatus};
+
+        let sink = local_sink();
+        let mut activity = launch_activity("antigravity", DIRECT_NATIVE_ARG);
+        let statuses = [
+            ("queued", TaskStatus::Queued),
+            ("starting", TaskStatus::Starting),
+            ("running", TaskStatus::Running),
+            ("waiting_input", TaskStatus::WaitingInput),
+            ("stopping", TaskStatus::Stopping),
+            ("done", TaskStatus::Done),
+            ("failed", TaskStatus::Failed),
+            ("stopped", TaskStatus::Stopped),
+            ("expired", TaskStatus::Expired),
+            ("interrupted", TaskStatus::Interrupted),
+        ];
+        let entries: Vec<_> = statuses
+            .iter()
+            .enumerate()
+            .map(|(index, (status, _))| {
+                task_value(
+                    ["terminal", "subagent", "unknown"][index % 3],
+                    &format!("task-{index}"),
+                    status,
+                )
+            })
+            .collect();
+        observe(
+            &sink,
+            SESSION,
+            &mut activity,
+            &task_notification("active", Some(5), &entries),
+        );
+        {
+            let reports = sink.1.lock();
+            let [report] = reports.as_slice() else {
+                panic!("expected one direct-native membership report");
+            };
+            assert_eq!(report.source, worker_task::Source::DirectNativeObserved);
+            assert_eq!(report.owner, "native-session");
+            assert!(report.fresh);
+            assert!(report.observed_at_ms > 0);
+            assert_eq!(report.tasks.len(), statuses.len());
+            for (index, (task, (_, status))) in report.tasks.iter().zip(statuses).enumerate() {
+                assert_eq!(task.status, status);
+                assert_eq!(
+                    task.entity_type,
+                    [EntityType::Terminal, EntityType::Subagent, EntityType::Tool][index % 3]
+                );
+                assert_eq!(task.task_id, format!("task-{index}"));
+                assert_eq!(task.title, "Task title");
+                assert_eq!(task.assignment_generation, None);
+                assert!(!task.can_cancel_terminal);
+            }
+        }
+
+        observe(
+            &sink,
+            SESSION,
+            &mut activity,
+            &task_notification("active", Some(5), &[task_value("tool", "new", "running")]),
+        );
+        assert_eq!(sink.1.lock()[1].tasks[0].task_id, "new");
+        assert_eq!(sink.0.worker_pins(SESSION), Some(5));
+        // An unknown state is not a membership report, even with a payload.
+        observe(
+            &sink,
+            SESSION,
+            &mut activity,
+            &task_notification("unknown", Some(0), &[]),
+        );
+        assert_eq!(sink.1.lock().len(), 2);
+        observe(
+            &sink,
+            SESSION,
+            &mut activity,
+            &task_notification("idle", Some(0), &[]),
+        );
+        assert!(sink.1.lock()[2].tasks.is_empty());
+        assert_eq!(sink.0.worker_pins(SESSION), Some(0));
+    }
+
+    #[test]
+    fn direct_native_task_projection_bounds_rows_and_fields_without_clearing_unknown_pins() {
+        let sink = local_sink();
+        let mut activity = launch_activity("antigravity", DIRECT_NATIVE_ARG);
+        let mut bounded = task_value("terminal", "bounded", "running");
+        bounded["title"] = json!("界".repeat(300));
+        bounded["outcome"] = json!("é".repeat(300));
+        let mut entries = vec![
+            task_value("terminal", "", "running"),
+            task_value("tool", &"x".repeat(257), "done"),
+            task_value("subagent", "unknown-state", "unknown"),
+            bounded,
+        ];
+        entries.extend((4..70).map(|index| task_value("tool", &format!("task-{index}"), "done")));
+        observe(
+            &sink,
+            SESSION,
+            &mut activity,
+            &task_notification("active", None, &entries),
+        );
+        let reports = sink.1.lock();
+        let tasks = &reports[0].tasks;
+        assert_eq!(tasks.len(), 61);
+        assert_eq!(tasks[0].task_id, "bounded");
+        assert_eq!(tasks[0].title.chars().count(), 240);
+        assert_eq!(tasks[0].outcome.as_ref().unwrap().chars().count(), 240);
+        assert_eq!(tasks.last().unwrap().task_id, "task-63");
+        assert_eq!(activity.pins.total(), None);
+        assert_eq!(sink.0.worker_pins(SESSION), None);
+        assert_eq!(sink.0.worker_background_level(SESSION), 0);
+    }
+
+    #[test]
     fn direct_native_notifications_are_ignored_for_other_launches() {
         for (id, arg) in [
             ("claude-code", DIRECT_NATIVE_ARG),
@@ -189,6 +450,13 @@ mod tests {
                 observe(&sink, SESSION, &mut activity, &notification("active"));
                 assert!(activity.logged_unexpected_direct_native.is_completed());
             }
+            observe(
+                &sink,
+                SESSION,
+                &mut activity,
+                &task_notification("active", Some(1), &[task_value("tool", "test", "running")]),
+            );
+            assert!(sink.1.lock().is_empty());
             assert_eq!(activity.pins.total(), Some(0));
             assert_eq!(sink.0.worker_pins(SESSION), Some(0));
         }
