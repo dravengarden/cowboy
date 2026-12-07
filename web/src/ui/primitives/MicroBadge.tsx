@@ -58,7 +58,9 @@ export function MicroBadge({
         fontVariantNumeric: "tabular-nums",
         whiteSpace: "nowrap",
         flexShrink: 0,
-        "& svg": { fontSize: uiSize(10.5) },
+        // Set explicit width/height alongside fontSize so browser minimum font-size
+        // floors (e.g. 12px on CJK desktops) never inflate compact micro-badge glyphs.
+        "& svg": { fontSize: uiSize(10.5), width: uiSize(10.5), height: uiSize(10.5) },
       }}
     >
       {icon}

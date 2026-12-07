@@ -138,7 +138,7 @@ export function ChromeAction({
           display: "inline-flex",
           fontSize: UI_ICON.sm,
           lineHeight: 0,
-          "& .MuiSvgIcon-root": { fontSize: "inherit" },
+          "& .MuiSvgIcon-root": { fontSize: "inherit", width: UI_ICON.sm, height: UI_ICON.sm },
         }}
       >
         {icon}

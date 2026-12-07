@@ -35,6 +35,7 @@ import {
 import { useDesktopStage } from "./stageContext";
 import { useAgentsGroup } from "./agentsContext";
 import { DesktopAgentsGroup } from "./DesktopAgentsGroup";
+import { computeInlineAgentLimit } from "./inlineAgentTabs";
 import { PaneHeaderBadge, PaneHeaderChrome } from "./PaneHeaderChrome";
 
 function labelForTab(
@@ -262,9 +263,16 @@ export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
     slot.tabs.filter((tab) => tab.id.startsWith(PINNED_AGENT_PREFIX)),
   );
   const unique = [...new Map([...tabs, ...pinned].map((tab) => [tab.id, tab])).values()];
+  const pinnedKeys = new Set(pinned.map((tab) => tab.id.slice(PINNED_AGENT_PREFIX.length)));
   const tabFloor = unique.length > 1 ? 194 : unique.length ? 132 : 0;
   const compact = width - tabFloor < 520;
   const fold = width - tabFloor < 475 ? "all" : width - tabFloor < 640 ? "secondary" : "none";
+  const inlineAgentLimit = computeInlineAgentLimit({
+    stripWidth: width,
+    otherTabCount: unique.length,
+    otherTabFloor: tabFloor,
+    fold,
+  });
   const root = stage.root;
   if (!root) return null;
   return (
@@ -308,8 +316,13 @@ export function DesktopWorkTabStrip({ pane }: { pane: PaneSlot }) {
       <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
       {!root.system && (
         <>
-          <DesktopAgentsGroup paneId={pane.id} compact={compact} />
           <OpenWorkTabs pane={pane} tabs={unique} />
+          <DesktopAgentsGroup
+            paneId={pane.id}
+            compact={compact}
+            inlineLimit={inlineAgentLimit}
+            pinnedKeys={pinnedKeys}
+          />
         </>
       )}
       <Stack

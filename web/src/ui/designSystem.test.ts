@@ -308,11 +308,12 @@ function assertIconSlots(element: ReactElement, sizes: readonly string[], name: 
       assert(
         classes.some((cls) => {
           const rule = html.match(new RegExp(`\\.${cls}\\{([^{}]*)\\}`))?.[1];
+          const svgRule = html.match(
+            new RegExp(`\\.${cls}\\s*(?:>|\\s)\\.MuiSvgIcon-root\\{([^{}]*)\\}`),
+          )?.[1];
           return (
-            (rule?.includes(`font-size:${size};`) &&
-              html.includes(`.${cls} .MuiSvgIcon-root{font-size:inherit;}`)) ||
-            html.includes(`.${cls} .MuiSvgIcon-root{font-size:${size};}`) ||
-            html.includes(`.${cls}>.MuiSvgIcon-root{font-size:${size};}`)
+            (rule?.includes(`font-size:${size};`) && svgRule?.includes("font-size:inherit;")) ||
+            Boolean(svgRule?.includes(`font-size:${size};`))
           );
         }),
         `${name}: glyph ${String(index + 1)} must use ${size}`,

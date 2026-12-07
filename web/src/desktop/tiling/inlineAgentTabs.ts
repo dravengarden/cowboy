@@ -1,0 +1,67 @@
+import type { AgentSection, StageAgent } from "./agentsModel";
+
+const SECTION_PRIORITY: Record<AgentSection, number> = {
+  needs: 0,
+  running: 1,
+  done: 2,
+};
+
+/**
+ * Compute how many unpinned Agents rows can expand inline in DesktopWorkTabStrip.
+ * Explicit open work tabs (`otherTabCount`) reserve space first, so expanded
+ * agent tabs carry lower priority and fold back into the Agents trigger first
+ * whenever space runs low or additional work tabs open.
+ */
+export function computeInlineAgentLimit({
+  stripWidth,
+  otherTabCount,
+  otherTabFloor,
+  fold,
+}: {
+  stripWidth: number;
+  otherTabCount: number;
+  otherTabFloor: number;
+  fold: "none" | "secondary" | "all";
+}): number {
+  if (!Number.isFinite(stripWidth) || stripWidth <= 0) return 0;
+  const otherTabsBudget =
+    otherTabCount <= 0
+      ? 0
+      : Math.min(otherTabCount * 140, Math.max(otherTabFloor, Math.floor(stripWidth * 0.52)));
+  const trailingBudget = fold === "all" ? 96 : fold === "secondary" ? 132 : 168;
+  const fixedBudget = 68 /* badge + Main */ + 104 /* Agents trigger */ + trailingBudget;
+  const available = stripWidth - fixedBudget - otherTabsBudget;
+  if (available < 116) return 0;
+  return Math.min(8, Math.floor(available / 122));
+}
+
+/**
+ * Select the highest-priority unpinned agents to expand inline in the work tab
+ * strip (active unpinned agent first, then needs -> running -> done), returning
+ * both the inline tabs and the count remaining inside the Agents dropdown.
+ */
+export function selectInlineAgentRows({
+  rows,
+  pinnedKeys,
+  activeKey,
+  maxInline,
+}: {
+  rows: readonly StageAgent[];
+  pinnedKeys: ReadonlySet<string>;
+  activeKey: string | null;
+  maxInline: number;
+}): { inline: StageAgent[]; foldedCount: number } {
+  const unpinned = rows.filter((row) => !pinnedKeys.has(row.key));
+  const limit = Math.max(0, maxInline);
+  if (limit === 0 || unpinned.length === 0) {
+    return { inline: [], foldedCount: unpinned.length };
+  }
+  const prioritized = [...unpinned].sort((a, b) => {
+    const aActive = a.key === activeKey ? 0 : 1;
+    const bActive = b.key === activeKey ? 0 : 1;
+    if (aActive !== bActive) return aActive - bActive;
+    return SECTION_PRIORITY[a.section] - SECTION_PRIORITY[b.section];
+  });
+  const inline = prioritized.slice(0, limit);
+  return { inline, foldedCount: Math.max(0, unpinned.length - inline.length) };
+}

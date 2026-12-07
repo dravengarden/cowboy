@@ -203,22 +203,34 @@ function DesktopChildLeadingGlyph({ row }: { row: SessionChildRow }) {
       {row.needsAttention ? (
         <PendingActionsOutlined
           data-session-child-glyph="attention"
-          sx={{ fontSize: UI_ICON.sm, color: tokenVar("status.warning.fg") }}
+          sx={{
+            fontSize: UI_ICON.xs,
+            width: UI_ICON.xs,
+            height: UI_ICON.xs,
+            color: tokenVar("status.warning.fg"),
+          }}
         />
       ) : row.relation === "forked" ? (
         <CallSplitOutlined
           data-session-child-glyph="forked"
-          sx={{ fontSize: UI_ICON.sm, color: tokenVar("status.warning.fg") }}
+          sx={{
+            fontSize: UI_ICON.xs,
+            width: UI_ICON.xs,
+            height: UI_ICON.xs,
+            color: tokenVar("status.warning.fg"),
+          }}
         />
       ) : active ? (
         <Box component="span" data-session-child-glyph="task" sx={{ display: "inline-flex" }}>
-          <LoadingMark tone="info" size={12} label="Running worker" />
+          <LoadingMark tone="info" size={10.5} label="Running worker" />
         </Box>
       ) : (
         <SubdirectoryArrowRightOutlined
           data-session-child-glyph="task"
           sx={{
-            fontSize: UI_ICON.sm,
+            fontSize: UI_ICON.xs,
+            width: UI_ICON.xs,
+            height: UI_ICON.xs,
             color: tokenVar(s.status === "running" ? "status.success.fg" : "text.muted"),
           }}
         />
@@ -369,14 +381,14 @@ function ChildRowTrailingControls({
               width: uiSize(18),
               height: uiSize(18),
               padding: 0,
-              "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
+              "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs, width: UI_ICON.xs, height: UI_ICON.xs },
               flexShrink: 0,
               borderRadius: `${UI_RADIUS.tail}px`,
               color: tokenVar("text.muted"),
               "&:hover": { bgcolor: tokenVar("accent.bg"), color: tokenVar("accent.solid") },
             }}
           >
-            <OpenInNewOutlined sx={{ fontSize: UI_ICON.xs }} />
+            <OpenInNewOutlined sx={{ fontSize: UI_ICON.xs, width: UI_ICON.xs, height: UI_ICON.xs }} />
           </IconButton>
         </HintTooltip>
       )}
@@ -417,9 +429,15 @@ function ChildRowTrailingControls({
           }}
         >
           {deleting ? (
-            <DelayedNetworkProgress size={desktopSize(16)} />
+            <DelayedNetworkProgress size={desktop ? uiSize(13.5) : desktopSize(16)} />
           ) : (
-            <MoreVert sx={{ fontSize: "1.25rem" }} />
+            <MoreVert
+              sx={
+                desktop
+                  ? { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm }
+                  : { fontSize: "1.25rem" }
+              }
+            />
           )}
         </IconButton>
       </HintTooltip>
@@ -556,7 +574,7 @@ function ChildRowTitle({
       sx={{ flex: 1, minWidth: 0, ...(desktop && { gap: uiSize(4), overflow: "hidden" }) }}
     >
       {desktop ? <DesktopChildLeadingGlyph row={row} /> : <ChildLeadingGlyph row={row} />}
-      {desktop && <DesktopRowProviderIcon session={s} />}
+      {desktop && <DesktopRowProviderIcon session={s} size={11.5} />}
       {taskIdCue && (
         <Box
           component="span"

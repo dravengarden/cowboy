@@ -1,0 +1,71 @@
+import { test } from "bun:test";
+import assert from "node:assert/strict";
+import type { StageAgent } from "./agentsModel";
+import { computeInlineAgentLimit, selectInlineAgentRows } from "./inlineAgentTabs";
+
+function agent(key: string, section: StageAgent["section"]): StageAgent {
+  return {
+    key,
+    title: key,
+    detail: section,
+    section,
+    state: section,
+    surface: { kind: "session", sessionId: key },
+    sessionId: key,
+  };
+}
+
+test("inline agent expansion fills free strip width and yields first to other open work tabs", () => {
+  const wideEmpty = computeInlineAgentLimit({
+    stripWidth: 960,
+    otherTabCount: 0,
+    otherTabFloor: 0,
+    fold: "none",
+  });
+  const withTwoOtherTabs = computeInlineAgentLimit({
+    stripWidth: 960,
+    otherTabCount: 2,
+    otherTabFloor: 194,
+    fold: "none",
+  });
+  const narrowSplit = computeInlineAgentLimit({
+    stripWidth: 380,
+    otherTabCount: 1,
+    otherTabFloor: 132,
+    fold: "all",
+  });
+
+  assert(wideEmpty >= 4, `expected wide strip to expand >=4 inline agents, got ${wideEmpty}`);
+  assert(withTwoOtherTabs < wideEmpty, "other open tabs should reduce inline agent slots first");
+  assert.equal(narrowSplit, 0, "narrow split pane with other tab collapses inline agents to 0");
+  assert.equal(
+    computeInlineAgentLimit({
+      stripWidth: Number.POSITIVE_INFINITY,
+      otherTabCount: 0,
+      otherTabFloor: 0,
+      fold: "none",
+    }),
+    0,
+  );
+});
+
+test("inline agent selection prioritizes active unpinned, then needs, running, done and excludes pinned", () => {
+  const rows = [
+    agent("done-1", "done"),
+    agent("run-1", "running"),
+    agent("needs-1", "needs"),
+    agent("run-2", "running"),
+    agent("done-2", "done"),
+  ];
+  const { inline, foldedCount } = selectInlineAgentRows({
+    rows,
+    pinnedKeys: new Set(["needs-1"]),
+    activeKey: "done-2",
+    maxInline: 3,
+  });
+  assert.deepEqual(
+    inline.map((r) => r.key),
+    ["done-2", "run-1", "run-2"],
+  );
+  assert.equal(foldedCount, 1);
+});

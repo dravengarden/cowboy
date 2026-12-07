@@ -1,6 +1,8 @@
 import { GroupsOutlined, PushPinOutlined } from "@mui/icons-material";
 import { Box, ButtonBase, Popover, Stack } from "@mui/material";
 import { useRef } from "react";
+import { HintTooltip } from "../../HintTooltip";
+import { ProviderIcon } from "../../ProviderIcon";
 import {
   Action,
   ChromeAction,
@@ -8,7 +10,10 @@ import {
   KeyScope,
   StatusGlyph,
   Text,
+  UI_CHIP_LABEL,
+  UI_RADIUS,
   UI_WEIGHT,
+  uiHitSlop,
   uiSize,
   useUiTokens,
 } from "../../ui";
@@ -17,6 +22,7 @@ import type { PaneSlotId } from "../stage/tilingStore";
 import { DESKTOP_JUMP_LABELS } from "../commands/workspaceShortcuts";
 import { useAgentsGroup } from "./agentsContext";
 import { AGENT_SECTIONS, type StageAgent } from "./agentsModel";
+import { selectInlineAgentRows } from "./inlineAgentTabs";
 import { activeTab, agentPinned, childKeyOf, PINNED_AGENT_PREFIX } from "./stageModel";
 import { useDesktopStage } from "./stageContext";
 import { useAgentsFlyout } from "./useAgentsFlyout";
@@ -203,28 +209,134 @@ function AgentsFlyout({
   );
 }
 
+function InlineAgentTab({
+  row,
+  selected,
+  provider,
+  providerVersion,
+  providerDigest,
+  onClick,
+}: {
+  row: StageAgent;
+  selected: boolean;
+  provider?: string | undefined;
+  providerVersion?: string | undefined;
+  providerDigest?: string | undefined;
+  onClick: () => void;
+}) {
+  const tokens = useUiTokens();
+  const iconSize = uiSize(11.5);
+  return (
+    <HintTooltip title={row.title} detail={row.detail}>
+      <ButtonBase
+        role="tab"
+        aria-selected={selected}
+        data-inline-agent-tab={row.key}
+        onClick={onClick}
+        sx={{
+          ...UI_CHIP_LABEL,
+          ...uiHitSlop(24, "block"),
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(4),
+          height: uiSize(24),
+          maxWidth: uiSize(124),
+          minWidth: 0,
+          px: uiSize(6),
+          borderRadius: `${UI_RADIUS.control}px`,
+          border: `1px solid ${selected ? tokens.accent.softBorder : "transparent"}`,
+          bgcolor: selected ? tokens.accent.softBg : "transparent",
+          color: selected ? tokens.accent.fg : tokens.text.secondary,
+          boxShadow: selected ? tokens.shadow.control : "none",
+          flexShrink: 0,
+          "&:hover": {
+            bgcolor: selected ? tokens.accent.softBg : tokens.surface.hover,
+            color: selected ? tokens.accent.fg : tokens.text.primary,
+          },
+        }}
+      >
+        <StatusGlyph
+          status={row.section === "running" ? "running" : row.section === "needs" ? "failed" : "done"}
+          size="xs"
+          label={row.state}
+        />
+        {provider ? (
+          <ProviderIcon
+            provider={provider}
+            providerVersion={providerVersion}
+            providerDigest={providerDigest}
+            sx={{ fontSize: iconSize, width: iconSize, height: iconSize, flexShrink: 0 }}
+          />
+        ) : null}
+        <Box
+          component="span"
+          sx={{
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            minWidth: 0,
+          }}
+        >
+          {row.title}
+        </Box>
+      </ButtonBase>
+    </HintTooltip>
+  );
+}
+
 export function DesktopAgentsGroup({
   paneId,
   compact = false,
+  inlineLimit = 0,
+  pinnedKeys,
 }: {
   paneId: PaneSlotId;
   compact?: boolean;
+  inlineLimit?: number;
+  pinnedKeys?: ReadonlySet<string> | undefined;
 }) {
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
   const anchor = useRef<HTMLDivElement>(null);
   const tokens = useUiTokens();
   const tab = activeTab(stage.state, paneId);
-  const viewed =
-    tab && !tab.id.startsWith(PINNED_AGENT_PREFIX)
-      ? agents.all.find((row) => row.key === childKeyOf(tab))
-      : undefined;
+  const activeKey = tab && !tab.id.startsWith(PINNED_AGENT_PREFIX) ? childKeyOf(tab) : null;
+  const viewed = activeKey ? agents.all.find((row) => row.key === activeKey) : undefined;
+  const { inline, foldedCount } = selectInlineAgentRows({
+    rows: agents.rows,
+    pinnedKeys: pinnedKeys ?? new Set<string>(),
+    activeKey,
+    maxInline: inlineLimit,
+  });
+  const viewedInline = Boolean(viewed && inline.some((row) => row.key === viewed.key));
   const open = stage.agentsPane === paneId;
   const needs = agents.rows.some((row) => row.section === "needs");
   const running = agents.rows.some((row) => row.section === "running");
-  const active = Boolean(viewed || open);
+  const active = Boolean((viewed && !viewedInline) || open);
+  const summaryText =
+    inline.length > 0
+      ? foldedCount > 0
+        ? `+${foldedCount}`
+        : undefined
+      : viewed && !compact
+        ? `${agents.rows.length} · ${viewed.title}`
+        : String(agents.rows.length);
   return (
     <>
+      {inline.map((row) => {
+        const session = row.sessionId ? stage.sessions.get(row.sessionId) : undefined;
+        return (
+          <InlineAgentTab
+            key={row.key}
+            row={row}
+            selected={activeKey === row.key}
+            provider={session?.provider}
+            providerVersion={session?.provider_version}
+            providerDigest={session?.provider_generation_digest}
+            onClick={() => agents.pick(paneId, row)}
+          />
+        );
+      })}
       <Box
         ref={anchor}
         sx={{
@@ -249,7 +361,13 @@ export function DesktopAgentsGroup({
         }}
       >
         <ChromeAction
-          label={viewed ? `Agents · ${viewed.title}` : "Agents"}
+          label={
+            inline.length > 0 && foldedCount === 0
+              ? `All ${agents.rows.length} agents shown`
+              : viewed && !viewedInline
+                ? `Agents · ${viewed.title}`
+                : `Agents (${agents.rows.length})`
+          }
           icon={
             <Box
               component="span"
@@ -260,11 +378,7 @@ export function DesktopAgentsGroup({
             </Box>
           }
           dot={needs ? "warning" : undefined}
-          text={
-            viewed && !compact
-              ? `${agents.rows.length} · ${viewed.title}`
-              : String(agents.rows.length)
-          }
+          text={summaryText}
           shortcut="␣G"
           active={active}
           dropdown={open ? "open" : true}

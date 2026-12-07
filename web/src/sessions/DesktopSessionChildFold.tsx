@@ -107,7 +107,7 @@ export function DesktopSessionChildFold({
           flexShrink: 0,
           borderRadius: `${UI_RADIUS.tail}px`,
           color: tokenVar(tone === "warning" ? "status.warning.fg" : "text.muted"),
-          "& svg": { fontSize: UI_ICON.sm },
+          "& svg": { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm },
         }}
       >
         {expanded ? <ExpandLessOutlined /> : <ExpandMoreOutlined />}

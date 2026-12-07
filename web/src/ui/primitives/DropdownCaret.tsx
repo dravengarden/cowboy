@@ -24,7 +24,7 @@ export function DropdownCaret({ open = false }: { open?: boolean | undefined }):
         ml: "-2px",
         transition: `transform ${UI_MOTION.fast}`,
         transform: open ? "rotate(180deg)" : "none",
-        "& svg": { fontSize: uiSize(13.5) },
+        "& svg": { fontSize: uiSize(13.5), width: uiSize(13.5), height: uiSize(13.5) },
       }}
     >
       <KeyboardArrowDownRounded />

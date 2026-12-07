@@ -175,7 +175,12 @@ export function DesktopSessionRowTitle({
   const glyph = facts.uncached ? (
     <CloudOffOutlined
       aria-label="Not cached on this device"
-      sx={{ fontSize: UI_ICON.sm, color: tokenVar("status.error.fg") }}
+      sx={{
+        fontSize: UI_ICON.sm,
+        width: UI_ICON.sm,
+        height: UI_ICON.sm,
+        color: tokenVar("status.error.fg"),
+      }}
     />
   ) : facts.attention ? (
     <UiStatusDot tone="warning" size={7} label={facts.attention} />

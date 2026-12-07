@@ -41,18 +41,32 @@ export function DesktopRowLeading({ glyph, grip }: { glyph: ReactNode; grip: Rea
 }
 
 /** Reserve the logo's slot even before the installed Provider catalog loads. */
-export function DesktopRowProviderIcon({ session: s }: { session: SessionMeta }) {
+export function DesktopRowProviderIcon({
+  session: s,
+  size = 13.5,
+}: {
+  session: SessionMeta;
+  size?: number;
+}) {
+  const scaled = uiSize(size);
   return (
     <Box
       component="span"
       data-desktop-provider-icon={s.provider}
-      sx={{ display: "inline-flex", width: uiSize(13.5), flexShrink: 0, alignItems: "center" }}
+      sx={{
+        display: "inline-flex",
+        width: scaled,
+        height: scaled,
+        flexShrink: 0,
+        alignItems: "center",
+        justifyContent: "center",
+      }}
     >
       <ProviderIcon
         provider={s.provider}
         providerVersion={s.provider_version}
         providerDigest={s.provider_generation_digest}
-        sx={{ fontSize: uiSize(13.5), flexShrink: 0 }}
+        sx={{ fontSize: scaled, width: scaled, height: scaled, flexShrink: 0 }}
       />
     </Box>
   );
