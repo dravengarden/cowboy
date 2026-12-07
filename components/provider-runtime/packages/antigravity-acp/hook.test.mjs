@@ -60,14 +60,14 @@ test("a denied built-in with a Cowboy alternative names it", () => {
   }
   assert.match(
     decide(input("schedule", { DurationSeconds: 60 })).reason,
-    /scheduled Cowboy message/,
+    /scheduled Matrix message/,
   );
   assert.match(decide(input("manage_task")).reason, /RunCommand with\s+wait_seconds/);
   const delegation = decide(input("invoke_subagent")).reason;
   assert.match(delegation, /review\.start/);
   assert.match(delegation, /queue\.submit/);
   assert.match(delegation, /notify:true and end your turn/);
-  assert.match(delegation, /mcp_cowboy_Subagent/);
+  assert.match(delegation, /mcp_matrix_Subagent/);
   // The denial is shown to subagents too: it must not send them to a tool that
   // refuses them.
   assert.match(delegation, /A subagent cannot start another subagent/);
@@ -162,7 +162,7 @@ test("malformed input is denied", () => {
   ]) {
     const decision = decide(value);
     assert.equal(decision.decision, "deny");
-    assert.match(decision.reason, /cowboy/);
+    assert.match(decision.reason, /matrix/);
   }
 });
 

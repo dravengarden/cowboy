@@ -24,21 +24,30 @@ export function agentApiConfiguration({
   cwd,
   callContext,
   servers = [],
+  memoryServer,
   command = "cowboy",
 } = {}) {
   if (!environmentId && !callContext) return [];
   if (environmentId && (typeof cwd !== "string" || !cwd.startsWith("/"))) {
-    throw new Error("Remote Cowboy MCP requires its target working directory");
+    throw new Error("Remote Matrix MCP requires its target working directory");
   }
-  const name = agentApiServerName(servers);
-  const configuration = name === "cowboy" ? [] : ["-c", "mcp_servers.cowboy.enabled=false"];
+  const name = agentApiServerName(servers, memoryServer);
+  // Only disable native servers that actually exist. A bare enabled=false
+  // table for an absent server is not valid native MCP configuration.
+  const configuration = ["cowboy", "matrix"].flatMap((server) =>
+    servers.includes(server) &&
+    server !== name &&
+    !(server === "matrix" && memoryServer === "matrix")
+      ? ["-c", `mcp_servers.${server}.enabled=false`]
+      : [],
+  );
   // An executor MCP needs an explicit target cwd. The empty context slot makes
   // native send an env object; the keeper replaces it with its own wiring.
   const placement = environmentId
     ? `environment_id=${JSON.stringify(environmentId)},cwd=${JSON.stringify(
         cwd,
       )},env={COWBOY_CALL_CONTEXT=""}`
-    : 'env_vars=["COWBOY_CALL_CONTEXT"]';
+    : 'env_vars=["MATRIX_CALL_CONTEXT","COWBOY_CALL_CONTEXT"]';
   return [
     ...configuration,
     "-c",
@@ -48,12 +57,12 @@ export function agentApiConfiguration({
 
 // Native config layers merge tables, including obsolete URL/env fields.
 // Use a fresh name instead of mixing transports or inheriting stale wiring.
-export function agentApiServerName(servers = []) {
-  const names = new Set(servers);
-  if (!names.has("cowboy")) return "cowboy";
-  let name = "cowboy_session";
+export function agentApiServerName(servers = [], memoryServer) {
+  const names = new Set([...servers, memoryServer]);
+  if (!names.has("matrix")) return "matrix";
+  let name = "matrix_session";
   for (let suffix = 2; names.has(name); suffix++) {
-    name = `cowboy_session_${suffix}`;
+    name = `matrix_session_${suffix}`;
   }
   return name;
 }
@@ -112,12 +121,12 @@ export function nativeMcpServerNames(executable, configuration) {
  */
 export function injectedMcpServerNames({ cowboy, memory, listServers }) {
   const names = [];
+  const memoryServer =
+    memory?.server !== "cowboy" && memory?.enableTools === true ? memory.server : undefined;
   if (cowboy) {
-    const servers = listServers();
-    if (memory?.tools) servers.push(memory.server);
-    names.push(agentApiServerName(servers));
+    names.push(agentApiServerName(listServers(), memoryServer));
   }
-  if (memory?.enableTools === true) names.push(memory.server);
+  if (memoryServer) names.push(memoryServer);
   return names;
 }
 
@@ -194,15 +203,12 @@ export function alternateMemoryServerDisableArguments(server, nativeServers = []
 
 async function runNative(args, execution, descriptor) {
   const config = await memoryConfiguration("codex");
+  const callContext = process.env.MATRIX_CALL_CONTEXT ?? process.env.COWBOY_CALL_CONTEXT;
   const configuration = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS ?? "[]");
   const nativeNames = process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES
     ? JSON.parse(process.env.COWBOY_PRIVATE_CODEX_MCP_NAMES)
-    : descriptor || process.env.COWBOY_CALL_CONTEXT || config?.tools
+    : descriptor || callContext || config?.tools
       ? nativeMcpServerNames(process.env.COWBOY_PRIVATE_CODEX_EXECUTABLE, configuration)
-      : [];
-  const servers =
-    descriptor || process.env.COWBOY_CALL_CONTEXT
-      ? [...nativeNames, ...(config?.tools ? [config.server] : [])]
       : [];
   const extensions = await sessionExtensions();
   const command =
@@ -214,8 +220,9 @@ async function runNative(args, execution, descriptor) {
       command,
       environmentId: descriptor?.binding.environment.id,
       cwd: descriptor?.binding.workspace.cwd,
-      callContext: process.env.COWBOY_CALL_CONTEXT,
-      servers,
+      callContext,
+      servers: nativeNames,
+      memoryServer: config?.enableTools ? config.server : undefined,
     }),
   );
   process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS = JSON.stringify(configuration);

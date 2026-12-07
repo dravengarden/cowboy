@@ -967,7 +967,7 @@ async fn run_acp_server(
 
 impl Bridge {
     fn display_name(&self) -> String {
-        format!("Cowboy · {}", crate::provider::display_name(&self.provider))
+        format!("Matrix · {}", crate::provider::display_name(&self.provider))
     }
 
     fn capability_meta(&self) -> serde_json::Map<String, serde_json::Value> {

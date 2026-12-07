@@ -141,7 +141,7 @@ pub(super) fn initialize(params: &Value, surface: &Surface) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": capabilities,
-        "serverInfo": {"name":"cowboy","version":env!("CARGO_PKG_VERSION")},
+        "serverInfo": {"name":"matrix","version":env!("CARGO_PKG_VERSION")},
         "instructions": if surface.enabled { INSTRUCTIONS } else { "" },
     })
 }
@@ -150,7 +150,7 @@ pub(super) fn discover(surface: &Surface) -> Result<Value, (i64, String)> {
     let config: ServerConfig = blitz_protocol::from_json(json!({
         "protocolVersion": blitz_protocol::VERSION,
         "capabilities": capabilities(surface),
-        "serverInfo": {"name":"cowboy","version":env!("CARGO_PKG_VERSION")},
+        "serverInfo": {"name":"matrix","version":env!("CARGO_PKG_VERSION")},
         "instructions": if surface.enabled { INSTRUCTIONS } else { "" },
     }))
     .map_err(|_| discovery_error())?;
@@ -160,7 +160,7 @@ pub(super) fn discover(surface: &Surface) -> Result<Value, (i64, String)> {
 }
 
 fn discovery_error() -> (i64, String) {
-    (-32603, "discovery unavailable; retry server/discover or use tools/list in the connected Cowboy session".into())
+    (-32603, "discovery unavailable; retry server/discover or use tools/list in the connected Matrix session".into())
 }
 
 /// A v2 client carries its version in each request, not in transport state.
@@ -249,6 +249,10 @@ mod tests {
     fn stateless_discovery_is_valid_and_private() {
         for enabled in [false, true] {
             let value = discover(&Surface::from(enabled)).unwrap();
+            assert_eq!(
+                initialize(&json!({}), &Surface::from(enabled))["serverInfo"]["name"],
+                "matrix"
+            );
             assert_eq!(value["supportedVersions"], json!([blitz_protocol::VERSION]));
             assert_eq!(value["ttlMs"], TTL_MS);
             assert_eq!(value["cacheScope"], "private");

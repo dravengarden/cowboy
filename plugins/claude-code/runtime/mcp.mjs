@@ -23,12 +23,12 @@ const MAX_SERVERS = 64;
 
 // Reserved session-local server. The keeper injects the live parent context
 // when it spawns the command; no credential crosses into the Provider runtime.
-export function withCowboyMcp(entries, enabled, command = "cowboy") {
+export function withCowboyMcp(entries, enabled, command = "cowboy", name = "cowboy") {
   if (!enabled) return entries;
   return [
-    ...entries.filter((entry) => entry.name !== "cowboy"),
+    ...entries.filter((entry) => entry.name !== "cowboy" && entry.name !== name),
     {
-      name: "cowboy",
+      name,
       scope: "session",
       placement: "target",
       argv: [command, "mcp"],
@@ -236,15 +236,24 @@ export function mcpToolPrefix(name) {
   return "mcp__" + name.replace(/[^a-zA-Z0-9_-]/g, "_") + "__";
 }
 
-export async function sessionMcpServers(entries, { extensions, managed, memory, probe }) {
+export async function sessionMcpServers(
+  entries,
+  { extensions, managed, memory, probe, controlPlaneName = "cowboy" },
+) {
   if (managed) return [];
   const reserved = ["zion", "matrix"].includes(memory) ? ["zion", "matrix"] : [memory];
+  // A retained legacy Matrix memory binding keeps its own name. In that
+  // case the old control-plane name remains unambiguous.
+  const name = memory === "matrix" ? "cowboy" : controlPlaneName;
   const bindings = await prepareMcpBindings(extensions, {
     managed: Boolean(managed),
-    servers: [...entries.map((entry) => entry.name), "cowboy", ...reserved],
+    servers: [...entries.map((entry) => entry.name), "cowboy", name, ...reserved],
     probe,
   });
-  return withCowboyMcp([...entries, ...bindings], !managed, bindings[0]?.argv[0]).filter(
-    (entry) => !reserved.includes(entry.name),
+  return withCowboyMcp(
+    [...entries, ...bindings].filter((entry) => !reserved.includes(entry.name)),
+    true,
+    bindings[0]?.argv[0],
+    name,
   );
 }

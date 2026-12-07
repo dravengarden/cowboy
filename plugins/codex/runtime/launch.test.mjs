@@ -55,7 +55,7 @@ test("Cowboy MCP follows native execution placement without copying credentials"
   assert.match(remote[1], /env=\{COWBOY_CALL_CONTEXT=""\}/);
   assert.doesNotMatch(remote[1], /runtime\/must-not-copy|env_vars/);
   const local = agentApiConfiguration({ callContext: "/private/context" });
-  assert.match(local[1], /env_vars=\["COWBOY_CALL_CONTEXT"\]/);
+  assert.match(local[1], /env_vars=\["MATRIX_CALL_CONTEXT","COWBOY_CALL_CONTEXT"\]/);
   assert.doesNotMatch(local[1], /private\/context|environment_id/);
   assert.match(local[1], /command="cowboy",args=\["mcp"\]/);
   assert.throws(() => agentApiConfiguration({ environmentId: "target" }), /working directory/);
@@ -68,9 +68,31 @@ test("Cowboy MCP avoids native table merges with existing server configuration",
     servers: ["cowboy", "cowboy_session", "cowboy_session_2", "other"],
   });
   assert.deepEqual(args.slice(0, 2), ["-c", "mcp_servers.cowboy.enabled=false"]);
-  assert.match(args[3], /^mcp_servers.cowboy_session_3=\{/);
+  assert.match(args[3], /^mcp_servers.matrix=\{/);
   assert.doesNotMatch(args.join(" "), /mcp_servers.other|\.url=|\.env=/);
   assert.deepEqual(agentApiConfiguration({ servers: ["cowboy"] }), []);
+  const occupied = agentApiConfiguration({
+    callContext: "/fixture/context",
+    servers: ["matrix", "matrix_session", "matrix_session_2", "cowboy", "other"],
+  });
+  assert.deepEqual(occupied.slice(0, 4), [
+    "-c",
+    "mcp_servers.cowboy.enabled=false",
+    "-c",
+    "mcp_servers.matrix.enabled=false",
+  ]);
+  assert.match(occupied[5], /^mcp_servers.matrix_session_3=\{/);
+  const fresh = agentApiConfiguration({ callContext: "/fixture/context" });
+  assert.equal(fresh.length, 2, "no override tables for absent servers");
+  assert.match(fresh[1], /^mcp_servers.matrix=\{/);
+  const legacyMemory = agentApiConfiguration({
+    callContext: "/fixture/context",
+    servers: ["matrix", "cowboy"],
+    memoryServer: "matrix",
+  });
+  assert.deepEqual(legacyMemory.slice(0, 2), ["-c", "mcp_servers.cowboy.enabled=false"]);
+  assert.equal(legacyMemory.length, 4);
+  assert.match(legacyMemory[3], /^mcp_servers.matrix_session=\{/);
 });
 
 test("managed profile refuses sandbox-bypassing allow rules", () => {
@@ -121,6 +143,7 @@ test("ordinary sessions learn Cowboy calls without replacing user instructions",
   assert.match(added[1], /^developer_instructions="/);
   // The value is a TOML basic string the native CLI parses back intact.
   assert.equal(JSON.parse(added[1].slice("developer_instructions=".length)), AGENT_CALLS_PROMPT);
+  assert.match(AGENT_CALLS_PROMPT, /`matrix review`/);
   assert.match(AGENT_CALLS_PROMPT, /`cowboy review`/);
   assert.match(AGENT_CALLS_PROMPT, /`cowboy claude --help`/);
   assert.doesNotMatch(AGENT_CALLS_PROMPT, /cowboy codex/);
@@ -155,7 +178,11 @@ test("the Review Plugin renders Codex's guidance with Claude as its peer", () =>
     schema: 1,
     calls: { profiles: [{ guidance }] },
   });
-  assert.match(prompt, /help:'calls'; CLI fallback `cowboy claude --help`/);
+  assert.match(
+    prompt,
+    /Matrix MCP \(matrix_read, help:'calls'\); CLI fallback `matrix claude --help`/,
+  );
+  assert.match(prompt, /`cowboy claude --help`/);
   assert.doesNotMatch(prompt, /\{\{|cowboy codex/);
   assert.equal(
     prompt,
@@ -211,11 +238,12 @@ test("the package no longer declares an unconditional API-key login", () => {
 });
 
 test("the bridge identifies its injected MCP servers", () => {
-  assert.equal(agentApiServerName([]), "cowboy");
-  assert.equal(agentApiServerName(["cowboy"]), "cowboy_session");
+  assert.equal(agentApiServerName([]), "matrix");
+  assert.equal(agentApiServerName(["cowboy"]), "matrix");
+  assert.equal(agentApiServerName(["matrix"]), "matrix_session");
   assert.equal(
-    agentApiServerName(["cowboy", "cowboy_session", "cowboy_session_2"]),
-    "cowboy_session_3",
+    agentApiServerName(["cowboy", "matrix", "matrix_session", "matrix_session_2"]),
+    "matrix_session_3",
   );
   const matrix = {
     server: "matrix",
@@ -228,21 +256,21 @@ test("the bridge identifies its injected MCP servers", () => {
     return ["cowboy", "chrome-devtools"];
   };
   assert.deepEqual(injectedMcpServerNames({ cowboy: true, memory: matrix, listServers }), [
-    "cowboy_session",
+    "matrix_session",
     "matrix",
   ]);
   assert.deepEqual(
     injectedMcpServerNames({ cowboy: true, memory: { ...matrix, server: "zion" }, listServers }),
-    ["cowboy_session", "zion"],
+    ["matrix", "zion"],
   );
   // The injected Cowboy name avoids the Matrix name exactly as the bridge does.
   assert.deepEqual(
     injectedMcpServerNames({
       cowboy: true,
-      memory: { ...matrix, server: "cowboy_session" },
-      listServers,
+      memory: { ...matrix, server: "matrix_session" },
+      listServers: () => ["matrix"],
     }),
-    ["cowboy_session_2", "cowboy_session"],
+    ["matrix_session_2", "matrix_session"],
   );
   // Matrix without enabled tools injects no MCP server; recall still works.
   assert.deepEqual(
@@ -251,7 +279,7 @@ test("the bridge identifies its injected MCP servers", () => {
       memory: { ...matrix, enableTools: false },
       listServers: () => [],
     }),
-    ["cowboy"],
+    ["matrix"],
   );
   listed.length = 0;
   assert.deepEqual(injectedMcpServerNames({ cowboy: false, memory: matrix, listServers }), [
@@ -340,6 +368,17 @@ test("memory startup does not await the native server disabled by the transition
     "zion",
     "other",
   ]);
+  const zion = { server: "zion", enableTools: true };
+  const injected = injectedMcpServerNames({
+    cowboy: true,
+    memory: zion,
+    listServers: () => ["cowboy"],
+  });
+  assert.deepEqual(injected, ["matrix", "zion"]);
+  assert.deepEqual(
+    awaitedMcpServerNames([{ name: "cowboy", enabled: true }], [], injected, true, zion),
+    injected,
+  );
 });
 
 test("Cowboy core MCP uses the verified CLI alongside binding servers", () => {

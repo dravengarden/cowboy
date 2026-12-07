@@ -75,9 +75,28 @@ fn establish(data_dir: &Path) -> Result<String> {
 
 pub fn service_state_dir(home: &Path, service_id: &str) -> Result<PathBuf> {
     anyhow::ensure!(valid_service_id(service_id), "invalid Cowboy Service id");
-    Ok(home
-        .join(".local/state/cowboy-machine/services")
-        .join(service_id))
+    Ok(prefer_matrix_path(
+        home.join(".local/state/matrix-machine/services")
+            .join(service_id),
+        home.join(".local/state/cowboy-machine/services")
+            .join(service_id),
+    ))
+}
+
+/// Resolve only an implicit default, never redirect an explicitly supplied
+/// path. Fresh installations use Matrix; existing Cowboy state remains in
+/// place. Treat an unreadable or dangling entry as present so the consumer's
+/// normal validation diagnoses it rather than silently starting elsewhere.
+pub fn prefer_matrix_path(matrix: PathBuf, cowboy: PathBuf) -> PathBuf {
+    let absent = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    if absent(&matrix) && !absent(&cowboy) {
+        cowboy
+    } else {
+        matrix
+    }
 }
 
 /// Read an already established identity for configuration-only checks. Never
@@ -155,10 +174,18 @@ mod tests {
         let second = load_or_create(&root).unwrap();
         assert_eq!(first.as_str(), second.as_str());
         assert!(valid_service_id(first.as_str()));
-        assert_eq!(
-            service_state_dir(Path::new("/home/me"), first.as_str()).unwrap(),
-            Path::new("/home/me/.local/state/cowboy-machine/services").join(first.as_str())
-        );
+        let home = root.join("home");
+        let canonical = home
+            .join(".local/state/matrix-machine/services")
+            .join(first.as_str());
+        let legacy = home
+            .join(".local/state/cowboy-machine/services")
+            .join(first.as_str());
+        assert_eq!(service_state_dir(&home, first.as_str()).unwrap(), canonical);
+        std::fs::create_dir_all(&legacy).unwrap();
+        assert_eq!(service_state_dir(&home, first.as_str()).unwrap(), legacy);
+        std::fs::create_dir_all(&canonical).unwrap();
+        assert_eq!(service_state_dir(&home, first.as_str()).unwrap(), canonical);
         std::fs::remove_dir_all(root).unwrap();
     }
 }

@@ -239,7 +239,7 @@ fn build_manifest(exposure: Option<&HelpExposure>) -> Manifest {
         "api": crate::agent_api::API_VERSION,
         "protocol_version": blitz_protocol::VERSION,
         "server": {
-            "name": "cowboy",
+            "name": "matrix",
             "revision": exposure.map_or_else(|| crate::agent_api::revision().to_owned(), crate::agent_api::revision_for),
         },
         // This is the actual Blitz v2 resident tool catalog, not another MCP
@@ -404,7 +404,7 @@ mod tests {
     #[test]
     fn cowboy_blitz_manifest_covers_every_read_and_invoke_operation() {
         let m = manifest();
-        assert_eq!(m.snapshot["server"]["name"], "cowboy");
+        assert_eq!(m.snapshot["server"]["name"], "matrix");
         assert!(m.revision.starts_with("sha256:"));
         for &op in READ_OPERATIONS {
             assert!(

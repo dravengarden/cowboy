@@ -1557,9 +1557,8 @@ export class AcpProxy {
     const known = key !== undefined ? this.calls.get(key) : undefined;
     // An extension tool shows as the MCP call it is (Cowboy, memory, ...).
     const name = typeof toolCall?.name === "string" ? toolCall.name : undefined;
-    const route = name?.startsWith("mcp_cowboy_")
-      ? this.facade?.extensions?.route(name.slice("mcp_cowboy_".length))
-      : undefined;
+    const extensionName = stripFacadePrefix(name);
+    const route = extensionName ? this.facade?.extensions?.route(extensionName) : undefined;
     const shown =
       route && tool === undefined
         ? presentExtension(toolCall, route, { preserveInput: preserveExtensionInput })

@@ -126,6 +126,28 @@ pub(super) fn derive(
         .and_then(name)
         // Keep the legacy reserved name for sessions without a backend.
         .unwrap_or_else(|| "matrix".to_owned());
+    // Keep a retained legacy Matrix memory session's server name intact.
+    // Otherwise the control plane owns the canonical Matrix namespace.
+    if memory_server != "matrix" || memory_tools.is_empty() {
+        servers[0].name = "matrix".to_owned();
+    }
+    // A signed binding can have a name from before this namespace existed.
+    // Distinguish it from the control-plane route; its grant and argv stay
+    // unchanged. Use the same native binding namespace as the providers.
+    let mut occupied = std::collections::HashSet::from(["matrix".to_owned(), "cowboy".to_owned()]);
+    occupied.extend(servers[1..].iter().map(|server| server.name.clone()));
+    for server in &mut servers[1..] {
+        if matches!(server.name.as_str(), "matrix" | "cowboy") {
+            let base = format!("cowboy_binding_{}", server.name);
+            let mut name = base.clone();
+            let mut suffix = 2;
+            while !occupied.insert(name.clone()) {
+                name = format!("{base}_{suffix}");
+                suffix += 1;
+            }
+            server.name = name;
+        }
+    }
     // Every installed profile's guidance (sent with the tool list, never in
     // the size-bounded descriptor); the proxy fills its placeholders.
     let guidance: Vec<String> = extensions
@@ -185,7 +207,7 @@ mod tests {
             derived.plan.servers,
             vec![
                 ServerPlan {
-                    name: "cowboy".into(),
+                    name: "matrix".into(),
                     argv: vec!["/nix/store/x/bin/cowboy".into(), "mcp".into()],
                     required: false,
                 },
@@ -235,6 +257,7 @@ mod tests {
         legacy["memory"]["protocol"] = json!("matrix_http_v1");
         let derived = derive(Some(&legacy), true, "sess-1");
         assert_eq!(derived.plan.memory_server, "matrix");
+        assert_eq!(derived.plan.servers[0].name, "cowboy");
         assert_eq!(derived.summary["memory"]["server_name"], "matrix");
         assert!(derived.memory.is_some());
     }
@@ -243,6 +266,7 @@ mod tests {
     fn a_session_without_bindings_or_memory_still_has_cowboy_mcp() {
         let derived = derive(None, false, "s");
         assert_eq!(derived.plan.servers.len(), 1);
+        assert_eq!(derived.plan.servers[0].name, "matrix");
         assert_eq!(
             derived.plan.servers[0].argv,
             vec!["cowboy".to_owned(), "mcp".to_owned()]

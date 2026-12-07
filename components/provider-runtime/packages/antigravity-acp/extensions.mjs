@@ -3,7 +3,7 @@
 // stdio MCP servers (R2). The worker runs the servers on the target and answers
 // for them (`src/worker_execution/extension_broker.rs`); this side only lists
 // their tools as tools of the one `cowboy` facade server, so `agy`'s
-// PreToolUse gate keeps a single closed namespace (`mcp_cowboy_*`), and
+// PreToolUse gate keeps a single closed namespace (`mcp_matrix_*`), and
 // forwards each call, which the worker admits only inside the active turn.
 import { remoteMessage, UncertainEffect, unknownOutcome } from "./facade-tools.mjs";
 
@@ -15,6 +15,10 @@ const EXTENSIONS_DISCOVERY_TIMEOUT_MS = 70_000;
 const EXTENSION_ACK_TIMEOUT_MS = 12_000;
 // Re-probe live workflow availability across mixed-version Target/Runtime rollouts.
 const WORKFLOW_CAPABILITY_REFRESH_MS = 30_000;
+const CONTROL_SUFFIXES = ["status", "read", "execute", "receipt"];
+const CONTROL_TOOLS = new Set(
+  CONTROL_SUFFIXES.flatMap((suffix) => [`matrix_${suffix}`, `cowboy_${suffix}`]),
+);
 
 async function acknowledgeCall(connection, cowboyAck) {
   const callId = cowboyAck?.callId;
@@ -41,22 +45,41 @@ export class Extensions {
   ) {
     this.listed = [];
     this.routes = new Map();
+    this.aliases = new Map();
     for (const tool of Array.isArray(tools) ? tools : []) {
       if (!TOOL_NAME.test(tool?.name ?? "") || this.routes.has(tool.name)) continue;
       const server = typeof tool.server === "string" ? tool.server : "";
+      const original = String(tool.tool ?? tool.name);
       const origin =
         tool.origin ??
-        (server === "cowboy"
+        (server === "cowboy" || (server === "matrix" && CONTROL_TOOLS.has(original))
           ? "cowboy_core"
           : memoryServer && server === memoryServer
             ? "cowboy_memory"
             : "user_mcp");
-      this.routes.set(tool.name, { server, tool: String(tool.tool ?? tool.name), origin });
+      this.routes.set(tool.name, { server, tool: original, origin });
       this.listed.push({
         name: tool.name,
         description: typeof tool.description === "string" ? tool.description : "",
         inputSchema: tool.inputSchema ?? { type: "object" },
       });
+    }
+    // A mixed-version worker may expose only one spelling. Route the other
+    // spelling to that exact discovered core tool, never to a user MCP tool,
+    // and without retrying a submitted effect or changing its operation ID.
+    for (const suffix of CONTROL_SUFFIXES) {
+      const pair = [`matrix_${suffix}`, `cowboy_${suffix}`];
+      for (const [requested, alternate] of [pair, [...pair].reverse()]) {
+        const route = this.routes.get(alternate);
+        if (
+          !this.routes.has(requested) &&
+          route?.origin === "cowboy_core" &&
+          route.tool === alternate
+        ) {
+          this.routes.set(requested, route);
+          this.aliases.set(requested, alternate);
+        }
+      }
     }
     this.notes = typeof instructions === "string" ? instructions : "";
     /** The installed managed-call guidance, unrendered. */
@@ -241,15 +264,15 @@ export class Extensions {
   isChildAllowedTool(name) {
     const route = this.routes.get(name);
     if (!route) return false;
-    if (["zion", "matrix"].includes(route.server) || route.tool.startsWith("memory_")) {
-      return route.tool === "memory_search" || route.tool === "memory_get";
+    if (route.origin === "cowboy_core") {
+      return CONTROL_TOOLS.has(route.tool) && !route.tool.endsWith("_execute");
     }
-    if (route.server === "cowboy") {
-      return (
-        route.tool === "cowboy_status" ||
-        route.tool === "cowboy_read" ||
-        route.tool === "cowboy_receipt"
-      );
+    if (
+      ["zion", "matrix"].includes(route.server) ||
+      route.tool.startsWith("memory_") ||
+      route.origin === "cowboy_memory"
+    ) {
+      return route.tool === "memory_search" || route.tool === "memory_get";
     }
     return true;
   }
@@ -296,7 +319,11 @@ export class Extensions {
    * before returning the tool result or refused error.
    */
   async call(connection, name, args, options) {
-    const params = { name, arguments: args, ackProtocol: ACK_PROTOCOL_VERSION };
+    const params = {
+      name: this.aliases.get(name) ?? name,
+      arguments: args,
+      ackProtocol: ACK_PROTOCOL_VERSION,
+    };
     if (options?.channelKind === "subagent") {
       params.channelKind = "subagent";
     }

@@ -780,18 +780,23 @@ pub fn logged_in_origins(state_dir: Option<PathBuf>) -> Result<Vec<String>> {
 }
 
 fn default_auth_state_dir() -> Result<PathBuf> {
-    if let Some(path) = std::env::var_os("XDG_CONFIG_HOME") {
-        return Ok(PathBuf::from(path).join("cowboy/client-auth"));
-    }
-    let home = std::env::var_os("HOME").context("HOME is required for Cowboy client login")?;
-    Ok(PathBuf::from(home).join(".config/cowboy/client-auth"))
+    let config = if let Some(path) = std::env::var_os("XDG_CONFIG_HOME") {
+        PathBuf::from(path)
+    } else {
+        PathBuf::from(std::env::var_os("HOME").context("HOME is required for Matrix client login")?)
+            .join(".config")
+    };
+    Ok(crate::config::compat::prefer_matrix_path(
+        config.join("matrix/client-auth"),
+        config.join("cowboy/client-auth"),
+    ))
 }
 
 fn default_device_name() -> String {
     let host = std::env::var("HOSTNAME")
         .or_else(|_| std::env::var("COMPUTERNAME"))
         .unwrap_or_else(|_| "this computer".to_owned());
-    format!("Cowboy CLI on {host}")
+    format!("Matrix CLI on {host}")
 }
 
 fn normalize_local_name(name: &str) -> Result<String> {

@@ -867,7 +867,7 @@ test("direct-native mounts Cowboy-managed MCP server bindings via prepareMcpBind
         args: ["mcp", "--binding", "/fixture/bindings/suger.json"],
       },
       {
-        name: "cowboy",
+        name: "matrix",
         command: "/fixture/bin/cowboy",
         args: ["mcp"],
       },

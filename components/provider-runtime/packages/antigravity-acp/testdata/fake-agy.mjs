@@ -13,6 +13,7 @@ appendFileSync(logFile, `${stamp()}options.go:485] Starting ACP server\n`);
 const send = (message) =>
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`);
 let mcp;
+let facadeName;
 let mcpId = 0;
 const mcpPending = new Map();
 const mcpCall = (method, params) =>
@@ -32,6 +33,7 @@ for await (const line of createInterface({ input: process.stdin })) {
     send({ id: message.id, result: { protocolVersion: 1, seen: message.params } });
   } else if (message.method === "session/new") {
     const server = message.params.mcpServers[0];
+    facadeName = server.name;
     mcp = spawn(server.command, server.args, { stdio: ["pipe", "pipe", "inherit"] });
     createInterface({ input: mcp.stdout }).on("line", (reply) => {
       const parsed = JSON.parse(reply);
@@ -60,9 +62,9 @@ for await (const line of createInterface({ input: process.stdin })) {
     // `toolSummary`) before calling the server, and reports no result.
     const call = {
       toolCallId: "call-read",
-      name: "mcp_cowboy_ReadFile",
+      name: `mcp_${facadeName}_ReadFile`,
       kind: "other",
-      title: "Run mcp_cowboy_ReadFile",
+      title: `Run mcp_${facadeName}_ReadFile`,
     };
     const rawInput = { path: "hello.txt", toolSummary: "Read hello" };
     send({

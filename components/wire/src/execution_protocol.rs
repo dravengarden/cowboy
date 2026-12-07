@@ -106,6 +106,9 @@ pub fn with_call_context(
             .and_then(|params| params.get_mut("env"))
             .and_then(serde_json::Value::as_object_mut)
     {
+        // A new shim gives the Matrix spelling precedence. Do not let a
+        // caller's env map shadow the keeper's trusted legacy context.
+        env.remove("MATRIX_CALL_CONTEXT");
         env.insert(
             CALL_CONTEXT_ENV.to_owned(),
             serde_json::Value::String(context.to_owned()),
@@ -311,5 +314,28 @@ impl Invocation {
             && !matches!(self.method.as_str(), "initialize" | "initialized")
             && self.params.is_object()
             && serde_json::to_vec(self).is_ok_and(|bytes| bytes.len() <= MAX_FRAME_BYTES / 2)
+    }
+}
+
+#[cfg(test)]
+mod matrix_namespace_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn trusted_context_cannot_be_shadowed_by_canonical_alias() {
+        let input = json!({"env": {"MATRIX_CALL_CONTEXT": "/untrusted",
+                                  "COWBOY_CALL_CONTEXT": "/old",
+                                  "OTHER": "preserved"}});
+        let actual = with_call_context("process/start", &input, Some("/trusted"));
+        assert_eq!(
+            actual["env"],
+            json!({"COWBOY_CALL_CONTEXT": "/trusted", "OTHER": "preserved"})
+        );
+        assert_eq!(input["env"]["MATRIX_CALL_CONTEXT"], "/untrusted");
+        assert_eq!(
+            with_call_context("process/read", &input, Some("/trusted")),
+            input
+        );
     }
 }

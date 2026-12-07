@@ -90,7 +90,7 @@ async fn exact_rpc_fixtures() {
         (
             "resources/list",
             json!({}),
-            json!({"resources":[{"uri":"cowboy://sdk/v1","name":"Cowboy agent SDK","mimeType":"text/typescript"}]}),
+            json!({"resources":[{"uri":"cowboy://sdk/v1","name":"Matrix agent SDK","mimeType":"text/typescript"}]}),
         ),
     ] {
         assert_eq!(

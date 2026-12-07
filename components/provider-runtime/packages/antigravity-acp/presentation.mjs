@@ -6,8 +6,7 @@
 // (`AcpProxy.observe`) reads `agy`'s own names first.
 import { posix } from "node:path";
 import { toolCallInput } from "./direct-native-policy.mjs";
-
-const PREFIX = "mcp_cowboy_";
+import { stripFacadePrefix } from "./plan-gate.mjs";
 
 /** Display name and ACP kind of each facade tool. */
 const TOOLS = Object.freeze({
@@ -47,8 +46,7 @@ const WEB = Object.freeze({
 
 /** The facade tool a call names, or `undefined`. */
 export function facadeTool(name) {
-  if (typeof name !== "string" || !name.startsWith(PREFIX)) return undefined;
-  const tool = name.slice(PREFIX.length);
+  const tool = stripFacadePrefix(name);
   return Object.hasOwn(TOOLS, tool) ? tool : undefined;
 }
 
@@ -222,7 +220,11 @@ export function presentToolCall(toolCall, { root, known, includeDiff = true } = 
   const input = isObject(toolCall.rawInput) ? toolCall.rawInput : undefined;
   if (input === undefined) {
     // An update without input keeps the title the call was given.
-    if (typeof toolCall.title === "string" && toolCall.title.startsWith(`Run ${PREFIX}`)) {
+    if (
+      typeof toolCall.title === "string" &&
+      toolCall.title.startsWith("Run ") &&
+      stripFacadePrefix(toolCall.title.slice(4))
+    ) {
       delete shown.title;
     }
     return shown;
@@ -250,7 +252,11 @@ export function presentToolCall(toolCall, { root, known, includeDiff = true } = 
  */
 export function presentExtension(toolCall, route, { preserveInput = false } = {}) {
   const shown = { ...toolCall, name: `mcp__${route.server}__${route.tool}`, kind: "other" };
-  if (typeof toolCall.title === "string" && toolCall.title.startsWith(`Run ${PREFIX}`)) {
+  if (
+    typeof toolCall.title === "string" &&
+    toolCall.title.startsWith("Run ") &&
+    stripFacadePrefix(toolCall.title.slice(4))
+  ) {
     shown.title = `${route.server} · ${route.tool}`;
   }
   if (isObject(toolCall.rawInput)) {

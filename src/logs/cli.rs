@@ -248,18 +248,31 @@ fn baseline(query: &Query) -> Option<Box<Query>> {
     Some(Box::new(old))
 }
 fn default_directory() -> Result<PathBuf> {
-    if let Some(directory) = std::env::var_os("COWBOY_LOGS_DIR") {
+    if let Some(directory) =
+        std::env::var_os("MATRIX_LOGS_DIR").or_else(|| std::env::var_os("COWBOY_LOGS_DIR"))
+    {
         return Ok(directory.into());
     }
-    if let Some(state) = std::env::var_os("COWBOY_MACHINE_STATE_DIR") {
+    if let Some(state) = std::env::var_os("MATRIX_MACHINE_STATE_DIR")
+        .or_else(|| std::env::var_os("COWBOY_MACHINE_STATE_DIR"))
+    {
         return Ok(PathBuf::from(state).join("logs"));
     }
-    if let Some(state) = std::env::var_os("COWBOY_DATA_DIR") {
+    if let Some(state) =
+        std::env::var_os("MATRIX_DATA_DIR").or_else(|| std::env::var_os("COWBOY_DATA_DIR"))
+    {
         return Ok(PathBuf::from(state).join("logs"));
     }
+    let state = PathBuf::from(std::env::var_os("HOME").context("set --directory for logs")?)
+        .join(".local/state");
+    let matrix = state.join("matrix-logs");
+    let cowboy = state.join("cowboy-logs");
     Ok(
-        PathBuf::from(std::env::var_os("HOME").context("set --directory for logs")?)
-            .join(".local/state/cowboy-logs"),
+        if matrix.try_exists().is_ok_and(|exists| !exists) && cowboy.try_exists().unwrap_or(true) {
+            cowboy
+        } else {
+            matrix
+        },
     )
 }
 

@@ -39,13 +39,15 @@ pub fn operator_name_allowed(name: &str) -> bool {
         "DYLD_",
     ];
     const RESERVED_SUFFIXES: [&str; 5] = ["_KEY", "_TOKEN", "_SECRET", "_PASSWORD", "_CREDENTIALS"];
-    const RESERVED: [&str; 6] = [
+    const RESERVED: [&str; 8] = [
         "BASH_ENV",
         "ENV",
         "IFS",
         "PROMPT_COMMAND",
         "SHELLOPTS",
         "NODE_OPTIONS",
+        "MATRIX_CALL_CONTEXT",
+        "MATRIX_SESSION_EXTENSIONS",
     ];
     name.len() <= 64
         && name

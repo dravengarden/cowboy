@@ -237,7 +237,7 @@ test("the proxy relays ACP through the facade over one execution connection", as
   ]);
   const server = created.result.seen.params.mcpServers;
   assert.equal(server.length, 1);
-  assert.equal(server[0].name, "cowboy");
+  assert.equal(server[0].name, "matrix");
   assert.equal(server[0].command, process.execPath);
   assert.match(
     created.result.seen.params._meta.antigravity.systemPrompt.append,
@@ -417,7 +417,7 @@ test("a managed child gets only the read tools, no extensions, and its hook poli
   ]);
   assert.equal(created.result.seen.hookProfile, "read-only-v1");
   const append = created.result.seen.params._meta.antigravity.systemPrompt.append;
-  assert.match(append, /read-only Cowboy managed call/);
+  assert.match(append, /read-only Matrix managed call/);
   assert.doesNotMatch(append, /WriteFile|cowboy_extensions|<skills>/);
   // No extension or memory request reached the worker's endpoint.
   assert.equal(
@@ -722,7 +722,7 @@ test("runProxy forwards both --canary-trace-file and --canary-nonce to the cowbo
   await call("initialize", { protocolVersion: 1 });
   const created = await call("session/new", { cwd: setup.runtimeCwd, mcpServers: [] });
   const server = created.result.seen.params.mcpServers[0];
-  assert.equal(server.name, "cowboy");
+  assert.equal(server.name, "matrix");
   const traceFlag = server.args.indexOf("--canary-trace-file");
   const nonceFlag = server.args.indexOf("--canary-nonce");
   assert.ok(traceFlag >= 0 && server.args[traceFlag + 1] === traceFile);
@@ -743,7 +743,7 @@ test("runProxy rejects missing --canary-nonce value when followed by another fla
   await call("initialize", { protocolVersion: 1 });
   const created = await call("session/new", { cwd: setup.runtimeCwd, mcpServers: [] });
   const server = created.result.seen.params.mcpServers[0];
-  assert.equal(server.name, "cowboy");
+  assert.equal(server.name, "matrix");
   const traceFlag = server.args.indexOf("--canary-trace-file");
   assert.ok(traceFlag >= 0 && server.args[traceFlag + 1] === traceFile);
   assert.equal(server.args.includes("--canary-nonce"), false);

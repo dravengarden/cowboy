@@ -17,10 +17,10 @@ pub mod cardea;
 
 #[derive(Parser)]
 #[command(
-    name = "cowboy",
+    name = "matrix",
     version,
-    about = "Drive coding-agent CLIs from anywhere over ACP",
-    after_help = "Product clients sign in with `cowboy login https://<origin>`; Cowboy opens the configured browser login and stores a sender-constrained device credential locally.\n\nMachine registration is separate:\n  1. In the Cowboy UI, create a one-time Machine code\n  2. cowboy register https://<origin>\n  3. Paste the one-time token when asked\n\nThe default register command runs Cowboy Machine in the current terminal. Add --background to install and start a user background service.\nCowboy assigns the machine id. Each Service gets isolated Machine state under ~/.local/state/cowboy-machine/services/.\nCowboy Service stores only the public key."
+    about = "Matrix — drive coding-agent CLIs from anywhere over ACP",
+    after_help = "The legacy cowboy invocation remains supported. Product clients sign in with `matrix login https://<origin>`; Matrix opens the configured browser login and stores a sender-constrained device credential locally.\n\nMachine registration is separate:\n  1. In the Matrix UI, create a one-time Machine code\n  2. matrix register https://<origin>\n  3. Paste the one-time token when asked\n\nThe default register command runs Matrix Machine in the current terminal. Add --background to install and start a user background service.\nMatrix assigns the machine id. Each Service gets isolated Machine state under ~/.local/state/matrix-machine/services/ (existing Cowboy state is reused).\nMatrix Service stores only the public key."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -45,8 +45,8 @@ pub enum Command {
     /// Observe and control parent-scoped managed agent calls.
     #[cfg(unix)]
     Call(crate::managed_calls::cli::CallArgs),
-    /// Serve this session's Cowboy tools to its agent as a stdio MCP server.
-    /// Outside a Cowboy session it advertises no tools.
+    /// Serve this session's Matrix tools to its agent as a stdio MCP server.
+    /// Outside a Matrix session it advertises no tools.
     #[cfg(unix)]
     Mcp(crate::agent_mcp::McpArgs),
     /// Query, aggregate and analyze `OTel` evidence where it is stored.
@@ -54,16 +54,16 @@ pub enum Command {
     /// Inspect, validate and safely change the Service or Device configuration
     /// file. See docs/configuration.md.
     Config(crate::config::cli::ConfigArgs),
-    /// Run the cowboy daemon (HTTP + WebSocket). The long-running systemd
+    /// Run the Matrix daemon (HTTP + WebSocket). The long-running systemd
     /// service that owns the Hub + supervisor; every surface (Web UI, phone,
     /// native shell) connects to it as a client.
     #[cfg(feature = "full")]
     Serve(Box<ServeArgs>),
-    /// Expose the running cowboy daemon as a stdio ACP agent for Zed or any
+    /// Expose the running Matrix daemon as a stdio ACP agent for Zed or any
     /// other ACP client. This is a thin bridge; it never starts a second Hub.
     #[cfg(feature = "full")]
     ServeAcp(ServeAcpArgs),
-    /// Sign this computer in through Cowboy's browser login or the Cardea CLI broker.
+    /// Sign this computer in through Matrix's browser login or the Cardea CLI broker.
     #[cfg(feature = "full")]
     Login(LoginArgs),
     /// List, update, reload, hibernate, prompt, clear, rename, delete or start
@@ -76,16 +76,16 @@ pub enum Command {
     /// Inspect Provider subscriptions and manage an explicit native login.
     #[cfg(feature = "full")]
     Account(crate::product_cli::accounts::AccountArgs),
-    /// Author, validate, stage, inspect, and control Cowboy Automations.
+    /// Author, validate, stage, inspect, and control Matrix Automations.
     #[cfg(feature = "full")]
     Automation(crate::product_cli::automations::AutomationArgs),
     /// Manage declarative session A/B experiments, approval proposals, and telemetry reports.
     #[cfg(feature = "full")]
     Experiments(crate::product_cli::experiments::ExperimentsArgs),
-    /// Call any authenticated Cowboy HTTP route through this computer's login.
+    /// Call any authenticated Matrix HTTP route through this computer's login.
     #[cfg(feature = "full")]
     Api(crate::product_cli::ApiArgs),
-    /// Send any Cowboy WebSocket command through this computer's login.
+    /// Send any Matrix WebSocket command through this computer's login.
     #[cfg(feature = "full")]
     Send(crate::product_cli::SendArgs),
     /// Operate the Controller through its explicitly enabled private host endpoint.
@@ -107,18 +107,18 @@ pub enum Command {
     /// and creates an explicit key-rotation boundary.
     #[cfg(feature = "full")]
     MachineRevoke(MachineRevokeArgs),
-    /// Copy a complete Cowboy `PostgreSQL` store into a new `SQLite` database.
+    /// Copy a complete Matrix `PostgreSQL` store into a new `SQLite` database.
     ///
     /// The destination must not exist. The source is read through one
     /// repeatable-read transaction, and the destination is committed only
     /// after every table and integrity check succeeds.
     #[cfg(feature = "full")]
     StoreCopy(StoreCopyArgs),
-    /// Register this computer with a Cowboy instance.
+    /// Register this computer with a Matrix instance.
     ///
     /// Create a one-time code in the web UI first, then run:
-    ///   `cowboy register https://cowboy.example`
-    /// and paste the token. Cowboy assigns the machine id and generates an
+    ///   `matrix register https://matrix.example`
+    /// and paste the token. Matrix assigns the machine id and generates an
     /// Ed25519 key on this computer (mode 0600). The private key never leaves
     /// this machine.
     Register(RegisterArgs),
@@ -237,21 +237,21 @@ pub struct StoreCopyArgs {
     /// New `SQLite` destination URL. The database file must not exist.
     #[arg(long)]
     pub destination: String,
-    /// Cowboy data directory whose artifacts remain shared across the cutover.
-    #[arg(long, env = "COWBOY_DATA_DIR", default_value = "/var/lib/cowboy")]
+    /// Matrix data directory whose artifacts remain shared across the cutover.
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
     pub data_dir: PathBuf,
 }
 
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct MachineEnrollArgs {
-    #[arg(long, env = "COWBOY_DATABASE_URL")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     database_url: Option<String>,
     /// Legacy PostgreSQL-only spelling. Kept for deployed callers while the
     /// backend-neutral flag becomes canonical.
-    #[arg(long, env = "COWBOY_POSTGRES_URL", hide = true)]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_POSTGRES_URL", "COWBOY_POSTGRES_URL"), hide = true)]
     postgres_url: Option<String>,
-    #[arg(long, env = "COWBOY_DATA_DIR", default_value = "/var/lib/cowboy")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
     data_dir: PathBuf,
     #[arg(long)]
     machine_id: String,
@@ -264,13 +264,13 @@ pub struct MachineEnrollArgs {
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct MachineRevokeArgs {
-    #[arg(long, env = "COWBOY_DATABASE_URL")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATABASE_URL", "COWBOY_DATABASE_URL"))]
     database_url: Option<String>,
     /// Legacy PostgreSQL-only spelling. Kept for deployed callers while the
     /// backend-neutral flag becomes canonical.
-    #[arg(long, env = "COWBOY_POSTGRES_URL", hide = true)]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_POSTGRES_URL", "COWBOY_POSTGRES_URL"), hide = true)]
     postgres_url: Option<String>,
-    #[arg(long, env = "COWBOY_DATA_DIR", default_value = "/var/lib/cowboy")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
     data_dir: PathBuf,
     #[arg(long)]
     machine_id: String,
@@ -278,9 +278,9 @@ pub struct MachineRevokeArgs {
 
 #[derive(Args)]
 pub struct RegisterArgs {
-    /// Published HTTPS origin of the Cowboy instance.
+    /// Published HTTPS origin of the Matrix instance.
     pub origin: String,
-    /// Optional override. When omitted, Cowboy assigns the id from the
+    /// Optional override. When omitted, Matrix assigns the id from the
     /// enrollment token when this computer first connects.
     pub machine_id: Option<String>,
     #[arg(long)]
@@ -291,7 +291,7 @@ pub struct RegisterArgs {
     /// Read the one-time token from a mode-0600 file instead of the TTY.
     #[arg(long)]
     pub token_file: Option<PathBuf>,
-    /// Install and keep Cowboy Machine running as a background service.
+    /// Install and keep Matrix Machine running as a background service.
     #[arg(long, default_value_t = false)]
     pub background: bool,
     /// Override the Service-scoped Machine state directory.
@@ -301,7 +301,7 @@ pub struct RegisterArgs {
 
 #[derive(Args)]
 pub struct IdentityArgs {
-    /// Override the Machine state directory (default ~/.local/state/cowboy-machine).
+    /// Override the Machine state directory (default ~/.local/state/matrix-machine, existing Cowboy state reused).
     #[arg(long)]
     state_dir: Option<PathBuf>,
 }
@@ -309,25 +309,25 @@ pub struct IdentityArgs {
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct LoginArgs {
-    /// Published HTTPS origin of the Cowboy instance.
+    /// Published HTTPS origin of the Matrix instance.
     pub origin: String,
 
     /// Override the private device-credential directory.
-    #[arg(long, env = "COWBOY_AUTH_STATE_DIR")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_AUTH_STATE_DIR", "COWBOY_AUTH_STATE_DIR"))]
     pub auth_state_dir: Option<PathBuf>,
 
     /// Name shown when approving this computer and in Account → Devices.
     #[arg(long)]
     pub device_name: Option<String>,
-    /// Use the native Cardea device broker instead of a Cowboy browser login.
-    #[arg(long, env = "COWBOY_CARDEA_PROFILE")]
+    /// Use the native Cardea device broker instead of a Matrix browser login.
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_CARDEA_PROFILE", "COWBOY_CARDEA_PROFILE"))]
     pub cardea_profile: Option<String>,
 }
 
 #[cfg(feature = "full")]
 #[derive(Args)]
 pub struct TryAgentArgs {
-    /// Agent Plugin id from the active Cowboy Plugin Catalog.
+    /// Agent Plugin id from the active Matrix Plugin Catalog.
     #[arg(long)]
     provider: String,
     /// Working directory for the session.
@@ -338,7 +338,7 @@ pub struct TryAgentArgs {
 }
 
 impl Cli {
-    /// Runs the selected Cowboy command until it exits.
+    /// Runs the selected Matrix command until it exits.
     ///
     /// # Errors
     ///
@@ -399,13 +399,10 @@ impl Cli {
             Command::MachineEnroll(args) => enroll_machine(args).await,
             #[cfg(feature = "full")]
             Command::MachineRevoke(args) => {
-                let database_url = args
-                    .database_url
-                    .as_deref()
-                    .or(args.postgres_url.as_deref())
-                    .context("--database-url is required")?;
+                let database_url =
+                    machine_database_url(args.database_url, args.postgres_url, &args.data_dir)?;
                 let store =
-                    crate::store::Store::connect(database_url, args.data_dir.join("artifacts"))
+                    crate::store::Store::connect(&database_url, args.data_dir.join("artifacts"))
                         .await?;
                 store.migrate().await?;
                 store.revoke_machine(&args.machine_id).await
@@ -425,7 +422,7 @@ fn show_machine_identity(args: IdentityArgs) -> anyhow::Result<()> {
     let state_dirs = crate::machine_install::identity_state_dirs(args.state_dir)?;
     anyhow::ensure!(
         !state_dirs.is_empty(),
-        "this computer has no Machine key yet; run cowboy register first"
+        "this computer has no Machine key yet; run matrix register (or cowboy register) first"
     );
     for (index, state_dir) in state_dirs.iter().enumerate() {
         let identity = crate::machine_auth::MachineIdentity::load_or_create(state_dir)?;
@@ -449,18 +446,28 @@ fn show_machine_identity(args: IdentityArgs) -> anyhow::Result<()> {
         println!("Private key:     {}", identity.private_key_path().display());
         println!("State:           {}", state_dir.display());
     }
-    println!("Keep the private key on this computer. Cowboy Service stores only the public key.");
+    println!("Keep the private key on this computer. Matrix Service stores only the public key.");
     Ok(())
 }
 
 #[cfg(feature = "full")]
+fn machine_database_url(
+    database: Option<String>,
+    postgres: Option<String>,
+    root: &Path,
+) -> anyhow::Result<String> {
+    match database.or(postgres) {
+        Some(url) => Ok(url),
+        None => crate::config::compat::existing_sqlite_url(root)?
+            .context("--database-url is required when no existing SQLite database is selected"),
+    }
+}
+
+#[cfg(feature = "full")]
 async fn enroll_machine(args: MachineEnrollArgs) -> anyhow::Result<()> {
-    let database_url = args
-        .database_url
-        .as_deref()
-        .or(args.postgres_url.as_deref())
-        .context("--database-url is required")?;
-    let store = crate::store::Store::connect(database_url, args.data_dir.join("artifacts")).await?;
+    let database_url = machine_database_url(args.database_url, args.postgres_url, &args.data_dir)?;
+    let store =
+        crate::store::Store::connect(&database_url, args.data_dir.join("artifacts")).await?;
     store.migrate().await?;
     let token = store
         .create_machine_enrollment(&args.machine_id, &args.display_name, args.ttl_seconds)
@@ -484,7 +491,7 @@ async fn login_client(args: LoginArgs) -> anyhow::Result<()> {
     } else {
         authentication.ensure_login().await?;
     }
-    eprintln!("Cowboy login ready for {base_url}");
+    eprintln!("Matrix login ready for {base_url}");
     Ok(())
 }
 
@@ -529,11 +536,11 @@ async fn register_computer(args: RegisterArgs) -> anyhow::Result<()> {
     .await?;
     print_register_report(&report);
     if args.background {
-        println!("Cowboy Machine is starting in the background.");
+        println!("Matrix Machine is starting in the background.");
         return Ok(());
     }
     println!();
-    println!("Cowboy Machine is running in this terminal.");
+    println!("Matrix Machine is running in this terminal.");
     println!("Keep this terminal open; press Ctrl-C to take this computer offline.");
     println!("For a future background registration, add --background to the register command.");
     crate::machine_install::run_foreground(&report).await
@@ -549,7 +556,7 @@ fn print_register_report(report: &crate::machine_install::RegisterReport) {
     println!("Fingerprint:    {}", report.fingerprint);
     println!("Private key:    {}", report.private_key.display());
     println!("State:          {}", report.state_dir.display());
-    println!("Keep the private key on this computer. Cowboy Service stores only the public key.");
+    println!("Keep the private key on this computer. Matrix Service stores only the public key.");
 }
 
 fn default_home_workspace() -> anyhow::Result<Vec<String>> {
@@ -572,7 +579,7 @@ fn read_enrollment_token(token_file: Option<&Path>) -> anyhow::Result<String> {
         .password_feedback_mask('*')
         .build();
     let token = rpassword::prompt_password_with_config(
-        "Paste the enrollment token from Cowboy, then press Enter: ",
+        "Paste the enrollment token from Matrix, then press Enter: ",
         config,
     )
     .context("reading enrollment token from the terminal")?;

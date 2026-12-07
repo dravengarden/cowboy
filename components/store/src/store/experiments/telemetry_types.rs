@@ -163,10 +163,12 @@ pub fn normalize_provider_bucket(raw: &str) -> &'static str {
 #[must_use]
 pub fn normalize_tool_name(raw: &str) -> &'static str {
     match raw {
-        "cowboy_status" => "cowboy_status",
-        "cowboy_read" => "cowboy_read",
-        "cowboy_execute" => "cowboy_execute",
-        "cowboy_receipt" => "cowboy_receipt",
+        // Persist the existing closed enum during the transition; both names
+        // measure the same tool, and old SQL CHECK constraints still apply.
+        "matrix_status" | "cowboy_status" => "cowboy_status",
+        "matrix_read" | "cowboy_read" => "cowboy_read",
+        "matrix_execute" | "cowboy_execute" => "cowboy_execute",
+        "matrix_receipt" | "cowboy_receipt" => "cowboy_receipt",
         "cowboy_review_start" => "cowboy_review_start",
         "cowboy_call_result" => "cowboy_call_result",
         "memory_search" => "memory_search",

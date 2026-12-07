@@ -171,7 +171,7 @@ fn mount_extra_ro_dirs(extra_ro_fds: Vec<(PathBuf, OwnedFd)>) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn mask_external_sockets(spec: &RunnerSpecV1, run_user: &Path, run_cowboy: &Path) -> Result<()> {
+fn mask_external_sockets(spec: &RunnerSpecV1, run_user: &Path) -> Result<()> {
     use super::raw;
     for sock in &spec.external_sockets {
         if !sock.exists() || sock.is_dir() {
@@ -179,7 +179,8 @@ fn mask_external_sockets(spec: &RunnerSpecV1, run_user: &Path, run_cowboy: &Path
         }
         if is_under(sock, &spec.state_dir)
             || is_under(sock, run_user)
-            || is_under(sock, run_cowboy)
+            || is_under(sock, Path::new("/run/cowboy"))
+            || is_under(sock, Path::new("/run/matrix"))
             || is_under(sock, Path::new("/tmp"))
         {
             continue;
@@ -219,15 +220,17 @@ fn run_pid1(
         .context("bind-mounting host /tmp/cowboy-gate-slots")?;
     drop(gate_fd);
 
-    // Mask `/sys/fs/cgroup`, `/run/user/<uid>`, and `/run/cowboy`.
+    // Mask both runtime namespaces throughout the transition.
     raw::mount_ro_tmpfs(Path::new("/sys/fs/cgroup")).context("masking /sys/fs/cgroup")?;
     let run_user = PathBuf::from(format!("/run/user/{uid}"));
     if run_user.exists() {
         raw::mount_ro_tmpfs(&run_user).context("masking /run/user/<uid>")?;
     }
-    let run_cowboy = Path::new("/run/cowboy");
-    if run_cowboy.exists() {
-        raw::mount_ro_tmpfs(run_cowboy).context("masking /run/cowboy")?;
+    for runtime in [Path::new("/run/matrix"), Path::new("/run/cowboy")] {
+        if runtime.exists() {
+            raw::mount_ro_tmpfs(runtime)
+                .with_context(|| format!("masking {}", runtime.display()))?;
+        }
     }
 
     // Mask `state_dir` (with single-leaf `state_dir/worktrees/<session>` passthrough if needed).
@@ -239,7 +242,7 @@ fn run_pid1(
     mount_extra_ro_dirs(extra_ro_fds)?;
 
     // Mask configured external Machine sockets outside masked dirs.
-    mask_external_sockets(spec, &run_user, run_cowboy)?;
+    mask_external_sockets(spec, &run_user)?;
 
     // Strictly post-mask: close extra FDs, chdir into verified cwd, set NoNewPrivs.
     raw::close_fds_except(&[0, 1, 2, ready_fd, go_fd, status_fd]).context("closing extra fds")?;

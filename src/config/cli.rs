@@ -1,4 +1,4 @@
-//! `cowboy config`: inspect, validate and safely change Service or Device
+//! `matrix config`: inspect, validate and safely change Service or Device
 //! configuration. Every command accepts `--format json` with stable fields so
 //! agents can act on the result without parsing prose.
 
@@ -73,12 +73,12 @@ struct Target {
     #[arg(long, value_enum)]
     scope: Scope,
     /// Explicit configuration file. Defaults to
-    /// `<data-dir>/config/cowboy-service.toml` or
-    /// `<state-dir>/config/cowboy-device.toml`.
+    /// `<data-dir>/config/matrix-service.toml` or
+    /// `<state-dir>/config/matrix-device.toml` (existing Cowboy files reused).
     #[arg(long)]
     file: Option<PathBuf>,
     /// Service data directory, the same as `cowboy serve --data-dir`.
-    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value = "/var/lib/cowboy")]
+    #[arg(long, env = crate::config::compat::env_name("MATRIX_DATA_DIR", "COWBOY_DATA_DIR"), default_value_os_t = crate::config::compat::service_data_dir())]
     data_dir: PathBuf,
     /// Device state directory, the same as `cowboy-machine --state-dir`.
     #[arg(long, env = crate::config::compat::env_name("MATRIX_MACHINE_STATE_DIR", "COWBOY_MACHINE_STATE_DIR"))]
@@ -151,7 +151,7 @@ impl ConfigArgs {
                 let path = target.path()?;
                 anyhow::ensure!(
                     !path.exists(),
-                    "{} already exists; edit it, or use `cowboy config apply --candidate`",
+                    "{} already exists; edit it, or use `matrix config apply --candidate`",
                     path.display()
                 );
                 install(target.scope, &path, &text)?;
@@ -319,8 +319,8 @@ mod compatibility_tests {
             "/matrix"
         };
         for (scope, flag, name) in [
-            ("service", "--data-dir", "cowboy-service.toml"),
-            ("device", "--state-dir", "cowboy-device.toml"),
+            ("service", "--data-dir", "matrix-service.toml"),
+            ("device", "--state-dir", "matrix-device.toml"),
         ] {
             let target = TargetOnly::try_parse_from(["cowboy", "--scope", scope])
                 .unwrap()

@@ -19,22 +19,22 @@ const HOOK_PROFILE_ORDINARY: &str = "ordinary";
 const URL_FETCH_CONFINED_ENV: &str = "COWBOY_URL_FETCH_CONFINED";
 
 const MANAGED_ALLOWED: &[&str] = &[
-    "mcp_cowboy_ReadFile",
-    "mcp_cowboy_ListDirectory",
-    "mcp_cowboy_SearchFiles",
-    "mcp_cowboy_RunCommand",
-    "mcp_cowboy_UpdatePlan",
+    "mcp_matrix_ReadFile",
+    "mcp_matrix_ListDirectory",
+    "mcp_matrix_SearchFiles",
+    "mcp_matrix_RunCommand",
+    "mcp_matrix_UpdatePlan",
 ];
 
 const ALWAYS_ALLOWED: &[&str] = &[
-    "mcp_cowboy_ReadFile",
-    "mcp_cowboy_ListDirectory",
-    "mcp_cowboy_SearchFiles",
-    "mcp_cowboy_WriteFile",
-    "mcp_cowboy_EditFile",
-    "mcp_cowboy_RunCommand",
-    "mcp_cowboy_StopCommand",
-    "mcp_cowboy_UpdatePlan",
+    "mcp_matrix_ReadFile",
+    "mcp_matrix_ListDirectory",
+    "mcp_matrix_SearchFiles",
+    "mcp_matrix_WriteFile",
+    "mcp_matrix_EditFile",
+    "mcp_matrix_RunCommand",
+    "mcp_matrix_StopCommand",
+    "mcp_matrix_UpdatePlan",
     "ask_question",
     "search_web",
 ];
@@ -63,42 +63,45 @@ const BROWSER_TOOLS: &[&str] = &[
     "capture_browser_screenshot",
 ];
 
-pub const MANAGED_DENIAL_REASON: &str = "This is a read-only Cowboy managed call. Only mcp_cowboy_ReadFile, mcp_cowboy_ListDirectory, mcp_cowboy_SearchFiles, mcp_cowboy_RunCommand (read-only, without network) and mcp_cowboy_UpdatePlan are available; answer from what they show.";
+pub const MANAGED_DENIAL_REASON: &str = "This is a read-only Matrix managed call. Only mcp_matrix_ReadFile, mcp_matrix_ListDirectory, mcp_matrix_SearchFiles, mcp_matrix_RunCommand (read-only, without network) and mcp_matrix_UpdatePlan are available; answer from what they show.";
 
-pub const DENIAL_REASON: &str = "Cowboy runs this session's workspace on another machine, so built-in file, command, subagent, schedule and workflow tools are disabled. Use only the tools of the `cowboy` MCP server (ReadFile, ListDirectory, SearchFiles, WriteFile, EditFile, RunCommand, StopCommand, and the session's Cowboy, memory and folder tools); search_web remains available for web search.";
+pub const DENIAL_REASON: &str = "Matrix runs this session's workspace on another machine, so built-in file, command, subagent, schedule and workflow tools are disabled. Use only the tools of the `matrix` MCP server (ReadFile, ListDirectory, SearchFiles, WriteFile, EditFile, RunCommand, StopCommand, and the session's Matrix, memory and folder tools); search_web remains available for web search.";
 
 const DELEGATION_REASON: &str = concat!(
-    "Antigravity subagents, swarms and workflows are disabled in Cowboy: they run in the ",
+    "Antigravity subagents, swarms and workflows are disabled in Matrix: they run in the ",
     "background after your turn, where the workspace tools are closed and the owner cannot ",
-    "see them. To delegate a self-contained task, use mcp_cowboy_Subagent: it works in the ",
+    "see them. To delegate a self-contained task, use mcp_matrix_Subagent: it works in the ",
     "same workspace and returns its report. In-turn subagents stop when your turn ends. ",
     "If Subagent advertises isolated Target Git worktrees, background:true with workspace:'share' ",
-    "or 'branch' starts a durable child. Use mcp_cowboy_StopSubagent to stop a child turn. ",
+    "or 'branch' starts a durable child. Use mcp_matrix_StopSubagent to stop a child turn. ",
     "A subagent cannot start another subagent. To delegate ",
-    "read-only work (review, analysis) to another session, use Cowboy managed calls ",
-    "(mcp_cowboy_cowboy_execute with action calls.start or review.start); to delegate work ",
-    "that edits files, queue it into another Cowboy session (control.apply queue.submit). ",
-    "Either way pass notify:true and end your turn; Cowboy starts your next turn when it ",
-    "finishes. Otherwise do the work yourself with the cowboy tools.",
+    "read-only work (review, analysis) to another session, use Matrix managed calls ",
+    "(mcp_matrix_matrix_execute, or its listed cowboy_execute alias, with action calls.start or review.start); to delegate work ",
+    "that edits files, queue it into another Matrix session (control.apply queue.submit). ",
+    "Either way pass notify:true and end your turn; Matrix starts your next turn when it ",
+    "finishes. Otherwise do the work yourself with the matrix tools.",
 );
 
 const SCHEDULE_REASON: &str = concat!(
-    "Timers and background tasks are disabled in Cowboy: they end when this Antigravity ",
-    "process stops, which Cowboy does when the session idles. Use RunCommand with ",
+    "Timers and background tasks are disabled in Matrix: they end when this Antigravity ",
+    "process stops, which Matrix does when the session idles. Use RunCommand with ",
     "wait_seconds for a long command, or background:true when RunCommand advertises it. ",
-    "Use notify:true on a Cowboy call or session prompt to be ",
-    "woken when it finishes, and a scheduled Cowboy message for later work.",
+    "Use notify:true on a Matrix call or session prompt to be ",
+    "woken when it finishes, and a scheduled Matrix message for later work.",
 );
 
-const BROWSER_REASON: &str = "No browser or desktop is available in a Cowboy session. Use search_web, mcp_cowboy_RunCommand (e.g. curl) on the target machine, or a browser tool of the cowboy MCP server when one is listed.";
+const BROWSER_REASON: &str = "No browser or desktop is available in a Matrix session. Use search_web, mcp_matrix_RunCommand (e.g. curl) on the target machine, or a browser tool of the matrix MCP server when one is listed.";
 
 pub const URL_DENIAL_REASON: &str =
     "read_url_content reads only public http:// and https:// URLs in a Cowboy session.";
 
-pub const DIRECT_URL_DENIAL_REASON: &str = "read_url_content and view_content_chunk are disabled because this session has no network-level private-IP confinement. Use search_web for web search, or fetch URLs explicitly on the target machine with mcp_cowboy_RunCommand.";
+pub const DIRECT_URL_DENIAL_REASON: &str = "read_url_content and view_content_chunk are disabled because this session has no network-level private-IP confinement. Use search_web for web search, or fetch URLs explicitly on the target machine with mcp_matrix_RunCommand.";
 
 fn is_cowboy_tool(name: &str) -> bool {
-    let Some(suffix) = name.strip_prefix("mcp_cowboy_") else {
+    let Some(suffix) = name
+        .strip_prefix("mcp_matrix_")
+        .or_else(|| name.strip_prefix("mcp_cowboy_"))
+    else {
         return false;
     };
     !suffix.is_empty()
@@ -176,7 +179,16 @@ fn decide_with_profile(
 
     if managed {
         return match name {
-            Some(tool) if MANAGED_ALLOWED.contains(&tool) => json!({ "decision": "allow" }),
+            Some(tool)
+                if MANAGED_ALLOWED.contains(&tool)
+                    || tool.strip_prefix("mcp_cowboy_").is_some_and(|suffix| {
+                        MANAGED_ALLOWED
+                            .iter()
+                            .any(|allowed| allowed.strip_prefix("mcp_matrix_") == Some(suffix))
+                    }) =>
+            {
+                json!({ "decision": "allow" })
+            }
             _ => json!({ "decision": "deny", "reason": MANAGED_DENIAL_REASON }),
         };
     }
@@ -282,7 +294,7 @@ mod tests {
         }
         assert_eq!(
             decide(
-                Some(&call("mcp_cowboy_custom-1_2", json!({}))),
+                Some(&call("mcp_matrix_custom-1_2", json!({}))),
                 false,
                 false
             )["decision"],
@@ -290,9 +302,9 @@ mod tests {
         );
         for bad in [
             "read_file",
-            "mcp_cowboy_",
-            "mcp_cowboy_a b",
-            "mcp_cowboy_x.y",
+            "mcp_matrix_",
+            "mcp_matrix_a b",
+            "mcp_matrix_x.y",
             "mcp_other_ReadFile",
         ] {
             assert_eq!(
@@ -350,8 +362,8 @@ mod tests {
             );
         }
         for denied in [
-            "mcp_cowboy_WriteFile",
-            "mcp_cowboy_EditFile",
+            "mcp_matrix_WriteFile",
+            "mcp_matrix_EditFile",
             "search_web",
             "ask_question",
         ] {

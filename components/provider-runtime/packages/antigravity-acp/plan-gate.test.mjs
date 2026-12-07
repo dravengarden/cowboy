@@ -163,6 +163,16 @@ test("closed unrestricted mode allowlist and tool classification (High #4)", () 
   assert.equal(planToolPolicy("cowboy_execute", { action: "commands.start" }, execute), "approve");
   assert.equal(planToolPolicy("cowboy_execute", { action: "subagents.kill" }, execute), "refuse");
   assert.equal(planToolPolicy("cowboy_execute", {}, execute), "refuse");
+  const canonical = { origin: "cowboy_core", tool: "matrix_execute" };
+  assert.equal(
+    planToolPolicy("matrix_execute", { action: "commands.start" }, canonical),
+    "approve",
+  );
+  assert.equal(planToolPolicy("matrix_execute", { action: "subagents.kill" }, canonical), "refuse");
+  assert.equal(
+    planToolPolicy("matrix_read", {}, { origin: "cowboy_core", tool: "matrix_read" }),
+    "allow",
+  );
   assert.equal(planToolPolicy("folder_tool", { action: "status" }), "refuse");
 });
 

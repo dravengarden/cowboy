@@ -1594,7 +1594,7 @@ mod tests {
         assert!(
             notice.contains(&format!("Managed call {} ", failed.call_id))
                 && notice.contains("finished: failed, error launch_timeout")
-                && notice.contains(&format!("cowboy.calls.result(\"{}\"", failed.call_id)),
+                && notice.contains(&format!("matrix.calls.result(\"{}\"", failed.call_id)),
             "{notice}"
         );
         assert!(!notice.contains("No agent ran"), "{notice}");

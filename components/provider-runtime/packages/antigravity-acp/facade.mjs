@@ -1745,7 +1745,7 @@ ${WRAP_UP_NOTE}`,
           // Cooperative facade usage policy: managed children and subagents
           // may not invoke Controller background command actions directly.
           if (
-            name === "cowboy_execute" &&
+            (name === "matrix_execute" || name === "cowboy_execute") &&
             (this.managed || session.parent !== undefined) &&
             typeof execArgs?.action === "string" &&
             execArgs.action.startsWith("commands.")
@@ -4440,7 +4440,7 @@ export function serveMcp(stream, facade, sessionOf, policyOf = () => undefined) 
             protocolVersion:
               typeof params?.protocolVersion === "string" ? params.protocolVersion : "2024-11-05",
             capabilities: { tools: { listChanged: true } },
-            serverInfo: { name: "cowboy", version: "1.0.0" },
+            serverInfo: { name: "matrix", version: "1.0.0" },
           },
         }));
         return;

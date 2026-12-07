@@ -1629,6 +1629,7 @@ async function native(args) {
       extensions,
       managed,
       memory: memory?.tools ? memoryConfigured.server : undefined,
+      controlPlaneName: "matrix",
       probe: (argv) => {
         tools.connection.assertAgentCli(argv[0]);
         return tools.command(argv, 10000, undefined, { cancelOnError: true });
@@ -1810,7 +1811,7 @@ export async function main(args) {
   if (
     !inspection &&
     (process.env.COWBOY_EXECUTION_DESCRIPTOR ||
-      process.env.COWBOY_CALL_CONTEXT ||
+      (process.env.MATRIX_CALL_CONTEXT ?? process.env.COWBOY_CALL_CONTEXT) ||
       (await memoryConfiguration("claude")))
   ) {
     if (!isAbsolute(process.env.CLAUDE_CODE_EXECUTABLE ?? "")) {

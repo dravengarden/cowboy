@@ -33,7 +33,7 @@ pub(super) struct PromptArgs {
     /// Explicit delivery target (`<worker_epoch>:<turn_id>`) for wrap_up or retry.
     #[arg(long)]
     target: Option<String>,
-    /// From inside a Cowboy session: when this prompt's turn ends, Cowboy
+    /// From inside a Matrix session: when this prompt's turn ends, Cowboy
     /// queues one notice into the calling session. End your turn instead
     /// of polling. Next-turn delivery only; needs no product login.
     #[arg(long)]
@@ -135,7 +135,7 @@ pub(super) async fn prompt(client: &Client, args: PromptArgs) -> Result<()> {
         .await?;
     println!("{session}\t{}", receipt.trim());
     if delivery == SendDelivery::NextTurn && plain_id(&operation) {
-        eprintln!("wait: cowboy session wait {session} {operation}");
+        eprintln!("wait: matrix session wait {session} {operation}");
     }
     Ok(())
 }
@@ -150,8 +150,8 @@ pub(super) async fn prompt_notified(args: PromptArgs) -> Result<()> {
     let context = match wiring() {
         Ok(context) => context,
         Err(code) => bail!(
-            "--notify works only inside a Cowboy session ({code}); \
-             use cowboy_execute control.apply queue.submit with notify:true"
+            "--notify works only inside a Matrix session ({code}); \
+             use matrix_execute control.apply queue.submit with notify:true"
         ),
     };
     let operation = args

@@ -75,7 +75,7 @@ pub fn schema() -> Value {
         "activation":"Next code-context entry or Open default directory; never moves Agent workspace or starts a worker."},
         "superagent":{"storage":"database","ownership":"current_user","default":{"configuration":crate::superagent::Settings::default()},
         "update":"preferences.update with expected_revision and changes:{configuration}; supplied sources/projects/sessions replace their field, omitted fields are retained; atomic validation and durable receipt",
-        "discovery":"cowboy_read({help:'superagent'})","semantics":"Explicit project coordinator bindings and session enrollment; immutable Markdown knowledge grants no external-action permission. Coordinators cannot edit settings."},
+        "discovery":"matrix_read({help:'superagent'})","semantics":"Explicit project coordinator bindings and session enrollment; immutable Markdown knowledge grants no external-action permission. Coordinators cannot edit settings."},
         "context_rollover":{"storage":"database","ownership":"current_user",
         "fields":{"enabled":{"type":"boolean","default":true},
                   "min_context_tokens":{"type":"integer","min":8_000,"max":2_000_000,"default":crate::context_rollover::DEFAULT_MIN_CONTEXT_TOKENS},

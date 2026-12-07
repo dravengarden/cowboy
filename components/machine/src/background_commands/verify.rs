@@ -275,9 +275,10 @@ pub fn verify_pre_exec(expect: &VerifyExpectations<'_>) -> Result<()> {
     if run_user.exists() {
         check_ro_tmpfs_mask(&child_mounts, &run_user)?;
     }
-    let run_cowboy = Path::new("/run/cowboy");
-    if run_cowboy.exists() {
-        check_ro_tmpfs_mask(&child_mounts, run_cowboy)?;
+    for runtime in [Path::new("/run/matrix"), Path::new("/run/cowboy")] {
+        if runtime.exists() {
+            check_ro_tmpfs_mask(&child_mounts, runtime)?;
+        }
     }
     if expect.state_dir.exists() {
         validate_state_dir_submounts(&child_mounts, expect.state_dir, expect.passthrough_paths)?;

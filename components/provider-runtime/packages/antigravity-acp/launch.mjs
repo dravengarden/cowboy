@@ -559,7 +559,7 @@ export async function sweepStaleRuntimeDirs(
 
 /**
  * What the system prompt says about the session's extensions: they are tools
- * of the `cowboy` server, with each server's own instructions and the
+ * of the `matrix` server, with each server's own instructions and the
  * installed call guidance.
  */
 export function extensionGuidance(extensions) {
@@ -568,7 +568,7 @@ export function extensionGuidance(extensions) {
   if (!notes && !calls && !extensions?.tools().length) return "";
   return [
     "<cowboy_extensions>",
-    "Cowboy MCP, the folder's MCP servers and memory are tools of the `cowboy` MCP server here (mcp_cowboy_<tool>).",
+    "Matrix control-plane MCP, the folder's MCP servers and memory are tools of the `matrix` MCP server here (mcp_matrix_<tool>).",
     calls,
     notes,
     "</cowboy_extensions>",
@@ -1164,13 +1164,13 @@ async function connectedRuntime({
         : [];
       return useNativeRelay
         ? {
-            name: "cowboy",
+            name: "matrix",
             command: paths.nativeRelay,
             args: ["relay", socketPath, channel, ...canaryArgs],
             env: [],
           }
         : {
-            name: "cowboy",
+            name: "matrix",
             command: node,
             args: [...NODE_FLAGS, paths.relay, socketPath, channel, ...canaryArgs],
             env: [],

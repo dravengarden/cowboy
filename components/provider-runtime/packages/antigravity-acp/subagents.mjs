@@ -42,10 +42,10 @@ import { SubagentDefinitions } from "./subagent-definitions.mjs";
 /** What a child is told beside the projection its parent got. */
 export const SUBAGENT_GUIDANCE = [
   "You are a subagent: another Antigravity session of the same owner started you for one",
-  "self-contained task, in the same workspace and with the same Cowboy tools.",
+  "self-contained task, in the same workspace and with the same Matrix tools.",
   "Do the task, then finish with a message that is your complete report: what you did or found,",
   "with file paths, and anything left undone. That message is all the session that started you",
-  "sees. You cannot start subagents (mcp_cowboy_Subagent will refuse) or ask the owner anything;",
+  "sees. You cannot start subagents (mcp_matrix_Subagent will refuse) or ask the owner anything;",
   "swarm and run-workflow are unavailable to you as well, so do the work yourself with the cowboy",
   "tools. If something blocks you, say so in the report.",
 ].join("\n");

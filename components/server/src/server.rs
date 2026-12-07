@@ -275,7 +275,7 @@ pub async fn serve(mut args: ServeArgs) -> anyhow::Result<()> {
         data_dir = %args.data_dir.display(),
         plugin_dir = %plugin_dir.root().display(),
         plugin_storage = ?plugin_storage.kind(),
-        "cowboy serving",
+        "matrix serving",
     );
 
     // Start only after runtime/storage setup. The observer owns no install

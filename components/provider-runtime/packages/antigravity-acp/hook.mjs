@@ -32,14 +32,14 @@ import {
 const require = createRequire(import.meta.url);
 
 export const ALLOWED_TOOLS = Object.freeze([
-  "mcp_cowboy_ReadFile",
-  "mcp_cowboy_ListDirectory",
-  "mcp_cowboy_SearchFiles",
-  "mcp_cowboy_WriteFile",
-  "mcp_cowboy_EditFile",
-  "mcp_cowboy_RunCommand",
-  "mcp_cowboy_StopCommand",
-  "mcp_cowboy_UpdatePlan",
+  "mcp_matrix_ReadFile",
+  "mcp_matrix_ListDirectory",
+  "mcp_matrix_SearchFiles",
+  "mcp_matrix_WriteFile",
+  "mcp_matrix_EditFile",
+  "mcp_matrix_RunCommand",
+  "mcp_matrix_StopCommand",
+  "mcp_matrix_UpdatePlan",
   "ask_question",
 ]);
 /** Environment marker set only when the unit enforces kernel-level private-IP confinement (`IPAddressDeny=`). */
@@ -50,8 +50,8 @@ export const URL_FETCH_TOOLS = Object.freeze(["read_url_content", "view_content_
 export const WEB_TOOLS = Object.freeze(["search_web", ...URL_FETCH_TOOLS]);
 const ALWAYS_ALLOWED = new Set([...ALLOWED_TOOLS, "search_web"]);
 const URL_FETCH_SET = new Set(URL_FETCH_TOOLS);
-/** A tool of the `cowboy` MCP server, as `agy` names it. */
-const COWBOY_TOOL = /^mcp_cowboy_[A-Za-z0-9_-]{1,64}$/;
+/** A tool of the `matrix` MCP server, as `agy` names it. */
+const COWBOY_TOOL = /^mcp_(?:matrix|cowboy)_[A-Za-z0-9_-]{1,64}(?![\s\S])/u;
 
 /**
  * Whether `agy` may run the tool named `name`.
@@ -67,43 +67,43 @@ const MAX_INPUT = 1024 * 1024;
 const READ_TIMEOUT_MS = 5000;
 
 export const DENIAL_REASON =
-  "Cowboy runs this session's workspace on another machine, so built-in file, command, " +
-  "subagent, schedule and workflow tools are disabled. Use only the tools of the `cowboy` " +
+  "Matrix runs this session's workspace on another machine, so built-in file, command, " +
+  "subagent, schedule and workflow tools are disabled. Use only the tools of the `matrix` " +
   "MCP server (ReadFile, ListDirectory, SearchFiles, WriteFile, EditFile, RunCommand, " +
-  "StopCommand, and the session's Cowboy, memory and folder tools); search_web remains " +
+  "StopCommand, and the session's Matrix, memory and folder tools); search_web remains " +
   "available for web search.";
 /**
- * Why a denied built-in has a Cowboy alternative, said only when the model
+ * Why a denied built-in has a Matrix alternative, said only when the model
  * tries it (the routing projection already names the rule): native
  * subagents, swarms and workflows run in the background past the turn,
- * where the workspace tools are closed and Cowboy cannot show their work;
- * timers and background tasks end with this process, which Cowboy stops
- * when the session idles (design "Feature inventory and Cowboy adaptation").
+ * where the workspace tools are closed and Matrix cannot show their work;
+ * timers and background tasks end with this process, which Matrix stops
+ * when the session idles (design "Feature inventory and Matrix adaptation").
  * The proxy's own `Subagent` tool runs the same delegation inside the turn
  * (design "Subagents").
  */
 const DELEGATION_REASON =
-  "Antigravity subagents, swarms and workflows are disabled in Cowboy: they run in the " +
+  "Antigravity subagents, swarms and workflows are disabled in Matrix: they run in the " +
   "background after your turn, where the workspace tools are closed and the owner cannot " +
-  "see them. To delegate a self-contained task, use mcp_cowboy_Subagent: it works in the " +
+  "see them. To delegate a self-contained task, use mcp_matrix_Subagent: it works in the " +
   "same workspace and returns its report. In-turn subagents stop when your turn ends. " +
   "If Subagent advertises isolated Target Git worktrees, background:true with workspace:'share' " +
-  "or 'branch' starts a durable child. Use mcp_cowboy_StopSubagent to stop a child turn. " +
+  "or 'branch' starts a durable child. Use mcp_matrix_StopSubagent to stop a child turn. " +
   "A subagent cannot start another subagent. To delegate " +
-  "read-only work (review, analysis) to another session, use Cowboy managed calls " +
-  "(mcp_cowboy_cowboy_execute with action calls.start or review.start); to delegate work " +
-  "that edits files, queue it into another Cowboy session (control.apply queue.submit). " +
-  "Either way pass notify:true and end your turn; Cowboy starts your next turn when it " +
-  "finishes. Otherwise do the work yourself with the cowboy tools.";
+  "read-only work (review, analysis) to another session, use Matrix managed calls " +
+  "(mcp_matrix_matrix_execute, or its listed cowboy_execute alias, with action calls.start or review.start); to delegate work " +
+  "that edits files, queue it into another Matrix session (control.apply queue.submit). " +
+  "Either way pass notify:true and end your turn; Matrix starts your next turn when it " +
+  "finishes. Otherwise do the work yourself with the matrix tools.";
 const SCHEDULE_REASON =
-  "Timers and background tasks are disabled in Cowboy: they end when this Antigravity " +
-  "process stops, which Cowboy does when the session idles. Use RunCommand with " +
+  "Timers and background tasks are disabled in Matrix: they end when this Antigravity " +
+  "process stops, which Matrix does when the session idles. Use RunCommand with " +
   "wait_seconds for a long command, or background:true when RunCommand advertises it. " +
-  "Use notify:true on a Cowboy call or session prompt to be " +
-  "woken when it finishes, and a scheduled Cowboy message for later work.";
+  "Use notify:true on a Matrix call or session prompt to be " +
+  "woken when it finishes, and a scheduled Matrix message for later work.";
 const BROWSER_REASON =
-  "No browser or desktop is available in a Cowboy session. Use search_web, " +
-  "mcp_cowboy_RunCommand (e.g. curl) on the target machine, or a browser tool of the cowboy MCP server when one is listed.";
+  "No browser or desktop is available in a Matrix session. Use search_web, " +
+  "mcp_matrix_RunCommand (e.g. curl) on the target machine, or a browser tool of the matrix MCP server when one is listed.";
 const REASONS = new Map([
   ...[
     "invoke_subagent",
@@ -128,7 +128,7 @@ export const URL_DENIAL_REASON =
 export const DIRECT_URL_DENIAL_REASON =
   "read_url_content and view_content_chunk are disabled because this session has no " +
   "network-level private-IP confinement. Use search_web for web search, or fetch URLs " +
-  "explicitly on the target machine with mcp_cowboy_RunCommand.";
+  "explicitly on the target machine with mcp_matrix_RunCommand.";
 
 const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
 

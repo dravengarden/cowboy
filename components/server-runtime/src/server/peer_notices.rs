@@ -1140,7 +1140,7 @@ fn reminder_text(target: &str, title: &str, prompt: &str, reminder: Reminder) ->
     format!(
         "[Cowboy] Reminder: session {target}{title}, running your message {prompt}, {what}. \
          This is not the end of its turn: your completion notice still follows. Inspect it \
-         with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+         with matrix_read: matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
     )
 }
 
@@ -1337,7 +1337,7 @@ fn deliverable_title(hub: &Hub, record: &PeerWatch) -> Option<String> {
 
 fn read_hint(target: &str) -> String {
     format!(
-        "Read it with cowboy_read: cowboy.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
+        "Read it with matrix_read: matrix.sessions.history(\"{target}\",{{limit:6,chars:2000}})."
     )
 }
 
@@ -2417,7 +2417,7 @@ pub(super) mod tests {
             "[Cowboy] Session sess-2 (Land it) finished the turn for your message op-1: end_turn."
         ));
         assert!(text.contains(&format!("…{}", "x".repeat(EXCERPT_CHARS))));
-        assert!(text.ends_with("cowboy.sessions.history(\"sess-2\",{limit:6,chars:2000})."));
+        assert!(text.ends_with("matrix.sessions.history(\"sess-2\",{limit:6,chars:2000})."));
         let crashed = notice_text(
             "sess-2",
             "",
