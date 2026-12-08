@@ -1,5 +1,4 @@
-import { Stack } from "@mui/material";
-import { uiSize } from "../ui";
+import { ToastStack } from "../ui/toast";
 import {
   useDesktopPriorSendController,
   useDesktopPriorSendDecision,
@@ -17,8 +16,9 @@ import {
 } from "./shell/ResilienceSurfaces";
 export * from "./shell/ResilienceSurfaces";
 
-/** Mount in the Desktop shell's floating resilience rail; Mobile and auth
- * retain their own hosts. Modals remain independent exclusive layers. */
+/** Publish updates/account notices into Layer N, independently of the
+ * caller's stage geometry. Inline notices and decision modals retain their
+ * own (non-notification) surfaces. */
 export interface DesktopShellResilienceHostProps {
   update?: ComponentProps<typeof DesktopUpdateBanner>;
   account?: ComponentProps<typeof DesktopAccountRecoveryStrip>;
@@ -34,10 +34,10 @@ export function DesktopShellResilienceHost(props: DesktopShellResilienceHostProp
     <>
       {props.sessionGuardTrigger}
       {(props.update || props.account) && (
-        <Stack gap={uiSize(6)} alignItems="center" sx={{ width: "100%", pointerEvents: "none" }}>
+        <ToastStack>
           {props.update && <DesktopUpdateBanner {...props.update} />}
           {props.account && <DesktopAccountRecoveryStrip {...props.account} />}
-        </Stack>
+        </ToastStack>
       )}
       {props.readOnly && <DesktopReadOnlySystemSession />}
       {props.hold && <DesktopHoldUnconfirmedNotice {...props.hold} />}

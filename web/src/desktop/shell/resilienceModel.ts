@@ -20,7 +20,7 @@ export interface ShellUpdate {
 }
 
 export function updatePresentation(update: ShellUpdate) {
-  const version = `New version ${update.version}`;
+  const version = "New version";
   switch (update.phase) {
     case "downloading":
       return {
@@ -34,7 +34,7 @@ export function updatePresentation(update: ShellUpdate) {
         title: `${version} ready`,
         detail: update.paused ? "Paused" : `Reloading in ${update.seconds ?? 0} s`,
         action: "Reload now",
-        danger: false,
+        danger: Boolean(update.paused),
       };
     case "held":
       return {
@@ -66,7 +66,7 @@ export function updatePresentation(update: ShellUpdate) {
       };
     case "native":
       return {
-        title: `Matrix Desktop ${update.version} ready`,
+        title: "Matrix Desktop update ready",
         detail: "Active agent sessions keep running",
         action: "Restart app",
         danger: false,
@@ -88,6 +88,24 @@ export interface HeldMessage {
   id: string;
   text: string;
   attachments?: number;
+}
+
+/** Desktop maps a lasting outage to the same semantic error as its status
+ * pill. Brief reconnects, instability and capacity waits remain warnings. */
+export function shellSyncTone(phase: SyncPhase): "success" | "warning" | "error" {
+  switch (phase) {
+    case "live":
+      return "success";
+    case "connecting":
+    case "waiting":
+    case "degraded":
+      return "warning";
+    case "offline":
+    case "unreachable":
+    case "auth_required":
+    case "fenced":
+      return "error";
+  }
 }
 
 export function shellConnectionNotice(
@@ -113,5 +131,8 @@ export function shellConnectionNotice(
       countdown: null,
       canRetry: true,
     };
-  return connectionNotice(status, presented, now);
+  const notice = connectionNotice(status, presented, now);
+  return notice && presented !== null && presented !== "recovered"
+    ? { ...notice, tone: shellSyncTone(presented) }
+    : notice;
 }

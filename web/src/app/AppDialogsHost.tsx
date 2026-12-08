@@ -47,6 +47,7 @@ import { deleteSession, renameSession, stopAndTrashSession, trashItems } from ".
 import { movedToTrash } from "../trashFeedback";
 import { sessionForPermanentDeleteFallback } from "../trashModel";
 import { UNDO_NOTICE_MS } from "../undoHistory";
+import { ToastStack, ToastSurface } from "../ui/toast";
 import { useSurfaceProfile } from "../surface/SurfaceProfile";
 import type { Mode as ThemeMode } from "../theme";
 import { useDialogInputFocus } from "../useDialogInputFocus";
@@ -263,6 +264,12 @@ export function SessionInfoShell({
   );
 }
 
+/** The view also supports local success feedback; server ErrorNotice still
+ * carries its established three severities. */
+type AppNotice = Omit<ErrorNotice, "severity"> & {
+  severity?: "error" | "warning" | "info" | "success";
+};
+
 export interface AppDialogsHostProps {
   mobile: boolean;
   navbarAtBottom: boolean;
@@ -294,7 +301,7 @@ export interface AppDialogsHostProps {
   settingsControllerRef: React.RefObject<SettingsControllerHandle | null>;
   activeSession: SessionMeta | null;
   errorOpen: boolean;
-  lastError: ErrorNotice | null | undefined;
+  lastError: AppNotice | null | undefined;
   setShownErrorSeq: React.Dispatch<React.SetStateAction<number>>;
   providerAuthShortcut: ProviderAuthShortcut | null;
   openSettings: (
@@ -304,10 +311,10 @@ export interface AppDialogsHostProps {
   ) => void;
 }
 
-function AppErrorSnackbar(props: {
+export function AppErrorSnackbar(props: {
   mobile: boolean;
   errorOpen: boolean;
-  lastError: ErrorNotice | null | undefined;
+  lastError: AppNotice | null | undefined;
   setShownErrorSeq: React.Dispatch<React.SetStateAction<number>>;
   providerAuthShortcut: ProviderAuthShortcut | null;
   openSettings: (
@@ -319,15 +326,50 @@ function AppErrorSnackbar(props: {
   const { mobile, errorOpen, lastError, setShownErrorSeq, providerAuthShortcut, openSettings } =
     props;
   if (!errorOpen) return null;
+  const dismiss = (): void => setShownErrorSeq(lastError?.seq ?? 0);
+  const authenticate = providerAuthShortcut
+    ? () => {
+        dismiss();
+        openSettings("providers", undefined, {
+          providerId: providerAuthShortcut.providerId,
+          autoBeginAuthentication: true,
+        });
+      }
+    : undefined;
+  if (!mobile) {
+    return (
+      <ToastStack>
+        <ToastSurface
+          key={lastError?.seq}
+          variant={providerAuthShortcut ? "error" : (lastError?.severity ?? "error")}
+          title={providerAuthShortcut?.message ?? lastError?.message ?? ""}
+          role="alert"
+          durationMs={UNDO_NOTICE_MS}
+          onDismiss={dismiss}
+          actions={
+            providerAuthShortcut && authenticate
+              ? [
+                  {
+                    label: providerAuthShortcut.actionLabel,
+                    kind: "primary",
+                    onClick: authenticate,
+                  },
+                ]
+              : undefined
+          }
+        />
+      </ToastStack>
+    );
+  }
   return (
     <Snackbar
       open
       // One duration for every notice (hover pauses it).
       autoHideDuration={UNDO_NOTICE_MS}
-      onClose={(): void => setShownErrorSeq(lastError?.seq ?? 0)}
+      onClose={dismiss}
       anchorOrigin={{
         vertical: "bottom",
-        horizontal: mobile ? "center" : "right",
+        horizontal: "center",
       }}
       // Lift above the measured Composer stack on mobile so the toast
       // never covers the input or its action row.
@@ -343,22 +385,12 @@ function AppErrorSnackbar(props: {
         variant="filled"
         action={
           providerAuthShortcut ? (
-            <Button
-              color="inherit"
-              size="small"
-              onClick={(): void => {
-                setShownErrorSeq(lastError?.seq ?? 0);
-                openSettings("providers", undefined, {
-                  providerId: providerAuthShortcut.providerId,
-                  autoBeginAuthentication: true,
-                });
-              }}
-            >
+            <Button color="inherit" size="small" onClick={authenticate}>
               {providerAuthShortcut.actionLabel}
             </Button>
           ) : undefined
         }
-        onClose={(): void => setShownErrorSeq(lastError?.seq ?? 0)}
+        onClose={dismiss}
         sx={{ maxWidth: 480 }}
       >
         {providerAuthShortcut?.message ?? lastError?.message ?? ""}

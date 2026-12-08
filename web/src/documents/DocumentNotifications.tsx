@@ -1,4 +1,4 @@
-import { Close, History } from "@mui/icons-material";
+import { Close, History, Undo } from "@mui/icons-material";
 import { Alert, Button, IconButton, Snackbar, Tooltip } from "@mui/material";
 import { useState, useSyncExternalStore } from "react";
 import { UNDO_NOTICE_MS } from "../undoHistory";
@@ -7,10 +7,13 @@ import { undoEntry } from "../undoActions";
 import { openUndoHistory } from "../UndoHistorySheet";
 import { registerNotificationSink } from "../services/context";
 import { UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize, useUiTokens } from "../ui";
+import { ToastStack, ToastSurface, type ToastVariant } from "../ui/toast";
+import { desktopLeaderLabel, DESKTOP_WORKSPACE_KEYS } from "../desktop/commands/workspaceShortcuts";
 
 interface Notice {
   id: number;
   message: string;
+  variant: ToastVariant;
   /** Undo history entry this notice offers. */
   undoId?: string;
 }
@@ -22,12 +25,16 @@ function emit(): void {
 }
 /** A transient message. Undoable changes use recordUndo (undoActions.ts),
  *  which keeps them in Undo history after this notice disappears. */
-export function documentNotice(message: string): void {
-  showNotice(message);
+export function documentNotice(message: string, variant: ToastVariant = "info"): void {
+  showNotice(message, undefined, variant);
 }
 registerNotificationSink(documentNotice);
-export function showNotice(message: string, undoId?: string): void {
-  notice = { id: ++sequence, message, ...(undoId ? { undoId } : {}) };
+export function showNotice(
+  message: string,
+  undoId?: string,
+  variant: ToastVariant = undoId ? "success" : "info",
+): void {
+  notice = { id: ++sequence, message, variant, ...(undoId ? { undoId } : {}) };
   emit();
 }
 const subscribe = (listener: () => void): (() => void) => {
@@ -42,7 +49,6 @@ export function DocumentNotifications({
 }: {
   mobile?: boolean;
 } = {}): React.JSX.Element | null {
-  const tokens = useUiTokens();
   const current = useSyncExternalStore(subscribe, read, read);
   const [busy, setBusy] = useState(false);
   if (current === null) return null;
@@ -52,6 +58,83 @@ export function DocumentNotifications({
       emit();
     }
   };
+  const undoId = current.undoId;
+  const undo = undoId
+    ? () => {
+        setBusy(true);
+        void undoEntry(undoId)
+          .then(close)
+          .catch((e: unknown) =>
+            documentNotice(e instanceof Error ? e.message : "Could not undo", "error"),
+          )
+          .finally(() => setBusy(false));
+      }
+    : undefined;
+  const history = () => {
+    close();
+    openUndoHistory();
+  };
+  if (!mobile) {
+    return (
+      <ToastStack>
+        <ToastSurface
+          key={current.id}
+          variant={current.variant}
+          title={current.message}
+          role="alert"
+          durationMs={UNDO_NOTICE_MS}
+          persistent={busy}
+          onDismiss={busy ? undefined : close}
+          actions={
+            undo
+              ? [
+                  {
+                    id: "undo",
+                    label: busy ? "Undoing…" : "Undo",
+                    kind: "primary",
+                    icon: <Undo />,
+                    pending: busy,
+                    onClick: undo,
+                  },
+                  {
+                    label: "Undo history",
+                    icon: <History />,
+                    shortcut: desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.undoHistory),
+                    disabled: busy,
+                    onClick: history,
+                  },
+                ]
+              : undefined
+          }
+        />
+      </ToastStack>
+    );
+  }
+  return (
+    <MobileDocumentNotice
+      current={current}
+      busy={busy}
+      undo={undo}
+      history={history}
+      close={close}
+    />
+  );
+}
+
+function MobileDocumentNotice({
+  current,
+  busy,
+  undo,
+  history,
+  close,
+}: {
+  current: Notice;
+  busy: boolean;
+  undo: (() => void) | undefined;
+  history: () => void;
+  close: () => void;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
   const undoId = current.undoId;
   return (
     <Snackbar
@@ -65,24 +148,15 @@ export function DocumentNotifications({
       }}
       anchorOrigin={{
         vertical: "bottom",
-        horizontal: mobile ? "center" : "right",
+        horizontal: "center",
       }}
-      // Mobile lifts above floating thumb chrome; Desktop sits cleanly above
-      // the bottom status bar on the trailing edge, clear of the sidebar,
-      // Prompt footer, and centered PaneControlDock.
-      sx={
-        mobile
-          ? { bottom: MOBILE_NOTICE_BOTTOM }
-          : {
-              bottom: `${uiSize(38)} !important`,
-              right: `${uiSize(12)} !important`,
-            }
-      }
+      // Mobile lifts above the measured Composer and floating thumb chrome.
+      sx={{ bottom: MOBILE_NOTICE_BOTTOM }}
     >
       <Alert
         severity="info"
         sx={{
-          ...(mobile && { width: "100%" }),
+          width: "100%",
           alignItems: "center",
           bgcolor: tokens.surface.elevated,
           color: tokens.text.primary,
@@ -126,15 +200,7 @@ export function DocumentNotifications({
                   borderRadius: `${String(UI_RADIUS.control)}px`,
                   "&:hover": { bgcolor: tokens.accent.softBg },
                 }}
-                onClick={() => {
-                  setBusy(true);
-                  void undoEntry(undoId)
-                    .then(close)
-                    .catch((e: unknown) =>
-                      documentNotice(e instanceof Error ? e.message : "Could not undo"),
-                    )
-                    .finally(() => setBusy(false));
-                }}
+                onClick={undo}
               >
                 {busy ? "Undoing…" : "Undo"}
               </Button>
@@ -144,10 +210,7 @@ export function DocumentNotifications({
                   size="small"
                   disabled={busy}
                   sx={{ color: tokens.text.secondary, "&:hover": { color: tokens.text.primary } }}
-                  onClick={() => {
-                    close();
-                    openUndoHistory();
-                  }}
+                  onClick={history}
                 >
                   <History fontSize="small" />
                 </IconButton>

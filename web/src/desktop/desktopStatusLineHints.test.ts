@@ -256,3 +256,40 @@ test("status view projects top-layer caps as live without brightening covered wo
     removeDesktopFocusLayer(SETTINGS_LAYER.id);
   }
 });
+
+test("Desktop sync status uses Layer N's red, framed 18px pill for outages", () => {
+  const paint = (syncPhase: import("../syncStatus").SyncPhase, syncLabel: string) =>
+    renderToStaticMarkup(
+      createElement(DesktopStatusLineView, {
+        modeLabel: "NORMAL",
+        modeTooltip: "Workspace mode: normal",
+        paneLabel: "CONVERSATION",
+        hints: [],
+        syncLabel,
+        syncPhase,
+        // The view must not fall back to the former warning text paint.
+        syncColor: "warning.main",
+        syncTooltip: "Connection detail",
+        syncLive: false,
+        onRetrySync: () => undefined,
+      }),
+    );
+  const html = paint("unreachable", "Can't reach Matrix");
+  assert.match(html, /data-desktop-sync-slot/);
+  assert.match(html, /data-ui-toast-pill="error"/);
+  assert.match(
+    html,
+    /background-image:linear-gradient\(var\(--cb-status-error-bg\), var\(--cb-status-error-bg\)\)/,
+  );
+  assert.match(html, /border:1px solid var\(--cb-status-error-border\)/);
+  assert.match(html, /color:var\(--cb-status-error-fg\)/);
+  assert.match(html, /border-radius:3px/);
+  assert.match(html, /data-testid="CloseRoundedIcon"/);
+  assert.match(html, /Can(?:&#x27;|&#39;|')t reach Matrix/);
+  assert.match(html, /data-desktop-sync-retry/);
+  assert.match(paint("offline", "Offline"), /data-ui-toast-pill="error"/);
+  assert.match(paint("auth_required", "Sign in to sync"), /data-ui-toast-pill="error"/);
+  for (const phase of ["connecting", "waiting", "degraded", "live"] as const) {
+    assert.doesNotMatch(paint(phase, phase), /data-ui-toast-pill="error"/);
+  }
+});

@@ -15,13 +15,8 @@ import {
   useHeldDeliveries,
   useSyncStatus,
 } from "./useDesktopStoreControllers";
-import {
-  attentionCount,
-  syncStatusDetail,
-  syncStatusLabel,
-  syncStatusTone,
-  withHeld,
-} from "../syncStatus";
+import { attentionCount, syncStatusDetail, syncStatusLabel, withHeld } from "../syncStatus";
+import { shellSyncTone } from "./shell/resilienceModel";
 import { useVimMode } from "../vimModeStore";
 import { useVimSetting } from "../vimSetting";
 // The single status-line / toolbar prompt-buffer status updates live.
@@ -448,7 +443,7 @@ function useStatusLineSync(sessionId: string | undefined) {
     return () => globalThis.clearInterval(timer);
   }, [syncLive]);
   const syncLabel = syncStatusLabel(sync, now) ?? "LIVE";
-  const syncTone = syncStatusTone(sync.phase);
+  const syncTone = shellSyncTone(sync.phase);
   return { rawSync, sync, syncLive, now, syncLabel, syncTone };
 }
 function statusLineMode(

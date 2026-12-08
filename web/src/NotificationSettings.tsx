@@ -1,6 +1,13 @@
 import { CheckCircleOutline, NotificationsActiveOutlined } from "@mui/icons-material";
 import { Alert, Box, Button, Chip, Divider, Stack, Switch, Typography } from "@mui/material";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useContext, useEffect, useState } from "react";
+import { SurfaceContext } from "./surface/SurfaceProfile";
+import { ChoiceMenu } from "./ui/workbench";
+import {
+  DESKTOP_TOAST_PLACEMENTS,
+  setDesktopToastPlacement,
+  useDesktopToastPlacement,
+} from "./ui/toast";
 import { DesktopPanel } from "./desktop/DesktopPanel";
 import { isNativeShell } from "./nativeShell";
 import {
@@ -67,6 +74,29 @@ function PreferenceRow({
         disabled={disabled}
         onChange={(event): void => onChange(event.target.checked)}
         slotProps={{ input: { "aria-label": label } }}
+      />
+    </Stack>
+  );
+}
+
+function ToastPlacementRow() {
+  const placement = useDesktopToastPlacement();
+  const [open, setOpen] = useState(false);
+  return (
+    <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={2}>
+      <Stack sx={{ minWidth: 0 }}>
+        <Typography variant="body2">Desktop toast placement</Typography>
+        <Typography variant="caption" color="text.secondary">
+          Notification cards stack at this edge of the workspace on this device.
+        </Typography>
+      </Stack>
+      <ChoiceMenu
+        label="Desktop toast placement"
+        options={DESKTOP_TOAST_PLACEMENTS.map((option) => ({ ...option, short: option.title }))}
+        value={placement}
+        onChange={setDesktopToastPlacement}
+        open={open}
+        onOpenChange={setOpen}
       />
     </Stack>
   );
@@ -222,6 +252,7 @@ export function NotificationSettingsContent({
   embedded?: boolean;
 } = {}): React.JSX.Element {
   const preferences = useSystemNotificationPreferences();
+  const desktop = useContext(SurfaceContext)?.kind === "desktop";
   const sound = useNotifySetting();
   const vibration = useVibrateSetting();
   // The native shell's notification capabilities are independent of browser
@@ -237,7 +268,11 @@ export function NotificationSettingsContent({
       <NotificationGroup
         embedded={embedded}
         label="In-app alerts"
-        description="Sound and haptics while Matrix is open."
+        description={
+          desktop
+            ? "Sound, haptics and notifications while Matrix is open."
+            : "Sound and haptics while Matrix is open."
+        }
       >
         <PreferenceRow
           label="In-app sound"
@@ -251,6 +286,7 @@ export function NotificationSettingsContent({
           checked={vibration}
           onChange={setVibrateSetting}
         />
+        {desktop && <ToastPlacementRow />}
       </NotificationGroup>
       {hasLegacyEnrollment && (
         <>

@@ -16,7 +16,6 @@ import {
   KeyScope,
   LoadingMark,
   UI_FONT_FAMILY,
-  UI_ICON,
   UI_MOTION,
   UI_RADIUS,
   UI_TYPE,
@@ -25,6 +24,8 @@ import {
   useUiTokens,
 } from "../ui";
 import { cssTint, tokenVar } from "../ui/themes/variables";
+import { ToastStatusPill } from "../ui/toast";
+import { shellSyncTone } from "./shell/resilienceModel";
 import type { Status } from "../protocol";
 import type { SyncPhase } from "../syncStatus";
 import { DesktopKeycap, DesktopShortcut, desktopShortcutCaps } from "./commands/DesktopKeycap";
@@ -338,7 +339,7 @@ function StatusLineSyncSlot({
 >) {
   const reload = fenced ? onReload : undefined;
   const retry = !fenced && !syncLive ? onRetrySync : undefined;
-  const disconnected = fenced || syncPhase === "offline" || syncPhase === "unreachable";
+  const error = fenced || (syncPhase !== undefined && shellSyncTone(syncPhase) === "error");
   return (
     <Stack
       data-desktop-sync-slot
@@ -372,29 +373,28 @@ function StatusLineSyncSlot({
             <ChromeAction
               label="Reload to reconnect"
               text="Reload"
-              icon={<CloseRounded sx={{ color: syncColor }} />}
+              icon={<CloseRounded />}
+              tone="danger"
               shortcut={desktopShortcutCaps("Mod+R")[0] ?? "⌘R"}
               onClick={reload}
             />
+          ) : error ? (
+            <ToastStatusPill label={syncLabel} icon={<CloseRounded aria-hidden />} />
           ) : (
             <>
-              {disconnected ? (
-                <CloseRounded aria-hidden sx={{ fontSize: UI_ICON.xs, flexShrink: 0 }} />
-              ) : (
-                <Box
-                  component="span"
-                  aria-hidden
-                  sx={{
-                    width: uiSize(7),
-                    height: uiSize(7),
-                    borderRadius: "50%",
-                    bgcolor: syncLive ? "currentColor" : "transparent",
-                    border: "1px solid currentColor",
-                    boxSizing: "border-box",
-                    flexShrink: 0,
-                  }}
-                />
-              )}
+              <Box
+                component="span"
+                aria-hidden
+                sx={{
+                  width: uiSize(7),
+                  height: uiSize(7),
+                  borderRadius: "50%",
+                  bgcolor: syncLive ? "currentColor" : "transparent",
+                  border: "1px solid currentColor",
+                  boxSizing: "border-box",
+                  flexShrink: 0,
+                }}
+              />
               <Box
                 component="span"
                 sx={{ whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}

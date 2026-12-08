@@ -1,16 +1,11 @@
 import { useResilienceModalKeys } from "./useResilienceModalKeys";
 import { Box, Stack } from "@mui/material";
-import {
-  Refresh,
-  LockOutlined,
-  WarningAmber,
-  TerminalOutlined,
-  Update,
-  ErrorOutline,
-} from "@mui/icons-material";
+import { Refresh, LockOutlined, TerminalOutlined, Update, ErrorOutline } from "@mui/icons-material";
 import { Action, Notice } from "../../ui/primitives";
 import { uiSize, UI_RADIUS, UI_TYPE, UI_WEIGHT } from "../../ui/tokens/designTokens";
-import { ChromeAction, ChromeBar, ModalLayer, Overlay } from "../../ui/workbench";
+import { ModalLayer, Overlay } from "../../ui/workbench";
+import { ToastSurface, type ToastAction } from "../../ui/toast";
+import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { useUiTokens } from "../../ui/primitives/useUiTokens";
 import {
   type ShellUpdate,
@@ -20,98 +15,40 @@ import {
   updatePresentation,
 } from "./resilienceModel";
 
-/** The shell's absolute overlay rail stacks these elevated surfaces over
- * the working area. Only its actual cards receive pointer events. */
-function floatingResilienceSurface(tokens: ReturnType<typeof useUiTokens>) {
-  return {
-    width: "100%",
-    maxWidth: uiSize(920),
-    mx: "auto",
-    minWidth: 0,
-    bgcolor: tokens.surface.elevated,
-    border: `1px solid ${tokens.border.strong}`,
-    borderRadius: `${UI_RADIUS.control}px`,
-    boxShadow: tokens.shadow.overlay,
-    boxSizing: "border-box",
-    flexShrink: 0,
-    pointerEvents: "auto",
-    overflow: "hidden",
-  } as const;
-}
-
 export function DesktopUpdateBanner({ update }: { update: ShellUpdate }) {
   const { title, detail, action, danger } = updatePresentation(update);
-  const tokens = useUiTokens();
+  const actions: ToastAction[] = [
+    {
+      id: "update-action",
+      label: action,
+      kind: "primary",
+      icon: <Refresh />,
+      shortcut: desktopShortcutCaps("Mod+R")[0],
+      onClick: update.reload,
+      attributes: { "data-update-action": action },
+    },
+  ];
+  if (update.phase === "countdown" && update.pause) {
+    actions.push({
+      id: "toggle-countdown",
+      label: update.paused ? "Resume" : "Pause",
+      icon: <Update />,
+      shortcut: "Esc",
+      onClick: update.pause,
+    });
+  }
   return (
-    <Box
-      data-desktop-update-phase={update.phase}
-      sx={{ ...floatingResilienceSurface(tokens), position: "relative" }}
-    >
-      <ChromeBar
-        height={32}
-        sx={{ bgcolor: "transparent", borderBottom: 0 }}
-        leading={
-          <>
-            <Update
-              sx={{ color: tokens.tones[danger ? "warning" : "info"].fg, fontSize: uiSize(14) }}
-            />
-            <Box sx={{ whiteSpace: "nowrap", fontWeight: UI_WEIGHT.strong }}>{title}</Box>
-            <Box
-              sx={{
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-                whiteSpace: "nowrap",
-                fontSize: UI_TYPE.sm,
-              }}
-            >
-              {detail}
-            </Box>
-          </>
-        }
-        trailing={
-          <>
-            {update.phase === "countdown" && update.pause && (
-              <ChromeAction
-                icon={<Update />}
-                label={update.paused ? "Resume" : "Pause"}
-                text={update.paused ? "Resume" : "Pause"}
-                shortcut="Esc"
-                onClick={update.pause}
-              />
-            )}
-            <Box
-              data-update-action
-              onClick={(event) => {
-                if (event.target === event.currentTarget) update.reload();
-              }}
-            >
-              <ChromeAction
-                icon={<Refresh />}
-                label={action}
-                text={action}
-                shortcut="⌘R"
-                onClick={update.reload}
-                tone={danger ? "neutral" : "primary"}
-              />
-            </Box>
-          </>
-        }
-      />
-      {update.phase === "downloading" && update.progress !== undefined && (
-        <Box
-          role="progressbar"
-          aria-valuenow={update.progress}
-          sx={{
-            position: "absolute",
-            bottom: 0,
-            left: 0,
-            width: `${Math.max(0, Math.min(100, update.progress))}%`,
-            height: uiSize(2),
-            bgcolor: tokens.tones.info.solid,
-          }}
-        />
-      )}
-    </Box>
+    <ToastSurface
+      variant={update.phase === "rejected" ? "error" : danger ? "warning" : "info"}
+      title={title}
+      detail={detail}
+      icon={<Update />}
+      metadata={update.version}
+      attributes={{ "data-desktop-update-phase": update.phase }}
+      persistent
+      actions={actions}
+      progress={update.phase === "downloading" ? update.progress : undefined}
+    />
   );
 }
 
@@ -127,60 +64,39 @@ export interface AccountRecovery {
 export function DesktopAccountRecoveryStrip({ recovery }: { recovery: AccountRecovery }) {
   const uncertain = recovery.kind === "uncertain";
   const exhausted = recovery.kind === "exhausted";
-  const tokens = useUiTokens();
+  const actions: ToastAction[] = [];
+  if (uncertain && recovery.acknowledge) {
+    actions.push({
+      label: "Acknowledge",
+      kind: "primary",
+      icon: <ErrorOutline />,
+      shortcut: "␣A",
+      onClick: recovery.acknowledge,
+    });
+  }
+  actions.push({
+    label: exhausted ? "Switch account" : "Manage",
+    kind: uncertain ? "secondary" : "primary",
+    icon: <LockOutlined />,
+    shortcut: exhausted ? "␣TR" : "␣,",
+    onClick: recovery.manage,
+  });
+  if (exhausted && recovery.refresh) {
+    actions.push({
+      label: "Refresh",
+      icon: <Refresh />,
+      shortcut: "␣TU",
+      onClick: recovery.refresh,
+    });
+  }
   return (
-    <ChromeBar
-      height={32}
-      sx={floatingResilienceSurface(tokens)}
-      leading={
-        <>
-          {uncertain ? (
-            <ErrorOutline
-              sx={{ fontSize: uiSize(14), color: tokens.tones.error.fg, flexShrink: 0 }}
-            />
-          ) : (
-            <WarningAmber
-              sx={{ fontSize: uiSize(14), color: tokens.tones.warning.fg, flexShrink: 0 }}
-            />
-          )}
-          {recovery.mark}
-          <Box component="strong" sx={{ whiteSpace: "nowrap" }}>
-            {recovery.account}
-          </Box>
-          <Box sx={{ overflow: "hidden", whiteSpace: "nowrap", textOverflow: "ellipsis" }}>
-            {recovery.detail}
-          </Box>
-        </>
-      }
-      trailing={
-        <>
-          {uncertain && recovery.acknowledge && (
-            <ChromeAction
-              icon={<ErrorOutline />}
-              label="Acknowledge"
-              shortcut="␣A"
-              opens
-              tone="danger"
-              onClick={recovery.acknowledge}
-            />
-          )}
-          <ChromeAction
-            icon={<LockOutlined />}
-            label={exhausted ? "Switch account" : "Manage"}
-            shortcut={exhausted ? "␣TR" : "␣,"}
-            opens
-            onClick={recovery.manage}
-          />
-          {exhausted && recovery.refresh && (
-            <ChromeAction
-              icon={<Refresh />}
-              label="Refresh"
-              shortcut="␣TU"
-              onClick={recovery.refresh}
-            />
-          )}
-        </>
-      }
+    <ToastSurface
+      variant={uncertain ? "error" : "warning"}
+      title={recovery.account}
+      detail={recovery.detail}
+      body={recovery.mark}
+      persistent
+      actions={actions}
     />
   );
 }

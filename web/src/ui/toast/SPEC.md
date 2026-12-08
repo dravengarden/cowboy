@@ -1,0 +1,37 @@
+# Layer N — notifications
+
+Desktop floating connection, update, account recovery, action/API feedback and
+Draft/Trash/Undo notices use **one viewport stack** of `ToastSurface` cards.
+Layer N is non-exclusive: no backdrop, focus stealing or new global bindings.
+Inline state, decision modals and pane-specific attention controls keep their
+respective layers. Mobile retains its safe-area connection/update and
+composer-cleared snackbar placement.
+
+- `error`, `warning`, `success` use their corresponding status tokens; `info`,
+  `action` and `approval` use accent. Opaque `surface.elevated` plus a semantic
+  wash (16% dark / 9% light), 3px semantic accent rail, 1px tone border,
+  20-design-px tinted icon medallion and overlay shadow. Shadows paint behind
+  all cards in the shared stack, never over the neighboring card's text.
+  Primary text remains readable over the wash; never derive a second palette
+  or use literal paint.
+- Panel radius (8px), natural width (260 design-px minimum when it fits, 440 CSS-px
+  maximum with 32px viewport allowance). Headlines describe the event, not raw
+  asset paths/build IDs. Diagnostic metadata belongs in the Layer T hover card.
+- A structured action row uses the shared Action/Keycap primitives (primary,
+  secondary, dismiss); display only keys that already route to those actions.
+  Rich body content and progress are optional. Producers own identity and
+  resolution: persistent cards never auto-expire, transient cards use the shared
+  three-second notice duration and pause for pointer/focus/window interaction.
+- Device-local `cowboy.desktop.toastPlacement.v1` selects bottom-left (default),
+  bottom-right, top-center or top-right. Cards sit 12px inside the viewport,
+  6 design-px apart, stacking away from the selected edge. The stack clears
+  the tab and status bands, scrolls when necessary and lets input pass through
+  its empty space. All contributors share a body-hosted stack; moving it keeps
+  mounted cards and action state alive. Exclusive layers, popups and the
+  bottom-right leader remain above it.
+- The status-line counterpart of an error is the same semantic palette in an
+  18-design-px inert pill: tail radius, 6px inset, status background/border/fg
+  and compact error glyph. Composite its translucent status fill over the
+  calibrated elevated token so small text retains 4.5:1 across every theme.
+  Disconnection/auth failures use error, rather than the warning foreground
+  of a reconnect/degraded/capacity wait.

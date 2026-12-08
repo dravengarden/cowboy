@@ -55,7 +55,10 @@ test("connection presentation debounces brief outages and flashes recovery", () 
       1600,
     );
     assert.equal(notice?.canRetry, true);
-    assert.equal(notice?.tone, "warning");
+    assert.equal(
+      notice?.tone,
+      phase === "offline" || phase === "unreachable" ? "error" : "warning",
+    );
   }
   assert.equal(shellConnectionNotice(sync("live"), "recovered", 2000)?.tone, "success");
   assert.equal(presentedSyncPhase(sync("live"), null, 1000, 3100), null);
