@@ -132,7 +132,7 @@ export const DESKTOP_WORKSPACE_KEYS = {
   sessionsReplaceOrFork: "SF",
   sessionsBranches: "SB",
   // `␣I` enters Prompt ready to type, as Vim's `i`. Compact and Clear
-  // are Prompt chords, not a leader group.
+  // are Conversation/Prompt chords, not a leader group.
   insertPrompt: "I",
   focusTopbar: "T",
   focusConversation: "C",

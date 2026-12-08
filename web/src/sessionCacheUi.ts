@@ -70,10 +70,14 @@ export interface TurnSparklineBar {
 }
 
 export interface CacheGlanceCue {
-  showAttention: boolean;
-  tone: MetricTone;
+  status: "Warm" | "Expiring" | "Cold" | "Unknown";
+  tone: "success" | "warning" | "neutral";
   shortLabel: string;
-  tooltipLines: string[];
+  cachedShare?: string | undefined;
+  strategy: string;
+  window: string;
+  lastTurn: string;
+  advisory?: string | undefined;
 }
 
 export const SPARKLINE_LONG_IDLE_GAP_MS = 30 * 60_000;
@@ -115,8 +119,7 @@ export function deriveSessionCacheStrategyBadge(
   const canJumpToDefaults = !restricted && rollover.availability !== "unavailable";
   const retainedKeepalive =
     keepaliveStatus?.state === "protected" && keepaliveStatus.configuredEnabled === false;
-  const keepaliveActive =
-    keepaliveStatus?.state === "protected" || keepalive.enabled === true;
+  const keepaliveActive = keepaliveStatus?.state === "protected" || keepalive.enabled === true;
 
   if (retainedKeepalive) {
     return {
@@ -132,8 +135,8 @@ export function deriveSessionCacheStrategyBadge(
       rollover.enabled && rollover.idle_minutes !== null
         ? `Keepalive · ${formatShortIdleMinutes(rollover.idle_minutes)} renewal`
         : keepaliveStatus?.state === "protected"
-        ? "Keepalive active"
-        : "Keepalive on";
+          ? "Keepalive active"
+          : "Keepalive on";
     return {
       label,
       tone: "success",
@@ -167,13 +170,13 @@ export function deriveSessionCacheStrategyBadge(
         data.dormant === true
           ? "Expired · Next send renews"
           : data.dormant === false
-          ? data.pending_work === true
-            ? "Window expired · Hibernation blocked"
-            : data.strategy.gateway_keepalive.enabled === true &&
-                data.strategy.gateway_keepalive.handoff_supported === false
-            ? "Window expired · Manual renew"
-            : "Window expired · Hibernating"
-          : "Expired · Renews once dormant";
+            ? data.pending_work === true
+              ? "Window expired · Hibernation blocked"
+              : data.strategy.gateway_keepalive.enabled === true &&
+                  data.strategy.gateway_keepalive.handoff_supported === false
+                ? "Window expired · Manual renew"
+                : "Window expired · Hibernating"
+            : "Expired · Renews once dormant";
       return {
         label,
         tone: "warning",
@@ -191,8 +194,7 @@ export function deriveSessionCacheStrategyBadge(
     };
   }
   const hasCanary =
-    typeof rollover.recommended_idle_minutes === "number" &&
-    rollover.recommended_idle_minutes > 0;
+    typeof rollover.recommended_idle_minutes === "number" && rollover.recommended_idle_minutes > 0;
   return {
     label: hasCanary ? "Off · Canary available" : "Off",
     tone: "neutral",
@@ -254,12 +256,12 @@ function keepaliveProtectedWindowView(
   const thresholdSummary = retained
     ? "Configured off — gateway snapshot stays active until revoked or cap expires"
     : rollover.enabled && rollover.idle_minutes !== null
-    ? gatewayKeepalive.handoff_supported === true
-      ? `Auto-handoff: switches to ${formatShortIdleMinutes(rollover.idle_minutes)} idle renewal once keepalive expires (${maxAttempts} refreshes / ${maxAgeLabel} cap) or session hibernates`
-      : gatewayKeepalive.handoff_supported === false
-      ? `Refreshes while idle (${maxAttempts} refreshes / ${maxAgeLabel} cap); once keepalive expires, ${formatShortIdleMinutes(rollover.idle_minutes)} idle renewal requires manual hibernate or Clear on this Machine`
-      : `Refreshes while idle up to ${maxAttempts} times (${maxAgeLabel} cap); ${formatShortIdleMinutes(rollover.idle_minutes)} idle renewal applies once dormant`
-    : `Refreshes while idle up to ${maxAttempts} times (${maxAgeLabel} cap); real prompts preempt immediately`;
+      ? gatewayKeepalive.handoff_supported === true
+        ? `Auto-handoff: switches to ${formatShortIdleMinutes(rollover.idle_minutes)} idle renewal once keepalive expires (${maxAttempts} refreshes / ${maxAgeLabel} cap) or session hibernates`
+        : gatewayKeepalive.handoff_supported === false
+          ? `Refreshes while idle (${maxAttempts} refreshes / ${maxAgeLabel} cap); once keepalive expires, ${formatShortIdleMinutes(rollover.idle_minutes)} idle renewal requires manual hibernate or Clear on this Machine`
+          : `Refreshes while idle up to ${maxAttempts} times (${maxAgeLabel} cap); ${formatShortIdleMinutes(rollover.idle_minutes)} idle renewal applies once dormant`
+      : `Refreshes while idle up to ${maxAttempts} times (${maxAgeLabel} cap); real prompts preempt immediately`;
   return {
     kind: "keepalive_protected",
     stateLabel: retained ? "Keepalive retained" : "Protected by keepalive",
@@ -321,9 +323,10 @@ function dueRolloverWindowView(
     }
     return {
       kind: "rollover_window",
-      stateLabel: dormant === false && gatewayKeepalive.handoff_supported === true
-        ? "Handing off to renewal"
-        : "Keepalive inactive",
+      stateLabel:
+        dormant === false && gatewayKeepalive.handoff_supported === true
+          ? "Handing off to renewal"
+          : "Keepalive inactive",
       tone: "warning",
       progressPercent: pct,
       timingLabel: `${idlePrefix} · ${
@@ -331,9 +334,10 @@ function dueRolloverWindowView(
           ? "waiting for hibernation"
           : "renews once dormant"
       }`,
-      thresholdSummary: dormant === false && gatewayKeepalive.handoff_supported === true
-        ? "Keepalive inactive — waiting for idle hibernation before next send renews"
-        : "Keepalive inactive — next send renews once the session is dormant",
+      thresholdSummary:
+        dormant === false && gatewayKeepalive.handoff_supported === true
+          ? "Keepalive inactive — waiting for idle hibernation before next send renews"
+          : "Keepalive inactive — next send renews once the session is dormant",
       thresholdMet: threshold.met,
     };
   }
@@ -358,12 +362,13 @@ function dueRolloverWindowView(
       dormant === true
         ? "next send renews"
         : dormant === false
-        ? "waiting for hibernation"
-        : "renews once dormant"
+          ? "waiting for hibernation"
+          : "renews once dormant"
     }`,
-    thresholdSummary: dormant === false
-      ? "Worker hibernates automatically while idle; next send renews once dormant"
-      : threshold.summary,
+    thresholdSummary:
+      dormant === false
+        ? "Worker hibernates automatically while idle; next send renews once dormant"
+        : threshold.summary,
     thresholdMet: threshold.met,
   };
 }
@@ -378,25 +383,28 @@ function rolloverWindowView(
   const { rollover } = data.strategy;
   const ttlMs = idleMinutes * 60_000;
   const baseIdle = typeof data.idle_ms === "number" ? data.idle_ms : null;
-  const idleMs =
-    baseIdle !== null ? Math.max(0, baseIdle + Math.max(0, elapsedSinceLoadMs)) : null;
+  const idleMs = baseIdle !== null ? Math.max(0, baseIdle + Math.max(0, elapsedSinceLoadMs)) : null;
   const windowElapsed = rollover.due || (idleMs !== null && idleMs >= ttlMs);
   // Server `rollover.due` is authoritative for eligibility; live elapsed time
   // only advances the visual progress bar and never overrides server `due: false`.
   const eligible = rollover.due === true;
-  const pct =
-    windowElapsed ? 100 : idleMs !== null ? Math.min(100, Math.round((idleMs / ttlMs) * 100)) : 0;
+  const pct = windowElapsed
+    ? 100
+    : idleMs !== null
+      ? Math.min(100, Math.round((idleMs / ttlMs) * 100))
+      : 0;
   const cooling = !windowElapsed && pct >= 75;
   const ttlLabel = formatShortIdleMinutes(idleMinutes);
   const idlePrefix = `Idle ${idleMs !== null ? formatIdleGap(idleMs) : `>${ttlLabel}`} / ${ttlLabel}`;
   const keepaliveConfirmedInactive =
     keepaliveStatus?.configuredEnabled === true && keepaliveStatus.state === "inactive";
   if (windowElapsed && !eligible) {
-    const reason = data.context_stale === true
-      ? "usage refreshing after compaction"
-      : threshold.met === false && rollover.min_context_tokens
-      ? `below ${formatCompactTokens(rollover.min_context_tokens)} threshold`
-      : "renewal not eligible";
+    const reason =
+      data.context_stale === true
+        ? "usage refreshing after compaction"
+        : threshold.met === false && rollover.min_context_tokens
+          ? `below ${formatCompactTokens(rollover.min_context_tokens)} threshold`
+          : "renewal not eligible";
     return {
       kind: "rollover_window",
       stateLabel: "Cache window elapsed",
@@ -413,9 +421,10 @@ function rolloverWindowView(
       stateLabel: cooling ? "Cooling" : "Warm",
       tone: cooling ? "info" : "success",
       progressPercent: idleMs !== null ? pct : 0,
-      timingLabel: idleMs !== null
-        ? `${idlePrefix} · ${formatShortRemainingMs(ttlMs - idleMs)} left`
-        : `Window ${ttlLabel} · waiting for completed turn`,
+      timingLabel:
+        idleMs !== null
+          ? `${idlePrefix} · ${formatShortRemainingMs(ttlMs - idleMs)} left`
+          : `Window ${ttlLabel} · waiting for completed turn`,
       thresholdSummary: threshold.summary,
       thresholdMet: threshold.met,
     };
@@ -437,9 +446,7 @@ export function deriveCacheWindowState(
   nowMsArg?: number,
 ): CacheWindowView {
   const opts: CacheWindowOptions =
-    keepaliveOrOptions &&
-    typeof keepaliveOrOptions === "object" &&
-    !("state" in keepaliveOrOptions)
+    keepaliveOrOptions && typeof keepaliveOrOptions === "object" && !("state" in keepaliveOrOptions)
       ? keepaliveOrOptions
       : { keepaliveStatus: keepaliveOrOptions ?? null, nowMs: nowMsArg };
   const keepaliveStatus = opts.keepaliveStatus ?? null;
@@ -465,10 +472,7 @@ export function deriveCacheWindowState(
   if (keepaliveStatus?.state === "protected") {
     return keepaliveProtectedWindowView(data, keepaliveStatus, nowMs);
   }
-  if (
-    gatewayKeepalive.enabled === true &&
-    (keepaliveUnavailable || keepaliveStatus === null)
-  ) {
+  if (gatewayKeepalive.enabled === true && (keepaliveUnavailable || keepaliveStatus === null)) {
     const idleMs =
       typeof data.idle_ms === "number"
         ? Math.max(0, data.idle_ms + Math.max(0, elapsedSinceLoadMs))
@@ -514,8 +518,7 @@ export function deriveCacheWindowState(
     );
   }
   const canaryNote =
-    typeof rollover.recommended_idle_minutes === "number" &&
-    rollover.recommended_idle_minutes > 0
+    typeof rollover.recommended_idle_minutes === "number" && rollover.recommended_idle_minutes > 0
       ? `Canary ${formatIdleMinutesLabel(rollover.recommended_idle_minutes)} preset available in Settings → Agent`
       : "After cache expires, the next message re-sends full context uncached";
   const idleMs =
@@ -591,101 +594,147 @@ export function buildTurnSparklineBars(turns: readonly TurnCacheFact[]): TurnSpa
   });
 }
 
+const CACHE_EXPIRING_MS = 10 * 60_000;
+
+function knownIdleMs(data: SessionCacheMetricsResponse, elapsedMs: number): number | null {
+  const idle = data.idle_ms;
+  return typeof idle === "number" && Number.isFinite(idle) && idle >= 0
+    ? idle + Math.max(0, elapsedMs)
+    : null;
+}
+
+function glanceCountdown(
+  remainingMs: number,
+): Pick<CacheGlanceCue, "status" | "tone" | "shortLabel"> {
+  if (remainingMs <= 0) return { status: "Cold", tone: "neutral", shortLabel: "Cold" };
+  const expiring = remainingMs <= CACHE_EXPIRING_MS;
+  return {
+    status: expiring ? "Expiring" : "Warm",
+    tone: expiring ? "warning" : "success",
+    shortLabel: formatShortRemainingMs(remainingMs),
+  };
+}
+
+/** The countdown describes the reported renewal window, not a guarantee of
+ * the vendor's TTL. With no measured window (e.g. renewal off) preserve
+ * actual cache observations, but never invent a remaining time. */
 export function deriveCacheGlanceCue(
   data: SessionCacheMetricsResponse | null,
   keepaliveStatus?: DeepseekCacheProtectionStatus | null,
   nowMs: number = Date.now(),
   keepaliveUnavailable = false,
+  elapsedSinceLoadMs = 0,
 ): CacheGlanceCue | null {
   if (!data) return null;
-  const badge = deriveSessionCacheStrategyBadge(data, keepaliveStatus);
-  const win = deriveCacheWindowState(data, 0, {
+  const { rollover, gateway_keepalive: keepalive } = data.strategy;
+  const idleMs = knownIdleMs(data, elapsedSinceLoadMs);
+  const win = deriveCacheWindowState(data, elapsedSinceLoadMs, {
     keepaliveStatus,
     keepaliveUnavailable,
     nowMs,
   });
-  const advisory = formatColdResumeAdvisory(data);
-  const latestTurn =
-    data.recent_turns.length > 0
-      ? data.recent_turns.reduce((best, cur) =>
-          cur.turn_end_seq > best.turn_end_seq ? cur : best,
-        )
-      : null;
-
-  const tooltipLines: string[] = [`Prompt cache: ${badge.label}`];
-  if (badge.provenance) tooltipLines.push(badge.provenance);
-  if (win.timingLabel) tooltipLines.push(`${win.stateLabel} · ${win.timingLabel}`);
-  if (latestTurn && latestTurn.cached_input_share !== null) {
-    tooltipLines.push(
-      `Last turn #${latestTurn.turn_end_seq}: ${formatSharePercent(latestTurn.cached_input_share)} cached`,
-    );
-  }
-  tooltipLines.push("Click to inspect strategy & metrics");
-
-  if (keepaliveStatus?.state === "protected") {
-    const retained = keepaliveStatus.configuredEnabled === false;
-    const tokLabel =
-      typeof keepaliveStatus.protected_tokens === "number" && keepaliveStatus.protected_tokens > 0
-        ? ` · ${formatCompactTokens(keepaliveStatus.protected_tokens)}`
-        : "";
-    return {
-      showAttention: true,
-      tone: retained ? "warning" : "success",
-      shortLabel: retained ? "Revoke keepalive" : `Keepalive${tokLabel}`,
-      tooltipLines,
-    };
-  }
+  const badge = deriveSessionCacheStrategyBadge(data, keepaliveStatus);
+  const latestTurn = data.recent_turns.reduce<TurnCacheFact | null>(
+    (best, cur) => (!best || cur.turn_end_seq > best.turn_end_seq ? cur : best),
+    null,
+  );
+  const share = latestTurn?.cached_input_share;
+  const shareKnown =
+    typeof share === "number" && Number.isFinite(share) && share >= 0 && share <= 1;
+  const hasCounters =
+    shareKnown || data.capabilities.observed_cache_read || data.capabilities.observed_cache_write;
+  const keepaliveKnown = keepaliveStatus?.state === "protected";
   const keepaliveUnknown =
-    data.strategy.gateway_keepalive.enabled === true &&
-    (keepaliveUnavailable || keepaliveStatus === null);
-  if (keepaliveUnknown) {
+    keepalive.enabled === true && (keepaliveUnavailable || keepaliveStatus == null);
+  const hasWindow =
+    data.capabilities.policy_restricted !== true &&
+    rollover.supported &&
+    rollover.enabled === true &&
+    typeof rollover.idle_minutes === "number" &&
+    Number.isFinite(rollover.idle_minutes) &&
+    rollover.idle_minutes > 0;
+  const advisory = formatColdResumeAdvisory({ ...data, idle_ms: idleMs }) ?? undefined;
+  // The Controller reports idle time since the last event, including new
+  // sessions. A policy alone isn't evidence of a cache to count down.
+  const hasTurnOrContext =
+    latestTurn !== null ||
+    data.totals.total_turns > 0 ||
+    (typeof data.context_used === "number" && data.context_used > 0 && !data.context_stale);
+  if (
+    !(
+      hasCounters ||
+      keepaliveKnown ||
+      keepaliveUnknown ||
+      advisory ||
+      (hasWindow && hasTurnOrContext && (idleMs !== null || rollover.due || data.active_turn))
+    )
+  )
+    return null;
+
+  const strategyLabel =
+    hasWindow && !keepaliveKnown && keepalive.enabled !== true
+      ? `Idle renewal · ${formatShortIdleMinutes(rollover.idle_minutes!)}`
+      : badge.label;
+  const provenance =
+    badge.provenance === "Inherited from Provider default" ? "Provider default" : badge.provenance;
+  const details = {
+    strategy: provenance ? `${strategyLabel} (${provenance})` : strategyLabel,
+    window: [win.stateLabel, win.timingLabel].filter(Boolean).join(" · "),
+    lastTurn: latestTurn
+      ? `#${latestTurn.turn_end_seq} · ${shareKnown ? `${formatSharePercent(share)} cached` : "Cache counters not reported"}`
+      : "No completed turns",
+    advisory,
+  };
+  const cachedShare = shareKnown ? `${Math.round(share * 100)}%` : undefined;
+  const unknown = { status: "Unknown", shortLabel: "Unknown", tone: "neutral" } as const;
+  const warm = { status: "Warm", shortLabel: "Warm", tone: "success", cachedShare } as const;
+  if (keepaliveUnknown)
     return {
-      showAttention: true,
+      ...details,
+      ...unknown,
       tone: "warning",
-      shortLabel: "Keepalive ?",
-      tooltipLines,
+      ...(win.kind === "active_turn" && { window: "Keepalive status unavailable · Turn active" }),
+    };
+  if (win.kind === "active_turn")
+    return {
+      ...details,
+      ...warm,
+      ...(keepaliveKnown &&
+        keepaliveStatus.configuredEnabled === false && { tone: "warning" as const }),
+    };
+  if (keepaliveKnown) {
+    const cap = keepaliveStatus.expires_at_ms;
+    const remaining = typeof cap === "number" && Number.isFinite(cap) ? cap - nowMs : null;
+    // A protection cap is not itself a vendor eviction. If the reported cap
+    // has elapsed while the snapshot still says protected, await verification.
+    if (remaining !== null && remaining <= 0) return { ...details, ...unknown, tone: "warning" };
+    return {
+      ...details,
+      ...(remaining === null ? warm : glanceCountdown(remaining)),
+      cachedShare,
+      ...(keepaliveStatus.configuredEnabled === false && { tone: "warning" as const }),
     };
   }
-  if (data.strategy.rollover.due) {
-    const dormant = data.dormant;
-    const shortLabel =
-      dormant === true
-        ? "Cache expired"
-        : dormant === false && data.pending_work === true
-        ? "Hibernation blocked"
-        : dormant === false &&
-            !(
-              keepaliveStatus?.configuredEnabled === true &&
-              data.strategy.gateway_keepalive.handoff_supported === false
-            )
-        ? "Hibernating soon"
-        : "Window expired";
+  if (rollover.due || advisory) return { ...details, ...glanceCountdown(0) };
+  if (hasWindow && idleMs !== null) {
+    const remaining = rollover.idle_minutes! * 60_000 - idleMs;
+    const reading = glanceCountdown(remaining);
     return {
-      showAttention: true,
-      tone: "warning",
-      shortLabel,
-      tooltipLines,
+      ...details,
+      ...reading,
+      ...(remaining > 0 && {
+        window: `Idle ${formatIdleGap(idleMs)} · ${reading.shortLabel} left`,
+        cachedShare,
+      }),
     };
   }
-  if (advisory !== null) {
-    return {
-      showAttention: true,
-      tone: "warning",
-      shortLabel: "Cold resume",
-      tooltipLines,
-    };
-  }
-  const quietLabel =
-    data.capabilities.policy_restricted === true
-      ? "Cache · Manual"
-      : data.strategy.rollover.enabled && data.strategy.rollover.idle_minutes !== null
-      ? `Cache · ${formatShortIdleMinutes(data.strategy.rollover.idle_minutes)}`
-      : "Cache · Off";
   return {
-    showAttention: false,
-    tone: "neutral",
-    shortLabel: quietLabel,
-    tooltipLines,
+    ...details,
+    ...unknown,
+    ...(win.kind === "rollover_window" &&
+      idleMs === null && {
+        window: win.timingLabel ?? "Idle window not reported",
+      }),
   };
 }
 

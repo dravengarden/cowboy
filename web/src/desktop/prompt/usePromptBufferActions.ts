@@ -32,7 +32,6 @@ export interface V4NewPromptCallbacks extends NewPromptCallbacks {
   /** DesktopComposer supplies guarded direct delivery; legacy consumers of
    * the shared ComposerDesktopWorkbench still use their existing callbacks. */
   onDeliver?: (request: PromptDeliveryRequest) => boolean;
-  onFork?: (() => void) | undefined;
   hasUnsentPrompt?: boolean;
   getDraftVersion?: () => object;
   onCompositionStart?: (() => void) | undefined;

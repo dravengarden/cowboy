@@ -22,12 +22,17 @@ import { useOptionalStage } from "../tiling/stageContext";
 type ActionKind = "compact" | "clear" | "stop";
 const STOP_EVENT = "cowboy:desktop-prompt-stop-confirm";
 const CLEAR_EVENT = "cowboy:desktop-prompt-clear-confirm";
+const COMPACT_EVENT = "cowboy:desktop-prompt-compact-confirm";
 export function requestPromptStop(sessionId: string): void {
   globalThis.dispatchEvent(new CustomEvent(STOP_EVENT, { detail: sessionId }));
 }
 
 export function requestPromptClear(sessionId: string): void {
   globalThis.dispatchEvent(new CustomEvent(CLEAR_EVENT, { detail: sessionId }));
+}
+
+export function requestPromptCompact(sessionId: string): void {
+  globalThis.dispatchEvent(new CustomEvent(COMPACT_EVENT, { detail: sessionId }));
 }
 
 interface SessionActionAvailability {
@@ -44,13 +49,13 @@ type DockButton = Pick<HTMLButtonElement, "disabled" | "click">;
 export function buildPromptLifecycleCommands(
   { busy, compacting, hasCompact, hasClear }: SessionActionAvailability,
   setOpen: (action: ActionKind) => void,
-  dockButton: (action: "stop" | "clear") => DockButton | null | undefined,
+  dockButton: (action: ActionKind) => DockButton | null | undefined,
 ): DesktopCommand[] {
-  const available = (action: "stop" | "clear", fallback: boolean) => {
+  const available = (action: ActionKind, fallback: boolean) => {
     const button = dockButton(action);
     return button === undefined ? fallback : !!button && !button.disabled;
   };
-  const run = (action: "stop" | "clear") => {
+  const run = (action: ActionKind) => {
     const button = dockButton(action);
     if (button === undefined) setOpen(action);
     else if (button && !button.disabled) button.click();
@@ -59,18 +64,18 @@ export function buildPromptLifecycleCommands(
     {
       id: "prompt.compact",
       title: "Compact Conversation",
-      group: "Prompt",
+      group: "Conversation",
       shortcut: DESKTOP_SHORTCUTS.compact,
-      contexts: ["prompt"],
-      regions: ["prompt.composer"],
+      contexts: ["prompt", "conversation"],
+      regions: ["prompt.composer", "conversation.transcript"],
       allowInEditor: true,
-      when: () => hasCompact && !compacting,
-      run: () => setOpen("compact"),
+      when: () => available("compact", hasCompact && !compacting),
+      run: () => run("compact"),
     },
     {
       id: "prompt.clear",
       title: "Clear Conversation",
-      group: "Prompt",
+      group: "Conversation",
       shortcut: DESKTOP_SHORTCUTS.clear,
       contexts: ["prompt", "conversation"],
       regions: ["prompt.composer", "conversation.transcript"],
@@ -186,13 +191,19 @@ export function usePromptSessionActions(
     const clear = (event: Event) => {
       if ((event as CustomEvent<string>).detail === sessionId && hasClear) setOpen("clear");
     };
+    const compact = (event: Event) => {
+      if ((event as CustomEvent<string>).detail === sessionId && hasCompact && !compacting)
+        setOpen("compact");
+    };
+    globalThis.addEventListener(COMPACT_EVENT, compact);
     globalThis.addEventListener(STOP_EVENT, stop);
     globalThis.addEventListener(CLEAR_EVENT, clear);
     return () => {
       globalThis.removeEventListener(STOP_EVENT, stop);
       globalThis.removeEventListener(CLEAR_EVENT, clear);
+      globalThis.removeEventListener(COMPACT_EVENT, compact);
     };
-  }, [busy, hasClear, sessionId, registerCommands]);
+  }, [busy, hasClear, hasCompact, compacting, sessionId, registerCommands]);
   usePromptLifecycleCommands(registerCommands, { busy, compacting, hasCompact, hasClear }, setOpen);
   const close = useCallback(() => setOpen(null), []);
   const confirm = (): void => {

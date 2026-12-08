@@ -80,6 +80,12 @@ action. Recovery never activates a parked message. This is a chrome/action
 change, not a CM6 extension, caret, IME or paste-menu change. Browser tests
 exercise the retained focus/selection handoffs; pitfall #69 remains open.
 
+The subsequent Desktop-only footer refinement keeps Save to Draft/Save
+changes in place, places cache strategy/metrics beside the anchored Send
+picker, and moves context usage/Compact and Clear to the Conversation dock.
+It retains the same captured-buffer, pending-edit hold, and IME guards;
+there is no additional editor focus owner or Mobile composer change.
+
 ## Extension inventory (`composerExtensions.ts`) — what's in and WHY
 
 The shared `livePreviewExtensions()` is a deliberate port of atomic-editor's

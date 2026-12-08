@@ -77,7 +77,7 @@ test("pane reading does not infer a focus cursor or display message verbs at any
   for (const density of ["full", "compact", "narrow"] as const) {
     const html = renderDock(cursor, density);
     assert.doesNotMatch(html, /data-reader-cursor-controls=""|Open resource in this message/);
-    assert.equal(caps(html), 6);
+    assert.equal(caps(html), 7);
     assert.match(html, /data-message-jump-trigger/);
     assert.match(html, /Switch to Explore view \(V\)/);
     assert.match(html, /data-dock-action="stop"/);
@@ -167,9 +167,9 @@ test("Open is present only for real resources, even if a generic action callback
   for (const density of ["full", "compact", "narrow"] as const) {
     const textDock = renderDock(plain, density);
     assert.match(textDock, /data-reader-cursor-controls=""/);
-    assert.equal(caps(textDock), 11);
+    assert.equal(caps(textDock), 12);
     assert.doesNotMatch(textDock, /Open resource in this message/);
-    assert.equal(caps(renderDock(resource, density)), 12);
+    assert.equal(caps(renderDock(resource, density)), 13);
     assert.match(renderDock(resource, density), /Open resource in this message \(o\)/);
   }
 });

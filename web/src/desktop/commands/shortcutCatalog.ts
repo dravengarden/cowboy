@@ -59,7 +59,8 @@ export const NAVIGATION: ShortcutRow[] = [
   {
     keys: [DESKTOP_SHORTCUTS.compact, DESKTOP_SHORTCUTS.clear],
     title: "Compact / Clear the conversation",
-    description: "While the Prompt owns focus, its editor included; both confirm first",
+    description:
+      "From the Conversation or its bound Prompt, including the editor; both confirm first",
   },
   { keys: [DESKTOP_FOCUS_PLAN_SHORTCUT], title: "Focus Plan" },
   { keys: [DESKTOP_FOCUS_CALLS_SHORTCUT], title: "Open the running call, or open or close Calls" },
@@ -236,7 +237,19 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
     description:
       "In New Prompt: save an unsent prompt to Drafts. In a Queue edit: save changes, close editor, and release hold. In a draft or independent document: save edits.",
   },
-  { keys: ["Alt+Enter"], title: "Choose delivery mode (Steer / Queue first / Send & pause)" },
+  { keys: ["Alt+Enter"], title: "Choose delivery mode" },
+  {
+    keys: [desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.composerJumpFront)],
+    title: "Run next · queue first",
+    description:
+      "When a sendable prompt has queued work ahead; inside the Send picker, capital J chooses the same action while busy.",
+  },
+  {
+    keys: [desktopWorkspaceSequence("TF")],
+    title: "Fork session",
+    description:
+      "Open Replace or Fork; also available from Branches & lineage and the command palette.",
+  },
   {
     keys: ["↑ / K", "[q / ]q", "ZZ / ZQ"],
     title: "Prompt workbench editing motions",

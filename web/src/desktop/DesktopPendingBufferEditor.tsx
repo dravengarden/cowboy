@@ -54,7 +54,6 @@ export interface DesktopPendingBufferEditorProps {
   onSourceVanished: (recovered?: { id?: string; cmid: string }) => void;
   onEscape: () => void;
   onBack: () => void;
-  onDiscard: () => void;
 }
 
 function usePendingBufferFocus({
@@ -150,7 +149,6 @@ interface DesktopPendingBufferViewProps {
   flashHint: string | null;
   onEscape: () => void;
   onBack: () => void;
-  onDiscard: () => void;
 }
 
 const EMPTY_TRAY: import("../attachments").Attachment[] = [];
@@ -175,7 +173,6 @@ function DesktopPendingBufferView({
   flashHint,
   onEscape,
   onBack,
-  onDiscard,
 }: DesktopPendingBufferViewProps): React.JSX.Element {
   const trayAttachments = ctrl.attachments.length === 0 ? EMPTY_TRAY : attachmentTrayForSurface(ctrl.attachments, ctrl.textRef.current);
   const handlers = useRef({ addFiles: ctrl.addFiles, onEscape });
@@ -225,7 +222,6 @@ function DesktopPendingBufferView({
         scheduleLabel={scheduleLabel}
         flashHint={flashHint}
         onBack={onBack}
-        onDiscard={onDiscard}
       />
       {fileDrop.active && (
         <Box
@@ -292,7 +288,6 @@ export const DesktopPendingBufferEditor = forwardRef<
     onSourceVanished,
     onEscape,
     onBack,
-    onDiscard,
   } = props;
   const vim = useVimSetting();
   const editorRef = useRef<ComposerEditorHandle | null>(null);
@@ -402,7 +397,6 @@ export const DesktopPendingBufferEditor = forwardRef<
       flashHint={flashHint}
       onEscape={onEscape}
       onBack={onBack}
-      onDiscard={onDiscard}
     />
   );
 });

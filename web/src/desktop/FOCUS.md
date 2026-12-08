@@ -20,12 +20,13 @@ The Top Bar is a workspace region, not a fourth pane. Its actions do not need
 focus: `␣T` opens the Top bar group and the next key runs Run Configuration
 (`R`), Usage (`U`), session verification (`A`), Provider update (`N`, only
 while a newer compatible release waits) or Reload (`L`) directly; each
-control shows its `␣TR`-style slot. Compact, Clear and Stop act on the
-conversation the Prompt writes into, so they sit in the Prompt's delivery row
-(Compact, Clear … Stop, Send): `Mod+Shift+.` and
-`Mod+Shift+L` run them only while the Prompt owns focus (its editor
-included; their keycaps light only then), `Mod+.` stops from anywhere, and Stop stays mounted, only
-disabled while no turn runs, so the row never moves. Focusing
+control shows its `␣TR`-style slot. Compact (including the context reading),
+Clear and Stop belong to the Conversation's floating dock. `Mod+Shift+.`
+and `Mod+Shift+L` target the focused Conversation or its bound Prompt
+(editor included), and `Mod+.` stops from anywhere. The Prompt keeps a
+disabled/active Stop slot only when its bound Conversation dock isn't
+visible. `␣TF` opens the session's Replace or Fork form; Branches & lineage
+also offers a new fork even when there are no related sessions yet. Focusing
 the bar (`␣TT`, or Ctrl-K from a pane) is mutually exclusive with Sessions,
 Prompt, and Conversation: pane-header chrome clears, the bar itself takes the
 shared focus fill plus the universal zero-layout-shift perimeter focus frame,
@@ -1452,15 +1453,21 @@ focus halo or outer reading-width gutter. The pane header and status line own
 focus indication. Its bottom editing and delivery groups stay outside the
 editor scrollport. Container queries use the Prompt's actual width and the root
 font size to disclose quick formatting and labels; the formatting menu retains
-all commands. Send is the paper plane on `Mod+Enter` at the right edge and never
-changes icon; while a turn runs it queues for the next turn (v4 L73). Steer is a
-separate quiet button with the merge glyph on `Mod+Shift+Enter`, shown only while
-a turn runs; the delivery picker (`Alt+Enter`) holds the other choices.
-Steer, Next turn, Queue first and Send & pause are icon-labelled actions without
-a selected state, title or dividers. Send & pause confirms queue Pause before
-enqueueing; the active turn continues. Interrupt & send and its confirmation
-and keyboard activation are removed. Independent Stop remains. The Queue-first
-keyboard command remains available. New Prompt neither parks nor schedules a message.
+all commands. The bottom delivery row is fixed: Save to Draft (`Mod+S`) at
+the left (Save changes and Discard while editing a pending row), the
+live Prompt Cache reading, then the paper-plane Send with its caret at the
+right. Cache shows the measured renewal window, not a promised vendor TTL;
+a Layer T card exposes the strategy, window and most recent turn, and clicking
+opens the Context inspector. There is no prompt action overflow.
+Send click, `Mod+Enter` and `Alt+Enter` open the same delivery picker;
+`Mod+Shift+Enter` steers directly when supported. The idle picker highlights
+Send now. Busy choices include native Steer/checkpoint or Wrap up where
+supported, Run next · queue first (capital `J` when a queue exists),
+Queue at end, Queue & pause drain, Save to Draft, and Stop turn. Lower-case
+`j/k` still navigate the picker; outside it, eligible `␣J` queues first.
+Queue & pause drain confirms the drain pause before enqueueing; the active
+turn continues. Choices execute immediately (except the independent Stop
+confirmation). Scheduled sending and interrupt & send remain retired.
 Empty, preparing, busy, paused, disconnected, pending-submit
 and resumed states change labels/availability without replacing the editor.
 Quota exhaustion is an inline notice across the Desktop pane; Mobile keeps its

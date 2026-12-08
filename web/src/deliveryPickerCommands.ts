@@ -12,6 +12,7 @@ export const DELIVERY_PICKER_COMMANDS = [
   { id: "delivery.previous", keys: ["ArrowUp", "k", "Ctrl+K"] },
   { id: "delivery.first", keys: ["Home", "g g"] },
   { id: "delivery.last", keys: ["End", "G"] },
+  { id: "delivery.queueFirst", keys: ["Shift+J"] },
   { id: "delivery.saveDraft", keys: ["Mod+S", "d"] },
   { id: "delivery.stop", keys: ["Mod+."] },
   { id: "delivery.close", keys: ["Escape"] },
@@ -42,6 +43,7 @@ export function desktopIdleDeliveryMenu({
 export interface DeliveryPickerKeys {
   desktop?: boolean;
   saveDraft?: boolean;
+  queueFirst?: boolean;
 }
 
 export function deliveryPickerLayer(
@@ -114,7 +116,7 @@ export function desktopLifecycleRows({
     if (visibleRoutes.has("steer"))
       rows.push({
         id: "steer",
-        title: "Steer current turn",
+        title: "Steer now",
         detail: policy.steer ? (paused ? "Queue stays paused" : undefined) : policy.unavailable,
         disabled: !policy.steer,
       });
@@ -136,9 +138,11 @@ export function desktopLifecycleRows({
         detail: policy.wrapUp ? "Finish current step, then send next" : policy.wrapUpUnavailable,
         disabled: !policy.wrapUp,
       });
+    const runNext = busy && !queued && queueCount > 0;
     rows.push({
       id: "front",
-      title: queued ? "Move to #1" : "Queue next (#1)",
+      title: queued ? "Move to #1" : runNext ? "Run next · queue first" : "Queue next (#1)",
+      ...(runNext ? { shortcut: "Shift+J" } : {}),
       detail:
         queued && queueCount === 0 ? "Already first" : paused ? "Queue stays paused" : undefined,
       disabled: queued && queueCount === 0,
@@ -218,7 +222,7 @@ export function handleDeliveryPickerKey(event: KeyboardEvent): boolean {
   event.stopPropagation();
   if (command === "close") commands.close();
   else if (command === "stop") commands.stop();
-  else if (command === "save_draft") commands.activate("save_draft");
+  else if (command === "save_draft" || command === "front") commands.activate(command);
   else if (command === "activate") {
     commands.activate(
       focused?.closest<HTMLElement>("[data-delivery-command]")?.dataset.deliveryCommand,
@@ -254,7 +258,7 @@ export function handleDeliveryPickerKey(event: KeyboardEvent): boolean {
 
 export function deliveryPickerKey(
   event: KeyboardEvent,
-  { desktop = false, saveDraft = false }: DeliveryPickerKeys = {},
+  { desktop = false, saveDraft = false, queueFirst = false }: DeliveryPickerKeys = {},
 ):
   | "activate"
   | "next"
@@ -264,6 +268,7 @@ export function deliveryPickerKey(
   | "stop"
   | "close"
   | "save_draft"
+  | "front"
   | "consume"
   | null {
   const key = shortcutKey(event);
@@ -284,6 +289,10 @@ export function deliveryPickerKey(
     ((!mod && key.toLowerCase() === "d") || (mod && !event.shiftKey && key === "s"))
   )
     return event.repeat ? "consume" : "save_draft";
+  // Lower-case j (and Ctrl+j) is still movement. The capital J
+  // mnemonic is a separate, immediate priority action.
+  if (desktop && queueFirst && !mod && !event.altKey && key === "J")
+    return event.repeat ? "consume" : "front";
   if (desktop && event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
     if (key === "j") return "next";
     if (key === "k") return "previous";

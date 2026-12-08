@@ -1,7 +1,7 @@
 import { contextRolloverCaption, type ContextRolloverView } from "./ContextRolloverSettings";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
-import type { SessionCacheMetricsResponse, TurnCacheFact } from "./cacheMetricsApi";
+import { baseResponse, makeTurn } from "./sessionCacheMetrics.fixture";
 import {
   aggregateProviderCacheShare,
   buildTurnSparklineBars,
@@ -11,105 +11,6 @@ import {
   formatKeepaliveRuntimeMeta,
   formatTelemetryBadge,
 } from "./sessionCacheUi";
-
-function baseResponse(
-  overrides: Partial<SessionCacheMetricsResponse> = {},
-): SessionCacheMetricsResponse {
-  return {
-    session_id: "sess-1",
-    provider: "claude-code",
-    provider_account_id: "acct-1",
-    totals: {
-      total_turns: 4,
-      eligible_turns: 4,
-      observed_usage_turns: 4,
-      observed_cache_turns: 4,
-      observed_cache_write_turns: 4,
-      renewed_turns: 0,
-      compacted_turns: 0,
-      inclusive_input_tokens: 400_000,
-      observed_cache_input_tokens: 400_000,
-      cached_read_tokens: 360_000,
-      cache_write_tokens: 20_000,
-      uncached_input_tokens: 40_000,
-      other_uncached_input_tokens: 20_000,
-      output_tokens: 8_000,
-      reasoning_tokens: 0,
-      cached_input_share: 0.9,
-      uncached_input_share: 0.1,
-    },
-    by_model: [],
-    recent_turns: [
-      makeTurn({ turn_end_seq: 20, cached_input_share: 0.94, idle_gap_ms: 120_000 }),
-      makeTurn({ turn_end_seq: 10, cached_input_share: 0.42, renewed: true, idle_gap_ms: 4_000_000 }),
-    ],
-    coverage: {
-      accounting_source: "turn_end",
-      granularity: "turn",
-      backfill_complete: true,
-      oldest_fact_ms: 1_000,
-      newest_fact_ms: 2_000,
-      usage_coverage_ratio: 1,
-      cache_coverage_ratio: 1,
-    },
-    capabilities: {
-      telemetry_level: "turn_end",
-      observed_cache_read: true,
-      observed_cache_write: true,
-      supports_idle_rollover: true,
-      policy_restricted: false,
-      supports_gateway_keepalive: false,
-      keepalive_capability_status: "unsupported",
-    },
-    strategy: {
-      effective_mode: "idle_rollover",
-      rollover: {
-        availability: "available",
-        supported: true,
-        policy_restricted: false,
-        enabled: true,
-        inherited: true,
-        session_override: null,
-        idle_minutes: 60,
-        recommended_idle_minutes: 60,
-        min_context_tokens: 80_000,
-        due: false,
-      },
-      gateway_keepalive: { supported: false, enabled: false },
-    },
-    idle_ms: 18 * 60_000,
-    context_used: 112_000,
-    context_stale: false,
-    active_turn: false,
-    pending_work: false,
-    dormant: true,
-    ...overrides,
-  };
-}
-
-function makeTurn(overrides: Partial<TurnCacheFact> = {}): TurnCacheFact {
-  return {
-    turn_end_seq: 1,
-    occurred_at_ms: 1_000,
-    model: "claude-opus-4",
-    stop_reason: "end_turn",
-    prompt_origin: "owner",
-    idle_gap_ms: 60_000,
-    renewed: false,
-    compacted: false,
-    usage_observed: true,
-    inclusive_input_tokens: 100_000,
-    cached_read_tokens: 90_000,
-    cache_write_tokens: 5_000,
-    uncached_input_tokens: 10_000,
-    other_uncached_input_tokens: 5_000,
-    output_tokens: 1_000,
-    reasoning_tokens: 0,
-    cached_input_share: 0.9,
-    accounting_source: "turn_end",
-    ...overrides,
-  };
-}
 
 test("strategy badge distinguishes default idle renewal, expiry, retained keepalive, host policy, and canary", () => {
   const warm = deriveSessionCacheStrategyBadge(baseResponse());
@@ -182,7 +83,9 @@ test("strategy badge distinguishes default idle renewal, expiry, retained keepal
 });
 
 test("live cache window computes Warm, Cooling, Expired, threshold met/unmet, and policy-restricted states", () => {
-  const warm = deriveCacheWindowState(baseResponse({ idle_ms: 18 * 60_000, context_used: 112_000 }));
+  const warm = deriveCacheWindowState(
+    baseResponse({ idle_ms: 18 * 60_000, context_used: 112_000 }),
+  );
   assertEquals(warm.kind, "rollover_window");
   assertEquals(warm.stateLabel, "Warm");
   assertEquals(warm.tone, "success");
@@ -216,7 +119,10 @@ test("live cache window computes Warm, Cooling, Expired, threshold met/unmet, an
 
 test("sparkline orders turns chronologically and flags long idle gaps & renewals", () => {
   const bars = buildTurnSparklineBars(baseResponse().recent_turns);
-  assertEquals(bars.map((b) => b.seq), [10, 20]);
+  assertEquals(
+    bars.map((b) => b.seq),
+    [10, 20],
+  );
   assertEquals(bars[0]!.renewed, true);
   assertEquals(bars[0]!.longIdleGap, true);
   assertEquals(bars[0]!.tone, "warning");
@@ -224,33 +130,167 @@ test("sparkline orders turns chronologically and flags long idle gaps & renewals
   assertEquals(bars[1]!.longIdleGap, false);
 });
 
-test("glance cue stays quiet when warm and activates attention on expiry, keepalive, or cold-resume advisory", () => {
-  const quiet = deriveCacheGlanceCue(baseResponse());
-  assert(quiet !== null);
-  assertEquals(quiet.showAttention, false);
-  assertEquals(quiet.shortLabel, "Cache · 1h");
-  assert(quiet.tooltipLines.some((line) => line.includes("94.0% cached")));
+test("cache pill reads the current renewal window and the latest observed cache share", () => {
+  const warm = deriveCacheGlanceCue(
+    baseResponse({
+      idle_ms: 60_000,
+      recent_turns: [
+        makeTurn({ turn_end_seq: 16880, cached_input_share: 0.768 }),
+        makeTurn({ turn_end_seq: 15, cached_input_share: 0.02 }),
+      ],
+    }),
+  );
+  assertEquals(warm, {
+    status: "Warm",
+    tone: "success",
+    shortLabel: "59m",
+    cachedShare: "77%",
+    strategy: "Idle renewal · 1h (Provider default)",
+    window: "Idle 1m · 59m left",
+    lastTurn: "#16880 · 76.8% cached",
+    advisory: undefined,
+  });
+  const expiry = baseResponse({ idle_ms: 49 * 60_000 });
+  assertEquals(deriveCacheGlanceCue(expiry)?.shortLabel, "11m");
+  assertEquals(deriveCacheGlanceCue(expiry)?.tone, "success");
+  const critical = deriveCacheGlanceCue(expiry, null, 0, false, 60_000);
+  assertEquals(critical?.status, "Expiring");
+  assertEquals(critical?.tone, "warning");
+  assertEquals(critical?.shortLabel, "10m");
+  assertEquals(deriveCacheGlanceCue(baseResponse({ idle_ms: 56 * 60_000 }))?.shortLabel, "4m");
+  const elapsed = deriveCacheGlanceCue(expiry, null, 0, false, 11 * 60_000);
+  assertEquals(elapsed?.status, "Cold");
+  assertEquals(elapsed?.tone, "neutral");
+  assertEquals(elapsed?.shortLabel, "Cold");
+  assertEquals(elapsed?.cachedShare, undefined);
+  assert(elapsed?.window.includes("Cache window elapsed"));
+  assert(!elapsed?.window.includes("next send renews"));
+  const due = baseResponse({
+    strategy: {
+      ...baseResponse().strategy,
+      rollover: { ...baseResponse().strategy.rollover, due: true },
+    },
+  });
+  const dueCue = deriveCacheGlanceCue(due);
+  assertEquals(dueCue?.status, "Cold");
+  assertEquals(dueCue?.tone, "neutral");
+  assert(dueCue?.window.includes("next send renews"));
+  const active = deriveCacheGlanceCue({ ...due, active_turn: true });
+  assertEquals(active?.status, "Warm");
+  assertEquals(active?.shortLabel, "Warm");
+  assert(active?.window.includes("Turn active"));
+});
 
-  const dueCue = deriveCacheGlanceCue(
+test("cache pill never invents a countdown or a cold state when no measured window exists", () => {
+  const off = baseResponse({
+    idle_ms: 42 * 60_000,
+    strategy: {
+      ...baseResponse().strategy,
+      rollover: { ...baseResponse().strategy.rollover, enabled: false, idle_minutes: null },
+    },
+  });
+  assertEquals(deriveCacheGlanceCue(off)?.status, "Unknown");
+  assertEquals(deriveCacheGlanceCue(off)?.shortLabel, "Unknown");
+  const unsupported = baseResponse({
+    ...off,
+    idle_ms: null,
+    recent_turns: [],
+    capabilities: {
+      ...off.capabilities,
+      observed_cache_read: false,
+      observed_cache_write: false,
+      supports_idle_rollover: false,
+    },
+  });
+  assertEquals(deriveCacheGlanceCue(null), null);
+  assertEquals(deriveCacheGlanceCue(unsupported), null);
+  const brandNew = baseResponse({
+    idle_ms: 0,
+    context_used: null,
+    active_turn: false,
+    recent_turns: [],
+    totals: {
+      ...baseResponse().totals,
+      total_turns: 0,
+      observed_cache_turns: 0,
+      observed_cache_write_turns: 0,
+    },
+    capabilities: {
+      ...baseResponse().capabilities,
+      observed_cache_read: false,
+      observed_cache_write: false,
+    },
+  });
+  assertEquals(deriveCacheGlanceCue(brandNew), null);
+  const missing = deriveCacheGlanceCue(baseResponse({ idle_ms: null, recent_turns: [] }));
+  assertEquals(missing?.status, "Unknown");
+  assert(missing?.window.includes("waiting for completed turn"));
+  assert(!missing?.window.includes("Warm"));
+  assertEquals(missing?.lastTurn, "No completed turns");
+  assertEquals(missing?.cachedShare, undefined);
+});
+
+test("cache pill preserves paid keepalive, unknown protection, and host policy evidence", () => {
+  const now = 3_600_000;
+  const protectedStatus = {
+    state: "protected" as const,
+    configuredEnabled: true,
+    protected_tokens: 96_000,
+    next_attempt_at_ms: now + 5 * 60_000,
+    expires_at_ms: now + 59 * 60_000,
+  };
+  const paidCue = deriveCacheGlanceCue(baseResponse(), protectedStatus, now);
+  assertEquals(paidCue?.shortLabel, "59m");
+  assertEquals(paidCue?.status, "Warm");
+  assert(paidCue?.strategy.includes("Keepalive"));
+  assert(paidCue?.window.includes("Next refresh in 5m"));
+  assert(paidCue?.window.includes("cap 59m left"));
+  const retained = deriveCacheGlanceCue(
+    baseResponse(),
+    { ...protectedStatus, configuredEnabled: false },
+    now,
+  );
+  assertEquals(retained?.tone, "warning");
+  assert(retained?.strategy.includes("Retained keepalive"));
+  const stale = deriveCacheGlanceCue(
+    baseResponse(),
+    protectedStatus,
+    protectedStatus.expires_at_ms,
+  );
+  assertEquals(stale?.status, "Unknown");
+  assertEquals(stale?.tone, "warning");
+
+  const unknown = deriveCacheGlanceCue(
     baseResponse({
       strategy: {
         ...baseResponse().strategy,
-        rollover: { ...baseResponse().strategy.rollover, due: true },
+        gateway_keepalive: { supported: true, enabled: true },
       },
     }),
+    null,
+    now,
+    true,
   );
-  assertEquals(dueCue?.showAttention, true);
-  assertEquals(dueCue?.tone, "warning");
-  assertEquals(dueCue?.shortLabel, "Cache expired");
+  assertEquals(unknown?.status, "Unknown");
+  assertEquals(unknown?.tone, "warning");
+  assert(unknown?.window.includes("Keepalive status unavailable"));
 
-  const paidCue = deriveCacheGlanceCue(baseResponse(), {
-    state: "protected",
-    configuredEnabled: true,
-    protected_tokens: 96_000,
-  });
-  assertEquals(paidCue?.showAttention, true);
-  assertEquals(paidCue?.tone, "success");
-  assertEquals(paidCue?.shortLabel, "Keepalive · 96k");
+  const restricted = deriveCacheGlanceCue(
+    baseResponse({
+      capabilities: {
+        ...baseResponse().capabilities,
+        policy_restricted: true,
+      },
+      strategy: {
+        ...baseResponse().strategy,
+        rollover: { ...baseResponse().strategy.rollover, supported: false },
+      },
+      idle_ms: 35 * 60_000,
+    }),
+  );
+  assertEquals(restricted?.status, "Cold");
+  assert(restricted?.advisory?.includes("automatic renewal is disabled by host policy"));
+  assert(!restricted?.window.includes("next send renews"));
 
   const tel = formatTelemetryBadge({
     ...baseResponse().capabilities,
@@ -263,13 +303,27 @@ test("aggregateProviderCacheShare combines multi-account 7-day cache reads accur
   assertEquals(aggregateProviderCacheShare([]), null);
   assertEquals(
     aggregateProviderCacheShare([
-      { totals: { cached_read_tokens: 0, observed_cache_input_tokens: 0, observed_cache_turns: 0 } },
+      {
+        totals: { cached_read_tokens: 0, observed_cache_input_tokens: 0, observed_cache_turns: 0 },
+      },
     ]),
     null,
   );
   const combined = aggregateProviderCacheShare([
-    { totals: { cached_read_tokens: 90_000, observed_cache_input_tokens: 100_000, observed_cache_turns: 5 } },
-    { totals: { cached_read_tokens: 270_000, observed_cache_input_tokens: 300_000, observed_cache_turns: 10 } },
+    {
+      totals: {
+        cached_read_tokens: 90_000,
+        observed_cache_input_tokens: 100_000,
+        observed_cache_turns: 5,
+      },
+    },
+    {
+      totals: {
+        cached_read_tokens: 270_000,
+        observed_cache_input_tokens: 300_000,
+        observed_cache_turns: 10,
+      },
+    },
   ]);
   assertEquals(combined, { cachedShare: 0.9, observedTurns: 15 });
 });
@@ -347,11 +401,10 @@ test("keepalive runtime meta and live window show refresh countdown, attempts, 2
   assert(pre55Live.timingLabel?.includes("auto-handoff unavailable") === true);
 
   // Dormant session with confirmed inactive keepalive is ready to renew on next send.
-  const handoffDormant = deriveCacheWindowState(
-    { ...deepseekWithRollover, dormant: true },
-    0,
-    { keepaliveStatus: { state: "inactive", configuredEnabled: true }, nowMs: now },
-  );
+  const handoffDormant = deriveCacheWindowState({ ...deepseekWithRollover, dormant: true }, 0, {
+    keepaliveStatus: { state: "inactive", configuredEnabled: true },
+    nowMs: now,
+  });
   assertEquals(handoffDormant.stateLabel, "Ready to renew");
   assert(handoffDormant.timingLabel?.includes("next send renews") === true);
 
@@ -464,11 +517,17 @@ test("pre-capability Machine, pending-work blocks, and rollover captions stay al
     { state: "inactive", configuredEnabled: true },
     now,
   );
-  assertEquals(blockedCue?.shortLabel, "Hibernation blocked");
+  assertEquals(blockedCue?.shortLabel, "Cold");
+  assert(blockedCue?.window.includes("Hibernation blocked"));
 
   // Session renewal caption respects dormancy, keepalive protection, handoff capability, and pending work.
   const rolloverView: ContextRolloverView = {
-    policy: { enabled: true, session_override: null, idle_minutes: 360, min_context_tokens: 80_000 },
+    policy: {
+      enabled: true,
+      session_override: null,
+      idle_minutes: 360,
+      min_context_tokens: 80_000,
+    },
     context_used: 120_000,
     idle_ms: 7 * 3_600_000,
     due: true,
@@ -486,9 +545,11 @@ test("pre-capability Machine, pending-work blocks, and rollover captions stay al
     }).includes("Gateway keepalive is active"),
   );
   assert(
-    contextRolloverCaption({ ...rolloverView, pending_work: true, keepalive_handoff_supported: true }).includes(
-      "blocking hibernation",
-    ),
+    contextRolloverCaption({
+      ...rolloverView,
+      pending_work: true,
+      keepalive_handoff_supported: true,
+    }).includes("blocking hibernation"),
   );
   assert(
     contextRolloverCaption({ ...rolloverView, dormant: true }).includes(

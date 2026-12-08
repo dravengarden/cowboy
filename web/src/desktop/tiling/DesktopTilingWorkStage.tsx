@@ -23,6 +23,7 @@ import { StageTaskPane } from "./StageTaskPane";
 import { writableSession } from "./stageModel";
 import {
   requestPromptClear,
+  requestPromptCompact,
   requestPromptStop,
   usePromptSessionActions,
 } from "../prompt/usePromptSessionActions";
@@ -78,6 +79,14 @@ const StageReader = memo(function StageReader({
           inScope: lifecycleInScope,
           open: promptOwns ? () => requestPromptStop(session.id) : actions.stop.open,
         },
+        ...(actions.compact && {
+          compact: {
+            ...actions.compact,
+            inScope:
+              lifecycleInScope && (readerOwnsKeys || workspace.focusedRegion === "prompt.composer"),
+            open: promptOwns ? () => requestPromptCompact(session.id) : actions.compact.open,
+          },
+        }),
         ...(actions.clear && {
           clear: {
             inScope:
@@ -103,7 +112,7 @@ const StageReader = memo(function StageReader({
         {...props}
         paneId={paneId}
         onOpenReply={onOpenReply}
-        onOpenBranches={relationCount > 0 ? () => onOpenBranches(session.id) : undefined}
+        onOpenBranches={writable || relationCount > 0 ? () => onOpenBranches(session.id) : undefined}
         lifecycle={lifecycle}
       />
       {writable && !promptOwns && <PromptSessionConfirm data={confirmation} />}

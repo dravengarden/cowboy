@@ -133,7 +133,7 @@ test("busy choices project native steer/checkpoint or wrap-up and keep queue pri
   assert.deepEqual(
     choices.map((choice) => choice.title),
     [
-      "Steer current turn",
+      "Steer now",
       "Next checkpoint",
       "Queue next (#1)",
       "Queue at end",
@@ -146,6 +146,20 @@ test("busy choices project native steer/checkpoint or wrap-up and keep queue pri
     choices.every((choice) => !choice.disabled),
     "queue-first is valid even for an empty busy queue",
   );
+  const withQueue = desktopLifecycleRows({ ...busy, queueCount: 2 });
+  assert.deepEqual(
+    withQueue.filter(({ id }) => id === "front"),
+    [
+      {
+        id: "front",
+        title: "Run next · queue first",
+        detail: undefined,
+        disabled: false,
+        shortcut: "Shift+J",
+      },
+    ],
+  );
+  assert.equal(withQueue.find(({ id }) => id === "next")?.title, "Queue at end");
   const wrap = desktopLifecycleRows({
     ...busy,
     policy: { ...idlePolicy, showWrapUp: true, wrapUp: true, target: nativeTarget },
@@ -159,14 +173,17 @@ test("busy choices project native steer/checkpoint or wrap-up and keep queue pri
   const queued = desktopLifecycleRows({ ...busy, queued: true, queueCount: 1, saveDraft: false });
   assert.deepEqual(
     queued.map((choice) => choice.title),
-    ["Steer current turn", "Next checkpoint", "Move to #1", "Stop turn"],
+    ["Steer now", "Next checkpoint", "Move to #1", "Stop turn"],
   );
 });
 
 test("DeliveryPicker keys are physical, scoped, non-repeating for actions and IME-safe", () => {
-  const options = { desktop: true, saveDraft: true };
+  const options = { desktop: true, saveDraft: true, queueFirst: true };
   const cases: Array<[KeyboardEvent, ReturnType<typeof deliveryPickerKey>]> = [
     [key("j", "KeyJ"), "next"],
+    [key("J", "KeyJ", { shiftKey: true }), "front"],
+    [key("Process", "KeyJ", { shiftKey: true, keyCode: 229 }), "front"],
+    [key("J", "KeyJ", { shiftKey: true, repeat: true }), "consume"],
     [key("Process", "KeyK", { keyCode: 229 }), "previous"],
     [key("j", "KeyJ", { ctrlKey: true }), "next"],
     [key("Process", "KeyK", { ctrlKey: true, keyCode: 229 }), "previous"],
@@ -189,6 +206,8 @@ test("DeliveryPicker keys are physical, scoped, non-repeating for actions and IM
     assert.equal(deliveryPickerKey(event, options), action);
     assert.equal(deliveryPickerKey({ ...event, isComposing: true }, options), null);
   }
+  assert.equal(deliveryPickerKey(key("J", "KeyJ", { shiftKey: true }), { desktop: true }), null);
+  assert.equal(deliveryPickerKey(key("J", "KeyJ", { shiftKey: true }), { queueFirst: true }), null);
   assert.equal(deliveryPickerKey(key("d", "KeyD"), { desktop: true }), null);
   assert.equal(deliveryPickerKey(key("s", "KeyS", mod), { desktop: true }), null);
   assert.equal(deliveryPickerKey(key("j", "KeyJ", { ctrlKey: true })), null, "Mobile unchanged");
@@ -504,7 +523,6 @@ const toolbar = (overrides: Partial<ToolbarCommands> = {}): ToolbarCommands => (
   canJumpFront: false,
   canForce: true,
   canSteer: false,
-  canFork: false,
   submit: noop,
   steer: noop,
   save: noop,
@@ -514,8 +532,6 @@ const toolbar = (overrides: Partial<ToolbarCommands> = {}): ToolbarCommands => (
   attach: noop,
   front: noop,
   delivery: noop,
-  fork: noop,
-  more: noop,
   formatMenu: noop,
   format: noop,
   ...overrides,
@@ -588,6 +604,25 @@ test("New Prompt Mod+S is its save command, not a send; draft Mod+Enter uses Del
     source("./usePromptBufferActions.ts"),
     /activeBuffer\.kind === "new"\) run\("save_draft"\)/,
   );
+});
+
+test("Prompt command registry has no junk drawer or fork binding, but keeps priority and delivery shortcuts", () => {
+  const calls: string[] = [];
+  const props = toolbar({
+    canJumpFront: true,
+    front: () => calls.push("front"),
+    delivery: () => calls.push("picker"),
+  });
+  const commands = buildPromptToolbarCommands(props);
+  assert(!commands.some(({ id }) => id === "composer.overflow" || id === "composer.fork"));
+  const front = commands.find(({ id }) => id === "composer.jumpFront")!;
+  assert.equal(front.sequence?.at(-1), "J");
+  assert.equal(front.when?.(), true);
+  front.run();
+  props.canJumpFront = false;
+  assert.equal(front.when?.(), false);
+  assert(dispatchRegistered(commands, key("Enter", "Enter", { altKey: true })));
+  assert.deepEqual(calls, ["front", "picker"]);
 });
 
 test("Save to Draft waits for durable storage, parks raw text and bytes, then clears and notifies", async () => {

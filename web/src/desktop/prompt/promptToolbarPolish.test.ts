@@ -4,11 +4,12 @@ import { readFile } from "node:fs/promises";
 import { type ComponentProps, createElement, createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { BrowserProductTheme } from "../../browserProductTheme";
+import { DesktopPromptDeliveryContext } from "../../DeliveryPicker";
+import { DesktopCacheGlanceView } from "../../SessionCacheGlanceCue";
 import type { SessionMeta } from "../../protocol";
 import { PaneControlDock, PaneControlDockDivider } from "../../ui";
 import {
   DesktopComposerToolbarView,
-  partitionPromptDelivery,
   promptConversationDockVisible,
   promptSubmitUsesPicker,
 } from "../DesktopComposerToolbar";
@@ -21,12 +22,14 @@ import { clearNativeCompositionHold } from "../commands/keyIntent";
 import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
 import { resolveDockDensity } from "../reader/DockOverflowPopover";
 import { FollowBar } from "../reader/DesktopConversationReader";
+import { compactContextPercent } from "../reader/useDesktopReaderController";
 import type { PaneSlot } from "../stage/tilingStore";
 import { clearImeStatus, setImeComposing } from "../vim/imeStatusStore";
 import { guardToolbarClick } from "./PromptChip";
 import {
   buildPromptLifecycleCommands,
   requestPromptClear,
+  requestPromptCompact,
   requestPromptStop,
 } from "./usePromptSessionActions";
 
@@ -36,7 +39,6 @@ const preview = await read("../../MessagePreview.tsx");
 const formatRow = await read("../DesktopEditorFormatRow.tsx");
 const composerToolbar = await read("../DesktopComposerToolbar.tsx");
 const draftToolbar = await read("../DesktopDraftToolbar.tsx");
-const foldRow = await read("./PromptFoldRow.tsx");
 const chip = await read("./PromptChip.tsx");
 const dockSource = await read("../../ui/workbench/PaneControlDock.tsx");
 const readerSource = await read("../reader/DesktopConversationReader.tsx");
@@ -155,56 +157,84 @@ test("session insertion tools are icon-only formatting buttons, not tier-hidden 
   }
 });
 
-test("Compact keeps its ring or Compress glyph and reading without the redundant cache mark", () => {
-  const compact = between(composerToolbar, 'id: "compact"', 'id: "clear"');
-  assert(compact.includes('<Progress variant="ring" value={percent}'));
-  assert(compact.includes("<Compress />"));
-  assert(compact.includes("reading: compact.stale"));
-  assert(compact.includes("shortcut: DESKTOP_SHORTCUTS.compact"));
-  assert(!compact.includes("CacheImpactMark"));
-  assert(between(composerToolbar, 'id: "clear"', 'id: "overflow"').includes("<CacheImpactMark />"));
+test("Compact moves its ring and reading beside Clear in the context-management group", () => {
+  const html = renderFollow();
+  const compact = between(html, 'data-dock-action="compact"', 'data-dock-action="clear"');
+  assert.match(compact, /aria-valuenow="31"/);
+  assert.match(compact, /31%/);
+  assert(compact.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.compact).join(" ")));
+  assert.match(html, /data-dock-context-management="true"/);
+  assert.doesNotMatch(composerToolbar, /id: "(compact|clear)"|<CacheImpactMark/);
+
+  for (const unavailable of [undefined, { ...compactAction, stale: true }]) {
+    const noReading = between(
+      renderFollow({
+        lifecycle: {
+          stop: { busy: false, open: noop },
+          ...(unavailable && { compact: unavailable }),
+        },
+      }),
+      'data-dock-action="compact"',
+      'data-dock-action="clear"',
+    );
+    assert.match(noReading, /CompressIcon/);
+    assert.match(noReading, /—/);
+    assert.doesNotMatch(noReading, /aria-valuenow|>31%</);
+  }
+  assert.equal(compactContextPercent({ used: 110_000, size: 100_000, stale: false }), 100);
+  assert.equal(compactContextPercent({ used: 31_000, size: 0, stale: false }), undefined);
+  assert.equal(compactContextPercent({ used: 1, size: 100_000, stale: false }), 1);
 });
 
-test("Prompt has one Send dropdown with the paper plane and its Mod+Enter keycap", () => {
-  const render = (overrides: Partial<ComponentProps<typeof DesktopComposerToolbarView>> = {}) => {
-    const row = createElement(DesktopComposerToolbarView, {
-      session: { stop: { busy: false, open: noop }, dialogs: createElement("div") },
-      editorRef: createRef(),
-      sendButtonRef: createRef(),
-      canInsert: true,
-      sendable: true,
-      canJumpFront: false,
-      canForce: false,
-      pending: false,
-      progress: false,
-      sendLabel: "Send",
-      sendDescription: "Send message",
-      unavailableReason: "",
-      overlayOpen: false,
-      onAttach: noop,
-      onJumpFront: noop,
-      onForce: noop,
-      onSubmit: noop,
-      ...overrides,
-    });
-    return renderToStaticMarkup(
+function renderToolbar(
+  overrides: Partial<ComponentProps<typeof DesktopComposerToolbarView>> = {},
+  onSaveDraft?: () => void,
+) {
+  const row = createElement(DesktopComposerToolbarView, {
+    session: { stop: { busy: false, open: noop }, dialogs: createElement("div") },
+    editorRef: createRef(),
+    sendButtonRef: createRef(),
+    canInsert: true,
+    sendable: true,
+    canSave: true,
+    canJumpFront: false,
+    canForce: false,
+    pending: false,
+    progress: false,
+    sendLabel: "Send",
+    sendDescription: "Send message",
+    unavailableReason: "",
+    overlayOpen: false,
+    onAttach: noop,
+    onJumpFront: noop,
+    onForce: noop,
+    onSubmit: noop,
+    ...overrides,
+  });
+  return renderToStaticMarkup(
+    createElement(
+      BrowserProductTheme,
+      null,
       createElement(
-        BrowserProductTheme,
+        DesktopWorkspaceProvider,
         null,
         createElement(
-          DesktopWorkspaceProvider,
+          DesktopCommandProvider,
           null,
-          createElement(DesktopCommandProvider, null, row),
+          createElement(DesktopPromptDeliveryContext.Provider, { value: { onSaveDraft } }, row),
         ),
       ),
-    );
-  };
+    ),
+  );
+}
+
+test("Prompt has one Send dropdown with the paper plane and its Mod+Enter keycap", () => {
   for (const props of [
     { sendLabel: "Send" as const },
     { sendLabel: "Send & switch" as const },
     { sendLabel: "Queue" as const, deliveryOpen: true },
   ]) {
-    const html = render(props);
+    const html = renderToolbar(props);
     assert.equal((html.match(/data-composer-action="send"/g) ?? []).length, 1);
     assert.doesNotMatch(
       html,
@@ -226,16 +256,52 @@ test("Prompt has one Send dropdown with the paper plane and its Mod+Enter keycap
     assert(!send.includes(desktopShortcutCaps("Alt+Enter").join(" ")));
   }
   const save = between(
-    render({ primaryAction: "save", sendLabel: "Save" }),
+    renderToolbar({ primaryAction: "save", sendLabel: "Save" }),
     'data-composer-action="send"',
     "</button>",
   );
   assert.doesNotMatch(save, /data-ui-dropdown-caret|aria-haspopup="menu"/);
-  assert.match(foldRow, /width: width\(spec\.id\),/);
-  assert.match(foldRow, /\{send && renderSend\(send\)\}/);
   assert.doesNotMatch(composerToolbar, /deliveryAnchor|deliveryRef|join: "(left|right)"/);
-  assert.match(foldRow, /px: uiSize\(6\)/);
-  assert.doesNotMatch(foldRow, /max-width: 360px/);
+  assert.match(composerToolbar, /px: uiSize\(6\)/);
+});
+
+test("Prompt footer has fixed Save, optional Stop, Cache immediately before Send, and no overflow", () => {
+  const cacheCue = createElement(DesktopCacheGlanceView, {
+    cue: {
+      status: "Warm",
+      tone: "success",
+      shortLabel: "59m",
+      cachedShare: "77%",
+      strategy: "Idle renewal · 1h (Provider default)",
+      window: "Idle 1m · 59m left",
+      lastTurn: "#16880 · 76.8% cached",
+    },
+    onInspect: noop,
+  });
+  const enabled = renderToolbar({ cacheCue }, noop);
+  const empty = renderToolbar({ cacheCue, sendable: false, canSave: false }, noop);
+  for (const html of [enabled, empty]) {
+    const footer = html.slice(html.indexOf("data-composer-delivery"));
+    const buttons = dockButtons(footer);
+    assert.deepEqual(
+      buttons.map((button) => /data-composer-action="([^"]+)"/.exec(button)?.[1]),
+      ["save-draft", "stop", "cache-glance", "send"],
+    );
+    assert.match(buttons[0]!, /SaveOutlinedIcon/);
+    assert.match(buttons[0]!, /aria-label="Save to Draft"/);
+    assert(buttons[0]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.saveDraft).join(" ")));
+    assert.match(buttons[2]!, /data-cache-glance-status="Warm"/);
+    assert.match(buttons[2]!, /59m/);
+    assert.equal(disabled(buttons[0]!), html === empty);
+    assert.equal(disabled(buttons[3]!), html === empty);
+  }
+  const edit = renderToolbar({ onSave: noop, onDiscard: noop });
+  assert.match(between(edit, 'data-composer-action="save-edit"', "</button>"), /Save changes/);
+  assert.match(edit, /data-composer-action="buffer-discard"/);
+  assert.doesNotMatch(
+    edit,
+    /data-composer-action="(compact|clear|overflow|steer|run-next|fork|save-draft)"/,
+  );
 });
 
 test("click and Mod+Enter share the Desktop delivery choice; scheduled buffers remain save-only", () => {
@@ -293,10 +359,11 @@ test("transient composition does not drive toolbar disabled paint but still gate
   }
 });
 
-test("fold reads only layout changes, with non-shrinking root-scaled icon geometry", () => {
-  assert.match(foldRow, /const layoutSignature = promptLayoutSignature\(specs\)/);
-  assert.match(foldRow, /useLayoutEffect\(measure, \[layoutSignature\]\)/);
-  assert(!foldRow.includes("useLayoutEffect(measure, [specs])"));
+test("the fixed delivery strip measures real controls and preserves their scaled geometry", () => {
+  assert.match(composerToolbar, /resize\.observe\(row\)/);
+  assert.match(composerToolbar, /resize\.observe\(end\.current\)/);
+  assert.match(composerToolbar, /row\.scrollLeft = row\.scrollWidth/);
+  assert.doesNotMatch(composerToolbar, /PromptFold|data-ui-fold-measurer|CACHE_SLOT_WIDTH/);
   assert.match(chip, /lineHeight: 0/);
   assert.match(chip, /width: uiSize\(13\.5\)/);
   assert.match(chip, /height: uiSize\(13\.5\)/);
@@ -360,6 +427,14 @@ test("PaneControlDock is a single out-of-flow row with a bounded overlay anchor"
 });
 
 const noop = () => {};
+const compactAction = {
+  used: 31_000,
+  size: 100_000,
+  stale: false,
+  running: false,
+  title: "Compact conversation · context 31%",
+  open: noop,
+};
 const dockMessages = [
   { kind: "message", role: "user", key: "1", chunks: [{ type: "text", text: "Question" }] },
   { kind: "message", role: "assistant", key: "2", chunks: [{ type: "text", text: "Reply" }] },
@@ -383,7 +458,11 @@ const renderFollow = (overrides: Partial<ComponentProps<typeof FollowBar>> = {})
         messages: dockMessages.map((message) => ({ ...message, chunks: [...message.chunks] })),
         projection: "history",
         onToggleProjection: noop,
-        lifecycle: { stop: { busy: true, open: noop }, clear: { open: noop } },
+        lifecycle: {
+          stop: { busy: true, open: noop },
+          compact: compactAction,
+          clear: { open: noop },
+        },
         ...overrides,
       }),
     ),
@@ -411,10 +490,10 @@ test("dock hides message actions while idle and dynamically mounts applicable ve
   });
   const idleButtons = dockButtons(idle);
   const focusedButtons = dockButtons(focused);
-  // Idle (Pane Reading State): Counter, V, T, F/G, Stop, Clear (no message verbs).
-  assert.equal(idleButtons.length, 6);
-  // Focused without openable resource ("o" omitted): Counter, 4 verbs (y, Y, f, r), Esc, V, T, F/G, Stop, Clear.
-  assert.equal(focusedButtons.length, 11);
+  // Reading state: Counter, V, T, F/G, Stop, Compact, Clear.
+  assert.equal(idleButtons.length, 7);
+  // Focused without openable resource ("o" omitted): the seven slots plus five message verbs.
+  assert.equal(focusedButtons.length, 12);
   for (const buttons of [idleButtons, focusedButtons]) {
     assert.match(buttons[0]!, /data-message-jump-trigger/);
     for (const button of buttons.slice(1)) {
@@ -439,11 +518,14 @@ test("dock hides message actions while idle and dynamically mounts applicable ve
   assert.equal(disabled(idleButtons[4]!), true);
   assert.equal(disabled(idleButtons[5]!), true);
   assert.equal(disabled(focusedButtons[9]!), false);
+  assert.equal(disabled(idleButtons[6]!), true);
   assert.equal(disabled(focusedButtons[10]!), false);
+  assert.equal(disabled(focusedButtons[11]!), false);
   assert.match(focusedButtons[9]!, /data-ui-chrome-action="danger"/);
-  assert.doesNotMatch(focusedButtons[10]!, /data-ui-cache-impact/);
+  assert.doesNotMatch(focusedButtons[11]!, /data-ui-cache-impact/);
   assert(focusedButtons[9]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")));
-  assert(focusedButtons[10]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")));
+  assert(focusedButtons[10]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.compact).join(" ")));
+  assert(focusedButtons[11]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")));
   assert.match(
     renderFollow({ lifecycle: { stop: { busy: false, open: noop } } }),
     /data-dock-action="clear"/,
@@ -483,7 +565,7 @@ test("PaneControlDock wraps at narrower widths while keeping every shortcut keyc
   for (const density of ["compact", "narrow"] as const) {
     const html = renderFollow({ densityOverride: density, cursor: messageCursor });
     const buttons = dockButtons(html);
-    assert.equal(buttons.length, 11);
+    assert.equal(buttons.length, 12);
     assert.doesNotMatch(html, /data-dock-overflow-trigger/);
     for (const button of buttons) {
       assert.match(button, /<kbd/);
@@ -507,6 +589,11 @@ test("History/Explore and lineage controls have a single home in the reader dock
     /\[data-desktop-conversation-projection\] button`/,
   );
   assert.match(stageSource, /id: "session.branches"/);
+  assert.match(stageSource, /writable \|\| relationCount > 0/);
+  const topBar = await read("../DesktopTopBarControls.tsx");
+  const fork = between(topBar, 'id: "topbar.replaceOrFork"', 'id: "topbar.usage"');
+  assert.match(fork, /desktopLeaderSequence\("TF"\)/);
+  assert.match(fork, /leaderAnywhere: true/);
   assert.match(stageSource, /desktopLeaderSequence\(DESKTOP_WORKSPACE_KEYS.sessionsBranches\)/);
 });
 
@@ -526,12 +613,13 @@ test("only the Prompt owns command registrations and confirmation requests", () 
     "usePromptLifecycleCommands(",
   );
   assert.match(listeners, /if \(!registerCommands\) return;/);
-  for (const event of ["STOP_EVENT", "CLEAR_EVENT"]) {
+  for (const event of ["STOP_EVENT", "CLEAR_EVENT", "COMPACT_EVENT"]) {
     assert(listeners.includes(`addEventListener(${event},`));
     assert(listeners.includes(`removeEventListener(${event},`));
   }
   assert.match(listeners, /detail === sessionId && busy/);
   assert.match(listeners, /detail === sessionId && hasClear/);
+  assert.match(listeners, /detail === sessionId && hasCompact && !compacting/);
   assert.match(stageSource, /session\.id === stage\.prompt\.bound\?\.sessionId/);
   assert.match(
     stageSource,
@@ -550,24 +638,33 @@ test("only the Prompt owns command registrations and confirmation requests", () 
     /writable && !promptOwns && <PromptSessionConfirm data=\{confirmation\}/,
   );
   assert.match(composerToolbar, /dialogs: <PromptSessionConfirm data=\{confirmation\}/);
+  assert.match(
+    stageSource,
+    /promptOwns \? \(\) => requestPromptCompact\(session\.id\) : actions\.compact\.open/,
+  );
 
   const requests: Array<[string, string]> = [];
   const listener = (event: Event) =>
     requests.push([event.type, (event as CustomEvent<string>).detail]);
   const stopEvent = "cowboy:desktop-prompt-stop-confirm";
   const clearEvent = "cowboy:desktop-prompt-clear-confirm";
+  const compactEvent = "cowboy:desktop-prompt-compact-confirm";
+  globalThis.addEventListener(compactEvent, listener);
   globalThis.addEventListener(stopEvent, listener);
   globalThis.addEventListener(clearEvent, listener);
   try {
     requestPromptStop("bound");
     requestPromptClear("other");
+    requestPromptCompact("bound");
     assert.deepEqual(requests, [
       [stopEvent, "bound"],
       [clearEvent, "other"],
+      [compactEvent, "bound"],
     ]);
   } finally {
     globalThis.removeEventListener(stopEvent, listener);
     globalThis.removeEventListener(clearEvent, listener);
+    globalThis.removeEventListener(compactEvent, listener);
   }
 });
 
@@ -576,6 +673,7 @@ test("the single lifecycle command owner follows the focused reader, without fal
   let reader = false;
   let busy = true;
   let clearAvailable = true;
+  let compactAvailable = true;
   const commands = buildPromptLifecycleCommands(
     { busy: false, hasClear: true, hasCompact: true, compacting: false },
     (action) => opened.push(`prompt:${action}`),
@@ -585,29 +683,42 @@ test("the single lifecycle command owner follows the focused reader, without fal
         : action === "clear" && !clearAvailable
           ? null
           : {
-              disabled: action === "stop" && !busy,
+              disabled: (action === "stop" && !busy) || (action === "compact" && !compactAvailable),
               click: () => opened.push(`reader:${action}`),
             },
   );
   const stop = commands.find(({ id }) => id === "session.stop")!;
   const clear = commands.find(({ id }) => id === "prompt.clear")!;
+  const compact = commands.find(({ id }) => id === "prompt.compact")!;
   assert.equal(new Set(commands.map(({ id }) => id)).size, commands.length);
   assert.deepEqual(clear.contexts, ["prompt", "conversation"]);
   assert.deepEqual(clear.regions, ["prompt.composer", "conversation.transcript"]);
+  assert.deepEqual(compact.regions, clear.regions);
+  assert.deepEqual(compact.contexts, clear.contexts);
   assert.equal(stop.when?.(), false);
   assert.equal(stop.consumeWhenDisabled, true);
   assert.equal(clear.when?.(), true);
   clear.run();
+  compact.run();
   reader = true;
   assert.equal(stop.when?.(), true, "The split reader is busy even though the Prompt is idle");
   stop.run();
   clear.run();
-  busy = clearAvailable = false;
+  compact.run();
+  busy = clearAvailable = compactAvailable = false;
   assert.equal(stop.when?.(), false);
   assert.equal(clear.when?.(), false);
+  assert.equal(compact.when?.(), false);
   stop.run();
   clear.run();
-  assert.deepEqual(opened, ["prompt:clear", "reader:stop", "reader:clear"]);
+  compact.run();
+  assert.deepEqual(opened, [
+    "prompt:clear",
+    "prompt:compact",
+    "reader:stop",
+    "reader:clear",
+    "reader:compact",
+  ]);
 });
 
 test("Prompt footer moves lifecycle chips to the visible bound dock and falls back when it is absent", () => {
@@ -637,31 +748,8 @@ test("Prompt footer moves lifecycle chips to the visible bound dock and falls ba
     { ...stage, visiblePanes: [{ ...pane, activeTabId: null }] }, // Reader hidden in its tab.
     { ...stage, prompt: { bound: { paneId: 2 as const, sessionId: "other" } } },
   ];
-  const ids = ["save-edit", "compact", "clear", "overflow", "stop", "send"];
-  const specs = ids.map((id) => ({ id, label: id, icon: null, onClick: noop }));
-  const dock = partitionPromptDelivery(specs, ["save-edit"], true);
-  assert.deepEqual(
-    dock.row.map(({ id }) => id),
-    ids.filter((id) => id !== "stop" && id !== "clear"),
-  );
-  assert.deepEqual(
-    dock.overflow.map(({ id }) => id),
-    ["save-edit", "clear"],
-  );
-  for (const state of noDock) {
-    const visible = promptConversationDockVisible(state);
-    assert.equal(visible, false);
-    const fallback = partitionPromptDelivery(specs, ["save-edit"], visible);
-    assert.deepEqual(
-      fallback.row.map(({ id }) => id),
-      ids,
-    );
-    assert(fallback.row.some(({ id }) => id === "stop"));
-    assert.deepEqual(
-      fallback.overflow.map(({ id }) => id),
-      ["save-edit"],
-    );
-  }
+  for (const state of noDock) assert.equal(promptConversationDockVisible(state), false);
   assert.match(composerToolbar, /promptConversationDockVisible\(useOptionalStage\(\)\)/);
-  assert.match(composerToolbar, /<PromptFoldRow\s+specs=\{row\}/);
+  assert.match(composerToolbar, /!dockVisible && \(/);
+  assert.doesNotMatch(composerToolbar, /id: "(compact|clear|overflow)"/);
 });

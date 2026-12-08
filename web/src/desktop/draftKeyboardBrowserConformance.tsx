@@ -12,6 +12,7 @@ import {
 import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { FullscreenComposer } from "../FullscreenComposer";
 import { isMac } from "../platform";
+import { getVimSetting, setVimSetting } from "../vimSetting";
 import DesktopDraftToolbar from "./DesktopDraftToolbar";
 import { DesktopWorkspaceProvider, useDesktopWorkspace } from "./DesktopWorkspaceController";
 import { DesktopCommandProvider, useDesktopCommands } from "./commands/DesktopCommandProvider";
@@ -52,6 +53,10 @@ export async function checkDraftKeyboard(): Promise<string> {
   let registry!: ReturnType<typeof useDesktopCommands>;
   const calls: string[] = [];
   const originalFont = document.documentElement.style.fontSize;
+  // The fixture mounts non-Vim editors. On Linux the shared format-chord
+  // policy consults the global preference as well as the editor's mode.
+  const originalVim = getVimSetting();
+  setVimSetting(false);
   function Harness({ kind }: { kind: "queued" | "draft" | "document" | "fullscreen" }) {
     workspace = useDesktopWorkspace();
     registry = useDesktopCommands();
@@ -369,6 +374,7 @@ export async function checkDraftKeyboard(): Promise<string> {
     return "Desktop Queue/Draft inline and expanded edits save only with Mod+S; repeats/IME fenced; independent Draft uses scoped formatting/attachment/history commands without transfer actions and wraps at 320–960px across 8–32px fonts";
   } finally {
     clearImeStatus();
+    setVimSetting(originalVim);
     document.documentElement.style.fontSize = originalFont;
     root.unmount();
     container.remove();

@@ -126,7 +126,6 @@ function ToolbarHarness({
           onJumpFront={() => calls.push("front")}
           onForce={() => calls.push("delivery")}
           onSubmit={() => calls.push("send")}
-          onFork={() => calls.push("fork")}
         />
       </Box>
     </Box>

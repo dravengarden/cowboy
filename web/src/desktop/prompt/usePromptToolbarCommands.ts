@@ -16,7 +16,6 @@ export interface ToolbarCommands {
   canJumpFront: boolean;
   canForce: boolean;
   canSteer: boolean;
-  canFork: boolean;
   submit: () => void;
   steer: () => void;
   save: () => void;
@@ -26,8 +25,6 @@ export interface ToolbarCommands {
   attach: () => void;
   front: () => void;
   delivery: () => void;
-  fork: () => void;
-  more: () => void;
   formatMenu: () => void;
   format: (id: string) => void;
 }
@@ -80,11 +77,9 @@ export function buildPromptToolbarCommands(
     command("reference", "Reference a file", {}, "reference", "canInsert"),
     command("attach", "Reference or attach file", { path: "F" }, "file", "canInsert"),
     command("attachLocal", "Attach local file", {}, "attach", "canInsert"),
-    command("jumpFront", "Queue first", { path: "J" }, "front", "canJumpFront"),
+    command("jumpFront", "Run next · queue first", { path: "J" }, "front", "canJumpFront"),
     command("forcePush", "Choose delivery mode", { shortcut: "Alt+Enter" }, "delivery", "canForce"),
-    command("fork", "Fork session", { path: "TF" }, "fork", "canFork"),
     command("more", "More formatting", { path: "M" }, "formatMenu"),
-    command("overflow", "More prompt actions", { path: "E" }, "more"),
     {
       id: "composer.toggleSourceMode",
       title: "Toggle Source mode",

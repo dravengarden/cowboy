@@ -1,18 +1,20 @@
 import { flushSync } from "react-dom";
-import { type ReactNode, type RefObject, useContext, useRef, useState } from "react";
+import {
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { Box, Menu, MenuItem, ListItemIcon, ListItemText } from "@mui/material";
 import {
   AlternateEmail,
   AttachFile,
-  CallMergeRounded,
-  CallSplitOutlined,
-  CleaningServicesOutlined,
+  DeleteOutline,
   SaveOutlined,
-  Compress,
-  MoreHoriz,
   Send,
   Stop,
-  SkipNextRounded,
 } from "@mui/icons-material";
 import { DesktopPromptDeliveryContext } from "../DeliveryPicker";
 import type { ComposerEditorHandle } from "../ComposerEditor";
@@ -20,7 +22,7 @@ import type { Status } from "../protocol";
 import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
 import { toggleComposerSourceMode, useComposerSourceMode } from "../composerSourceMode";
 import { DesktopCacheGlanceButton } from "../SessionCacheGlanceCue";
-import { CacheImpactMark, KeyScope, Keycap, Progress, useUiTokens } from "../ui";
+import { KeyScope, Keycap, uiSize, useUiTokens } from "../ui";
 import { useDesktopWorkspace } from "./DesktopWorkspaceController";
 import { DesktopExclusiveLayerContext } from "./commands/desktopLayerState";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
@@ -30,8 +32,7 @@ import type { DesktopSessionActions } from "./useDesktopSessionActions";
 import { usePromptSessionActions } from "./prompt/usePromptSessionActions";
 import { PromptSessionConfirm } from "./prompt/PromptSessionConfirm";
 import { usePromptToolbarCommands } from "./prompt/usePromptToolbarCommands";
-import { guardToolbarClick, PromptChip, type PromptChipSpec, promptKey } from "./prompt/PromptChip";
-import { PromptFoldRow } from "./prompt/PromptFoldRow";
+import { guardToolbarClick, PromptChip } from "./prompt/PromptChip";
 import { shortcutKey } from "./commands/imeShortcut";
 import { activePaneSurface } from "./stage/tilingStore";
 import { useOptionalStage } from "./tiling/stageContext";
@@ -65,7 +66,7 @@ export interface DesktopComposerToolbarProps {
   onJumpFront: () => void;
   onForce: () => void;
   onSubmit: () => void;
-  onFork?: (() => void) | undefined;
+  onDiscard?: (() => void) | undefined;
 }
 
 /** Send/Deliver is always a mode choice; an unavailable scheduled buffer is save-only. */
@@ -95,21 +96,6 @@ type ToolbarViewProps = Omit<DesktopComposerToolbarProps, "sessionId" | "status"
   cacheCue?: ReactNode;
 };
 
-function compactReading(compact: NonNullable<DesktopSessionActions["compact"]>) {
-  if (compact.stale || compact.size <= 0) return undefined;
-  return Math.max(0, Math.min(100, Math.round((compact.used * 100) / compact.size)));
-}
-
-function quietDeliveryActions(specs: readonly PromptChipSpec[]): PromptChipSpec[] {
-  return specs.map((spec) => ({
-    ...spec,
-    // At normal Prompt widths keep only context, overflow and Send (plus
-    // Stop when its conversation dock isn't visible).
-    // Wider panes recover the optional inline actions with their keys.
-    foldBelow: spec.foldRank !== undefined && spec.id !== "compact" ? 500 : undefined,
-  }));
-}
-
 /** Cockpit v4 reserves space for the Work Stage in its geometry. Check the
  * actual visible tiles, not the preferred pane widths: Zoom, a Review or
  * document tab, or a pinned target in another tab can hide the bound
@@ -130,196 +116,153 @@ export function promptConversationDockVisible(stage: ConversationDockStage | nul
   );
 }
 
-export function partitionPromptDelivery(
-  specs: readonly PromptChipSpec[],
-  folded: readonly string[],
-  dockVisible: boolean,
-) {
-  return {
-    row: dockVisible ? specs.filter(({ id }) => id !== "stop" && id !== "clear") : specs,
-    overflow: specs.filter(
-      ({ id }) => id === "save-edit" || folded.includes(id) || (dockVisible && id === "clear"),
-    ),
-  };
+function usePinnedDeliveryEdge() {
+  const bar = useRef<HTMLDivElement>(null);
+  const start = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const row = bar.current;
+    if (!row || !start.current || !end.current) return;
+    let width = 0;
+    let overflow = 0;
+    const measure = () => {
+      const nextWidth = row.clientWidth;
+      if (nextWidth <= 0) return; // the folded Prompt stays mounted
+      const nextOverflow = row.scrollWidth - nextWidth;
+      if (
+        nextOverflow > 0 &&
+        (width !== nextWidth || overflow <= 0 || row.scrollLeft >= overflow - 1)
+      )
+        row.scrollLeft = row.scrollWidth;
+      width = nextWidth;
+      overflow = nextOverflow;
+    };
+    measure();
+    const resize = new ResizeObserver(measure);
+    resize.observe(row);
+    resize.observe(start.current);
+    resize.observe(end.current);
+    return () => resize.disconnect();
+  }, []);
+  return { bar, start, end };
 }
 
-function deliverySpecs(
-  props: ToolbarViewProps,
-  ready: boolean,
-  saveReady: boolean,
-  openMore: () => void,
-  moreOpen: boolean,
-): PromptChipSpec[] {
-  const { session, deliveryOpen } = props;
-  const opensDelivery = promptSubmitUsesPicker(props);
-  const canSteer =
-    props.primaryAction !== "save" &&
-    ready &&
-    session.stop.busy &&
-    props.canCurrentTurn &&
-    !!props.onCurrentTurn;
-  const compact = session.compact;
-  const percent = compact && compactReading(compact);
-  const specs: PromptChipSpec[] = [
-    ...(session.stop.busy && props.primaryAction !== "save"
-      ? [
-          {
-            id: "steer",
-            label: "Steer · join the running turn",
-            icon: <CallMergeRounded />,
-            shortcut: "Mod+Shift+Enter",
-            foldRank: 0,
-            disabled: !canSteer,
-            onClick: () => props.onCurrentTurn?.(),
-          },
-        ]
-      : []),
-    ...(props.onSave && props.primaryAction !== "save"
-      ? [
-          {
-            id: "save-edit",
-            label:
-              props.sendLabel === "Deliver…"
-                ? "Save changes to draft"
-                : "Save changes to queued message",
-            icon: <SaveOutlined />,
-            shortcut: DESKTOP_SHORTCUTS.saveDraft,
-            disabled: !saveReady,
-            foldRank: 5,
-            onClick: props.onSave,
-          },
-        ]
-      : []),
-    ...(props.primaryAction !== "save"
-      ? [
-          {
-            id: "run-next",
-            icon: <SkipNextRounded />,
-            label: "Run next · queue first",
-            path: "J",
-            foldRank: 3,
-            disabled: !ready || !props.canJumpFront,
-            onClick: props.onJumpFront,
-          },
-        ]
-      : []),
-    ...(compact
-      ? [
-          {
-            id: "compact",
-            label: compact.title,
-            shortcut: DESKTOP_SHORTCUTS.compact,
-            foldRank: 7,
-            icon:
-              percent === undefined ? (
-                <Compress />
-              ) : (
-                <Progress variant="ring" value={percent} size={14} />
-              ),
-            reading: compact.stale ? "—" : percent !== undefined ? `${percent}%` : undefined,
-            disabled: compact.running,
-            onClick: compact.open,
-          },
-        ]
-      : []),
-    ...(session.clear
-      ? [
-          {
-            id: "clear",
-            icon: (
-              <>
-                <CleaningServicesOutlined />
-                <CacheImpactMark />
-              </>
-            ),
-            label: "Clear conversation · start with a fresh context",
-            shortcut: DESKTOP_SHORTCUTS.clear,
-            foldRank: 2,
-            onClick: session.clear.open,
-          },
-        ]
-      : []),
-    ...(props.onFork
-      ? [
-          {
-            id: "fork",
-            icon: <CallSplitOutlined />,
-            label: "Fork session",
-            path: "TF",
-            foldRank: 1,
-            onClick: props.onFork,
-          },
-        ]
-      : []),
-    {
-      id: "overflow",
-      active: moreOpen,
-      dropdown: moreOpen ? "open" : true,
-      icon: <MoreHoriz />,
-      label: "More prompt actions",
-      path: "E",
-      onClick: openMore,
-    },
-    {
-      id: "stop",
-      icon: <Stop />,
-      label: "Stop current turn",
-      shortcut: DESKTOP_SHORTCUTS.stop,
-      tone: session.stop.busy ? "error" : "neutral",
-      disabled: !session.stop.busy,
-      onClick: session.stop.open,
-    },
-    {
-      id: "send",
-      tone: "primary",
-      label: opensDelivery
-        ? `${props.sendDescription} · Choose delivery mode`
-        : props.sendDescription,
-      icon: props.sendIcon ?? <Send />,
-      dropdown: opensDelivery ? (deliveryOpen ? "open" : true) : undefined,
-      active: props.progress,
-      shortcut: "Mod+Enter",
-      disabled: !ready,
-      onClick: primarySubmit(props),
-    },
-  ];
-  return quietDeliveryActions(specs);
-}
-
-function ActionMenu({
-  anchor,
-  close,
-  specs,
+/** The delivery strip has fixed owners; there are no secondary choices to
+ * fold into a menu. Only an exceptionally narrow (or font-scaled) pane
+ * scrolls the whole strip, starting at the Send edge. Measure the real
+ * controls instead of reserving a fixed-width slot for unknown cache data. */
+function PromptDeliveryRow({
+  props,
+  ready,
+  onSave,
+  saveReady,
+  saveTitle,
+  scoped,
+  stopInScope,
+  dockVisible,
 }: {
-  anchor: HTMLElement | null;
-  close: () => void;
-  specs: readonly PromptChipSpec[];
+  props: ToolbarViewProps;
+  ready: boolean;
+  onSave: (() => void) | undefined;
+  saveReady: boolean;
+  saveTitle: string;
+  scoped: boolean;
+  stopInScope: boolean;
+  dockVisible: boolean;
 }) {
+  const { bar, start, end } = usePinnedDeliveryEdge();
+  const opensDelivery = promptSubmitUsesPicker(props);
+  const { session } = props;
   return (
-    <Menu
-      open={anchor !== null}
-      anchorEl={anchor}
-      onClose={close}
-      slotProps={{ list: { onClickCapture: guardToolbarClick } }}
-      anchorOrigin={{ vertical: "top", horizontal: "left" }}
-      transformOrigin={{ vertical: "bottom", horizontal: "left" }}
+    <Box
+      data-composer-delivery
+      onClickCapture={guardToolbarClick}
+      sx={{ px: uiSize(6), py: uiSize(3), minWidth: 0 }}
     >
-      {specs.map((item) => (
-        <MenuItem
-          key={item.id}
-          disabled={item.disabled}
-          onClick={() => {
-            // Retire this menu's focus owner before opening another picker.
-            flushSync(close);
-            item.onClick();
-          }}
+      <Box
+        ref={bar}
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(3),
+          py: uiSize(2),
+          minWidth: 0,
+          overflowX: "auto",
+          overflowY: "hidden",
+          scrollbarWidth: "none",
+        }}
+      >
+        <Box
+          ref={start}
+          sx={{ display: "flex", alignItems: "center", gap: uiSize(3), flexShrink: 0 }}
         >
-          <ListItemIcon>{item.icon}</ListItemIcon>
-          <ListItemText>{item.label}</ListItemText>
-          {promptKey(item) && <Keycap keys={promptKey(item)!} state="inactive" size="xs" />}
-        </MenuItem>
-      ))}
-    </Menu>
+          <PromptChip
+            spec={{
+              id: props.onSave ? "save-edit" : "save-draft",
+              label: saveTitle,
+              icon: <SaveOutlined />,
+              shortcut: DESKTOP_SHORTCUTS.saveDraft,
+              disabled: !saveReady,
+              onClick: () => onSave?.(),
+            }}
+            inScope={scoped}
+          />
+          {props.onDiscard && (
+            <PromptChip
+              spec={{
+                id: "buffer-discard",
+                label: "Discard unsaved changes",
+                icon: <DeleteOutline />,
+                shortcut: "ZQ",
+                tone: "danger",
+                disabled: props.pending,
+                onClick: props.onDiscard,
+              }}
+              data-buffer-action="discard"
+              inScope={scoped}
+            />
+          )}
+        </Box>
+        <Box
+          ref={end}
+          sx={{ display: "flex", alignItems: "center", gap: uiSize(3), flexShrink: 0, ml: "auto" }}
+        >
+          {!dockVisible && (
+            <PromptChip
+              spec={{
+                id: "stop",
+                icon: <Stop />,
+                label: "Stop current turn",
+                shortcut: DESKTOP_SHORTCUTS.stop,
+                tone: session.stop.busy ? "error" : "neutral",
+                disabled: !session.stop.busy,
+                onClick: session.stop.open,
+              }}
+              inScope={stopInScope}
+            />
+          )}
+          {props.cacheCue}
+          <PromptChip
+            spec={{
+              id: "send",
+              tone: "primary",
+              label: opensDelivery
+                ? `${props.sendDescription} · Choose delivery mode`
+                : props.sendDescription,
+              icon: props.sendIcon ?? <Send />,
+              dropdown: opensDelivery ? (props.deliveryOpen ? "open" : true) : undefined,
+              active: props.progress,
+              shortcut: "Mod+Enter",
+              disabled: !ready,
+              onClick: primarySubmit(props),
+            }}
+            ref={props.sendButtonRef}
+            inScope={scoped}
+            aria-busy={props.pending || undefined}
+          />
+        </Box>
+      </Box>
+    </Box>
   );
 }
 
@@ -389,32 +332,24 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   const { session } = props;
   const { onSaveDraft, stagedDraft } = useContext(DesktopPromptDeliveryContext);
   const onSave = props.onSave ?? onSaveDraft;
-  const saveTitle =
-    onSaveDraft && !props.onSave
-      ? "Save to Draft"
-      : stagedDraft
-        ? "Save changes to draft"
-        : "Save changes to pending message";
+  const saveTitle = !props.onSave
+    ? "Save to Draft"
+    : stagedDraft
+      ? "Save changes to draft"
+      : "Save changes to pending message";
   const workspace = useDesktopWorkspace();
   const dockVisible = promptConversationDockVisible(useOptionalStage());
   const tokens = useUiTokens();
   const sourceMode = useComposerSourceMode();
   const overlayOwnsKeys = useContext(DesktopExclusiveLayerContext) !== null || props.overlayOpen;
   const formatRef = useRef<HTMLButtonElement>(null);
-  const moreRef = useRef<HTMLButtonElement>(null);
   const toolbarRef = useRef<HTMLDivElement>(null);
   const [formatAnchor, setFormatAnchor] = useState<HTMLElement | null>(null);
   const [fileAnchor, setFileAnchor] = useState<HTMLElement | null>(null);
-  const [moreAnchor, setMoreAnchor] = useState<HTMLElement | null>(null);
-  const [folded, setFolded] = useState<readonly string[]>([]);
   const scoped = !overlayOwnsKeys && workspace.focusedRegion === "prompt.composer";
   const ready = props.sendable && !props.pending;
   const canInsert = props.canInsert;
   const saveReady = Boolean(onSave && props.canSave && !props.pending);
-  const openMore = (): void => {
-    moreRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    setMoreAnchor(moreRef.current);
-  };
   const openFile = (): void =>
     setFileAnchor(
       toolbarRef.current?.querySelector<HTMLElement>('[data-composer-action="attach"]') ??
@@ -436,7 +371,6 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     canJumpFront: ready && props.canJumpFront,
     canForce: ready && props.primaryAction !== "save",
     canSteer: Boolean(ready && session.stop.busy && props.canCurrentTurn && props.onCurrentTurn),
-    canFork: !!props.onFork,
     submit: primarySubmit(props),
     steer: () => props.onCurrentTurn?.(),
     save: () => onSave?.(),
@@ -447,40 +381,9 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     attach: props.onAttach,
     front: props.onJumpFront,
     delivery: props.onForce,
-    fork: () => props.onFork?.(),
-    more: openMore,
     formatMenu: () => setFormatAnchor(formatRef.current),
     format,
   });
-  const specs = deliverySpecs(props, ready, saveReady, openMore, moreAnchor !== null);
-  const { row, overflow } = partitionPromptDelivery(specs, folded, dockVisible);
-  const menu = [
-    ...(onSaveDraft && !props.onSave
-      ? [
-          {
-            id: "save-draft",
-            icon: <SaveOutlined />,
-            label: "Save to Draft",
-            shortcut: DESKTOP_SHORTCUTS.saveDraft,
-            disabled: !saveReady,
-            onClick: onSaveDraft,
-          },
-        ]
-      : []),
-    ...overflow,
-    ...(props.primaryAction === "save"
-      ? []
-      : [
-          {
-            id: "delivery-mode",
-            icon: <CallMergeRounded />,
-            label: "Choose delivery mode",
-            shortcut: "Alt+Enter",
-            disabled: !ready,
-            onClick: props.onForce,
-          },
-        ]),
-  ];
   return (
     <KeyScope focused={scoped}>
       <Box
@@ -517,34 +420,22 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
           onFormat={format}
           onToggleSourceMode={toggleComposerSourceMode}
         />
-        <Box data-composer-delivery onClickCapture={guardToolbarClick}>
-          <PromptFoldRow
-            specs={row}
-            moreRef={moreRef}
-            cacheCue={props.cacheCue}
-            inScope={scoped}
-            stopInScope={!overlayOwnsKeys}
-            renderSend={(spec) => (
-              <PromptChip
-                data-composer-action="send"
-                spec={spec}
-                ref={props.sendButtonRef}
-                inScope={scoped}
-                aria-busy={props.pending || undefined}
-              />
-            )}
-            onFolded={(next) =>
-              setFolded((prev) => (prev.join("|") === next.join("|") ? prev : next))
-            }
-          />
-        </Box>
+        <PromptDeliveryRow
+          props={props}
+          ready={ready}
+          onSave={onSave}
+          saveReady={saveReady}
+          saveTitle={saveTitle}
+          scoped={scoped}
+          stopInScope={!overlayOwnsKeys}
+          dockVisible={dockVisible}
+        />
         <FileMenu
           anchor={fileAnchor}
           close={() => setFileAnchor(null)}
           reference={reference}
           attach={props.onAttach}
         />
-        <ActionMenu anchor={moreAnchor} close={() => setMoreAnchor(null)} specs={menu} />
         {session.dialogs}
       </Box>
     </KeyScope>

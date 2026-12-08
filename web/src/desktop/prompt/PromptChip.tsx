@@ -33,9 +33,6 @@ export interface PromptChipSpec {
   onClick: () => void;
   dropdown?: boolean | "open" | undefined;
   opens?: boolean | undefined;
-  foldRank?: number | undefined;
-  /** Secondary actions belong in More until the bar has this much design-px room. */
-  foldBelow?: number | undefined;
 }
 
 export function promptKey(spec: Pick<PromptChipSpec, "shortcut" | "path">): string | undefined {
@@ -61,12 +58,10 @@ export function guardToolbarClick(
 export function PromptChip({
   spec,
   inScope = true,
-  measure = false,
   ...button
 }: {
   spec: PromptChipSpec;
   inScope?: boolean;
-  measure?: boolean;
 } & Omit<ButtonBaseProps, "onClick" | "disabled" | "children" | "ref"> & {
     ref?: React.Ref<HTMLButtonElement> | undefined;
   }) {
@@ -94,7 +89,7 @@ export function PromptChip({
   return (
     <ButtonBase
       {...button}
-      data-composer-action={measure ? undefined : id}
+      data-composer-action={id}
       data-ui-chrome-action={tone === "error" ? "danger" : tone}
       aria-label={label}
       title={keys ? `${label} · ${keys}` : label}
@@ -102,7 +97,6 @@ export function PromptChip({
       aria-expanded={spec.dropdown ? spec.dropdown === "open" : button["aria-expanded"]}
       aria-haspopup={spec.dropdown ? "menu" : button["aria-haspopup"]}
       disabled={disabled}
-      tabIndex={measure ? -1 : button.tabIndex}
       onPointerDown={(event) => {
         if (event.button === 0) event.preventDefault();
       }}

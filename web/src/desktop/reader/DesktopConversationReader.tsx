@@ -3,6 +3,7 @@ import {
   AutoStoriesOutlined,
   CallSplitOutlined,
   CleaningServicesOutlined,
+  Compress,
   CloseRounded,
   CodeOutlined,
   ContentCopyOutlined,
@@ -38,6 +39,7 @@ import {
   KeyScope,
   PaneControlDock,
   PaneControlDockDivider,
+  Progress,
   UI_RADIUS,
   UI_TYPE,
   uiFocusItemSx,
@@ -49,6 +51,7 @@ import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { DesktopExclusiveLayerContext } from "../commands/desktopLayerState";
 import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
 import { guardToolbarClick } from "../prompt/PromptChip";
+import type { DesktopSessionActions } from "../useDesktopSessionActions";
 import type { PaneSlotId } from "../stage/tilingStore";
 import {
   MessageJumpPopover,
@@ -58,6 +61,7 @@ import {
 import { type DockDensity, useDockDensity } from "./DockOverflowPopover";
 import {
   useDesktopReaderController,
+  compactContextPercent,
   type ReaderMessageAction,
   type ReaderMessageCursor,
 } from "./useDesktopReaderController";
@@ -65,6 +69,7 @@ import {
 export interface ConversationLifecycle {
   stop: { busy: boolean; open: () => void; inScope?: boolean };
   clear?: { open: () => void; inScope?: boolean };
+  compact?: NonNullable<DesktopSessionActions["compact"]> & { inScope?: boolean };
 }
 
 export interface DesktopConversationReaderProps extends TranscriptProps {
@@ -202,7 +207,7 @@ const CURSOR_ACTIONS = [
 
 /** A real disabled button keeps both the slot and its inactive keycap.
  * The wrapper makes rich hover hints available even on disabled buttons. */
-function DockAction(props: Omit<ComponentProps<typeof ChromeAction>, "text" | "nativeTitle">) {
+function DockAction(props: Omit<ComponentProps<typeof ChromeAction>, "nativeTitle">) {
   const [hintAnchor, setHintAnchor] = useState<HTMLElement | null>(null);
   return (
     <Box
@@ -301,7 +306,66 @@ function LifecycleControls({
           onClick={() => lifecycle?.stop.open()}
         />
       </Box>
-      <Box data-dock-action="clear" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>
+      <ContextManagementControls lifecycle={lifecycle} inScope={inScope} />
+    </>
+  );
+}
+
+function ContextManagementControls({
+  lifecycle,
+  inScope,
+}: {
+  lifecycle?: ConversationLifecycle | undefined;
+  inScope: boolean;
+}) {
+  const compact = lifecycle?.compact;
+  const percent = compactContextPercent(compact);
+  return (
+    <Box
+      role="group"
+      aria-label="Context management"
+      data-dock-context-management
+      onClickCapture={guardToolbarClick}
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        gap: uiSize(3),
+        flexWrap: "wrap",
+        maxWidth: "100%",
+      }}
+    >
+      <Box data-dock-action="compact" sx={{ display: "flex" }}>
+        <DockAction
+          icon={
+            percent === undefined ? (
+              <Compress />
+            ) : (
+              <Progress variant="ring" value={percent} size={14} />
+            )
+          }
+          text={
+            <Box
+              component="span"
+              sx={{
+                display: "inline-block",
+                minWidth: "4ch",
+                textAlign: "right",
+                fontVariantNumeric: "tabular-nums",
+              }}
+            >
+              {percent === undefined ? "—" : `${percent}%`}
+            </Box>
+          }
+          label={compact?.title ?? "Compact conversation"}
+          shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.compact).join(" ")}
+          scope="global"
+          inScope={compact?.inScope ?? inScope}
+          disabled={!compact || compact.running}
+          onClick={() => compact?.open()}
+        />
+      </Box>
+      <Box data-dock-action="clear" sx={{ display: "flex" }}>
         <DockAction
           icon={<CleaningServicesOutlined />}
           label="Clear conversation · start with a fresh context"
@@ -313,7 +377,7 @@ function LifecycleControls({
           onClick={() => lifecycle?.clear?.open()}
         />
       </Box>
-    </>
+    </Box>
   );
 }
 

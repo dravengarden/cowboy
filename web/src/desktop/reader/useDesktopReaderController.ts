@@ -42,6 +42,23 @@ import type { TranscriptMessage } from "./MessageJumpPopover";
 
 export type ReaderMessageAction = "y" | "Y" | "B" | "L" | "o";
 
+/** A stale reading kept after compaction is not live context usage. */
+export function compactContextPercent(
+  reading: { used: number; size: number; stale: boolean } | undefined,
+): number | undefined {
+  if (
+    !reading ||
+    reading.stale ||
+    !(reading.size > 0) ||
+    !Number.isFinite(reading.size) ||
+    !Number.isFinite(reading.used)
+  )
+    return undefined;
+  return reading.used > 0
+    ? Math.max(1, Math.round(Math.min(100, (reading.used / reading.size) * 100)))
+    : 0;
+}
+
 export interface ReaderMessageCursor {
   id: string;
   key: string;

@@ -25,7 +25,8 @@ const ENTRIES: Readonly<Record<string, [string, number]>> = {
   "review-compare": ["runReviewCompareBrowserConformance", 4],
   "info-metrics": ["runInfoMetricsBrowserConformance", 38],
   "about-layout": ["runAboutLayoutBrowserConformance", 15],
-  "desktop-composer": ["runDesktopComposerBrowserConformance", 29],
+  "desktop-composer": ["runDesktopComposerBrowserConformance", 33],
+  "draft-queue-lifecycle": ["runDraftQueueLifecycleBrowserConformance", 4],
   "draft-documents": ["runDraftDocumentsBrowserConformance", 12],
   "editor-plugin-sandbox": ["runEditorPluginSandboxBrowserConformance", 4],
   "managed-calls": ["runManagedCallsBrowserConformance", 16],
@@ -92,7 +93,7 @@ if (suite === "draft-documents") {
 
 const page = await openFixturePage(
   endpoint,
-  suite,
+  suite === "draft-queue-lifecycle" ? "desktop-composer" : suite,
   (token) =>
     `<!doctype html><script>
 localStorage.setItem("cowboy:theme-system-default-v1", "1");

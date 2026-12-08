@@ -149,6 +149,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   const idleOpening = useRef(false);
   const open = props.anchor !== null;
   const idleReady = desktopIdleDeliveryMenu({ desktop, ...props });
+  const queueFirst = lifecycle && props.busy && !props.queued && props.queueCount > 0;
   useDesktopFocusLayer(
     deliveryPickerLayer(layerId, lifecycle && Boolean(onSaveDraft), props.busy),
     desktop && open,
@@ -295,7 +296,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     stop: () => {
       if (props.busy || !lifecycle) props.onStop();
     },
-    keys: { desktop, saveDraft: lifecycle && Boolean(onSaveDraft) },
+    keys: { desktop, saveDraft: lifecycle && Boolean(onSaveDraft), queueFirst },
   });
   commands.current = {
     interact: (): void => {
@@ -306,7 +307,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     stop: () => {
       if (props.busy || !lifecycle) props.onStop();
     },
-    keys: { desktop, saveDraft: lifecycle && Boolean(onSaveDraft) },
+    keys: { desktop, saveDraft: lifecycle && Boolean(onSaveDraft), queueFirst },
   };
   if (!open) return null;
   const menu = (

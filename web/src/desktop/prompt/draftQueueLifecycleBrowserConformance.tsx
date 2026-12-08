@@ -5,7 +5,6 @@ import { flushSync } from "react-dom";
 import { BrowserProductTheme } from "../../browserProductTheme";
 import { PlatformComposerEditor } from "../../composer/PlatformComposerEditor";
 import type { ComposerEditorHandle } from "../../ComposerEditor";
-import { checkDeliveryPicker } from "../../deliveryPickerBrowserConformance";
 import { isMac } from "../../platform";
 import type { Inbound, SessionMeta } from "../../protocol";
 import { syncRemoteQueueEditing } from "../../queueEditingHold";
@@ -91,6 +90,7 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
     paused: false,
   };
   let live = session;
+  let sendable = true;
   let waiting: QueuedMessage[] = [];
   let drafts: QueuedMessage[] = [];
   let focusPrompt = noop;
@@ -150,7 +150,7 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
           newPromptEditorRef={editor}
           sendButtonRef={sendRef}
           newPrompt={{
-            sendable: true,
+            sendable,
             canInsert: true,
             canJumpFront: waiting.length > 0,
             canForce: true,
@@ -229,7 +229,22 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
   const clickSend = () => click('[data-composer-action="send"]');
 
   try {
+    sendable = false;
     await render();
+    const saveButton = () =>
+      host.querySelector<HTMLButtonElement>('[data-composer-action="save-draft"]');
+    assert(saveButton()?.disabled, "Empty New Prompt keeps a disabled Save to Draft");
+    const emptySave = saveButton();
+    sendable = true;
+    await render();
+    assert(
+      saveButton() === emptySave && !saveButton()?.disabled,
+      "Typing enables the fixed Save slot without remounting",
+    );
+    assert(
+      !host.querySelector('[data-composer-action="overflow"]'),
+      "There is no prompt action overflow",
+    );
     flushSync(focusPrompt);
     editor.current?.focusEnd();
     press("Enter", "Enter", mod);
@@ -279,29 +294,14 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
     await tick();
     press("s", "KeyS", mod);
     assert(modes.at(-1) === "save_draft", "New Prompt Mod+S saves to Drafts");
-    click('[data-composer-action="overflow"]');
-    await until(
-      () =>
-        [...document.querySelectorAll('[role="menuitem"]')].some((el) =>
-          el.textContent?.includes("Save to Draft"),
-        ),
-      "More contains Save to Draft",
-    );
-    const save = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((el) =>
-      el.textContent?.includes("Save to Draft"),
-    )!;
-    flushSync(() => save.click());
+    click('[data-composer-action="save-draft"]');
     await tick();
     assert(
       modes.filter((mode) => mode === "save_draft").length === 3,
-      "Overflow uses the same save handler",
-    );
-    await until(
-      () => !document.querySelector('[role="menu"]'),
-      "Overflow retires before reopening delivery",
+      "Footer Save uses the same capture handler",
     );
     clickSend();
-    await menuOpen("idle Send click after overflow");
+    await menuOpen("idle Send click after direct Save");
     press("s", "KeyS", mod);
     await menuClosed();
     assert(
@@ -313,6 +313,7 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
     );
 
     live = { ...live, status: "busy" };
+    waiting = [message("waiting-first"), message("waiting-second")];
     await render();
     clickSend();
     await menuOpen("busy Send click");
@@ -321,9 +322,9 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
       "Checkpoint choice appears",
     );
     for (const label of [
-      "Steer current turn",
+      "Steer now",
       "Next checkpoint",
-      "Queue next (#1)",
+      "Run next · queue first",
       "Queue at end",
       "Queue & pause drain",
       "Save to Draft",
@@ -336,7 +337,33 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
     }
     press("Escape", "Escape");
     await menuClosed();
-    results.push("Busy delivery routes stay explicit and Esc never submits");
+    clickSend();
+    await menuOpen("busy Send for run-next");
+    const frontChoice = rows().find((el) => el.dataset.deliveryCommand === "front");
+    assert(frontChoice?.querySelector("kbd"), "Priority action exposes its keyboard mnemonic");
+    const before = modes.length;
+    press("j", "KeyJ");
+    assert(modes.length === before, "Lower-case j moves the cursor rather than sending");
+    press("J", "KeyJ", { shiftKey: true, isComposing: true });
+    assert(modes.length === before, "IME cannot run the priority action");
+    press("J", "KeyJ", { shiftKey: true });
+    await menuClosed();
+    assert(
+      modes.length === before + 1 && modes.at(-1) === "front",
+      "Capital J submits queue first exactly once",
+    );
+    await tick();
+    flushSync(focusPrompt);
+    editor.current?.focusEnd();
+    press("k", "KeyK", isMac ? { metaKey: true } : { altKey: true });
+    press("j", "KeyJ");
+    assert(
+      modes.length === before + 2 && modes.at(-1) === "front",
+      "Leader J retains direct priority delivery",
+    );
+    results.push(
+      "Busy delivery routes stay explicit, capital J submits queue first, and Esc never submits",
+    );
 
     live = { ...live, status: "running", paused: true };
     waiting = [
@@ -438,6 +465,12 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
         document.activeElement?.closest('[data-desktop-region="prompt.composer"]'),
       "Edited Draft becomes deliverable and owns keyboard focus",
     );
+    assert(
+      host.querySelector('[data-composer-action="save-edit"]:not(:disabled)') &&
+        host.querySelector('[data-composer-delivery] [data-buffer-action="discard"]') &&
+        !host.querySelector('[data-desktop-buffer-bar] [data-buffer-action="discard"]'),
+      "Editing a Draft promotes Save changes and Discard into the fixed footer",
+    );
     press("Enter", "Enter", mod);
     await menuOpen("Draft editor Mod+Enter");
     assert(
@@ -467,6 +500,5 @@ export async function runDraftQueueLifecycleBrowserConformance(): Promise<string
     rt.presentedState = prior.presented;
     clearImeStatus();
   }
-  results.push(await checkDeliveryPicker());
   return results;
 }

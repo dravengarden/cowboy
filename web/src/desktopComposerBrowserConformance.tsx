@@ -2,6 +2,7 @@ import { reachableControl, runPromptBrowserConformance } from "./desktop/prompt/
 import { checkInputVim } from "./desktop/inputVimBrowserConformance";
 import { checkImeShortcutChrome } from "./desktop/imeShortcutBrowserConformance";
 import { checkDeliveryPicker } from "./deliveryPickerBrowserConformance";
+import { runDraftQueueLifecycleBrowserConformance } from "./desktop/prompt/draftQueueLifecycleBrowserConformance";
 import {
   checkNativeMarkdownLinks,
   checkUnavailableMarkdownImage,
@@ -44,9 +45,12 @@ import {
 } from "./desktop/commands/workspaceShortcuts";
 import { clearImeStatus, setImeComposing } from "./desktop/vim/imeStatusStore";
 import { isMac } from "./platform";
+import { getVimSetting, setVimSetting } from "./vimSetting";
 import type { SessionMeta } from "./protocol";
 import type { QueuedMessage } from "./store/types";
 import { rt, setInteractiveState } from "./store/state";
+
+export { runDraftQueueLifecycleBrowserConformance };
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 35));
 async function waitForMenuClose(): Promise<void> {
@@ -64,14 +68,6 @@ function laidOutControl(item: HTMLElement): boolean {
     getComputedStyle(item).visibility === "visible" &&
     !item.closest("[inert],[aria-hidden=true]")
   );
-}
-
-function actionMenuItem(label: string): HTMLElement {
-  const item = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find((row) =>
-    row.textContent?.includes(label),
-  );
-  check(item && item.getAttribute("aria-disabled") !== "true", `Enabled ${label} in More`);
-  return item;
 }
 
 /** Exercise the live Workbench dispatch and the actual delivery picker,
@@ -311,24 +307,14 @@ async function checkSmartPromptDelivery(): Promise<string> {
         const beforeOverride = calls.length;
         press("Enter", "Enter", { altKey: true });
         await expectPicker(beforeOverride, "Idle Alt+Enter", true, "send_and_pause");
-        const overflow = host.querySelector<HTMLButtonElement>('[data-composer-action="overflow"]');
-        check(overflow, "More prompt actions");
-        flushSync(() => overflow.click());
-        await tick();
-        const choose = actionMenuItem("Choose delivery mode");
         check(
-          choose.querySelector("kbd")?.getAttribute("aria-label") ===
-            desktopShortcutCaps("Alt+Enter").join(" "),
-          "More retains delivery override chord, even while idle",
+          !host.querySelector('[data-composer-action="overflow"]'),
+          "Delivery needs no secondary menu",
         );
         check(
-          ![...document.querySelectorAll('[role="menuitem"]')].some(
-            item => /save as.*draft|schedule/i.test(item.textContent ?? ""),
-          ),
-          "No parked draft or scheduling actions in overflow",
+          host.querySelector('[data-composer-action="save-draft"]:not(:disabled)'),
+          "Save to Draft is a real first-class action",
         );
-        flushSync(() => choose.click());
-        await expectPicker(beforeOverride + 1, "Idle More → Choose delivery mode", true);
       }
     }
     return "Desktop Send click and Mod+Enter always open Deliver; idle pre-highlights Send, and immediate mode selection or Escape retains the single button and caret";
@@ -494,6 +480,10 @@ export async function runDesktopComposerBrowserConformance(
   const click = (id: string): void => flushSync(() => button(id).click());
   const results: string[] = [];
   const originalFont = document.documentElement.style.fontSize;
+  const originalVim = getVimSetting();
+  // The opening harness deliberately renders a non-Vim editor; the global
+  // format-chord policy must agree (Ctrl+B/Ctrl+I otherwise belong to Vim).
+  setVimSetting(false);
   try {
     const smartDelivery = await checkSmartPromptDelivery();
     flushSync(() =>
@@ -535,17 +525,11 @@ export async function runDesktopComposerBrowserConformance(
         for (const item of visible) {
           check(reachableControl(item, bounds), `${item.ariaLabel} inside ${width}/${font}`);
         }
-        const folded =
-          toolbar.querySelector("[data-ui-fold-bar]")?.getAttribute("data-ui-folded")?.split("|") ??
-          [];
-        for (const id of ["run-next", "compact", "clear"]) {
-          const control = toolbar.querySelector(`[data-composer-action="${id}"]`);
-          check(
-            control?.getClientRects().length || folded.includes(id),
-            `${id} visible or folded at ${width}/${font}`,
-          );
-        }
-        for (const id of ["attach", "send", "overflow", "more"]) {
+        check(
+          !toolbar.querySelector('[data-composer-action="run-next"], [data-composer-action="compact"], [data-composer-action="clear"], [data-composer-action="overflow"]'),
+          "Context, queue-first and delivery modes have no duplicate controls",
+        );
+        for (const id of ["attach", "send", "save-draft", "more"]) {
           check(
             button(id).getClientRects().length > 0,
             `${id} remains visible at ${width}/${font}`,
@@ -580,26 +564,17 @@ export async function runDesktopComposerBrowserConformance(
             ),
           `Idle Stop stays visible and disabled before Send at ${width}/${font}`,
         );
-        const compact = toolbar.querySelector<HTMLElement>('[data-composer-action="compact"]');
         check(
-          folded.includes("compact") || compact?.textContent?.includes("51%"),
-          `Context reading stays inline or folds into More at ${width}/${font}`,
+          button("save-draft").disabled && button("save-draft").querySelector("kbd"),
+          "Standalone toolbar keeps the unavailable Save to Draft slot mounted and disabled",
         );
-        for (const id of ["compact", "clear"]) {
-          if (!toolbar.querySelector(`[data-composer-action="${id}"]`)) continue;
-          const keycap = button(id).querySelector("kbd");
-          check(
-            keycap !== null && keycap.getClientRects().length > 0,
-            `${id} keeps its shortcut beside the control at ${width}/${font}`,
-          );
-        }
-        // Delivery is one line: actions fold into menus before they wrap.
+        // The fixed delivery strip stays on one line, with a scroll fallback
+        // at exceptionally narrow or enlarged text widths.
         const delivery = [
           ...toolbar.querySelectorAll<HTMLElement>("[data-composer-delivery] button"),
         ].filter(laidOutControl);
         const tops = delivery.map((item) => Math.round(item.getBoundingClientRect().bottom));
-        // L63 folds complete secondary chips; the visible delivery row
-        // stays aligned even when the mandatory strip must scroll.
+        // The strip stays aligned even when the mandatory controls must scroll.
         check(
           Math.max(...tops) - Math.min(...tops) <= 6,
           `Delivery row stays on one line at ${width}/${font}: ${delivery
@@ -651,18 +626,8 @@ export async function runDesktopComposerBrowserConformance(
       calls.at(-1) === "force",
       "Idle Alt+Enter opens delivery even without a contextual force hint",
     );
-    for (const width of [400, 960]) {
-      container.style.width = `${width}px`;
-      await tick();
-      sequence("E");
-      await tick();
-      flushSync(() => actionMenuItem("Choose delivery mode").click());
-      await waitForMenuClose();
-      check(calls.at(-1) === "force", "More opens the same delivery override");
-      editorRef.current.focusSelection(selection);
-    }
-    check(!commands.list().some(c => ["composer.schedule", "composer.saveDraft", "composer.savePending", "document.useInSession", "document.copyToSession"].includes(c.id)), "Retired commands are not registered in the normal prompt");
-    results.push("No schedule or parked draft commands in the normal Prompt palette");
+    check(!commands.list().some(c => ["composer.schedule", "composer.saveDraft", "composer.savePending", "composer.overflow", "composer.fork", "document.useInSession", "document.copyToSession"].includes(c.id)), "Retired and unavailable actions are not registered in the normal prompt");
+    results.push("No schedule or junk-drawer commands; Save stays mounted even without a handler");
     // Space leader (FOCUS.md "Leader"): armed only where Matrix owns the
     // key, lights every live slot, and leaves typed spaces alone.
     {
@@ -781,16 +746,18 @@ export async function runDesktopComposerBrowserConformance(
     {
       // Obsidian's direct chords run the same format commands as ␣B / ␣I.
       const editor = editorRef.current!;
+      flushSync(() => workspace.focusRegion("prompt.composer"));
       if (editor.getValue().trim() === "") editor.insertText("word");
       const mod = isMac ? { metaKey: true } : { ctrlKey: true };
       const original = editor.getValue();
       const end = original.search(/\s|$/);
       editor.focusSelection({ anchor: 0, head: end });
+      await tick();
       key("b", "KeyB", mod);
       await tick();
       check(
         editor.getValue() === `**${original.slice(0, end)}**${original.slice(end)}`,
-        `Mod+B toggles bold: ${JSON.stringify(editor.getValue())}`,
+        `Mod+B toggles bold: ${JSON.stringify(editor.getValue())} (focus=${document.activeElement?.className}, region=${workspace.focusedRegion}, mode=${workspace.mode})`,
       );
       const bold = editor.getValue();
       editor.focusSelection(editor.getSelection());
@@ -823,7 +790,7 @@ export async function runDesktopComposerBrowserConformance(
     key("s", "KeyS", isMac ? { metaKey: true } : { ctrlKey: true });
     key("Enter", "Enter", { altKey: true });
     check(calls.length === before, "Unavailable actions never execute from keys");
-    for (const id of ["slash", "attach", "send"])
+    for (const id of ["slash", "attach", "send", "save-draft"])
       check(button(id).disabled, `${id} disabled truthfully`);
     for (const options of [
       { pending: true, progress: true },
@@ -864,17 +831,16 @@ export async function runDesktopComposerBrowserConformance(
     check(calls.at(-1) === "force", "Queue Mod+Enter opens the same delivery choices");
     container.style.width = "320px";
     await tick();
-    const qRow = container.querySelector<HTMLElement>("[data-ui-fold-bar='prompt-actions']")!;
+    const qRow = container.querySelector<HTMLElement>("[data-composer-delivery]")!;
     const qBounds = qRow.getBoundingClientRect();
     check(
       [...qRow.querySelectorAll<HTMLButtonElement>("button")]
         .filter(laidOutControl)
         .every((item) => reachableControl(item, qBounds)) &&
         button("send").getBoundingClientRect().right <= qBounds.right + 1,
-      "Queue edit folds actions without clipping at 320px",
+      "Queue edit keeps fixed actions reachable without clipping at 320px",
     );
-    // The remaining command-scope checks inspect inline Save, so restore a
-    // roomy pane rather than leaving it folded into More at enlarged fonts.
+    // Restore a roomy pane for the command-scope checks.
     container.style.width = "960px";
     results.push(
       "Empty, unavailable, preparing/queued, paused and pending states keep stable controls and disabled bindings",
@@ -994,6 +960,7 @@ export async function runDesktopComposerBrowserConformance(
     results.push(
       "Formatting menu and Escape respect exclusive shortcut scope and preserve the editor",
     );
+    setVimSetting(originalVim);
     results.push(await checkComposerDraftPersistence());
     results.push(await checkPendingPanelLayout());
     results.push(await checkCallNoticeLayout());
@@ -1007,9 +974,11 @@ export async function runDesktopComposerBrowserConformance(
     results.push(await checkInputVim());
     results.push(await checkPromptSuggestion());
     results.push(...(await runPromptBrowserConformance()));
+    results.push(...(await runDraftQueueLifecycleBrowserConformance()));
     return results;
   } finally {
     clearImeStatus();
+    setVimSetting(originalVim);
     document.documentElement.style.fontSize = originalFont;
     if (new URL(location.href).searchParams.has("preview")) {
       container.style.width = new URL(location.href).searchParams.get("width") ?? "600px";

@@ -2,6 +2,7 @@ import type { SessionMeta } from "../protocol";
 import { openAppSettings } from "../appSettings";
 import { useShellActions, runShellAction } from "./tiling/useStageResilience";
 import { useOptionalStage } from "./tiling/stageContext";
+import { writableSession } from "./tiling/stageModel";
 import { useDesktopCommandActions, type DesktopCommand } from "./commands/DesktopCommandProvider";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useNativeAccountUsage } from "../nativeAccountUsage";
@@ -93,16 +94,16 @@ function useCockpitTopBarCommands(
         run: () => requestNewFrom(sessionId),
       },
       {
-        // TF in the Prompt belongs to composer.fork; SF remains the
-        // global Replace or Fork command. The bar also exposes its own TF
-        // while it owns focus, without competing with the Prompt binding.
+        // TF is the session-level shortcut, independent of Prompt focus.
+        // The lineage dialog and Sessions menu expose the same operation.
         id: "topbar.replaceOrFork",
-        title: "Replace or Fork Session",
-        group: "Top Bar",
+        title: "Fork session",
+        description: "Open Replace or Fork for the current session",
+        group: "Conversation",
         sequence: desktopLeaderSequence("TF"),
-        regions: ["topbar.controls"],
         surface: "session",
-        when: () => shellRef.current.controls.headless && session !== undefined && !session.system,
+        leaderAnywhere: true,
+        when: () => writableSession(shellRef.current.session),
         run: () => requestNewFrom(sessionId),
       },
       {

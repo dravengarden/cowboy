@@ -10,7 +10,7 @@ const toolbarSource =
   (await readFile(new URL("./DesktopComposerToolbar.tsx", import.meta.url), "utf8")) +
   (await readFile(new URL("./DesktopEditorFormatRow.tsx", import.meta.url), "utf8"));
 const sessionActionsSource = await readFile(
-  new URL("./useDesktopSessionActions.tsx", import.meta.url),
+  new URL("./prompt/usePromptSessionActions.ts", import.meta.url),
   "utf8",
 );
 const embeddedControlSource = await readFile(
@@ -46,7 +46,7 @@ test("desktop session verification lives in Top Bar with a ␣TA slot", () => {
   assert(focusContract.includes("top-bar `R`/`U`/`A`/`L`/`C`/`X`"));
 });
 
-test("Compact, Clear and Stop leave the Top bar for the Prompt", () => {
+test("Compact, Clear and Stop belong to the reader dock, not the Top bar", async () => {
   for (const item of ["topbar-compact", "topbar-clear", "topbar-stop"]) {
     assertEquals(topBarSource.includes(item), false);
   }
@@ -58,24 +58,22 @@ test("Compact, Clear and Stop leave the Top bar for the Prompt", () => {
   assert(topBarSource.includes("<SessionReloadDialog"));
   assert(topBarSource.includes('keyLabel="L"'));
   assert(topBarSource.includes('shortcut: "L"'));
-  // The delivery row: conversation actions remain in the Prompt, Stop before Send.
-  const schedule = toolbarSource.indexOf('id: "schedule"');
-  const compact = toolbarSource.indexOf('id: "compact"');
-  const clear = toolbarSource.indexOf('id: "clear"');
-  const stop = toolbarSource.indexOf('id: "stop"');
-  const send = toolbarSource.indexOf('data-composer-action="send"');
-  assert(schedule === -1 && compact >= 0 && clear > compact);
-  assert(stop > clear && send > stop);
-  // Compact and Clear are Prompt-scoped chords, not a leader group.
-  assert(toolbarSource.includes("shortcut: DESKTOP_SHORTCUTS.compact"));
-  assert(toolbarSource.includes("shortcut: DESKTOP_SHORTCUTS.clear"));
+  const dock = await readFile(new URL("./reader/DesktopConversationReader.tsx", import.meta.url), "utf8");
+  assertEquals(toolbarSource.includes('id: "schedule"'), false);
+  assertEquals(toolbarSource.includes('id: "compact"'), false);
+  assertEquals(toolbarSource.includes('id: "clear"'), false);
+  assert(dock.indexOf('data-dock-action="stop"') < dock.indexOf('data-dock-action="compact"'));
+  assert(dock.indexOf('data-dock-action="compact"') < dock.indexOf('data-dock-action="clear"'));
+  assert(toolbarSource.includes("!dockVisible && ("));
+  // Keep the modifier chords in both Conversation and Prompt; only the
+  // fallback Stop is still shown in an isolated Prompt.
+  assert(dock.includes("DESKTOP_SHORTCUTS.compact"));
+  assert(dock.includes("DESKTOP_SHORTCUTS.clear"));
   assert(toolbarSource.includes("shortcut: DESKTOP_SHORTCUTS.stop"));
-  assert(sessionActionsSource.includes("await resetSession(sessionId)"));
+  assert(sessionActionsSource.includes("resetSession(sessionId)"));
   assert(sessionActionsSource.includes('id: "prompt.compact"'));
   assert(sessionActionsSource.includes('id: "prompt.clear"'));
-  assert(!sessionActionsSource.includes("leaderAnywhere: true"));
-  assert(sessionActionsSource.includes('regions: ["prompt.composer"]'));
-  assert(sessionActionsSource.includes("...PROMPT_SCOPE"));
+  assert(sessionActionsSource.includes('regions: ["prompt.composer", "conversation.transcript"]'));
 });
 
 test("desktop session actions share compact geometry without duplicate context text", () => {

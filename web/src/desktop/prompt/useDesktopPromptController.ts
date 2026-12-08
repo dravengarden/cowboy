@@ -14,7 +14,6 @@ import { isCurrentContextReady, pendingAgentSwitch } from "../../sessionContext"
 import { useAnnouncedSessionContext } from "../../SessionContextCue";
 import {
   COMPOSER_FOCUS_EVENT,
-  requestNewFrom,
   sessionSettingsEventMatches,
 } from "../../sessionSettingsOpen";
 import { useVimSetting } from "../../vimSetting";
@@ -89,7 +88,7 @@ export function useDesktopPromptController(
   const newPrompt: V4NewPromptCallbacks = {
     sendable: draft.sendable && binding.binding !== null,
     canInsert: !dead && binding.binding !== null,
-    canJumpFront: queue.length > 0,
+    canJumpFront: queue.some((row) => !row.currentTurn),
     canForce: draft.sendable && binding.binding !== null && !send.pending,
     hasUnsentPrompt: draft.text.trim().length > 0 || draft.attachments.length > 0,
     canCurrentTurn: currentTurnAvailable,
@@ -130,7 +129,6 @@ export function useDesktopPromptController(
     getDraftVersion: () => getDraft(sessionId),
     onCompositionStart: binding.onCompositionStart,
     onCompositionEnd: binding.onCompositionEnd,
-    onFork: () => requestNewFrom(sessionId),
     getText: () => editorRef.current?.getValue() ?? draft.text,
   };
   return {

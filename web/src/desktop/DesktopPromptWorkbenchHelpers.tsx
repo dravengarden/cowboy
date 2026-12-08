@@ -103,7 +103,7 @@ function WorkbenchToolbar(props: DesktopWorkbenchCanvasProps) {
       onJumpFront={actions.handleJumpFront}
       onForce={actions.handleForce}
       onSubmit={actions.handleSubmit}
-      onFork={newPrompt.onFork}
+      onDiscard={isNew ? undefined : actions.handleDiscard}
     />
   );
 }
@@ -206,7 +206,6 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
           }}
           onEscape={actions.handleEscape}
           onBack={actions.handleEscape}
-          onDiscard={actions.handleDiscard}
         />
       )}
       <WorkbenchToolbar {...props} />

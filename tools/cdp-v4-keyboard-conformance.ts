@@ -781,10 +781,10 @@ const STATES: StateDef[] = [
   },
   {
     id: "prompt-more",
-    label: "Prompt action overflow",
+    label: "Prompt formatting menu",
     story: COCKPIT,
-    enter: promptKeys("e"),
-    expect: `${node("[role=menu]")}?.textContent.includes("Choose delivery mode")`,
+    enter: promptKeys("m"),
+    expect: node("[role=menu]"),
     layer: true,
     esc: true,
   },

@@ -1,32 +1,145 @@
-import { cssTint, paletteToneVar } from "./ui/themes/variables";
-import { UI_RADIUS, uiSize } from "./ui/tokens/designTokens";
 import { useEffect, useMemo, useState } from "react";
-import { Box, ButtonBase, Stack, Tooltip, Typography } from "@mui/material";
+import { Box, ButtonBase } from "@mui/material";
 import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { fetchSessionCacheMetrics, type SessionCacheMetricsResponse } from "./cacheMetricsApi";
 import { useCacheProtectionStatus } from "./ContextRolloverSettings";
-import { useUiTokens } from "./ui";
-import type { MetricTone } from "./InfoMetricVisuals";
+import { HintTooltip } from "./HintTooltip";
+import {
+  UI_CHIP_LABEL,
+  UI_FONT_FAMILY,
+  UI_RADIUS,
+  uiFocusControlChromeSx,
+  uiHitSlop,
+  uiSize,
+  useUiTokens,
+} from "./ui";
+import {
+  TooltipCard,
+  TooltipFooter,
+  TooltipHeader,
+  TooltipKvList,
+  TooltipSection,
+  TooltipTag,
+} from "./ui/tooltip";
 import { currentProviderEntry, useProviderCatalog } from "./providerCatalog";
-import { deriveCacheGlanceCue } from "./sessionCacheUi";
+import { deriveCacheGlanceCue, type CacheGlanceCue } from "./sessionCacheUi";
 import { openSessionSettings } from "./sessionSettingsOpen";
 import { useSessionById, useSessionPendingWork } from "./useSessionMetaStore";
 import { useLatestTurnEndSeq } from "./turnEndWatermark";
 
-function glanceDotColor(tone: MetricTone): string {
-  return tone === "neutral" ? "text.disabled" : `${tone}.main`;
+function CacheGlanceTooltip({ cue }: { cue: CacheGlanceCue }) {
+  return (
+    <TooltipCard>
+      <TooltipHeader
+        title="Prompt Cache"
+        trailing={<TooltipTag tone={cue.tone}>{cue.status}</TooltipTag>}
+      />
+      <TooltipSection divider>
+        <TooltipKvList
+          rows={[
+            { label: "Strategy", value: cue.strategy },
+            { label: "Window", value: cue.window, mono: true },
+            { label: "Last turn", value: cue.lastTurn, mono: true },
+            ...(cue.advisory
+              ? [{ label: "Note", value: cue.advisory, tone: "warning" as const }]
+              : []),
+          ]}
+        />
+      </TooltipSection>
+      <TooltipFooter>Click to inspect strategy &amp; metrics</TooltipFooter>
+    </TooltipCard>
+  );
 }
 
-/** Calm inline Prompt Cache glance button beside the Context reading.
- *  Neutral in normal warm state; highlights only on expiry, active paid keepalive,
- *  or host-policy cold-resume advisory. Click jumps straight to Run Configuration -> Context. */
+/** A live, framed reading beside Send. The inspector, not the tooltip,
+ * owns the strategy's editable settings and detailed metric history. */
+export function DesktopCacheGlanceView({
+  cue,
+  onInspect,
+}: {
+  cue: CacheGlanceCue;
+  onInspect: () => void;
+}): React.JSX.Element {
+  const tokens = useUiTokens();
+  const hollow = cue.status === "Cold" || cue.status === "Unknown";
+  const palette = tokens.tones[cue.tone];
+  const dotColor = cue.tone === "neutral" ? tokens.text.muted : palette.solid;
+  return (
+    <HintTooltip widget={<CacheGlanceTooltip cue={cue} />} tooltipGroup="toolbar" placement="top">
+      <ButtonBase
+        data-composer-action="cache-glance"
+        data-cache-glance-status={cue.status}
+        aria-label={`Prompt cache: ${cue.status}${cue.shortLabel !== cue.status ? ` · ${cue.shortLabel}` : ""} · Inspect strategy and metrics`}
+        aria-haspopup="dialog"
+        onPointerDown={(event): void => {
+          if (event.button === 0) event.preventDefault();
+        }}
+        onClick={onInspect}
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          gap: uiSize(4),
+          height: uiSize(24),
+          px: uiSize(6),
+          flexShrink: 0,
+          boxSizing: "border-box",
+          whiteSpace: "nowrap",
+          borderRadius: `${UI_RADIUS.control}px`,
+          border: `1px solid ${tokens.border.subtle}`,
+          bgcolor: tokens.surface.panel,
+          color:
+            cue.tone === "warning"
+              ? palette.fg
+              : hollow
+                ? tokens.text.muted
+                : tokens.text.secondary,
+          ...UI_CHIP_LABEL,
+          fontFamily: UI_FONT_FAMILY.mono,
+          fontVariantNumeric: "tabular-nums",
+          ...uiHitSlop(24),
+          "&:hover": { bgcolor: tokens.surface.hover },
+          ...uiFocusControlChromeSx(false, tokens.surface.panel),
+        }}
+      >
+        <Box
+          component="span"
+          aria-hidden
+          sx={{
+            width: uiSize(6),
+            height: uiSize(6),
+            boxSizing: "border-box",
+            borderRadius: "50%",
+            border: `1px solid ${dotColor}`,
+            bgcolor: hollow ? "transparent" : dotColor,
+            flexShrink: 0,
+          }}
+        />
+        {cue.shortLabel}
+        {cue.cachedShare && (
+          <Box
+            component="span"
+            sx={{
+              display: "none",
+              "@container prompt-format (min-width: 48rem)": { display: "inline" },
+              color: tokens.text.muted,
+            }}
+          >
+            · {cue.cachedShare}
+          </Box>
+        )}
+      </ButtonBase>
+    </HintTooltip>
+  );
+}
+
 export function DesktopCacheGlanceButton({
   sessionId,
 }: {
   sessionId: string;
 }): React.JSX.Element | null {
-  const tokens = useUiTokens();
-  const [data, setData] = useState<SessionCacheMetricsResponse | null>(null);
+  const [loaded, setLoaded] = useState<{ data: SessionCacheMetricsResponse; at: number } | null>(
+    null,
+  );
   const [refreshTick, setRefreshTick] = useState(0);
   const [clockMs, setClockMs] = useState(() => Date.now());
   const liveWatermark = useLatestTurnEndSeq(sessionId);
@@ -71,77 +184,37 @@ export function DesktopCacheGlanceButton({
   useEffect(() => {
     const controller = new AbortController();
     void fetchSessionCacheMetrics(sessionId, 5, controller.signal)
-      .then((res) => {
-        if (!controller.signal.aborted) setData(res);
+      .then((data) => {
+        if (!controller.signal.aborted) setLoaded({ data, at: Date.now() });
       })
       .catch(() => {
-        if (!controller.signal.aborted) setData(null);
+        if (!controller.signal.aborted) setLoaded(null);
       });
     return (): void => controller.abort();
-  }, [sessionId, liveWatermark, refreshTick, sessionMeta?.status, sessionMeta?.context_used]);
+  }, [
+    sessionId,
+    liveWatermark,
+    refreshTick,
+    sessionMeta?.status,
+    sessionMeta?.context_used,
+    sessionMeta?.provider,
+    sessionMeta?.provider_version,
+    sessionMeta?.provider_generation_digest,
+  ]);
 
   const livePendingWork = useSessionPendingWork(sessionId);
-  const current =
-    data && data.session_id === sessionId
-      ? { ...data, pending_work: data.pending_work === true || livePendingWork }
+  const cue =
+    loaded?.data.session_id === sessionId &&
+    (!sessionMeta || loaded.data.provider === sessionMeta.provider)
+      ? deriveCacheGlanceCue(
+          { ...loaded.data, pending_work: loaded.data.pending_work === true || livePendingWork },
+          supportsKeepalive ? cacheProtection : null,
+          Math.max(clockMs, loaded.at),
+          supportsKeepalive && cacheProtectionUnavailable,
+          Math.max(0, clockMs - loaded.at),
+        )
       : null;
-  const cue = useMemo(
-    () =>
-      deriveCacheGlanceCue(
-        current,
-        supportsKeepalive ? cacheProtection : null,
-        clockMs,
-        supportsKeepalive && cacheProtectionUnavailable,
-      ),
-    [current, supportsKeepalive, cacheProtection, cacheProtectionUnavailable, clockMs],
-  );
-  if (!cue) return null;
-
-  const tooltipContent = (
-    <Stack spacing={0.25}>
-      {cue.tooltipLines.map((line) => (
-        <Typography key={line} variant="caption" sx={{ lineHeight: 1.35 }}>
-          {line}
-        </Typography>
-      ))}
-    </Stack>
-  );
-
-  const attentionTone = cue.showAttention && cue.tone !== "neutral" ? cue.tone : null;
-
-  return (
-    <Tooltip title={tooltipContent}>
-      <ButtonBase
-        data-composer-action="cache-glance"
-        data-cache-glance-attention={attentionTone ?? undefined}
-        aria-label={`Prompt cache: ${cue.shortLabel}`}
-        onPointerDown={(event): void => {
-          if (event.button === 0) event.preventDefault();
-        }}
-        onClick={(): void => openSessionSettings("cache", sessionId)}
-        sx={{
-          width: "100%",
-          height: uiSize(24),
-          flexShrink: 0,
-          color: tokens.text.secondary,
-          borderRadius: `${UI_RADIUS.inset}px`,
-          bgcolor:
-            attentionTone === null ? "transparent" : cssTint(paletteToneVar(attentionTone), 0.08),
-          "&:hover": { bgcolor: tokens.surface.hover },
-          "&.Mui-focusVisible": { outline: `2px solid ${tokens.border.focus}`, outlineOffset: -2 },
-        }}
-      >
-        <Box
-          aria-hidden="true"
-          sx={{
-            width: uiSize(6),
-            height: uiSize(6),
-            borderRadius: "50%",
-            bgcolor: glanceDotColor(cue.tone),
-            flexShrink: 0,
-          }}
-        />
-      </ButtonBase>
-    </Tooltip>
-  );
+  return cue ? (
+    <DesktopCacheGlanceView cue={cue} onInspect={() => openSessionSettings("cache", sessionId)} />
+  ) : null;
 }

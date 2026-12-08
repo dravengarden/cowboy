@@ -16,6 +16,10 @@ import { managementEntryFixture } from "./providerManagement.fixture";
 import { loadProviderCatalog, resetProviderCatalog } from "./providerCatalogRegistry";
 import { isMac } from "./platform";
 import type { SessionMeta } from "./protocol";
+import type { SessionCacheMetricsResponse } from "./cacheMetricsApi";
+import { baseResponse, makeTurn } from "./sessionCacheMetrics.fixture";
+import { PREFERENCES_CHANGED } from "./aboutPreferences";
+import { applyDocumentFontScale, FONT_SCALE_DEFAULT, LINE_HEIGHT_DEFAULT } from "./readingSettings";
 import { composePendingPrompt } from "./contextPendingPrompt";
 import { draftFromBlocks } from "./refusedMessage";
 import { setDraft } from "./draftStore";
@@ -53,7 +57,10 @@ const dialogTitled = (text: string) =>
  *  republishes them with another context reading. */
 let fixtureSessions: SessionMeta[] = [];
 
-function installFakes(sent: { type: string; session_id?: string }[]): void {
+function installFakes(
+  sent: { type: string; session_id?: string }[],
+  cachePreview?: () => SessionCacheMetricsResponse,
+): void {
   const now = Date.now();
   const session = {
     id: SESSION,
@@ -61,7 +68,7 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
     provider: "example",
     cwd: "/fixture/project",
     machine_id: "hawk",
-    status: "busy",
+    status: cachePreview ? "running" : "busy",
     supports_current_turn: true,
     origin: "web",
     workspace_id: "project",
@@ -70,10 +77,11 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
     updated_at_ms: now,
     context_used: 40_000,
     context_size: 200_000,
+    ...(cachePreview && reading(62_000)),
   } as SessionMeta;
   // A second session provides a child fork for the branch switcher.
   const other = { ...session, id: OTHER, title: "Destination session", status: "exited", forked_from: SESSION, updated_at_ms: now - 30_000 } as SessionMeta;
-  fixtureSessions = [session, other];
+  fixtureSessions = cachePreview ? [session] : [session, other];
   let queueVersion = 0;
   class FixtureSocket {
     static OPEN = 1;
@@ -90,7 +98,7 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
       liveSocket = { publish: (message) => this.publish(message) };
       setTimeout(() => {
         this.onopen?.();
-        this.publish({ type: "sessions", sessions: [session, other] });
+        this.publish({ type: "sessions", sessions: fixtureSessions });
         this.publish({ type: "bootstrap_complete" });
       }, 20);
     }
@@ -141,15 +149,16 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
       return Response.json({ providers: [entry], authentications: [], authentication_executors: [] });
     }
     if (/^\/api\/sessions\/[^/]+\/bootstrap$/.test(url.pathname)) {
+      const events = cachePreview ? promptChromeTranscript() : [];
       return Response.json({
-        messages: [{ type: "snapshot", session_id: SESSION, events: [], reached_start: true }],
+        messages: [{ type: "snapshot", session_id: SESSION, events, reached_start: true }],
       });
     }
     if (/^\/api\/sessions\/[^/]+\/lineage$/.test(url.pathname)) {
       return Response.json({
         session_id: SESSION,
         hops: [],
-        branches: [
+        branches: cachePreview ? [] : [
           {
             session_id: OTHER,
             title: "Destination session",
@@ -161,6 +170,21 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
         ],
       });
     }
+    if (cachePreview && url.pathname === `/api/sessions/${SESSION}/cache-metrics`) {
+      return Response.json({ ...cachePreview(), session_id: SESSION, provider: "example" });
+    }
+    if (cachePreview && url.pathname === `/api/sessions/${SESSION}/context`) {
+      return Response.json({
+        revision: 0,
+        applied_revision: 0,
+        sources: [],
+        next_agent: null,
+        source_sessions: [],
+        pending_links: [],
+        delivery: null,
+        max_sources: 8,
+      });
+    }
     if (url.pathname.endsWith("/delivery-options")) {
       const session = fixtureSessions.find(session => url.pathname.includes(session.id));
       return Response.json({
@@ -168,14 +192,116 @@ function installFakes(sent: { type: string; session_id?: string }[]): void {
         steer: !!session?.supports_current_turn,
         wrap_up_steering: !!session?.wrap_up_steering,
         wrap_up_queued_supported: true,
-        controls: { version: 1, next_checkpoint: false },
-        status: "busy", paused: false, hold: null,
+        controls: { version: 1, next_checkpoint: cachePreview !== undefined },
+        status: cachePreview ? session?.status ?? "running" : "busy", paused: false, hold: null,
         policy: { mode: "next_turn", revision: 0 },
       });
     }
     if (url.pathname === "/api/usage") return Response.json({ providers: [], observed_at_ms: Date.now() });
     return new Response("Isolated fixture", { status: 404 });
   }) as typeof fetch;
+}
+
+function promptChromeTranscript() {
+  const messages = [
+    "Review the prompt cache and conversation lifecycle controls.",
+    "The transcript owns the conversation context. The Prompt owns delivery.",
+    "Keep the new actions visible at every pane width.",
+    "Done. Save will use the existing draft capture.",
+    "Make the cache window legible without opening another menu.",
+    "The cache glance reads the reported renewal window. The full metrics remain in Run Configuration.",
+    "Check that queue priority is explicit and keyboard reachable.",
+    "The Send popup handles priority and the retained draft choices.",
+    "Please verify the real Desktop surface in both themes.",
+  ];
+  return messages.flatMap((text, index) => {
+    const user = index % 2 === 0;
+    const event = {
+      session_id: SESSION,
+      seq: index * 2 + 1,
+      kind: "update",
+      update: {
+        sessionUpdate: user ? "user_message_chunk" : "agent_message_chunk",
+        content: { type: "text", text },
+      },
+    };
+    return user ? [event] : [event, {
+      session_id: SESSION,
+      seq: index * 2 + 2,
+      kind: "turn_end",
+      stop_reason: "end_turn",
+    }];
+  });
+}
+
+/** Real cockpit preview for the trusted-input Chrome footer/dock check.
+ * All session and metric reads are fictitious, never provider calls. */
+export async function mountPromptChromePreview() {
+  applyDocumentFontScale(document.documentElement, FONT_SCALE_DEFAULT, LINE_HEIGHT_DEFAULT);
+  let cache = baseResponse({
+    idle_ms: 60_000,
+    context_used: 62_000,
+    recent_turns: [makeTurn({ turn_end_seq: 16880, cached_input_share: 0.768 })],
+  });
+  const sent: { type: string; session_id?: string }[] = [];
+  installFakes(sent, () => cache);
+  resetProviderCatalog();
+  await loadProviderCatalog();
+  const { container } = mount("desktop", "100vw");
+  (await until(
+    () => [...container.querySelectorAll<HTMLElement>("[data-desktop-session-row]")].find(row => row.textContent?.includes("Surface session")),
+    "Desktop session row",
+  )).click();
+  await typeDraft(container, "Verify the final desktop controls before sending.");
+  await until(() => container.querySelector('[data-cache-glance-status="Warm"]'), "Warm cache");
+  await until(() => desktopMeter(container)?.textContent?.includes("31%"), "Context reading 31%");
+  return {
+    sent,
+    setCache: (state: "warm" | "expiring" | "cold" | "unsupported") => {
+      const idle = state === "expiring" ? 56 * 60_000 : state === "cold" ? 60 * 60_000 : 60_000;
+      const base = baseResponse({
+        idle_ms: idle,
+        context_used: 62_000,
+        recent_turns: [makeTurn({ turn_end_seq: 16880, cached_input_share: 0.768 })],
+      });
+      cache = state === "unsupported"
+        ? {
+            ...base,
+            idle_ms: null,
+            recent_turns: [],
+            capabilities: {
+              ...base.capabilities,
+              observed_cache_read: false,
+              observed_cache_write: false,
+              supports_idle_rollover: false,
+            },
+            strategy: {
+              ...base.strategy,
+              rollover: { ...base.strategy.rollover, supported: false, enabled: false, idle_minutes: null },
+            },
+          }
+        : base;
+      globalThis.dispatchEvent(new Event(PREFERENCES_CHANGED));
+    },
+    setBusyQueue: () => {
+      check(liveSocket, "the fixture socket");
+      cache = { ...cache, active_turn: true, pending_work: true };
+      fixtureSessions = fixtureSessions.map(session =>
+        session.id === SESSION ? { ...session, status: "busy" } : session,
+      );
+      liveSocket.publish({ type: "sessions", sessions: fixtureSessions });
+      liveSocket.publish({
+        type: "sync_patch", state: `queue:${SESSION}`, version: 1, confirmed: [], resync: true,
+        value: {
+          queue: [
+            { id: "waiting-one", text: "Check the result", content: [{ type: "text", text: "Check the result" }] },
+            { id: "waiting-two", text: "Finish verification", content: [{ type: "text", text: "Finish verification" }] },
+          ],
+          drafts: [],
+        },
+      });
+    },
+  };
 }
 
 function mount(surface: "desktop" | "touch", width: string): { root: Root; container: HTMLElement } {
@@ -480,7 +606,7 @@ function publishReading(used: number, compactedAtMs?: number): void {
 }
 
 const desktopMeter = (container: HTMLElement) =>
-  container.querySelector<HTMLElement>("[data-composer-action=compact]");
+  container.querySelector<HTMLElement>("[data-dock-action=compact] button");
 const mobileMeter = (container: HTMLElement) =>
   container.querySelector<HTMLElement>("[aria-label='compact conversation']");
 
@@ -543,14 +669,12 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   )).click();
   await typeDraft(desktop.container, "surface check");
   check(!desktop.container.querySelector("[data-composer-action=schedule], [data-composer-action=draft]"), "Desktop Prompt has no Schedule or Draft action");
-  const more = await until(() => desktop.container.querySelector<HTMLElement>("[data-composer-action=overflow]"), "Prompt overflow");
-  more.click();
-  const overflow = await until(() => document.querySelector<HTMLElement>("[role=menu]"), "Prompt overflow menu");
-  check(!/schedule send|save as.*draft/i.test(overflow.textContent ?? ""), "Desktop overflow omits retired actions");
-  const backdrop = await until(() => [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1), "overflow backdrop");
-  backdrop.click();
-  await gone(() => document.querySelector("[role=menu]"), "Prompt overflow menu");
-  passed.push("Desktop Prompt and overflow omit parked draft and scheduled sending");
+  check(
+    desktop.container.querySelector('[data-composer-action="save-draft"]:not(:disabled)') &&
+      !desktop.container.querySelector('[data-composer-action="overflow"]'),
+    "Desktop Prompt exposes direct Save to Draft and no action overflow",
+  );
+  passed.push("Desktop Prompt keeps direct saving, no redundant delivery menu and no scheduled sending");
   (await until(() => desktop.container.querySelector<HTMLElement>("[data-composer-action=send]:not([disabled])"), "send action")).click();
   const picker = await until(() => document.querySelector<HTMLElement>("[aria-label='Choose delivery']"), "delivery picker");
   picker.dispatchEvent(new KeyboardEvent("keydown", {
@@ -1092,13 +1216,8 @@ export async function runPrunedPromptConformance(
     assertClean(container);
     await observe("prompt");
     if (desktop) {
-      await click('[data-composer-action="overflow"]');
-      const menu = await until(() => document.querySelector<HTMLElement>("[role=menu]"), "More prompt actions");
-      assertClean(menu);
-      check(menu.textContent?.includes("Choose delivery mode"), "Explicit delivery remains in overflow");
-      await observe("overflow");
-      [...document.querySelectorAll<HTMLElement>(".MuiBackdrop-root")].at(-1)?.click();
-      await gone(() => document.querySelector("[role=menu]"), "overflow menu");
+      check(!container.querySelector('[data-composer-action="overflow"]'), "No prompt action overflow");
+      check(container.querySelector('[data-composer-action="save-draft"]:not(:disabled)'), "Save to Draft is promoted");
     } else {
       await click("[aria-label='fullscreen editor']");
       const full = await until(() => document.querySelector<HTMLElement>("[aria-label='Fullscreen message editor']"), "fullscreen editor");
