@@ -31,8 +31,14 @@ test("frame sizing measures committed layout synchronously and skips unchanged o
 
 test("mount and text updates measure in a layout effect, independent of observer delivery", () => {
   const source = readFileSync(new URL("./TranscriptMarkdown.tsx", import.meta.url), "utf8");
-  assertMatch(source, /useLayoutEffect\(\(\) => \{\s*const outer = frame.current;\s*const inner = content.current;\s*if \(transform && outer && inner\) syncFrameSize\(outer, inner, shrink, scale\);\s*\}, \[transform, shrink, scale, frame, content, text\]\)/);
-  assertMatch(source, /useScaledFrame\(activeTransform, shrink, scale, frame, content, markdown.text\)/);
+  assertMatch(
+    source,
+    /useLayoutEffect\(\(\) => \{\s*const outer = frame.current;\s*const inner = content.current;\s*if \(transform && outer && inner\) syncFrameSize\(outer, inner, shrink, scale\);\s*\}, \[transform, shrink, scale, frame, content, text\]\)/,
+  );
+  assertMatch(
+    source,
+    /useScaledFrame\(activeTransform, shrink, scale, frame, content, markdown.text\)/,
+  );
 });
 
 test("resize observers share one deferred frame and discard disconnected work", () => {
@@ -57,7 +63,9 @@ test("resize observers share one deferred frame and discard disconnected work", 
       frames.set(++next, callback);
       return next;
     };
-    globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
+    globalThis.cancelAnimationFrame = (id) => {
+      frames.delete(id);
+    };
     const stopA = observeBox({} as HTMLElement, () => writes.push(1));
     const stopB = observeBox({} as HTMLElement, () => writes.push(2));
     const stopC = observeBox({} as HTMLElement, () => writes.push(3));
@@ -75,4 +83,12 @@ test("resize observers share one deferred frame and discard disconnected work", 
   } finally {
     Object.assign(globalThis, original);
   }
+});
+
+test("native frame does not activate transform measurement or reset inherited scale", () => {
+  const source = readFileSync(new URL("./TranscriptMarkdown.tsx", import.meta.url), "utf8");
+  assertMatch(source, /const transform = mode === "transform"/);
+  assertMatch(source, /const activeTransform = context\?\.mode === "transform"/);
+  assertMatch(source, /if \(context.mode === "native"\) return base;/);
+  assertMatch(source, /const FRAME_NATIVE: CSSProperties = \{ display: "contents" \}/);
 });

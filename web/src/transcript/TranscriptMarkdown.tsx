@@ -13,11 +13,11 @@ import type { Theme } from "@mui/material/styles";
 import { Markdown } from "../Markdown";
 import { glyphSize } from "../surface/desktopSize";
 import { UI_TYPE } from "../ui/tokens/designTokens";
-import { transcriptScaleStore } from "./transcriptScale";
+import { resolveTranscriptScaleMode, transcriptScaleStore } from "./transcriptScale";
 
 export interface TranscriptScaleContextValue {
   readonly surface: "desktop" | "mobile";
-  readonly mode: "zoom" | "transform";
+  readonly mode: "native" | "zoom" | "transform";
   readonly scale: number;
 }
 
@@ -71,7 +71,13 @@ export function useTranscriptScaleContext(
   scroller: RefObject<HTMLElement | null>,
   desktop: boolean,
 ): TranscriptScaleContextValue | null {
-  const { mode, scale } = useStore(transcriptScaleStore);
+  const { mode: publishedMode, scale } = useStore(transcriptScaleStore);
+  const surface = desktop ? "desktop" : "mobile";
+  const doc = scroller.current?.ownerDocument ?? globalThis.document;
+  const mode = useMemo(
+    () => resolveTranscriptScaleMode(doc, surface, scale, publishedMode),
+    [doc, surface, scale, publishedMode],
+  );
   const transform = mode === "transform";
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -95,9 +101,9 @@ export function useTranscriptScaleContext(
   // No global layout owner (standalone fixtures): inherit the natural rem
   // typography exactly as before, without a redundant scaling frame.
   return useMemo(() => {
-    if (mode === "inactive") return null;
-    return { surface: desktop ? "desktop" : "mobile", mode, scale };
-  }, [desktop, mode, scale]);
+    if (publishedMode === "inactive") return null;
+    return { surface, mode, scale };
+  }, [surface, mode, scale, publishedMode]);
 }
 
 /** Same padding as the user Paper; also provides its actual interior width
@@ -110,6 +116,7 @@ export function transcriptUserBubbleInlineSx(theme: Theme) {
   };
 }
 
+const FRAME_NATIVE: CSSProperties = { display: "contents" };
 const FRAME_ZOOM: CSSProperties = { display: "contents" };
 const FRAME_TRANSFORM_UNSCALED: CSSProperties = {
   minWidth: 0,
@@ -127,6 +134,8 @@ const CONTENT_COMMON = {
   display: "flow-root",
   minWidth: 0,
   boxSizing: "border-box",
+} as CSSProperties;
+const CONTENT_SCALED = {
   "--cowboy-ui-unit": "var(--cowboy-transcript-layout-unit, 1rem)",
   "--cowboy-desktop-size-unit": "var(--cowboy-transcript-layout-unit, 16px)",
   "--cowboy-font-scale": "1",
@@ -142,7 +151,9 @@ function contentStyle(
     fontSize: readingSize(context.surface, kind),
     lineHeight: 1.6,
   };
-  if (isUnscaled(context.scale)) return base;
+  if (context.mode === "native") return base;
+  const fallback = { ...base, ...CONTENT_SCALED };
+  if (isUnscaled(context.scale)) return fallback;
   // Pass concrete numeric values directly instead of var(--cowboy-transcript-zoom)
   // inside transform/zoom/calc-division: Apple WebKit can skip invalidating
   // transform:scale(var(...)) when a root custom property changes, leaving the
@@ -151,7 +162,7 @@ function contentStyle(
   // measure to keep one cell capped at 80% of the visual viewport.
   const tableCellVw = `${Number((80 / context.scale).toFixed(4))}vw`;
   const scaledBase = {
-    ...base,
+    ...fallback,
     "--cowboy-table-cell-vw": tableCellVw,
   } as CSSProperties;
   if (context.mode === "zoom") return { ...scaledBase, zoom: context.scale };
@@ -192,8 +203,7 @@ export function syncFrameSize(
   const setSize = (property: string, size: number): void => {
     if (size <= 0) return;
     const next = scaledPx(size, scale);
-    if (outer.style.getPropertyValue(property) !== next)
-      outer.style.setProperty(property, next);
+    if (outer.style.getPropertyValue(property) !== next) outer.style.setProperty(property, next);
   };
   setSize(FRAME_HEIGHT, height);
   if (shrink) setSize(FRAME_WIDTH, width);
@@ -258,7 +268,9 @@ export function TranscriptMarkdown({
               ? { ...FRAME_TRANSFORM, width: "var(--cowboy-transcript-frame-width, auto)" }
               : FRAME_TRANSFORM
             : FRAME_TRANSFORM_UNSCALED
-          : FRAME_ZOOM
+          : context.mode === "native"
+            ? FRAME_NATIVE
+            : FRAME_ZOOM
       }
     >
       <div

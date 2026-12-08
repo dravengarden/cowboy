@@ -1,6 +1,11 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
-import { zoomClampsTranscriptText } from "./transcriptScale";
+import {
+  minTranscriptMarkdownFontPx,
+  nativeFontClampsTranscriptText,
+  resolveTranscriptScaleMode,
+  zoomClampsTranscriptText,
+} from "./transcriptScale";
 
 function probeFixture({
   baseFont,
@@ -58,4 +63,45 @@ test("zoom probe distinguishes minimum-font semantics, not user agent or compute
     assertEquals(zoomClampsTranscriptText(fixture.doc), expected);
     assertEquals(fixture.mounted(), 0);
   }
+});
+
+test("native probe and surface resolver detect computed and layout font floors", () => {
+  for (const [size, width, clamped] of [
+    [11.5, 115, false],
+    [12, 120, true],
+    [11.5, 140, true],
+  ] as const) {
+    let changed = false;
+    const doc = {
+      defaultView: { getComputedStyle: () => ({ fontSize: `${changed ? size : 16}px` }) },
+      body: { append() {} },
+      createElement: () => ({
+        dataset: {},
+        style: {
+          setProperty() {
+            changed = true;
+          },
+        },
+        remove() {
+          changed = false;
+        },
+      }),
+      createRange: () => ({
+        selectNodeContents() {},
+        getBoundingClientRect: () => ({ width: changed ? width : 160 }),
+      }),
+    } as unknown as Document;
+    assertEquals(nativeFontClampsTranscriptText(doc, 11.5), clamped);
+    assertEquals(
+      resolveTranscriptScaleMode(doc, "desktop", 0.65, "zoom"),
+      clamped ? "zoom" : "native",
+    );
+    assertEquals(
+      resolveTranscriptScaleMode(doc, "desktop", 0.65, "transform"),
+      clamped ? "transform" : "native",
+    );
+    assertEquals(resolveTranscriptScaleMode(doc, "desktop", 1, "transform"), "native");
+  }
+  assertEquals(minTranscriptMarkdownFontPx("desktop", 0.65), 11.5);
+  assertEquals(minTranscriptMarkdownFontPx("mobile", 1), 16 * (11.5 / 13.5));
 });

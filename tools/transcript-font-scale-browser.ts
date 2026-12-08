@@ -172,7 +172,7 @@ globalThis.addEventListener("error", event => {
   if (event.message?.includes("ResizeObserver")) globalThis.__fontScaleObserverErrors.push(event.message);
 });
 
-</script>${mode === "force-transform" ? "<style>[data-cowboy-transcript-scale-probe] { zoom: 1 !important; }</style>" : ""}`;
+</script>${mode === "force-transform" ? "<style>[data-cowboy-transcript-scale-probe] { zoom: 1 !important; font-size: 16px !important; }</style>" : ""}`;
 const check = `<script type="module">
 import { runTranscriptFontScaleBrowserConformance } from "/font-scale-fixture.js";
 let result;
