@@ -6,10 +6,13 @@ import { BrowserProductTheme } from "../../browserProductTheme";
 import type { RenderItem } from "../../derive";
 import { FollowBar } from "./DesktopConversationReader";
 import type { DockDensity } from "./DockOverflowPopover";
+import { readFileSync } from "node:fs";
 import {
+  focusPointerRow,
   readerCursorForKey,
   readerFocusKeyAction,
   readerFocusTarget,
+  shouldFocusReaderItemOnClick,
   type ReaderMessageCursor,
 } from "./useDesktopReaderController";
 
@@ -195,4 +198,43 @@ test("focus has session identity, clears on removal, and ignores IME and copy ch
   for (const modifiers of [{ metaKey: true }, { ctrlKey: true }]) {
     assert.equal(readerFocusKeyAction(stroke("KeyC", modifiers), true, null), null);
   }
+});
+
+test("pointer clicks focus without scrolling and ignore multi-click word/line selection", () => {
+  const baseClick = {
+    defaultPrevented: false,
+    button: 0,
+    detail: 1,
+    metaKey: false,
+    ctrlKey: false,
+    altKey: false,
+    shiftKey: false,
+    clientX: 120,
+    clientY: 240,
+    target: null as unknown as EventTarget,
+  };
+  assert.equal(shouldFocusReaderItemOnClick(baseClick, { x: 120, y: 240 }, ""), true);
+  assert.equal(shouldFocusReaderItemOnClick({ ...baseClick, detail: 2 }, { x: 120, y: 240 }, ""), false);
+  assert.equal(shouldFocusReaderItemOnClick({ ...baseClick, detail: 3 }, { x: 120, y: 240 }, ""), false);
+  assert.equal(shouldFocusReaderItemOnClick(baseClick, { x: 120, y: 240 }, "selected"), false);
+  assert.equal(shouldFocusReaderItemOnClick(baseClick, { x: 130, y: 240 }, ""), false);
+
+  const calls: string[] = [];
+  const row = {
+    focus(options?: FocusOptions) {
+      calls.push(`focus:${options?.preventScroll === true}`);
+    },
+    scrollIntoView() {
+      calls.push("scrollIntoView");
+    },
+  } as unknown as HTMLElement;
+  focusPointerRow(row, false);
+  focusPointerRow(row, true);
+  assert.deepEqual(calls, ["focus:true"]);
+
+  const source = readFileSync(new URL("./useDesktopReaderController.ts", import.meta.url), "utf8");
+  assert.match(
+    source,
+    /if \(row && pointer\) \{\s*(?:\/\/[^\n]*\n\s*)*focusPointerRow\(row, pointer\.preserveControlFocus\);\s*return;\s*\}/,
+  );
 });

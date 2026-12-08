@@ -291,8 +291,12 @@ function cursorForRow(options: MessageCursorOptions, key: string | null, row: HT
   );
 }
 
-function revealFocusedRow(row: HTMLElement, preserveControlFocus = false) {
+export function focusPointerRow(row: HTMLElement, preserveControlFocus = false): void {
   if (!preserveControlFocus) row.focus({ preventScroll: true });
+}
+
+function revealFocusedRow(row: HTMLElement, preserveControlFocus = false) {
+  focusPointerRow(row, preserveControlFocus);
   row.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
 }
 
@@ -358,12 +362,13 @@ function useMessageCursor(options: MessageCursorOptions) {
         setTranscriptProjection(options.sessionId, "explore", key);
       }
       if (row && pointer) {
-        const scroller = transcriptScroller(root.current);
-        const before = scroller?.scrollTop;
-        revealFocusedRow(row, pointer.preserveControlFocus);
-        // Do not move focus away from a link or a control that just opened a
-        // layer. A stationary click also needs no history-window expansion.
-        if (pointer.preserveControlFocus || before === scroller?.scrollTop) return;
+        // Pointer clicks target text or controls already under the cursor.
+        // Never scroll the viewport or dispatch a message jump here: for rows
+        // taller than the viewport or partially clipped at an edge,
+        // scrollIntoView jumps the page away from the cursor and breaks
+        // double/triple-click selection.
+        focusPointerRow(row, pointer.preserveControlFocus);
+        return;
       }
       // The native loaded-history jump owns the detached scroll anchor as well
       // as recycled rows/Explore page changes. Even a mounted keyboard target
@@ -607,6 +612,39 @@ function useReaderMessageActions(
   return { act, openReplyForMessage, reply, closeReply: () => setReply(null) };
 }
 
+export function shouldFocusReaderItemOnClick(
+  event: Pick<
+    React.MouseEvent,
+    | "defaultPrevented"
+    | "button"
+    | "detail"
+    | "metaKey"
+    | "ctrlKey"
+    | "altKey"
+    | "shiftKey"
+    | "clientX"
+    | "clientY"
+    | "target"
+  >,
+  origin: { x: number; y: number } | null,
+  selectedText: string,
+): boolean {
+  return !(
+    event.defaultPrevented ||
+    event.button !== 0 ||
+    event.detail > 1 ||
+    event.metaKey ||
+    event.ctrlKey ||
+    event.altKey ||
+    event.shiftKey ||
+    (event.detail > 0 &&
+      origin &&
+      Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) ||
+    selectedText.length > 0 ||
+    isEditableTarget(event.target)
+  );
+}
+
 function useReaderPointerFocus(
   root: RefObject<HTMLDivElement | null>,
   focusItem: MessageFocus["focusItem"],
@@ -620,19 +658,7 @@ function useReaderPointerFocus(
   const onItemClick = (event: React.MouseEvent<HTMLDivElement>) => {
     const origin = start.current;
     start.current = null;
-    if (
-      event.defaultPrevented ||
-      event.button !== 0 ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey ||
-      event.shiftKey ||
-      (event.detail > 0 &&
-        origin &&
-        Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) ||
-      window.getSelection()?.toString() ||
-      isEditableTarget(event.target)
-    )
+    if (!shouldFocusReaderItemOnClick(event, origin, window.getSelection()?.toString() ?? ""))
       return;
     if (!(event.target instanceof Element)) return;
     const row = event.target.closest<HTMLElement>(ROW);
