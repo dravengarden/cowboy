@@ -247,7 +247,7 @@ function buildCockpitCommands(
     ),
     leaderCommand(
       "workspace.focusPrompt",
-      "Focus Prompt / Draft",
+      "Focus Prompt / Draft (keep mode)",
       DESKTOP_WORKSPACE_KEYS.focusPrompt,
       () => live.current.focusPrompt(),
       () => s().hasPrompt || s().standalone,

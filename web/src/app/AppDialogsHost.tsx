@@ -15,6 +15,7 @@ import {
   OPEN_APP_SETTINGS_EVENT,
   type SettingsProductFocus,
 } from "../appSettings";
+import { scheduleDesktopEditorInsertForSession } from "../desktop/editorInsert";
 import { StableCreateDialog } from "../appSessionChrome";
 import { DeleteSessionShell } from "../DeleteSessionShell";
 import { type DraftFlush } from "../documents/DraftEditor";
@@ -424,6 +425,7 @@ export function AppDialogsHost(props: AppDialogsHostProps): React.JSX.Element {
           // animation: the id already names a real persisted session.
           setPendingCreatedSession(session);
           setActiveId(session.id);
+          if (!mobile) scheduleDesktopEditorInsertForSession(session.id);
           // Creation already records placement on the Controller.
           // Do not enqueue a second move to a directory which may
           // have been removed while the workspace was preparing.

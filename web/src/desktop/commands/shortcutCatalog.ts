@@ -48,13 +48,14 @@ export const NAVIGATION: ShortcutRow[] = [
       "Move pick darkens the page and letters every folder; press one to file the focused row (else the current item) there, Esc to leave. M on a row starts it too",
   },
   {
-    keys: [DESKTOP_FOCUS_PROMPT_SHORTCUT],
-    title: "Focus Message the Agent",
-    description: "Keeps its Vim mode and caret",
+    keys: [DESKTOP_SHORTCUTS.insertPrompt],
+    title: "Write to the Agent (Insert)",
+    description: "Primary Prompt entry: start typing at the caret",
   },
   {
-    keys: [DESKTOP_SHORTCUTS.insertPrompt],
-    title: "Write to the agent: the Prompt in Insert at its caret",
+    keys: [DESKTOP_FOCUS_PROMPT_SHORTCUT],
+    title: "Focus Prompt",
+    description: "Return to Prompt keeping its Vim mode and caret",
   },
   {
     keys: [DESKTOP_SHORTCUTS.compact, DESKTOP_SHORTCUTS.clear],
