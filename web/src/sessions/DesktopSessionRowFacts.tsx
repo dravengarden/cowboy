@@ -16,13 +16,26 @@ import {
   SubdirectoryArrowRightOutlined,
   UpgradeOutlined,
 } from "@mui/icons-material";
-import { Box } from "@mui/material";
+import { Box, type TooltipProps } from "@mui/material";
 import type { ReactNode } from "react";
 import { HintTooltip } from "../HintTooltip";
+import { LayerTTooltip } from "../ui/tooltip/LayerTTooltip";
+import type { AccountIdentity } from "../accountIdentity";
+import { contextModel } from "../modelUsage";
+import { providerName } from "../providerPresentation";
+import { sessionExecution, sessionMachinePresentation } from "../sessionExecution";
+import { sessionDisplayDirectory } from "../sessionProject";
 import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
 import { sessionProviderUpdate } from "../providerUpdateOffer";
-import { LoadingMark, MicroBadgeLine, type MicroBadgeSpec } from "../ui";
+import {
+  EntityTooltipWidget,
+  LoadingMark,
+  MicroBadgeLine,
+  type MicroBadgeSpec,
+  uiHoverBadge,
+  useUiTokens,
+} from "../ui";
 import { UI_FONT_FAMILY, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import type { DesktopSessionMetaPresentation } from "./desktopSessionMeta";
@@ -203,6 +216,124 @@ export function desktopSessionFacts(
   return badges;
 }
 
+interface MetadataTooltipProps {
+  session: SessionMeta;
+  account: AccountIdentity;
+  model?: string | undefined;
+}
+
+/** The compact metadata is deliberately lossy. Inspect the actual immutable
+ * account binding, route, workspace and raw model ID together. */
+export function DesktopSessionMetadataTooltip({ session, account, model }: MetadataTooltipProps) {
+  const machine = sessionMachinePresentation(session);
+  const workspace = sessionDisplayDirectory(session);
+  const execution = sessionExecution(session);
+  return (
+    <EntityTooltipWidget
+      title="Session metadata"
+      rows={[
+        { label: "Account", value: account.label, tone: account.available ? undefined : "warning" },
+        ...(!account.available
+          ? [
+              { label: "Account binding", value: account.description, tone: "warning" as const },
+              ...(account.id ? [{ label: "Account ID", value: account.id, mono: true }] : []),
+            ]
+          : []),
+        {
+          label: "Provider",
+          value: providerName(
+            session.provider,
+            session.provider_version,
+            session.provider_generation_digest,
+          ),
+        },
+        {
+          label: "Machine route",
+          value: machine.label,
+          tone: machine.unavailable ? "warning" : undefined,
+        },
+        { label: "Workspace", value: workspace, mono: true },
+        ...(machine.remote && execution.state === "ready" && execution.cwd !== workspace
+          ? [{ label: "Execution directory", value: execution.cwd, mono: true }]
+          : []),
+        {
+          label: "Model",
+          value: model?.trim() || contextModel(session) || "Not reported",
+          mono: true,
+        },
+        ...(machine.unavailable
+          ? [{ label: "Environment", value: "Unavailable", tone: "warning" as const }]
+          : []),
+      ]}
+    />
+  );
+}
+
+function SessionMetadataCluster({
+  accountBadge,
+  meta,
+  identity,
+}: {
+  accountBadge?: DesktopFactBadge | undefined;
+  meta?: DesktopSessionMetaPresentation | null | undefined;
+  identity: MetadataTooltipProps;
+}) {
+  const tokens = useUiTokens();
+  return (
+    <HintTooltip
+      density="card"
+      tooltipGroup="list"
+      widget={<DesktopSessionMetadataTooltip {...identity} />}
+    >
+      <Box
+        data-desktop-session-metadata
+        sx={{
+          display: "flex",
+          alignItems: "center",
+          gap: uiSize(3),
+          minWidth: 0,
+          overflow: "hidden",
+          borderRadius: uiSize(4),
+          ...uiHoverBadge(tokens, { clickable: false }),
+        }}
+      >
+        {accountBadge && (
+          <Box
+            component="span"
+            role="note"
+            aria-label={accountBadge.label}
+            data-account-badge={accountBadge.accountId}
+            sx={textBadgeSx(accountBadge.tone === "warning")}
+          >
+            {accountBadge.count}
+          </Box>
+        )}
+        {meta && (
+          <Box
+            data-desktop-session-subtitle
+            sx={{ display: "flex", gap: uiSize(3), minWidth: 0, overflow: "hidden" }}
+          >
+            {meta.machineLabel && (
+              <Box component="span" data-desktop-machine-badge sx={textBadgeSx(meta.unavailable)}>
+                {meta.machineLabel}
+              </Box>
+            )}
+            {meta.modelLabel && (
+              <Box component="span" data-desktop-model-badge sx={textBadgeSx(false)}>
+                {meta.modelLabel}
+              </Box>
+            )}
+          </Box>
+        )}
+      </Box>
+    </HintTooltip>
+  );
+}
+
+function ListFactTooltip(props: TooltipProps) {
+  return <LayerTTooltip {...props} tooltipGroup="list" />;
+}
+
 /** The optional facts line is independent of the title and places badges,
  * child-fold controls, and compact machine+model metadata in one dense row.
  * Overflow stays inside the badge lane and never widens the Sessions list. */
@@ -210,8 +341,10 @@ export function DesktopSessionFactLine({
   badges,
   fold,
   meta,
+  identity,
 }: {
   badges: readonly DesktopFactBadge[];
+  identity: MetadataTooltipProps;
   fold?: ReactNode;
   meta?: DesktopSessionMetaPresentation | null | undefined;
 }) {
@@ -251,40 +384,12 @@ export function DesktopSessionFactLine({
             },
           }}
         >
-          <MicroBadgeLine badges={activity} max={fold ? 3 : 5} />
+          <MicroBadgeLine badges={activity} max={fold ? 3 : 5} tooltipSlot={ListFactTooltip} />
         </Box>
       )}
       {fold}
-      {account && (
-        <HintTooltip title={account.label}>
-          <Box
-            component="span"
-            role="note"
-            data-account-badge={account.accountId}
-            sx={textBadgeSx(account.tone === "warning")}
-          >
-            {account.count}
-          </Box>
-        </HintTooltip>
-      )}
-      {meta && (
-        <HintTooltip title={meta.tooltipTitle} detail={meta.tooltipDetail} enterDelay={500}>
-          <Box
-            data-desktop-session-subtitle
-            sx={{ display: "flex", gap: uiSize(3), minWidth: 0, overflow: "hidden" }}
-          >
-            {meta.machineLabel && (
-              <Box component="span" data-desktop-machine-badge sx={textBadgeSx(meta.unavailable)}>
-                {meta.machineLabel}
-              </Box>
-            )}
-            {meta.modelLabel && (
-              <Box component="span" data-desktop-model-badge sx={textBadgeSx(false)}>
-                {meta.modelLabel}
-              </Box>
-            )}
-          </Box>
-        </HintTooltip>
+      {(account || meta) && (
+        <SessionMetadataCluster accountBadge={account} meta={meta} identity={identity} />
       )}
     </Box>
   );

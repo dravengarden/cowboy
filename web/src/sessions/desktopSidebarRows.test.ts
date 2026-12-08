@@ -2,7 +2,11 @@ import { test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert.ts";
-import { DesktopFolderIdentity, SessionRowTitleView } from "../SessionRowTitle";
+import {
+  DesktopFolderIdentity,
+  folderIdentityHasInformation,
+  SessionRowTitleView,
+} from "../SessionRowTitle";
 import { StatusDot } from "../SessionStatusDot";
 import { accountIdentity } from "../accountIdentity";
 import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
@@ -17,6 +21,7 @@ import {
 } from "./useSessionListCommands";
 import { DesktopRowProviderIcon, DesktopSessionRowActions } from "./DesktopSidebarRowChrome";
 import { compactDesktopSessionMeta, compactSessionModelLabel } from "./desktopSessionMeta";
+import { FolderActivityBadges } from "./SessionListBadges";
 import { DesktopSessionFactLine, desktopSessionFacts } from "./DesktopSessionRowFacts";
 import { SessionChildFoldBadge } from "./SessionListChildRows";
 import { buildSessionListRowStyles, desktopInsetRowSx } from "./sessionListRowStyles";
@@ -132,10 +137,17 @@ function factInputs(): DesktopSessionRowFacts {
   };
 }
 
+const quietIdentity = () => ({ session: quietSidebarSession, account: factInputs().account });
+
 test("Only actual facts produce Line 2, with tinted semantic chips and counts", () => {
   const empty = desktopSessionFacts(quietSidebarSession, factInputs(), false);
   assertEquals(empty, []);
-  assertEquals(renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges: empty })), "");
+  assertEquals(
+    renderToStaticMarkup(
+      createElement(DesktopSessionFactLine, { badges: empty, identity: quietIdentity() }),
+    ),
+    "",
+  );
   const facts = desktopSessionFacts(
     {
       ...quietSidebarSession,
@@ -160,7 +172,9 @@ test("Only actual facts produce Line 2, with tinted semantic chips and counts", 
       ["update", "accent"],
     ],
   );
-  const markup = renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges: facts }));
+  const markup = renderToStaticMarkup(
+    createElement(DesktopSessionFactLine, { badges: facts, identity: quietIdentity() }),
+  );
   assert(!markup.includes("Scheduled"));
   for (const value of [
     "data-desktop-row-facts",
@@ -195,6 +209,25 @@ test("Both fold surfaces retain the live relation counts, spinner and expanded c
         "⑂ 1",
       ])
         assertStringIncludes(markup, value);
+      if (desktop) {
+        assertEquals(markup.match(/data-ui-tooltip-group="list"/g)?.length, 1);
+        for (const [id, tone] of [
+          ["running", "accent"],
+          ["attention", "warning"],
+          ["workers", "neutral"],
+          ["forks", "neutral"],
+        ]) {
+          assertStringIncludes(
+            markup,
+            `data-ui-micro-badge="${tone}" data-ui-micro-badge-id="${id}"`,
+          );
+        }
+        assert(
+          markup.indexOf('data-ui-micro-badge-id="running"') <
+            markup.indexOf('data-ui-micro-badge-id="workers"'),
+        );
+        assert(!markup.includes('data-ui-micro-badge="info"'));
+      }
       assertEquals(markup.includes("data-child-fold-chevron"), desktop);
       assertEquals(markup.includes('aria-keyshortcuts="Z"'), desktop);
     }
@@ -333,7 +366,12 @@ test("Compact desktop session metadata formats machine + model and renders after
   const facts = desktopSessionFacts({ ...quietSidebarSession, paused: true }, factInputs(), false);
   const fold = createElement("span", { "data-session-child-fold": "parent" }, "↳ 9");
   const markup = renderToStaticMarkup(
-    createElement(DesktopSessionFactLine, { badges: facts, fold, meta: localMeta }),
+    createElement(DesktopSessionFactLine, {
+      badges: facts,
+      fold,
+      meta: localMeta,
+      identity: quietIdentity(),
+    }),
   );
   assertStringIncludes(markup, "data-desktop-session-subtitle");
   assertEquals(localMeta?.machineLabel, "hawk");
@@ -346,6 +384,53 @@ test("Compact desktop session metadata formats machine + model and renders after
   assert(markup.indexOf('role="note"') < markup.indexOf("data-session-child-fold"));
   assert(
     markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-session-subtitle"),
+  );
+});
+
+test("Desktop folder activity is working-first, with one aggregate hint and a 6px ready dot", () => {
+  const html = renderToStaticMarkup(
+    createElement(FolderActivityBadges, {
+      activity: { working: 3, attention: 2, live: 1 },
+      total: 72,
+      desktop: true,
+    }),
+  );
+  assertEquals(html.match(/data-ui-tooltip-group="list"/g)?.length, 1);
+  const working = html.indexOf('data-ui-micro-badge-id="working"');
+  const attention = html.indexOf('data-ui-micro-badge-id="attention"');
+  const ready = html.indexOf('data-ui-micro-badge-id="live"');
+  assert(working >= 0 && working < attention && attention < ready);
+  assertStringIncludes(html, `width:${uiSize(6)};height:${uiSize(6)}`);
+  assertStringIncludes(html, "background-color:currentColor");
+});
+
+test("Quiet unbound folder identity has no gain; a bound project, path or real activity does", () => {
+  const folder = { id: "f", name: "Quiet", project: null, parent: null, position: 0 };
+  const quiet: FolderRow = {
+    kind: "folder",
+    folder,
+    depth: 0,
+    expanded: false,
+    sessionCount: 3,
+    status: null,
+    activity: { working: 0, attention: 0, live: 0 },
+  };
+  assertEquals(folderIdentityHasInformation(quiet, { folders: [folder], placement: {} }), false);
+  assertEquals(
+    folderIdentityHasInformation({ ...quiet, folder: { ...folder, project: "matrix" } }),
+    true,
+  );
+  assertEquals(
+    folderIdentityHasInformation({ ...quiet, activity: { working: 0, attention: 0, live: 1 } }),
+    true,
+  );
+  const child = { ...folder, id: "child", parent: "f" };
+  assertEquals(
+    folderIdentityHasInformation(
+      { ...quiet, folder: child },
+      { folders: [folder, child], placement: {} },
+    ),
+    true,
   );
 });
 
@@ -366,8 +451,19 @@ test("Desktop account badge is text-only and preserves the binding selector", ()
     false,
   );
   assertEquals(badges.find((badge) => badge.id === "account")?.icon, undefined);
-  const markup = renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges }));
+  const markup = renderToStaticMarkup(
+    createElement(DesktopSessionFactLine, {
+      badges,
+      identity: quietIdentity(),
+      meta: compactDesktopSessionMeta(quietSidebarSession, "gemini-4-neon"),
+    }),
+  );
   assertStringIncludes(markup, 'data-account-badge="husky"');
+  assertStringIncludes(markup, "data-desktop-session-metadata");
+  assertStringIncludes(markup, "data-desktop-machine-badge");
+  assertStringIncludes(markup, "data-desktop-model-badge");
+  assertEquals(markup.match(/data-ui-tooltip-group="list"/g)?.length, 1);
+  assertStringIncludes(markup, "cursor:default");
   assertStringIncludes(markup, ">Husky<");
   assert(!markup.includes("AccountCircleOutlined"));
 });

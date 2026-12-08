@@ -310,6 +310,7 @@ export function DesktopSessionRowTitle({
         badges={desktopSessionFacts(s, facts, handedOff)}
         fold={foldControl}
         meta={meta}
+        identity={{ session: s, model: configuredModel, account: facts.account }}
       />
     </Stack>
   );
@@ -349,6 +350,26 @@ export function FolderIdentityTooltip({
   );
 }
 
+/** A visible title/count alone is not information gain. Resolve defaults
+ * only on inspection; measure truncation on hover, not during row layout. */
+export function folderIdentityHasInformation(
+  row: FolderRow,
+  folders?: SessionFoldersValue,
+): boolean {
+  const f = row.folder;
+  const defaults = folders ? resolveFolderDefaults(folders, f.id).values : f.defaults;
+  return Boolean(
+    f.project ||
+      defaults?.project ||
+      defaults?.review_directory ||
+      defaults?.machine ||
+      (folders && f.parent) ||
+      row.activity.working ||
+      row.activity.attention ||
+      row.activity.live,
+  );
+}
+
 /** The count is part of the folder identity, not a right-aligned badge. */
 export function DesktopFolderIdentity({
   row,
@@ -383,6 +404,10 @@ export function DesktopFolderIdentity({
       <HintTooltip
         title={f.name}
         density="card"
+        tooltipGroup="list"
+        hasInformationGain={(anchor) =>
+          folderIdentityHasInformation(row, folders) || anchor.scrollWidth > anchor.clientWidth
+        }
         widget={<FolderIdentityTooltip row={row} folders={folders} />}
       >
         <Typography
@@ -543,8 +568,7 @@ export function SessionRowGrip({
         shortcut="O"
         detail="Order mode · J/K move · Esc done"
         placement="right"
-        enterDelay={600}
-        enterNextDelay={600}
+        tooltipGroup="list"
       >
         {button}
       </HintTooltip>

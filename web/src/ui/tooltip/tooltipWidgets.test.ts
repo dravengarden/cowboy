@@ -6,10 +6,13 @@ import { ThemeProvider, type TooltipProps } from "@mui/material";
 import { HintTooltip, HintTooltipContentOverride } from "../../HintTooltip";
 import { createCowboyTheme } from "../../theme";
 import { DesktopFocusLayerStore } from "../../desktop/desktopLayerFocusStore";
-import { AgentsSummaryTooltip } from "../../desktop/tiling/DesktopAgentsGroup";
+import { AgentsFoldedBadges, AgentsSummaryTooltip } from "../../desktop/tiling/DesktopAgentsGroup";
 import type { StageAgent } from "../../desktop/tiling/agentsModel";
 import { FolderIdentityTooltip, SessionIdentityTooltip } from "../../SessionRowTitle";
 import { FolderActionsTooltip } from "../../sessions/SessionListRows";
+import { ChildFoldTooltip } from "../../sessions/DesktopSessionChildFold";
+import { DesktopSessionMetadataTooltip } from "../../sessions/DesktopSessionRowFacts";
+import { FolderActivityTooltip } from "../../sessions/SessionListBadges";
 import type { FolderRow } from "../../sessionTree";
 import type { SessionFoldersValue } from "../../sessionFolders";
 import type { SessionMeta } from "../../protocol";
@@ -33,7 +36,8 @@ import {
   TooltipTag,
 } from "../index";
 import { QuotaMetricContent, QuotaMetricTooltip } from "./QuotaMetricTooltip";
-import { watchLayerT, type LayerTWatchOptions } from "./layerT";
+import { watchLayerT } from "./layerT";
+import { TooltipStorm } from "./tooltipStorm";
 import {
   tooltipSurface,
   tooltipLayerZIndex,
@@ -281,78 +285,83 @@ test("HintTooltip compact and card contracts share a crisp surface, widget slot 
   }
 });
 
-function layerFixture(overrides: Partial<LayerTWatchOptions> = {}) {
+function layerFixture(layers = new DesktopFocusLayerStore(() => undefined)) {
   const document = new EventTarget();
   const window = new EventTarget();
-  const layers = new DesktopFocusLayerStore(() => undefined);
   const events: string[] = [];
-  const stop = watchLayerT({
-    document,
-    window,
-    layers,
-    interactive: false,
-    leaveDelay: 0,
-    trackPointer: true,
-    insideAnchor: () => false,
-    insideCard: () => false,
-    onDismiss: (event) => events.push(event.type),
-    ...overrides,
+  let timer: (() => void) | undefined;
+  const storm = new TooltipStorm({
+    now: () => 0,
+    schedule: (_delay, run) => {
+      timer = run;
+      return () => {
+        timer = undefined;
+      };
+    },
   });
-  return { document, window, layers, events, stop };
+  const stop = watchLayerT({ document, window, layers, storm });
+  const show = () => {
+    assert.equal(
+      storm.enter({
+        id: "fixture",
+        group: "toolbar",
+        leaveDelay: 0,
+        containsPointer: () => false,
+        onShow: () => {},
+        onDismiss: (event) => events.push(event.type),
+      }),
+      true,
+    );
+    timer?.();
+  };
+  show();
+  return { document, window, layers, events, stop, storm };
 }
 
-test("Layer T auto-dismisses on keyboard, pointer, scroll, blur and lost leave; cleans every listener", () => {
-  for (const type of ["keydown", "pointerdown", "scroll", "blur", "pointerover"]) {
+test("Layer T auto-dismisses on keyboard, pointer, scroll, wheel, blur and lost leave; cleans observer", () => {
+  for (const type of ["keydown", "pointerdown", "scroll", "wheel", "blur", "pointerover"]) {
     const f = layerFixture();
     assert.deepEqual(f.layers.snapshot(), [], "watching is not a focus layer");
-    const target = type === "blur" ? f.window : f.document;
-    target.dispatchEvent(new Event(type));
+    const event = type === "blur" ? f.window : f.document;
+    event.dispatchEvent(new Event(type));
     assert.deepEqual(f.events, [type]);
     f.document.dispatchEvent(new Event("keydown"));
     f.layers.push({ id: "after-dismiss", kind: "popup", label: "Popup" });
     assert.deepEqual(f.events, [type], "only one dismissal");
     f.stop();
   }
-});
-
-test("Layer T dismisses on a higher focus layer; metadata patches never promote a hint", () => {
-  const f = layerFixture();
-  f.layers.push({ id: "popup", kind: "popup", label: "Popup" });
-  assert.deepEqual(f.events, ["tooltip-focus-plane-change"]);
-  assert.deepEqual(
-    f.layers.snapshot().map(({ id }) => id),
-    ["popup"],
-  );
-  const second = layerFixture({ layers: f.layers });
-  f.layers.update("popup", { label: "Renamed popup" });
-  assert.deepEqual(second.events, []);
-  f.layers.push({ id: "leader", kind: "leader", label: "Leader" });
-  assert.deepEqual(second.events, ["tooltip-focus-plane-change"]);
-  assert.deepEqual(
-    f.layers.snapshot().map(({ id }) => id),
-    ["popup", "leader"],
-  );
-  second.stop();
-  f.stop();
-});
-
-test("Layer T interactive cards allow internal pointer selection/scroll, not keys or outside leave", async () => {
-  const f = layerFixture({ interactive: true, insideCard: () => true });
-  f.document.dispatchEvent(new Event("pointerdown"));
-  f.document.dispatchEvent(new Event("scroll"));
-  assert.deepEqual(f.events, []);
-  f.document.dispatchEvent(new Event("keydown"));
-  assert.deepEqual(f.events, ["keydown"]);
-  const grace = layerFixture({ interactive: true, leaveDelay: 15 });
-  grace.document.dispatchEvent(new Event("pointerover"));
-  assert.deepEqual(grace.events, []);
-  await new Promise((resolve) => setTimeout(resolve, 35));
-  assert.deepEqual(grace.events, ["pointerover"]);
   const unmounted = layerFixture();
   unmounted.stop();
   unmounted.layers.push({ id: "modal", kind: "modal", label: "Modal" });
   unmounted.document.dispatchEvent(new Event("scroll"));
+  unmounted.window.dispatchEvent(new Event("blur"));
   assert.deepEqual(unmounted.events, []);
+  unmounted.storm.release("fixture");
+});
+
+test("Layer T dismisses on any focus-stack membership change, not label patches", () => {
+  const f = layerFixture();
+  f.layers.push({ id: "popup", kind: "popup", label: "Popup" });
+  assert.deepEqual(f.events, ["tooltip-focus-plane-change"]);
+  f.stop();
+  assert.deepEqual(
+    f.layers.snapshot().map(({ id }) => id),
+    ["popup"],
+  );
+  const second = layerFixture(f.layers);
+  f.layers.update("popup", { label: "Renamed popup" });
+  assert.deepEqual(second.events, []);
+  f.layers.push({ id: "leader", kind: "leader", label: "Leader" });
+  assert.deepEqual(second.events, ["tooltip-focus-plane-change"]);
+  second.stop();
+  const covered = layerFixture(f.layers);
+  f.layers.remove("popup");
+  assert.deepEqual(covered.events, ["tooltip-focus-plane-change"]);
+  assert.deepEqual(
+    f.layers.snapshot().map(({ id }) => id),
+    ["leader"],
+  );
+  covered.stop();
 });
 
 const folder = { id: "f", name: "Carrack", project: "columbus", parent: null, position: 0 };
@@ -414,6 +423,95 @@ test("folder/session entity showcase preserves full identity, zero counts and ra
   }
 });
 
+test("Line 2 metadata opens one useful entity with full route, source workspace and raw model", () => {
+  const remote = {
+    ...session,
+    machine_id: "ovh",
+    execution_binding: {
+      schema: 1,
+      phase: "ready",
+      runtime: { machine_id: "ovh", cwd: session.cwd },
+      environment: { protocol: 1, machine_id: "hawk" },
+      workspace: { cwd: "/isolated/remote" },
+    },
+  };
+  const markup = render(
+    h(DesktopSessionMetadataTooltip, {
+      session: remote,
+      model: "gemini-4-neon-xhigh",
+      account: {
+        id: "husky",
+        named: true,
+        label: "Gemini · Husky",
+        short: "Husky",
+        available: true,
+        description: "Account: Gemini · Husky",
+      },
+    }),
+  );
+  for (const fact of [
+    "Session metadata",
+    "Account",
+    "Gemini · Husky",
+    "Provider",
+    "codex",
+    "Machine route",
+    "OVH → Hawk",
+    "Workspace",
+    "/projects/matrix",
+    "Execution directory",
+    "/isolated/remote",
+    "gemini-4-neon-xhigh",
+  ])
+    assert.ok(markup.includes(fact), fact);
+  assert.equal((markup.match(/data-ui-tooltip-card=""/g) ?? []).length, 1);
+});
+
+test("folder and child-fold metrics report live counts and structural totals without mixing states", () => {
+  const folder = render(
+    h(FolderActivityTooltip, {
+      activity: { working: 3, attention: 5, live: 1 },
+      total: 72,
+    }),
+  );
+  for (const label of ["Folder activity", "Running", "Attention", "Ready", "Dormant", "63"])
+    assert.ok(folder.includes(label), label);
+  const fold = render(
+    h(ChildFoldTooltip, {
+      summary: { tasks: 72, forks: 2, active: 3, attention: 5 },
+      label: "Expand 74 linked sessions",
+    }),
+  );
+  for (const label of [
+    "Running",
+    "Attention",
+    "Idle",
+    "Workers",
+    "Forks",
+    "66",
+    "Expand 74 linked sessions",
+    'aria-label="Z"',
+  ])
+    assert.ok(fold.includes(label), label);
+});
+
+test("folded Agents badges show running/attention and +history independently, with no inner hints", () => {
+  const mixed = render(
+    h(AgentsFoldedBadges, { counts: { running: 3, attention: 2, history: 56 } }),
+  );
+  for (const part of [
+    'data-ui-micro-badge="warning" data-ui-micro-badge-id="attention"',
+    'data-ui-micro-badge="accent" data-ui-micro-badge-id="running"',
+    'data-ui-micro-badge="neutral" data-ui-micro-badge-id="history"',
+    ">+56<",
+  ])
+    assert.ok(mixed.includes(part), part);
+  assert.doesNotMatch(mixed, /data-ui-tooltip-group/);
+  const idle = render(h(AgentsFoldedBadges, { counts: { running: 0, attention: 0, history: 59 } }));
+  assert.match(idle, />59</);
+  assert.doesNotMatch(idle, /\+59|data-ui-micro-badge="accent"|data-ui-micro-badge="warning"/);
+});
+
 test("folder Actions showcase advertises only supported keys and the focused-row scope", () => {
   const markup = render(h(FolderActionsTooltip, { canCreate: true }));
   for (const part of [
@@ -440,13 +538,22 @@ test("Agents metric reports the whole flyout breakdown, even zero states", () =>
         surface: { kind: "session", sessionId: String(i) },
       }) as StageAgent,
   );
-  const html = render(h(AgentsSummaryTooltip, { rows, foldedCount: 2 }));
+  const html = render(
+    h(AgentsSummaryTooltip, {
+      rows,
+      foldedCount: 2,
+      foldedCounts: { running: 1, attention: 0, history: 1 },
+    }),
+  );
   for (const label of [
     "Running",
     "Attention",
     "Failed",
     "Completed",
     "Folded into Agents",
+    "Folded running",
+    "Folded attention / failed",
+    "Folded completed",
     "Open Agents",
     "Space G",
   ]) {

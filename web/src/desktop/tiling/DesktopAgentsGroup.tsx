@@ -1,4 +1,4 @@
-import { GroupsOutlined, PushPinOutlined } from "@mui/icons-material";
+import { GroupsOutlined, PendingActionsOutlined, PushPinOutlined } from "@mui/icons-material";
 import { Box, ButtonBase, Popover, Stack } from "@mui/material";
 import { useRef } from "react";
 import { HintTooltip } from "../../HintTooltip";
@@ -8,13 +8,16 @@ import {
   ChromeAction,
   Keycap,
   KeyScope,
+  LoadingMark,
   MetricTooltipWidget,
+  MicroBadge,
   StatusGlyph,
   Text,
   UI_CHIP_LABEL,
   UI_RADIUS,
   UI_WEIGHT,
   uiHitSlop,
+  uiHoverRow,
   uiSize,
   useUiTokens,
 } from "../../ui";
@@ -67,7 +70,7 @@ function AgentRow({
         borderRadius: 1,
         border: `1px solid ${focused ? tokens.border.focusItem : "transparent"}`,
         bgcolor: selected || focused ? tokens.accent.softBg : undefined,
-        "&:hover, &:focus-visible": { bgcolor: tokens.surface.hover },
+        ...uiHoverRow(tokens, selected || focused),
       }}
     >
       <StatusGlyph
@@ -117,6 +120,7 @@ function CompletedToggle({
         borderRadius: `${UI_RADIUS.control}px`,
         border: `1px solid ${focused ? tokens.border.focusItem : "transparent"}`,
         bgcolor: focused ? tokens.accent.softBg : "transparent",
+        ...uiHoverRow(tokens, focused),
       }}
     >
       <Text role="overline" tone="muted">
@@ -289,7 +293,7 @@ function InlineAgentTab({
   const tokens = useUiTokens();
   const iconSize = uiSize(11.5);
   return (
-    <HintTooltip title={row.title} detail={row.detail}>
+    <HintTooltip title={row.title} detail={row.detail} tooltipGroup="list">
       <ButtonBase
         role="tab"
         aria-selected={selected}
@@ -311,17 +315,16 @@ function InlineAgentTab({
           color: selected ? tokens.accent.fg : tokens.text.secondary,
           boxShadow: selected ? tokens.shadow.control : "none",
           flexShrink: 0,
-          "&:hover": {
-            bgcolor: selected ? tokens.accent.softBg : tokens.surface.hover,
-            color: selected ? tokens.accent.fg : tokens.text.primary,
-          },
+          ...uiHoverRow(tokens, selected),
         }}
       >
-        <StatusGlyph
-          status={row.section === "needs" ? "interrupted" : row.section}
-          size="xs"
-          label={row.state}
-        />
+        <Box component="span" sx={{ display: "inline-flex", pointerEvents: "none" }}>
+          <StatusGlyph
+            status={row.section === "needs" ? "interrupted" : row.section}
+            size="xs"
+            label={row.state}
+          />
+        </Box>
         {provider ? (
           <ProviderIcon
             provider={provider}
@@ -346,15 +349,77 @@ function InlineAgentTab({
   );
 }
 
+function agentSectionCounts(rows: readonly StageAgent[]) {
+  const counts = { running: 0, needs: 0, failed: 0, done: 0 };
+  for (const row of rows) counts[row.section]++;
+  return counts;
+}
+
+export function foldedAgentStatusCounts(
+  rows: readonly StageAgent[],
+  inline: readonly StageAgent[],
+  pinnedKeys: ReadonlySet<string>,
+) {
+  const inlineKeys = new Set(inline.map((row) => row.key));
+  const counts = agentSectionCounts(
+    rows.filter((row) => !inlineKeys.has(row.key) && !pinnedKeys.has(row.key)),
+  );
+  return { running: counts.running, attention: counts.needs + counts.failed, history: counts.done };
+}
+
+/** Disjoint folded counts: a running mark always counts running agents,
+ * not everything that happens to be in the flyout. */
+export function AgentsFoldedBadges({
+  counts,
+}: {
+  counts: ReturnType<typeof foldedAgentStatusCounts>;
+}) {
+  const { running, attention, history } = counts;
+  return (
+    <Box component="span" sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}>
+      {attention > 0 && (
+        <MicroBadge
+          id="attention"
+          label={`${attention} folded agents need attention or failed`}
+          tone="warning"
+          icon={<PendingActionsOutlined />}
+          count={attention}
+          tooltip={false}
+        />
+      )}
+      {running > 0 && (
+        <MicroBadge
+          id="running"
+          label={`${running} folded agents running`}
+          tone="accent"
+          icon={<LoadingMark size={10.5} decorative />}
+          count={running}
+          tooltip={false}
+        />
+      )}
+      {history > 0 && (
+        <MicroBadge
+          id="history"
+          label={`${history} folded completed agents`}
+          tone="neutral"
+          count={running || attention ? `+${history}` : history}
+          tooltip={false}
+        />
+      )}
+    </Box>
+  );
+}
+
 export function AgentsSummaryTooltip({
   rows,
   foldedCount,
+  foldedCounts,
 }: {
   rows: readonly StageAgent[];
   foldedCount: number;
+  foldedCounts?: ReturnType<typeof foldedAgentStatusCounts> | undefined;
 }) {
-  const counts = { running: 0, needs: 0, failed: 0, done: 0 };
-  for (const row of rows) counts[row.section]++;
+  const counts = agentSectionCounts(rows);
   return (
     <MetricTooltipWidget
       title="Agents"
@@ -367,6 +432,23 @@ export function AgentsSummaryTooltip({
         { label: "Failed", value: counts.failed, mono: true, tone: "error" },
         { label: "Completed", value: counts.done, mono: true, tone: "success" },
         { label: "Folded into Agents", value: foldedCount, mono: true },
+        ...(foldedCounts && foldedCount < rows.length
+          ? [
+              {
+                label: "Folded running",
+                value: foldedCounts.running,
+                mono: true,
+                tone: "accent" as const,
+              },
+              {
+                label: "Folded attention / failed",
+                value: foldedCounts.attention,
+                mono: true,
+                tone: "warning" as const,
+              },
+              { label: "Folded completed", value: foldedCounts.history, mono: true },
+            ]
+          : []),
       ]}
       footer="Open Agents"
       shortcut="␣G"
@@ -387,7 +469,6 @@ export function DesktopAgentsGroup({
   const stage = useDesktopStage();
   const agents = useAgentsGroup();
   const anchor = useRef<HTMLDivElement>(null);
-  const tokens = useUiTokens();
   const tab = activeTab(stage.state, paneId);
   const activeKey = tab && !tab.id.startsWith(PINNED_AGENT_PREFIX) ? childKeyOf(tab) : null;
   const viewed = activeKey ? agents.all.find((row) => row.key === activeKey) : undefined;
@@ -399,18 +480,9 @@ export function DesktopAgentsGroup({
   });
   const viewedInline = Boolean(viewed && inline.some((row) => row.key === viewed.key));
   const open = stage.agentsPane === paneId;
-  const needs = agents.rows.some(
-    (row) =>
-      !inline.includes(row) &&
-      !pinnedKeys?.has(row.key) &&
-      (row.section === "needs" || row.section === "failed"),
-  );
-  const running = agents.rows.some(
-    (row) => !inline.includes(row) && !pinnedKeys?.has(row.key) && row.section === "running",
-  );
   const active = Boolean((viewed && !viewedInline) || open);
   const summary = summarizeFoldedAgents(agents.rows, inline, pinnedKeys ?? new Set<string>());
-  const summaryText = summary.text;
+  const counts = foldedAgentStatusCounts(agents.rows, inline, pinnedKeys ?? new Set<string>());
   return (
     <>
       {inline.map((row) => {
@@ -430,33 +502,17 @@ export function DesktopAgentsGroup({
       <HintTooltip
         title="Agents"
         density="card"
-        widget={<AgentsSummaryTooltip rows={agents.rows} foldedCount={foldedCount} />}
+        tooltipGroup="toolbar"
+        widget={
+          <AgentsSummaryTooltip
+            rows={agents.rows}
+            foldedCount={foldedCount}
+            foldedCounts={counts}
+          />
+        }
         suppressed={open}
       >
-        <Box
-          ref={anchor}
-          sx={{
-            flexShrink: 0,
-            maxWidth: uiSize(190),
-            "& > button": {
-              maxWidth: "100%",
-              bgcolor: active ? tokens.accent.softBg : "transparent",
-              borderColor: active ? tokens.accent.softBorder : "transparent",
-              boxShadow: active ? tokens.shadow.control : "none",
-              "&:hover": {
-                bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
-                borderColor: active ? tokens.accent.softBorder : "transparent",
-              },
-              "& > span:nth-of-type(2)": {
-                minWidth: 0,
-                color: summary.live ? undefined : tokens.text.muted,
-                maxWidth: uiSize(100),
-                overflow: "hidden",
-                textOverflow: "ellipsis",
-              },
-            },
-          }}
-        >
+        <Box ref={anchor} sx={{ flexShrink: 0, display: "inline-flex" }}>
           <ChromeAction
             nativeTitle={false}
             label={
@@ -466,22 +522,9 @@ export function DesktopAgentsGroup({
                   ? `Agents · ${viewed.title}${summary.detail ? ` · ${summary.detail}` : ""}`
                   : `Agents · ${summary.detail || "No folded agents"}`
             }
-            icon={
-              <Box
-                component="span"
-                sx={{
-                  display: "inline-flex",
-                  alignItems: "center",
-                  gap: uiSize(3),
-                  pointerEvents: "none",
-                }}
-              >
-                <GroupsOutlined />
-                {running && <StatusGlyph status="running" size="xs" />}
-              </Box>
-            }
-            dot={needs ? "warning" : undefined}
-            text={summaryText}
+            appearance="ghost"
+            icon={<GroupsOutlined />}
+            text={foldedCount > 0 ? <AgentsFoldedBadges counts={counts} /> : undefined}
             shortcut="␣G"
             active={active}
             dropdown={open ? "open" : true}

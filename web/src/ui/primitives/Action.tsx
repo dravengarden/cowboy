@@ -13,6 +13,7 @@ import {
   uiHitSlop,
 } from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
+import { uiHoverControl, uiHoverGhost } from "./hoverStyles";
 import type { KeyScopeKind } from "./KeyScope";
 import { LoadingMark } from "./StatusBadge";
 import { useUiTokens } from "./useUiTokens";
@@ -42,44 +43,39 @@ function resolveActionPalette(
   tokens: ReturnType<typeof useUiTokens>,
   variant: ActionVariant,
   active: boolean,
-): { bg: string; fg: string; border: string; hoverBg: string; shadow: string } {
+): { bg: string; fg: string; border: string; shadow: string } {
   const byVariant: Record<
     ActionVariant,
-    { bg: string; fg: string; border: string; hoverBg: string; shadow: string }
+    { bg: string; fg: string; border: string; shadow: string }
   > = {
     primary: {
       bg: tokens.accent.main,
       fg: tokens.accent.contrastText,
       border: tokens.accent.main,
-      hoverBg: tokens.accent.solidHover,
       shadow: tokens.shadow.control,
     },
     secondary: {
       bg: active ? tokens.accent.softBg : tokens.surface.panel,
       fg: active ? tokens.accent.fg : tokens.text.primary,
       border: active ? tokens.accent.softBorder : tokens.border.strong,
-      hoverBg: active ? tokens.accent.softBg : tokens.surface.elevated,
       shadow: tokens.shadow.control,
     },
     subtle: {
       bg: active ? tokens.accent.softBg : tokens.surface.subtle,
       fg: active ? tokens.accent.fg : tokens.text.secondary,
       border: active ? tokens.accent.softBorder : tokens.border.subtle,
-      hoverBg: tokens.surface.hover,
       shadow: "none",
     },
     ghost: {
       bg: active ? tokens.accent.softBg : "transparent",
       fg: active ? tokens.accent.fg : tokens.text.secondary,
       border: active ? tokens.accent.softBorder : "transparent",
-      hoverBg: tokens.surface.hover,
       shadow: "none",
     },
     danger: {
       bg: tokens.tones.error.bg,
       fg: tokens.tones.error.fg,
       border: tokens.tones.error.border,
-      hoverBg: tokens.tones.error.bg,
       shadow: "none",
     },
   };
@@ -157,23 +153,27 @@ export function Action({
           border: `1px solid ${palette.border}`,
           boxShadow: palette.shadow,
           ...(isTouch
-            ? { fontSize: UI_TYPE.base, fontWeight: variant === "primary" ? UI_WEIGHT.strong : UI_WEIGHT.medium }
+            ? {
+                fontSize: UI_TYPE.base,
+                fontWeight: variant === "primary" ? UI_WEIGHT.strong : UI_WEIGHT.medium,
+              }
             : UI_CHIP_LABEL),
           lineHeight: 1.15,
           whiteSpace: "nowrap",
           flexShrink: 0,
           opacity: disabled ? 0.42 : pending ? 0.72 : 1,
-          transition: `background-color ${UI_MOTION.fast}, border-color ${UI_MOTION.fast}, opacity ${UI_MOTION.instant}, transform ${UI_MOTION.instant}`,
+          ...(variant === "ghost"
+            ? uiHoverGhost(tokens, active)
+            : uiHoverControl(
+                tokens,
+                variant === "primary" || variant === "danger" ? variant : "neutral",
+                active,
+              )),
+          transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}, opacity ${UI_MOTION.instant}, transform ${UI_MOTION.instant}`,
           "&:active:not(:disabled)": { transform: "scale(0.985)" },
           "&:focus-visible": {
             outline: "none",
             boxShadow: `0 0 0 2px ${tokens.border.focus}`,
-          },
-          "@media (hover: hover)": {
-            "&:hover:not(:disabled)": {
-              bgcolor: palette.hoverBg,
-              color: variant === "ghost" || variant === "subtle" ? tokens.text.primary : palette.fg,
-            },
           },
           "@media (pointer: coarse)": {
             minHeight: uiSize(UI_TOUCH_TARGET.frequent),

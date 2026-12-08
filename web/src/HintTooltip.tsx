@@ -23,8 +23,8 @@ export const HintTooltipContentOverride = createContext<{
 
 /**
  * The one hover hint: Layer T is read-only, never a Desktop focus owner.
- * MUI handles placement and the existing hover-only touch listener policy;
- * LayerTTooltip controls ephemeral visibility and Status Bar clearance.
+ * LayerTTooltip owns the scoped hover delay, pointer rest, singleton and
+ * cooldown; MUI handles placement and the shared tooltip surface.
  * A widget replaces the legacy title/shortcut/detail content, not the
  * anchor, accessible name, or interaction geometry.
  */
@@ -34,6 +34,7 @@ export function HintTooltip({
   detail,
   widget,
   density,
+  tooltipGroup,
   ...props
 }: HintTooltipProps): React.JSX.Element {
   const override = useContext(HintTooltipContentOverride);
@@ -44,6 +45,7 @@ export function HintTooltip({
     <LayerTTooltip
       {...props}
       density={density ?? (content != null ? "card" : "compact")}
+      tooltipGroup={tooltipGroup}
       title={
         content ??
         (title === "" || title == null || title === false ? (

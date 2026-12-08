@@ -8,6 +8,8 @@ export {
   type UiIconSize,
 } from "./tokens/designTokens";
 export * from "./primitives/index";
+export * from "./primitives/hoverStyles";
 export * from "./workbench/index";
 export * from "./themes/index";
 export * from "./tooltip/index";
+export type { TooltipGroup } from "./tooltip/tooltipStorm";

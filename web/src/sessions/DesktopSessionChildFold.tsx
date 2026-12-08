@@ -1,12 +1,119 @@
-import { ExpandLessOutlined, ExpandMoreOutlined } from "@mui/icons-material";
+import {
+  ExpandLessOutlined,
+  ExpandMoreOutlined,
+  PendingActionsOutlined,
+} from "@mui/icons-material";
 import { Box } from "@mui/material";
 import type React from "react";
 import { shortcutKey } from "../desktop/commands/imeShortcut";
 import { HintTooltip } from "../HintTooltip";
-import { Keycap, LoadingMark, MicroBadge } from "../ui";
-import { UI_FONT_FAMILY, UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import {
+  Keycap,
+  LoadingMark,
+  MetricTooltipWidget,
+  MicroBadge,
+  uiHoverBadge,
+  useUiTokens,
+} from "../ui";
+import { UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import type { SessionChildSummary } from "./SessionListChildRows";
+
+export function ChildFoldTooltip({
+  summary,
+  label,
+}: {
+  summary: SessionChildSummary;
+  label: string;
+}) {
+  const total = summary.tasks + summary.forks;
+  return (
+    <MetricTooltipWidget
+      title="Toggle sub-sessions"
+      primary={total}
+      primaryLabel="linked sessions"
+      rows={[
+        { label: "Running", value: summary.active, tone: "accent", mono: true },
+        { label: "Attention", value: summary.attention, tone: "warning", mono: true },
+        {
+          label: "Idle",
+          value: Math.max(0, total - summary.active - summary.attention),
+          mono: true,
+        },
+        { label: "Workers", value: summary.tasks, mono: true },
+        { label: "Forks", value: summary.forks, mono: true },
+      ]}
+      footer={label}
+      shortcut="Z"
+    />
+  );
+}
+
+function ChildFoldBadges({ summary }: { summary: SessionChildSummary }) {
+  return (
+    <Box
+      component="span"
+      sx={{
+        display: "flex",
+        alignItems: "center",
+        gap: uiSize(3),
+        minWidth: 0,
+        flex: "0 1 auto",
+        overflowX: "auto",
+        overflowY: "hidden",
+        scrollbarWidth: "none",
+        "&::-webkit-scrollbar": { display: "none" },
+      }}
+    >
+      {summary.active > 0 && (
+        <MicroBadge
+          id="running"
+          label={`${summary.active} linked sessions running`}
+          count={summary.active}
+          tone="accent"
+          icon={
+            <Box
+              component="span"
+              data-session-child-fold-spinner="true"
+              sx={{ display: "inline-flex" }}
+            >
+              <LoadingMark size={10.5} decorative />
+            </Box>
+          }
+          tooltip={false}
+        />
+      )}
+      {summary.attention > 0 && (
+        <MicroBadge
+          id="attention"
+          label={`${summary.attention} linked sessions need attention`}
+          count={summary.attention}
+          tone="warning"
+          icon={<PendingActionsOutlined />}
+          tooltip={false}
+        />
+      )}
+      {summary.tasks > 0 && (
+        <MicroBadge
+          id="workers"
+          label={`${summary.tasks} linked worker sessions`}
+          count={`↳ ${summary.tasks}`}
+          tone="neutral"
+          tooltip={false}
+        />
+      )}
+      {summary.forks > 0 && (
+        <MicroBadge
+          id="forks"
+          label={`${summary.forks} linked forks`}
+          count={`⑂ ${summary.forks}`}
+          tone="neutral"
+          tooltip={false}
+        />
+      )}
+    </Box>
+  );
+}
 
 export function DesktopSessionChildFold({
   parentId,
@@ -23,8 +130,14 @@ export function DesktopSessionChildFold({
   label: string;
   trigger: (event: React.SyntheticEvent) => void;
 }) {
+  const tokens = useUiTokens();
   return (
-    <HintTooltip title="Toggle sub-sessions" shortcut="Z" detail={label} describeChild>
+    <HintTooltip
+      density="card"
+      tooltipGroup="list"
+      widget={<ChildFoldTooltip summary={summary} label={label} />}
+      describeChild
+    >
       <Box
         component="span"
         role="button"
@@ -34,7 +147,7 @@ export function DesktopSessionChildFold({
         data-session-child-fold-tone={tone}
         aria-expanded={expanded}
         aria-keyshortcuts="Z"
-        aria-label={`${label} · ${summary.tasks} workers, ${summary.forks} forks${summary.attention ? ` · ${summary.attention} need attention` : ""}`}
+        aria-label={`${label} · ${summary.tasks} workers, ${summary.forks} forks${summary.active ? ` · ${summary.active} running` : ""}${summary.attention ? ` · ${summary.attention} need attention` : ""}`}
         onPointerDown={(event) => event.stopPropagation()}
         onClick={trigger}
         onKeyDown={(event) => {
@@ -58,58 +171,14 @@ export function DesktopSessionChildFold({
           alignItems: "center",
           minWidth: uiSize(18),
           gap: uiSize(2),
-          cursor: "pointer",
-          borderRadius: `${UI_RADIUS.tail}px`,
-          "& [role='note']": { fontFamily: UI_FONT_FAMILY.mono },
-          "&:hover [data-child-fold-chevron]": {
-            color: tokenVar("text.primary"),
-            bgcolor: tokenVar("element.hover"),
-          },
+          borderRadius: uiSize(4),
+          border: "1px solid transparent",
+          boxSizing: "border-box",
+          ...uiHoverBadge(tokens, { clickable: true }),
           "&:focus-visible": { outline: `1px solid ${tokenVar("border.focusItem")}` },
         }}
       >
-        <Box
-          component="span"
-          sx={{
-            display: "flex",
-            alignItems: "center",
-            gap: uiSize(3),
-            minWidth: 0,
-            flex: "0 1 auto",
-            overflowX: "auto",
-            overflowY: "hidden",
-            scrollbarWidth: "none",
-            "&::-webkit-scrollbar": { display: "none" },
-          }}
-        >
-          {summary.tasks > 0 && (
-            <MicroBadge
-              id="workers"
-              label={`${summary.tasks} linked worker sessions`}
-              count={`↳ ${summary.tasks}`}
-              tone="info"
-              icon={
-                summary.active > 0 ? (
-                  <Box
-                    component="span"
-                    data-session-child-fold-spinner="true"
-                    sx={{ display: "inline-flex" }}
-                  >
-                    <LoadingMark tone="accent" size={10.5} decorative />
-                  </Box>
-                ) : undefined
-              }
-            />
-          )}
-          {summary.forks > 0 && (
-            <MicroBadge
-              id="forks"
-              label={`${summary.forks} linked forks`}
-              count={`⑂ ${summary.forks}`}
-              tone="warning"
-            />
-          )}
-        </Box>
+        <ChildFoldBadges summary={summary} />
         <Box
           component="span"
           data-child-fold-chevron

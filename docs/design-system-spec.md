@@ -308,22 +308,76 @@ plus 8px, if greater). Width and height are bounded by the same viewport.
 
 - `HintTooltip` preserves the existing `title`, `shortcut`, `detail`
   and `suppressed` interface. Use `widget` and `density="card"` for
-  structured information. Compact hover waits 420ms (140ms on the next
-  hint); cards wait 520ms unless the caller supplies a delay. The default
-  is non-interactive and pointer-transparent. Real hover only; never
-  re-enable synthetic touch hover, focus or long-press on Mobile.
-- Pending and visible hints observe capture-phase keyboard, pointerdown
-  and scroll events, window blur and top focus-layer changes; they also
-  close on leaving the anchor. Dismissal cancels pending hover intent
-  until fresh entry. A layer title/hint patch is not a plane change.
-  Listeners exist only while a hint is pending or visible and are removed
-  on dismissal/unmount. They never consume the triggering event.
-- A card may explicitly opt into `interactive` for pointer selection and
-  internal scrolling. It has a short leave grace to cross the gap to the
-  card; only gestures inside that card are exempt from pointer/scroll
-  dismissal. Keyboard input, blur, outside gestures and focus-plane
-  changes still dismiss. It is not a menu: put commands, focusable
-  fields and decisions in actual popups or modals instead.
+  structured information. The default is non-interactive and
+  pointer-transparent. Real hover only; never re-enable synthetic touch
+  hover, focus or long-press on Mobile.
+- An opted-in `interactive` card may be hovered and has a short leave grace
+  to cross the gap from its anchor. It remains read-only and ephemeral:
+  interactions (including those inside the card) dismiss it. Put commands,
+  selectable/scrollable long-form details, fields and decisions in actual
+  popups or modals instead.
+
+#### Information-gain gate: no gain, no tooltip
+
+A hint must expose information not already legible at rest: hidden/truncated
+identity, an action's meaning or actual key binding, an exact metric
+breakdown, a full raw ID, route/workspace, or a diagnostic reason. Four
+anti-spam prohibitions:
+
+1. **No name-only echoes.** Do not attach an identity hint to a completely
+   visible, unbound quiet folder with no additional facts. A bound
+   project/location, real activity or an actually truncated title qualifies.
+2. **No isolated value echoes.** A bubble repeating just a printed account
+   name (`Husky`), model nickname, machine or count is not a useful hint.
+   The Sidebar Line 2 Account / Machine / Model cluster has one
+   `EntityTooltipWidget`: full account and Provider, runtime → execution
+   Machine route, workspace path, and the exact raw model ID.
+3. **No nested or duplicate hints.** A cluster's owner supplies the sole
+   tooltip; sub-badges must set `tooltip={false}`. Suppress a native title
+   when Layer T owns an action's hint. Keep individual accessible names.
+4. **No decorative hint spam.** Do not repeat a visible label/keycap without
+   a new explanation, action-specific binding, availability reason or
+   diagnostic. Do not show hints on disabled/empty content just to fill a
+   hover slot. Keep expensive detail views in their dedicated inspectors.
+
+#### Anti-tooltip-storm protocol (U22)
+
+Every Layer T hint participates in the same viewport-level coordinator
+(`tooltipStorm.ts`), with five mandatory mechanisms:
+
+1. **Aggregate triggers; zero nested tooltips.** Agents, linked-session
+   folds, folder activity and the Sidebar Line 2 metadata use exactly one
+   aggregate card per control/cluster. Numeric sub-badges are inert.
+2. **Scoped delay groups.** Declare `tooltipGroup="toolbar" | "list" |
+   "diagnostic"` when the anchor's role is not implicit. The groups own
+   timing, not MUI's global hysteresis or legacy per-call delay overrides:
+
+   | Group | Initial enter | Fast handoff |
+   |---|---:|---|
+   | Toolbar | 450ms | 140ms only from a different, visible toolbar hint exited within 250ms |
+   | List (rows, tabs, folders; ordinary card default) | 550ms | None; full delay on every item |
+   | Diagnostic | 320ms | None; cannot warm any other group |
+
+   Compact controls outside lists default to Toolbar. An aggregate toolbar
+   card explicitly opts into Toolbar. Visiting another group breaks toolbar
+   warmth.
+3. **Pointer-rest gate.** A pending hover also requires a 60ms quiet window
+   with less than 6 CSS px of accumulated pointer displacement. A fast
+   sweep through rows or along a long control cannot open a tooltip merely
+   because it passed the nominal dwell delay. No movement samples (including
+   synthetic enter-only events) do not constitute a sweep.
+4. **Global singleton.** Only one pending/visible Layer T intent exists;
+   a new admitted anchor cancels its predecessor (including a visible
+   card immediately). Leaving cancels pending intent. No focus-plane
+   registration, key claim, independent per-row timer or portal stacking.
+5. **400ms post-interaction cooldown.** Captured scroll, wheel, keydown,
+   pointerdown, blur and any focus-layer stack membership/order transition
+   immediately invalidate pending/visible hints and toolbar warmth.
+   Suppress new hover entries for 400ms from the most recent interaction.
+   A fresh entry after cooldown is required; no delayed resurrection under
+   a stationary cursor. A title/hint patch alone is not a plane transition.
+   A single shared observer records interaction even between hints; it
+   never consumes the event and is released when no eligible anchors remain.
 
 **Widget architecture.** Compose pure, props-only content under
 [`ui/tooltip/`](../web/src/ui/tooltip/index.ts), not custom tooltip
@@ -349,6 +403,33 @@ Desktop product theme, keeping the dependency direction intact. Rich
 cards are lazily mounted inside the tooltip portal; neither card size nor
 its presence can change row/strip measurements or Mobile hit targets.
 
+### 3.9 Hover interaction principles — four tiers (U22)
+
+The normative paint hierarchy is **Rest < Hover < Selected < Keyboard Focus
+Ring < Active/Pressed**. Selection keeps its semantic tint on hover; focus
+and press remain independently distinguishable. Hover is never keyboard
+focus: it must not paint `border.focusItem`, introduce an edge stripe or
+replace the selected accent with grey. Change paint only, never border width,
+padding, measured slots, row height, or the available title width. Allocate
+a transparent hairline/close-action slot in the resting geometry when needed.
+
+Use the four pure helpers in
+[`hoverStyles.ts`](../web/src/ui/primitives/hoverStyles.ts) (exported by
+`ui/index.ts`). All use theme tokens, `UI_MOTION.instant`,
+`@media (hover: hover)` and `&:hover:not(:disabled)`. For wrapper elements
+whose native button is disabled, also omit the hover rule. Touch targets,
+gesture geometry and focus-ring ownership stay unchanged.
+
+| Tier | Where | Hover paint |
+|---|---|---|
+| `uiHoverControl(tokens, tone)` | Framed `Action` / `ChromeAction`, dropdown triggers | `surface.hover`, `border.strong`, `text.primary`; solid primary uses `accent.solidHover`; danger uses its error tint and border |
+| `uiHoverGhost(tokens)` | Inline × / row actions, chevrons, unframed pane actions | Transparent → `surface.hover`, `text.primary`, no new frame |
+| `uiHoverRow(tokens, selected)` | Rows, menus, tabs | Unselected → `surface.hover`; selected uses `element.selectedHover`, the subtly stronger selected/accent tint |
+| `uiHoverBadge(tokens, { clickable })` | Aggregate numeric/data cluster | Clickable: whole cluster tint and existing hairline highlight, pointer cursor. Inspectable-only: subtle hover fill, default cursor and no implied click |
+
+No per-component MUI `action.selected` or panel-fill substitute for hover.
+A selected/open control likewise retains its accent tint.
+
 ## 4. Canonical loading patterns
 
 Use [`web/src/ui/primitives/Loading.tsx`](../web/src/ui/primitives/Loading.tsx)
@@ -372,6 +453,42 @@ assistive technology. The caller supplies the single accessible loading
 status/busy region. No fake chat messages or interactive placeholders.
 Use the determinate `Progress` bar/ring when real progress exists;
 don't use a percentage for work with unknown duration.
+
+### 4.1 Unified numeric status & loading badges (U21)
+
+Use `MicroBadge` for compact aggregate numeric status and structural counts.
+One geometry: height `uiSize(16)`, radius `uiSize(4)` (not a full pill or
+an unscaled radius), horizontal padding `uiSize(4)`, gap `uiSize(3)`,
+`UI_FONT_FAMILY.mono`, tabular numerals, `UI_TYPE.xs`, weight 620, line-height
+1. Inner functional glyphs are `uiSize(10.5)`. Reuse the shared
+`LoadingMark` ring/stroke; within any `MicroBadge` it inherits
+`currentColor` from the badge, irrespective of the mark's standalone tone.
+
+| State | Tone | Glyph / number |
+|---|---|---|
+| Running / loading | `accent` | `LoadingMark` + **active running count only**, e.g. `[◌ 3]` |
+| Attention / blocking | `warning` | Attention glyph + actual count, e.g. `[! 5]` |
+| Ready / live idle | `success` | Solid foreground dot of `uiSize(6)` + count, e.g. `[● 1]` |
+| Structural / historical total | `neutral` | Relation marker `↳` / `⑂`, plain count or `+N`, e.g. `[↳ 72]` / `[+56]` |
+
+Never pair a running spinner with a structural or historical total. Never
+tint a structural worker/fork count blue or amber just because some children
+are active. A folded Agent trigger counts attention/failed and running
+separately and shows remaining completed history as neutral `+N` (plain N
+when idle); already-inline/pinned agents are not folded counts. A linked
+session fold shows running and attention separately from the worker and fork
+totals. Folder activity is working-first (running, attention, ready).
+Zero count categories are omitted; the aggregate metric card includes the
+exact counts/total, including zeros and the idle/dormant remainder. Individual
+healthy session rows still use their one lifecycle glyph rather than a
+redundant Ready pill.
+
+`MicroBadge` defaults to `tooltip={true}` for independent facts. Desktop
+row composition injects the Layer T presentation slot without introducing
+an upward dependency from the badge primitive. An aggregate container sets every inner badge's `tooltip={false}` and owns one
+`MetricTooltipWidget` (`toolbar` for Agents, `list` for child folds and
+folder activity), with the actual action shortcut when applicable. See
+§3.8 for Layer T's information-gain and anti-storm rules.
 
 ### Transcript: three loading stages
 

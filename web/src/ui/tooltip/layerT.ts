@@ -1,86 +1,90 @@
 import type { FocusLayerStore } from "../primitives/KeyScope";
+import { type TooltipGroup, type TooltipStorm, tooltipStorm } from "./tooltipStorm";
+import type { TooltipDensity } from "./tooltipSurface";
 
 export interface LayerTWatchOptions {
   document: EventTarget;
   window: EventTarget;
-  layers: Pick<FocusLayerStore, "top" | "subscribe">;
-  /** False when an explicitly controlled hint has no hovered anchor. */
-  trackPointer: boolean;
-  insideAnchor: (target: EventTarget | null) => boolean;
-  insideCard: (target: EventTarget | null) => boolean;
-  interactive: boolean;
-  leaveDelay: number;
-  onDismiss: (event: Event) => void;
+  layers: Pick<FocusLayerStore, "snapshot" | "subscribe">;
+  storm: TooltipStorm;
 }
 
-/**
- * One transient observer per pending/visible hint, never one per resting row.
- * Read the same registry used by desktopLayerFocusStore, but never reserve or
- * push a layer. Opening another plane invalidates the hover intent; patches
- * to the current plane (e.g. an updated title or hints) do not.
- */
-export function watchLayerT({
-  document,
-  window,
-  layers,
-  trackPointer,
-  insideAnchor,
-  insideCard,
-  interactive,
-  leaveDelay,
-  onDismiss,
-}: LayerTWatchOptions): () => void {
-  let topId = layers.top()?.id;
-  let leave: ReturnType<typeof setTimeout> | undefined;
-  let stopped = false;
-  const clearLeave = () => {
-    clearTimeout(leave);
-    leave = undefined;
-  };
-  const dismiss = (event: Event) => {
-    if (stopped) return;
-    stop();
-    onDismiss(event);
-  };
-  const onWorkspaceGesture = (event: Event) => {
-    // Opt-in read-only cards can be selected/scrolled with the pointer.
-    // All workspace gestures, including pointerdown on the anchor, dismiss.
-    if (interactive && insideCard(event.target)) return;
-    dismiss(event);
-  };
-  const onPointerOver = (event: Event) => {
-    if (insideAnchor(event.target) || (interactive && insideCard(event.target))) {
-      clearLeave();
-    } else if (leaveDelay > 0) {
-      leave ??= setTimeout(() => dismiss(event), leaveDelay);
-    } else {
-      dismiss(event);
-    }
-  };
+/** Default to the cold list group inside dense rows and tabs, including
+ * legacy compact hints whose callers haven't opted into a group yet. */
+export function layerTGroup(
+  density: TooltipDensity,
+  group: TooltipGroup | undefined,
+  anchor?: Element,
+): TooltipGroup {
+  if (group) return group;
+  if (
+    density === "card" ||
+    anchor?.closest(
+      "[role='tab'], [role='listitem'], [role='menuitem'], [role='treeitem'], [role='option'], [role='menu'], [role='listbox'], [role='tree'], [data-ui-row], [data-desktop-item], .MuiListItemButton-root",
+    )
+  ) {
+    return "list";
+  }
+  return "toolbar";
+}
+
+/** A single capture-phase observer per viewport, including when no hint is
+ * pending. Otherwise a scroll between two hints could not start cooldown.
+ * Read the focus registry without registering Layer T as a focus plane. */
+export function watchLayerT({ document, window, layers, storm }: LayerTWatchOptions): () => void {
+  let layerIds = layers.snapshot().map(({ id }) => id);
   const unsubscribe = layers.subscribe(() => {
-    const nextId = layers.top()?.id;
-    if (nextId !== topId) {
-      topId = nextId;
-      dismiss(new Event("tooltip-focus-plane-change"));
+    const next = layers.snapshot().map(({ id }) => id);
+    if (next.length !== layerIds.length || next.some((id, i) => layerIds[i] !== id)) {
+      layerIds = next;
+      storm.interact(new Event("tooltip-focus-plane-change"));
     }
   });
-
-  document.addEventListener("keydown", dismiss, true);
-  document.addEventListener("pointerdown", onWorkspaceGesture, true);
-  document.addEventListener("scroll", onWorkspaceGesture, true);
-  if (trackPointer) document.addEventListener("pointerover", onPointerOver, true);
-  window.addEventListener("blur", dismiss);
-
-  function stop() {
-    if (stopped) return;
-    stopped = true;
-    clearLeave();
-    unsubscribe();
-    document.removeEventListener("keydown", dismiss, true);
-    document.removeEventListener("pointerdown", onWorkspaceGesture, true);
-    document.removeEventListener("scroll", onWorkspaceGesture, true);
-    if (trackPointer) document.removeEventListener("pointerover", onPointerOver, true);
-    window.removeEventListener("blur", dismiss);
+  const interact = (event: Event) => storm.interact(event);
+  const onPointerOver = (event: Event) => {
+    if ((event as PointerEvent).pointerType !== "touch") storm.pointerOver(event);
+  };
+  const onPointerOut = (event: Event) => {
+    const pointer = event as PointerEvent;
+    if (pointer.pointerType !== "touch" && pointer.relatedTarget === null)
+      storm.pointerOver(event, null);
+  };
+  const onPointerMove = (event: Event) => {
+    const pointer = event as PointerEvent;
+    if (pointer.pointerType !== "touch") {
+      storm.pointerOver(event);
+      storm.move(pointer.clientX, pointer.clientY);
+    }
+  };
+  const gestures = ["keydown", "pointerdown", "scroll", "wheel"];
+  for (const gesture of gestures) {
+    document.addEventListener(gesture, interact, { capture: true, passive: true });
   }
-  return stop;
+  document.addEventListener("pointerover", onPointerOver, true);
+  document.addEventListener("pointerout", onPointerOut, true);
+  document.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
+  window.addEventListener("blur", interact);
+  window.addEventListener("scroll", interact, { passive: true });
+  return () => {
+    unsubscribe();
+    for (const gesture of gestures) document.removeEventListener(gesture, interact, true);
+    document.removeEventListener("pointerover", onPointerOver, true);
+    document.removeEventListener("pointerout", onPointerOut, true);
+    document.removeEventListener("pointermove", onPointerMove, true);
+    window.removeEventListener("blur", interact);
+    window.removeEventListener("scroll", interact);
+  };
+}
+
+let users = 0;
+let stopWatching: (() => void) | undefined;
+
+export function acquireLayerT(options: Omit<LayerTWatchOptions, "storm">): () => void {
+  if (++users === 1) stopWatching = watchLayerT({ ...options, storm: tooltipStorm });
+  return () => {
+    if (--users === 0) {
+      stopWatching?.();
+      stopWatching = undefined;
+    }
+  };
 }

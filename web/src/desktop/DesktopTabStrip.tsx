@@ -1,5 +1,5 @@
 import { tokenVar } from "../ui/themes/variables";
-import { UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import { type CowboyUiTokens, UI_ICON, UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import {
   desktopTabCardSx,
   DESKTOP_TAB_MIN_WIDTH,
@@ -30,6 +30,8 @@ import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { useDesktopCommand } from "./commands/DesktopCommandProvider";
 import { desktopLeaderSequence } from "./commands/workspaceShortcuts";
 import { useUiScale } from "../ui/primitives/useUiScale";
+import { useUiTokens } from "../ui/primitives/useUiTokens";
+import { uiHoverGhost, uiHoverRow } from "../ui/primitives/hoverStyles";
 import {
   DESKTOP_OPEN_TAB_OVERFLOW_EVENT,
   TabStripOverflowButton,
@@ -407,6 +409,28 @@ function DesktopTabTooltipContent({
   );
 }
 
+/** The shared card supplies the established geometry. Replace its legacy
+ * hover/display rules; revealing the preallocated close slot never reflows
+ * a tab title or downgrades the selected tint. */
+function tabHoverCardSx(tokens: CowboyUiTokens, pinned: boolean, selected: boolean) {
+  const {
+    "&:hover": _legacyHover,
+    "&:hover [data-desktop-tab-close], &:focus-within [data-desktop-tab-close]": _legacyClose,
+    ...base
+  } = desktopTabCardSx(pinned, selected);
+  const hover = uiHoverRow(tokens, selected);
+  return {
+    ...base,
+    bgcolor: selected ? tokens.surface.selected : "transparent",
+    ...hover,
+    "@media (hover: hover)": {
+      ...hover["@media (hover: hover)"],
+      "&:hover:not(:disabled) [data-desktop-tab-close]": { visibility: "visible" },
+    },
+    "&:focus-within [data-desktop-tab-close]": { visibility: "visible" },
+  } as const;
+}
+
 function DesktopTab({
   item,
   index,
@@ -420,11 +444,13 @@ function DesktopTab({
   setMenu,
 }: DesktopTabProps) {
   const leader = useDesktopLeaderOptional();
+  const tokens = useUiTokens();
   const leaderArmed = leader?.armed === true && leader.layer === "root";
   return (
     <HintTooltip
       title={item.title}
       density="card"
+      tooltipGroup="list"
       widget={<DesktopTabTooltipContent item={item} index={index} digits={digits} />}
     >
       <Box
@@ -439,7 +465,7 @@ function DesktopTab({
         draggable
         {...tabPointerHandlers({ item, selected, onOpen, actions, drop, setDrop, setMenu })}
         sx={{
-          ...desktopTabCardSx(item.pinned, selected),
+          ...tabHoverCardSx(tokens, item.pinned, selected),
           ...(drop?.key === item.key && {
             "&::after": {
               content: '""',
@@ -504,7 +530,8 @@ function DesktopTab({
             }}
             onDoubleClick={(event): void => event.stopPropagation()}
             sx={{
-              display: item.pinned || selected ? "inline-flex" : "none",
+              display: "inline-flex",
+              visibility: item.pinned || selected ? "visible" : "hidden",
               alignItems: "center",
               justifyContent: "center",
               flexShrink: 0,
@@ -518,7 +545,7 @@ function DesktopTab({
               cursor: "pointer",
               // The active tab and hovered/focused tabs reveal the close action.
               opacity: item.pinned ? 0.7 : 1,
-              "&:hover": { bgcolor: "action.selected", opacity: 1 },
+              ...uiHoverGhost(tokens),
               "& .MuiSvgIcon-root": { fontSize: UI_ICON.xs },
             }}
           >

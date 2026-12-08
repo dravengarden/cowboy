@@ -11,7 +11,8 @@ import { SessionObligationBadge } from "../SessionOfflineBadges";
 import { sessionListProjectLabel } from "../sessionProject";
 import { SessionUpdateBadge } from "../SessionUpdateBadge";
 import type { SubscriptionSnapshot } from "../subscriptionAccounts";
-import { LoadingMark, MicroBadgeLine, type MicroBadgeSpec } from "../ui";
+import { LoadingMark, MetricTooltipWidget, MicroBadgeLine, type MicroBadgeSpec } from "../ui";
+import { HintTooltip } from "../HintTooltip";
 import { useEffect, useLayoutEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { useExploreSessionState } from "../explore/exploreStore";
@@ -98,37 +99,82 @@ export function FolderActivityBadges({
   );
 }
 
+export function FolderActivityTooltip({
+  activity,
+  total,
+}: {
+  activity: FolderActivity;
+  total: number;
+}) {
+  return (
+    <MetricTooltipWidget
+      title="Folder activity"
+      primary={total}
+      primaryLabel="sessions"
+      rows={[
+        { label: "Running", value: activity.working, mono: true, tone: "accent" },
+        { label: "Attention", value: activity.attention, mono: true, tone: "warning" },
+        { label: "Ready", value: activity.live, mono: true, tone: "success" },
+        {
+          label: "Dormant",
+          value: Math.max(0, total - activity.working - activity.attention - activity.live),
+          mono: true,
+        },
+      ]}
+    />
+  );
+}
+
 function DesktopFolderActivity({ activity, total }: { activity: FolderActivity; total: number }) {
   const badges: MicroBadgeSpec[] = [];
-  if (activity.attention)
-    badges.push({
-      id: "attention",
-      tone: "warning",
-      count: activity.attention,
-      label: `${activity.attention} need attention · ${total} total`,
-      icon: <PendingActionsOutlined />,
-    });
   if (activity.working)
     badges.push({
       id: "working",
       tone: "accent",
       count: activity.working,
-      label: `${activity.working} working · ${total} total`,
+      label: `${activity.working} working`,
       icon: <LoadingMark size={10.5} decorative />,
+      tooltip: false,
+    });
+  if (activity.attention)
+    badges.push({
+      id: "attention",
+      tone: "warning",
+      count: activity.attention,
+      label: `${activity.attention} need attention`,
+      icon: <PendingActionsOutlined />,
+      tooltip: false,
     });
   if (activity.live)
     badges.push({
       id: "live",
       tone: "success",
       count: activity.live,
-      label: `${activity.live} ready · ${total} total`,
-      icon: <Circle />,
+      label: `${activity.live} ready`,
+      icon: (
+        <Box
+          component="span"
+          aria-hidden
+          sx={{ width: uiSize(6), height: uiSize(6), borderRadius: "50%", bgcolor: "currentColor" }}
+        />
+      ),
+      tooltip: false,
     });
   if (!badges.length) return null;
   return (
-    <Box data-desktop-folder-activity sx={{ minWidth: 0, display: "flex" }}>
-      <MicroBadgeLine badges={badges} />
-    </Box>
+    <HintTooltip
+      density="card"
+      tooltipGroup="list"
+      widget={<FolderActivityTooltip activity={activity} total={total} />}
+    >
+      <Box
+        data-desktop-folder-activity
+        aria-label={`${badges.map((badge) => badge.label).join(" · ")} · ${total} total`}
+        sx={{ minWidth: 0, display: "flex" }}
+      >
+        <MicroBadgeLine badges={badges} />
+      </Box>
+    </HintTooltip>
   );
 }
 

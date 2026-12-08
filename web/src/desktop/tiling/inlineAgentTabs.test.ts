@@ -1,6 +1,7 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import type { StageAgent } from "./agentsModel";
+import { foldedAgentStatusCounts } from "./DesktopAgentsGroup";
 import {
   computeInlineAgentLimit,
   selectInlineAgentRows,
@@ -113,4 +114,28 @@ test("folded summary prioritizes live count and keeps completed history quiet", 
     text: "286",
     detail: "286 completed",
   });
+});
+
+test("Agents badge counts are disjoint, folded-only, and keep history separate from live status", () => {
+  const rows = [
+    agent("run-1", "running"),
+    agent("run-2", "running"),
+    agent("run-3", "running"),
+    agent("needs", "needs"),
+    agent("error", "failed"),
+    ...Array.from({ length: 56 }, (_, i) => agent(`done-${i}`, "done")),
+  ];
+  assert.deepEqual(foldedAgentStatusCounts(rows, [], new Set()), {
+    running: 3,
+    attention: 2,
+    history: 56,
+  });
+  assert.deepEqual(
+    foldedAgentStatusCounts(rows, [rows[0]!, rows[3]!], new Set(["run-2", "done-0"])),
+    {
+      running: 1,
+      attention: 1,
+      history: 55,
+    },
+  );
 });

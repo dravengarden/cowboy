@@ -784,7 +784,9 @@ menus. One `StatusGlyph` carries the state — a spinning mark while running,
 a coloured check / error / pause / hourglass otherwise, a tinted kind icon
 for relationships (fork, spawned worker), a target mark for the Prompt
 target (a lock when pinned) — and the word lives in the tooltip and the
-accessible name. Counts stay as a quiet number without a box. Facts in rows are glyph badges (see "Row badges").
+accessible name. Counts which summarize several states follow the numeric badge contract
+below; ordinary structural labels remain quiet. Facts in rows are glyph
+badges (see "Row badges").
 
 **Row badge rule.** List rows (pickers, menus, settings lists) render their
 badge through `RowLeadingGlyph` / `RowTrailingBadge`: exactly one leading
@@ -1471,22 +1473,37 @@ soft accent fill and its `↵` slot). When the two coincide the cursor perimeter
 wins; selected-only rows never use a focus perimeter. No leading rails or
 edge stripes are used for either state.
 
-**Row badges.** Badges are coloured glyphs, never words — a core rule of
-the design language. A `MicroBadge` is a 16px tone-tinted glyph, plus a
-number only when the number is the data (`↳2` workers, `⑂1` forks, `📝3`
-notes, `✋1` approvals). Its meaning — a short title and one sentence — lives
-in the tooltip and the accessible name ("Queue paused — queued prompts will
-not send until resumed"). Colour carries severity (warning = needs you,
-accent = available action, info/neutral = context, success = live).
+**Row badges and hover.** Follow the normative
+[design-system spec](../../../docs/design-system-spec.md) §§3.8–3.9 and 4.1
+(U21/U22). A compact `MicroBadge` is 16 scaled px with 4px scaled corners,
+monospace tabular numerals and a semantic glyph: accent spinner counts
+**running only**, warning counts attention/blocking, success 6px dot counts
+live-ready, neutral `↳` / `⑂` / `+N` counts structure/history. The ring
+inherits its badge foreground. Never mix a spinner and historical total.
+Agents, linked folds and folder activity show distinct state counts in
+one aggregate metric hint; inner badges use `tooltip={false}`.
 
-Dense-list row layout: **line 1** is the title, then the meta (machine ·
-model · account, or kind · detail) on the same line in quiet small type,
-right-aligned into a column; the meta yields first (the title keeps at least
-40%), and the full text is the row tooltip. **Line 2** exists only when the
-row has facts and holds just the glyph badges, attention first (up to eight,
-then `+n`). Quiet rows are a single line. Healthy states (Ready, Idle, Doc) get no badge — the leading glyph
-carries them. Version numbers, times and states are tooltip text, never
-badge text.
+Dense Session row **Line 1** is title/identity and no-shift hover/cursor
+actions; **Line 2** exists only for facts, linked children or compact metadata.
+Keep attention-first individual facts (up to five, then `+n`; fewer
+when a child fold needs room). Working-first aggregate counts keep live
+activity ahead of dormant history. The Account / Machine route / Model
+metadata has a single read-only aggregate entity hint with full binding,
+Provider, route, workspace path and raw model ID. A quiet unbound folder
+name gets no hint unless its title actually truncates or it has additional
+identity/activity facts. A healthy individual session's Ready/Idle state is
+already in its leading glyph.
+
+The four shared hover tiers (framed control, ghost action, row/tab, badge
+cluster) are paint-only and disabled-/pointer-aware: selected tint survives
+hover and the keyboard focus ring remains exclusive. Layer T hints are
+never focus layers. **No gain, no tooltip**: no visible-text-only echoes,
+isolated metadata bubbles, nested/native duplicates or decorative spam.
+The singleton anti-storm protocol uses scoped toolbar/list/diagnostic
+delays (450/550/320ms; only toolbar-to-toolbar may hand off at 140ms within
+250ms), 60ms pointer rest (<6px), and a 400ms global cooldown after scroll,
+wheel, keys, pointerdown or focus-stack changes. Hover never claims a key,
+reflows the row, or changes Mobile touch geometry.
 
 **Sidebar activity bar.** The sidebar's views sit in one top row, VS Code
 style: icon plus leader slot only (`␣S1` Workspace first, `␣S2` Automations,
