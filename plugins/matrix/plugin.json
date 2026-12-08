@@ -2,7 +2,7 @@
   "schema_version": 1,
   "id": "matrix",
   "version": "1.0.19",
-  "component_release": "3.206.0",
+  "component_release": "3.207.0",
   "publisher": "cowboy-first-party",
   "kind": "memory_backend",
   "entrypoint": "contract.json",

@@ -83,7 +83,7 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
-Component release 3.206.0 records `cowboy.provider-sdk` 3.9.0 (additive
+Component release 3.207.0 records `cowboy.provider-sdk` 3.9.0 (additive
 `runtime.delegation_profiles` contract and typed `CodexDelegationConfig`),
 `cowboy.plugin-sdk` 1.24.0, `@cowboy/provider-ui` 3.10.0 (`PROVIDER_SDK_VERSION`
 `3.9.0`), and `@cowboy/provider-authoring` 1.0.23. Codex 3.6.89 adds the signed
