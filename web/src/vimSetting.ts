@@ -7,7 +7,9 @@ import { DEFAULT_VIM_CONFIG_SOURCE } from "./desktop/vim/vimConfig";
 // pointer device — so this is just the on/off intent. Stored as the legacy
 // "1"/"0" string (format preserved via serialize/deserialize so existing prefs
 // survive the state-store migration).
-const vim = persisted("cowboy:vim", false, {
+export const VIM_DEFAULT = true;
+
+const vim = persisted("cowboy:vim", VIM_DEFAULT, {
   serialize: (on) => (on ? "1" : "0"),
   deserialize: (s) => s === "1",
 });

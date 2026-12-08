@@ -1,5 +1,15 @@
-import { type RefObject, useContext, useEffect, useMemo, useRef, useState } from "react";
-import { derive } from "../../derive";
+import {
+  type RefObject,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { derive, type RenderItem } from "../../derive";
+import { subscribeConversationClear } from "../../conversationClearance";
 import {
   captureTranscriptViewportAnchor,
   followExploreTail,
@@ -7,6 +17,7 @@ import {
   useExploreAtTail,
   setTranscriptProjection,
   useExploreSessionState,
+  type TranscriptProjection,
 } from "../../explore/exploreStore";
 import { requestStickToBottom, setSticky, useSticky } from "../../stickyStore";
 import type { TranscriptProps } from "../../Transcript";
@@ -14,10 +25,19 @@ import type { DesktopMessageJumpRequest } from "../../transcript/transcriptScrol
 import { DesktopCommandContext } from "../commands/commandRegistryStore";
 import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useOptionalStage } from "../tiling/stageContext";
+import { useOptionalAgentsGroup } from "../tiling/agentsContext";
 import type { PaneSlotId } from "../stage/tilingStore";
 import type { DesktopCommand } from "../commands/desktopCommandHelpers";
-import { resolveTranscriptCopyId } from "../transcriptYank";
+import {
+  inOwnKeysRegion,
+  isEditableTarget,
+  isKeyOwnedElsewhere,
+} from "../commands/desktopKeyOwnership";
+import { useDesktopLeaderOptional } from "../commands/leaderContext";
+import { shortcutKey } from "../commands/imeShortcut";
+import { isInteractiveControl } from "../commands/modalGuard";
 import { invokeRegisteredMessageCopy } from "../../messageCopyRegistry";
+import { notify } from "../../store";
 import type { TranscriptMessage } from "./MessageJumpPopover";
 
 export type ReaderMessageAction = "y" | "Y" | "B" | "L" | "o";
@@ -25,52 +45,202 @@ export type ReaderMessageAction = "y" | "Y" | "B" | "L" | "o";
 export interface ReaderMessageCursor {
   id: string;
   key: string;
-  index: number;
+  /** The jump counter counts messages, not intervening tool and task cards. */
+  index: number | undefined;
   total: number;
   actions: readonly ReaderMessageAction[];
 }
 
-const OPEN_RESOURCE = "[data-transcript-image-frame] img, [data-widget-image]";
+interface ReaderItemCapabilities {
+  copy: boolean;
+  fork: boolean;
+  resource: boolean;
+}
+
+const ROW = "[data-key][data-desktop-item]";
+const COPY = "[data-message-copy-id]";
+const FORK = "[data-fork-from-here]:not(:disabled)";
+const OPEN_RESOURCE = [
+  "[data-transcript-image-frame] img",
+  "[data-widget-image]:not(:disabled)",
+  "[data-md-root] a[href]:not([href='']):not([href='#'])",
+  "[data-md-root] img",
+  "[data-desktop-item-action='default']:not(:disabled)",
+].join(", ");
+
+function transcriptScroller(root: HTMLElement | null) {
+  return root?.querySelector<HTMLElement>("[data-desktop-transcript-scroller]") ?? null;
+}
 
 function messageRow(root: HTMLElement | null, key: string) {
-  return root?.querySelector<HTMLElement>(`[data-key="${CSS.escape(key)}"]`) ?? null;
+  return (
+    transcriptScroller(root)?.querySelector<HTMLElement>(
+      `:scope > ${ROW}[data-key="${CSS.escape(key)}"]`,
+    ) ?? null
+  );
 }
 
-function messageHasText(message: TranscriptMessage): boolean {
-  return message.chunks.some((chunk) => chunk.type === "text" && chunk.text.trim().length > 0);
+function openResource(row: HTMLElement | null): HTMLElement | undefined {
+  return [...(row?.querySelectorAll<HTMLElement>(OPEN_RESOURCE) ?? [])].find(
+    (resource) =>
+      !resource.closest("[hidden], [inert], [aria-hidden='true']") &&
+      !resource.matches("[aria-disabled='true']") &&
+      resource.getClientRects().length > 0 &&
+      // Markdown's image renderer opens a lightbox; decorative images do not.
+      (!resource.matches("img") || getComputedStyle(resource).cursor === "zoom-in"),
+  );
 }
 
-function cursorForMessage(
-  root: HTMLElement,
+function itemCapabilities(row: HTMLElement | null): ReaderItemCapabilities {
+  return {
+    copy: !!row?.querySelector(COPY),
+    fork: !!row?.querySelector(FORK),
+    resource: !!openResource(row),
+  };
+}
+
+/** There is no implicit viewport cursor. Only a deliberate selection key
+ * may project the row's real, currently available actions into the dock. */
+export function readerCursorForKey(
   sessionId: string,
+  items: readonly RenderItem[],
   messages: readonly TranscriptMessage[],
+  key: string | null,
+  capabilities: ReaderItemCapabilities,
   hasMessageAction: boolean,
 ): ReaderMessageCursor | null {
-  // Jump focuses the actual row (including streaming/image-only messages
-  // which intentionally have no registered copy handler). Otherwise retain
-  // the reader's viewport-based copy target.
-  const activeRow = document.activeElement?.closest<HTMLElement>("[data-key][data-desktop-item]");
-  const explicitKey =
-    activeRow &&
-    root.contains(activeRow) &&
-    activeRow.querySelector("[data-transcript-message-body]")
-      ? activeRow.dataset["key"]
-      : undefined;
-  const copyId = explicitKey ? null : resolveTranscriptCopyId(root);
-  const index = messages.findIndex((message) =>
-    explicitKey ? message.key === explicitKey : `${sessionId}:${message.key}` === copyId,
-  );
-  const message = messages[index];
-  if (!message) return null;
-  const row = messageRow(root, message.key);
-  if (!row) return null;
-  const id = `${sessionId}:${message.key}`;
+  const item = key === null ? undefined : items.find((candidate) => candidate.key === key);
+  if (!item) return null;
   const actions: ReaderMessageAction[] = [];
-  if (row.querySelector("[data-message-copy-id]")) actions.push("y", "Y");
-  if (row.querySelector("[data-fork-from-here]:not(:disabled)")) actions.push("B");
-  if (hasMessageAction || messageHasText(message)) actions.push("L");
-  if (hasMessageAction || row.querySelector(OPEN_RESOURCE)) actions.push("o");
-  return { id, key: message.key, index: index + 1, total: messages.length, actions };
+  if (capabilities.copy) actions.push("y", "Y");
+  if (capabilities.fork) actions.push("B");
+  if (
+    item.kind === "message" &&
+    (hasMessageAction || item.chunks.some((chunk) => chunk.type === "text" && chunk.text.trim()))
+  )
+    actions.push("L");
+  if (capabilities.resource) actions.push("o");
+  const ordinal = messages.findIndex((message) => message.key === item.key);
+  return {
+    id: `${sessionId}:${item.key}`,
+    key: item.key,
+    index: ordinal < 0 ? undefined : ordinal + 1,
+    total: messages.length,
+    actions,
+  };
+}
+
+type FocusDelta = -1 | 0 | 1;
+type ReaderFocusKeyAction =
+  | { kind: "focus"; delta: FocusDelta; messagesOnly: boolean }
+  | { kind: "prefix" | "agent"; delta: -1 | 1 }
+  | { kind: "copy"; action: "y" | "Y" }
+  | { kind: "clear" };
+
+export function readerFocusKeyAction(
+  event: KeyboardEvent,
+  focused: boolean,
+  prefix: -1 | 1 | null,
+): ReaderFocusKeyAction | null {
+  const key = shortcutKey(event);
+  if (key === null || event.ctrlKey || event.metaKey || event.altKey) return null;
+  if (prefix !== null && key.toLowerCase() === "m")
+    return { kind: "focus", delta: prefix, messagesOnly: true };
+  if (prefix !== null && key.toLowerCase() === "g") return { kind: "agent", delta: prefix };
+  if (!event.shiftKey && (key === "[" || key === "]"))
+    return { kind: "prefix", delta: key === "[" ? -1 : 1 };
+  if (key === "J" || key === "K")
+    return { kind: "focus", delta: key === "J" ? 1 : -1, messagesOnly: true };
+  if (focused && (key === "j" || key === "k"))
+    return { kind: "focus", delta: key === "j" ? 1 : -1, messagesOnly: false };
+  if (!focused && key === "Enter" && !event.shiftKey)
+    return { kind: "focus", delta: 0, messagesOnly: true };
+  if (focused && key === "Escape" && !event.shiftKey) return { kind: "clear" };
+  if (key === "y" || key === "Y") return { kind: "copy", action: key };
+  return null;
+}
+
+/** All motion uses canonical chronology, not the column-reverse DOM order.
+ * In reading state, the first explicit motion acquires the visible message. */
+export function readerFocusTarget(
+  items: readonly RenderItem[],
+  currentKey: string | null,
+  nearestKey: string | null,
+  delta: FocusDelta,
+  messagesOnly: boolean,
+): string | null {
+  if (currentKey === null || delta === 0) return nearestKey;
+  const current = items.findIndex((item) => item.key === currentKey);
+  if (current < 0) return nearestKey;
+  for (let index = current + delta; index >= 0 && index < items.length; index += delta) {
+    const item = items[index]!;
+    if (!messagesOnly || item.kind === "message") return item.key;
+  }
+  return currentKey;
+}
+
+function nearestVisibleMessage(root: HTMLElement | null, delta: FocusDelta): string | null {
+  const scroller = transcriptScroller(root);
+  if (!scroller) return null;
+  const view = scroller.getBoundingClientRect();
+  const dock = root?.querySelector("[data-ui-pane-control-dock-main]");
+  const bottom = Math.min(view.bottom, dock?.getBoundingClientRect().top ?? view.bottom);
+  const center = (view.top + bottom) / 2;
+  let nearest: string | null = null;
+  let distance = Infinity;
+  let outside: string | null = null;
+  let outsideDistance = Infinity;
+  for (const row of scroller.querySelectorAll<HTMLElement>(`:scope > ${ROW}`)) {
+    if (!row.querySelector("[data-transcript-message-body]")) continue;
+    const rect = row.getBoundingClientRect();
+    if (rect.height <= 0) continue;
+    const gap = Math.max(rect.top - center, center - rect.bottom, 0);
+    if (rect.bottom <= view.top || rect.top >= bottom) {
+      // Enter needs a visible message; the directional keys can acquire
+      // the next message beyond a viewport occupied entirely by a card.
+      if (
+        gap < outsideDistance &&
+        ((delta > 0 && rect.top >= bottom) || (delta < 0 && rect.bottom <= view.top))
+      ) {
+        outsideDistance = gap;
+        outside = row.dataset.key ?? null;
+      }
+      continue;
+    }
+    if (gap < distance) {
+      distance = gap;
+      nearest = row.dataset.key ?? null;
+    }
+  }
+  return nearest ?? outside;
+}
+
+function readerStepTarget(
+  root: HTMLElement | null,
+  items: readonly RenderItem[],
+  key: string | null,
+  delta: FocusDelta,
+  messagesOnly: boolean,
+) {
+  // Non-message cards can be selected and stepped when actually rendered;
+  // skip structural, hidden or not-yet-rendered rows in the canonical log.
+  const mounted = messagesOnly
+    ? null
+    : new Set(
+        [...(transcriptScroller(root)?.querySelectorAll<HTMLElement>(`:scope > ${ROW}`) ?? [])]
+          .filter((row) => row.childElementCount > 0)
+          .map((row) => row.dataset.key),
+      );
+  const navigable = mounted
+    ? items.filter((item) => item.kind === "message" || mounted.has(item.key))
+    : items;
+  return readerFocusTarget(
+    navigable,
+    key,
+    key === null ? nearestVisibleMessage(root, delta) : null,
+    delta,
+    messagesOnly,
+  );
 }
 
 function sameCursor(left: ReaderMessageCursor | null, right: ReaderMessageCursor | null): boolean {
@@ -82,65 +252,372 @@ function sameCursor(left: ReaderMessageCursor | null, right: ReaderMessageCursor
   );
 }
 
-function useMessageCursor(
-  root: RefObject<HTMLDivElement | null>,
-  sessionId: string,
-  messages: readonly TranscriptMessage[],
-  inScope: boolean,
-  hasMessageAction: boolean,
-) {
+interface MessageCursorOptions {
+  root: RefObject<HTMLDivElement | null>;
+  sessionId: string;
+  items: readonly RenderItem[];
+  messages: readonly TranscriptMessage[];
+  projection: TranscriptProjection;
+  followTailRequested: boolean;
+  inScope: boolean;
+  hasMessageAction: boolean;
+}
+
+function cursorForRow(options: MessageCursorOptions, key: string | null, row: HTMLElement | null) {
+  return readerCursorForKey(
+    options.sessionId,
+    options.items,
+    options.messages,
+    key,
+    itemCapabilities(row),
+    options.hasMessageAction,
+  );
+}
+
+function revealFocusedRow(row: HTMLElement, preserveControlFocus = false) {
+  if (!preserveControlFocus) row.focus({ preventScroll: true });
+  row.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "auto" });
+}
+
+function useMessageCursor(options: MessageCursorOptions) {
+  const { root, sessionId, items, inScope, hasMessageAction } = options;
   const [cursor, setCursor] = useState<ReaderMessageCursor | null>(null);
-  const dismissed = useRef<string | null>(null);
-  useEffect(() => {
-    const el = root.current;
-    if (!inScope || !el) {
-      dismissed.current = null;
-      setCursor(null);
+  const [messageJump, setMessageJump] = useState<DesktopMessageJumpRequest>();
+  const cursorRef = useRef<ReaderMessageCursor | null>(null);
+  const pending = useRef<DesktopMessageJumpRequest | undefined>(undefined);
+  const marked = useRef<HTMLElement | null>(null);
+  const live = useRef(options);
+  live.current = options;
+  const publish = useCallback((next: ReaderMessageCursor | null, row: HTMLElement | null) => {
+    if (marked.current !== row) {
+      marked.current?.removeAttribute("data-reader-focused-message");
+      row?.setAttribute("data-reader-focused-message", "true");
+      marked.current = row;
+    }
+    cursorRef.current = next;
+    setCursor((previous) => (sameCursor(previous, next) ? previous : next));
+  }, []);
+  const cancelJump = useCallback(() => {
+    if (pending.current)
+      transcriptScroller(root.current)?.dispatchEvent(
+        new CustomEvent("cowboy:desktop-transcript-nav", {
+          detail: { action: "cancel-message-jump", request: pending.current },
+        }),
+      );
+    pending.current = undefined;
+    setMessageJump(undefined);
+  }, [root]);
+  const clearCursor = useCallback(
+    (restoreFocus = true) => {
+      cancelJump();
+      publish(null, null);
+      if (restoreFocus) root.current?.focus({ preventScroll: true });
+    },
+    [cancelJump, publish, root],
+  );
+  const refresh = useCallback(() => {
+    if (!cursorRef.current) return;
+    const { key, id } = cursorRef.current;
+    const row = messageRow(root.current, key);
+    const next = cursorForRow(live.current, key, row);
+    if (!next || next.id !== id || (!row && pending.current?.key !== key)) {
+      clearCursor(false);
       return;
     }
+    publish(next, row);
+  }, [root, clearCursor, publish]);
+  const focusItem = useCallback(
+    (key: string, pointer?: { preserveControlFocus: boolean }) => {
+      const options = live.current;
+      const row = messageRow(root.current, key);
+      const next = cursorForRow(options, key, row);
+      if (!next) return;
+      cancelJump();
+      setSticky(options.sessionId, false);
+      publish(next, row);
+      if (options.projection === "explore" && (!row || options.followTailRequested)) {
+        // Selecting an item also supersedes an unresolved follow-tail
+        // request; a late page-index response cannot whisk it away.
+        setTranscriptProjection(options.sessionId, "explore", key);
+      }
+      if (row && pointer) {
+        const scroller = transcriptScroller(root.current);
+        const before = scroller?.scrollTop;
+        revealFocusedRow(row, pointer.preserveControlFocus);
+        // Do not move focus away from a link or a control that just opened a
+        // layer. A stationary click also needs no history-window expansion.
+        if (pointer.preserveControlFocus || before === scroller?.scrollTop) return;
+      }
+      // The native loaded-history jump owns the detached scroll anchor as well
+      // as recycled rows/Explore page changes. Even a mounted keyboard target
+      // needs that handoff: otherwise the next streamed token could restore
+      // the previous reading anchor and move the focused row off screen.
+      const request: DesktopMessageJumpRequest = {
+        key,
+        onSettled: () => {
+          if (pending.current !== request) return;
+          cancelJump();
+          const mounted = messageRow(root.current, key);
+          if (mounted) {
+            revealFocusedRow(mounted);
+            refresh();
+          } else clearCursor();
+        },
+      };
+      pending.current = request;
+      setMessageJump(request);
+    },
+    [root, cancelJump, publish, refresh, clearCursor],
+  );
+
+  useLayoutEffect(() => {
+    if (!inScope && cursorRef.current) clearCursor(false);
+    else refresh();
+  }, [inScope, sessionId, items, hasMessageAction, cursor?.key, clearCursor, refresh]);
+  useEffect(
+    () =>
+      subscribeConversationClear((id) => {
+        if (id === sessionId && cursorRef.current) clearCursor(false);
+      }),
+    [sessionId, clearCursor],
+  );
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!cursor || !el) return;
     let frame = 0;
-    const update = () => {
+    const observer = new MutationObserver(() => {
       cancelAnimationFrame(frame);
-      frame = requestAnimationFrame(() => {
-        const target = cursorForMessage(el, sessionId, messages, hasMessageAction);
-        if (target?.id !== dismissed.current) dismissed.current = null;
-        const next = target?.id === dismissed.current ? null : target;
-        setCursor((previous) => (sameCursor(previous, next) ? previous : next));
-      });
-    };
-    const observer = new MutationObserver(update);
+      frame = requestAnimationFrame(refresh);
+    });
     observer.observe(el, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-message-copy-id", "disabled"],
+      attributeFilter: ["data-message-copy-id", "disabled", "aria-disabled", "hidden", "href"],
     });
-    el.addEventListener("scroll", update, true);
-    el.addEventListener("focusin", update);
-    update();
     return () => {
       cancelAnimationFrame(frame);
       observer.disconnect();
-      el.removeEventListener("scroll", update, true);
-      el.removeEventListener("focusin", update);
     };
-  }, [root, sessionId, messages, inScope, hasMessageAction]);
+    // Only an explicit cursor needs DOM reconciliation. Streaming and
+    // reading without one do not scan or observe the message rows.
+  }, [root, cursor?.id, refresh]);
+  useLayoutEffect(
+    () => () => {
+      marked.current?.removeAttribute("data-reader-focused-message");
+      pending.current = undefined;
+    },
+    [],
+  );
 
-  const clearCursor = () => {
+  const step = (delta: FocusDelta, messagesOnly: boolean) => {
+    const next = readerStepTarget(
+      root.current,
+      items,
+      cursorRef.current?.key ?? null,
+      delta,
+      messagesOnly,
+    );
+    if (next !== null && next !== cursorRef.current?.key) focusItem(next);
+  };
+  return { cursor, cursorRef, clearCursor, focusItem, step, messageJump, pending, cancelJump };
+}
+
+type MessageFocus = ReturnType<typeof useMessageCursor>;
+
+/** Desktop's central reader router already dispatches these motions to the
+ * local scroller. Reinterpret line keys only with explicit item focus; page
+ * motions still belong to the native transcript viewport. */
+function useReaderNavigation(
+  root: RefObject<HTMLDivElement | null>,
+  focus: MessageFocus,
+  sessionId: string,
+  projection: TranscriptProjection,
+  following: boolean,
+) {
+  const live = useRef({ focus, sessionId, projection, following });
+  live.current = { focus, sessionId, projection, following };
+  useLayoutEffect(() => {
     const el = root.current;
-    // Esc or the now-disabled cursor control returns focus to the reader,
-    // not the document body. Dismiss the new viewport fallback as well.
-    el?.focus({ preventScroll: true });
-    dismissed.current = el ? resolveTranscriptCopyId(el) : (cursor?.id ?? null);
-    setCursor(null);
+    if (!el) return;
+    const onNavigate = (event: Event) => {
+      const scroller = transcriptScroller(root.current);
+      if (!scroller || event.target !== scroller) return;
+      const action = (event as CustomEvent<{ action: string }>).detail?.action;
+      const { focus, sessionId, projection, following } = live.current;
+      if (focus.cursorRef.current && (action === "line-down" || action === "line-up")) {
+        event.stopImmediatePropagation();
+        focus.step(action === "line-down" ? 1 : -1, false);
+        return;
+      }
+      const latest = action === "latest" || (action === "toggle-following" && !following);
+      if (focus.cursorRef.current && (latest || action === "oldest")) focus.clearCursor();
+      if (latest && projection === "explore") {
+        event.stopImmediatePropagation();
+        followExploreTail(sessionId);
+        requestStickToBottom(sessionId);
+        return;
+      }
+      if (action?.startsWith("line-") || action?.includes("page-")) {
+        // Explicit viewport motion supersedes an unsettled jump, not an
+        // already-mounted item cursor.
+        if (focus.pending.current) {
+          if (messageRow(root.current, focus.pending.current.key)) focus.cancelJump();
+          else focus.clearCursor(false);
+        }
+        // The scroll engine owns distance, stick/detach and telemetry. Make
+        // just this user-requested motion smooth, not its streaming/anchor
+        // corrections (which deliberately use behavior: auto).
+        const previous = scroller.style.scrollBehavior;
+        if (
+          previous !== "smooth" &&
+          !globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
+        ) {
+          scroller.style.scrollBehavior = "smooth";
+          queueMicrotask(() => {
+            scroller.style.scrollBehavior = previous;
+          });
+        }
+      }
+    };
+    el.addEventListener("cowboy:desktop-transcript-nav", onNavigate, true);
+    return () => el.removeEventListener("cowboy:desktop-transcript-nav", onNavigate, true);
+  }, [root]);
+}
+
+/** The bracket chord and the two focus states belong to this reader, not
+ * to the nearby editor, another split pane, or an exclusive picker. */
+function useReaderFocusKeys(
+  root: RefObject<HTMLDivElement | null>,
+  focus: MessageFocus,
+  inScope: boolean,
+  act: (action: ReaderMessageAction) => void,
+) {
+  const agents = useOptionalAgentsGroup();
+  const leader = useDesktopLeaderOptional();
+  const [prefix, setPrefix] = useState<-1 | 1 | null>(null);
+  useEffect(() => {
+    if (!inScope || leader?.armed) setPrefix(null);
+  }, [inScope, leader?.armed]);
+  useEffect(() => {
+    if (prefix === null) return;
+    const timer = setTimeout(() => setPrefix(null), 900);
+    return () => clearTimeout(timer);
+  }, [prefix]);
+  const keyClaims = ["Enter [ ] J K y Y", focus.cursor && "Esc", prefix !== null && "m M g G"]
+    .filter(Boolean)
+    .join(" ");
+  const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    const native = event.nativeEvent;
+    const key = shortcutKey(native);
+    const action = readerFocusKeyAction(native, focus.cursorRef.current !== null, prefix);
+    if (
+      !inScope ||
+      leader?.armed ||
+      event.defaultPrevented ||
+      !action ||
+      key === null ||
+      inOwnKeysRegion(native.target, root.current) ||
+      isKeyOwnedElsewhere(native, {
+        owner: root.current,
+        appLevelKey: key,
+        yieldChordsInText: true,
+      }) ||
+      (key === "Enter" && isInteractiveControl(native.target))
+    ) {
+      if (prefix !== null) setPrefix(null);
+      return;
+    }
+    if (prefix !== null && action.kind !== "prefix") setPrefix(null);
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.repeat && (action.kind !== "focus" || action.delta === 0)) return;
+    if (action.kind === "prefix") setPrefix(action.delta);
+    else if (action.kind === "agent") agents?.step(action.delta);
+    else if (action.kind === "clear") focus.clearCursor();
+    else if (action.kind === "copy") act(action.action);
+    else if (action.kind === "focus") focus.step(action.delta, action.messagesOnly);
   };
   return {
-    cursor: inScope ? cursor : null,
-    clearCursor,
-    rearmCursor: () => {
-      dismissed.current = null;
-    },
+    keyClaims,
+    onKeyDown,
+    resetPrefix: () => setPrefix(null),
   };
+}
+
+function useReaderMessageActions(
+  focus: MessageFocus,
+  root: RefObject<HTMLDivElement | null>,
+  messages: readonly TranscriptMessage[],
+  onMessageAction: ((id: string, action: "L" | "o") => void) | undefined,
+  onOpenReply: ((id: string) => void) | undefined,
+) {
+  const [reply, setReply] = useState<string | null>(null);
+  const act = (action: ReaderMessageAction) => {
+    const cursor = focus.cursorRef.current;
+    if (!cursor?.actions.includes(action)) return;
+    const row = messageRow(root.current, cursor.key);
+    if (action === "y" || action === "Y") {
+      const mode = action === "y" ? "rich" : "markdown";
+      void invokeRegisteredMessageCopy(cursor.id, mode).then((ok) => {
+        if (ok)
+          notify(mode === "markdown" ? "Copied message as Markdown" : "Copied message", "info");
+      });
+    } else if (action === "B") {
+      row?.querySelector<HTMLElement>(FORK)?.click();
+    } else if (action === "o") {
+      const resource = openResource(row);
+      if (resource) {
+        if (onMessageAction && cursor.index !== undefined) onMessageAction(cursor.id, action);
+        else resource.click();
+      }
+    } else if (onOpenReply) onOpenReply(cursor.id);
+    else if (onMessageAction) onMessageAction(cursor.id, action);
+    else {
+      const message = messages.find((item) => item.key === cursor.key);
+      if (message)
+        setReply(
+          message.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join(""),
+        );
+    }
+  };
+  return { act, reply, closeReply: () => setReply(null) };
+}
+
+function useReaderPointerFocus(
+  root: RefObject<HTMLDivElement | null>,
+  focusItem: MessageFocus["focusItem"],
+  resetPrefix: () => void,
+) {
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const onPointerDown = (event: React.PointerEvent<HTMLDivElement>) => {
+    resetPrefix();
+    start.current = event.button === 0 ? { x: event.clientX, y: event.clientY } : null;
+  };
+  const onItemClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const origin = start.current;
+    start.current = null;
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey ||
+      (event.detail > 0 &&
+        origin &&
+        Math.hypot(event.clientX - origin.x, event.clientY - origin.y) > 5) ||
+      window.getSelection()?.toString() ||
+      isEditableTarget(event.target)
+    )
+      return;
+    if (!(event.target instanceof Element)) return;
+    const row = event.target.closest<HTMLElement>(ROW);
+    if (row?.parentElement !== transcriptScroller(root.current)) return;
+    if (row?.dataset.key)
+      focusItem(row.dataset.key, { preserveControlFocus: isInteractiveControl(event.target) });
+  };
+  return { onPointerDown, onItemClick };
 }
 
 export function useDesktopReaderController(
@@ -156,96 +633,83 @@ export function useDesktopReaderController(
   const inScope = focused && (!workspace || workspace.focusedRegion === "conversation.transcript");
   const sticky = useSticky(props.sessionId);
   const exploreAtTail = useExploreAtTail(props.sessionId);
-  const { projection, transitionAnchorKey } = useExploreSessionState(props.sessionId);
-  const following = sticky && (projection === "history" || exploreAtTail);
-  const messages = useMemo(
-    () => derive(props.timeline).filter((item) => item.kind === "message"),
-    [props.timeline],
+  const { projection, transitionAnchorKey, followTailRequested } = useExploreSessionState(
+    props.sessionId,
   );
+  const items = useMemo(() => derive(props.timeline), [props.timeline]);
+  const messages = useMemo(() => items.filter((item) => item.kind === "message"), [items]);
+  const focus = useMessageCursor({
+    root,
+    sessionId: props.sessionId,
+    items,
+    messages,
+    projection,
+    followTailRequested,
+    inScope,
+    hasMessageAction: onMessageAction !== undefined,
+  });
+  const following = focus.cursor === null && sticky && (projection === "history" || exploreAtTail);
   const heldAt = useRef(new Set(messages.map((item) => item.key)));
   const [newCount, setNewCount] = useState(0);
-  const [reply, setReply] = useState<string | null>(null);
-  const [messageJump, setMessageJump] = useState<DesktopMessageJumpRequest>();
-  const { cursor, clearCursor, rearmCursor } = useMessageCursor(
-    root,
-    props.sessionId,
-    messages,
-    inScope,
-    onMessageAction !== undefined,
-  );
-  useEffect(() => {
-    if (!focused) setMessageJump(undefined);
-  }, [focused]);
   useEffect(() => {
     if (following) heldAt.current = new Set(messages.map((item) => item.key));
     setNewCount(following ? 0 : messages.filter((item) => !heldAt.current.has(item.key)).length);
   }, [following, messages]);
+  useLayoutEffect(() => {
+    // Page motion or magnetic settle at the live edge must not implicitly
+    // resume streaming while the reader is still focused on an item.
+    if (focus.cursorRef.current && sticky) setSticky(props.sessionId, false);
+  }, [focus.cursor?.id, focus.cursorRef, sticky, props.sessionId]);
+  useLayoutEffect(() => {
+    if (projection !== "explore" || !exploreAtTail || !followTailRequested) return;
+    // An Explore tail jump can replace the scroller. Re-enable following on
+    // the newly committed local tail as well, even while its index is loading.
+    const frame = requestAnimationFrame(() => {
+      if (!focus.cursorRef.current && transcriptScroller(root.current))
+        requestStickToBottom(props.sessionId);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [projection, exploreAtTail, followTailRequested, focus.cursorRef, props.sessionId]);
+  useReaderNavigation(root, focus, props.sessionId, projection, following);
+  const { act, reply, closeReply } = useReaderMessageActions(
+    focus,
+    root,
+    messages,
+    onMessageAction,
+    onOpenReply,
+  );
+  const keys = useReaderFocusKeys(root, focus, inScope, act);
+  const pointer = useReaderPointerFocus(root, focus.focusItem, keys.resetPrefix);
   const navigate = (action: string) => {
-    if (projection === "explore" && action === "latest") {
-      followExploreTail(props.sessionId);
-      requestStickToBottom(props.sessionId);
-      return;
-    }
-    const scroller = root.current?.querySelector("[data-desktop-transcript-scroller]");
+    const scroller = transcriptScroller(root.current);
     if (scroller)
       scroller.dispatchEvent(
         new CustomEvent("cowboy:desktop-transcript-nav", { detail: { action } }),
       );
-    else if (action === "toggle-following") setSticky(props.sessionId, !following);
-    else if (action === "latest") requestStickToBottom(props.sessionId);
+    else if (action === "latest" || (action === "toggle-following" && !following)) {
+      focus.clearCursor();
+      if (projection === "explore") followExploreTail(props.sessionId);
+      requestStickToBottom(props.sessionId);
+    } else if (action === "toggle-following") setSticky(props.sessionId, false);
   };
   const changeProjection = (next: "history" | "explore") => {
-    setMessageJump(undefined);
+    focus.clearCursor();
     setTranscriptProjection(
       props.sessionId,
       next,
       captureTranscriptViewportAnchor(props.sessionId),
     );
   };
-  const jumpToMessage = (key: string) => {
-    if (!messages.some((message) => message.key === key)) return;
-    rearmCursor();
-    setSticky(props.sessionId, false);
-    if (projection === "explore" && !messageRow(root.current, key)) {
-      // The existing projection anchor selects the already-loaded page
-      // containing this message. The jump itself never fetches history.
-      setTranscriptProjection(props.sessionId, "explore", key);
-    }
-    const request: DesktopMessageJumpRequest = {
-      key,
-      onSettled: () => setMessageJump((current) => (current === request ? undefined : current)),
-    };
-    setMessageJump(request);
-  };
-  const act = (action: ReaderMessageAction) => {
-    if (!cursor?.actions.includes(action)) return;
-    const row = messageRow(root.current, cursor.key);
-    if (action === "y" || action === "Y") {
-      void invokeRegisteredMessageCopy(cursor.id, action === "y" ? "rich" : "markdown");
-    } else if (action === "B") {
-      row?.querySelector<HTMLElement>("[data-fork-from-here]:not(:disabled)")?.click();
-    } else if (action === "o" && !onMessageAction) {
-      row?.querySelector<HTMLElement>(OPEN_RESOURCE)?.click();
-    } else if (action === "L" && onOpenReply) onOpenReply(cursor.id);
-    else if (onMessageAction) onMessageAction(cursor.id, action);
-    else if (action === "L") {
-      const message = messages.find((item) => item.key === cursor.key);
-      if (message)
-        setReply(
-          message.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join(""),
-        );
-    }
-  };
-  useReaderCommands(focused, cursor, act);
+  useReaderCommands(focused, focus.cursor, act);
   return {
     root,
     following,
     newCount,
-    cursor,
-    clearCursor,
+    cursor: focus.cursor,
+    clearCursor: focus.clearCursor,
     messages,
-    messageJump,
-    jumpToMessage,
+    messageJump: focus.messageJump,
+    jumpToMessage: focus.focusItem,
     projection,
     transitionAnchorKey,
     anchorRestored: () => resolveProjectionAnchor(props.sessionId),
@@ -255,7 +719,9 @@ export function useDesktopReaderController(
     navigate,
     act,
     reply,
-    closeReply: () => setReply(null),
+    closeReply,
+    ...pointer,
+    ...keys,
   };
 }
 

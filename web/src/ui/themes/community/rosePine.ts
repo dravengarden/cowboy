@@ -24,6 +24,7 @@ export const ROSE_PINE_MAIN: ThemeDefinition = {
   name: "Rosé Pine",
   family: "Rosé Pine",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#191724",
@@ -78,6 +79,7 @@ export const ROSE_PINE_MAIN: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(11, 9, 24, 0.72)",
     // Upstream visual selection is highlight med.
     "selection.bg": "#403d52",
   },
@@ -88,6 +90,7 @@ export const ROSE_PINE_MOON: ThemeDefinition = {
   name: "Rosé Pine Moon",
   family: "Rosé Pine",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#232136",
@@ -142,6 +145,7 @@ export const ROSE_PINE_MOON: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(16, 13, 30, 0.72)",
     // Upstream visual selection is highlight med.
     "selection.bg": "#44415a",
   },
@@ -152,6 +156,7 @@ export const ROSE_PINE_DAWN: ThemeDefinition = {
   name: "Rosé Pine Dawn",
   family: "Rosé Pine",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#faf4ed",
@@ -211,6 +216,7 @@ export const ROSE_PINE_DAWN: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(207, 214, 239, 0.62)",
     // Upstream visual selection is highlight med.
     "selection.bg": "#dfdad9",
   },

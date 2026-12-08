@@ -4,17 +4,34 @@ import { assertAlmostEquals, assertEquals, assertStringIncludes } from "../../to
 import {
   applyDocumentFontScale,
   FONT_SCALE_DEFAULT,
+  FONT_SCALE_PHYSICAL_BASE,
   FONT_SCALE_PRESETS,
   LINE_HEIGHT_DEFAULT,
+  migrateLegacyPhysicalFontScale,
+  physicalFontScale,
 } from "./readingSettings";
+import { VIM_DEFAULT, getVimSetting } from "./vimSetting";
 import { UI_DEFAULT_ROOT_PX } from "./ui/tokens/designTokens";
 import { readScale } from "./ui/primitives/useUiScale";
 
-test("default font scale is 65 percent and all supported presets fit the scale band", async () => {
-  assertEquals(FONT_SCALE_DEFAULT, 0.65);
-  assertEquals(FONT_SCALE_PRESETS, [0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 1]);
-  const source = await readFile(new URL("readingSettings.ts", import.meta.url), "utf8");
-  assertStringIncludes(source, "LEGACY_FONT_SCALE_DEFAULTS.has(stored)");
+test("default font scale is 100 percent (0.65 physical) and presets span 70%–125%", () => {
+  assertEquals(FONT_SCALE_DEFAULT, 1);
+  assertEquals(FONT_SCALE_PHYSICAL_BASE, 0.65);
+  assertEquals(FONT_SCALE_PRESETS, [0.7, 0.75, 0.8, 0.85, 0.9, 0.95, 1, 1.05, 1.1, 1.15, 1.2, 1.25]);
+  assertEquals(physicalFontScale(1), 0.65);
+  assertEquals(physicalFontScale(0.7), 0.455);
+  assertEquals(physicalFontScale(1.25), 0.8125);
+  // Legacy physical scales map proportionally onto the new 70%–125% display band.
+  assertEquals(migrateLegacyPhysicalFontScale(0.65, true), 1);
+  assertEquals(migrateLegacyPhysicalFontScale(0.5, true), 0.75);
+  assertEquals(migrateLegacyPhysicalFontScale(0.8, true), 1.25);
+  assertEquals(migrateLegacyPhysicalFontScale(1, true), 1.25);
+  assertEquals(migrateLegacyPhysicalFontScale(1, false), 1);
+});
+
+test("Vim mode defaults to enabled", () => {
+  assertEquals(VIM_DEFAULT, true);
+  assertEquals(getVimSetting(), true);
 });
 
 test("every setting change writes concrete global lengths and an unscaled Markdown unit", () => {
@@ -24,12 +41,13 @@ test("every setting change writes concrete global lengths and an unscaled Markdo
     setProperty: (name: string, value: string) => properties.set(name, value),
   };
   const root = { style, ownerDocument: { defaultView: null } } as unknown as HTMLElement;
-  for (const scale of [...FONT_SCALE_PRESETS, 0.5, 1]) {
+  for (const scale of FONT_SCALE_PRESETS) {
     applyDocumentFontScale(root, scale, LINE_HEIGHT_DEFAULT);
-    assertEquals(style.fontSize, `${scale * 100}%`);
-    assertEquals(properties.get("--cowboy-font-scale"), String(scale));
-    assertEquals(properties.get("--cowboy-ui-unit"), `${Number((16 * scale).toFixed(4))}px`);
-    assertEquals(properties.get("--cowboy-transcript-zoom"), String(scale));
+    const physical = physicalFontScale(scale);
+    assertEquals(style.fontSize, `${Number((physical * 100).toFixed(4))}%`);
+    assertEquals(properties.get("--cowboy-font-scale"), String(physical));
+    assertEquals(properties.get("--cowboy-ui-unit"), `${Number((16 * physical).toFixed(4))}px`);
+    assertEquals(properties.get("--cowboy-transcript-zoom"), String(physical));
     assertEquals(properties.get("--cowboy-transcript-layout-unit"), "16px");
     assertEquals(properties.get("--cowboy-reading-line-height"), "1.6");
   }

@@ -4,7 +4,6 @@ import {
   AlternateEmail,
   AttachFile,
   CodeOutlined,
-  KeyboardArrowDownRounded,
   MoreHoriz,
   NotesOutlined,
   RawOn,
@@ -337,10 +336,15 @@ function editorActionRenderer({
   sourceScope,
   prefixAvailable,
   overlayOwnsKeys,
+  moreRef,
+  moreAnchor,
+  menuId,
 }: DesktopEditorFormatRowProps) {
   return (spec: DesktopToolbarButtonSpec): ReactNode =>
     kind === "session" && !spec.formatTier && !spec.hideKeycap ? (
       <PromptChip
+        ref={spec.id === "source" ? moreRef : undefined}
+        aria-controls={spec.id === "source" && moreAnchor ? menuId : undefined}
         spec={{
           id: spec.id,
           label: spec.title ?? spec.label,
@@ -348,12 +352,12 @@ function editorActionRenderer({
           shortcut: spec.shortcut,
           path: spec.key,
           text: spec.id === "source" ? spec.label : undefined,
-          ghost: true,
+          dropdown: spec.id === "source" ? (moreAnchor ? "open" : true) : undefined,
           disabled: spec.disabled,
           active: spec.pressed,
           onClick: spec.onClick,
         }}
-        inScope={scoped}
+        inScope={spec.id === "source" ? sourceScope : scoped}
       />
     ) : (
       <DesktopToolbarActionButton
@@ -448,7 +452,6 @@ function extraFormatItems({
 }
 
 function EditorFormatMenuTrigger({
-  kind,
   menuId,
   moreRef,
   moreAnchor,
@@ -474,19 +477,14 @@ function EditorFormatMenuTrigger({
           if (event.button === 0) event.preventDefault();
         }}
         onClick={(event) => onMoreOpen(event.currentTarget)}
-        sx={{
-          ...desktopToolbarActionSx,
-          ...(kind === "session" && { px: uiSize(3), py: 0, height: uiSize(24) }),
-        }}
+        sx={desktopToolbarActionSx}
       >
-        {kind === "session" ? <KeyboardArrowDownRounded /> : <MoreHoriz />}
-        {kind !== "session" && (
-          <LeaderKeycap
-            leaderKey={DESKTOP_WORKSPACE_KEYS.composerMore}
-            scopeAvailable={scoped}
-            {...(moreAnchor ? { availability: "active" as const } : {})}
-          />
-        )}
+        <MoreHoriz />
+        <LeaderKeycap
+          leaderKey={DESKTOP_WORKSPACE_KEYS.composerMore}
+          scopeAvailable={scoped}
+          {...(moreAnchor ? { availability: "active" as const } : {})}
+        />
       </Button>
     </HintTooltip>
   );
@@ -510,11 +508,8 @@ const sessionFormatSx = {
   "@container prompt-format (min-width: 32rem)": {
     "& [data-format-tier='extra']": { display: "inline-flex" },
   },
-  // At unusually narrow/font-heavy panes Source and slash remain in More
-  // formatting with their keys, not clipped by the editor.
-  "@container prompt-format (max-width: 16rem)": {
-    "& [data-composer-action='source']": { display: "none" },
-  },
+  // The framed mode/menu trigger is also the home of formatting commands
+  // at narrow widths; never hide it when the quick tools fold.
   "@container prompt-format (max-width: 12rem)": {
     "& [data-composer-action='slash']": { display: "none" },
   },
@@ -562,10 +557,18 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
     id: "source",
     icon: session ? sourceMode ? <CodeOutlined /> : <NotesOutlined /> : <RawOn />,
     label: session ? (sourceMode ? "Raw" : "Rich") : "Source",
-    title: sourceMode ? "Switch to live preview" : "Switch to Source mode",
+    title: session
+      ? "Editor mode and formatting"
+      : sourceMode
+        ? "Switch to live preview"
+        : "Switch to Source mode",
     key: DESKTOP_WORKSPACE_KEYS.toggleSourceMode,
     pressed: sourceMode,
-    onClick: onToggleSourceMode,
+    onClick: session
+      ? () => {
+          if (props.moreRef.current) props.onMoreOpen(props.moreRef.current);
+        }
+      : onToggleSourceMode,
   });
   return (
     <>
@@ -610,9 +613,17 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
         <Box sx={{ flex: 1 }} />
         {trailing}
         {session ? (
-          <Box sx={{ display: "inline-flex", alignItems: "center", flexShrink: 0 }}>
+          <Box
+            // The mode chip also owns More formatting. Keep the existing
+            // action anchor without drawing a second caret/button after UE.
+            data-composer-action="more"
+            sx={{ display: "inline-flex", flexShrink: 0 }}
+            onClick={(event) => {
+              if (event.target === event.currentTarget && props.moreRef.current)
+                props.onMoreOpen(props.moreRef.current);
+            }}
+          >
             {source}
-            <EditorFormatMenuTrigger {...props} />
           </Box>
         ) : (
           source

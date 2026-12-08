@@ -12,6 +12,7 @@ import {
   UI_WEIGHT,
 } from "../tokens/designTokens";
 import { FirstLineGlyph } from "./FirstLineGlyph";
+import { uiHoverRow } from "./hoverStyles";
 import { useUiTokens } from "./useUiTokens";
 
 /** The title line the leading glyph aligns to (design px / line-height). */
@@ -243,13 +244,8 @@ export function Row({
       data-ui-focused={focused ? "true" : undefined}
       sx={[
         containerSx,
-        {
-          "@media (hover: hover)": {
-            "&:hover": {
-              bgcolor: selected ? tokens.surface.selected : tokens.surface.hover,
-            },
-          },
-        },
+        // A disabled Row owns a Box wrapper, so :disabled alone cannot gate it.
+        ...(!disabled ? [uiHoverRow(tokens, selected)] : []),
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >

@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from "react";
 import type { DesktopCommand } from "./DesktopCommandProvider";
+import { tokenVar } from "../../ui/themes/variables";
 
 /**
  * Microtask-coalesced external store for registered Desktop commands.
@@ -90,12 +91,10 @@ export interface DesktopCommandInternalContextValue extends DesktopCommandAction
 
 export const DesktopCommandContext = createContext<DesktopCommandInternalContextValue | null>(null);
 
-export const DESKTOP_FIELD_CURSOR_STYLES = (theme: {
-  palette: { primary: { main: string; contrastText: string } };
-}) => ({
+export const DESKTOP_FIELD_CURSOR_STYLES = {
   "[data-desktop-field-cursor]": { outline: "none" },
   "[data-desktop-field-cursor]:focus": {
-    outline: `2px solid ${theme.palette.primary.main}`,
+    outline: `2px solid ${tokenVar("accent.solid")}`,
     outlineOffset: 2,
     borderRadius: 12,
   },
@@ -103,10 +102,18 @@ export const DESKTOP_FIELD_CURSOR_STYLES = (theme: {
   // is the block cursor; no caret blinks beside it.
   "[data-vim-input-mode='normal']": { caretColor: "transparent" },
   "[data-vim-input-mode='normal']::selection": {
-    background: theme.palette.primary.main,
-    color: theme.palette.primary.contrastText,
+    backgroundColor: `color-mix(in oklch, ${tokenVar("text.muted")} 22%, transparent) !important`,
+    // Unlike CM6's duplicate block glyph, native ::selection paints the
+    // actual character and supports no outline. Keep the text legible
+    // under the resting tint wherever the browser paints that selection.
+    color: `${tokenVar("text.primary")} !important`,
   },
-});
+  "html:not([data-desktop-overlay-active]:not([data-desktop-overlay-active=''])) [data-vim-input-mode='normal']:focus::selection":
+    {
+      backgroundColor: `${tokenVar("accent.solid")} !important`,
+      color: `${tokenVar("accent.onSolid")} !important`,
+    },
+};
 
 const EMPTY_COMMANDS: DesktopCommand[] = [];
 const NOOP_SUBSCRIBE = (): (() => void) => () => undefined;

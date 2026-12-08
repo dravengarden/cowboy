@@ -4,11 +4,13 @@ import { SessionRowMemo, type SessionListRowStyles } from "./sessionListRowStyle
 import { ChevronRight, ExpandMore, ExpandMoreOutlined, MoreVert } from "@mui/icons-material";
 import { Box, IconButton, ListItemText, type SxProps, type Theme, Typography } from "@mui/material";
 import type React from "react";
+import { useRef } from "react";
 import { documentNotice } from "../documents/DocumentNotifications";
 import { DRAFT_DRAG_TYPE } from "../documents/model";
 import { draftRepository } from "../documents/store";
 import { type WorkspaceDraftAction, WorkspaceDraftRow } from "../documents/WorkspaceDraft";
 import { HintTooltip } from "../HintTooltip";
+import { ShortcutGroupWidget } from "../ui/tooltip";
 import type { SessionMeta } from "../protocol";
 import { ReliableListItemButton } from "../ReliableListItemButton";
 import type { useSessionFoldControl } from "../SessionFoldControl";
@@ -107,14 +109,7 @@ function SessionFolderRowTrailing({
     >
       <FolderActivityBadges activity={row.activity} total={row.sessionCount} />
       <Box className="cowboy-row-actions" sx={desktop ? undefined : { display: "contents" }}>
-        <HintTooltip
-          title={desktop ? "Actions" : ""}
-          detail="M move to · I rename"
-          shortcut="S"
-          placement="left"
-          enterDelay={600}
-          enterNextDelay={600}
-        >
+        <HintTooltip title="" placement="left" enterDelay={600} enterNextDelay={600}>
           <IconButton
             disableRipple={desktop}
             className="cowboy-session-actions"
@@ -192,12 +187,70 @@ type FolderContentProps = {
   row: Extract<SessionTreeRow, { kind: "folder" }>;
   rowKey: string;
   ctx: SessionListRowsContext;
-  chrome?: RowChrome;
+  chrome?: RowChrome | undefined;
 };
 
 function DesktopFolderRowContent(props: FolderContentProps) {
   const chrome = useDesktopRowChrome();
   return <FolderRowContent {...props} chrome={chrome} />;
+}
+
+export function FolderActionsTooltip({ canCreate }: { canCreate: boolean }) {
+  return (
+    <ShortcutGroupWidget
+      title="Folder actions"
+      actions={[
+        { label: "Actions", keys: "S" },
+        { label: "Move to", keys: "M" },
+        { label: "Rename", keys: "R / I" },
+        { label: "New folder", keys: "N" },
+        ...(canCreate ? [{ label: "New session", keys: "A" }] : []),
+        { label: "Folder defaults", keys: "," },
+        { label: "Move to Trash", keys: "X" },
+      ]}
+      scope="Focused folder · Sessions"
+    />
+  );
+}
+
+export function DesktopFolderActionsWithHint(
+  props: React.ComponentProps<typeof DesktopSidebarFolderActions>,
+) {
+  const root = useRef<HTMLDivElement>(null);
+  const { canCreate, movePicking, menuOpen, revealed } = props;
+  const shown = !movePicking && (revealed || menuOpen);
+  return (
+    <HintTooltip
+      title="Actions"
+      density="card"
+      widget={<FolderActionsTooltip canCreate={canCreate} />}
+      suppressed={!shown}
+      placement="left"
+      slotProps={{
+        popper: {
+          anchorEl: () =>
+            root.current?.querySelector<HTMLElement>("[data-desktop-row-actions]") ??
+            root.current ??
+            document.documentElement,
+        },
+      }}
+    >
+      <Box
+        ref={root}
+        sx={{ display: "contents" }}
+        onMouseOver={(event) => {
+          // The shared row chrome already renders its real action buttons.
+          // Like MUI's own anchor handling, remove their native title
+          // synchronously; the rich group hint replaces it, with no wrapper
+          // box, changed hit target, or duplicated action geometry.
+          const button = (event.target as Element).closest?.("[data-ui-chrome-action]");
+          if (button && shown) button.removeAttribute("title");
+        }}
+      >
+        <DesktopSidebarFolderActions {...props} />
+      </Box>
+    </HintTooltip>
+  );
 }
 
 function FolderRowContent({ row, rowKey, ctx, chrome }: FolderContentProps): React.JSX.Element {
@@ -278,7 +331,7 @@ function FolderRowContent({ row, rowKey, ctx, chrome }: FolderContentProps): Rea
       )}
       <FolderRowIdentity row={row} ctx={ctx} />
       {desktop ? (
-        <DesktopSidebarFolderActions
+        <DesktopFolderActionsWithHint
           row={row}
           revealed={chrome?.revealed ?? false}
           focused={chrome?.focused ?? false}
@@ -432,8 +485,9 @@ function SessionRowIdentity({
             <DesktopSessionRowActions
               session={session}
               focused={chrome?.focused ?? false}
-              runCommand={(command, row) =>
-                ctx.rowLive.current.runRowCommand(command, session.id, row)
+              menuOpen={ctx.menuAnchor?.row.id === session.id}
+              runCommand={(command, el) =>
+                ctx.rowLive.current.runRowCommand(command, session.id, el)
               }
             />
           ) : null
@@ -584,6 +638,7 @@ function SessionRowContent({
       data-haptic="selection"
       data-desktop-item={s.id}
       data-desktop-session-row={desktop ? "true" : undefined}
+      data-session-has-children={desktop && foldedChildren?.length ? "true" : undefined}
       {...chrome?.handlers}
       data-desktop-current={desktop && s.id === activeId ? "true" : undefined}
       data-desktop-pin-active={desktop && pinned ? "true" : undefined}

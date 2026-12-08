@@ -1,4 +1,6 @@
 import { useMemo, useRef } from "react";
+import { getActiveSessionId, subscribeActiveSession } from "../controlPlane";
+import { exclusiveLayers } from "./commands/desktopKeyOwnership";
 import {
   type DesktopCommand,
   useDesktopCommand,
@@ -42,6 +44,86 @@ export function requestDesktopEditorInsert(): void {
     }),
   );
   if (!handled) scope.querySelector<HTMLElement>(".cm-content")?.focus();
+}
+
+const INSERT_TTL_MS = 3000;
+let pendingInsert: (() => void) | undefined;
+
+export function cancelPendingDesktopEditorInsert(): void {
+  pendingInsert?.();
+}
+
+/** The create dialog may still be exiting and the new editor mounting. Never
+ * transfer focus to the old session or steal it after another interaction. */
+export function scheduleDesktopEditorInsertForSession(sessionId: string): void {
+  cancelPendingDesktopEditorInsert();
+  const request = { sessionId, armedAt: Date.now() };
+  const closingLayers = new Set(exclusiveLayers());
+  let frame = 0;
+  const onPointerDown = (event: PointerEvent) => {
+    if (!(event.target instanceof Element) || !event.target.closest(PROMPT_REGION)) {
+      cancelPendingDesktopEditorInsert();
+    }
+  };
+  const onSessionChange = () => {
+    if (getActiveSessionId() !== request.sessionId) cancelPendingDesktopEditorInsert();
+  };
+  const unsubscribe = subscribeActiveSession(onSessionChange);
+  const cleanup = () => {
+    clearTimeout(timeout);
+    observer?.disconnect();
+    cancelAnimationFrame(frame);
+    document.removeEventListener("pointerdown", onPointerDown, true);
+    unsubscribe();
+    pendingInsert = undefined;
+  };
+  const checkLayers = () => {
+    const layers = exclusiveLayers();
+    if (layers.some((layer) => !closingLayers.has(layer))) {
+      cleanup();
+      return null;
+    }
+    for (const layer of closingLayers) {
+      if (!layers.includes(layer)) closingLayers.delete(layer);
+    }
+    return layers;
+  };
+  const observer = typeof MutationObserver !== "undefined" && document.body
+    ? new MutationObserver(checkLayers)
+    : undefined;
+  const timeout = setTimeout(cleanup, INSERT_TTL_MS);
+  pendingInsert = cleanup;
+  document.addEventListener("pointerdown", onPointerDown, true);
+  observer?.observe(document.body, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    attributeFilter: ["hidden", "aria-hidden", "inert", "class", "style", "role",
+      "data-ui-exclusive-layer", "data-ui-modal-top", "data-desktop-shortcut-scope",
+      "data-ui-confirm-layer", "data-desktop-exclusive"],
+  });
+
+  const tick = () => {
+    if (Date.now() - request.armedAt >= INSERT_TTL_MS ||
+        getActiveSessionId() !== request.sessionId) {
+      cleanup();
+      return;
+    }
+    const layers = checkLayers();
+    if (!layers) return;
+    const region = document.querySelector<HTMLElement>(PROMPT_REGION);
+    const editor = region && activeDesktopComposerScope(region).querySelector<HTMLElement>(".cm-content");
+    if (!layers.length && region?.dataset.desktopPromptSession === request.sessionId &&
+        editor && editor.getClientRects().length > 0 &&
+        getComputedStyle(editor).visibility === "visible") {
+      cleanup();
+      region.focus();
+      requestDesktopEditorInsert();
+      return;
+    }
+    frame = requestAnimationFrame(tick);
+  };
+  frame = requestAnimationFrame(tick);
 }
 
 /** Registers `␣I` beside `␣P` (Focus Prompt, which keeps the Vim mode). */

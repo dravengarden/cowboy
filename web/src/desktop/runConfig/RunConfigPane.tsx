@@ -5,6 +5,8 @@ import { UI_ICON, UI_RADIUS, UI_TYPE, UI_TYPOGRAPHY_VARIANTS, uiSize } from "../
 import { tokenVar } from "../../ui/themes/variables";
 import { CacheImpactMark } from "../../ui/workbench/CacheImpact";
 import { desktopItemFocusBoxShadow } from "../DesktopEmbeddedControl";
+import { ModalPane, modalPaneActive } from "../modalCockpitViews";
+import { useModalCockpit } from "../../ui/workbench/Overlay";
 import { RunConfigPaneActiveContext } from "../RunConfigControls";
 
 export type RunConfigPaneId = "agent" | "tools" | "context";
@@ -37,23 +39,28 @@ export function RunConfigPane({
   footer?: ReactNode;
   children: ReactNode;
 }) {
+  const reading = useModalCockpit();
+  const focused = modalPaneActive(reading, pane, active);
   return (
-    <Box
+    <ModalPane
+      pane={pane}
+      label={pane === "agent" ? "Agent" : pane === "tools" ? "Tools" : "Context"}
+      fallbackActive={active}
+      initial={active}
+      order={pane === "agent" ? 0 : pane === "tools" ? 1 : 2}
+      entryMode="normal"
+      entry={pane === "agent" ? "[data-config-preset][aria-pressed='true']" : undefined}
       data-config-pane={pane}
-      data-config-pane-active={active ? "true" : "false"}
-      tabIndex={-1}
+      data-config-pane-active={focused ? "true" : "false"}
       sx={{
         gridArea: pane,
         minWidth: 0,
         minHeight: 0,
         display: "flex",
         flexDirection: "column",
-        border: `1px solid ${tokenVar("border.subtle")}`,
-        borderColor: tokenVar(active ? "accent.solid" : "border.subtle"),
         borderRadius: `${UI_RADIUS.panel}px`,
         bgcolor: tokenVar("surface.canvas"),
         outline: "none",
-        "&:focus-within": { borderColor: tokenVar("accent.solid") },
         "& [data-config-row], & [data-settings-row]": {
           mx: uiSize(-4),
           px: uiSize(4),
@@ -63,12 +70,18 @@ export function RunConfigPane({
         "& [data-config-row][data-config-changed]": {
           bgcolor: tokenVar("status.warning.bg"),
         },
-        "& [data-config-row]:not(:has([data-config-preset])):has(:focus-visible), & [data-settings-row]:has(:focus-visible)":
-          {
-            bgcolor: tokenVar("accent.bg"),
-            boxShadow: desktopItemFocusBoxShadow,
-          },
-        "& [data-config-preset]:focus-visible": { boxShadow: desktopItemFocusBoxShadow },
+        ...(focused
+          ? {
+              "& [data-config-row]:not(:has([data-config-preset])):focus-within, & [data-settings-row]:focus-within":
+                {
+                  bgcolor: tokenVar("accent.bg"),
+                  boxShadow: desktopItemFocusBoxShadow,
+                },
+            }
+          : {}),
+        // The shared modal strip now reports the focused inline picker;
+        // do not render a second live footer for the identical bindings.
+        "& [data-context-choices] > [data-input-picker-footer]": { display: "none" },
         "& [data-ui-cache-impact] .MuiSvgIcon-root": {
           width: UI_ICON.xs,
           height: UI_ICON.xs,
@@ -97,7 +110,7 @@ export function RunConfigPane({
           data-config-pane-title
           sx={{
             ...UI_TYPOGRAPHY_VARIANTS.overline,
-            color: tokenVar(active ? "accent.fg" : "text.secondary"),
+            color: tokenVar(focused ? "accent.fg" : "text.secondary"),
             whiteSpace: "nowrap",
           }}
         >
@@ -124,12 +137,14 @@ export function RunConfigPane({
           "& > [data-run-config-questions]:empty": { display: "none" },
         }}
       >
-        <RunConfigPaneActiveContext.Provider value={active}>
+        <RunConfigPaneActiveContext.Provider
+          value={focused && reading?.mode !== "INPUT" && reading?.mode !== "PICKER"}
+        >
           {children}
         </RunConfigPaneActiveContext.Provider>
         <ScrollEdges />
       </Box>
       {footer}
-    </Box>
+    </ModalPane>
   );
 }

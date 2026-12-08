@@ -1,7 +1,7 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import { projectConfigOptions } from "./configOptionProjection";
-import { compactOptionName } from "./desktop/runConfigOptions";
+import { compactOptionName, fullOptionSummary } from "./desktop/runConfigOptions";
 import { runConfigDraftChanges, runConfigSummary } from "./runConfigPresets";
 import { decodeReplicaTail } from "./replica";
 import { duplicateOptions } from "./sessionFork";
@@ -48,4 +48,17 @@ test("native boolean options survive cached and duplicate-session ingress", asyn
     () => Promise.resolve(new Response(JSON.stringify({ options: raw }))),
   );
   assertEquals(fork, projectConfigOptions(raw));
+});
+
+test("model summaries compact the visible value but retain full option names", () => {
+  const options = projectConfigOptions([
+    { id: "model", name: "Model", currentValue: "gemini-4-neon", options: [
+      { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+    ] },
+    { id: "effort", name: "Reasoning effort", currentValue: "high", options: [
+      { value: "high", name: "High" },
+    ] },
+  ]);
+  assertEquals(options.map(compactOptionName).join(" · "), "Neon · High");
+  assertEquals(fullOptionSummary(options), "Gemini 4 Neon · High");
 });

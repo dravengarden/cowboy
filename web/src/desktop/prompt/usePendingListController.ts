@@ -1,6 +1,16 @@
 import { loadRecoveredDraft } from "../../documents/loadRecoveredDraft";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
+import { rt } from "../../store/state";
+import { sameQueuedContent } from "../../store/types";
+
+import { desktopCompositionActive } from "../commands/keyIntent";
+import { desktopOverlayLayerActive } from "../desktopLayerFocusStore";
+import {
+  deliverDraftRow,
+  type StagedDeliveryChoice,
+  validateStagedTurn,
+} from "./usePromptBufferActions";
 import { trashAllSessionDrafts, trashSessionDraft } from "../../documents/sessionDraftTrash";
 import {
   clearQueue,
@@ -23,7 +33,9 @@ import {
   currentSessions,
 } from "../../store";
 import {
+  getConfirmedQueueEditHold,
   getQueueEditHoldId,
+  getRemoteQueueEditing,
   useQueueEditHoldStatus,
   useRemoteQueueEditing,
 } from "../../queueEditingHold";
@@ -36,7 +48,12 @@ import { useDesktopCommandActions, type DesktopCommand } from "../commands/Deskt
 import { desktopLeaderSequence } from "../commands/workspaceShortcuts";
 import { resolveShellAction } from "../shell/shellActionBindings";
 import { requestPromptStop } from "./usePromptSessionActions";
-import { useDeliveryOptions, releaseDeliveryHold } from "../../deliveryPolicy";
+import {
+  cachedDeliveryOptions,
+  readDeliveryOptionsRetrying,
+  useDeliveryOptions,
+  releaseDeliveryHold,
+} from "../../deliveryPolicy";
 import { useConnected } from "../../store";
 
 type Kind = "queued" | "draft";
@@ -49,6 +66,8 @@ export interface PendingListProps {
   open: boolean;
   activeEditId: string | null;
   preferredId?: string | null | undefined;
+  /** Number of waiting queue rows when this is the Draft companion. */
+  queueCount?: number | undefined;
   nextAgentContext?: SessionContext | undefined;
   canSteer: boolean;
   wrapUpAvailable: boolean;
@@ -58,7 +77,9 @@ export interface PendingListProps {
 }
 
 export function editablePendingRow(row: QueuedMessage): boolean {
-  return !row.currentTurn && !row.schedule && row.status === undefined && !row.id.startsWith("opt-");
+  return (
+    !row.currentTurn && !row.schedule && row.status === undefined && !row.id.startsWith("opt-")
+  );
 }
 
 export function reorderedPending(
@@ -75,6 +96,82 @@ export function reorderedPending(
   if (!row || !neighbor || !editablePendingRow(row) || !editablePendingRow(neighbor)) return null;
   [order[from], order[next]] = [order[next]!, order[from]!];
   return order;
+}
+
+export function queueDrainState(
+  props: Pick<PendingListProps, "items" | "paused" | "status" | "activeEditId">,
+  heldId: string | null = null,
+) {
+  const head = props.items.find((row) => !row.currentTurn);
+  const editableHeadRow =
+    head && editablePendingRow(head) && head.id !== props.activeEditId && head.id !== heldId
+      ? head
+      : undefined;
+  return {
+    label: props.paused ? "Drain paused" : "Auto-drain",
+    stepRow:
+      props.paused && props.status !== "busy" && props.status !== "starting"
+        ? editableHeadRow
+        : undefined,
+  };
+}
+
+export function toggleQueueDrain(
+  sessionId: string,
+  paused: boolean,
+  set: typeof setPaused = setPaused,
+): void {
+  set(sessionId, !paused);
+}
+
+/** Explicitly step the current head; never clear the pause bit or skip to a
+ * later editable row if the actual head is held, failed or not yet synced. */
+export function stepPausedQueueHead(
+  sessionId: string,
+  state: Parameters<typeof queueDrainState>[0],
+  heldId: string | null,
+  send: typeof requestSendQueued = requestSendQueued,
+): Promise<void> | undefined {
+  const head = queueDrainState(state, heldId).stepRow;
+  return head ? send(sessionId, head.id) : undefined;
+}
+
+export interface QueueRowBadge {
+  label: string;
+  tone: "neutral" | "accent" | "warning";
+}
+
+export function queueRowBadges(
+  row: QueuedMessage,
+  index: number | undefined,
+  paused: boolean,
+  held: boolean,
+): QueueRowBadge[] {
+  const badges: QueueRowBadge[] = [];
+  if (row.currentTurn) badges.push({ label: "Steer", tone: "accent" });
+  else {
+    if (row.wrapUp) badges.push({ label: "Wrap up", tone: "accent" });
+    if (index !== undefined)
+      badges.push({
+        label: index === 0 ? "Next #1" : `Queued #${index + 1}`,
+        tone: index === 0 ? "accent" : "neutral",
+      });
+  }
+  if (held) badges.push({ label: "Held (editing)", tone: "warning" });
+  if (paused && !row.currentTurn && row.status !== "failed")
+    badges.push({ label: "Paused", tone: "neutral" });
+  return badges;
+}
+
+export function demotePendingRow(
+  sessionId: string,
+  row: QueuedMessage,
+  move: typeof queuedToDraft = queuedToDraft,
+  recover: typeof returnFailedQueued = returnFailedQueued,
+): Promise<void> | undefined {
+  if (row.currentTurn || row.schedule) return undefined;
+  if (row.status === "failed" && row.cmid) return recover(sessionId, row.cmid);
+  return editablePendingRow(row) ? move(sessionId, row.id) : undefined;
 }
 
 function run(action: () => Promise<unknown>): void {
@@ -110,12 +207,12 @@ function useManualQueueHold(props: PendingListProps) {
 function useListEvents(
   props: PendingListProps,
   listRef: React.RefObject<HTMLDivElement | null>,
-  reorder: (order: string[]) => void,
+  move: (row: QueuedMessage, delta: -1 | 1) => void,
   edit: (row: QueuedMessage, mode: "normal" | "insert") => void,
 ) {
   const [reordering, setReordering] = useState(false);
-  const latest = useRef({ props, reorder, edit });
-  latest.current = { props, reorder, edit };
+  const latest = useRef({ props, move, edit });
+  latest.current = { props, move, edit };
   useEffect(() => {
     if (!props.open) setReordering(false);
   }, [props.open]);
@@ -131,7 +228,7 @@ function useListEvents(
       );
     const onEdit = (event: Event): void => {
       const row = rowFor(event);
-      if (!row || !editablePendingRow(row)) return;
+      if (!row || !editablePendingRow(row) || desktopCompositionActive()) return;
       event.preventDefault();
       setReordering(false);
       latest.current.edit(
@@ -142,9 +239,8 @@ function useListEvents(
     const onReorder = (event: Event): void => {
       const row = rowFor(event);
       const delta = (event as CustomEvent<{ delta: number }>).detail?.delta;
-      if (!row || (delta !== 1 && delta !== -1)) return;
-      const order = reorderedPending(latest.current.props.items, row.id, delta);
-      if (order) latest.current.reorder(order);
+      if (!row || desktopCompositionActive() || (delta !== 1 && delta !== -1)) return;
+      latest.current.move(row, delta);
     };
     const toggle = () => setReordering((value) => !value);
     const release = () => setReordering(false);
@@ -162,11 +258,62 @@ function useListEvents(
   return reordering;
 }
 
-function focusRowAction(action: string): void {
-  document.activeElement
-    ?.closest("[data-desktop-item]")
-    ?.querySelector<HTMLElement>(`[data-desktop-item-action="${action}"]`)
-    ?.click();
+function focusedRowAction(action: string): HTMLElement | null {
+  return (
+    document.activeElement
+      ?.closest("[data-desktop-item]")
+      ?.querySelector<HTMLElement>(`[data-desktop-item-action="${action}"]:not(:disabled)`) ?? null
+  );
+}
+
+export function pendingRowCommands(
+  kind: Kind,
+  actionFor: (id: string) => Pick<HTMLElement, "click"> | null = focusedRowAction,
+): DesktopCommand[] {
+  const region = `prompt.${kind}`;
+  const rowCommand = (
+    id: string,
+    title: string,
+    shortcut: string,
+    action: string,
+  ): DesktopCommand => ({
+    id: `pending.${kind}.${id}`,
+    title,
+    group: "Pending messages",
+    contexts: ["prompt"],
+    regions: [region],
+    shortcut,
+    run: () => {
+      if (!desktopCompositionActive()) actionFor(action)?.click();
+    },
+    when: () => !desktopCompositionActive() && !!actionFor(action),
+  });
+  return [
+    rowCommand("edit", "Edit message", "E", "edit"),
+    rowCommand("primary", "Choose delivery mode", "S", "default"),
+    rowCommand("deliverChord", "Choose delivery mode", "Mod+Shift+Enter", "default"),
+    rowCommand("moveUp", "Move message up", "Shift+K", "up"),
+    rowCommand("moveDown", "Move message down", "Shift+J", "down"),
+    rowCommand("retry", "Retry delivery", "Y", "retry"),
+    ...(kind === "queued" ? [rowCommand("hold", "Hold or release drain", "B", "hold")] : []),
+    ...(kind === "queued" ? [rowCommand("demote", "Back to Draft", "D", "return")] : []),
+    ...(kind === "draft" ? [rowCommand("copy", "Load copy in Composer", "C", "copy")] : []),
+  ];
+}
+
+export function pendingPauseCommand(enabled: () => boolean, toggle: () => void): DesktopCommand {
+  return {
+    id: "pending.queued.pauseDrain",
+    title: "Pause or resume drain",
+    group: "Pending messages",
+    contexts: ["prompt"],
+    regions: ["prompt.queued"],
+    shortcut: "P",
+    when: () => !desktopCompositionActive() && enabled(),
+    run: () => {
+      if (!desktopCompositionActive() && enabled()) toggle();
+    },
+  };
 }
 
 function useListCommands(
@@ -174,35 +321,19 @@ function useListCommands(
   togglePause: () => void,
   retryHeld: () => void,
   canRetry: () => boolean,
+  canPause: boolean,
 ) {
   const { register } = useDesktopCommandActions();
-  const latest = useRef({ props, togglePause, retryHeld, canRetry });
-  latest.current = { props, togglePause, retryHeld, canRetry };
+  const latest = useRef({ props, togglePause, retryHeld, canRetry, canPause });
+  latest.current = { props, togglePause, retryHeld, canRetry, canPause };
   const { kind } = props;
   useEffect(() => {
     const region = `prompt.${kind}`;
-    const rowCommand = (
-      id: string,
-      title: string,
-      shortcut: string,
-      action: string,
-    ): DesktopCommand => ({
-      id: `pending.${kind}.${id}`,
-      title,
-      group: "Pending messages",
-      contexts: ["prompt"],
-      regions: [region],
-      shortcut,
-      run: () => focusRowAction(action),
-      when: () =>
-        !!document.activeElement
-          ?.closest("[data-desktop-item]")
-          ?.querySelector(`[data-desktop-item-action="${action}"]:not(:disabled)`),
-    });
     const headerCommand = (id: string, title: string, path: string): DesktopCommand => {
-      const button = () => document.querySelector<HTMLButtonElement>(
-        `[data-desktop-region="${region}"] [data-composer-action="${id}"]:not(:disabled)`,
-      );
+      const button = () =>
+        document.querySelector<HTMLButtonElement>(
+          `[data-desktop-region="${region}"] [data-composer-action="${id}"]:not(:disabled)`,
+        );
       return {
         id: `pending.${kind}.${id}`,
         title,
@@ -216,18 +347,18 @@ function useListCommands(
     };
     const commands: DesktopCommand[] = [
       headerCommand("clear-all", kind === "queued" ? "Clear queue" : "Trash all", "TC"),
-      ...(kind === "queued" ? [
-        headerCommand("queue-settings", "Queue delivery", "TD"),
-        headerCommand("release-hold", "Release delivery hold", "TH"),
-      ] : []),
-      rowCommand(
-        "primary",
-        kind === "queued" ? "Send queued message" : "Load recovered draft in Composer",
-        "E",
-        "default",
-      ),
-      rowCommand("retry", "Retry delivery", "Y", "retry"),
-      ...(kind === "queued" ? [rowCommand("hold", "Hold or release drain", "P", "hold")] : []),
+      ...(kind === "queued"
+        ? [
+            headerCommand("queue-settings", "Queue delivery", "TD"),
+            headerCommand("release-hold", "Release delivery hold", "TH"),
+            headerCommand("queue-step", "Send #1 now (keep drain paused)", "TS"),
+            pendingPauseCommand(
+              () => latest.current.props.open && latest.current.canPause,
+              () => latest.current.togglePause(),
+            ),
+          ]
+        : []),
+      ...pendingRowCommands(kind),
       {
         id: `pending.${kind}.retryHeld`,
         title: "Retry held message",
@@ -243,7 +374,7 @@ function useListCommands(
         ? [
             {
               id: "prompt.pauseQueue",
-              title: "Pause or resume queue",
+              title: "Pause or resume drain",
               group: "Prompt",
               sequence: desktopLeaderSequence("TP"),
               leaderAnywhere: true,
@@ -326,6 +457,214 @@ function usePendingSortable(
   return sortable;
 }
 
+type DeliverySource = { anchor: HTMLElement; row: QueuedMessage; index: number };
+
+function sourceStillAvailable(props: PendingListProps, row: QueuedMessage): boolean {
+  const { sessionId, kind } = props;
+  const live =
+    (kind === "queued" ? rt.state.queues : rt.state.drafts).get(sessionId) ?? props.items;
+  return live.some(
+    (item) =>
+      item.id === row.id &&
+      item.cmid === row.cmid &&
+      editablePendingRow(item) &&
+      item.status === row.status &&
+      (item === row || sameQueuedContent(item, row)),
+  );
+}
+
+function useListDelivery(
+  props: PendingListProps,
+  listRef: React.RefObject<HTMLDivElement | null>,
+  manual: ReturnType<typeof useManualQueueHold>,
+) {
+  const [delivery, setDelivery] = useState<DeliverySource | null>(null);
+  const latest = useRef(props);
+  latest.current = props;
+  const inFlight = useRef(false);
+  const { kind, sessionId } = props;
+  const queued = kind === "queued";
+  const heldByOther = (row: QueuedMessage) => {
+    const held = getRemoteQueueEditing(sessionId) ?? getQueueEditHoldId(sessionId);
+    return held === row.id && manual.manual.current !== row.id;
+  };
+  const available = (row: QueuedMessage) =>
+    !desktopCompositionActive() &&
+    props.activeEditId !== row.id &&
+    !heldByOther(row) &&
+    editablePendingRow(row) &&
+    sourceStillAvailable(latest.current, row);
+  const restore = (source: Pick<DeliverySource, "row" | "index">) =>
+    requestAnimationFrame(() => {
+      const list = listRef.current;
+      if (!latest.current.open || !list?.isConnected || desktopOverlayLayerActive()) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && !list.contains(active)) return;
+      // If the user already moved to a different row, leave their cursor alone.
+      const focusedId = active?.closest<HTMLElement>("[data-desktop-item]")?.dataset.desktopItem;
+      if (focusedId && focusedId !== source.row.id) return;
+      const rows = Array.from(list.querySelectorAll<HTMLElement>("[data-desktop-item]"));
+      const row =
+        rows.find((item) => item.dataset.desktopItem === source.row.id) ??
+        rows[Math.max(0, Math.min(source.index, rows.length - 1))];
+      if (row) {
+        row.focus({ preventScroll: true });
+        row.scrollIntoView({ block: "nearest" });
+      } else latest.current.onFocusPrompt();
+    });
+  const closeDelivery = (): void => {
+    setDelivery(null);
+    if (delivery) restore(delivery);
+  };
+  const primary = (row: QueuedMessage, anchor: HTMLElement): void => {
+    if (inFlight.current || !available(row)) return;
+    if (queued && props.nextAgentContext) {
+      if (isOnlyConfirmedQueuedMessage(sessionId, row))
+        run(() => loadStagedQueuePrompt(sessionId, props.nextAgentContext!.revision, row));
+      return;
+    }
+    anchor.scrollIntoView({ block: "nearest", inline: "nearest" });
+    setDelivery({ anchor, row, index: props.items.findIndex((item) => item.id === row.id) });
+  };
+  const chooseDelivery = (
+    mode: StagedDeliveryChoice,
+    target?: DeliveryTarget,
+    checkpoint = false,
+  ): void => {
+    const source = delivery;
+    closeDelivery();
+    if (!source || !available(source.row) || inFlight.current) return;
+    const { row } = source;
+    if (queued && mode === "front") {
+      // Priority conversion is not Send now. In particular it must not turn
+      // a paused queue into a one-shot forced dispatch.
+      const live = rt.state.queues.get(sessionId) ?? props.items;
+      reorderQueue(sessionId, [
+        row.id,
+        ...live.filter((item) => !item.currentTurn && item.id !== row.id).map((item) => item.id),
+      ]);
+      return;
+    }
+    inFlight.current = true;
+    const ownsSource = () => available(row) && latest.current.sessionId === sessionId;
+    run(async () => {
+      try {
+        if (mode === "steer" || mode === "wrap_up") {
+          const captured =
+            target ??
+            cachedDeliveryOptions(sessionId)?.target ??
+            (await readDeliveryOptionsRetrying(sessionId)).target ??
+            undefined;
+          target = await validateStagedTurn(sessionId, kind, mode, captured, checkpoint);
+          if (!ownsSource()) return;
+        }
+        if (!queued)
+          await deliverDraftRow(
+            sessionId,
+            () => (ownsSource() ? row : null),
+            mode,
+            target,
+            checkpoint,
+          );
+        else if (mode === "wrap_up") {
+          const hold = getConfirmedQueueEditHold(sessionId);
+          await wrapUpQueued(
+            sessionId,
+            row.id,
+            target,
+            hold?.id === row.id ? hold.token : undefined,
+          );
+        } else if (mode === "steer") {
+          await currentTurnPrompt(
+            sessionId,
+            row.text,
+            structuredClone(row.attachments),
+            target,
+            checkpoint,
+            { kind: "queued", id: row.id },
+          );
+        }
+      } finally {
+        inFlight.current = false;
+        restore(source);
+      }
+    });
+  };
+  const ownHold =
+    delivery && manual.manual.current === delivery.row.id
+      ? getConfirmedQueueEditHold(sessionId)
+      : null;
+  return {
+    delivery,
+    primary,
+    chooseDelivery,
+    closeDelivery,
+    ownHold,
+    restoreAfter: (row: QueuedMessage) =>
+      restore({ row, index: props.items.findIndex((item) => item.id === row.id) }),
+    stop: () => {
+      setDelivery(null);
+      requestPromptStop(sessionId);
+    },
+  };
+}
+
+function useQueueDrainControls(
+  props: PendingListProps,
+  connected: boolean,
+  manual: ReturnType<typeof useManualQueueHold>,
+) {
+  const { sessionId } = props;
+  const togglePause = (): void => {
+    const session = currentSessions().find((s) => s.id === sessionId);
+    if (session && connected && !desktopCompositionActive())
+      toggleQueueDrain(sessionId, !!session.paused);
+  };
+  const drain = queueDrainState(props, manual.held ?? manual.manual.current);
+  const stepping = useRef(false);
+  const [stepPending, setStepPending] = useState(false);
+  const stepOne = (): void => {
+    const session = rt.state.sessionsById.get(sessionId);
+    if (
+      !session ||
+      !connected ||
+      desktopCompositionActive() ||
+      props.nextAgentContext ||
+      stepping.current
+    )
+      return;
+    const latestItems = rt.state.queues.get(sessionId) ?? [];
+    const state = {
+      ...props,
+      status: session.status,
+      paused: !!session.paused,
+      items: latestItems,
+    };
+    const held = getRemoteQueueEditing(sessionId) ?? getQueueEditHoldId(sessionId);
+    const liveHead = queueDrainState(state, held).stepRow;
+    // A render of Step 1 authorizes the displayed head, not a replacement
+    // installed by another terminal before this gesture reached the store.
+    if (
+      !drain.stepRow ||
+      !liveHead ||
+      liveHead.id !== drain.stepRow.id ||
+      !sameQueuedContent(liveHead, drain.stepRow)
+    )
+      return;
+    stepping.current = true;
+    setStepPending(true);
+    run(async () => {
+      try {
+        await stepPausedQueueHead(sessionId, state, held);
+      } finally {
+        stepping.current = false;
+        setStepPending(false);
+      }
+    });
+  };
+  return { drain, togglePause, stepOne, stepPending };
+}
+
 export function usePendingListController(props: PendingListProps) {
   const { sessionId, kind, items } = props;
   const queued = kind === "queued";
@@ -334,49 +673,59 @@ export function usePendingListController(props: PendingListProps) {
     row: QueuedMessage | null;
     action: "remove" | "clear";
   } | null>(null);
-  const [delivery, setDelivery] = useState<{ anchor: HTMLElement; row: QueuedMessage } | null>(
-    null,
-  );
   const listRef = useRef<HTMLDivElement>(null);
   const connected = useConnected();
   const { options } = useDeliveryOptions(sessionId, props.open && queued && connected);
   const reorder = (order: string[]) =>
     queued ? reorderQueue(sessionId, order) : reorderDrafts(sessionId, order);
+  const heldByOther = (row: QueuedMessage) =>
+    getRemoteQueueEditing(sessionId) === row.id && manual.manual.current !== row.id;
   const edit = (row: QueuedMessage, mode: "normal" | "insert") => {
-    if (editablePendingRow(row)) {
+    if (editablePendingRow(row) && !heldByOther(row) && !desktopCompositionActive()) {
       manual.release();
       props.onEdit(row, mode);
     }
   };
-  const reordering = useListEvents(props, listRef, reorder, edit);
-  const sortable = usePendingSortable(props, listRef, reorder, manual);
-  const togglePause = (): void => {
-    const session = currentSessions().find((s) => s.id === sessionId);
-    if (session && connected) setPaused(sessionId, !session.paused);
+  const move = (row: QueuedMessage, delta: -1 | 1): void => {
+    if (desktopCompositionActive() || heldByOther(row) || row.id === props.activeEditId) return;
+    const order = reorderedPending(items, row.id, delta);
+    if (order) reorder(order);
   };
+  const reordering = useListEvents(props, listRef, move, edit);
+  const sortable = usePendingSortable(props, listRef, reorder, manual);
+  const drain = useQueueDrainControls(props, connected, manual);
   const retry = (row: QueuedMessage): void => {
     if (row.cmid && !row.schedule) retryQueued(sessionId, row.cmid);
   };
   const remove = (row: QueuedMessage): void => setConfirmation({ row, action: "remove" });
+  const delivery = useListDelivery(props, listRef, manual);
   const returnToDrafts = (row: QueuedMessage): void => {
-    if (row.schedule || row.currentTurn || (queued && row.id === props.activeEditId)) return;
-    run(() =>
-      row.status === "failed" && row.cmid
-        ? returnFailedQueued(sessionId, row.cmid)
-        : queuedToDraft(sessionId, row.id),
-    );
+    if (
+      !queued ||
+      desktopCompositionActive() ||
+      row.schedule ||
+      row.currentTurn ||
+      row.id === props.activeEditId ||
+      (getRemoteQueueEditing(sessionId) === row.id && manual.manual.current !== row.id)
+    )
+      return;
+    if (row.status !== "failed" && !sourceStillAvailable(props, row)) return;
+    run(async () => {
+      const demotion = demotePendingRow(sessionId, row);
+      if (demotion) {
+        await demotion;
+        delivery.restoreAfter(row);
+      }
+    });
   };
-  const primary = (row: QueuedMessage, anchor: HTMLElement): void => {
-    if (!editablePendingRow(row) || props.activeEditId === row.id) return;
-    if (!queued) {
-      if (loadRecoveredDraft(sessionId, row)) props.onFocusPrompt();
-    }
-    else if (props.nextAgentContext) {
-      if (isOnlyConfirmedQueuedMessage(sessionId, row))
-        run(() => loadStagedQueuePrompt(sessionId, props.nextAgentContext!.revision, row));
-    } else if (props.status === "busy" || props.status === "starting") {
-      setDelivery({ anchor, row });
-    } else run(() => requestSendQueued(sessionId, row.id));
+  const loadCopy = (row: QueuedMessage): void => {
+    if (
+      !queued &&
+      editablePendingRow(row) &&
+      !desktopCompositionActive() &&
+      loadRecoveredDraft(sessionId, row)
+    )
+      props.onFocusPrompt();
   };
   const focusedFailed = (): QueuedMessage | undefined => {
     const id =
@@ -403,51 +752,29 @@ export function usePendingListController(props: PendingListProps) {
   };
   useListCommands(
     props,
-    togglePause,
+    drain.togglePause,
     () => {
       const row = focusedFailed();
       if (row && !row.currentTurn) resolveShellAction({ hold: holdNotice(row) }, "␣.").action?.();
     },
     () => props.open && !!focusedFailed(),
+    connected,
   );
   const confirm = (): void => {
     confirmPendingAction(props, confirmation);
     setConfirmation(null);
-  };
-  const chooseDelivery = (
-    mode: "front" | "wrap_up" | "steer",
-    target?: DeliveryTarget,
-    checkpoint = false,
-  ): void => {
-    const source = delivery;
-    setDelivery(null);
-    if (!source || !items.some((row) => row === source.row)) return;
-    const { row } = source;
-    if (mode === "front") run(() => requestSendQueued(sessionId, row.id));
-    else if (mode === "wrap_up" && target) run(() => wrapUpQueued(sessionId, row.id, target));
-    else if (target) {
-      run(() =>
-        currentTurnPrompt(
-          sessionId,
-          row.text,
-          structuredClone(row.attachments),
-          target,
-          checkpoint,
-          { kind: "queued", id: row.id },
-        ),
-      );
-    }
   };
   return {
     listRef,
     manual,
     reordering,
     sortable,
-    togglePause,
+    ...drain,
+    move,
     connected,
     options,
     edit,
-    primary,
+    loadCopy,
     retry,
     returnToDrafts,
     remove,
@@ -456,13 +783,7 @@ export function usePendingListController(props: PendingListProps) {
     confirm,
     cancelConfirm: () => setConfirmation(null),
     openClear: () => setConfirmation({ row: null, action: "clear" }),
-    delivery,
-    chooseDelivery,
-    closeDelivery: () => setDelivery(null),
-    stop: () => {
-      setDelivery(null);
-      requestPromptStop(sessionId);
-    },
+    ...delivery,
     releaseNativeHold: options?.hold
       ? () => run(() => releaseDeliveryHold(sessionId, options.hold!))
       : undefined,

@@ -4,7 +4,7 @@ import type { SessionMeta } from "../../protocol";
 import type { StageSurface } from "../stage/tilingStore";
 import { attachedAgentSession, sessionAvailable } from "./stageModel";
 
-export type AgentSection = "needs" | "running" | "done";
+export type AgentSection = "needs" | "running" | "failed" | "done";
 export interface StageAgent {
   key: string;
   title: string;
@@ -22,28 +22,32 @@ export interface StageAgent {
 export const AGENT_SECTIONS: readonly { id: AgentSection; title: string }[] = [
   { id: "needs", title: "Needs you" },
   { id: "running", title: "Running" },
-  { id: "done", title: "Done" },
+  { id: "failed", title: "Errors" },
+  { id: "done", title: "Completed" },
 ];
 
 function taskSection(task: TaskSummary): AgentSection {
-  if (task.attention !== "none" || task.group === "needs_you") return "needs";
-  return ["done", "failed", "stopped", "ended"].includes(task.group) ? "done" : "running";
+  if (task.group === "failed" || task.attention === "failed_unseen") return "failed";
+  if (task.attention === "needs_you" || task.group === "needs_you") return "needs";
+  return ["done", "stopped", "ended"].includes(task.group) ? "done" : "running";
 }
 
 function sessionSection(session: SessionMeta): AgentSection {
+  if ((session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0) return "needs";
   if (
-    (session.attention?.approvals ?? 0) +
-      (session.attention?.questions ?? 0) +
-      (session.attention?.other ?? 0) >
-      0 ||
-    session.status === "crashed"
-  )
-    return "needs";
-  return session.status === "starting" ||
+    session.status === "starting" ||
     session.status === "busy" ||
+    (session.awaiting?.delegations ?? 0) > 0 ||
     (session.background_tasks ?? 0) > 0
-    ? "running"
-    : "done";
+  )
+    return "running";
+  if (
+    session.status === "crashed" ||
+    session.status === "interrupted" ||
+    (session.attention?.other ?? 0) > 0
+  )
+    return "failed";
+  return "done";
 }
 
 function sessionAgent(session: SessionMeta, watch?: TaskSummary): StageAgent {
@@ -52,7 +56,16 @@ function sessionAgent(session: SessionMeta, watch?: TaskSummary): StageAgent {
     : session.parent_relation === "delegation"
       ? "Delegation"
       : "Worker";
-  const section = watch ? taskSection(watch) : sessionSection(session);
+  const live = sessionSection(session);
+  const watched = watch ? taskSection(watch) : "done";
+  const section =
+    live === "needs" || watched === "needs"
+      ? "needs"
+      : live === "running" || watched === "running"
+        ? "running"
+        : live === "failed" || watched === "failed"
+          ? "failed"
+          : "done";
   return {
     key: `session:${session.id}`,
     title: session.title,
@@ -158,4 +171,19 @@ export function stepAgent(
   return rows[
     index < 0 ? (dir === 1 ? 0 : rows.length - 1) : (index + dir + rows.length) % rows.length
   ];
+}
+
+// The toggle is a focus stop, not an agent (and cannot be pinned or opened).
+export const COMPLETED_TOGGLE = "completed-toggle";
+
+export function defaultCompletedExpanded(rows: readonly StageAgent[], selected: string | null) {
+  return rows.every((row) => row.section === "done") && rows.some((row) => row.key === selected);
+}
+
+export function agentFlyoutKeys(rows: readonly StageAgent[], expanded: boolean): string[] {
+  const live = rows.filter((row) => row.section !== "done").map((row) => row.key);
+  const done = rows.filter((row) => row.section === "done");
+  return done.length
+    ? [...live, COMPLETED_TOGGLE, ...(expanded ? done.map((row) => row.key) : [])]
+    : live;
 }

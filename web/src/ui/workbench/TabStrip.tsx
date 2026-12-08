@@ -3,7 +3,6 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import {
   UI_FONT_FAMILY,
   UI_ICON,
-  UI_MOTION,
   UI_RADIUS,
   type CowboyUiTokens,
   type UiTone,
@@ -19,6 +18,7 @@ import { StatusGlyph, glyphStatusFromWord } from "../primitives/StatusGlyph";
 import { ChromeAction } from "./ChromeAction";
 import { AddRounded } from "@mui/icons-material";
 import { useUiTokens } from "../primitives/useUiTokens";
+import { uiHoverControl, uiHoverGhost, uiHoverRow } from "../primitives/hoverStyles";
 import { useUiScale } from "../primitives/useUiScale";
 import { computeAdaptiveTabLayout, type TabWidthSpec } from "./tabStripLayout";
 
@@ -141,14 +141,16 @@ function TabStripTab({
   onClose: ((id: string) => void) | undefined;
   onDragStart: ((id: string, event: React.DragEvent) => void) | undefined;
 }): React.JSX.Element {
-  const activeBg =
-    tokens.mode === "dark"
-      ? `color-mix(in oklch, ${tokens.accent.solid} 12%, ${tokens.surface.elevated})`
-      : `color-mix(in oklch, ${tokens.accent.solid} 8%, ${tokens.surface.elevated})`;
   // Only the selected (active) tab displays inline close `×`, saving horizontal
   // space across inactive tabs. Inactive tabs remain closeable via middle-click
   // or the overflow menu.
   const showInlineClose = Boolean(active && item.closable && onClose);
+
+  const status =
+    item.badge && !isCountBadge(item.badge) ? item.badge : item.running ? "Running" : undefined;
+  const detail = [status, item.preview ? "Preview" : undefined, item.pinned ? "Pinned" : undefined]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
     <Box
@@ -173,21 +175,16 @@ function TabStripTab({
         maxWidth: allocatedWidth > 0 ? uiSize(allocatedWidth) : isT1 ? uiSize(268) : uiSize(244),
         overflow: "hidden",
         borderRadius: `${String(UI_RADIUS.inset)}px`,
-        bgcolor: active ? activeBg : "transparent",
+        bgcolor: active ? tokens.surface.selected : "transparent",
         border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
         boxShadow: active ? tokens.shadow.control : "none",
-        transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}`,
-        "@media (hover: hover)": {
-          "&:hover": { bgcolor: active ? activeBg : tokens.surface.hover },
-        },
+        ...uiHoverRow(tokens, active),
       }}
     >
       <ButtonBase
         role="tab"
         aria-selected={active}
-        title={
-          item.badge && !isCountBadge(item.badge) ? `${item.label} · ${item.badge}` : item.label
-        }
+        title={detail ? `${item.label} · ${detail}` : item.label}
         onClick={() => onSelect(item.id)}
         sx={{
           flex: 1,
@@ -221,7 +218,7 @@ function TabStripTab({
             color: tokens.text.muted,
             fontSize: UI_TYPE.sm,
             flexShrink: 0,
-            "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.hover },
+            ...uiHoverGhost(tokens),
           }}
         >
           ×
@@ -286,7 +283,7 @@ function TabOverflowMenu({
                 gap: uiSize(4),
                 borderRadius: `${String(UI_RADIUS.inset)}px`,
                 bgcolor: active ? tokens.accent.softBg : "transparent",
-                "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
+                ...uiHoverRow(tokens, active),
               }}
             >
               <ButtonBase
@@ -355,7 +352,7 @@ function TabOverflowMenu({
                     color: tokens.text.muted,
                     fontSize: UI_TYPE.md,
                     flexShrink: 0,
-                    "&:hover": { color: tokens.text.primary, bgcolor: tokens.surface.panel },
+                    ...uiHoverGhost(tokens),
                   }}
                 >
                   ×
@@ -408,7 +405,7 @@ function TabOverflowButton({
         fontSize: UI_TYPE.sm,
         fontWeight: UI_WEIGHT.strong,
         flexShrink: 0,
-        "&:hover": { borderColor: tokens.border.strong, color: tokens.text.primary },
+        ...uiHoverControl(tokens),
       }}
     >
       <span>{`+${String(totalOverflow)}`}</span>
@@ -619,11 +616,13 @@ function TabLabel({
   return (
     <>
       {lifecycle ? (
-        <StatusGlyph
-          status={lifecycle}
-          size={13}
-          label={item.badge ? `${item.label} · ${item.badge}` : undefined}
-        />
+        <Box component="span" sx={{ display: "inline-flex", pointerEvents: "none" }}>
+          <StatusGlyph
+            status={lifecycle}
+            size={13}
+            label={item.badge ? `${item.label} · ${item.badge}` : undefined}
+          />
+        </Box>
       ) : item.statusTone ? (
         <StatusDot tone={item.statusTone} size={6} />
       ) : null}

@@ -1,22 +1,30 @@
-import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
-import { cssTint, tokenVar } from "../../ui/themes/variables";
+import { UI_ICON, UI_WEIGHT, uiSize } from "../../ui/tokens/designTokens";
 import { ScrollEdges } from "@cowboy/app-shell";
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Box, ButtonBase, InputBase, Stack, Typography } from "@mui/material";
-import {
-  ChatBubbleOutline,
-  DescriptionOutlined,
-  History,
-  Search,
-} from "@mui/icons-material";
-import { desktopSize } from "../../surface/desktopSize";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Box, ButtonBase, Stack, Typography, Unstable_TrapFocus as FocusTrap } from "@mui/material";
+import { ChatBubbleOutline, DescriptionOutlined } from "@mui/icons-material";
 import { ProviderIcon } from "../../ProviderIcon";
-import { DesktopModal } from "../DesktopModal";
-import { DESKTOP_INSET_RADIUS } from "../DesktopEmbeddedControl";
+import { useUiTokens } from "../../ui/primitives/useUiTokens";
+import { InputPickerSearchBar, inputPickerRowSx } from "../../ui/workbench/InputPickerChrome";
+import {
+  ModalLayer,
+  Overlay,
+  useModalCockpit,
+  type ModalCockpitFocus,
+} from "../../ui/workbench/Overlay";
+import { ModalPane, modalPaneActive } from "../modalCockpitViews";
+import { modalItemPaint } from "../modalCockpit";
+import { SegmentedTabs } from "../../SegmentedTabs";
 import type { DesktopRecentItem } from "../sessionVisits";
 import { DesktopKeycap } from "./DesktopKeycap";
-import { desktopImeOwnsKey } from "./imeShortcut";
-import { workspaceCommandKey } from "./workspaceCommandKey";
+import { isBrowserChord } from "./desktopKeyOwnership";
+import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut";
+import {
+  consumeInputPickerKey,
+  inputPickerMotionDelta,
+  inputPickerMotionKey,
+} from "./inputPickerNavigation";
 
 /** `now`, `5m`, `3h`, `2d`: how long ago the item was last opened. */
 export function desktopRecentAge(at: number, now: number): string {
@@ -61,6 +69,32 @@ export function stepRecentIndex(
   return current <= 0 ? last : current - 1;
 }
 
+/** A step wraps like the existing Recent list; paging clamps at its ends. */
+export function moveRecentIndex(count: number, current: number, delta: number): number {
+  if (Math.abs(delta) === 1) return stepRecentIndex(count, current, delta > 0 ? "next" : "prev");
+  return Math.max(0, Math.min(count - 1, current + delta));
+}
+
+export function recentFilterKeyAction(event: KeyboardEvent): number | "cancel" | "choose" | null {
+  const motion = inputPickerMotionKey(event);
+  if (motion === "h") return "cancel";
+  if (motion === "l") return "choose";
+  if (motion) return inputPickerMotionDelta(motion);
+  if (isBrowserChord(event)) return null;
+  const key = shortcutKey(event);
+  if (key === null || event.metaKey || event.altKey || event.shiftKey) return null;
+  if (event.ctrlKey) {
+    if (key === "n") return 1;
+    if (key === "p") return -1;
+    return null;
+  }
+  if (key === "Escape") return "cancel";
+  if (key === "Enter") return "choose";
+  if (key === "ArrowDown") return 1;
+  if (key === "ArrowUp") return -1;
+  return null;
+}
+
 /**
  * Recent (`␣O`): the jump list of Sessions and Drafts this device opened,
  * newest first (FOCUS.md "Recent"). It opens on the previous item, so
@@ -93,9 +127,25 @@ function handleRecentDialogKeyDown(
   pendingGo: React.MutableRefObject<number>,
 ): void {
   const native = event.nativeEvent;
-  if (desktopImeOwnsKey(native) || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (desktopImeOwnsKey(native)) {
+    event.stopPropagation();
+    return;
+  }
+  const motion = inputPickerMotionKey(native);
+  if (motion) {
+    consumeInputPickerKey(event);
+    pendingGo.current = 0;
+    if (motion === "h") {
+      if (!event.repeat) onClose();
+    } else if (motion === "l") {
+      if (!event.repeat) choose(selected);
+    } else setSelected((index) => moveRecentIndex(count, index, inputPickerMotionDelta(motion)));
+    return;
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey) return;
   const digit = desktopRecentDigit(event.code);
-  const key = workspaceCommandKey(native);
+  const key = shortcutKey(native);
+  if (key === null) return;
   const now = Date.now();
   const armed = pendingGo.current > 0 && now - pendingGo.current <= 1200;
   if (armed) {
@@ -115,12 +165,21 @@ function handleRecentDialogKeyDown(
   }
   let handled = true;
   if (key === "/") onStartFilter();
-  else if (key === "h") onClose();
-  else if (count <= 0) {
-    handled = digit !== null ||
-      key === "j" || key === "k" || key === "ArrowDown" || key === "ArrowUp" ||
-      key === "Home" || key === "End" ||
-      key === "Tab" || key === "G" || key === "l" || key === "Enter";
+  else if (key === "h" || (key === "Escape" && !event.shiftKey)) {
+    if (!event.repeat) onClose();
+  } else if (count <= 0) {
+    handled =
+      digit !== null ||
+      key === "j" ||
+      key === "k" ||
+      key === "ArrowDown" ||
+      key === "ArrowUp" ||
+      key === "Home" ||
+      key === "End" ||
+      key === "Tab" ||
+      key === "G" ||
+      key === "l" ||
+      key === "Enter";
   } else if (digit !== null) choose(digit - 1);
   else if (key === "j" || key === "ArrowDown" || (key === "Tab" && !event.shiftKey)) {
     setSelected((index) => stepRecentIndex(count, index, "next"));
@@ -139,7 +198,6 @@ function handleRecentDialogKeyDown(
 function RecentFilterBar({
   inputRef,
   query,
-  count,
   selected,
   onQueryChange,
   onStep,
@@ -148,72 +206,48 @@ function RecentFilterBar({
 }: {
   inputRef: React.RefObject<HTMLInputElement | null>;
   query: string;
-  count: number;
   selected: number;
   onQueryChange: (value: string) => void;
-  onStep: (action: "next" | "prev") => void;
+  onStep: (delta: number) => void;
   onChoose: (index: number) => void;
   onCancel: () => void;
 }): React.JSX.Element {
   return (
-    <Box sx={{ px: 1.5, pt: 1, pb: 0.5 }}>
-      <Box
-        sx={{
-          minHeight: desktopSize(36),
-          px: 1.25,
-          display: "flex",
-          alignItems: "center",
-          gap: 1,
-          border: 1,
-          borderColor: cssTint(tokenVar("accent.solid"), 0.3),
-          borderRadius: `${DESKTOP_INSET_RADIUS}px`,
-          bgcolor: cssTint(tokenVar("surface.panel"), 0.52),
-          "&:focus-within": {
-            borderColor: "primary.main",
-            bgcolor: "background.paper",
-          },
+    <ModalPane
+      pane="filter"
+      label="Filter"
+      order={0}
+      entry="input"
+      entryMode="input"
+      sx={{ p: uiSize(5), flexShrink: 0 }}
+    >
+      <InputPickerSearchBar
+        inputRef={inputRef}
+        fullWidth
+        value={query}
+        onChange={(event): void => onQueryChange(event.target.value)}
+        onKeyDown={(event): void => {
+          if (desktopImeOwnsKey(event.nativeEvent)) {
+            event.stopPropagation();
+            return;
+          }
+          const action = recentFilterKeyAction(event.nativeEvent);
+          if (action === null) return;
+          consumeInputPickerKey(event);
+          if (typeof action === "number") onStep(action);
+          else if (!event.repeat && action === "cancel") onCancel();
+          else if (!event.repeat && action === "choose") onChoose(selected);
         }}
-      >
-        <Search aria-hidden sx={{ fontSize: UI_ICON.xs, color: "text.secondary" }} />
-        <InputBase
-          inputRef={inputRef}
-          fullWidth
-          value={query}
-          onChange={(event): void => onQueryChange(event.target.value)}
-          onKeyDown={(event): void => {
-            if (desktopImeOwnsKey(event.nativeEvent)) return;
-            const ctrlNav = event.ctrlKey && !event.metaKey && !event.altKey;
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              onCancel();
-            } else if (
-              event.key === "ArrowDown" ||
-              (ctrlNav && (event.code === "KeyJ" || event.code === "KeyN"))
-            ) {
-              event.preventDefault();
-              if (count > 0) onStep("next");
-            } else if (
-              event.key === "ArrowUp" ||
-              (ctrlNav && (event.code === "KeyK" || event.code === "KeyP"))
-            ) {
-              event.preventDefault();
-              if (count > 0) onStep("prev");
-            } else if (event.key === "Enter") {
-              event.preventDefault();
-              onChoose(selected);
-            }
-          }}
-          placeholder="Filter recent Sessions and Drafts…"
-          inputProps={{
-            "aria-label": "Filter recent items",
-            "data-desktop-escape": "close",
-            "data-desktop-vim": "off",
-          }}
-          sx={{ fontSize: UI_TYPE.md }}
-        />
-      </Box>
-    </Box>
+        placeholder="Filter recent Sessions and Drafts…"
+        inputProps={{
+          "aria-label": "Filter recent items",
+          "data-desktop-escape": "close",
+          "data-desktop-vim": "off",
+          "data-desktop-claims": "j k d u",
+          "data-modal-escape-claim": "",
+        }}
+      />
+    </ModalPane>
   );
 }
 
@@ -232,44 +266,53 @@ function RecentRow({
   onPointerHover: (x: number, y: number, index: number) => void;
   onSelect: (index: number) => void;
 }): React.JSX.Element {
+  const tokens = useUiTokens();
+  const focused = active && modalPaneActive(useModalCockpit(), "results");
   return (
     <ButtonBase
       id={`desktop-recent-${String(index)}`}
       role="option"
       aria-selected={active}
+      data-modal-cursor={focused ? "true" : undefined}
       tabIndex={-1}
       data-desktop-recent-index={index}
       data-desktop-recent-key={item.key}
-      onMouseMove={(event): void =>
-        onPointerHover(event.clientX, event.clientY, index)}
+      onMouseMove={(event): void => onPointerHover(event.clientX, event.clientY, index)}
       onClick={(): void => onSelect(index)}
       sx={{
+        ...inputPickerRowSx(tokens, active),
+        ...modalItemPaint(tokens, focused, active),
         width: "100%",
         justifyContent: "flex-start",
         gap: 1.25,
         px: 1.25,
         py: 0.9,
-        borderRadius: `${DESKTOP_INSET_RADIUS}px`,
         textAlign: "left",
-        bgcolor: (_theme) =>
-          active ? cssTint(tokenVar("accent.solid"), 0.1) : "transparent",
       }}
     >
-      {index < 9
-        ? <DesktopKeycap keyLabel={String(index + 1)} accent={active} />
-        : <Box sx={{ width: uiSize(15.6) }} />}
+      {index < 9 ? (
+        <DesktopKeycap keyLabel={String(index + 1)} accent={active} />
+      ) : (
+        <Box sx={{ width: uiSize(15.6) }} />
+      )}
       <Box
         component="span"
         sx={{ display: "inline-flex", color: "text.secondary", fontSize: UI_ICON.xs }}
       >
-        {item.kind === "draft"
-          ? <DescriptionOutlined fontSize="inherit" />
-          : item.provider
-          ? <ProviderIcon provider={item.provider} fontSize="inherit" />
-          : <ChatBubbleOutline fontSize="inherit" />}
+        {item.kind === "draft" ? (
+          <DescriptionOutlined fontSize="inherit" />
+        ) : item.provider ? (
+          <ProviderIcon provider={item.provider} fontSize="inherit" />
+        ) : (
+          <ChatBubbleOutline fontSize="inherit" />
+        )}
       </Box>
       <Stack sx={{ minWidth: 0, flex: 1 }}>
-        <Typography variant="body2" fontWeight={active ? UI_WEIGHT.strong : UI_WEIGHT.medium} noWrap>
+        <Typography
+          variant="body2"
+          fontWeight={active ? UI_WEIGHT.strong : UI_WEIGHT.medium}
+          noWrap
+        >
           {item.title}
         </Typography>
         {item.detail && (
@@ -298,6 +341,77 @@ function RecentRow({
   );
 }
 
+function recentHints(focus: ModalCockpitFocus) {
+  if (focus.pane === "filter")
+    return [
+      { keys: "⌃J/K", label: "Move list" },
+      { keys: "⌃D/U", label: "Half page" },
+      { keys: "↵", label: "Open" },
+      { keys: "Esc", label: "Stop filter" },
+    ];
+  if (focus.pane === "scope") return [{ keys: "h/l", label: "Scope" }];
+  return [
+    { keys: "1…9", label: "Open row" },
+    { keys: "J/K", label: "Move" },
+    { keys: "⌃D/U", label: "Half page" },
+    { keys: "L/↵", label: "Open" },
+    { keys: "/", label: "Filter" },
+    { keys: "H", label: "Close" },
+  ];
+}
+
+function RecentOverlay({
+  onClose,
+  detail,
+  children,
+}: {
+  onClose: () => void;
+  detail: string;
+  children: ReactNode;
+}) {
+  return createPortal(
+    <Box sx={{ position: "fixed", inset: 0, zIndex: (theme) => theme.zIndex.modal + 1 }}>
+      <ModalLayer onDismiss={onClose} closeOnEscape>
+        <FocusTrap open>
+          <Box tabIndex={-1} sx={{ minHeight: 0, maxWidth: "100%", outline: "none" }}>
+            <Overlay
+              intent="picker"
+              title="Recent"
+              subtitle="Sessions and Drafts you opened on this device, newest first."
+              onClose={onClose}
+              bodyPadding={false}
+              shortcuts={recentHints}
+              statusDetail={detail}
+              sx={{ width: `min(${uiSize(560)}, calc(100vw - 48px))` }}
+            >
+              <Box
+                data-desktop-modal-keys="own"
+                data-desktop-keys="own"
+                sx={{
+                  display: "flex",
+                  flexDirection: "column",
+                  minHeight: 0,
+                  gap: uiSize(6),
+                  p: uiSize(8),
+                }}
+              >
+                {children}
+              </Box>
+            </Overlay>
+          </Box>
+        </FocusTrap>
+      </ModalLayer>
+    </Box>,
+    document.body,
+  );
+}
+
+const RECENT_SCOPES = [
+  { value: "all", label: "All" },
+  { value: "session", label: "Sessions" },
+  { value: "draft", label: "Drafts" },
+] as const;
+
 function DesktopRecentDialogContent({
   items,
   onClose,
@@ -308,43 +422,42 @@ function DesktopRecentDialogContent({
   onOpen: (key: string) => void;
 }): React.JSX.Element {
   const [selected, setSelected] = useState(0);
-  const [filtering, setFiltering] = useState(false);
+  const [scope, setScope] = useState<"all" | "session" | "draft">("all");
   const [query, setQuery] = useState("");
   const [now] = useState(() => Date.now());
   const listRef = useRef<HTMLDivElement>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
   const pendingGo = useRef(0);
-  const visible = useMemo(() => filterRecentItems(items, query), [items, query]);
+  const visible = useMemo(
+    () => filterRecentItems(items, query).filter((item) => scope === "all" || item.kind === scope),
+    [items, query, scope],
+  );
 
   useEffect(() => {
-    const frame = requestAnimationFrame(() =>
-      listRef.current?.focus({ preventScroll: true })
-    );
+    const frame = requestAnimationFrame(() => listRef.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
   }, []);
   useEffect(() => {
     setSelected(0);
-  }, [query]);
+  }, [query, scope]);
   useEffect(() => {
     if (selected >= visible.length) {
       setSelected(Math.max(0, visible.length - 1));
     }
   }, [visible.length, selected]);
   useEffect(() => {
-    listRef.current?.querySelector<HTMLElement>(
-      `[data-desktop-recent-index="${String(selected)}"]`,
-    )?.scrollIntoView({ block: "nearest" });
+    listRef.current
+      ?.querySelector<HTMLElement>(`[data-desktop-recent-index="${String(selected)}"]`)
+      ?.scrollIntoView({ block: "nearest" });
   }, [selected, visible.length]);
 
   const startFilter = (): void => {
-    setFiltering(true);
-    requestAnimationFrame(() => filterRef.current?.focus());
+    filterRef.current?.focus();
   };
   const stopFilter = (): void => {
     setQuery("");
-    setFiltering(false);
-    requestAnimationFrame(() => listRef.current?.focus({ preventScroll: true }));
+    listRef.current?.focus({ preventScroll: true });
   };
   const choose = (index: number): void => {
     const item = visible[index];
@@ -366,57 +479,50 @@ function DesktopRecentDialogContent({
     );
   };
   return (
-    <DesktopModal
-      open
+    <RecentOverlay
       onClose={onClose}
-      title="Recent"
-      description="Sessions and Drafts you opened on this device, newest first."
-      icon={<History color="primary" />}
-      width={560}
-      onShortcutKeyDown={onKeyDown}
-      shortcutGroups={[
-        {
-          label: "Open",
-          slots: [
-            { shortcut: "1…9", label: "Row" },
-            { shortcut: "L/Enter", label: "Selected" },
-          ],
-        },
-        {
-          label: "Navigate",
-          slots: [
-            { shortcut: "J/K", label: "Row" },
-            { shortcut: "/", label: "Filter" },
-          ],
-        },
-        { slots: [{ shortcut: "H/Esc", label: "Close" }] },
-      ]}
+      detail={`${RECENT_SCOPES.find((option) => option.value === scope)?.label} · ${visible.length} results`}
     >
-      {filtering && (
-        <RecentFilterBar
-          inputRef={filterRef}
-          query={query}
-          count={visible.length}
-          selected={selected}
-          onQueryChange={setQuery}
-          onStep={(action) =>
-            setSelected((index) => stepRecentIndex(visible.length, index, action))}
-          onChoose={choose}
-          onCancel={stopFilter}
+      <RecentFilterBar
+        inputRef={filterRef}
+        query={query}
+        selected={selected}
+        onQueryChange={setQuery}
+        onStep={(delta) => setSelected((index) => moveRecentIndex(visible.length, index, delta))}
+        onChoose={choose}
+        onCancel={stopFilter}
+      />
+      <ModalPane
+        pane="scope"
+        label="Scope"
+        order={1}
+        entry="[aria-selected='true']"
+        sx={{ p: uiSize(4), flexShrink: 0 }}
+      >
+        <SegmentedTabs
+          value={scope}
+          onChange={setScope}
+          aria-label="Recent scope"
+          vimKeys
+          options={RECENT_SCOPES}
         />
-      )}
-      <Box
+      </ModalPane>
+      <ModalPane
+        pane="results"
+        label="Results"
+        order={2}
+        initial
+        entry="self"
         ref={listRef}
+        onKeyDownCapture={onKeyDown}
         role="listbox"
         aria-label="Recent sessions and drafts"
-        aria-activedescendant={visible[selected]
-          ? `desktop-recent-${String(selected)}`
-          : undefined}
+        aria-activedescendant={visible[selected] ? `desktop-recent-${String(selected)}` : undefined}
         tabIndex={-1}
         data-desktop-recent
         data-desktop-keys="own"
         data-desktop-modal-keys="own"
-        sx={{ px: 1, pb: 1, outline: "none", overflowY: "auto" }}
+        sx={{ p: uiSize(5), overflowY: "auto", minHeight: uiSize(80) }}
       >
         {visible.length === 0 && (
           <Typography color="text.secondary" sx={{ px: 1.5, py: 3 }}>
@@ -441,7 +547,8 @@ function DesktopRecentDialogContent({
             onSelect={choose}
           />
         ))}
-      <ScrollEdges /></Box>
-    </DesktopModal>
+        <ScrollEdges />
+      </ModalPane>
+    </RecentOverlay>
   );
 }

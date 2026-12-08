@@ -9,6 +9,7 @@ import { DesktopAsleepIndicator, SessionStatusBarView } from "../../SessionStatu
 import {
   filterMessageJumpEntries,
   messageJumpEntries,
+  messageJumpKeyAction,
   MessageJumpPopover,
 } from "./MessageJumpPopover";
 
@@ -91,6 +92,45 @@ test("message jump has an exclusive, keyboard-addressable floating list with one
   assert.match(html, /SmartToyOutlinedIcon/);
   assert.match(html, /position:absolute/);
   assert.match(html, /var\(--cowboy-pane-dock-overlay-bottom\)/);
+  assert.match(html, /data-input-picker-search=""/);
+  assert.match(html, /data-input-picker-footer=""/);
+  assert.match(html, /<kbd[^>]*>⌃J\/K<\/kbd>/);
+  assert.match(html, /<kbd[^>]*>⌃H\/L<\/kbd>/);
+});
+
+test("message jump Control motions work during search and never steal IME or Command chords", () => {
+  const stroke = (code: string, overrides: Partial<KeyboardEvent> = {}) =>
+    ({
+      code,
+      key: "Process",
+      keyCode: 229,
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+      target: null,
+      ...overrides,
+    }) as KeyboardEvent;
+  for (const navigating of [false, true]) {
+    assert.equal(messageJumpKeyAction(stroke("KeyJ"), navigating, "text"), 1);
+    assert.equal(messageJumpKeyAction(stroke("KeyK"), navigating, "text"), -1);
+    assert.equal(messageJumpKeyAction(stroke("KeyD"), navigating, "", 4), 4);
+    assert.equal(messageJumpKeyAction(stroke("KeyU"), navigating, "", 4), -4);
+    assert.equal(messageJumpKeyAction(stroke("KeyL"), navigating, "text"), "jump");
+    assert.equal(messageJumpKeyAction(stroke("KeyH"), navigating, "text"), "clear");
+    assert.equal(messageJumpKeyAction(stroke("KeyH"), navigating, ""), "close");
+    assert.equal(messageJumpKeyAction(stroke("KeyJ", { isComposing: true }), navigating, ""), null);
+    assert.equal(
+      messageJumpKeyAction(stroke("KeyL", { ctrlKey: false, metaKey: true }), navigating, ""),
+      null,
+    );
+  }
+  const bare = (code: string) => stroke(code, { ctrlKey: false });
+  assert.equal(messageJumpKeyAction(bare("KeyJ"), true, ""), 1);
+  assert.equal(messageJumpKeyAction(bare("KeyJ"), false, "text"), null);
+  assert.equal(messageJumpKeyAction(bare("Slash"), true, ""), "edit");
+  assert.equal(messageJumpKeyAction(bare("Escape"), true, ""), "close");
 });
 
 test("only Desktop replaces the full-width asleep footer; failure footers remain", () => {
@@ -147,4 +187,5 @@ test("message jump trigger displays its M keycap", async () => {
     ),
   );
   assert.match(html, /<kbd[^>]*>M<\/kbd>/);
+  assert.match(html, /width:4ch/);
 });

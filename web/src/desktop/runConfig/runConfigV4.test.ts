@@ -7,7 +7,8 @@ import type { SessionContext } from "../../sessionContext";
 import { UI_RADIUS, uiSize } from "../../ui";
 import { ConfigOptionControl, RecommendedPresetControls } from "../RunConfigControls";
 import { runConfigPanelSx } from "../RunConfigurationDialogView";
-import { RunConfigHeader } from "./RunConfigModal";
+import { RunConfigHeader, runConfigStatusHints } from "./RunConfigModal";
+import type { ModalCockpitFocus } from "../../ui/workbench/Overlay";
 import { RunConfigFooter } from "./RunConfigFooter";
 import { RunConfigPane } from "./RunConfigPane";
 import { RunConfigReplaceCard } from "./RunConfigReplaceCard";
@@ -86,7 +87,8 @@ test("v4 keeps the three pane order, narrow stack, and wider split", () => {
   expect(pane).toContain("3 · CONTEXT");
   expect(pane).toContain(`border-radius:${UI_RADIUS.panel}px`);
   expect(pane).toContain("var(--cb-surface-canvas)");
-  expect(pane).toContain("var(--cb-accent-solid)");
+  expect(pane).toContain("var(--cb-border-focus)");
+  expect(pane).toContain('data-modal-pane="context"');
 });
 
 test("inline cache uses the latest non-compacted prefix, observed age, and only supplied estimates", () => {
@@ -235,7 +237,6 @@ test("linked count uses confirmed persisted and pending IDs without duplicates",
 test("the footer preserves the dirty-draft action and guarded close receipt", () => {
   const footer = renderToStaticMarkup(
     createElement(RunConfigFooter, {
-      groups: [{ slots: [{ shortcut: "J/K", label: "Field" }] }],
       apply: {
         count: 2,
         error: "",
@@ -251,4 +252,42 @@ test("the footer preserves the dirty-draft action and guarded close receipt", ()
   expect(footer).toContain("Discard");
   expect(footer).toContain('data-leader-key="s"');
   expect(footer).toContain("Apply");
+});
+
+test("Run Config's status strip advertises only the active pane and picker grammar", () => {
+  const groups = [
+    {
+      slots: [
+        { shortcut: "1–6", label: "Preset" },
+        { shortcut: "M", label: "Direct" },
+        { shortcut: "J/K", label: "Field" },
+        { shortcut: "⌘↵", label: "Apply" },
+      ],
+    },
+  ];
+  const agent: ModalCockpitFocus = {
+    pane: "agent",
+    paneLabel: "Agent",
+    mode: "NORMAL",
+    motionKeys: "⌃H/J/K/L",
+    hasTextField: true,
+    tabs: 0,
+    escapeClaim: false,
+  };
+  expect(runConfigStatusHints(agent, groups).map((h) => h.label)).toEqual([
+    "Preset",
+    "Direct",
+    "Field",
+    "Apply",
+  ]);
+  expect(runConfigStatusHints({ ...agent, pane: "tools" }, groups).map((h) => h.label)).toEqual([
+    "Field",
+    "Apply",
+  ]);
+  expect(
+    runConfigStatusHints(
+      { ...agent, pane: "context", mode: "PICKER", escapeClaim: true },
+      groups,
+    ).map((h) => h.label),
+  ).toEqual(["Move", "Fold/Open", "Half page", "Pane", "Leave search", "Apply"]);
 });

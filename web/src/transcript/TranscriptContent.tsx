@@ -1,5 +1,5 @@
-import { Stop } from "@mui/icons-material";
-import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
+import { ScheduleOutlined, Stop } from "@mui/icons-material";
+import { Box, Button, ButtonBase, CircularProgress, Stack, Typography } from "@mui/material";
 import { memo, useMemo, type ComponentProps } from "react";
 import { useSessionSwitchFirstScreen } from "../app/useSessionSwitchMonitoring";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
@@ -11,7 +11,11 @@ import { mobileTranscriptTailGap } from "../mobileComposerPrimitives";
 import type { Status } from "../protocol";
 import type { PendingTranscriptMessage } from "./pendingTranscriptMessage";
 import { cancelTurn, retrySessionHydration } from "./useTranscriptStoreActions";
-import { desktopSize, glyphSize } from "../surface/desktopSize";
+import { desktopSize } from "../surface/desktopSize";
+import { useSurfaceProfile } from "../surface/SurfaceProfile";
+import { Keycap, Text, UI_CHIP_LABEL, UI_ICON, uiSize, useUiTokens } from "../ui";
+import { desktopShortcutCaps } from "../desktop/commands/DesktopKeycap";
+import { DESKTOP_SHORTCUTS } from "../desktop/commands/workspaceShortcuts";
 import { TranscriptCachedCaption } from "../TranscriptCachedCaption";
 import { CompactingWidget, ItemView, OptimisticUserBubble } from "../TranscriptItems";
 import { transcriptRestoreCaption } from "../transcriptLoadingPresentation";
@@ -88,6 +92,63 @@ export interface TranscriptContentProps {
   onContinueViewportBackfill: () => void;
 }
 
+function StalledTurnInterrupt({
+  sessionId,
+  quietMin,
+}: Pick<TranscriptContentProps, "sessionId" | "quietMin">): React.JSX.Element {
+  const tokens = useUiTokens();
+  const desktop = useSurfaceProfile().kind === "desktop";
+  return (
+    <Box sx={{ py: 0.625, display: "flex", justifyContent: "center" }}>
+      <Box
+        sx={{
+          display: "inline-flex",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: uiSize(8),
+          px: uiSize(8),
+          py: uiSize(4),
+          borderRadius: uiSize(5),
+          bgcolor: tokens.surface.subtle,
+          border: `1px solid ${tokens.border.subtle}`,
+        }}
+      >
+        <ScheduleOutlined
+          sx={{ fontSize: UI_ICON.xs, color: tokens.tones.warning.fg, flexShrink: 0 }}
+        />
+        <Text role="caption" tone="secondary">
+          已等待 {quietMin} 分钟无响应
+        </Text>
+        <ButtonBase
+          onClick={(): void => {
+            importantHaptic();
+            cancelTurn(sessionId);
+          }}
+          sx={{
+            bgcolor: tokens.tones.error.bg,
+            color: tokens.tones.error.fg,
+            border: `1px solid ${tokens.tones.error.border}`,
+            borderRadius: uiSize(5),
+            ...(desktop ? { height: uiSize(24), px: uiSize(7) } : { minHeight: 32, px: 1.25 }),
+            gap: uiSize(4),
+            ...UI_CHIP_LABEL,
+            "&:hover": {
+              bgcolor: `color-mix(in oklch, ${tokens.tones.error.fg} 12%, ${tokens.tones.error.bg})`,
+            },
+            "&.Mui-focusVisible": { outline: `2px solid ${tokens.border.focus}` },
+          }}
+        >
+          <Stop sx={{ fontSize: UI_ICON.xs }} />
+          中断
+          {desktop && (
+            <Keycap keys={desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")} size="xs" />
+          )}
+        </ButtonBase>
+      </Box>
+    </Box>
+  );
+}
+
 function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element {
   const {
     sessionId,
@@ -143,33 +204,7 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
                 surface the silence + a REAL red Stop button. A silent pending
                 tool is still quiet; an unanswered permission is a human wait. */}
       {shouldShowQuietBadge(working, quietMin, waitingOnHuman) && (
-        <Box
-          sx={{
-            py: 0.625,
-            display: "flex",
-            justifyContent: "center",
-            alignItems: "center",
-            gap: 1,
-            flexWrap: "wrap",
-          }}
-        >
-          <Typography variant="caption" color="text.secondary">
-            ⏱ 已等待 {quietMin} 分钟无响应
-          </Typography>
-          <Button
-            size="small"
-            variant="contained"
-            color="error"
-            startIcon={<Stop sx={{ fontSize: glyphSize(16) }} />}
-            onClick={(): void => {
-              importantHaptic();
-              cancelTurn(sessionId);
-            }}
-            sx={{ textTransform: "none", minHeight: 28, py: 0.25 }}
-          >
-            中断
-          </Button>
-        </Box>
+        <StalledTurnInterrupt sessionId={sessionId} quietMin={quietMin} />
       )}
       {showTrailingDots && (
         <Box
@@ -394,7 +429,10 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
 }
 
 export function TranscriptContent(props: TranscriptContentProps): React.JSX.Element {
-  useSessionSwitchFirstScreen(props.sessionId, !props.blockingTranscriptRestore && props.mountedItems.length > 0);
+  useSessionSwitchFirstScreen(
+    props.sessionId,
+    !props.blockingTranscriptRestore && props.mountedItems.length > 0,
+  );
   const {
     sessionId,
     status,

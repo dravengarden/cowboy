@@ -1,7 +1,12 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
 import type { StageAgent } from "./agentsModel";
-import { computeInlineAgentLimit, selectInlineAgentRows } from "./inlineAgentTabs";
+import { foldedAgentStatusCounts } from "./DesktopAgentsGroup";
+import {
+  computeInlineAgentLimit,
+  selectInlineAgentRows,
+  summarizeFoldedAgents,
+} from "./inlineAgentTabs";
 
 function agent(key: string, section: StageAgent["section"]): StageAgent {
   return {
@@ -49,7 +54,7 @@ test("inline agent expansion fills free strip width and yields first to other op
   );
 });
 
-test("inline agent selection prioritizes active unpinned, then needs, running, done and excludes pinned", () => {
+test("inline agent selection prioritizes working rows, then selected done rows and excludes pinned", () => {
   const rows = [
     agent("done-1", "done"),
     agent("run-1", "running"),
@@ -65,7 +70,72 @@ test("inline agent selection prioritizes active unpinned, then needs, running, d
   });
   assert.deepEqual(
     inline.map((r) => r.key),
-    ["done-2", "run-1", "run-2"],
+    ["run-1", "run-2", "done-2"],
   );
   assert.equal(foldedCount, 1);
+});
+
+test("working rows take limited inline space before even a selected stale error", () => {
+  const rows = [
+    agent("error", "failed"),
+    agent("old-error", "failed"),
+    agent("working", "running"),
+    agent("approval", "needs"),
+    agent("idle", "done"),
+  ];
+  const result = selectInlineAgentRows({
+    rows,
+    pinnedKeys: new Set(),
+    activeKey: "error",
+    maxInline: 2,
+  });
+  assert.deepEqual(
+    result.inline.map((row) => row.key),
+    ["working", "approval"],
+  );
+  assert.equal(result.foldedCount, 3);
+});
+
+test("folded summary prioritizes live count and keeps completed history quiet", () => {
+  const history = Array.from({ length: 286 }, (_, i) => agent(`done-${i}`, "done"));
+  const rows = [
+    ...history,
+    agent("running", "running"),
+    agent("error", "failed"),
+    agent("needs", "needs"),
+  ];
+  assert.deepEqual(summarizeFoldedAgents(rows, [], new Set()), {
+    live: 3,
+    text: "3",
+    detail: "1 running · 1 needs you · 1 failed · 286 completed",
+  });
+  assert.deepEqual(summarizeFoldedAgents(rows, rows.slice(-2), new Set(["running"])), {
+    live: 0,
+    text: "286",
+    detail: "286 completed",
+  });
+});
+
+test("Agents badge counts are disjoint, folded-only, and keep history separate from live status", () => {
+  const rows = [
+    agent("run-1", "running"),
+    agent("run-2", "running"),
+    agent("run-3", "running"),
+    agent("needs", "needs"),
+    agent("error", "failed"),
+    ...Array.from({ length: 56 }, (_, i) => agent(`done-${i}`, "done")),
+  ];
+  assert.deepEqual(foldedAgentStatusCounts(rows, [], new Set()), {
+    running: 3,
+    attention: 2,
+    history: 56,
+  });
+  assert.deepEqual(
+    foldedAgentStatusCounts(rows, [rows[0]!, rows[3]!], new Set(["run-2", "done-0"])),
+    {
+      running: 1,
+      attention: 1,
+      history: 55,
+    },
+  );
 });

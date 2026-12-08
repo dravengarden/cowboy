@@ -19,6 +19,7 @@ export const DRAVEN_GARDEN_DARK: ThemeDefinition = {
   name: "Draven Garden Dark",
   family: "Draven Garden",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   palette: {
     canvas: "#101014",
     panel: "#1c1c20",
@@ -72,6 +73,7 @@ export const DRAVEN_GARDEN_DARK: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(9, 9, 18, 0.72)",
     "text.secondary": "#bdbdc9",
     "surface.subtle": "#17171b",
   },
@@ -82,6 +84,7 @@ export const DRAVEN_GARDEN_LIGHT: ThemeDefinition = {
   name: "Draven Garden Light",
   family: "Draven Garden",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   palette: {
     canvas: "#f6f8fc",
     panel: "#ffffff",
@@ -135,6 +138,7 @@ export const DRAVEN_GARDEN_LIGHT: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(202, 216, 245, 0.62)",
     "text.secondary": "#565660",
     "surface.subtle": "#eff2f7",
   },

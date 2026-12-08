@@ -4,6 +4,8 @@ import { PushPinOutlined, ArrowDownward, AnchorOutlined } from "@mui/icons-mater
 import type { ArtifactFileResponse } from "../../api/artifactBrowserApi";
 import { Markdown } from "../../Markdown";
 import { Action, Keycap, Text, UI_FONT_FAMILY, uiSize } from "../../ui";
+import { isEditableTarget } from "../commands/desktopKeyOwnership";
+import { shortcutKey } from "../commands/imeShortcut";
 import { metadataFields, viewerKind } from "./artifactModel";
 
 function Code({ text, language }: { text: string; language: string }) {
@@ -12,7 +14,12 @@ function Code({ text, language }: { text: string; language: string }) {
 }
 function Metadata({ text }: { text: string }) {
   const [raw, setRaw] = useState(false);
-  return <Stack tabIndex={0} onKeyDown={e => { if (e.key === "r" && !e.metaKey && !e.ctrlKey && !e.altKey) { e.stopPropagation(); setRaw(v => !v); } }} gap={1}>
+  return <Stack tabIndex={0} onKeyDown={e => {
+    if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
+    if (shortcutKey(e.nativeEvent) !== "r") return;
+    e.stopPropagation();
+    setRaw(v => !v);
+  }} gap={1}>
     <Action onClick={() => setRaw(v => !v)}>{raw ? "Metadata" : "Raw TypeScript"} <Keycap keys="r" /></Action>
     {raw ? <Code text={text} language="typescript" /> : metadataFields(text).map(([key, value]) => <Stack key={key} direction="row" gap={2}><Text tone="muted">{key}</Text><Text>{value}</Text></Stack>)}
   </Stack>;
@@ -40,8 +47,12 @@ function Log({ text }: { text: string }) {
   useEffect(() => { if (follow && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; }, [text, follow]);
   const hold = () => { setHeldAt(rows.length); setFollow(false); };
   return <Stack sx={{ height: "100%", minHeight: 0 }} tabIndex={0} onKeyDown={e => {
-    if (e.target instanceof HTMLInputElement || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === "F") hold(); else if (e.key === "G") setFollow(true); else if (e.key === "/") search.current?.focus(); else return;
+    if (isEditableTarget(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+    const key = shortcutKey(e.nativeEvent);
+    if (key === "F") hold();
+    else if (key === "G") setFollow(true);
+    else if (key === "/") search.current?.focus();
+    else return;
     e.preventDefault(); e.stopPropagation();
   }}>
     <Stack direction="row" gap={1} alignItems="center">
@@ -57,7 +68,12 @@ function Log({ text }: { text: string }) {
 }
 function ImageViewer({ file }: { file: Extract<ArtifactFileResponse, { encoding: "base64" }> }) {
   const [fit, setFit] = useState(true);
-  return <Stack gap={1} tabIndex={0} onKeyDown={e => { if (e.key === "z") { e.stopPropagation(); setFit(v => !v); } }}>
+  return <Stack gap={1} tabIndex={0} onKeyDown={e => {
+    if (e.metaKey || e.ctrlKey || e.altKey || isEditableTarget(e.target)) return;
+    if (shortcutKey(e.nativeEvent) !== "z") return;
+    e.stopPropagation();
+    setFit(v => !v);
+  }}>
     <Action onClick={() => setFit(v => !v)}>{fit ? "Fit" : "100%"} <Keycap keys="z" /></Action>
     <Box component="img" alt={file.name} src={`data:${file.mime_hint};base64,${file.base64}`} sx={{ maxWidth: fit ? "100%" : "none", objectFit: "contain" }} />
   </Stack>;

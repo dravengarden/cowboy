@@ -1,7 +1,12 @@
 import { cssTint, tokenVar, shadeVar, rimVar } from "../ui/themes/variables";
 import { type Theme } from "@mui/material";
 import { desktopSize } from "../surface/desktopSize";
-import { desktopControlFocusRing, desktopFocusEdgeColor, desktopFocusHaloColor, desktopItemFocusBoxShadow } from "./desktopFocusPrimitives";
+import {
+  desktopControlFocusRing,
+  desktopFocusEdgeColor,
+  desktopFocusHaloColor,
+  desktopItemFocusBoxShadow,
+} from "./desktopFocusPrimitives";
 export { desktopItemFocusBoxShadow };
 
 /** One geometry vocabulary for Desktop's keyboard-first surfaces. Outer
@@ -48,8 +53,8 @@ export function desktopSurfaceSx({
       open
         ? cssTint(tokenVar("accent.solid"), 0.68)
         : active
-        ? cssTint(tokenVar("accent.solid"), 0.5)
-        : theme.palette.divider,
+          ? cssTint(tokenVar("accent.solid"), 0.5)
+          : theme.palette.divider,
     borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
     bgcolor: (theme: Theme) =>
       cssTint(
@@ -59,12 +64,13 @@ export function desktopSurfaceSx({
     boxShadow: open
       ? (_theme: Theme) => `0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.1)}`
       : "none",
-    transition:
-      "background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
-    ...(interactive && { "&:hover": {
-      borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.52),
-      bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.06),
-    } }),
+    transition: "background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
+    ...(interactive && {
+      "&:hover": {
+        borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.52),
+        bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.06),
+      },
+    }),
     "&.Mui-focusVisible": focus,
     ...(focusWithin && { "&:focus-within": focus }),
   };
@@ -106,8 +112,7 @@ export function desktopListItemSx() {
   const selected = {
     borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.34),
     bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.065),
-    boxShadow: (_theme: Theme) =>
-      `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.07)}`,
+    boxShadow: (_theme: Theme) => `inset 0 0 0 1px ${cssTint(tokenVar("accent.solid"), 0.07)}`,
   };
   return {
     border: 1,
@@ -116,8 +121,7 @@ export function desktopListItemSx() {
     borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
     bgcolor: "transparent",
     boxShadow: "none",
-    transition:
-      "background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
+    transition: "background-color 120ms ease, border-color 120ms ease, box-shadow 120ms ease",
     "&:hover": {
       borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.18),
       bgcolor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.045),
@@ -147,20 +151,16 @@ export function desktopModalPaperSx() {
     borderColor: (_theme: Theme) => cssTint(tokenVar("accent.solid"), 0.22),
     bgcolor: (_theme: Theme) => cssTint(tokenVar("surface.panel"), 0.96),
     backgroundImage: (theme: Theme) =>
-      `linear-gradient(145deg, ${
-        cssTint(
-          rimVar(theme.palette.mode),
-          theme.palette.mode === "dark" ? 0.035 : 0.42,
-        )
-      }, transparent 48%)`,
+      `linear-gradient(145deg, ${cssTint(
+        rimVar(theme.palette.mode),
+        theme.palette.mode === "dark" ? 0.035 : 0.42,
+      )}, transparent 48%)`,
     backdropFilter: "blur(28px) saturate(145%)",
     boxShadow: (theme: Theme) =>
-      `0 28px 80px ${
-        cssTint(
-          shadeVar(theme.palette.mode),
-          theme.palette.mode === "dark" ? 0.48 : 0.22,
-        )
-      }`,
+      `0 28px 80px ${cssTint(
+        shadeVar(theme.palette.mode),
+        theme.palette.mode === "dark" ? 0.48 : 0.22,
+      )}`,
   };
 }
 
@@ -168,12 +168,9 @@ export function desktopModalPaperSx() {
  * dialog's own edge always has something to separate from. */
 export function desktopModalBackdropSx() {
   return {
-    bgcolor: (theme: Theme) =>
-      cssTint(
-        shadeVar(theme.palette.mode),
-        theme.palette.mode === "dark" ? 0.56 : 0.34,
-      ),
-    backdropFilter: "blur(3px)",
+    bgcolor: tokenVar("surface.scrim"),
+    backdropFilter: tokenVar("surface.backdropBlur"),
+    WebkitBackdropFilter: tokenVar("surface.backdropBlur"),
   };
 }
 
@@ -198,8 +195,7 @@ export function desktopCardFocusSx() {
   return {
     outline: "none",
     borderColor: (theme: Theme) => desktopFocusEdgeColor(theme),
-    boxShadow: (theme: Theme) =>
-      `0 0 0 2px ${desktopFocusHaloColor(theme)}`,
+    boxShadow: (theme: Theme) => `0 0 0 2px ${desktopFocusHaloColor(theme)}`,
   };
 }
 
@@ -210,9 +206,7 @@ export function desktopPanelSx() {
     borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
     bgcolor: (theme: Theme) =>
       cssTint(
-        theme.palette.mode === "dark"
-          ? rimVar(theme.palette.mode)
-          : shadeVar(theme.palette.mode),
+        theme.palette.mode === "dark" ? rimVar(theme.palette.mode) : shadeVar(theme.palette.mode),
         theme.palette.mode === "dark" ? 0.035 : 0.018,
       ),
   };

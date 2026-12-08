@@ -214,14 +214,22 @@ test("Prompt has one Send dropdown with the paper plane and its Mod+Enter keycap
     assert.match(send, /data-testid="SendIcon"/);
     assert.match(send, /aria-label="Send message · Choose delivery mode"/);
     assert.match(send, /aria-haspopup="menu"/);
-    assert.match(send, new RegExp(`aria-expanded="${"deliveryOpen" in props && props.deliveryOpen ? "true" : "false"}"`));
+    assert.match(
+      send,
+      new RegExp(
+        `aria-expanded="${"deliveryOpen" in props && props.deliveryOpen ? "true" : "false"}"`,
+      ),
+    );
     assert.match(send, /data-ui-dropdown-caret=""/);
     assert(send.indexOf("data-ui-dropdown-caret") < send.indexOf("<kbd"));
     assert(send.includes(desktopShortcutCaps("Mod+Enter").join(" ")));
     assert(!send.includes(desktopShortcutCaps("Alt+Enter").join(" ")));
   }
-  const save = between(render({ primaryAction: "save", sendLabel: "Save" }),
-    'data-composer-action="send"', "</button>");
+  const save = between(
+    render({ primaryAction: "save", sendLabel: "Save" }),
+    'data-composer-action="send"',
+    "</button>",
+  );
   assert.doesNotMatch(save, /data-ui-dropdown-caret|aria-haspopup="menu"/);
   assert.match(foldRow, /width: width\(spec\.id\),/);
   assert.match(foldRow, /\{send && renderSend\(send\)\}/);
@@ -230,11 +238,14 @@ test("Prompt has one Send dropdown with the paper plane and its Mod+Enter keycap
   assert.doesNotMatch(foldRow, /max-width: 360px/);
 });
 
-test("click and Mod+Enter share the Desktop mode choice; recovered drafts only save", () => {
+test("click and Mod+Enter share the Desktop delivery choice; scheduled buffers remain save-only", () => {
   assert(promptSubmitUsesPicker({}));
   assert(promptSubmitUsesPicker({ primaryAction: "submit" }));
   assert.equal(promptSubmitUsesPicker({ primaryAction: "save" }), false);
-  assert.match(composerToolbar, /return promptSubmitUsesPicker\(props\) \? props\.onForce : props\.onSubmit/);
+  assert.match(
+    composerToolbar,
+    /return promptSubmitUsesPicker\(props\) \? props\.onForce : props\.onSubmit/,
+  );
   assert.match(composerToolbar, /onClick: primarySubmit\(props\)/);
   assert.match(composerToolbar, /submit: primarySubmit\(props\)/);
 });
@@ -389,7 +400,7 @@ const dockButtons = (html: string) =>
   [...html.matchAll(/<button\b[^>]*>[\s\S]*?<\/button>/g)].map((match) => match[0]);
 const disabled = (button: string) => /\sdisabled=""/.test(button.split(">")[0]!);
 
-test("dock verbs and lifecycle controls stay mounted, icon + keycap only, while idle or focused", () => {
+test("dock hides message actions while idle and dynamically mounts applicable verbs when a message is focused", async () => {
   const idle = renderFollow({ lifecycle: undefined });
   const focused = renderFollow({
     cursor: messageCursor,
@@ -400,9 +411,10 @@ test("dock verbs and lifecycle controls stay mounted, icon + keycap only, while 
   });
   const idleButtons = dockButtons(idle);
   const focusedButtons = dockButtons(focused);
-  // Counter, five message verbs, Esc, V, •SB, F/G, Stop, Clear.
-  assert.equal(idleButtons.length, 12);
-  assert.equal(focusedButtons.length, idleButtons.length);
+  // Idle (Pane Reading State): Counter, V, T, F/G, Stop, Clear (no message verbs).
+  assert.equal(idleButtons.length, 6);
+  // Focused without openable resource ("o" omitted): Counter, 4 verbs (y, Y, f, r), Esc, V, T, F/G, Stop, Clear.
+  assert.equal(focusedButtons.length, 11);
   for (const buttons of [idleButtons, focusedButtons]) {
     assert.match(buttons[0]!, /data-message-jump-trigger/);
     for (const button of buttons.slice(1)) {
@@ -416,31 +428,31 @@ test("dock verbs and lifecycle controls stay mounted, icon + keycap only, while 
   }
   assert.match(idleButtons[0]!, /—\/2/);
   assert.match(focusedButtons[0]!, /2\/2/);
-  assert.deepEqual(idleButtons.slice(1, 7).map(disabled), Array(6).fill(true));
-  assert.deepEqual(focusedButtons.slice(1, 7).map(disabled), [
-    false,
-    false,
-    true,
-    false,
-    true,
-    false,
-  ]);
-  assert.equal(disabled(idleButtons[8]!), true);
-  assert.equal(disabled(focusedButtons[8]!), false);
-  assert.equal(disabled(idleButtons[10]!), true);
-  assert.equal(disabled(idleButtons[11]!), true);
+  assert.doesNotMatch(idle, /data-reader-cursor-controls=""/);
+  assert.match(focused, /data-reader-cursor-controls=""/);
+  // Focused message verbs: y (enabled), Y (enabled), f (disabled), r (enabled), Esc (enabled).
+  assert.deepEqual(focusedButtons.slice(1, 6).map(disabled), [false, false, true, false, false]);
+  // Branches (index 2 idle, index 7 focused)
+  assert.equal(disabled(idleButtons[2]!), true);
+  assert.equal(disabled(focusedButtons[7]!), false);
+  // Stop & Clear (indices 4 & 5 idle, indices 9 & 10 focused)
+  assert.equal(disabled(idleButtons[4]!), true);
+  assert.equal(disabled(idleButtons[5]!), true);
+  assert.equal(disabled(focusedButtons[9]!), false);
   assert.equal(disabled(focusedButtons[10]!), false);
-  assert.equal(disabled(focusedButtons[11]!), false);
-  assert.match(focusedButtons[10]!, /data-ui-chrome-action="danger"/);
-  assert.doesNotMatch(focusedButtons[11]!, /data-ui-cache-impact/);
-  assert(focusedButtons[10]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")));
-  assert(focusedButtons[11]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")));
+  assert.match(focusedButtons[9]!, /data-ui-chrome-action="danger"/);
+  assert.doesNotMatch(focusedButtons[10]!, /data-ui-cache-impact/);
+  assert(focusedButtons[9]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.stop).join(" ")));
+  assert(focusedButtons[10]!.includes(desktopShortcutCaps(DESKTOP_SHORTCUTS.clear).join(" ")));
   assert.match(
     renderFollow({ lifecycle: { stop: { busy: false, open: noop } } }),
     /data-dock-action="clear"/,
   );
-  assert.match(readerSource, /data-desktop-claims=\{ownsEscape \? "Esc"/);
-  assert.match(readerSource, /isBareEscape\(event\.nativeEvent\)/);
+  assert.match(readerSource, /<KeyClaim keys=\{\["Esc"\]\} active=\{ownsEscape\}>/);
+  assert.match(
+    await read("../reader/useDesktopReaderController.ts"),
+    /if \(focused && key === "Escape" && !event\.shiftKey\) return \{ kind: "clear" \};/,
+  );
 });
 
 test("follow morphs between F and G with an unread badge only when held with unread messages", () => {
@@ -471,7 +483,7 @@ test("PaneControlDock wraps at narrower widths while keeping every shortcut keyc
   for (const density of ["compact", "narrow"] as const) {
     const html = renderFollow({ densityOverride: density, cursor: messageCursor });
     const buttons = dockButtons(html);
-    assert.equal(buttons.length, 12);
+    assert.equal(buttons.length, 11);
     assert.doesNotMatch(html, /data-dock-overflow-trigger/);
     for (const button of buttons) {
       assert.match(button, /<kbd/);

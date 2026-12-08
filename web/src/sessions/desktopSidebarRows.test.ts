@@ -2,20 +2,35 @@ import { test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert.ts";
-import { DesktopFolderIdentity, SessionRowTitleView } from "../SessionRowTitle";
+import {
+  DesktopFolderIdentity,
+  folderIdentityHasInformation,
+  SessionRowTitleView,
+} from "../SessionRowTitle";
+import { StatusDot } from "../SessionStatusDot";
 import { accountIdentity } from "../accountIdentity";
 import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
-import type { FolderRow } from "../sessionTree";
+import { buildSessionTree, type FolderRow } from "../sessionTree";
 import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import { desktopItemFocusBoxShadow } from "../desktop/DesktopEmbeddedControl";
-import { SESSION_ROW_KEY_COMMANDS } from "./useSessionListCommands";
+import {
+  executeSessionRowCommand,
+  SESSION_ROW_EVENTS,
+  SESSION_ROW_KEY_COMMANDS,
+  type SessionListCommandContext,
+} from "./useSessionListCommands";
 import { DesktopRowProviderIcon, DesktopSessionRowActions } from "./DesktopSidebarRowChrome";
 import { compactDesktopSessionMeta, compactSessionModelLabel } from "./desktopSessionMeta";
+import { FolderActivityBadges } from "./SessionListBadges";
 import { DesktopSessionFactLine, desktopSessionFacts } from "./DesktopSessionRowFacts";
 import { SessionChildFoldBadge } from "./SessionListChildRows";
 import { buildSessionListRowStyles, desktopInsetRowSx } from "./sessionListRowStyles";
 import { desktopSidebarListSx } from "./desktopSidebarListSx";
-import { quietSidebarSession, sidebarProviderFixtures } from "./desktopSidebar.fixture";
+import {
+  quietSidebarSession,
+  sidebarFixtureData,
+  sidebarProviderFixtures,
+} from "./desktopSidebar.fixture";
 import type { DesktopSessionRowFacts } from "./useDesktopSessionRowFacts";
 
 test("Desktop list rows are inset and fill-only, while Mobile keeps original geometry", () => {
@@ -90,6 +105,11 @@ test("Desktop renders the validated Provider logo beside its own stable slot; Mo
     await loadProviderCatalog();
     const desktop = renderToStaticMarkup(createElement(DesktopRowProviderIcon, { session }));
     assertStringIncludes(desktop, 'data-desktop-provider-icon="codex"');
+    assertStringIncludes(desktop, uiSize(15));
+    const child = renderToStaticMarkup(
+      createElement(DesktopRowProviderIcon, { session, size: 13.5 }),
+    );
+    assertStringIncludes(child, uiSize(13.5));
     assertStringIncludes(desktop, 'aria-label="codex fixture icon"');
     assertStringIncludes(desktop, 'd="M12 2L22 12L12 22L2 12Z"');
     const mobile = renderToStaticMarkup(createElement(SessionRowTitleView, { session }));
@@ -117,10 +137,17 @@ function factInputs(): DesktopSessionRowFacts {
   };
 }
 
+const quietIdentity = () => ({ session: quietSidebarSession, account: factInputs().account });
+
 test("Only actual facts produce Line 2, with tinted semantic chips and counts", () => {
   const empty = desktopSessionFacts(quietSidebarSession, factInputs(), false);
   assertEquals(empty, []);
-  assertEquals(renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges: empty })), "");
+  assertEquals(
+    renderToStaticMarkup(
+      createElement(DesktopSessionFactLine, { badges: empty, identity: quietIdentity() }),
+    ),
+    "",
+  );
   const facts = desktopSessionFacts(
     {
       ...quietSidebarSession,
@@ -145,7 +172,9 @@ test("Only actual facts produce Line 2, with tinted semantic chips and counts", 
       ["update", "accent"],
     ],
   );
-  const markup = renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges: facts }));
+  const markup = renderToStaticMarkup(
+    createElement(DesktopSessionFactLine, { badges: facts, identity: quietIdentity() }),
+  );
   assert(!markup.includes("Scheduled"));
   for (const value of [
     "data-desktop-row-facts",
@@ -180,8 +209,43 @@ test("Both fold surfaces retain the live relation counts, spinner and expanded c
         "⑂ 1",
       ])
         assertStringIncludes(markup, value);
+      if (desktop) {
+        assertEquals(markup.match(/data-ui-tooltip-group="list"/g)?.length, 1);
+        for (const [id, tone] of [
+          ["running", "accent"],
+          ["attention", "warning"],
+          ["workers", "neutral"],
+          ["forks", "neutral"],
+        ]) {
+          assertStringIncludes(
+            markup,
+            `data-ui-micro-badge="${tone}" data-ui-micro-badge-id="${id}"`,
+          );
+        }
+        assert(
+          markup.indexOf('data-ui-micro-badge-id="running"') <
+            markup.indexOf('data-ui-micro-badge-id="workers"'),
+        );
+        assert(!markup.includes('data-ui-micro-badge="info"'));
+      }
       assertEquals(markup.includes("data-child-fold-chevron"), desktop);
+      assertEquals(markup.includes('aria-keyshortcuts="Z"'), desktop);
     }
+  }
+});
+
+test("Idle Desktop fold advertises Z without crowding active and attention summaries", () => {
+  for (const desktop of [true, false]) {
+    const markup = renderToStaticMarkup(
+      createElement(SessionChildFoldBadge, {
+        parentId: "parent",
+        summary: { tasks: 2, forks: 0, active: 0, attention: 0 },
+        expanded: false,
+        desktop,
+        onToggle: () => {},
+      }),
+    );
+    assertEquals(markup.includes('aria-label="Z"'), desktop);
   }
 });
 
@@ -195,14 +259,52 @@ test("Inline row actions advertise the live command bindings, with no invented v
   );
   for (const [key, command, label] of [
     ["r", "rename", "Rename"],
-    ["m", "move", "Move to folder or tab"],
     ["x", "trash", "Move to Trash"],
-    ["s", "settings", "Actions"],
+    ["s", "settings", "More actions"],
   ] as const) {
     assertEquals(SESSION_ROW_KEY_COMMANDS[key], command);
     assertStringIncludes(markup, `aria-label="${label} (${key.toUpperCase()})"`);
   }
+  assertEquals(SESSION_ROW_KEY_COMMANDS.m, "move");
+  assertEquals(markup.match(/<button[^>]*data-ui-chrome-action=/g)?.length, 3);
+  assert(!markup.includes('aria-label="Move to folder or tab (M)"'));
+  assertStringIncludes(markup, "data-ui-dropdown-caret");
   assertStringIncludes(markup, "data-ui-chrome-group");
+});
+
+test("The child-toggle row event folds the root group without selecting it", () => {
+  const { sessions, folders, draft } = sidebarFixtureData();
+  const tree = buildSessionTree(sessions, folders, new Set(), [draft], [], {});
+  const calls: string[] = [];
+  const ctx = {
+    desktop: true,
+    byId: new Map(sessions.map((s) => [s.id, s])),
+    sessionFolders: folders,
+    drafts: [draft],
+    tree,
+    listRef: { current: null },
+    toggleChildExpanded: (id: string) => calls.push(`toggle:${id}`),
+    focusRow: (id: string) => calls.push(`focus:${id}`),
+  } as SessionListCommandContext;
+  const command = SESSION_ROW_EVENTS["cowboy:desktop-toggle-children"]!;
+  assertEquals(command, "toggleChildren");
+  for (const id of [
+    "sidebar-parent",
+    "sidebar-worker",
+    "sidebar-fork",
+    "sidebar-quiet",
+    "folder:sidebar-cardea",
+    "draft:sidebar-draft",
+  ]) {
+    executeSessionRowCommand(ctx, command, id, {} as HTMLElement);
+  }
+  assertEquals(calls, [
+    "toggle:sidebar-parent",
+    "toggle:sidebar-parent",
+    "focus:sidebar-parent",
+    "toggle:sidebar-parent",
+    "focus:sidebar-parent",
+  ]);
 });
 
 test("Compact sidebar model labels drop zero-value provider noise and version boilerplate", () => {
@@ -261,17 +363,126 @@ test("Compact desktop session metadata formats machine + model and renders after
   assertEquals(remoteMeta?.tooltipTitle, "OVH → Hawk · claude-opus-4-6");
   assertStringIncludes(remoteMeta?.tooltipDetail ?? "", "Remote");
 
-  const facts = desktopSessionFacts(
-    { ...quietSidebarSession, paused: true },
-    factInputs(),
-    false,
-  );
+  const facts = desktopSessionFacts({ ...quietSidebarSession, paused: true }, factInputs(), false);
   const fold = createElement("span", { "data-session-child-fold": "parent" }, "↳ 9");
   const markup = renderToStaticMarkup(
-    createElement(DesktopSessionFactLine, { badges: facts, fold, meta: localMeta }),
+    createElement(DesktopSessionFactLine, {
+      badges: facts,
+      fold,
+      meta: localMeta,
+      identity: quietIdentity(),
+    }),
   );
   assertStringIncludes(markup, "data-desktop-session-subtitle");
-  assertStringIncludes(markup, ">hawk neon<");
+  assertEquals(localMeta?.machineLabel, "hawk");
+  assertEquals(localMeta?.modelLabel, "neon");
+  assertEquals(remoteMeta?.machineLabel, "ovh → hawk");
+  assertStringIncludes(markup, "data-desktop-machine-badge");
+  assertStringIncludes(markup, "data-desktop-model-badge");
+  assertStringIncludes(markup, ">hawk<");
+  assertStringIncludes(markup, ">neon<");
   assert(markup.indexOf('role="note"') < markup.indexOf("data-session-child-fold"));
-  assert(markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-session-subtitle"));
+  assert(
+    markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-session-subtitle"),
+  );
+});
+
+test("Desktop folder activity is working-first, with one aggregate hint and a 6px ready dot", () => {
+  const html = renderToStaticMarkup(
+    createElement(FolderActivityBadges, {
+      activity: { working: 3, attention: 2, live: 1 },
+      total: 72,
+      desktop: true,
+    }),
+  );
+  assertEquals(html.match(/data-ui-tooltip-group="list"/g)?.length, 1);
+  const working = html.indexOf('data-ui-micro-badge-id="working"');
+  const attention = html.indexOf('data-ui-micro-badge-id="attention"');
+  const ready = html.indexOf('data-ui-micro-badge-id="live"');
+  assert(working >= 0 && working < attention && attention < ready);
+  assertStringIncludes(html, `width:${uiSize(6)};height:${uiSize(6)}`);
+  assertStringIncludes(html, "background-color:currentColor");
+});
+
+test("Quiet unbound folder identity has no gain; a bound project, path or real activity does", () => {
+  const folder = { id: "f", name: "Quiet", project: null, parent: null, position: 0 };
+  const quiet: FolderRow = {
+    kind: "folder",
+    folder,
+    depth: 0,
+    expanded: false,
+    sessionCount: 3,
+    status: null,
+    activity: { working: 0, attention: 0, live: 0 },
+  };
+  assertEquals(folderIdentityHasInformation(quiet, { folders: [folder], placement: {} }), false);
+  assertEquals(
+    folderIdentityHasInformation({ ...quiet, folder: { ...folder, project: "matrix" } }),
+    true,
+  );
+  assertEquals(
+    folderIdentityHasInformation({ ...quiet, activity: { working: 0, attention: 0, live: 1 } }),
+    true,
+  );
+  const child = { ...folder, id: "child", parent: "f" };
+  assertEquals(
+    folderIdentityHasInformation(
+      { ...quiet, folder: child },
+      { folders: [folder, child], placement: {} },
+    ),
+    true,
+  );
+});
+
+test("Desktop account badge is text-only and preserves the binding selector", () => {
+  const badges = desktopSessionFacts(
+    quietSidebarSession,
+    {
+      ...factInputs(),
+      account: {
+        id: "husky",
+        label: "Husky",
+        short: "Husky",
+        description: "Account: Husky",
+        named: true,
+        available: true,
+      },
+    },
+    false,
+  );
+  assertEquals(badges.find((badge) => badge.id === "account")?.icon, undefined);
+  const markup = renderToStaticMarkup(
+    createElement(DesktopSessionFactLine, {
+      badges,
+      identity: quietIdentity(),
+      meta: compactDesktopSessionMeta(quietSidebarSession, "gemini-4-neon"),
+    }),
+  );
+  assertStringIncludes(markup, 'data-account-badge="husky"');
+  assertStringIncludes(markup, "data-desktop-session-metadata");
+  assertStringIncludes(markup, "data-desktop-machine-badge");
+  assertStringIncludes(markup, "data-desktop-model-badge");
+  assertEquals(markup.match(/data-ui-tooltip-group="list"/g)?.length, 1);
+  assertStringIncludes(markup, "cursor:default");
+  assertStringIncludes(markup, ">Husky<");
+  assert(!markup.includes("AccountCircleOutlined"));
+});
+
+test("Desktop activity uses the same scaled loading mark as the fold badge", () => {
+  const row = renderToStaticMarkup(createElement(StatusDot, { status: "busy", desktop: true }));
+  const fold = renderToStaticMarkup(
+    createElement(SessionChildFoldBadge, {
+      parentId: "parent",
+      summary: { tasks: 1, forks: 0, active: 1, attention: 0 },
+      expanded: false,
+      desktop: true,
+      onToggle: () => {},
+    }),
+  );
+  assertStringIncludes(row, uiSize(13.5));
+  assertStringIncludes(fold, uiSize(10.5));
+  for (const markup of [row, fold]) {
+    assertStringIncludes(markup, "data-mobile-css-animation");
+    assertStringIncludes(markup, uiSize(1.75));
+  }
 });

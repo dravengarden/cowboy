@@ -16,6 +16,7 @@ import { desktopSize } from "../surface/desktopSize";
 import { useSessionTasksAvailability } from "../tasks/taskEvents";
 import { isBareEscape, uiSize, useUiTokens } from "../ui";
 import { UI_ICON, UI_TYPE } from "../ui/tokens/designTokens";
+import { requestDesktopEditorInsert } from "./editorInsert";
 import { PromptChip } from "./prompt/PromptChip";
 import { type CompanionTab, promptWorkbenchMode } from "./prompt/promptCompanionModel";
 import { isKeyOwnedElsewhere } from "./commands/desktopKeyOwnership";
@@ -192,7 +193,7 @@ function CompanionTabs({
           onFocus={() => onFocusPrompt()}
           spec={{
             id: "companion-compose",
-            label: hasUnsentPrompt ? "Return to Composer · unsent prompt" : "Return to Composer",
+            label: hasUnsentPrompt ? "Return to Composer (Insert) · unsent prompt" : "Return to Composer (Insert)",
             icon: (
               <>
                 <EditOutlined />
@@ -212,9 +213,11 @@ function CompanionTabs({
                 )}
               </>
             ),
-            path: "P",
+            path: "I",
             ghost: true,
-            onClick: onFocusPrompt,
+            onClick: () => {
+              if (onFocusPrompt() !== "deferred") requestAnimationFrame(requestDesktopEditorInsert);
+            },
           }}
         />
       )}

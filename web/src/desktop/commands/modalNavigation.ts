@@ -16,7 +16,8 @@
 // and keep their keys once focused; a dialog containing
 // `[data-desktop-modal-keys='own']` runs its whole keymap itself (Settings).
 
-import { workspaceCommandKey } from "./workspaceCommandKey";
+import { regionClaimsKey } from "./desktopKeyOwnership";
+import { shortcutKey } from "./imeShortcut";
 import { regionMotionKey } from "./regionNavigation";
 import {
   enterInputInsert,
@@ -220,8 +221,7 @@ let goTimer: ReturnType<typeof setTimeout> | undefined;
 
 /**
  * Run one key of the modal grammar on the topmost dialog. Returns true when
- * the key was consumed. IME composition and the dialog leader are resolved
- * by the caller first.
+ * the key was consumed. The dialog leader is resolved by the caller first.
  */
 function targetInModalScope(target: HTMLElement | null, modal: HTMLElement): boolean {
   return !target || modal.contains(target) || target.contains(modal) ||
@@ -273,6 +273,8 @@ export function handleDesktopModalKey(
   event: KeyboardEvent,
   modal: HTMLElement,
 ): boolean {
+  const physical = shortcutKey(event);
+  if (physical === null) return false;
   if (!modal.matches("[role='dialog']")) return false;
   if (modal.querySelector("[data-desktop-modal-keys='own']")) return false;
   const target = event.target instanceof HTMLElement ? event.target : null;
@@ -287,13 +289,15 @@ export function handleDesktopModalKey(
   // Ctrl+H/J/K/L is the window motion (FOCUS.md "Window motion"): inside a
   // dialog it moves like H/J/K/L, from a field in Insert too.
   const motion = regionMotionKey(event);
+  const key = motion ?? physical;
+  if (motion !== null && regionClaimsKey(event.target, motion, modal)) return false;
   const motionFromField = motion !== null && target !== null &&
     isModalTextField(target) &&
     !target.closest("[data-desktop-escape='close']");
   if (target && isModalTextField(target) && !motionFromField) {
     // A launcher's search (the Command Palette) closes on its first Esc.
     if (target.closest("[data-desktop-escape='close']")) return false;
-    const escape = (event.key === "Escape" && !event.ctrlKey &&
+    const escape = (physical === "Escape" && !event.ctrlKey &&
       !event.metaKey && !event.altKey && !event.shiftKey) ||
       (event.ctrlKey && !event.metaKey && !event.altKey &&
         event.code === "BracketLeft");
@@ -307,7 +311,6 @@ export function handleDesktopModalKey(
   ) {
     return false;
   }
-  const key = motion ?? workspaceCommandKey(event);
   const field = target?.hasAttribute(FIELD_CURSOR)
     ? target.querySelector<HTMLElement>(TEXT_FIELD)
     : null;

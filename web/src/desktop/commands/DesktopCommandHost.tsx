@@ -9,6 +9,8 @@ import type { DesktopRecentItem } from "../sessionVisits";
 import { DesktopShortcutsDialog } from "./DesktopShortcutsDialog";
 import { DesktopLeaderMenu } from "./DesktopLeaderMenu";
 import { DesktopHintLayer } from "./DesktopHintLayer";
+import { DesktopSpatialHintOverlay } from "./DesktopSpatialHintOverlay";
+import { spatialHintJumpCommand } from "./spatialHintJump";
 import { buildWorkspaceCommands, type CommandHostState } from "./workspaceCommands";
 
 function DesktopCommandRegistration({ command }: { command: DesktopCommand }): null {
@@ -73,6 +75,7 @@ export function DesktopCommandHost({
 
   return (
     <>
+      <DesktopSpatialHintOverlay command={spatialHintJumpCommand} />
       {commands.map((command) => (
         <DesktopCommandRegistration key={command.id} command={command} />
       ))}

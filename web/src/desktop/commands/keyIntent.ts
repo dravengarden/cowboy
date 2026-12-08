@@ -1,10 +1,5 @@
-import {
-  IME_COMPOSITION_END_HOLD_MS,
-  imeOwnsEditable,
-  isImeKeyEvent,
-} from "../../imeKey";
+import { IME_COMPOSITION_END_HOLD_MS, imeOwnsEditable, isImeKeyEvent } from "../../imeKey";
 import { isImeComposing } from "../vim/imeStatusStore";
-import { isTextEditingTarget } from "./shortcut";
 import { workspaceCommandKey } from "./workspaceCommandKey";
 
 /**
@@ -27,34 +22,57 @@ export type DesktopKeyIntent =
   | { readonly owner: "ime" }
   | { readonly owner: "text"; readonly key: string }
   | {
-    readonly owner: "command";
-    readonly key: string;
-    readonly modified: boolean;
-  };
+      readonly owner: "command";
+      readonly key: string;
+      readonly modified: boolean;
+    };
 
-export type DesktopKeyIntentEvent =
-  & Pick<
-    KeyboardEvent,
-    | "key"
-    | "code"
-    | "keyCode"
-    | "isComposing"
-    | "metaKey"
-    | "ctrlKey"
-    | "altKey"
-    | "shiftKey"
-    | "target"
-  >;
+export type DesktopKeyIntentEvent = Pick<
+  KeyboardEvent,
+  | "key"
+  | "code"
+  | "keyCode"
+  | "isComposing"
+  | "metaKey"
+  | "ctrlKey"
+  | "altKey"
+  | "shiftKey"
+  | "target"
+>;
 
 const IME: DesktopKeyIntent = { owner: "ime" };
 
-/** Physical key identity, extending workspace letters with the number row. */
+/** Physical key identity, extending workspace keys with shifted number-row
+ * symbols and the keypad Enter. Idle input methods can relabel these too. */
 export function physicalCommandKey(
   event: Pick<KeyboardEvent, "code" | "key" | "shiftKey">,
 ): string {
-  const digit = /^(?:Digit|Numpad)(\d)$/.exec(event.code)?.[1];
-  if (digit !== undefined && !event.shiftKey) return digit;
+  const digit = /^Digit(\d)$/.exec(event.code)?.[1];
+  if (digit !== undefined && event.shiftKey) return ")!@#$%^&*("[Number(digit)]!;
+  if (event.code === "NumpadEnter") return "Enter";
   return workspaceCommandKey(event);
+}
+
+/** Only a target capable of holding marked text can claim idle IME markers.
+ * A native toggle, select or temporarily locked CodeMirror host is chrome. */
+function acceptsMarkedText(target: EventTarget | null): boolean {
+  if (typeof Element === "undefined" || !(target instanceof Element)) return false;
+  if (
+    (target as { readOnly?: boolean }).readOnly === true ||
+    target.hasAttribute?.("readonly") ||
+    target.matches("[data-vim-command-sink], [data-vim-input-mode='normal']")
+  )
+    return false;
+  if (target.matches("input")) {
+    return !target.matches(
+      "input[type='button'], input[type='checkbox'], input[type='color'], input[type='file'], input[type='hidden'], input[type='image'], input[type='radio'], input[type='range'], input[type='reset'], input[type='submit']",
+    );
+  }
+  return (
+    target.matches(
+      "textarea, [contenteditable='true'], [contenteditable=''], [contenteditable='plaintext-only']",
+    ) || (target as HTMLElement).isContentEditable === true
+  );
 }
 
 export function desktopKeyIntent(
@@ -65,17 +83,7 @@ export function desktopKeyIntent(
   const key = physicalCommandKey(event);
   const modified = event.metaKey || event.ctrlKey || event.altKey;
   if (modified) return { owner: "command", key, modified };
-  const element = typeof Element !== "undefined" && event.target instanceof Element
-    ? event.target
-    : null;
-  // The CodeMirror Normal sink, a native field in Vim Normal (inputVim), and
-  // read-only picker inputs (e.g. WorkspacePicker) are command surfaces: they
-  // cannot host IME marked text, so their keys resolve physically.
-  const readonlyField = (element as { readOnly?: boolean } | null)?.readOnly === true || (element?.hasAttribute?.("readonly") ?? false);
-  const vimSink = (element?.matches("[data-vim-command-sink]") ?? false) ||
-    element?.getAttribute?.("data-vim-input-mode") === "normal" ||
-    readonlyField;
-  if (isTextEditingTarget(event.target) && !vimSink) {
+  if (acceptsMarkedText(event.target)) {
     return isImeKeyEvent(event) ? IME : { owner: "text", key };
   }
   return { owner: "command", key, modified };
@@ -88,21 +96,31 @@ export function desktopKeyIntent(
 let nativeComposing = false;
 let nativeComposingTarget: EventTarget | null = null;
 let nativeCompositionEndedAt = 0;
-let trackerInstalled = false;
+const trackedDocuments = new WeakSet<Document>();
 
-export function installNativeCompositionTracker(): void {
-  if (trackerInstalled || typeof document === "undefined") return;
-  trackerInstalled = true;
-  document.addEventListener("compositionstart", (event) => {
-    nativeComposing = true;
-    nativeComposingTarget = event.target;
-    nativeCompositionEndedAt = 0;
-  }, true);
-  document.addEventListener("compositionend", () => {
-    nativeComposing = false;
-    nativeComposingTarget = null;
-    nativeCompositionEndedAt = Date.now();
-  }, true);
+export function installNativeCompositionTracker(
+  root = typeof document === "undefined" ? undefined : document,
+): void {
+  if (!root || trackedDocuments.has(root)) return;
+  trackedDocuments.add(root);
+  root.addEventListener(
+    "compositionstart",
+    (event) => {
+      nativeComposing = true;
+      nativeComposingTarget = event.target;
+      nativeCompositionEndedAt = 0;
+    },
+    true,
+  );
+  root.addEventListener(
+    "compositionend",
+    () => {
+      nativeComposing = false;
+      nativeComposingTarget = null;
+      nativeCompositionEndedAt = Date.now();
+    },
+    true,
+  );
 }
 
 /** Clear the post-composition hold after Matrix deliberately aborts a
@@ -125,18 +143,15 @@ export function desktopCompositionActive(now = Date.now()): boolean {
       typeof Element !== "undefined" &&
       active instanceof Element &&
       active !== nativeComposingTarget &&
-      !isTextEditingTarget(active) &&
+      !acceptsMarkedText(active) &&
       active.closest("[role='dialog'][aria-modal='true']") !== null;
     if (targetDisconnected || movedIntoNonEditableModal) {
       nativeComposing = false;
       nativeComposingTarget = null;
     }
   }
-  return isImeComposing() ||
-    imeOwnsEditable(
-      nativeComposing,
-      nativeCompositionEndedAt,
-      now,
-      IME_COMPOSITION_END_HOLD_MS,
-    );
+  return (
+    isImeComposing() ||
+    imeOwnsEditable(nativeComposing, nativeCompositionEndedAt, now, IME_COMPOSITION_END_HOLD_MS)
+  );
 }

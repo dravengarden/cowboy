@@ -27,8 +27,8 @@ test("all dock shortcuts remain rendered at every density", () => {
         }),
       ),
     );
-    assert.equal((html.match(/<button\b/g) ?? []).length, 12);
-    assert.equal((html.match(/<kbd\b/g) ?? []).length, 12);
+    assert.equal((html.match(/<button\b/g) ?? []).length, 6);
+    assert.equal((html.match(/<kbd\b/g) ?? []).length, 6);
     assert.match(html, /Branches &amp; lineage \(T\)/);
     assert.doesNotMatch(html, /data-dock-overflow-trigger/);
   }

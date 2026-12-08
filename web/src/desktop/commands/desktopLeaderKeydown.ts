@@ -46,12 +46,12 @@ import {
   exclusiveLayerOpen,
 } from "./desktopKeyOwnership";
 import type { DesktopLeaderLayer } from "./leaderContext";
+import { desktopCompositionActive, physicalCommandKey } from "./keyIntent";
 import {
   currentSessionJumpTargets,
   DESKTOP_MOVE_PICK_EVENT,
   DESKTOP_SESSION_JUMP_EVENT,
 } from "./sessionJump";
-import { workspaceCommandKey } from "./workspaceCommandKey";
 import {
   DESKTOP_LEADER_GROUPS,
   DESKTOP_WORKSPACE_COMMANDS,
@@ -175,7 +175,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
   // explicitly claimed key wins over the generic list/reader shortcuts.
   if (
     isBareKey(event) &&
-    (inOwnKeysRegion(event.target) || regionClaimsKey(event.target, workspaceCommandKey(event)))
+    (inOwnKeysRegion(event.target) || regionClaimsKey(event.target, physicalCommandKey(event)))
   ) {
     clearPendingJumpChord();
     return;
@@ -184,7 +184,7 @@ export function dispatchDesktopCommandPostIme(args: PostImeDispatchArgs): void {
 
   const readerTab =
     workspace.mode === "normal" &&
-    workspaceCommandKey(event) === "Tab" &&
+    physicalCommandKey(event) === "Tab" &&
     !event.ctrlKey && !event.metaKey && !event.altKey;
   const region = workspace.focusedRegion && (!textEditorOwnsKey || readerTab)
     ? resolveVisibleRegionElement(workspace.focusedRegion)
@@ -275,7 +275,7 @@ export function handleOverlayKeyDown(ctx: LeaderKeydownContext): void {
         return;
       }
     } else {
-      const key = desktopWorkspaceContinuationKey(event);
+      const key = desktopWorkspaceContinuationKey(event) === null ? null : physicalCommandKey(event);
       if (key !== null && isModifierKey(key)) return;
       if (key === null) {
         clearWorkspaceCommand();
@@ -291,7 +291,8 @@ export function handleOverlayKeyDown(ctx: LeaderKeydownContext): void {
       clearWorkspaceCommand();
       if (target) {
         afterLeaderKey(event, () => {
-          if (isHintActionable(target.element, modal)) activateHint(target.element);
+          if (!desktopCompositionActive() && isHintActionable(target.element, modal))
+            activateHint(target.element);
         });
       }
       return;
@@ -357,8 +358,9 @@ function runLeaderCommand(ctx: LeaderKeydownContext, command: DesktopCommand, pa
   const origin = desktopCommandOrigin();
   afterLeaderKey(ctx.event, () => {
     // Process/229 continuations can finish on keyup. A late approval or
-    // a surface/session change must not run an action from the old registry.
+    // a composition or surface/session change must not run a stale action.
     if (
+      desktopCompositionActive() ||
       ctx.commands.current.get(command.id) !== command ||
       command.when?.() === false ||
       exclusiveLayerOpen() ||
@@ -397,7 +399,7 @@ function runGroupContinuation(ctx: LeaderKeydownContext, group: string, key: str
 
 function runSessionLabel(ctx: LeaderKeydownContext, key: string): void {
   afterLeaderKey(ctx.event, () => {
-    if (exclusiveLayerOpen() || ctx.leaderArmed.current) return;
+    if (desktopCompositionActive() || exclusiveLayerOpen() || ctx.leaderArmed.current) return;
     const list = document.querySelector<HTMLElement>("[data-desktop-region='sessions.list'] ul");
     captureLegacyJumpPosition();
     const jumped =
@@ -468,7 +470,7 @@ export function handleLeaderArmedKeyDown(ctx: LeaderKeydownContext): boolean {
     clearWorkspaceCommand,
   } = ctx;
   if (!leaderArmed.current) return false;
-  const key = desktopWorkspaceContinuationKey(event);
+  const key = desktopWorkspaceContinuationKey(event) === null ? null : physicalCommandKey(event);
   if (key !== null && isModifierKey(key)) return true;
   if (key === null) {
     clearWorkspaceCommand();
@@ -528,7 +530,7 @@ export function handleSplitterKeyDown(
     workspace.setSelectedSplitter(null);
     return true;
   }
-  const key = workspaceCommandKey(event);
+  const key = physicalCommandKey(event);
   if (event.metaKey || event.ctrlKey || event.altKey) return false;
   if (key === "Escape" || key === "Enter") {
     event.preventDefault();
@@ -582,7 +584,7 @@ export function handlePendingJumpChordKeyDown(ctx: LeaderKeydownContext): boolea
     clearPendingJumpChord();
     return false;
   }
-  const key = workspaceCommandKey(event);
+  const key = physicalCommandKey(event);
   if (isModifierKey(key)) return true;
   const modified = event.metaKey || event.ctrlKey || event.altKey;
   if (modified) {

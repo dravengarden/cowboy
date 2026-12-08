@@ -16,9 +16,9 @@ import {
   modalStops,
 } from "./commands/modalNavigation";
 import { isTopmostDialog } from "./commands/modalGuard";
-import { desktopImeOwnsKey } from "./commands/imeShortcut";
+import { regionClaimsKey } from "./commands/desktopKeyOwnership";
+import { shortcutKey } from "./commands/imeShortcut";
 import { regionMotionKey } from "./commands/regionNavigation";
-import { workspaceCommandKey } from "./commands/workspaceCommandKey";
 import {
   nextRunConfigChoiceIndex,
   type RunConfigKeyAction,
@@ -514,9 +514,83 @@ function watchInitialRunConfigCursor(
   };
 }
 
+/** Window capture must yield to an inline Input-with-Options picker before
+ * applying the panel's pane/field motions. Brackets still leave its tree
+ * in Normal mode. */
+export function handleRunConfigKeyDown(event: KeyboardEvent, panel: HTMLElement): void {
+  const key = shortcutKey(event);
+  if (key === null || !isTopmostDialog(panel)) return;
+  // A picker, menu or nested dialog above the panel keeps its own keys.
+  if (popupOpen()) return;
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  // The dialog's frame (or the body) holds focus when the control under
+  // the cursor was disabled; the panel still owns the key.
+  if (target && !panel.contains(target) && !target.contains(panel)) return;
+  const motion = regionMotionKey(event);
+  // SessionContextPicker (including its search) owns these exact Control
+  // motions. Its claims do not take bare J/K away from the Normal cursor
+  // on the search field's outline (which is outside the picker keymap).
+  if (motion !== null && regionClaimsKey(event.target, motion, panel)) return;
+  const region = target?.closest<HTMLElement>(RUN_CONFIG_OWN_KEYS);
+  if (
+    target &&
+    region &&
+    panel.contains(region) &&
+    // The Normal cursor on a text field sits on its box, not inside.
+    !target.hasAttribute("data-desktop-field-cursor")
+  ) {
+    const leave =
+      motion !== null
+        ? runConfigMotionAction(motion)
+        : !isModalTextField(target) &&
+            !event.metaKey &&
+            !event.ctrlKey &&
+            !event.altKey &&
+            (key === "[" || key === "]")
+          ? runConfigKeyAction(key)
+          : null;
+    if (leave === null || !runConfigKey(panel, leave)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  // Insert: a text field owns every key; Esc leaves it for Normal.
+  if (target && isModalTextField(target)) {
+    const escape =
+      (key === "Escape" &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !event.shiftKey) ||
+      (event.ctrlKey && !event.metaKey && !event.altKey && event.code === "BracketLeft");
+    if (!escape) return;
+    enterModalNormal(target);
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  if (
+    key === "Enter" &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    target instanceof HTMLInputElement &&
+    target.type === "checkbox"
+  ) {
+    target.click();
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  if (motion === null && (event.metaKey || event.ctrlKey || event.altKey)) return;
+  const action = motion !== null ? runConfigMotionAction(motion) : runConfigKeyAction(key);
+  if (action === null || !runConfigKey(panel, action)) return;
+  event.preventDefault();
+  event.stopPropagation();
+}
+
 /** The panel's keymap while the dialog is open: the cursor starts on the
- *  first field (or, for Replace or fork, on its form) and keys resolve
- *  through `runConfigKey`. */
+ *  first field (or, for Replace or fork, on its form). */
 export function useRunConfigKeyboard(
   open: boolean,
   panelRef: RefObject<HTMLDivElement | null>,
@@ -529,83 +603,8 @@ export function useRunConfigKeyboard(
     const untrack = trackRunConfigCursor(() => panelRef.current);
     const onKeyDown = (event: KeyboardEvent): void => {
       settle();
-      if (desktopImeOwnsKey(event)) return;
       const panel = panelRef.current;
-      if (!panel || !isTopmostDialog(panel)) return;
-      // A picker, menu or nested dialog above the panel keeps its own keys.
-      if (popupOpen()) return;
-      const target = event.target instanceof HTMLElement ? event.target : null;
-      // The dialog's frame (or the body) holds focus when the control under
-      // the cursor was disabled; the panel still owns the key.
-      if (target && !panel.contains(target) && !target.contains(panel)) {
-        return;
-      }
-      // A region with its own keymap (the session tree, its search) keeps
-      // every key but the pane motions that leave it.
-      const region = target?.closest<HTMLElement>(RUN_CONFIG_OWN_KEYS);
-      if (
-        target &&
-        region &&
-        panel.contains(region) &&
-        // The Normal cursor on a text field sits on its box, not inside.
-        !target.hasAttribute("data-desktop-field-cursor")
-      ) {
-        const regionMotion = regionMotionKey(event);
-        const key = workspaceCommandKey(event);
-        const leave =
-          regionMotion !== null
-            ? runConfigMotionAction(regionMotion)
-            : !isModalTextField(target) &&
-                !event.metaKey &&
-                !event.ctrlKey &&
-                !event.altKey &&
-                (key === "[" || key === "]")
-              ? runConfigKeyAction(key)
-              : null;
-        if (leave === null || !runConfigKey(panel, leave)) return;
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      // Insert: a text field owns every key; Esc leaves it for Normal.
-      if (target && isModalTextField(target)) {
-        const escape =
-          (event.key === "Escape" &&
-            !event.ctrlKey &&
-            !event.metaKey &&
-            !event.altKey &&
-            !event.shiftKey) ||
-          (event.ctrlKey && event.code === "BracketLeft");
-        if (!escape) return;
-        enterModalNormal(target);
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (
-        event.code === "Enter" &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        target instanceof HTMLInputElement &&
-        target.type === "checkbox"
-      ) {
-        target.click();
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      const motion = regionMotionKey(event);
-      if (motion === null && (event.metaKey || event.ctrlKey || event.altKey)) {
-        return;
-      }
-      const action =
-        motion !== null
-          ? runConfigMotionAction(motion)
-          : runConfigKeyAction(workspaceCommandKey(event));
-      if (action === null || !runConfigKey(panel, action)) return;
-      event.preventDefault();
-      event.stopPropagation();
+      if (panel) handleRunConfigKeyDown(event, panel);
     };
     globalThis.addEventListener("keydown", onKeyDown, true);
     return (): void => {

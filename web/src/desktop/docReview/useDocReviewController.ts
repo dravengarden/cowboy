@@ -6,7 +6,8 @@ import { useOptionalStage } from "../tiling/stageContext";
 import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useServices } from "../../services";
 import type { DocReviewProps } from "./DesktopDocReview";
-import { desktopCompositionActive } from "../commands/keyIntent";
+import { isEditableTarget } from "../commands/desktopKeyOwnership";
+import { shortcutKey } from "../commands/imeShortcut";
 import { useReviewCommands } from "./useReviewCommands";
 import {
   annotationKey,
@@ -104,10 +105,10 @@ export function useDocReviewController(props: DocReviewProps) {
   const approve = () =>
     props.onApprove ? props.onApprove() : target.stage(`Approved ${docPath} @ ${revision}`);
   const onKeyDown = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing || desktopCompositionActive() || e.defaultPrevented) return;
-    if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return;
+    const key = shortcutKey(e.nativeEvent);
+    if (key === null || e.defaultPrevented || isEditableTarget(e.target)) return;
     const mod = e.metaKey || e.ctrlKey;
-    if (mod && e.key === "Enter") {
+    if (mod && !e.altKey && key === "Enter") {
       e.preventDefault();
       if (e.shiftKey) approve();
       else target.stage(compiled);
@@ -115,7 +116,7 @@ export function useDocReviewController(props: DocReviewProps) {
     }
     if (mod || e.altKey) return;
     const selected = model.notes[note];
-    switch (e.key) {
+    switch (key) {
       case "j":
         move(current + 1);
         break;

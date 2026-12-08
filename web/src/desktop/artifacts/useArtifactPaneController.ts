@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
-import { desktopCompositionActive } from "../commands/keyIntent";
+import { isEditableTarget } from "../commands/desktopKeyOwnership";
+import { shortcutKey } from "../commands/imeShortcut";
 import { useOptionalDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useReviewCommands } from "../docReview/useReviewCommands";
 import { compileArtifactNotes } from "./artifactModel";
@@ -42,15 +43,10 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
   };
   useReviewCommands("cockpit.artifact", { files: reveal, copy }, focused);
   function onKeyDown(e: React.KeyboardEvent) {
-    if (
-      e.defaultPrevented ||
-      desktopCompositionActive() ||
-      e.nativeEvent.isComposing ||
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLTextAreaElement
-    )
-      return;
-    if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+    const key = shortcutKey(e.nativeEvent);
+    // The search and comment fields have their own shortcut scope.
+    if (key === null || e.defaultPrevented || isEditableTarget(e.target)) return;
+    if ((e.metaKey || e.ctrlKey) && !e.altKey && key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
       stage();
@@ -58,20 +54,20 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
     const inFiles = files.current?.contains(e.target as Node);
-    if (e.key === "Tab") {
+    if (key === "Tab") {
       if (inFiles) closeFiles();
       else reveal();
-    } else if (e.key === "[") chord.current = "[";
-    else if (e.key === "]") chord.current = "]";
-    else if (e.key === "f" && chord.current) {
+    } else if (key === "[") chord.current = "[";
+    else if (key === "]") chord.current = "]";
+    else if (key === "f" && chord.current) {
       step(chord.current === "[" ? -1 : 1);
       chord.current = "";
-    } else if (e.key === "-") reveal();
-    else if (e.key === "m" && inFiles) setMore(moreRef.current);
-    else if (e.key === "c" && !inFiles && file) setComment("");
-    else if (e.key === "j" && inFiles) step(1);
-    else if (e.key === "k" && inFiles) step(-1);
-    else if (e.key === "Escape" && switcher) closeFiles();
+    } else if (key === "-") reveal();
+    else if (key === "m" && inFiles) setMore(moreRef.current);
+    else if (key === "c" && !inFiles && file) setComment("");
+    else if (key === "j" && inFiles) step(1);
+    else if (key === "k" && inFiles) step(-1);
+    else if (key === "Escape" && switcher) closeFiles();
     else {
       chord.current = "";
       return;

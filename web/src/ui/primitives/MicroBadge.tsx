@@ -1,6 +1,6 @@
-import { Box, Tooltip } from "@mui/material";
-import type { ReactNode } from "react";
-import { UI_FONT_FAMILY, UI_RADIUS, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
+import { Box, Tooltip, type TooltipProps } from "@mui/material";
+import type { ComponentType, ReactNode } from "react";
+import { UI_FONT_FAMILY, type UiTone, uiSize, UI_TYPE, UI_WEIGHT } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
 
 export interface MicroBadgeSpec {
@@ -19,6 +19,8 @@ export interface MicroBadgeSpec {
   readonly icon?: ReactNode | undefined;
   /** Full sentence for the tooltip / accessible name. */
   readonly hint?: string | undefined;
+  /** Aggregate containers supply one hint for all their sub-badges. */
+  readonly tooltip?: boolean | undefined;
 }
 
 /**
@@ -27,31 +29,37 @@ export interface MicroBadgeSpec {
  * words — the meaning is the tooltip (label + hint) and the accessible name.
  */
 export function MicroBadge({
+  id,
   label,
   count,
   tone = "neutral",
   icon,
   hint,
-}: MicroBadgeSpec): React.JSX.Element {
+  tooltip = true,
+  tooltipSlot: BadgeTooltip = Tooltip,
+}: MicroBadgeSpec & { tooltipSlot?: ComponentType<TooltipProps> | undefined }): React.JSX.Element {
   const tokens = useUiTokens();
   const palette = tokens.tones[tone];
+  const foreground = tone === "neutral" ? tokens.text.secondary : palette.fg;
   const badge = (
     <Box
       component="span"
       role="note"
+      data-ui-micro-badge={tone}
+      data-ui-micro-badge-id={id}
       aria-label={hint ? `${label} — ${hint}` : label}
       sx={{
         display: "inline-flex",
         alignItems: "center",
         justifyContent: "center",
-        gap: uiSize(2),
+        gap: uiSize(3),
         height: uiSize(16),
         minWidth: uiSize(16),
-        px: count !== undefined ? uiSize(3) : 0,
-        borderRadius: `${String(UI_RADIUS.tail)}px`,
+        px: uiSize(4),
+        borderRadius: uiSize(4),
         bgcolor: tone === "neutral" ? tokens.surface.hover : palette.bg,
-        color: tone === "neutral" ? tokens.text.secondary : palette.fg,
-        fontFamily: UI_FONT_FAMILY.ui,
+        color: foreground,
+        fontFamily: UI_FONT_FAMILY.mono,
         fontSize: UI_TYPE.xs,
         fontWeight: UI_WEIGHT.strong,
         lineHeight: 1,
@@ -61,14 +69,26 @@ export function MicroBadge({
         // Set explicit width/height alongside fontSize so browser minimum font-size
         // floors (e.g. 12px on CJK desktops) never inflate compact micro-badge glyphs.
         "& svg": { fontSize: uiSize(10.5), width: uiSize(10.5), height: uiSize(10.5) },
+        // LoadingMark lives in StatusBadge; within a micro-badge its ring
+        // inherits the badge foreground, regardless of its standalone tone.
+        // This also works through decorative wrappers around the mark.
+        "& [data-mobile-css-animation]": {
+          color: foreground,
+          borderColor: "color-mix(in oklch, currentColor 24%, transparent)",
+          borderTopColor: "currentColor",
+          borderRightColor: "currentColor",
+        },
       }}
     >
       {icon}
       {count !== undefined ? <span>{String(count)}</span> : null}
     </Box>
   );
+  if (!tooltip) return badge;
   return (
-    <Tooltip
+    <BadgeTooltip
+      enterDelay={550}
+      enterNextDelay={550}
       title={
         hint ? (
           <span>
@@ -84,7 +104,7 @@ export function MicroBadge({
       disableInteractive
     >
       {badge}
-    </Tooltip>
+    </BadgeTooltip>
   );
 }
 
@@ -99,9 +119,13 @@ export const MICRO_BADGE_MAX = 5;
 export function MicroBadgeLine({
   badges,
   max = MICRO_BADGE_MAX,
+  tooltipSlot,
 }: {
   badges: readonly MicroBadgeSpec[];
   max?: number | undefined;
+  /** Higher-level Desktop views may inject Layer T without making this
+   * primitive depend upward on the rich tooltip layer. */
+  tooltipSlot?: ComponentType<TooltipProps> | undefined;
 }): React.JSX.Element | null {
   if (badges.length === 0) return null;
   const limit = Math.max(1, Math.min(max, MICRO_BADGE_MAX));
@@ -119,7 +143,7 @@ export function MicroBadgeLine({
       }}
     >
       {shown.map((b) => (
-        <MicroBadge key={b.id} {...b} />
+        <MicroBadge key={b.id} {...b} tooltipSlot={tooltipSlot} />
       ))}
       {rest.length > 0 ? (
         <MicroBadge
@@ -127,6 +151,8 @@ export function MicroBadgeLine({
           label={`${String(rest.length)} more`}
           count={`+${String(rest.length)}`}
           hint={rest.map((b) => b.hint ?? b.label).join(" · ")}
+          tooltip={rest.some((b) => b.tooltip !== false)}
+          tooltipSlot={tooltipSlot}
         />
       ) : null}
     </Box>

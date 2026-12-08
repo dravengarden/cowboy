@@ -27,6 +27,7 @@ export const DRACULA_DARK: ThemeDefinition = {
   name: "Dracula",
   family: "Dracula",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#282a36",
@@ -81,6 +82,7 @@ export const DRACULA_DARK: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(13, 12, 27, 0.72)",
     // Upstream Current Line / Selection.
     "selection.bg": "#44475a",
   },
@@ -91,6 +93,7 @@ export const DRACULA_ALUCARD: ThemeDefinition = {
   name: "Alucard",
   family: "Dracula",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#fffbeb",
@@ -145,6 +148,7 @@ export const DRACULA_ALUCARD: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(204, 218, 242, 0.62)",
     // Upstream Selection.
     "selection.bg": "#cfcfde",
   },

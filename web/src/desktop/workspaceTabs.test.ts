@@ -1,13 +1,17 @@
 import { test } from "bun:test";
-import { assertEquals } from "../../../tools/test-assert.ts";
+import { assert, assertEquals, assertStrictEquals } from "../../../tools/test-assert.ts";
+import { DESKTOP_TAB_HALF_LIFE_MS } from "./desktopTabWorkingSet";
 import {
+  type DesktopTab,
   type DesktopTabs,
+  DESKTOP_TAB_LIMIT,
   desktopTabAfterClose,
   desktopTabStep,
   desktopTabsToClose,
   keepDesktopTab,
   moveDesktopTab,
   NO_DESKTOP_TABS,
+  parseDesktopTabs,
   pruneDesktopTabs,
   reopenDesktopTab,
   toggleDesktopTabPin,
@@ -16,9 +20,7 @@ import {
 } from "./workspaceTabs";
 
 const keys = (state: DesktopTabs): string =>
-  state.tabs.map((tab) =>
-    `${tab.pinned ? "^" : ""}${tab.key}${tab.preview ? "?" : ""}`
-  ).join(" ");
+  state.tabs.map((tab) => `${tab.pinned ? "^" : ""}${tab.key}${tab.preview ? "?" : ""}`).join(" ");
 
 /** `a b c`: kept tabs opened one after another. */
 function kept(...names: string[]): DesktopTabs {
@@ -39,8 +41,8 @@ test("browsing reuses one preview tab until it is kept", () => {
   state = keepDesktopTab(state, "b");
   state = withDesktopTab(state, "c", "b");
   assertEquals(keys(state), "b c?");
-  // An item that already has a tab only activates it.
-  assertEquals(withDesktopTab(state, "b", "c"), state);
+  // Visiting a kept tab does not disturb the preview or its own position.
+  assertEquals(keys(withDesktopTab(state, "b", "c")), keys(state));
 });
 
 test("a new tab opens right of the current one, never among pinned tabs", () => {
@@ -110,5 +112,121 @@ test("stepping wraps and pruning drops deleted items", () => {
   assertEquals(desktopTabStep(state.tabs, null, 1), "a");
   assertEquals(desktopTabStep([], "a", 1), null);
   assertEquals(keys(pruneDesktopTabs(state, (key) => key !== "b")), "a c");
-  assertEquals(pruneDesktopTabs(state, () => true), state);
+  assertEquals(
+    pruneDesktopTabs(state, () => true),
+    state,
+  );
+});
+
+test("actual arrivals accrue visit score without reordering, pinning or keeping a preview", () => {
+  const now = DESKTOP_TAB_HALF_LIFE_MS * 10;
+  let state = withDesktopTab(NO_DESKTOP_TABS, "a", null, { now });
+  const first = state.tabs[0]?.frecency;
+  assertEquals(first, { score: 1, lastAt: now });
+  state = keepDesktopTab(state, "a");
+  state = withDesktopTab(state, "b", "a", { now });
+  state = withDesktopTab(state, "a", "b", { now: now + DESKTOP_TAB_HALF_LIFE_MS });
+  assertEquals(keys(state), "a b?");
+  const visited = state.tabs[0]?.frecency;
+  assertEquals(visited, { score: 1.5, lastAt: now + DESKTOP_TAB_HALF_LIFE_MS });
+  assertStrictEquals(
+    withDesktopTab(state, "a", "a", { now: now + 2 * DESKTOP_TAB_HALF_LIFE_MS }),
+    state,
+  );
+
+  state = toggleDesktopTabPin(state, "a");
+  assertStrictEquals(state.tabs[0]?.frecency, visited);
+  state = toggleDesktopTabPin(state, "a");
+  state = moveDesktopTab(state, "a", 1);
+  assertStrictEquals(state.tabs[1]?.frecency, visited);
+  assertEquals(keys(state), "b? a");
+});
+
+test("persisted visit scores survive reloads and legacy or malformed history is ignored", () => {
+  const state = withDesktopTab(NO_DESKTOP_TABS, "a", null, { now: 10 });
+  assertEquals(parseDesktopTabs(JSON.stringify(state)), state);
+  const legacy = { tabs: [{ key: "legacy", pinned: true, preview: false }], closed: ["closed"] };
+  assertEquals(parseDesktopTabs(JSON.stringify(legacy)), legacy);
+  const invalid = {
+    ...legacy,
+    tabs: legacy.tabs.map((tab) => ({
+      ...tab,
+      frecency: { score: -1, lastAt: 10 },
+      activeWork: true,
+    })),
+  };
+  assertEquals(parseDesktopTabs(JSON.stringify(invalid)), legacy);
+});
+
+function fullTabStore(now: number): DesktopTabs {
+  return {
+    tabs: Array.from(
+      { length: DESKTOP_TAB_LIMIT },
+      (_, index): DesktopTab => ({
+        key: `cap-${index}`,
+        pinned: index === 0,
+        preview: false,
+        frecency: [0, 1, 2, 3].includes(index)
+          ? { score: 1, lastAt: now - 6 * DESKTOP_TAB_HALF_LIFE_MS }
+          : index === 25
+            ? { score: 32, lastAt: now - 6 * DESKTOP_TAB_HALF_LIFE_MS }
+            : { score: 4, lastAt: now },
+      }),
+    ),
+    closed: [],
+  };
+}
+
+test("at 40 open tabs a new tab evicts the coldest idle tab, not the leftmost unpinned one", () => {
+  const now = 30 * DESKTOP_TAB_HALF_LIFE_MS;
+  const state = fullTabStore(now);
+  const opened = withDesktopTab(state, "incoming", "cap-3", {
+    now,
+    currentKey: "cap-3",
+    activeWorkKeys: new Set(["cap-1", "cap-2"]),
+  });
+  assertEquals(opened.tabs.length, DESKTOP_TAB_LIMIT);
+  assertEquals(
+    opened.tabs.filter((tab) => tab.key !== "incoming"),
+    state.tabs.filter((tab) => tab.key !== "cap-25"),
+  );
+  assertEquals(opened.tabs[4]?.key, "incoming");
+  assertEquals(opened.tabs[4]?.frecency, { score: 1, lastAt: now });
+});
+
+test("reopen at the cap uses the same protection and MRU fallback for legacy tabs", () => {
+  const state: DesktopTabs = {
+    tabs: fullTabStore(0).tabs.map(({ key, pinned, preview }) => ({ key, pinned, preview })),
+    closed: ["reopened"],
+  };
+  const visits = state.tabs.filter((tab) => tab.key !== "cap-25").map((tab) => tab.key);
+  const reopened = reopenDesktopTab(state, () => true, "cap-3", {
+    now: 0,
+    currentKey: "cap-3",
+    activeWorkKeys: new Set(["cap-1", "cap-2"]),
+    visits,
+  });
+  assertEquals(reopened.key, "reopened");
+  assertEquals(reopened.state.tabs.length, DESKTOP_TAB_LIMIT);
+  assertEquals(
+    reopened.state.tabs.filter((tab) => tab.key !== "reopened"),
+    state.tabs.filter((tab) => tab.key !== "cap-25"),
+  );
+  assertEquals(reopened.state.tabs.find((tab) => tab.key === "reopened")?.preview, false);
+  assertEquals(reopened.state.closed, []);
+});
+
+test("the cap does not discard pins or the current item when no idle victim is available", () => {
+  const now = 30 * DESKTOP_TAB_HALF_LIFE_MS;
+  const state = fullTabStore(now);
+  const allWorking = new Set(state.tabs.map((tab) => tab.key));
+  const opened = withDesktopTab(state, "incoming", "cap-1", {
+    now,
+    currentKey: "cap-1",
+    activeWorkKeys: allWorking,
+  });
+  assertEquals(opened.tabs.length, DESKTOP_TAB_LIMIT);
+  assert(opened.tabs.some((tab) => tab.key === "cap-0" && tab.pinned));
+  assert(opened.tabs.some((tab) => tab.key === "cap-1"));
+  assert(!opened.tabs.some((tab) => tab.key === "cap-3"));
 });

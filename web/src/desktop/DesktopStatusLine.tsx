@@ -1,3 +1,5 @@
+import { useDesktopCountPrefix } from "./commands/desktopCountBuffer";
+import { SPATIAL_HINT_LAYER_ID } from "./commands/spatialHintJump";
 import { useDesktopShellChromeController } from "./useDesktopShellChromeController";
 import {
   DesktopStatusLineView,
@@ -30,7 +32,19 @@ import type { ShortcutAvailability } from "./commands/shortcutAvailability";
 import { useImeStatus } from "./vim/imeStatusStore";
 import { useVimMacroRecording } from "./vim/macroStatusStore";
 import { type DesktopWorkView, useDesktopWorkViewState } from "./review/desktopWorkView";
-import { DESKTOP_RESIZE_HINT, DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
+import {
+  DESKTOP_LEADER_GROUPS,
+  DESKTOP_RESIZE_HINT,
+  DESKTOP_SHORTCUTS,
+  desktopLeaderLabel,
+} from "./commands/workspaceShortcuts";
+import { type DesktopLeaderLayer, useDesktopLeaderOptional } from "./commands/leaderContext";
+import { type LeaderSpotlightState, useLeaderSpotlight } from "../ui/primitives/LeaderSpotlight";
+import {
+  DESKTOP_LEADER_FOCUS_ID,
+  type DesktopFocusLayerEntry,
+  useTopDesktopFocusLayer,
+} from "./desktopLayerFocusStore";
 
 export interface RegionHint {
   keys: string;
@@ -231,6 +245,87 @@ export function desktopStatusLineRegionHints(
   }
 }
 
+const LEADER_HINTS: readonly RegionHint[] = [
+  { keys: "Backspace", label: "Back" },
+  { keys: "Esc", label: "Close" },
+];
+const POPUP_HINTS: readonly RegionHint[] = [
+  { keys: "j/k", label: "Move" },
+  { keys: "↵", label: "Select" },
+  { keys: "Esc", label: "Close" },
+];
+const MODAL_HINTS: readonly RegionHint[] = [
+  { keys: "j/k", label: "Move" },
+  { keys: "⌃H/⌃L", label: "Pane" },
+  { keys: "Esc", label: "Close" },
+];
+
+function layerHints(layer: DesktopFocusLayerEntry): RegionHint[] {
+  return [
+    ...(layer.hints ??
+      (layer.kind === "leader"
+        ? LEADER_HINTS
+        : layer.kind === "popup"
+          ? POPUP_HINTS
+          : MODAL_HINTS)),
+  ];
+}
+
+/** Presentation is derived from the top entry only; a lower modal's
+ * focused pane or text mode must never leak into a popup's status. */
+export function desktopStatusLineLayerReading(
+  top: DesktopFocusLayerEntry | undefined,
+  spotlight: Pick<LeaderSpotlightState, "armed" | "typed">,
+  leaderLayer?: DesktopLeaderLayer,
+) {
+  const layer =
+    top ??
+    (spotlight.armed
+      ? { id: DESKTOP_LEADER_FOCUS_ID, kind: "leader" as const, label: "␣" }
+      : undefined);
+  if (!layer) return undefined;
+  if (layer.id === SPATIAL_HINT_LAYER_ID) {
+    return {
+      layer,
+      modeLabel: "HINT",
+      modeTooltip: "Spatial hint jump — type a visible label; Esc cancels",
+      paneLabel: "SPATIAL",
+      regionSegment: null,
+      regionTooltip: "Visible controls, nearest first",
+    };
+  }
+  const kind = layer.kind.toUpperCase();
+  if (layer.kind === "leader") {
+    const group = leaderLayer?.startsWith("group:")
+      ? leaderLayer.slice(6)
+      : spotlight.typed.toLowerCase();
+    const title =
+      leaderLayer === "modal"
+        ? "This dialog"
+        : leaderLayer === "move"
+          ? "Move pick"
+          : leaderLayer === "sessions"
+            ? "Switch session"
+            : DESKTOP_LEADER_GROUPS[group];
+    return {
+      layer,
+      modeLabel: kind,
+      modeTooltip: "Desktop leader",
+      paneLabel: group === "␣" ? "␣␣" : desktopLeaderLabel(group),
+      regionSegment: title?.toUpperCase() ?? layer.subLabel?.toUpperCase() ?? null,
+      regionTooltip: "Leader commands",
+    };
+  }
+  return {
+    layer,
+    modeLabel: kind,
+    modeTooltip: `${kind}: ${layer.label}`,
+    paneLabel: layer.label.toUpperCase(),
+    regionSegment: [layer.subLabel, layer.mode].filter(Boolean).join(" · ").toUpperCase() || null,
+    regionTooltip: "Focused overlay region and mode",
+  };
+}
+
 export function desktopStatusLineHints(options: {
   focusedRegion: string | null;
   projection: "history" | "explore";
@@ -241,7 +336,9 @@ export function desktopStatusLineHints(options: {
   reorderable: boolean;
   resizingLayout: boolean;
   workspaceCommandMode: boolean;
+  topLayer?: DesktopFocusLayerEntry | undefined;
 }): RegionHint[] {
+  if (options.topLayer) return layerHints(options.topLayer);
   if (options.resizingLayout) {
     return [
       { keys: "H/L", label: "Resize" },
@@ -386,9 +483,14 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   documentMode?: boolean | undefined;
   stageReading?: StatusLineStageReading | undefined;
 }): React.JSX.Element {
+  const countPrefix = useDesktopCountPrefix();
   const quotaState = useDesktopShellChromeController();
   const workspace = useDesktopWorkspace();
   const commands = useDesktopCommandActions();
+  const topLayer = useTopDesktopFocusLayer();
+  const spotlight = useLeaderSpotlight();
+  const leaderLayer = useDesktopLeaderOptional()?.layer;
+  const layerReading = desktopStatusLineLayerReading(topLayer, spotlight, leaderLayer);
   const { focusedPane, focusedRegion } = workspace;
   const hasSessionItems = useDesktopStatusHasSessionItems(focusedRegion);
   const promptStatus = useDesktopPromptStatus();
@@ -416,6 +518,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
     reorderable: regionElement?.dataset.desktopReorderable === "true",
     resizingLayout,
     workspaceCommandMode,
+    topLayer: layerReading?.layer,
   });
   const paneLabel = statusPaneLabel(
     resizingLayout,
@@ -435,21 +538,26 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const imeBadge = statusImeBadge(ime);
   return (
     <DesktopStatusLineView
-      modeLabel={effectiveMode.toUpperCase()}
+      countPrefix={countPrefix}
+      focusLayer={layerReading?.layer}
+      modeLabel={layerReading?.modeLabel ?? effectiveMode.toUpperCase()}
       modeTooltip={
-        promptEditorContext && vimEnabled && !resizingLayout && !workspaceCommandMode
+        layerReading?.modeTooltip ??
+        (promptEditorContext && vimEnabled && !resizingLayout && !workspaceCommandMode
           ? `Editor Vim mode: ${vimMode}`
-          : `Workspace mode: ${effectiveMode}`
+          : `Workspace mode: ${effectiveMode}`)
       }
-      paneLabel={paneLabel.toUpperCase()}
+      paneLabel={layerReading?.paneLabel ?? paneLabel.toUpperCase()}
       stageReading={stageReading}
-      regionSegment={regionSegment}
-      regionTooltip={resizingLayout ? "Selected resize bar" : "Focused region"}
+      regionSegment={layerReading ? layerReading.regionSegment : regionSegment}
+      regionTooltip={
+        layerReading?.regionTooltip ?? (resizingLayout ? "Selected resize bar" : "Focused region")
+      }
       bufferBadge={bufferBadge}
       imeBadge={imeBadge}
       macro={macro}
       hints={hints as readonly StatusLineHint[]}
-      allHighPriority={resizingLayout || workspaceCommandMode}
+      allHighPriority={!!layerReading || resizingLayout || workspaceCommandMode}
       quota={quotaState.quota}
       quotaLoading={quotaState.loading}
       onOpenUsage={() => {

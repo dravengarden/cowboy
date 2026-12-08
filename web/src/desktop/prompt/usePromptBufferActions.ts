@@ -6,14 +6,18 @@ import { cachedDeliveryOptions, readDeliveryOptionsRetrying } from "../../delive
 import type { Delivery } from "../../protocol";
 import { getConfirmedQueueEditHold } from "../../queueEditingHold";
 import {
+  activateDraft,
   currentTurnPrompt,
   notify,
+  pauseQueueConfirmed,
   reorderQueue,
   requestSendQueued,
   waitForPendingEdit,
   wrapUpQueued,
   type QueuedMessage,
 } from "../../store";
+import { rt } from "../../store/state";
+import { sameQueuedContent } from "../../store/types";
 import type { DesktopPendingBufferHandle } from "../DesktopPendingBufferEditor";
 import {
   type DesktopBufferActionsArgs,
@@ -35,15 +39,15 @@ export interface V4NewPromptCallbacks extends NewPromptCallbacks {
   onCompositionEnd?: (() => void) | undefined;
 }
 
-type DeliveryChoice = Delivery | "steer" | "wrap_up" | "pause";
+export type StagedDeliveryChoice = Delivery | "steer" | "wrap_up" | "pause";
+type DeliveryChoice = StagedDeliveryChoice | "save_draft";
 interface PendingCapture {
   handle: DesktopPendingBufferHandle;
   revision: number;
   text: string;
   attachments: Attachment[];
-  row: QueuedMessage | null;
-  kind: "queued";
-  cmid?: string | undefined;
+  row: QueuedMessage;
+  kind: "queued" | "draft";
 }
 
 /** Capture mutable metadata, sharing immutable string payloads. */
@@ -63,7 +67,8 @@ function capturePending(args: DesktopBufferActionsArgs): PendingCapture | null {
   const { activeBuffer, pendingRef, resolvedRow } = args;
   const handle = pendingRef.current;
   if (
-    activeBuffer.kind !== "queued" ||
+    activeBuffer.kind === "new" ||
+    handle?.isScheduled() ||
     !handle?.isSendable() ||
     handle.isEncoding() ||
     handle.editor()?.isComposing?.() ||
@@ -71,7 +76,13 @@ function capturePending(args: DesktopBufferActionsArgs): PendingCapture | null {
   )
     return null;
   if (!resolvedRow) {
-    deliveryDiagnostic("draft", args.sessionId, "anomaly.source_vanished", { mode: activeBuffer.kind }, "anomaly");
+    deliveryDiagnostic(
+      "draft",
+      args.sessionId,
+      "anomaly.source_vanished",
+      { mode: activeBuffer.kind },
+      "anomaly",
+    );
     return null;
   }
   return {
@@ -81,7 +92,6 @@ function capturePending(args: DesktopBufferActionsArgs): PendingCapture | null {
     attachments: clonePendingAttachments(handle.getAttachments()),
     kind: activeBuffer.kind,
     row: resolvedRow,
-    cmid: activeBuffer.cmid,
   };
 }
 
@@ -89,7 +99,21 @@ function stillOwnsPending(args: DesktopBufferActionsArgs, capture: PendingCaptur
   return (
     args.pendingRef.current === capture.handle &&
     capture.handle.revision() === capture.revision &&
-    !capture.handle.editor()?.isComposing?.()
+    !capture.handle.editor()?.isComposing?.() &&
+    !desktopCompositionActive()
+  );
+}
+
+function findMatchingDraft(sessionId: string, row: QueuedMessage): QueuedMessage | null {
+  return (
+    rt.state.drafts
+      .get(sessionId)
+      ?.find(
+        (item) =>
+          (item.id === row.id || (row.cmid && item.cmid === row.cmid)) &&
+          !item.schedule &&
+          (item === row || sameQueuedContent(item, row)),
+      ) ?? null
   );
 }
 
@@ -100,60 +124,145 @@ async function saveCapturedRow(
   if (!(await capture.handle.save({ silent: true })) || !stillOwnsPending(args, capture))
     return null;
   const row = capture.row;
-  if (!row) throw new Error("This queued message is no longer available.");
   if (!row.id.startsWith("opt-")) await waitForPendingEdit(args.sessionId, row.id);
-  return stillOwnsPending(args, capture) ? row : null;
+  if (!stillOwnsPending(args, capture)) return null;
+  // A draft may have acquired its authoritative ID during the save. Keep the
+  // original creation identity rather than activating a copy of the text.
+  if (capture.kind === "draft") {
+    const current = findMatchingDraft(args.sessionId, {
+      ...row,
+      text: capture.text.trimEnd(),
+      attachments: capture.attachments,
+    });
+    if (!current || current.schedule) throw new Error("This draft is no longer available.");
+    return current;
+  }
+  return row;
+}
+
+/** Native steer consumes the original staged row on the Controller's receipt;
+ * ordinary promotion uses its atomic activateDraft command (never copy/send
+ * then delete). Both list and edit-buffer actions share this transition. */
+export async function deliverDraftRow(
+  sessionId: string,
+  readSource: () => QueuedMessage | null,
+  mode: StagedDeliveryChoice,
+  target?: DeliveryTarget,
+  nextCheckpoint = false,
+  {
+    activate = activateDraft,
+    steer = currentTurnPrompt,
+    pause = pauseQueueConfirmed,
+  }: {
+    activate?: typeof activateDraft;
+    steer?: typeof currentTurnPrompt;
+    pause?: typeof pauseQueueConfirmed;
+  } = {},
+): Promise<boolean> {
+  const initial = readSource();
+  if (!initial || initial.schedule) return false;
+  if (mode === "pause") await pause(sessionId);
+  // Pausing has an acknowledgement barrier; resolve the same draft again
+  // rather than activating stale content or a pre-materialization ID.
+  const row = mode === "pause" ? readSource() : initial;
+  if (!row || row.schedule) return false;
+  if (mode === "steer") {
+    // A current-turn consume requires a real server row ID.
+    if (row.id.startsWith("opt-"))
+      throw new Error("Wait for the draft to finish syncing before steering.");
+    await steer(
+      sessionId,
+      row.text,
+      clonePendingAttachments(row.attachments),
+      target,
+      nextCheckpoint,
+      {
+        kind: "draft",
+        id: row.id,
+      },
+    );
+  } else if (mode === "wrap_up") {
+    if (!target) throw new Error("Wrap up is no longer available.");
+    await activate(sessionId, row.id, { front: true, wrapUp: true, wrapUpTarget: target });
+  } else await activate(sessionId, row.id, mode === "front" ? { front: true } : undefined);
+  return true;
+}
+
+/** Resolve admission against the exact turn (captured before saving a
+ * pending edit); do not steer or wrap up into a subsequent worker/turn. */
+export async function validateStagedTurn(
+  sessionId: string,
+  kind: "queued" | "draft",
+  mode: "steer" | "wrap_up",
+  target: DeliveryTarget | undefined,
+  nextCheckpoint: boolean,
+): Promise<DeliveryTarget> {
+  const options = await readDeliveryOptionsRetrying(sessionId);
+  if (
+    !target ||
+    !options.target ||
+    target.worker_epoch !== options.target.worker_epoch ||
+    target.turn_id !== options.target.turn_id
+  )
+    throw new Error("The active turn changed. Review this message before sending.");
+  if (mode === "steer") {
+    if (!options.steer || (nextCheckpoint && !options.controls.next_checkpoint))
+      throw new Error("Steer is unavailable.");
+  } else if (
+    !options.wrap_up_steering ||
+    options.paused ||
+    !(kind === "queued" ? options.wrap_up_queued_supported : options.wrap_up_draft_supported)
+  )
+    throw new Error("Wrap up is unavailable.");
+  return target;
 }
 
 async function deliverCapturedRow(
   args: DesktopBufferActionsArgs,
   capture: PendingCapture,
-  mode: DeliveryChoice,
+  mode: StagedDeliveryChoice,
   target: DeliveryTarget | undefined,
   nextCheckpoint: boolean,
 ): Promise<boolean> {
   const { sessionId } = args;
   const row = await saveCapturedRow(args, capture);
   if (!row) return false;
+  const ownsSource = () => stillOwnsPending(args, capture);
   if (mode === "steer" || mode === "wrap_up") {
-    // Resolve admission against the exact turn (captured before save). A
-    // current-turn operation is never retargeted if its worker has moved on.
-    const options = await readDeliveryOptionsRetrying(sessionId);
-    if (
-      !target ||
-      !options.target ||
-      target.worker_epoch !== options.target.worker_epoch ||
-      target.turn_id !== options.target.turn_id
-    )
-      throw new Error("The active turn changed. Review this message before sending.");
-    if (!stillOwnsPending(args, capture)) return false;
-    if (mode === "steer") {
-      if (!options.steer || (nextCheckpoint && !options.controls.next_checkpoint))
-        throw new Error("Steer is unavailable.");
-      await currentTurnPrompt(
-        sessionId,
-        capture.text,
-        capture.attachments,
-        target,
-        nextCheckpoint,
-        { kind: "queued", id: row.id },
-      );
-    } else {
-      if (!options.wrap_up_steering || options.paused) throw new Error("Wrap up is unavailable.");
-      const hold = getConfirmedQueueEditHold(sessionId);
-      const editingToken = hold?.id === row.id ? hold.token : undefined;
-      await wrapUpQueued(sessionId, row.id, target, editingToken);
-    }
-  } else {
-    if (mode === "front")
-      reorderQueue(sessionId, [
-        row.id,
-        ...args.queue.filter((m) => m.id !== row.id && !m.currentTurn).map((m) => m.id),
-      ]);
-    else if (args.status !== "busy" && args.status !== "starting" && !args.paused)
+    target = await validateStagedTurn(sessionId, capture.kind, mode, target, nextCheckpoint);
+    if (!ownsSource()) return false;
+  }
+  if (capture.kind === "draft")
+    return deliverDraftRow(
+      sessionId,
+      () => (ownsSource() ? findMatchingDraft(sessionId, row) : null),
+      mode,
+      target,
+      nextCheckpoint,
+    );
+  if (mode === "steer") {
+    await currentTurnPrompt(sessionId, capture.text, capture.attachments, target, nextCheckpoint, {
+      kind: "queued",
+      id: row.id,
+    });
+  } else if (mode === "wrap_up") {
+    const hold = getConfirmedQueueEditHold(sessionId);
+    const editingToken = hold?.id === row.id ? hold.token : undefined;
+    await wrapUpQueued(sessionId, row.id, target, editingToken);
+  } else if (mode === "front") {
+    const queue = rt.state.queues.get(sessionId) ?? args.queue;
+    if (!queue.some((item) => item.id === row.id)) return false;
+    reorderQueue(sessionId, [
+      row.id,
+      ...queue.filter((m) => m.id !== row.id && !m.currentTurn).map((m) => m.id),
+    ]);
+  } else if (mode === "back") {
+    const session = rt.state.sessionsById.get(sessionId);
+    const status = session?.status ?? args.status;
+    if (status !== "busy" && status !== "starting" && !(session?.paused ?? args.paused))
       await requestSendQueued(sessionId, row.id);
-    // Send is always next-turn delivery while a turn runs. This row already owns its position;
-    // committing edits and releasing its hold is the correct send operation.
+    // During a turn (or a drain pause), saving and releasing this row's
+    // edit hold preserves its existing queue position.
   }
   return true;
 }
@@ -168,7 +277,7 @@ interface PickerSource {
 
 export function v4ToolbarPresentation(
   base: ReturnType<typeof useDesktopBufferActions>["toolbarPresentation"],
-  args: DesktopBufferActionsArgs,
+  args: DesktopBufferActionsArgs & { newPrompt: V4NewPromptCallbacks },
   delivering: boolean,
 ) {
   const { activeBuffer } = args;
@@ -188,7 +297,19 @@ export function v4ToolbarPresentation(
               : ("Send" as const),
         }
       : {}),
-    canForce: activeBuffer.kind !== "draft" && base.sendable && !base.pending && !delivering,
+    ...(activeBuffer.kind === "draft" && !args.bufferMeta.scheduled
+      ? {
+          primaryAction: "submit" as const,
+          sendIconKind: "send" as const,
+          sendLabel: "Deliver…" as const,
+          sendDescription: "Save changes and deliver draft",
+        }
+      : {}),
+    canSave:
+      activeBuffer.kind === "new"
+        ? Boolean(args.newPrompt.onDeliver) && base.sendable
+        : base.canSave,
+    canForce: base.sendable && !base.pending && !delivering,
     pending: base.pending || delivering,
     progress: base.progress || delivering,
   };
@@ -231,10 +352,10 @@ export function usePromptBufferActions(
         });
       } else if (mode === "back") newPrompt.onSubmit();
       else if (mode === "front") newPrompt.onJumpFront();
-      else newPrompt.onCurrentTurn();
+      else if (mode === "steer") newPrompt.onCurrentTurn();
       return;
     }
-    if (activeBuffer.kind !== "queued") return;
+    if (mode === "save_draft") return;
     const capture = alreadyCaptured ?? capturePending(args);
     if (!capture || !stillOwnsPending(args, capture)) return;
     const cached = cachedDeliveryOptions(args.sessionId)?.target ?? undefined;
@@ -269,7 +390,7 @@ export function usePromptBufferActions(
       });
   };
   const handleForce = (): void => {
-    if (closingRef.current || desktopCompositionActive() || activeBuffer.kind === "draft") return;
+    if (closingRef.current || desktopCompositionActive()) return;
     if (activeBuffer.kind === "new" && (!newPrompt.sendable || newPrompt.pending)) return;
     if (activeBuffer.kind === "new" && !newPrompt.onDeliver) {
       newPrompt.onForce();
@@ -328,7 +449,12 @@ export function usePromptBufferActions(
       args.onOpenStop();
     },
     handleForce,
-    handleSubmit: () => activeBuffer.kind === "draft" ? base.handleSaveAndClose() : handleForce(),
+    handleSave: () => {
+      if (activeBuffer.kind === "new") run("save_draft");
+      else if (!desktopCompositionActive() && !pendingRef.current?.editor()?.isComposing?.())
+        base.handleSave();
+    },
+    handleSubmit: handleForce,
     handleCurrentTurn: () => run("steer"),
     handleJumpFront: () => run("front"),
     handleDiscard,

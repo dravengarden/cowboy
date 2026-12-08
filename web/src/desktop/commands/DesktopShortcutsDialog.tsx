@@ -1,6 +1,10 @@
-import { Box, Typography } from "@mui/material";
-import { useMemo, useRef, useState } from "react";
+import { Box, Typography, Unstable_TrapFocus as FocusTrap } from "@mui/material";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ModalLayer, Overlay } from "../../ui";
+import { uiSize } from "../../ui/tokens/designTokens";
+import type { ModalCockpitFocus } from "../../ui/workbench/Overlay";
+import { SegmentedTabs } from "../../SegmentedTabs";
+import { ModalPane } from "../modalCockpitViews";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useDesktopCommands } from "./DesktopCommandProvider";
 import {
@@ -32,78 +36,31 @@ export function DesktopShortcutsDialog({
   return <DesktopShortcutsDialogContent onClose={onClose} />;
 }
 
-
-function DesktopShortcutsDialogContent({
-  onClose,
+function ShortcutListPane({
+  sections,
+  query,
+  searchRef,
+  bodyRef,
+  pendingGo,
 }: {
-  onClose: () => void;
-}): React.JSX.Element {
-  const workspace = useDesktopWorkspace();
-  const registry = useDesktopCommands();
-  const [query, setQuery] = useState("");
-  const searchRef = useRef<HTMLInputElement>(null);
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const pendingGo = useRef(0);
-  const paneCommands = useMemo<ShortcutRow[]>(() =>
-    registry.commands
-      .filter((command) =>
-        (command.contexts || command.regions) &&
-        (!command.contexts || command.contexts.includes(workspace.focusedPane)) &&
-        (!command.regions ||
-          (!!workspace.focusedRegion && command.regions.includes(workspace.focusedRegion))) &&
-        Boolean(command.shortcut || command.sequence?.length)
-      )
-      .map((command) => ({
-        keys: [command.shortcut ?? command.sequence!.join(" → ")],
-        title: command.title,
-        ...(command.description ? { description: command.description } : {}),
-      })), [registry.commands, workspace.focusedPane, workspace.focusedRegion]);
-
-  const tokens = useMemo(
-    () => query.trim().toLowerCase().split(/\s+/).filter(Boolean),
-    [query],
-  );
-  const sections = useMemo(() => {
-    const all: { title: string; rows: ShortcutRow[]; active?: boolean }[] = [
-      { title: "Workspace navigation", rows: NAVIGATION, active: true },
-      { title: "Discovery and commands", rows: DISCOVERY },
-      { title: "Direct actions", rows: DIRECT_ACTIONS },
-      // Reference material stays readable from every focus; it lights
-      // up while the reader owns the keys.
-      {
-        title: "Conversation reading",
-        rows: CONVERSATION,
-        active: workspace.focusedRegion === "conversation.transcript",
-      },
-      {
-        title: "Code Review",
-        rows: CODE_REVIEW,
-        active: workspace.focusedRegion?.startsWith("review.") === true,
-      },
-      ...(paneCommands.length > 0
-        ? [{
-          title: `${workspace.focusedRegion ?? workspace.focusedPane} commands`,
-          rows: paneCommands,
-          active: true,
-        }]
-        : []),
-    ];
-    return all
-      .map((section) => ({
-        ...section,
-        rows: filterShortcutRows(section.title, section.rows, tokens),
-      }))
-      .filter((section) => section.rows.length > 0);
-  }, [paneCommands, tokens, workspace.focusedPane, workspace.focusedRegion]);
-
+  sections: readonly { title: string; rows: ShortcutRow[]; active?: boolean | undefined }[];
+  query: string;
+  searchRef: React.RefObject<HTMLInputElement | null>;
+  bodyRef: React.RefObject<HTMLDivElement | null>;
+  pendingGo: React.RefObject<number>;
+}) {
   return (
-    <ModalLayer onDismiss={onClose} closeOnEscape>
-      <Overlay intent="inspector" title="Keyboard shortcuts" subtitle={`Vim-first navigation · ${workspace.focusedRegion ?? workspace.focusedPane}`} onClose={onClose}
-        shortcuts={[{ keys: "j/k", label: "Line" }, { keys: "Ctrl+D/U", label: "Half" }, { keys: "gg/G", label: "Top · Bottom" }, { keys: "/", label: "Search" }]}>
-      <Box tabIndex={0} autoFocus onKeyDown={event => handleShortcutsDialogKeyDown(event, searchRef, bodyRef, pendingGo)} sx={{ overflow: "auto", minHeight: 0 }}>
-      <Box ref={bodyRef} data-desktop-modal-keys="own">
-      <ShortcutsFilterBar inputRef={searchRef} query={query} onChange={setQuery} />
+    <ModalPane
+      pane="list"
+      label="Shortcuts"
+      order={2}
+      entry="[data-shortcut-catalog-cursor]"
+      routeMotions="h j k l"
+      onKeyDown={(event) => handleShortcutsDialogKeyDown(event, searchRef, bodyRef, pendingGo)}
+      sx={{ flex: 1, overflowY: "auto" }}
+    >
       <Box
+        ref={bodyRef}
         sx={{
           p: 1.5,
           display: "grid",
@@ -129,10 +86,167 @@ function DesktopShortcutsDialogContent({
           />
         ))}
       </Box>
-      </Box>
-      </Box>
-      </Overlay>
-    </ModalLayer>
+    </ModalPane>
   );
 }
 
+function shortcutStatusHints(focus: ModalCockpitFocus, query: string) {
+  if (focus.pane === "search")
+    return [
+      { keys: "⌃J/K", label: "Move list" },
+      ...(query ? [{ keys: "Esc", label: "Clear filter" }] : []),
+    ];
+  if (focus.pane === "categories")
+    return [
+      { keys: "h/l", label: "Category" },
+      { keys: "↵", label: "Select" },
+    ];
+  return [
+    { keys: "j/k", label: "Line" },
+    { keys: "⌃D/U", label: "Half" },
+    { keys: "gg/G", label: "Top · Bottom" },
+    { keys: "/", label: "Search" },
+  ];
+}
+
+function DesktopShortcutsDialogContent({ onClose }: { onClose: () => void }): React.JSX.Element {
+  const workspace = useDesktopWorkspace();
+  const registry = useDesktopCommands();
+  const [query, setQuery] = useState("");
+  const [category, setCategory] = useState("All");
+  const searchRef = useRef<HTMLInputElement>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const pendingGo = useRef(0);
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => bodyRef.current?.parentElement?.focus());
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  const paneCommands = useMemo<ShortcutRow[]>(
+    () =>
+      registry.commands
+        .filter(
+          (command) =>
+            (command.contexts || command.regions) &&
+            (!command.contexts || command.contexts.includes(workspace.focusedPane)) &&
+            (!command.regions ||
+              (!!workspace.focusedRegion && command.regions.includes(workspace.focusedRegion))) &&
+            Boolean(command.shortcut || command.sequence?.length),
+        )
+        .map((command) => ({
+          keys: [command.shortcut ?? command.sequence!.join(" → ")],
+          title: command.title,
+          ...(command.description ? { description: command.description } : {}),
+        })),
+    [registry.commands, workspace.focusedPane, workspace.focusedRegion],
+  );
+
+  const terms = useMemo(() => query.trim().toLowerCase().split(/\s+/).filter(Boolean), [query]);
+  const all = useMemo(
+    () => [
+      { title: "Workspace navigation", rows: NAVIGATION, active: true },
+      { title: "Discovery and commands", rows: DISCOVERY },
+      { title: "Direct actions", rows: DIRECT_ACTIONS },
+      {
+        title: "Conversation reading",
+        rows: CONVERSATION,
+        active: workspace.focusedRegion === "conversation.transcript",
+      },
+      {
+        title: "Code Review",
+        rows: CODE_REVIEW,
+        active: workspace.focusedRegion?.startsWith("review.") === true,
+      },
+      ...(paneCommands.length > 0
+        ? [
+            {
+              title: `${workspace.focusedRegion ?? workspace.focusedPane} commands`,
+              rows: paneCommands,
+              active: true,
+            },
+          ]
+        : []),
+    ],
+    [paneCommands, workspace.focusedPane, workspace.focusedRegion],
+  );
+  const activeCategory = all.some((section) => section.title === category) ? category : "All";
+  const sections = all
+    .filter((section) => activeCategory === "All" || section.title === activeCategory)
+    .map((section) => ({
+      ...section,
+      rows: filterShortcutRows(section.title, section.rows, terms),
+    }))
+    .filter((section) => section.rows.length > 0);
+  const count = sections.reduce((total, section) => total + section.rows.length, 0);
+
+  return (
+    <ModalLayer onDismiss={onClose} closeOnEscape>
+      <FocusTrap open>
+        <Box tabIndex={-1} sx={{ minHeight: 0, maxWidth: "100%", outline: "none" }}>
+          <Overlay
+            intent="inspector"
+            title="Keyboard shortcuts"
+            subtitle={`Vim-first navigation · ${workspace.focusedRegion ?? workspace.focusedPane}`}
+            onClose={onClose}
+            bodyPadding={false}
+            statusDetail={`${activeCategory} · ${count} shortcuts`}
+            shortcuts={(focus) => shortcutStatusHints(focus, query)}
+          >
+            <Box
+              data-desktop-modal-keys="own"
+              sx={{
+                display: "flex",
+                flexDirection: "column",
+                flex: 1,
+                minHeight: 0,
+                p: uiSize(8),
+                gap: uiSize(6),
+              }}
+            >
+              <ModalPane
+                pane="search"
+                label="Filter"
+                order={0}
+                entry="input"
+                entryMode="input"
+                routeMotions="h l"
+                data-modal-escape-claim={query ? "" : undefined}
+                sx={{
+                  flexShrink: 0,
+                  pb: uiSize(6),
+                  "& [data-input-picker-footer]": { display: "none" },
+                }}
+              >
+                <ShortcutsFilterBar inputRef={searchRef} query={query} onChange={setQuery} />
+              </ModalPane>
+              <ModalPane
+                pane="categories"
+                label="Categories"
+                order={1}
+                entry="[aria-selected='true']"
+                sx={{ flexShrink: 0, p: uiSize(4), overflowX: "auto" }}
+              >
+                <SegmentedTabs
+                  value={activeCategory}
+                  onChange={setCategory}
+                  aria-label="Shortcut category"
+                  vimKeys
+                  options={["All", ...all.map((section) => section.title)].map((title) => ({
+                    value: title,
+                    label: title,
+                  }))}
+                />
+              </ModalPane>
+              <ShortcutListPane
+                sections={sections}
+                query={query}
+                searchRef={searchRef}
+                bodyRef={bodyRef}
+                pendingGo={pendingGo}
+              />
+            </Box>
+          </Overlay>
+        </Box>
+      </FocusTrap>
+    </ModalLayer>
+  );
+}

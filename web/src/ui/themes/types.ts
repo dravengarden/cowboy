@@ -84,6 +84,8 @@ export interface ThemeDefinition {
   readonly name: string;
   readonly family: string;
   readonly appearance: ThemeAppearance;
+  /** Physical filter behind Desktop modal scrims (never behind popups). */
+  readonly backdropBlur: string;
   /** Community lineage; absent for Matrix's own themes. */
   readonly source?: ThemeSource | undefined;
   readonly palette: ThemePalette;
@@ -217,6 +219,9 @@ export const TOKEN_KEYS = [
   ...ANSI_KEYS.map((key) => `terminal.ansi.${key}` as const),
 ] as const;
 export type TokenKey = (typeof TOKEN_KEYS)[number];
+/** Non-colour CSS effects are separate from the resolver's colour/shadow
+ * vocabulary and contrast matrix. */
+export type SurfaceEffectKey = "surface.backdropBlur";
 export type FlatTokens = Readonly<Record<TokenKey, string>>;
 
 /** A typed nested view derived from the same dotted-key vocabulary. */

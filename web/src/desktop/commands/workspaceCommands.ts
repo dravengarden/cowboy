@@ -119,24 +119,36 @@ function discoveryCommands(live: MutableRefObject<CommandHostState>): DesktopCom
     {
       id: "commandPalette.open",
       title: "Open Command Palette",
-      description: "Search sessions, drafts and commands",
+      description: "Search sessions, drafts, commands and settings",
       group: "Open",
       shortcut: DESKTOP_SHORTCUTS.commands,
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.commandPalette),
       allowInEditor: true,
-      run: () => {
-        live.current.openPalette();
-      },
+      run: () => live.current.openPalette("all"),
     },
     {
-      id: "session.switch",
-      title: "Switch Session",
-      description: "Label every session with a letter, then press it to open",
-      group: "Session",
+      id: "workspace.fuzzySearch",
+      title: "Global Fuzzy Search",
+      description: "Search sessions, drafts, commands and settings",
+      group: "Open",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.switchSession),
+      allowInEditor: true,
+      run: () => live.current.openPalette("all"),
+    },
+    {
+      id: "session.jumpVisible",
+      title: "Jump to visible session",
+      description: "Label the visible Sessions rows, then press a letter to open one",
+      group: "Session",
+      sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.sessionsJump),
+      leaderAnywhere: true,
       run: () => {
-        if (sessionsListMounted() && currentSessionJumpTargets().length > 0) {
-          live.current.leader?.open("sessions");
+        if (
+          live.current.leader &&
+          sessionsListMounted() &&
+          currentSessionJumpTargets().length > 0
+        ) {
+          live.current.leader.open("sessions");
         } else live.current.openPalette("sessions");
       },
     },

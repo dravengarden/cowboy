@@ -4,6 +4,8 @@ import {
   desktopRecentAge,
   desktopRecentDigit,
   filterRecentItems,
+  moveRecentIndex,
+  recentFilterKeyAction,
   stepRecentIndex,
 } from "./DesktopRecentDialog.tsx";
 
@@ -40,7 +42,48 @@ test("filterRecentItems matches multi-token queries across title, detail, and ki
     { key: "d1", kind: "draft" as const, title: "Release Notes", detail: "v3.144", at: 200 },
   ];
   assertEquals(filterRecentItems(items, "").length, 2);
-  assertEquals(filterRecentItems(items, "desktop cowboy").map((i) => i.key), ["s1"]);
-  assertEquals(filterRecentItems(items, "draft release").map((i) => i.key), ["d1"]);
+  assertEquals(
+    filterRecentItems(items, "desktop cowboy").map((i) => i.key),
+    ["s1"],
+  );
+  assertEquals(
+    filterRecentItems(items, "draft release").map((i) => i.key),
+    ["d1"],
+  );
   assertEquals(filterRecentItems(items, "missing"), []);
+});
+
+test("Recent filter uses physical Control motions, keeps IME composition, and leaves Command alone", () => {
+  const stroke = (code: string, overrides: Partial<KeyboardEvent> = {}) =>
+    ({
+      code,
+      key: "Process",
+      keyCode: 229,
+      ctrlKey: true,
+      metaKey: false,
+      altKey: false,
+      shiftKey: false,
+      isComposing: false,
+      target: null,
+      ...overrides,
+    }) as KeyboardEvent;
+  assertEquals(recentFilterKeyAction(stroke("KeyJ")), 1);
+  assertEquals(recentFilterKeyAction(stroke("KeyK")), -1);
+  assertEquals(recentFilterKeyAction(stroke("KeyH")), "cancel");
+  assertEquals(recentFilterKeyAction(stroke("KeyL")), "choose");
+  assertEquals(recentFilterKeyAction(stroke("KeyD")), 8);
+  assertEquals(recentFilterKeyAction(stroke("KeyU")), -8);
+  assertEquals(recentFilterKeyAction(stroke("KeyJ", { isComposing: true })), null);
+  assertEquals(recentFilterKeyAction(stroke("KeyH", { ctrlKey: false, metaKey: true })), null);
+  assertEquals(recentFilterKeyAction(stroke("KeyL", { shiftKey: true })), null);
+  assertEquals(recentFilterKeyAction(stroke("Escape", { ctrlKey: false })), "cancel");
+});
+
+test("Recent Control moves preserve the existing one-row wrap and bound paging", () => {
+  assertEquals(moveRecentIndex(0, 0, 8), 0);
+  assertEquals(moveRecentIndex(3, 2, 1), 0);
+  assertEquals(moveRecentIndex(3, 0, -1), 2);
+  assertEquals(moveRecentIndex(3, 1, 8), 2);
+  assertEquals(moveRecentIndex(25, 5, 8), 13);
+  assertEquals(moveRecentIndex(25, 5, -8), 0);
 });

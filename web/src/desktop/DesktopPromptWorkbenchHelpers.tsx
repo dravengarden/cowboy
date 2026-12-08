@@ -20,7 +20,7 @@ import {
 import type { DesktopPromptBuffer } from "./promptBuffer";
 import type { V4NewPromptCallbacks } from "./prompt/usePromptBufferActions";
 import type { usePromptBufferActions } from "./prompt/usePromptBufferActions";
-import { DESKTOP_FOCUS_PROMPT_SHORTCUT } from "./commands/workspaceShortcuts";
+import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
 import { PromptConfirmModal } from "./prompt/PromptConfirmModal";
 
 export interface DesktopWorkbenchCanvasProps {
@@ -133,6 +133,7 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
       ref={composerPaperRef}
       data-composer-stack-slot="primary"
       data-desktop-region={browsing ? undefined : "prompt.composer"}
+      data-desktop-prompt-session={sessionId}
       data-desktop-claims="[ ]"
       data-desktop-focus-default={true}
       tabIndex={-1}
@@ -156,8 +157,8 @@ export function DesktopWorkbenchCanvas(props: DesktopWorkbenchCanvasProps): Reac
     >
       <Suspense fallback={null}>
         <DesktopRegionShortcut
-          shortcut={DESKTOP_FOCUS_PROMPT_SHORTCUT}
-          title="Focus prompt editor"
+          shortcut={DESKTOP_SHORTCUTS.insertPrompt}
+          title="Write to the Agent (Insert)"
           showWhenPane="prompt"
           hideWhenRegion="prompt.composer"
           sx={{ position: "absolute", top: 10, right: 10, zIndex: 4 }}

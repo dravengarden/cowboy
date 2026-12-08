@@ -24,6 +24,7 @@ export const GITHUB_DARK: ThemeDefinition = {
   name: "GitHub Dark",
   family: "GitHub",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#0d1117",
@@ -78,6 +79,7 @@ export const GITHUB_DARK: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(4, 10, 20, 0.72)",
     // Side bar and bottom panel sit on the darker `canvas.inset`.
     "surface.subtle": "#010409",
   },
@@ -88,6 +90,7 @@ export const GITHUB_DARK_DIMMED: ThemeDefinition = {
   name: "GitHub Dark Dimmed",
   family: "GitHub",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#22272e",
@@ -143,6 +146,7 @@ export const GITHUB_DARK_DIMMED: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(10, 19, 31, 0.70)",
     // Side bar and bottom panel sit on the darker `canvas.inset`.
     "surface.subtle": "#1c2128",
   },
@@ -153,6 +157,7 @@ export const GITHUB_LIGHT: ThemeDefinition = {
   name: "GitHub Light",
   family: "GitHub",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#ffffff",
@@ -205,5 +210,8 @@ export const GITHUB_LIGHT: ThemeDefinition = {
       brightCyan: "#3192aa",
       brightWhite: "#8c959f",
     },
+  },
+  overrides: {
+    "surface.scrim": "rgba(195, 218, 247, 0.60)",
   },
 };
