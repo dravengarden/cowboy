@@ -1219,7 +1219,7 @@ mod tests {
         assert!(resp.capabilities.supports_idle_rollover);
         assert!(!resp.strategy.rollover.policy_restricted);
         assert!(resp.strategy.rollover.supported);
-        assert_eq!(resp.strategy.rollover.recommended_idle_minutes, Some(120));
+        assert_eq!(resp.strategy.rollover.recommended_idle_minutes, Some(60));
         assert_eq!(
             resp.context_used, None,
             "restored resumable session with no usage is null"
