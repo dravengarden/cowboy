@@ -33,8 +33,9 @@ import {
   shouldWindowLiveTranscript,
   typicalTranscriptRowHeight,
 } from "../transcriptLiveWindow";
+import { columnReverseDistanceFromLatest } from "../transcriptScrollAnchor";
 import { shouldPaintTranscriptLifecycle } from "../transcriptLoadingPresentation";
-import { shouldShowClearedConversationEmptyState } from "../transcriptViewport";
+import { deferHistoryPrepend, shouldShowClearedConversationEmptyState } from "../transcriptViewport";
 import { completedTurnForkPointMap } from "../turnForkPoints";
 import { hasUnresolvedPermission, isCurrentTurnStreamingItem, shouldPreviewAssistantLinks } from "../turnWaiting";
 import { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
@@ -345,10 +346,10 @@ function useLiveTranscriptWindow(
     const observer = new IntersectionObserver(
       (entries) => {
         const entry = entries[0];
-        if (!entry?.isIntersecting) return;
+        if (!entry?.isIntersecting || nativeScrollActiveRef.current) return;
         if (expanding) {
           setExpandingRows(null);
-        } else if (!nativeScrollActiveRef.current && entry.intersectionRect.height > 1) {
+        } else if (entry.intersectionRect.height > 1) {
           setLiveMountedRows((current) => current === null
             ? null
             : Math.max(current, mountedRows + DETACH_ROWS_PER_FRAME));
@@ -396,12 +397,21 @@ function usePresentedTimelineCatchup(
   // translate and is the intermittent drawer hitch.
   if (!renderPausedRef.current && !drawerCatchupActiveRef.current) {
     presentedTimelineRef.current = timeline;
+    refs.historyPrependDeferredRef.current = false;
   } else if (managesScrollHistory) {
-    // Native momentum keeps live tail changes frozen, but an older history page
-    // is safe to reveal immediately: column-reverse inserts it above the current
-    // viewport and preserves every already-visible envelope by reference. Do
-    // not make a 10ms page wait for a long trackpad/touch settle interval.
-    presentedTimelineRef.current = revealHistoryPrepend(presentedTimelineRef.current, timeline);
+    // Reuse the scroll listener's last sample, not a layout read during a
+    // streaming React render. Only an actual older prefix can be deferred.
+    const geom = refs.lastLayoutGeometryRef.current;
+    const hasOlderPrefix = timeline[0] !== undefined && presentedTimelineRef.current[0] !== undefined &&
+      timeline[0].seq < presentedTimelineRef.current[0].seq;
+    const deferred = hasOlderPrefix && refs.nativeScrollActiveRef.current && (!geom || deferHistoryPrepend(
+      true, geom.scrollHeight - geom.clientHeight - columnReverseDistanceFromLatest(geom.scrollTop),
+      geom.clientHeight,
+    ));
+    // Near the retained edge history is immediately useful. Far from it,
+    // keep the prefix frozen until the native gesture releases ownership.
+    refs.historyPrependDeferredRef.current = Boolean(deferred);
+    if (!deferred) presentedTimelineRef.current = revealHistoryPrepend(presentedTimelineRef.current, timeline);
   }
   const presentedTimeline = presentedTimelineRef.current;
   startDrawerCatchupRef.current = (): void => {

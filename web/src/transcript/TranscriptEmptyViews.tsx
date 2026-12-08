@@ -201,7 +201,7 @@ export function ScrollbackLoadingSkeleton({
         pointerEvents: failed ? "auto" : "none",
         userSelect: "none",
         WebkitUserSelect: "none",
-        transition: "height 160ms ease-out, opacity 140ms ease",
+        transition: "opacity 140ms ease",
         opacity: failed ? 1 : loading ? 0.72 : 0.42,
       }}
     >

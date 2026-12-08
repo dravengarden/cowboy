@@ -87,6 +87,7 @@ function useVisibleScrollbackBoundary(args: {
       if (el && currentPaging && boundary) {
         if (
           stick.current &&
+          !refs.nativeScrollActiveRef.current &&
           el.scrollHeight > el.clientHeight + 1 &&
           columnReverseDistanceFromLatest(el.scrollTop) > 1
         ) {
@@ -194,7 +195,7 @@ function createOlderPageRequester(args: {
     const run = ++scrollbackFillRunRef.current;
     scrollbackFillActiveRef.current = true;
     setScrollbackFailed(false);
-    const targetHeight = scrollbackRequestHeight(el);
+    const targetHeight = scrollbackRequestHeight(el, refs.nativeScrollActiveRef.current);
     const idleBandHeight =
       el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]")?.getBoundingClientRect()
         .height ?? 0;

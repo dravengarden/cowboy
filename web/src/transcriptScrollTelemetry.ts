@@ -604,8 +604,9 @@ export async function waitForScrollbackMount(
   previousRowCount: number,
   previousContentHeight: number,
   stillCurrent: () => boolean,
+  deferred: () => boolean = () => false,
 ): Promise<boolean> {
-  const deadline = performance.now() + SCROLLBACK_MOUNT_WAIT_MS;
+  let deadline = performance.now() + SCROLLBACK_MOUNT_WAIT_MS;
   const changed = (): boolean => {
     const bandHeight = el.querySelector<HTMLElement>(
       "[data-transcript-scrollback-fill]",
@@ -614,10 +615,11 @@ export async function waitForScrollbackMount(
     const contentHeight = Math.max(0, el.scrollHeight - bandHeight);
     return rowCount > previousRowCount || contentHeight > previousContentHeight + 1;
   };
-  while (stillCurrent() && performance.now() < deadline) {
+  while (stillCurrent() && (deferred() || performance.now() < deadline)) {
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     if (!stillCurrent()) return false;
-    if (changed()) return true;
+    if (deferred()) deadline = performance.now() + SCROLLBACK_MOUNT_WAIT_MS;
+    else if (changed()) return true;
     await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 32));
   }
   return stillCurrent() && changed();

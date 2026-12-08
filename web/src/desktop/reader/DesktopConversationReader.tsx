@@ -144,6 +144,7 @@ export function DesktopConversationReader({
             data-desktop-navigation="scroll"
             data-desktop-focus-default
             data-ui-conversation-reader
+            data-reader-follow-held-off={reader.cursor ? "true" : undefined}
             data-desktop-claims={reader.inScope ? reader.keyClaims : undefined}
             data-desktop-keys={reader.vim.active ? "own" : undefined}
             data-transcript-vim-active={reader.vim.active ? "" : undefined}

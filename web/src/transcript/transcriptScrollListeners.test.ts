@@ -2,7 +2,7 @@ import { spyOn, test } from "bun:test";
 import { assertEquals } from "../../../tools/test-assert.ts";
 import { isUiTelemetryBusy } from "../uiTelemetry";
 import { createScrollCoreHelpers, type ScrollMutableState } from "./transcriptScrollCore";
-import { bindScrollInteractionReset } from "./transcriptScrollListeners";
+import { bindScrollInteractionReset, createInputScrollHandlers, createOnScrollHandler } from "./transcriptScrollListeners";
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 test("dropped touch end watchdog releases render ownership and telemetry", () => {
@@ -17,7 +17,7 @@ test("dropped touch end watchdog releases render ownership and telemetry", () =>
     cancelHistoryRelease: noop,
   } as unknown as TranscriptSharedRefs;
   const state: ScrollMutableState = {
-    touching: true, pointerScrolling: false, magneticArmed: false,
+    touching: true, pointerScrolling: false, magneticArmed: false, magneticSettling: false, magneticCancelled: false,
     directManipulationCount: 0, directManipulationShouldFollow: false,
     nativeScrollSettleTimer: undefined, directManipWatchdogTimer: undefined,
     driftRepinRaf: 0, lastMousePoint: null,
@@ -54,6 +54,123 @@ test("dropped touch end watchdog releases render ownership and telemetry", () =>
   } finally {
     unbind();
     core.resetStuckInteraction();
+    timer.mockRestore();
+  }
+});
+
+function scrollFixture() {
+  const ref = <T>(current: T) => ({ current });
+  const noop = () => {};
+  let focusedMessage = false;
+  let requests = 0;
+  const writes: ScrollToOptions[] = [];
+  const rect = { top: 0, left: 0, right: 500, bottom: 500, width: 500, height: 500 };
+  const el = {
+    scrollTop: -30, scrollHeight: 2000, clientHeight: 500, offsetWidth: 500, clientWidth: 500,
+    closest: () => null,
+    querySelector: (selector: string) => focusedMessage && selector === "[data-reader-focused-message]" ? {} : null,
+    querySelectorAll: () => [],
+    getBoundingClientRect: () => rect,
+    ownerDocument: { defaultView: null, elementFromPoint: () => null },
+    scrollTo: (options: ScrollToOptions) => writes.push(options),
+  } as unknown as HTMLDivElement;
+  const refs = {
+    stick: ref(false), freezeRef: ref({ key: null, self: false }),
+    prependJumpGuardRef: ref(null), lastLayoutGeometryRef: ref(null),
+    nativeScrollActiveRef: ref(false), viewportRestoreActiveRef: ref(false),
+    sessionIdRef: ref("magnetic-test"), workingRef: ref(true),
+    managesScrollHistoryRef: ref(true), renderPausedRef: ref(false),
+    setRenderPausedForScroll: noop, setDrawerCatchupStep: noop, setFollowingLive: noop,
+    cancelHistoryRelease: noop, scheduleHistoryRelease: noop,
+    expandRecycledRowsRef: ref(noop), reportScrollableRef: ref(noop),
+    magneticHapticsRef: ref(false), historyPrefetchArmedRef: ref(true),
+    drawerCatchupActiveRef: ref(false), pagingRef: ref({ reachedStart: false, beforeSeq: 20 }),
+    requestOlderPageRef: ref(() => { requests += 1; }),
+    scrollbackRetryCountRef: ref(0),
+  } as unknown as TranscriptSharedRefs;
+  const state: ScrollMutableState = {
+    touching: false, pointerScrolling: false, magneticArmed: false, magneticSettling: false, magneticCancelled: false,
+    directManipulationCount: 0, directManipulationShouldFollow: false,
+    nativeScrollSettleTimer: undefined, directManipWatchdogTimer: undefined,
+    driftRepinRaf: 0, lastMousePoint: null,
+  };
+  const core = createScrollCoreHelpers(el, true, refs, state);
+  const input = createInputScrollHandlers(el, refs, state, core);
+  const onScroll = createOnScrollHandler(el, refs, state, core);
+  return { el, refs, state, core, input, onScroll, writes, requests: () => requests,
+    focusMessage: () => { focusedMessage = true; } };
+}
+
+test("detached wheel input only requests the armed oldest-edge fallback", () => {
+  const f = scrollFixture();
+  const wheel = { deltaY: -120, deltaX: 0, target: null } as WheelEvent;
+  try {
+    f.input.onWheel(wheel);
+    assertEquals(f.requests(), 0);
+    f.el.scrollTop = -1500;
+    f.input.onWheel(wheel);
+    f.input.onWheel(wheel);
+    assertEquals(f.requests(), 1);
+    assertEquals(f.refs.historyPrefetchArmedRef.current, false);
+  } finally {
+    f.core.resetStuckInteraction();
+  }
+});
+
+test("magnetic smooth frames retain follow; genuine input cancels and cursor prevents settling", () => {
+  const originalMatchMedia = globalThis.matchMedia;
+  globalThis.matchMedia = (() => ({ matches: false })) as typeof matchMedia;
+  const callbacks = new Map<number, () => void>();
+  const originalTimeout = globalThis.setTimeout;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation((callback, delay, ...args) => {
+    if (delay === 240 || delay === 360) {
+      callbacks.set(delay, callback as () => void);
+      return originalTimeout(() => {}, delay);
+    }
+    return originalTimeout(callback, delay, ...args);
+  });
+  const f = scrollFixture();
+  try {
+    f.core.markNativeScrollActive("wheel");
+    callbacks.get(240)!();
+    assertEquals(f.state.magneticSettling, true);
+    assertEquals(f.refs.stick.current, true);
+    f.el.scrollTop = -15;
+    f.onScroll();
+    assertEquals(f.refs.stick.current, true);
+    assertEquals(f.state.magneticSettling, true);
+    f.input.onWheel({ deltaY: 10, deltaX: 0, target: null } as WheelEvent);
+    assertEquals(f.state.magneticSettling, false);
+    assertEquals(f.refs.stick.current, false);
+    assertEquals(f.writes.at(-1), { top: -15, behavior: "instant" });
+    callbacks.get(240)!();
+    assertEquals(f.refs.stick.current, false);
+    assertEquals(f.refs.nativeScrollActiveRef.current, false);
+
+    for (const interrupt of [
+      () => f.input.onTouchStart(),
+      () => f.input.onPointerDown({ pointerType: "mouse", button: 0, clientX: 20 } as PointerEvent),
+      () => f.input.onKeyDown({ key: "ArrowDown" } as KeyboardEvent),
+    ]) {
+      f.core.markNativeScrollActive("wheel");
+      callbacks.get(240)!();
+      assertEquals(f.state.magneticSettling, true);
+      interrupt();
+      assertEquals(f.state.magneticSettling, false);
+      assertEquals(f.refs.stick.current, false);
+      f.core.resetStuckInteraction();
+    }
+
+    const beforeFocusWrites = f.writes.length;
+    f.focusMessage();
+    f.core.markNativeScrollActive("wheel");
+    callbacks.get(240)!();
+    assertEquals(f.refs.stick.current, false);
+    assertEquals(f.state.magneticSettling, false);
+    assertEquals(f.writes.length, beforeFocusWrites);
+  } finally {
+    f.core.resetStuckInteraction();
+    globalThis.matchMedia = originalMatchMedia;
     timer.mockRestore();
   }
 });

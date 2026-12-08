@@ -406,8 +406,32 @@ export function detectUncompensatedPrependJump({
 }): boolean {
   const jumpMag = stepDelta * awayDirection;
   const expected = addedHeight - clientHeightDelta;
-  return addedHeight >= 160 && jumpMag >= Math.max(240, addedHeight * 0.65) &&
-    jumpMag <= Math.max(addedHeight, expected) + 320;
+  // Sparse pages need a much tighter tolerance: a normal wheel step must
+  // not match a small prepend merely because it happened in the same frame.
+  const tolerance = addedHeight < 160
+    ? Math.max(2, Math.min(12, addedHeight * 0.15))
+    : Math.min(320, addedHeight * 0.35);
+  return addedHeight > 1 && jumpMag >= Math.max(2, expected - tolerance) &&
+    jumpMag <= Math.max(addedHeight, expected) + tolerance;
+}
+
+/** Match either a jump by the added extent or a WebKit reset to zero. */
+export function prependJumpCorrection(
+  previousTop: number, currentTop: number, addedHeight: number, clientHeightDelta: number,
+  synchronous = false,
+): number | null {
+  // On a confirmed layout change, even a small reset to zero is a jump.
+  // A delayed event near latest may instead be the reader's own motion.
+  if (Math.abs(currentTop) <= 0.5 && Math.abs(previousTop) > (synchronous ? 2 : 72) &&
+      Math.abs(clientHeightDelta) <= 1) {
+    return previousTop;
+  }
+  const awayDirection = previousTop > 0.5 || (Math.abs(previousTop) <= 0.5 && currentTop > 0.5) ? 1 : -1;
+  if (!detectUncompensatedPrependJump({
+    stepDelta: currentTop - previousTop, addedHeight, clientHeightDelta, awayDirection,
+  })) return null;
+  const corrected = currentTop - awayDirection * addedHeight;
+  return awayDirection === -1 ? Math.min(0, corrected) : Math.max(0, corrected);
 }
 
 export function compensatedPrependScrollTop({

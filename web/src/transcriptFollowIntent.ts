@@ -19,7 +19,7 @@ export function canNestedElementScrollVertically(
   boundary: HTMLElement,
   deltaY: number,
 ): boolean {
-  if (deltaY === 0 || !(target instanceof Element)) return false;
+  if (deltaY === 0 || target === null || !(target instanceof Element)) return false;
   const view = boundary.ownerDocument.defaultView;
   if (!view) return false;
   let node: Element | null = target;

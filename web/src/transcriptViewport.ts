@@ -311,6 +311,16 @@ export interface HistoryPrefetchInput {
   threshold: number;
 }
 
+/** Wheel input only pages directly when native scrolling cannot move farther. */
+export function wheelHistoryPrefetch(armed: boolean, fromTop: number): boolean {
+  return armed && fromTop <= 2;
+}
+
+/** Do not change the off-screen extent under native momentum. */
+export function deferHistoryPrepend(active: boolean, fromTop: number, viewportHeight: number): boolean {
+  return active && fromTop > viewportHeight;
+}
+
 export function historyPrefetchTransition(
   input: HistoryPrefetchInput,
 ): { armed: boolean; request: boolean } {
@@ -375,6 +385,7 @@ export interface TranscriptMagnetInput {
   touching: boolean;
   fromBottom: number;
   threshold: number;
+  followHeldOff?: boolean;
 }
 
 /** History always owns bottom-following. Page View only owns it while its live
@@ -385,6 +396,7 @@ export function shouldMagnetizeTranscript(
 ): boolean {
   return (input.history || input.working) &&
     input.detached &&
+    !input.followHeldOff &&
     !input.touching &&
     input.fromBottom <= input.threshold;
 }

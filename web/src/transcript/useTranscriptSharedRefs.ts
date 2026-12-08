@@ -5,8 +5,7 @@ import type { Envelope } from "../protocol";
 import { releaseFollowedHistory } from "../store";
 import {
   columnReverseDistanceFromLatest,
-  compensatedPrependScrollTop,
-  detectUncompensatedPrependJump,
+  prependJumpCorrection,
   isTimelineHistoryPrepend,
   createFreezeAnchor,
   scrollTranscriptToOldest,
@@ -52,6 +51,7 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
   const freezeRef = useRef<FreezeAnchor>(createFreezeAnchor());
   const prependJumpGuardRef = useRef<{
     addedHeight: number; preScrollTop: number; preClientHeight: number; expiresAt: number;
+    pageHeights?: number[];
   } | null>(null);
   const lastLayoutGeometryRef = useRef<ScrollGeometry | null>(null);
   const nativeScrollActiveRef = useRef(false);
@@ -81,6 +81,7 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
     onScrollableChangeRef.current?.(v);
   };
   const presentedTimelineRef = useRef(timeline);
+  const historyPrependDeferredRef = useRef(false);
   const latestTimelineRef = useRef(timeline);
   latestTimelineRef.current = timeline;
   return {
@@ -108,6 +109,7 @@ function useTranscriptCoreRefs(input: TranscriptSharedRefsInput) {
     lastScrollableRef,
     reportScrollableRef,
     presentedTimelineRef,
+    historyPrependDeferredRef,
     latestTimelineRef,
   };
 }
@@ -220,17 +222,13 @@ export type PrependJumpRefs = Pick<TranscriptSharedRefs,
   "parentRef" | "stick" | "viewportRestoreActiveRef" | "freezeRef" |
   "prependJumpGuardRef" | "lastLayoutGeometryRef">;
 
-export function recoverPrependJump(
+function recoverPrependJump(
   el: HTMLElement, refs: PrependJumpRefs, geom: ScrollGeometry,
-  addedHeight: number, ctx: TranscriptScrollContext, phase: "layout" | "scroll",
+  addedHeight: number, correctedTop: number, ctx: TranscriptScrollContext, phase: "layout" | "scroll",
 ): void {
-  refs.prependJumpGuardRef.current = null;
   refs.freezeRef.current.self = true;
-  el.scrollTop = compensatedPrependScrollTop({
-    currentScrollTop: geom.scrollTop, addedHeight,
-    scrollHeight: geom.scrollHeight, clientHeight: geom.clientHeight,
-    awayDirection: geom.scrollTop > 0.5 ? 1 : -1,
-  });
+  const maxScroll = Math.max(0, geom.scrollHeight - geom.clientHeight);
+  el.scrollTop = Math.max(-maxScroll, Math.min(maxScroll, correctedTop));
   transcriptScrollTracker(el).onPrependJumpRecovered(phase, geom.scrollTop, el.scrollTop, addedHeight, ctx);
 }
 
@@ -249,20 +247,58 @@ export function checkLayoutPrepend(
   const geom = { scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight };
   if (prev && isTimelineHistoryPrepend(previous, next)) {
     const addedHeight = geom.scrollHeight - prev.scrollHeight;
-    if (addedHeight >= 160) {
-      if (detectUncompensatedPrependJump({
-        stepDelta: geom.scrollTop - prev.scrollTop, addedHeight,
-        clientHeightDelta: geom.clientHeight - prev.clientHeight,
-        awayDirection: geom.scrollTop > 0.5 ? 1 : -1,
-      })) {
-        recoverPrependJump(el, refs, geom, addedHeight, ctx, "layout");
-      } else {
-        refs.prependJumpGuardRef.current = {
-          addedHeight, preScrollTop: prev.scrollTop, preClientHeight: prev.clientHeight,
-          expiresAt: performance.now() + 500,
-        };
-      }
+    if (addedHeight > 1) {
+      const now = performance.now();
+      const pending = refs.prependJumpGuardRef.current;
+      const pages = pending && pending.expiresAt >= now
+        ? [...(pending.pageHeights ?? [pending.addedHeight]), addedHeight] : [addedHeight];
+      refs.prependJumpGuardRef.current = {
+        addedHeight: pages.reduce((sum, height) => sum + height, 0),
+        pageHeights: pages,
+        preScrollTop: prev.scrollTop, preClientHeight: prev.clientHeight, expiresAt: now + 500,
+      };
+      recoverPendingPrepend(el, refs, prev, geom, ctx, "layout");
     }
   }
   refs.lastLayoutGeometryRef.current = { ...geom, scrollTop: el.scrollTop };
+}
+
+// Pages can commit before WebKit delivers the previous layout's scroll event.
+// Check both the accumulated extent and individual pending pages; consuming
+// one correction must not discard the following page's guard.
+export function recoverPendingPrepend(
+  el: HTMLElement, refs: PrependJumpRefs, previous: ScrollGeometry, geom: ScrollGeometry,
+  ctx: TranscriptScrollContext, phase: "layout" | "scroll",
+): boolean {
+  const guard = refs.prependJumpGuardRef.current;
+  if (!guard) return false;
+  const pages = guard.pageHeights ?? [guard.addedHeight];
+  const clientHeightDelta = geom.clientHeight - guard.preClientHeight;
+  const jumpSize = Math.abs(geom.scrollTop - previous.scrollTop);
+  // A 100px page can also match a 150px aggregate within tolerance. Choose
+  // the closest extent, including a coalesced prefix of several pages.
+  const candidates = pages.map((height, index) => ({ height, start: index, count: 1 }));
+  let prefix = pages[0] ?? 0;
+  for (let index = 1; index < pages.length; index++) {
+    prefix += pages[index]!;
+    candidates.push({ height: prefix, start: 0, count: index + 1 });
+  }
+  const error = (height: number) => Math.abs(jumpSize - Math.max(0, height - clientHeightDelta));
+  candidates.sort((a, b) => error(a.height) - error(b.height));
+  // A reader can deliberately reach zero too. For delayed reset recovery,
+  // require the same pre-layout position rather than undoing a swipe.
+  if (phase === "scroll" && Math.abs(geom.scrollTop) <= 0.5 &&
+      Math.abs(previous.scrollTop - guard.preScrollTop) > 1) return false;
+  for (const { height, start, count } of candidates) {
+    const corrected = prependJumpCorrection(previous.scrollTop, geom.scrollTop, height, clientHeightDelta, phase === "layout");
+    if (corrected === null) continue;
+    const remaining = pages.filter((_, index) => index < start || index >= start + count);
+    refs.prependJumpGuardRef.current = remaining.length ? {
+      ...guard, addedHeight: remaining.reduce((sum, value) => sum + value, 0), pageHeights: remaining,
+      preScrollTop: corrected, preClientHeight: geom.clientHeight,
+    } : null;
+    recoverPrependJump(el, refs, geom, height, corrected, ctx, phase);
+    return true;
+  }
+  return false;
 }

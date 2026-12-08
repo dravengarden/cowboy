@@ -15,21 +15,23 @@ import {
 import { markTranscriptScrollActivity } from "../transcriptRenderPacing";
 import {
   columnReverseDistanceFromLatest,
-  detectUncompensatedPrependJump,
   desktopTranscriptScrollSteps,
   pinTranscriptToLatest,
   scrollColumnReverseAway,
   scrollColumnReverseTowardLatest,
 } from "../transcriptScrollAnchor";
 import type { TranscriptScrollTrigger } from "../transcriptScrollTelemetry";
-import { historyPrefetchTransition, magneticHapticTransition } from "../transcriptViewport";
+import { historyPrefetchTransition, magneticHapticTransition, wheelHistoryPrefetch } from "../transcriptViewport";
 import { VIEWPORT_BACKFILL_PAGE_LIMIT } from "./TranscriptTailIndicators";
 import {
+  bindScrollInteractionReset,
   createScrollCoreHelpers,
   type ScrollCoreHelpers,
   type ScrollMutableState,
 } from "./transcriptScrollCore";
-import { recoverPrependJump, requestTranscriptOldest, type TranscriptSharedRefs, type PrependJumpRefs } from "./useTranscriptSharedRefs";
+import { recoverPendingPrepend, requestTranscriptOldest, type TranscriptSharedRefs, type PrependJumpRefs } from "./useTranscriptSharedRefs";
+
+export { bindScrollInteractionReset } from "./transcriptScrollCore";
 
 function createDirectManipulationHandlers(
   refs: TranscriptSharedRefs,
@@ -53,6 +55,7 @@ function createDirectManipulationHandlers(
   } = refs;
   const { clearDirectManipWatchdog, tracker, sCtx, sGeom, captureAnchor, saveViewport } = core;
   const onDirectManipulationStart = (): void => {
+    if (core.cancelMagneticSettle()) core.detach("direct_manip");
     viewportRestoreActiveRef.current = false;
     setMaskingViewportRestore(false);
     drawerCatchupActiveRef.current = false;
@@ -109,7 +112,7 @@ function createDirectManipulationHandlers(
   return { onDirectManipulationStart, onDirectManipulationEnd };
 }
 
-function createInputScrollHandlers(
+export function createInputScrollHandlers(
   el: HTMLDivElement,
   refs: TranscriptSharedRefs,
   state: ScrollMutableState,
@@ -178,18 +181,20 @@ function createInputScrollHandlers(
       paging &&
       !paging.reachedStart &&
       paging.beforeSeq !== null &&
-      geom.scrollHeight - geom.clientHeight - geom.fromBottom <= geom.clientHeight * 3;
+      wheelHistoryPrefetch(historyPrefetchArmedRef.current, geom.scrollHeight - geom.clientHeight - geom.fromBottom);
     if (!stick.current && !prefetch) return;
     if (canNestedElementScrollVertically(event.target, el, event.deltaY)) return;
     detach("wheel", geom);
     // A short tail can be at the oldest edge without producing a scroll
     // event. Page on the input itself when there is more history.
     if (prefetch) {
+      historyPrefetchArmedRef.current = false;
       refs.scrollbackRetryCountRef.current = 0;
       requestOlderPageRef.current();
     }
   };
   const onPointerDown = (event: PointerEvent): void => {
+    if (state.magneticSettling) markNativeScrollActive("pointer_scrollbar");
     if (event.pointerType !== "mouse" || event.button !== 0) return;
     const rect = el.getBoundingClientRect();
     const scrollbarWidth = Math.max(16, el.offsetWidth - el.clientWidth);
@@ -216,11 +221,11 @@ function createInputScrollHandlers(
     if (isImeKeyEvent(event)) return;
     if (event.key === "Home" || event.key === "End") refs.prependJumpGuardRef.current = null;
     if (event.key === "Home") refs.expandRecycledRowsRef.current(true);
-    if (keyMovesTranscriptViewport(event)) markNativeScrollActive("keyboard");
+    if (state.magneticSettling || keyMovesTranscriptViewport(event)) markNativeScrollActive("keyboard");
     if (keyLeavesLatest(event)) detach("keyboard");
   };
   const onNestedScroll = (event: Event): void => {
-    if (event.target !== el && (state.touching || nativeScrollActiveRef.current)) {
+    if (!state.magneticSettling && event.target !== el && (state.touching || nativeScrollActiveRef.current)) {
       markNativeScrollActive("nested_scroll");
     }
   };
@@ -251,17 +256,12 @@ export function recoverAsyncPrepend(
     refs.prependJumpGuardRef.current = null;
     return false;
   }
-  if (!detectUncompensatedPrependJump({
-    stepDelta: geom.scrollTop - previous.scrollTop, addedHeight: guard.addedHeight,
-    clientHeightDelta: geom.clientHeight - guard.preClientHeight,
-    awayDirection: geom.scrollTop > 0.5 ? 1 : -1,
-  })) return false;
-  recoverPrependJump(el, refs, geom, guard.addedHeight, core.sCtx(), "scroll");
+  if (!recoverPendingPrepend(el, refs, previous, geom, core.sCtx(), "scroll")) return false;
   refs.lastLayoutGeometryRef.current = core.sGeom();
   return true;
 }
 
-function createOnScrollHandler(
+export function createOnScrollHandler(
   el: HTMLDivElement,
   refs: TranscriptSharedRefs,
   state: ScrollMutableState,
@@ -292,7 +292,7 @@ function createOnScrollHandler(
     if (state.touching || state.pointerScrolling) core.refreshInputWatchdog();
     const prevGeom = core.lastGeometry();
     const geom = sGeom();
-    if (recoverAsyncPrepend(el, refs, core, prevGeom, geom)) return;
+    if (recoverAsyncPrepend(el, refs, core, prevGeom, geom) || state.magneticSettling) return;
     const overflowing = geom.scrollHeight > geom.clientHeight + 1;
     if (freezeRef.current.self) {
       freezeRef.current.self = false;
@@ -635,15 +635,6 @@ function observeTranscriptViewport(
   };
 }
 
-export function bindScrollInteractionReset(target: EventTarget, reset: () => void): () => void {
-  target.addEventListener("blur", reset);
-  target.addEventListener("pagehide", reset);
-  return () => {
-    target.removeEventListener("blur", reset);
-    target.removeEventListener("pagehide", reset);
-  };
-}
-
 function bindTranscriptScrollListeners(
   desktopNavigation: boolean,
   refs: TranscriptSharedRefs,
@@ -654,6 +645,8 @@ function bindTranscriptScrollListeners(
     touching: false,
     pointerScrolling: false,
     magneticArmed: false,
+    magneticSettling: false,
+    magneticCancelled: false,
     directManipulationCount: 0,
     directManipulationShouldFollow: false,
     nativeScrollSettleTimer: undefined,
@@ -665,6 +658,8 @@ function bindTranscriptScrollListeners(
   const input = createInputScrollHandlers(el, refs, state, core);
   const nav = createNavigationScrollHandlers(el, refs, state, core);
   refs.prepareExplicitFollowRef.current = (): void => {
+    core.cancelMagneticSettle();
+    state.magneticCancelled = false;
     core.checkpoint.discard();
     core.cancelDriftRepin();
     if (state.nativeScrollSettleTimer !== undefined) {
@@ -695,7 +690,11 @@ function bindTranscriptScrollListeners(
   };
   document.addEventListener("visibilitychange", onVisibilityHide);
   const unsubscribeSticky = subscribeSticky(() => {
-    if (!getSticky(refs.sessionIdRef.current) && refs.stick.current) core.detach("sticky_store");
+    if (!getSticky(refs.sessionIdRef.current) && refs.stick.current) {
+      const magnetic = state.magneticSettling;
+      core.detach("sticky_store");
+      if (magnetic) core.markNativeScrollActive("sticky_store");
+    }
   });
   el.addEventListener("cowboy:desktop-transcript-nav", nav.onDesktopNavigation);
   globalThis.addEventListener("cowboy:explore-current-page-bottom", nav.onExploreCurrentPageBottom);
@@ -745,6 +744,7 @@ function bindTranscriptScrollListeners(
     stopObserving();
     document.removeEventListener("visibilitychange", onVisibilityHide);
     refs.prepareExplicitFollowRef.current = () => undefined;
+    core.cancelMagneticSettle();
     core.clearInputWatchdog();
     core.clearDirectManipWatchdog();
     if (state.nativeScrollSettleTimer !== undefined) {

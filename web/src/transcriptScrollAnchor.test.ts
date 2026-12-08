@@ -10,6 +10,7 @@ import {
   createFreezeAnchor,
   isTimelineHistoryPrepend,
   detectUncompensatedPrependJump,
+  prependJumpCorrection,
   compensatedPrependScrollTop,
   pinTranscriptStoppingMomentum,
   pinTranscriptToLatest,
@@ -415,4 +416,52 @@ test("following and viewport restoration skip all prepend geometry reads", async
     assertEquals(refs.lastLayoutGeometryRef.current, null);
     assertEquals(refs.prependJumpGuardRef.current, null);
   }
+});
+
+test("sparse prepends preserve pending page guards and reverse a reset to latest", async () => {
+  const { checkLayoutPrepend } = await import("./transcript/useTranscriptSharedRefs");
+  const { recoverAsyncPrepend } = await import("./transcript/transcriptScrollListeners");
+  const mutable = { scrollTop: -400, scrollHeight: 2000, clientHeight: 600 };
+  const el = mutable as HTMLDivElement;
+  const context = { sessionId: "s", mode: "history" as const, working: false, windowLive: false, itemsCount: 10 };
+  const previous = [{ session_id: "s", seq: 3, kind: "turn_end" as const, stop_reason: "end_turn" }];
+  const next = [{ ...previous[0]!, seq: 2 }, ...previous];
+  const last = [{ ...previous[0]!, seq: 1 }, ...next];
+  const geometry = () => ({ scrollTop: el.scrollTop, scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, fromBottom: -el.scrollTop });
+  const refs: import("./transcript/useTranscriptSharedRefs").PrependJumpRefs = {
+    parentRef: { current: el }, stick: { current: false }, viewportRestoreActiveRef: { current: false },
+    freezeRef: { current: createFreezeAnchor() }, prependJumpGuardRef: { current: null },
+    lastLayoutGeometryRef: { current: geometry() },
+  };
+  mutable.scrollHeight += 50;
+  checkLayoutPrepend(refs, previous, next, context);
+  mutable.scrollHeight += 100;
+  checkLayoutPrepend(refs, next, last, context);
+  assertEquals(refs.prependJumpGuardRef.current?.addedHeight, 150);
+  const core = { sCtx: () => context, sGeom: geometry };
+  const before = geometry();
+  el.scrollTop -= 100;
+  assertEquals(recoverAsyncPrepend(el, refs, core, before, geometry()), true);
+  assertEquals(el.scrollTop, -400);
+  assertEquals(refs.prependJumpGuardRef.current?.addedHeight, 50);
+  const afterFirst = geometry();
+  el.scrollTop -= 50;
+  assertEquals(recoverAsyncPrepend(el, refs, core, afterFirst, geometry()), true);
+  assertEquals(el.scrollTop, -400);
+  assertEquals(refs.prependJumpGuardRef.current, null);
+
+  refs.freezeRef.current.self = false;
+  el.scrollTop = 0;
+  mutable.scrollHeight += 75;
+  checkLayoutPrepend(refs, previous, next, context);
+  assertEquals(el.scrollTop, -400);
+  assertEquals(refs.prependJumpGuardRef.current, null);
+});
+
+test("sparse prepend correction rejects nearby wheel steps and handles both scroll conventions", () => {
+  assertEquals(prependJumpCorrection(-400, -520, 100, 0), null);
+  assertEquals(prependJumpCorrection(-400, -500, 100, 0), -400);
+  assertEquals(prependJumpCorrection(400, 500, 100, 0), 400);
+  assertEquals(prependJumpCorrection(-40, 0, 50, 0, true), -40);
+  assertEquals(prependJumpCorrection(-40, 0, 50, 0), null);
 });

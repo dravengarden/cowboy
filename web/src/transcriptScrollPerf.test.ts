@@ -63,3 +63,20 @@ test("message eligibility shares indexed lookup", () => {
   assert.match(source("./useTranscriptAuxStore.ts"), /sessionsById\?\.get\(originSessionId\)/);
   assert.match(source("./useMessageActionsController.ts"), /return useForkEligible\(/);
 });
+
+test("scrollback skeleton fades without animating layout height", () => {
+  const skeleton = source("./transcript/TranscriptEmptyViews.tsx").split("export function ScrollbackLoadingSkeleton")[1]!;
+  assert.match(skeleton, /transition: "opacity 140ms ease"/);
+  assert.doesNotMatch(skeleton, /transition: "[^"]*height/);
+});
+
+test("recycled spacer intersection defers expansion under native scroll ownership", () => {
+  const text = source("./transcript/useTranscriptPresentation.ts");
+  assert.match(text, /if \(!entry\?\.isIntersecting \|\| nativeScrollActiveRef\.current\) return;\s*if \(expanding\) \{\s*setExpandingRows\(null\)/);
+  assert.match(text, /\[windowLive, expanding, mountedRows, drawerCatchupStep\]/);
+});
+
+test("desktop history layout repin respects the native scroll owner and marks self corrections", () => {
+  const text = source("./transcript/useTranscriptAnchorEffects.ts");
+  assert.match(text, /const sRaf = requestAnimationFrame[\s\S]*?stick\.current &&\s*!viewportRestoreActiveRef\.current &&\s*!nativeScrollActiveRef\.current\s*\) \{\s*pinTranscriptToLatest\(el, freezeRef\.current\)/);
+});

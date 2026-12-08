@@ -1,6 +1,6 @@
-import { test } from "bun:test";
+import { spyOn, test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
-import { TranscriptScrollTracker } from "./transcriptScrollTelemetry.ts";
+import { TranscriptScrollTracker, waitForScrollbackMount } from "./transcriptScrollTelemetry.ts";
 
 test("TranscriptScrollTracker tracks gesture lifecycle and anomalies without DOM access", () => {
   let clock = 1_000;
@@ -145,4 +145,42 @@ test("reset closes a touch gesture before a long background interval", () => {
   tracker.onGestureActivity("touch", geom, true, true, ctx);
   tracker.onGestureSettled("reset", geom, true, false, ctx);
   assertEquals(emitted, []);
+});
+
+test("deferred scrollback mounting does not consume the mount timeout", async () => {
+  let now = 0;
+  let deferred = true;
+  let rows = 1;
+  let frames = 0;
+  const clock = spyOn(performance, "now").mockImplementation(() => now);
+  const originalFrame = globalThis.requestAnimationFrame;
+  const originalTimeout = globalThis.setTimeout;
+  const timer = spyOn(globalThis, "setTimeout").mockImplementation((cb, delay, ...args) => {
+    if (delay === 32) {
+      queueMicrotask(cb as () => void);
+      return 0;
+    }
+    return originalTimeout(cb, delay, ...args);
+  });
+  globalThis.requestAnimationFrame = (cb) => {
+    queueMicrotask(() => {
+      frames += 1;
+      now += 400;
+      if (frames === 4) { deferred = false; rows = 2; }
+      cb(now);
+    });
+    return 1;
+  };
+  const el = {
+    scrollHeight: 1000, querySelector: () => null,
+    querySelectorAll: () => Array.from({ length: rows }),
+  } as unknown as HTMLElement;
+  try {
+    assertEquals(await waitForScrollbackMount(el, 1, 1000, () => true, () => deferred), true);
+    assert(now > 900);
+  } finally {
+    globalThis.requestAnimationFrame = originalFrame;
+    clock.mockRestore();
+    timer.mockRestore();
+  }
 });

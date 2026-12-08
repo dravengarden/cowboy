@@ -30,7 +30,8 @@ import {
 import type { TranscriptSharedRefs } from "./useTranscriptSharedRefs";
 
 /** Off-screen prefetch keeps the quiet boundary geometry until rows arrive. */
-export function scrollbackRequestHeight(el: HTMLElement): number {
+export function scrollbackRequestHeight(el: HTMLElement, active = false): number {
+  if (active) return SCROLLBACK_IDLE_BOUNDARY_HEIGHT;
   const fromTop = el.scrollHeight - el.clientHeight - columnReverseDistanceFromLatest(el.scrollTop);
   if (fromTop > el.clientHeight) {
     const boundary = el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]");
@@ -87,7 +88,8 @@ async function loadScrollbackPage(
       if (handle) performance?.monitor.mark(handle, "scrollback_page_applied");
       // The store publishes before the corresponding DOM rows. Reuse the
       // existing wait's observation, including its last check at the deadline.
-      const mounted = await waitForScrollbackMount(el, previousRowCount, previousContentHeight, stillCurrent);
+      const mounted = await waitForScrollbackMount(el, previousRowCount, previousContentHeight, stillCurrent,
+        () => refs.nativeScrollActiveRef.current && refs.historyPrependDeferredRef.current);
       outcome = mounted ? "completed" : "timeout";
     }
     if (!stillCurrent()) outcome = "cancelled";
@@ -186,9 +188,8 @@ export async function runScrollbackFillLoop(
       mountedContent ||= outcome === "completed";
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (!stillCurrent()) return;
-      const bandHeight =
-        el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]")?.getBoundingClientRect()
-          .height ?? 0;
+      const band = el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]")?.getBoundingClientRect();
+      const bandHeight = band?.height ?? 0;
       const remaining = scrollbackFillRemaining({
         targetHeight,
         baseScrollHeight,
@@ -197,7 +198,12 @@ export async function runScrollbackFillLoop(
       });
       // Real rows consume the visible placeholder from its lower edge. A
       // remaining cursor keeps the next quiet skeleton group at page head.
-      setScrollbackFillHeight(Math.max(SCROLLBACK_IDLE_BOUNDARY_HEIGHT, remaining));
+      if (!nativeScrollActiveRef.current && targetHeight > SCROLLBACK_IDLE_BOUNDARY_HEIGHT && band) {
+        const viewport = el.getBoundingClientRect();
+        if (band.bottom > viewport.top && band.top < viewport.bottom) {
+          setScrollbackFillHeight(Math.max(SCROLLBACK_IDLE_BOUNDARY_HEIGHT, remaining));
+        }
+      }
       const currentPaging = pagingRef.current;
       const loadedRows = Math.max(
         0,
@@ -205,7 +211,7 @@ export async function runScrollbackFillLoop(
       );
       const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
       const fromTop = el.scrollHeight - el.clientHeight - fromBottom;
-      const continuing = currentPaging && shouldContinueScrollbackFill({
+      const continuing = currentPaging && (!nativeScrollActiveRef.current || fromTop <= el.clientHeight) && shouldContinueScrollbackFill({
           remaining,
           loadedRows,
           minimumRows: SCROLLBACK_FILL_MINIMUM_ROWS,
@@ -226,6 +232,11 @@ export async function runScrollbackFillLoop(
       if (!stillCurrent() || !continuing) break;
     }
   } finally {
+    // The loading band may have been promoted before the gesture started.
+    // Keep its extent until settle instead of shrinking it under momentum.
+    while (stillCurrent() && nativeScrollActiveRef.current && targetHeight > SCROLLBACK_IDLE_BOUNDARY_HEIGHT) {
+      await new Promise<void>((resolve) => globalThis.setTimeout(resolve, 32));
+    }
     if (scrollbackFillRunRef.current === run) {
       scrollbackFillActiveRef.current = false;
       setScrollbackLoading(false);

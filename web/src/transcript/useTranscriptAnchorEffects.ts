@@ -730,9 +730,10 @@ export function useTranscriptDetachedAndNonceEffects(args: {
         desktopNavigation &&
         managesScrollHistory &&
         stick.current &&
-        !viewportRestoreActiveRef.current
+        !viewportRestoreActiveRef.current &&
+        !nativeScrollActiveRef.current
       ) {
-        pinTranscriptToLatest(el);
+        pinTranscriptToLatest(el, freezeRef.current);
       }
       reportScrollableRef.current();
     });

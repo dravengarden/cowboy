@@ -4,6 +4,8 @@ import {
   columnReverseVisualFirstRowIndex,
   conversationEmptyPresentation,
   historyPrefetchTransition,
+  wheelHistoryPrefetch,
+  deferHistoryPrepend,
   isVisibleScrollbackBoundaryTerminal,
   magneticHapticTransition,
   restoredTranscriptFollowing,
@@ -879,4 +881,23 @@ test("detached viewport settles promptly only with a stable mounted anchor", () 
   assertEquals(shouldContinueTranscriptViewportRestore({ tries: 4, stableFrames: 3, anchorFound: true }), false);
   assertEquals(shouldContinueTranscriptViewportRestore({ tries: 4, stableFrames: 2, anchorFound: true }), true);
   assertEquals(shouldContinueTranscriptViewportRestore({ tries: 40, stableFrames: 30, anchorFound: false }), true);
+});
+
+test("wheel fallback is armed only at the immovable oldest edge", () => {
+  assertEquals(wheelHistoryPrefetch(true, 2270), false);
+  assertEquals(wheelHistoryPrefetch(true, 2), true);
+  assertEquals(wheelHistoryPrefetch(false, 0), false);
+  assertEquals(wheelHistoryPrefetch(true, -1), true);
+});
+
+test("active off-screen history defers but near-boundary and settled history mounts", () => {
+  assertEquals(deferHistoryPrepend(true, 1878, 800), true);
+  assertEquals(deferHistoryPrepend(true, 200, 800), false);
+  assertEquals(deferHistoryPrepend(false, 1878, 800), false);
+});
+
+test("message cursor holds follow off even inside the magnetic zone", () => {
+  const input = { history: true, working: true, detached: true, touching: false, fromBottom: 20, threshold: 60 };
+  assertEquals(transcriptScrollSettleDecision(input), "follow");
+  assertEquals(transcriptScrollSettleDecision({ ...input, followHeldOff: true }), "settle");
 });

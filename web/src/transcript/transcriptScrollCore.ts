@@ -22,6 +22,8 @@ export interface ScrollMutableState {
   touching: boolean;
   pointerScrolling: boolean;
   magneticArmed: boolean;
+  magneticSettling: boolean;
+  magneticCancelled: boolean;
   directManipulationCount: number;
   directManipulationShouldFollow: boolean;
   nativeScrollSettleTimer: number | undefined;
@@ -82,11 +84,16 @@ function scheduleNativeScrollSettle(args: {
       touching: state.touching || state.pointerScrolling,
       fromBottom: geom.fromBottom,
       threshold: magneticThreshold(geom.clientHeight),
+      followHeldOff: state.magneticCancelled || (
+        !stick.current && geom.fromBottom <= magneticThreshold(geom.clientHeight) &&
+        (!!el.closest("[data-reader-follow-held-off]") || !!el.querySelector("[data-reader-focused-message]"))
+      ),
     });
     if (settleDecision === "defer") {
       state.nativeScrollSettleTimer = undefined;
       return;
     }
+    state.magneticCancelled = false;
     if (settleDecision === "follow") {
       const was = stick.current;
       refs.prependJumpGuardRef.current = null;
@@ -95,6 +102,7 @@ function scheduleNativeScrollSettle(args: {
       setSticky(sessionIdRef.current, true);
       freezeRef.current.key = null;
       if (!was) tracker.onFollowChanged(true, "settle_magnetic", geom, sCtx());
+      state.magneticSettling = true;
       el.scrollTo({
         top: 0,
         behavior: globalThis.matchMedia("(prefers-reduced-motion: reduce)").matches
@@ -107,6 +115,7 @@ function scheduleNativeScrollSettle(args: {
         if (stick.current && columnReverseDistanceFromLatest(el.scrollTop) > 1) {
           pinTranscriptToLatest(el, freezeRef.current);
         }
+        state.magneticSettling = false;
         state.directManipulationCount = 0;
         clearDirectManipWatchdog();
         nativeScrollActiveRef.current = false;
@@ -117,6 +126,7 @@ function scheduleNativeScrollSettle(args: {
       return;
     }
     if (!stick.current) captureAnchor();
+    if (geom.scrollHeight - geom.clientHeight - geom.fromBottom <= 2) refs.historyPrefetchArmedRef.current = true;
     saveViewport();
     state.directManipulationCount = 0;
     clearDirectManipWatchdog();
@@ -137,6 +147,7 @@ function createInteractionWatchdog(
   refs: TranscriptSharedRefs,
   state: ScrollMutableState,
   helpers: {
+    cancelMagneticSettle: () => boolean;
     checkpoint: ReturnType<typeof createTranscriptViewportCheckpoint>;
     captureAnchor: () => void;
     saveViewport: () => void;
@@ -159,6 +170,8 @@ function createInteractionWatchdog(
       if (!stick.current) captureAnchor();
       saveViewport();
     }
+    helpers.cancelMagneticSettle();
+    state.magneticCancelled = false;
     clearInputWatchdog();
     clearDirectManipWatchdog();
     globalThis.clearTimeout(state.nativeScrollSettleTimer);
@@ -178,6 +191,26 @@ function createInteractionWatchdog(
     }
   };
   return { clearInputWatchdog, refreshInputWatchdog, resetStuckInteraction };
+}
+
+function createScrollGeometry(el: HTMLDivElement) {
+  let lastGeometry: TranscriptScrollGeometry = {
+    scrollTop: 0,
+    scrollHeight: 0,
+    clientHeight: 0,
+    fromBottom: 0,
+  };
+  const sGeom = (): TranscriptScrollGeometry => {
+    const scrollTop = el.scrollTop;
+    lastGeometry = {
+      scrollTop,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      fromBottom: columnReverseDistanceFromLatest(scrollTop),
+    };
+    return lastGeometry;
+  };
+  return { sGeom, lastGeometry: () => lastGeometry };
 }
 
 export function createScrollCoreHelpers(
@@ -227,23 +260,18 @@ export function createScrollCoreHelpers(
     windowLive: false,
     itemsCount: 0,
   });
-  let lastGeometry: TranscriptScrollGeometry = {
-    scrollTop: 0,
-    scrollHeight: 0,
-    clientHeight: 0,
-    fromBottom: 0,
-  };
-  const sGeom = (): TranscriptScrollGeometry => {
-    const scrollTop = el.scrollTop;
-    lastGeometry = {
-      scrollTop,
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      fromBottom: columnReverseDistanceFromLatest(scrollTop),
-    };
-    return lastGeometry;
+  const { sGeom, lastGeometry } = createScrollGeometry(el);
+  const cancelMagneticSettle = (): boolean => {
+    if (!state.magneticSettling) return false;
+    state.magneticSettling = false;
+    state.magneticCancelled = true;
+    globalThis.clearTimeout(state.nativeScrollSettleTimer);
+    state.nativeScrollSettleTimer = undefined;
+    el.scrollTo({ top: el.scrollTop, behavior: "instant" });
+    return true;
   };
   const detach = (trigger: TranscriptScrollTrigger, geom?: TranscriptScrollGeometry): void => {
+    cancelMagneticSettle();
     state.directManipulationShouldFollow = false;
     cancelHistoryRelease();
     if (!stick.current) return;
@@ -276,13 +304,14 @@ export function createScrollCoreHelpers(
     });
   };
   const interaction = createInteractionWatchdog(refs, state, {
-    checkpoint, captureAnchor, saveViewport, clearDirectManipWatchdog,
+    cancelMagneticSettle, checkpoint, captureAnchor, saveViewport, clearDirectManipWatchdog,
     resumePresentedTimeline, tracker, sGeom, sCtx,
   });
   const markNativeScrollActive = (
     trigger: TranscriptScrollTrigger,
     geom?: TranscriptScrollGeometry,
   ): void => {
+    if (cancelMagneticSettle()) detach(trigger, geom);
     interaction.refreshInputWatchdog();
     cancelDriftRepin();
     if (viewportRestoreActiveRef.current) {
@@ -313,6 +342,7 @@ export function createScrollCoreHelpers(
   };
   return {
     desktopNavigation,
+    cancelMagneticSettle,
     ...interaction,
     cancelDriftRepin,
     clearDirectManipWatchdog,
@@ -320,7 +350,7 @@ export function createScrollCoreHelpers(
     tracker,
     sCtx,
     sGeom,
-    lastGeometry: () => refs.lastLayoutGeometryRef.current ?? lastGeometry,
+    lastGeometry: () => refs.lastLayoutGeometryRef.current ?? lastGeometry(),
     checkpoint,
     detach,
     captureAnchor,
@@ -332,3 +362,12 @@ export function createScrollCoreHelpers(
 }
 
 export type ScrollCoreHelpers = ReturnType<typeof createScrollCoreHelpers>;
+
+export function bindScrollInteractionReset(target: EventTarget, reset: () => void): () => void {
+  target.addEventListener("blur", reset);
+  target.addEventListener("pagehide", reset);
+  return () => {
+    target.removeEventListener("blur", reset);
+    target.removeEventListener("pagehide", reset);
+  };
+}
