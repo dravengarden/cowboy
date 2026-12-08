@@ -75,6 +75,67 @@ impl ManagerConfig {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("/tmp"))
     }
+
+    #[cfg(target_os = "linux")]
+    fn prepare_probe(&self, probe_id: &str) -> Result<(tempfile::TempDir, RunnerSpecV1)> {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let root = self.machine_tmpdir.join("cowboy-bg-probe");
+        std::fs::create_dir_all(&root)?;
+        // Own this directory before any fallible spec/result I/O, including
+        // the early returns on a failed self-probe. The ID is already random.
+        let probe_dir = tempfile::Builder::new()
+            .prefix(probe_id)
+            .rand_bytes(0)
+            .permissions(std::fs::Permissions::from_mode(0o700))
+            .tempdir_in(root)?;
+        let env = validate::build_environment(
+            &self.extra_environment,
+            std::collections::BTreeMap::new(),
+        )?;
+        let spec = RunnerSpecV1 {
+            schema: SCHEMA_VERSION,
+            command_id: probe_id.to_owned(),
+            session_id: "self-probe".to_owned(),
+            account_id: String::new(),
+            // The host probe directory may be under /tmp, which PID 1
+            // overmounts. Only the fresh private /tmp is always visible.
+            workspace_root: PathBuf::from("/tmp"),
+            source_path: None,
+            cwd: PathBuf::from("/tmp"),
+            shell: validate::resolve_shell(),
+            command: "echo probe-ok".to_owned(),
+            environment: env,
+            deadline_ms: unix_ms() + 15_000,
+            state_dir: self.state_dir.clone(),
+            machine_tmpdir: self.machine_tmpdir.clone(),
+            gate_slots_dir: self.gate_slots_dir.clone(),
+            external_sockets: self.external_sockets.clone(),
+            output_path: probe_dir.path().join("probe.out"),
+            result_path: probe_dir.path().join("probe.result.json"),
+            test_cgroup_root: None,
+            extra_ro_mounts: Vec::new(),
+            argv_override: None,
+            lease_file: None,
+        };
+        Ok((probe_dir, spec))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn check_probe_result(path: &std::path::Path) -> Result<()> {
+    let bytes = std::fs::read(path)?;
+    let res: storage::RunnerResultV1 = serde_json::from_slice(&bytes)?;
+    anyhow::ensure!(
+        res.status == TerminalStatus::Completed
+            && res.exit_code == Some(0)
+            && res.cleanup_confirmed,
+        "self-probe command failed: status={:?} exit={:?} reason={:?}",
+        res.status,
+        res.exit_code,
+        res.reason
+    );
+    Ok(())
 }
 
 fn unix_ms() -> i64 {
@@ -276,75 +337,23 @@ impl Manager {
         {
             systemd::verify_background_slice_configured().await?;
             let probe_id = format!("bg-probe-{}", uuid::Uuid::new_v4().simple());
-            let probe_dir = self
-                .config
-                .machine_tmpdir
-                .join("cowboy-bg-probe")
-                .join(&probe_id);
-            storage::ensure_private_dir(&probe_dir)?;
-            let out_path = probe_dir.join("probe.out");
-            let res_path = probe_dir.join("probe.result.json");
-            let spec_path = probe_dir.join("probe.spec.json");
-            let env = validate::build_environment(
-                &self.config.extra_environment,
-                std::collections::BTreeMap::new(),
-            )?;
-            let spec = RunnerSpecV1 {
-                schema: SCHEMA_VERSION,
-                command_id: probe_id.clone(),
-                session_id: "self-probe".to_owned(),
-                account_id: String::new(),
-                workspace_root: probe_dir.clone(),
-                source_path: None,
-                cwd: probe_dir.clone(),
-                shell: validate::resolve_shell(),
-                command: "echo probe-ok".to_owned(),
-                environment: env,
-                deadline_ms: unix_ms() + 15_000,
-                state_dir: self.config.state_dir.clone(),
-                machine_tmpdir: self.config.machine_tmpdir.clone(),
-                gate_slots_dir: self.config.gate_slots_dir.clone(),
-                external_sockets: self.config.external_sockets.clone(),
-                output_path: out_path,
-                result_path: res_path.clone(),
-                test_cgroup_root: None,
-                extra_ro_mounts: Vec::new(),
-                argv_override: None,
-                lease_file: None,
-            };
+            let (probe_dir, spec) = self.config.prepare_probe(&probe_id)?;
+            let spec_path = probe_dir.path().join("probe.spec.json");
             storage::write_atomic_json(&spec_path, &spec)?;
             let probe_unit = systemd::probe_unit_name(self.store.namespace_tag(), &probe_id);
             let unit =
-                systemd::start_unit(&self.config.runner_binary, &probe_unit, &spec_path).await;
-            let result = match unit {
-                Ok(unit) => {
-                    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
-                    loop {
-                        if res_path.exists() {
-                            let bytes = std::fs::read(&res_path)?;
-                            let res: storage::RunnerResultV1 = serde_json::from_slice(&bytes)?;
-                            anyhow::ensure!(
-                                res.status == TerminalStatus::Completed
-                                    && res.exit_code == Some(0)
-                                    && res.cleanup_confirmed,
-                                "self-probe command failed: status={:?} exit={:?} reason={:?}",
-                                res.status,
-                                res.exit_code,
-                                res.reason
-                            );
-                            break Ok(());
-                        }
-                        if tokio::time::Instant::now() >= deadline {
-                            let _ = systemd::stop_unit(&unit).await;
-                            break Err(anyhow::anyhow!("self-probe timed out"));
-                        }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                    }
+                systemd::start_unit(&self.config.runner_binary, &probe_unit, &spec_path).await?;
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+            loop {
+                if spec.result_path.exists() {
+                    return check_probe_result(&spec.result_path);
                 }
-                Err(err) => Err(err),
-            };
-            let _ = std::fs::remove_dir_all(&probe_dir);
-            result
+                if tokio::time::Instant::now() >= deadline {
+                    let _ = systemd::stop_unit(&unit).await;
+                    anyhow::bail!("self-probe timed out");
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
         }
     }
 

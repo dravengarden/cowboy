@@ -20,7 +20,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context as _, Result, ensure};
 
-use super::init::{BG_INIT_SUBCOMMAND, ChildExitStatus, is_strict_descendant, is_under};
+#[cfg(target_os = "linux")]
+use super::init::StateMask;
+use super::init::{BG_INIT_SUBCOMMAND, ChildExitStatus};
 use super::storage::{
     BoundedOutput, RunnerResultV1, RunnerSpecV1, SCHEMA_VERSION, ensure_private_dir, sanitize_str,
     write_atomic_bytes, write_atomic_json,
@@ -316,6 +318,7 @@ fn ensure_gate_slots_dir(path: &Path) -> Result<()> {
 pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResultV1> {
     use super::raw;
 
+    let state_mask = StateMask::for_spec(spec)?;
     ensure_gate_slots_dir(&spec.gate_slots_dir)?;
     let scratch_tmp = spec
         .machine_tmpdir
@@ -391,28 +394,11 @@ pub fn execute_spec(spec: &RunnerSpecV1, spec_path: &Path) -> Result<RunnerResul
         }
     };
 
-    // Build expected allowed FDs in PID 1 during verification (stdio + ready/go/status).
-    let mut allowed_fds = BTreeSet::from([0, 1, 2]);
-    // PID 1 has dropped ready_fd before blocking on go_fd, keeping go_fd and status_fd.
-    // Allow any of the three pipe FD numbers in case timing overlaps `drop(ready_file)`.
-    let mut check_passthroughs = Vec::new();
-    let worktrees_dir = spec.state_dir.join("worktrees");
-    for candidate in std::iter::once(&spec.workspace_root).chain(spec.source_path.iter()) {
-        if is_strict_descendant(candidate, &worktrees_dir)
-            && !check_passthroughs.contains(candidate)
-        {
-            check_passthroughs.push(candidate.clone());
-        }
-    }
-    // We know the exact inherited FD numbers from the child process arguments.
-    // Query `/proc/<pid1_host>/fd` only after adding the pipe numbers we passed.
-    let _ = &mut allowed_fds;
-    // Wait: we dropped the child-side OwnedFds above; record their raw numbers before drop!
     let verify_res = verify_pre_exec_with_pipes(
         pid1_host,
         task_cgroup.as_ref().map(|c| c.suffix.as_str()),
         spec,
-        &check_passthroughs,
+        state_mask.as_ref(),
     );
 
     let verified_path = spec.result_path.with_extension("verified");
@@ -549,8 +535,12 @@ fn verify_pre_exec_with_pipes(
     pid1_host: i32,
     expected_cgroup_suffix: Option<&str>,
     spec: &RunnerSpecV1,
-    passthrough_paths: &[PathBuf],
+    state_mask: Option<&StateMask>,
 ) -> Result<()> {
+    ensure!(
+        StateMask::for_spec(spec)?.as_ref() == state_mask,
+        "state_dir mask plan changed before containment verification"
+    );
     let uid = rustix::process::getuid().as_raw();
     // Inspect `/proc/<pid1_host>/fd` allowing stdio (0,1,2) plus the 2-3 pipe FDs
     // (go_fd, status_fd, and optionally ready_fd if still closing). Every FD > 2
@@ -583,14 +573,6 @@ fn verify_pre_exec_with_pipes(
         allowed_fds.insert(fd);
     }
 
-    // If `state_dir` lives inside `/tmp` (only in tempdir-based unit tests),
-    // private `/tmp` already hides the entire host `/tmp` tree.
-    let state_dir_for_mask = if is_under(&spec.state_dir, Path::new("/tmp")) {
-        Path::new("/nonexistent-tmp-state-dir")
-    } else {
-        spec.state_dir.as_path()
-    };
-
     let extra_ro_targets: Vec<PathBuf> = spec
         .extra_ro_mounts
         .iter()
@@ -600,8 +582,8 @@ fn verify_pre_exec_with_pipes(
         pid: pid1_host,
         expected_cgroup_suffix,
         expected_cwd: &spec.cwd,
-        state_dir: state_dir_for_mask,
-        passthrough_paths,
+        state_dir: state_mask.map(|mask| mask.state_dir.as_path()),
+        passthrough_paths: state_mask.map_or(&[], |mask| mask.passthroughs.as_slice()),
         gate_slots_target: Path::new("/tmp/cowboy-gate-slots"),
         extra_ro_mounts: &extra_ro_targets,
         external_sockets: &spec.external_sockets,

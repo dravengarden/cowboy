@@ -1,10 +1,7 @@
 import AppKit
 
 enum CowboyOpener {
-    private static let desktopBundleIdentifiers = [
-        "xyz.stormbird.matrix",
-        "top.thundersparrow.cowboy",
-    ]
+    private static let desktopBundleIdentifiers = ["xyz.stormbird.matrix"]
 
     static func open(controllerURL: URL?) {
         guard let applicationURL = desktopBundleIdentifiers.compactMap({

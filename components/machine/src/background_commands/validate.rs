@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 
 use super::init::{is_strict_descendant, is_under};
 
@@ -35,7 +35,13 @@ pub fn validate_workspace_and_cwd(
     requested_source: Option<&str>,
     requested_cwd: Option<&str>,
 ) -> Result<VerifiedWorkspace> {
-    let canonical_state = fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+    let canonical_state = state_dir
+        .canonicalize()
+        .context("resolving Machine state_dir")?;
+    ensure!(
+        canonical_state.is_dir(),
+        "Machine state_dir is not a directory"
+    );
     let req_root_path = Path::new(requested_root);
     ensure!(
         req_root_path.is_absolute() && !requested_root.contains('\0'),

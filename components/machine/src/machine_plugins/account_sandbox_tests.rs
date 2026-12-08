@@ -25,6 +25,12 @@ fn err_output(stderr: &str) -> Output {
     }
 }
 
+fn absent_unit(unit: &str) -> Output {
+    ok_output(&format!(
+        "Id={unit}\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nJob=\nControlGroup=\nInvocationID=\nTasksCurrent=[not set]\nSliceOf=\n"
+    ))
+}
+
 fn clean_store(root: &Path) -> (MachinePluginStore, PathBuf, PathBuf, PathBuf) {
     let legacy_root = root.join("legacy-sandbox");
     let passwd = root.join("passwd");
@@ -49,9 +55,7 @@ fn clean_store(root: &Path) -> (MachinePluginStore, PathBuf, PathBuf, PathBuf) {
                             "Id={unit}\nLoadState=loaded\nControlGroup=/user.slice/user-1000.slice/user@1000.service/app.slice\n"
                         )))
                     } else {
-                        Ok(ok_output(&format!(
-                            "Id={unit}\nLoadState=not-found\nActiveState=inactive\nJob=\nControlGroup=\n"
-                        )))
+                        Ok(absent_unit(unit))
                     }
                 } else {
                     Ok(ok_output(""))
@@ -442,9 +446,7 @@ fn legacy_unit_checks_fail_closed_and_verify_jobs_cgroup_and_account_scope() {
                     "Id={u}\nLoadState=loaded\nActiveState=failed\nJob=42 start\nControlGroup=\n"
                 )))
             } else if args.first() == Some(&"show") {
-                Ok(ok_output(&format!(
-                    "Id={target}\nLoadState=not-found\nActiveState=inactive\nJob=\nControlGroup=\n"
-                )))
+                Ok(absent_unit(target))
             } else {
                 Ok(ok_output(""))
             }
@@ -468,9 +470,7 @@ fn legacy_unit_checks_fail_closed_and_verify_jobs_cgroup_and_account_scope() {
                     "Id={u}\nLoadState=loaded\nActiveState=failed\nJob=\nControlGroup={cg}\n"
                 )))
             } else if args.first() == Some(&"show") {
-                Ok(ok_output(&format!(
-                    "Id={target}\nLoadState=not-found\nActiveState=inactive\nJob=\nControlGroup=\n"
-                )))
+                Ok(absent_unit(target))
             } else {
                 Ok(ok_output(""))
             }
@@ -486,23 +486,25 @@ fn legacy_unit_checks_fail_closed_and_verify_jobs_cgroup_and_account_scope() {
     // 4. Queued list-jobs entry fails closed even when list-units is empty.
     let pending_job = with_hook(std::sync::Arc::new({
         let u = unit.clone();
+        let pattern = format!("cga-{key}-*");
         move |args| {
             let target = args.last().copied().unwrap_or_default();
-            if args.first() == Some(&"list-jobs") {
+            if args.first() == Some(&"list-jobs") && target == pattern {
                 Ok(ok_output(&format!("99 {u} start waiting\n")))
             } else if args.first() == Some(&"show") {
-                Ok(ok_output(&format!(
-                    "Id={target}\nLoadState=not-found\nActiveState=inactive\nJob=\nControlGroup=\n"
-                )))
+                Ok(absent_unit(target))
             } else {
                 Ok(ok_output(""))
             }
         }
     }));
+    let err = pending_job
+        .confirm_account_cga_units_gone(&account)
+        .unwrap_err()
+        .to_string();
     assert!(
-        pending_job
-            .confirm_account_cga_units_gone(&account)
-            .is_err()
+        err.contains("legacy account sandbox jobs remain queued"),
+        "{err}"
     );
 
     // 5. Account-scoped query passes `cga-<key>-*`, `cowboy-accounts-<key>.slice`,
@@ -520,9 +522,7 @@ fn legacy_unit_checks_fail_closed_and_verify_jobs_cgroup_and_account_scope() {
                 "unexpected unscoped systemctl args: {args:?}"
             );
             if args.contains(&"show") {
-                Ok(ok_output(&format!(
-                    "Id={target}\nLoadState=not-found\nActiveState=inactive\nJob=\nControlGroup=\nInvocationID=\n"
-                )))
+                Ok(absent_unit(target))
             } else {
                 Ok(ok_output(""))
             }
@@ -545,18 +545,18 @@ fn legacy_unit_checks_fail_closed_and_verify_jobs_cgroup_and_account_scope() {
                     String::new()
                 };
                 Ok(ok_output(&format!(
-                    "Id={target}\nLoadState=loaded\nActiveState=inactive\nJob=\nControlGroup=\nInvocationID={inv}\n"
+                    "Id={target}\nLoadState=loaded\nActiveState=inactive\nSubState=dead\nJob=\nControlGroup=\nInvocationID={inv}\nTasksCurrent=[not set]\nSliceOf=\n"
                 )))
             } else {
                 Ok(ok_output(""))
             }
         }
     }));
-    assert!(
-        daemon_restarted
-            .confirm_account_cga_units_gone(&account)
-            .is_err()
-    );
+    let err = daemon_restarted
+        .confirm_account_cga_units_gone(&account)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("daemon changed invocation"), "{err}");
 
     // 6. Missing retained package for a named_only session still enforces legacy unit check!
     let launch: crate::runtime_wire::StartSession = serde_json::from_value(serde_json::json!({
@@ -979,6 +979,245 @@ fn legacy_account_slice_cgroup_and_v2_availability_fail_closed() {
         cgroup_root: Some(no_v2),
     });
     assert!(v1_store.confirm_account_cga_units_gone(&account).is_err());
+}
+
+fn active_slice_show(slice: &str) -> String {
+    format!(
+        "Id={slice}\nLoadState=loaded\nActiveState=active\nSubState=active\nJob=\nControlGroup=/cowboy.slice/cowboy-accounts.slice/{slice}\nTasksCurrent=0\nSliceOf=\n"
+    )
+}
+
+fn with_slice_probe(
+    store: &MachinePluginStore,
+    slice: &str,
+    show: String,
+    override_probe: impl Fn(&[&str]) -> Option<Output> + Send + Sync + 'static,
+) -> MachinePluginStore {
+    let mut env = (*store.legacy_sandbox).clone();
+    let fallback = env.systemctl.take().unwrap();
+    let slice = slice.to_owned();
+    env.systemctl = Some(std::sync::Arc::new(move |args| {
+        if let Some(output) = override_probe(args) {
+            return Ok(output);
+        }
+        if args.first() == Some(&"show") && args.last().copied() == Some(slice.as_str()) {
+            return Ok(ok_output(&show));
+        }
+        fallback(args)
+    }));
+    store.with_legacy_sandbox_env(env)
+}
+
+fn empty_cgroup(dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    fs::write(dir.join("cgroup.events"), "populated 0\n").unwrap();
+    fs::write(dir.join("cgroup.procs"), "").unwrap();
+}
+
+#[test]
+fn active_empty_legacy_slice_confirms_account_and_pruned_session() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _, _, cgroup_root) = clean_store(root.path());
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let key = store.legacy_account_key(&account).unwrap();
+    let slice = format!("cowboy-accounts-{key}.slice");
+    empty_cgroup(
+        &cgroup_root
+            .join("cowboy.slice/cowboy-accounts.slice")
+            .join(&slice),
+    );
+
+    // The worker's Provider generation no longer exists. Even then, the
+    // session can confirm exit from an empty but still active retired slice.
+    let launch: crate::runtime_wire::StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": "sess-active-empty-slice",
+        "provider": "antigravity",
+        "provider_account_id": account.as_str(),
+        "provider_version": "0.2.43",
+        "provider_generation_digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "provider_auth_generation": 1,
+        "cwd": "/tmp",
+        "generation": "gen-1"
+    }))
+    .unwrap();
+    store.begin_bound_account_worker(&launch).unwrap();
+
+    for tasks in ["0", "[not set]"] {
+        let show =
+            active_slice_show(&slice).replace("TasksCurrent=0", &format!("TasksCurrent={tasks}"));
+        let active = with_slice_probe(&store, &slice, show, |_| None);
+        active.confirm_account_cga_units_gone(&account).unwrap();
+        active
+            .confirm_session_account_units_gone("sess-active-empty-slice")
+            .unwrap();
+    }
+}
+
+#[test]
+fn legacy_slice_with_unsettled_state_jobs_or_tasks_fails_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _, _, _) = clean_store(root.path());
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let key = store.legacy_account_key(&account).unwrap();
+    let slice = format!("cowboy-accounts-{key}.slice");
+    let show = active_slice_show(&slice);
+    let reject = |show: String, error: &str| {
+        let probe = with_slice_probe(&store, &slice, show, |_| None);
+        let err = probe
+            .confirm_account_cga_units_gone(&account)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(error), "{err}");
+    };
+
+    for state in [
+        "activating",
+        "deactivating",
+        "reloading",
+        "failed",
+        "unknown",
+    ] {
+        reject(
+            show.replace("ActiveState=active", &format!("ActiveState={state}")),
+            "unsettled state",
+        );
+    }
+    reject(
+        show.replace("LoadState=loaded", "LoadState=not-found"),
+        "unsettled state",
+    );
+    reject(
+        show.replace("SubState=active", "SubState=dead"),
+        "unsettled state",
+    );
+    for tasks in ["1", "42", "unknown", ""] {
+        reject(
+            show.replace("TasksCurrent=0", &format!("TasksCurrent={tasks}")),
+            "TasksCurrent",
+        );
+    }
+    reject(show.replace("TasksCurrent=0\n", ""), "missing TasksCurrent");
+    reject(show.replace("SliceOf=\n", ""), "missing SliceOf");
+    reject(show.replace("Job=\n", "Job=42 stop\n"), "queued job");
+
+    // The independent list-jobs check catches a pending job even though
+    // the slice's show result had an empty Job= field.
+    let pending = with_slice_probe(&store, &slice, show, {
+        let slice = slice.clone();
+        move |args| {
+            (args.first() == Some(&"list-jobs") && args.last().copied() == Some(slice.as_str()))
+                .then(|| ok_output(&format!("99 {slice} stop waiting\n")))
+        }
+    });
+    let err = pending
+        .confirm_account_cga_units_gone(&account)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("pending systemd jobs"), "{err}");
+}
+
+#[test]
+fn active_legacy_slice_with_live_cgroup_or_descendant_fails_closed() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _, _, cgroup_root) = clean_store(root.path());
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let key = store.legacy_account_key(&account).unwrap();
+    let slice = format!("cowboy-accounts-{key}.slice");
+    let dir = cgroup_root
+        .join("cowboy.slice/cowboy-accounts.slice")
+        .join(&slice);
+    empty_cgroup(&dir);
+
+    // Do not rely on systemd's reported cgroup path: even a missing
+    // ControlGroup must not hide processes in the deterministic hierarchy.
+    let show = active_slice_show(&slice).replace(
+        &format!("ControlGroup=/cowboy.slice/cowboy-accounts.slice/{slice}"),
+        "ControlGroup=",
+    );
+    let active = with_slice_probe(&store, &slice, show, |_| None);
+    for target in [dir.clone(), dir.join("orphan.scope")] {
+        empty_cgroup(&target);
+        fs::write(target.join("cgroup.procs"), "4242\n").unwrap();
+        let err = active
+            .confirm_account_cga_units_gone(&account)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("live processes"), "{err}");
+        fs::write(target.join("cgroup.procs"), "").unwrap();
+        fs::write(target.join("cgroup.events"), "populated 1\n").unwrap();
+        let err = active
+            .confirm_account_cga_units_gone(&account)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("still populated"), "{err}");
+        fs::write(target.join("cgroup.events"), "populated 0\n").unwrap();
+    }
+    active.confirm_account_cga_units_gone(&account).unwrap();
+}
+
+#[test]
+fn active_legacy_slice_requires_all_child_units_inactive() {
+    let root = tempfile::tempdir().unwrap();
+    let (store, _, _, _) = clean_store(root.path());
+    let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+    let key = store.legacy_account_key(&account).unwrap();
+    let slice = format!("cowboy-accounts-{key}.slice");
+    let unit = format!("cga-{key}-runtime-1.service");
+    let active_unit = |unit: &str| {
+        ok_output(&format!(
+            "Id={unit}\nLoadState=loaded\nActiveState=active\nJob=\nControlGroup=\n"
+        ))
+    };
+    let active = with_slice_probe(&store, &slice, active_slice_show(&slice), {
+        let unit = unit.clone();
+        let pattern = format!("cga-{key}-*");
+        move |args| {
+            let target = args.last().copied().unwrap_or_default();
+            if args.first() == Some(&"list-units") && target == pattern {
+                Some(ok_output(&format!(
+                    "{unit} loaded active exited Legacy service\n"
+                )))
+            } else if args.first() == Some(&"show") && target == unit {
+                Some(active_unit(&unit))
+            } else {
+                None
+            }
+        }
+    });
+    let err = active
+        .confirm_account_cga_units_gone(&account)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(&format!("unit {unit} is still active")),
+        "{err}"
+    );
+
+    // An active child without a cga-* name (and without live processes)
+    // must also be detected through the slice's own membership property.
+    let child = "legacy-leftover.service";
+    let show = active_slice_show(&slice).replace("SliceOf=", &format!("SliceOf={child}"));
+    let active = with_slice_probe(&store, &slice, show.clone(), move |args| {
+        (args.first() == Some(&"show") && args.last().copied() == Some(child))
+            .then(|| active_unit(child))
+    });
+    let err = active
+        .confirm_account_cga_units_gone(&account)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        err.contains(&format!("unit {child} is still active")),
+        "{err}"
+    );
+    // SliceOf can also contain loaded, inactive child units.
+    let inactive = with_slice_probe(&store, &slice, show, move |args| {
+        (args.first() == Some(&"show") && args.last().copied() == Some(child)).then(|| {
+            ok_output(&format!(
+                "Id={child}\nLoadState=loaded\nActiveState=inactive\nJob=\nControlGroup=\n"
+            ))
+        })
+    });
+    inactive.confirm_account_cga_units_gone(&account).unwrap();
 }
 
 #[tokio::test]
