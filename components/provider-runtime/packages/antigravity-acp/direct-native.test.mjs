@@ -150,7 +150,9 @@ test("native call input prefers plain rawInput, falls back to args, and never in
   }
 });
 
-async function proxyFixture(t, { urlFetchConfined = false } = {}) {
+const FIXTURE_NOW = 1_700_000_000_000;
+
+async function proxyFixture(t, { urlFetchConfined = false, now = () => FIXTURE_NOW } = {}) {
   const { file, shim } = policy(t);
   file.validate(hooks, shim, env);
   const wire = [];
@@ -175,6 +177,7 @@ async function proxyFixture(t, { urlFetchConfined = false } = {}) {
     client: (frame) => wire.push(["client", frame]),
     agent: (frame) => wire.push(["agent", frame]),
   });
+  proxy.directNativeNow = now;
   await runtime;
   const state = () => JSON.parse(readFileSync(file.path, "utf8"));
   const sessionId = "native";
@@ -377,6 +380,8 @@ test("direct-native steering hands off the live prompt without ending tools or l
         taskId: "cmd:running-command",
         status: "running",
         title: "echo fixture",
+        taskKind: "command",
+        startedAtMs: FIXTURE_NOW,
       },
     ],
   });
@@ -904,6 +909,8 @@ for (const [kind, name, rawInput, complete] of [
               taskId: name === "run_command" ? "cmd:background" : "subagent:background",
               status: "running",
               title: name === "run_command" ? "Command" : "worker",
+              taskKind: name === "run_command" ? "command" : "subagent",
+              startedAtMs: FIXTURE_NOW,
             },
           ],
         },
@@ -1113,7 +1120,14 @@ test("direct-native pins background schedule, swarm add, and async run_workflow 
   assert.equal(f.activity().state, "idle");
   assert.equal(f.activity().knownCount, 0);
   assert.deepEqual(f.activity().tasks, [
-    { entityType: "tool", taskId: "workflow:wf-sync", status: "done", title: "Workflow" },
+    {
+      entityType: "tool",
+      taskId: "workflow:wf-sync",
+      status: "done",
+      title: "Workflow",
+      taskKind: "workflow",
+      startedAtMs: FIXTURE_NOW,
+    },
   ]);
 
   for (const [id, name, rawInput] of [
@@ -1283,6 +1297,9 @@ test("direct-native task titles and status changes come from the original native
     taskId: "subagent:role",
     title: "Research role",
     status: "stopped",
+    taskKind: "subagent",
+    startedAtMs: FIXTURE_NOW,
+    detail: "other",
   });
   await f.tool(
     "sync",
@@ -1312,6 +1329,100 @@ test("direct-native task titles and status changes come from the original native
   assert.equal(f.activity().knownCount, null);
   await f.update("tool_call_update", { toolCallId: "summary", status: "completed" });
   assert.equal(f.task("cmd:summary").title, long.slice(0, 200));
+});
+
+test("direct-native timer metadata remains descriptive across elapsed time and updates", async (t) => {
+  let now = FIXTURE_NOW + 0.9;
+  const f = await proxyFixture(t, { now: () => now });
+  await f.open("default");
+  await f.prompt();
+  await f.tool("timer", "schedule", { Prompt: "Check" }, "in_progress");
+  assert.equal(f.task("schedule:timer").taskKind, "timer");
+  assert.equal(f.task("schedule:timer").startedAtMs, FIXTURE_NOW);
+  assert.equal(f.task("schedule:timer").dueAtMs, undefined);
+  now += 500;
+  const count = f.pins().length;
+  await f.update("tool_call_update", {
+    toolCallId: "timer",
+    rawInput: { DurationSeconds: 1.2345, Prompt: "Check" },
+    status: "in_progress",
+  });
+  assert.equal(f.pins().length, count + 1);
+  const timer = f.task("schedule:timer");
+  assert.equal(timer.startedAtMs, FIXTURE_NOW);
+  assert.equal(timer.dueAtMs, FIXTURE_NOW + 1235);
+  assert.equal(timer.detail, "Check");
+  await f.update("tool_call_update", {
+    toolCallId: "timer",
+    rawInput: { DurationSeconds: 10 },
+    status: "completed",
+  });
+  assert.equal(f.task("schedule:timer").dueAtMs, timer.dueAtMs);
+  assert.equal(f.task("schedule:timer").startedAtMs, timer.startedAtMs);
+  assert.equal(f.task("schedule:timer").detail, timer.detail);
+  now += 20_000;
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
+  assert.equal(f.proxy.directNativePinReasons.has("schedule"), true);
+  assert.equal(f.activity().state, "active");
+  assert.equal(f.task("schedule:timer").status, "running");
+  await f.prompt();
+  await f.tool("kill", "manage_task", { action: "kill", task_id: "schedule:timer" });
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
+  assert.equal(f.task("schedule:timer").status, "stopped");
+});
+
+test("direct-native cron refinement and bounded details never create non-timer deadlines", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  await f.tool("cron", "schedule", { DurationSeconds: 10 }, "in_progress");
+  assert.equal(f.task("schedule:cron").dueAtMs, FIXTURE_NOW + 10_000);
+  await f.update("tool_call_update", {
+    toolCallId: "cron",
+    rawInput: { CronExpression: "0 12 * * *", DurationSeconds: 10 },
+    status: "in_progress",
+  });
+  await f.update("tool_call_update", { toolCallId: "cron", status: "completed" });
+  assert.equal(f.task("schedule:cron").taskKind, "cron");
+  assert.equal(f.task("schedule:cron").startedAtMs, FIXTURE_NOW);
+  assert.equal(f.task("schedule:cron").dueAtMs, undefined);
+  assert.equal(f.task("schedule:cron").detail, "0 12 * * *");
+  for (const [id, duration] of [
+    ["zero", 0],
+    ["negative", -1],
+    ["invalid", "NaN"],
+    ["huge", 1e100],
+  ]) {
+    await f.tool(id, "schedule", { DurationSeconds: duration });
+    assert.equal(f.task(`schedule:${id}`).dueAtMs, undefined);
+  }
+  const long = "x".repeat(199) + "😀" + "extra";
+  await f.tool("command", "run_command", {
+    toolSummary: "Run",
+    CommandLine: `  ${long}  \nsecond line`,
+    DurationSeconds: 10,
+  });
+  const command = f.task("cmd:command");
+  assert.equal(command.taskKind, "command");
+  assert.equal(command.dueAtMs, undefined);
+  assert.equal(command.detail.length, 200);
+  assert.equal(command.detail.isWellFormed(), true);
+  await f.tool("same", "run_command", { CommandLine: "pwd" });
+  assert.equal(f.task("cmd:same").detail, undefined);
+  await f.tool("late-detail", "run_command", { toolSummary: "Inspect" }, "in_progress");
+  const count = f.pins().length;
+  await f.update("tool_call_update", {
+    toolCallId: "late-detail",
+    rawInput: { toolSummary: "Inspect", CommandLine: "pwd" },
+    status: "in_progress",
+  });
+  assert.equal(f.pins().length, count + 1);
+  assert.equal(f.task("cmd:late-detail").detail, "pwd");
+  await f.tool("cron-first", "schedule", { CronExpression: "*/5 * * * *", DurationSeconds: 60 });
+  assert.equal(f.task("schedule:cron-first").taskKind, "cron");
+  assert.equal(f.task("schedule:cron-first").dueAtMs, undefined);
 });
 
 test("manage_task kill releases only uniquely matched persistent work and its reason", async (t) => {
@@ -1466,6 +1577,8 @@ test("swarm add tracks each worker and killing one worker does not release its s
     taskId: "swarm:slice-1",
     title: "slice-1",
     status: "running",
+    taskKind: "swarm",
+    startedAtMs: FIXTURE_NOW,
   });
   await f.tool("kill-one", "swarm", { action: "kill", name: "slice-1" });
   assert.equal(f.task("swarm:slice-1").status, "stopped");

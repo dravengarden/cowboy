@@ -31,11 +31,19 @@ struct DirectNativeTask {
     title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    task_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    due_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    detail: Option<String>,
 }
 
 impl DirectNativeTask {
     fn project(&self) -> Option<worker_task::Task> {
-        use worker_task::{EntityType, Status, Task};
+        use worker_task::{EntityType, Status, Task, TaskKind};
 
         if self.task_id.is_empty() || self.task_id.chars().take(257).count() > 256 {
             return None;
@@ -53,6 +61,21 @@ impl DirectNativeTask {
             "interrupted" => Status::Interrupted,
             _ => return None,
         };
+        let task_kind = match self.task_kind.as_deref() {
+            Some("timer") => Some(TaskKind::Timer),
+            Some("cron") => Some(TaskKind::Cron),
+            Some("command") => Some(TaskKind::Command),
+            Some("subagent") => Some(TaskKind::Subagent),
+            Some("workflow") => Some(TaskKind::Workflow),
+            Some("swarm") => Some(TaskKind::Swarm),
+            _ => None,
+        };
+        let started_at_ms = self.started_at_ms.filter(|&value| value > 0);
+        let due_at_ms = self.due_at_ms.filter(|&value| {
+            task_kind == Some(TaskKind::Timer)
+                && value > 0
+                && started_at_ms.is_none_or(|start| value >= start)
+        });
         Some(Task {
             entity_type: match self.entity_type.as_str() {
                 "terminal" => EntityType::Terminal,
@@ -67,6 +90,15 @@ impl DirectNativeTask {
             outcome: self
                 .outcome
                 .as_ref()
+                .map(|value| value.chars().take(240).collect()),
+            task_kind,
+            started_at_ms,
+            due_at_ms,
+            detail: self
+                .detail
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
                 .map(|value| value.chars().take(240).collect()),
         })
     }
@@ -319,6 +351,92 @@ mod tests {
             "status": status,
             "title": "Task title",
         })
+    }
+
+    #[test]
+    fn direct_native_task_metadata_is_optional_and_validated() {
+        use worker_task::TaskKind;
+
+        let project = |kind, start, due, detail: Option<String>| {
+            let task = DirectNativeTask {
+                entity_type: "tool".into(),
+                task_id: "timer".into(),
+                status: "running".into(),
+                title: "Schedule".into(),
+                outcome: None,
+                task_kind: kind,
+                started_at_ms: start,
+                due_at_ms: due,
+                detail,
+            };
+            task.project().unwrap()
+        };
+        let long = "é".repeat(300);
+        let timer = project(
+            Some("timer".into()),
+            Some(100),
+            Some(200),
+            Some(format!("  {long}  ")),
+        );
+        assert_eq!(timer.task_kind, Some(TaskKind::Timer));
+        assert_eq!(timer.started_at_ms, Some(100));
+        assert_eq!(timer.due_at_ms, Some(200));
+        assert_eq!(timer.detail, Some("é".repeat(240)));
+
+        for (name, kind) in [
+            ("cron", Some(TaskKind::Cron)),
+            ("command", Some(TaskKind::Command)),
+            ("subagent", Some(TaskKind::Subagent)),
+            ("workflow", Some(TaskKind::Workflow)),
+            ("swarm", Some(TaskKind::Swarm)),
+            ("future_kind", None),
+        ] {
+            let task = project(Some(name.into()), Some(100), Some(200), Some("  ".into()));
+            assert_eq!(task.task_kind, kind);
+            assert_eq!(task.started_at_ms, Some(100));
+            assert_eq!(task.due_at_ms, None);
+            assert_eq!(task.detail, None);
+        }
+        for (start, due, expected_start, expected_due) in [
+            (Some(-1), Some(200), None, Some(200)),
+            (Some(0), Some(0), None, None),
+            (Some(100), Some(99), Some(100), None),
+            (Some(100), Some(-1), Some(100), None),
+            (Some(100), Some(100), Some(100), Some(100)),
+            (None, Some(100), None, Some(100)),
+        ] {
+            let task = project(Some("timer".into()), start, due, None);
+            assert_eq!(task.started_at_ms, expected_start);
+            assert_eq!(task.due_at_ms, expected_due);
+        }
+    }
+
+    #[test]
+    fn direct_native_task_metadata_decodes_camel_case_and_legacy_payloads() {
+        let mut payload = task_value("tool", "id", "running");
+        let legacy: DirectNativeTask = serde_json::from_value(payload.clone()).unwrap();
+        let task = legacy.project().unwrap();
+        assert_eq!(
+            (
+                task.task_kind,
+                task.started_at_ms,
+                task.due_at_ms,
+                task.detail
+            ),
+            (None, None, None, None)
+        );
+        payload["taskKind"] = json!("timer");
+        payload["startedAtMs"] = json!(100);
+        payload["dueAtMs"] = json!(200);
+        payload["detail"] = json!("  reminder  ");
+        let task = serde_json::from_value::<DirectNativeTask>(payload)
+            .unwrap()
+            .project()
+            .unwrap();
+        assert_eq!(task.task_kind, Some(worker_task::TaskKind::Timer));
+        assert_eq!(task.started_at_ms, Some(100));
+        assert_eq!(task.due_at_ms, Some(200));
+        assert_eq!(task.detail.as_deref(), Some("reminder"));
     }
 
     #[test]

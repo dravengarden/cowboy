@@ -115,6 +115,10 @@ pub(super) async fn record_event(
                     outcome: update["error"]
                         .as_str()
                         .map(|s| s.chars().take(240).collect()),
+                    task_kind: None,
+                    started_at_ms: None,
+                    due_at_ms: None,
+                    detail: None,
                 }],
                 observed_at_ms: chrono::Utc::now().timestamp_millis(),
                 fresh: update["reporting"].as_bool().unwrap_or(true),

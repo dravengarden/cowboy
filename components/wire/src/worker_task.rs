@@ -67,6 +67,31 @@ impl Status {
     }
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskKind {
+    Timer,
+    Cron,
+    Command,
+    Subagent,
+    Workflow,
+    Swarm,
+}
+
+impl TaskKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Timer => "timer",
+            Self::Cron => "cron",
+            Self::Command => "command",
+            Self::Subagent => "subagent",
+            Self::Workflow => "workflow",
+            Self::Swarm => "swarm",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Task {
     pub entity_type: EntityType,
@@ -77,6 +102,14 @@ pub struct Task {
     pub status: Status,
     pub title: String,
     pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task_kind: Option<TaskKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub due_at_ms: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
 }
 
 /// Exact assignment observed in one worker's live ACP session.

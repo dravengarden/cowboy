@@ -296,5 +296,9 @@ pub(super) fn background_entry(entry: &schema::BackgroundWork) -> Option<Task> {
         status: Status::Running,
         title: title.into(),
         outcome: None,
+        task_kind: None,
+        started_at_ms: None,
+        due_at_ms: None,
+        detail: None,
     })
 }

@@ -169,8 +169,54 @@ queries!(SqliteStorage, "deleted_at_ms");
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cowboy_wire::worker_task::{EntityType, Status, Task};
+    use cowboy_wire::worker_task::{EntityType, Status, Task, TaskKind};
     use serde_json::json;
+
+    #[test]
+    fn worker_tasks_legacy_and_extended_observations_json() {
+        // Simulate a reader with only the legacy task fields.
+        #[derive(serde::Deserialize)]
+        struct LegacyTask {
+            task_id: String,
+            status: Status,
+        }
+        let legacy_json = json!({
+            "source": "direct_native_observed",
+            "owner": "native",
+            "tasks": [{
+                "entity_type": "tool", "task_id": "timer", "status": "running",
+                "title": "Timer", "assignment_generation": null, "outcome": null
+            }],
+            "observed_at_ms": 100,
+            "fresh": true
+        });
+        let mut report: Report = serde_json::from_value(legacy_json.clone()).unwrap();
+        assert_eq!(serde_json::to_value(&report).unwrap(), legacy_json);
+        let task = &mut report.tasks[0];
+        assert_eq!(
+            (
+                task.task_kind,
+                task.started_at_ms,
+                task.due_at_ms,
+                &task.detail
+            ),
+            (None, None, None, &None)
+        );
+        task.task_kind = Some(TaskKind::Timer);
+        task.started_at_ms = Some(90);
+        task.due_at_ms = Some(200);
+        task.detail = Some("Reminder".into());
+        let mut extended: serde_json::Value =
+            serde_json::from_str(&stored_report(&report).unwrap()).unwrap();
+        extended["tasks"][0]["future_field"] = json!("ignored");
+        assert_eq!(
+            serde_json::from_value::<Report>(extended.clone()).unwrap(),
+            report
+        );
+        let old: LegacyTask = serde_json::from_value(extended["tasks"][0].clone()).unwrap();
+        assert_eq!(old.task_id, "timer");
+        assert_eq!(old.status, Status::Running);
+    }
 
     async fn durable_observations(url: &str) {
         let root = tempfile::tempdir().unwrap();
@@ -190,16 +236,20 @@ mod tests {
             .await
             .unwrap();
         let mut report = Report {
-            source: Source::TierASubagent,
-            owner: "child".into(),
+            source: Source::DirectNativeObserved,
+            owner: "native".into(),
             tasks: vec![Task {
-                entity_type: EntityType::Subagent,
-                task_id: "child".into(),
+                entity_type: EntityType::Tool,
+                task_id: "timer".into(),
                 assignment_generation: Some(2),
                 can_cancel_terminal: false,
                 status: Status::Running,
-                title: "Inspect".into(),
+                title: "Timer".into(),
                 outcome: None,
+                task_kind: Some(TaskKind::Timer),
+                started_at_ms: Some(90),
+                due_at_ms: Some(200),
+                detail: Some("Inspect the fixture".into()),
             }],
             observed_at_ms: 100,
             fresh: true,
@@ -264,6 +314,8 @@ mod tests {
             tasks: vec![Task {
                 entity_type: EntityType::Terminal,
                 can_cancel_terminal: true,
+                task_kind: None,
+                due_at_ms: None,
                 ..report.tasks[0].clone()
             }],
             ..report

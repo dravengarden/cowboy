@@ -24,6 +24,8 @@ pub(super) struct TaskRow {
     pub title: String,
     pub command_preview: Option<String>,
     pub started_at_ms: Option<i64>,
+    pub task_kind: Option<&'static str>,
+    pub due_at_ms: Option<i64>,
     pub ended_at_ms: Option<i64>,
     pub updated_at_ms: i64,
     pub stop_capability: &'static str,
@@ -62,6 +64,8 @@ impl TaskRow {
             title,
             command_preview: None,
             started_at_ms: None,
+            task_kind: None,
+            due_at_ms: None,
             ended_at_ms: None,
             updated_at_ms,
             stop_capability: "none",
@@ -228,6 +232,10 @@ impl TaskRow {
         row.aliases.push(task.task_id);
         row.assignment_generation = task.assignment_generation;
         row.outcome_detail = task.outcome;
+        row.task_kind = task.task_kind.map(worker_task::TaskKind::as_str);
+        row.started_at_ms = task.started_at_ms;
+        row.due_at_ms = task.due_at_ms;
+        row.command_preview = task.detail;
         if !live && state.is_active() {
             row.reporting_freshness = "stale";
         }
@@ -353,6 +361,49 @@ mod tests {
     use worker_task::{EntityType, Report, Source, Task};
 
     #[test]
+    fn observed_session_tasks_project_structured_metadata() {
+        use serde_json::json;
+
+        let observation = Observation {
+            worker_incarnation: "worker".into(),
+            source_rev: 1,
+            worker_exited: false,
+            report: Report {
+                source: Source::DirectNativeObserved,
+                owner: "native".into(),
+                tasks: vec![],
+                observed_at_ms: 150,
+                fresh: true,
+            },
+        };
+        for (kind, due, detail) in [
+            (Some("timer"), Some(200), Some("Reminder")),
+            (Some("cron"), None, Some("0 12 * * *")),
+            (Some("command"), None, Some("pwd")),
+            (None, None, None),
+        ] {
+            let mut payload = json!({
+                "entity_type": "tool", "task_id": "id", "status": "running",
+                "title": "Observed", "assignment_generation": null, "outcome": null
+            });
+            let start = kind.map(|_| 100);
+            if kind.is_some() {
+                payload["task_kind"] = json!(kind);
+                payload["started_at_ms"] = json!(start);
+                payload["due_at_ms"] = json!(due);
+                payload["detail"] = json!(detail);
+            }
+            let task: Task = serde_json::from_value(payload).unwrap();
+            let row = serde_json::to_value(TaskRow::observed(&observation, task, true)).unwrap();
+            assert_eq!(row["task_kind"], json!(kind));
+            assert_eq!(row["started_at_ms"], json!(start));
+            assert_eq!(row["due_at_ms"], json!(due));
+            assert_eq!(row["command_preview"], json!(detail));
+            assert_eq!(row["status"], "running");
+        }
+    }
+
+    #[test]
     fn direct_native_session_tasks_only_report_known_outcomes() {
         let task = Task {
             entity_type: EntityType::Terminal,
@@ -362,6 +413,10 @@ mod tests {
             status: Status::Running,
             title: "Native command".into(),
             outcome: None,
+            task_kind: None,
+            started_at_ms: None,
+            due_at_ms: None,
+            detail: None,
         };
         let mut observation = Observation {
             worker_incarnation: "worker".into(),
@@ -420,6 +475,10 @@ mod tests {
             status: Status::Running,
             title: "Background task".into(),
             outcome: None,
+            task_kind: None,
+            started_at_ms: None,
+            due_at_ms: None,
+            detail: None,
         };
         let observation = Observation {
             worker_incarnation: "worker".into(),

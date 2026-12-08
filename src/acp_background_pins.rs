@@ -68,6 +68,10 @@ pub(super) fn claude_tasks(
                     .take(240)
                     .collect(),
                 outcome: None,
+                task_kind: None,
+                started_at_ms: None,
+                due_at_ms: None,
+                detail: None,
             })
         })
         .take(256)

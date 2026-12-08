@@ -51,15 +51,16 @@ function summary(...values) {
   return undefined;
 }
 
+function commandLine(input) {
+  return typeof input?.CommandLine === "string"
+    ? input.CommandLine.split(/\r?\n/).find((line) => line.trim())
+    : undefined;
+}
+
 function taskTitle(name, input) {
   switch (name) {
     case "run_command":
-      return summary(
-        input?.toolSummary,
-        typeof input?.CommandLine === "string"
-          ? input.CommandLine.split(/\r?\n/).find((line) => line.trim())
-          : undefined,
-      );
+      return summary(input?.toolSummary, commandLine(input));
     case "invoke_subagent":
       return summary(input?.Role, input?.TypeName);
     case "run_workflow":
@@ -69,13 +70,18 @@ function taskTitle(name, input) {
   }
 }
 
+function scheduleDurationSeconds(input) {
+  const value = input?.DurationSeconds;
+  if (typeof value !== "number" && typeof value !== "string") return undefined;
+  const seconds = Number(value);
+  return Number.isFinite(seconds) && seconds > 0 ? seconds : undefined;
+}
+
 function scheduleTitle(input) {
   const cron = summary(input?.CronExpression);
-  const seconds = Number(input?.DurationSeconds);
+  const seconds = scheduleDurationSeconds(input);
   const duration =
-    (typeof input?.DurationSeconds === "number" || typeof input?.DurationSeconds === "string") &&
-    Number.isFinite(seconds) &&
-    seconds > 0
+    seconds !== undefined
       ? [
           [Math.floor(seconds / 3600), "h"],
           [Math.floor(seconds / 60) % 60, "m"],
@@ -88,6 +94,50 @@ function scheduleTitle(input) {
   const prompt = summary(input?.Prompt);
   const label = cron ? `Cron ${cron}` : duration ? `Timer ${duration}` : "Timer";
   return summary(prompt ? `${label} · ${prompt}` : cron || duration ? label : "Scheduled task");
+}
+
+// These timestamps describe an observation, not a deadline for pin settlement.
+function taskMetadata(proxy, name, input, title, previous) {
+  const taskKind =
+    name === "schedule"
+      ? summary(input?.CronExpression) || previous?.taskKind === "cron"
+        ? "cron"
+        : "timer"
+      : {
+          run_command: "command",
+          invoke_subagent: "subagent",
+          run_workflow: "workflow",
+          swarm: "swarm",
+        }[name];
+  const startedAtMs = previous?.startedAtMs ?? Math.floor((proxy.directNativeNow ?? Date.now)());
+  const seconds = taskKind === "timer" ? scheduleDurationSeconds(input) : undefined;
+  const durationMs = seconds === undefined ? undefined : Math.round(seconds * 1000);
+  const dueAtMs =
+    taskKind === "timer"
+      ? (previous?.dueAtMs ??
+        (durationMs !== undefined && Number.isSafeInteger(startedAtMs + durationMs)
+          ? startedAtMs + durationMs
+          : undefined))
+      : undefined;
+  const candidates =
+    name === "schedule"
+      ? [input?.CronExpression, input?.Prompt]
+      : name === "run_command"
+        ? [commandLine(input)]
+        : name === "invoke_subagent"
+          ? [input?.Role, input?.TypeName, input?.Description]
+          : name === "swarm"
+            ? [input?.brief, input?.Description]
+            : [input?.Description];
+  const detail = [...candidates, previous?.detail]
+    .map((value) => summary(value))
+    .find((value) => value !== undefined && value !== title);
+  return {
+    taskKind,
+    startedAtMs,
+    ...(dueAtMs !== undefined ? { dueAtMs } : {}),
+    ...(detail !== undefined ? { detail } : {}),
+  };
 }
 
 function nextObservation(proxy) {
@@ -173,6 +223,10 @@ function rememberTask(proxy, key, entry) {
     previous.task.title === entry.task.title &&
     previous.task.status === entry.task.status &&
     previous.task.taskId === entry.task.taskId &&
+    previous.task.taskKind === entry.task.taskKind &&
+    previous.task.startedAtMs === entry.task.startedAtMs &&
+    previous.task.dueAtMs === entry.task.dueAtMs &&
+    previous.task.detail === entry.task.detail &&
     previous.nativeTaskId === entry.nativeTaskId &&
     previous.createdRev === entry.createdRev
   ) {
@@ -241,6 +295,7 @@ function observeTask(proxy, handle, sessionId, id, name, rawInput, update, previ
       ? immediateStatus(update)
       : undefined) ??
     (reason && status === "completed" ? "running" : (TERMINAL.get(status) ?? "running"));
+  const title = taskTitle(name, rawInput) ?? previous?.task.title ?? fallback;
   rememberTask(proxy, handle, {
     handle,
     name,
@@ -252,7 +307,8 @@ function observeTask(proxy, handle, sessionId, id, name, rawInput, update, previ
       entityType,
       taskId,
       status: taskStatus,
-      title: taskTitle(name, rawInput) ?? previous?.task.title ?? fallback,
+      title,
+      ...taskMetadata(proxy, name, rawInput, title, previous?.task),
     },
   });
 }
@@ -298,6 +354,7 @@ function observeSwarm(proxy, handle, id, rawInput, update) {
       update.sessionUpdate === "tool_call_update"
     )
       continue;
+    const title = summary(workerName) ?? "Worker";
     rememberTask(proxy, taskId, {
       handle,
       name: "swarm",
@@ -308,7 +365,14 @@ function observeSwarm(proxy, handle, id, rawInput, update) {
         entityType: "subagent",
         taskId,
         status: "running",
-        title: summary(workerName) ?? "Worker",
+        title,
+        ...taskMetadata(
+          proxy,
+          "swarm",
+          rawInput,
+          title,
+          previous?.handle === handle ? previous.task : undefined,
+        ),
       },
     });
   }
