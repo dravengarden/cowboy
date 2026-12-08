@@ -1601,7 +1601,7 @@ impl MachinePluginStore {
         }
         let launch = store.launch_context_from_package(
             package,
-            package_path,
+            &package_path,
             generation,
             &release.artifact_digest,
             admission,
@@ -1880,7 +1880,7 @@ impl MachinePluginStore {
         };
         self.launch_context_from_package(
             &package,
-            package_path,
+            &package_path,
             auth_generation,
             generation_digest,
             None,
@@ -1891,13 +1891,20 @@ impl MachinePluginStore {
     fn launch_context_from_package(
         &self,
         package: &ProviderPackage,
-        package_path: PathBuf,
+        package_path: &Path,
         auth_generation: Option<u64>,
         generation_digest: &str,
         admission: Option<&native_usage::HostAdmission>,
         policy: launch_context::CredentialHomePolicy,
     ) -> Result<ProviderLaunchContext> {
         let payload = matching_payload(package, &self.platform, &self.architecture)?;
+        // Bind canonical generation paths for retained workers as well: they
+        // compare the entrypoint with their independently resolved commands.
+        ensure!(
+            package_path.symlink_metadata()?.is_file(),
+            "installed Provider package must be a regular file"
+        );
+        let package_path = package_path.canonicalize()?;
         let (home, portable_auth_evidence, native_donor_auth_evidence, mut environment) = self
             .launch_account_with_environment(
                 package,
@@ -1931,7 +1938,10 @@ impl MachinePluginStore {
                 .to_string_lossy()
                 .into_owned(),
         );
-        let command = runtime_command(&package_path, &payload.launch_command)?;
+        let command = component_commands
+            .get(&payload.launch_command)
+            .context("installed Provider launch command is not bound")?
+            .clone();
         Ok(ProviderLaunchContext {
             managed_continue_profiles: launch_context::managed_continue_profiles(package),
             mcp_bindings: package
@@ -1945,7 +1955,7 @@ impl MachinePluginStore {
                 .required_capabilities
                 .contains(&cowboy_provider_sdk::RuntimeCapability::ProviderExecutionJsonrpcV1),
             package_path,
-            command: command.display().to_string(),
+            command,
             version: package.manifest.version.clone(),
             behavior: package.manifest.runtime.behavior.clone(),
             environment,
@@ -4610,19 +4620,16 @@ fn runtime_command(package_path: &Path, command: &str) -> Result<PathBuf> {
         .parent()
         .context("Provider package has no generation content directory")?;
     let metadata = read_installed_runtime(content)?;
-    ensure!(
-        metadata.schema_version == 2,
-        "unsupported installed Provider runtime metadata"
-    );
     let installed = metadata
         .commands
         .get(command)
         .with_context(|| format!("installed Provider runtime does not export {command:?}"))?;
     let executable = content.join(&installed.executable);
     ensure_within(content, &executable)?;
+    let executable = executable.canonicalize()?;
     ensure!(
-        executable.is_file(),
-        "installed Provider command is missing"
+        executable.starts_with(content.canonicalize()?) && executable.is_file(),
+        "installed Provider command is missing or escaped its exact generation"
     );
     Ok(executable)
 }
@@ -5341,6 +5348,65 @@ mod tests {
     }
 
     use super::*;
+
+    #[tokio::test]
+    async fn provider_launch_binds_canonical_paths_through_state_dir_symlink() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("cowboy-machine");
+        let alias = root.path().join("matrix-machine");
+        fs::create_dir(&state).unwrap();
+        symlink(&state, &alias).unwrap();
+        let store = MachinePluginStore::new(&alias, Platform::Linux, "x86_64".into()).unwrap();
+        let account = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+        let scoped = store.for_account(&account).unwrap();
+
+        let source: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(include_str!("../../../plugins/antigravity/provider.json"))
+                .unwrap();
+        let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let digest =
+            native_profile::tests::install_test_antigravity_generation(&store, &package, true);
+        let signer =
+            crate::machine_auth::MachineIdentity::load_or_create(&root.path().join("signer"))
+                .unwrap();
+        let bundle = PortableCredentialBundle {
+            portable_schema: package.manifest.authentication.portable_schema.clone(),
+            method_id: "google-account".into(),
+            values: BTreeMap::from([(
+                "oauth_token".into(),
+                base64::engine::general_purpose::STANDARD
+                    .encode(br#"{"token":{"refresh_token":"fixture"}}"#),
+            )]),
+        };
+        let envelope = seal_auth_for_test(&scoped, &package, &signer, 1, &bundle);
+        store.apply_auth(&envelope).await.unwrap();
+        let launch = scoped
+            .launch_context("antigravity", &digest, Some(1))
+            .unwrap();
+
+        let (_, package_path) = store
+            .package_for_generation("antigravity", &digest)
+            .unwrap();
+        assert!(package_path.starts_with(&alias));
+        assert_eq!(launch.package_path, package_path.canonicalize().unwrap());
+        let content = launch.package_path.parent().unwrap();
+        let commands: BTreeMap<String, PathBuf> = serde_json::from_str(
+            &launch.environment[crate::provider_behavior::COMPONENT_COMMANDS_ENV],
+        )
+        .unwrap();
+        let payload = matching_payload(&package, &store.platform, &store.architecture).unwrap();
+        assert_eq!(commands.len(), payload.private_components.len());
+        for command in commands.values() {
+            assert!(command.starts_with(content));
+            assert_eq!(*command, command.canonicalize().unwrap());
+        }
+        // The retained worker independently canonicalizes this component
+        // binding then compares it literally with COWBOY_PROVIDER_ENTRYPOINT.
+        assert_eq!(
+            Path::new(&launch.command),
+            commands[&payload.launch_command]
+        );
+    }
 
     #[test]
     fn account_admission_usage_sidecar_respects_negotiated_protocol() {
@@ -7150,7 +7216,13 @@ mod tests {
                 &release.artifact_digest,
             )
             .unwrap();
-        assert!(command.starts_with(root.join("machine/plugins/grok/generations")));
+        assert!(
+            command.starts_with(
+                root.join("machine/plugins/grok/generations")
+                    .canonicalize()
+                    .unwrap()
+            )
+        );
         assert!(command.is_file());
         store.install(&desired).await.unwrap();
         atomic_write(&command, b"#!/bin/sh\nexit 0\n# tampered\n", 0o700).unwrap();
