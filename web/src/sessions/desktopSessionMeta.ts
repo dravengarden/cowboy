@@ -8,6 +8,8 @@ export const compactSessionModelLabel = compactModelToken;
 
 export interface DesktopSessionMetaPresentation {
   label: string;
+  machineLabel?: string | undefined;
+  modelLabel?: string | undefined;
   tooltipTitle: string;
   tooltipDetail: string;
   unavailable: boolean;
@@ -30,6 +32,8 @@ export function compactDesktopSessionMeta(
     providerName(session.provider, session.provider_version, session.provider_generation_digest);
   return {
     label,
+    machineLabel: compactMachine || undefined,
+    modelLabel: compactModel || undefined,
     tooltipTitle: machine.visible ? `${machine.label} · ${fullModel}` : fullModel,
     tooltipDetail: machine.description,
     unavailable: machine.unavailable,

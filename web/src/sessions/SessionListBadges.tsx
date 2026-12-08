@@ -114,7 +114,7 @@ function DesktopFolderActivity({ activity, total }: { activity: FolderActivity; 
       tone: "accent",
       count: activity.working,
       label: `${activity.working} working · ${total} total`,
-      icon: <LoadingMark size={10} decorative />,
+      icon: <LoadingMark size={10.5} decorative />,
     });
   if (activity.live)
     badges.push({

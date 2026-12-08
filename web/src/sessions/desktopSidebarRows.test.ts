@@ -3,6 +3,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-assert.ts";
 import { DesktopFolderIdentity, SessionRowTitleView } from "../SessionRowTitle";
+import { StatusDot } from "../SessionStatusDot";
 import { accountIdentity } from "../accountIdentity";
 import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
 import { buildSessionTree, type FolderRow } from "../sessionTree";
@@ -99,6 +100,11 @@ test("Desktop renders the validated Provider logo beside its own stable slot; Mo
     await loadProviderCatalog();
     const desktop = renderToStaticMarkup(createElement(DesktopRowProviderIcon, { session }));
     assertStringIncludes(desktop, 'data-desktop-provider-icon="codex"');
+    assertStringIncludes(desktop, uiSize(15));
+    const child = renderToStaticMarkup(
+      createElement(DesktopRowProviderIcon, { session, size: 13.5 }),
+    );
+    assertStringIncludes(child, uiSize(13.5));
     assertStringIncludes(desktop, 'aria-label="codex fixture icon"');
     assertStringIncludes(desktop, 'd="M12 2L22 12L12 22L2 12Z"');
     const mobile = renderToStaticMarkup(createElement(SessionRowTitleView, { session }));
@@ -330,9 +336,57 @@ test("Compact desktop session metadata formats machine + model and renders after
     createElement(DesktopSessionFactLine, { badges: facts, fold, meta: localMeta }),
   );
   assertStringIncludes(markup, "data-desktop-session-subtitle");
-  assertStringIncludes(markup, ">hawk neon<");
+  assertEquals(localMeta?.machineLabel, "hawk");
+  assertEquals(localMeta?.modelLabel, "neon");
+  assertEquals(remoteMeta?.machineLabel, "ovh → hawk");
+  assertStringIncludes(markup, "data-desktop-machine-badge");
+  assertStringIncludes(markup, "data-desktop-model-badge");
+  assertStringIncludes(markup, ">hawk<");
+  assertStringIncludes(markup, ">neon<");
   assert(markup.indexOf('role="note"') < markup.indexOf("data-session-child-fold"));
   assert(
     markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-session-subtitle"),
   );
+});
+
+test("Desktop account badge is text-only and preserves the binding selector", () => {
+  const badges = desktopSessionFacts(
+    quietSidebarSession,
+    {
+      ...factInputs(),
+      account: {
+        id: "husky",
+        label: "Husky",
+        short: "Husky",
+        description: "Account: Husky",
+        named: true,
+        available: true,
+      },
+    },
+    false,
+  );
+  assertEquals(badges.find((badge) => badge.id === "account")?.icon, undefined);
+  const markup = renderToStaticMarkup(createElement(DesktopSessionFactLine, { badges }));
+  assertStringIncludes(markup, 'data-account-badge="husky"');
+  assertStringIncludes(markup, ">Husky<");
+  assert(!markup.includes("AccountCircleOutlined"));
+});
+
+test("Desktop activity uses the same scaled loading mark as the fold badge", () => {
+  const row = renderToStaticMarkup(createElement(StatusDot, { status: "busy", desktop: true }));
+  const fold = renderToStaticMarkup(
+    createElement(SessionChildFoldBadge, {
+      parentId: "parent",
+      summary: { tasks: 1, forks: 0, active: 1, attention: 0 },
+      expanded: false,
+      desktop: true,
+      onToggle: () => {},
+    }),
+  );
+  assertStringIncludes(row, uiSize(13.5));
+  assertStringIncludes(fold, uiSize(10.5));
+  for (const markup of [row, fold]) {
+    assertStringIncludes(markup, "data-mobile-css-animation");
+    assertStringIncludes(markup, uiSize(1.75));
+  }
 });

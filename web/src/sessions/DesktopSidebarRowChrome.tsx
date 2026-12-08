@@ -38,7 +38,7 @@ export function DesktopRowLeading({ glyph, grip }: { glyph: ReactNode; grip: Rea
 /** Reserve the logo's slot even before the installed Provider catalog loads. */
 export function DesktopRowProviderIcon({
   session: s,
-  size = 13.5,
+  size = 15,
 }: {
   session: SessionMeta;
   size?: number;
@@ -87,14 +87,14 @@ export function SidebarChromeGroup({ label, children }: { label: string; childre
           height: uiSize(20),
           px: uiSize(1),
           gap: uiSize(1),
-          "& > span:first-of-type": { fontSize: UI_ICON.xs },
+          "& > span:first-of-type": { fontSize: UI_ICON.sm },
           "& kbd": { minWidth: uiSize(12), px: uiSize(1) },
         },
         "& > [data-ui-chrome-action]:has([data-ui-dropdown-caret])": {
           width: uiSize(ROW_CHIP_WIDTH + ROW_MENU_EXTRA),
           "& [data-ui-dropdown-caret]": {
             ml: 0,
-            "& svg": { fontSize: UI_ICON.xs, width: UI_ICON.xs, height: UI_ICON.xs },
+            "& svg": { fontSize: UI_ICON.sm, width: UI_ICON.sm, height: UI_ICON.sm },
           },
         },
       }}

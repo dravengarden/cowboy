@@ -95,7 +95,7 @@ export function DesktopSessionChildFold({
                     data-session-child-fold-spinner="true"
                     sx={{ display: "inline-flex" }}
                   >
-                    <LoadingMark tone="info" size={10} decorative />
+                    <LoadingMark tone="accent" size={10.5} decorative />
                   </Box>
                 ) : undefined
               }

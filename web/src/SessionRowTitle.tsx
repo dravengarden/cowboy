@@ -6,6 +6,7 @@ import {
   FolderOutlined,
   FolderSpecialOutlined,
   LabelOutlined,
+  PendingActionsOutlined,
 } from "@mui/icons-material";
 import { Box, Chip, IconButton, Stack, Typography } from "@mui/material";
 import { HintTooltip } from "./HintTooltip";
@@ -16,7 +17,6 @@ import { sessionListProjectLabel } from "./sessionProject";
 import { desktopSize } from "./surface/desktopSize";
 import { UI_FONT_FAMILY, UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
 import { tokenVar } from "./ui/themes/variables";
-import { StatusDot as UiStatusDot } from "./ui/primitives/StatusBadge";
 import {
   DesktopRowLeading,
   DesktopRowProviderIcon,
@@ -177,9 +177,18 @@ export function DesktopSessionRowTitle({
       }}
     />
   ) : facts.attention ? (
-    <UiStatusDot tone="warning" size={7} label={facts.attention} />
+    <PendingActionsOutlined
+      aria-label={facts.attention}
+      sx={{
+        fontSize: UI_ICON.sm,
+        width: UI_ICON.sm,
+        height: UI_ICON.sm,
+        color: tokenVar("status.warning.fg"),
+      }}
+    />
   ) : (
     <StatusDot
+      desktop
       status={s.status}
       awaiting={facts.awaiting}
       backgroundTasks={s.background_tasks}
@@ -236,7 +245,13 @@ export function DesktopFolderIdentity({ row }: { row: FolderRow }): React.JSX.El
     >
       <Icon
         data-desktop-folder-icon={bound ? "bound" : "folder"}
-        sx={{ flexShrink: 0, fontSize: UI_TYPE.base, color: tokenVar("accent.solid") }}
+        sx={{
+          flexShrink: 0,
+          fontSize: UI_ICON.sm,
+          width: UI_ICON.sm,
+          height: UI_ICON.sm,
+          color: tokenVar("accent.solid"),
+        }}
       />
       <HintTooltip title={f.name} detail={detail} enterDelay={500}>
         <Typography
