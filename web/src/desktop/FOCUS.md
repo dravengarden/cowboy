@@ -420,6 +420,73 @@ slots, and must not be copied into an action surface as an availability claim.
   after editor-owned modes have returned to plain Normal. Confirm discard still
   uses `Mod+Enter`; `Esc` keeps editing.
 
+### N-layer focus and shortcut stack
+
+The workspace, modals, popups and leader form an arbitrarily nested stack,
+not a binary "dialog open" flag. Each new overlay registers its stable ID,
+kind, label and live hints with the shared focus-layer registry
+(`desktopLayerFocusStore.ts`; UI primitives use `KeyScope.tsx`'s same registry).
+Only the top layer owns the keyboard, including global commands. A lower
+layer keeps its state and focus position but its keycaps and claims become
+inactive. The only leader exception is the immediately underlying surface's
+reachable leader slots: they are actions of the armed leader itself, not
+permission for that surface's local keys to run.
+
+An unconsumed, fresh, plain `Esc` pops exactly the top layer, revealing the
+previous layer and its shortcuts without resetting its cursor. An IME
+candidate or a more local editing mode gets its own `Esc` first; a held or
+modified `Esc` never unwinds multiple layers. Click-away/backdrop dismissal
+also belongs to the top layer. Closing or updating a covered layer cannot
+promote it or change the live layer.
+
+The persistent Status Bar stays visible **above every scrim and popup**, even
+if Zen hides it at rest. It describes only the top layer (for example,
+`POPUP · NEW WORK TAB`, `MODAL · SETTINGS`, or the current leader group) and
+that layer's live hints. The workspace mode and hints return only when the
+stack is empty.
+
+### Focus vs selected visual law
+
+Actual keyboard focus (the transient `j/k` or arrow cursor) is a full opaque
+`1px solid border.focusItem` perimeter with `accent.softBg`. Reserve a 1px
+transparent border on every row, or paint the equivalent inset ring, so
+moving focus causes zero layout shift. A currently open, checked or selected
+row that does **not** own focus has a soft selected fill and **no focus
+border**. A checkmark may describe selection; it is not the cursor.
+
+The same distinction applies to Vim Normal cursors. While the editor actually
+owns native focus (including its non-editable command sink) and the overlay
+stack is empty, its block is solid `accent.solid` with `accent.onSolid` text.
+On blur or whenever `data-desktop-overlay-active` is non-empty, the CM6 block
+is a resting neutral ghost: 22% `text.muted` fill, a 1px 52% `text.muted`
+outline and a transparent **duplicate** glyph, at full opacity. The actual
+document character stays visible. Native Normal-mode fields use the same
+muted selection tint with legible text; native `::selection` cannot draw an
+outline and paints the actual glyph. Insert's native caret and its IME
+ownership remain unchanged.
+
+### Popup vs modal separation
+
+- A **Popup** stays on the workspace's visual plane. It never dims or blurs
+  the background; its only raised treatment is `surface.panel`, the full
+  `1px solid border.focus` perimeter with a subtle 32% one-pixel halo,
+  `UI_RADIUS.panel` (8px) and `shadow.overlay`. Covered popups release the
+  focus ring. An anchored popup measures the space above and below the
+  trigger, flips to the other side when needed, and caps its height at
+  `min(availablePx, 62dvh)`. Reserve at least 36 physical px for the bottom
+  Status Bar (more when its actual height requires it), plus a viewport
+  margin. Keep the heading stationary and scroll the rows internally with
+  `ScrollEdges`; the cursor must scroll into view on every move.
+- The which-key **Leader is a Popup**, anchored to the bottom-right usable
+  viewport, not a modal or a frosted glass layer. It has the same perimeter,
+  material, compact keycaps and bounded internal scrolling.
+- A **Modal** is a hard keyboard isolation layer and a separate visual
+  plane. Its backdrop uses the active theme's `surface.scrim` (cool, airy
+  light or deep atmospheric dark) and `surface.backdropBlur` (currently
+  `blur(4px)` across built-in themes). Both MUI Dialog and `ModalLayer` use
+  this material. The Status Bar stays above the backdrop. Invisible
+  click-away hosts of Popover/Menu never use the modal material.
+
 ### Vim motion and focus ownership
 
 Within a keyboard workbench, `J/K` moves vertically between fields or items and
@@ -734,8 +801,12 @@ as an accent rule after a short hover delay, and shows its readout only
 while dragging or in Resize mode (`␣WR`).
 
 **Sidebar views.** The sidebar has no separate activity row: its section
-title *is* the view switcher (`ChoiceMenu appearance="title"`) whose click
-menu lists Workspace, Automations and Trash with digits `1`–`3`. From the
+title *is* the view switcher (`ChoiceMenu appearance="title"`). A click or
+focused Enter opens the menu listing Workspace, Automations and Trash with
+digits `1`–`3`. It is a framed panel-surface chip with a hairline and dropdown
+caret. Do not draw a
+`␣S` keycap on the title: that opens the Sessions leader group, not this
+popup. From the
 keyboard, `␣S` always opens the Sessions leader group (`␣S1`–`␣S3` switch
 views directly; `␣SS`/`␣SZ`/`␣SN`/`␣SM`/`␣SP`/`␣SU` run sidebar actions) so
 the title switcher never hijacks `␣S` away from the rest of the Sessions group.
@@ -1178,13 +1249,17 @@ keep their own keys and never get labels.
 A mutually exclusive choice of three or more options in chrome (work-stage
 layout, density, sort order) is one `ChoiceMenu` chip, not a segmented row of
 buttons. The chip shows only the current choice (glyph and a short label), a
-caret, and the leader slot that opens it (`␣WL` for the layout). Two-way
+caret, and the leader slot that actually opens it (`␣WL` for the layout).
+Omit the slot for a pointer-opened title whose choices have direct leader
+paths instead. Two-way
 choices stay a single toggle with one slot.
 
 - **Open:** the chip's leader slot, or a click.
 - **Inside:** the list grammar below (`j/k`, `gg/G`, `l`/`Enter` apply,
-  `h`/`Esc` close); the first row is highlighted on open and the current
-  choice carries a check.
+  `h`/`Esc` close); the first row owns the focus ring on open and the current
+  choice carries a check and soft selected fill without a focus border.
+  Movement scrolls the cursor within the bounded, viewport-aware popup;
+  the heading stays visible above the rows.
 - **Stable keys:** every option owns a key drawn on its row that never
   changes: `1`–`9` for an ordered set (layouts by pane count), a mnemonic
   letter for an unordered set (Create: `S`/`D`/`F`/`B`). A command menu
@@ -1336,11 +1411,13 @@ from a visible chip and never become corner badges. Keycaps are never shed.
 A keycap whose key only fires while its region has focus (bare letters,
 `Enter`, `Esc`, arrows, and the pane's own modifier chords) renders in the
 inactive (disabled) style while that region is unfocused. Only leader slots
-(`␣…`) and the declared app-global chords never dim. `FocusFrame` provides the scope; other regions
+(`␣…`) and the declared app-global chords ignore region focus within the
+live layer. `FocusFrame` provides the scope; other regions
 wrap their content in `KeyScope focused={…}`; `Keycap` applies it.
-Only the topmost modal is a focused region; everything in a modal underneath
-is inactive. Every popup or overlay marks its root `data-ui-exclusive-layer`,
-which the key routers treat as owning the keyboard.
+Only the top of the focus-layer stack is live; all covered regions and global
+slots become inactive, except the armed leader's reachable slots as specified
+above. Popup and modal roots mark their exclusive keyboard scope; the leader
+uses its central command router.
 
 ### Dropdown caret
 
@@ -1368,7 +1445,8 @@ Quota exhaustion is an inline notice across the Desktop pane; Mobile keeps its
 existing card and keyboard geometry.
 
 Only the focused region gets the subtle accent perimeter/background. The
-focused item uses the MUI selected/focus-visible treatment. Avoid simultaneous
+focused item uses the full `border.focusItem` perimeter with the soft accent
+tint; a selected-only item never takes that perimeter. Avoid simultaneous
 heavy outlines at pane, region and item levels.
 
 **No edge stripes.** No surface marks state with a coloured leading (or any
@@ -1387,12 +1465,11 @@ nested inside those surfaces use `DESKTOP_INSET_RADIUS`. Never apply the inset
 radius to a whole selectable row; changing geometry must happen in the shared
 Desktop primitive rather than in a component-local override.
 
-Session rows deliberately separate two states while Sessions owns focus, with
-fill alone: the currently open session uses an accent tint, the transient
-keyboard cursor a neutral raised fill (`surface.selected`) plus its `↵` slot,
-and when both coincide a deeper accent tint. Rows never use outlines, leading
-rails or edge stripes for state; the focused region's perimeter is the only
-outline in the sidebar.
+Session rows deliberately separate the currently open session (soft selected
+fill) from the transient keyboard cursor (full `border.focusItem` perimeter,
+soft accent fill and its `↵` slot). When the two coincide the cursor perimeter
+wins; selected-only rows never use a focus perimeter. No leading rails or
+edge stripes are used for either state.
 
 **Row badges.** Badges are coloured glyphs, never words — a core rule of
 the design language. A `MicroBadge` is a 16px tone-tinted glyph, plus a

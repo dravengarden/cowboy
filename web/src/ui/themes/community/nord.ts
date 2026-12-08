@@ -19,6 +19,7 @@ export const NORD_DARK: ThemeDefinition = {
   name: "Nord",
   family: "Nord",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: {
     name: "Nord",
     url: "https://github.com/nordtheme/visual-studio-code",
@@ -80,6 +81,7 @@ export const NORD_DARK: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(12, 22, 38, 0.72)",
     // Upstream selection is nord2 / current line nord1.
     "selection.bg": "#434c5e",
   },

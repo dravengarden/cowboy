@@ -26,6 +26,7 @@ export const CATPPUCCIN_MOCHA: ThemeDefinition = {
   name: "Catppuccin Mocha",
   family: "Catppuccin",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#1e1e2e",
@@ -80,6 +81,7 @@ export const CATPPUCCIN_MOCHA: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(12, 12, 28, 0.72)",
     // Upstream uses Subtext 1 for secondary text.
     "text.secondary": "#bac2de",
   },
@@ -90,6 +92,7 @@ export const CATPPUCCIN_MACCHIATO: ThemeDefinition = {
   name: "Catppuccin Macchiato",
   family: "Catppuccin",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#24273a",
@@ -144,6 +147,7 @@ export const CATPPUCCIN_MACCHIATO: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(12, 16, 34, 0.70)",
     // Upstream uses Subtext 1 for secondary text.
     "text.secondary": "#b8c0e0",
   },
@@ -154,6 +158,7 @@ export const CATPPUCCIN_LATTE: ThemeDefinition = {
   name: "Catppuccin Latte",
   family: "Catppuccin",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#eff1f5",
@@ -219,4 +224,7 @@ export const CATPPUCCIN_LATTE: ThemeDefinition = {
   },
   // Upstream secondary text fails 4.5:1 on panels; the engine derives it
   // (OKLCH lightness only) instead of an override.
+  overrides: {
+    "surface.scrim": "rgba(193, 207, 242, 0.62)",
+  },
 };

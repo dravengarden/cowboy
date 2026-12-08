@@ -29,6 +29,7 @@ export const AYU_DARK: ThemeDefinition = {
   name: "Ayu Dark",
   family: "Ayu",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#10141c",
@@ -83,6 +84,7 @@ export const AYU_DARK: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(6, 11, 21, 0.72)",
     // Upstream `editor.lineHighlightBackground`.
     "editor.lineHighlight": "#161a24",
   },
@@ -93,6 +95,7 @@ export const AYU_MIRAGE: ThemeDefinition = {
   name: "Ayu Mirage",
   family: "Ayu",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#242936",
@@ -147,6 +150,7 @@ export const AYU_MIRAGE: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(13, 20, 34, 0.70)",
     // Upstream `editor.lineHighlightBackground`.
     "editor.lineHighlight": "#1a1f29",
   },
@@ -157,6 +161,7 @@ export const AYU_LIGHT: ThemeDefinition = {
   name: "Ayu Light",
   family: "Ayu",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#fcfcfc",
@@ -226,5 +231,8 @@ export const AYU_LIGHT: ThemeDefinition = {
       brightCyan: "#4cbf99",
       brightWhite: "#d1d1d1",
     },
+  },
+  overrides: {
+    "surface.scrim": "rgba(199, 222, 245, 0.58)",
   },
 };

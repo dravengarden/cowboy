@@ -5,6 +5,62 @@ import { UI_TYPE } from "./ui/tokens/designTokens";
 import { EditorView } from "@codemirror/view";
 import type { Extension } from "@codemirror/state";
 
+/** Vim's block is a copy of the document glyph on a separate cursor layer.
+ * Desktop may leave native focus on that editor while a popup or leader
+ * owns the keys. Only a truly focused editor on an uncovered plane is solid.
+ */
+function vimBlockCursorStyles(coarse: boolean) {
+  const accent = colors.editor.cursor;
+  // Retain the old paint on coarse-pointer surfaces. Desktop Vim is
+  // deliberately separate from the Mobile native caret and its IME path.
+  if (coarse) {
+    return {
+      ".cm-fat-cursor": {
+        background: `${accent} !important`,
+        color: `${colors.accent.onSolid} !important`,
+      },
+      "&:not(.cm-focused) .cm-fat-cursor": {
+        background: "none !important",
+        outline: `solid 1px ${accent}`,
+      },
+      "&:focus-within:not(.cm-focused) .cm-fat-cursor, &.cm-vim-command-focused:not(.cm-focused) .cm-fat-cursor":
+        {
+          background: `${accent} !important`,
+          color: `${colors.accent.onSolid} !important`,
+          outline: "none !important",
+          opacity: "1 !important",
+        },
+      "&:not(.cm-focused):not(:focus-within):not(.cm-vim-command-focused) .cm-fat-cursor": {
+        background: "transparent !important",
+        color: "transparent !important",
+        opacity: "0 !important",
+        outline: "none !important",
+      },
+    };
+  }
+  return {
+    ".cm-fat-cursor": {
+      background: `color-mix(in oklch, ${colors.text.muted} 22%, transparent) !important`,
+      outline: `1px solid color-mix(in oklch, ${colors.text.muted} 52%, transparent) !important`,
+      // Make only the duplicate glyph transparent, not the document glyph
+      // below the cursor. Keep the resting block visible without blinking.
+      color: "transparent !important",
+      opacity: "1 !important",
+    },
+    // :focus-within includes the non-editable Vim Normal command sink.
+    // Unlike .cm-focused it cannot leave a solid block on an unfocused
+    // editor; the document layer marker also covers overlays that never
+    // move native focus off the editor.
+    "html:not([data-desktop-overlay-active]:not([data-desktop-overlay-active=''])) &:focus-within .cm-fat-cursor":
+      {
+        background: `${colors.accent.solid} !important`,
+        color: `${colors.accent.onSolid} !important`,
+        outline: "none !important",
+        opacity: "1 !important",
+      },
+  };
+}
+
 // Map a MUI theme to a CodeMirror theme so the editor surface — and its
 // autocomplete tooltip — read as native Material: palette, typography, the
 // accent for caret/selection, light vs dark. Pure styling, no behavior. Driven
@@ -12,10 +68,12 @@ import type { Extension } from "@codemirror/state";
 // (Task composer-cm6, plan Step 6 — the "yes, customizable to MUI" answer.)
 export function cmTheme(theme: Theme, mono = false): Extension {
   const dark = theme.palette.mode === "dark";
+  const coarse = prefersCoarsePointer();
   const accent = colors.editor.cursor;
   // Match the MUI theme's own typography so the editor text is indistinguishable
   // from a real MUI input.
-  const fontStack = theme.typography.fontFamily ??
+  const fontStack =
+    theme.typography.fontFamily ??
     'system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif';
   // Zed-style monospace buffer font, used when `mono` is on (vim mode). CJK has
   // no glyphs in these faces, so Chinese falls back to the system CJK font —
@@ -26,7 +84,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
   // On Desktop, match UI_TYPE.base (root-relative rem anchored at 10.4px = 65% default)
   // so composer prose aligns with the v4 type scale and tracks global font scale;
   // on Mobile keep `1rem`.
-  const editorFontSize = prefersCoarsePointer() ? "1rem" : UI_TYPE.base;
+  const editorFontSize = coarse ? "1rem" : UI_TYPE.base;
   return EditorView.theme(
     {
       "&": {
@@ -84,37 +142,7 @@ export function cmTheme(theme: Theme, mono = false): Extension {
         // interfered with iOS native text interaction. See mdlive/PITFALLS.md.
       },
       ".cm-cursor, .cm-dropCursor": { borderLeftColor: accent },
-      // Vim block ("fat") cursor → Zed look. @replit/codemirror-vim defaults to a
-      // pink #ff9696 block; recolour to a solid accent block with the glyph
-      // inverted onto it (primary.contrastText → always readable on the accent).
-      // Unfocused: a hollow accent outline (the package blanks the glyph there).
-      ".cm-fat-cursor": {
-        background: `${accent} !important`,
-        color: `${colors.accent.onSolid} !important`,
-      },
-      "&:not(.cm-focused) .cm-fat-cursor": {
-        background: "none !important",
-        outline: `solid 1px ${accent}`,
-      },
-      // Vim Normal keeps keyboard focus on a non-editable command sink so a
-      // CJK input source cannot start composition. That is still an ACTIVE
-      // editor state, not a visually unfocused editor: keep the block solid.
-      "&:focus-within:not(.cm-focused) .cm-fat-cursor, &.cm-vim-command-focused:not(.cm-focused) .cm-fat-cursor":
-        {
-          background: `${accent} !important`,
-          color: `${colors.accent.onSolid} !important`,
-          outline: "none !important",
-          opacity: "1 !important",
-        },
-      // A genuinely unfocused editor should not retain the upstream pink
-      // hollow block (it reads as a stray bracket on an empty document).
-      "&:not(.cm-focused):not(:focus-within):not(.cm-vim-command-focused) .cm-fat-cursor":
-        {
-          background: "transparent !important",
-          color: "transparent !important",
-          opacity: "0 !important",
-          outline: "none !important",
-        },
+      ...vimBlockCursorStyles(coarse),
       // The placeholder and the first document character must share the exact
       // same inline origin. Vim's block cursor is paint, not layout: reserving a
       // character cell only for `.cm-placeholder` made the prompt jump left by
@@ -241,11 +269,12 @@ export function cmTheme(theme: Theme, mono = false): Extension {
       // ink colour and a hairline stroke that thickens CJK strokes the way
       // a real Bold cut would; Latin bold only gains a fraction of a pixel.
       // Headings share the treatment.
-      ".cm-atomic-strong, .cm-atomic-strong *, .cm-line.cm-atomic-h1, .cm-line.cm-atomic-h2, .cm-line.cm-atomic-h3": {
-        color: colors.text.primary,
-        fontWeight: 700,
-        WebkitTextStroke: "0.025em currentColor",
-      },
+      ".cm-atomic-strong, .cm-atomic-strong *, .cm-line.cm-atomic-h1, .cm-line.cm-atomic-h2, .cm-line.cm-atomic-h3":
+        {
+          color: colors.text.primary,
+          fontWeight: 700,
+          WebkitTextStroke: "0.025em currentColor",
+        },
       // Inline code is a chip in the body colour, not a second link colour:
       // the markdown highlighter tints monospace tokens with the accent, which
       // made `code` indistinguishable from a link.

@@ -46,6 +46,7 @@ export const SOLARIZED_DARK: ThemeDefinition = {
   name: "Solarized Dark",
   family: "Solarized",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#002b36",
@@ -87,6 +88,9 @@ export const SOLARIZED_DARK: ThemeDefinition = {
   },
   // Upstream secondary text fails 4.5:1 on panels; the engine derives it
   // (OKLCH lightness only) instead of an override.
+  overrides: {
+    "surface.scrim": "rgba(0, 18, 25, 0.72)",
+  },
 };
 
 export const SOLARIZED_LIGHT: ThemeDefinition = {
@@ -94,6 +98,7 @@ export const SOLARIZED_LIGHT: ThemeDefinition = {
   name: "Solarized Light",
   family: "Solarized",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#fdf6e3",
@@ -143,4 +148,7 @@ export const SOLARIZED_LIGHT: ThemeDefinition = {
   },
   // Upstream secondary text fails 4.5:1 on panels; the engine derives it
   // (OKLCH lightness only) instead of an override.
+  overrides: {
+    "surface.scrim": "rgba(198, 225, 236, 0.60)",
+  },
 };

@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { DRAVEN_GARDEN_DARK, DRAVEN_GARDEN_LIGHT } from "../dravenGarden";
+import { parseColor } from "../color";
+import { resolveTheme } from "../resolve";
 import { ANSI_KEYS, SYNTAX_KEYS, type ThemeDefinition } from "../types";
+import { cssPropertyName, tokenVar } from "../variables";
 import { COMMUNITY_THEMES } from "./index";
 
 /**
@@ -357,6 +360,26 @@ describe("theme definitions", () => {
     for (const theme of COMMUNITY_THEMES) {
       expect(theme.source?.url).toMatch(/^https:\/\//);
       expect(theme.source?.license).toMatch(/^(MIT|Apache-2\.0)$/);
+    }
+  });
+
+  test("every Desktop modal has a theme-owned translucent scrim and physical blur token", () => {
+    expect(cssPropertyName("surface.backdropBlur")).toBe("--cowboy-surface-backdrop-blur");
+    expect(tokenVar("surface.backdropBlur")).toContain("var(--cowboy-surface-backdrop-blur");
+    for (const theme of THEMES) {
+      expect(theme.backdropBlur, theme.id).toBe("blur(4px)");
+      const scrim = resolveTheme(theme).nested.surface.scrim;
+      expect(scrim).toBe(theme.overrides?.["surface.scrim"]);
+      const { r, g, b, a } = parseColor(scrim);
+      expect(a).toBeGreaterThan(0.5);
+      expect(a).toBeLessThan(1);
+      if (theme.appearance === "light") {
+        // Frosted cool light, not a grey or black wash.
+        expect(Math.min(r, g, b)).toBeGreaterThan(0.7);
+        expect(b).toBeGreaterThan(r);
+      } else {
+        expect(Math.max(r, g, b)).toBeLessThan(0.2);
+      }
     }
   });
 

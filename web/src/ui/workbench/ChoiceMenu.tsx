@@ -1,6 +1,15 @@
-import { Box, ButtonBase, ClickAwayListener, Popper } from "@mui/material";
+import { ScrollEdges } from "@cowboy/app-shell";
+import { Box, ButtonBase, ClickAwayListener, Popper, type PopperProps } from "@mui/material";
 import { CheckRounded } from "@mui/icons-material";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import {
   UI_CHIP_LABEL,
   UI_FONT_FAMILY,
@@ -16,8 +25,15 @@ import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
 import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
 import { KeyClaim } from "../primitives/KeyClaim";
-import { KeyScope } from "../primitives/KeyScope";
+import {
+  focusLayerStore,
+  KeyLayerGate,
+  KeyScope,
+  useFocusLayer,
+  useKeyLayerLive,
+} from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
+import { useUiScale } from "../primitives/useUiScale";
 import { useUiTokens } from "../primitives/useUiTokens";
 
 const compactIconSx = {
@@ -66,8 +82,8 @@ export interface ChoiceMenuProps<T extends string> {
   /** Command-menu trigger glyph (e.g. `+` for Create). */
   triggerIcon?: ReactNode | undefined;
   onChange: (next: T) => void;
-  /** Leader chord that opens the menu, shown on the trigger (e.g. `␣WL`). */
-  chord: string;
+  /** Leader chord that opens this menu (e.g. `␣WL`). Omit if there is no opening chord. */
+  chord?: string | undefined;
   /** Controlled open state so the app's leader handler can open it. */
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -84,26 +100,12 @@ export interface ChoiceMenuProps<T extends string> {
   /** Which trigger edge the menu aligns to. */
   align?: "start" | "end" | undefined;
   /**
-   * `chip` (default) is a framed chrome control. `title` is a section title
-   * that is also a switcher (the sidebar view): no frame at rest, heading
-   * weight, caret and keycap kept — identity, not a peer of the actions.
+   * Both appearances are framed chrome controls. `title` uses heading
+   * weight and names the section in words instead of showing a view icon.
    */
   appearance?: "chip" | "title" | undefined;
 }
 
-/**
- * Matrix's single-choice control for Desktop chrome (design language:
- * `web/src/desktop/FOCUS.md`, "Choice menus").
- *
- * - The trigger shows only the current choice plus the chord that opens it,
- *   so a five-way switch costs one chip of top-bar width.
- * - Inside the menu the FOCUS.md list grammar applies (`j/k`, `gg/G`,
- *   `l`/`Enter` apply, `h`/`Esc` close); each option also owns a stable key
- *   (`1`–`9` for ordered sets) and action rows answer their letter.
- *   The first row is highlighted on open; the current choice carries a check.
- * - Because digits pick directly, `chord + digit` (e.g. `␣WL3`) is the
- *   muscle-memory path that never needs to look at the menu.
- */
 /** How long the first `g` of `gg` waits for the second (Vim `timeoutlen`). */
 const G_TIMEOUT_MS = 1000;
 
@@ -179,7 +181,7 @@ function choiceMenuGrammarClaims(
  * expires after `G_TIMEOUT_MS` and on close.
  */
 function useChoiceMenuKeys<T extends string>({
-  open,
+  layerId,
   cursor,
   setCursor,
   options,
@@ -188,7 +190,7 @@ function useChoiceMenuKeys<T extends string>({
   onOpenChange,
   onAction,
 }: {
-  open: boolean;
+  layerId: string;
   cursor: number;
   setCursor: React.Dispatch<React.SetStateAction<number>>;
   options: readonly ChoiceMenuOption<T>[];
@@ -200,12 +202,7 @@ function useChoiceMenuKeys<T extends string>({
   /** Time of a pending first `g` of `gg`; `null` when none is pending. */
   const pendingG = useRef<number | null>(null);
   useEffect(() => {
-    if (open) setCursor(0);
-    pendingG.current = null;
-  }, [open, setCursor]);
-  useEffect(() => {
-    if (!open) return;
-    const rowCount = options.length + actions.length;
+    const last = Math.max(0, options.length + actions.length - 1);
     const choose = (index: number): void => {
       const option = options[index];
       const action = actions[index - options.length];
@@ -215,11 +212,19 @@ function useChoiceMenuKeys<T extends string>({
       onOpenChange(false);
     };
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.isComposing || event.metaKey || event.ctrlKey || event.altKey) return;
+      if (
+        focusLayerStore.top()?.id !== layerId ||
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey
+      )
+        return;
       // Tab keeps moving focus; every other bare key belongs to the open menu.
-      if (event.key === "Tab") return;
+      if (event.key === "Tab" || (event.key === "Escape" && event.shiftKey)) return;
       event.preventDefault();
-      event.stopPropagation();
+      event.stopImmediatePropagation();
       // A bare modifier (⇧ on the way to `G`) neither acts nor breaks a
       // pending `g`; a held `g` auto-repeating is not `gg` (D-01).
       if (MODIFIER_ONLY_KEYS.has(event.key)) return;
@@ -237,12 +242,12 @@ function useChoiceMenuKeys<T extends string>({
       else if (intent.kind === "move") {
         setCursor((c) =>
           intent.to === "next"
-            ? Math.min(rowCount - 1, c + 1)
+            ? Math.min(last, c + 1)
             : intent.to === "prev"
               ? Math.max(0, c - 1)
               : intent.to === "first"
                 ? 0
-                : rowCount - 1,
+                : last,
         );
       } else if (event.repeat) return;
       else if (intent.kind === "choose") choose(intent.index);
@@ -250,143 +255,275 @@ function useChoiceMenuKeys<T extends string>({
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
-  }, [open, cursor, setCursor, options, actions, onChange, onOpenChange, onAction]);
+  }, [layerId, cursor, setCursor, options, actions, onChange, onOpenChange, onAction]);
 }
 
-export function ChoiceMenu<T extends string>({
-  label,
-  options,
-  value,
-  onChange,
-  chord,
-  open,
-  onOpenChange,
-  actions = [],
-  onAction,
-  tone = "neutral",
-  status,
-  triggerIcon,
-  align = "end",
-  appearance = "chip",
-}: ChoiceMenuProps<T>): React.JSX.Element {
+const MIN_STATUS_CLEARANCE_PX = 36;
+const POPPER_OPTIONS = { strategy: "fixed" } as const;
+
+interface ChoiceMenuViewport {
+  readonly availablePx?: number | undefined;
+  readonly bottomPadding: number;
+  readonly gap: number;
+}
+
+/** Fit the larger vertical opening, then let Popper keep its preferred
+ * below-anchor placement whenever the actual card fits there. Its flip and
+ * overflow checks use the very same usable viewport as the height cap. */
+function useChoiceMenuViewport(anchorRef: React.RefObject<HTMLButtonElement | null>) {
+  const scale = useUiScale();
+  const [viewport, setViewport] = useState<ChoiceMenuViewport>({
+    bottomPadding: MIN_STATUS_CLEARANCE_PX + UI_VIEWPORT_MARGIN_PX,
+    gap: 6 * scale,
+  });
+  useLayoutEffect(() => {
+    const anchor = anchorRef.current;
+    if (!anchor) return;
+    const visual = window.visualViewport;
+    const margin = UI_VIEWPORT_MARGIN_PX;
+    let frame = 0;
+    const measure = (): void => {
+      frame = 0;
+      const height = visual?.height ?? document.documentElement.clientHeight;
+      const top = visual?.offsetTop ?? 0;
+      const bottom = top + height;
+      const status = document.querySelector<HTMLElement>("[data-desktop-status-line]");
+      const statusRect = status?.getBoundingClientRect();
+      const clearance = Math.max(
+        MIN_STATUS_CLEARANCE_PX,
+        statusRect && statusRect.height > 0 ? bottom - statusRect.top : 0,
+      );
+      const bottomPadding = margin + clearance;
+      const rect = anchor.getBoundingClientRect();
+      const gap = 6 * scale;
+      const above = rect.top - top - margin - gap;
+      const below = bottom - bottomPadding - rect.bottom - gap;
+      const availablePx = Math.max(
+        0,
+        Math.floor(Math.min(Math.max(above, below), height - margin - bottomPadding)),
+      );
+      setViewport((previous) =>
+        previous.availablePx === availablePx &&
+        previous.bottomPadding === bottomPadding &&
+        previous.gap === gap
+          ? previous
+          : { availablePx, bottomPadding, gap },
+      );
+    };
+    const schedule = (): void => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    };
+    measure();
+    const observer = new ResizeObserver(schedule);
+    observer.observe(anchor);
+    if (anchor.parentElement) observer.observe(anchor.parentElement);
+    const status = document.querySelector<HTMLElement>("[data-desktop-status-line]");
+    if (status) observer.observe(status);
+    // Also measure after the status line has had a chance to mount in Zen.
+    schedule();
+    window.addEventListener("resize", schedule);
+    window.addEventListener("scroll", schedule, true);
+    visual?.addEventListener("resize", schedule);
+    visual?.addEventListener("scroll", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+      window.removeEventListener("resize", schedule);
+      window.removeEventListener("scroll", schedule, true);
+      visual?.removeEventListener("resize", schedule);
+      visual?.removeEventListener("scroll", schedule);
+    };
+  }, [anchorRef, scale]);
+  return viewport;
+}
+
+/** Desktop chrome's stable mnemonic choice control (FOCUS.md "Choice menus"). */
+export function ChoiceMenu<T extends string>(props: ChoiceMenuProps<T>): React.JSX.Element {
+  const { options, value, open, tone = "neutral", appearance = "chip" } = props;
   const tokens = useUiTokens();
   const anchorRef = useRef<HTMLButtonElement | null>(null);
-  const [cursor, setCursor] = useState(0);
   const current =
     value === undefined ? undefined : (options.find((option) => option.id === value) ?? options[0]);
+  return (
+    <>
+      <ChoiceMenuTrigger {...props} {...{ anchorRef, current, tone, appearance, tokens }} />
+      {open ? <ChoiceMenuPopup {...props} anchorRef={anchorRef} /> : null}
+    </>
+  );
+}
+
+type ChoiceMenuPopupProps<T extends string> = ChoiceMenuProps<T> & {
+  anchorRef: React.RefObject<HTMLButtonElement | null>;
+};
+
+function ChoiceMenuPopup<T extends string>(props: ChoiceMenuPopupProps<T>): React.JSX.Element {
+  const { anchorRef, label, options, onOpenChange, actions = [], align = "end" } = props;
+  const layerId = useId();
+  const [order] = useState(() => focusLayerStore.reserveOrder());
+  const [cursor, setCursor] = useState(0);
+  const viewport = useChoiceMenuViewport(anchorRef);
+  const grammarClaims = choiceMenuGrammarClaims(options, actions);
+  // Register the same shared stack as Desktop's useDesktopFocusLayer,
+  // without a dependency from the workbench onto the product controller.
+  useFocusLayer(
+    {
+      id: layerId,
+      kind: "popup",
+      label,
+      hints: [
+        {
+          keys: grammarClaims.includes("j") && grammarClaims.includes("k") ? "j/k" : "↑/↓",
+          label: "Move",
+        },
+        { keys: "↵", label: "Select" },
+        { keys: "Esc", label: "Close" },
+      ],
+    },
+    true,
+  );
+  useChoiceMenuKeys({ ...props, layerId, cursor, setCursor, actions });
+
+  const modifiers = useMemo<PopperProps["modifiers"]>(() => {
+    const padding = {
+      top: UI_VIEWPORT_MARGIN_PX,
+      bottom: viewport.bottomPadding,
+      left: UI_VIEWPORT_MARGIN_PX,
+      right: UI_VIEWPORT_MARGIN_PX,
+    };
+    return [
+      { name: "offset", options: { offset: [0, viewport.gap] } },
+      {
+        name: "flip",
+        options: { padding, fallbackPlacements: [align === "start" ? "top-start" : "top-end"] },
+      },
+      { name: "preventOverflow", options: { padding, altAxis: true, tether: false } },
+    ];
+  }, [align, viewport.bottomPadding, viewport.gap]);
+  const maxHeight =
+    viewport.availablePx === undefined ? "62dvh" : `min(${viewport.availablePx}px, 62dvh)`;
+
+  return (
+    <Popper
+      open
+      anchorEl={anchorRef.current}
+      placement={align === "start" ? "bottom-start" : "bottom-end"}
+      popperOptions={POPPER_OPTIONS}
+      modifiers={modifiers}
+      sx={{ zIndex: 60 }}
+    >
+      <ClickAwayListener
+        // L72: a press outside closes (not the later click), and a press on
+        // the trigger is left to the trigger, which toggles it shut.
+        mouseEvent="onMouseDown"
+        touchEvent="onTouchStart"
+        onClickAway={(event) => {
+          if (
+            focusLayerStore.top()?.id !== layerId ||
+            anchorRef.current?.contains(event.target as Node)
+          )
+            return;
+          onOpenChange(false);
+        }}
+      >
+        <Box
+          role="menu"
+          aria-label={label}
+          data-desktop-focus-layer={layerId}
+          data-ui-exclusive-layer=""
+          data-ui-choice-menu-popup={label}
+        >
+          <KeyLayerGate layerId={layerId} live>
+            <KeyScope focused>
+              <ChoiceMenuPanel
+                {...props}
+                {...{ actions, cursor, setCursor, grammarClaims, order, maxHeight }}
+              />
+            </KeyScope>
+          </KeyLayerGate>
+        </Box>
+      </ClickAwayListener>
+    </Popper>
+  );
+}
+
+function ChoiceMenuPanel<T extends string>({
+  label,
+  options,
+  grammarClaims,
+  order,
+  maxHeight,
+  ...rows
+}: Pick<
+  ChoiceMenuProps<T>,
+  "label" | "options" | "value" | "onChange" | "onOpenChange" | "onAction"
+> & {
+  actions: readonly ChoiceMenuAction[];
+  cursor: number;
+  setCursor: (index: number) => void;
+  grammarClaims: readonly string[];
+  order: number;
+  maxHeight: string;
+}) {
+  const tokens = useUiTokens();
+  const live = useKeyLayerLive();
   // Ordered sets pick by position digit `1`–`9`; a 10th row has no key.
   const keyOf = (index: number): string =>
     options[index]?.key ?? (index < 9 ? String(index + 1) : "");
-  const mnemonics = options.some((o) => o.key);
-  const grammarClaims = choiceMenuGrammarClaims(options, actions);
-  useChoiceMenuKeys({
-    open,
-    cursor,
-    setCursor,
-    options,
-    actions,
-    onChange,
-    onOpenChange,
-    onAction,
-  });
-
   return (
-    <>
-      <ChoiceMenuTrigger
-        {...{
-          anchorRef,
-          label,
-          tone,
-          current,
-          chord,
-          open,
-          onOpenChange,
-          appearance,
-
-          tokens,
-          triggerIcon,
-          status,
+    <KeyClaim keys={["Esc", "↵", ...grammarClaims]} active={live} layer layerOrder={order}>
+      <Surface
+        variant="panel"
+        radius="panel"
+        sx={{
+          width: uiSize(300),
+          maxWidth: `calc(100vw - ${String(UI_VIEWPORT_MARGIN_PX * 2)}px)`,
+          maxHeight,
+          boxSizing: "border-box",
+          display: "flex",
+          flexDirection: "column",
+          overflow: "hidden",
+          p: uiSize(6),
+          border: `1px solid ${live ? tokens.border.focus : tokens.border.subtle}`,
+          boxShadow: live
+            ? `0 0 0 1px color-mix(in oklch, ${tokens.border.focus} 32%, transparent), ${tokens.shadow.overlay}`
+            : tokens.shadow.overlay,
         }}
-      />
-      <Popper
-        open={open}
-        anchorEl={anchorRef.current}
-        placement={align === "start" ? "bottom-start" : "bottom-end"}
-        sx={{ zIndex: 60 }}
       >
-        <ClickAwayListener
-          // L72: a press outside closes (not the later click), and a press on
-          // the trigger is left to the trigger, which toggles it shut.
-          mouseEvent="onMouseDown"
-          touchEvent="onTouchStart"
-          onClickAway={(event) => {
-            if (anchorRef.current?.contains(event.target as Node)) return;
-            onOpenChange(false);
+        <Box
+          sx={{
+            position: "sticky",
+            top: 0,
+            flexShrink: 0,
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            px: uiSize(8),
+            pt: "2px",
+            pb: uiSize(6),
           }}
         >
-          <Box
-            role="menu"
-            aria-label={label}
-            // The open menu owns the keyboard (R2-04): page key routing stands down.
-            data-ui-exclusive-layer=""
-            data-ui-choice-menu-popup={label}
-            sx={{ mt: uiSize(6) }}
-          >
-            {/* The open menu is the focused region and owns its list keys. It
-                is a layer of its own: a parent modal's footer claim hint
-                (`Esc · stop filter`) never describes the menu's Esc (R3-07). */}
-            <KeyScope focused>
-              <KeyClaim keys={["Esc", "↵", ...grammarClaims]} active layer>
-                <Surface
-                  variant="elevated"
-                  radius="panel"
-                  sx={{
-                    width: uiSize(300),
-                    // The menu never runs off a narrow window (L50).
-                    maxWidth: `calc(100vw - ${String(UI_VIEWPORT_MARGIN_PX)}px)`,
-                    p: uiSize(6),
-                    boxShadow: tokens.shadow.overlay,
-                  }}
-                >
-                  <Box
-                    sx={{
-                      display: "flex",
-                      alignItems: "center",
-                      justifyContent: "space-between",
-                      px: uiSize(8),
-                      pt: "2px",
-                      pb: uiSize(6),
-                    }}
-                  >
-                    <Text role="overline" tone="muted">
-                      {label}
-                    </Text>
-                    {mnemonics ? null : (
-                      <Keycap keys={`1–${String(Math.min(9, options.length))}`} size="xs" />
-                    )}
-                  </Box>
-                  <ChoiceMenuRows
-                    {...{
-                      options,
-                      actions,
-                      cursor,
-                      value,
-                      setCursor,
-                      onChange,
-                      onOpenChange,
-                      onAction,
-                      keyOf,
-
-                      tokens,
-                    }}
-                  />
-                </Surface>
-              </KeyClaim>
-            </KeyScope>
-          </Box>
-        </ClickAwayListener>
-      </Popper>
-    </>
+          <Text role="overline" tone="muted" truncate>
+            {label}
+          </Text>
+          {!options.some((o) => o.key) && options.length > 0 ? (
+            <Keycap keys={`1–${String(Math.min(9, options.length))}`} size="xs" />
+          ) : null}
+        </Box>
+        <Box
+          sx={{
+            minHeight: 0,
+            overflowY: "auto",
+            overflowX: "hidden",
+            overscrollBehavior: "contain",
+            // Keep the keyboard cursor clear of ScrollEdges' physical fade.
+            scrollPaddingBlock: "16px",
+          }}
+        >
+          <ChoiceMenuRows {...rows} options={options} keyOf={keyOf} tokens={tokens} live={live} />
+          <ScrollEdges />
+        </Box>
+      </Surface>
+    </KeyClaim>
   );
 }
 
@@ -400,17 +537,21 @@ function ChoiceMenuRows<T extends string>({
   onOpenChange,
   onAction,
   keyOf,
-
   tokens,
+  live,
 }: Pick<ChoiceMenuProps<T>, "options" | "value" | "onChange" | "onOpenChange" | "onAction"> & {
   actions: readonly ChoiceMenuAction[];
   cursor: number;
   setCursor: (index: number) => void;
   keyOf: (index: number) => string;
-
   tokens: ReturnType<typeof useUiTokens>;
+  live: boolean;
 }) {
-  const rowSx = (focused: boolean) => ({
+  const focusedRow = useRef<HTMLButtonElement | null>(null);
+  useLayoutEffect(() => {
+    if (live) focusedRow.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [cursor, live]);
+  const rowSx = (focused: boolean, selected = false) => ({
     display: "flex",
     alignItems: "center",
     gap: uiSize(10),
@@ -419,20 +560,30 @@ function ChoiceMenuRows<T extends string>({
     px: uiSize(8),
     borderRadius: `${String(UI_RADIUS.inset)}px`,
     textAlign: "left" as const,
-    bgcolor: focused ? tokens.accent.softBg : "transparent",
+    boxSizing: "border-box",
+    border: `1px solid ${focused ? tokens.border.focusItem : "transparent"}`,
+    bgcolor: focused ? tokens.accent.softBg : selected ? tokens.surface.selected : "transparent",
     // A bare trailing icon shares the menu row's glyph step; nested badges keep their size.
     "& > .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
-    "&:hover": { bgcolor: focused ? tokens.accent.softBg : tokens.surface.hover },
+    "&:hover": {
+      bgcolor: focused
+        ? tokens.accent.softBg
+        : selected
+          ? tokens.surface.selected
+          : tokens.surface.hover,
+    },
   });
 
   return (
     <>
       {options.map((option, index) => {
-        const focused = cursor === index;
+        const focused = live && cursor === index;
         const selected = option.id === value;
         return (
           <ButtonBase
             key={option.id}
+            ref={focused ? focusedRow : undefined}
+            data-choice-menu-cursor={focused ? "" : undefined}
             role={value === undefined ? "menuitem" : "menuitemradio"}
             aria-checked={value === undefined ? undefined : selected}
             onMouseEnter={() => setCursor(index)}
@@ -440,7 +591,7 @@ function ChoiceMenuRows<T extends string>({
               onChange(option.id);
               onOpenChange(false);
             }}
-            sx={rowSx(focused)}
+            sx={rowSx(focused, selected)}
           >
             {/* Glyph and text block centre in the row together; the
                             glyph sits on the title line, not the row's top (D-07). */}
@@ -486,10 +637,12 @@ function ChoiceMenuRows<T extends string>({
       {actions.length > 0 ? <Divider sx={{ my: uiSize(4) }} /> : null}
       {actions.map((action, actionIndex) => {
         const index = options.length + actionIndex;
-        const focused = cursor === index;
+        const focused = live && cursor === index;
         return (
           <ButtonBase
             key={action.id}
+            ref={focused ? focusedRow : undefined}
+            data-choice-menu-cursor={focused ? "" : undefined}
             role="menuitem"
             onMouseEnter={() => setCursor(index)}
             onClick={() => {
@@ -576,7 +729,11 @@ function ChoiceMenuTrigger<T extends string>({
       // ChromeGroup flattens only a resting neutral chip; open or toned
       // triggers keep their fill (R3-17).
       data-ui-choice-tone={tone}
-      aria-label={current ? `${label}: ${current.title} (${chord})` : `${label} (${chord})`}
+      aria-label={`${current ? `${label}: ${current.title}` : label}${chord ? ` (${chord})` : ""}`}
+      // A title with no opener chord still activates with native Enter
+      // when focused; do not let a neighbouring list claim that press.
+      aria-keyshortcuts={chord ? undefined : "Enter"}
+      data-desktop-claims={chord ? undefined : "Enter"}
       aria-haspopup="menu"
       aria-expanded={open}
       onClick={() => onOpenChange(!open)}
@@ -586,20 +743,17 @@ function ChoiceMenuTrigger<T extends string>({
         // L36: hit as a 28px target without growing the 24px chip.
         ...uiHitSlop(24),
         fontFamily: UI_FONT_FAMILY.ui,
-        pl: appearance === "title" ? uiSize(4) : uiSize(6),
+        pl: uiSize(6),
         pr: uiSize(3),
         gap: uiSize(5),
         borderRadius: `${String(UI_RADIUS.control)}px`,
         maxWidth: "100%",
-        border: `1px solid ${appearance === "title" ? "transparent" : triggerBorder}`,
-        bgcolor: appearance === "title" ? (open ? tokens.surface.hover : "transparent") : triggerBg,
+        border: `1px solid ${triggerBorder}`,
+        bgcolor: triggerBg,
         color: triggerFg,
-        "&:hover":
-          appearance === "title"
-            ? { bgcolor: tokens.surface.hover }
-            : {
-                borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder,
-              },
+        "&:hover": {
+          borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder,
+        },
       }}
     >
       {/* A title names its view in words; the view icons stay in the menu. */}
@@ -637,7 +791,7 @@ function ChoiceMenuTrigger<T extends string>({
             (choice menus, command menus, the view title alike); › is for
             controls that open a modal. The caret sits before the keycap. */}
       <DropdownCaret open={open} />
-      <Keycap keys={chord} size="xs" state={open ? "active" : "available"} />
+      {chord ? <Keycap keys={chord} size="xs" state={open ? "active" : "available"} /> : null}
     </ButtonBase>
   );
 }

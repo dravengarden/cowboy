@@ -3,7 +3,7 @@ import { type ReactNode, useState } from "react";
 import { ChoiceMenu } from "../../ui/workbench/ChoiceMenu";
 import { SIDEBAR_VIEWS, type SidebarView } from "./sidebarViews";
 
-/** The title is a pointer-opened choice menu. The Sessions leader remains
+/** The title opens on a click or focused Enter. The Sessions leader remains
  * owned by the workspace command registry, not this menu. */
 export function DesktopNavigatorTitle({
   view,
@@ -34,7 +34,6 @@ export function DesktopNavigatorTitle({
       }))}
       value={view}
       onChange={onViewChange}
-      chord="␣S"
       actions={
         fold ? [{ id: "fold", title: fold.label, icon: fold.icon, key: "Z", chord: "␣SZ" }] : []
       }

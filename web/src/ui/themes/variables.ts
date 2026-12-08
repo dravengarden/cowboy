@@ -1,12 +1,16 @@
 import { nestedTokens } from "./resolve";
-import { TOKEN_KEYS, type FlatTokens, type TokenKey } from "./types";
+import { TOKEN_KEYS, type FlatTokens, type SurfaceEffectKey, type TokenKey } from "./types";
 
-export function cssPropertyName(key: TokenKey): string {
-  return `--cb-${key.replaceAll(".", "-")}`;
+export function cssPropertyName(key: TokenKey | SurfaceEffectKey): string {
+  return key === "surface.backdropBlur"
+    ? "--cowboy-surface-backdrop-blur"
+    : `--cb-${key.replaceAll(".", "-")}`;
 }
 
-export function tokenVar(key: TokenKey): string {
-  return `var(${cssPropertyName(key)})`;
+export function tokenVar(key: TokenKey | SurfaceEffectKey): string {
+  return key === "surface.backdropBlur"
+    ? `var(${cssPropertyName(key)}, blur(4px))`
+    : `var(${cssPropertyName(key)})`;
 }
 
 export const CSS_TOKEN_VALUES = Object.fromEntries(

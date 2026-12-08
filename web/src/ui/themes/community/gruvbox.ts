@@ -25,6 +25,7 @@ export const GRUVBOX_DARK: ThemeDefinition = {
   name: "Gruvbox Dark",
   family: "Gruvbox",
   appearance: "dark",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#282828",
@@ -79,6 +80,7 @@ export const GRUVBOX_DARK: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(20, 17, 14, 0.72)",
     // Upstream fg2 for secondary text.
     "text.secondary": "#d5c4a1",
   },
@@ -89,6 +91,7 @@ export const GRUVBOX_LIGHT: ThemeDefinition = {
   name: "Gruvbox Light",
   family: "Gruvbox",
   appearance: "light",
+  backdropBlur: "blur(4px)",
   source: SOURCE,
   palette: {
     canvas: "#fbf1c7",
@@ -144,6 +147,7 @@ export const GRUVBOX_LIGHT: ThemeDefinition = {
     },
   },
   overrides: {
+    "surface.scrim": "rgba(203, 221, 238, 0.60)",
     // Upstream fg2 for secondary text.
     "text.secondary": "#504945",
   },

@@ -8,10 +8,16 @@ import { useLayoutEffect, useMemo } from "react";
 import { createTheme, type Theme, type ThemeOptions } from "@mui/material";
 import { muiPalette } from "./ui/themes/muiPalette";
 import {
-  applyThemeToDocument, cycleThemeMode, setThemeMode, useActiveTheme, useThemePreview, useThemeSettings,
+  applyThemeToDocument,
+  cycleThemeMode,
+  setThemeMode,
+  useActiveTheme,
+  useThemePreview,
+  useThemeSettings,
   type ThemeMode,
 } from "./ui/themes/runtime";
-import { tokenVar } from "./ui/themes/variables";
+import { cssPropertyName, cssTint, tokenVar } from "./ui/themes/variables";
+import { themeForAppearance } from "./ui/themes/registry";
 import type { ResolvedTheme } from "./ui/themes/types";
 
 import {
@@ -111,12 +117,13 @@ export function useThemeMode(): ThemeControls {
     applyThemeColor(palette.surface.canvas);
     globalThis.document?.documentElement.toggleAttribute("data-cb-theme-preview", preview !== null);
     // Preview is deliberately transient. Do not cache its colours for boot.
-    if (preview === null) rememberBootTheme({
-      bg: palette.surface.canvas,
-      ink: palette.text.secondary,
-      paper: palette.element.hover,
-      line: palette.border.strong,
-    });
+    if (preview === null)
+      rememberBootTheme({
+        bg: palette.surface.canvas,
+        ink: palette.text.secondary,
+        paper: palette.element.hover,
+        line: palette.border.strong,
+      });
     // iOS standalone and bfcache restore retain their status-bar reassertion.
     const reassert = (): void => applyThemeColor(palette.surface.canvas);
     const onVisible = (): void => {
@@ -158,7 +165,8 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
   // document root before any control can inherit the default grey.
   MuiCssBaseline: {
     styleOverrides: {
-      ...loadingProgressKeyframes, ...thoughtLensGlobals,
+      ...loadingProgressKeyframes,
+      ...thoughtLensGlobals,
       html: { WebkitTapHighlightColor: "transparent" },
       "::selection": { backgroundColor: tokenVar("selection.bg"), color: tokenVar("selection.fg") },
       "*": { scrollbarColor: `${tokenVar("scrollbar.thumb")} ${tokenVar("scrollbar.track")}` },
@@ -186,14 +194,6 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
   // own focus-visible class only for keys it observed; a row focused by
   // a captured Vim key or a scoped picker command must still show the
   // cursor. Fine pointers only: touch keeps no latched fill.
-  // A menu (every Menu/Select is a Popover) is opened by the user on
-  // top of whatever is showing. MUI ranks snackbars above modals, so an
-  // undo or error notice still on screen covered the lower rows of a
-  // freshly opened session menu. Lift popovers just above snackbars;
-  // dialogs and sheets keep the default modal layer under the notice.
-  MuiPopover: {
-    styleOverrides: { root: ({ theme }) => ({ zIndex: theme.zIndex.snackbar + 1 }) },
-  },
   MuiMenuItem: {
     styleOverrides: {
       root: ({ theme }) => ({
@@ -215,13 +215,12 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
               backgroundColor: "transparent",
             },
         },
-        "@media (hover: none), (pointer: coarse), (any-pointer: coarse)":
-          {
-            "&:not(.MuiButton-contained):not([aria-selected='true']):not([aria-pressed='true']):not(.Mui-selected):hover, &:not(.MuiButton-contained):not([aria-selected='true']):not([aria-pressed='true']):not(.Mui-selected).Mui-focusVisible":
-              {
-                backgroundColor: "transparent",
-              },
-          },
+        "@media (hover: none), (pointer: coarse), (any-pointer: coarse)": {
+          "&:not(.MuiButton-contained):not([aria-selected='true']):not([aria-pressed='true']):not(.Mui-selected):hover, &:not(.MuiButton-contained):not([aria-selected='true']):not([aria-pressed='true']):not(.Mui-selected).Mui-focusVisible":
+            {
+              backgroundColor: "transparent",
+            },
+        },
       },
     },
   },
@@ -261,17 +260,15 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
             backgroundColor: "action.selected",
           },
         },
-        "@media (hover: none), (pointer: coarse), (any-pointer: coarse)":
-          {
-            "--IconButton-hoverBg": "transparent",
-            "&:not(.Mui-selected):hover, &:not(.Mui-selected).Mui-focusVisible":
-              {
-                backgroundColor: "transparent",
-              },
-            "&:not(.Mui-selected):active": {
-              backgroundColor: "action.selected",
-            },
+        "@media (hover: none), (pointer: coarse), (any-pointer: coarse)": {
+          "--IconButton-hoverBg": "transparent",
+          "&:not(.Mui-selected):hover, &:not(.Mui-selected).Mui-focusVisible": {
+            backgroundColor: "transparent",
           },
+          "&:not(.Mui-selected):active": {
+            backgroundColor: "action.selected",
+          },
+        },
       },
     },
   },
@@ -338,22 +335,104 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
   // lost on touch / for assistive tech. Desktop mouse hover stays intact.
   MuiTooltip: {
     styleOverrides: {
-      tooltip: { backgroundColor: tokenVar("surface.elevated"), color: tokenVar("text.primary"), boxShadow: tokenVar("shadow.control") },
+      tooltip: {
+        backgroundColor: tokenVar("surface.elevated"),
+        color: tokenVar("text.primary"),
+        boxShadow: tokenVar("shadow.control"),
+      },
       arrow: { color: tokenVar("surface.elevated") },
     },
   },
-  MuiBackdrop: { styleOverrides: { root: ({ ownerState }) => ({
-    backgroundColor: ownerState.invisible ? "transparent" : tokenVar("surface.scrim"),
-  }) } },
   // Elevation uses actual semantic surfaces, rather than MUI's independent
   // mode-specific white overlays.
-  MuiPaper: { styleOverrides: { root: ({ ownerState }) => ownerState.variant !== "outlined" && (ownerState.elevation ?? 0) > 0 ? {
-    backgroundImage: "none", backgroundColor: tokenVar("surface.elevated"),
-  } : {} } },
+  MuiPaper: {
+    styleOverrides: {
+      root: ({ ownerState }) =>
+        ownerState.variant !== "outlined" && (ownerState.elevation ?? 0) > 0
+          ? {
+              backgroundImage: "none",
+              backgroundColor: tokenVar("surface.elevated"),
+            }
+          : {},
+    },
+  },
   // (No selected-MenuItem override — the solid primary fill read as heavy;
   // a selected item is marked by its ✓ checkmark + MUI's default subtle
   // `action.selected` tint, which is enough.)
 };
+
+/** Only a Desktop modal separates visual planes. A Popover (including
+ * Menu/Select) may have an invisible click-away host, never a painted scrim.
+ * Mobile keeps the original canvas-tinted, unblurred MUI backdrop. */
+function backdropComponents(
+  resolved: ResolvedTheme,
+  coarse: boolean,
+): NonNullable<ThemeOptions["components"]> {
+  const blur = tokenVar("surface.backdropBlur");
+  const modal = {
+    backgroundColor: tokenVar("surface.scrim"),
+    backdropFilter: blur,
+    WebkitBackdropFilter: blur,
+  };
+  const invisible = {
+    backgroundColor: "transparent",
+    backdropFilter: "none",
+    WebkitBackdropFilter: "none",
+  };
+  return {
+    MuiCssBaseline: {
+      styleOverrides: {
+        ...(cowboyComponents.MuiCssBaseline?.styleOverrides as Record<string, unknown>),
+        // A physical effect is defined alongside the theme's scrim, but is
+        // not a colour to be passed through the palette/contrast resolver.
+        ":root": {
+          [cssPropertyName("surface.backdropBlur")]: themeForAppearance(
+            resolved.appearance,
+            resolved.id,
+          ).backdropBlur,
+        },
+        ...(!coarse && {
+          // Workbench's inline ModalLayer and Settings' nested help sheet
+          // are not MUI Dialogs; their placement host is the scrim.
+          "[data-ui-modal-layer], [data-desktop-settings-workbench] [data-desktop-focus-layer]:not([role])":
+            modal,
+        }),
+      },
+    },
+    MuiBackdrop: {
+      styleOverrides: {
+        root: ({ ownerState }) =>
+          ownerState.invisible
+            ? invisible
+            : coarse
+              ? {
+                  backgroundColor: cssTint(
+                    tokenVar("surface.canvas"),
+                    resolved.appearance === "dark" ? 0.66 : 0.36,
+                  ),
+                }
+              : modal,
+      },
+    },
+    ...(!coarse && {
+      MuiDialog: {
+        // Dialog-specific slot sx can override the generic Backdrop. Keep
+        // the painted modal host on the same material as ModalLayer.
+        styleOverrides: { root: { "& > .MuiBackdrop-root:not(.MuiBackdrop-invisible)": modal } },
+      },
+    }),
+    MuiPopover: {
+      defaultProps: coarse ? {} : { disableScrollLock: true },
+      styleOverrides: {
+        root: ({ theme }) => ({
+          // An undo/error snackbar cannot obscure an open menu.
+          zIndex: theme.zIndex.snackbar + 1,
+          "& > .MuiBackdrop-root": invisible,
+        }),
+      },
+    },
+  };
+}
 
 /** Desktop glyph hierarchy; retain the shared IconButton hit box and touch
  * rules. Coarse-pointer products keep their established icon geometry. */
@@ -397,7 +476,13 @@ export function createCowboyTheme(
   const coarse = prefersCoarsePointer();
   const palette = muiPalette(resolved);
   const shadows = Array.from({ length: 25 }, (_, i) =>
-    i === 0 ? "none" : i <= 3 ? resolved.nested.shadow.control : i <= 8 ? resolved.nested.shadow.panel : resolved.nested.shadow.overlay,
+    i === 0
+      ? "none"
+      : i <= 3
+        ? resolved.nested.shadow.control
+        : i <= 8
+          ? resolved.nested.shadow.panel
+          : resolved.nested.shadow.overlay,
   ) as Theme["shadows"];
   // Desktop Cockpit v4 runs at a 65% root font scale by default (1rem = 10.4px = UI_DEFAULT_ROOT_PX)
   // and authors all v4 primitives against UI_TYPE (root-relative rem). Align MUI's typography
@@ -511,9 +596,18 @@ export function createCowboyTheme(
     },
     components: {
       ...cowboyComponents,
-      MuiPopover: { ...cowboyComponents.MuiPopover, defaultProps: prefersCoarsePointer() ? {} : { disableScrollLock: true } },
-      MuiButtonBase: { ...cowboyComponents.MuiButtonBase, defaultProps: { disableRipple: prefersCoarsePointer(), disableTouchRipple: prefersCoarsePointer() } },
-      MuiIconButton: { ...cowboyComponents.MuiIconButton, defaultProps: { disableFocusRipple: prefersCoarsePointer() } },
+      ...backdropComponents(resolved, coarse),
+      MuiButtonBase: {
+        ...cowboyComponents.MuiButtonBase,
+        defaultProps: {
+          disableRipple: prefersCoarsePointer(),
+          disableTouchRipple: prefersCoarsePointer(),
+        },
+      },
+      MuiIconButton: {
+        ...cowboyComponents.MuiIconButton,
+        defaultProps: { disableFocusRipple: prefersCoarsePointer() },
+      },
       MuiTooltip: { ...cowboyComponents.MuiTooltip, defaultProps: browserTooltipListenerPolicy() },
       ...desktopComponents,
     },

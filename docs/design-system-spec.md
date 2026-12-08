@@ -124,7 +124,7 @@ the quiet focus fill. `UI_BORDER` provides the canonical geometry:
 | `default` | `1px solid var(--cb-border-default)` (ordinary boundary) |
 | `strong` | `1px solid var(--cb-border-strong)` (raised/defined surface) |
 | `focus` | `1px solid var(--cb-border-focus)` (whole focused boundary) |
-| `focusItem` | `inset 0 0 0 1px var(--cb-border-focusItem)` as **box-shadow**, not border (no reflow) |
+| `focusItem` | `1px solid var(--cb-border-focusItem)` (reserve a transparent 1px border in every state, or use the equivalent inset box-shadow; no reflow) |
 | `dashed` | `1.5px dashed var(--cb-border-focus)` (dashed focus/target boundary) |
 
 Use the tone's own semantic border colour for a status-tinted notice. Never
@@ -211,10 +211,11 @@ Desktop filterable option surfaces use the workbench's
 - A compact search bar (32 design-px minimum height), subtle surface and
   1px hairline, scaled 5 design-px corner radius, a leading search glyph at
   `UI_ICON.xs`, and the focus border/panel surface when the field owns focus.
-- Compact rows use the same scaled radius. The active option uses
-  `accent.softBg` and an inset `accent.softBorder`; hover stays crisp and
-  neither state shifts neighboring rows. Keep actual selection/checked
-  state distinct from the keyboard cursor in multi-select trees.
+- Compact rows use the same scaled radius. The keyboard cursor uses
+  `accent.softBg` and the full 1px `border.focusItem` perimeter; hover stays
+  crisp and neither state shifts neighboring rows. A selected-only option
+  uses a soft selected fill without the cursor perimeter. Keep actual
+  selection/checked state distinct from the cursor in multi-select trees.
 - A compact hairline footer uses `Keycap size="xs"` and muted `UI_TYPE.xs`
   labels for the local Control motions and select/close verbs. Hints wrap
   rather than clip and describe only wired actions; a key already on a
@@ -222,6 +223,66 @@ Desktop filterable option surfaces use the workbench's
 
 Follow the [Input-with-Options keyboard contract](../web/src/desktop/FOCUS.md#input-with-options-navigation-ctrlhjkl)
 without changing Mobile search, keyboard or touch geometry.
+
+### 3.5 N-layer Focus & Shortcut Stack
+
+Desktop focus is an **ordered, arbitrarily nested** stack of workspace,
+modal, popup and leader scopes. The top layer owns commands and live
+keycaps; all covered scopes, including their global chords, dim to
+`inactive`. An armed leader's reachable slots on the immediately underlying
+surface are the leader's own bindings, not a second live scope. A fresh
+unconsumed `Esc` dismisses only the top transient layer (or its innermost
+editing mode), revealing the previous layer and its retained cursor.
+Use the shared focus-layer registry, gate and key claims rather than a
+component-local "is modal open" boolean.
+
+The persistent Status Bar always paints above backdrop and popup surfaces,
+including in Zen while a layer is active. Its mode, label and hints project
+the top entry only, e.g. `POPUP · NEW WORK TAB`. It never advertises a covered
+layer's commands.
+
+### 3.6 Focus vs Selected Visual Law
+
+- Keyboard focus (the `j/k` or arrow cursor): `1px solid border.focusItem`
+  plus `accent.softBg`. Use a reserved transparent hairline or the equivalent
+  inset ring; moving focus cannot change layout.
+- Selected/current only: soft selected tint, `1px solid transparent` (or
+  no painted inset ring). A check or current badge names selection, not
+  keyboard ownership.
+- Active Vim Normal block: solid `accent.solid` and `accent.onSolid`
+  glyph, only when its editor actually owns focus and no overlay is active.
+  An unfocused/covered CM6 block is a neutral ghost, using
+  `color-mix(in oklch, text.muted 22%, transparent)` fill and a 1px outline
+  at 52% of `text.muted`, opacity 1. Its duplicate glyph is transparent
+  so the original character remains crisp. Native field `::selection`
+  retains the actual glyph with the same neutral tint (it has no outline
+  support). Insert's native caret is not part of this treatment.
+
+### 3.7 Popup vs Modal Separation
+
+**Popup**: no scrim, no backdrop blur. The same visual plane is framed with
+`surface.panel`, the full `1px solid border.focus` perimeter, a
+`0 0 0 1px` halo at 32% of that colour, `UI_RADIUS.panel` (8px) and
+`shadow.overlay`. Only the live popup paints the focus perimeter. Popup
+triggers use framed chrome and a dropdown caret; show a shortcut only if
+it opens that popup. Anchored menus dynamically measure available vertical
+space, reserve at least 36 CSS px for the Status Bar (or its actual height
+if greater) **plus** a viewport margin, cap height at
+`min(availablePx, 62dvh)`, and flip above/below the anchor as needed. The
+heading stays visible; the rows scroll inside with `ScrollEdges` and the
+keyboard cursor is scrolled into view. The which-key Leader is the fixed
+bottom-right form of this same popup, with single-line header and compact
+XS keycaps. MUI Menu/Popover click-away hosts remain clear.
+
+**Modal**: a centered isolation layer, not a popup with more padding.
+Use the theme's semantic `surface.scrim` and physical
+`surface.backdropBlur` effect (`--cowboy-surface-backdrop-blur`). Every
+built-in light theme has an airy, cool-tinted translucent scrim and every
+dark theme a deep atmospheric scrim, both with 4px blur. The effect is
+defined separately from the colour contrast vocabulary and supplied through
+the active theme's CSS variables. Desktop MUI Dialog and inline modal hosts
+consume the same scrim/filter; popups never do. Mobile retains its existing
+backdrop, touch and swipe behaviour.
 
 ## 4. Canonical loading patterns
 
