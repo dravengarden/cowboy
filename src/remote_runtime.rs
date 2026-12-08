@@ -2673,7 +2673,7 @@ fn apply_worker_status(hub: &Hub, session_id: &str, state: WorkerState, detail: 
     } else {
         worker_status(state)
     };
-    hub.set_status(session_id, status, detail);
+    hub.project_streamed_runtime_status(session_id, status, detail);
     if live_recoverable {
         hub.set_recoverable_live_worker(session_id, true);
     }

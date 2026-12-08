@@ -67,6 +67,7 @@ struct Row {
 pub(in crate::server) struct Registry {
     entries: parking_lot::Mutex<HashMap<Key, Row>>,
     sequence: AtomicU64,
+    publishing: parking_lot::Mutex<()>,
     waves: wave::Waves,
     pub(super) inline_handoffs: parking_lot::Mutex<HashMap<Key, tokio::sync::oneshot::Sender<()>>>,
 }
@@ -258,16 +259,12 @@ impl Registry {
     }
 
     fn publish(&self, hub: &Hub, sender: &str) {
-        let entries = self.entries.lock();
+        let _publish = self.publishing.lock();
         let owner = hub
             .session_info(sender)
             .and_then(|info| info.meta.owner_user_id);
-        let summary = awaiting(
-            hub,
-            entries
-                .values()
-                .filter(|row| row.sender == sender && row.owner == owner),
-        );
+        let rows = self.snapshot(sender, owner.as_deref());
+        let summary = awaiting(hub, rows.iter());
         hub.set_peer_awaiting(sender, summary);
         hub.broadcast_peer_watches_updated(sender);
     }
@@ -369,7 +366,68 @@ impl Registration {
         }
     }
 
+    pub(super) async fn refresh_attention(&self) {
+        let mut frames = self.state.hub.subscribe();
+        self.refresh_live();
+        loop {
+            let relevant = match frames.recv().await {
+                Ok(frame) => match frame.outbound() {
+                    crate::core::Outbound::SessionUpdated { session } => session.id == self.key.0,
+                    crate::core::Outbound::Event { envelope } => {
+                        envelope.session_id == self.key.0
+                            && matches!(
+                                envelope.event,
+                                Event::PermissionRequest { .. }
+                                    | Event::PermissionResolved { .. }
+                                    | Event::TurnEnd { .. }
+                                    | Event::Lifecycle { .. }
+                            )
+                    }
+                    crate::core::Outbound::CallApproval { session_id, .. } => {
+                        session_id == &self.key.0
+                    }
+                    crate::core::Outbound::Machines { .. } => true,
+                    _ => false,
+                },
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            };
+            if relevant {
+                self.refresh_live();
+            }
+        }
+    }
+
+    fn refresh_live(&self) {
+        let state = &self.state;
+        let observed = observe_executor(state, &self.key.0, false);
+        let offline = advisories::machine_offline(state, &self.key.0);
+        let changed = {
+            let mut entries = state.peer_watches.entries.lock();
+            let Some(row) = entries
+                .get_mut(&self.key)
+                .filter(|row| row.token == self.token)
+            else {
+                return;
+            };
+            let next = observed.into_watch(row.observed.state, offline);
+            if row.observed == next {
+                false
+            } else {
+                row.observed = next;
+                true
+            }
+        };
+        if changed {
+            state.peer_watches.publish(&state.hub, &self.sender);
+        }
+    }
+
     pub(super) fn observe(&self, observed: Observation, reminder: Option<Reminder>) {
+        let observed = observe_executor(&self.state, &self.key.0, false).into_watch(
+            observed.state,
+            observed.attention == Some(Attention::Offline),
+        );
         if self
             .state
             .peer_watches
@@ -426,7 +484,7 @@ fn read_snapshot(
     else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let child_inputs = folded_child_inputs(hub, principal, &info.meta, approval_for);
+    let child_inputs = folded_child_inputs(hub, principal, &info.meta, &approval_for);
     let owner = info.meta.owner_user_id;
     let watches: Vec<_> = registry
         .snapshot(sender, owner.as_deref())
@@ -437,6 +495,11 @@ fn read_snapshot(
             {
                 return None;
             }
+            row.observed = observe_executor_live(hub, &row.target, false, &approval_for)
+                .into_watch(
+                    row.observed.state,
+                    row.observed.attention == Some(Attention::Offline),
+                );
             if !input_visible(principal, &target) {
                 row.observed.inputs.clear();
             }
@@ -950,6 +1013,94 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn watch_attention_refreshes_on_fanout_without_progress_polling() {
+        use crate::server::capability_exposure::test_support::OWNER_ID;
+        let fixture = super::super::tests::fixture().await;
+        let state = &fixture.state;
+        fixture.add("sender", "codex", false).await;
+        fixture.add("target", "codex", false).await;
+        state.hub.set_status("target", Status::Busy, None);
+        state.hub.set_setting(
+            "delegation_task:target".into(),
+            json!({"planner":"sender","task_id":"t"}),
+        );
+        let watch = watch("sender", "target", OWNER_ID);
+        let reg = Registration::new(state.clone(), reserve().unwrap().unwrap(), &watch);
+        let observer = reg.refresh_attention();
+        tokio::pin!(observer);
+        assert!(futures::poll!(&mut observer).is_pending());
+        state
+            .hub
+            .push("target", permission("p", json!({"title":"Shell"})));
+        let principal = ProductPrincipal {
+            user_id: OWNER_ID.into(),
+            username: "owner".into(),
+            role: AdminRole::Owner,
+        };
+        let response = read_snapshot(
+            &state.peer_watches,
+            &state.hub,
+            &principal,
+            "sender",
+            |_| None,
+            |child| call_approval_input(state, child),
+        );
+        let bytes = axum::body::to_bytes(response.into_body(), 16384)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["watches"][0]["inputs"][0]["request_id"], "p");
+        assert!(futures::poll!(&mut observer).is_pending());
+        assert_eq!(
+            state
+                .hub
+                .session_info("sender")
+                .unwrap()
+                .meta
+                .awaiting
+                .unwrap()
+                .inputs,
+            1
+        );
+        state.hub.push(
+            "target",
+            Event::PermissionResolved {
+                request_id: "p".into(),
+                option_id: None,
+            },
+        );
+        assert!(futures::poll!(&mut observer).is_pending());
+        assert_eq!(
+            state
+                .hub
+                .session_info("sender")
+                .unwrap()
+                .meta
+                .awaiting
+                .unwrap()
+                .inputs,
+            0
+        );
+        let approvals = &state.managed_calls.approvals;
+        let _ = approvals.refused("target", &call_request("call-1"), "codex", "calls_disabled");
+        state
+            .hub
+            .broadcast_call_approval("target", approvals.view("target", "codex"));
+        assert!(futures::poll!(&mut observer).is_pending());
+        assert_eq!(
+            state
+                .hub
+                .session_info("sender")
+                .unwrap()
+                .meta
+                .awaiting
+                .unwrap()
+                .inputs,
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn delegated_watch_inputs_update_and_invalidate_the_parent_live() {
         use crate::server::capability_exposure::test_support::OWNER_ID;
         let fixture = super::super::tests::fixture().await;
@@ -1172,8 +1323,7 @@ mod tests {
         assert_eq!(watches.len(), 1);
         assert_eq!(watches[0]["target"], "executor");
         assert_eq!(watches[0]["state"], "queued");
-        assert_eq!(watches[0]["inputs"][0]["child"], "executor");
-        assert_eq!(watches[0]["inputs"].as_array().unwrap().len(), 1);
+        assert_eq!(watches[0]["inputs"], json!([]));
 
         // Even an owner-role principal cannot redirect a notification into
         // another owner's watch or into a hidden automation session.

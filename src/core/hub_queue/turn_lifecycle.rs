@@ -245,7 +245,10 @@ impl Hub {
     /// Project a worker lifecycle into the Hub. An idle Running snapshot must
     /// not hide a restart-interruption that just recorded the lost prompt.
     pub fn project_runtime_status(&self, session_id: &str, status: Status, detail: Option<String>) {
-        if status == Status::Running && self.status(session_id) == Some(Status::Interrupted) {
+        let revision = self.status_revision(session_id);
+        if status == Status::Running
+            && revision.is_some_and(|(status, _)| status == Status::Interrupted)
+        {
             return;
         }
         if status == Status::Crashed
@@ -260,27 +263,51 @@ impl Hub {
         {
             return;
         }
-        self.set_status(session_id, status, detail);
+        self.set_status_if_revision(session_id, revision, status, detail);
+    }
+
+    pub fn project_streamed_runtime_status(
+        &self,
+        session_id: &str,
+        status: Status,
+        detail: Option<String>,
+    ) {
+        if status == Status::Running {
+            self.project_runtime_status(session_id, status, detail);
+        } else {
+            self.set_status(session_id, status, detail);
+        }
     }
 
     pub(in crate::core) fn record_restart_interruption(&self, session_id: &str) {
-        self.inner
-            .restart_interrupted
-            .lock()
-            .insert(session_id.to_owned());
-        self.set_status(
+        if let Some(revision) = self.status_revision(session_id) {
+            self.record_restart_interruption_at(session_id, revision);
+        }
+    }
+
+    pub(in crate::core) fn record_restart_interruption_at(
+        &self,
+        session_id: &str,
+        revision: (Status, u64),
+    ) -> bool {
+        self.set_status_if_revision(
             session_id,
+            Some(revision),
             Status::Interrupted,
-            Some("turn cut off by a cowboy restart — it never finished".to_owned()),
-        );
+            Some(crate::core::runtime_reconciliation::RESTART_DETAIL.to_owned()),
+        )
     }
 
     /// Undo a restart interruption when the restored turn's own end replays.
     pub fn settle_restart_interruption(&self, session_id: &str) {
-        if self.inner.restart_interrupted.lock().remove(session_id)
-            && self.status(session_id) == Some(Status::Interrupted)
-        {
-            self.set_status(session_id, Status::Running, None);
+        let epoch = self.inner.restart_interrupted.lock().remove(session_id);
+        if let Some(epoch) = epoch {
+            self.set_status_if_revision(
+                session_id,
+                Some((Status::Interrupted, epoch)),
+                Status::Running,
+                None,
+            );
         }
     }
 }

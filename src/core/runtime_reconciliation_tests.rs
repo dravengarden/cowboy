@@ -451,3 +451,68 @@ fn a_restored_turn_waits_for_its_own_machine_before_it_is_judged() {
     assert_eq!(hub.status("session-gone"), Some(Status::Interrupted));
     assert!(!hub.runtime_reconciliation_pending());
 }
+
+#[test]
+fn persisted_completion_only_settles_its_own_restored_turn() {
+    for (id, newer, connected, expected) in [
+        ("completed-live", false, true, Status::Running),
+        ("completed-gone", false, false, Status::Exited),
+        ("newer-live", true, true, Status::Interrupted),
+        ("newer-gone", true, false, Status::Interrupted),
+    ] {
+        let hub = Hub::new();
+        let mut restored = restored_busy(id);
+        let chunk = || Event::Update {
+            update: serde_json::json!({"sessionUpdate":"user_message_chunk","content":{"type":"text","text":"go"}}),
+        };
+        let mut events = vec![
+            chunk(),
+            Event::TurnEnd {
+                stop_reason: "end_turn".into(),
+                usage: None,
+            },
+        ];
+        if newer {
+            events.push(chunk());
+        }
+        restored.log = events
+            .into_iter()
+            .enumerate()
+            .map(|(i, event)| Envelope {
+                session_id: id.into(),
+                seq: i as u64 + 1,
+                event,
+                cmid: None,
+            })
+            .collect();
+        restored.next_seq = restored.log.len() as u64 + 1;
+        restored.event_count = restored.log.len() as u64;
+        hub.restore_reconciling_runtime(vec![restored]);
+        if connected {
+            let mut idle = worker_snapshot(id, "epoch");
+            idle.state = WorkerState::Running;
+            idle.current_turn_id = None;
+            assert!(hub.accept_runtime_snapshot(&idle));
+        } else {
+            hub.finalize_runtime_reconciliation();
+        }
+        assert_eq!(hub.status(id), Some(expected), "{id}");
+    }
+}
+
+#[test]
+fn failure_stop_reasons_are_not_positive_completion_evidence() {
+    for reason in [
+        "error",
+        "refusal",
+        "cancelled",
+        "rate_limited",
+        "max_tokens",
+        "unknown",
+    ] {
+        assert!(!normal_turn_completion(reason), "{reason}");
+    }
+    for reason in ["end_turn", "EndTurn", "done"] {
+        assert!(normal_turn_completion(reason), "{reason}");
+    }
+}

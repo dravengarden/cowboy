@@ -1,7 +1,9 @@
 //! Restart reconciliation of restored Busy turns: a turn without a worker
 //! snapshot is reported cut off only after its runtime Machine has had its
 //! chance to replay snapshots.
-use super::{Hub, Status};
+use super::{Event, Hub, Status, WorkerSnapshot};
+
+pub(super) const RESTART_DETAIL: &str = "turn cut off by a cowboy restart — it never finished";
 
 impl Hub {
     /// Finalize persisted Busy sessions whose detached owner did not reconnect
@@ -29,27 +31,28 @@ impl Hub {
             .collect();
         let mut interrupted = Vec::new();
         for id in pending {
-            let placement = self
-                .inner
-                .sessions
-                .lock()
-                .get(&id)
-                .map(|session| (session.meta.status, session.meta.machine_id.clone()));
+            let placement = self.inner.sessions.lock().get(&id).map(|session| {
+                (
+                    session.meta.status,
+                    session.meta.machine_id.clone(),
+                    session.lifecycle_epoch,
+                )
+            });
             let finalize = match &placement {
-                Some((Status::Busy, machine_id)) => settled(machine_id),
+                Some((Status::Busy, machine_id, _)) => settled(machine_id),
                 _ => true,
             };
-            // A snapshot accepted meanwhile removed the id and owns the turn;
-            // only the remover decides it.
-            if !finalize || !self.inner.runtime_reconciliation.lock().remove(&id) {
+            // A snapshot claims the pending entry and advances the revision
+            // before projecting its state. The conditional write loses to it.
+            if !finalize || !self.inner.runtime_reconciliation.lock().contains(&id) {
                 continue;
             }
-            if matches!(placement, Some((Status::Busy, _)))
-                && self.status(&id) == Some(Status::Busy)
+            if let Some((Status::Busy, _, epoch)) = placement
+                && self.reconcile_missing_turn_at(&id, Status::Exited, (Status::Busy, epoch))
             {
-                self.record_restart_interruption(&id);
-                interrupted.push(id);
+                interrupted.push(id.clone());
             }
+            self.inner.runtime_reconciliation.lock().remove(&id);
         }
         interrupted
     }
@@ -67,5 +70,147 @@ impl Hub {
     #[must_use]
     pub fn runtime_reconciliation_pending(&self) -> bool {
         !self.inner.runtime_reconciliation.lock().is_empty()
+    }
+}
+
+impl Hub {
+    pub(super) fn reconcile_missing_turn_at(
+        &self,
+        id: &str,
+        completed_status: Status,
+        revision: (Status, u64),
+    ) -> bool {
+        let completed = self.inner.sessions.lock().get(id).is_some_and(|s| {
+            let start = s.log.iter().rev().find(|e| {
+                matches!(&e.event,
+                Event::Update { update } if update["sessionUpdate"] == "user_message_chunk")
+            });
+            start.is_some_and(|start| {
+                s.log
+                    .iter()
+                    .rev()
+                    .take_while(|e| e.seq > start.seq)
+                    .find_map(|e| match &e.event {
+                        Event::TurnEnd { stop_reason, .. } => {
+                            Some(super::normal_turn_completion(stop_reason))
+                        }
+                        Event::Lifecycle {
+                            status: Status::Busy,
+                            ..
+                        } => Some(false),
+                        Event::Update { update }
+                            if update["sessionUpdate"] == "context_cleared" =>
+                        {
+                            Some(false)
+                        }
+                        _ => None,
+                    })
+                    == Some(true)
+            })
+        });
+        if completed {
+            self.set_status_if_revision(id, Some(revision), completed_status, None);
+            false
+        } else {
+            self.record_restart_interruption_at(id, revision)
+        }
+    }
+}
+
+impl Hub {
+    /// Decide whether an incoming runtime snapshot may project lifecycle state
+    /// into the Hub. A real connected owner atomically settles startup
+    /// reconciliation. A broker-only placeholder is ignored while a persisted
+    /// Busy turn is still waiting for its owner, so it cannot overwrite Busy
+    /// with a speculative Starting/Running state.
+    pub fn accept_runtime_snapshot(&self, worker: &WorkerSnapshot) -> bool {
+        if !self.accepts_runtime_projection(&worker.session_id)
+            || !self.matches_runtime_snapshot_binding(worker)
+        {
+            return false;
+        }
+        if worker.has_connected_owner() {
+            let (settling, revision) = {
+                let mut sessions = self.inner.sessions.lock();
+                let settling = self
+                    .inner
+                    .runtime_reconciliation
+                    .lock()
+                    .remove(&worker.session_id);
+                if let Some(session) = sessions.get_mut(&worker.session_id)
+                    && settling
+                    && session.meta.status == Status::Busy
+                {
+                    session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
+                }
+                (
+                    settling,
+                    sessions
+                        .get(&worker.session_id)
+                        .map(|s| (s.meta.status, s.lifecycle_epoch)),
+                )
+            };
+            if settling {
+                if worker.owns_in_flight_turn() {
+                    tracing::info!(
+                        session = %worker.session_id,
+                        worker_epoch = %worker.worker_epoch,
+                        "detached worker adopted restored in-flight turn"
+                    );
+                } else {
+                    tracing::warn!(
+                        session = %worker.session_id,
+                        worker_epoch = %worker.worker_epoch,
+                        state = ?worker.state,
+                        "detached worker reconnected without the restored turn"
+                    );
+                    if let Some(revision @ (Status::Busy, _)) = revision {
+                        self.reconcile_missing_turn_at(
+                            &worker.session_id,
+                            Status::Running,
+                            revision,
+                        );
+                    }
+                }
+            }
+            true
+        } else {
+            !self
+                .inner
+                .runtime_reconciliation
+                .lock()
+                .contains(&worker.session_id)
+        }
+    }
+}
+
+pub(crate) fn normal_turn_completion(reason: &str) -> bool {
+    matches!(
+        reason.to_ascii_lowercase().replace('_', "").as_str(),
+        "endturn" | "done"
+    )
+}
+
+impl Hub {
+    pub(super) fn advance_restart_epoch(
+        &self,
+        session_id: &str,
+        s: &mut super::Session,
+        was: Status,
+        status: Status,
+        detail: Option<&str>,
+    ) {
+        if was != status || status == Status::Interrupted {
+            self.inner.restart_interrupted.lock().remove(session_id);
+        }
+        if was != status || status == Status::Interrupted {
+            s.lifecycle_epoch = s.lifecycle_epoch.wrapping_add(1);
+        }
+        if status == Status::Interrupted && detail == Some(RESTART_DETAIL) {
+            self.inner
+                .restart_interrupted
+                .lock()
+                .insert(session_id.to_owned(), s.lifecycle_epoch);
+        }
     }
 }

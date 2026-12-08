@@ -915,7 +915,7 @@ pub(super) fn project_turn_ended(
             crate::core::Status::Crashed,
             Some(crate::core::MODEL_REFUSAL_DETAIL.to_owned()),
         );
-    } else {
+    } else if crate::core::normal_turn_completion(stop_reason) {
         hub.settle_restart_interruption(session_id);
     }
     hub.complete_turn_for(session_id, Some(turn_id));

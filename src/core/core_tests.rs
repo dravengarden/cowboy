@@ -91,6 +91,9 @@ fn a_newer_turn_is_not_relabelled_by_a_late_settle() {
     hub.set_status("newer", Status::Busy, None);
     hub.settle_restart_interruption("newer");
     assert_eq!(hub.status("newer"), Some(Status::Busy));
+    hub.set_status("newer", Status::Interrupted, Some("new cause".into()));
+    hub.settle_restart_interruption("newer");
+    assert_eq!(hub.status("newer"), Some(Status::Interrupted));
 }
 
 #[test]

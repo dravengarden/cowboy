@@ -578,7 +578,10 @@ fn spawn_watch(
 ) {
     let state = Arc::clone(state);
     tokio::spawn(async move {
-        let settled = watch_prompt(&state, &registration, &watch, deadline, ran, &mut inline).await;
+        let settled = tokio::select! {
+            settled = watch_prompt(&state, &registration, &watch, deadline, ran, &mut inline) => settled,
+            () = registration.refresh_attention() => return,
+        };
         recovery::finish_live(&state, &registration, &watch.record, settled).await;
     });
 }
@@ -770,13 +773,22 @@ async fn finish_watch(
 }
 
 fn observe_executor(state: &AppState, target: &str, pending_goal: bool) -> Observed {
-    state
-        .hub
-        .session_info(target)
+    observe_executor_live(&state.hub, target, pending_goal, |meta| {
+        call_approval_input(state, meta)
+    })
+}
+
+fn observe_executor_live(
+    hub: &Hub,
+    target: &str,
+    pending_goal: bool,
+    approval_for: impl Fn(&crate::core::SessionMeta) -> Option<Value>,
+) -> Observed {
+    hub.session_info(target)
         .map(|info| {
-            let delegated = state.hub.is_delegated_executor(target);
+            let delegated = hub.is_delegated_executor(target);
             let mut inputs = if delegated {
-                state.hub.pending_attention_inputs(target)
+                hub.pending_attention_inputs(target)
             } else {
                 Vec::new()
             };
@@ -790,10 +802,9 @@ fn observe_executor(state: &AppState, target: &str, pending_goal: bool) -> Obser
                 };
                 (ids("permission"), ids("question"))
             } else {
-                state.hub.pending_attention_ids(target).unwrap_or_default()
+                hub.pending_attention_ids(target).unwrap_or_default()
             };
-            let idle = state
-                .hub
+            let idle = hub
                 .session_last_activity(target)
                 .map_or(Duration::ZERO, |at| at.elapsed());
             let mut observed = Observed::of(&info.meta, approvals, questions, idle);
@@ -808,7 +819,7 @@ fn observe_executor(state: &AppState, target: &str, pending_goal: bool) -> Obser
                 observed.idle = Some(idle);
             }
             if delegated {
-                if let Some(approval) = call_approval_input(state, &info.meta) {
+                if let Some(approval) = approval_for(&info.meta) {
                     // The call's own occurrence already notifies the owner.
                     // It holds the idle clock but needs no native reminder.
                     inputs.push(approval);

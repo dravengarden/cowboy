@@ -1666,7 +1666,7 @@ struct HubInner {
     runtime_reconciliation: Mutex<HashSet<String>>,
     /// Sessions marked Interrupted because their restored turn was absent
     /// from the reconnecting worker's snapshot.
-    restart_interrupted: Mutex<HashSet<String>>,
+    restart_interrupted: Mutex<HashMap<String, u64>>,
     /// Config values a client set that the agent has not yet reported back,
     /// per session. A preset sends several options in a row and the agent
     /// answers each with a full snapshot; the answer to the first still
@@ -1848,7 +1848,7 @@ impl Hub {
                 auth_parents: Mutex::new(HashMap::new()),
                 product_permissions: Mutex::new(product_permissions::Observations::default()),
                 runtime_reconciliation: Mutex::new(HashSet::new()),
-                restart_interrupted: Mutex::new(HashSet::new()),
+                restart_interrupted: Mutex::new(HashMap::new()),
                 config_in_flight: Mutex::new(HashMap::new()),
                 config_option_filter: Mutex::new(None),
                 provider_update_offers: Mutex::new(HashMap::new()),
@@ -2486,50 +2486,6 @@ impl Hub {
             .lock()
             .get(session_id)
             .is_some_and(|session| session.meta.machine_id != machine_id)
-    }
-
-    /// Decide whether an incoming runtime snapshot may project lifecycle state
-    /// into the Hub. A real connected owner atomically settles startup
-    /// reconciliation. A broker-only placeholder is ignored while a persisted
-    /// Busy turn is still waiting for its owner, so it cannot overwrite Busy
-    /// with a speculative Starting/Running state.
-    pub fn accept_runtime_snapshot(&self, worker: &WorkerSnapshot) -> bool {
-        if !self.accepts_runtime_projection(&worker.session_id)
-            || !self.matches_runtime_snapshot_binding(worker)
-        {
-            return false;
-        }
-        if worker.has_connected_owner() {
-            let settling = self
-                .inner
-                .runtime_reconciliation
-                .lock()
-                .remove(&worker.session_id);
-            if settling {
-                if worker.owns_in_flight_turn() {
-                    tracing::info!(
-                        session = %worker.session_id,
-                        worker_epoch = %worker.worker_epoch,
-                        "detached worker adopted restored in-flight turn"
-                    );
-                } else {
-                    tracing::warn!(
-                        session = %worker.session_id,
-                        worker_epoch = %worker.worker_epoch,
-                        state = ?worker.state,
-                        "detached worker reconnected without the restored turn"
-                    );
-                    self.record_restart_interruption(&worker.session_id);
-                }
-            }
-            true
-        } else {
-            !self
-                .inner
-                .runtime_reconciliation
-                .lock()
-                .contains(&worker.session_id)
-        }
     }
 
     /// The newest event sequence already assigned in a session, used as a
@@ -3689,6 +3645,8 @@ impl Hub {
             let Some(session) = sessions.get_mut(session_id) else {
                 return;
             };
+            self.inner.restart_interrupted.lock().remove(session_id);
+            session.lifecycle_epoch = session.lifecycle_epoch.wrapping_add(1);
             session.log.clear();
             session.history_boundary = context_rollover::HistoryBoundary::Known(None);
             session.log_bytes = 0;
@@ -3792,9 +3750,7 @@ impl Hub {
                 s.active_turn_compacting = false;
                 s.turn_completion_latched = true;
             }
-            if was != status {
-                s.lifecycle_epoch = s.lifecycle_epoch.wrapping_add(1);
-            }
+            self.advance_restart_epoch(session_id, s, was, status, detail.as_deref());
             // Background work belongs to one live worker. A recoverable Crashed
             // hold keeps that worker, so only a restart or exit clears it.
             s.sync_worker_background_for_status(status);
@@ -4221,3 +4177,5 @@ mod compaction_usage_tests;
 
 #[cfg(all(test, feature = "full"))]
 mod session_meta_wire_tests;
+
+pub(crate) use runtime_reconciliation::normal_turn_completion;
