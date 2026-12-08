@@ -118,13 +118,13 @@ export function useTranscriptLocateAndReveal(args: {
   }, []);
   // A followed link lands on the moment it was made, paging history back in
   // until that row exists. Gives up quietly: the session is open either way.
-  const revealKeysRef = useRef<string[]>([]);
-  revealKeysRef.current = items.map((item) => item.key);
+  const revealKeysRef = useRef(items);
+  revealKeysRef.current = items;
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let attempts = 0;
     const seek = (before: number): void => {
-      const key = lastRowBefore(revealKeysRef.current, before);
+      const key = lastRowBefore(revealKeysRef.current.map((item) => item.key), before);
       // locateTool detaches and opens the window before it seeks the DOM row.
       if (key !== undefined) {
         locateTool(key);

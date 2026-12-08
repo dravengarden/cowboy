@@ -206,3 +206,18 @@ test("buildSettingsForkAttempt carries messageId for native forks and before_seq
     expect(linkedAttempt.body.include_uncommitted).toBe(false);
   }
 });
+
+test("live appends preserve settled fork point identity", () => {
+  seq = 0;
+  const events = [
+    update("user_message_chunk", "Hello"),
+    update("agent_message_chunk", "World"),
+  ];
+  const items = derive(events);
+  const first = completedTurnForkPointMap(items, false);
+  const next = completedTurnForkPointMap([
+    ...items,
+    ...derive([update("user_message_chunk", "Next")]),
+  ], true);
+  expect(next.get([...first.keys()][0]!)).toBe([...first.values()][0]);
+});

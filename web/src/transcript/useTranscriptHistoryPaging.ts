@@ -1,4 +1,5 @@
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createIncrementalRowObserver } from "./incrementalRowObserver";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import type { RenderItem } from "../derive";
 import type { Envelope } from "../protocol";
@@ -338,7 +339,8 @@ function useViewportBackfillObservers(args: {
   // actual layout changes. Filled/desktop/page-view guards remain centralized
   // in requestViewportBackfillRef, so streaming rows do not create extra loads.
   const needsViewportBackfillObserver =
-    managesScrollHistory && Boolean(paging && !paging.reachedStart && paging.beforeSeq !== null);
+    managesScrollHistory && refs.followingLive && Boolean(paging && !paging.reachedStart && paging.beforeSeq !== null);
+  const rowObserverRef = useRef<ReturnType<typeof createIncrementalRowObserver> | null>(null);
   useEffect(() => {
     const el =
       needsViewportBackfillObserver && typeof ResizeObserver !== "undefined"
@@ -346,8 +348,13 @@ function useViewportBackfillObservers(args: {
         : null;
     if (!el) return undefined;
     const observer = new ResizeObserver(() => requestViewportBackfillRef.current(false));
-    for (const row of el.querySelectorAll<HTMLElement>("[data-key]")) observer.observe(row);
-    return () => observer.disconnect();
+    const rows = createIncrementalRowObserver(observer);
+    rowObserverRef.current = rows;
+    return () => { rows.disconnect(); rowObserverRef.current = null; };
+  }, [needsViewportBackfillObserver, sessionId]);
+  useEffect(() => {
+    const root = parentRef.current;
+    if (root) rowObserverRef.current?.sync(root.querySelectorAll("[data-key]"));
   }, [mountedRowKeys, needsViewportBackfillObserver, sessionId]);
 }
 
@@ -392,7 +399,7 @@ export function useTranscriptHistoryPaging(input: UseTranscriptHistoryPagingInpu
     refs.scrollbackBoundaryRef.current.key = scrollbackBoundaryBootstrapKey;
     refs.scrollbackBoundaryRef.current.requested = false;
   }
-  const visibleItemCount = countVisibleTranscriptItems(items, shouldPaintTranscriptLifecycle);
+  const visibleItemCount = useMemo(() => countVisibleTranscriptItems(items, shouldPaintTranscriptLifecycle), [items]);
   const renderableItemCountRef = useRef(visibleItemCount);
   renderableItemCountRef.current = visibleItemCount;
   const timelineEventCountRef = useRef(timeline.length);

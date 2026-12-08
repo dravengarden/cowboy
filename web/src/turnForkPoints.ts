@@ -109,6 +109,7 @@ export function extractCompletedTurnForkPoints(
   return turns;
 }
 
+const recentPoints = new WeakMap<RenderItem, TurnForkPoint>();
 const mapCache = new WeakMap<
   readonly RenderItem[],
   { idle?: ReadonlyMap<string, TurnForkPoint>; busy?: ReadonlyMap<string, TurnForkPoint> }
@@ -129,8 +130,15 @@ export function completedTurnForkPointMap(
   const existing = sourceBusy ? entry.busy : entry.idle;
   if (existing) return existing;
   const built = new Map<string, TurnForkPoint>();
+  const byKey = new Map(items.map((item) => [item.key, item]));
   for (const turn of extractCompletedTurnForkPoints(items, sourceBusy)) {
-    built.set(turn.itemKey, turn);
+    const item = byKey.get(turn.itemKey);
+    const prior = item && recentPoints.get(item);
+    const shared = prior && prior.turnNumber === turn.turnNumber && prior.beforeSeq === turn.beforeSeq &&
+      prior.messageId === turn.messageId && prior.promptPreview === turn.promptPreview &&
+      prior.answerPreview === turn.answerPreview ? prior : turn;
+    if (item) recentPoints.set(item, shared);
+    built.set(turn.itemKey, shared);
   }
   if (sourceBusy) entry.busy = built;
   else entry.idle = built;

@@ -198,6 +198,7 @@ function DesktopHoverPill({
   onCopy,
   originSessionId,
   forkPoint,
+  forkEligible: suppliedForkEligible,
   focusable,
 }: {
   position: "bottom" | "top";
@@ -206,9 +207,10 @@ function DesktopHoverPill({
   onCopy: (mode: MessageCopyMode) => void;
   originSessionId?: string | undefined;
   forkPoint?: TurnForkPoint | undefined;
+  forkEligible?: boolean | undefined;
   focusable: boolean;
 }): React.JSX.Element {
-  const forkEligible = useMessageForkEligible(originSessionId, forkPoint);
+  const forkEligible = useMessageForkEligible(originSessionId, forkPoint, suppliedForkEligible);
   const keepVisible = copiedKind !== null;
   const copyDone = copiedKind === "rich";
   const mdDone = copiedKind === "markdown";
@@ -294,7 +296,7 @@ function DesktopHoverPill({
       {forkEligible && originSessionId && forkPoint && (
         <>
           <HairlineDivider />
-          <MessageForkButton originSessionId={originSessionId} forkPoint={forkPoint} inline />
+          <MessageForkButton originSessionId={originSessionId} forkPoint={forkPoint} forkEligible={forkEligible} inline />
         </>
       )}
     </Box>
@@ -594,6 +596,19 @@ function useMessageCopyRunner(
 
 /** Unified hidden Copy / Copy as Markdown (and Desktop turn Fork) affordance
  *  for completed transcript messages across Desktop and Mobile. */
+const subscribeNoop = () => () => {};
+const tallCallbacks = new WeakMap<Element, (tall: boolean) => void>();
+let tallObserver: ResizeObserver | undefined;
+
+function observeTallMessage(el: Element, callback: (tall: boolean) => void): () => void {
+  tallObserver ??= new ResizeObserver((entries) => {
+    for (const entry of entries) tallCallbacks.get(entry.target)?.(entry.contentRect.height > TALL_MESSAGE_THRESHOLD_PX);
+  });
+  tallCallbacks.set(el, callback);
+  tallObserver.observe(el);
+  return () => { tallCallbacks.delete(el); tallObserver?.unobserve(el); };
+}
+
 export function MessageWithActions({
   item,
   sessionId,
@@ -601,6 +616,7 @@ export function MessageWithActions({
   desktop,
   readOnly = false,
   forkPoint,
+  forkEligible: suppliedForkEligible,
   children,
 }: {
   item: Extract<RenderItem, { kind: "message" }>;
@@ -609,6 +625,7 @@ export function MessageWithActions({
   desktop: boolean;
   readOnly?: boolean | undefined;
   forkPoint?: TurnForkPoint | undefined;
+  forkEligible?: boolean | undefined;
   children: React.JSX.Element;
 }): React.JSX.Element {
   const copyable = streaming ? null : extractCopyableMessage(item);
@@ -617,7 +634,7 @@ export function MessageWithActions({
   const [tall, setTall] = useState(false);
 
   const mobileActive = useSyncExternalStore(
-    subscribeMobileMessageActions,
+    desktop ? subscribeNoop : subscribeMobileMessageActions,
     getMobileMessageActions,
     () => null,
   );
@@ -639,11 +656,7 @@ export function MessageWithActions({
     if (!el) return undefined;
     // The observer also delivers the initial size after layout. Measuring here
     // forces layout as the transcript mounts, once per completed message.
-    const ro = new ResizeObserver(([entry]) => {
-      if (entry) setTall(entry.contentRect.height > TALL_MESSAGE_THRESHOLD_PX);
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
+    return observeTallMessage(el, setTall);
   }, [desktop, hasCopyable]);
 
   const mobileTap = useMobileMessageTap(copyId, !desktop && copyable !== null);
@@ -659,6 +672,7 @@ export function MessageWithActions({
         streaming={streaming}
         desktop={desktop}
         forkPoint={forkPoint}
+        forkEligible={suppliedForkEligible}
       >
         {children}
       </MessageWithFork>
@@ -705,6 +719,7 @@ export function MessageWithActions({
           }}
           originSessionId={allowFork ? sessionId : undefined}
           forkPoint={allowFork ? forkPoint : undefined}
+          forkEligible={suppliedForkEligible}
           focusable
         />
       )}

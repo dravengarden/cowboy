@@ -1,6 +1,6 @@
 import { Stop } from "@mui/icons-material";
 import { Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
-import { memo, type ComponentProps } from "react";
+import { memo, useMemo, type ComponentProps } from "react";
 import { useSessionSwitchFirstScreen } from "../app/useSessionSwitchMonitoring";
 import { optimisticQuestionKey } from "../explore/optimisticPages";
 import type { useBackgroundTasks, useStopStates } from "../useBackgroundTasks";
@@ -69,6 +69,7 @@ export interface TranscriptContentProps {
   openTool: (key: string) => void;
   background: ReturnType<typeof useBackgroundTasks>;
   taskStops: ReturnType<typeof useStopStates>;
+  forkEligible?: boolean | undefined;
   desktopForkPoints: ReadonlyMap<string, TurnForkPoint> | undefined;
   recycledHeight: number;
   paging:
@@ -236,6 +237,20 @@ function TranscriptTailSection(props: TranscriptContentProps): React.JSX.Element
 
 // Growing the detached history in batches should only render the rows those
 // batches add. In particular, keep the existing row wrappers' styles stable.
+const rowStyles = new Map<string, ReturnType<typeof makeRowSx>>();
+function makeRowSx(contain: string, located: boolean) {
+  return { py: 0.625, display: "flex", flexDirection: "column" as const, contain,
+    color: located ? "primary.main" : undefined,
+    animation: located ? `${toolLocateFlash} 1.4s ease-out` : undefined,
+    borderRadius: located ? 1 : undefined };
+}
+function rowSx({ contain }: { contain: string }, located: boolean) {
+  const key = `${contain}:${located}`;
+  let style = rowStyles.get(key);
+  if (!style) { style = makeRowSx(contain, located); rowStyles.set(key, style); }
+  return style;
+}
+
 const TranscriptRow = memo(function TranscriptRow({
   located,
   ...view
@@ -246,25 +261,60 @@ const TranscriptRow = memo(function TranscriptRow({
       data-key={item.key}
       data-streaming-row={streaming ? "true" : undefined}
       {...(desktop ? { "data-desktop-item": item.key, tabIndex: -1 } : {})}
-      sx={{
-        py: 0.625,
-        display: "flex",
-        flexDirection: "column",
-        // Growing rows and decoded images paint with the scroll flow so iOS
-        // does not reuse a stale row layer. See transcriptRowContainment.
-        contain: transcriptRowContainment(
-          Boolean(streaming) || isRunningTool(item),
-          item.kind === "message" && item.chunks.some((chunk) => chunk.type === "image"),
-          desktop,
-        ),
-        color: located ? "primary.main" : undefined,
-        animation: located ? `${toolLocateFlash} 1.4s ease-out` : undefined,
-        borderRadius: located ? 1 : undefined,
-      }}
+      sx={rowSx({ contain: transcriptRowContainment(
+        Boolean(streaming) || isRunningTool(item),
+        item.kind === "message" && item.chunks.some((chunk) => chunk.type === "image"),
+        desktop,
+      ) }, located)}
     >
       <ItemView {...view} />
     </Box>
   );
+});
+
+const TranscriptRowsList = memo(function TranscriptRowsList({
+  sessionId,
+  status,
+  provider,
+  providerVersion,
+  providerDigest,
+  desktopNavigation,
+  mountedItems,
+  streamingRowKey,
+  previewLinksRowKey,
+  locatedToolKey,
+  selectedToolKey,
+  openTool,
+  background,
+  taskStops,
+  desktopForkPoints,
+  forkEligible
+}: Pick<TranscriptContentProps, "sessionId" | "status" | "provider" | "providerVersion" | "providerDigest" | "desktopNavigation" | "mountedItems" | "streamingRowKey" | "previewLinksRowKey" | "locatedToolKey" | "selectedToolKey" | "openTool" | "background" | "taskStops" | "desktopForkPoints" | "forkEligible">): React.JSX.Element {
+  const reversedItems = useMemo(() => mountedItems.slice().reverse(), [mountedItems]);
+  return <>
+      {reversedItems
+        .map((item) => (
+          <TranscriptRow
+            key={item.key}
+            item={item}
+            streaming={item.key === streamingRowKey}
+            previewLinks={item.key === previewLinksRowKey}
+            located={locatedToolKey === item.key}
+            sessionId={sessionId}
+            status={status}
+            provider={provider}
+            providerVersion={providerVersion}
+            providerDigest={providerDigest}
+            desktop={desktopNavigation}
+            selectedToolKey={selectedToolKey}
+            onOpenTool={openTool}
+            tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
+            stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
+            forkEligible={forkEligible}
+            forkPoint={desktopForkPoints?.get(item.key)}
+          />
+        ))}
+  </>;
 });
 
 function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element {
@@ -285,6 +335,7 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
     background,
     taskStops,
     desktopForkPoints,
+    forkEligible,
     recycledHeight,
     paging,
     backfillingViewport,
@@ -298,29 +349,7 @@ function TranscriptRowsSection(props: TranscriptContentProps): React.JSX.Element
   } = props;
   return (
     <>
-      {mountedItems
-        .slice()
-        .reverse()
-        .map((item) => (
-          <TranscriptRow
-            key={item.key}
-            item={item}
-            streaming={item.key === streamingRowKey}
-            previewLinks={item.key === previewLinksRowKey}
-            located={locatedToolKey === item.key}
-            sessionId={sessionId}
-            status={status}
-            provider={provider}
-            providerVersion={providerVersion}
-            providerDigest={providerDigest}
-            desktop={desktopNavigation}
-            selectedToolKey={selectedToolKey}
-            onOpenTool={openTool}
-            tasks={item.kind === "subagent" || item.kind === "call" ? background : undefined}
-            stops={item.kind === "subagent" || item.kind === "call" ? taskStops : undefined}
-            forkPoint={desktopForkPoints?.get(item.key)}
-          />
-        ))}
+      <TranscriptRowsList sessionId={sessionId} status={status} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktopNavigation={desktopNavigation} mountedItems={mountedItems} streamingRowKey={streamingRowKey} previewLinksRowKey={previewLinksRowKey} locatedToolKey={locatedToolKey} selectedToolKey={selectedToolKey} openTool={openTool} background={background} taskStops={taskStops} desktopForkPoints={desktopForkPoints} forkEligible={forkEligible} />
       {recycledHeight > 0 && (
         <Box
           aria-hidden
