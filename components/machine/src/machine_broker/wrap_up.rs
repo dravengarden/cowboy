@@ -358,7 +358,10 @@ pub(super) fn try_forward_wrap_up_hint(
     }
     if worker_epoch != target.worker_epoch
         || worker_snapshot.current_turn_id.as_deref() != Some(target.turn_id.as_str())
-        || worker_snapshot.drain_requested
+        || matches!(
+            worker_snapshot.state,
+            crate::runtime_wire::WorkerState::Exited | crate::runtime_wire::WorkerState::Crashed
+        )
     {
         return false;
     }
@@ -485,7 +488,11 @@ impl super::Broker {
             .lock()
             .get(session_id)
             .map(|s| s.provider.clone());
+        // As with reliable current-turn commands, keep the worker lock through
+        // enqueue and refuse only actual cutover/teardown, not a drain request.
         if let Some(worker) = self.workers.lock().get_mut(session_id)
+            && !worker.crashed_drain_fenced
+            && !self.replacing.lock().contains_key(session_id)
             && let Some(hint_tx) = worker.hint_tx.as_ref()
         {
             try_forward_wrap_up_hint(
@@ -1975,6 +1982,92 @@ mod tests {
                 ..
             })
         ));
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_hint_respects_broker_fences() {
+        let dir = tempfile::tempdir().unwrap();
+        let broker = Arc::new(super::super::Broker::new(super::super::MachineBrokerArgs {
+            socket: dir.path().join("broker.sock"),
+            worker_command: std::path::PathBuf::from("/bin/false"),
+            desired_generation: "g2".into(),
+            spawn_mode: super::super::SpawnMode::Direct,
+            worker_environment: std::collections::BTreeMap::new(),
+            provider_store: super::super::tests::test_provider_store(),
+            worktree_root: dir.path().join("worktrees").into(),
+            configured_workspaces: None,
+            worker_ready_timeout: std::time::Duration::from_secs(1),
+            call_context_root: None,
+            memory_relay: None,
+            host_ipv4_only_egress: None,
+        }));
+        let (ctrl_tx, _ctrl_rx) = mpsc::unbounded_channel();
+        let lease = broker.attach_controller_with_outer(8, Some(53), &ctrl_tx, None);
+        let (worker_tx, _worker_rx) = mpsc::unbounded_channel();
+        let (hint_tx, mut hint_rx) = mpsc::channel(WORKER_HINT_CAPACITY);
+        let mut snapshot = sample_snapshot(Some("antigravity"));
+        snapshot.drain_requested = true;
+        let mut peer = super::super::account_unit::new_registered_peer(
+            "s1", "e1", "g1", None, 1, worker_tx, true, true,
+        );
+        peer.snapshot = snapshot.clone();
+        peer.negotiated_protocol = 8;
+        peer.raw_wrap_up_steering = true;
+        peer.hint_tx = Some(hint_tx);
+        broker.workers.lock().insert("s1".into(), peer);
+        let target = DeliveryTarget {
+            worker_epoch: "e1".into(),
+            turn_id: "t1".into(),
+        };
+
+        for (state, current_turn, fenced, replacing) in [
+            (WorkerState::Draining, None, false, false),
+            (WorkerState::Busy, Some("t1"), true, false),
+            (WorkerState::Busy, Some("t1"), false, true),
+            (WorkerState::Crashed, Some("t1"), false, false),
+        ] {
+            {
+                let mut workers = broker.workers.lock();
+                let worker = workers.get_mut("s1").unwrap();
+                worker.snapshot.state = state;
+                worker.snapshot.current_turn_id = current_turn.map(str::to_owned);
+                worker.crashed_drain_fenced = fenced;
+                let mut replacing_map = broker.replacing.lock();
+                replacing_map.remove("s1");
+                if replacing {
+                    replacing_map.insert("s1".into(), "g1".into());
+                }
+            }
+            broker.handle_wrap_up_hint(lease, "s1", &target);
+            assert!(hint_rx.try_recv().is_err());
+        }
+        broker.workers.lock().get_mut("s1").unwrap().snapshot = snapshot;
+        for stale in [
+            DeliveryTarget {
+                worker_epoch: "old-epoch".into(),
+                ..target.clone()
+            },
+            DeliveryTarget {
+                turn_id: "old-turn".into(),
+                ..target.clone()
+            },
+        ] {
+            broker.handle_wrap_up_hint(lease, "s1", &stale);
+            assert!(hint_rx.try_recv().is_err());
+        }
+        broker.handle_wrap_up_hint(lease, "s1", &target);
+        assert_eq!(
+            hint_rx.try_recv().unwrap(),
+            Frame::WorkerCommand {
+                session_id: "s1".into(),
+                command: WorkerCommand::WrapUpHint {
+                    session_id: "s1".into(),
+                    target: target.clone(),
+                },
+            }
+        );
+        broker.handle_wrap_up_hint(lease, "s1", &target);
+        assert!(hint_rx.try_recv().is_err());
     }
 
     #[test]

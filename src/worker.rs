@@ -1181,7 +1181,7 @@ pub fn handle_command(
                 let snapshot = shared.snapshot();
                 if snapshot.worker_epoch != target.worker_epoch
                     || snapshot.current_turn_id.as_deref() != Some(&target.turn_id)
-                    || snapshot.drain_requested
+                    || cmd_tx.is_none()
                     || shared.managed_read_only()
                     || !shared.workspace_is_current()
                 {
@@ -1217,7 +1217,7 @@ pub fn handle_command(
                     || shared.managed_read_only()
                     || snapshot.worker_epoch != worker_epoch
                     || snapshot.delivery_turn_id() != Some(turn_id.as_str())
-                    || snapshot.drain_requested
+                    || cmd_tx.is_none()
                 {
                     return command_ack(
                         shared,
@@ -2403,6 +2403,159 @@ mod tests {
         });
         assert_eq!(shared.snapshot().native_cycle_id, None);
         assert!(rx.try_recv().is_err());
+    }
+
+    fn assert_current_turn_admission(
+        shared: &Arc<Shared>,
+        tx: &mut Option<mpsc::UnboundedSender<AgentCommand>>,
+        rx: &mut mpsc::UnboundedReceiver<AgentCommand>,
+        case: &str,
+        target: &crate::send_delivery::DeliveryTarget,
+        expected: [bool; 2],
+    ) {
+        for (index, command) in [
+            WorkerCommand::Steer {
+                command_id: format!("{case}-steer"),
+                worker_epoch: target.worker_epoch.clone(),
+                turn_id: target.turn_id.clone(),
+                content: vec![serde_json::json!({"type":"text","text":"correction"})],
+                cmid: case.into(),
+                next_checkpoint: true,
+            },
+            WorkerCommand::CancelTurn {
+                command_id: format!("{case}-cancel"),
+                target: target.clone(),
+                cmid: case.into(),
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ack = handle_command(shared, tx, command);
+            assert!(
+                matches!(ack, Frame::CommandAck { accepted, .. } if accepted == expected[index]),
+                "{case}: {ack:?}"
+            );
+            if expected[index] {
+                let command = rx.try_recv().unwrap();
+                match index {
+                    0 => assert!(matches!(command, AgentCommand::Steer {
+                        target: Some(actual), cmid, next_checkpoint: true, ..
+                    } if &actual == target && cmid == case)),
+                    _ => assert!(matches!(command, AgentCommand::CancelTurn {
+                        target: actual, cmid,
+                    } if &actual == target && cmid == case)),
+                }
+            }
+            assert!(rx.try_recv().is_err(), "{case}: unexpected command");
+        }
+    }
+
+    #[test]
+    fn rollout_drain_current_turn_worker_admission() {
+        use crate::send_delivery::DeliveryTarget;
+
+        let (shared, _notify) = shared();
+        {
+            let mut snapshot = shared.snapshot.lock();
+            snapshot.supports_current_turn = true;
+            snapshot.delivery_controls.version = 1;
+            snapshot.delivery_controls.next_checkpoint = true;
+            snapshot.worker_pinned_background_tasks = Some(1);
+        }
+        let target = DeliveryTarget {
+            worker_epoch: "epoch-1".into(),
+            turn_id: "turn-1".into(),
+        };
+        shared.emit(RuntimeEvent::TurnStarted {
+            turn_id: target.turn_id.clone(),
+            command_id: "prompt".into(),
+        });
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut tx = Some(tx);
+        assert!(matches!(
+            handle_command(&shared, &mut tx, WorkerCommand::Drain),
+            Frame::CommandAck { accepted: true, .. }
+        ));
+        assert!(shared.snapshot().drain_requested);
+        assert_eq!(shared.snapshot().state, WorkerState::Busy);
+        assert_current_turn_admission(&shared, &mut tx, &mut rx, "busy", &target, [true, true]);
+
+        for (case, stale) in [
+            (
+                "stale-epoch",
+                DeliveryTarget {
+                    worker_epoch: "old-epoch".into(),
+                    ..target.clone()
+                },
+            ),
+            (
+                "stale-turn",
+                DeliveryTarget {
+                    turn_id: "old-turn".into(),
+                    ..target.clone()
+                },
+            ),
+        ] {
+            assert_current_turn_admission(&shared, &mut tx, &mut rx, case, &stale, [false, false]);
+        }
+        shared.snapshot.lock().delivery_controls.next_checkpoint = false;
+        assert_current_turn_admission(
+            &shared,
+            &mut tx,
+            &mut rx,
+            "checkpoint",
+            &target,
+            [false, true],
+        );
+        shared.snapshot.lock().delivery_controls.next_checkpoint = true;
+
+        shared.emit(RuntimeEvent::TurnEnded {
+            turn_id: target.turn_id.clone(),
+            stop_reason: "cancelled".into(),
+            usage: None,
+        });
+        shared.emit(RuntimeEvent::Status {
+            state: WorkerState::Running,
+            detail: None,
+        });
+        assert_eq!(shared.snapshot().state, WorkerState::Draining);
+        assert_current_turn_admission(&shared, &mut tx, &mut rx, "idle", &target, [false, false]);
+
+        let native = DeliveryTarget {
+            turn_id: "native-cycle".into(),
+            ..target.clone()
+        };
+        shared.emit(RuntimeEvent::Update {
+            update: crate::runtime_wire::native_cycle_update(Some(&native.turn_id)),
+            cmid: None,
+        });
+        assert_current_turn_admission(&shared, &mut tx, &mut rx, "native", &native, [true, false]);
+
+        let next = DeliveryTarget {
+            turn_id: "turn-2".into(),
+            ..target
+        };
+        shared.emit(RuntimeEvent::TurnStarted {
+            turn_id: next.turn_id.clone(),
+            command_id: "next-prompt".into(),
+        });
+        assert_current_turn_admission(&shared, &mut tx, &mut rx, "next", &next, [true, true]);
+        assert!(matches!(
+            handle_command(
+                &shared,
+                &mut tx,
+                WorkerCommand::Stop {
+                    command_id: "stop".into()
+                }
+            ),
+            Frame::CommandAck { accepted: true, .. }
+        ));
+        assert!(tx.is_none());
+        assert!(matches!(rx.try_recv(), Ok(AgentCommand::Cancel)));
+        // The cached turn has not settled yet; even a duplicate delivery
+        // command cannot reuse its earlier acknowledgement during shutdown.
+        assert_current_turn_admission(&shared, &mut tx, &mut rx, "next", &next, [false, false]);
     }
 
     #[test]

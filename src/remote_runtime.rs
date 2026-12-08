@@ -1175,10 +1175,7 @@ impl RemoteRuntime {
             return None;
         }
         let workers = self.shared.workers.lock();
-        let worker = workers.get(session_id)?;
-        if worker.drain_requested {
-            return None;
-        }
+        let worker = workers.get(session_id).filter(|w| live_delivery_owner(w))?;
         Some(crate::send_delivery::DeliveryTarget {
             worker_epoch: worker.worker_epoch.clone(),
             turn_id: worker.delivery_turn_id()?.to_owned(),
@@ -1209,13 +1206,9 @@ impl RemoteRuntime {
             return Err("runtime is disconnected".into());
         }
         let worker = self
-            .shared
-            .workers
-            .lock()
-            .get(session_id)
-            .cloned()
+            .worker_snapshot(session_id)
             .ok_or("session has no live worker")?;
-        if !worker.supports_current_turn || worker.drain_requested {
+        if !worker.supports_current_turn || !live_delivery_owner(&worker) {
             return Err("current-turn delivery is unavailable in this running worker".into());
         }
         if next_checkpoint
@@ -1272,12 +1265,14 @@ impl RemoteRuntime {
         }
         let workers = self.shared.workers.lock();
         let worker = workers.get(session_id).ok_or("worker unavailable")?;
-        if worker.worker_epoch != target.worker_epoch || worker.drain_requested {
+        if worker.worker_epoch != target.worker_epoch || worker.crashed_drain_active {
             return Err("worker changed".into());
         }
         match worker.current_turn_id.as_deref() {
             Some(turn) if turn != target.turn_id => Err("turn changed".into()),
-            None if worker.state == WorkerState::Running => Ok(true),
+            None if matches!(worker.state, WorkerState::Running | WorkerState::Draining) => {
+                Ok(true)
+            }
             Some(_) | None => Ok(false),
         }
     }
@@ -2553,6 +2548,13 @@ async fn merge_worker_snapshots_with_protocol(
     }
 }
 
+// A rollout drain preserves the live turn's owner until actual teardown.
+fn live_delivery_owner(worker: &WorkerSnapshot) -> bool {
+    worker.has_connected_owner()
+        && !worker.crashed_drain_active
+        && !matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+}
+
 fn worker_status(state: WorkerState) -> Status {
     match state {
         WorkerState::Starting => Status::Starting,
@@ -3366,6 +3368,171 @@ mod tests {
                 .start_steer("steering", vec![], "three".into())
                 .is_err()
         );
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_delivery_and_settlement() {
+        use crate::send_delivery::DeliveryTarget;
+
+        let mut worker = snapshot("s");
+        worker.drain_requested = true;
+        worker.supports_current_turn = true;
+        worker.delivery_controls.version = 1;
+        worker.background_tasks = Some(1);
+        let target = DeliveryTarget {
+            worker_epoch: worker.worker_epoch.clone(),
+            turn_id: "turn-1".into(),
+        };
+        let runtime = RemoteRuntime::for_test(Hub::new(), vec![worker]);
+        assert_eq!(runtime.delivery_target("s"), None);
+        runtime.connect_for_test();
+        assert_eq!(runtime.delivery_target("s"), Some(target.clone()));
+        assert_eq!(runtime.delivery_turn_finished("s", &target), Ok(false));
+        for stale in [
+            DeliveryTarget {
+                worker_epoch: "other-epoch".into(),
+                ..target.clone()
+            },
+            DeliveryTarget {
+                turn_id: "other-turn".into(),
+                ..target.clone()
+            },
+        ] {
+            assert!(
+                runtime
+                    .start_steer_targeted("s", vec![], "stale".into(), Some(&stale), false)
+                    .is_err()
+            );
+            assert!(
+                runtime
+                    .start_cancel_turn("s", &stale, "stale".into())
+                    .is_err()
+            );
+            assert!(runtime.delivery_turn_finished("s", &stale).is_err());
+        }
+        assert!(
+            runtime
+                .start_steer_targeted("s", vec![], "checkpoint".into(), Some(&target), true)
+                .is_err()
+        );
+        assert!(runtime.pending_for_test().is_empty());
+
+        let steer = runtime
+            .start_steer_targeted("s", vec![], "steer".into(), Some(&target), false)
+            .unwrap();
+        assert!(matches!(
+            runtime.pending_for_test().as_slice(),
+            [CoreCommand::Steer { worker_epoch, turn_id, .. }]
+                if *worker_epoch == target.worker_epoch && *turn_id == target.turn_id
+        ));
+        assert!(
+            runtime
+                .start_cancel_turn("s", &target, "cancel".into())
+                .is_err()
+        );
+        drop(steer);
+        let cancel = runtime
+            .start_cancel_turn("s", &target, "cancel".into())
+            .unwrap();
+        assert!(matches!(
+            runtime.pending_for_test().as_slice(),
+            [CoreCommand::CancelTurn { target: actual, .. }] if actual == &target
+        ));
+        drop(cancel);
+
+        update_snapshot_from_event(
+            &runtime.shared,
+            "s",
+            5,
+            &RuntimeEvent::TurnEnded {
+                turn_id: target.turn_id.clone(),
+                stop_reason: "cancelled".into(),
+                usage: None,
+            },
+        );
+        assert_eq!(runtime.delivery_turn_finished("s", &target), Ok(false));
+        for state in [WorkerState::Running, WorkerState::Draining] {
+            update_snapshot_from_event(
+                &runtime.shared,
+                "s",
+                6,
+                &RuntimeEvent::Status {
+                    state,
+                    detail: None,
+                },
+            );
+            assert_eq!(runtime.delivery_turn_finished("s", &target), Ok(true));
+            assert_eq!(runtime.delivery_target("s"), None);
+            assert!(runtime.start_steer("s", vec![], "idle".into()).is_err());
+            assert!(
+                runtime
+                    .start_cancel_turn("s", &target, "idle".into())
+                    .is_err()
+            );
+        }
+        assert!(runtime.pending_for_test().is_empty());
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_native_cycle_and_terminal_fences() {
+        let mut worker = snapshot("s");
+        worker.drain_requested = true;
+        worker.state = WorkerState::Draining;
+        worker.supports_current_turn = true;
+        worker.delivery_controls.version = 1;
+        worker.current_turn_id = None;
+        worker.native_cycle_id = Some("native-cycle".into());
+        worker.native_cycle_active = true;
+        let runtime = RemoteRuntime::for_test(Hub::new(), vec![worker.clone()]);
+        runtime.connect_for_test();
+        let target = runtime.delivery_target("s").unwrap();
+        assert_eq!(target.turn_id, "native-cycle");
+        assert!(
+            runtime
+                .start_cancel_turn("s", &target, "native-cancel".into())
+                .is_err()
+        );
+        let steer = runtime
+            .start_steer_targeted("s", vec![], "native-steer".into(), Some(&target), false)
+            .unwrap();
+        assert!(matches!(
+            runtime.pending_for_test().as_slice(),
+            [CoreCommand::Steer { worker_epoch, turn_id, .. }]
+                if *worker_epoch == target.worker_epoch && *turn_id == target.turn_id
+        ));
+        drop(steer);
+
+        // Even a stale retained turn id must not advertise a terminal or
+        // crashed-drain-fenced owner.
+        worker.current_turn_id = Some("turn-1".into());
+        for (state, crashed_drain_active) in [
+            (WorkerState::Exited, false),
+            (WorkerState::Crashed, false),
+            (WorkerState::Busy, true),
+        ] {
+            worker.state = state;
+            worker.crashed_drain_active = crashed_drain_active;
+            runtime
+                .shared
+                .workers
+                .lock()
+                .insert("s".into(), worker.clone());
+            assert_eq!(runtime.delivery_target("s"), None);
+            assert!(runtime.start_steer("s", vec![], "terminal".into()).is_err());
+            assert!(
+                runtime
+                    .start_cancel_turn(
+                        "s",
+                        &crate::send_delivery::DeliveryTarget {
+                            worker_epoch: worker.worker_epoch.clone(),
+                            turn_id: "turn-1".into(),
+                        },
+                        "terminal".into()
+                    )
+                    .is_err()
+            );
+        }
+        assert!(runtime.pending_for_test().is_empty());
     }
 
     #[tokio::test]
