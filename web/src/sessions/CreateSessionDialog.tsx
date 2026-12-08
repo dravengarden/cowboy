@@ -19,7 +19,9 @@ import {
 } from "../CreateVariantPicker";
 import { desktopKeyIntent, installNativeCompositionTracker } from "../desktop/commands/keyIntent";
 import { isModalTextField } from "../desktop/commands/modalNavigation";
-import { DesktopModalKeyHint } from "../desktop/DesktopModalKeyHint";
+import { DesktopModal, DesktopModalBody, DesktopModalFooter } from "../desktop/DesktopModal";
+import { DesktopOnlyModalPane } from "../desktop/modalCockpitViews";
+import { uiSize } from "../ui/tokens/designTokens";
 import { isInputVimNormal, subscribeInputVimMode } from "../desktop/vim/inputVim";
 import { FolderCreationDefaults } from "../FolderCreationDefaults";
 import {
@@ -399,11 +401,11 @@ export function CreateDialog({
                 {createError ? <Alert severity="error">{createError}</Alert> : null}
                 {variant === "session" && !presetAvailable && <Alert severity="warning">The inherited preset is unavailable for this agent. Choose a compatible preset or Agent default.</Alert>}
                 {!editingFolderDefault && <>
-                {!folderOnly && <CreateVariantPicker
+                {!folderOnly && <DesktopOnlyModalPane desktop={desktop} pane="type" label="Type" entry="[aria-selected='true']" sx={{ p: uiSize(4) }}><CreateVariantPicker
                     value={variant}
                     disabled={creating}
                     keyboard={desktop}
-                    digitsAvailable={focusZone !== "text"}
+                    digitsAvailable={focusZone === "tabs"}
                     onChange={(next, source): void => {
                         if (source === "roving") {
                             // A keyboard pick (digit, H/L) keeps the Normal
@@ -429,26 +431,14 @@ export function CreateDialog({
                             });
                         }
                     }}
-                />}
-                {desktop ? (
-                    // The tablist's status line: it names only the keys of the
-                    // current layer and keeps its height so focus never shifts
-                    // the form.
-                    <Stack
-                        data-create-key-hint={focusZone}
-                        direction="row"
-                        alignItems="center"
-                        flexWrap="wrap"
-                        sx={{ mt: "4px !important", minHeight: 20, px: 1, color: "text.secondary", typography: "caption" }}
-                    >
-                        <DesktopModalKeyHint mode={focusZone === "text" ? "insert" : "normal"} tabs={folderOnly ? 0 : 2} />
-                    </Stack>
-                ) : null}
+                /></DesktopOnlyModalPane>}
                 </>}
                 <Stack spacing={1.5} id="create-variant-panel" role="tabpanel" aria-labelledby={folderOnly || editingFolderDefault ? undefined : `create-${variant}-tab`} aria-label={folderOnly || editingFolderDefault ? "Folder settings" : undefined}>
                     <Stack spacing={1.5} sx={{ display: editingFolderDefault ? "none" : "flex" }}>
                     {variant === "session" && placement.error ? <Alert severity="error">{placement.error}</Alert> : null}
+                    <DesktopOnlyModalPane desktop={desktop} pane="title" label={variant === "folder" ? "Name" : "Title"} entry="input" entryMode="input" sx={{ p: uiSize(6) }}>
                     <TextField
+                        fullWidth={desktop}
                         size={desktop ? "small" : "medium"}
                         label={variant === "folder" ? "Folder name" : "Title"}
                         value={variant === "folder" ? folderName : title}
@@ -492,7 +482,8 @@ export function CreateDialog({
                             ? "Organize your sessions."
                             : "Clear to auto-name from the first message"}
                     />
-                    {variant === "folder" ? <>
+                    </DesktopOnlyModalPane>
+                    {variant === "folder" ? <DesktopOnlyModalPane desktop={desktop} pane="directory" label="Directory" sx={{ p: uiSize(6) }}>
                         <WorkspacePicker
                             label="Inside folder (optional)"
                             clearable
@@ -501,7 +492,7 @@ export function CreateDialog({
                             value={directory}
                             onChange={setDirectory}
                         />
-                    </> : (
+                    </DesktopOnlyModalPane> : (
                         <Box
                             data-create-session-grid
                             sx={desktop
@@ -516,6 +507,7 @@ export function CreateDialog({
                                 }
                                 : { display: "flex", flexDirection: "column", gap: 1.5 }}
                         >
+                            <DesktopOnlyModalPane desktop={desktop} pane="placement" label="Directory & Project" sx={{ p: uiSize(8) }}>
                             <Stack spacing={1.5} sx={{ minWidth: 0 }}>
                                 {/* The directory decides every default below, so it is chosen first. */}
                                 <WorkspacePicker
@@ -569,6 +561,8 @@ export function CreateDialog({
                                     </TextField>
                                 ) : null}
                             </Stack>
+                            </DesktopOnlyModalPane>
+                            <DesktopOnlyModalPane desktop={desktop} pane="provider" label="Provider & Preset" sx={{ p: uiSize(8) }}>
                             <Stack spacing={1.5} sx={{ minWidth: 0 }}>
                                 <AiInstallationPicker
                                     installations={placement.installations}
@@ -591,11 +585,13 @@ export function CreateDialog({
                                     Git projects open in a session worktree. Other directories are shared in place.
                                 </Typography>
                             </Stack>
+                            </DesktopOnlyModalPane>
                         </Box>
                     )}
                     </Stack>
                     {variant === "folder" && <>
                         {!editingFolderDefault && folderPresetMismatch && <Alert severity="warning" action={<Button onClick={(): void => { setFolderDefaultsExpanded(true); setFolderDefaultField("preset"); }}>Choose preset</Button>}>The preset belongs to another agent. Choose a compatible preset or use the agent default.</Alert>}
+                        <DesktopOnlyModalPane desktop={desktop} pane="defaults" label="Folder defaults" sx={{ p: uiSize(6) }}>
                         <FolderCreationDefaults
                             name={folderName}
                             parent={directory || null}
@@ -610,6 +606,7 @@ export function CreateDialog({
                             catalog={folderCatalog}
                             error={folderCatalogError}
                         />
+                        </DesktopOnlyModalPane>
                     </>}
                 </Stack>
             </Stack>
@@ -632,6 +629,30 @@ export function CreateDialog({
             <Typography variant="body2" color="text.secondary">Your changes will be lost.</Typography>
         </ConfirmSheet>
     );
+    if (desktop) {
+        return (
+            <>
+                <DesktopModal
+                    open={open}
+                    onClose={creating ? (): void => {} : closeLevel}
+                    title={dialogTitle}
+                    paperRef={createPaperRef}
+                    width={variant === "session" && !editingFolderDefault ? 860 : 444}
+                    actionHints={[{ keys: `${MOD_LABEL}${ENTER_LABEL}`, label: editingFolderDefault ? "Back" : "Create", state: canCreate ? "available" : "inactive" }]}
+                    footer={<DesktopModalFooter>
+                        <Button onClick={requestClose} color="inherit" disabled={creating}>Cancel</Button>
+                        <Button variant="contained" disabled={!canCreate} onClick={create}
+                            onKeyDown={(e) => { if (e.key === "Enter" || e.code === "Enter" || e.code === "NumpadEnter") e.preventDefault(); }}>
+                            {creating ? "Creating…" : createLabel}
+                        </Button>
+                    </DesktopModalFooter>}
+                >
+                    <DesktopModalBody>{form}</DesktopModalBody>
+                </DesktopModal>
+                {discardSheet}
+            </>
+        );
+    }
     if (navbarAtBottom && !desktop) {
         return (
             <>

@@ -1,6 +1,5 @@
 import { ScrollEdges } from "@cowboy/app-shell";
-import { Box, Dialog, Divider, IconButton, Stack, Typography, type Theme } from "@mui/material";
-import { Close } from "@mui/icons-material";
+import { Box, Dialog, Divider, Stack, Typography, type Theme } from "@mui/material";
 import {
   cloneElement,
   forwardRef,
@@ -12,7 +11,6 @@ import {
   useCallback,
   useEffect,
   useId,
-  useRef,
   useState,
 } from "react";
 import { useVimSetting } from "../vimSetting";
@@ -22,16 +20,24 @@ import {
   DESKTOP_FOCUS_LAYER_ATTRIBUTE,
   DesktopModalHostContext,
   DESKTOP_STATUS_CLEARANCE,
-  useDesktopFocusLayer,
 } from "./desktopLayerFocusStore";
 import { popupOwnsKeys } from "./commands/hintTargets";
-import { desktopImeOwnsKey, shortcutKey } from "./commands/imeShortcut";
+import { desktopImeOwnsKey } from "./commands/imeShortcut";
 import { isTopmostDialog, owningDialog } from "./commands/modalGuard";
-import { HintTooltip } from "../HintTooltip";
 import { desktopModalBackdropSx, desktopModalPaperSx } from "./DesktopEmbeddedControl";
 import { desktopFocusRootSx } from "./desktopFocusPrimitives";
-import { DesktopShortcutBar, type DesktopShortcutGroup } from "./DesktopShortcutBar";
-import { desktopModalShortcutGroups, useDesktopModalMode } from "./DesktopModalKeyHint";
+import type { DesktopShortcutGroup } from "./DesktopShortcutBar";
+import { desktopModalShortcutGroups, modalShortcutHints } from "./DesktopModalKeyHint";
+import { freshModalEscape, modalLayerOwnsKeys } from "./modalCockpit";
+import {
+  ModalCockpitScope,
+  ModalStatusStrip,
+  type ModalCockpitHints,
+  type ModalCockpitHint,
+} from "../ui/workbench/Overlay";
+import { CloseAction } from "../ui/workbench/CloseAction";
+import { tokenVar } from "../ui/themes/variables";
+import { UI_RADIUS } from "../ui/tokens/designTokens";
 
 function assignRef<T>(target: Ref<T> | undefined, value: T | null): void {
   if (typeof target === "function") target(value);
@@ -90,16 +96,30 @@ export function handleIdleCjkDialogEscape(
   const native = event.nativeEvent;
   if (event.defaultPrevented || native.defaultPrevented) return;
   if (event.key === "Escape" || desktopImeOwnsKey(native)) return;
-  if (shortcutKey(native) !== "Escape") return;
+  if (!freshModalEscape(native)) return;
   const dialogNode =
     owningDialog(event.currentTarget) ??
     (typeof event.currentTarget.querySelector === "function"
       ? event.currentTarget.querySelector<HTMLElement>("[role='dialog'][aria-modal='true']")
       : null);
-  if (popupOwnsKeys() || !isTopmostDialog(dialogNode)) return;
+  const id = dialogNode?.getAttribute?.(DESKTOP_FOCUS_LAYER_ATTRIBUTE);
+  if ((id && !modalLayerOwnsKeys(id)) || popupOwnsKeys() || !isTopmostDialog(dialogNode)) return;
   event.preventDefault();
   event.stopPropagation();
   onClose();
+}
+
+/** MUI deliberately ignores defaultPrevented on Escape (the native
+ *  fullscreen guard can set it). Use the layer registry and physical intent,
+ *  not that flag, for both Escape and click-away admission. */
+export function desktopModalMayDismiss(event: object, reason: string, id: string): boolean {
+  if (!modalLayerOwnsKeys(id)) return false;
+  if (reason !== "escapeKeyDown") return true;
+  const native =
+    "nativeEvent" in event
+      ? (event as { nativeEvent: KeyboardEvent }).nativeEvent
+      : (event as KeyboardEvent);
+  return freshModalEscape(native);
 }
 
 /** Shared MUI Dialog `slotProps` for Desktop frosted modals: unified glass
@@ -220,34 +240,45 @@ export function DesktopDialogFocusLayer({
   id,
   label,
   groups,
+  hints,
+  actionHints,
+  detail,
   children,
 }: {
   id: string;
   label: string;
   groups?: readonly DesktopShortcutGroup[] | undefined;
+  hints?: ModalCockpitHints | undefined;
+  actionHints?: readonly ModalCockpitHint[] | undefined;
+  detail?: string | undefined;
   children: ReactNode;
 }) {
-  const mode = useDesktopModalMode();
+  const vim = useVimSetting();
   const [claimOrder] = useState(() => focusLayerStore.reserveOrder());
   useModalLayer(claimOrder);
-  const hints =
-    groups?.flatMap((group) =>
-      group.slots.flatMap((slot) =>
-        slot.label && slot.availability !== "inactive"
-          ? [{ keys: slot.shortcut, label: slot.label }]
-          : [],
-      ),
-    ) ?? (mode === "insert" ? [{ keys: "Esc", label: "Normal" }] : undefined);
-  useDesktopFocusLayer(
-    { id, kind: "modal", label, mode: mode === "insert" ? "INSERT" : "NORMAL", hints },
-    true,
-  );
+  const resolve: ModalCockpitHints =
+    hints ??
+    ((focus) => [
+      ...(actionHints ?? []),
+      ...(groups
+        ? modalShortcutHints(groups)
+        : modalShortcutHints(
+            desktopModalShortcutGroups(focus.mode === "INPUT" ? "insert" : "normal", {
+              tabs: focus.tabs,
+              hasTextField: focus.hasTextField,
+              vim,
+              includeLeader: true,
+            }),
+          )),
+    ]);
   return (
     <DesktopModalHostContext.Provider value={null}>
       <KeyLayerGate layerId={id} live>
         <KeyScope focused>
           <KeyClaim keys={["Esc", "↵", "⌘↵"]} active layer layerOrder={claimOrder}>
-            {children}
+            <ModalCockpitScope id={id} label={label} detail={detail} hints={resolve} hasClose>
+              {children}
+            </ModalCockpitScope>
           </KeyClaim>
         </KeyScope>
       </KeyLayerGate>
@@ -272,6 +303,9 @@ export function DesktopModal({
   children,
   footer,
   shortcutGroups,
+  cockpitHints,
+  actionHints,
+  paperRef,
   onShortcutKeyDown,
   width = 920,
   fill = false,
@@ -284,6 +318,9 @@ export function DesktopModal({
   children: ReactNode;
   footer?: ReactNode;
   shortcutGroups?: readonly DesktopShortcutGroup[];
+  cockpitHints?: ModalCockpitHints | undefined;
+  actionHints?: readonly ModalCockpitHint[] | undefined;
+  paperRef?: Ref<HTMLDivElement> | undefined;
   onShortcutKeyDown?: KeyboardEventHandler<HTMLDivElement>;
   width?: number;
   /** A workbench rather than a form: take the whole viewport less a margin
@@ -297,8 +334,7 @@ export function DesktopModal({
       open={open}
       aria-labelledby={titleId}
       onClose={(event, reason): void => {
-        if (isImeBlockedEscape(event, reason)) return;
-        onClose();
+        if (desktopModalMayDismiss(event, reason, titleId)) onClose();
       }}
       fullWidth
       maxWidth={false}
@@ -307,23 +343,38 @@ export function DesktopModal({
       slotProps={desktopDialogSlotProps({
         root: { onKeyDown: onShortcutKeyDown },
         layerId: titleId,
+        paperRef,
         onClose,
-        paperSx: fill
-          ? {
-              width: "min(1760px, calc(100vw - 48px))",
-              height: "calc(100vh - 48px)",
-              maxWidth: "none",
-              maxHeight: "none",
-              m: 3,
-            }
-          : {
-              width: `min(${width}px, calc(100vw - 64px))`,
-              maxHeight: "min(860px, calc(100vh - 64px))",
-              m: 4,
-            },
+        paperSx: {
+          border: `1px solid ${tokenVar("border.subtle")}`,
+          borderRadius: `${UI_RADIUS.panel}px`,
+          bgcolor: tokenVar("surface.panel"),
+          backgroundImage: "none",
+          backdropFilter: "none",
+          boxShadow: tokenVar("shadow.overlay"),
+          ...(fill
+            ? {
+                width: "min(1760px, calc(100vw - 48px))",
+                height: "calc(100vh - 48px)",
+                maxWidth: "none",
+                maxHeight: "none",
+                m: 3,
+              }
+            : {
+                width: `min(${width}px, calc(100vw - 64px))`,
+                maxHeight: "min(860px, calc(100vh - 64px))",
+                m: 4,
+              }),
+        },
       })}
     >
-      <DesktopDialogFocusLayer id={titleId} label={title} groups={shortcutGroups}>
+      <DesktopDialogFocusLayer
+        id={titleId}
+        label={title}
+        groups={shortcutGroups}
+        hints={cockpitHints}
+        actionHints={actionHints}
+      >
         <Stack direction="row" alignItems="center" spacing={1.25} sx={{ px: 2.25, py: 1.55 }}>
           {icon}
           <Box sx={{ minWidth: 0 }}>
@@ -337,11 +388,7 @@ export function DesktopModal({
             )}
           </Box>
           <Box sx={{ flex: 1 }} />
-          <HintTooltip title="Close" shortcut="Escape">
-            <IconButton aria-label={`Close ${title}`} onClick={onClose} size="small">
-              <Close fontSize="small" />
-            </IconButton>
-          </HintTooltip>
+          <CloseAction subject={title} onClick={onClose} />
         </Stack>
         <Divider />
         <Box
@@ -360,57 +407,9 @@ export function DesktopModal({
             {footer}
           </>
         )}
-        {shortcutGroups ? (
-          <DesktopShortcutBar groups={shortcutGroups} />
-        ) : (
-          <DesktopModalGrammarBar />
-        )}
+        <ModalStatusStrip />
       </DesktopDialogFocusLayer>
     </Dialog>
-  );
-}
-
-const MODAL_EDITABLE_SELECTOR = [
-  "input:not([type='checkbox']):not([type='radio']):not([type='button']):not([type='submit']):not([type='reset']):not([type='range']):not([type='file']):not([type='color']):not([type='hidden']):not([readonly])",
-  "input[data-vim-readonly]",
-  "textarea:not([readonly])",
-  "textarea[data-vim-readonly]",
-  "[contenteditable='true']",
-].join(", ");
-
-/** A dialog without its own keymap advertises the shared modal grammar,
- *  adapting to whether the dialog actually has text fields or top tabs. */
-function DesktopModalGrammarBar(): React.JSX.Element {
-  const mode = useDesktopModalMode();
-  const vim = useVimSetting();
-  const barRef = useRef<HTMLDivElement>(null);
-  const [shape, setShape] = useState({ hasTextField: false, tabs: 0 });
-  useEffect(() => {
-    const dialog = barRef.current?.closest("[role='dialog']");
-    if (!dialog) return undefined;
-    const inspect = (): void => {
-      const hasTextField = dialog.querySelector(MODAL_EDITABLE_SELECTOR) !== null;
-      const tabs = dialog.querySelectorAll("[role='tablist'] [role='tab']").length;
-      setShape((prev) =>
-        prev.hasTextField === hasTextField && prev.tabs === tabs ? prev : { hasTextField, tabs },
-      );
-    };
-    inspect();
-    const observer = new MutationObserver(inspect);
-    observer.observe(dialog, { childList: true, subtree: true });
-    return () => observer.disconnect();
-  }, []);
-  return (
-    <Box ref={barRef} sx={{ flexShrink: 0 }}>
-      <DesktopShortcutBar
-        groups={desktopModalShortcutGroups(mode, {
-          tabs: shape.tabs,
-          hasTextField: shape.hasTextField,
-          vim,
-          includeLeader: true,
-        })}
-      />
-    </Box>
   );
 }
 

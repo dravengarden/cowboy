@@ -26,10 +26,17 @@ import {
   type ControlCenterTab,
 } from "../../desktop/controlCenterTabs";
 import { useProductAuth } from "../../auth/ProductAuthGate";
-import { isModalEditableTarget } from "../../desktop/commands/modalGuard";
 import { desktopScrollbarSx } from "../../desktop/desktopScrollbar";
+import { ModalPane } from "../../desktop/modalCockpitViews";
+import { freshModalEscape, modalLayerOwnsKeys } from "../../desktop/modalCockpit";
+import { shortcutKey } from "../../desktop/commands/imeShortcut";
+import {
+  ModalCockpitScope,
+  ModalStatusStrip,
+  type ModalCockpitFocus,
+} from "../../ui/workbench/Overlay";
 import { CloseAction } from "../../ui/workbench/CloseAction";
-import { Keycap, KeyLayerGate, KeyScope, Text, useUiTokens } from "../../ui/primitives";
+import { Keycap, KeyLayerGate, Text, useUiTokens } from "../../ui/primitives";
 import {
   DesktopModalHostContext,
   useDesktopFocusLayer,
@@ -89,13 +96,11 @@ function SettingsHeader({
   query,
   setQuery,
   onClose,
-  closeKeyLive,
 }: {
   search: RefObject<HTMLInputElement | null>;
   query: string;
   setQuery: (value: string) => void;
   onClose: () => void;
-  closeKeyLive: boolean;
 }) {
   const tokens = useUiTokens();
   return (
@@ -120,7 +125,11 @@ function SettingsHeader({
         </Text>
       </Box>
       <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(10), minWidth: 0 }}>
-        <Box
+        <ModalPane
+          pane="search"
+          label="Search"
+          entry="input"
+          entryMode="input"
           onClick={() => search.current?.focus()}
           sx={{
             display: "flex",
@@ -133,8 +142,6 @@ function SettingsHeader({
             px: uiSize(8),
             borderRadius: `${UI_RADIUS.control}px`,
             bgcolor: tokens.surface.subtle,
-            border: `1px solid ${tokens.border.subtle}`,
-            "&:focus-within": { borderColor: tokens.border.focus },
           }}
         >
           <SearchRounded sx={{ fontSize: UI_ICON.sm, color: tokens.text.muted, flexShrink: 0 }} />
@@ -159,9 +166,8 @@ function SettingsHeader({
               "&::placeholder": { color: tokens.text.muted, opacity: 1 },
             }}
           />
-          <Keycap keys="/" size="xs" state={closeKeyLive ? "available" : "inactive"} />
-        </Box>
-        <CloseAction subject="settings" onClick={onClose} inScope={closeKeyLive && !query} />
+        </ModalPane>
+        <CloseAction subject="settings" onClick={onClose} />
       </Box>
     </Box>
   );
@@ -182,7 +188,11 @@ function SectionNavigation({
 }) {
   const tokens = useUiTokens();
   return (
-    <Box
+    <ModalPane
+      pane="navigation"
+      label="Navigation"
+      initial
+      entry="[aria-current='page']"
       component="nav"
       aria-label="Settings sections"
       sx={{
@@ -195,7 +205,6 @@ function SectionNavigation({
         minHeight: 0,
         overflowY: "auto",
         bgcolor: tokens.surface.subtle,
-        borderRight: `1px solid ${tokens.border.subtle}`,
         ...desktopScrollbarSx,
       }}
     >
@@ -210,6 +219,7 @@ function SectionNavigation({
             title={label}
             aria-current={active ? "page" : undefined}
             data-settings-section={index + 1}
+            data-modal-item
             onClick={() => setSection(index)}
             sx={{
               display: "flex",
@@ -224,7 +234,6 @@ function SectionNavigation({
               bgcolor: active ? tokens.accent.softBg : "transparent",
               color: active ? tokens.accent.fg : tokens.text.secondary,
               "&:hover": { bgcolor: active ? tokens.accent.softBg : tokens.surface.hover },
-              "&.Mui-focusVisible": { boxShadow: `inset 0 0 0 1px ${tokens.border.focusItem}` },
             }}
           >
             <Icon sx={{ fontSize: UI_ICON.sm, flexShrink: 0 }} />
@@ -238,7 +247,7 @@ function SectionNavigation({
             <Text role="mono" tone="muted" tabular sx={{ fontSize: UI_TYPE.xs, flexShrink: 0 }}>
               {matchingSettingsRows(index, query, localOwner).length}
             </Text>
-            <Keycap keys={String(index + 1)} size="xs" state={active ? "active" : "available"} />
+            <Keycap keys={String(index + 1)} size="xs" />
           </ButtonBase>
         );
       })}
@@ -247,7 +256,7 @@ function SectionNavigation({
           No matching sections
         </Text>
       )}
-    </Box>
+    </ModalPane>
   );
 }
 
@@ -287,7 +296,6 @@ function SectionHeader({
           ? `${matchingSettingsRows(section, query, localOwner).length} matches`
           : sectionMeta[section]?.description}
       </Text>
-      <Keycap keys={String(section + 1)} size="xs" />
     </Box>
   );
 }
@@ -310,7 +318,9 @@ function SettingsHelp({ onClose }: { onClose: () => void }) {
     ["/", "Search all settings"],
     ["n N", "Next / previous match"],
     ["J K", "Next / previous row"],
-    ["H L", "Change value or group"],
+    ["H L", "Switch pane"],
+    ["⌃H/J/K/L", "Switch pane"],
+    ["← →", "Change value or group"],
     ["A–Z", "Jump to row or toggle group"],
     ["↵", "Activate"],
     ["u", "Reset row to default"],
@@ -329,6 +339,14 @@ function SettingsHelp({ onClose }: { onClose: () => void }) {
           placeItems: "center",
         }}
         onClick={onClose}
+        onKeyDown={(event) => {
+          if (!modalLayerOwnsKeys(layerId) || event.defaultPrevented || event.repeat) return;
+          if (freshModalEscape(event.nativeEvent) || shortcutKey(event.nativeEvent) === "?") {
+            event.preventDefault();
+            event.stopPropagation();
+            onClose();
+          }
+        }}
       >
         <FocusTrap open>
           <Box
@@ -451,40 +469,100 @@ function SettingsSectionContent({
   );
 }
 
-function useSettingsFocusLayer(
-  section: number,
-  breadcrumb: string,
-  editing: boolean,
-  query: string,
-): string {
-  const hostId = useContext(DesktopModalHostContext);
-  const ownId = useId();
-  const layerId = hostId ?? ownId;
-  useDesktopFocusLayer(
-    {
-      id: layerId,
-      kind: "modal",
-      label: "Settings",
-      subLabel: [SETTINGS_V4_SECTIONS[section], breadcrumb].filter(Boolean).join(" › "),
-      mode: editing ? "INSERT" : "NORMAL",
-      hints: editing
-        ? [{ keys: "Esc", label: "Normal" }]
-        : [
-            { keys: "j/k", label: "Row" },
-            { keys: "h/l", label: "Change" },
-            { keys: "[/]", label: "Section" },
-            { keys: "/", label: "Search" },
-            { keys: "Esc", label: query ? "Clear" : breadcrumb ? "Back" : "Close" },
-          ],
-    },
-    true,
+function settingsStatusHints(focus: ModalCockpitFocus, query: string, breadcrumb: string) {
+  if (focus.mode === "INPUT")
+    return [
+      ...(focus.pane === "search" ? [{ keys: "↵", label: "Results" }] : []),
+      { keys: "Esc", label: focus.pane === "search" ? "Clear search" : "Normal" },
+    ];
+  if (focus.mode === "PICKER")
+    return [
+      { keys: "⌃J/K", label: "Move" },
+      { keys: "⌃H/L", label: "Fold/Open" },
+    ];
+  return [
+    ...(focus.pane === "navigation"
+      ? [
+          { keys: "1–8", label: "Section" },
+          { keys: "j/k", label: "Move" },
+          { keys: "↵", label: "Open" },
+        ]
+      : [
+          { keys: "j/k", label: "Row" },
+          { keys: "←/→", label: "Change" },
+          { keys: "A–Z", label: "Jump" },
+        ]),
+    { keys: "h/l", label: "Pane" },
+    { keys: "[/]", label: "Section" },
+    { keys: "/", label: "Search" },
+    { keys: "?", label: "Keys" },
+    ...(query || breadcrumb ? [{ keys: "Esc", label: query ? "Clear search" : "Back" }] : []),
+  ];
+}
+
+function SettingsContentPane({
+  props,
+  section,
+  breadcrumb,
+  query,
+  localOwner,
+  sectionMatches,
+  scroll,
+}: {
+  props: CenterProps;
+  section: number;
+  breadcrumb: string;
+  query: string;
+  localOwner: boolean;
+  sectionMatches: boolean;
+  scroll: RefObject<HTMLDivElement | null>;
+}) {
+  const tokens = useUiTokens();
+  return (
+    <ModalPane
+      pane="content"
+      label={SETTINGS_V4_SECTIONS[section]!}
+      entry="[data-settings-row]"
+      ref={scroll}
+      role="region"
+      aria-label={SETTINGS_V4_SECTIONS[section]}
+      data-settings-scroll
+      sx={{
+        flex: 1,
+        minWidth: 0,
+        minHeight: 0,
+        overflowY: "auto",
+        bgcolor: tokens.surface.canvas,
+        scrollPaddingTop: 85,
+        scrollPaddingBlockStart: `max(85px, calc(42px + ${uiSize(44)}))`,
+        ...desktopScrollbarSx,
+      }}
+    >
+      <Box
+        sx={{
+          maxWidth: uiSize(760),
+          mx: "auto",
+          px: uiSize(18),
+          pb: uiSize(24),
+          containerType: "inline-size",
+          containerName: "settings-canvas",
+        }}
+      >
+        <SettingsSectionContent
+          props={props}
+          section={section}
+          breadcrumb={breadcrumb}
+          query={query}
+          localOwner={localOwner}
+          matches={sectionMatches}
+        />
+      </Box>
+    </ModalPane>
   );
-  return layerId;
 }
 
 export function DesktopSettingsCenter(props: CenterProps) {
   const { initialTab, initialSection, providerIntent, onClose } = props;
-  const tokens = useUiTokens();
   const { me } = useProductAuth();
   const localOwner = me.auth_enabled === false;
   const [section, setSection] = useState(settingsV4Section(initialTab, initialSection));
@@ -495,9 +573,9 @@ export function DesktopSettingsCenter(props: CenterProps) {
   );
   const [help, setHelp] = useState(false);
   const [breadcrumb, setBreadcrumb] = useState("");
-  const [editing, setEditing] = useState(false);
-  const [covered, setCovered] = useState(false);
-  const layerId = useSettingsFocusLayer(section, breadcrumb, editing, query);
+  const hostId = useContext(DesktopModalHostContext);
+  const ownId = useId();
+  const layerId = hostId ?? ownId;
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -526,50 +604,65 @@ export function DesktopSettingsCenter(props: CenterProps) {
   return (
     <DesktopModalHostContext.Provider value={null}>
       <KeyLayerGate layerId={layerId} live>
-        <Box
-          ref={root}
-          data-desktop-focus-layer={layerId}
-          tabIndex={-1}
-          data-desktop-modal-keys="own"
-          data-desktop-keys="own"
-          data-desktop-settings-workbench
-          onFocusCapture={(event) => {
-            const target = event.target as HTMLElement;
-            const nested = !root.current?.contains(target) || !!target.closest("[role='menu']");
-            setCovered(nested);
-            if (nested) return;
-            const row = target.closest<HTMLElement>("[data-settings-row]");
-            const card = target.closest<HTMLElement>("[data-settings-card]");
-            scroll.current
-              ?.querySelector("[data-settings-cursor]")
-              ?.removeAttribute("data-settings-cursor");
-            row?.setAttribute("data-settings-cursor", "true");
-            setBreadcrumb(
-              card?.querySelector("[aria-expanded='true']")
-                ? (card.dataset.settingsCard ?? "")
-                : "",
-            );
-            setEditing(isModalEditableTarget(target));
-          }}
-          sx={{
-            display: "flex",
-            flexDirection: "column",
-            flex: 1,
-            minHeight: 0,
-            outline: "none",
-            position: "relative",
-            overflow: "hidden",
-          }}
+        <ModalCockpitScope
+          id={layerId}
+          label="Settings"
+          hasClose
+          claimEscape={Boolean(query || breadcrumb)}
+          hints={(focus) => settingsStatusHints(focus, query, breadcrumb)}
         >
-          <SettingsHeader
-            search={search}
-            query={query}
-            setQuery={changeQuery}
-            onClose={onClose}
-            closeKeyLive={!editing && !help && !covered}
-          />
-          <KeyScope focused={!editing && !help && !covered}>
-            <Box sx={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0 }}>
+          <Box
+            ref={root}
+            data-desktop-focus-layer={layerId}
+            tabIndex={-1}
+            data-desktop-modal-keys="own"
+            data-desktop-keys="own"
+            data-desktop-settings-workbench
+            onFocusCapture={(event) => {
+              const target = event.target as HTMLElement;
+              if (
+                !root.current?.contains(target) ||
+                target.closest("[data-desktop-focus-layer]") !== root.current
+              )
+                return;
+              const row = target.closest<HTMLElement>("[data-settings-row]");
+              const card = target.closest<HTMLElement>("[data-settings-card]");
+              scroll.current
+                ?.querySelector("[data-settings-cursor]")
+                ?.removeAttribute("data-settings-cursor");
+              row?.setAttribute("data-settings-cursor", "true");
+              setBreadcrumb(
+                card?.querySelector("[aria-expanded='true']")
+                  ? (card.dataset.settingsCard ?? "")
+                  : "",
+              );
+            }}
+            sx={{
+              display: "flex",
+              flexDirection: "column",
+              flex: 1,
+              minHeight: 0,
+              outline: "none",
+              position: "relative",
+              overflow: "hidden",
+            }}
+          >
+            <SettingsHeader
+              search={search}
+              query={query}
+              setQuery={changeQuery}
+              onClose={onClose}
+            />
+            <Box
+              sx={{
+                display: "flex",
+                flex: 1,
+                minWidth: 0,
+                minHeight: 0,
+                gap: uiSize(6),
+                p: uiSize(6),
+              }}
+            >
               <SectionNavigation
                 matches={matches}
                 query={query}
@@ -577,46 +670,20 @@ export function DesktopSettingsCenter(props: CenterProps) {
                 setSection={setSection}
                 localOwner={localOwner}
               />
-              <Box
-                ref={scroll}
-                role="region"
-                aria-label={SETTINGS_V4_SECTIONS[section]}
-                data-settings-scroll
-                sx={{
-                  flex: 1,
-                  minWidth: 0,
-                  minHeight: 0,
-                  overflowY: "auto",
-                  bgcolor: tokens.surface.canvas,
-                  scrollPaddingTop: 85,
-                  scrollPaddingBlockStart: `max(85px, calc(42px + ${uiSize(44)}))`,
-                  ...desktopScrollbarSx,
-                }}
-              >
-                <Box
-                  sx={{
-                    maxWidth: uiSize(760),
-                    mx: "auto",
-                    px: uiSize(18),
-                    pb: uiSize(24),
-                    containerType: "inline-size",
-                    containerName: "settings-canvas",
-                  }}
-                >
-                  <SettingsSectionContent
-                    props={props}
-                    section={section}
-                    breadcrumb={breadcrumb}
-                    query={query}
-                    localOwner={localOwner}
-                    matches={sectionMatches}
-                  />
-                </Box>
-              </Box>
+              <SettingsContentPane
+                props={props}
+                section={section}
+                breadcrumb={breadcrumb}
+                query={query}
+                localOwner={localOwner}
+                sectionMatches={sectionMatches}
+                scroll={scroll}
+              />
             </Box>
-          </KeyScope>
-          {help && <SettingsHelp onClose={() => setHelp(false)} />}
-        </Box>
+            <ModalStatusStrip />
+            {help && <SettingsHelp onClose={() => setHelp(false)} />}
+          </Box>
+        </ModalCockpitScope>
       </KeyLayerGate>
     </DesktopModalHostContext.Provider>
   );

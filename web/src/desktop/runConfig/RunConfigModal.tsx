@@ -19,10 +19,12 @@ import {
   desktopDialogSlotProps,
   DesktopDialogFocusLayer,
   InstantModalTransition,
-  isImeBlockedEscape,
+  desktopModalMayDismiss,
 } from "../DesktopModal";
 import { desktopItemFocusBoxShadow } from "../DesktopEmbeddedControl";
 import type { DesktopShortcutGroup } from "../DesktopShortcutBar";
+import { modalShortcutHints } from "../DesktopModalKeyHint";
+import type { ModalCockpitFocus } from "../../ui/workbench/Overlay";
 import { RunConfigFooter, type RunConfigApplyState } from "./RunConfigFooter";
 
 interface RunConfigHeaderProps {
@@ -195,6 +197,31 @@ function handleHeaderKey(
   }
 }
 
+/** Pane-local shortcuts stay local; the linked-session picker signals its
+ * own Control motions through its existing input-picker claims. */
+export function runConfigStatusHints(
+  focus: ModalCockpitFocus,
+  groups: readonly DesktopShortcutGroup[],
+) {
+  const slots = modalShortcutHints(groups);
+  const global = slots.filter((slot) => slot.label === "Apply");
+  if (focus.mode === "INPUT") return [{ keys: "Esc", label: "Normal" }, ...global];
+  if (focus.mode === "PICKER")
+    return [
+      { keys: "⌃J/K", label: "Move" },
+      { keys: "⌃H/L", label: "Fold/Open" },
+      { keys: "⌃D/U", label: "Half page" },
+      { keys: "[/]", label: "Pane" },
+      ...(focus.escapeClaim ? [{ keys: "Esc", label: "Leave search" }] : []),
+      ...global,
+    ];
+  return slots.filter(
+    (slot) =>
+      slot.state !== "inactive" &&
+      (focus.pane === "agent" || (slot.label !== "Preset" && slot.label !== "Direct")),
+  );
+}
+
 /** A full-window v4 shell, retaining exactly one guarded close path. */
 export function RunConfigModal({
   open,
@@ -250,9 +277,7 @@ export function RunConfigModal({
       maxWidth={false}
       disableScrollLock
       onClose={(event, reason) => {
-        if (isImeBlockedEscape(event, reason)) return;
-        if (reason === "escapeKeyDown" && "shiftKey" in event && event.shiftKey) return;
-        header.onClose();
+        if (desktopModalMayDismiss(event, reason, titleId)) header.onClose();
       }}
       slots={{ transition: InstantModalTransition }}
       slotProps={{
@@ -263,7 +288,11 @@ export function RunConfigModal({
         },
       }}
     >
-      <DesktopDialogFocusLayer id={titleId} label={title} groups={shortcutGroups}>
+      <DesktopDialogFocusLayer
+        id={titleId}
+        label="Run config"
+        hints={(focus) => runConfigStatusHints(focus, shortcutGroups)}
+      >
         <Box
           ref={panelRef}
           data-desktop-shortcut-scope="exclusive"
@@ -286,7 +315,7 @@ export function RunConfigModal({
         >
           <RunConfigHeader {...header} titleId={titleId} subject={title} />
           {children}
-          <RunConfigFooter groups={shortcutGroups} apply={apply} />
+          <RunConfigFooter apply={apply} />
         </Box>
       </DesktopDialogFocusLayer>
     </Dialog>

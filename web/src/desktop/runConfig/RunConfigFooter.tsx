@@ -2,7 +2,7 @@ import { Box, ButtonBase, Typography } from "@mui/material";
 import { Keycap, UI_RADIUS, UI_TYPE, UI_WEIGHT, uiSize } from "../../ui";
 import { tokenVar } from "../../ui/themes/variables";
 import { ENTER_LABEL, MOD_LABEL } from "../../platform";
-import type { DesktopShortcutGroup } from "../DesktopShortcutBar";
+import { ModalStatusStrip } from "../../ui/workbench/Overlay";
 
 export interface RunConfigApplyState {
   count: number;
@@ -97,64 +97,22 @@ function RunConfigApplyBar({
   );
 }
 
-export function RunConfigFooter({
-  groups,
-  apply,
-}: {
-  groups: readonly DesktopShortcutGroup[];
-  apply?: RunConfigApplyState | undefined;
-}) {
+export function RunConfigFooter({ apply }: { apply?: RunConfigApplyState | undefined }) {
   return (
-    <Box
-      component="footer"
-      data-desktop-shortcut-bar
-      data-shortcut-reference
-      sx={{
-        display: "flex",
-        alignItems: "center",
-        flexWrap: "wrap",
-        flexShrink: 0,
-        gap: uiSize(6),
-        px: uiSize(12),
-        py: uiSize(6),
-        bgcolor: tokenVar("surface.panel"),
-        borderTop: `1px solid ${tokenVar("border.subtle")}`,
-      }}
-    >
-      <Box
-        sx={{
-          display: "flex",
-          flex: "1 1 auto",
-          alignItems: "center",
-          gap: uiSize(8),
-          flexWrap: "wrap",
-        }}
-      >
-        {groups
-          .flatMap((group) => group.slots)
-          .map((slot) => (
-            <Box
-              key={slot.shortcut}
-              data-desktop-shortcut-slot
-              data-desktop-shortcut-state={slot.availability ?? "available"}
-              sx={{
-                display: "inline-flex",
-                gap: uiSize(4),
-                alignItems: "center",
-                whiteSpace: "nowrap",
-              }}
-            >
-              <Keycap keys={slot.shortcut} size="xs" state={slot.availability ?? "available"} />
-              <Typography
-                component="span"
-                sx={{ fontSize: UI_TYPE.xs, color: tokenVar("text.secondary") }}
-              >
-                {slot.label}
-              </Typography>
-            </Box>
-          ))}
-      </Box>
-      {apply && <RunConfigApplyBar {...apply} />}
+    <Box sx={{ display: "flex", flexDirection: "column", flexShrink: 0 }}>
+      <ModalStatusStrip omit={["Replace / Fork", "Apply", "Discard"]} />
+      {apply && (
+        <Box
+          sx={{
+            px: uiSize(12),
+            py: uiSize(6),
+            borderTop: `1px solid ${tokenVar("border.subtle")}`,
+            bgcolor: tokenVar("surface.panel"),
+          }}
+        >
+          <RunConfigApplyBar {...apply} />
+        </Box>
+      )}
     </Box>
   );
 }

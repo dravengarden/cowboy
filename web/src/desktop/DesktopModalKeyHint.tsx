@@ -4,6 +4,7 @@ import { Kbd } from "../Kbd";
 import { useVimSetting } from "../vimSetting";
 import { isModalTextField } from "./commands/modalNavigation";
 import type { DesktopShortcutGroup } from "./DesktopShortcutBar";
+import type { ModalCockpitHint } from "../ui/workbench/Overlay";
 import { isInputVimNormal, subscribeInputVimMode } from "./vim/inputVim";
 
 export type DesktopModalMode = "insert" | "normal";
@@ -19,9 +20,7 @@ export interface DesktopModalShortcutOptions {
 export function useDesktopModalMode(): DesktopModalMode {
   const read = (): DesktopModalMode => {
     const active = globalThis.document?.activeElement ?? null;
-    return isModalTextField(active) && !isInputVimNormal(active)
-      ? "insert"
-      : "normal";
+    return isModalTextField(active) && !isInputVimNormal(active) ? "insert" : "normal";
   };
   const [mode, setMode] = useState<DesktopModalMode>(read);
   useEffect(() => {
@@ -47,22 +46,23 @@ export function desktopModalShortcutGroups(
   if (mode === "insert") {
     return [{ slots: [{ shortcut: "Esc", label: "Normal" }] }];
   }
-  const options: DesktopModalShortcutOptions = typeof tabsOrOptions === "number"
-    ? { tabs: tabsOrOptions }
-    : tabsOrOptions;
+  const options: DesktopModalShortcutOptions =
+    typeof tabsOrOptions === "number" ? { tabs: tabsOrOptions } : tabsOrOptions;
   const tabs = options.tabs ?? 0;
   const hasTextField = options.hasTextField ?? true;
   const vim = options.vim ?? false;
   const includeLeader = options.includeLeader ?? false;
   return [
     ...(tabs > 1
-      ? [{
-        label: "Tabs",
-        slots: [
-          { shortcut: `1…${String(Math.min(tabs, 9))}`, label: "Pick" },
-          { shortcut: vim ? "[/]" : "H/L", label: "Step" },
-        ],
-      }]
+      ? [
+          {
+            label: "Tabs",
+            slots: [
+              { shortcut: `1…${String(Math.min(tabs, 9))}`, label: "Pick" },
+              { shortcut: vim ? "[/]" : "H/L", label: "Step" },
+            ],
+          },
+        ]
       : []),
     {
       label: "Move",
@@ -82,14 +82,26 @@ export function desktopModalShortcutGroups(
   ];
 }
 
+/** Project a surface's existing keymap into the shared status strip,
+ * preserving unavailable slots without claiming that they can execute. */
+export function modalShortcutHints(groups: readonly DesktopShortcutGroup[]): ModalCockpitHint[] {
+  return groups.flatMap((group) =>
+    group.slots.flatMap((slot) =>
+      slot.label ? [{ keys: slot.shortcut, label: slot.label, state: slot.availability }] : [],
+    ),
+  );
+}
+
 /** The same keys as one quiet line, for dialogs without a shortcut bar. */
-export function DesktopModalKeyHint(
-  { mode, tabs = 0, hasTextField = true }: {
-    mode: DesktopModalMode;
-    tabs?: number;
-    hasTextField?: boolean;
-  },
-): React.JSX.Element {
+export function DesktopModalKeyHint({
+  mode,
+  tabs = 0,
+  hasTextField = true,
+}: {
+  mode: DesktopModalMode;
+  tabs?: number;
+  hasTextField?: boolean;
+}): React.JSX.Element {
   const vim = useVimSetting();
   // One line, so switching mode never shifts the form: Enter is implied.
   const slots = desktopModalShortcutGroups(mode, { tabs, hasTextField, vim })
@@ -101,10 +113,16 @@ export function DesktopModalKeyHint(
         <Box
           key={`${slot.shortcut}-${slot.label ?? ""}`}
           component="span"
-          sx={{ display: "inline-flex", alignItems: "center", mr: index === slots.length - 1 ? 0 : 1 }}
+          sx={{
+            display: "inline-flex",
+            alignItems: "center",
+            mr: index === slots.length - 1 ? 0 : 1,
+          }}
         >
           <Kbd keys={slot.shortcut} variant="context" />
-          <Box component="span" sx={{ ml: 0.5 }}>{slot.label?.toLowerCase()}</Box>
+          <Box component="span" sx={{ ml: 0.5 }}>
+            {slot.label?.toLowerCase()}
+          </Box>
         </Box>
       ))}
     </>
