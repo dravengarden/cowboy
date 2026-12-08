@@ -755,6 +755,8 @@ pub struct RuntimeContract {
     /// Empty maps are omitted to preserve historical package fingerprints.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub automation_profiles: BTreeMap<AutomationRuntimeProfile, ManagedLaunchProfile>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub delegation_profiles: BTreeMap<DelegationRuntimeProfile, ManagedLaunchProfile>,
     /// Provider-owned, non-secret process environment. Credential values are
     /// supplied only through the separate authentication projection contract.
     #[serde(default)]
@@ -787,8 +789,12 @@ pub struct RuntimeContract {
 
 mod activity;
 mod automation_profiles;
+mod delegation_profiles;
 mod runtime_policy;
 pub use automation_profiles::AutomationRuntimeProfile;
+pub use delegation_profiles::{
+    CodexDelegationConfig, DelegationRuntimeProfile, DelegationServiceTier, DelegationWebSearch,
+};
 pub use runtime_policy::{RuntimeIsolationPolicy, RuntimeNetworkPolicy};
 
 /// A closed runtime value DSL. Plain strings remain ergonomic literals while
@@ -2262,21 +2268,6 @@ impl RuntimeContract {
         }
     }
 
-    fn argument_values(&self) -> impl Iterator<Item = &RuntimeValue> {
-        self.arguments
-            .iter()
-            .chain(
-                self.managed_profiles
-                    .values()
-                    .flat_map(|profile| &profile.arguments),
-            )
-            .chain(
-                self.automation_profiles
-                    .values()
-                    .flat_map(|profile| &profile.arguments),
-            )
-    }
-
     // Runtime graph validation intentionally stays in one cross-field pass so
     // platform components, capabilities, sidecars, auth links, and value
     // bindings cannot drift between partially independent validators.
@@ -2289,11 +2280,7 @@ impl RuntimeContract {
             "runtime protocol is empty"
         );
         validate_id(&self.entrypoint, "runtime entrypoint")?;
-        automation_profiles::validate_runtime_profiles(
-            &self.managed_profiles,
-            &self.automation_profiles,
-            &self.required_capabilities,
-        )?;
+        self.validate_runtime_profiles()?;
         for argument in self.argument_values() {
             argument.validate()?;
         }
