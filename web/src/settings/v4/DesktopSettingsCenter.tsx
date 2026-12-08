@@ -523,39 +523,51 @@ function SettingsContentPane({
       pane="content"
       label={SETTINGS_V4_SECTIONS[section]!}
       entry="[data-settings-row]"
-      ref={scroll}
-      role="region"
-      aria-label={SETTINGS_V4_SECTIONS[section]}
-      data-settings-scroll
+      frameOverlay
       sx={{
         flex: 1,
         minWidth: 0,
         minHeight: 0,
-        overflowY: "auto",
+        display: "flex",
+        flexDirection: "column",
+        overflow: "hidden",
         bgcolor: tokens.surface.canvas,
-        scrollPaddingTop: 85,
-        scrollPaddingBlockStart: `max(85px, calc(42px + ${uiSize(44)}))`,
-        ...desktopScrollbarSx,
       }}
     >
       <Box
+        ref={scroll}
+        role="region"
+        aria-label={SETTINGS_V4_SECTIONS[section]}
+        data-settings-scroll
         sx={{
-          maxWidth: uiSize(760),
-          mx: "auto",
-          px: uiSize(18),
-          pb: uiSize(24),
-          containerType: "inline-size",
-          containerName: "settings-canvas",
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+          overflowY: "auto",
+          scrollPaddingTop: 85,
+          scrollPaddingBlockStart: `max(85px, calc(42px + ${uiSize(44)}))`,
+          ...desktopScrollbarSx,
         }}
       >
-        <SettingsSectionContent
-          props={props}
-          section={section}
-          breadcrumb={breadcrumb}
-          query={query}
-          localOwner={localOwner}
-          matches={sectionMatches}
-        />
+        <Box
+          sx={{
+            maxWidth: uiSize(760),
+            mx: "auto",
+            px: uiSize(18),
+            pb: uiSize(24),
+            containerType: "inline-size",
+            containerName: "settings-canvas",
+          }}
+        >
+          <SettingsSectionContent
+            props={props}
+            section={section}
+            breadcrumb={breadcrumb}
+            query={query}
+            localOwner={localOwner}
+            matches={sectionMatches}
+          />
+        </Box>
       </Box>
     </ModalPane>
   );

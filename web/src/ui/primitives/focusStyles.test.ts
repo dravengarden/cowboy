@@ -24,26 +24,26 @@ const overlay = tokenVar("shadow.overlay");
 const forcedColors = "@media (forced-colors: active)";
 
 test("four luminous tiers share the same crisp edge, cushion and optical bloom", () => {
-  const surface = `0 0 0 2.5px color-mix(in oklch, ${edge} 20%, transparent), 0 0 12px 1px ${halo}`;
+  const surface = `0 0 0 2px color-mix(in oklch, ${edge} 30%, transparent), 0 0 8px 0 ${halo}`;
   expect(uiFocusSurfaceBoxShadow()).toBe(surface);
   expect(uiFocusSurfaceBoxShadow("none")).toBe(surface);
   expect(uiFocusSurfaceBoxShadow(overlay)).toBe(`${surface}, ${overlay}`);
   expect(uiFocusSurfaceSx().border).toBe(UI_BORDER.focus);
   expect(uiFocusSurfaceSx().boxShadow).toBe(`${surface}, ${overlay}`);
   expect(uiFocusRegionBoxShadow()).toBe(
-    `inset 0 0 0 1.5px color-mix(in oklch, ${edge} 22%, transparent), inset 0 0 10px 0 ${halo}`,
+    `inset 0 0 0 2px color-mix(in oklch, ${edge} 30%, transparent), inset 0 0 7px 0 ${halo}`,
   );
   expect(uiFocusItemBoxShadow()).toBe(
-    `inset 0 0 0 1px ${itemEdge}, 0 0 0 2px color-mix(in oklch, ${itemEdge} 18%, transparent), 0 0 8px 0 ${halo}`,
+    `inset 0 0 0 1px ${itemEdge}, 0 0 0 2px color-mix(in oklch, ${itemEdge} 28%, transparent), 0 0 7px 0 ${halo}`,
   );
   expect(uiFocusItemBoxShadow(true)).toBe(
-    `inset 0 0 0 1px ${itemEdge}, inset 0 0 0 2.5px color-mix(in oklch, ${itemEdge} 18%, transparent), inset 0 0 8px 0 ${halo}`,
+    `inset 0 0 0 1px ${itemEdge}, inset 0 0 0 2px color-mix(in oklch, ${itemEdge} 28%, transparent), inset 0 0 7px 0 ${halo}`,
   );
   expect(uiFocusControlBoxShadow()).toBe(
-    `0 0 0 1px ${edge}, 0 0 0 3px color-mix(in oklch, ${edge} 18%, transparent), 0 0 8px 0 ${halo}`,
+    `0 0 0 1px ${edge}, 0 0 0 2px color-mix(in oklch, ${edge} 28%, transparent), 0 0 6px 0 ${halo}`,
   );
   expect(uiFocusControlBoxShadow(true)).toBe(
-    `inset 0 0 0 1px ${edge}, inset 0 0 0 3px color-mix(in oklch, ${edge} 18%, transparent), inset 0 0 8px 0 ${halo}`,
+    `inset 0 0 0 1px ${edge}, inset 0 0 0 2px color-mix(in oklch, ${edge} 28%, transparent), inset 0 0 6px 0 ${halo}`,
   );
 });
 
@@ -51,7 +51,7 @@ test("every theme calibrates halo alpha by appearance while the opaque edge carr
   for (const definition of THEMES) {
     const theme = resolvedTheme(definition);
     expect(theme.tokens["accent.focusHalo"], definition.id).toBe(
-      withAlpha(definition.palette.accent, definition.appearance === "dark" ? 0.28 : 0.18),
+      withAlpha(theme.tokens["border.focus"], definition.appearance === "dark" ? 0.32 : 0.22),
     );
     for (const focus of ["border.focus", "border.focusItem"] as const) {
       for (const surface of ["surface.canvas", "surface.panel"] as const) {

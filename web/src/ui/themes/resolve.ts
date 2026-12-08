@@ -75,8 +75,19 @@ function chrome(
   const textMuted = ensureContrastOn(p.textMuted, surfaces, 3);
   const tint = (opacity: number) => withAlpha(text, opacity);
   const accent = (opacity: number) => withAlpha(p.accent, opacity);
-  const focus = (weight: number) =>
-    ensureContrastOn(mixOklch(p.canvas, p.accent, weight), [p.canvas, p.panel], 3);
+  const luminousFocus = (deltaC: number, deltaL: number) => {
+    const base = srgbToOklch(parseColor(p.accent));
+    const lifted = formatColor(
+      oklchToSrgb({
+        ...base,
+        l: Math.min(0.86, Math.max(0.32, base.l + deltaL)),
+        c: Math.min(0.24, base.c + deltaC),
+      }),
+    );
+    return ensureContrastOn(lifted, [p.canvas, p.panel], 3);
+  };
+  const focusEdge = luminousFocus(dark ? 0.035 : 0.055, 0.04);
+  const focusItemEdge = luminousFocus(dark ? 0.04 : 0.055, dark ? 0.05 : 0.03);
   // Accent text sits on canvas, subtle, panels and on its own tint (selected
   // rows, active chips and keycaps), so it is measured on all four surfaces
   // and their composited tints (D-04).
@@ -119,8 +130,8 @@ function chrome(
       default: withAlpha(p.border, 0.12),
       strong: withAlpha(p.border, dark ? 0.15 : 0.16),
       specular: withAlpha(dark ? WHITE : p.panel, dark ? 0.06 : 0.85),
-      focus: focus(dark ? 0.48 : 0.42),
-      focusItem: focus(dark ? 0.62 : 0.54),
+      focus: focusEdge,
+      focusItem: focusItemEdge,
     },
     text: {
       primary: text,
@@ -140,8 +151,8 @@ function chrome(
       bg: accentBg,
       border: accent(dark ? 0.36 : 0.28),
       focusFill: accent(dark ? 0.065 : 0.04),
-      // A soft optical bloom, not the contrast-bearing focus hairline.
-      focusHalo: accent(dark ? 0.28 : 0.18),
+      // Soft Aura Bloom: pure-chroma optical glow matching the luminous focus hairline.
+      focusHalo: withAlpha(focusEdge, dark ? 0.32 : 0.22),
     },
     focus: { ring: ensureContrastOn(p.accent, [p.canvas, p.panel], 3) },
     selection: {

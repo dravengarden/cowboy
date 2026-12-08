@@ -12,24 +12,24 @@ const cushion = (color: string, opacity: number) =>
  * All paints come from the live theme; no consumer mixes its own focus color.
  */
 export function uiFocusSurfaceBoxShadow(shadowOverlay?: string): string {
-  const bloom = `0 0 0 2.5px ${cushion(edge, 20)}, 0 0 12px 1px ${halo}`;
+  const bloom = `0 0 0 2px ${cushion(edge, 30)}, 0 0 8px 0 ${halo}`;
   return shadowOverlay && shadowOverlay !== "none" ? `${bloom}, ${shadowOverlay}` : bloom;
 }
 
 export function uiFocusRegionBoxShadow(): string {
-  return `inset 0 0 0 1.5px ${cushion(edge, 22)}, inset 0 0 10px 0 ${halo}`;
+  return `inset 0 0 0 2px ${cushion(edge, 30)}, inset 0 0 7px 0 ${halo}`;
 }
 
 export function uiFocusItemBoxShadow(clipSafe = false): string {
   const hairline = UI_BORDER.focusItem;
   return clipSafe
-    ? `${hairline}, inset 0 0 0 2.5px ${cushion(itemEdge, 18)}, inset 0 0 8px 0 ${halo}`
-    : `${hairline}, 0 0 0 2px ${cushion(itemEdge, 18)}, 0 0 8px 0 ${halo}`;
+    ? `${hairline}, inset 0 0 0 2px ${cushion(itemEdge, 28)}, inset 0 0 7px 0 ${halo}`
+    : `${hairline}, 0 0 0 2px ${cushion(itemEdge, 28)}, 0 0 7px 0 ${halo}`;
 }
 
 export function uiFocusControlBoxShadow(clipSafe = false): string {
   const inset = clipSafe ? "inset " : "";
-  return `${inset}0 0 0 1px ${edge}, ${inset}0 0 0 3px ${cushion(edge, 18)}, ${inset}0 0 8px 0 ${halo}`;
+  return `${inset}0 0 0 1px ${edge}, ${inset}0 0 0 2px ${cushion(edge, 28)}, ${inset}0 0 6px 0 ${halo}`;
 }
 
 /** Keep both edges of a focus transfer smooth. Additional paint properties
@@ -88,7 +88,7 @@ export function uiFocusRegionSx(focused = true, restingBorder = "transparent") {
 
 /** The frame sits above opaque pane children and cannot capture a pointer
  * or change measurement. Keep the host non-scrolling. */
-export function uiFocusRegionFrameSx(focused: boolean) {
+export function uiFocusRegionFrameSx(focused: boolean, restingBorder = "transparent") {
   return {
     content: '""',
     position: "absolute",
@@ -98,7 +98,7 @@ export function uiFocusRegionFrameSx(focused: boolean) {
     borderRadius: "inherit",
     pointerEvents: "none",
     zIndex: 3,
-    ...uiFocusRegionSx(focused),
+    ...uiFocusRegionSx(focused, restingBorder),
   } as const;
 }
 

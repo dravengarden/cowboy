@@ -1,7 +1,11 @@
 import { Box, type BoxProps } from "@mui/material";
 import type { ReactNode } from "react";
 import { KeyLayerGate, KeyScope } from "../ui/primitives/KeyScope";
-import { uiFocusRegionSx, uiFocusTransition } from "../ui/primitives/focusStyles";
+import {
+  uiFocusRegionFrameSx,
+  uiFocusRegionSx,
+  uiFocusTransition,
+} from "../ui/primitives/focusStyles";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
 import { useModalCockpit } from "../ui/workbench/Overlay";
@@ -28,6 +32,9 @@ type ModalPaneProps = BoxProps & {
   /** Only for a modal's own legacy read-only list/search keymap. Real inline
    * picker descendants must keep their claimed motions. */
   routeMotions?: string | undefined;
+  /** Paint the focus border & inward halo above opaque descendants (for
+   * non-scrolling pane hosts that wrap an inner scrollport). */
+  frameOverlay?: boolean | undefined;
 };
 
 const MODAL_ITEM_SELECTOR =
@@ -47,6 +54,7 @@ export function ModalPane({
   initial,
   fallbackActive,
   routeMotions,
+  frameOverlay,
   children,
   sx,
   ...props
@@ -72,16 +80,19 @@ export function ModalPane({
       data-desktop-claims={MODAL_PANE_MOTIONS}
       sx={[
         {
-          border: `1px solid ${tokens.border.subtle}`,
+          border: frameOverlay ? "none" : `1px solid ${tokens.border.subtle}`,
           borderRadius: `${UI_RADIUS.panel}px`,
           minWidth: 0,
           minHeight: 0,
           outline: "none",
           boxSizing: "border-box",
+          ...(frameOverlay && { position: "relative" }),
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
         {
-          ...uiFocusRegionSx(focused, tokens.border.subtle),
+          ...(frameOverlay
+            ? { "&::after": uiFocusRegionFrameSx(focused, tokens.border.subtle) }
+            : uiFocusRegionSx(focused, tokens.border.subtle)),
           [`& ${MODAL_ITEM_SELECTOR}`]: { transition: uiFocusTransition("background-color") },
           // Selected-only controls in a pane must not look like its cursor.
           // These are the existing row/choice contracts, not new selection state.
