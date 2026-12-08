@@ -24,6 +24,7 @@ import { activeTab, childKeyOf, mainTab, agentPinned } from "./stageModel";
 import { focusStageSplitter } from "./useStageSplitter";
 import { runShellAction, useShellActions } from "./useStageResilience";
 import { resolveShellAction } from "../shell/shellActionBindings";
+import { getTranscriptVimStatus } from "../reader/transcriptVimSelectStore";
 import { useAgentStepKeys } from "./useAgentStepKeys";
 
 const REPLACED = new Set([
@@ -442,7 +443,8 @@ function shellCommands(
 
 function readerCommands(live: Live): DesktopCommand[] {
   const pane = () => live.current.stage.state.focusedPaneId;
-  const transcript = () => live.current.stage.focusedTab?.surface.kind === "session";
+  // The local caret/Visual grammar owns message verbs until it unwinds.
+  const transcript = () => live.current.stage.focusedTab?.surface.kind === "session" && !getTranscriptVimStatus();
   return [
     {
       id: "conversation.stopSubagent",
@@ -458,7 +460,7 @@ function readerCommands(live: Live): DesktopCommand[] {
       id: "conversation.toggleProjection",
       title: "History / Explore",
       group: "Conversation",
-      shortcut: "V",
+      shortcut: "Shift+V",
       contexts: ["conversation"],
       when: transcript,
       run: () =>

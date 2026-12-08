@@ -328,7 +328,36 @@ export const CONVERSATION: ShortcutRow[] = [
   { keys: ["y", "Shift+Y"], title: "Copy the message in view / Copy as Markdown" },
   { keys: ["M"], title: "Jump to message" },
   { keys: ["T"], title: "Branches & lineage" },
-  { keys: ["V"], title: "Switch the Conversation between History and Explore" },
+  {
+    keys: ["Shift+V"],
+    title: "Switch History / Explore (outside Caret mode)",
+  },
+  {
+    keys: ["v"],
+    title: "Select transcript text",
+    description: "Enter Caret on the focused or nearest visible message; adopts a mouse selection in that message",
+  },
+  { keys: ["v", "Shift+V"], title: "Caret: Visual character / visual-line selection" },
+  {
+    keys: ["h/j/k/l", "0/^/$", "w/b/e", "W/B/E", "gg/G", "{/}"],
+    title: "Caret / Visual: character, painted line, word and block motions",
+    description: "Counts like 3w and 5j; Ctrl+D/U moves half a page within the message",
+  },
+  {
+    keys: ["f/F/t/T", ";/,", "%"],
+    title: "Caret / Visual: find character, repeat / reverse, match delimiter",
+  },
+  {
+    keys: ["iw/aw", "iW/aW", "i(/a(", "ip/ap"],
+    title: "Visual: inner / around word, delimiters or paragraph",
+    description: "Also quotes, backticks, square brackets and braces; o swaps selection endpoints",
+  },
+  { keys: ["/", "n/N"], title: "Caret / Visual: find in this message and repeat / reverse" },
+  {
+    keys: ["y", "Enter", "Esc", "q"],
+    title: "Yank line or selection; unwind text mode",
+    description: "Yank to clipboard and Vim register (paste with p in Prompt). Visual Enter/y leaves selection mode; Esc returns to Caret then exits",
+  },
   { keys: ["Tab / Shift+Tab"], title: "Select the next / previous expandable widget" },
   { keys: ["H/L"], title: "Close / open the selected widget" },
   { keys: ["Enter"], title: "Toggle the selected widget" },

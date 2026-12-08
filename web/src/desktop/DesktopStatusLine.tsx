@@ -1,3 +1,8 @@
+import {
+  TRANSCRIPT_VIM_MODE_LABEL,
+  type TranscriptVimStatus,
+  useTranscriptVimStatus,
+} from "./reader/transcriptVimSelectStore";
 import { useDesktopCountPrefix } from "./commands/desktopCountBuffer";
 import { SPATIAL_HINT_LAYER_ID } from "./commands/spatialHintJump";
 import { useDesktopShellChromeController } from "./useDesktopShellChromeController";
@@ -46,6 +51,7 @@ export interface RegionHint {
   label: string;
   availability?: ShortcutAvailability;
   priority?: "high";
+  claimHint?: boolean;
 }
 
 // Desktop keeps the segment informational; only Mobile offers "Hide reminder".
@@ -321,6 +327,41 @@ export function desktopStatusLineLayerReading(
   };
 }
 
+export function transcriptVimHints(status: TranscriptVimStatus): RegionHint[] {
+  if (status.searching)
+    return [
+      { keys: "Enter", label: "Find" },
+      { keys: "Esc", label: "Cancel search", claimHint: true },
+    ];
+  const caret = status.mode === "caret";
+  if (status.pending)
+    return [
+      {
+        keys: status.pending,
+        label:
+          status.pending === "g"
+            ? "Then g"
+            : /^[ia]$/.test(status.pending)
+              ? "Text object"
+              : "Type character",
+      },
+      { keys: "Esc", label: "Cancel prefix", claimHint: true },
+    ];
+  return [
+    // On a narrow status bar the terminal verb and unwind must remain
+    // discoverable before the longer motion inventory yields its width.
+    ...(caret
+      ? [{ keys: "v/V", label: "Select" }, { keys: "y", label: "Yank line" }]
+      : [{ keys: "y/Enter", label: "Yank" }]),
+    { keys: "Esc", label: caret ? "Exit caret" : "Caret", claimHint: true },
+    ...(!caret ? [{ keys: "o", label: "Other end" }, { keys: "v/V", label: "Select" }] : []),
+    { keys: "h/j/k/l", label: "Move" },
+    { keys: "w/b/e", label: "Word" },
+    { keys: "/", label: "Find" },
+    { keys: "Ctrl+H/J/K/L", label: "Window" },
+  ];
+}
+
 export function desktopStatusLineHints(options: {
   focusedRegion: string | null;
   projection: "history" | "explore";
@@ -332,6 +373,7 @@ export function desktopStatusLineHints(options: {
   resizingLayout: boolean;
   workspaceCommandMode: boolean;
   topLayer?: DesktopFocusLayerEntry | undefined;
+  transcriptVim?: TranscriptVimStatus | null;
 }): RegionHint[] {
   if (options.topLayer) return layerHints(options.topLayer);
   if (options.resizingLayout) {
@@ -350,6 +392,8 @@ export function desktopStatusLineHints(options: {
       { keys: "Esc", label: "Cancel", availability: "available" },
     ];
   }
+  if (options.focusedRegion === "conversation.transcript" && options.transcriptVim)
+    return transcriptVimHints(options.transcriptVim);
   return [
     ...desktopStatusLineRegionHints(
       options.focusedRegion,
@@ -479,6 +523,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   stageReading?: StatusLineStageReading | undefined;
 }): React.JSX.Element {
   const countPrefix = useDesktopCountPrefix();
+  const readerVimStatus = useTranscriptVimStatus();
   const quotaState = useDesktopShellChromeController();
   const workspace = useDesktopWorkspace();
   const commands = useDesktopCommandActions();
@@ -499,6 +544,13 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const { rawSync, sync, syncLive, now, syncLabel, syncTone } = useStatusLineSync(sessionId);
   const { promptEditorContext, resizingLayout, workspaceCommandMode, effectiveMode } =
     statusLineMode(workspace, vimEnabled, vimMode);
+  const transcriptVim =
+    focusedRegion === "conversation.transcript" &&
+    !resizingLayout &&
+    !workspaceCommandMode &&
+    !layerReading
+      ? readerVimStatus
+      : null;
   const needsRegionElement = focusedRegion === "prompt.queued" || focusedRegion === "prompt.draft";
   const regionElement = needsRegionElement
     ? document.querySelector<HTMLElement>(`[data-desktop-region="${CSS.escape(focusedRegion)}"]`)
@@ -514,6 +566,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
     resizingLayout,
     workspaceCommandMode,
     topLayer: layerReading?.layer,
+    transcriptVim,
   });
   const paneLabel = statusPaneLabel(
     resizingLayout,
@@ -533,14 +586,23 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const imeBadge = statusImeBadge(ime);
   return (
     <DesktopStatusLineView
-      countPrefix={countPrefix}
+      countPrefix={
+        transcriptVim
+          ? `${transcriptVim.count || ""}${transcriptVim.pending ?? ""}`
+          : countPrefix
+      }
       focusLayer={layerReading?.layer}
-      modeLabel={layerReading?.modeLabel ?? effectiveMode.toUpperCase()}
+      modeLabel={
+        layerReading?.modeLabel ??
+        (transcriptVim ? TRANSCRIPT_VIM_MODE_LABEL[transcriptVim.mode] : effectiveMode.toUpperCase())
+      }
       modeTooltip={
         layerReading?.modeTooltip ??
-        (promptEditorContext && vimEnabled && !resizingLayout && !workspaceCommandMode
-          ? `Editor Vim mode: ${vimMode}`
-          : `Workspace mode: ${effectiveMode}`)
+        (transcriptVim
+          ? "Read-only transcript Vim selection"
+          : promptEditorContext && vimEnabled && !resizingLayout && !workspaceCommandMode
+            ? `Editor Vim mode: ${vimMode}`
+            : `Workspace mode: ${effectiveMode}`)
       }
       paneLabel={layerReading?.paneLabel ?? paneLabel.toUpperCase()}
       stageReading={stageReading}
@@ -552,7 +614,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       imeBadge={imeBadge}
       macro={macro}
       hints={hints as readonly StatusLineHint[]}
-      allHighPriority={!!layerReading || resizingLayout || workspaceCommandMode}
+      allHighPriority={!!layerReading || resizingLayout || workspaceCommandMode || !!transcriptVim}
       quota={quotaState.quota}
       quotaLoading={quotaState.loading}
       onOpenUsage={() => {

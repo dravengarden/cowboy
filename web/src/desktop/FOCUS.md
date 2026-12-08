@@ -374,10 +374,10 @@ AltGr is Ctrl+Alt, `Mod+Alt+digit` may type a character instead.
 
 ### Product letters ignore case; Vim motions do not
 
-Bare contextual product shortcuts (`F` Follow, `V` History/Explore, top-bar `R`/`U`/`A`/`L`/`C`/`X`, run-config mnemonics) match the physical letter with
+Bare contextual product shortcuts (`F` Follow, top-bar `R`/`U`/`A`/`L`/`C`/`X`, run-config mnemonics) match the physical letter with
 or without Shift. They are not a second Shift-modified command. Vim regions
 keep case: `g`/`gg` versus `G`, and list/transcript `j`/`k`/`h`/`l`. Modified
-chords (`Mod+Enter`, `Shift+J`) still require their exact Shift state.
+chords (`Mod+Enter`, `Shift+J`, and transcript `Shift+V` History/Explore) still require their exact Shift state.
 
 ### One truthful shortcut state machine
 
@@ -1080,7 +1080,8 @@ session state, not a global top-bar action. While Conversation is focused:
   search. The global status line replaces ordinary reader shortcuts with
   Page-specific shortcuts; the Conversation pane header does not duplicate
   them.
-- `v` toggles the Conversation projection between History and Explore.
+- `Shift+V` toggles the Conversation projection between History and Explore.
+  Lowercase `v` enters read-only text Caret mode (below).
 - `j/k` scroll down/up by one reading line;
 - `Ctrl-d/u` scroll down/up by half a page;
 - `Ctrl-f/b` scroll down/up by one page;
@@ -1109,6 +1110,48 @@ Hint contract (`docs/design-system-spec.md` §3.2), the status line shows only
 buttonless reader motions (`J/K`, `Ctrl+D/U`, `Ctrl+F/B`, `GG/G`, `Tab`, `H/L`)
 while visible controls own their own keycaps (`V` History/Explore, `F`
 Stay/Follow, `G` Latest).
+
+### Transcript Caret and Visual selection
+
+The Stage Conversation reader owns a read-only text cursor inside one rendered
+message body, not an editor or a Markdown source buffer. Press lowercase `v`
+on a focused message (or the nearest visible message in reading state), or
+choose **Select text (v)** in the message's ContextDock. A browser selection
+wholly inside a message is adopted as Visual, preserving its direction.
+No text map, geometry observer or extra DOM listener is mounted while reading
+normally. Entry acquires the message cursor and holds Following.
+
+| Key | Caret / Visual action |
+| --- | --- |
+| `h/l`, left/right arrows | Move by a text grapheme |
+| `j/k`, up/down arrows | Move between painted lines, preserving horizontal X (logical-line fallback) |
+| `0/^/$` | Start / first nonblank / end of painted line |
+| `w/b/e`, `W/B/E` | Segment words (CJK, prose and code punctuation) / whitespace-delimited WORDs |
+| `gg/G`, `{/}`, `Ctrl+D/U` | Message start/end, previous/next block, half-page within message |
+| `f/F/t/T` + character, `;/,`, `%` | Find/to character in logical line, repeat/reverse, matching delimiter |
+| `v` / `V` | Toggle character Visual / Visual-Line; same mode again returns to Caret |
+| Visual `i/a` + `w`, `W`, `p`, `"`, `'`, `` ` ``, `(`, `[`, `{` | Inner / around word, WORD, block, quote, backtick or paired delimiter |
+| Visual `o` | Swap anchor and head |
+| `/`, `n/N` | Find in this message (Enter locks, Esc cancels), next/previous match |
+| `y` (also `yy`) in Caret | Yank painted line; stay in Caret |
+| `y` / Enter in Visual | Yank selection; leave text mode |
+| Esc / `q` in Caret | Exit text mode to message focus |
+
+Counts such as `3w` and `5j` repeat motions. The Status Line reads CARET,
+VISUAL or V-LINE with live count/prefix and local hints. The selection uses
+native DOM Selection (so ordinary platform Copy also works); the caret is a
+pointer-inert token-painted block. Vim yank writes both the clipboard and the
+shared unnamed Vim register: move to Prompt with `Ctrl+H` and paste with `p`.
+No editing operators are available.
+
+While text mode owns the reader, bare message, pane, page-index and leader
+Space keys cannot leak into the surrounding workspace. Shift+V is line
+selection, F/T and other local letters are text-mode strokes. Escape unwinds
+search/pending count or prefix, then Visual → Caret → message focus → reading;
+it does not arm the leader. Native IME, platform/browser chords and spatial
+`Ctrl+H/J/K/L` retain their owners. Blur, pointer clicks outside the search,
+pane/session/projection changes and covering exclusive layers release mode
+and its DOM resources without moving focus back.
 
 ## Desktop bundle recovery
 

@@ -29,7 +29,7 @@ import { HintTooltip } from "../../HintTooltip";
 import { Markdown } from "../../Markdown";
 import { DesktopAsleepIndicator } from "../../SessionStatusBarView";
 import { Transcript, type TranscriptProps } from "../../Transcript";
-import { DesktopMessageReplyContext } from "../../MessageActions";
+import { DesktopMessageReplyContext, DesktopMessageSelectContext } from "../../MessageActions";
 import { ExploreTranscript } from "../../explore/ExploreSurface";
 import type { TranscriptProjection } from "../../explore/exploreStore";
 import { ReaderViewport } from "../../ui/workbench/ReaderViewport";
@@ -59,6 +59,7 @@ import {
   MessageJumpTrigger,
   type TranscriptMessage,
 } from "./MessageJumpPopover";
+import { TranscriptVimCaretOverlay } from "./TranscriptVimCaretOverlay";
 import { type DockDensity, useDockDensity } from "./DockOverflowPopover";
 import {
   useDesktopReaderController,
@@ -107,8 +108,8 @@ export function DesktopConversationReader({
         following={reader.following}
         paneId={paneId}
         newCount={reader.newCount}
-        inScope={reader.inScope}
-        paneFocused={reader.focused}
+        inScope={reader.inScope && !reader.vim.active}
+        paneFocused={reader.focused && !reader.vim.active}
         cursor={reader.cursor}
         messages={reader.messages}
         onMessageAction={reader.act}
@@ -125,7 +126,7 @@ export function DesktopConversationReader({
     </>
   );
   return (
-    <KeyScope focused={reader.inScope}>
+    <KeyScope focused={reader.inScope && !reader.vim.active}>
       <KeyClaim keys={["Esc"]} active={ownsEscape}>
         <ReaderViewport
           sx={{
@@ -144,6 +145,8 @@ export function DesktopConversationReader({
             data-desktop-focus-default
             data-ui-conversation-reader
             data-desktop-claims={reader.inScope ? reader.keyClaims : undefined}
+            data-desktop-keys={reader.vim.active ? "own" : undefined}
+            data-transcript-vim-active={reader.vim.active ? "" : undefined}
             tabIndex={-1}
             // The hub yields these explicit focus keys after dispatching an
             // armed leader. Inner editors and exclusive popovers still win.
@@ -172,26 +175,29 @@ export function DesktopConversationReader({
               </DesktopModalBody>
             </DesktopModal>
             <DesktopMessageReplyContext.Provider value={reader.openReplyForMessage}>
-            {reader.projection === "explore" ? (
-              <ExploreTranscript
-                {...props}
-                bottomInset={bottomInset}
-                desktop
-                viewportOverlay={viewportOverlay}
-                desktopMessageJump={reader.messageJump}
-              />
-            ) : (
-              <Transcript
-                {...props}
-                bottomInset={bottomInset}
-                desktopNavigation
-                restoreAnchorKey={reader.transitionAnchorKey}
-                onAnchorRestored={reader.anchorRestored}
-                viewportOverlay={viewportOverlay}
-                desktopMessageJump={reader.messageJump}
-              />
-            )}
+              <DesktopMessageSelectContext.Provider value={reader.vim.enter}>
+                {reader.projection === "explore" ? (
+                  <ExploreTranscript
+                    {...props}
+                    bottomInset={bottomInset}
+                    desktop
+                    viewportOverlay={viewportOverlay}
+                    desktopMessageJump={reader.messageJump}
+                  />
+                ) : (
+                  <Transcript
+                    {...props}
+                    bottomInset={bottomInset}
+                    desktopNavigation
+                    restoreAnchorKey={reader.transitionAnchorKey}
+                    onAnchorRestored={reader.anchorRestored}
+                    viewportOverlay={viewportOverlay}
+                    desktopMessageJump={reader.messageJump}
+                  />
+                )}
+              </DesktopMessageSelectContext.Provider>
             </DesktopMessageReplyContext.Provider>
+            {reader.vim.active && <TranscriptVimCaretOverlay source={reader.vim.active} />}
           </Box>
         </ReaderViewport>
       </KeyClaim>
