@@ -155,11 +155,13 @@ pub(super) async fn establish_v2(
     let auth_error = |can_rebind, error| {
         projected_auth_error(provider_id, state.service_auth_projected, can_rebind, error)
     };
+    let initial_options = take_v2_initial_config_options(state, runtime, &capabilities);
     let (id, config, commands, meta) = match start {
         NativeStart::New => {
             startup_phase.send_replace(StartupPhase::New);
-            let request: v2::NewSessionRequest =
+            let mut request: v2::NewSessionRequest =
                 cast(new_session_request(provider_id, cwd).mcp_servers(memory_servers))?;
+            request.config_options = initial_options;
             let response = cx
                 .send_request(request)
                 .block_task()
@@ -182,6 +184,7 @@ pub(super) async fn establish_v2(
                     .mcp_servers(memory_servers),
             )?;
             runtime.begin_resume(&mut request, provider_id);
+            request.config_options = initial_options;
             let response = cx
                 .send_request(request)
                 .block_task()
@@ -202,8 +205,9 @@ pub(super) async fn establish_v2(
                     Error::invalid_request().data("ACP v2 agent does not support session/fork")
                 );
             }
-            let request: v2::ForkSessionRequest =
+            let mut request: v2::ForkSessionRequest =
                 cast(fork_session_request(provider_id, &fork, cwd).mcp_servers(memory_servers))?;
+            request.config_options = initial_options;
             let response = cx
                 .send_request(request)
                 .block_task()
@@ -231,6 +235,61 @@ pub(super) async fn establish_v2(
         modes: None,
         meta: meta.map(cast).transpose()?,
     })
+}
+
+fn take_v2_initial_config_options(
+    state: &ClientState,
+    runtime: &super::v2_protocol::Session,
+    capabilities: &v2::SessionCapabilities,
+) -> Vec<v2::InitialSessionConfigOption> {
+    let preferences = runtime.take_initial_config_preferences();
+    v2_initial_config_options(
+        &state.provider_id,
+        state.sink.session_is_managed_read_only(&state.session_id)
+            || state.sink.session_is_system(&state.session_id),
+        capabilities,
+        preferences.as_ref(),
+    )
+}
+
+pub(super) fn v2_initial_config_options(
+    provider_id: &str,
+    managed_read_only: bool,
+    capabilities: &v2::SessionCapabilities,
+    preferences: Option<&serde_json::Map<String, serde_json::Value>>,
+) -> Vec<v2::InitialSessionConfigOption> {
+    if capabilities.options.is_none() || managed_read_only {
+        return Vec::new();
+    }
+    // The map already has unique keys. Sort explicitly because serde_json's
+    // preserve_order feature may be enabled by another crate in the graph.
+    let mut entries: Vec<_> = preferences.into_iter().flatten().collect();
+    entries.sort_unstable_by_key(|(key, _)| *key);
+    let mut options: Vec<_> = entries
+        .into_iter()
+        .filter_map(|(key, value)| {
+            if key.is_empty() {
+                return None;
+            }
+            let value = match value {
+                serde_json::Value::String(value) => v2::SessionConfigOptionValue::id(value.clone()),
+                serde_json::Value::Bool(value) => v2::SessionConfigOptionValue::boolean(*value),
+                _ => return None,
+            };
+            Some(v2::InitialSessionConfigOption::new(key.clone(), value))
+        })
+        .collect();
+    if let Some(mode) = super::startup_full_access_mode(provider_id)
+        && !options
+            .iter()
+            .any(|option| option.config_id.0.as_ref() == "mode")
+    {
+        options.push(v2::InitialSessionConfigOption::new(
+            "mode",
+            v2::SessionConfigOptionValue::id(mode),
+        ));
+    }
+    options
 }
 
 async fn v2_startup_options(

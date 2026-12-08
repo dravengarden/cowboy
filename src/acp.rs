@@ -2942,13 +2942,39 @@ impl ClientState {
 /// Detached-worker entry point. The ACP connection and all pending request
 /// futures remain in this process; output crosses only the [`AgentSink`]
 /// boundary, which can survive a Cowboy control-plane restart.
-#[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
 pub fn run_agent_with_sink(
     spec: &LaunchSpec,
     session_id: &str,
     cwd: PathBuf,
     start: NativeStart,
     service_auth_projected: bool,
+    cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
+    sink: &Arc<dyn AgentSink>,
+) -> bool {
+    run_agent_with_initial_config(
+        spec,
+        session_id,
+        cwd,
+        start,
+        service_auth_projected,
+        None,
+        cmd_rx,
+        sink,
+    )
+}
+
+#[allow(
+    clippy::needless_pass_by_value,
+    clippy::too_many_arguments,
+    clippy::too_many_lines
+)]
+pub fn run_agent_with_initial_config(
+    spec: &LaunchSpec,
+    session_id: &str,
+    cwd: PathBuf,
+    start: NativeStart,
+    service_auth_projected: bool,
+    initial_config_preferences: Option<serde_json::Map<String, serde_json::Value>>,
     mut cmd_rx: mpsc::UnboundedReceiver<AgentCommand>,
     sink: &Arc<dyn AgentSink>,
 ) -> bool {
@@ -2979,7 +3005,7 @@ pub fn run_agent_with_sink(
     let undispatched_prompts = Arc::new(crate::acp_wrap_up::UndispatchedPrompts::default());
     let result = rt.block_on(async {
         let mut v2_session = v2_protocol::offer_for(spec, sink, session_id)
-            .then(|| Arc::new(v2_protocol::Session::default()));
+            .then(|| Arc::new(v2_protocol::Session::new(initial_config_preferences)));
         let mut retried_stall = false;
         let mut resumed_run = None;
         let mut start = start;

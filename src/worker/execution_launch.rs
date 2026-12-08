@@ -82,6 +82,9 @@ pub(super) fn worker_launch_declaration(
         swarm_policy: args.swarm_policy.clone().map(Box::new),
         workflow_agent_policy: args.workflow_agent_policy.clone().map(Box::new),
         delegation_launch: args.delegation_launch.clone(),
+        // The hint is consumed during ACP startup. Do not redeclare old
+        // preferences on behalf of a live worker after its config changes.
+        initial_config_preferences: None,
     }
 }
 
@@ -585,6 +588,7 @@ pub(super) fn colocated_worker_args(
         swarm_policy: None,
         workflow_agent_policy: None,
         delegation_launch: None,
+        initial_config_preferences: None,
     }
 }
 
