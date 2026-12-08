@@ -95,6 +95,7 @@ function subscribe(listener: () => void): () => void {
 
 let expiryTimer: ReturnType<typeof setTimeout> | undefined;
 let sessionIds = "[]";
+let revisions = "[]";
 
 function refreshApprovals(now = Date.now()): void {
   if (expiryTimer !== undefined) clearTimeout(expiryTimer);
@@ -105,13 +106,32 @@ function refreshApprovals(now = Date.now()): void {
     else next = Math.min(next, entry.until);
   }
   sessionIds = JSON.stringify([...entries.keys()].sort());
-  if (Number.isFinite(next)) expiryTimer = setTimeout(() => refreshApprovals(), Math.max(0, next - Date.now()));
+  revisions = JSON.stringify([...entries].map(([id, entry]) => [id, entry.approval]));
+  if (Number.isFinite(next))
+    expiryTimer = setTimeout(() => refreshApprovals(), Math.max(0, next - Date.now()));
   emit();
 }
 
 /** All live call prompts, including sessions whose conversation is closed. */
 export function useCallApprovalSessionIds(): string {
-  return useSyncExternalStore(subscribe, () => sessionIds, () => "[]");
+  return useSyncExternalStore(
+    subscribe,
+    () => sessionIds,
+    () => "[]",
+  );
+}
+
+export function callApprovalRevisions(): string {
+  return revisions;
+}
+
+export function useCallApprovalRevisions(): string {
+  return useSyncExternalStore(subscribe, callApprovalRevisions, () => "[]");
+}
+
+export function resetCallApprovals(): void {
+  entries.clear();
+  refreshApprovals();
 }
 
 export function sessionHasPendingCallApproval(sessionId: string): boolean {
@@ -119,11 +139,17 @@ export function sessionHasPendingCallApproval(sessionId: string): boolean {
 }
 
 export function useSessionHasPendingCallApproval(sessionId: string): boolean {
-  return useSyncExternalStore(subscribe, () => sessionHasPendingCallApproval(sessionId), () => false);
+  return useSyncExternalStore(
+    subscribe,
+    () => sessionHasPendingCallApproval(sessionId),
+    () => false,
+  );
 }
 
 /** Folded rows select only the count belonging to their own children. */
-export function usePendingChildCallApprovals(children: readonly { id: string }[] | undefined): number {
+export function usePendingChildCallApprovals(
+  children: readonly { id: string }[] | undefined,
+): number {
   return useSyncExternalStore(
     subscribe,
     () => children?.reduce((count, child) => count + Number(entries.has(child.id)), 0) ?? 0,
@@ -152,7 +178,11 @@ export function currentCallApproval(sessionId: string, now = Date.now()): CallAp
 
 /** The session's live prompt; it disappears on its own once it expires. */
 export function useCallApproval(sessionId: string): CallApproval | null {
-  return useSyncExternalStore(subscribe, () => currentCallApproval(sessionId), () => null);
+  return useSyncExternalStore(
+    subscribe,
+    () => currentCallApproval(sessionId),
+    () => null,
+  );
 }
 
 /** "Claude wants to call Codex" / "… (Astra Max)" / "… to start 3 calls". */

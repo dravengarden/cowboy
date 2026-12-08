@@ -86,7 +86,7 @@ function AgentRow({
       }}
     >
       <StatusGlyph
-        status={row.section === "needs" ? "interrupted" : row.section}
+        status={row.glyphStatus ?? (row.section === "needs" ? "interrupted" : row.section)}
         label={row.state}
       />
       <Stack sx={{ flex: 1, minWidth: 0 }}>
@@ -361,7 +361,7 @@ function InlineAgentTab({
       >
         <Box component="span" sx={{ display: "inline-flex", pointerEvents: "none" }}>
           <StatusGlyph
-            status={row.section === "needs" ? "interrupted" : row.section}
+            status={row.glyphStatus ?? (row.section === "needs" ? "interrupted" : row.section)}
             size="xs"
             label={row.state}
           />

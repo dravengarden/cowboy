@@ -166,3 +166,63 @@ test("completed history folds both done and failed rows unless selected with no 
     "task:root:error",
   ]);
 });
+
+test("session status distinguishes interruption, crash, and unclassified pending input", () => {
+  const rows = projectAgents(
+    "root",
+    [
+      session("busy", {
+        parent_session_id: "root",
+        status: "busy",
+        attention: { approvals: 0, questions: 0, other: 1 },
+      }),
+      session("idle", {
+        parent_session_id: "root",
+        status: "running",
+        attention: { approvals: 0, questions: 0, other: 1 },
+      }),
+      session("paused", { parent_session_id: "root", status: "interrupted" }),
+      session("crashed", {
+        parent_session_id: "root",
+        status: "crashed",
+        recoverable_live_worker: true,
+      }),
+    ],
+    [],
+  );
+  assert.deepEqual(
+    rows.map((row) => row.section),
+    ["needs", "needs", "failed", "failed"],
+  );
+  assert.equal(rows[2]?.glyphStatus, "interrupted");
+  assert.equal(rows[3]?.state, "Turn failed · retry available");
+});
+
+test("live approvals override stale watch attention and clear without a status change", () => {
+  const sessions = [session("child", { parent_session_id: "root", status: "busy" })];
+  const watch = task("watch", {
+    source: "watch",
+    group: "needs_you",
+    watch: {
+      target: "child",
+      provider: "codex",
+      providerVersion: undefined,
+      providerDigest: undefined,
+      startedAt: 1,
+      attention: "approval",
+    },
+  });
+  assert.equal(projectAgents("root", sessions, [], new Set(["child"]), true)[0]?.section, "needs");
+  assert.equal(projectAgents("root", sessions, [watch], new Set(), true)[0]?.section, "running");
+  assert.equal(projectAgents("root", sessions, [watch], new Set(), false)[0]?.section, "needs");
+  assert.equal(
+    projectAgents(
+      "root",
+      sessions,
+      [{ ...watch, watch: { ...watch.watch!, attention: "offline" } }],
+      new Set(),
+      true,
+    )[0]?.section,
+    "needs",
+  );
+});

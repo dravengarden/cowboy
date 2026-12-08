@@ -82,7 +82,7 @@ export function attentionBrowserFixtureState() {
   return {
     answers,
     callDecisions,
-    callApproval: () =>
+    callApproval: (revision = 2) =>
       receiveCallApproval("worker", {
         schema: 1,
         caller: "codex",
@@ -90,10 +90,15 @@ export function attentionBrowserFixtureState() {
         requests: 1,
         agents: ["claude-code"],
         items: [{ agent: "claude-code", purpose: "review", summary: "Review fixture" }],
-        request_ids: ["call-1"],
-        prompt_revision: 2,
+        request_ids: [`call-${revision - 1}`],
+        prompt_revision: revision,
         ttl_ms: 20_000,
       }),
+    workerStatus: (status: SessionMeta["status"]) =>
+      install(
+        rt.state.sessions.map((row) => (row.id === "worker" ? { ...row, status } : row)),
+        rt.state.timelines,
+      ),
     addQuestion: (requestId = "question", seq = 3) => {
       const sessions = rt.state.sessions.map((row) =>
         row.id === "child" ? { ...row, attention: { approvals: 0, questions: 1 } } : row,

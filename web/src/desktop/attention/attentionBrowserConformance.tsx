@@ -13,6 +13,7 @@ import { DesktopAttentionBanner } from "./DesktopAttentionBanner";
 import { DesktopAttentionProvider } from "./DesktopAttentionProvider";
 import { DesktopDelegatedQuestions } from "./DesktopDelegatedQuestions";
 import { useDesktopAttentionSummary } from "./attentionContext";
+import { useAttentionSources } from "./useAttentionSources";
 import { attentionBrowserFixtureState } from "./attentionBrowserFixtureState";
 
 function check(value: unknown, label: string): asserts value {
@@ -47,9 +48,19 @@ async function leader(...letters: string[]): Promise<void> {
     await key(letter, /^[a-z]$/i.test(letter) ? `Key${letter.toUpperCase()}` : `Digit${letter}`);
 }
 
+const noVisibleSessions: readonly string[] = [];
+
 function Summary() {
   const { count, snoozedCount } = useDesktopAttentionSummary();
-  return <Box data-fixture-count={count} data-fixture-snoozed={snoozedCount} />;
+  const requests = useAttentionSources(noVisibleSessions, "worker");
+  const call = requests.find((request) => request.kind === "call");
+  return (
+    <Box
+      data-fixture-count={count}
+      data-fixture-snoozed={snoozedCount}
+      data-fixture-call={call?.approval.request_ids?.join(",") ?? ""}
+    />
+  );
 }
 
 const place = (sessionId: string): JumpLocation => ({
@@ -140,6 +151,28 @@ async function checkCallAndContext(
 ): Promise<string[]> {
   state.callApproval();
   await settle();
+  check(
+    read("[data-fixture-count]")?.dataset.fixtureCall === "call-1",
+    "initial call batch is visible",
+  );
+  state.workerStatus("exited");
+  await settle();
+  check(
+    read("[data-fixture-count]")?.dataset.fixtureCall === "",
+    "terminal session retires cached call approval",
+  );
+  state.workerStatus("busy");
+  await settle();
+  check(
+    read("[data-fixture-count]")?.dataset.fixtureCall === "call-1",
+    "waiting again restores the pending batch",
+  );
+  state.callApproval(3);
+  await settle();
+  check(
+    read("[data-fixture-count]")?.dataset.fixtureCall === "call-2",
+    "same-session revision replaces the displayed batch",
+  );
   read("[data-fixture-reader]")?.focus();
   await leader("a", "y");
   check(
@@ -147,8 +180,8 @@ async function checkCallAndContext(
       JSON.stringify([
         {
           decision: "once",
-          presented: ["call-1"],
-          prompt_revision: 2,
+          presented: ["call-2"],
+          prompt_revision: 3,
         },
       ]),
     "call approval binds to the presented set",
@@ -197,7 +230,13 @@ async function checkCallAndContext(
     ),
     "Context digit answers the exact new request",
   );
-  return ["presented call approval", "Context local letter answer", "Context numbered choice"];
+  return [
+    "call status invalidation",
+    "call batch revision",
+    "presented call approval",
+    "Context local letter answer",
+    "Context numbered choice",
+  ];
 }
 
 /** Real hub, store selectors, dock and attention host. Only the backing

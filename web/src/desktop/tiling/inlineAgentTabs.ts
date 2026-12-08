@@ -1,11 +1,12 @@
-import type { AgentSection, StageAgent } from "./agentsModel";
+import type { StageAgent } from "./agentsModel";
 
-const SECTION_PRIORITY: Record<AgentSection, number> = {
-  needs: 0,
-  running: 0,
-  done: 1,
-  failed: 1,
-};
+function rank(row: StageAgent): number {
+  if (row.section === "needs") return 0;
+  if (row.section !== "running") return 3;
+  return row.task?.unified?.source === "direct_native_observed" && row.task.unified.kind === "tool"
+    ? 2
+    : 1;
+}
 
 /**
  * Compute how many unpinned Agents rows can expand inline in DesktopWorkTabStrip.
@@ -60,8 +61,8 @@ export function selectInlineAgentRows({
     return { inline: [], foldedCount: unpinned.length };
   }
   const prioritized = [...unpinned].sort((a, b) => {
-    const rank = SECTION_PRIORITY[a.section] - SECTION_PRIORITY[b.section];
-    if (rank !== 0) return rank;
+    const priority = rank(a) - rank(b);
+    if (priority !== 0) return priority;
     const aActive = a.key === activeKey ? 0 : 1;
     const bActive = b.key === activeKey ? 0 : 1;
     if (aActive !== bActive) return aActive - bActive;

@@ -77,6 +77,7 @@ export interface TaskSummary {
     providerVersion: string | undefined;
     providerDigest: string | undefined;
     startedAt: number;
+    attention?: PeerWatch["attention"];
   };
 }
 
@@ -337,6 +338,21 @@ export function groupTasks(
     .filter((entry) => entry.tasks.length > 0);
 }
 
+/** The live list omits zero summaries; only a live connection may infer zero. */
+export function reconcileWatchAttention(
+  watch: PeerWatch,
+  target: SessionMeta | undefined,
+  live: boolean,
+  calls: ReadonlySet<string>,
+): PeerWatch {
+  if (!live || !target || watch.attention === "offline") return watch;
+  const canWait = !target.closing && target.trashed_at_ms === undefined && !["exited", "crashed", "interrupted"].includes(target.status);
+  const attention = (canWait && calls.has(target.id)) || (target.attention?.approvals ?? 0) > 0
+    ? "approval"
+    : (target.attention?.questions ?? 0) > 0 ? "question" : null;
+  return attention === watch.attention ? watch : { ...watch, attention };
+}
+
 function watchSummary(
   watch: PeerWatch,
   target: SessionMeta,
@@ -401,6 +417,7 @@ function watchSummary(
       providerVersion: target.provider_version,
       providerDigest: target.provider_generation_digest,
       startedAt: watch.started_at_ms,
+      attention,
     },
   };
 }

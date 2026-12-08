@@ -1,3 +1,4 @@
+import { resetCallApprovals } from "../callApproval";
 import { directDispatch, wireMutation } from "../deliveryUiTelemetry";
 import { networkDiagnostic } from "../networkUiTelemetry";
 import { acknowledgedCommand } from "../acknowledgedCommand";
@@ -45,6 +46,7 @@ export function abandonProductSocket(reason: AbandonReason): Promise<void> {
   stopLiveness();
   const current = rt.socket;
   rt.socket = undefined;
+  resetCallApprovals();
   rt.socketReady = false;
   // Sign-out ends these local sync writers, not the Machine's sessions. Seal
   // synchronously so late IDB hydration / durable-send continuations cannot
@@ -72,6 +74,7 @@ function pauseProductSocketForAuth(): void {
   stopLiveness();
   const current = rt.socket;
   rt.socket = undefined;
+  resetCallApprovals();
   rt.socketReady = false;
   if (rt.state.connected) setState({ ...rt.state, connected: false });
   reconcileStallWatchdogsForEverySession();
@@ -146,6 +149,7 @@ function reconnectNow(reason: string): void {
   });
   outage.begin();
   rt.socket = undefined;
+  resetCallApprovals();
   rt.socketReady = false;
   clearReconnectTimer();
   stopLiveness();
@@ -458,6 +462,7 @@ function handleBoundSocketClose(ctx: BoundSocketContext, event: CloseEvent): voi
     if (!ctx.isReady()) resetBrowserDeviceChallenge();
     telemetryOperations.clear();
     rt.socket = undefined;
+    resetCallApprovals();
     rt.socketReady = false;
     rt.liveBootstrapped = false;
     prefetch.cancel();
@@ -563,6 +568,8 @@ async function openBoundSocket(dataset: SyncDataset): Promise<void> {
   if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   const transportStartedAt = performance.now();
   const ws = new WebSocket(socketUrl, [PRODUCT_SYNC_SUBPROTOCOL, deviceProtocol]);
+  // Clear the previous connection before any bootstrap replay can arrive.
+  resetCallApprovals();
   rt.socket = ws;
   rt.socketReady = false;
   let openedAt: number | undefined;

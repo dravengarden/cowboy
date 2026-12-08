@@ -1,3 +1,5 @@
+import { useCallApprovalSessionIds } from "../../callApproval";
+import { useStoreSelector } from "../../store";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { setSessionSidebarDetached } from "../../api/sessionDetachApi";
 import { useBackgroundTasks, type BackgroundTasks } from "../../useBackgroundTasks";
@@ -91,9 +93,20 @@ export function useAgentsGroupController(parentId: string) {
   // projectAgents requires an array; only materialize it when the session
   // map changes, not on every background task update.
   const sessions = useMemo(() => [...stage.sessions.values()], [stage.sessions]);
+  const calls = useCallApprovalSessionIds();
+  const authoritative = useStoreSelector(
+    (state) => state.connected && state.sessionsSource === "live",
+  );
   const all = useMemo(
-    () => projectAgents(parentId, sessions, background.tasks),
-    [parentId, sessions, background.tasks],
+    () =>
+      projectAgents(
+        parentId,
+        sessions,
+        background.tasks,
+        new Set<string>(JSON.parse(calls)),
+        authoritative,
+      ),
+    [parentId, sessions, background.tasks, calls, authoritative],
   );
   const cleared = clearedByParent.get(parentId) ?? noClearedAgents;
   useEffect(() => {
@@ -114,7 +127,10 @@ export function useAgentsGroupController(parentId: string) {
   return useMemo(() => {
     const pick = (pane: PaneSlotId, agent: StageAgent) => {
       attentionRef.current?.cancelAutoReturn();
-      stageRef.current.showTab(pane, agentTab(stageRef.current.tiling.get(), agent.key, agent.surface));
+      stageRef.current.showTab(
+        pane,
+        agentTab(stageRef.current.tiling.get(), agent.key, agent.surface),
+      );
       stageRef.current.setAgentsPane(null);
     };
     const togglePin = (pane: PaneSlotId, agent: StageAgent) => {
@@ -128,7 +144,8 @@ export function useAgentsGroupController(parentId: string) {
       // Calls leave the actual ledger only through DesktopCallCleanup's
       // explicit ended-row selection. Others are hidden locally, never killed.
       const eligible = rows.filter(
-        (row) => row.finishedMarker !== undefined && !row.task?.call && !agentPinned(state, row.key),
+        (row) =>
+          row.finishedMarker !== undefined && !row.task?.call && !agentPinned(state, row.key),
       );
       if (eligible.length === 0) return;
       setClearedByParent((previous) => {

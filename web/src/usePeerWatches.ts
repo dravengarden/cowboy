@@ -1,11 +1,16 @@
+import { reconcileWatchAttention } from "./backgroundTaskSummaries";
 import { useCallApprovalSessionIds } from "./callApproval";
 import { effectiveSessionFolder } from "./sessionFolders";
 import { groupSessionChildren } from "./sessions/sessionChildGroups";
-import { useCallback, useEffect, useSyncExternalStore } from "react";
-import { type PeerWatch, type PeerWatchSnapshot, readPeerWatchSnapshot } from "./api/peerWatchesApi";
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from "react";
+import {
+  type PeerWatch,
+  type PeerWatchSnapshot,
+  readPeerWatchSnapshot,
+} from "./api/peerWatchesApi";
 import { peerWatchReads } from "./peerWatchReads";
 import type { SessionAwaiting } from "./protocol";
-import { useConnected, useStoreSelector } from "./store";
+import { type State, useConnected, useStoreSelector } from "./store";
 
 const EMPTY: readonly PeerWatch[] = [];
 
@@ -63,6 +68,32 @@ function listen(sessionId: string, listener: () => void): () => void {
   };
 }
 
+export function peerWatchSignature(
+  state: State,
+  sessionId: string,
+  calls: string,
+  watches: readonly PeerWatch[],
+): string {
+  const folders = new Map(
+    state.sessions.map((session) => [
+      session.id,
+      effectiveSessionFolder(session, state.sessionFolders),
+    ]),
+  );
+  const { childrenByParent } = groupSessionChildren(state.sessions, folders);
+  const callIds = new Set<string>(JSON.parse(calls) as string[]);
+  const ids = new Set([
+    ...(childrenByParent.get(sessionId) ?? []).map((child) => child.id),
+    ...watches.map((watch) => watch.target),
+  ]);
+  return JSON.stringify(
+    [...ids].sort().map((id) => {
+      const child = state.sessionsById.get(id);
+      return [id, child?.status, child?.attention, callIds.has(id)];
+    }),
+  );
+}
+
 export function usePeerWatchSnapshot(sessionId: string): PeerWatchSnapshot {
   const connected = useConnected();
   const subscribe = useCallback(
@@ -75,16 +106,9 @@ export function usePeerWatchSnapshot(sessionId: string): PeerWatchSnapshot {
   );
   const result = useSyncExternalStore(subscribe, snapshot, () => EMPTY_SNAPSHOT);
   const calls = useCallApprovalSessionIds();
-  const signature = useStoreSelector((state) => {
-    const folders = new Map(state.sessions.map((session) => [
-      session.id, effectiveSessionFolder(session, state.sessionFolders),
-    ]));
-    const { childrenByParent } = groupSessionChildren(state.sessions, folders);
-    const callIds = new Set((JSON.parse(calls) as [string, number][]).map(([id]) => id));
-    return JSON.stringify((childrenByParent.get(sessionId) ?? []).map((child) => [
-      child.id, child.attention, callIds.has(child.id),
-    ]));
-  });
+  const signature = useStoreSelector((state) =>
+    peerWatchSignature(state, sessionId, calls, result.watches),
+  );
   useEffect(() => {
     if (connected) active.get(sessionId)?.invalidate();
   }, [connected, sessionId, signature]);
@@ -92,7 +116,30 @@ export function usePeerWatchSnapshot(sessionId: string): PeerWatchSnapshot {
 }
 
 export function usePeerWatches(sessionId: string): readonly PeerWatch[] {
-  return usePeerWatchSnapshot(sessionId).watches;
+  const { watches } = usePeerWatchSnapshot(sessionId);
+  const calls = useCallApprovalSessionIds();
+  // Reconcile only the watched rows against the live session list. Cached
+  // replicas cannot prove that an owner input has cleared.
+  const targets = useStoreSelector(
+    (state) =>
+      state.connected && state.sessionsSource === "live"
+        ? watches.map((watch) => state.sessionsById.get(watch.target))
+        : null,
+    (previous, next) =>
+      previous === next ||
+      (previous !== null &&
+        next !== null &&
+        previous.length === next.length &&
+        previous.every((target, index) => target === next[index])),
+  );
+  return useMemo(() => {
+    if (!targets || !watches.length) return watches;
+    const ids = new Set<string>(JSON.parse(calls));
+    const reconciled = watches.map((watch, index) =>
+      reconcileWatchAttention(watch, targets[index], true, ids),
+    );
+    return reconciled.every((watch, index) => watch === watches[index]) ? watches : reconciled;
+  }, [watches, targets, calls]);
 }
 
 export function useLiveAwaiting(

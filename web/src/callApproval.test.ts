@@ -3,6 +3,8 @@ import { assertEquals } from "../../tools/test-assert.ts";
 import {
   type CallApproval,
   callApprovalDecisions,
+  callApprovalRevisions,
+  resetCallApprovals,
   callApprovalReason,
   callApprovalTitle,
   currentCallApproval,
@@ -75,7 +77,10 @@ test("one shared expiry timer is replaced as prompts change; unrelated session s
     const selected = sessionHasPendingCallApproval("timer-a");
     receiveCallApproval("timer-b", approval({ ttl_ms: 1000 }));
     assertEquals(schedule.mock.calls.length, 2);
-    assertEquals(cancel.mock.calls.some(([id]) => id === first), true);
+    assertEquals(
+      cancel.mock.calls.some(([id]) => id === first),
+      true,
+    );
     assertEquals(sessionHasPendingCallApproval("timer-a"), selected);
     await Bun.sleep(50);
     assertEquals(sessionHasPendingCallApproval("timer-a"), false);
@@ -86,4 +91,15 @@ test("one shared expiry timer is replaced as prompts change; unrelated session s
     schedule.mockRestore();
     cancel.mockRestore();
   }
+});
+
+test("same-session batch replacement changes revisions and disconnect reset removes prompts", () => {
+  receiveCallApproval("batch", approval({ request_ids: ["first"], prompt_revision: 1 }));
+  const before = callApprovalRevisions();
+  receiveCallApproval("batch", approval({ request_ids: ["second"], prompt_revision: 2 }));
+  assertEquals(sessionHasPendingCallApproval("batch"), true);
+  assertEquals(before === callApprovalRevisions(), false);
+  resetCallApprovals();
+  assertEquals(callApprovalRevisions(), "[]");
+  assertEquals(currentCallApproval("batch"), null);
 });

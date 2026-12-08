@@ -1,3 +1,4 @@
+import { sessionCanWait } from "../attention/attentionRequests";
 import type { TaskSummary } from "../../backgroundTasks";
 import { callConversationId, managedChildParent } from "../../managedCalls";
 import type { SessionMeta } from "../../protocol";
@@ -11,6 +12,7 @@ export interface StageAgent {
   detail: string;
   section: AgentSection;
   state: string;
+  glyphStatus?: "interrupted" | "failed";
   surface: StageSurface;
   sessionId?: string;
   task?: TaskSummary;
@@ -39,8 +41,15 @@ function taskSection(task: TaskSummary): AgentSection {
   return ["done", "stopped", "ended"].includes(task.group) ? "done" : "running";
 }
 
-function sessionSection(session: SessionMeta): AgentSection {
-  if ((session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0) return "needs";
+function sessionSection(session: SessionMeta, calls: ReadonlySet<string>): AgentSection {
+  if (sessionCanWait(session) && calls.has(session.id)) return "needs";
+  if (
+    (session.attention?.approvals ?? 0) +
+      (session.attention?.questions ?? 0) +
+      (session.attention?.other ?? 0) >
+    0
+  )
+    return "needs";
   if (
     session.status === "starting" ||
     session.status === "busy" ||
@@ -48,23 +57,29 @@ function sessionSection(session: SessionMeta): AgentSection {
     (session.background_tasks ?? 0) > 0
   )
     return "running";
-  if (
-    session.status === "crashed" ||
-    session.status === "interrupted" ||
-    (session.attention?.other ?? 0) > 0
-  )
-    return "failed";
+  if (session.status === "crashed" || session.status === "interrupted") return "failed";
   return "done";
 }
 
-function sessionAgent(session: SessionMeta, watch?: TaskSummary): StageAgent {
+function sessionAgent(
+  session: SessionMeta,
+  calls: ReadonlySet<string>,
+  authoritative: boolean,
+  watch?: TaskSummary,
+): StageAgent {
   const relation = session.forked_from
     ? "Fork"
     : session.parent_relation === "delegation"
       ? "Delegation"
       : "Worker";
-  const live = sessionSection(session);
-  const watched = watch ? taskSection(watch) : "done";
+  const live = sessionSection(session, calls);
+  const staleWait =
+    authoritative &&
+    watch?.source === "watch" &&
+    watch.watch?.attention !== "offline" &&
+    live !== "needs" &&
+    taskSection(watch) === "needs";
+  const watched = watch && !staleWait ? taskSection(watch) : "done";
   const section =
     live === "needs" || watched === "needs"
       ? "needs"
@@ -76,9 +91,27 @@ function sessionAgent(session: SessionMeta, watch?: TaskSummary): StageAgent {
   return {
     key: `session:${session.id}`,
     title: session.title,
-    detail: [relation, session.provider, watch?.subtitle].filter(Boolean).join(" · "),
+    detail: [relation, session.provider, staleWait ? undefined : watch?.subtitle]
+      .filter(Boolean)
+      .join(" · "),
     section,
-    state: watch?.chip ?? session.status,
+    state:
+      watch?.watch?.attention === "offline"
+        ? "Machine offline"
+        : section === "needs"
+          ? "Action needed"
+          : session.status === "interrupted"
+            ? "Last turn interrupted"
+            : session.status === "crashed"
+              ? session.recoverable_live_worker
+                ? "Turn failed · retry available"
+                : "Turn failed"
+              : session.status,
+    ...(session.status === "interrupted"
+      ? { glyphStatus: "interrupted" as const }
+      : session.status === "crashed"
+        ? { glyphStatus: "failed" as const }
+        : {}),
     surface: { kind: "session", sessionId: session.id },
     sessionId: session.id,
     ...(isTerminalAgentSection(section)
@@ -100,7 +133,11 @@ function taskAgent(parent: string, task: TaskSummary): StageAgent {
   return {
     key: `task:${parent}:${task.key}`,
     title: task.title,
-    detail: task.subtitle,
+    detail:
+      task.unified?.source === "direct_native_observed" &&
+      [task.unified.task_id, ...task.unified.aliases].some((id) => id.startsWith("schedule:"))
+        ? `Scheduled timer · ${task.subtitle}`
+        : task.subtitle,
     section,
     state: task.chip,
     surface: {
@@ -130,6 +167,8 @@ export function projectAgents(
   parent: string,
   sessions: readonly SessionMeta[],
   tasks: readonly TaskSummary[],
+  callApprovalSessionIds: ReadonlySet<string> = new Set(),
+  authoritative = false,
 ): StageAgent[] {
   const bySession = new Map(
     sessions.filter(sessionAvailable).map((session) => [session.id, session]),
@@ -144,7 +183,7 @@ export function projectAgents(
     if (session && managedChildParent(session) === null) {
       if (accounted.has(session.id) || session.sidebar_detached) continue;
       accounted.add(session.id);
-      rows.push(sessionAgent(session, task));
+      rows.push(sessionAgent(session, callApprovalSessionIds, authoritative, task));
       continue;
     }
     const child = task.call ? callConversationId(task.call) : task.unified?.child_session_id;
@@ -160,7 +199,8 @@ export function projectAgents(
       managedChildParent(session) !== null
     )
       continue;
-    if (attachedAgentSession(session, parent)) rows.push(sessionAgent(session));
+    if (attachedAgentSession(session, parent))
+      rows.push(sessionAgent(session, callApprovalSessionIds, authoritative));
   }
   return [
     ...rows.filter((row) => row.section === "needs"),

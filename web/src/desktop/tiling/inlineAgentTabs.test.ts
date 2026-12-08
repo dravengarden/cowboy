@@ -91,7 +91,7 @@ test("working rows take limited inline space before stale errors, and newer done
   });
   assert.deepEqual(
     result.inline.map((row) => row.key),
-    ["working", "approval"],
+    ["approval", "working"],
   );
   assert.equal(result.foldedCount, 3);
 
@@ -103,7 +103,7 @@ test("working rows take limited inline space before stale errors, and newer done
   });
   assert.deepEqual(
     recency.inline.map((row) => row.key),
-    ["working", "approval", "newer-done"],
+    ["approval", "working", "newer-done"],
   );
 });
 
@@ -148,5 +148,22 @@ test("Agents badge counts are disjoint, folded-only, and keep failed history sep
       attention: 0,
       history: 56,
     },
+  );
+});
+
+test("real active sessions precede passive native tool observations even when selected", () => {
+  const tool = {
+    ...agent("timer", "running"),
+    task: { unified: { source: "direct_native_observed", kind: "tool" } } as StageAgent["task"],
+  };
+  const { inline } = selectInlineAgentRows({
+    rows: [tool as StageAgent, agent("child", "running"), agent("approval", "needs")],
+    pinnedKeys: new Set(),
+    activeKey: "timer",
+    maxInline: 2,
+  });
+  assert.deepEqual(
+    inline.map((row) => row.key),
+    ["approval", "child"],
   );
 });
