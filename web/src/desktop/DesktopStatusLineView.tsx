@@ -30,6 +30,7 @@ import type { SyncPhase } from "../syncStatus";
 import { DesktopKeycap, DesktopShortcut, desktopShortcutCaps } from "./commands/DesktopKeycap";
 import type { ShortcutAvailability } from "./commands/shortcutAvailability";
 import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
+import { SPATIAL_HINT_LAYER_ID } from "./commands/spatialHintJump";
 import {
   DESKTOP_STATUS_LINE_HEIGHT,
   type DesktopFocusLayerEntry,
@@ -602,11 +603,18 @@ function StatusLineContext({
 /** Single-line Desktop bottom status bar. Context and quota may yield
  * detail in tight widths; the fixed sync slot never reflows its neighbors. */
 export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.JSX.Element {
+  const spatialHint = props.focusLayer?.id === SPATIAL_HINT_LAYER_ID;
+  const typed = spatialHint
+    ? props.focusLayer?.subLabel
+    : props.focusLayer
+      ? ""
+      : props.countPrefix;
   return (
     <Box
       component="footer"
       data-desktop-status-line
       data-desktop-status-kind={props.focusLayer?.kind ?? "pane"}
+      data-desktop-hint-mode={spatialHint ? "true" : undefined}
       aria-label="Desktop status line"
       sx={{
         order: 2,
@@ -655,7 +663,7 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
                 color: "text.primary",
               }}
             >
-              {!props.focusLayer && props.countPrefix ? `${props.countPrefix}_` : ""}
+              {typed ? `${typed}_` : ""}
             </Box>
             <StatusLineContext {...props} />
           </>

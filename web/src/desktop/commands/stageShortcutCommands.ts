@@ -7,7 +7,7 @@ import {
 } from "./workspaceShortcuts";
 import { JUMPLIST_SHORTCUTS } from "../stage/jumplistStore";
 
-type StageShortcut = Exclude<StageLeaderChord, "g" | "gp" | "wo" | "wl">;
+type StageShortcut = Exclude<StageLeaderChord, "g" | "gp" | "wp" | "wl">;
 type Action = Pick<DesktopCommand, "run" | "when" | "disabledReason">;
 
 const STAGE_ACTIONS: Readonly<Record<StageShortcut, { path: string; title: string }>> = {
@@ -17,7 +17,7 @@ const STAGE_ACTIONS: Readonly<Record<StageShortcut, { path: string; title: strin
   wx: { path: DESKTOP_WORKSPACE_KEYS.paneClose, title: "Close pane" },
   wz: { path: DESKTOP_WORKSPACE_KEYS.toggleZoom, title: "Zoom pane" },
   wn: { path: DESKTOP_WORKSPACE_KEYS.paneNew, title: "New work tab" },
-  wp: { path: DESKTOP_WORKSPACE_KEYS.panePlan, title: "Open Plan in work pane" },
+  wo: { path: DESKTOP_WORKSPACE_KEYS.panePlan, title: "Open Plan in work pane" },
   uz: { path: DESKTOP_WORKSPACE_KEYS.stageZen, title: "Stage Zen" },
   ut: { path: DESKTOP_WORKSPACE_KEYS.themePicker, title: "Theme picker" },
   wl1: { path: DESKTOP_LAYOUT_KEYS["1"], title: "Single pane" },
@@ -38,7 +38,7 @@ export function buildStageShortcutCommands(
     if (!action) return [];
     return [
       {
-        // WZ takes over the existing workspace zoom command as stage mounts.
+        // Zoom takes over the existing workspace zoom command as stage mounts.
         id: key === "wz" ? "workspace.toggleZoom" : `stage.${key}`,
         title,
         group: key === "ut" ? "Settings" : "Workspace",

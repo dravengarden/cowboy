@@ -4,6 +4,7 @@ import type { PlanEntry } from "../../protocol";
 import { ChromeAction, StatusGlyph, Text, uiSize } from "../../ui";
 import { dispatchStageLeader } from "../commands/desktopKeyOwnership";
 import { useDesktopCommandActions } from "../commands/DesktopCommandProvider";
+import { DESKTOP_WORKSPACE_KEYS, desktopLeaderLabel } from "../commands/workspaceShortcuts";
 
 export function PromptPlan({
   entries,
@@ -22,9 +23,9 @@ export function PromptPlan({
         <ChromeAction
           label="Open Plan as work-pane tab"
           icon={<VerticalSplitOutlined sx={{ fontSize: uiSize(13.5) }} />}
-          shortcut="␣WP"
+          shortcut={desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.panePlan)}
           onClick={() => {
-            if (!dispatchStageLeader("wp")) execute("stage.wp", { anyScope: true });
+            if (!dispatchStageLeader("wo")) execute("stage.wo", { anyScope: true });
           }}
         />
       </Box>

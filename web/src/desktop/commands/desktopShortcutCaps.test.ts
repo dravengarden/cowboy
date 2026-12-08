@@ -5,11 +5,12 @@ import { DESKTOP_SHORTCUTS } from "./workspaceShortcuts";
 
 test("hover hints draw a leader path as one keycap, not the prefix string", () => {
   assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.resize), ["␣WR"]);
-  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleSessions), ["␣ZS"]);
-  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.togglePrompt), ["␣ZP"]);
-  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleConversation), ["␣ZC"]);
-  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleZoom), ["␣WZ"]);
-  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.expandAllPanes), ["␣ZA"]);
+  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleSessions), ["␣WS"]);
+  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.togglePrompt), ["␣WP"]);
+  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleConversation), ["␣WC"]);
+  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleZoom), ["␣Z"]);
+  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.spatialHintJump), ["␣;"]);
+  assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.expandAllPanes), ["␣WA"]);
   assert.deepEqual(desktopShortcutCaps(DESKTOP_SHORTCUTS.alternateSession), ["␣⇥"]);
 });
 

@@ -20,6 +20,7 @@ import {
 import { chromeShortcutConflict } from "./chromeShortcutPolicy";
 import { macShortcutConflict } from "./macShortcutPolicy";
 import { shortcutRegistrationConflict } from "./shortcutRegistrationPolicy";
+import { spatialHintJumpCommand } from "./spatialHintJump";
 
 const action = { run: () => {} };
 const path = (command: DesktopCommand) => command.sequence?.slice(1).join("");
@@ -31,7 +32,7 @@ test("one Sessions group and nested layout paths; no action advertises an unmoun
     wx: action,
     wz: action,
     wn: action,
-    wp: action,
+    wo: action,
     uz: action,
     ut: action,
     wl1: action,
@@ -47,9 +48,9 @@ test("one Sessions group and nested layout paths; no action advertises an unmoun
       "WM",
       "WD",
       "WX",
-      "WZ",
+      "Z",
       "WN",
-      "WP",
+      "WO",
       "UZ",
       "UT",
       "WL1",
@@ -58,6 +59,24 @@ test("one Sessions group and nested layout paths; no action advertises an unmoun
       "WL4",
       "WL5",
     ]),
+  );
+  assert.equal(path(stage.find((command) => command.id === "workspace.toggleZoom")!), "Z");
+  assert.equal(path(stage.find((command) => command.id === "stage.wo")!), "WO");
+  const folds = ["toggleSessions", "togglePrompt", "toggleConversation", "expandAllPanes"].map(
+    (key) => ({
+      id: `workspace.${key}`,
+      sequence: desktopLeaderSequence(
+        DESKTOP_WORKSPACE_KEYS[key as keyof typeof DESKTOP_WORKSPACE_KEYS],
+      ),
+    }),
+  );
+  const all = [...stage, ...folds, spatialHintJumpCommand];
+  for (const command of all) assert.equal(shortcutRegistrationConflict(command, all), null);
+  const paths = all.map((command) => command.sequence!.slice(1).join(""));
+  assert(
+    paths.every((current) =>
+      paths.every((other) => current === other || !other.startsWith(current)),
+    ),
   );
   assert.deepEqual(buildStageShortcutCommands({}), []);
   const views = buildSidebarViewCommands({ workspace: action, automations: action, trash: action });

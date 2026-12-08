@@ -26,6 +26,106 @@ import {
 import { focusAdjacentOutsideRegion, isInteractiveControl } from "./modalGuard";
 import { isTextEditingTarget, matchesShortcut, parseShortcut } from "./shortcut";
 import { workspaceCommandKey } from "./workspaceCommandKey";
+import { getVimMode } from "../../vimModeStore";
+import { vimSinkAwaitsInput } from "../vim/vimSinkInput";
+import { getTopDesktopFocusLayer } from "../desktopLayerFocusStore";
+import { inOwnKeysRegion, isEditableTarget, regionClaimsKey } from "./desktopKeyOwnership";
+import { shortcutKey } from "./imeShortcut";
+import type { createSpatialGChord } from "./spatialHintJump";
+
+// This preflight is installed alongside the hub module, not by a late lazy
+// child. It has no behavior until a Desktop hint host binds it. Active hint
+// keys and gs must win even when the hub mounted before the lazy cockpit.
+interface SpatialHintKeyCapture {
+  keydown: (event: KeyboardEvent) => void;
+  keyup: (event: KeyboardEvent) => void;
+}
+let spatialHintCapture: SpatialHintKeyCapture | null = null;
+
+export function bindSpatialHintKeyCapture(capture: SpatialHintKeyCapture): () => void {
+  spatialHintCapture = capture;
+  return () => {
+    if (spatialHintCapture === capture) spatialHintCapture = null;
+  };
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("keydown", (event) => spatialHintCapture?.keydown(event), true);
+  window.addEventListener("keyup", (event) => spatialHintCapture?.keyup(event), true);
+}
+
+type ItemChord = SurfaceKeydownContext["itemChord"];
+// The original gg timers stay with their existing list/reader owner. The
+// spatial mode can supersede a pending g without leaving a stale gg behind.
+let pendingSurfaceG: { owner: ItemChord; timer: number } | null = null;
+
+export function clearSpatialSurfaceG(): void {
+  const pending = pendingSurfaceG;
+  pendingSurfaceG = null;
+  if (pending && pending.owner.current === pending.timer) {
+    globalThis.clearTimeout(pending.timer);
+    pending.owner.current = null;
+  }
+}
+
+function armSurfaceG(owner: ItemChord): void {
+  clearSpatialSurfaceG();
+  const timer = globalThis.setTimeout(() => {
+    if (owner.current === timer) owner.current = null;
+    if (pendingSurfaceG?.timer === timer) pendingSurfaceG = null;
+  }, 900);
+  owner.current = timer;
+  pendingSurfaceG = { owner, timer };
+}
+
+function clearItemChord(owner: ItemChord): void {
+  if (owner.current !== null) globalThis.clearTimeout(owner.current);
+  if (pendingSurfaceG?.owner === owner) pendingSurfaceG = null;
+  owner.current = null;
+}
+
+/** Observe gs before the hub consumes list/reader motions. The first g is
+ * still delivered to its normal owner, so gg, G, Vim counts and every other
+ * continuation retain their meaning. Native editable controls and scoped
+ * widgets with their own grammar never donate an input stroke. */
+export function observeSpatialHintG(
+  event: KeyboardEvent,
+  workspace: Pick<ReturnType<typeof useDesktopWorkspace>, "mode" | "selectedSplitter">,
+  chord: ReturnType<typeof createSpatialGChord>,
+  key = shortcutKey(event),
+): boolean {
+  if (key !== "g" && !chord.pending()) return false;
+  const target = event.target instanceof Element ? event.target : null;
+  const sink = !!target?.matches("[data-vim-command-sink]");
+  const eligible =
+    key !== null &&
+    workspace.mode === "normal" &&
+    workspace.selectedSplitter === null &&
+    !event.defaultPrevented &&
+    !getTopDesktopFocusLayer() &&
+    !target?.closest("[data-ui-exclusive-layer], [role='dialog'], [role='menu']") &&
+    !target?.closest("input, textarea, select, [role='textbox']") &&
+    !isEditableTarget(event.target) &&
+    !inOwnKeysRegion(event.target) &&
+    !regionClaimsKey(event.target, key) &&
+    (!sink ||
+      (getVimMode() === "normal" &&
+        target?.closest("[data-desktop-region]")?.getAttribute("data-desktop-focused") ===
+          "true")) &&
+    !document.querySelector("[data-desktop-hint-layer]");
+  return chord.feed({
+    key,
+    at: event.timeStamp || performance.now(),
+    owner: event.target,
+    eligible,
+    canArm:
+      (!pendingSurfaceG || pendingSurfaceG.owner.current !== pendingSurfaceG.timer) &&
+      (!sink || !vimSinkAwaitsInput(event.target)),
+    repeat: event.repeat,
+    modified: event.ctrlKey || event.metaKey || event.altKey || event.shiftKey,
+    modifierOnly: key !== null && isModifierKey(key),
+  });
+}
 
 export interface SurfaceKeydownContext {
   event: KeyboardEvent;
@@ -96,8 +196,12 @@ export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boo
   const key = workspaceCommandKey(event);
   if (itemChord.current === null && handleCountPrefix(event, key)) return true;
   if (itemChord.current !== null && !isModifierKey(key)) {
-    globalThis.clearTimeout(itemChord.current);
-    itemChord.current = null;
+    if (event.repeat && key === "g") {
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
+    clearItemChord(itemChord);
     if (!event.ctrlKey) {
       event.preventDefault();
       event.stopPropagation();
@@ -142,9 +246,7 @@ export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boo
     } else if (!event.shiftKey || key === "G") {
       if (key === "g") {
         event.preventDefault();
-        itemChord.current = globalThis.setTimeout(() => {
-          itemChord.current = null;
-        }, 900);
+        if (!event.repeat) armSurfaceG(itemChord);
         return true;
       }
       action =
@@ -191,8 +293,12 @@ function handleListViewAndChords(
   const { event, region, items, itemChord, viewChord, armPendingJumpChord } = ctx;
   const { key, active, sessionsList, pinned, reordering, viewMotion } = args;
   if (itemChord.current !== null && !isModifierKey(key)) {
-    globalThis.clearTimeout(itemChord.current);
-    itemChord.current = null;
+    if (event.repeat && key === "g") {
+      event.preventDefault();
+      event.stopPropagation();
+      return true;
+    }
+    clearItemChord(itemChord);
     if (!event.ctrlKey) {
       event.preventDefault();
       event.stopPropagation();
@@ -370,9 +476,7 @@ function handleListRowActionsAndCursor({
   }
   if (key === "g") {
     event.preventDefault();
-    itemChord.current = globalThis.setTimeout(() => {
-      itemChord.current = null;
-    }, 900);
+    if (!event.repeat) armSurfaceG(itemChord);
     return true;
   }
   let next = -1;

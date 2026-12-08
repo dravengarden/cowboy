@@ -8,6 +8,8 @@ import {
   buildStageShortcutCommands,
 } from "../commands/stageShortcutCommands";
 import { desktopLeaderSequence, DESKTOP_WORKSPACE_KEYS } from "../commands/workspaceShortcuts";
+import { STAGE_LEADER_EVENT } from "../commands/desktopKeyOwnership";
+import { spatialHintJumpCommand } from "../commands/spatialHintJump";
 import { navigatorViewCommands } from "../sidebar/navigatorViewCommands";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useDesktopInsertCommand } from "../editorInsert";
@@ -55,7 +57,7 @@ export interface CockpitCommandOptions {
 }
 
 export function useCockpitCommands(options: CockpitCommandOptions) {
-  const { register } = useDesktopCommandActions();
+  const { register, execute } = useDesktopCommandActions();
   const stage = useDesktopStage();
   const workspace = useDesktopWorkspace();
   const attention = useDesktopAttention();
@@ -106,7 +108,22 @@ export function useCockpitCommands(options: CockpitCommandOptions) {
     const releases = commands.map(register);
     return () => releases.forEach((release) => release());
   }, [commands, register]);
+  useEffect(() => {
+    // Older Plan buttons dispatch the pointer action as "wp". The keyboard
+    // path now belongs to Fold Prompt; never register a second WP binding.
+    const openPlan = (event: Event) => {
+      if (
+        (event as CustomEvent<{ chord?: string }>).detail?.chord === "wp" &&
+        execute("stage.wo", { anyScope: true })
+      )
+        event.preventDefault();
+    };
+    window.addEventListener(STAGE_LEADER_EVENT, openPlan);
+    return () => window.removeEventListener(STAGE_LEADER_EVENT, openPlan);
+  }, [execute]);
   return {
+    // The shared overlay owner registers this command once, including during shell handoff.
+    spatialHintCommand: spatialHintJumpCommand,
     steps,
     pick,
     paletteScope,
@@ -175,7 +192,7 @@ function tilingCommands(live: Live): DesktopCommand[] {
       },
     },
     wn: { when: session, run: () => s().setNewTabPane(s().state.focusedPaneId) },
-    wp: {
+    wo: {
       when: session,
       run: manual(() => {
         const owner = s().focusedTab?.surface.sessionId ?? s().root!.id;

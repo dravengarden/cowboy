@@ -100,7 +100,7 @@ test("every prefix continuation has one stable command meaning", () => {
     n: "session.new",
     m: "composer.more",
     w: "group:w",
-    z: "group:z",
+    z: "workspace.toggleZoom",
     u: "group:u",
     b: "group:b",
     "[": "tabs.previous",
@@ -133,18 +133,29 @@ test("double leader searches globally and Sessions Jump owns its own grouped pat
   );
 });
 
-test("Fold group uses mnemonic pane letters, Zoom and Expand All", () => {
-  assertEquals(DESKTOP_LEADER_GROUPS.z, "Fold");
-  assertEquals(DESKTOP_WORKSPACE_KEYS.toggleSessions, "ZS");
-  assertEquals(DESKTOP_WORKSPACE_KEYS.togglePrompt, "ZP");
-  assertEquals(DESKTOP_WORKSPACE_KEYS.toggleConversation, "ZC");
-  assertEquals(DESKTOP_WORKSPACE_KEYS.toggleZoom, "WZ");
-  assertEquals(DESKTOP_WORKSPACE_KEYS.expandAllPanes, "ZA");
-  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleSessions), "␣ZS");
-  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.togglePrompt), "␣ZP");
-  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleConversation), "␣ZC");
-  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleZoom), "␣WZ");
-  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.expandAllPanes), "␣ZA");
+test("Window group owns folds and Plan; Zoom and Hint Jump are root commands", () => {
+  assertEquals(DESKTOP_LEADER_GROUPS.z, undefined);
+  assertEquals(DESKTOP_LEADER_GROUPS.w, "Window");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.toggleSessions, "WS");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.togglePrompt, "WP");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.toggleConversation, "WC");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.toggleZoom, "Z");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.expandAllPanes, "WA");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.panePlan, "WO");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.spatialHintJump, ";");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleSessions), "␣WS");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.togglePrompt), "␣WP");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleConversation), "␣WC");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.toggleZoom), "␣Z");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.expandAllPanes), "␣WA");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.panePlan), "␣WO");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.spatialHintJump), "␣;");
+  const paths = Object.values(DESKTOP_WORKSPACE_KEYS).filter(Boolean);
+  assertEquals(new Set(paths).size, paths.length);
+  assertEquals(
+    paths.filter((path) => path.startsWith("Z")),
+    ["Z"],
+  );
   // Physical bracket keys remain positional for tab stepping (`␣[` / `␣]`).
   assertEquals(
     desktopWorkspaceContinuationKey(

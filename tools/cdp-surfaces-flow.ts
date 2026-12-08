@@ -14,14 +14,14 @@ async function checkFoldGroupFlow(
   const promptFolded = 'document.querySelector("[data-desktop-pane=prompt][hidden]")';
   const panes = 'document.querySelectorAll("[data-desktop-stage-pane]").length';
   await key(" ");
-  await key("z");
-  await until(`document.querySelector('[data-desktop-leader-menu="group:z"]')`, "␣Z opens the Fold group");
+  await key("w");
+  await until(`document.querySelector('[data-desktop-leader-menu="group:w"]')`, "␣W opens the Window group");
   await key("s");
-  await until(sidebarFolded, "␣ZS collapses Sessions");
+  await until(sidebarFolded, "␣WS collapses Sessions");
   await key(" ");
-  await key("z");
+  await key("w");
   await key("s");
-  await until("!(" + sidebarFolded + ")", "␣ZS expands Sessions");
+  await until("!(" + sidebarFolded + ")", "␣WS expands Sessions");
   // V4 pane zoom is independent of Stage Zen (L2).
   await key(" ");
   await key("c");
@@ -29,11 +29,11 @@ async function checkFoldGroupFlow(
   await key(" ");
   await key("w"); await key("l"); await key("2");
   await until(panes + " === 2", "␣WL2 splits the stage");
-  await key(" "); await key("w"); await key("z");
-  await until(panes + " === 1", "␣WZ zooms the focused tile");
+  await key(" "); await key("z");
+  await until(panes + " === 1", "␣Z zooms the focused tile");
   await key(" ");
-  await key("w"); await key("z");
-  await until(panes + " === 2", "␣WZ restores the split");
+  await key("z");
+  await until(panes + " === 2", "␣Z restores the split");
   await key(" "); await key("w"); await key("l"); await key("1");
   await until(panes + " === 1", "␣WL1 restores the single tile");
   await key(" "); await key("u"); await key("z");
@@ -41,14 +41,14 @@ async function checkFoldGroupFlow(
   await key(" "); await key("u"); await key("z");
   await until("!(" + sidebarFolded + ") && !(" + promptFolded + ")", "␣UZ restores shell chrome");
   await key(" ");
-  await key("z");
+  await key("w");
   await key("p");
-  await until(promptFolded, "␣ZP collapses Prompt");
+  await until(promptFolded, "␣WP collapses Prompt");
   await key(" ");
-  await key("z");
+  await key("w");
   await key("a");
-  await until("!(" + sidebarFolded + ") && !(" + promptFolded + ")", "␣ZA expands all panes");
-  results.push("V4: ␣ZS/␣ZP toggle chrome; ␣WL2/WZ split, zoom and restore; ␣UZ Stage Zen; ␣ZA restores chrome");
+  await until("!(" + sidebarFolded + ") && !(" + promptFolded + ")", "␣WA expands all panes");
+  results.push("V4: ␣WS/␣WP toggle chrome; ␣WL2/␣Z split, zoom and restore; ␣UZ Stage Zen; ␣WA restores chrome");
 }
 
 export async function checkDefaultVimJj(

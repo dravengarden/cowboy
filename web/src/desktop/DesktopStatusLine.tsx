@@ -1,4 +1,5 @@
 import { useDesktopCountPrefix } from "./commands/desktopCountBuffer";
+import { SPATIAL_HINT_LAYER_ID } from "./commands/spatialHintJump";
 import { useDesktopShellChromeController } from "./useDesktopShellChromeController";
 import {
   DesktopStatusLineView,
@@ -283,6 +284,16 @@ export function desktopStatusLineLayerReading(
       ? { id: DESKTOP_LEADER_FOCUS_ID, kind: "leader" as const, label: "␣" }
       : undefined);
   if (!layer) return undefined;
+  if (layer.id === SPATIAL_HINT_LAYER_ID) {
+    return {
+      layer,
+      modeLabel: "HINT",
+      modeTooltip: "Spatial hint jump — type a visible label; Esc cancels",
+      paneLabel: "SPATIAL",
+      regionSegment: null,
+      regionTooltip: "Visible controls, nearest first",
+    };
+  }
   const kind = layer.kind.toUpperCase();
   if (layer.kind === "leader") {
     const group = leaderLayer?.startsWith("group:")

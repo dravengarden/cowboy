@@ -1,5 +1,6 @@
 import { DesktopCommandPalette } from "../commands/DesktopCommandPalette";
 import { DesktopHintLayer } from "../commands/DesktopHintLayer";
+import { DesktopSpatialHintOverlay } from "../commands/DesktopSpatialHintOverlay";
 import { DesktopRecentDialog } from "../commands/DesktopRecentDialog";
 import { DesktopLeaderMenu } from "../commands/DesktopLeaderMenu";
 import { DesktopShortcutsDialog } from "../commands/DesktopShortcutsDialog";
@@ -17,6 +18,7 @@ export function DesktopCockpitCommands({
   const ctrl = useCockpitCommands(options);
   return (
     <Box {...ctrl.steps} sx={{ display: "contents" }}>
+      <DesktopSpatialHintOverlay command={ctrl.spatialHintCommand} />
       {children}
       <DesktopLeaderMenu />
       <DesktopHintLayer />

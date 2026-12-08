@@ -24,6 +24,8 @@ import { activePaneSurface } from "../stage/tilingStore";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { paneChromeOwnsFocus } from "../verticalWorkspaceRegion";
 import { useDesktopStage } from "./stageContext";
+import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
+import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { detachableSession, useStageDetach } from "./useAgentsGroupController";
 
 export function PaneHeaderBadge({ pane }: { pane: PaneSlot }) {
@@ -197,7 +199,11 @@ export function PaneHeaderChrome({
             key={action.key}
             icon={action.icon}
             label={action.label}
-            shortcut={`␣W${action.key}`}
+            shortcut={
+              action.key === "Z"
+                ? desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleZoom).join(" ")
+                : `␣W${action.key}`
+            }
             scope="region"
             inScope={focused}
             active={action.active}

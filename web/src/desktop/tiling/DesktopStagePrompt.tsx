@@ -5,6 +5,8 @@ import { DesktopComposer } from "../DesktopComposer";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { paneChromeOwnsFocus } from "../verticalWorkspaceRegion";
 import { useDesktopCommandActions } from "../commands/DesktopCommandProvider";
+import { DESKTOP_SHORTCUTS } from "../commands/workspaceShortcuts";
+import { desktopShortcutCaps } from "../commands/DesktopKeycap";
 import { DesktopPromptRunConfigStrip } from "../prompt/DesktopPromptRunConfigStrip";
 import { guardToolbarClick } from "../prompt/PromptChip";
 import { useDesktopStage } from "./stageContext";
@@ -90,7 +92,7 @@ export function DesktopStagePrompt() {
           />
           <ChromeAction
             icon={<KeyboardDoubleArrowLeft />}
-            shortcut="␣ZP"
+            shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.togglePrompt).join(" ")}
             label="Fold Prompt"
             scope="region"
             inScope={promptFocused}

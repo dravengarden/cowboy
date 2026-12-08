@@ -45,8 +45,6 @@ export const DESKTOP_LEADER_GROUPS: Readonly<Record<string, string>> = {
   // Layout: cycle regions and resize splits.
   w: "Window",
   wl: "Layout",
-  // Pane folding and zoom (Vim's `z` fold/zoom prefix).
-  z: "Fold",
   // Presentation toggles.
   u: "Interface",
   // The tab strip, on LazyVim's buffer keys.
@@ -117,6 +115,7 @@ export const DESKTOP_WORKSPACE_KEYS = {
   // Rename the current Session (a Draft's name is its title, also `␣R`).
   rename: "R",
   commandPalette: "K",
+  spatialHintJump: ";",
   // The Sessions group mirrors Top bar: the doubled key focuses the surface,
   // the rest act on its tree from any focus. `Z` is Vim's fold prefix.
   focusSessions: "SS",
@@ -168,14 +167,11 @@ export const DESKTOP_WORKSPACE_KEYS = {
   composerAttach: "F",
   composerJumpFront: "J",
   composerMore: "M",
-  // Pane folding & zoom live in the Fold group (`␣Z`, Vim's fold/zoom prefix),
-  // using each pane's own letter (`␣ZS` Sessions, `␣ZP` Prompt, `␣ZC`
-  // Conversation), `␣ZZ` to zoom/restore the focused pane, and `␣ZA` to
-  // expand every pane.
-  toggleSessions: "ZS",
-  togglePrompt: "ZP",
-  toggleConversation: "ZC",
-  toggleZoom: "WZ",
+  // Window owns pane folding; zoom is a single root stroke.
+  toggleSessions: "WS",
+  togglePrompt: "WP",
+  toggleConversation: "WC",
+  toggleZoom: "Z",
   stageZen: "UZ",
   themePicker: "UT",
   promptTarget: "WT",
@@ -183,11 +179,11 @@ export const DESKTOP_WORKSPACE_KEYS = {
   paneDetach: "WD",
   paneClose: "WX",
   paneNew: "WN",
-  panePlan: "WP",
+  panePlan: "WO",
   layout: "WL",
   runConfig: "TR",
   approval: "A",
-  expandAllPanes: "ZA",
+  expandAllPanes: "WA",
 } as const;
 
 /**
@@ -267,6 +263,7 @@ export const DESKTOP_SHORTCUTS = {
   sessionsTrash: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsTrash),
   sessionsJump: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsJump),
   commandPalette: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.commandPalette),
+  spatialHintJump: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.spatialHintJump),
   runConfig: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.runConfig),
   stageZen: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.stageZen),
   themePicker: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.themePicker),
@@ -332,8 +329,9 @@ export const DESKTOP_FOCUS_CALLS_SHORTCUT = DESKTOP_SHORTCUTS.focusCalls;
 export const DESKTOP_RESIZE_SELECT_SHORTCUT = DESKTOP_SHORTCUTS.resize;
 export const DESKTOP_RESIZE_HINT = DESKTOP_SHORTCUTS.resize;
 
-/** One stable meaning for every workspace-prefix continuation in a Session;
- *  the Draft surface adds DESKTOP_DOCUMENT_COMMANDS. */
+/** Legacy workspace-prefix fallbacks in a Session; the Draft surface adds
+ *  DESKTOP_DOCUMENT_COMMANDS. New host commands (including spatial hint jump)
+ *  resolve directly from their registered sequences. */
 export const DESKTOP_WORKSPACE_COMMANDS: Readonly<Record<string, string>> = {
   // A group: `␣SS` focuses Sessions, `␣SZ` folds its tree.
   s: "group:s",
@@ -352,7 +350,7 @@ export const DESKTOP_WORKSPACE_COMMANDS: Readonly<Record<string, string>> = {
   m: "composer.more",
   // Groups, not commands: their layers hold layout, folding and toggles.
   w: "group:w",
-  z: "group:z",
+  z: "workspace.toggleZoom",
   u: "group:u",
   b: "group:b",
   "[": "tabs.previous",
