@@ -495,6 +495,8 @@ export function useComposerDraftController(
 
 const EMPTY_QUEUED_MESSAGES: QueuedMessage[] = [];
 
+/** Delivery decisions use the entire queue. Panel rendering uses
+ *  useVisibleQueueRows instead, so a head in Transcript still counts here. */
 export function useComposerQueue(sessionId: string): QueuedMessage[] {
   return useStoreSelector((snapshot) => snapshot.queues.get(sessionId) ?? EMPTY_QUEUED_MESSAGES);
 }

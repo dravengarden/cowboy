@@ -1,33 +1,43 @@
-/** Real Transcript, Composer and store over an isolated transport: a prompt the
- *  Hub holds while the session's Machine reconnects is mirrored in the
- *  conversation as an outgoing message that names the wait, stays in the Queue
- *  panel, and can be cancelled to Drafts until the Hub takes it. */
-import { createRoot } from "react-dom/client";
-import { flushSync } from "react-dom";
+/** Real Transcript and Composer on both product surfaces over an isolated
+ * transport. A Hub-queued head has one home; followers stay in Queue through
+ * dispatch, cancellation, pause, and edit/context holds. */
 import { Box, CssBaseline } from "@mui/material";
+import { flushSync } from "react-dom";
+import { createRoot } from "react-dom/client";
+import { PREFERENCES_CHANGED } from "./aboutPreferences";
 import { BrowserProductTheme } from "./browserProductTheme";
-import { SurfaceProvider } from "./surface/SurfaceProfile";
+import { ComposerWorkspace } from "./Composer";
+import { expandComposerStackPanel } from "./composerStackAccordion";
 import { DesktopCommandProvider } from "./desktop/commands/DesktopCommandProvider";
 import { DesktopWorkspaceProvider } from "./desktop/DesktopWorkspaceController";
-import { ComposerWorkspace } from "./Composer";
-import { Transcript } from "./Transcript";
+import { setPendingEdit } from "./pendingEditStore";
 import { bindProductSyncPrincipal } from "./productSyncIdentity";
-import { openSession, useStore } from "./store";
-import { ComposerRecovery } from "./PutBackButton";
 import type { Envelope, MachineSummary, SessionMeta, WireQueued } from "./protocol";
+import { ComposerRecovery } from "./PutBackButton";
+import type { SessionContext } from "./sessionContext";
+import { openSession, setQueueEditing, useStore } from "./store";
+import { classifySurface } from "./surface/profile";
+import { SurfaceScope } from "./surface/SurfaceProfile";
+import { Transcript } from "./Transcript";
 
-export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]> {
-  const originalFetch = globalThis.fetch;
-  const originalSocket = globalThis.WebSocket;
-  const session: SessionMeta = {
-    id: "outgoing",
-    title: "Outgoing delivery",
-    provider: "example",
-    cwd: "/fixture",
-    status: "running",
-    machine_id: "ovh",
+const PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const CANCEL = "button[aria-label='Cancel and keep it in Drafts']";
+const BUBBLE = "[data-optimistic-user-bubble='outgoing']";
+type Surface = "mobile" | "desktop";
+
+function message(id: string, text: string, image = false): WireQueued {
+  return {
+    id,
+    text,
+    cmid: `c-${id}`,
+    origin: { kind: "owner" },
+    content: image ? [{ type: "image", mimeType: "image/png", data: PNG }] : [],
   };
-  const machine = (connected: boolean): MachineSummary => ({
+}
+
+function machine(connected: boolean): MachineSummary {
+  return {
     id: "ovh",
     display_name: "ovh",
     platform: "linux",
@@ -38,43 +48,95 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
     schedulable: true,
     workspaces: [],
     components: [],
-  } as unknown as MachineSummary);
-  const prompt: WireQueued = {
-    id: "q-1",
-    text: "Explain stitch from first principles",
-    content: [],
-    cmid: "c-stitch",
-    origin: { kind: "owner" },
+  } as unknown as MachineSummary;
+}
+
+export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]> {
+  const originalFetch = globalThis.fetch;
+  const originalSocket = globalThis.WebSocket;
+  const session: SessionMeta = {
+    id: "outgoing",
+    title: "Outgoing delivery",
+    provider: "example",
+    cwd: "/fixture",
+    status: "starting",
+    machine_id: "ovh",
   };
-  let queue: WireQueued[] = [prompt];
+  let meta = session;
+  let queue: WireQueued[] = [];
   let drafts: WireQueued[] = [];
+  let editing: string | null = null;
+  let editingToken: string | null = null;
   let version = 0;
+  let machineRevision = 0;
+  let context: SessionContext = {
+    revision: 1,
+    applied_revision: 1,
+    sources: [],
+    next_agent: null,
+    source_sessions: [],
+    delivery: null,
+    max_sources: 4,
+  };
   const timeline: Envelope[] = [];
   let socket: FixtureSocket | undefined;
   const commands: Array<Record<string, unknown>> = [];
-  const results: string[] = [];
   const check = (ok: unknown, message: string): void => {
     if (!ok) throw new Error(message);
-    results.push(message);
   };
   const until = async (predicate: () => boolean, message: string): Promise<void> => {
-    for (let i = 0; i < 150; i++) {
+    for (let i = 0; i < 200; i++) {
       if (predicate()) return;
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    throw new Error(`${message}; commands=${JSON.stringify(commands.map((c) => c.type))}; body=${
-      document.body.textContent?.slice(0, 400)
-    }`);
+    throw new Error(
+      `${message}; commands=${JSON.stringify(commands.map((c) => c.type))}; body=${document.body.textContent?.slice(
+        0,
+        800,
+      )}`,
+    );
   };
-  const publishQueue = (): void => {
-    version += 1;
+  const publishQueue = (extra: string[] = []): void => {
     socket?.publish({
       type: "sync_patch",
       state: `queue:${session.id}`,
-      version,
-      value: { queue, drafts },
-      confirmed: [],
+      version: ++version,
+      value: { queue, drafts, editing, editing_token: editingToken },
+      confirmed: [...queue, ...drafts].flatMap((row) => (row.cmid ? [row.cmid] : [])).concat(extra),
     });
+  };
+  const publishSession = (next: SessionMeta): void => {
+    meta = next;
+    socket?.publish({ type: "sessions", sessions: [meta] });
+  };
+  const publishMachine = (connected: boolean): void => {
+    socket?.publish({
+      type: "machines",
+      revision: ++machineRevision,
+      machines: [machine(connected)],
+    });
+  };
+  const stageAgent = (staged: boolean): void => {
+    context = {
+      ...context,
+      revision: context.revision + 1,
+      applied_revision: staged ? context.applied_revision : context.revision + 1,
+      next_agent: staged
+        ? {
+            provider: "example",
+            provider_account_id: "fixture",
+            machine_id: "ovh",
+            runtime_machine_id: null,
+            cwd: "/fixture",
+            preset: null,
+          }
+        : null,
+    };
+    globalThis.dispatchEvent(
+      new CustomEvent(PREFERENCES_CHANGED, {
+        detail: { [`session_context:${session.id}`]: context.revision },
+      }),
+    );
   };
   class FixtureSocket {
     static OPEN = 1;
@@ -90,8 +152,8 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
       socket = this;
       setTimeout(() => {
         this.onopen?.();
-        this.publish({ type: "machines", revision: 1, machines: [machine(false)] });
-        this.publish({ type: "sessions", sessions: [session] });
+        publishMachine(true);
+        publishSession(meta);
         this.publish({ type: "bootstrap_complete" });
         publishQueue();
       }, 20);
@@ -106,19 +168,30 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
         this.publish(command);
         return;
       }
-      // The Hub moves the queued row to drafts, keeping id and cmid.
-      if (command.type === "move_to_draft" || command.type === "queued_to_draft") {
+      const extra = typeof command.cmid === "string" ? [command.cmid] : [];
+      if (command.type === "queued_to_draft" || command.type === "move_to_draft") {
         const moved = queue.find((row) => row.id === command.id);
         queue = queue.filter((row) => row.id !== command.id);
         if (moved) drafts = [...drafts, moved];
-        version += 1;
-        this.publish({
-          type: "sync_patch",
-          state: `queue:${session.id}`,
-          version,
-          value: { queue, drafts },
-          confirmed: typeof command.cmid === "string" ? [command.cmid] : [],
-        });
+        publishQueue(extra);
+      } else if (command.type === "set_queue_editing") {
+        editing = typeof command.id === "string" ? command.id : null;
+        editingToken = typeof command.token === "string" ? command.token : null;
+        publishQueue();
+      } else if (command.type === "reorder_queue") {
+        const order = command.order as string[];
+        queue = [...queue].sort(
+          (a, b) =>
+            (order.includes(a.id) ? order.indexOf(a.id) : order.length) -
+            (order.includes(b.id) ? order.indexOf(b.id) : order.length),
+        );
+        publishQueue();
+      } else if (command.type === "remove_queued") {
+        queue = queue.filter((row) => row.id !== command.id);
+        publishQueue(extra);
+      } else if (command.type === "clear_queue") {
+        queue = [];
+        publishQueue();
       }
     }
     close(): void {
@@ -141,99 +214,442 @@ export async function runOutgoingDeliveryBrowserConformance(): Promise<string[]>
     }
     if (path.endsWith("/bootstrap")) {
       return Response.json({
-        messages: [{ type: "snapshot", session_id: session.id, events: timeline, reached_start: true }],
+        messages: [
+          { type: "snapshot", session_id: session.id, events: timeline, reached_start: true },
+        ],
       });
     }
+    if (path.endsWith("/context")) return Response.json(context);
     if (path === "/api/usage") return Response.json({ providers: [], observed_at_ms: Date.now() });
     return new Response("Unavailable in isolated fixture", { status: 404 });
   }) as typeof fetch;
   const container = document.createElement("div");
-  container.style.cssText = "height:760px;max-height:100vh;width:390px;max-width:100%;margin:auto";
   document.body.append(container);
   const root = createRoot(container);
-  function Fixture(): React.JSX.Element {
+
+  function Fixture({ surface }: { surface: Surface }): React.JSX.Element {
     const state = useStore();
-    const meta = state.sessionsById.get(session.id) ?? session;
+    const current = state.sessionsById.get(session.id) ?? meta;
+    const desktop = surface === "desktop";
+    const profile = classifySurface({
+      finePointer: desktop,
+      hover: desktop,
+      tabletWidth: desktop,
+      touchCapable: !desktop,
+      desktopHost: desktop,
+    });
     return (
-      <SurfaceProvider>
+      <SurfaceScope profile={profile}>
         <BrowserProductTheme>
           <CssBaseline />
           <DesktopWorkspaceProvider>
             <DesktopCommandProvider>
-              <Box sx={{ height: "100%", display: "flex", flexDirection: "column" }}>
-                <ComposerRecovery.Provider value>
-                  <Transcript
+              <Box
+                sx={{ height: "100%", display: "flex", flexDirection: desktop ? "row" : "column" }}
+              >
+                <Box
+                  data-desktop-pane={desktop ? "conversation" : undefined}
+                  sx={{
+                    flex: 1,
+                    minHeight: 0,
+                    minWidth: 0,
+                    display: "flex",
+                    flexDirection: "column",
+                  }}
+                >
+                  <ComposerRecovery.Provider value>
+                    <Transcript
+                      sessionId={session.id}
+                      provider={session.provider}
+                      cwd={session.cwd}
+                      status={current.status}
+                      timeline={state.timelines.get(session.id) ?? []}
+                      loading={false}
+                      connected={state.connected}
+                      desktopNavigation={desktop}
+                    />
+                  </ComposerRecovery.Provider>
+                </Box>
+                <Box
+                  data-desktop-pane={desktop ? "prompt" : undefined}
+                  sx={{
+                    ...(desktop
+                      ? { width: 400, minHeight: 0, display: "flex", flexDirection: "column" }
+                      : { flexShrink: 0 }),
+                    minWidth: 0,
+                  }}
+                >
+                  <ComposerWorkspace
                     sessionId={session.id}
-                    provider={session.provider}
-                    cwd={session.cwd}
-                    status={meta.status}
-                    timeline={state.timelines.get(session.id) ?? []}
-                    loading={false}
-                    connected={state.connected}
+                    status={current.status}
+                    surface={surface}
+                    variant={desktop ? "column" : "overlay"}
                   />
-                </ComposerRecovery.Provider>
-                <ComposerWorkspace sessionId={session.id} status={meta.status} />
+                </Box>
               </Box>
             </DesktopCommandProvider>
           </DesktopWorkspaceProvider>
         </BrowserProductTheme>
-      </SurfaceProvider>
+      </SurfaceScope>
     );
   }
-  const bubble = (): HTMLElement | null =>
-    container.querySelector<HTMLElement>("[data-optimistic-user-bubble='outgoing']");
-  const queuePanel = (): Element | null => container.querySelector("[data-mobile-pending-panel='queued']");
-  try {
-    flushSync(() => root.render(<Fixture />));
-    openSession(session.id);
-    await until(() => bubble() !== null, "held prompt stays in the conversation");
-    check(bubble()!.textContent?.includes("Explain stitch"), "outgoing bubble shows the prompt text");
-    check(
-      container.textContent?.includes("Waiting for Machine ovh to reconnect"),
-      "outgoing bubble names the disconnected Machine",
-    );
-    check(queuePanel() !== null, "the Queue panel keeps the row and its controls");
 
-    socket!.publish({ type: "machines", revision: 2, machines: [machine(true)] });
+  const outgoing = (): HTMLElement[] => Array.from(container.querySelectorAll(BUBBLE));
+  const panel = (surface: Surface, kind: "queued" | "draft"): HTMLElement | null =>
+    container.querySelector(
+      surface === "mobile"
+        ? `[data-mobile-pending-panel='${kind}']`
+        : `[data-desktop-region='prompt.${kind}']`,
+    );
+  const rows = (surface: Surface, kind: "queued" | "draft"): HTMLElement[] =>
+    Array.from(
+      panel(surface, kind)?.querySelectorAll<HTMLElement>(
+        surface === "mobile" ? "[data-mobile-pending-row]" : "[data-desktop-item]",
+      ) ?? [],
+    );
+  const countMatches = (surface: Surface, count: number): boolean => {
+    if (surface === "mobile")
+      return count === 0
+        ? panel(surface, "queued") === null
+        : panel(surface, "queued")?.textContent?.includes(`${count} Queued Message`) === true;
+    return (
+      container
+        .querySelector("[data-composer-action='companion-queue']")
+        ?.firstElementChild?.textContent?.trim() === String(count)
+    );
+  };
+  const showPanel = async (surface: Surface, kind: "queued" | "draft"): Promise<void> => {
+    if (surface === "mobile") {
+      expandComposerStackPanel(kind);
+      return;
+    }
+    const chip = container.querySelector<HTMLButtonElement>(
+      `[data-composer-action='companion-${kind === "queued" ? "queue" : "drafts"}']`,
+    );
+    if (chip?.getAttribute("aria-expanded") !== "true") chip?.click();
+    await until(() => panel(surface, kind)?.hidden === false, `${surface}: open ${kind} companion`);
+  };
+  const homes = async (
+    surface: Surface,
+    transcript: WireQueued[],
+    pending: WireQueued[],
+    description: string,
+  ): Promise<void> => {
+    await until(() => {
+      const bubbles = outgoing();
+      const items = rows(surface, "queued");
+      return (
+        bubbles.length === transcript.length &&
+        transcript.every((prompt) =>
+          bubbles.some((node) => node.textContent?.includes(prompt.text)),
+        ) &&
+        items.length === pending.length &&
+        pending.every((prompt, i) => items[i]?.textContent?.includes(prompt.text)) &&
+        countMatches(surface, pending.length)
+      );
+    }, `${surface}: ${description}`);
+  };
+  const clearPanel = async (surface: Surface): Promise<void> => {
+    const queuePanel = panel(surface, "queued")!;
+    if (surface === "desktop") {
+      queuePanel.querySelector<HTMLButtonElement>("[data-composer-action='clear-all']")!.click();
+    } else {
+      queuePanel.querySelector<HTMLButtonElement>("button[aria-label='Queue actions']")!.click();
+      const menuItem = () =>
+        Array.from(document.querySelectorAll<HTMLElement>("[role='menuitem']")).find((item) =>
+          item.textContent?.includes("Clear all"),
+        );
+      await until(() => menuItem() !== undefined, "mobile: queue actions menu");
+      menuItem()!.click();
+    }
+    const title =
+      surface === "desktop" ? "Remove queued message(s)?" : "Clear all queued messages?";
+    await until(
+      () => document.body.textContent?.includes(title) === true,
+      `${surface}: clear confirmation`,
+    );
+    const label = surface === "desktop" ? "Remove" : "Clear all";
+    const button = Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(
+      (item) => item.textContent?.trim().startsWith(label) && item.getClientRects().length > 0,
+    );
+    check(button, `${surface}: confirm clear button`);
+    button!.click();
+  };
+  const moveFirstFollowerDown = async (surface: Surface): Promise<void> => {
+    const [first, second] = rows(surface, "queued");
+    const before = commands.length;
+    if (surface === "desktop") {
+      first!.focus();
+      first!.querySelector<HTMLButtonElement>("[data-desktop-item-action='down']")!.click();
+    } else {
+      const grip = first!.querySelector<HTMLButtonElement>("button[aria-label='Drag to reorder']")!;
+      // The mobile disclosure has a short height transition. Measure only
+      // after it settles, like a user picking up the visible handle.
+      await new Promise((resolve) => setTimeout(resolve, 260));
+      const from = grip.getBoundingClientRect();
+      const to = second!.getBoundingClientRect();
+      const point = { clientX: from.x + from.width / 2, clientY: from.y + from.height / 2 };
+      grip.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          ...point,
+          bubbles: true,
+          pointerId: 1,
+          pointerType: "mouse",
+          isPrimary: true,
+          button: 0,
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      for (const type of ["pointermove", "pointerup"])
+        globalThis.dispatchEvent(
+          new PointerEvent(type, {
+            ...point,
+            clientY: to.bottom,
+            pointerId: 1,
+            pointerType: "mouse",
+            isPrimary: true,
+            button: 0,
+          }),
+        );
+    }
+    await until(
+      () => commands.slice(before).some((command) => command.type === "reorder_queue"),
+      `${surface}: tail reorder sent`,
+    );
+  };
+
+  async function runSurface(surface: Surface): Promise<string[]> {
+    const a = message(`${surface}-a`, `Explain stitch ${surface}`, true);
+    const b = message(`${surface}-b`, `Follow-up ${surface}`);
+    const c = message(`${surface}-c`, `Third prompt ${surface}`);
+    const results: string[] = [];
+    queue = [a];
+    drafts = [];
+    editing = editingToken = null;
+    meta = session;
+    container.style.cssText = `height:760px;max-height:100vh;width:${surface === "desktop" ? 1100 : 390}px;max-width:100%;margin:auto`;
+    flushSync(() => root.render(<Fixture key={surface} surface={surface} />));
+    if (socket) {
+      publishSession(session);
+      publishMachine(true);
+      publishQueue();
+    } else openSession(session.id);
+    await homes(surface, [a], [], "starting head owns the transcript, not Queue");
+    check(
+      container.textContent?.includes("Starting the agent…"),
+      `${surface}: startup wait is named`,
+    );
+    check(
+      outgoing()[0]?.querySelector("img"),
+      `${surface}: the outgoing bubble includes the image`,
+    );
+    check(
+      container.querySelector<HTMLButtonElement>(CANCEL)?.disabled === false,
+      `${surface}: outgoing can be cancelled`,
+    );
+    if (surface === "desktop") await showPanel(surface, "queued");
+    results.push(
+      "Starting image/text head has one home and an accessible Cancel; Queue count is zero",
+    );
+
+    queue = [a, b];
+    publishQueue();
+    await homes(surface, [a], [b], "only the head is outgoing");
+    await showPanel(surface, "queued");
+    // Ordinary panel operations must be translated back to the complete raw
+    // order; the outgoing head is not one of the rows being rearranged/cleared.
+    queue = [a, b, c];
+    publishQueue();
+    await homes(surface, [a], [b, c], "two followers");
+    await moveFirstFollowerDown(surface);
+    await homes(surface, [a], [c, b], "tail reorder keeps the outgoing head first");
+    check(
+      queue.map((row) => row.id).join() === [a.id, c.id, b.id].join(),
+      `${surface}: complete wire order preserves the head`,
+    );
+    const beforeClear = commands.length;
+    await clearPanel(surface);
+    await homes(surface, [a], [], "clear only the displayed followers");
+    await until(
+      () => queue.length === 1 && queue[0]?.id === a.id,
+      `${surface}: head survives clear`,
+    );
+    check(
+      !commands.slice(beforeClear).some((command) => command.type === "clear_queue"),
+      `${surface}: filtered clear never clears unseen head`,
+    );
+    queue = [a, b];
+    publishQueue();
+    await homes(surface, [a], [b], "one follow-up");
+    await showPanel(surface, "queued");
+    const follower = rows(surface, "queued")[0];
+    results.push(
+      "Followers appear only in Queue with matching counts; reorder and clear preserve the head",
+    );
+
+    publishMachine(false);
+    await until(
+      () => container.textContent?.includes("Waiting for Machine ovh to reconnect") === true,
+      `${surface}: Machine wait`,
+    );
+    await homes(surface, [a], [b], "Machine wait preserves ownership");
+    publishMachine(true);
+    publishSession({ ...session, status: "running", resource_wait: "Waiting for resources" });
+    await until(
+      () => container.textContent?.includes("Waiting for resources") === true,
+      `${surface}: resource wait`,
+    );
+    publishSession({ ...session, status: "running" });
     await until(
       () => container.textContent?.includes("Sending…") === true,
-      "reconnected Machine turns the wait into sending",
+      `${surface}: Sending wait`,
     );
-    check(!container.textContent?.includes("Waiting for Machine"), "Machine wait clears on reconnect");
+    check(
+      rows(surface, "queued")[0] === follower,
+      `${surface}: the follower never remounted during wait changes`,
+    );
+    results.push("Machine, resource and Sending waits leave the follower in place");
 
-    socket!.publish({ type: "sessions", sessions: [{ ...session, status: "busy" }] });
-    await until(() => bubble() === null, "a running turn ends the mirror");
-    check(queuePanel() !== null, "queued behind a running turn, the prompt lives in the Queue panel");
+    publishSession({ ...meta, paused: true });
+    await homes(surface, [], [a, b], "pause gives both rows to Queue");
+    publishSession({ ...meta, paused: false });
+    await homes(surface, [a], [b], "resume returns only the head to Transcript");
+    results.push("Pause and resume exchange ownership without duplicate rows");
 
-    socket!.publish({ type: "sessions", sessions: [{ ...session, status: "crashed" }] });
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    check(bubble() === null, "a stopped agent with no wait claims no automatic send");
+    // Local and remote editing signals drive both homes, including an
+    // unconfirmed local lease. The fixture echoes its token independently.
+    setQueueEditing(session.id, b.id);
+    await homes(surface, [], [a, b], "local edit hold gives Queue both rows");
+    setQueueEditing(session.id, null);
+    await homes(surface, [a], [b], "local hold release");
+    editing = b.id;
+    publishQueue();
+    await homes(surface, [], [a, b], "remote edit hold gives Queue both rows");
+    editing = null;
+    publishQueue();
+    await homes(surface, [a], [b], "remote hold release");
+    results.push("Local and remote edit holds give Queue its complete list");
 
-    socket!.publish({ type: "sessions", sessions: [session] });
-    await until(() => bubble() !== null, "running again, the prompt is outgoing");
-    const cancel = container.querySelector<HTMLButtonElement>("button[aria-label='cancel send']");
-    check(cancel !== null, "a queued outgoing prompt offers cancel");
+    stageAgent(true);
+    await homes(surface, [], [a, b], "staged agent owns its queued prompts");
+    stageAgent(false);
+    await homes(surface, [a], [b], "cleared staging returns outgoing ownership");
+    results.push("A staged agent switch returns the outgoing head to Queue");
+
+    const cancel = container.querySelector<HTMLButtonElement>(CANCEL);
+    check(cancel, `${surface}: head Cancel is present`);
+    const beforeCancel = commands.length;
     cancel!.click();
-    await until(() => bubble() === null, "cancel retires the outgoing bubble");
+    await homes(surface, [b], [], "cancelling the head promotes the follower");
     await until(
-      () => commands.some((command) => command.type === "queued_to_draft"),
-      "cancel asks the Hub to keep the prompt as a draft",
+      () => rows(surface, "draft").some((row) => row.textContent?.includes(a.text)),
+      `${surface}: cancelled text is in Drafts`,
     );
-    check(!commands.some((command) => command.type === "remove_queued"), "cancel moves to drafts and never deletes");
+    await showPanel(surface, "draft");
+    await until(
+      () =>
+        commands
+          .slice(beforeCancel)
+          .some((command) => command.type === "queued_to_draft" && command.id === a.id),
+      `${surface}: cancel sent queued_to_draft`,
+    );
+    check(
+      !commands.slice(beforeCancel).some((command) => command.type === "remove_queued"),
+      `${surface}: cancel never deletes`,
+    );
+    check(
+      queue.length === 1 && drafts[0]?.content[0]?.data === PNG,
+      `${surface}: cancelled draft retains image bytes`,
+    );
+    results.push("Cancel moves the head and its image to Drafts and promotes the follower");
 
-    // The Hub takes the next prompt: it lingers for its echo without Cancel.
-    queue = [{ ...prompt, id: "q-2", cmid: "c-next", text: "Next prompt" }];
+    queue = [b, c];
+    publishQueue();
+    await homes(surface, [b], [c], "new follow-up waits in Queue");
+    await showPanel(surface, "queued");
+    const steady = rows(surface, "queued")[0];
+    // Hub queue patch precedes the busy status; deliberately leave time for
+    // this frame to paint. C must not masquerade as the outgoing head.
+    queue = [c];
+    publishQueue();
+    await homes(surface, [b], [c], "departed head lingers, follower stays put");
+    await until(
+      () => container.querySelector(CANCEL) === null,
+      `${surface}: departed head cannot be cancelled`,
+    );
+    publishSession({ ...session, status: "busy" });
+    await homes(surface, [b], [c], "busy turn keeps the follower in Queue");
+    check(
+      rows(surface, "queued")[0] === steady,
+      `${surface}: follower stays mounted across dispatch`,
+    );
+    results.push(
+      "Dequeue-before-busy retains the departed head without Cancel and never promotes the follower",
+    );
+
+    const echo: Envelope = {
+      session_id: session.id,
+      seq: timeline.length + 1,
+      cmid: b.cmid!,
+      kind: "update",
+      update: { sessionUpdate: "user_message_chunk", content: { type: "text", text: b.text } },
+    };
+    timeline.push(echo);
+    socket!.publish({ type: "event", envelope: echo });
+    await homes(surface, [], [c], "echo retires the outgoing overlay");
+    check(
+      Array.from(container.querySelectorAll("[data-transcript-message-body]")).some((node) =>
+        node.textContent?.includes(b.text),
+      ),
+      `${surface}: the agent echo remains in the conversation`,
+    );
+    check(rows(surface, "queued")[0] === steady, `${surface}: follower stays mounted across echo`);
+    results.push("The agent echo replaces the outgoing overlay while Queue stays steady");
+    // Reset the fixture while busy, before mounting the other product surface.
+    // A queue replacement while idle would instead look like a dispatch.
+    queue = [];
     drafts = [];
     publishQueue();
-    await until(() => bubble() !== null, "a new queued prompt is outgoing");
-    queue = [];
-    publishQueue();
-    await until(
-      () => bubble() !== null && container.querySelector("button[aria-label='cancel send']") === null,
-      "a prompt the Hub took lingers without Cancel",
-    );
-    check(true, "a departed prompt cannot be cancelled into nothing");
+    await homes(surface, [], [], "reset between surfaces");
     return results;
+  }
+
+  try {
+    const mobile = await runSurface("mobile");
+    const desktop = await runSurface("desktop");
+    // A reload may find a local edit of the head before the server has seen
+    // this device's renewed hold. Recovery still uses the raw queue.
+    const recovered = message("recovered-head", "Original recovered prompt");
+    setPendingEdit({
+      sessionId: session.id,
+      kind: "queued",
+      id: recovered.id,
+      text: "Uncommitted edit of recovered prompt",
+      attachments: [],
+      baseText: recovered.text,
+      baseAttachments: [],
+    });
+    queue = [recovered];
+    publishSession(session);
+    publishQueue();
+    flushSync(() => root.render(<Fixture key="mobile-recovery" surface="mobile" />));
+    await until(() => {
+      const editingRow = container.querySelector("[data-mobile-pending-row-editing='true']");
+      return (
+        outgoing().length === 0 &&
+        countMatches("mobile", 1) &&
+        (editingRow?.querySelector("textarea")?.value === "Uncommitted edit of recovered prompt" ||
+          editingRow
+            ?.querySelector(".cm-content")
+            ?.textContent?.includes("Uncommitted edit of recovered prompt") === true)
+      );
+    }, "mobile: the otherwise-outgoing head recovers its pending edit and hold");
+    check(editing === recovered.id, "recovered edit renewed the Hub's hold");
+    check(mobile.length === desktop.length, "both product surfaces exercised the same contract");
+    return mobile.map((description, i) => {
+      check(description === desktop[i], "surface check descriptions agree");
+      return `Mobile + Desktop: ${description}${i === 4 ? "; Mobile also restores a local edit of the hidden head" : ""}`;
+    });
   } finally {
     root.unmount();
     container.remove();

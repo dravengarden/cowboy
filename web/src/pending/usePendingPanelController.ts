@@ -12,6 +12,7 @@ import { trashAllSessionDrafts } from "../documents/sessionDraftTrash";
 import { useConfirmEnter } from "../Kbd";
 import { pendingPanelDisclosureDecision } from "../pendingEditLifecycle";
 import { recoverPendingEditId } from "../pendingEditStore";
+import { getQueueEditHoldId } from "../queueEditingHold";
 import {
   PENDING_ARRIVAL_FLASH_MS,
   type PendingArrival,
@@ -22,15 +23,13 @@ import type { AvailableCommand, Status } from "../protocol";
 import type { SessionContext } from "../sessionContext";
 import { useServices } from "../services";
 import {
-  clearQueue,
   type QueuedMessage,
   reorderDrafts,
-  reorderQueue,
   setQueueEditing,
   useStoreSelector,
 } from "../store";
+import { clearPanelQueue, reorderPanelQueue, usePendingPanelSortable } from "../useDeliveryAndQueueStore";
 import { useReliableTouchTap } from "../useReliableTouchTap";
-import { useSortable } from "../useSortable";
 import type { PendingEditController } from "./pendingRowHelpers";
 
 export interface PendingPanelProps {
@@ -48,6 +47,30 @@ export interface PendingPanelProps {
   desktopEditingHeld?: boolean | undefined;
   desktopPreferredFocusId?: string | null | undefined;
   onDesktopEditRow?: ((msg: QueuedMessage, entryMode: "insert" | "normal") => void) | undefined;
+}
+
+/** A recovered edit may belong to the otherwise outgoing head. Re-establish
+ *  its local hold from the raw rows so the panel can mount and recover it;
+ *  filtering first would strand the edit until a later turn. */
+export function useRecoverOutgoingQueueEdit(
+  sessionId: string,
+  queue: readonly QueuedMessage[],
+  visibleQueue: readonly QueuedMessage[],
+): void {
+  const claimed = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (queue.length === visibleQueue.length || getQueueEditHoldId(sessionId)) return;
+    const id = recoverPendingEditId(sessionId, "queued", queue);
+    if (id && id === queue[0]?.id) {
+      claimed.current = id;
+      setQueueEditing(sessionId, id);
+    }
+  }, [sessionId, queue, visibleQueue]);
+  useLayoutEffect(() => () => {
+    if (claimed.current && getQueueEditHoldId(sessionId) === claimed.current)
+      setQueueEditing(sessionId, null);
+    claimed.current = null;
+  }, [sessionId]);
 }
 
 function usePendingArrivalFlash(
@@ -179,7 +202,7 @@ function useDesktopPendingEvents({
       const order = [...sortableOrder];
       order.splice(current, 1);
       order.splice(next, 0, id);
-      if (kind === "queued") reorderQueue(sessionId, order);
+      if (kind === "queued") reorderPanelQueue(sessionId, order);
       else reorderDrafts(sessionId, order);
       requestAnimationFrame(() =>
         list
@@ -317,7 +340,7 @@ function usePendingPanelDisclosure({
     if (bulkConfirm === "clear-all") {
       haptics.important();
       if (kind === "queued" && items.some((item) => item.currentTurn)) return;
-      if (kind === "queued") await clearQueue(sessionId);
+      if (kind === "queued") await clearPanelQueue(sessionId, items);
       else await trashAllSessionDrafts(sessionId, items);
     }
     setBulkConfirm(null);
@@ -436,28 +459,19 @@ export function usePendingPanelController(props: PendingPanelProps) {
     if (count < 2 && reordering) setReordering(false);
   }, [count, reordering]);
   useEffect(() => {
-    if (desktop || kind !== "queued") return undefined;
+    if (desktop || kind !== "queued" || editingId === null) return undefined;
     setQueueEditing(sessionId, editingId);
-    return (): void => setQueueEditing(sessionId, null);
+    return (): void => {
+      if (getQueueEditHoldId(sessionId) === editingId) setQueueEditing(sessionId, null);
+    };
   }, [desktop, kind, sessionId, editingId]);
 
-  const sortable = useSortable({
-    ids: items.filter((m) => !m.currentTurn).map((m) => m.id),
+  const sortable = usePendingPanelSortable({
+    sessionId,
+    kind,
+    items,
     scrollContainer: () => scrollRef.current,
-    onReorder: (order) =>
-      kind === "queued" ? reorderQueue(sessionId, order) : reorderDrafts(sessionId, order),
-    onDragStart: (): void => {
-      if (kind === "queued" && !desktopEditingHeld) {
-        const head = items[0];
-        if (head) setQueueEditing(sessionId, head.id);
-      }
-    },
-    onDragEnd:
-      kind === "queued"
-        ? (): void => {
-            if (!desktopEditingHeld) setQueueEditing(sessionId, null);
-          }
-        : undefined,
+    canHold: !desktopEditingHeld && editingId === null,
   });
 
   useDesktopPendingEvents({

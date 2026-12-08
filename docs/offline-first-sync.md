@@ -362,21 +362,29 @@ actions that fit it (see the conflict catalog).
 stays visible in the conversation. When the Hub will send the head of the
 queue by itself (the agent is running or starting, or dispatch is deferred on
 resource admission or a reconnecting Machine) and the queue is neither paused
-nor held for an edit and no new agent is staged, the transcript mirrors those
-rows (Owner-written, with a client id, not wrap-up or scheduled) as outgoing
-user bubbles. The bubble names what delivery waits for, most specific first:
+nor held for an edit and no new agent is staged, the transcript owns only the
+eligible, confirmed head row (Owner-written, with a client id, not wrap-up or
+scheduled) as an outgoing user bubble. The Queue panel is the exact
+complement on Mobile and Desktop: follow-ups stay in the list, with counts
+and controls matching its rows. A pause, edit hold, or staged agent switch
+hands the head back to the Queue panel without a second copy. The bubble
+names what delivery waits for, most specific first:
 the session's Machine reconnecting or updating (the browser's own `Live` says
 nothing about the Controller↔Machine link), the Hub's resource admission, the
 agent starting, then "Sending…". While the row is still queued, Cancel moves
 it to drafts with its text and attachments (`queued_to_draft`); it never
 deletes. A row that leaves the queue for the agent stays, without Cancel,
 until its echo is in the presented timeline, for at most 8 s; a row requeued
-under a new id is matched by client id and never shown twice. A stopped agent
+under a new id is matched by client id and never shown twice. Cancelling
+the head to Drafts lets the next eligible head take its place. If the Hub's
+dequeue patch arrives before its busy status, follow-ups stay in the panel
+through that handoff rather than briefly claiming the transcript. A stopped agent
 with no such wait is not mirrored: its rows need an explicit Send now. The
-Queue panel keeps every row and all its controls (order, clear, edit, send
-now), and its Send now names a disconnected Machine it will wait for. This is
-presentation over the same server rows: placement, ordering, durability,
-recovery and deduplication are unchanged.
+Queue panel keeps its usual controls (order, clear, edit, send now) for the
+rows it displays; reordering or clearing the visible tail does not move or
+remove the outgoing head as a side effect. The actual queue remains the
+source for delivery decisions, ordering, durability, recovery and
+deduplication.
 
 A transcript prompt whose acknowledgement or stall deadline ends without a
 Hub refusal is not left in the transcript as a red row. Its fate is unknown

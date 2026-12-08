@@ -15,6 +15,7 @@ import {
   isCompactionRequestTail,
   type RenderItem,
 } from "../derive";
+import { transcriptLocalRows } from "../outgoingDelivery";
 import type { Envelope, Status } from "../protocol";
 import { retainUnpresentedOptimistic } from "../sendImagePreviews";
 import { canonicalTimeline, type QueuedMessage, useStoreSelector } from "../store";
@@ -141,20 +142,24 @@ function useOptimisticTranscriptMessages(
     lingeringOptimisticRef.current = { sessionId, messages: merged };
     return merged;
   }, [pendingMessages, presentedTimeline, timeline, sessionId, visibleItemKeys, liveTail]);
-  // Server-queued prompts the Hub sends next are mirrored here as outgoing
-  // messages naming their wait; the Queue panel keeps them too
-  // (docs/offline-first-sync.md).
+  // Only the dispatchable head belongs to the transcript. The shared queue
+  // projection gives the Queue panel every other row, including the head
+  // again if drain is paused or held (docs/offline-first-sync.md).
   const outgoing = useOutgoingTranscriptRows(sessionId, presentedTimeline);
   const transcriptMsgs = useMemo((): readonly PendingTranscriptMessage[] => {
-    if (outgoing.rows.length === 0) return optimisticMsgs;
-    const local = new Set(optimisticMsgs.flatMap((message) => (message.cmid === undefined ? [] : [message.cmid])));
+    // A frozen timeline can retain a local optimistic copy after the store
+    // has handed it to Queue or Drafts. Let that home (or the outgoing head)
+    // own the message, even before the transcript unfreezes.
+    const locals = transcriptLocalRows(optimisticMsgs, outgoing.pendingCmids);
+    if (outgoing.rows.length === 0) return locals;
+    const local = new Set(locals.flatMap((message) => (message.cmid === undefined ? [] : [message.cmid])));
     const rows = outgoing.rows
       .filter(({ row }) => row.cmid === undefined || !local.has(row.cmid))
       .map(({ row, departed }): PendingTranscriptMessage => ({
         ...row,
         outgoing: departed ? { label: "Sending…", tone: "progress", departed } : { ...outgoing.wait, departed },
       }));
-    return rows.length === 0 ? optimisticMsgs : [...rows, ...optimisticMsgs];
+    return rows.length === 0 ? locals : [...rows, ...locals];
   }, [optimisticMsgs, outgoing]);
   const optimisticCmids = useMemo(() => {
     const ids = new Set<string>();
