@@ -286,6 +286,8 @@ export async function hydrateCachedQueues(
     const sessions = await discover();
     const ordered = sessions.filter(id => id !== opened);
     for (let i = 0; i < ordered.length && !rt.productSessionAbandoned; i += 8) {
+      if (i > 0) await new Promise<void>(resolve => setTimeout(resolve, 0));
+      if (rt.productSessionAbandoned) break;
       const batch = ordered.slice(i, i + 8);
       const release = holdStorePresentation();
       try {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { agentLabel } from "./agentTools";
 
 // Agent calls a session's agent is waiting for a person to approve. The
@@ -93,32 +93,42 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let sessionIds = "[]";
+
+function refreshApprovals(now = Date.now()): void {
+  if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  let next = Infinity;
+  for (const [id, entry] of entries) {
+    if (entry.until <= now) entries.delete(id);
+    else next = Math.min(next, entry.until);
+  }
+  sessionIds = JSON.stringify([...entries.keys()].sort());
+  if (Number.isFinite(next)) expiryTimer = setTimeout(() => refreshApprovals(), Math.max(0, next - Date.now()));
+  emit();
+}
+
 /** All live call prompts, including sessions whose conversation is closed. */
 export function useCallApprovalSessionIds(): string {
-  const snapshot = useSyncExternalStore(
+  return useSyncExternalStore(subscribe, () => sessionIds, () => "[]");
+}
+
+export function sessionHasPendingCallApproval(sessionId: string): boolean {
+  return entries.has(sessionId);
+}
+
+export function useSessionHasPendingCallApproval(sessionId: string): boolean {
+  return useSyncExternalStore(subscribe, () => sessionHasPendingCallApproval(sessionId), () => false);
+}
+
+/** Folded rows select only the count belonging to their own children. */
+export function usePendingChildCallApprovals(children: readonly { id: string }[] | undefined): number {
+  return useSyncExternalStore(
     subscribe,
-    () =>
-      JSON.stringify(
-        [...entries]
-          .filter(([, entry]) => entry.until > Date.now())
-          .map(([id, entry]) => [id, entry.until])
-          .sort(),
-      ),
-    () => "[]",
+    () => children?.reduce((count, child) => count + Number(entries.has(child.id)), 0) ?? 0,
+    () => 0,
   );
-  useEffect(() => {
-    const until = Math.min(...[...entries.values()].map((entry) => entry.until));
-    if (!Number.isFinite(until)) return;
-    const timer = globalThis.setTimeout(
-      () => {
-        for (const [id, entry] of entries) if (entry.until <= Date.now()) entries.delete(id);
-        emit();
-      },
-      Math.max(0, until - Date.now()) + 1,
-    );
-    return (): void => globalThis.clearTimeout(timer);
-  }, [snapshot]);
-  return JSON.stringify((JSON.parse(snapshot) as [string, number][]).map(([id]) => id));
 }
 
 /** Fold one pushed prompt (or its removal) into the local view. */
@@ -132,7 +142,7 @@ export function receiveCallApproval(
   } else {
     entries.set(sessionId, { approval, until: now + approval.ttl_ms });
   }
-  emit();
+  refreshApprovals(now);
 }
 
 export function currentCallApproval(sessionId: string, now = Date.now()): CallApproval | null {
@@ -142,25 +152,7 @@ export function currentCallApproval(sessionId: string, now = Date.now()): CallAp
 
 /** The session's live prompt; it disappears on its own once it expires. */
 export function useCallApproval(sessionId: string): CallApproval | null {
-  const entry = useSyncExternalStore(
-    subscribe,
-    () => entries.get(sessionId),
-    () => undefined,
-  );
-  useEffect(() => {
-    if (!entry) return;
-    const timer = globalThis.setTimeout(
-      () => {
-        if (entries.get(sessionId) === entry) {
-          entries.delete(sessionId);
-          emit();
-        }
-      },
-      Math.max(0, entry.until - Date.now()),
-    );
-    return (): void => globalThis.clearTimeout(timer);
-  }, [entry, sessionId]);
-  return entry && entry.until > Date.now() ? entry.approval : null;
+  return useSyncExternalStore(subscribe, () => currentCallApproval(sessionId), () => null);
 }
 
 /** "Claude wants to call Codex" / "… (Astra Max)" / "… to start 3 calls". */

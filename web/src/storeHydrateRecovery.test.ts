@@ -162,3 +162,58 @@ test("startup restores the opened queue immediately, then only discovered recove
     rt.openedSessionId = previous;
   }
 });
+
+test("foreground bootstrap reuses live prefetch only while its generation, epoch and draft source are valid", async () => {
+  await import("./store");
+  const { hydrateSession } = await import("./store/history");
+  const { rt, recentHydrations, transcriptEpoch, snapshotGapFills, sessionHydrationRetryTimers } = await import("./store/state");
+  const id = "fresh-prefetch-regression";
+  const prior = { state: rt.state, socketReady: rt.socketReady, socketGeneration: rt.socketGeneration,
+    fetch: globalThis.fetch, apply: rt.ops.applyBootstrapMessage, needs: rt.ops.needsDraftSource };
+  let requests = 0;
+  let needsDraft = false;
+  try {
+    rt.socketReady = true;
+    rt.state = { ...rt.state, connected: true, hydrated: new Set([id]),
+      transcriptSources: new Map([[id, { source: "live", syncedAt: Date.now() }]]) };
+    rt.ops.applyBootstrapMessage = () => {};
+    rt.ops.needsDraftSource = () => needsDraft;
+    globalThis.fetch = (async () => {
+      requests++;
+      return Response.json({ messages: [{ type: "snapshot", session_id: id }] });
+    }) as typeof fetch;
+    const foreground = () => hydrateSession(id, false, 0, false, true);
+    await hydrateSession(id);
+    await foreground();
+    assertEquals(requests, 1);
+    rt.socketGeneration++;
+    await foreground();
+    assertEquals(requests, 2);
+    transcriptEpoch.set(id, 1);
+    await foreground();
+    assertEquals(requests, 3);
+    recentHydrations.get(id)!.at -= 16_000;
+    await foreground();
+    assertEquals(requests, 4);
+    snapshotGapFills.set(id, 1);
+    await foreground();
+    assertEquals(requests, 5);
+    await hydrateSession(id, true);
+    assertEquals(requests, 6);
+    needsDraft = true;
+    await foreground();
+    assertEquals(requests, 7);
+  } finally {
+    rt.state = prior.state;
+    rt.socketReady = prior.socketReady;
+    rt.socketGeneration = prior.socketGeneration;
+    globalThis.fetch = prior.fetch;
+    rt.ops.applyBootstrapMessage = prior.apply;
+    rt.ops.needsDraftSource = prior.needs;
+    recentHydrations.delete(id);
+    transcriptEpoch.delete(id);
+    snapshotGapFills.delete(id);
+    clearTimeout(sessionHydrationRetryTimers.get(id));
+    sessionHydrationRetryTimers.delete(id);
+  }
+});

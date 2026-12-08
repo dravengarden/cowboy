@@ -476,8 +476,8 @@ function currentSyncStatus(): SyncStatus {
   return rt.syncStatus;
 }
 
-export function publishSyncStatus(): void {
-  const obligationsChanged = refreshObligations();
+export function publishSyncStatus(refresh: boolean | Event = true): void {
+  const obligationsChanged = refresh !== false && refreshObligations();
   const next = deriveSyncStatus(syncStatusInput(), rt.syncStatus, Date.now());
   if (next === rt.syncStatus && !obligationsChanged) return;
   rt.syncStatus = next;
@@ -495,6 +495,14 @@ function subscribeSyncStatus(listener: () => void): () => void {
  * opens the product socket; the app's store subscription owns that. */
 export function useSyncStatus(): SyncStatus {
   return useSyncExternalStore(subscribeSyncStatus, currentSyncStatus, currentSyncStatus);
+}
+
+function currentSyncPhase(): SyncStatus["phase"] {
+  return currentSyncStatus().phase;
+}
+
+export function useSyncStatusPhase(): SyncStatus["phase"] {
+  return useSyncExternalStore(subscribeSyncStatus, currentSyncPhase, currentSyncPhase);
 }
 
 export function getSyncStatus(): SyncStatus {

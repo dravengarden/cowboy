@@ -328,7 +328,7 @@ async function queueRecoverySessions(
         if (snapshot !== null) {
           const value = snapshot.base?.value;
           if (!Array.isArray(snapshot.pending) || snapshot.pending.length ||
-            !value || [value.queue, value.drafts, value.inFlight].some(
+            !value || [value.queue, value.drafts, value.inFlight === undefined ? [] : value.inFlight].some(
               rows => !Array.isArray(rows) || rows.length > 0,
             ) || value.editing != null) return true;
         }
@@ -341,6 +341,7 @@ async function queueRecoverySessions(
     }));
     assertCurrent();
     selected.push(...batch.filter((_, index) => needed[index]));
+    if (i + 8 < candidates.length) await new Promise<void>(resolve => setTimeout(resolve, 0));
   }
   return selected;
 }

@@ -1,3 +1,4 @@
+import { isFreshHydration } from "../hydrationScheduler";
 import { networkDiagnostic, networkLoad } from "../networkUiTelemetry";
 import { receiveTaskAcknowledgements, reconcileSubagents, timelineHighWater } from "../backgroundTasks";
 import { dropEventsBefore } from "../canonicalTimeline";
@@ -12,7 +13,7 @@ import { mergeEvents } from "../storeTimeline";
 import { retainTimelineState, retainedEventCountForRows } from "../timelineRetention";
 import { transcriptNeedsHydration, transcriptRetryDelay } from "../transcriptHydrationPolicy";
 import { ACTIVE_HISTORY_HIGH_WATER, ACTIVE_HISTORY_RENDER_ROWS, ACTIVE_HISTORY_TAIL, INACTIVE_HISTORY_TAIL, SESSION_HYDRATION_RETRY_DELAYS_MS } from "./types";
-import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, rt, sessionHydrationRetryTimers, sessionHydrations, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
+import { completeQuestionPages, configOptionsRevisions, holdStorePresentation, inFlightLoadOlder, notify, peekedSessions, qClients, qFailure, qStatus, recentHydrations, rt, sessionHydrationRetryTimers, sessionHydrations, setState, snapshotGapFills, transcriptEpoch, transcriptIsCached } from "./state";
 import { persistHeld, setTranscriptSyncState } from "./replica";
 
 function fetchHistoryPage(
@@ -275,14 +276,32 @@ function setPagination(
   setState({ ...rt.state, pagination });
 }
 
+function hydrationStamp(sessionId: string) {
+  return {
+    at: performance.now(), generation: rt.socketGeneration,
+    epoch: transcriptEpoch.get(sessionId) ?? 0, gap: snapshotGapFills.get(sessionId) ?? 0,
+  };
+}
+
+function hydrationIsLive(sessionId: string): boolean {
+  return rt.socketReady && rt.state.connected &&
+    rt.state.hydrated.has(sessionId) && rt.state.transcriptSources.get(sessionId)?.source === "live";
+}
+
 export async function hydrateSession(
   sessionId: string,
   replace = false,
   retryAttempt = 0,
   strict = false,
+  reuseFresh = false,
 ): Promise<void> {
   const existing = sessionHydrations.get(sessionId);
   if (existing && !replace) return existing.promise;
+  // Only foreground opens may adopt a completed bootstrap. Recovery callers
+  // and explicit retries still contact the Controller.
+  if (reuseFresh && !replace && !strict && hydrationIsLive(sessionId) && !rt.ops.needsDraftSource(sessionId) &&
+    isFreshHydration(recentHydrations.get(sessionId), hydrationStamp(sessionId))) return;
+  recentHydrations.delete(sessionId);
   existing?.controller.abort();
   const scheduledRetry = sessionHydrationRetryTimers.get(sessionId);
   if (scheduledRetry !== undefined) clearTimeout(scheduledRetry);
@@ -295,6 +314,8 @@ export async function hydrateSession(
     controller.abort();
   }, 30_000);
   const startedAt = performance.now();
+  const startedStamp = hydrationStamp(sessionId);
+  const startedLive = rt.socketReady && rt.state.connected;
   const bootstrapGen = rt.socketGeneration;
   const epochAtRequestStart = transcriptEpoch.get(sessionId) ?? 0;
   const configOptionsRevisionAtRequestStart =
@@ -349,6 +370,12 @@ export async function hydrateSession(
       // HTTP 200 is not a source acknowledgement: creation can still be racing,
       // or another terminal may have removed it. Bound retries in both cases.
       retryableFailure = rt.ops.needsDraftSource(sessionId);
+      const completedStamp = hydrationStamp(sessionId);
+      if (!retryableFailure && startedLive && hydrationIsLive(sessionId) &&
+        completedStamp.generation === startedStamp.generation &&
+        completedStamp.epoch === startedStamp.epoch && completedStamp.gap === startedStamp.gap) {
+        recentHydrations.set(sessionId, completedStamp);
+      }
       networkLoad(sessionId, "bootstrap", startedAt, true, { since_seq: sinceSeq, retry_attempt: retryAttempt, message_count: bootstrap.messages.length, needs_draft_source: retryableFailure, outcome: "complete" });
       reportClientLog("info", "transcript_sync_completed", "Session transcript snapshot received", {
         session_id: sessionId, duration_ms: performance.now() - startedAt, retry_attempt: retryAttempt,

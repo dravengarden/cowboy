@@ -540,9 +540,11 @@ test("queue recovery discovery skips settled empty idle records without borrowin
   for (const [id, field] of [["draft", "drafts"], ["queued", "queue"], ["flight", "inFlight"]]) {
     factory.data.set(key(id!), { base: { version: 7, value: { ...empty, [field!]: [{}] } }, pending: [] });
   }
+  factory.data.set(key("legacy"), { base: { version: 7, value: { queue: [], drafts: [] } }, pending: [] });
+  factory.data.set(key("malformed"), { base: { version: 7, value: { ...empty, inFlight: "bad" } }, pending: [] });
   const db = createProductSyncDatabase(() => "user-a", async () => ds, { factory });
   try {
-    assertEquals((await db.queueSessions(true)).sort(), ["draft", "flight", "held", "held-only", "pending", "queued"]);
+    assertEquals((await db.queueSessions(true)).sort(), ["draft", "flight", "held", "held-only", "malformed", "pending", "queued"]);
     const local = db.outbox<typeof empty>({ kind: "session", session: "idle", state: "queue" });
     const loaded = await local.load();
     assertEquals(loaded, { base: { version: 7, value: empty }, pending: [] });
