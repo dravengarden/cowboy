@@ -1366,10 +1366,11 @@ on the focused row's Edit action, while unbound pointer actions stay unlabelled.
 
 Never invent a hint for an action that is not wired. Layer T-Action
 (`ContextDock`) anchors item actions outside the row's bounding rectangle:
-Sidebar `right-start` (`boundaryAxis="vertical"` + `fuseOnHover`, clearing the
-sidebar splitter and showing the unified action-header + full identity tooltip
-card immediately on hover with a pointer-transparent read-only info zone),
-Transcript `top-end`; see the four-edge flip and parallel-only clamp contract in
+Sidebar `right-start` (`boundaryAxis="vertical"` + `fuseOnHover` +
+`fuseOnFocus`, clearing the sidebar splitter and showing the unified
+action-header + full identity tooltip card on both hover and keyboard/click
+focus with a pointer-transparent read-only info zone), Transcript `top-end`;
+see the four-edge flip and parallel-only clamp contract in
 [design-system spec §3.8](../../../docs/design-system-spec.md).
 The row retains keyboard focus and the actual verbs. A keyboard cursor
 gets the pure dock immediately, no dwell/fade between j/k siblings.

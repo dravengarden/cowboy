@@ -451,4 +451,5 @@ test("position observer lifetime depends on the host, not fresh render props", (
   ]);
   assert(source.includes('data-ui-context-dock-info=""') && source.includes('pointerEvents: "none"'));
   assert(source.includes('data-ui-context-dock-actions=""') && source.includes('pointerEvents: "auto"'));
+  assert(source.includes('phase === "focus" && Boolean(fuseOnFocus)'));
 });

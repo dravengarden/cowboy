@@ -63,6 +63,8 @@ export interface ContextDockProps {
   /** Show the fused tooltip info immediately on hover reveal (e.g. Sidebar
    * side-rail inspector cards whose read-only info zone is pointer-transparent). */
   fuseOnHover?: boolean | undefined;
+  /** Also keep the full tooltip info visible while keyboard-focused (`phase === "focus"`). */
+  fuseOnFocus?: boolean | undefined;
   tooltipContent?: ReactNode;
   hasInformationGain?: ((anchor: HTMLElement) => boolean) | undefined;
 }
@@ -455,6 +457,7 @@ function DockSurface({
   boundarySelector,
   boundaryAxis,
   bottomObstacleSelector,
+  fuseOnFocus,
   tooltipContent,
   invoke,
 }: {
@@ -468,6 +471,7 @@ function DockSurface({
   boundarySelector?: string | undefined;
   boundaryAxis?: "both" | "vertical" | undefined;
   bottomObstacleSelector?: string | undefined;
+  fuseOnFocus?: boolean | undefined;
   tooltipContent?: ReactNode;
   invoke: (key: string) => void;
 }) {
@@ -504,10 +508,11 @@ function DockSurface({
       bottomObstacleSelector,
     ],
   );
-  const hasInfo = tooltipContent != null;
+  const showInfo =
+    tooltipContent != null && (phase === "fused" || (phase === "focus" && Boolean(fuseOnFocus)));
   useLayoutEffect(() => {
     scheduleRef.current?.();
-  }, [captionKey, phase, actions.length, hasInfo]);
+  }, [captionKey, phase, actions.length, showInfo]);
   return createPortal(
     <Box
       ref={surface}
@@ -546,11 +551,11 @@ function DockSurface({
         <ContextDockActionStrip
           actions={actions}
           focused={focused}
-          header={phase === "fused" && hasInfo}
+          header={showInfo}
           onCaption={setCaptionKey}
           onInvoke={invoke}
         />
-        {phase === "fused" && hasInfo && (
+        {showInfo && (
           <Box
             data-ui-context-dock-info=""
             sx={{ borderTop: `1px solid ${tokens.border.subtle}`, pointerEvents: "none" }}
@@ -702,6 +707,7 @@ export function ContextDock(props: ContextDockProps) {
           boundarySelector={props.boundarySelector}
           boundaryAxis={props.boundaryAxis}
           bottomObstacleSelector={props.bottomObstacleSelector}
+          fuseOnFocus={props.fuseOnFocus}
           tooltipContent={props.tooltipContent}
           invoke={(key) => {
             const action = actions.find(

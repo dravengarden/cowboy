@@ -318,6 +318,7 @@ export function DesktopSessionRowActions({
       boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
       boundaryAxis="vertical"
       fuseOnHover
+      fuseOnFocus
       actions={actions}
       tooltipContent={tooltipContent}
     />

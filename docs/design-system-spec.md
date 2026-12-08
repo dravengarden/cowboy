@@ -444,15 +444,15 @@ its text or add layout height for a hover/cursor affordance.
   5 CSS-px invisible safe bridge connects the host and dock.
 - **Four edges:** `bottom-end`, `top-end`, `right-start`, `left-start`,
   `bottom-start`, `top-start`. Sidebar session/folder rows use
-  `right-start` (`boundaryAxis="vertical"` + `fuseOnHover`), clipped vertically
-  to their scrollport while opening into the right margin so vertical
-  pointer/keyboard scanning never covers adjacent rows. Hover reveals the
-  unified inspector card (action strip header + hairline + full identity
-  tooltip) immediately on hover admission (`~80ms` + pointer rest, including
-  when hovering a focused row); only the compact 24px action strip, caption,
-  and side bridge accept pointer events while the fused read-only info zone
-  stays pointer-transparent (`pointer-events: none`). Transcript messages and
-  tool rows use `top-end`, inside the reader viewport clear of
+  `right-start` (`boundaryAxis="vertical"` + `fuseOnHover` + `fuseOnFocus`),
+  clipped vertically to their scrollport while opening into the right margin so
+  vertical pointer/keyboard scanning never covers adjacent rows. Both hover
+  (`~80ms` + pointer rest) and keyboard/click focus (`0ms`, zero entrance
+  flicker) present the unified inspector card (action strip header + hairline +
+  full identity tooltip); only the compact 24px action strip, caption, and side
+  bridge accept pointer events while the fused read-only info zone stays
+  pointer-transparent (`pointer-events: none`). Transcript messages and tool
+  rows use `top-end`, inside the reader viewport clear of
   permanent controls.
   Try the opposite edge, then the perpendicular pair when the preferred
   footprint does not fit. Clamp only parallel to an edge, never along
