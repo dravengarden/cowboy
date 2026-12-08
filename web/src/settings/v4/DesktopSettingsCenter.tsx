@@ -11,7 +11,15 @@ import {
 } from "@mui/icons-material";
 import { Box, ButtonBase } from "@mui/material";
 import FocusTrap from "@mui/material/Unstable_TrapFocus";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import {
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from "react";
 import {
   SETTINGS_V4_SECTIONS,
   settingsV4Section,
@@ -21,7 +29,11 @@ import { useProductAuth } from "../../auth/ProductAuthGate";
 import { isModalEditableTarget } from "../../desktop/commands/modalGuard";
 import { desktopScrollbarSx } from "../../desktop/desktopScrollbar";
 import { CloseAction } from "../../ui/workbench/CloseAction";
-import { Keycap, KeyScope, Text, useUiTokens } from "../../ui/primitives";
+import { Keycap, KeyLayerGate, KeyScope, Text, useUiTokens } from "../../ui/primitives";
+import {
+  DesktopModalHostContext,
+  useDesktopFocusLayer,
+} from "../../desktop/desktopLayerFocusStore";
 import {
   UI_FONT_FAMILY,
   UI_ICON,
@@ -282,6 +294,16 @@ function SectionHeader({
 
 function SettingsHelp({ onClose }: { onClose: () => void }) {
   const tokens = useUiTokens();
+  const layerId = useId();
+  useDesktopFocusLayer(
+    {
+      id: layerId,
+      kind: "popup",
+      label: "Settings keys",
+      hints: [{ keys: "Esc", label: "Close" }],
+    },
+    true,
+  );
   const rows = [
     ["1–8", "Section"],
     ["[ ]", "Previous / next section"],
@@ -295,62 +317,65 @@ function SettingsHelp({ onClose }: { onClose: () => void }) {
     ["Esc", "Leave field, back, close"],
   ];
   return (
-    <Box
-      sx={{
-        position: "absolute",
-        inset: 0,
-        zIndex: 5,
-        bgcolor: tokens.surface.scrim,
-        display: "grid",
-        placeItems: "center",
-      }}
-      onClick={onClose}
-    >
-      <FocusTrap open>
-        <Box
-          role="region"
-          aria-label="Settings keys"
-          tabIndex={-1}
-          onClick={(event) => event.stopPropagation()}
-          sx={{
-            outline: "none",
-            width: "min(100%, 440px)",
-            maxHeight: "100%",
-            overflow: "auto",
-            p: uiSize(16),
-            borderRadius: `${UI_RADIUS.panel}px`,
-            bgcolor: tokens.surface.elevated,
-            boxShadow: tokens.shadow.overlay,
-            border: `1px solid ${tokens.border.strong}`,
-          }}
-        >
+    <KeyLayerGate layerId={layerId} live>
+      <Box
+        data-desktop-focus-layer={layerId}
+        sx={{
+          position: "absolute",
+          inset: 0,
+          zIndex: 5,
+          bgcolor: tokens.surface.scrim,
+          display: "grid",
+          placeItems: "center",
+        }}
+        onClick={onClose}
+      >
+        <FocusTrap open>
           <Box
+            role="region"
+            aria-label="Settings keys"
+            tabIndex={-1}
+            onClick={(event) => event.stopPropagation()}
             sx={{
-              display: "flex",
-              justifyContent: "space-between",
-              alignItems: "center",
-              mb: uiSize(10),
+              outline: "none",
+              width: "min(100%, 440px)",
+              maxHeight: "100%",
+              overflow: "auto",
+              p: uiSize(16),
+              borderRadius: `${UI_RADIUS.panel}px`,
+              bgcolor: tokens.surface.elevated,
+              boxShadow: tokens.shadow.overlay,
+              border: `1px solid ${tokens.border.strong}`,
             }}
           >
-            <Text role="section">Settings keys</Text>
-            <CloseAction subject="settings keys" onClick={onClose} />
-          </Box>
-          {rows.map(([key, title]) => (
             <Box
-              key={key}
-              sx={{ display: "flex", alignItems: "center", gap: uiSize(8), mb: uiSize(5) }}
+              sx={{
+                display: "flex",
+                justifyContent: "space-between",
+                alignItems: "center",
+                mb: uiSize(10),
+              }}
             >
-              <Box sx={{ width: uiSize(70) }}>
-                <Keycap keys={key!} size="xs" />
-              </Box>
-              <Text role="caption" tone="secondary">
-                {title}
-              </Text>
+              <Text role="section">Settings keys</Text>
+              <CloseAction subject="settings keys" onClick={onClose} />
             </Box>
-          ))}
-        </Box>
-      </FocusTrap>
-    </Box>
+            {rows.map(([key, title]) => (
+              <Box
+                key={key}
+                sx={{ display: "flex", alignItems: "center", gap: uiSize(8), mb: uiSize(5) }}
+              >
+                <Box sx={{ width: uiSize(70) }}>
+                  <Keycap keys={key!} size="xs" />
+                </Box>
+                <Text role="caption" tone="secondary">
+                  {title}
+                </Text>
+              </Box>
+            ))}
+          </Box>
+        </FocusTrap>
+      </Box>
+    </KeyLayerGate>
   );
 }
 
@@ -385,6 +410,78 @@ function SettingsPanel(props: CenterProps & { section: number }) {
   }
 }
 
+function SettingsSectionContent({
+  props,
+  section,
+  breadcrumb,
+  query,
+  localOwner,
+  matches,
+}: {
+  props: CenterProps;
+  section: number;
+  breadcrumb: string;
+  query: string;
+  localOwner: boolean;
+  matches: boolean;
+}) {
+  if (!matches) {
+    return (
+      <Box sx={{ py: uiSize(40), textAlign: "center" }}>
+        <Text role="body" tone="muted">
+          No settings match “{query}”.
+        </Text>
+      </Box>
+    );
+  }
+  return (
+    <>
+      <SectionHeader
+        section={section}
+        breadcrumb={breadcrumb}
+        query={query}
+        localOwner={localOwner}
+      />
+      <SettingsSearchScope.Provider value={{ section, query, localOwner }}>
+        <Box key={section} sx={{ pt: uiSize(6), minWidth: 0 }}>
+          <SettingsPanel {...props} section={section} />
+        </Box>
+      </SettingsSearchScope.Provider>
+    </>
+  );
+}
+
+function useSettingsFocusLayer(
+  section: number,
+  breadcrumb: string,
+  editing: boolean,
+  query: string,
+): string {
+  const hostId = useContext(DesktopModalHostContext);
+  const ownId = useId();
+  const layerId = hostId ?? ownId;
+  useDesktopFocusLayer(
+    {
+      id: layerId,
+      kind: "modal",
+      label: "Settings",
+      subLabel: [SETTINGS_V4_SECTIONS[section], breadcrumb].filter(Boolean).join(" › "),
+      mode: editing ? "INSERT" : "NORMAL",
+      hints: editing
+        ? [{ keys: "Esc", label: "Normal" }]
+        : [
+            { keys: "j/k", label: "Row" },
+            { keys: "h/l", label: "Change" },
+            { keys: "[/]", label: "Section" },
+            { keys: "/", label: "Search" },
+            { keys: "Esc", label: query ? "Clear" : breadcrumb ? "Back" : "Close" },
+          ],
+    },
+    true,
+  );
+  return layerId;
+}
+
 export function DesktopSettingsCenter(props: CenterProps) {
   const { initialTab, initialSection, providerIntent, onClose } = props;
   const tokens = useUiTokens();
@@ -400,6 +497,7 @@ export function DesktopSettingsCenter(props: CenterProps) {
   const [breadcrumb, setBreadcrumb] = useState("");
   const [editing, setEditing] = useState(false);
   const [covered, setCovered] = useState(false);
+  const layerId = useSettingsFocusLayer(section, breadcrumb, editing, query);
   const root = useRef<HTMLDivElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -426,106 +524,100 @@ export function DesktopSettingsCenter(props: CenterProps) {
   });
 
   return (
-    <Box
-      ref={root}
-      tabIndex={-1}
-      data-desktop-modal-keys="own"
-      data-desktop-keys="own"
-      data-desktop-settings-workbench
-      onFocusCapture={(event) => {
-        const target = event.target as HTMLElement;
-        const nested = !root.current?.contains(target) || !!target.closest("[role='menu']");
-        setCovered(nested);
-        if (nested) return;
-        const row = target.closest<HTMLElement>("[data-settings-row]");
-        const card = target.closest<HTMLElement>("[data-settings-card]");
-        scroll.current
-          ?.querySelector("[data-settings-cursor]")
-          ?.removeAttribute("data-settings-cursor");
-        row?.setAttribute("data-settings-cursor", "true");
-        setBreadcrumb(
-          card?.querySelector("[aria-expanded='true']") ? (card.dataset.settingsCard ?? "") : "",
-        );
-        setEditing(isModalEditableTarget(target));
-      }}
-      sx={{
-        display: "flex",
-        flexDirection: "column",
-        flex: 1,
-        minHeight: 0,
-        outline: "none",
-        position: "relative",
-        overflow: "hidden",
-      }}
-    >
-      <SettingsHeader
-        search={search}
-        query={query}
-        setQuery={changeQuery}
-        onClose={onClose}
-        closeKeyLive={!editing && !help && !covered}
-      />
-      <KeyScope focused={!editing && !help && !covered}>
-        <Box sx={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0 }}>
-          <SectionNavigation
-            matches={matches}
+    <DesktopModalHostContext.Provider value={null}>
+      <KeyLayerGate layerId={layerId} live>
+        <Box
+          ref={root}
+          data-desktop-focus-layer={layerId}
+          tabIndex={-1}
+          data-desktop-modal-keys="own"
+          data-desktop-keys="own"
+          data-desktop-settings-workbench
+          onFocusCapture={(event) => {
+            const target = event.target as HTMLElement;
+            const nested = !root.current?.contains(target) || !!target.closest("[role='menu']");
+            setCovered(nested);
+            if (nested) return;
+            const row = target.closest<HTMLElement>("[data-settings-row]");
+            const card = target.closest<HTMLElement>("[data-settings-card]");
+            scroll.current
+              ?.querySelector("[data-settings-cursor]")
+              ?.removeAttribute("data-settings-cursor");
+            row?.setAttribute("data-settings-cursor", "true");
+            setBreadcrumb(
+              card?.querySelector("[aria-expanded='true']")
+                ? (card.dataset.settingsCard ?? "")
+                : "",
+            );
+            setEditing(isModalEditableTarget(target));
+          }}
+          sx={{
+            display: "flex",
+            flexDirection: "column",
+            flex: 1,
+            minHeight: 0,
+            outline: "none",
+            position: "relative",
+            overflow: "hidden",
+          }}
+        >
+          <SettingsHeader
+            search={search}
             query={query}
-            section={section}
-            setSection={setSection}
-            localOwner={localOwner}
+            setQuery={changeQuery}
+            onClose={onClose}
+            closeKeyLive={!editing && !help && !covered}
           />
-          <Box
-            ref={scroll}
-            role="region"
-            aria-label={SETTINGS_V4_SECTIONS[section]}
-            data-settings-scroll
-            sx={{
-              flex: 1,
-              minWidth: 0,
-              minHeight: 0,
-              overflowY: "auto",
-              bgcolor: tokens.surface.canvas,
-              scrollPaddingTop: 85,
-              scrollPaddingBlockStart: `max(85px, calc(42px + ${uiSize(44)}))`,
-              ...desktopScrollbarSx,
-            }}
-          >
-            <Box
-              sx={{
-                maxWidth: uiSize(760),
-                mx: "auto",
-                px: uiSize(18),
-                pb: uiSize(24),
-                containerType: "inline-size",
-                containerName: "settings-canvas",
-              }}
-            >
-              {sectionMatches ? (
-                <>
-                  <SectionHeader
+          <KeyScope focused={!editing && !help && !covered}>
+            <Box sx={{ display: "flex", flex: 1, minWidth: 0, minHeight: 0 }}>
+              <SectionNavigation
+                matches={matches}
+                query={query}
+                section={section}
+                setSection={setSection}
+                localOwner={localOwner}
+              />
+              <Box
+                ref={scroll}
+                role="region"
+                aria-label={SETTINGS_V4_SECTIONS[section]}
+                data-settings-scroll
+                sx={{
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 0,
+                  overflowY: "auto",
+                  bgcolor: tokens.surface.canvas,
+                  scrollPaddingTop: 85,
+                  scrollPaddingBlockStart: `max(85px, calc(42px + ${uiSize(44)}))`,
+                  ...desktopScrollbarSx,
+                }}
+              >
+                <Box
+                  sx={{
+                    maxWidth: uiSize(760),
+                    mx: "auto",
+                    px: uiSize(18),
+                    pb: uiSize(24),
+                    containerType: "inline-size",
+                    containerName: "settings-canvas",
+                  }}
+                >
+                  <SettingsSectionContent
+                    props={props}
                     section={section}
                     breadcrumb={breadcrumb}
                     query={query}
                     localOwner={localOwner}
+                    matches={sectionMatches}
                   />
-                  <SettingsSearchScope.Provider value={{ section, query, localOwner }}>
-                    <Box key={section} sx={{ pt: uiSize(6), minWidth: 0 }}>
-                      <SettingsPanel {...props} section={section} />
-                    </Box>
-                  </SettingsSearchScope.Provider>
-                </>
-              ) : (
-                <Box sx={{ py: uiSize(40), textAlign: "center" }}>
-                  <Text role="body" tone="muted">
-                    No settings match “{query}”.
-                  </Text>
                 </Box>
-              )}
+              </Box>
             </Box>
-          </Box>
+          </KeyScope>
+          {help && <SettingsHelp onClose={() => setHelp(false)} />}
         </Box>
-      </KeyScope>
-      {help && <SettingsHelp onClose={() => setHelp(false)} />}
-    </Box>
+      </KeyLayerGate>
+    </DesktopModalHostContext.Provider>
   );
 }

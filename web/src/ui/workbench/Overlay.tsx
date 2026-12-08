@@ -1,10 +1,19 @@
 import { Box, type SxProps, type Theme } from "@mui/material";
-import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { UI_RADIUS, UI_VIEWPORT_MARGIN_PX, uiSize } from "../tokens/designTokens";
 import { CloseAction } from "./CloseAction";
 import { Keycap } from "../primitives/Keycap";
 import { claimKeys, KeyClaim, useModalLayer } from "../primitives/KeyClaim";
-import { isBareEscape, KeyLayerGate, KeyScope } from "../primitives/KeyScope";
+import {
+  focusLayerStore,
+  isBareEscape,
+  KeyLayerGate,
+  KeyScope,
+  ModalFocusHostContext,
+  STATUS_CLEARANCE,
+  useFocusLayer,
+  useFocusLayerObservation,
+} from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
 
@@ -125,9 +134,7 @@ function OverlayHeader({
         }}
       >
         <Box sx={{ display: "flex", flexDirection: "column", gap: "2px", minWidth: 0 }}>
-          <Text role="section">
-            {title}
-          </Text>
+          <Text role="section">{title}</Text>
           {subtitle ? (
             <Text role="caption" tone="muted">
               {subtitle}
@@ -205,6 +212,63 @@ function OverlayFooter({
   );
 }
 
+function overlayDesktopDimensions(resolvedSize: OverlaySize) {
+  // L50: the target size follows the font scale (design px); the viewport
+  // margins do not. A modal never exceeds its layer and scrolls inside.
+  const margin = `${String(UI_VIEWPORT_MARGIN_PX * 2)}px`;
+  const desktopHeight = `calc(100vh - ${margin} - ${STATUS_CLEARANCE})`;
+  const fit = (designPx: number, axis: "vw" | "vh") =>
+    `min(${uiSize(designPx)}, ${axis === "vh" ? desktopHeight : `calc(100vw - ${margin})`})`;
+  return resolvedSize === "workspace"
+    ? {
+        width: fit(1240, "vw"),
+        height: fit(820, "vh"),
+        maxWidth: "100%",
+        maxHeight: desktopHeight,
+      }
+    : resolvedSize === "wide"
+      ? {
+          width: fit(760, "vw"),
+          maxWidth: "100%",
+          maxHeight: desktopHeight,
+        }
+      : {
+          width: fit(460, "vw"),
+          minWidth: fit(360, "vw"),
+          maxWidth: "100%",
+          maxHeight: desktopHeight,
+        };
+}
+
+function useOverlayFocusLayer(
+  intent: OverlayIntent,
+  isMobile: boolean,
+  title: string | undefined,
+  shortcuts: readonly OverlayShortcutHint[] | undefined,
+  hasClose: boolean,
+) {
+  const hostId = useContext(ModalFocusHostContext);
+  const ownId = useId();
+  const layerId = hostId ?? ownId;
+  const desktopLayer = !isMobile && intent !== "floating";
+  useFocusLayer(
+    {
+      id: layerId,
+      kind: "modal",
+      label: title ?? "Dialog",
+      hints: shortcuts?.length
+        ? shortcuts
+        : intent === "confirm"
+          ? hasClose
+            ? [{ keys: "Esc", label: "Close" }]
+            : []
+          : undefined,
+    },
+    desktopLayer,
+  );
+  return { layerId, desktopLayer, hosted: hostId !== null };
+}
+
 /**
  * Single adaptive Overlay presentation contract owned by Matrix Core:
  * - Desktop `inspector`/`form`: space-maximizing workspace modal (`min(1240px, 95vw)` × `min(820px, 88vh)`)
@@ -231,6 +295,13 @@ export function Overlay({
 }: OverlayProps): React.JSX.Element {
   const tokens = useUiTokens();
   const isMobile = surface === "mobile";
+  const { layerId, desktopLayer, hosted } = useOverlayFocusLayer(
+    intent,
+    isMobile,
+    title,
+    shortcuts,
+    Boolean(onClose),
+  );
 
   if (intent === "floating") {
     return (
@@ -256,31 +327,7 @@ export function Overlay({
   const resolvedSize: OverlaySize =
     size ?? (intent === "confirm" ? "compact" : intent === "picker" ? "wide" : "workspace");
 
-  // L50: the target size follows the font scale (design px); the viewport
-  // margins do not. A modal never exceeds its layer and scrolls inside.
-  const margin = `${String(UI_VIEWPORT_MARGIN_PX * 2)}px`;
-  const fit = (designPx: number, axis: "vw" | "vh") =>
-    `min(${uiSize(designPx)}, calc(100${axis} - ${margin}))`;
-  const desktopDimensions =
-    resolvedSize === "workspace"
-      ? {
-          width: fit(1240, "vw"),
-          height: fit(820, "vh"),
-          maxWidth: "100%",
-          maxHeight: `calc(100vh - ${margin})`,
-        }
-      : resolvedSize === "wide"
-        ? {
-            width: fit(760, "vw"),
-            maxWidth: "100%",
-            maxHeight: `calc(100vh - ${margin})`,
-          }
-        : {
-            width: fit(460, "vw"),
-            minWidth: fit(360, "vw"),
-            maxWidth: "100%",
-            maxHeight: `calc(100vh - ${margin})`,
-          };
+  const desktopDimensions = overlayDesktopDimensions(resolvedSize);
 
   const radiusStyle = isMobile
     ? intent === "confirm"
@@ -297,10 +344,11 @@ export function Overlay({
     Boolean(title) && Boolean(onClose) && !isMobile,
   );
 
-  return (
+  const dialog = (
     <Box
       role="dialog"
       aria-modal="true"
+      data-desktop-focus-layer={desktopLayer ? layerId : undefined}
       data-ui-exclusive-layer=""
       data-ui-overlay={intent}
       data-ui-overlay-size={isMobile ? "mobile" : resolvedSize}
@@ -361,6 +409,41 @@ export function Overlay({
       ) : null}
     </Box>
   );
+
+  return desktopLayer ? (
+    <OverlayFocusScope layerId={layerId} hosted={hosted}>
+      {dialog}
+    </OverlayFocusScope>
+  ) : (
+    dialog
+  );
+}
+
+function OverlayFocusScope({
+  layerId,
+  hosted,
+  children,
+}: {
+  layerId: string;
+  hosted: boolean;
+  children: ReactNode;
+}) {
+  const [order] = useState(() => focusLayerStore.reserveOrder());
+  return (
+    <ModalFocusHostContext.Provider value={null}>
+      <KeyLayerGate layerId={layerId} live>
+        <KeyScope focused>
+          {hosted ? (
+            children
+          ) : (
+            <KeyClaim keys={MODAL_KEYS} active layer layerOrder={order}>
+              {children}
+            </KeyClaim>
+          )}
+        </KeyScope>
+      </KeyLayerGate>
+    </ModalFocusHostContext.Provider>
+  );
 }
 
 export interface ModalLayerProps {
@@ -380,15 +463,6 @@ export interface ModalLayerProps {
   zIndex?: number | undefined;
   children: ReactNode;
 }
-
-/**
- * Stacking order of modal layers: mount order, taken during render (parents
- * render before their children, so a modal and a nested modal opened in the
- * same commit stack correctly — effects would run child first). The open
- * layers themselves live in the nearest `KeyClaimRoot` (`useModalLayer`), so
- * two story cards never cover each other. The counter only has to grow.
- */
-let nextLayerOrder = 0;
 
 /** The keys a modal owns while it is open (L74): nothing behind it shows them live. */
 const MODAL_KEYS = ["Esc", "↵", "⌘↵"] as const;
@@ -416,14 +490,13 @@ export function ModalLayer({
   children,
 }: ModalLayerProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const layerId = useId();
+  useFocusLayerObservation(true);
   const dismissRef = useRef(onDismiss);
   dismissRef.current = onDismiss;
   const escapeRef = useRef(closeOnEscape);
   escapeRef.current = closeOnEscape;
-  const [order] = useState(() => {
-    nextLayerOrder += 1;
-    return nextLayerOrder;
-  });
+  const [order] = useState(() => focusLayerStore.reserveOrder());
   const { isTop, isTopNow } = useModalLayer(order);
   const isTopNowRef = useRef(isTopNow);
   isTopNowRef.current = isTopNow;
@@ -433,23 +506,28 @@ export function ModalLayer({
       // chords pass through; a held Esc never closes a stack of modals.
       if (!escapeRef.current || !isBareEscape(event)) return;
       if (event.defaultPrevented || !isTopNowRef.current()) return;
+      const top = focusLayerStore.top();
+      if (top && top.id !== layerId) return;
       event.preventDefault();
       dismissRef.current();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [layerId]);
   // A backdrop click dismisses only when the press also started on the
   // backdrop: a text selection dragged out of the modal never closes it.
   const pressedBackdrop = useRef(false);
   return (
     <Box
       data-ui-modal-layer="true"
+      data-desktop-modal-focus-host={layerId}
       data-ui-exclusive-layer=""
       data-ui-modal-top={isTop ? "true" : "false"}
       data-ui-modal-order={order}
       onMouseDown={(event) => {
-        pressedBackdrop.current = event.target === event.currentTarget;
+        const top = focusLayerStore.top();
+        pressedBackdrop.current =
+          event.target === event.currentTarget && (!top || top.id === layerId);
       }}
       onClick={(event) => {
         const fromBackdrop = pressedBackdrop.current && event.target === event.currentTarget;
@@ -464,6 +542,8 @@ export function ModalLayer({
         alignItems: "center",
         justifyContent: "center",
         p: `${String(UI_VIEWPORT_MARGIN_PX)}px`,
+        pb: `calc(${String(UI_VIEWPORT_MARGIN_PX)}px + ${STATUS_CLEARANCE})`,
+        boxSizing: "border-box",
         bgcolor: tokens.surface.scrim,
         overflow: "hidden",
       }}
@@ -480,13 +560,15 @@ export function ModalLayer({
       >
         {/* Only the topmost modal is the focused region: a modal under a
             nested or sibling one shows no live key (L74). */}
-        <KeyLayerGate live={isTop}>
-          <KeyScope focused={isTop}>
-            <KeyClaim keys={MODAL_KEYS} active layer layerOrder={order}>
-              {children}
-            </KeyClaim>
-          </KeyScope>
-        </KeyLayerGate>
+        <ModalFocusHostContext.Provider value={layerId}>
+          <KeyLayerGate layerId={layerId} live={isTop}>
+            <KeyScope focused>
+              <KeyClaim keys={MODAL_KEYS} active layer layerOrder={order}>
+                {children}
+              </KeyClaim>
+            </KeyScope>
+          </KeyLayerGate>
+        </ModalFocusHostContext.Provider>
       </Box>
     </Box>
   );

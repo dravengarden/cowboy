@@ -5,7 +5,6 @@ import { MOD_LABEL, ENTER_LABEL } from "../../platform";
 import {
   ChromeAction,
   CloseAction,
-  KeyScope,
   UI_ICON,
   UI_RADIUS,
   UI_TYPE,
@@ -18,6 +17,7 @@ import { popupOwnsKeys } from "../commands/hintTargets";
 import { isModalEditableTarget, isTopmostDialog, owningDialog } from "../commands/modalGuard";
 import {
   desktopDialogSlotProps,
+  DesktopDialogFocusLayer,
   InstantModalTransition,
   isImeBlockedEscape,
 } from "../DesktopModal";
@@ -219,6 +219,7 @@ export function RunConfigModal({
   const titleId = useId();
   const slots = desktopDialogSlotProps({
     onClose: header.onClose,
+    layerId: titleId,
     root: {
       onKeyDown: (event) =>
         handleHeaderKey(event, header.replaceDisabled ? undefined : header.onReplace),
@@ -262,7 +263,7 @@ export function RunConfigModal({
         },
       }}
     >
-      <KeyScope focused>
+      <DesktopDialogFocusLayer id={titleId} label={title} groups={shortcutGroups}>
         <Box
           ref={panelRef}
           data-desktop-shortcut-scope="exclusive"
@@ -287,7 +288,7 @@ export function RunConfigModal({
           {children}
           <RunConfigFooter groups={shortcutGroups} apply={apply} />
         </Box>
-      </KeyScope>
+      </DesktopDialogFocusLayer>
     </Dialog>
   );
 }

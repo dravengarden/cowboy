@@ -1,12 +1,37 @@
 import { Box } from "@mui/material";
-import { useMemo } from "react";
+import { useLayoutEffect, useMemo } from "react";
 import { useDesktopAttentionSummary } from "../attention";
 import { DesktopStatusLine } from "../DesktopStatusLine";
 import { useDesktopLeaderOptional } from "../commands/leaderContext";
 import { useDesktopStage } from "./stageContext";
+import {
+  DESKTOP_STATUS_CLEARANCE_PROPERTY,
+  DESKTOP_STATUS_LINE_HEIGHT,
+  desktopStatusLineZIndex,
+  useTopDesktopFocusLayer,
+} from "../desktopLayerFocusStore";
+import { uiSize } from "../../ui/tokens/designTokens";
+
+function useStatusClearance(visible: boolean): void {
+  useLayoutEffect(() => {
+    if (!visible) return;
+    const style = document.documentElement.style;
+    const previous = style.getPropertyValue(DESKTOP_STATUS_CLEARANCE_PROPERTY);
+    style.setProperty(DESKTOP_STATUS_CLEARANCE_PROPERTY, uiSize(DESKTOP_STATUS_LINE_HEIGHT));
+    return () => {
+      if (previous) style.setProperty(DESKTOP_STATUS_CLEARANCE_PROPERTY, previous);
+      else style.removeProperty(DESKTOP_STATUS_CLEARANCE_PROPERTY);
+    };
+  }, [visible]);
+}
 
 export function DesktopStageStatus() {
   const stage = useDesktopStage();
+  const topLayer = useTopDesktopFocusLayer();
+  // Respect Zen's resting chrome choice, but never hide an active layer's
+  // context and keys. The observer remains live even when resting chrome is off.
+  const visible = stage.state.chrome.statusLine || topLayer !== undefined;
+  useStatusClearance(visible);
   const attention = useDesktopAttentionSummary();
   const openLeader = useDesktopLeaderOptional()?.open;
   const target = stage.prompt.state.target;
@@ -42,9 +67,17 @@ export function DesktopStageStatus() {
     }),
     [layoutLabel, promptLabel, warning, attention.count, targetLabel, hasTarget, openLeader],
   );
-  if (!stage.state.chrome.statusLine) return null;
+  if (!visible) return null;
   return (
-    <Box data-cockpit-status sx={{ flexShrink: 0, minWidth: 0 }}>
+    <Box
+      data-cockpit-status
+      sx={{
+        flexShrink: 0,
+        minWidth: 0,
+        position: "relative",
+        zIndex: (theme) => desktopStatusLineZIndex(theme.zIndex.snackbar),
+      }}
+    >
       <DesktopStatusLine
         sessionId={prompt?.id ?? stage.root?.id}
         status={prompt?.status ?? stage.root?.status}
