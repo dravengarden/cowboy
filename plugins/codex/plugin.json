@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "codex",
-  "version": "3.6.89",
-  "component_release": "3.207.0",
+  "version": "3.6.90",
+  "component_release": "3.208.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",
   "entrypoint": "provider.json",
