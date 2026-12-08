@@ -1498,6 +1498,28 @@ mod tests {
         );
     }
 
+    #[test]
+    fn antigravity_declares_executor_delegation_profile() {
+        let source: StandardProviderSource =
+            serde_json::from_str(include_str!("../../plugins/antigravity/provider.json")).unwrap();
+        let package = build_package(source.compile().unwrap()).unwrap();
+        let arguments = package
+            .manifest
+            .runtime
+            .delegation_launch_arguments(cowboy_provider_sdk::DelegationRuntimeProfile::ExecutorV1)
+            .unwrap();
+        assert_eq!(
+            arguments,
+            [
+                "acp",
+                "--cowboy-execution-mode=split-execution",
+                "--disable-telemetry",
+                "--cowboy-delegation-profile=executor-v1",
+            ]
+            .map(|value| cowboy_provider_sdk::RuntimeValue::Literal(value.to_owned()))
+        );
+    }
+
     #[tokio::test]
     async fn delegation_profile_requires_exact_package_and_declared_profile() {
         let profile = super::LaunchProfile::Delegation(

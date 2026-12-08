@@ -42,6 +42,19 @@ const nativeArgs = runtime.arguments.map((arg) =>
     : arg,
 );
 
+test("signed delegation profile preserves the colocated execution selection", () => {
+  assert.deepEqual(runtime.delegation_profiles.executor_v1.arguments, [
+    "acp",
+    "--cowboy-execution-mode=split-execution",
+    "--disable-telemetry",
+    "--cowboy-delegation-profile=executor-v1",
+  ]);
+  assert.equal(
+    runtime.environment.COWBOY_ANTIGRAVITY_COLOCATED_ARGUMENT,
+    "--cowboy-execution-mode=direct-native",
+  );
+});
+
 function fixture(t, { args = nativeArgs, descriptor, badHooks = false, setup = () => ({}) } = {}) {
   const root = realpathSync(mkdtempSync("/tmp/agy-native-"));
   const home = join(root, "home");

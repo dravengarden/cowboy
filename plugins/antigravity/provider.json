@@ -1,7 +1,7 @@
 {
   "authoring_schema": 2,
   "id": "antigravity",
-  "version": "0.2.85",
+  "version": "0.2.86",
   "publisher": "cowboy-first-party",
   "sdk_version": "3.9.0",
   "display": {
@@ -305,16 +305,16 @@
     "dependencies": [
       {
         "id": "cowboy-antigravity-launch",
-        "version": "1.1.6",
+        "version": "1.1.7",
         "source": "cowboy:components/provider-runtime/packages/antigravity-launch",
-        "integrity": "sha256:a6e744d470a455a5855797cbf498705c516dc32475e50501be8e3aa373a890c3",
+        "integrity": "sha256:90949e7967c74dde4c2774d1d2f39f3e8c877c4af1cf3294956c855f0412038c",
         "private": true
       },
       {
         "id": "cowboy-antigravity-acp",
-        "version": "1.0.66",
+        "version": "1.0.67",
         "source": "cowboy:components/provider-runtime/packages/antigravity-acp",
-        "integrity": "sha256:feaa6467494d0c62a5b3b8b1e0baacb3bc6f2e58b2668382865e486fbd33dac2",
+        "integrity": "sha256:13179daa43a145104b09fca4c80bd12460df6adad81d121675fe1fba5e6cd472",
         "private": true
       },
       {
@@ -373,7 +373,17 @@
       "provider.native-custody.v1",
       "provider.managed-profiles.v1"
     ],
-    "network": "ipv4_only_v1"
+    "network": "ipv4_only_v1",
+    "delegation_profiles": {
+      "executor_v1": {
+        "arguments": [
+          "acp",
+          "--cowboy-execution-mode=split-execution",
+          "--disable-telemetry",
+          "--cowboy-delegation-profile=executor-v1"
+        ]
+      }
+    }
   },
   "authentication": {
     "schema_version": 1,
