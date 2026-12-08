@@ -29,6 +29,7 @@ import { HintTooltip } from "../../HintTooltip";
 import { Markdown } from "../../Markdown";
 import { DesktopAsleepIndicator } from "../../SessionStatusBarView";
 import { Transcript, type TranscriptProps } from "../../Transcript";
+import { DesktopMessageReplyContext } from "../../MessageActions";
 import { ExploreTranscript } from "../../explore/ExploreSurface";
 import type { TranscriptProjection } from "../../explore/exploreStore";
 import { ReaderViewport } from "../../ui/workbench/ReaderViewport";
@@ -158,7 +159,6 @@ export function DesktopConversationReader({
               minWidth: 0,
               fontSize: UI_TYPE.lg,
               lineHeight: 1.6,
-              "& [data-message-action-bar]": { display: "none" },
               '&& [data-reader-focused-message="true"]': {
                 ...uiFocusItemSx(false, reader.inScope && layerLive),
                 bgcolor: tokens.accent.focusFill,
@@ -171,6 +171,7 @@ export function DesktopConversationReader({
                 <Markdown text={reader.reply ?? ""} />
               </DesktopModalBody>
             </DesktopModal>
+            <DesktopMessageReplyContext.Provider value={reader.openReplyForMessage}>
             {reader.projection === "explore" ? (
               <ExploreTranscript
                 {...props}
@@ -190,6 +191,7 @@ export function DesktopConversationReader({
                 desktopMessageJump={reader.messageJump}
               />
             )}
+            </DesktopMessageReplyContext.Provider>
           </Box>
         </ReaderViewport>
       </KeyClaim>

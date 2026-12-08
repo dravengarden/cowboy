@@ -37,6 +37,7 @@ import { useDesktopLeaderOptional } from "../commands/leaderContext";
 import { shortcutKey } from "../commands/imeShortcut";
 import { isInteractiveControl } from "../commands/modalGuard";
 import { invokeRegisteredMessageCopy } from "../../messageCopyRegistry";
+import { hasContextDockAction, invokeContextDockAction } from "../../ui/primitives/layerT/contextDockHosts";
 import { notify } from "../../store";
 import type { TranscriptMessage } from "./MessageJumpPopover";
 
@@ -76,7 +77,6 @@ interface ReaderItemCapabilities {
 
 const ROW = "[data-key][data-desktop-item]";
 const COPY = "[data-message-copy-id]";
-const FORK = "[data-fork-from-here]:not(:disabled)";
 const OPEN_RESOURCE = [
   "[data-transcript-image-frame] img",
   "[data-widget-image]:not(:disabled)",
@@ -111,7 +111,7 @@ function openResource(row: HTMLElement | null): HTMLElement | undefined {
 function itemCapabilities(row: HTMLElement | null): ReaderItemCapabilities {
   return {
     copy: !!row?.querySelector(COPY),
-    fork: !!row?.querySelector(FORK),
+    fork: row !== null && hasContextDockAction(row, "B"),
     resource: !!openResource(row),
   };
 }
@@ -410,7 +410,7 @@ function useMessageCursor(options: MessageCursorOptions) {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ["data-message-copy-id", "disabled", "aria-disabled", "hidden", "href"],
+      attributeFilter: ["data-message-copy-id", "data-ui-context-dock-keys", "disabled", "aria-disabled", "hidden", "href"],
     });
     return () => {
       cancelAnimationFrame(frame);
@@ -570,6 +570,20 @@ function useReaderMessageActions(
   onOpenReply: ((id: string) => void) | undefined,
 ) {
   const [reply, setReply] = useState<string | null>(null);
+  const replyInputs = useRef({ messages, onMessageAction, onOpenReply });
+  replyInputs.current = { messages, onMessageAction, onOpenReply };
+  // Stable across streaming/cursor changes: row context never invalidates
+  // every memoized message just because its sibling became focused.
+  const openReplyForMessage = useCallback((id: string, key: string) => {
+    const { messages, onMessageAction, onOpenReply } = replyInputs.current;
+    if (onOpenReply) onOpenReply(id);
+    else if (onMessageAction) onMessageAction(id, "L");
+    else {
+      const message = messages.find((item) => item.key === key);
+      if (message)
+        setReply(message.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join(""));
+    }
+  }, []);
   const act = (action: ReaderMessageAction) => {
     const cursor = focus.cursorRef.current;
     if (!cursor?.actions.includes(action)) return;
@@ -581,24 +595,16 @@ function useReaderMessageActions(
           notify(mode === "markdown" ? "Copied message as Markdown" : "Copied message", "info");
       });
     } else if (action === "B") {
-      row?.querySelector<HTMLElement>(FORK)?.click();
+      if (row) invokeContextDockAction(row, "B");
     } else if (action === "o") {
       const resource = openResource(row);
       if (resource) {
         if (onMessageAction && cursor.index !== undefined) onMessageAction(cursor.id, action);
         else resource.click();
       }
-    } else if (onOpenReply) onOpenReply(cursor.id);
-    else if (onMessageAction) onMessageAction(cursor.id, action);
-    else {
-      const message = messages.find((item) => item.key === cursor.key);
-      if (message)
-        setReply(
-          message.chunks.flatMap((chunk) => (chunk.type === "text" ? [chunk.text] : [])).join(""),
-        );
-    }
+    } else openReplyForMessage(cursor.id, cursor.key);
   };
-  return { act, reply, closeReply: () => setReply(null) };
+  return { act, openReplyForMessage, reply, closeReply: () => setReply(null) };
 }
 
 function useReaderPointerFocus(
@@ -688,7 +694,7 @@ export function useDesktopReaderController(
     return () => cancelAnimationFrame(frame);
   }, [projection, exploreAtTail, followTailRequested, focus.cursorRef, props.sessionId]);
   useReaderNavigation(root, focus, props.sessionId, projection, following);
-  const { act, reply, closeReply } = useReaderMessageActions(
+  const { act, openReplyForMessage, reply, closeReply } = useReaderMessageActions(
     focus,
     root,
     messages,
@@ -735,6 +741,7 @@ export function useDesktopReaderController(
     changeProjection,
     navigate,
     act,
+    openReplyForMessage,
     reply,
     closeReply,
     ...pointer,

@@ -1,6 +1,8 @@
 import { cssTint, tokenVar, shadeVar, rimVar } from "./ui/themes/variables";
 import {
   type PointerEvent as ReactPointerEvent,
+  createContext,
+  useContext,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -10,11 +12,12 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { floatingIslandSurfaceSx } from "@cowboy/app-shell";
-import { Box, Button, Tooltip } from "@mui/material";
+import { Box, Button } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import Check from "@mui/icons-material/Check";
 import Code from "@mui/icons-material/Code";
 import ContentCopy from "@mui/icons-material/ContentCopy";
+import ReplyOutlined from "@mui/icons-material/ReplyOutlined";
 import {
   claimClipboardEpoch,
   copyRichTextDetailed,
@@ -35,7 +38,8 @@ import {
   registerMessageCopyHandler,
   subscribeMobileMessageActions,
 } from "./messageCopyRegistry";
-import { MessageForkButton, MessageWithFork } from "./MessageForkAction";
+import { messageForkDockAction } from "./MessageForkAction";
+import { ContextDock, type ContextDockAction } from "./ui/primitives/ContextDock";
 import { notifyMessageCopyIssue, useMessageForkEligible } from "./useMessageActionsController";
 import { glyphSize } from "./surface/desktopSize";
 import { UI_ICON, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
@@ -43,7 +47,6 @@ import { RELIABLE_TOUCH_TAP_MOVE_SLOP_PX } from "./touchGestures";
 import type { TurnForkPoint } from "./turnForkPoints";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 
-const TALL_MESSAGE_THRESHOLD_PX = 480;
 const MOBILE_TAP_MAX_MS = 450;
 const COPIED_FEEDBACK_MS = 1500;
 const MOBILE_DISMISS_AFTER_COPY_MS = 650;
@@ -191,115 +194,61 @@ function HairlineDivider({ mobile = false }: { mobile?: boolean }): React.JSX.El
   );
 }
 
-function DesktopHoverPill({
-  position,
-  alignRightEdge,
+/** The owning Desktop reader supplies the same reply action used by its
+ * L command; standalone/read-only transcript copies do not invent one. */
+export const DesktopMessageReplyContext = createContext<((id: string, key: string) => void) | null>(null);
+
+function DesktopMessageDock({
+  item,
+  copyable,
   copiedKind,
   onCopy,
   originSessionId,
   forkPoint,
   forkEligible: suppliedForkEligible,
-  focusable,
+  readOnly,
 }: {
-  position: "bottom" | "top";
-  alignRightEdge: number;
+  item: Extract<RenderItem, { kind: "message" }>;
+  copyable: boolean;
   copiedKind: MessageCopyMode | null;
   onCopy: (mode: MessageCopyMode) => void;
-  originSessionId?: string | undefined;
+  originSessionId: string;
   forkPoint?: TurnForkPoint | undefined;
   forkEligible?: boolean | undefined;
-  focusable: boolean;
-}): React.JSX.Element {
+  readOnly: boolean;
+}) {
   const forkEligible = useMessageForkEligible(originSessionId, forkPoint, suppliedForkEligible);
-  const keepVisible = copiedKind !== null;
-  const copyDone = copiedKind === "rich";
-  const mdDone = copiedKind === "markdown";
-
+  const openReply = useContext(DesktopMessageReplyContext);
+  const actions: ContextDockAction[] = [];
+  if (copyable) {
+    actions.push(
+      { key: "y", label: copiedKind === "rich" ? "Copied" : "Copy message",
+        icon: copiedKind === "rich" ? <Check /> : <ContentCopy />,
+        onInvoke: () => onCopy("rich") },
+      { key: "Y", label: copiedKind === "markdown" ? "Copied as Markdown" : "Copy as Markdown",
+        icon: copiedKind === "markdown" ? <Check /> : <Code />,
+        onInvoke: () => onCopy("markdown") },
+    );
+  }
+  if (forkEligible && forkPoint) actions.push(messageForkDockAction(originSessionId, forkPoint));
+  if (!readOnly && openReply && item.chunks.some((chunk) => chunk.type === "text" && chunk.text.trim())) {
+    actions.push({
+      key: "L",
+      label: "Open message as a reply document",
+      caption: "Open reply document",
+      icon: <ReplyOutlined />,
+      onInvoke: () => openReply(`${originSessionId}:${item.key}`, item.key),
+    });
+  }
   return (
-    <Box
-      aria-hidden={focusable ? undefined : true}
-      data-message-action-bar={position}
-      data-message-fork-bar={forkEligible ? "" : undefined}
-      sx={(theme) => ({
-        position: "absolute",
-        right: alignRightEdge,
-        ...(position === "bottom" ? { bottom: -11 } : { top: -11 }),
-        zIndex: 2,
-        display: "inline-flex",
-        alignItems: "center",
-        gap: "1px",
-        p: "2px",
-        borderRadius: "999px",
-        overflow: "hidden",
-        bgcolor: theme.palette.background.paper,
-        border: `1px solid ${theme.palette.divider}`,
-        boxShadow:
-          theme.palette.mode === "dark"
-            ? `0 2px 8px ${cssTint(shadeVar(theme.palette.mode), 0.36)}`
-            : `0 1px 4px ${cssTint(shadeVar(theme.palette.mode), 0.08)}`,
-        // Primary bottom pill uses opacity (never visibility: hidden) so
-        // Desktop Tab traversal can focus its action stops and reveal the bar
-        // via :focus-within. Decorative top mirror stays visibility: hidden.
-        ...(focusable
-          ? {
-              opacity: keepVisible ? 1 : 0,
-              pointerEvents: keepVisible ? "auto" : "none",
-            }
-          : {
-              visibility: keepVisible ? "visible" : "hidden",
-              opacity: keepVisible ? 1 : 0,
-              pointerEvents: keepVisible ? "auto" : "none",
-            }),
-        transition: "opacity 120ms ease",
-        ".cowboy-msg-wrap:hover &, .cowboy-msg-wrap:focus-within &": {
-          ...(focusable ? {} : { visibility: "visible" }),
-          opacity: 1,
-          pointerEvents: "auto",
-        },
-      })}
-    >
-      <Tooltip title={copyDone ? "Copied" : "Copy (y)"}>
-        <Button
-          size="small"
-          variant="text"
-          color="inherit"
-          tabIndex={focusable ? 0 : -1}
-          aria-keyshortcuts={focusable ? "y" : undefined}
-          data-message-copy="rich"
-          data-desktop-transcript-stop={focusable ? "action" : undefined}
-          aria-label={copyDone ? "Copied" : "Copy message"}
-          startIcon={copyDone ? <Check /> : <ContentCopy />}
-          onClick={(): void => onCopy("rich")}
-          sx={pillButtonSx(copyDone, false)}
-        >
-          {copyDone ? "Copied" : "Copy"}
-        </Button>
-      </Tooltip>
-      <HairlineDivider />
-      <Tooltip title={mdDone ? "Copied as Markdown" : "Copy as Markdown (Y)"}>
-        <Button
-          size="small"
-          variant="text"
-          color="inherit"
-          tabIndex={focusable ? 0 : -1}
-          aria-keyshortcuts={focusable ? "Shift+Y" : undefined}
-          data-message-copy="markdown"
-          data-desktop-transcript-stop={focusable ? "action" : undefined}
-          aria-label={mdDone ? "Copied as Markdown" : "Copy message as Markdown"}
-          startIcon={mdDone ? <Check /> : <Code />}
-          onClick={(): void => onCopy("markdown")}
-          sx={pillButtonSx(mdDone, false)}
-        >
-          {mdDone ? "Copied MD" : "Markdown"}
-        </Button>
-      </Tooltip>
-      {forkEligible && originSessionId && forkPoint && (
-        <>
-          <HairlineDivider />
-          <MessageForkButton originSessionId={originSessionId} forkPoint={forkPoint} forkEligible={forkEligible} inline />
-        </>
-      )}
-    </Box>
+    <ContextDock
+      label="Message actions"
+      anchorSelector="[data-key][data-desktop-item]"
+      boundarySelector="[data-ui-context-dock-boundary], [data-desktop-transcript-scroller]"
+      bottomObstacleSelector="[data-ui-pane-control-dock-main]"
+      placement="top-end"
+      actions={actions}
+    />
   );
 }
 
@@ -597,18 +546,6 @@ function useMessageCopyRunner(
 /** Unified hidden Copy / Copy as Markdown (and Desktop turn Fork) affordance
  *  for completed transcript messages across Desktop and Mobile. */
 const subscribeNoop = () => () => {};
-const tallCallbacks = new WeakMap<Element, (tall: boolean) => void>();
-let tallObserver: ResizeObserver | undefined;
-
-function observeTallMessage(el: Element, callback: (tall: boolean) => void): () => void {
-  tallObserver ??= new ResizeObserver((entries) => {
-    for (const entry of entries) tallCallbacks.get(entry.target)?.(entry.contentRect.height > TALL_MESSAGE_THRESHOLD_PX);
-  });
-  tallCallbacks.set(el, callback);
-  tallObserver.observe(el);
-  return () => { tallCallbacks.delete(el); tallObserver?.unobserve(el); };
-}
-
 export function MessageWithActions({
   item,
   sessionId,
@@ -630,8 +567,6 @@ export function MessageWithActions({
 }): React.JSX.Element {
   const copyable = streaming ? null : extractCopyableMessage(item);
   const copyId = `${sessionId}:${readOnly ? "anc:" : ""}${item.key}`;
-  const wrapperRef = useRef<HTMLDivElement>(null);
-  const [tall, setTall] = useState(false);
 
   const mobileActive = useSyncExternalStore(
     desktop ? subscribeNoop : subscribeMobileMessageActions,
@@ -646,48 +581,20 @@ export function MessageWithActions({
     copyable !== null,
   );
 
-  const hasCopyable = copyable !== null;
-  useEffect(() => {
-    if (!desktop || !hasCopyable || typeof ResizeObserver === "undefined") {
-      setTall(false);
-      return undefined;
-    }
-    const el = wrapperRef.current;
-    if (!el) return undefined;
-    // The observer also delivers the initial size after layout. Measuring here
-    // forces layout as the transcript mounts, once per completed message.
-    return observeTallMessage(el, setTall);
-  }, [desktop, hasCopyable]);
-
   const mobileTap = useMobileMessageTap(copyId, !desktop && copyable !== null);
   const allowFork =
     desktop && !readOnly && item.role === "assistant" && !streaming && Boolean(forkPoint);
 
-  if (!copyable) {
-    if (!allowFork) return children;
-    return (
-      <MessageWithFork
-        item={item}
-        sessionId={sessionId}
-        streaming={streaming}
-        desktop={desktop}
-        forkPoint={forkPoint}
-        forkEligible={suppliedForkEligible}
-      >
-        {children}
-      </MessageWithFork>
-    );
-  }
+  if (!copyable && !allowFork) return children;
 
-  const isUser = copyable.role === "user";
-  const alignRightEdge = isUser ? 0 : 10;
+  const role = copyable?.role ?? item.role;
+  const isUser = role === "user";
 
   return (
     <Box
-      ref={wrapperRef}
       className="cowboy-msg-wrap"
-      data-message-copy-id={copyId}
-      data-message-copy-role={copyable.role}
+      data-message-copy-id={copyable ? copyId : undefined}
+      data-message-copy-role={copyable?.role}
       {...mobileTap}
       sx={(theme) => ({
         position: "relative",
@@ -695,7 +602,7 @@ export function MessageWithActions({
         width: isUser ? "fit-content" : "100%",
         maxWidth: "100%",
         minWidth: 0,
-        borderRadius: messageBubbleBorderRadius(copyable.role),
+        borderRadius: messageBubbleBorderRadius(role),
         transition: "background-color 140ms ease, box-shadow 140ms ease",
         ...(mobileOpen &&
           (isUser
@@ -710,28 +617,17 @@ export function MessageWithActions({
     >
       {children}
       {desktop && (
-        <DesktopHoverPill
-          position="bottom"
-          alignRightEdge={alignRightEdge}
+        <DesktopMessageDock
+          item={item}
+          readOnly={readOnly}
+          copyable={copyable !== null}
           copiedKind={copiedKind}
           onCopy={(mode): void => {
             void runCopy(mode);
           }}
-          originSessionId={allowFork ? sessionId : undefined}
+          originSessionId={sessionId}
           forkPoint={allowFork ? forkPoint : undefined}
           forkEligible={suppliedForkEligible}
-          focusable
-        />
-      )}
-      {desktop && tall && (
-        <DesktopHoverPill
-          position="top"
-          alignRightEdge={alignRightEdge}
-          copiedKind={copiedKind}
-          onCopy={(mode): void => {
-            void runCopy(mode);
-          }}
-          focusable={false}
         />
       )}
       {mobileOpen && mobileActive && (

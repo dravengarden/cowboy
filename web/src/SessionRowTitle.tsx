@@ -26,9 +26,18 @@ import {
   DesktopRowLeading,
   DesktopRowProviderIcon,
   DesktopSidebarRowText,
+  DesktopSessionRowActions,
 } from "./sessions/DesktopSidebarRowChrome";
 import { compactDesktopSessionMeta } from "./sessions/desktopSessionMeta";
-import { desktopSessionFacts, DesktopSessionFactLine } from "./sessions/DesktopSessionRowFacts";
+import {
+  desktopSessionFacts,
+  desktopSessionMetadataRows,
+  DesktopSessionFactLine,
+  type MetadataTooltipProps,
+} from "./sessions/DesktopSessionRowFacts";
+import type { SessionChildSummary } from "./sessions/SessionListChildRows";
+import type { SessionRowCommand } from "./sessions/useSessionListCommands";
+import type { MicroBadgeSpec } from "./ui/primitives/MicroBadge";
 import { useDesktopSessionRowFacts } from "./sessions/useDesktopSessionRowFacts";
 import type { SubscriptionSnapshot } from "./subscriptionAccounts";
 import { useSessionModelOption } from "./useSessionMetaStore";
@@ -152,6 +161,9 @@ export function SessionIdentityTooltip({
   childCount,
   shortcut,
   footer,
+  metadata,
+  badges,
+  childSummary,
 }: {
   session: SessionMeta;
   model?: string | undefined;
@@ -160,6 +172,9 @@ export function SessionIdentityTooltip({
   childCount?: number | undefined;
   shortcut?: string | undefined;
   footer?: ReactNode;
+  metadata?: MetadataTooltipProps | undefined;
+  badges?: readonly MicroBadgeSpec[] | undefined;
+  childSummary?: SessionChildSummary | undefined;
 }) {
   const machine = sessionMachinePresentation(session);
   const status = statusLabel(session.status);
@@ -185,24 +200,61 @@ export function SessionIdentityTooltip({
       rows={[
         { label: "Status", value: status, tone },
         { label: "Project", value: sessionListProjectLabel(session) },
-        { label: "Workspace", value: sessionDisplayDirectory(session), mono: true },
-        {
-          label: "Machine route",
-          value: machine.label,
-          tone: machine.unavailable ? "warning" : undefined,
-        },
-        ...(machine.unavailable
-          ? [{ label: "Environment", value: "Unavailable", tone: "warning" as const }]
-          : []),
-        {
-          label: "Model",
-          value: model?.trim() || contextModel(session) || "Not reported",
-          mono: true,
-        },
-        ...(account == null ? [] : [{ label: "Account", value: account }]),
+        ...(metadata
+          ? desktopSessionMetadataRows(metadata)
+          : ([
+              { label: "Workspace", value: sessionDisplayDirectory(session), mono: true },
+              {
+                label: "Machine route",
+                value: machine.label,
+                tone: machine.unavailable ? "warning" : undefined,
+              },
+              ...(machine.unavailable
+                ? [{ label: "Environment", value: "Unavailable", tone: "warning" as const }]
+                : []),
+              {
+                label: "Model",
+                value: model?.trim() || contextModel(session) || "Not reported",
+                mono: true,
+              },
+              ...(account == null ? [] : [{ label: "Account", value: account }]),
+            ] satisfies TooltipKvRow[])),
+        ...(badges ?? [])
+          .filter((badge) => badge.id !== "account")
+          .map((badge) => ({
+            label: "Fact",
+            value: [
+              badge.label,
+              badge.count != null && !badge.label.includes(String(badge.count))
+                ? String(badge.count)
+                : null,
+              badge.hint,
+            ]
+              .filter(Boolean)
+              .join(" · "),
+            tone: badge.tone,
+          })),
         ...(childCount == null
           ? []
           : [{ label: "Linked sessions", value: childCount, mono: true }]),
+        ...(childSummary
+          ? [
+              { label: "Linked workers", value: childSummary.tasks, mono: true },
+              { label: "Linked forks", value: childSummary.forks, mono: true },
+              {
+                label: "Linked running",
+                value: childSummary.active,
+                tone: "accent" as const,
+                mono: true,
+              },
+              {
+                label: "Linked attention",
+                value: childSummary.attention,
+                tone: "warning" as const,
+                mono: true,
+              },
+            ]
+          : []),
       ]}
       shortcut={shortcut}
       footer={footer}
@@ -212,7 +264,7 @@ export function SessionIdentityTooltip({
 
 /** Desktop consumes the row's already-known model option, not a per-row
  * network request. Line 1 stays dedicated to the session title + hover
- * actions; compact machine/model metadata sits on Line 2 after the badges,
+ * identity; exterior actions never consume title space. Compact machine/model metadata sits on Line 2 after the badges,
  * with full route and raw model details on hover. */
 export function DesktopSessionRowTitle({
   session: s,
@@ -221,8 +273,10 @@ export function DesktopSessionRowTitle({
   accounts,
   handedOff,
   foldedChildren,
+  childSummary,
   foldControl,
   actions,
+  runCommand,
 }: {
   session: SessionMeta;
   active: boolean;
@@ -230,8 +284,10 @@ export function DesktopSessionRowTitle({
   accounts: SubscriptionSnapshot | undefined;
   handedOff: boolean;
   foldedChildren: readonly SessionMeta[] | undefined;
+  childSummary?: SessionChildSummary | undefined;
   foldControl: ReactNode;
-  actions: ReactNode;
+  actions?: ReactNode;
+  runCommand?: ((command: SessionRowCommand, el: HTMLElement) => void) | undefined;
 }): React.JSX.Element {
   const facts = useDesktopSessionRowFacts({ session: s, active, accounts, foldedChildren });
   const configuredModel = useSessionModelOption(s.id);
@@ -269,6 +325,19 @@ export function DesktopSessionRowTitle({
       resourceWait={s.resource_wait}
     />
   );
+  const badges = desktopSessionFacts(s, facts, handedOff);
+  const identity = { session: s, model: configuredModel, account: facts.account };
+  const info = (
+    <SessionIdentityTooltip
+      session={s}
+      model={configuredModel}
+      metadata={identity}
+      badges={badges}
+      attention={facts.attention}
+      childCount={foldedChildren?.length}
+      childSummary={childSummary}
+    />
+  );
   return (
     <Stack sx={{ flex: 1, minWidth: 0, justifyContent: "center", gap: uiSize(2) }}>
       <Box
@@ -281,19 +350,7 @@ export function DesktopSessionRowTitle({
           value={{
             title: s.title,
             detail: sessionListProjectLabel(s),
-            widget: (
-              <SessionIdentityTooltip
-                session={s}
-                model={configuredModel}
-                account={
-                  facts.account.available
-                    ? facts.account.label
-                    : [facts.account.label, facts.account.id].filter(Boolean).join(" · ")
-                }
-                attention={facts.attention}
-                childCount={foldedChildren?.length}
-              />
-            ),
+            widget: info,
           }}
         >
           <DesktopSidebarRowText
@@ -302,16 +359,13 @@ export function DesktopSessionRowTitle({
             titleDetail={sessionListProjectLabel(s)}
             active={active}
             actions={actions}
-            sessionCommands
           />
         </HintTooltipContentOverride.Provider>
       </Box>
-      <DesktopSessionFactLine
-        badges={desktopSessionFacts(s, facts, handedOff)}
-        fold={foldControl}
-        meta={meta}
-        identity={{ session: s, model: configuredModel, account: facts.account }}
-      />
+      <DesktopSessionFactLine badges={badges} fold={foldControl} meta={meta} identity={identity} />
+      {runCommand && (
+        <DesktopSessionRowActions session={s} runCommand={runCommand} tooltipContent={info} />
+      )}
     </Stack>
   );
 }
@@ -411,6 +465,7 @@ export function DesktopFolderIdentity({
         widget={<FolderIdentityTooltip row={row} folders={folders} />}
       >
         <Typography
+          data-desktop-folder-title=""
           noWrap
           sx={{
             flex: "0 1 auto",

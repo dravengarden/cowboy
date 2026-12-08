@@ -42,6 +42,12 @@ test("compact model names preserve distinguishing variants and versions", () => 
 test("sidebar model tokens retain their ultra-compact contract", () => {
   for (const [input, expected] of [
     ["gemini-4-neon-high", "neon"],
+    ["gemini-pro-orchestrator", "orch"],
+    ["gemini-pro-orchestrator-neon", "orch-neon"],
+    ["gemini-pro-orchestrator-argon", "orch-argon"],
+    ["google/vertex/gemini-pro-orchestrator-neon-preview/high", "orch-neon"],
+    ["Gemini Pro Neon", "pro-neon"],
+    ["gemini-3.1-pro", "pro"],
     ["claude-opus-5-5[1M]", "opus"],
     ["openai/gpt-6.2-sol/xhigh", "sol"],
     ["grok-4", "grok-4"],
@@ -50,4 +56,8 @@ test("sidebar model tokens retain their ultra-compact contract", () => {
     [null, ""],
   ] as const)
     assertEquals(compactModelToken(input), expected);
+});
+
+test("orchestrator abbreviation is sidebar-only; the precise model ID is not changed", () => {
+  assertEquals(compactModelDisplayLabel("gemini-pro-orchestrator-neon"), "Pro Orchestrator Neon");
 });

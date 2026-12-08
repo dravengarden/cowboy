@@ -1,10 +1,9 @@
-import { cssTint, shadeVar } from "../ui/themes/variables";
+import { cssTint, shadeVar, tokenVar } from "../ui/themes/variables";
 import { UI_TYPE, uiSize } from "../ui/tokens/designTokens";
 import { SessionRowMemo, type SessionListRowStyles } from "./sessionListRowStyles";
 import { ChevronRight, ExpandMore, ExpandMoreOutlined, MoreVert } from "@mui/icons-material";
 import { Box, IconButton, ListItemText, type SxProps, type Theme, Typography } from "@mui/material";
 import type React from "react";
-import { useRef } from "react";
 import { documentNotice } from "../documents/DocumentNotifications";
 import { DRAFT_DRAG_TYPE } from "../documents/model";
 import { draftRepository } from "../documents/store";
@@ -17,6 +16,8 @@ import type { useSessionFoldControl } from "../SessionFoldControl";
 import type { SessionFolder, SessionFoldersValue } from "../sessionFolders";
 import {
   DesktopSessionRowTitle,
+  FolderIdentityTooltip,
+  folderIdentityHasInformation,
   SessionFolderTitle,
   SessionRowGrip,
   SessionRowTitle,
@@ -37,12 +38,8 @@ import {
 
 import { SessionRowSecondaryMeta } from "./SessionListBadges";
 import { DesktopSidebarFolderActions } from "./DesktopSidebarFolderActions";
-import { DesktopSessionRowActions } from "./DesktopSidebarRowChrome";
-import { useDesktopRowChrome } from "./useDesktopRowChrome";
 import type { SessionRowCommand } from "./useSessionListCommands";
 import { DelayedNetworkProgress } from "../NetworkActionFeedback";
-
-type RowChrome = ReturnType<typeof useDesktopRowChrome>;
 
 export interface SessionListRowsContext {
   desktop: boolean;
@@ -172,13 +169,7 @@ function SessionListFolderRow({
         ctx.sessionFolders,
         ctx.onPick,
       ]}
-      render={() =>
-        desktop ? (
-          <DesktopFolderRowContent row={row} rowKey={rowKey} ctx={ctx} />
-        ) : (
-          <FolderRowContent row={row} rowKey={rowKey} ctx={ctx} />
-        )
-      }
+      render={() => <FolderRowContent row={row} rowKey={rowKey} ctx={ctx} />}
     />
   );
 }
@@ -187,13 +178,7 @@ type FolderContentProps = {
   row: Extract<SessionTreeRow, { kind: "folder" }>;
   rowKey: string;
   ctx: SessionListRowsContext;
-  chrome?: RowChrome | undefined;
 };
-
-function DesktopFolderRowContent(props: FolderContentProps) {
-  const chrome = useDesktopRowChrome();
-  return <FolderRowContent {...props} chrome={chrome} />;
-}
 
 export function FolderActionsTooltip({ canCreate }: { canCreate: boolean }) {
   return (
@@ -213,47 +198,36 @@ export function FolderActionsTooltip({ canCreate }: { canCreate: boolean }) {
   );
 }
 
-export function DesktopFolderActionsWithHint(
-  props: React.ComponentProps<typeof DesktopSidebarFolderActions>,
-) {
-  const root = useRef<HTMLDivElement>(null);
-  const { canCreate, movePicking, menuOpen, revealed } = props;
-  const shown = !movePicking && (revealed || menuOpen);
+export function DesktopFolderActionsWithHint({
+  folders,
+  ...props
+}: React.ComponentProps<typeof DesktopSidebarFolderActions> & {
+  folders?: SessionFoldersValue | undefined;
+}) {
+  const { row, canCreate } = props;
   return (
-    <HintTooltip
-      title="Actions"
-      density="card"
-      widget={<FolderActionsTooltip canCreate={canCreate} />}
-      suppressed={!shown}
-      placement="left"
-      slotProps={{
-        popper: {
-          anchorEl: () =>
-            root.current?.querySelector<HTMLElement>("[data-desktop-row-actions]") ??
-            root.current ??
-            document.documentElement,
-        },
+    <DesktopSidebarFolderActions
+      {...props}
+      tooltipContent={
+        <>
+          <FolderIdentityTooltip row={row} folders={folders} />
+          <Box sx={{ borderTop: `1px solid ${tokenVar("border.subtle")}` }}>
+            <FolderActionsTooltip canCreate={canCreate} />
+          </Box>
+        </>
+      }
+      hasInformationGain={(anchor) => {
+        const title = anchor.querySelector("[data-desktop-folder-title]");
+        return (
+          folderIdentityHasInformation(row, folders) ||
+          Boolean(title && title.scrollWidth > title.clientWidth)
+        );
       }}
-    >
-      <Box
-        ref={root}
-        sx={{ display: "contents" }}
-        onMouseOver={(event) => {
-          // The shared row chrome already renders its real action buttons.
-          // Like MUI's own anchor handling, remove their native title
-          // synchronously; the rich group hint replaces it, with no wrapper
-          // box, changed hit target, or duplicated action geometry.
-          const button = (event.target as Element).closest?.("[data-ui-chrome-action]");
-          if (button && shown) button.removeAttribute("title");
-        }}
-      >
-        <DesktopSidebarFolderActions {...props} />
-      </Box>
-    </HintTooltip>
+    />
   );
 }
 
-function FolderRowContent({ row, rowKey, ctx, chrome }: FolderContentProps): React.JSX.Element {
+function FolderRowContent({ row, rowKey, ctx }: FolderContentProps): React.JSX.Element {
   const f = row.folder;
   const { styles, sortable, desktop } = ctx;
   return (
@@ -263,7 +237,6 @@ function FolderRowContent({ row, rowKey, ctx, chrome }: FolderContentProps): Rea
       data-haptic="selection"
       data-desktop-item={rowKey}
       data-desktop-folder-row="true"
-      {...chrome?.handlers}
       data-move-pick-dim={
         ctx.movePicking && ctx.moveLabelOf(f.id) === undefined ? "true" : undefined
       }
@@ -333,11 +306,9 @@ function FolderRowContent({ row, rowKey, ctx, chrome }: FolderContentProps): Rea
       {desktop ? (
         <DesktopFolderActionsWithHint
           row={row}
-          revealed={chrome?.revealed ?? false}
-          focused={chrome?.focused ?? false}
+          folders={ctx.sessionFolders}
           canCreate={ctx.allowNewSession && Boolean(ctx.onNewInFolder)}
-          movePicking={ctx.movePicking || ctx.pinned}
-          menuOpen={ctx.folderMenu?.folder.id === f.id}
+          movePicking={ctx.movePicking || ctx.pinned || Boolean(sortable.drag)}
           onNew={() => ctx.onNewInFolder?.(f.id)}
           onMenu={(el) => ctx.setFolderMenu({ folder: f, el })}
         />
@@ -443,7 +414,6 @@ function SessionRowIdentity({
   foldedChildren,
   childSummary,
   childrenExpanded,
-  chrome,
   jumpLabel,
 }: {
   session: SessionMeta;
@@ -452,7 +422,6 @@ function SessionRowIdentity({
   foldedChildren: readonly SessionMeta[] | undefined;
   childSummary: SessionChildSummary | undefined;
   childrenExpanded: boolean;
-  chrome?: RowChrome | undefined;
   jumpLabel: string | undefined;
 }) {
   const active = session.id === ctx.activeId;
@@ -466,10 +435,7 @@ function SessionRowIdentity({
   );
   if (ctx.desktop) {
     const showActions =
-      !ctx.pinned &&
-      !ctx.movePicking &&
-      !jumpLabel &&
-      (chrome?.revealed || ctx.menuAnchor?.row.id === session.id);
+      !ctx.pinned && !ctx.movePicking && !jumpLabel && !ctx.sortable.drag && !deleting;
     return (
       <DesktopSessionRowTitle
         session={session}
@@ -477,20 +443,13 @@ function SessionRowIdentity({
         grip={grip}
         accounts={ctx.accounts}
         foldedChildren={foldedChildren}
+        childSummary={childSummary}
         handedOff={ctx.handedOff.has(session.id)}
-        actions={
-          deleting ? (
-            <DelayedNetworkProgress size={uiSize(14)} />
-          ) : showActions ? (
-            <DesktopSessionRowActions
-              session={session}
-              focused={chrome?.focused ?? false}
-              menuOpen={ctx.menuAnchor?.row.id === session.id}
-              runCommand={(command, el) =>
-                ctx.rowLive.current.runRowCommand(command, session.id, el)
-              }
-            />
-          ) : null
+        actions={deleting ? <DelayedNetworkProgress size={uiSize(14)} /> : null}
+        runCommand={
+          showActions
+            ? (command, el) => ctx.rowLive.current.runRowCommand(command, session.id, el)
+            : undefined
         }
         foldControl={
           childSummary && (
@@ -595,7 +554,7 @@ function SessionListSessionRow({
           foldedChildren,
           childrenExpanded,
         };
-        return desktop ? <DesktopSessionRowContent {...props} /> : <SessionRowContent {...props} />;
+        return <SessionRowContent {...props} />;
       }}
     />
   );
@@ -610,13 +569,7 @@ type SessionContentProps = {
   childSummary: SessionChildSummary | undefined;
   foldedChildren: readonly SessionMeta[] | undefined;
   childrenExpanded: boolean;
-  chrome?: RowChrome | undefined;
 };
-
-function DesktopSessionRowContent(props: SessionContentProps) {
-  const chrome = useDesktopRowChrome();
-  return <SessionRowContent {...props} chrome={chrome} />;
-}
 
 function SessionRowContent({
   row,
@@ -627,7 +580,6 @@ function SessionRowContent({
   childSummary,
   foldedChildren,
   childrenExpanded,
-  chrome,
 }: SessionContentProps) {
   const s = row.session;
   const { desktop, activeId, sortable, pinned } = ctx;
@@ -639,7 +591,6 @@ function SessionRowContent({
       data-desktop-item={s.id}
       data-desktop-session-row={desktop ? "true" : undefined}
       data-session-has-children={desktop && foldedChildren?.length ? "true" : undefined}
-      {...chrome?.handlers}
       data-desktop-current={desktop && s.id === activeId ? "true" : undefined}
       data-desktop-pin-active={desktop && pinned ? "true" : undefined}
       data-session-deleting={deleting ? "true" : undefined}
@@ -681,7 +632,6 @@ function SessionRowContent({
         foldedChildren={foldedChildren}
         childSummary={childSummary}
         childrenExpanded={childrenExpanded}
-        chrome={chrome}
         jumpLabel={jumpLabel}
       />
       <SessionRowTrailingControls

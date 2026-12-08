@@ -1,6 +1,8 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import { UI_FONT_FAMILY, UI_TYPE, UI_TYPE_STEPS, uiTypeEm } from "./ui/tokens/designTokens";
 import { MessageWithActions } from "./MessageActions";
+import { ContextDock } from "./ui/primitives/ContextDock";
+import { EntityTooltipWidget } from "./ui/tooltip/TooltipWidgets";
 import { transcriptUserBubbleInlineSx } from "./transcript/TranscriptMarkdown";
 import type { TurnForkPoint } from "./turnForkPoints";
 import { NoticeRow } from "./NoticeRow";
@@ -365,7 +367,7 @@ export function ToolCard({
             "aria-expanded": selected,
             "aria-haspopup": "dialog" as const,
             "aria-label": `${headerTitle || "Tool"} · ${statusLabel}`,
-            title: statusLabel,
+            title: desktop ? undefined : statusLabel,
             onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>): void => {
               const key = shortcutKey(event.nativeEvent);
               if (key === "Enter" || key === " ") {
@@ -417,6 +419,25 @@ export function ToolCard({
           <ExpandMore sx={running ? TOOL_CHEVRON_ACTIVE_SX : TOOL_CHEVRON_SX} />
         )}
       </Stack>
+      {desktop && hasDetail && (
+        <ContextDock
+          label="Tool row actions"
+          anchorSelector="[data-key][data-desktop-item]"
+          boundarySelector="[data-ui-context-dock-boundary], [data-desktop-transcript-scroller]"
+      bottomObstacleSelector="[data-ui-pane-control-dock-main]"
+          placement="top-end"
+          actions={[{ key: "o", label: "Open tool details", icon: <ExpandMore />, onInvoke: openDetail }]}
+          tooltipContent={
+            <EntityTooltipWidget
+              title={headerTitle || "Tool"}
+              rows={[
+                { label: "Status", value: statusLabel },
+                ...(shellCommand ? [{ label: "Command", value: shellCommand, mono: true }] : []),
+              ]}
+            />
+          }
+        />
+      )}
     </Paper>
   );
 }

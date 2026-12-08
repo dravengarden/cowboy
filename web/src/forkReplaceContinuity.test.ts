@@ -289,11 +289,13 @@ test("mobile LineageBranchSwitcher and SessionHistoryPeek sheets portal out of c
   expect(peekSrc).toContain("cover portal");
 });
 
-test("MessageWithFork keeps Mobile transcript free of inline fork chrome and Desktop hover chip zero-height", async () => {
+test("Desktop fork action is row-owned; Mobile has no inline fork chrome", async () => {
   const fs = await import("node:fs/promises");
   const forkActionSrc = await fs.readFile(new URL("./MessageForkAction.tsx", import.meta.url), "utf8");
-  expect(forkActionSrc).toContain('if (!desktop || item.role !== "assistant" || streaming || !forkPoint) return children;');
-  expect(forkActionSrc).toContain('position: "absolute"');
+  const messageActions = await fs.readFile(new URL("./MessageActions.tsx", import.meta.url), "utf8");
+  expect(messageActions).toContain('desktop && !readOnly && item.role === "assistant" && !streaming && Boolean(forkPoint)');
+  expect(messageActions).toContain('placement="top-end"');
+  expect(forkActionSrc).toContain('key: "B"');
   expect(forkActionSrc).toContain("requestNewFrom(originSessionId");
   expect(forkActionSrc).not.toContain("executeForkAttempt");
 });

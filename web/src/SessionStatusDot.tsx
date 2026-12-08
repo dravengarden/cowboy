@@ -10,6 +10,7 @@ import {
   waitingOnBackground,
 } from "./backgroundActivity";
 import { LoadingMark } from "./ui";
+import { LayerTTooltip } from "./ui/tooltip/LayerTTooltip";
 import { UI_ICON } from "./ui/tokens/designTokens";
 import { glyphSize } from "./surface/desktopSize";
 
@@ -90,13 +91,14 @@ export function StatusDot({
   resourceWait?: string | undefined;
   sx?: SxProps<Theme>;
 }): React.JSX.Element {
+  const TooltipSlot = desktop ? LayerTTooltip : Tooltip;
   const extra = Array.isArray(sx) ? sx : sx ? [sx] : [];
   const delegated =
     (status === "running" || status === "exited") && (awaiting?.delegations ?? 0) > 0;
   if (!delegated && resourceWait && status !== "busy" && status !== "starting") {
     const label = `Waiting for resources: ${resourceWait}`;
     return (
-      <Tooltip title={label}>
+      <TooltipSlot title={label}>
         <Schedule
           aria-label={label}
           sx={[
@@ -104,7 +106,7 @@ export function StatusDot({
             ...extra,
           ]}
         />
-      </Tooltip>
+      </TooltipSlot>
     );
   }
   // "busy" and "starting" are the *active* states — a turn is in flight, or the
@@ -193,9 +195,9 @@ export function StatusDot({
       />
     );
   return (
-    <Tooltip title={label} enterDelay={300}>
+    <TooltipSlot title={label} enterDelay={300}>
       {indicator}
-    </Tooltip>
+    </TooltipSlot>
   );
 }
 
@@ -212,6 +214,7 @@ function ProviderUpdateRing({
   desktop: boolean;
   sx?: SxProps<Theme> | undefined;
 }): React.JSX.Element {
+  const TooltipSlot = desktop ? LayerTTooltip : Tooltip;
   const extra = Array.isArray(sx) ? sx : sx ? [sx] : [];
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -221,7 +224,7 @@ function ProviderUpdateRing({
   const progress = providerUpdateProgress(startedAtMs, now);
   const size = desktop ? UI_ICON.sm : ringSize;
   return (
-    <Tooltip title={`${label} (~${String(progress)}%)`} enterDelay={300}>
+    <TooltipSlot title={`${label} (~${String(progress)}%)`} enterDelay={300}>
       <Box
         role="progressbar"
         aria-label={label}
@@ -260,6 +263,6 @@ function ProviderUpdateRing({
           sx={{ position: "absolute", inset: 0 }}
         />
       </Box>
-    </Tooltip>
+    </TooltipSlot>
   );
 }

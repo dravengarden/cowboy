@@ -6,6 +6,7 @@ import {
   DesktopFolderIdentity,
   folderIdentityHasInformation,
   SessionRowTitleView,
+  SessionIdentityTooltip,
 } from "../SessionRowTitle";
 import { StatusDot } from "../SessionStatusDot";
 import { accountIdentity } from "../accountIdentity";
@@ -19,7 +20,13 @@ import {
   SESSION_ROW_KEY_COMMANDS,
   type SessionListCommandContext,
 } from "./useSessionListCommands";
-import { DesktopRowProviderIcon, DesktopSessionRowActions } from "./DesktopSidebarRowChrome";
+import {
+  DesktopRowProviderIcon,
+  desktopSessionDockActions,
+  DesktopSessionRowActions,
+  DesktopSidebarRowText,
+} from "./DesktopSidebarRowChrome";
+import { ContextDockActionStrip } from "../ui/primitives/ContextDock";
 import { compactDesktopSessionMeta, compactSessionModelLabel } from "./desktopSessionMeta";
 import { FolderActivityBadges } from "./SessionListBadges";
 import { DesktopSessionFactLine, desktopSessionFacts } from "./DesktopSessionRowFacts";
@@ -249,12 +256,12 @@ test("Idle Desktop fold advertises Z without crowding active and attention summa
   }
 });
 
-test("Inline row actions advertise the live command bindings, with no invented verbs", () => {
+test("Exterior row actions advertise live command bindings without reserving title space", () => {
   const markup = renderToStaticMarkup(
-    createElement(DesktopSessionRowActions, {
-      session: quietSidebarSession,
+    createElement(ContextDockActionStrip, {
+      actions: desktopSessionDockActions(() => {}),
       focused: true,
-      runCommand: () => {},
+      onInvoke: () => {},
     }),
   );
   for (const [key, command, label] of [
@@ -266,10 +273,28 @@ test("Inline row actions advertise the live command bindings, with no invented v
     assertStringIncludes(markup, `aria-label="${label} (${key.toUpperCase()})"`);
   }
   assertEquals(SESSION_ROW_KEY_COMMANDS.m, "move");
-  assertEquals(markup.match(/<button[^>]*data-ui-chrome-action=/g)?.length, 3);
+  assertEquals(markup.match(/<button[^>]*data-ui-context-dock-action=/g)?.length, 3);
   assert(!markup.includes('aria-label="Move to folder or tab (M)"'));
   assertStringIncludes(markup, "data-ui-dropdown-caret");
-  assertStringIncludes(markup, "data-ui-chrome-group");
+  assertStringIncludes(markup, "data-ui-context-dock-actions");
+  assert(!markup.includes("title="));
+  const idle = renderToStaticMarkup(
+    createElement(DesktopSessionRowActions, {
+      session: quietSidebarSession,
+      runCommand: () => {},
+      tooltipContent: "Full identity",
+    }),
+  );
+  assertStringIncludes(idle, 'data-ui-context-dock-keys="R X S"');
+  assert(!idle.includes("<button"));
+  const title = renderToStaticMarkup(
+    createElement(DesktopSidebarRowText, {
+      title: "Long session title",
+      active: true,
+    }),
+  );
+  assert(!title.includes("data-desktop-row-actions"));
+  assert(!title.includes("padding-right"));
 });
 
 test("The child-toggle row event folds the root group without selecting it", () => {
@@ -374,6 +399,7 @@ test("Compact desktop session metadata formats machine + model and renders after
     }),
   );
   assertStringIncludes(markup, "data-desktop-session-subtitle");
+  assertStringIncludes(markup, "padding-left:0");
   assertEquals(localMeta?.machineLabel, "hawk");
   assertEquals(localMeta?.modelLabel, "neon");
   assertEquals(remoteMeta?.machineLabel, "ovh → hawk");
@@ -455,7 +481,7 @@ test("Desktop account badge is text-only and preserves the binding selector", ()
     createElement(DesktopSessionFactLine, {
       badges,
       identity: quietIdentity(),
-      meta: compactDesktopSessionMeta(quietSidebarSession, "gemini-4-neon"),
+      meta: compactDesktopSessionMeta(quietSidebarSession, "gemini-pro-orchestrator-neon"),
     }),
   );
   assertStringIncludes(markup, 'data-account-badge="husky"');
@@ -465,6 +491,7 @@ test("Desktop account badge is text-only and preserves the binding selector", ()
   assertEquals(markup.match(/data-ui-tooltip-group="list"/g)?.length, 1);
   assertStringIncludes(markup, "cursor:default");
   assertStringIncludes(markup, ">Husky<");
+  assertStringIncludes(markup, ">orch-neon<");
   assert(!markup.includes("AccountCircleOutlined"));
 });
 
@@ -485,4 +512,48 @@ test("Desktop activity uses the same scaled loading mark as the fold badge", () 
     assertStringIncludes(markup, "data-mobile-css-animation");
     assertStringIncludes(markup, uiSize(1.75));
   }
+});
+
+test("fused identity contains full binding, raw model, facts and exact linked counts", () => {
+  const account = {
+    id: "husky",
+    label: "Husky",
+    short: "Husky",
+    description: "Account: Husky",
+    available: true,
+    named: true,
+  };
+  const session = { ...quietSidebarSession, title: "Full identity", paused: true };
+  const model = "gemini-pro-orchestrator-neon";
+  const facts = desktopSessionFacts(session, { ...factInputs(), account }, false);
+  const markup = renderToStaticMarkup(
+    createElement(SessionIdentityTooltip, {
+      session,
+      metadata: { session, account, model },
+      badges: facts,
+      childCount: 3,
+      childSummary: { tasks: 2, forks: 1, active: 1, attention: 1 },
+    }),
+  );
+  for (const value of [
+    "Full identity",
+    "Husky",
+    model,
+    "Provider",
+    "Machine route",
+    "Workspace",
+    "Queue paused",
+    "Linked workers",
+    "Linked forks",
+    "Linked attention",
+  ])
+    assertStringIncludes(markup, value);
+  const executed: string[] = [];
+  const row = { focus: () => executed.push("focus") } as unknown as HTMLElement;
+  for (const action of desktopSessionDockActions((command, target) => {
+    assertEquals(target, row);
+    executed.push(command);
+  }))
+    action.onInvoke(row);
+  assertEquals(executed, ["focus", "rename", "focus", "trash", "focus", "settings"]);
 });

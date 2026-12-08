@@ -11,6 +11,7 @@ import {
 } from "react";
 import { focusLayerStore } from "../primitives/KeyScope";
 import { acquireLayerT, layerTGroup } from "./layerT";
+import { contextDockOwnsHint } from "../primitives/layerT/contextDockHosts";
 import { type TooltipGroup, tooltipStorm } from "./tooltipStorm";
 import {
   type TooltipDensity,
@@ -143,7 +144,7 @@ function useLayerTIntent(options: IntentOptions) {
   function arm(anchor?: Element, event?: HoverEvent) {
     const opts = latest.current;
     if (!opts.hasContent || opts.suppressed) return;
-    if (anchor && !opts.canHover) return;
+    if (anchor && (!opts.canHover || contextDockOwnsHint(anchor))) return;
     tooltipStorm.enter({
       id,
       group: layerTGroup(opts.density, opts.tooltipGroup, anchor),

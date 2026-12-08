@@ -1321,8 +1321,16 @@ only on the current `[data-desktop-item]`, never on every row merely because the
 region owns focus. A badge must describe an actual binding; `L`/`Enter` belongs
 on the focused row's Edit action, while unbound pointer actions stay unlabelled.
 
-Never invent a hint for an action that is not wired. Contextual hints anchor to
-the bottom-right of their target. Prefer a convenient bare key only inside a
+Never invent a hint for an action that is not wired. Layer T-Action
+(`ContextDock`) anchors item actions outside the row's bounding rectangle:
+Sidebar `bottom-end`, Transcript `top-end`; see the four-edge flip and
+parallel-only clamp contract in [design-system spec §3.8](../../../docs/design-system-spec.md).
+The row retains keyboard focus and the actual verbs. A keyboard cursor
+gets the pure dock immediately, no dwell/fade between j/k siblings.
+Pointer-only entry gets the slim dock at ~80ms and, after the 550ms list
+dwell and pointer rest, the same dock's rich info zone below a hairline.
+Hovering a dock button swaps the single bottom caption, not another
+tooltip. No title truncation, message/code occlusion, or reflow is allowed. Prefer a convenient bare key only inside a
 clearly owned, non-editor context; then a standard semantic or Vim chord; then
 the stable workspace prefix. Global bare product letters are forbidden. Keep
 native semantic chords such as `Mod+S`, and put secondary Cowboy-specific
@@ -1510,13 +1518,15 @@ inherits its badge foreground. Never mix a spinner and historical total.
 Agents, linked folds and folder activity show distinct state counts in
 one aggregate metric hint; inner badges use `tooltip={false}`.
 
-Dense Session row **Line 1** is title/identity and no-shift hover/cursor
-actions; **Line 2** exists only for facts, linked children or compact metadata.
+Dense Session row **Line 1** is title/identity with no reserved action lane;
+**Line 2** starts flush-left and exists only for facts, linked children or
+compact metadata. The exterior ContextDock owns hover/cursor actions.
 Keep attention-first individual facts (up to five, then `+n`; fewer
 when a child fold needs room). Working-first aggregate counts keep live
 activity ahead of dormant history. The Account / Machine route / Model
-metadata has a single read-only aggregate entity hint with full binding,
-Provider, route, workspace path and raw model ID. A quiet unbound folder
+metadata contributes to the row's fused read-only entity info with full
+binding, Provider, route, workspace path and raw model ID (standalone
+fallback when actions are unavailable). A quiet unbound folder
 name gets no hint unless its title actually truncates or it has additional
 identity/activity facts. A healthy individual session's Ready/Idle state is
 already in its leading glyph.
@@ -1529,7 +1539,10 @@ isolated metadata bubbles, nested/native duplicates or decorative spam.
 The singleton anti-storm protocol uses scoped toolbar/list/diagnostic
 delays (450/550/320ms; only toolbar-to-toolbar may hand off at 140ms within
 250ms), 60ms pointer rest (<6px), and a 400ms global cooldown after scroll,
-wheel, keys, pointerdown or focus-stack changes. Hover never claims a key,
+wheel, keys/typing, drag, pointerdown or focus-stack changes. Layer T-Action
+shares this singleton; only real keyboard row focus bypasses hover dwell.
+Dock pointer activation does not steal focus or dismiss before click, but
+drag, wheel, active typing and opening a modal/popup dismiss it. Hover never claims a key,
 reflows the row, or changes Mobile touch geometry.
 
 **Sidebar activity bar.** The sidebar's views sit in one top row, VS Code

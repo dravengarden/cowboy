@@ -897,8 +897,8 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
   filed.container.remove();
   passed.push("New session here from a folder menu keeps the keyboard claim until Create's title takes focus");
 
-  // Hidden Copy + Copy as Markdown (Desktop): zero-height hover pills at rest,
-  // top-edge mirror on tall replies (>480px), dual-MIME Copy (HTML + clean plain),
+  // Desktop: the exterior ContextDock has no layout footprint,
+  // dual-MIME Copy (HTML + clean plain),
   // verbatim Copy as Markdown, streaming exclusion, and Conversation Vim y / Y.
   {
     const writtenPlain: string[] = [];
@@ -935,7 +935,7 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
       ...Array.from({ length: 24 }, (_, idx) => `Paragraph line ${String(idx + 1)} with \`snake_case_${String(idx)}\` detail.`),
     ].join("\n");
     const host = document.createElement("div");
-    host.style.cssText = "position:fixed;inset:0;width:900px;height:720px;overflow:auto;z-index:2000;background:#fff;";
+    host.style.cssText = "position:fixed;inset:0;width:900px;height:720px;overflow:auto;z-index:1000;background:var(--cb-surface-canvas);";
     document.body.appendChild(host);
     const copyRoot = createRoot(host);
     try {
@@ -954,16 +954,22 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
                     data-desktop-navigation="scroll"
                     style={{ height: 680, overflow: "auto", padding: 24, display: "flex", flexDirection: "column", gap: 16 }}
                   >
-                    <div data-desktop-transcript-scroller="" style={{ display: "flex", flexDirection: "column", gap: 16 }}>
-                      <MessageWithActions item={userItem} sessionId={SESSION} streaming={false} desktop>
-                        <MessageBubble role="user" chunks={userItem.chunks} provider="codex" desktop />
-                      </MessageWithActions>
-                      <MessageWithActions item={tallItem} sessionId={SESSION} streaming={false} desktop>
-                        <MessageBubble role="assistant" chunks={tallItem.chunks} provider="codex" desktop />
-                      </MessageWithActions>
-                      <MessageWithActions item={streamItem} sessionId={SESSION} streaming desktop>
-                        <MessageBubble role="assistant" chunks={streamItem.chunks} streaming provider="codex" desktop />
-                      </MessageWithActions>
+                    <div data-desktop-transcript-scroller="" style={{ display: "flex", flexDirection: "column", gap: 16, minHeight: 0, overflowY: "auto" }}>
+                      <div data-key="m-user" data-desktop-item="m-user" tabIndex={-1} style={{ flexShrink: 0, display: "flex", flexDirection: "column" }}>
+                        <MessageWithActions item={userItem} sessionId={SESSION} streaming={false} desktop>
+                          <MessageBubble role="user" chunks={userItem.chunks} provider="codex" desktop />
+                        </MessageWithActions>
+                      </div>
+                      <div data-key="m-tall" data-desktop-item="m-tall" tabIndex={-1} style={{ flexShrink: 0 }}>
+                        <MessageWithActions item={tallItem} sessionId={SESSION} streaming={false} desktop>
+                          <MessageBubble role="assistant" chunks={tallItem.chunks} provider="codex" desktop />
+                        </MessageWithActions>
+                      </div>
+                      <div data-key="m-stream" data-desktop-item="m-stream" tabIndex={-1} style={{ flexShrink: 0 }}>
+                        <MessageWithActions item={streamItem} sessionId={SESSION} streaming desktop>
+                          <MessageBubble role="assistant" chunks={streamItem.chunks} streaming provider="codex" desktop />
+                        </MessageWithActions>
+                      </div>
                     </div>
                   </div>
                 </DesktopCommandProvider>
@@ -976,46 +982,36 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
       check(!host.querySelector('[data-message-copy-id$=":m-stream"]'), "streaming message omits copy wrapper");
       const tallWrap = await until(() => host.querySelector<HTMLElement>('[data-message-copy-id$=":m-tall"]'), "tall assistant copy wrapper");
       const userWrap = await until(() => host.querySelector<HTMLElement>('[data-message-copy-id$=":m-user"]'), "user copy wrapper");
-      const bottomBar = tallWrap.querySelector<HTMLElement>('[data-message-action-bar="bottom"]')!;
-      const parseAlpha = (rgba: string): number => {
-        const m = rgba.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/);
-        return m ? Number(m[1]) : 1;
-      };
-      check(
-        parseAlpha(getComputedStyle(bottomBar).borderTopColor) <= 0.25,
-        `Desktop hover pill border stays hairline translucent (${getComputedStyle(bottomBar).borderTopColor})`,
-      );
-      const desktopDivider = bottomBar.querySelector<HTMLElement>('[data-message-action-divider]')!;
-      check(
-        parseAlpha(getComputedStyle(desktopDivider).backgroundColor) <= 0.25 &&
-          Math.round(desktopDivider.getBoundingClientRect().height) <= 14,
-        `Desktop hover pill divider stays subtle centered hairline (${getComputedStyle(desktopDivider).backgroundColor}, h=${desktopDivider.getBoundingClientRect().height})`,
-      );
-      check(Boolean(bottomBar), "assistant bubble mounts bottom hover action bar");
-      check(
-        getComputedStyle(bottomBar).opacity === "0" && getComputedStyle(bottomBar).pointerEvents === "none",
-        `hover bar stays visually hidden at rest without visibility:hidden (${getComputedStyle(bottomBar).opacity}/${getComputedStyle(bottomBar).pointerEvents})`,
-      );
-      // Primary bottom pill must be keyboard-focusable (not trapped by visibility:hidden)
-      const focusableCopy = bottomBar.querySelector<HTMLButtonElement>('[data-message-copy="rich"]')!;
-      focusableCopy.focus();
-      check(document.activeElement === focusableCopy, "bottom pill Copy button receives keyboard focus directly");
-      check(getComputedStyle(bottomBar).opacity === "1" || bottomBar.matches(":focus-within"), "focusing bottom pill reveals it via :focus-within");
-      focusableCopy.blur();
-      check(Boolean(userWrap.querySelector('[data-message-action-bar="bottom"]')), "user bubble mounts bottom hover action bar");
-      const topBar = await until(() => tallWrap.querySelector<HTMLElement>('[data-message-action-bar="top"]'), "tall reply top-edge mirror pill");
-      check(topBar.querySelector<HTMLButtonElement>('[data-message-copy="rich"]')?.tabIndex === -1, "top mirror buttons skip duplicate Tab stops");
+      const tallRow = tallWrap.closest<HTMLElement>("[data-key]")!;
+      const userRow = userWrap.closest<HTMLElement>("[data-key]")!;
+      check(!document.querySelector("[data-ui-context-dock]"), "no idle Desktop action portal");
+      // The real Markdown renderer is lazy; measure the settled message,
+      // not the plaintext loading placeholder before its table/styles mount.
+      await until(() => tallWrap.querySelector("table"), "rendered message table");
+      await delay(120);
+      const before = tallRow.getBoundingClientRect();
+      tallRow.focus({ preventScroll: true });
+      const dock = await until(() => document.querySelector<HTMLElement>("[data-ui-context-dock='focus']"), "focused exterior dock");
+      const after = tallRow.getBoundingClientRect();
+      const dockRect = dock.getBoundingClientRect();
+      check(dockRect.bottom <= after.top || dockRect.top >= after.bottom, "dock must not occlude the target");
+      check(Math.abs(before.height - after.height) < 0.1 && Math.abs(before.width - after.width) < 0.1, `dock changed message geometry (${before.width}×${before.height} → ${after.width}×${after.height})`);
+      check(dock.querySelectorAll("button").length === 2 && [...dock.querySelectorAll("button")].every((b) => b.tabIndex === -1 && !b.hasAttribute("title")), "one action band, no nested tooltip or hidden Tab stops");
+      userRow.focus({ preventScroll: true });
+      await until(() => document.querySelector("[data-ui-context-dock='focus']"), "sibling keyboard dock");
+      tallRow.focus({ preventScroll: true });
+      const action = (key: string) => document.querySelector<HTMLButtonElement>(`[data-ui-context-dock-action="${key}"]`)!;
 
       // Click Copy -> writes dual text/html + clean text/plain and flips to Copied
-      const copyBtn = bottomBar.querySelector<HTMLButtonElement>('[data-message-copy="rich"]')!;
+      const copyBtn = await until(() => action("y"), "Copy action");
       copyBtn.click();
       await until(() => writtenPlain.length === 1 && writtenHtml.length === 1, "dual-MIME Copy write");
       check(writtenHtml[0]!.includes("<table") && writtenHtml[0]!.includes("<code>App.tsx</code>") && !writtenHtml[0]!.includes("file:///"), `clean HTML clipboard (${writtenHtml[0]!.slice(0, 120)})`);
       check(writtenPlain[0]!.includes("Matrix\tMessageWithActions") && !writtenPlain[0]!.includes("###"), `clean plain text clipboard (${writtenPlain[0]!.slice(0, 120)})`);
-      await until(() => copyBtn.textContent?.includes("Copied") === true, "Copied button confirmation");
+      await until(() => action("y")?.getAttribute("aria-label")?.includes("Copied") === true, "Copied button confirmation");
 
       // Click Markdown -> writes verbatim raw Markdown
-      const mdBtn = bottomBar.querySelector<HTMLButtonElement>('[data-message-copy="markdown"]')!;
+      const mdBtn = action("Y");
       mdBtn.click();
       await until(() => writtenRaw.length === 1, "raw Markdown clipboard write");
       check(writtenRaw[0] === tallMarkdown, "Copy as Markdown preserves exact raw Markdown source");
@@ -1036,7 +1032,7 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
       Object.defineProperty(navigator, "clipboard", { value: origClipboard, configurable: true });
       Object.defineProperty(globalThis, "ClipboardItem", { value: origClipboardItem, configurable: true });
     }
-    passed.push("Desktop hidden message Copy/Markdown pills stay zero-height, mirror at top for tall replies, and respond to Vim y/Y");
+    passed.push("Desktop message ContextDock stays exterior and responds to Copy/Markdown and Vim y/Y");
   }
 
   // Hidden Copy + Copy as Markdown (Mobile): zero chrome at rest, no Fork chrome,

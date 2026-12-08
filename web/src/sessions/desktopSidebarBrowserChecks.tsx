@@ -19,6 +19,7 @@ import {
 } from "../sessionSettingsOpen";
 import { sidebarFixtureData, sidebarProviderFixtures } from "./desktopSidebar.fixture";
 import { CURRENT_ROW_FILL } from "./sessionListRowStyles";
+import { rowDock, visibleActions, checkBounds } from "./desktopSidebarDockChecks";
 
 const tick = () => new Promise<void>((resolve) => setTimeout(resolve, 220));
 function check(value: unknown, message: string): asserts value {
@@ -209,39 +210,6 @@ function near(a: number, b: number): boolean {
   return Math.abs(a - b) < 0.9;
 }
 
-function visibleActions(row: HTMLElement) {
-  return [...row.querySelectorAll<HTMLButtonElement>("[data-ui-chrome-action]")].filter(
-    (button) => button.getBoundingClientRect().width > 0,
-  );
-}
-
-function checkBounds(host: HTMLElement) {
-  const list = host.querySelector<HTMLElement>("ul.MuiList-root");
-  check(list, "missing sidebar list");
-  check(
-    list.scrollWidth <= list.clientWidth + 1,
-    `sidebar horizontal overflow: ${list.scrollWidth} > ${list.clientWidth}`,
-  );
-  for (const row of host.querySelectorAll<HTMLElement>("[data-desktop-item]")) {
-    const bounds = row.getBoundingClientRect();
-    const actions = visibleActions(row);
-    const title = row.querySelector("[data-desktop-row-title], [data-desktop-folder-count]");
-    if (title && actions.length > 0) {
-      check(
-        title.getBoundingClientRect().right <= actions[0]!.getBoundingClientRect().left + 1,
-        `actions cover title/count in ${row.dataset.desktopItem}`,
-      );
-    }
-    for (const button of actions) {
-      const b = button.getBoundingClientRect();
-      check(
-        b.left >= bounds.left - 1 && b.right <= bounds.right + 1,
-        `action overflows ${row.dataset.desktopItem}: ${button.getAttribute("aria-label")}`,
-      );
-    }
-  }
-}
-
 function checkDesktopSidebarGeometry({
   host,
   row,
@@ -286,7 +254,7 @@ function checkDesktopSidebarGeometry({
     "Provider manifest icon missing",
   );
   check(
-    near(provider.getBoundingClientRect().width, 13.5) &&
+    near(provider.getBoundingClientRect().width, 15) &&
       status.getBoundingClientRect().right < provider.getBoundingClientRect().left &&
       provider.getBoundingClientRect().right < title.getBoundingClientRect().left,
     "Provider logo must sit between status and title",
@@ -297,6 +265,7 @@ function checkDesktopSidebarGeometry({
     "session metadata should sit on Line 2, not crowd the title line",
   );
   const quietFacts = quiet.querySelector<HTMLElement>("[data-desktop-row-facts]")!;
+  check(getComputedStyle(quietFacts).paddingLeft === "0px", "Line 2 must start flush left");
   check(
     !quietFacts.querySelector("[role='note']") &&
       quietFacts.querySelector("[data-desktop-session-subtitle]")?.textContent === "hawk",
@@ -391,20 +360,24 @@ function focusedMenuItem(key: string) {
 }
 
 async function openSessionMenu(row: HTMLElement, keyboard = false) {
+  if (document.activeElement === row && !rowDock(row)) row.blur();
   row.focus({ preventScroll: true });
   await tick();
-  const more = row.querySelector<HTMLElement>(
-    "[data-ui-chrome-action][aria-label='More actions (S)'], [data-desktop-session-more]",
-  );
-  check(more, "missing More actions trigger");
+  const anchor = row.querySelector<HTMLElement>("[data-desktop-session-more]") ?? row;
+  const triggerBounds = anchor.getBoundingClientRect();
+  const more =
+    rowDock(row)?.querySelector<HTMLElement>('[data-ui-context-dock-action="S"]') ??
+    row.querySelector<HTMLElement>("[data-desktop-session-more]");
   if (keyboard) sendKey(row, "Process", "KeyS", { keyCode: 229 });
-  else more.click();
+  else {
+    check(more, "missing More actions trigger");
+    more.click();
+  }
   await tick();
   const menu = sessionMenu();
   check(menu?.getAttribute("role") === "menu", "session actions must be an anchored menu");
   const paper = menu.closest<HTMLElement>(".MuiPopover-paper");
   check(paper && !paper.closest("[role='dialog']"), "session actions still open a dialog");
-  const triggerBounds = more.getBoundingClientRect();
   const menuBounds = paper.getBoundingClientRect();
   // Popover keeps its 16px viewport margin if a low row would make the
   // menu spill below the window (headless Chromium has a shorter viewport).
@@ -683,10 +656,18 @@ export async function checkDesktopSidebarRows(): Promise<string> {
       "cursor actions reflowed title or row",
     );
     check(
+      rowDock(parent)?.dataset.uiContextDock === "focus",
+      "focused row must have a pure exterior dock",
+    );
+    check(
+      !parent.querySelector("[data-ui-context-dock-action]"),
+      "action chrome still consumes row space",
+    );
+    check(
       visibleActions(parent)
         .map((b) => b.getAttribute("aria-label"))
         .join(",") === "Rename (R),Move to Trash (X),More actions (S)",
-      "wide row must have only the joined R/X/S actions",
+      "wide row must have only the exterior R/X/S actions",
     );
     visibleActions(parent)
       .find((b) => b.getAttribute("aria-label") === "Rename (R)")!
@@ -728,6 +709,7 @@ export async function checkDesktopSidebarRows(): Promise<string> {
     const foldedParent = row("sidebar-parent");
     for (const width of [272, 240]) {
       host.style.width = `${width}px`;
+      if (document.activeElement === foldedParent && !rowDock(foldedParent)) foldedParent.blur();
       foldedParent.focus();
       await tick();
       check(

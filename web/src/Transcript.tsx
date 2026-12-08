@@ -331,6 +331,7 @@ export function Transcript({
         data-mobile-overflow-layer="true"
         data-render-paused={refs.renderPausedForScroll ? "true" : undefined}
         data-desktop-transcript-scroller={desktopNavigation ? "true" : undefined}
+        data-ui-context-dock-boundary={desktopNavigation ? "" : undefined}
         tabIndex={0}
         sx={{
           flex: 1,

@@ -24,6 +24,7 @@ import { Keycap } from "../primitives/Keycap";
 import { QuotaStrip } from "../workbench/QuotaStrip";
 import { EntityTooltipWidget } from "./TooltipWidgets";
 import { tokenVar } from "../themes/variables";
+import { TOOLTIP_COOLDOWN_MS } from "./tooltipStorm";
 
 function requireCheck(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
@@ -178,6 +179,8 @@ function Fixtures({
         )}
         <Box
           id="tooltip-fixture-folder"
+          data-desktop-item="fixture-folder"
+          tabIndex={-1}
           sx={{
             display: "flex",
             alignItems: "center",
@@ -193,11 +196,9 @@ function Fixtures({
           />
           <DesktopFolderActionsWithHint
             row={folder}
-            revealed
-            focused
+            folders={{ folders: [folder.folder], placement: {} }}
             canCreate
             movePicking={false}
-            menuOpen={false}
             onNew={() => {}}
             onMenu={() => {}}
           />
@@ -292,6 +293,7 @@ async function verifyDismissal(compact: HTMLElement) {
   requireCheck(getDesktopFocusLayerStack().length === 1, "tooltip added a focus layer");
   removeDesktopFocusLayer("fixture-popup");
   leave(compact);
+  await sleep(TOOLTIP_COOLDOWN_MS);
 
   enter(compact);
   await sleep(30);
@@ -305,6 +307,7 @@ async function verifyDismissal(compact: HTMLElement) {
     (event.type === "scroll" ? element("#tooltip-fixture-outside") : window).dispatchEvent(event);
     await closed();
     leave(compact);
+    await sleep(TOOLTIP_COOLDOWN_MS);
   }
 }
 
@@ -324,40 +327,46 @@ async function verifyInteractive() {
   requireCheck(tip() === card, "interactive card could not be hovered");
   card.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true }));
   card.dispatchEvent(new Event("scroll"));
-  await sleep(50);
-  requireCheck(tip() === card, "internal card gesture dismissed it");
-  element("#tooltip-fixture-outside").dispatchEvent(
-    new PointerEvent("pointerdown", { bubbles: true }),
-  );
   await closed();
+  await sleep(TOOLTIP_COOLDOWN_MS);
 }
 
 async function verifyShowcases() {
-  const title = Array.from(
-    element("#tooltip-fixture-folder").querySelectorAll<HTMLElement>(".MuiTypography-root"),
-  ).find((el) => el.textContent === "Carrack");
-  requireCheck(title, "folder title missing");
-  enter(title);
-  const identity = await shown("columbus");
-  requireCheck(
-    identity.textContent?.includes("Global › Carrack") &&
-      identity.textContent?.includes("Attention"),
-    "folder entity facts",
+  const folderRow = element("#tooltip-fixture-folder");
+  enter(folderRow);
+  const dock = await until(
+    () => document.querySelector<HTMLElement>("[data-ui-context-dock='hover']"),
+    "folder action dock did not open",
   );
-  leave(title);
-  await closed();
-
-  const action = element('[data-desktop-folder-trailing] [aria-label$="(S)"]');
-  enter(action);
-  const actions = await shown("Folder actions");
   requireCheck(
-    actions.querySelector('kbd[aria-label="M"]') &&
-      actions.querySelector('kbd[aria-label="R / I"]'),
-    "folder action keycaps",
+    !tip() && !dock.querySelector("[data-ui-context-dock-info]"),
+    "early independent or fused tooltip",
   );
+  const fused = await until(
+    () => document.querySelector<HTMLElement>("[data-ui-context-dock='fused']"),
+    "folder fusion did not open",
+  );
+  requireCheck(dock === fused, "fusion replaced the dock");
+  requireCheck(
+    fused.textContent?.includes("Global › Carrack") &&
+      fused.textContent?.includes("Attention") &&
+      fused.querySelector('kbd[aria-label="M"]'),
+    "fused folder identity and hidden shortcut group",
+  );
+  const action = fused.querySelector<HTMLElement>('[data-ui-context-dock-action="S"]')!;
   requireCheck(!action.hasAttribute("title"), "duplicate native action title");
+  leave(folderRow, action);
+  enter(action, folderRow);
+  await sleep(100);
+  requireCheck(
+    document.querySelector("[data-ui-context-dock]") === dock && !tip(),
+    "dock bridge broke ownership",
+  );
   leave(action);
-  await closed();
+  await until(
+    () => (!document.querySelector("[data-ui-context-dock]") ? true : undefined),
+    "folder dock stuck open",
+  );
 
   const trigger = element('button[aria-label$="(␣G)"]');
   enter(trigger);
@@ -467,6 +476,7 @@ export async function runTooltipBrowserChecks() {
   requireCheck(closeCount === 1, "controlled hint did not notify its owner once");
   controlled = false;
   paint();
+  await sleep(TOOLTIP_COOLDOWN_MS);
   await verifyShowcases();
   // Leave the quota card mounted for an optional screenshot.
   return [

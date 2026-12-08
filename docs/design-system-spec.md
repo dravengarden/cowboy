@@ -351,8 +351,9 @@ anti-spam prohibitions:
    project/location, real activity or an actually truncated title qualifies.
 2. **No isolated value echoes.** A bubble repeating just a printed account
    name (`Husky`), model nickname, machine or count is not a useful hint.
-   The Sidebar Line 2 Account / Machine / Model cluster has one
-   `EntityTooltipWidget`: full account and Provider, runtime → execution
+   The Sidebar Line 2 Account / Machine / Model cluster contributes to
+   the row's one fused `EntityTooltipWidget` (standalone when actions are
+   unavailable): full account and Provider, runtime → execution
    Machine route, workspace path, and the exact raw model ID.
 3. **No nested or duplicate hints.** A cluster's owner supplies the sole
    tooltip; sub-badges must set `tooltip={false}`. Suppress a native title
@@ -365,7 +366,7 @@ anti-spam prohibitions:
 #### Anti-tooltip-storm protocol (U22)
 
 Every Layer T hint participates in the same viewport-level coordinator
-(`tooltipStorm.ts`), with five mandatory mechanisms:
+(`ui/primitives/layerT/tooltipStorm.ts`, re-exported by the tooltip layer), with five mandatory mechanisms:
 
 1. **Aggregate triggers; zero nested tooltips.** Agents, linked-session
    folds, folder activity and the Sidebar Line 2 metadata use exactly one
@@ -393,7 +394,7 @@ Every Layer T hint participates in the same viewport-level coordinator
    card immediately). Leaving cancels pending intent. No focus-plane
    registration, key claim, independent per-row timer or portal stacking.
 5. **400ms post-interaction cooldown.** Captured scroll, wheel, keydown,
-   pointerdown, blur and any focus-layer stack membership/order transition
+   pointerdown, drag, typing/composition, blur and any focus-layer stack membership/order transition
    immediately invalidate pending/visible hints and toolbar warmth.
    Suppress new hover entries for 400ms from the most recent interaction.
    A fresh entry after cooldown is required; no delayed resurrection under
@@ -424,6 +425,70 @@ strip accepts a typed presentation slot, wired to the metric widget by the
 Desktop product theme, keeping the dependency direction intact. Rich
 cards are lazily mounted inside the tooltip portal; neither card size nor
 its presence can change row/strip measurements or Mobile hit targets.
+
+#### Layer T-Action: ContextDock and unified dock–tooltip fusion (U27)
+
+Use `ContextDock` for transient, item-scoped actions on dense Desktop rows.
+The item remains the keyboard target; the dock never becomes a new focus
+plane, traps focus, changes Status Bar ownership, or registers a second
+command. Its real, labelled buttons invoke the same row-owned actions as
+the advertised shortcuts. Do not reserve action width in a title, cover
+its text or add layout height for a hover/cursor affordance.
+
+- **Geometry:** Portal to the viewport, outside the host's bounding
+  rectangle. The compact action band is `uiSize(24)` high, with
+  `UI_RADIUS.control` (6 scaled px) corners, opaque `surface.elevated`,
+  a physical `border.default` hairline and `shadow.overlay`. Keycaps and
+  glyphs use the standard scaled steps. A focused item may echo the
+  luminous focus border/halo; it is never independently focused. A
+  5 CSS-px invisible safe bridge connects the host and dock.
+- **Four edges:** `bottom-end`, `top-end`, `right-start`, `left-start`,
+  `bottom-start`, `top-start`. Sidebar session/folder rows use
+  `bottom-end`, inside their column; Transcript messages and tool rows
+  use `top-end`, inside the reader viewport clear of permanent controls.
+  Try the opposite edge, then the perpendicular pair when the preferred
+  footprint does not fit. Clamp only parallel to an edge, never along
+  the attached axis back over content. Keep the Layer T viewport/status
+  clearances. If a rich card has no exterior fit, retain the compact
+  actions; if even those have no fit (e.g. a reply fills the whole reader),
+  do not cover the row: its keyboard/persistent pane commands still work.
+- **Keyboard-pure:** explicit row focus acquires one immediate action
+  dock, even during hover cooldown, with no information card or entrance
+  animation. A `j/k` cursor handoff switches the owning item without a
+  fade/exit cycle. Item-scoped keys are available/active only on the
+  actual focused item in its live region; hover-only and disabled keys
+  are visibly inactive.
+- **Hover-fused:** a fresh pointer entry opens the slim dock after an
+  80ms rested dwell; its 90ms entrance is paint-only. At the full 550ms
+  list dwell from entry, with the same 60ms/<6px pointer-rest gate, unfold
+  useful rich information inside that **same** surface: action band
+  above, information below a single hairline. No second portal, frame
+  or shadow. Do not unfold while the pointer is already targeting an
+  action; a fresh row dwell can resume the inspection. A no-gain folder
+  identity is not echoed. A host's existing title, status and metadata
+  hints yield to this one aggregate (retain the read-only fallback at
+  times when the dock is unavailable).
+- **No nested action tooltip:** a hovered action swaps a short,
+  single-line caption (e.g. `Rename · R`) at the bottom of the same dock.
+  Use no native titles or child Poppers. A reserved, invisible caption
+  footprint keeps a top/side-anchored button from moving under the
+  pointer, and the bridge covers the reserved gap. The caption is not
+  another action or a second hover timer.
+- **Anti-storm:** the staged dock participates in the same
+  `tooltipStorm.ts` singleton and 400ms hover cooldown. Wheel/scroll,
+  drag, typing/IME, outside pointerdown, blur and opening a modal/popover
+  immediately discard the intent and any pending fusion. A focused
+  keyboard motion's own reveal scroll may reposition its pure dock;
+  a pointer press on a dock button survives until its click (a drag
+  still dismisses). Hover does not resurrect during cooldown. The shared
+  capture observer and a weak registry keep idle rows marker-only, with
+  no per-row timer, listener, geometry read or resize observer.
+
+The Sidebar's Line 2 starts flush at the row's own left inset (no
+status-column padding). Account, route and compact model remain legible;
+`gemini-pro-orchestrator[-variant]` becomes `orch[-variant]` in that
+badge only. The fused entity card retains the full raw ID, account
+binding, Provider, route, project/workspace and fact labels.
 
 ### 3.9 Hover interaction principles — four tiers (U22)
 

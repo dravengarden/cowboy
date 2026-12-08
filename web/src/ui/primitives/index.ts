@@ -1,3 +1,4 @@
+export { ContextDock, type ContextDockAction, type ContextDockPlacement, type ContextDockProps } from "./ContextDock";
 export { Action, type ActionProps, type ActionVariant } from "./Action";
 export { OpensChevron } from "./OpensChevron";
 export { DropdownCaret } from "./DropdownCaret";

@@ -329,6 +329,11 @@ function useDesktopWorkspaceFocusSync(state: ReturnType<typeof useDesktopWorkspa
       // Exclusive overlays must not move focus ownership underneath them.
       if (event.target instanceof Element && event.target.closest(DESKTOP_EXCLUSIVE_LAYER_SELECTOR))
         return;
+      // Layer T-Action is a Portal, not a pane. Its pointer targets preserve
+      // the persistent item's focus until their actual row action runs.
+      // Blurring here would remove the keyboard dock before its click.
+      if (event.target instanceof Element && event.target.closest("[data-ui-context-dock]"))
+        return;
       if (event.type === "pointerdown" && event.target instanceof Element) {
         const splitter =
           event.target.closest<HTMLElement>("[data-desktop-splitter]")?.dataset.desktopSplitter;

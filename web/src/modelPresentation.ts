@@ -64,7 +64,13 @@ function modelTokens(rawModel: string | null | undefined): string[] {
 /** Distill a raw model identifier into a compact, zero-redundancy token for
  * Desktop sidebar rows where the Provider logo is already visible. */
 export function compactModelToken(rawModel: string | null | undefined): string {
-  return compactTokenFromParts(modelTokens(rawModel));
+  const tokens = modelTokens(rawModel);
+  const compact = tokens.includes("orchestrator")
+    ? tokens
+        .filter((token) => token !== "pro")
+        .map((token) => (token === "orchestrator" ? "orch" : token))
+    : tokens;
+  return compactTokenFromParts(compact);
 }
 
 function compactTokenFromParts(tokens: readonly string[]): string {

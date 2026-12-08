@@ -33,6 +33,7 @@ import {
   LoadingMark,
   MicroBadgeLine,
   type MicroBadgeSpec,
+  type TooltipKvRow,
   uiHoverBadge,
   useUiTokens,
 } from "../ui";
@@ -216,7 +217,7 @@ export function desktopSessionFacts(
   return badges;
 }
 
-interface MetadataTooltipProps {
+export interface MetadataTooltipProps {
   session: SessionMeta;
   account: AccountIdentity;
   model?: string | undefined;
@@ -224,49 +225,52 @@ interface MetadataTooltipProps {
 
 /** The compact metadata is deliberately lossy. Inspect the actual immutable
  * account binding, route, workspace and raw model ID together. */
-export function DesktopSessionMetadataTooltip({ session, account, model }: MetadataTooltipProps) {
+export function desktopSessionMetadataRows({
+  session,
+  account,
+  model,
+}: MetadataTooltipProps): TooltipKvRow[] {
   const machine = sessionMachinePresentation(session);
   const workspace = sessionDisplayDirectory(session);
   const execution = sessionExecution(session);
-  return (
-    <EntityTooltipWidget
-      title="Session metadata"
-      rows={[
-        { label: "Account", value: account.label, tone: account.available ? undefined : "warning" },
-        ...(!account.available
-          ? [
-              { label: "Account binding", value: account.description, tone: "warning" as const },
-              ...(account.id ? [{ label: "Account ID", value: account.id, mono: true }] : []),
-            ]
-          : []),
-        {
-          label: "Provider",
-          value: providerName(
-            session.provider,
-            session.provider_version,
-            session.provider_generation_digest,
-          ),
-        },
-        {
-          label: "Machine route",
-          value: machine.label,
-          tone: machine.unavailable ? "warning" : undefined,
-        },
-        { label: "Workspace", value: workspace, mono: true },
-        ...(machine.remote && execution.state === "ready" && execution.cwd !== workspace
-          ? [{ label: "Execution directory", value: execution.cwd, mono: true }]
-          : []),
-        {
-          label: "Model",
-          value: model?.trim() || contextModel(session) || "Not reported",
-          mono: true,
-        },
-        ...(machine.unavailable
-          ? [{ label: "Environment", value: "Unavailable", tone: "warning" as const }]
-          : []),
-      ]}
-    />
-  );
+  return [
+    { label: "Account", value: account.label, tone: account.available ? undefined : "warning" },
+    ...(!account.available
+      ? [
+          { label: "Account binding", value: account.description, tone: "warning" as const },
+          ...(account.id ? [{ label: "Account ID", value: account.id, mono: true }] : []),
+        ]
+      : []),
+    {
+      label: "Provider",
+      value: providerName(
+        session.provider,
+        session.provider_version,
+        session.provider_generation_digest,
+      ),
+    },
+    {
+      label: "Machine route",
+      value: machine.label,
+      tone: machine.unavailable ? "warning" : undefined,
+    },
+    { label: "Workspace", value: workspace, mono: true },
+    ...(machine.remote && execution.state === "ready" && execution.cwd !== workspace
+      ? [{ label: "Execution directory", value: execution.cwd, mono: true }]
+      : []),
+    {
+      label: "Model",
+      value: model?.trim() || contextModel(session) || "Not reported",
+      mono: true,
+    },
+    ...(machine.unavailable
+      ? [{ label: "Environment", value: "Unavailable", tone: "warning" as const }]
+      : []),
+  ];
+}
+
+export function DesktopSessionMetadataTooltip(props: MetadataTooltipProps) {
+  return <EntityTooltipWidget title="Session metadata" rows={desktopSessionMetadataRows(props)} />;
 }
 
 function SessionMetadataCluster({
@@ -359,7 +363,7 @@ export function DesktopSessionFactLine({
         display: "flex",
         alignItems: "center",
         gap: uiSize(3),
-        pl: uiSize(21),
+        pl: 0,
         "& [role='note']": {
           fontFamily: UI_FONT_FAMILY.mono,
           "& > span:last-child": {
