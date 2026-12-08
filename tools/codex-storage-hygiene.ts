@@ -49,17 +49,36 @@ export function discoverProviderAuthCodexHomes(root: string): CodexHome[] {
       if (missing(error)) continue;
       throw error;
     }
+    let currentGen: string | undefined;
+    try {
+      const target = realpathSync(
+        join(root, "accounts", account, "providers/codex/runtime/current"),
+      );
+      const genPrefix = realpathSync(generations) + sep;
+      if (target.startsWith(genPrefix)) {
+        const candidate = target.slice(genPrefix.length).split(sep)[0];
+        if (/^\d+$/.test(candidate)) currentGen = candidate;
+      }
+    } catch (error) {
+      if (!missing(error)) throw error;
+    }
     const highest = names.reduce((max, n) => (BigInt(n) > max ? BigInt(n) : max), -1n);
     for (const name of names) {
       const path = join(generations, name, "home/.codex");
+      const active = name === currentGen || BigInt(name) === highest;
       try {
-        if (lstatSync(path).isDirectory()) homes.push({ path, retired: BigInt(name) !== highest });
+        if (lstatSync(path).isDirectory()) homes.push({ path, retired: !active });
       } catch (error) {
         if (!missing(error)) throw error;
       }
     }
   }
   return homes;
+}
+
+function ignoredProcError(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException).code;
+  return code === "ENOENT" || code === "ESRCH" || code === "EACCES" || code === "EPERM";
 }
 
 export function findLiveProcessesUsingPath(
@@ -80,11 +99,11 @@ export function findLiveProcessesUsingPath(
             break;
           }
         } catch (error) {
-          if (!missing(error)) throw error;
+          if (!ignoredProcError(error)) throw error;
         }
       }
     } catch (error) {
-      if (!missing(error)) throw error;
+      if (!ignoredProcError(error)) throw error;
     }
   }
   return holders.sort((a, b) => a - b);
@@ -187,7 +206,8 @@ function edit(
   const db = open(home, name, false);
   if (!db) return 0;
   try {
-    const changes = db.transaction(() => mutate(db))();
+    db.exec("PRAGMA busy_timeout = 0");
+    const changes = db.transaction(() => mutate(db)).immediate();
     db.exec("PRAGMA wal_checkpoint(TRUNCATE)");
     if (vacuum) db.exec("VACUUM");
     return changes;
