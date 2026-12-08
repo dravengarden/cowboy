@@ -1678,6 +1678,7 @@ mod account_fence_tests {
                 subagent_policy: None,
                 swarm_policy: None,
                 workflow_agent_policy: None,
+                delegation_launch: None,
             },
         );
         assert!(
@@ -1775,6 +1776,7 @@ mod account_fence_tests {
             subagent_policy: None,
             swarm_policy: None,
             workflow_agent_policy: None,
+            delegation_launch: None,
         };
         broker.ensure_session(launch).await;
         assert!(
@@ -1863,6 +1865,7 @@ mod account_fence_tests {
             subagent_policy: None,
             swarm_policy: None,
             workflow_agent_policy: None,
+            delegation_launch: None,
         };
         // R4-F9: A binding-less non-unlaunched exit receipt must fail closed.
         let mut legacy_decl = dormant.clone();
@@ -2029,6 +2032,7 @@ mod account_fence_tests {
             subagent_policy: None,
             swarm_policy: None,
             workflow_agent_policy: None,
+            delegation_launch: None,
         };
         broker
             .sessions

@@ -9,6 +9,8 @@ pub(super) const SUBSCRIPTION_UPGRADE_REASON: &str =
     "Machine runtime upgrade required for the selected subscription";
 pub(super) const EXPERIMENT_UPGRADE_REASON: &str =
     "Machine runtime upgrade required for session experiment overrides";
+pub(super) const DELEGATION_LAUNCH_UPGRADE_REASON: &str =
+    "Machine runtime upgrade required for signed delegation launches";
 
 /// Exhaustive extractor of every `CoreCommand` carrying a `StartSession`.
 /// Adding a new launch-bearing variant forces a compile-time decision here.
@@ -110,6 +112,12 @@ pub(super) fn command_unsupported_reason(
 ) -> Option<&'static str> {
     if let Some(reason) = account_admission_refusal(shared, command) {
         return Some(reason);
+    }
+    if command_start_session(command).is_some_and(|session| session.delegation_launch.is_some())
+        && shared.protocol.load(Ordering::Acquire)
+            < crate::runtime_wire::DELEGATION_LAUNCH_PROTOCOL_VERSION
+    {
+        return Some(DELEGATION_LAUNCH_UPGRADE_REASON);
     }
     if matches!(command, CoreCommand::DrainCrashedWorker { .. })
         && (shared.machine_protocol

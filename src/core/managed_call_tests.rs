@@ -76,6 +76,7 @@ fn a_bound_session_settles_on_its_surviving_workers_release_before_acceptance() 
         subagent_policy: None,
         swarm_policy: None,
         workflow_agent_policy: None,
+        delegation_launch: None,
     });
     // An owner on another placement is neither adopted nor reconciled.
     hub.reconcile_provider_release(&worker);
@@ -153,6 +154,7 @@ fn an_exited_worker_never_undoes_a_dormant_re_pin() {
         subagent_policy: None,
         swarm_policy: None,
         workflow_agent_policy: None,
+        delegation_launch: None,
     });
 
     hub.reconcile_provider_release(&worker);

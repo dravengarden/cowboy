@@ -23,7 +23,7 @@ pub(in crate::server::agent_api) async fn apply(
         return Err("read_only".into());
     }
     let auth = identity(state, parent, true).await?;
-    let delegation = if input.name == "sessions.delegate" {
+    let mut delegation = if input.name == "sessions.delegate" {
         let actor = web::folder_actor(state, &auth.principal);
         let (create, delegation) =
             delegate::Delegate::prepare(&state.hub, &actor, parent, input.input)?;
@@ -97,7 +97,7 @@ pub(in crate::server::agent_api) async fn apply(
     // A caller disconnect must not cancel an admitted effect or its receipt.
     let task = tokio::spawn(async move {
         let _slot = slot;
-        let refusal = if let Some(delegation) = &delegation {
+        let refusal = if let Some(delegation) = &mut delegation {
             match delegate::admit(&state, &auth, &parent, &mut input.input, delegation).await {
                 Ok(reservation) => {
                     wait.set_delegation_reservation(reservation);

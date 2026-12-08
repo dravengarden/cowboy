@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "claude-code",
-  "version": "3.20.127",
-  "component_release": "3.205.0",
+  "version": "3.20.128",
+  "component_release": "3.207.0",
   "publisher": "cowboy-first-party",
   "kind": "agent_provider",
   "entrypoint": "provider.json",
@@ -13,7 +13,7 @@
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.23.0"
+      "version": "1.24.0"
     },
     {
       "id": "cowboy.plugin-api",
@@ -21,11 +21,11 @@
     },
     {
       "id": "cowboy.provider-sdk",
-      "version": "3.8.0"
+      "version": "3.9.0"
     },
     {
       "id": "cowboy.provider-ui",
-      "version": "3.9.1"
+      "version": "3.10.0"
     },
     {
       "id": "cowboy.provider-runtime",

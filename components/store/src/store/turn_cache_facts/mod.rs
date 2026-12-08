@@ -164,6 +164,58 @@ pub fn classify_resume_cause(input: &ResumeCauseInput<'_>) -> Option<ResumeCause
     None
 }
 
+/// Estimated prefix layer where reuse stopped; not a causal diagnosis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CacheBreakSegment {
+    Tools,
+    Instructions,
+    History,
+}
+
+impl CacheBreakSegment {
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Tools => "tools",
+            Self::Instructions => "instructions",
+            Self::History => "history",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct BreakSegmentInput {
+    pub has_prior_turn: bool,
+    pub renewed: bool,
+    pub compacted: bool,
+    pub prev_compacted: bool,
+    pub usage: Option<NormalizedTurnCacheUsage>,
+}
+
+#[must_use]
+pub fn classify_break_segment(input: &BreakSegmentInput) -> Option<CacheBreakSegment> {
+    if !input.has_prior_turn || input.renewed || input.compacted || input.prev_compacted {
+        return None;
+    }
+    // Turn usage sums all LLM requests, so adjacent turns can have very
+    // different totals even when the cache remains warm.
+    let usage = input.usage?;
+    let current = i128::from(usage.inclusive_input_tokens);
+    let cached = i128::from(usage.cached_read_tokens?);
+    if current < 4096 || cached < 0 || cached * 10 >= current * 7 || current - cached < 2048 {
+        return None;
+    }
+    Some(if cached < 512 {
+        CacheBreakSegment::Tools
+    } else if cached < 16_384 {
+        CacheBreakSegment::Instructions
+    } else {
+        CacheBreakSegment::History
+    })
+}
+
 /// Disjoint token breakdown for one turn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NormalizedTurnCacheUsage {
@@ -592,6 +644,8 @@ pub struct TurnCacheFact {
     pub accounting_source: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_cause: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub break_segment: Option<String>,
 }
 
 /// Account-scoped cache efficiency read model.
@@ -618,6 +672,8 @@ pub struct SessionCacheMetrics {
     pub totals: CacheMetricsTotals,
     pub by_model: Vec<ModelCacheMetrics>,
     pub recent_turns: Vec<TurnCacheFact>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub break_segments: BTreeMap<String, u64>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resume_causes: BTreeMap<String, u64>,
     pub coverage: CacheMetricsCoverage,

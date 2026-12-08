@@ -88,6 +88,13 @@ fn newer(current: &str, target: &str) -> bool {
     }
 }
 
+/// Fleet updates preserve the Provider's recommended warm-cache window.
+fn effective_fleet_idle_after(provider: &str, configured: Duration) -> Duration {
+    crate::context_rollover::recommended_idle_minutes(provider)
+        .map(|minutes| configured.max(Duration::from_mins(minutes)))
+        .unwrap_or(configured)
+}
+
 /// A session adopts the installed release when it (or a one-shot request)
 /// opted in, or when `plugins.auto_update_idle_sessions` is on and it has had
 /// no event for `plugins.auto_update_idle_after`. System sessions only update
@@ -153,11 +160,11 @@ fn offer_auto_schedule(
         && fleet_policy
         && !system
         && has_worker
-        && (!keeps_current(idle_for, idle_limit) || failed_since_activity);
+        && (!keeps_current(idle_for, idle_limit.max(idle_after)) || failed_since_activity);
     let after = if on_open {
         None
     } else {
-        automatic_after(opted_in, fleet_policy, system, idle_after)
+        automatic_after(opted_in || when_idle, fleet_policy, system, idle_after)
     };
     (after, on_open)
 }
@@ -209,9 +216,12 @@ pub fn request_on_open(state: &AppState, meta: &crate::core::SessionMeta) {
         state.hub.worker_pins(&meta.id),
         Some(offer.when_idle),
         state.hub.session_idle_for(&meta.id),
-        state
-            .service_config
-            .get(&crate::config::schema::PLUGIN_AUTO_UPDATE_IDLE_AFTER),
+        effective_fleet_idle_after(
+            &meta.provider,
+            state
+                .service_config
+                .get(&crate::config::schema::PLUGIN_AUTO_UPDATE_IDLE_AFTER),
+        ),
     ) || state.hub.automatic_update_failed_within(
         &meta.machine_id,
         &meta.provider,
@@ -506,6 +516,9 @@ async fn pass(
         let Some(target) = target else {
             continue;
         };
+        if super::session_api::ensure_delegation_profile_supported(state, &meta, &target).is_err() {
+            continue;
+        }
         if !newer(&meta.provider_version, &target.version) {
             // Nothing newer: a stale one-shot request must not fire later.
             if when_idle {
@@ -514,9 +527,8 @@ async fn pass(
             continue;
         }
         let opted_in = enabled(&state.hub, &meta.id);
-        // A surviving worker makes an exited session not dormant: re-pinning
-        // would be reconciled back to the worker's release on every snapshot.
-        // Reload it like a running session so the Machine replaces the worker.
+        let idle_after = effective_fleet_idle_after(&meta.provider, idle_after);
+        // Reload surviving workers rather than re-pinning them as dormant.
         let live_worker = state
             .runtime_router
             .runtime(&meta.machine_id)
@@ -756,6 +768,94 @@ mod tests {
         // System sessions and a disabled policy never update without opt-in.
         assert!(!wants_update(false, true, true, idle(600), hour));
         assert!(!wants_update(false, false, false, idle(600), hour));
+    }
+
+    #[test]
+    fn fleet_idle_threshold_preserves_provider_cache_windows() {
+        let hour = Duration::from_hours(1);
+        for (provider, hours) in [
+            ("codex", 4),
+            ("claude-deepseek", 6),
+            ("codex-deepseek", 6),
+            ("deepseek-harness", 6),
+            ("claude-code", 1),
+            ("grok", 1),
+        ] {
+            let after = effective_fleet_idle_after(provider, hour);
+            assert_eq!(after, Duration::from_hours(hours), "{provider}");
+            assert!(!wants_update(
+                false,
+                true,
+                false,
+                Some(after - Duration::from_secs(1)),
+                after
+            ));
+            assert!(wants_update(false, true, false, Some(after), after));
+            assert!(!opens_into_update(
+                false,
+                Status::Running,
+                false,
+                Some(0),
+                Some(false),
+                Some(after - Duration::from_secs(1)),
+                after
+            ));
+            assert!(opens_into_update(
+                false,
+                Status::Running,
+                false,
+                Some(0),
+                Some(false),
+                Some(after),
+                after
+            ));
+        }
+        let eight_hours = Duration::from_hours(8);
+        assert_eq!(
+            effective_fleet_idle_after("codex", eight_hours),
+            eight_hours
+        );
+    }
+
+    #[test]
+    fn fleet_offers_preserve_cache_windows_and_explicit_requests_stay_immediate() {
+        let hour = Duration::from_hours(1);
+        for provider in ["codex", "deepseek-harness"] {
+            let after = effective_fleet_idle_after(provider, hour);
+            let schedule = |opted_in, when_idle, idle| {
+                offer_auto_schedule(
+                    Status::Running,
+                    opted_in,
+                    when_idle,
+                    true,
+                    false,
+                    true,
+                    Some(idle),
+                    after,
+                    hour,
+                    false,
+                )
+            };
+            assert_eq!(schedule(false, false, hour), (Some(after), false));
+            assert_eq!(
+                schedule(false, false, after - Duration::from_secs(1)),
+                (Some(after), false)
+            );
+            assert_eq!(schedule(false, false, after), (None, true));
+            for (opted_in, when_idle) in [(true, false), (false, true)] {
+                assert!(wants_update(
+                    opted_in || when_idle,
+                    true,
+                    false,
+                    Some(Duration::ZERO),
+                    after
+                ));
+                assert_eq!(
+                    schedule(opted_in, when_idle, Duration::ZERO),
+                    (Some(Duration::ZERO), false)
+                );
+            }
+        }
     }
 
     #[test]

@@ -13,9 +13,16 @@ import {
   applyDefaultAuthRequest,
   AWAIT_MCP_SERVERS_ENV,
   awaitedMcpServerNames,
+  DELEGATION_CONFIG_ARGS_ENV,
+  DELEGATION_MEMORY_RECALL_ENV,
+  DELEGATION_PROFILE_ENV,
+  DELEGATION_PROFILE_FLAG,
   defaultAuthRequest,
+  EXECUTOR_ROLE_PROMPT,
+  main,
   managedMcpOverrides,
   managedRuleViolations,
+  parseDelegationConfigArguments,
   splitConfigurationArguments,
   userCodexConfig,
 } from "./launch.mjs";
@@ -25,7 +32,9 @@ import { fileURLToPath } from "node:url";
 import {
   agentApiServerName,
   alternateMemoryServerDisableArguments,
+  handleTurnStartMemory,
   injectedMcpServerNames,
+  shouldSkipDelegationMemoryRecall,
 } from "./memory.mjs";
 import { formatObservationHeaders } from "./otel-headers.mjs";
 import {
@@ -899,4 +908,289 @@ test("codex OTLP round-3 hardening: scalar-then-table conflict, impossible dates
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("codex manifest declares signed delegation_profiles.executor_v1 without disabling hooks or plugins", () => {
+  const manifest = JSON.parse(readFileSync(new URL("../provider.json", import.meta.url), "utf8"));
+  const profile = manifest.runtime.delegation_profiles?.executor_v1;
+  assert.ok(profile, "expected runtime.delegation_profiles.executor_v1");
+  assert.equal(profile.arguments[0], DELEGATION_PROFILE_FLAG);
+  const split = splitConfigurationArguments(profile.arguments.slice(1));
+  assert.deepEqual(split.arguments, []);
+  for (const arg of manifest.runtime.arguments) {
+    assert.ok(split.configuration.includes(arg), `missing ordinary argument ${arg}`);
+  }
+  for (const expected of [
+    "agents.enabled=false",
+    "features.apps=false",
+    "features.browser_use=false",
+    "features.computer_use=false",
+    "features.in_app_browser=false",
+    "features.in_app_chat=false",
+    "features.in_app_dictation=false",
+    "features.in_app_local_automation=false",
+    "features.in_app_voice=false",
+    "features.image_generation=false",
+    "features.tool_suggest=false",
+    "features.daemon_updates=false",
+    "notify=[]",
+    "memories.generate_memories=false",
+    "memories.use_memories=false",
+  ]) {
+    assert.ok(split.configuration.includes(expected), `missing ${expected}`);
+  }
+  const joined = profile.arguments.join(" ");
+  assert.doesNotMatch(joined, /features\.hooks|features\.plugins|skip_host_skill_discovery/);
+});
+
+test("parseDelegationConfigArguments enforces closed web_search and service_tier allowlist", () => {
+  assert.deepEqual(parseDelegationConfigArguments(undefined), []);
+  assert.deepEqual(parseDelegationConfigArguments(""), []);
+  assert.deepEqual(parseDelegationConfigArguments("[]"), []);
+
+  for (const valid of [
+    'web_search="disabled"',
+    'web_search="cached"',
+    'web_search="live"',
+    'service_tier="fast"',
+    'service_tier="flex"',
+  ]) {
+    assert.deepEqual(parseDelegationConfigArguments(JSON.stringify(["-c", valid])), ["-c", valid]);
+  }
+  const combined = ["-c", 'web_search="cached"', "-c", 'service_tier="flex"'];
+  assert.deepEqual(parseDelegationConfigArguments(JSON.stringify(combined)), combined);
+
+  for (const invalid of [
+    null,
+    123,
+    "{",
+    "{}",
+    '"-c"',
+    "null",
+    JSON.stringify(["-c"]),
+    JSON.stringify(["-c", 'web_search="disabled"', "-c"]),
+    JSON.stringify(["--config", 'web_search="disabled"']),
+    JSON.stringify(["-x", 'web_search="disabled"']),
+    JSON.stringify(["-c", "web_search=disabled"]),
+    JSON.stringify(["-c", 'web_search="other"']),
+    JSON.stringify(["-c", 'service_tier="standard"']),
+    JSON.stringify(["-c", 'sandbox_mode="read-only"']),
+    JSON.stringify(["-c", 'web_search="disabled"\n']),
+    JSON.stringify(["-c", 42]),
+  ]) {
+    assert.throws(
+      () => parseDelegationConfigArguments(invalid),
+      /delegation configuration argument/i,
+      `expected rejection for ${String(invalid)}`,
+    );
+  }
+});
+
+test("shouldSkipDelegationMemoryRecall skips under executor-v1 unless explicitly opted in", () => {
+  assert.equal(shouldSkipDelegationMemoryRecall({ [DELEGATION_PROFILE_ENV]: "executor-v1" }), true);
+  assert.equal(
+    shouldSkipDelegationMemoryRecall({
+      [DELEGATION_PROFILE_ENV]: "executor-v1",
+      [DELEGATION_MEMORY_RECALL_ENV]: "",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldSkipDelegationMemoryRecall({
+      [DELEGATION_PROFILE_ENV]: "executor-v1",
+      [DELEGATION_MEMORY_RECALL_ENV]: "0",
+    }),
+    true,
+  );
+  assert.equal(
+    shouldSkipDelegationMemoryRecall({
+      [DELEGATION_PROFILE_ENV]: "executor-v1",
+      [DELEGATION_MEMORY_RECALL_ENV]: "1",
+    }),
+    false,
+  );
+  assert.equal(shouldSkipDelegationMemoryRecall({}), false);
+  assert.equal(
+    shouldSkipDelegationMemoryRecall({ [DELEGATION_PROFILE_ENV]: "other-profile" }),
+    false,
+  );
+  assert.equal(shouldSkipDelegationMemoryRecall({ [DELEGATION_MEMORY_RECALL_ENV]: "0" }), false);
+});
+
+test("main handles executor-v1 delegation launch and strips inherited delegation env on ordinary launch", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "codex-delegation-launch-"));
+  const home = join(dir, "home");
+  mkdirSync(home, { recursive: true });
+  const fakeCodex = join(dir, "fake-codex.mjs");
+  writeFileSync(
+    fakeCodex,
+    `#!${process.execPath}
+if (process.env.${DELEGATION_CONFIG_ARGS_ENV} !== undefined) process.exit(21);
+process.stdout.write("[]");
+`,
+    { mode: 0o755 },
+  );
+
+  const savedArgv = [...process.argv];
+  const touchedKeys = [
+    "CODEX_PATH",
+    "CODEX_HOME",
+    "COWBOY_SESSION_EXTENSIONS",
+    "COWBOY_CODEX_PROMPT_SUGGESTIONS",
+    "COWBOY_PRIVATE_CODEX_ARGUMENTS",
+    "COWBOY_PRIVATE_CODEX_EXECUTABLE",
+    "COWBOY_PRIVATE_CODEX_BRIDGE",
+    "COWBOY_PRIVATE_CODEX_MCP_NAMES",
+    "COWBOY_PRIVATE_MANAGED_PROFILE",
+    "COWBOY_EXECUTION_DESCRIPTOR",
+    "COWBOY_CALL_CONTEXT",
+    "MATRIX_CALL_CONTEXT",
+    "DEFAULT_AUTH_REQUEST",
+    AWAIT_MCP_SERVERS_ENV,
+    CODEX_OBSERVATION_ENV,
+    DELEGATION_PROFILE_ENV,
+    DELEGATION_CONFIG_ARGS_ENV,
+    DELEGATION_MEMORY_RECALL_ENV,
+  ];
+  const savedEnv = Object.fromEntries(touchedKeys.map((key) => [key, process.env[key]]));
+
+  const resetEnv = () => {
+    for (const key of touchedKeys) delete process.env[key];
+    process.env.CODEX_PATH = fakeCodex;
+    process.env.CODEX_HOME = home;
+    process.env.COWBOY_SESSION_EXTENSIONS = "disabled";
+  };
+
+  try {
+    // Delegated launch strips flag, injects EXECUTOR_ROLE_PROMPT, removes prompt suggestions,
+    // appends allowlisted delegation config args, and stays on the ordinary launch path.
+    resetEnv();
+    process.env.COWBOY_CODEX_PROMPT_SUGGESTIONS = "1";
+    process.env.MATRIX_CALL_CONTEXT = "/tmp/delegated-ctx";
+    process.env[DELEGATION_MEMORY_RECALL_ENV] = "1";
+    process.env[DELEGATION_CONFIG_ARGS_ENV] = JSON.stringify([
+      "-c",
+      'web_search="disabled"',
+      "-c",
+      'service_tier="fast"',
+    ]);
+    let loadedUpstream = null;
+    await main(
+      [
+        DELEGATION_PROFILE_FLAG,
+        "-c",
+        "approval_policy=never",
+        "-c",
+        "sandbox_mode=danger-full-access",
+        "--forwarded-arg",
+      ],
+      {
+        loadUpstream: async (path) => {
+          loadedUpstream = path;
+        },
+      },
+    );
+    assert.ok(loadedUpstream?.endsWith("@agentclientprotocol/codex-acp/dist/index.js"));
+    assert.deepEqual(process.argv.slice(2), ["--forwarded-arg"]);
+    assert.equal(process.env[DELEGATION_PROFILE_ENV], "executor-v1");
+    assert.equal(process.env.COWBOY_CODEX_PROMPT_SUGGESTIONS, undefined);
+    assert.equal(process.env[DELEGATION_CONFIG_ARGS_ENV], undefined);
+    assert.equal(process.env[DELEGATION_MEMORY_RECALL_ENV], "1");
+    assert.equal(process.env.COWBOY_PRIVATE_MANAGED_PROFILE, undefined);
+    assert.ok(process.env.COWBOY_PRIVATE_CODEX_BRIDGE, "delegated launch keeps ordinary bridge");
+    const delegatedArgs = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS);
+    assert.ok(delegatedArgs.includes("approval_policy=never"));
+    assert.ok(delegatedArgs.includes('web_search="disabled"'));
+    assert.ok(delegatedArgs.includes('service_tier="fast"'));
+    assert.ok(
+      delegatedArgs.includes(`developer_instructions=${JSON.stringify(EXECUTOR_ROLE_PROMPT)}`),
+    );
+    assert.equal(
+      delegatedArgs.includes(`developer_instructions=${JSON.stringify(AGENT_CALLS_PROMPT)}`),
+      false,
+    );
+
+    // Delegated launch fails closed on disallowed delegation config args.
+    resetEnv();
+    process.env[DELEGATION_PROFILE_ENV] = "executor-v1";
+    process.env[DELEGATION_CONFIG_ARGS_ENV] = JSON.stringify(["-c", "features.hooks=false"]);
+    await assert.rejects(
+      () =>
+        main([DELEGATION_PROFILE_FLAG, "-c", "approval_policy=never"], {
+          loadUpstream: async () => {},
+        }),
+      /delegation configuration argument/i,
+    );
+    assert.equal(process.env[DELEGATION_CONFIG_ARGS_ENV], undefined);
+    assert.equal(process.env[DELEGATION_PROFILE_ENV], undefined);
+
+    // Ordinary launch strips inherited delegation env vars and keeps ordinary prompt + suggestions.
+    resetEnv();
+    process.env.COWBOY_CODEX_PROMPT_SUGGESTIONS = "1";
+    process.env[DELEGATION_PROFILE_ENV] = "executor-v1";
+    process.env[DELEGATION_CONFIG_ARGS_ENV] = JSON.stringify(["-c", 'web_search="disabled"']);
+    process.env[DELEGATION_MEMORY_RECALL_ENV] = "1";
+    await main(["-c", "approval_policy=never"], { loadUpstream: async () => {} });
+    assert.equal(process.env[DELEGATION_PROFILE_ENV], undefined);
+    assert.equal(process.env[DELEGATION_CONFIG_ARGS_ENV], undefined);
+    assert.equal(process.env[DELEGATION_MEMORY_RECALL_ENV], undefined);
+    assert.equal(process.env.COWBOY_CODEX_PROMPT_SUGGESTIONS, "1");
+    const ordinaryArgs = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS);
+    assert.equal(ordinaryArgs.includes('web_search="disabled"'), false);
+    assert.ok(
+      ordinaryArgs.includes(`developer_instructions=${JSON.stringify(AGENT_CALLS_PROMPT)}`),
+    );
+    assert.equal(
+      ordinaryArgs.includes(`developer_instructions=${JSON.stringify(EXECUTOR_ROLE_PROMPT)}`),
+      false,
+    );
+  } finally {
+    process.argv = savedArgv;
+    for (const key of touchedKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("handleTurnStartMemory preserves turn segmentation and user observation when delegation skips recall", async () => {
+  const calls = [];
+  const memory = {
+    async begin(query) {
+      calls.push(["begin", query]);
+      return "[Zion memory]\nrecalled";
+    },
+    async finish() {
+      calls.push(["finish"]);
+    },
+    add(role, text) {
+      calls.push(["add", role, text]);
+    },
+  };
+
+  // Delegated executor_v1 default: skip recall, preserve finish + user observation, leave input untouched.
+  const skippedMsg = {
+    method: "turn/start",
+    params: { input: [{ type: "text", text: "implement fix" }] },
+  };
+  await handleTurnStartMemory(skippedMsg, memory, {
+    [DELEGATION_PROFILE_ENV]: "executor-v1",
+  });
+  assert.deepEqual(calls, [["finish"], ["add", "user", "implement fix"]]);
+  assert.deepEqual(skippedMsg.params.input, [{ type: "text", text: "implement fix" }]);
+
+  // Explicit opt-in memory_recall=true: call begin and prepend context.
+  calls.length = 0;
+  const optedInMsg = {
+    method: "turn/start",
+    params: { input: [{ type: "text", text: "use memory" }] },
+  };
+  await handleTurnStartMemory(optedInMsg, memory, {
+    [DELEGATION_PROFILE_ENV]: "executor-v1",
+    [DELEGATION_MEMORY_RECALL_ENV]: "1",
+  });
+  assert.deepEqual(calls, [["begin", "use memory"]]);
+  assert.equal(optedInMsg.params.input.length, 2);
+  assert.equal(optedInMsg.params.input[0].text, "[Zion memory]\nrecalled");
 });

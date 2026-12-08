@@ -83,6 +83,19 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.207.0 records `cowboy.provider-sdk` 3.9.0 (additive
+`runtime.delegation_profiles` contract and typed `CodexDelegationConfig`),
+`cowboy.plugin-sdk` 1.24.0, `@cowboy/provider-ui` 3.10.0 (`PROVIDER_SDK_VERSION`
+`3.9.0`), and `@cowboy/provider-authoring` 1.0.23. Codex 3.6.89 adds the signed
+`executor_v1` delegation launch profile, typed delegation config overrides,
+delegation memory-recall skipping, and the `sol-6-2-high` / `sol-6-2-xhigh`
+presets. The other twelve first-party Plugins pinning `cowboy.plugin-sdk`
+advance by one source patch version with unchanged runtime bytes (`antigravity`
+0.2.85, `claude-code` 3.20.128, `claude-deepseek` 3.1.143, `codex-deepseek`
+3.1.142, `deepseek-harness` 1.0.99, `github` 0.2.20, `grok` 3.2.84,
+`machine-browser` 1.0.17, `matrix` 1.0.19, `review` 1.0.26, `zed` 1.39.17,
+`zion` 1.0.1).
+
 Component release 3.205.0 records the Matrix Phase B rebrand in
 `cowboy.app-shell` 1.1.47, `cowboy.state-store` 2.1.3,
 `cowboy.provider-ui` 3.9.1 and `cowboy.provider-runtime` 1.3.76 (owned

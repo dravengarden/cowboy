@@ -195,6 +195,39 @@ export async function memoryNative(args) {
   }
 }
 
+export function shouldSkipDelegationMemoryRecall(env = process.env) {
+  return (
+    env?.COWBOY_PRIVATE_DELEGATION_PROFILE === "executor-v1" &&
+    env?.COWBOY_CODEX_DELEGATION_MEMORY_RECALL !== "1"
+  );
+}
+
+export async function handleTurnStartMemory(message, memory, env = process.env) {
+  const inputs = message.params?.input ?? [];
+  const query = inputs
+    .filter((item) => item.type === "text")
+    .map((item) => item.text)
+    .join("\n");
+  if (shouldSkipDelegationMemoryRecall(env)) {
+    // Preserve steering turn boundaries and user-turn observation evidence
+    // without performing recall or injecting dynamic prefix text.
+    await memory.finish();
+    memory.add("user", query);
+    return;
+  }
+  const context = await memory.begin(query);
+  if (context) {
+    message.params.input = [
+      {
+        type: "text",
+        text: context,
+        text_elements: [],
+      },
+      ...inputs,
+    ];
+  }
+}
+
 export function alternateMemoryServerDisableArguments(server, nativeServers = []) {
   if (server !== "zion" && server !== "matrix") return [];
   const legacy = server === "zion" ? "matrix" : "zion";
@@ -282,22 +315,7 @@ async function runNative(args, execution, descriptor) {
         };
       }
       if (message.method === "turn/start") {
-        const inputs = message.params?.input ?? [];
-        const query = inputs
-          .filter((item) => item.type === "text")
-          .map((item) => item.text)
-          .join("\n");
-        const context = await memory.begin(query);
-        if (context) {
-          message.params.input = [
-            {
-              type: "text",
-              text: context,
-              text_elements: [],
-            },
-            ...inputs,
-          ];
-        }
+        await handleTurnStartMemory(message, memory, process.env);
       }
       await send(child.stdin, message);
     }

@@ -517,6 +517,7 @@ impl Supervisor {
             subagent_policy: meta.subagent_policy,
             swarm_policy: meta.swarm_policy.map(Box::new),
             workflow_agent_policy: meta.workflow_agent_policy.map(Box::new),
+            delegation_launch: self.hub.delegation_launch(session_id)?,
         });
         Ok(())
     }
@@ -1085,6 +1086,7 @@ impl Supervisor {
             subagent_policy: meta.subagent_policy,
             swarm_policy: meta.swarm_policy.map(Box::new),
             workflow_agent_policy: meta.workflow_agent_policy.map(Box::new),
+            delegation_launch: self.hub.delegation_launch(session_id)?,
         })
     }
 
@@ -1544,6 +1546,7 @@ mod tests {
                 subagent_policy: None,
                 swarm_policy: None,
                 workflow_agent_policy: None,
+                delegation_launch: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: Some("codex-thread-1".to_owned()),
@@ -1600,6 +1603,86 @@ mod tests {
         let router = RuntimeRouter::new();
         router.install("hawk".to_owned(), runtime);
         Supervisor::new(hub, root, 0, router)
+    }
+
+    #[tokio::test]
+    async fn delegation_launch_uses_the_persisted_task_for_start_and_resume() {
+        let root = TestDir::new();
+        let hub = Hub::new();
+        preparing_web_session(&hub, &root.path().display().to_string());
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        runtime.connect_for_test();
+        let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+        let key = format!("{}s", crate::core::settings_keys::DELEGATION_TASK_PREFIX);
+        hub.load_settings(vec![(
+            key.clone(),
+            serde_json::json!({"task_id":"old-task"}),
+        )]);
+        assert!(
+            supervisor
+                .start_session("s")
+                .unwrap()
+                .delegation_launch
+                .is_none()
+        );
+
+        let expected = serde_json::json!({
+            "profile":"executor_v1","codex":{"memory_recall":true,"web_search":"cached","fast_mode":true}
+        });
+        hub.load_settings(vec![(
+            key.clone(),
+            serde_json::json!({
+                "task_id":"t6","delegation_launch":expected,
+            }),
+        )]);
+        let launch = supervisor.start_session("s").unwrap();
+        assert_eq!(
+            serde_json::to_value(&launch).unwrap()["delegation_launch"],
+            expected
+        );
+        assert_eq!(
+            serde_json::from_value::<StartSession>(serde_json::to_value(&launch).unwrap())
+                .unwrap()
+                .delegation_launch,
+            launch.delegation_launch
+        );
+        supervisor
+            .ensure_worker(
+                "s",
+                &provider::remote_generation("codex").unwrap(),
+                root.path(),
+                Some("native-thread".into()),
+            )
+            .unwrap();
+        assert!(
+            runtime
+                .pending_for_test()
+                .iter()
+                .any(|command| matches!(command,
+                    CoreCommand::EnsureSession { session }
+                        if session.agent_session_id.as_deref() == Some("native-thread")
+                            && session.delegation_launch == launch.delegation_launch
+                ))
+        );
+        // A reconstructed Supervisor must read the same immutable task, not
+        // a newly resolved owner preference.
+        let after_restart = remote_supervisor(hub.clone(), runtime, root.0.clone());
+        assert_eq!(
+            after_restart.start_session("s").unwrap().delegation_launch,
+            launch.delegation_launch
+        );
+        hub.load_settings(vec![(
+            key,
+            serde_json::json!({
+                "task_id":"t6","delegation_launch":{"profile":"unknown"}
+            }),
+        )]);
+        assert!(
+            after_restart
+                .start_session("s")
+                .unwrap_err()
+                .contains("Invalid persisted delegation launch")
+        );
     }
 
     fn colocated_preparation_fixture() -> (

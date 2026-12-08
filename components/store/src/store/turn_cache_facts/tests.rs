@@ -2100,3 +2100,149 @@ async fn r2_f17_f18_f19_preference_switch_live_refusal_and_null_replay_safety() 
     );
     assert_eq!(hist_cause, None);
 }
+
+#[test]
+fn break_segment_thresholds_and_boundaries() {
+    let usage = NormalizedTurnCacheUsage {
+        total_tokens: 30_000,
+        inclusive_input_tokens: 30_000,
+        cached_read_tokens: Some(0),
+        cache_write_tokens: None,
+        other_uncached_input_tokens: None,
+        output_tokens: 0,
+        reasoning_tokens: None,
+    };
+    let base = BreakSegmentInput {
+        has_prior_turn: true,
+        renewed: false,
+        compacted: false,
+        prev_compacted: false,
+        usage: Some(usage),
+    };
+    for (cached, expected) in [
+        (Some(0), Some(CacheBreakSegment::Tools)),
+        (Some(511), Some(CacheBreakSegment::Tools)),
+        (Some(512), Some(CacheBreakSegment::Instructions)),
+        (Some(16_383), Some(CacheBreakSegment::Instructions)),
+        (Some(16_384), Some(CacheBreakSegment::History)),
+        (Some(21_000), None),
+        (Some(30_000), None),
+        (None, None),
+    ] {
+        assert_eq!(
+            classify_break_segment(&BreakSegmentInput {
+                usage: Some(NormalizedTurnCacheUsage {
+                    cached_read_tokens: cached,
+                    ..usage
+                }),
+                ..base
+            }),
+            expected
+        );
+    }
+    for input in [
+        BreakSegmentInput {
+            has_prior_turn: false,
+            ..base
+        },
+        BreakSegmentInput {
+            renewed: true,
+            ..base
+        },
+        BreakSegmentInput {
+            compacted: true,
+            ..base
+        },
+        BreakSegmentInput {
+            prev_compacted: true,
+            ..base
+        },
+        BreakSegmentInput {
+            usage: Some(NormalizedTurnCacheUsage {
+                inclusive_input_tokens: 4095,
+                ..usage
+            }),
+            ..base
+        },
+        BreakSegmentInput {
+            usage: None,
+            ..base
+        },
+        BreakSegmentInput {
+            usage: Some(NormalizedTurnCacheUsage {
+                inclusive_input_tokens: 4096,
+                cached_read_tokens: Some(2049),
+                ..usage
+            }),
+            ..base
+        },
+    ] {
+        assert_eq!(classify_break_segment(&input), None);
+    }
+}
+
+#[tokio::test]
+async fn sqlite_break_segments_include_prior_outside_recent_limit() {
+    let (_dir, store) = sqlite_test_store().await;
+    let owner = "ffffffffffffffffffffffffffffffff";
+    let acct = "66666666-6666-6666-6666-666666666666";
+    store
+        .insert_user(&sample_user(owner, "frank"))
+        .await
+        .unwrap();
+    store
+        .insert_session(&sample_meta("sess-break", owner, "codex", acct))
+        .await
+        .unwrap();
+    let events = [
+        (30_000, 0),
+        (30_000, 0),
+        (30_000, 512),
+        (30_000, 16_384),
+        (10_000_000, 10_000_000),
+        (500_000, 498_000),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (input, cached))| Envelope {
+        session_id: "sess-break".into(),
+        seq: i as u64 + 1,
+        event: Event::TurnEnd {
+            stop_reason: "EndTurn".into(),
+            usage: Some(TurnUsage {
+                total_tokens: input + 200,
+                input_tokens: input,
+                output_tokens: 200,
+                cached_input_tokens: Some(cached),
+                uncached_input_tokens: Some(input - cached),
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+            }),
+        },
+        cmid: None,
+    })
+    .collect::<Vec<_>>();
+    store
+        .upsert_event_batch(&events, &HashMap::from([("sess-break".into(), 6)]))
+        .await
+        .unwrap();
+    let metrics = store
+        .session_cache_metrics("sess-break", Some(owner), "codex", acct, 3)
+        .await
+        .unwrap();
+    assert_eq!(
+        metrics.break_segments,
+        BTreeMap::from([
+            ("tools".into(), 1),
+            ("instructions".into(), 1),
+            ("history".into(), 1),
+        ])
+    );
+    assert_eq!(metrics.recent_turns.len(), 3);
+    assert_eq!(metrics.recent_turns[0].break_segment, None);
+    assert_eq!(metrics.recent_turns[1].break_segment, None);
+    assert_eq!(
+        metrics.recent_turns[2].break_segment.as_deref(),
+        Some("history")
+    );
+}

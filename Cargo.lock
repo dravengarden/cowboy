@@ -1114,7 +1114,7 @@ dependencies = [
 
 [[package]]
 name = "cowboy-plugin-sdk"
-version = "1.23.0"
+version = "1.24.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -1129,7 +1129,7 @@ dependencies = [
 
 [[package]]
 name = "cowboy-provider-sdk"
-version = "3.8.0"
+version = "3.9.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "id": "zed",
-  "version": "1.39.16",
-  "component_release": "3.204.0",
+  "version": "1.39.17",
+  "component_release": "3.207.0",
   "publisher": "cowboy-first-party",
   "kind": "code_intelligence",
   "entrypoint": "contract.json",
@@ -13,7 +13,7 @@
     },
     {
       "id": "cowboy.plugin-sdk",
-      "version": "1.23.0"
+      "version": "1.24.0"
     },
     {
       "id": "cowboy.code-intelligence",
