@@ -125,7 +125,7 @@ test("break segments count only substantial prefix misses within idle groups", (
   const base = {
     provider: "codex",
     input: 30_000,
-    prev_input: 30_000,
+    has_prior_turn: 1,
     cached: 0,
     written: null,
     uncached: null,
@@ -140,9 +140,9 @@ test("break segments count only substantial prefix misses within idle groups", (
     { ...base, cached: 16_384 },
     { ...base, cached: 21_000 },
     { ...base, cached: null },
-    { ...base, prev_input: null },
-    { ...base, prev_input: 4095 },
-    { ...base, prev_input: 4096, cached: 2049 },
+    { ...base, has_prior_turn: 0 },
+    { ...base, input: 4095 },
+    { ...base, input: 4096, cached: 2049 },
     { ...base, compacted: 1 },
     { ...base, prev_compacted: 1 },
     { ...base, renewed: 1 },
@@ -153,7 +153,7 @@ test("break segments count only substantial prefix misses within idle groups", (
   assertEquals(rows[2]?.break_segments, {});
 });
 
-test("report query keeps prior input across the date cutoff and non-human turns", () => {
+test("report query keeps prior-turn gates across the date cutoff and non-human turns", () => {
   const db = new Database(":memory:");
   try {
     db.exec(
@@ -180,12 +180,12 @@ test("report query keeps prior input across the date cutoff and non-human turns"
           update: { sessionUpdate: "user_message_chunk", promptOrigin: { actor } },
         }),
       );
-    turn("a", 1, 10, 30_000, 0);
+    turn("a", 1, 10, 10_000_000, 0);
     turn("b", 1, 11, 100, 0);
     prompt("a", 2, 20);
-    turn("a", 3, 30, 30_000, 0);
+    turn("a", 3, 30, 500_000, 498_000);
     prompt("b", 2, 22);
-    turn("b", 3, 31, 30_000, 0);
+    turn("b", 3, 31, 100, 0);
     prompt("a", 4, 40, "agent");
     turn("a", 5, 50, 100, 0);
     prompt("a", 6, 60);

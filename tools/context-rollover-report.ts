@@ -14,7 +14,7 @@ export interface RawTurnRow {
   uncached: number | null;
   gap_ms: number | null;
   renewed: number;
-  prev_input?: number | null;
+  has_prior_turn?: number;
   compacted?: number;
   prev_compacted?: number;
 }
@@ -94,18 +94,17 @@ export function classifyBreakSegment(
   row: RawTurnRow,
   usage: NormalizedTurnCacheUsage,
 ): "tools" | "instructions" | "history" | null {
-  const prev = row.prev_input;
+  const current = usage.inclusive_input;
   const cached = usage.cached_read;
   if (
-    prev == null ||
-    !Number.isSafeInteger(prev) ||
-    prev < 4096 ||
+    !row.has_prior_turn ||
+    current < 4096 ||
     row.renewed ||
     row.compacted ||
     row.prev_compacted ||
     cached === null ||
-    BigInt(cached) * 10n >= BigInt(prev) * 7n ||
-    prev - cached < 2048
+    BigInt(cached) * 10n >= BigInt(current) * 7n ||
+    current - cached < 2048
   )
     return null;
   return cached < 512 ? "tools" : cached < 16_384 ? "instructions" : "history";
@@ -246,7 +245,6 @@ export function readRolloverTurns(db: Database, since: number): RawTurnRow[] {
       json_extract(e.payload, '$.usage.cached_input_tokens') AS cached,
       json_extract(e.payload, '$.usage.cache_write_tokens') AS written,
       json_extract(e.payload, '$.usage.uncached_input_tokens') AS uncached,
-      lag(json_extract(e.payload, '$.usage.input_tokens')) OVER (PARTITION BY e.session_id ORDER BY e.seq) AS prev_input,
       lag(e.ts_ms) OVER (PARTITION BY e.session_id ORDER BY e.seq) AS prev_end,
       lag(e.seq) OVER (PARTITION BY e.session_id ORDER BY e.seq) AS prev_seq
     FROM events e JOIN sessions s ON s.id = e.session_id
@@ -276,7 +274,7 @@ export function readRolloverTurns(db: Database, since: number): RawTurnRow[] {
     FROM history te
     WHERE te.ts_ms >= ?1 AND te.prev_end IS NOT NULL AND te.input > 0
   )
-  SELECT o.provider, o.input, o.cached, o.written, o.uncached, o.prev_input, o.compacted, o.prev_compacted,
+  SELECT o.provider, o.input, o.cached, o.written, o.uncached, (o.prev_seq IS NOT NULL) AS has_prior_turn, o.compacted, o.prev_compacted,
     CASE
       WHEN COALESCE(json_extract(p.payload, '$.update.promptOrigin.actor'), 'human') = 'human'
        AND COALESCE(json_extract(p.payload, '$.update.autoResumed'), 0) = 0

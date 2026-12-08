@@ -2117,7 +2117,6 @@ fn break_segment_thresholds_and_boundaries() {
         renewed: false,
         compacted: false,
         prev_compacted: false,
-        prev_inclusive_input_tokens: 30_000,
         usage: Some(usage),
     };
     for (cached, expected) in [
@@ -2159,7 +2158,10 @@ fn break_segment_thresholds_and_boundaries() {
             ..base
         },
         BreakSegmentInput {
-            prev_inclusive_input_tokens: 4095,
+            usage: Some(NormalizedTurnCacheUsage {
+                inclusive_input_tokens: 4095,
+                ..usage
+            }),
             ..base
         },
         BreakSegmentInput {
@@ -2167,8 +2169,8 @@ fn break_segment_thresholds_and_boundaries() {
             ..base
         },
         BreakSegmentInput {
-            prev_inclusive_input_tokens: 4096,
             usage: Some(NormalizedTurnCacheUsage {
+                inclusive_input_tokens: 4096,
                 cached_read_tokens: Some(2049),
                 ..usage
             }),
@@ -2192,33 +2194,40 @@ async fn sqlite_break_segments_include_prior_outside_recent_limit() {
         .insert_session(&sample_meta("sess-break", owner, "codex", acct))
         .await
         .unwrap();
-    let events = [0, 0, 512, 16_384, 29_000]
-        .into_iter()
-        .enumerate()
-        .map(|(i, cached)| Envelope {
-            session_id: "sess-break".into(),
-            seq: i as u64 + 1,
-            event: Event::TurnEnd {
-                stop_reason: "EndTurn".into(),
-                usage: Some(TurnUsage {
-                    total_tokens: 30_200,
-                    input_tokens: 30_000,
-                    output_tokens: 200,
-                    cached_input_tokens: Some(cached),
-                    uncached_input_tokens: Some(30_000 - cached),
-                    cache_write_tokens: None,
-                    reasoning_tokens: None,
-                }),
-            },
-            cmid: None,
-        })
-        .collect::<Vec<_>>();
+    let events = [
+        (30_000, 0),
+        (30_000, 0),
+        (30_000, 512),
+        (30_000, 16_384),
+        (10_000_000, 10_000_000),
+        (500_000, 498_000),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, (input, cached))| Envelope {
+        session_id: "sess-break".into(),
+        seq: i as u64 + 1,
+        event: Event::TurnEnd {
+            stop_reason: "EndTurn".into(),
+            usage: Some(TurnUsage {
+                total_tokens: input + 200,
+                input_tokens: input,
+                output_tokens: 200,
+                cached_input_tokens: Some(cached),
+                uncached_input_tokens: Some(input - cached),
+                cache_write_tokens: None,
+                reasoning_tokens: None,
+            }),
+        },
+        cmid: None,
+    })
+    .collect::<Vec<_>>();
     store
-        .upsert_event_batch(&events, &HashMap::from([("sess-break".into(), 5)]))
+        .upsert_event_batch(&events, &HashMap::from([("sess-break".into(), 6)]))
         .await
         .unwrap();
     let metrics = store
-        .session_cache_metrics("sess-break", Some(owner), "codex", acct, 2)
+        .session_cache_metrics("sess-break", Some(owner), "codex", acct, 3)
         .await
         .unwrap();
     assert_eq!(
@@ -2229,10 +2238,11 @@ async fn sqlite_break_segments_include_prior_outside_recent_limit() {
             ("history".into(), 1),
         ])
     );
-    assert_eq!(metrics.recent_turns.len(), 2);
+    assert_eq!(metrics.recent_turns.len(), 3);
     assert_eq!(metrics.recent_turns[0].break_segment, None);
+    assert_eq!(metrics.recent_turns[1].break_segment, None);
     assert_eq!(
-        metrics.recent_turns[1].break_segment.as_deref(),
+        metrics.recent_turns[2].break_segment.as_deref(),
         Some("history")
     );
 }

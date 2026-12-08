@@ -191,7 +191,6 @@ pub struct BreakSegmentInput {
     pub renewed: bool,
     pub compacted: bool,
     pub prev_compacted: bool,
-    pub prev_inclusive_input_tokens: i64,
     pub usage: Option<NormalizedTurnCacheUsage>,
 }
 
@@ -200,9 +199,12 @@ pub fn classify_break_segment(input: &BreakSegmentInput) -> Option<CacheBreakSeg
     if !input.has_prior_turn || input.renewed || input.compacted || input.prev_compacted {
         return None;
     }
-    let prev = i128::from(input.prev_inclusive_input_tokens);
-    let cached = i128::from(input.usage?.cached_read_tokens?);
-    if prev < 4096 || cached < 0 || cached * 10 >= prev * 7 || prev - cached < 2048 {
+    // Turn usage sums all LLM requests, so adjacent turns can have very
+    // different totals even when the cache remains warm.
+    let usage = input.usage?;
+    let current = i128::from(usage.inclusive_input_tokens);
+    let cached = i128::from(usage.cached_read_tokens?);
+    if current < 4096 || cached < 0 || cached * 10 >= current * 7 || current - cached < 2048 {
         return None;
     }
     Some(if cached < 512 {

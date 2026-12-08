@@ -1,28 +1,29 @@
 use super::super::{BreakSegmentInput, NormalizedTurnCacheUsage, classify_break_segment};
 
 pub(super) fn segment_for_row(
-    prev: Option<i64>,
+    prev_seq: Option<i64>,
+    current: Option<i64>,
     cached: Option<i64>,
     usage_observed: bool,
     renewed: bool,
     compacted: bool,
     prev_compacted: Option<bool>,
 ) -> Option<&'static str> {
+    let current = current?;
     let usage = usage_observed.then_some(NormalizedTurnCacheUsage {
         cached_read_tokens: cached,
-        total_tokens: 0,
-        inclusive_input_tokens: 0,
+        total_tokens: current,
+        inclusive_input_tokens: current,
         cache_write_tokens: None,
         other_uncached_input_tokens: None,
         output_tokens: 0,
         reasoning_tokens: None,
     });
     classify_break_segment(&BreakSegmentInput {
-        has_prior_turn: prev.is_some(),
+        has_prior_turn: prev_seq.is_some(),
         renewed,
         compacted,
         prev_compacted: prev_compacted.unwrap_or(false),
-        prev_inclusive_input_tokens: prev.unwrap_or(0),
         usage,
     })
     .map(|segment| segment.as_str())
@@ -44,8 +45,8 @@ macro_rules! session_break_segments {
                 // Read narrow rows for the whole session so even the oldest returned
                 // recent turn has its predecessor, without loading full historical facts.
                 let breaks_sql = concat!(
-                    "SELECT session_created_at_ms, turn_end_seq, renewed, compacted, usage_observed, cached_read_tokens, ",
-                    "LAG(inclusive_input_tokens) OVER w AS prev_input, LAG(compacted) OVER w AS prev_compacted ",
+                    "SELECT session_created_at_ms, turn_end_seq, renewed, compacted, usage_observed, inclusive_input_tokens, cached_read_tokens, ",
+                    "LAG(turn_end_seq) OVER w AS prev_seq, LAG(compacted) OVER w AS prev_compacted ",
                     "FROM turn_cache_facts WHERE session_id = $1 AND provider = $2 ",
                     "AND provider_account_id = $3 AND ", $owner_eq_expr,
                     " AND ($5 IS NULL OR session_created_at_ms = $5) ",
@@ -58,7 +59,7 @@ macro_rules! session_break_segments {
                 let mut break_segments = BTreeMap::new();
                 for row in break_rows {
                     if let Some(label) = segment_for_row(
-                        row.try_get("prev_input")?, row.try_get("cached_read_tokens")?,
+                        row.try_get("prev_seq")?, row.try_get("inclusive_input_tokens")?, row.try_get("cached_read_tokens")?,
                         row.try_get("usage_observed")?, row.try_get("renewed")?,
                         row.try_get("compacted")?, row.try_get("prev_compacted")?,
                     ) {
