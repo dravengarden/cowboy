@@ -8,12 +8,24 @@ use sqlx::Row as _;
 
 use std::collections::BTreeMap;
 
+#[path = "break_segments.rs"]
+mod break_segments;
+#[path = "transactions.rs"]
+mod transactions;
+use break_segments::{segment_for_row, session_break_segments};
+#[path = "numeric.rs"]
+mod numeric;
+use numeric::{clamp_safe_json_tokens, combine_limbs, ratio, to_u64};
+use transactions::{
+    begin_read_tx_pg, begin_read_tx_sqlite, begin_write_tx_pg, begin_write_tx_sqlite,
+};
+
 use super::{
     AccountCacheMetrics, BackfillProgress, CacheMetricsCoverage, CacheMetricsTotals,
     DEFAULT_RETENTION_DAYS, MAX_AGENT_SESSION_ID_BYTES, MAX_MODELS_IN_RESPONSE, MAX_RECENT_TURNS,
-    MAX_SAFE_TOKENS, MAX_VERSION_BYTES, ModelCacheMetrics, ResumeCauseInput, SessionCacheMetrics,
-    TurnCacheFact, classify_prompt_origin, classify_resume_cause, extract_session_model,
-    normalize_stop_reason, normalize_turn_usage_for_provider, sanitize_text,
+    MAX_VERSION_BYTES, ModelCacheMetrics, ResumeCauseInput, SessionCacheMetrics, TurnCacheFact,
+    classify_prompt_origin, classify_resume_cause, extract_session_model, normalize_stop_reason,
+    normalize_turn_usage_for_provider, sanitize_text,
 };
 use crate::agent_model::{Event, TurnUsage};
 use crate::model::Envelope;
@@ -65,12 +77,6 @@ struct SessionSnapshot {
     model: Option<String>,
 }
 
-/// Base for splitting non-negative `i64` token counters into two SQL `SUM`
-/// limbs (`2^30 = 1_073_741_824`) so neither SQLite's 64-bit signed `SUM` nor
-/// PostgreSQL's `BIGINT` cast can overflow even across millions of max-sized
-/// (`2^53 - 1`) turns.
-const TOKEN_LIMB_BASE: u128 = 1_073_741_824;
-
 #[derive(Debug)]
 struct AggRow {
     total_turns: i64,
@@ -92,30 +98,6 @@ struct AggRow {
     reasoning_tokens: u128,
     oldest_fact_ms: Option<i64>,
     newest_fact_ms: Option<i64>,
-}
-
-fn combine_limbs(hi: i64, lo: i64) -> u128 {
-    let hi_u = u128::try_from(hi).unwrap_or(0);
-    let lo_u = u128::try_from(lo).unwrap_or(0);
-    hi_u.saturating_mul(TOKEN_LIMB_BASE).saturating_add(lo_u)
-}
-
-fn clamp_safe_json_tokens(value: u128, saturated: &mut bool) -> u64 {
-    if value > u128::from(MAX_SAFE_TOKENS) {
-        *saturated = true;
-        MAX_SAFE_TOKENS
-    } else {
-        u64::try_from(value).unwrap_or(MAX_SAFE_TOKENS)
-    }
-}
-
-#[allow(clippy::cast_precision_loss)]
-fn ratio(numerator: u64, denominator: u64) -> Option<f64> {
-    (denominator > 0).then(|| numerator as f64 / denominator as f64)
-}
-
-fn to_u64(value: i64) -> u64 {
-    u64::try_from(value).unwrap_or(0)
 }
 
 #[allow(clippy::cast_precision_loss)]
@@ -204,32 +186,6 @@ fn build_scoped_coverage(
         usage_coverage_ratio: ratio(totals.observed_usage_turns, totals.eligible_turns),
         cache_coverage_ratio: ratio(totals.observed_cache_turns, totals.eligible_turns),
     }
-}
-
-async fn begin_write_tx_pg(pool: &sqlx::PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
-    pool.begin().await.context("begin PostgreSQL write tx")
-}
-
-async fn begin_write_tx_sqlite(
-    pool: &sqlx::SqlitePool,
-) -> Result<sqlx::Transaction<'_, sqlx::Sqlite>> {
-    pool.begin_with("BEGIN IMMEDIATE")
-        .await
-        .context("begin SQLite immediate write tx")
-}
-
-async fn begin_read_tx_pg(pool: &sqlx::PgPool) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
-    pool.begin_with("BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-        .await
-        .context("begin PostgreSQL repeatable-read snapshot tx")
-}
-
-async fn begin_read_tx_sqlite(
-    pool: &sqlx::SqlitePool,
-) -> Result<sqlx::Transaction<'_, sqlx::Sqlite>> {
-    pool.begin_with("BEGIN DEFERRED")
-        .await
-        .context("begin SQLite snapshot read tx")
 }
 
 macro_rules! limb_sum {
@@ -472,6 +428,7 @@ macro_rules! impl_turn_cache_backend {
                 cached_input_share,
                 accounting_source: row.try_get("accounting_source")?,
                 resume_cause: row.try_get("resume_cause")?,
+                break_segment: None,
             })
         }
 
@@ -1184,6 +1141,8 @@ macro_rules! impl_turn_cache_backend {
                 })
             }
 
+            session_break_segments!($db, $row_ty, $owner_eq_expr);
+
             #[allow(clippy::too_many_lines)]
             pub(in crate::store) async fn session_cache_metrics(
                 &self,
@@ -1258,7 +1217,7 @@ macro_rules! impl_turn_cache_backend {
 
                 let limit = i64::try_from(recent_turn_limit.min(MAX_RECENT_TURNS)).unwrap_or(30);
                 let recent_sql = concat!(
-                    "SELECT turn_end_seq, occurred_at_ms, model, stop_reason, prompt_origin, \
+                    "SELECT session_created_at_ms, turn_end_seq, occurred_at_ms, model, stop_reason, prompt_origin, \
                             idle_gap_ms, renewed, compacted, usage_observed, \
                             inclusive_input_tokens, cached_read_tokens, cache_write_tokens, \
                             other_uncached_input_tokens, output_tokens, reasoning_tokens, \
@@ -1286,6 +1245,11 @@ macro_rules! impl_turn_cache_backend {
                 for row in &recent_rows {
                     recent_turns.push($decode_turn_fn(row)?);
                 }
+
+                let break_segments = Self::session_break_segments(
+                    &mut tx, session_id, owner_user_id, provider, provider_account_id,
+                    live_incarnation, &recent_rows, &mut recent_turns,
+                ).await?;
 
                 let cause_sql = concat!(
                     "SELECT resume_cause, CAST(COUNT(*) AS BIGINT)                      FROM turn_cache_facts                      WHERE session_id = $1                        AND provider = $2                        AND provider_account_id = $3                        AND ", $owner_eq_expr, "                        AND ($5 IS NULL OR session_created_at_ms = $5)                        AND resume_cause IS NOT NULL                      GROUP BY resume_cause"
@@ -1315,6 +1279,7 @@ macro_rules! impl_turn_cache_backend {
                     totals,
                     by_model,
                     recent_turns,
+                    break_segments,
                     resume_causes,
                     coverage,
                 })

@@ -14,6 +14,9 @@ export interface RawTurnRow {
   uncached: number | null;
   gap_ms: number | null;
   renewed: number;
+  prev_input?: number | null;
+  compacted?: number;
+  prev_compacted?: number;
 }
 
 /**
@@ -66,28 +69,17 @@ export function normalizeTurnCacheUsage(row: {
   if (raw_uncached !== null && raw_uncached > inclusive_input) return null;
 
   // `uncached_total` is strictly `inclusive_input - cached_read` when observed.
-  const derived_uncached =
-    cached_read !== null ? inclusive_input - cached_read : raw_uncached;
-  if (
-    derived_uncached !== null &&
-    raw_uncached !== null &&
-    derived_uncached !== raw_uncached
-  ) {
+  const derived_uncached = cached_read !== null ? inclusive_input - cached_read : raw_uncached;
+  if (derived_uncached !== null && raw_uncached !== null && derived_uncached !== raw_uncached) {
     return null;
   }
   const uncached_total = derived_uncached;
 
-  if (
-    cache_write !== null &&
-    uncached_total !== null &&
-    cache_write > uncached_total
-  ) {
+  if (cache_write !== null && uncached_total !== null && cache_write > uncached_total) {
     return null;
   }
   const other_uncached =
-    uncached_total !== null && cache_write !== null
-      ? uncached_total - cache_write
-      : null;
+    uncached_total !== null && cache_write !== null ? uncached_total - cache_write : null;
 
   return {
     inclusive_input,
@@ -96,6 +88,27 @@ export function normalizeTurnCacheUsage(row: {
     uncached_total,
     other_uncached,
   };
+}
+
+export function classifyBreakSegment(
+  row: RawTurnRow,
+  usage: NormalizedTurnCacheUsage,
+): "tools" | "instructions" | "history" | null {
+  const prev = row.prev_input;
+  const cached = usage.cached_read;
+  if (
+    prev == null ||
+    !Number.isSafeInteger(prev) ||
+    prev < 4096 ||
+    row.renewed ||
+    row.compacted ||
+    row.prev_compacted ||
+    cached === null ||
+    BigInt(cached) * 10n >= BigInt(prev) * 7n ||
+    prev - cached < 2048
+  )
+    return null;
+  return cached < 512 ? "tools" : cached < 16_384 ? "instructions" : "history";
 }
 
 export const GAP_BUCKETS: [string, number][] = [
@@ -107,13 +120,13 @@ export const GAP_BUCKETS: [string, number][] = [
   [">12h", Number.POSITIVE_INFINITY],
 ];
 
-const bucket = (gap: number): string =>
-  GAP_BUCKETS.find(([, limit]) => gap < limit)![0];
+const bucket = (gap: number): string => GAP_BUCKETS.find(([, limit]) => gap < limit)![0];
 
 export interface RolloverReportRow {
   provider: string;
   gap: string;
   renewed: boolean;
+  break_segments: Record<string, number>;
   turns: number;
   observed_cache_turns: number;
   mean_input: number;
@@ -130,6 +143,7 @@ interface Group {
   provider: string;
   gap: string;
   renewed: boolean;
+  break_segments: Record<string, number>;
   turns: number;
   input: number;
   observed_cache_turns: number;
@@ -140,9 +154,7 @@ interface Group {
   cache_write: number;
 }
 
-export function aggregateRolloverReport(
-  rows: readonly RawTurnRow[],
-): RolloverReportRow[] {
+export function aggregateRolloverReport(rows: readonly RawTurnRow[]): RolloverReportRow[] {
   const groups = new Map<string, Group>();
   for (const row of rows) {
     if (row.gap_ms === null || row.gap_ms < 0) continue;
@@ -154,6 +166,7 @@ export function aggregateRolloverReport(
       provider: row.provider,
       gap,
       renewed: row.renewed === 1,
+      break_segments: {} as Record<string, number>,
       turns: 0,
       input: 0,
       observed_cache_turns: 0,
@@ -163,6 +176,8 @@ export function aggregateRolloverReport(
       observed_write_turns: 0,
       cache_write: 0,
     };
+    const segment = classifyBreakSegment(row, normalized);
+    if (segment) group.break_segments[segment] = (group.break_segments[segment] ?? 0) + 1;
     group.turns += 1;
     group.input += normalized.inclusive_input;
     if (normalized.cached_read !== null && normalized.uncached_total !== null) {
@@ -188,9 +203,7 @@ export function aggregateRolloverReport(
     .map((group) => {
       const uncached_share =
         group.observed_cache_input > 0
-          ? Number(
-              (group.uncached_total / group.observed_cache_input).toFixed(4),
-            )
+          ? Number((group.uncached_total / group.observed_cache_input).toFixed(4))
           : null;
       return {
         provider: group.provider,
@@ -217,29 +230,15 @@ export function aggregateRolloverReport(
             : null,
         uncached_share,
         fresh_ratio: uncached_share,
+        break_segments: group.break_segments,
       };
     });
 }
 
-if (import.meta.main) {
-  const args = process.argv.slice(2);
-  const path = args.find((arg) => !arg.startsWith("--"));
-  if (!path) {
-    console.error(
-      "usage: context-rollover-report.ts <cowboy.sqlite3> [--days N] [--json]",
-    );
-    process.exit(2);
-  }
-  const daysIndex = args.indexOf("--days");
-  const days = daysIndex >= 0 ? Number(args[daysIndex + 1]) : 30;
-  const since = Date.now() - days * 86_400_000;
-
-  const db = new Database(path, { readonly: true });
-  db.exec("PRAGMA query_only = 1");
-
+export function readRolloverTurns(db: Database, since: number): RawTurnRow[] {
   // One row per completed turn whose FIRST non-steering prompt opener is a
   // human prompt (never matching a later human steer on an automated turn).
-  const rows = db
+  return db
     .query(`
   WITH te AS (
     SELECT e.session_id, e.seq, e.ts_ms, s.provider,
@@ -247,10 +246,24 @@ if (import.meta.main) {
       json_extract(e.payload, '$.usage.cached_input_tokens') AS cached,
       json_extract(e.payload, '$.usage.cache_write_tokens') AS written,
       json_extract(e.payload, '$.usage.uncached_input_tokens') AS uncached,
+      lag(json_extract(e.payload, '$.usage.input_tokens')) OVER (PARTITION BY e.session_id ORDER BY e.seq) AS prev_input,
       lag(e.ts_ms) OVER (PARTITION BY e.session_id ORDER BY e.seq) AS prev_end,
       lag(e.seq) OVER (PARTITION BY e.session_id ORDER BY e.seq) AS prev_seq
     FROM events e JOIN sessions s ON s.id = e.session_id
-    WHERE json_extract(e.payload, '$.kind') = 'turn_end' AND e.ts_ms >= ?1
+    WHERE json_extract(e.payload, '$.kind') = 'turn_end'
+  ),
+  marked AS (
+    SELECT te.*,
+      EXISTS (SELECT 1 FROM events x WHERE x.session_id = te.session_id
+        AND x.seq > COALESCE(te.prev_seq, -1) AND x.seq < te.seq
+        AND json_extract(x.payload, '$.kind') = 'update'
+        AND json_extract(x.payload, '$.update.sessionUpdate') = 'compaction_update'
+        AND json_extract(x.payload, '$.update.status') = 'completed') AS compacted
+    FROM te
+  ),
+  history AS (
+    SELECT marked.*, lag(compacted) OVER (PARTITION BY session_id ORDER BY seq) AS prev_compacted
+    FROM marked
   ),
   opener AS (
     SELECT te.*,
@@ -260,10 +273,10 @@ if (import.meta.main) {
          AND json_extract(x.payload, '$.update.sessionUpdate') = 'user_message_chunk'
          AND COALESCE(json_extract(x.payload, '$.update._meta.cowboyDelivery'), '') != 'current_turn'
        ORDER BY x.seq ASC LIMIT 1) AS opener_seq
-    FROM te
-    WHERE te.prev_end IS NOT NULL AND te.input > 0
+    FROM history te
+    WHERE te.ts_ms >= ?1 AND te.prev_end IS NOT NULL AND te.input > 0
   )
-  SELECT o.provider, o.input, o.cached, o.written, o.uncached,
+  SELECT o.provider, o.input, o.cached, o.written, o.uncached, o.prev_input, o.compacted, o.prev_compacted,
     CASE
       WHEN COALESCE(json_extract(p.payload, '$.update.promptOrigin.actor'), 'human') = 'human'
        AND COALESCE(json_extract(p.payload, '$.update.autoResumed'), 0) = 0
@@ -278,6 +291,23 @@ if (import.meta.main) {
   JOIN events p ON p.session_id = o.session_id AND p.seq = o.opener_seq
 `)
     .all(since) as RawTurnRow[];
+}
+
+if (import.meta.main) {
+  const args = process.argv.slice(2);
+  const path = args.find((arg) => !arg.startsWith("--"));
+  if (!path) {
+    console.error("usage: context-rollover-report.ts <cowboy.sqlite3> [--days N] [--json]");
+    process.exit(2);
+  }
+  const daysIndex = args.indexOf("--days");
+  const days = daysIndex >= 0 ? Number(args[daysIndex + 1]) : 30;
+  const since = Date.now() - days * 86_400_000;
+
+  const db = new Database(path, { readonly: true });
+  db.exec("PRAGMA query_only = 1");
+
+  const rows = readRolloverTurns(db, since);
 
   const report = aggregateRolloverReport(rows);
 
