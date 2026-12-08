@@ -156,6 +156,52 @@ export function awaitedMcpServerNames(nativeServers, configuration, injected, co
 export const MANAGED_PROFILE_FLAG = "--cowboy-managed-profile=read-only-v1";
 export const IMAGE_PROFILE_FLAG = "--cowboy-managed-profile=image-v1";
 
+// A signed delegation launch profile keeps the ordinary full-access launch
+// flow (Matrix MCP, execution bridge, session MCP bindings, hooks, plugins,
+// OTLP observation) while disabling interactive prompt suggestions,
+// replacing the interactive call-guidance developer prompt with an unattended
+// executor contract, and accepting only an explicit allowlist of per-run overrides.
+export const DELEGATION_PROFILE_FLAG = "--cowboy-delegation-profile=executor-v1";
+export const DELEGATION_PROFILE_ENV = "COWBOY_PRIVATE_DELEGATION_PROFILE";
+export const DELEGATION_MEMORY_RECALL_ENV = "COWBOY_CODEX_DELEGATION_MEMORY_RECALL";
+export const DELEGATION_CONFIG_ARGS_ENV = "COWBOY_CODEX_DELEGATION_CONFIG_ARGS";
+export const EXECUTOR_ROLE_PROMPT =
+  "You are an unattended Matrix delegation executor. Do not start reviews (matrix review / review.start / calls.start), do not delegate new tasks, never run hidden codex exec / codex review / claude -p, and never ask the human or start logins or approval flows. Follow the initial brief and report STATUS and EVIDENCE.";
+
+const DELEGATION_CONFIG_ALLOWLIST = new Set([
+  'web_search="disabled"',
+  'web_search="cached"',
+  'web_search="live"',
+  'service_tier="fast"',
+  'service_tier="flex"',
+]);
+
+export function parseDelegationConfigArguments(raw) {
+  if (raw === undefined || raw === "") return [];
+  if (typeof raw !== "string") {
+    throw new Error("Invalid Codex delegation configuration arguments");
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    throw new Error("Invalid Codex delegation configuration arguments");
+  }
+  if (!Array.isArray(parsed) || parsed.length % 2 !== 0) {
+    throw new Error("Invalid Codex delegation configuration arguments");
+  }
+  const validated = [];
+  for (let index = 0; index < parsed.length; index += 2) {
+    const flag = parsed[index];
+    const value = parsed[index + 1];
+    if (flag !== "-c" || typeof value !== "string" || !DELEGATION_CONFIG_ALLOWLIST.has(value)) {
+      throw new Error("Disallowed Codex delegation configuration argument");
+    }
+    validated.push("-c", value);
+  }
+  return validated;
+}
+
 // ExecPolicy `allow` rules run matching commands outside the sandbox, so a
 // read-only child refuses to start while any such rule is configured.
 export function managedRuleViolations(directories) {
@@ -196,8 +242,11 @@ export function managedMcpOverrides(listing) {
   return overrides;
 }
 
-async function managedMain(args, profile) {
+async function managedMain(args, profile, loadUpstream = (path) => import(path)) {
   delete process.env[CODEX_OBSERVATION_ENV];
+  delete process.env[DELEGATION_PROFILE_ENV];
+  delete process.env[DELEGATION_CONFIG_ARGS_ENV];
+  delete process.env[DELEGATION_MEMORY_RECALL_ENV];
   const { configuration, arguments: forwarded } = splitConfigurationArguments(args);
   const codex = process.env.CODEX_PATH ?? "";
   if (!isAbsolute(codex)) {
@@ -241,12 +290,16 @@ async function managedMain(args, profile) {
     new URL("./node_modules/@agentclientprotocol/codex-acp/dist/index.js", import.meta.url),
   );
   process.argv = [process.execPath, upstream, ...forwarded];
-  await import(upstream);
+  await loadUpstream(upstream);
 }
 
-export async function main(args) {
+export async function main(args, { loadUpstream = (path) => import(path) } = {}) {
   if (args[0] === MANAGED_PROFILE_FLAG || args[0] === IMAGE_PROFILE_FLAG) {
-    await managedMain(args.slice(1), args[0] === IMAGE_PROFILE_FLAG ? "image-v1" : "read-only-v1");
+    await managedMain(
+      args.slice(1),
+      args[0] === IMAGE_PROFILE_FLAG ? "image-v1" : "read-only-v1",
+      loadUpstream,
+    );
     return;
   }
   // An inherited marker must never put an ordinary session into managed mode.
@@ -255,7 +308,25 @@ export async function main(args) {
     await memoryNative(args);
     return;
   }
-  const { configuration, arguments: forwarded } = splitConfigurationArguments(args);
+  const delegated = args[0] === DELEGATION_PROFILE_FLAG;
+  const effectiveArgs = delegated ? args.slice(1) : args;
+  let delegationConfigArgs = [];
+  if (delegated) {
+    const rawDelegationConfigArgs = process.env[DELEGATION_CONFIG_ARGS_ENV];
+    delete process.env[DELEGATION_CONFIG_ARGS_ENV];
+    delete process.env[DELEGATION_PROFILE_ENV];
+    delegationConfigArgs = parseDelegationConfigArguments(rawDelegationConfigArgs);
+    process.env[DELEGATION_PROFILE_ENV] = "executor-v1";
+    delete process.env.COWBOY_CODEX_PROMPT_SUGGESTIONS;
+  } else {
+    delete process.env[DELEGATION_PROFILE_ENV];
+    delete process.env[DELEGATION_CONFIG_ARGS_ENV];
+    delete process.env[DELEGATION_MEMORY_RECALL_ENV];
+  }
+  const { configuration, arguments: forwarded } = splitConfigurationArguments(effectiveArgs);
+  if (delegated) {
+    configuration.push(...delegationConfigArgs);
+  }
   if (configuration.length && !isAbsolute(process.env.CODEX_PATH ?? "")) {
     throw new Error("Configured Codex requires an exact Machine-bound CLI");
   }
@@ -274,7 +345,11 @@ export async function main(args) {
     // absent or cleanly read; never override an unreadable (>256 KiB) config.
     if (userCfg.status !== "unreadable") {
       configuration.push(
-        ...agentCallsConfiguration(configuration, userCfg.text, agentCallsPrompt(extensions)),
+        ...agentCallsConfiguration(
+          configuration,
+          userCfg.text,
+          delegated ? EXECUTOR_ROLE_PROMPT : agentCallsPrompt(extensions),
+        ),
       );
     }
   }
@@ -344,7 +419,7 @@ export async function main(args) {
     new URL("./node_modules/@agentclientprotocol/codex-acp/dist/index.js", import.meta.url),
   );
   process.argv = [process.execPath, upstream, ...forwarded];
-  await import(upstream);
+  await loadUpstream(upstream);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

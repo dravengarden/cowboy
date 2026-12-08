@@ -50,6 +50,26 @@
       }
     },
     {
+      "id": "sol-6-2-high",
+      "name": "Sol 6.2 · High",
+      "detail": "GPT-6.2-Sol · High reasoning",
+      "is_default": false,
+      "values": {
+        "model": "gpt-6.2-sol",
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "sol-6-2-xhigh",
+      "name": "Sol 6.2 · XHigh",
+      "detail": "GPT-6.2-Sol · Extra high reasoning",
+      "is_default": false,
+      "values": {
+        "model": "gpt-6.2-sol",
+        "reasoning_effort": "xhigh"
+      }
+    },
+    {
       "id": "astra-medium",
       "name": "Astra · Medium",
       "detail": "GPT-6.2-Astra · Medium reasoning",
@@ -220,6 +240,49 @@
           "features.skip_host_skill_discovery=true",
           "-c",
           "features.skill_search=false"
+        ]
+      }
+    },
+    "delegation_profiles": {
+      "executor_v1": {
+        "arguments": [
+          "--cowboy-delegation-profile=executor-v1",
+          "-c",
+          "approval_policy=never",
+          "-c",
+          "sandbox_mode=danger-full-access",
+          "-c",
+          "model_auto_compact_token_limit_scope=\"body_after_prefix\"",
+          "-c",
+          "agents.enabled=false",
+          "-c",
+          "features.apps=false",
+          "-c",
+          "features.browser_use=false",
+          "-c",
+          "features.computer_use=false",
+          "-c",
+          "features.in_app_browser=false",
+          "-c",
+          "features.in_app_chat=false",
+          "-c",
+          "features.in_app_dictation=false",
+          "-c",
+          "features.in_app_local_automation=false",
+          "-c",
+          "features.in_app_voice=false",
+          "-c",
+          "features.image_generation=false",
+          "-c",
+          "features.tool_suggest=false",
+          "-c",
+          "features.daemon_updates=false",
+          "-c",
+          "notify=[]",
+          "-c",
+          "memories.generate_memories=false",
+          "-c",
+          "memories.use_memories=false"
         ]
       }
     },
