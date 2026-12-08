@@ -530,7 +530,7 @@ impl Hub {
 
     /// The delegation's launch profile is a creation-time decision, not a
     /// preference to re-resolve when its worker resumes or is replaced.
-    pub(crate) fn delegation_launch(
+    pub fn delegation_launch(
         &self,
         session_id: &str,
     ) -> Result<Option<crate::runtime_wire::DelegationLaunchSpec>, String> {

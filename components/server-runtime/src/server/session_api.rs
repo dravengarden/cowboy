@@ -42,6 +42,47 @@ pub async fn session_reload_target(
     session_upgrade_target(state, meta).await
 }
 
+/// Fail closed if a delegated session's immutable launch profile is not
+/// declared by the candidate target Provider package.
+pub(crate) fn ensure_delegation_profile_supported(
+    state: &AppState,
+    meta: &crate::core::SessionMeta,
+    target: &ResolvedProviderGeneration,
+) -> Result<(), String> {
+    let Some(launch) = state.hub.delegation_launch(&meta.id)? else {
+        return Ok(());
+    };
+    let package = state
+        .provider_catalog
+        .package(&meta.provider, &target.version, &target.digest);
+    check_delegation_profile_supported(Some(&launch), package.as_ref())
+}
+
+fn check_delegation_profile_supported(
+    launch: Option<&crate::runtime_wire::DelegationLaunchSpec>,
+    package: Option<&cowboy_provider_sdk::ProviderPackage>,
+) -> Result<(), String> {
+    let Some(launch) = launch else {
+        return Ok(());
+    };
+    let Some(package) = package else {
+        return Err(
+            "Provider generation package is unavailable for delegation profile check".into(),
+        );
+    };
+    package
+        .manifest
+        .runtime
+        .delegation_launch_arguments(launch.profile)
+        .map(|_| ())
+        .map_err(|_| {
+            format!(
+                "Provider generation has no signed delegation launch profile `{}`",
+                launch.profile.as_str()
+            )
+        })
+}
+
 /// The installed release `meta` could adopt: every check of an explicit
 /// Reload except that the session is between turns, so a busy session can
 /// still be told an update is waiting.
@@ -70,16 +111,19 @@ pub async fn session_upgrade_target(
         {
             return Err("Provider generation has no signed direct-native launch profile".into());
         }
+        ensure_delegation_profile_supported(state, meta, &target)?;
         return Ok(target);
     }
-    installed_upgrade_target(
+    let target = installed_upgrade_target(
         state,
         &meta.machine_id,
         &meta.provider,
         &meta.provider_version,
         &meta.provider_generation_digest,
     )
-    .await
+    .await?;
+    ensure_delegation_profile_supported(state, meta, &target)?;
+    Ok(target)
 }
 
 pub async fn api_session_reload_plan(
@@ -1822,5 +1866,38 @@ mod tests {
         assert_eq!(obj["null_val"], serde_json::json!(99));
         assert_eq!(obj["str_val"], serde_json::json!(99));
         assert_eq!(obj["missing"], serde_json::json!(99));
+    }
+
+    #[test]
+    fn delegation_profile_upgrade_check_fails_closed_when_profile_or_package_missing() {
+        let launch = crate::runtime_wire::DelegationLaunchSpec {
+            profile: cowboy_provider_sdk::DelegationRuntimeProfile::ExecutorV1,
+            codex: Some(cowboy_provider_sdk::CodexDelegationConfig::default()),
+        };
+        assert!(super::check_delegation_profile_supported(None, None).is_ok());
+
+        let missing_err =
+            super::check_delegation_profile_supported(Some(&launch), None).unwrap_err();
+        assert!(missing_err.contains("unavailable"), "got {missing_err}");
+
+        let mut source: cowboy_provider_sdk::StandardProviderSource =
+            serde_json::from_str(include_str!("../../../../plugins/codex/provider.json"))
+                .expect("valid codex provider source");
+        let with_profile =
+            cowboy_provider_sdk::build_package(source.clone().compile().unwrap()).unwrap();
+        assert!(
+            super::check_delegation_profile_supported(Some(&launch), Some(&with_profile)).is_ok()
+        );
+
+        source.runtime.delegation_profiles.clear();
+        let without_profile =
+            cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+        let profile_err =
+            super::check_delegation_profile_supported(Some(&launch), Some(&without_profile))
+                .unwrap_err();
+        assert!(
+            profile_err.contains("executor_v1"),
+            "expected executor_v1 in error, got {profile_err}"
+        );
     }
 }

@@ -1511,8 +1511,19 @@ mod tests {
                 .to_string()
                 .contains("exact signed Provider package")
         );
-        let source: StandardProviderSource =
+        let mut source: StandardProviderSource =
             serde_json::from_str(include_str!("../../plugins/codex/provider.json")).unwrap();
+        let current_package = build_package(source.clone().compile().unwrap()).unwrap();
+        assert!(
+            current_package
+                .manifest
+                .runtime
+                .delegation_launch_arguments(
+                    cowboy_provider_sdk::DelegationRuntimeProfile::ExecutorV1
+                )
+                .is_ok()
+        );
+        source.runtime.delegation_profiles.clear();
         let package = build_package(source.compile().unwrap()).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("package.json");

@@ -516,6 +516,9 @@ async fn pass(
         let Some(target) = target else {
             continue;
         };
+        if super::session_api::ensure_delegation_profile_supported(state, &meta, &target).is_err() {
+            continue;
+        }
         if !newer(&meta.provider_version, &target.version) {
             // Nothing newer: a stale one-shot request must not fire later.
             if when_idle {
