@@ -8,6 +8,17 @@ pub struct RemoteSink {
 }
 
 impl RemoteSink {
+    fn delivery_open(&self) -> bool {
+        // A requested rollout drain is not a Stop. Fence late ACP delivery
+        // once actual teardown has begun, even if a turn id is still cached.
+        !self
+            .shared
+            .crashed_drain
+            .terminal_stop
+            .load(Ordering::Acquire)
+            && !self.shared.crashed_drain.draining.load(Ordering::Acquire)
+    }
+
     fn status_state(status: Status) -> WorkerState {
         match status {
             Status::Starting => WorkerState::Starting,
@@ -324,7 +335,7 @@ impl AgentSink for RemoteSink {
         session_id == self.shared.session_id
             && snapshot.worker_epoch == target.worker_epoch
             && snapshot.delivery_turn_id() == Some(target.turn_id.as_str())
-            && !snapshot.drain_requested
+            && self.delivery_open()
     }
     fn wrap_up_hint_slot(
         &self,
@@ -348,7 +359,7 @@ impl AgentSink for RemoteSink {
             && snapshot.wrap_up_steering
             && snapshot.worker_epoch == target.worker_epoch
             && snapshot.current_turn_id.as_deref() == Some(target.turn_id.as_str())
-            && !snapshot.drain_requested
+            && self.delivery_open()
             && !super::snapshot_is_managed_read_only(&snapshot)
     }
     fn set_active_turn_nonce(&self, session_id: &str, turn: Option<(String, String)>) {
@@ -659,5 +670,81 @@ impl AgentSink for RemoteSink {
             content,
             error: "agent failed before accepting prompt".to_owned(),
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::send_delivery::DeliveryTarget;
+
+    #[test]
+    fn rollout_drain_current_turn_sink_rechecks_live_targets() {
+        let (shared, _notify) = super::super::shared();
+        let sink = RemoteSink {
+            shared: Arc::clone(&shared),
+        };
+        let target = DeliveryTarget {
+            worker_epoch: shared.worker_epoch.clone(),
+            turn_id: "turn-1".into(),
+        };
+        {
+            let mut snapshot = shared.snapshot.lock();
+            snapshot.drain_requested = true;
+            snapshot.wrap_up_steering = true;
+            snapshot.state = WorkerState::Busy;
+            snapshot.current_turn_id = Some(target.turn_id.clone());
+        }
+        assert!(sink.delivery_target_is_current("sess-1", &target));
+        assert!(sink.wrap_up_target_matches("sess-1", &target));
+        assert!(!sink.delivery_target_is_current("other-session", &target));
+        assert!(!sink.wrap_up_target_matches("other-session", &target));
+        for stale in [
+            DeliveryTarget {
+                worker_epoch: "old-epoch".into(),
+                ..target.clone()
+            },
+            DeliveryTarget {
+                turn_id: "old-turn".into(),
+                ..target.clone()
+            },
+        ] {
+            assert!(!sink.delivery_target_is_current("sess-1", &stale));
+            assert!(!sink.wrap_up_target_matches("sess-1", &stale));
+        }
+        shared.snapshot.lock().wrap_up_steering = false;
+        assert!(!sink.wrap_up_target_matches("sess-1", &target));
+        shared.snapshot.lock().wrap_up_steering = true;
+
+        // Idle draining and a later native cycle can no longer address the
+        // old turn, and a self-started cycle is a Steer-only target.
+        {
+            let mut snapshot = shared.snapshot.lock();
+            snapshot.state = WorkerState::Draining;
+            snapshot.current_turn_id = None;
+        }
+        assert!(!sink.delivery_target_is_current("sess-1", &target));
+        assert!(!sink.wrap_up_target_matches("sess-1", &target));
+        let native = DeliveryTarget {
+            turn_id: "native-cycle".into(),
+            ..target.clone()
+        };
+        sink.set_native_cycle("sess-1", Some(&native.turn_id));
+        assert!(sink.delivery_target_is_current("sess-1", &native));
+        assert!(!sink.wrap_up_target_matches("sess-1", &native));
+
+        // Actual teardown fences late ACP work even if the snapshot still
+        // contains an active turn's identity.
+        shared.emit(RuntimeEvent::TurnStarted {
+            turn_id: target.turn_id.clone(),
+            command_id: "prompt".into(),
+        });
+        assert!(sink.delivery_target_is_current("sess-1", &target));
+        shared.crashed_drain.draining.store(true, Ordering::Release);
+        assert!(!sink.delivery_target_is_current("sess-1", &target));
+        assert!(!sink.wrap_up_target_matches("sess-1", &target));
+        shared.crashed_drain.mark_terminal_stop();
+        assert!(!sink.delivery_target_is_current("sess-1", &target));
+        assert!(!sink.wrap_up_target_matches("sess-1", &target));
     }
 }

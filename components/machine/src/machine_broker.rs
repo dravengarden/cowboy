@@ -827,6 +827,50 @@ impl Broker {
         post_edit::notify_orphaned(orphaned);
     }
 
+    /// Deliver only to the exact live turn, never queue for a future worker.
+    /// Validate and enqueue under the worker-map lock: rollout admission also
+    /// takes workers before replacing, which records an actual Stop.
+    fn route_current_turn(&self, session_id: &str, command: WorkerCommand) -> bool {
+        let workers = self.workers.lock();
+        let Some(worker) = workers.get(session_id) else {
+            return false;
+        };
+        let snapshot = &worker.snapshot;
+        if worker.crashed_drain_fenced
+            || matches!(snapshot.state, WorkerState::Exited | WorkerState::Crashed)
+            || self.replacing.lock().contains_key(session_id)
+        {
+            return false;
+        }
+        let eligible = match &command {
+            WorkerCommand::CancelTurn { target, .. } => {
+                snapshot.delivery_controls.version > 0
+                    && snapshot.worker_epoch == target.worker_epoch
+                    && snapshot.current_turn_id.as_deref() == Some(target.turn_id.as_str())
+            }
+            WorkerCommand::Steer {
+                worker_epoch,
+                turn_id,
+                next_checkpoint,
+                ..
+            } => {
+                snapshot.worker_epoch == *worker_epoch
+                    && snapshot.delivery_turn_id() == Some(turn_id.as_str())
+                    && snapshot.supports_current_turn
+                    && (!*next_checkpoint || snapshot.delivery_controls.next_checkpoint)
+            }
+            _ => unreachable!("not a current-turn command"),
+        };
+        eligible
+            && worker
+                .tx
+                .send(Frame::WorkerCommand {
+                    session_id: session_id.to_owned(),
+                    command,
+                })
+                .is_ok()
+    }
+
     fn route_worker(&self, session_id: &str, command: WorkerCommand) {
         let is_drain = matches!(command, WorkerCommand::Drain);
         let terminal_stop = matches!(&command, WorkerCommand::Stop { .. });
@@ -4220,36 +4264,20 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
             target,
             cmid,
         } => {
-            let tx = broker
-                .workers
-                .lock()
-                .get(&session_id)
-                .filter(|worker| {
-                    worker.snapshot.delivery_controls.version > 0
-                        && worker.snapshot.worker_epoch == target.worker_epoch
-                        && worker.snapshot.current_turn_id.as_deref() == Some(&target.turn_id)
-                        && !worker.snapshot.drain_requested
-                })
-                .map(|worker| worker.tx.clone());
-            let sent = tx.is_some_and(|tx| {
-                tx.send(Frame::WorkerCommand {
-                    session_id: session_id.clone(),
-                    command: WorkerCommand::CancelTurn {
-                        command_id: command_id.clone(),
-                        target,
-                        cmid,
-                    },
-                })
-                .is_ok()
-            });
+            let sent = broker.route_current_turn(
+                &session_id,
+                WorkerCommand::CancelTurn {
+                    command_id: command_id.clone(),
+                    target,
+                    cmid,
+                },
+            );
             if !sent {
-                broker.send_controller(Frame::CommandAck {
-                    busy: None,
-                    session_id,
+                broker.command_rejected(
+                    &session_id,
                     command_id,
-                    accepted: false,
-                    reason: Some("cancellation target expired".into()),
-                });
+                    "cancellation target expired".into(),
+                );
             }
         }
         CoreCommand::Steer {
@@ -4261,40 +4289,23 @@ async fn handle_core_command(broker: &Arc<Broker>, command: CoreCommand) {
             cmid,
             next_checkpoint,
         } => {
-            let tx = broker
-                .workers
-                .lock()
-                .get(&session_id)
-                .filter(|worker| {
-                    worker.snapshot.worker_epoch == worker_epoch
-                        && worker.snapshot.delivery_turn_id() == Some(turn_id.as_str())
-                        && worker.snapshot.supports_current_turn
-                        && (!next_checkpoint || worker.snapshot.delivery_controls.next_checkpoint)
-                        && !worker.snapshot.drain_requested
-                })
-                .map(|worker| worker.tx.clone());
-            let sent = tx.is_some_and(|tx| {
-                tx.send(Frame::WorkerCommand {
-                    session_id: session_id.clone(),
-                    command: WorkerCommand::Steer {
-                        command_id: command_id.clone(),
-                        worker_epoch,
-                        turn_id,
-                        content,
-                        cmid,
-                        next_checkpoint,
-                    },
-                })
-                .is_ok()
-            });
+            let sent = broker.route_current_turn(
+                &session_id,
+                WorkerCommand::Steer {
+                    command_id: command_id.clone(),
+                    worker_epoch,
+                    turn_id,
+                    content,
+                    cmid,
+                    next_checkpoint,
+                },
+            );
             if !sent {
-                broker.send_controller(Frame::CommandAck {
-                    busy: None,
-                    session_id,
+                broker.command_rejected(
+                    &session_id,
                     command_id,
-                    accepted: false,
-                    reason: Some("current turn is unavailable".into()),
-                });
+                    "current turn is unavailable".into(),
+                );
             }
         }
         CoreCommand::Cancel {
@@ -5829,6 +5840,212 @@ mod tests {
             1,
         );
         (broker, launch, rx)
+    }
+
+    async fn assert_current_turn_routes(
+        broker: &Arc<Broker>,
+        worker_rx: &mut mpsc::UnboundedReceiver<Frame>,
+        ctrl_rx: &mut mpsc::UnboundedReceiver<Frame>,
+        target: &crate::runtime_wire::DeliveryTarget,
+        expected: [bool; 2],
+    ) {
+        let content = vec![serde_json::json!({"type":"text","text":"correction"})];
+        for (command, forwarded, allowed, refusal) in [
+            (
+                CoreCommand::Steer {
+                    session_id: "sess-1".into(),
+                    command_id: "steer".into(),
+                    worker_epoch: target.worker_epoch.clone(),
+                    turn_id: target.turn_id.clone(),
+                    content: content.clone(),
+                    cmid: "join".into(),
+                    next_checkpoint: true,
+                },
+                WorkerCommand::Steer {
+                    command_id: "steer".into(),
+                    worker_epoch: target.worker_epoch.clone(),
+                    turn_id: target.turn_id.clone(),
+                    content: content.clone(),
+                    cmid: "join".into(),
+                    next_checkpoint: true,
+                },
+                expected[0],
+                "current turn is unavailable",
+            ),
+            (
+                CoreCommand::CancelTurn {
+                    session_id: "sess-1".into(),
+                    command_id: "cancel".into(),
+                    target: target.clone(),
+                    cmid: "stop".into(),
+                },
+                WorkerCommand::CancelTurn {
+                    command_id: "cancel".into(),
+                    target: target.clone(),
+                    cmid: "stop".into(),
+                },
+                expected[1],
+                "cancellation target expired",
+            ),
+        ] {
+            handle_core_command(broker, command).await;
+            if allowed {
+                assert_eq!(
+                    worker_rx.try_recv().unwrap(),
+                    Frame::WorkerCommand {
+                        session_id: "sess-1".into(),
+                        command: forwarded,
+                    }
+                );
+            } else {
+                assert!(worker_rx.try_recv().is_err());
+                assert_eq!(
+                    ctrl_rx.try_recv().unwrap(),
+                    Frame::CommandAck {
+                        busy: None,
+                        session_id: "sess-1".into(),
+                        command_id: worker_command_id(&forwarded).unwrap().into(),
+                        accepted: false,
+                        reason: Some(refusal.into()),
+                    }
+                );
+            }
+            assert!(ctrl_rx.try_recv().is_err());
+            assert!(worker_rx.try_recv().is_err());
+        }
+        assert!(
+            broker.pending_commands.lock().is_empty(),
+            "never queue a current-turn command"
+        );
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_broker_routes_only_live_targets() {
+        use crate::runtime_wire::DeliveryTarget;
+
+        let (broker, _, mut worker_rx) = reconnecting_worker_fixture();
+        let broker = Arc::new(broker);
+        let (ctrl_tx, mut ctrl_rx) = mpsc::unbounded_channel();
+        broker.install_controller(ctrl_tx);
+        let mut active = broker.workers.lock()["sess-1"].snapshot.clone();
+        active.drain_requested = true;
+        active.background_tasks = Some(1);
+        active.supports_current_turn = true;
+        active.delivery_controls.version = 1;
+        active.delivery_controls.next_checkpoint = true;
+        let target = DeliveryTarget {
+            worker_epoch: active.worker_epoch.clone(),
+            turn_id: "turn-1".into(),
+        };
+        for (state, turn, native, crashed_fenced, replacing, expected) in [
+            (
+                WorkerState::Busy,
+                Some("turn-1"),
+                None,
+                false,
+                false,
+                [true, true],
+            ),
+            (
+                WorkerState::Draining,
+                None,
+                Some("native-cycle"),
+                false,
+                false,
+                [true, false],
+            ),
+            (
+                WorkerState::Draining,
+                None,
+                None,
+                false,
+                false,
+                [false, false],
+            ),
+            (
+                WorkerState::Busy,
+                Some("turn-1"),
+                None,
+                true,
+                false,
+                [false, false],
+            ),
+            (
+                WorkerState::Busy,
+                Some("turn-1"),
+                None,
+                false,
+                true,
+                [false, false],
+            ),
+            (
+                WorkerState::Crashed,
+                Some("turn-1"),
+                None,
+                false,
+                false,
+                [false, false],
+            ),
+            (
+                WorkerState::Exited,
+                Some("turn-1"),
+                None,
+                false,
+                false,
+                [false, false],
+            ),
+        ] {
+            {
+                let mut workers = broker.workers.lock();
+                let worker = workers.get_mut("sess-1").unwrap();
+                worker.snapshot = active.clone();
+                worker.snapshot.state = state;
+                worker.snapshot.current_turn_id = turn.map(str::to_owned);
+                worker.snapshot.native_cycle_id = native.map(str::to_owned);
+                worker.crashed_drain_fenced = crashed_fenced;
+                let mut replacing_map = broker.replacing.lock();
+                replacing_map.remove("sess-1");
+                if replacing {
+                    replacing_map.insert("sess-1".into(), "gen-1".into());
+                }
+            }
+            let addressed = DeliveryTarget {
+                turn_id: native.unwrap_or("turn-1").into(),
+                ..target.clone()
+            };
+            assert_current_turn_routes(&broker, &mut worker_rx, &mut ctrl_rx, &addressed, expected)
+                .await;
+        }
+        broker.workers.lock().get_mut("sess-1").unwrap().snapshot = active.clone();
+        for stale in [
+            DeliveryTarget {
+                worker_epoch: "old-epoch".into(),
+                ..target.clone()
+            },
+            DeliveryTarget {
+                turn_id: "old-turn".into(),
+                ..target.clone()
+            },
+        ] {
+            assert_current_turn_routes(
+                &broker,
+                &mut worker_rx,
+                &mut ctrl_rx,
+                &stale,
+                [false, false],
+            )
+            .await;
+        }
+        active.delivery_controls.next_checkpoint = false;
+        broker.workers.lock().get_mut("sess-1").unwrap().snapshot = active;
+        assert_current_turn_routes(
+            &broker,
+            &mut worker_rx,
+            &mut ctrl_rx,
+            &target,
+            [false, true],
+        )
+        .await;
     }
 
     #[test]

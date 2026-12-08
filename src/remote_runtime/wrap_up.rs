@@ -220,10 +220,10 @@ impl WrapUpState {
             let workers = shared.workers.lock();
             workers.get(session_id).is_some_and(|worker| {
                 shared.hub.matches_runtime_snapshot_binding(worker)
+                    && super::live_delivery_owner(worker)
                     && worker.wrap_up_steering
                     && worker.worker_epoch == target.worker_epoch
                     && worker.current_turn_id.as_deref() == Some(target.turn_id.as_str())
-                    && !worker.drain_requested
             })
         };
         if !eligible {
@@ -472,6 +472,78 @@ mod tests {
             "suppressed duplicate must return false"
         );
         assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn rollout_drain_current_turn_wrap_up_hint() {
+        let hub = Hub::new();
+        hub.create_local_session(
+            "s1".into(),
+            "antigravity".into(),
+            "/tmp".into(),
+            "s1".into(),
+            SessionOrigin::Web,
+            false,
+        );
+        let runtime = super::super::RemoteRuntime::for_test(hub, Vec::new());
+        runtime
+            .shared
+            .protocol
+            .store(WRAP_UP_STEERING_RUNTIME_PROTOCOL_VERSION, Ordering::Release);
+        runtime.connect_for_test();
+        let (tx, mut rx) = mpsc::channel(8);
+        runtime.attach_wrap_up_hint_tx(tx);
+        let mut worker = busy_snapshot("s1", "e1", true);
+        worker.drain_requested = true;
+        let target = DeliveryTarget {
+            worker_epoch: "e1".into(),
+            turn_id: "turn-1".into(),
+        };
+        let install = |snapshot| {
+            runtime.shared.workers.lock().insert("s1".into(), snapshot);
+        };
+        let mut idle = worker.clone();
+        idle.current_turn_id = None;
+        idle.state = WorkerState::Draining;
+        install(idle);
+        assert!(!runtime.send_wrap_up_hint("s1", &target));
+
+        let mut unsupported = worker.clone();
+        unsupported.wrap_up_steering = false;
+        install(unsupported);
+        assert!(!runtime.send_wrap_up_hint("s1", &target));
+
+        let mut terminal = worker.clone();
+        terminal.state = WorkerState::Crashed;
+        install(terminal);
+        assert!(!runtime.send_wrap_up_hint("s1", &target));
+
+        install(worker);
+        for stale in [
+            DeliveryTarget {
+                worker_epoch: "e-old".into(),
+                ..target.clone()
+            },
+            DeliveryTarget {
+                turn_id: "turn-old".into(),
+                ..target.clone()
+            },
+        ] {
+            assert!(!runtime.send_wrap_up_hint("s1", &stale));
+        }
+        assert!(rx.try_recv().is_err());
+        assert!(runtime.send_wrap_up_hint("s1", &target));
+        let frame: MachineFrame = serde_json::from_str(&rx.try_recv().unwrap()).unwrap();
+        assert!(matches!(
+            frame,
+            MachineFrame::Runtime {
+                frame: Frame::CoreCommand {
+                    command: CoreCommand::WrapUpHint { session_id, target: actual },
+                },
+            } if session_id == "s1" && actual == target
+        ));
+        assert!(!runtime.send_wrap_up_hint("s1", &target));
         assert!(rx.try_recv().is_err());
     }
 
