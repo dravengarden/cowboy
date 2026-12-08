@@ -1306,9 +1306,9 @@ test("direct-native task titles and status changes come from the original native
   await f.tool("cron", "schedule", { CronExpression: "0 12 * * *", Prompt: "Reminder" });
   await f.tool("duration", "schedule", { DurationSeconds: 30, Prompt: "Reminder" });
   await f.tool("prompt", "schedule", { Prompt: "Reminder" });
-  assert.equal(f.task("schedule:cron").title, "0 12 * * *");
-  assert.equal(f.task("schedule:duration").title, "30");
-  assert.equal(f.task("schedule:prompt").title, "Reminder");
+  assert.equal(f.task("schedule:cron").title, "Cron 0 12 * * * · Reminder");
+  assert.equal(f.task("schedule:duration").title, "Timer 30s · Reminder");
+  assert.equal(f.task("schedule:prompt").title, "Timer · Reminder");
   assert.equal(f.activity().knownCount, null);
   await f.update("tool_call_update", { toolCallId: "summary", status: "completed" });
   assert.equal(f.task("cmd:summary").title, long.slice(0, 200));
@@ -1656,4 +1656,115 @@ test("Cowboy child pin clears cleanly once no running Cowboy child remains", asy
   assert.equal(f.activity().state, "idle");
   assert.equal(f.activity().knownCount, 0);
   assert.deepEqual([...f.proxy.directNativePinReasons], []);
+});
+
+test("native timer titles, cancellation, and stable correlation", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  const id = "e24763d7-2265-4200-8718-09358612475e/task-247";
+  await f.tool(
+    "cancel",
+    "schedule",
+    { DurationSeconds: 45, Prompt: "Check quota" },
+    "completed",
+    textResult(
+      "Wait cancelled (task 5fcf1b5f-0301-4c75-b034-23001db0f1a3/task-109 has already finished).",
+    ),
+  );
+  assert.equal(f.task("schedule:cancel").title, "Timer 45s · Check quota");
+  assert.equal(f.task("schedule:cancel").status, "stopped");
+  assert.equal(f.proxy.directNativePinReasons.size, 0);
+  await f.tool(
+    "timer",
+    "schedule",
+    { DurationSeconds: "180", Prompt: "Check completion" },
+    "in_progress",
+  );
+  await f.update("tool_call_update", {
+    toolCallId: "timer",
+    status: "completed",
+    content: textResult(
+      `Created At: 2026-12-06T17:06:44Z\nTool is running as a background task with task id: ${id}\nTask Description: Timer: 3m, Prompt: Check completion\nTask logs are available at: file:///tmp/log`,
+    ),
+  });
+  assert.equal(f.task("schedule:timer").title, "Timer 3m · Check completion");
+  assert.equal(
+    f.proxy.directNativeTasks.values().find((e) => e.nativeTaskId === id).task.taskId,
+    "schedule:timer",
+  );
+  await f.tool(
+    "kill",
+    "manage_task",
+    { Action: "kill", TaskId: id },
+    "failed",
+    textResult(`cannot kill task "${id}": task is not running (status: DONE)`),
+  );
+  assert.equal(f.task("schedule:timer").status, "done");
+  await f.tool(
+    "cron",
+    "schedule",
+    { CronExpression: "*/5 * * * *", Prompt: "Check" },
+    "completed",
+    textResult(`Tool is running as a background task with task id: ${id}`),
+  );
+  assert.equal(f.task("schedule:cron").title, "Cron */5 * * * * · Check");
+  await f.tool("kill2", "manage_task", { Action: "kill", TaskId: id });
+  assert.equal(f.task("schedule:cron").status, "stopped");
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, false);
+});
+
+test("complete native inventory reconciles known IDs only and respects registration races", async (t) => {
+  const f = await proxyFixture(t);
+  await f.open("default");
+  await f.prompt();
+  const live = "8e21d9de-97a4-40c1-918d-861ae36d7d93/task-223";
+  for (const id of ["live", "absent"]) {
+    await f.tool(
+      id,
+      "schedule",
+      {},
+      "completed",
+      textResult(
+        `Tool is running as a background task with task id: ${id === "live" ? live : "conv/task-224"}`,
+      ),
+    );
+  }
+  await f.tool("unknown", "schedule", {});
+  for (const [i, output] of [
+    "You have 2 background task(s) currently running:\n" + JSON.stringify([{ taskId: live }]),
+    "You have 1 background task(s) currently running:\n[",
+    "You have 1 background task(s) currently running:\n[{}]",
+  ].entries()) {
+    await f.tool(`bad-${i}`, "manage_task", { Action: "list" }, "completed", textResult(output));
+    assert.equal(f.task("schedule:absent").status, "running");
+  }
+  await f.tool(
+    "list",
+    "manage_task",
+    { Action: "list" },
+    "completed",
+    textResult(
+      "You have 1 background task(s) currently running:\n" + JSON.stringify([{ taskId: live }]),
+    ),
+  );
+  assert.equal(f.task("schedule:absent").status, "done");
+  assert.equal(f.task("schedule:live").status, "running");
+  assert.equal(f.task("schedule:unknown").status, "running");
+  await f.tool("starting", "schedule", {}, "in_progress");
+  await f.tool("empty", "manage_task", { Action: "list" }, "in_progress");
+  await f.tool("new", "schedule", {});
+  await f.update("tool_call_update", { toolCallId: "starting", status: "completed" });
+  await f.update("tool_call_update", {
+    toolCallId: "empty",
+    status: "completed",
+    content: textResult("No background tasks are currently running."),
+  });
+  assert.equal(f.task("schedule:live").status, "done");
+  assert.equal(f.task("schedule:unknown").status, "done");
+  assert.equal(f.task("schedule:starting").status, "running");
+  assert.equal(f.task("schedule:new").status, "running");
+  await f.result("prompt", { stopReason: "end_turn" });
+  assert.equal(f.proxy.directNativePinned, true);
 });

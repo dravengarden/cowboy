@@ -65,8 +65,68 @@ function taskTitle(name, input) {
     case "run_workflow":
       return summary(input?.Description);
     case "schedule":
-      return summary(input?.CronExpression, input?.DurationSeconds, input?.Prompt);
+      return input === undefined ? undefined : scheduleTitle(input);
   }
+}
+
+function scheduleTitle(input) {
+  const cron = summary(input?.CronExpression);
+  const seconds = Number(input?.DurationSeconds);
+  const duration =
+    (typeof input?.DurationSeconds === "number" || typeof input?.DurationSeconds === "string") &&
+    Number.isFinite(seconds) &&
+    seconds > 0
+      ? [
+          [Math.floor(seconds / 3600), "h"],
+          [Math.floor(seconds / 60) % 60, "m"],
+          [seconds % 60, "s"],
+        ]
+          .filter(([value]) => value > 0)
+          .map(([value, unit]) => `${value}${unit}`)
+          .join(" ")
+      : undefined;
+  const prompt = summary(input?.Prompt);
+  const label = cron ? `Cron ${cron}` : duration ? `Timer ${duration}` : "Timer";
+  return summary(prompt ? `${label} · ${prompt}` : cron || duration ? label : "Scheduled task");
+}
+
+function nextObservation(proxy) {
+  return (proxy.directNativeObservationRev = (proxy.directNativeObservationRev ?? 0) + 1);
+}
+
+function outputText(content) {
+  return (Array.isArray(content) ? content : [content])
+    .map((block) => {
+      if (typeof block === "string") return block;
+      const value = block?.type === "content" ? block.content : block;
+      return value?.type === "text" && typeof value.text === "string" ? value.text : "";
+    })
+    .join("\n")
+    .trim();
+}
+
+function nativeId(output) {
+  const id = output?.taskId ?? output?.task_id;
+  if (typeof id === "string" && id.trim()) return id;
+  if (output?.type === "content") return nativeId(output.content);
+  if (Array.isArray(output)) {
+    for (const block of output) {
+      const found = nativeId(block);
+      if (found) return found;
+    }
+  }
+  return outputText(output).match(/\btask id:\s*([^\s]+)/i)?.[1];
+}
+
+function immediateStatus(update) {
+  const text = [outputText(update.rawOutput), outputText(update.content)].join("\n");
+  if (/Wait cancelled \(task [^\s]+ has already finished\)\./i.test(text)) return "stopped";
+  if (
+    /\bcompleted synchronously\b/i.test(text) &&
+    !nativeId(update.rawOutput) &&
+    !nativeId(update.content)
+  )
+    return "done";
 }
 
 function isActive(entry) {
@@ -112,7 +172,9 @@ function rememberTask(proxy, key, entry) {
     previous.reason === entry.reason &&
     previous.task.title === entry.task.title &&
     previous.task.status === entry.task.status &&
-    previous.task.taskId === entry.task.taskId
+    previous.task.taskId === entry.task.taskId &&
+    previous.nativeTaskId === entry.nativeTaskId &&
+    previous.createdRev === entry.createdRev
   ) {
     return;
   }
@@ -164,17 +226,28 @@ function observeTask(proxy, handle, sessionId, id, name, rawInput, update, previ
     openTool !== undefined &&
     openTool.rawInput?.WaitMsBeforeAsync === undefined &&
     Number(rawInput?.WaitMsBeforeAsync) > 0;
+  const learnedId =
+    nativeId(update.rawOutput) ?? nativeId(update.content) ?? previous?.nativeTaskId;
   const reason =
     (synchronous ? undefined : previous?.reason) ??
-    (inferred && mayHaveStarted(proxy, name, rawInput, update) ? inferred : undefined);
+    ((inferred || (learnedId && name === "run_command" ? "daemon" : undefined)) &&
+    mayHaveStarted(proxy, name, rawInput, update)
+      ? (inferred ?? "daemon")
+      : undefined);
   // A successful start call is not the end of a daemon, timer, or async
   // workflow. Failed/cancelled starts, on the other hand, settle their row.
   const taskStatus =
-    reason && status === "completed" ? "running" : (TERMINAL.get(status) ?? "running");
+    (TERMINAL.has(status) && ["schedule", "run_command"].includes(name)
+      ? immediateStatus(update)
+      : undefined) ??
+    (reason && status === "completed" ? "running" : (TERMINAL.get(status) ?? "running"));
   rememberTask(proxy, handle, {
     handle,
     name,
     reason,
+    sessionId,
+    nativeTaskId: learnedId,
+    createdRev: nextObservation(proxy),
     task: {
       entityType,
       taskId,
@@ -230,6 +303,7 @@ function observeSwarm(proxy, handle, id, rawInput, update) {
       name: "swarm",
       reason: "swarm",
       workerName,
+      createdRev: nextObservation(proxy),
       task: {
         entityType: "subagent",
         taskId,
@@ -244,35 +318,64 @@ function matchesId(entry, id) {
   return entry.task.taskId === id || entry.task.taskId.endsWith(`:${id}`);
 }
 
-function killTask(proxy, id) {
+function killTask(proxy, sessionId, id, status) {
   if (typeof id !== "string" || !id.trim()) return;
-  const active = [...proxy.directNativeTasks.values()].filter(isActive);
-  // Require an exact taskId or a `:`-separated ID match so short unrelated
-  // background IDs (e.g. "1" or "dev") cannot match a daemon title/suffix.
-  const exact = active.filter((entry) => entry.task.taskId === id);
+  const active = [...proxy.directNativeTasks.values()].filter(
+    (entry) => isActive(entry) && entry.sessionId === sessionId,
+  );
+  const exact = active.filter((entry) => entry.nativeTaskId === id || entry.task.taskId === id);
   const matches = exact.length ? exact : active.filter((entry) => matchesId(entry, id));
-  if (matches.length === 1) finishTasks(proxy, (entry) => entry === matches[0], "stopped");
+  if (matches.length === 1) finishTasks(proxy, (entry) => entry === matches[0], status);
 }
 
-function noRunningTasks(content) {
-  const text = (Array.isArray(content) ? content : [content])
-    .map((block) => {
-      if (typeof block === "string") return block;
-      const value = block?.type === "content" ? block.content : block;
-      return value?.type === "text" && typeof value.text === "string" ? value.text : "";
-    })
-    .join("\n")
-    .trim();
-  return (
+function inventory(content) {
+  const text = outputText(content);
+  if (
     text === "[]" ||
     text === "{}" ||
+    /^No background tasks are currently running\.$/i.test(text) ||
     /^(?:no (?:running|active) (?:background )?tasks|0 running tasks|running tasks:\s*(?:none|0|\[\s*\]))\.?$/i.test(
       text,
     )
-  );
+  )
+    return new Set();
+  const header = text.match(/^You have (\d+) background task\(s\) currently running:\s*([\s\S]+)$/);
+  if (!header) return undefined;
+  try {
+    const rows = JSON.parse(header[2]);
+    if (
+      !Array.isArray(rows) ||
+      rows.length !== Number(header[1]) ||
+      rows.some((row) => typeof row?.taskId !== "string" || !row.taskId.trim())
+    )
+      return undefined;
+    const ids = new Set(rows.map((row) => row.taskId));
+    return ids.size === rows.length ? ids : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
-function observeCleanup(proxy, sessionId, owner, name, rawInput, action, update) {
+function observeCleanup(proxy, sessionId, owner, name, rawInput, action, update, listStartRev) {
+  if (name === "manage_task" && action === "kill") {
+    const terminal = [outputText(update.rawOutput), outputText(update.content)]
+      .join("\n")
+      .match(/task is not running \(status: (DONE|COMPLETED|FAILED|CANCELLED|STOPPED)\)/);
+    const status = terminal
+      ? {
+          DONE: "done",
+          COMPLETED: "done",
+          FAILED: "failed",
+          CANCELLED: "stopped",
+          STOPPED: "stopped",
+        }[terminal[1]]
+      : update.status === "completed"
+        ? "stopped"
+        : undefined;
+    if (status && TERMINAL.has(update.status))
+      killTask(proxy, sessionId, rawInput.TaskId ?? rawInput.task_id, status);
+    return;
+  }
   if (update.status !== "completed") return;
   if (name === "swarm" && action === "kill") {
     const worker = rawInput?.name;
@@ -298,17 +401,20 @@ function observeCleanup(proxy, sessionId, owner, name, rawInput, action, update)
         if (matches.length === 1) finishTasks(proxy, (entry) => entry === matches[0], "stopped");
       }
     }
-  } else if (name === "manage_task" && action === "kill") {
-    killTask(proxy, rawInput.TaskId ?? rawInput.task_id);
-  } else if (
-    sessionId === owner &&
-    name === "manage_task" &&
-    action === "list" &&
-    noRunningTasks(update.content)
-  ) {
+  } else if (sessionId === owner && name === "manage_task" && action === "list") {
+    const live = inventory(update.rawOutput) ?? inventory(update.content);
+    if (!live || listStartRev === undefined) return;
     const reasons = new Set(["daemon", "schedule", "workflow"]);
-    finishTasks(proxy, (entry) => reasons.has(entry.reason), "done");
-    for (const reason of reasons) proxy.directNativePinReasons.delete(reason);
+    finishTasks(
+      proxy,
+      (entry) =>
+        entry.sessionId === sessionId &&
+        reasons.has(entry.reason) &&
+        entry.createdRev <= listStartRev &&
+        !proxy.directNativeOpenTools.has(entry.handle) &&
+        (live.size === 0 || (entry.nativeTaskId && !live.has(entry.nativeTaskId))),
+      "done",
+    );
   }
 }
 
@@ -360,7 +466,15 @@ function observeBackgroundTool(proxy, sessionId, owner, turn, update) {
   ) {
     return true;
   }
-  if (cleanup) observeCleanup(proxy, sessionId, owner, name, rawInput, action, update);
+  const listStartRev =
+    open.get(handle)?.listStartRev ??
+    (name === "manage_task" &&
+    action === "list" &&
+    (update.sessionUpdate === "tool_call" || !TERMINAL.has(update.status))
+      ? (proxy.directNativeObservationRev ?? 0)
+      : undefined);
+  if (cleanup)
+    observeCleanup(proxy, sessionId, owner, name, rawInput, action, update, listStartRev);
   if (
     !TASK_TYPES.has(name) &&
     name !== "swarm" &&
@@ -400,7 +514,7 @@ function observeBackgroundTool(proxy, sessionId, owner, turn, update) {
   if (TERMINAL.has(update.status)) open.delete(handle);
   else if (handle === undefined || (!tracked && open.size >= MAX_OPEN_TOOLS)) {
     proxy.directNativePinReasons.add("overflow");
-  } else open.set(handle, { name, rawInput });
+  } else open.set(handle, { name, rawInput, listStartRev });
   return tracked || Boolean(previous) || (cleanup && update.status === "completed");
 }
 
