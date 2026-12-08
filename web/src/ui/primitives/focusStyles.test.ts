@@ -2,13 +2,16 @@ import { expect, test } from "bun:test";
 import { contrastRatio, withAlpha } from "../themes/color";
 import { THEMES, resolvedTheme } from "../themes/registry";
 import { tokenVar } from "../themes/variables";
-import { UI_BORDER, UI_FOCUS, UI_MOTION } from "../tokens/designTokens";
+import { UI_FOCUS, UI_MOTION } from "../tokens/designTokens";
 import {
   uiFocusControlBoxShadow,
   uiFocusControlChromeSx,
   uiFocusControlSx,
   uiFocusItemBoxShadow,
   uiFocusItemSx,
+  uiFocusModalPaneBoxShadow,
+  uiFocusModalPaneFrameSx,
+  uiFocusModalPaneSx,
   uiFocusRegionBoxShadow,
   uiFocusRegionFrameSx,
   uiFocusRegionSx,
@@ -24,26 +27,31 @@ const overlay = tokenVar("shadow.overlay");
 const forcedColors = "@media (forced-colors: active)";
 
 test("four luminous tiers share the same crisp edge, cushion and optical bloom", () => {
-  const surface = `0 0 0 2px color-mix(in oklch, ${edge} 30%, transparent), 0 0 8px 0 ${halo}`;
+  const surface = `0 0 0 1px color-mix(in oklch, ${edge} 14%, transparent)`;
   expect(uiFocusSurfaceBoxShadow()).toBe(surface);
   expect(uiFocusSurfaceBoxShadow("none")).toBe(surface);
   expect(uiFocusSurfaceBoxShadow(overlay)).toBe(`${surface}, ${overlay}`);
-  expect(uiFocusSurfaceSx().border).toBe(UI_BORDER.focus);
+  expect(uiFocusSurfaceSx().border).toBe(`1px solid color-mix(in oklch, ${edge} 42%, transparent)`);
   expect(uiFocusSurfaceSx().boxShadow).toBe(`${surface}, ${overlay}`);
   expect(uiFocusRegionBoxShadow()).toBe(
-    `inset 0 0 0 2px color-mix(in oklch, ${edge} 30%, transparent), inset 0 0 7px 0 ${halo}`,
+    `inset 0 0 0 2px color-mix(in oklch, ${edge} 20%, transparent), inset 0 0 6px 0 ${halo}`,
   );
+  expect(uiFocusModalPaneBoxShadow()).toBe(
+    `inset 0 0 0 1px color-mix(in oklch, ${edge} 14%, transparent)`,
+  );
+  expect(uiFocusModalPaneSx().boxShadow).toBe(uiFocusModalPaneBoxShadow());
+  expect(uiFocusModalPaneFrameSx(true).boxShadow).toBe(uiFocusModalPaneBoxShadow());
   expect(uiFocusItemBoxShadow()).toBe(
-    `inset 0 0 0 1px ${itemEdge}, 0 0 0 2px color-mix(in oklch, ${itemEdge} 28%, transparent), 0 0 7px 0 ${halo}`,
+    `inset 0 0 0 1px ${itemEdge}, 0 0 0 2.5px color-mix(in oklch, ${itemEdge} 20%, transparent), 0 0 5px 0 ${halo}`,
   );
   expect(uiFocusItemBoxShadow(true)).toBe(
-    `inset 0 0 0 1px ${itemEdge}, inset 0 0 0 2px color-mix(in oklch, ${itemEdge} 28%, transparent), inset 0 0 7px 0 ${halo}`,
+    `inset 0 0 0 1px ${itemEdge}, inset 0 0 0 2.5px color-mix(in oklch, ${itemEdge} 20%, transparent), inset 0 0 5px 0 ${halo}`,
   );
   expect(uiFocusControlBoxShadow()).toBe(
-    `0 0 0 1px ${edge}, 0 0 0 2px color-mix(in oklch, ${edge} 28%, transparent), 0 0 6px 0 ${halo}`,
+    `0 0 0 1px ${edge}, 0 0 0 2.5px color-mix(in oklch, ${edge} 20%, transparent)`,
   );
   expect(uiFocusControlBoxShadow(true)).toBe(
-    `inset 0 0 0 1px ${edge}, inset 0 0 0 2px color-mix(in oklch, ${edge} 28%, transparent), inset 0 0 6px 0 ${halo}`,
+    `inset 0 0 0 1px ${edge}, inset 0 0 0 2.5px color-mix(in oklch, ${edge} 20%, transparent)`,
   );
 });
 
@@ -51,7 +59,7 @@ test("every theme calibrates halo alpha by appearance while the opaque edge carr
   for (const definition of THEMES) {
     const theme = resolvedTheme(definition);
     expect(theme.tokens["accent.focusHalo"], definition.id).toBe(
-      withAlpha(theme.tokens["border.focus"], definition.appearance === "dark" ? 0.32 : 0.22),
+      withAlpha(theme.tokens["border.focus"], definition.appearance === "dark" ? 0.24 : 0.16),
     );
     for (const focus of ["border.focus", "border.focusItem"] as const) {
       for (const surface of ["surface.canvas", "surface.panel"] as const) {

@@ -98,19 +98,21 @@ const COVERED_WORKSPACE =
 const OUTSIDE_LAYER =
   ":not(:where([data-ui-exclusive-layer], [data-ui-exclusive-layer] *, [data-desktop-focus-layer] *, [role='dialog'] *, [role='menu'] *))";
 
-function userBubbleFocusSx() {
+function transcriptMessageBodyFocusSx() {
   return {
-    // Right-aligned user bubbles own their own outer focus halo so keyboard
-    // focus hugs the bubble rather than boxing full-width empty whitespace.
-    "& [data-desktop-item]:has([data-user-bubble]):focus-visible": {
+    // Transcript user bubbles and assistant cards sit inside padded row
+    // wrappers: hug the actual card/bubble directly so focus never boxes empty
+    // horizontal whitespace or a bottom gutter strip below the card.
+    "& [data-desktop-item]:has([data-transcript-message-body]):focus-visible": {
       outline: "none",
       boxShadow: "none",
       bgcolor: "transparent",
     },
-    "& [data-desktop-item]:has([data-user-bubble]):focus-visible [data-user-bubble]": {
-      ...uiFocusItemSx(false),
-    },
-    [`${COVERED_WORKSPACE} [data-desktop-item]:has([data-user-bubble])${OUTSIDE_LAYER}:is(:focus, :focus-visible) [data-user-bubble]`]:
+    "& [data-desktop-item]:has([data-transcript-message-body]):focus-visible [data-transcript-message-body]":
+      {
+        ...uiFocusItemSx(false),
+      },
+    [`${COVERED_WORKSPACE} [data-desktop-item]:has([data-transcript-message-body])${OUTSIDE_LAYER}:is(:focus, :focus-visible) [data-transcript-message-body]`]:
       uiFocusItemSx(false, false),
   };
 }
@@ -211,7 +213,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       bgcolor: (t: Theme) =>
         cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.12 : 0.08),
     },
-    ...userBubbleFocusSx(),
+    ...transcriptMessageBodyFocusSx(),
     // These virtual cursors retain native focus on a search field.
     "& [data-message-jump-popover]": uiFocusSurfaceSx(),
     "& [data-message-jump-entry][aria-selected='true'], & [data-desktop-region='cockpit.artifact'][data-desktop-focused='true'] [data-artifact-file-option][aria-selected='true']":

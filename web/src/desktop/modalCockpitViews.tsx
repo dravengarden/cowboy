@@ -2,8 +2,8 @@ import { Box, type BoxProps } from "@mui/material";
 import type { ReactNode } from "react";
 import { KeyLayerGate, KeyScope } from "../ui/primitives/KeyScope";
 import {
-  uiFocusRegionFrameSx,
-  uiFocusRegionSx,
+  uiFocusModalPaneFrameSx,
+  uiFocusModalPaneSx,
   uiFocusTransition,
 } from "../ui/primitives/focusStyles";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
@@ -91,8 +91,8 @@ export function ModalPane({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
         {
           ...(frameOverlay
-            ? { "&::after": uiFocusRegionFrameSx(focused, tokens.border.subtle) }
-            : uiFocusRegionSx(focused, tokens.border.subtle)),
+            ? { "&::after": uiFocusModalPaneFrameSx(focused, tokens.border.subtle) }
+            : uiFocusModalPaneSx(focused, tokens.border.subtle)),
           [`& ${MODAL_ITEM_SELECTOR}`]: { transition: uiFocusTransition("background-color") },
           // Selected-only controls in a pane must not look like its cursor.
           // These are the existing row/choice contracts, not new selection state.

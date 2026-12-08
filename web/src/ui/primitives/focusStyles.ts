@@ -6,30 +6,37 @@ const cushion = (color: string, opacity: number) =>
   `color-mix(in oklch, ${color} ${opacity}%, transparent)`;
 
 /**
- * Unified Luminous Halo Focus. Physical CSS pixels, independent of reading
- * scale: a crisp hairline, a tight outline cushion and a soft optical bloom.
- * The four tiers differ only in geometry (and which edge owns the hairline).
+ * 3-Tier Hierarchical Native-Accent Focus:
+ * - Floating modals/popups stay calm (quiet accent hairline + clean elevation,
+ *   no competing neon halo around outer shells).
+ * - Primary workspace panes (Prompt, Sessions, Transcript) carry a clear,
+ *   tasteful native-accent perimeter frame + gentle inward aura.
+ * - Active leaf items & controls carry the crisp luminous focal target ring.
  * All paints come from the live theme; no consumer mixes its own focus color.
  */
 export function uiFocusSurfaceBoxShadow(shadowOverlay?: string): string {
-  const bloom = `0 0 0 2px ${cushion(edge, 30)}, 0 0 8px 0 ${halo}`;
-  return shadowOverlay && shadowOverlay !== "none" ? `${bloom}, ${shadowOverlay}` : bloom;
+  const rim = `0 0 0 1px ${cushion(edge, 14)}`;
+  return shadowOverlay && shadowOverlay !== "none" ? `${rim}, ${shadowOverlay}` : rim;
 }
 
 export function uiFocusRegionBoxShadow(): string {
-  return `inset 0 0 0 2px ${cushion(edge, 30)}, inset 0 0 7px 0 ${halo}`;
+  return `inset 0 0 0 2px ${cushion(edge, 20)}, inset 0 0 6px 0 ${halo}`;
+}
+
+export function uiFocusModalPaneBoxShadow(): string {
+  return `inset 0 0 0 1px ${cushion(edge, 14)}`;
 }
 
 export function uiFocusItemBoxShadow(clipSafe = false): string {
   const hairline = UI_BORDER.focusItem;
   return clipSafe
-    ? `${hairline}, inset 0 0 0 2px ${cushion(itemEdge, 28)}, inset 0 0 7px 0 ${halo}`
-    : `${hairline}, 0 0 0 2px ${cushion(itemEdge, 28)}, 0 0 7px 0 ${halo}`;
+    ? `${hairline}, inset 0 0 0 2.5px ${cushion(itemEdge, 20)}, inset 0 0 5px 0 ${halo}`
+    : `${hairline}, 0 0 0 2.5px ${cushion(itemEdge, 20)}, 0 0 5px 0 ${halo}`;
 }
 
 export function uiFocusControlBoxShadow(clipSafe = false): string {
   const inset = clipSafe ? "inset " : "";
-  return `${inset}0 0 0 1px ${edge}, ${inset}0 0 0 2px ${cushion(edge, 28)}, ${inset}0 0 6px 0 ${halo}`;
+  return `${inset}0 0 0 1px ${edge}, ${inset}0 0 0 2.5px ${cushion(edge, 20)}`;
 }
 
 /** Keep both edges of a focus transfer smooth. Additional paint properties
@@ -54,17 +61,48 @@ function forcedOutline(inset: boolean) {
   } as const;
 }
 
-/** Floating surfaces always have a reserved 1px border. A covered layer
- * retains its elevation, but releases the focus hairline and halo. */
+/** Floating surfaces always have a reserved 1px border. Keep outer modal/popup
+ * shells calm so inner panes and the active leaf row hold visual priority. */
 export function uiFocusSurfaceSx(focused = true, shadowOverlay = tokenVar("shadow.overlay")) {
   return {
-    border: focused ? UI_BORDER.focus : UI_BORDER.subtle,
+    border: focused ? `1px solid ${cushion(edge, 42)}` : UI_BORDER.subtle,
     boxShadow: focused ? uiFocusSurfaceBoxShadow(shadowOverlay) : shadowOverlay,
     transition: UI_FOCUS.transition,
     "@media (forced-colors: active)": {
       borderColor: focused ? "Highlight" : undefined,
       boxShadow: "none",
     },
+  } as const;
+}
+
+/** Quieter sub-pane focus inside a modal cockpit so nested panes never stack
+ * three competing glowing boxes around the active list row. */
+export function uiFocusModalPaneSx(focused = true, restingBorder = "transparent") {
+  return {
+    borderColor: focused ? cushion(edge, 48) : restingBorder,
+    boxShadow: focused ? uiFocusModalPaneBoxShadow() : "none",
+    outline: "none",
+    transition: UI_FOCUS.transition,
+    "@media (forced-colors: active)": {
+      borderColor: focused ? "Highlight" : restingBorder,
+      boxShadow: "none",
+      outline: focused ? "2px solid Highlight" : "none",
+      outlineOffset: "-2px",
+    },
+  } as const;
+}
+
+export function uiFocusModalPaneFrameSx(focused: boolean, restingBorder = "transparent") {
+  return {
+    content: '""',
+    position: "absolute",
+    inset: 0,
+    boxSizing: "border-box",
+    border: "1px solid transparent",
+    borderRadius: "inherit",
+    pointerEvents: "none",
+    zIndex: 3,
+    ...uiFocusModalPaneSx(focused, restingBorder),
   } as const;
 }
 
