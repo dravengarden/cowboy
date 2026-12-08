@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "../modelPresentation";
 import type { ConfigOption } from "../protocol";
 
 // Presentation of Provider config options shared by the Top bar summary and
@@ -38,10 +39,15 @@ export function currentOptionName(option: ConfigOption): string {
 export function compactOptionName(option: ConfigOption): string {
   const current = currentOptionName(option);
   const label = optionLabel(option);
+  if (label === "Model") return compactModelDisplayLabel(current);
   if (current === "Agent (full access)") return "Full access";
   if (label === "Fast mode") return `Fast ${current.toLowerCase()}`;
   if (option.id === "prompt-suggestions") {
     return `Suggestions ${current.toLowerCase()}`;
   }
   return current;
+}
+
+export function fullOptionSummary(options: readonly ConfigOption[]): string {
+  return options.map(currentOptionName).join(" · ");
 }

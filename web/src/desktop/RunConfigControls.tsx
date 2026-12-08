@@ -1,3 +1,4 @@
+import { compactModelDisplayLabel } from "../modelPresentation";
 import {
   Box,
   ButtonBase,
@@ -135,9 +136,10 @@ function OptionSegments({ option, disabled, setValue }: ChoiceProps) {
           data-config-choice
           key={String(candidate.value)}
           value={String(candidate.value)}
+          title={optionLabel(option) === "Model" ? String(candidate.value) : undefined}
           sx={choiceButtonSx}
         >
-          {candidate.name}
+          {optionLabel(option) === "Model" ? compactModelDisplayLabel(candidate.name) : candidate.name}
         </ToggleButton>
       ))}
     </ToggleButtonGroup>
@@ -174,7 +176,7 @@ function ModelChoices(props: ChoiceProps) {
               "data-config-choice": "true",
               "data-config-select": "true",
               "aria-label": "Model",
-              title: "Choose model",
+              title: String(option.currentValue),
             } as HTMLAttributes<HTMLDivElement>
           }
           onChange={(event): void => setValue(String(event.target.value))}
@@ -198,8 +200,8 @@ function ModelChoices(props: ChoiceProps) {
           ]}
         >
           {option.options.map((candidate) => (
-            <MenuItem key={String(candidate.value)} value={String(candidate.value)} dense>
-              {candidate.name}
+            <MenuItem key={String(candidate.value)} value={String(candidate.value)} title={String(candidate.value)} dense>
+              {optionLabel(option) === "Model" ? compactModelDisplayLabel(candidate.name) : candidate.name}
             </MenuItem>
           ))}
         </Select>
@@ -298,7 +300,7 @@ export function ConfigOptionControl({
           </Stack>
         </Tooltip>
         {savedName !== undefined && (
-          <UnsavedFrom name={savedName} title={savedTitle?.(savedName)} />
+          <UnsavedFrom name={label === "Model" ? compactModelDisplayLabel(savedName) : savedName} title={savedTitle?.(savedName) ?? (label === "Model" ? savedName : undefined)} />
         )}
       </Box>
       <Box sx={{ minWidth: 0, display: "flex", justifyContent: "flex-end" }}>
