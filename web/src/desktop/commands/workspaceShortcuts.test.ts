@@ -5,6 +5,8 @@ import { macShortcutConflict } from "./macShortcutPolicy.ts";
 import {
   DESKTOP_COMPOSER_FORMAT_CHORDS,
   DESKTOP_LEADER_GROUPS,
+  DESKTOP_TAB_KEYS,
+  DESKTOP_TAB_GROUP,
   DESKTOP_WORKSPACE_COMMANDS,
   DESKTOP_WORKSPACE_KEYS,
   DESKTOP_SHORTCUTS,
@@ -88,7 +90,7 @@ test("workspace sequence preempts idle IME markers but not real composition", ()
 test("every prefix continuation has one stable command meaning", () => {
   assertEquals(DESKTOP_WORKSPACE_COMMANDS, {
     s: "group:s",
-    p: "workspace.focusPrompt",
+    p: "tabs.pin",
     i: "workspace.insertPrompt",
     t: "group:t",
     c: "workspace.focusConversation",
@@ -217,12 +219,30 @@ test("surface groups double their key to focus and hold its buttons", () => {
   assertEquals(DESKTOP_WORKSPACE_KEYS.sessionsFold, "SZ");
   assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.sessionsFold), "␣SZ");
   for (const path of [
+    DESKTOP_WORKSPACE_KEYS.sessionsViewMenu,
     DESKTOP_WORKSPACE_KEYS.sessionsNewFolder,
     DESKTOP_WORKSPACE_KEYS.sessionsMove,
     DESKTOP_WORKSPACE_KEYS.sessionsOrganize,
   ]) {
     assertEquals(path.startsWith("S") && path.length === 2, true);
   }
+  assertEquals(DESKTOP_WORKSPACE_KEYS.sessionsViewMenu, "SV");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.sessionsViewMenu), "␣SV");
+  assertEquals(
+    desktopLeaderGroupKey({
+      sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.sessionsViewMenu),
+    }),
+    { group: "s", key: "v" },
+  );
+});
+
+test("root Pin and Compose Insert are independent, with a Tabs-group pin alias", () => {
+  assertEquals(DESKTOP_WORKSPACE_KEYS.pinTab, "P");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.insertPrompt, "I");
+  assertEquals(DESKTOP_WORKSPACE_COMMANDS.p, "tabs.pin");
+  assertEquals(DESKTOP_WORKSPACE_COMMANDS.i, "workspace.insertPrompt");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.pinTab), "␣P");
+  assertEquals(desktopLeaderLabel(`${DESKTOP_TAB_GROUP}${DESKTOP_TAB_KEYS.pin}`), "␣BP");
 });
 
 test("previous item is Space-Tab, drawn as one keycap", () => {

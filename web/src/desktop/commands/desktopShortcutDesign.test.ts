@@ -6,6 +6,8 @@ import { readComposerSource } from "../../appSource.test.ts";
 import { publishSessionJumpTargets } from "./sessionJump";
 import { shortcutRegistrationConflict } from "./shortcutRegistrationPolicy";
 import { buildWorkspaceCommands, type CommandHostState } from "./workspaceCommands";
+import { tabPinCommands } from "../shell/useDesktopTabActions";
+import { DIRECT_ACTIONS, NAVIGATION } from "./shortcutCatalog";
 import {
   DESKTOP_SHORTCUTS,
   DESKTOP_WORKSPACE_KEYS,
@@ -31,6 +33,7 @@ const workspaceController = await readFile(
   "utf8",
 );
 const vimRuntime = await readFile(new URL("../vim/imeAutoInsertVim.ts", import.meta.url), "utf8");
+const cockpit = await readFile(new URL("../tiling/useCockpitCommands.ts", import.meta.url), "utf8");
 
 test("the hub checks IME and exclusive ownership before any workspace dispatch", () => {
   const start = provider.indexOf("const onKeyDown = (event: KeyboardEvent): void => {");
@@ -63,7 +66,6 @@ test("claimed workspace strokes stop same-node Vim listeners immediately", () =>
 test("workspace destinations are sequences rather than direct bare keys", () => {
   for (const key of [
     "focusSessions",
-    "focusPrompt",
     "focusTopbar",
     "focusConversation",
     "focusPlan",
@@ -77,6 +79,39 @@ test("workspace destinations are sequences rather than direct bare keys", () => 
     assert(host.includes(`DESKTOP_WORKSPACE_KEYS.${key}`));
   }
   assertEquals(host.includes('id: "conversation.focusTranscript"'), false);
+});
+
+test("the sidebar view menu and root Pin use the registry; focus without Insert is palette-only", () => {
+  assert(
+    /leaderCommand\(\s*"sessions\.viewMenu",\s*"Sidebar view",\s*DESKTOP_WORKSPACE_KEYS\.sessionsViewMenu/.test(
+      cockpit,
+    ),
+  );
+  assert(cockpit.includes("openNavigatorViewMenu(s().geometry.sidebarW > 0, s().revealSidebar)"));
+  assert(!cockpit.includes("DESKTOP_WORKSPACE_KEYS.focusPrompt"));
+  const live = {
+    current: {
+      draftOpen: false,
+      workspace: { collapsedPanes: { sessions: false, prompt: false, conversation: false } },
+    } as CommandHostState,
+  };
+  const commands = buildWorkspaceCommands(live);
+  const focus = commands.find((command) => command.id === "workspace.focusPrompt");
+  assert(focus);
+  assertEquals(focus.sequence, undefined);
+  assertEquals(focus.shortcut, undefined);
+  for (const pin of tabPinCommands(
+    () => {},
+    () => true,
+  ))
+    assertEquals(shortcutRegistrationConflict(pin, commands), null);
+  assert(NAVIGATION.some((row) => row.keys.includes(DESKTOP_SHORTCUTS.sessionsViewMenu)));
+  assert(!NAVIGATION.some((row) => row.keys.includes(DESKTOP_SHORTCUTS.pinTab)));
+  assert(
+    DIRECT_ACTIONS.some(
+      (row) => row.keys.includes(DESKTOP_SHORTCUTS.pinTab) && row.title === "Pin or Unpin Tab",
+    ),
+  );
 });
 
 test("global fuzzy search and its aliases never depend on visible Sessions rows", () => {

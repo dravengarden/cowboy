@@ -112,6 +112,7 @@ export const DESKTOP_WORKSPACE_KEYS = {
   // Step through the tab strip (Vim's `[b` / `]b`).
   previousTab: "[",
   nextTab: "]",
+  pinTab: "P",
   // Rename the current Session (a Draft's name is its title, also `␣R`).
   rename: "R",
   commandPalette: "K",
@@ -119,6 +120,7 @@ export const DESKTOP_WORKSPACE_KEYS = {
   // The Sessions group mirrors Top bar: the doubled key focuses the surface,
   // the rest act on its tree from any focus. `Z` is Vim's fold prefix.
   focusSessions: "SS",
+  sessionsViewMenu: "SV",
   sessionsWorkspace: "S1",
   sessionsAutomations: "S2",
   sessionsTrash: "S3",
@@ -129,9 +131,8 @@ export const DESKTOP_WORKSPACE_KEYS = {
   sessionsMove: "SM",
   sessionsReplaceOrFork: "SF",
   sessionsBranches: "SB",
-  // `␣P` returns to the Prompt as it was; `␣I` enters it ready to type, as
-  // Vim's `i`. Compact and Clear are Prompt chords, not a leader group.
-  focusPrompt: "P",
+  // `␣I` enters Prompt ready to type, as Vim's `i`. Compact and Clear
+  // are Prompt chords, not a leader group.
   insertPrompt: "I",
   focusTopbar: "T",
   focusConversation: "C",
@@ -258,6 +259,7 @@ export const DESKTOP_SHORTCUTS = {
   ),
   focusSessions: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.focusSessions),
   sessionsFold: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsFold),
+  sessionsViewMenu: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsViewMenu),
   sessionsWorkspace: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsWorkspace),
   sessionsAutomations: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsAutomations),
   sessionsTrash: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsTrash),
@@ -271,7 +273,6 @@ export const DESKTOP_SHORTCUTS = {
   sessionsReplaceOrFork: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsReplaceOrFork),
   sessionsBranches: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsBranches),
   reconnect: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.reconnect),
-  focusPrompt: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.focusPrompt),
   insertPrompt: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.insertPrompt),
   focusConversation: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.focusConversation),
   review: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.review),
@@ -295,6 +296,7 @@ export const DESKTOP_SHORTCUTS = {
   alternateSession: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.alternateSession),
   previousTab: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.previousTab),
   nextTab: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.nextTab),
+  pinTab: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.pinTab),
   recentSessions: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.recentSessions),
   undoHistory: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.undoHistory),
   rename: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.rename),
@@ -323,7 +325,8 @@ export function desktopTabLeaderKey(index: number): string | null {
   return Number.isInteger(index) && index >= 0 && index < 10 ? String((index + 1) % 10) : null;
 }
 
-export const DESKTOP_FOCUS_PROMPT_SHORTCUT = DESKTOP_SHORTCUTS.focusPrompt;
+// The legacy Prompt header advertises the primary editor entry too.
+export const DESKTOP_FOCUS_PROMPT_SHORTCUT = DESKTOP_SHORTCUTS.insertPrompt;
 export const DESKTOP_FOCUS_PLAN_SHORTCUT = DESKTOP_SHORTCUTS.focusPlan;
 export const DESKTOP_FOCUS_CALLS_SHORTCUT = DESKTOP_SHORTCUTS.focusCalls;
 export const DESKTOP_RESIZE_SELECT_SHORTCUT = DESKTOP_SHORTCUTS.resize;
@@ -335,8 +338,7 @@ export const DESKTOP_RESIZE_HINT = DESKTOP_SHORTCUTS.resize;
 export const DESKTOP_WORKSPACE_COMMANDS: Readonly<Record<string, string>> = {
   // A group: `␣SS` focuses Sessions, `␣SZ` folds its tree.
   s: "group:s",
-  // The Prompt as it was (`␣P`), or ready to type in Insert (`␣I`).
-  p: "workspace.focusPrompt",
+  p: "tabs.pin",
   i: "workspace.insertPrompt",
   // A group, not a command: `␣T` opens the Top bar layer (`␣TT` focuses it).
   t: "group:t",

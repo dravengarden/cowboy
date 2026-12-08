@@ -1,6 +1,7 @@
 import { type RefObject, useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { QueuedMessage } from "../../store/types";
 import type { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { exclusiveLayerOpen } from "../commands/desktopKeyOwnership";
 import { desktopCompositionActive } from "../commands/keyIntent";
 import {
   captureCompanionReturn,
@@ -18,8 +19,8 @@ interface Navigation {
   point?: CompanionReturnPoint;
 }
 
-function available(tab: CompanionTab | null, hasPlan: boolean, hasDrafts: boolean): boolean {
-  return (tab !== "plan" || hasPlan) && (tab !== "draft" || hasDrafts);
+function available(tab: CompanionTab | null, hasPlan: boolean): boolean {
+  return tab !== "plan" || hasPlan;
 }
 
 interface RestoredRow {
@@ -48,7 +49,7 @@ export function usePromptCompanion(
   const [navigation, setNavigation] = useState<Navigation>({ tab: null, focus: false });
   const editReturn = useRef<CompanionReturnPoint | null>(null);
   const restoredRow = useRef<RestoredRow | null>(null);
-  const tab = available(navigation.tab, hasPlan, drafts.length > 0) ? navigation.tab : null;
+  const tab = available(navigation.tab, hasPlan) ? navigation.tab : null;
   const live = useRef({ workspace, tab, hasPlan, queue, drafts });
   live.current = { workspace, tab, hasPlan, queue, drafts };
   const setTab = useCallback((next: CompanionTab | null, point?: CompanionReturnPoint) => {
@@ -62,11 +63,7 @@ export function usePromptCompanion(
   const toggle = useCallback(
     (kind: CompanionTab): void => {
       const current = live.current;
-      if (
-        desktopCompositionActive() ||
-        !available(kind, current.hasPlan, current.drafts.length > 0)
-      )
-        return;
+      if (desktopCompositionActive() || !available(kind, current.hasPlan)) return;
       setTab(current.tab === kind ? null : kind);
     },
     [setTab],
@@ -95,7 +92,7 @@ export function usePromptCompanion(
       restoredRow.current = restoreRow(root.current, navigation.point, rows);
       if (restoredRow.current) return;
       // The last row can settle between closing the editor and revealing
-      // the list. Never strand focus on an empty recovered companion.
+      // the list. Return to Compose if the originating row has no survivor.
       setTab(null);
       return;
     }
@@ -127,9 +124,23 @@ export function usePromptCompanion(
     if (!restoredRow.current) setTab(null);
   }, [queue, drafts, tab, workspace.focusedRegion, root, setTab]);
   useLayoutEffect(() => {
+    // Removing the last draft while browsing no longer closes the companion.
+    // If the focused row disappeared, leave the cursor on the visible empty list.
+    if (
+      tab === "draft" &&
+      drafts.length === 0 &&
+      workspace.focusedRegion === "prompt.draft" &&
+      document.activeElement === document.body &&
+      root.current?.dataset.desktopPromptState === "browse" &&
+      root.current.getClientRects().length > 0 &&
+      !exclusiveLayerOpen()
+    )
+      workspace.focusRegion("prompt.draft");
+  }, [drafts.length, tab, workspace, root]);
+  useLayoutEffect(() => {
     if (tab === navigation.tab) return;
-    // A plan can be dismissed or the last draft removed remotely. Close only
-    // that companion and don't steal focus from another pane or an edit.
+    // A plan can be dismissed. Drafts and Queue remain available when empty.
+    // Don't steal focus from another pane or an edit.
     setNavigation({
       tab: null,
       focus: workspace.focusedRegion === `prompt.${navigation.tab}`,

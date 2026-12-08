@@ -28,7 +28,11 @@ import { useTabActions, useTabCommands } from "./shell/useDesktopTabActions";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
 import { useDesktopLeaderOptional } from "./commands/leaderContext";
 import { useDesktopCommand } from "./commands/DesktopCommandProvider";
-import { desktopLeaderSequence } from "./commands/workspaceShortcuts";
+import {
+  DESKTOP_WORKSPACE_KEYS,
+  desktopLeaderLabel,
+  desktopLeaderSequence,
+} from "./commands/workspaceShortcuts";
 import { useUiScale } from "../ui/primitives/useUiScale";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
 import { uiHoverGhost, uiHoverRow } from "../ui/primitives/hoverStyles";
@@ -111,7 +115,7 @@ function useStableWorkingSet(
 /**
  * The Desktop tab strip (FOCUS.md "Tabs"). It owns every tab command: the
  * pointer (click, middle click, double click, drag, context menu) and the
- * leader (`␣[` `␣]`, the `␣B` group) run the same functions.
+ * leader (`␣[` `␣]`, `␣P`, the `␣B` group) run the same functions.
  */
 export const DesktopTabStrip = memo(function DesktopTabStrip({
   items,
@@ -387,15 +391,19 @@ function DesktopTabTooltipContent({
   item,
   index,
   digits,
-}: Pick<DesktopTabProps, "item" | "index" | "digits">) {
+  selected,
+}: Pick<DesktopTabProps, "item" | "index" | "digits" | "selected">) {
   const session = useSessionById(item.key);
   const model = useSessionModelOption(item.kind === "session" ? item.key : undefined);
   const shortcut = index < TAB_LIMIT && digits ? `␣${index + 1}` : undefined;
-  const footer = item.pinned
+  const state = item.pinned
     ? "Pinned tab"
     : item.preview
       ? "Preview tab · double-click to keep open"
       : "Switch to tab";
+  const footer = selected
+    ? `${state} · ${desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.pinTab)} ${item.pinned ? "unpins" : "pins"}`
+    : state;
   return session && item.kind === "session" ? (
     <SessionIdentityTooltip session={session} model={model} shortcut={shortcut} footer={footer} />
   ) : (
@@ -451,7 +459,9 @@ function DesktopTab({
       title={item.title}
       density="card"
       tooltipGroup="list"
-      widget={<DesktopTabTooltipContent item={item} index={index} digits={digits} />}
+      widget={
+        <DesktopTabTooltipContent item={item} index={index} digits={digits} selected={selected} />
+      }
     >
       <Box
         role="tab"

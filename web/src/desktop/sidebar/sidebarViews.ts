@@ -1,5 +1,5 @@
 export const SIDEBAR_VIEWS = [
-  { id: "workspace", title: "Workspace" },
+  { id: "workspace", title: "Workspaces" },
   { id: "automations", title: "Automations" },
   { id: "trash", title: "Trash" },
 ] as const;
@@ -11,7 +11,7 @@ export function sidebarViewForDigit(digit: string): SidebarView | undefined {
 }
 
 /** Host integration: keep the state in the Desktop shell, not the shared
- * mobile SessionList. The command host calls the same view setter as title. */
+ * mobile SessionList. The command host calls the same view setter as the menu. */
 export const NAVIGATOR_VIEW_PATHS = {
   workspace: "S1",
   automations: "S2",

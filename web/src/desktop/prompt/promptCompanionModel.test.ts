@@ -17,7 +17,12 @@ import {
 
 const noop = () => {};
 
-function renderLayout(tab: CompanionTab | null, editing = false, hasUnsentPrompt = true) {
+function renderLayout(
+  tab: CompanionTab | null,
+  editing = false,
+  hasUnsentPrompt = true,
+  draftCount = 1,
+) {
   return renderToStaticMarkup(
     createElement(
       BrowserProductTheme,
@@ -41,7 +46,7 @@ function renderLayout(tab: CompanionTab | null, editing = false, hasUnsentPrompt
             onReturnToCompose: noop,
             children: createElement("div", { "data-test-composer": "" }),
             queueCount: 2,
-            draftCount: 1,
+            draftCount,
             paused: true,
           }),
         ),
@@ -85,6 +90,21 @@ test("an empty Compose buffer has a return control without the unsent dot", () =
   const html = renderLayout("queued", false, false);
   assert(html.includes("data-desktop-compose-return"));
   assert(!html.includes("data-desktop-unsent-prompt"));
+});
+
+test("Drafts is a first-class companion even when its count is zero", () => {
+  for (const tab of [null, "draft"] as const) {
+    const html = renderLayout(tab, false, false, 0);
+    const chip = html.match(
+      /<button[^>]*data-composer-action="companion-drafts"[^>]*>[\s\S]*?<\/button>/,
+    )?.[0];
+    assert(chip, "The zero-count Drafts chip is rendered");
+    assert(chip.includes('aria-label="Drafts · saved prompts"'));
+    assert(chip.includes('aria-label="Space D"'));
+    assert(chip.includes(">0</span>"));
+    assert(!chip.includes('disabled=""'));
+    assert(chip.includes(`aria-expanded="${tab === "draft"}"`));
+  }
 });
 
 test("the return identity follows the originating list and nearest surviving neighbors", () => {

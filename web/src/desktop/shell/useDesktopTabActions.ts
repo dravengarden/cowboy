@@ -6,6 +6,7 @@ import {
   DESKTOP_TAB_GROUP,
   DESKTOP_TAB_KEYS,
   DESKTOP_WORKSPACE_KEYS,
+  desktopLeaderLabel,
   desktopLeaderSequence,
 } from "../commands/workspaceShortcuts";
 import {
@@ -115,6 +116,31 @@ export function useTabActions(live: React.MutableRefObject<TabStripLive>) {
     };
   }, []);
 }
+
+/** The root pin toggle and the familiar Tabs-group alias run the same action. */
+export function tabPinCommands(run: () => void, when: () => boolean): DesktopCommand[] {
+  const primary: DesktopCommand = {
+    id: "tabs.pin",
+    title: "Pin or Unpin Tab",
+    description: "Toggle the current top tab",
+    group: "Tabs",
+    sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.pinTab),
+    leaderAnywhere: true,
+    when,
+    run,
+  };
+  return [
+    primary,
+    {
+      ...primary,
+      id: "tabs.pin.group",
+      title: "Pin or Unpin Tab (Tabs group)",
+      description: `Alias for ${desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.pinTab)}`,
+      sequence: desktopLeaderSequence(`${DESKTOP_TAB_GROUP}${DESKTOP_TAB_KEYS.pin}`),
+    },
+  ];
+}
+
 export function useTabCommands(
   live: React.MutableRefObject<TabStripLive>,
   actions: ReturnType<typeof useTabActions>,
@@ -188,14 +214,10 @@ export function useTabCommands(
         when: () => count() > 1,
         run: () => actions.close(current(), "all"),
       },
-      {
-        ...base,
-        id: "tabs.pin",
-        title: "Pin or Unpin Tab",
-        sequence: group(DESKTOP_TAB_KEYS.pin),
-        when: () => tab() !== undefined,
-        run: () => actions.pin(current()),
-      },
+      ...tabPinCommands(
+        () => actions.pin(current()),
+        () => tab() !== undefined,
+      ),
       {
         ...base,
         id: "tabs.keep",

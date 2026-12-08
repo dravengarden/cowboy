@@ -399,7 +399,9 @@ function PendingRow({
           bgcolor: tokens.accent.softBg,
           ...uiFocusItemSx(true),
         },
-        "&:hover:not(:focus-within)": { bgcolor: editing ? tokens.accent.softBg : tokens.surface.hover },
+        "&:hover:not(:focus-within)": {
+          bgcolor: editing ? tokens.accent.softBg : tokens.surface.hover,
+        },
       }}
     >
       <Box sx={{ display: "flex", alignItems: "center", minWidth: 0, gap: uiSize(5) }}>
@@ -740,7 +742,9 @@ export function PromptPendingList(props: PendingListProps) {
           <PendingListHeader props={props} ctrl={ctrl} />
           {!props.items.length && (
             <Text role="caption" tone="muted">
-              {props.kind === "draft" ? "No drafts." : "Queue is empty."}
+              {props.kind === "draft"
+                ? "No drafts yet · press ⌘S in Composer to save"
+                : "Queue is empty."}
             </Text>
           )}
           {props.items
