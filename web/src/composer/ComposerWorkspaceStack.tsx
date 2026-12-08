@@ -7,6 +7,7 @@ import type { useCallApproval } from "../callApproval";
 import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { mobileComposerKeyboardGap, mobileComposerStackGap } from "../mobileComposerPrimitives";
 import { PendingPanel } from "../PendingPanel";
+import { useRecoverOutgoingQueueEdit } from "../pending/usePendingPanelController";
 import { PermissionOverlay } from "../PermissionOverlay";
 import { PlanDock } from "../PlanDock";
 import type { AvailableCommand, PlanEntry, Status } from "../protocol";
@@ -14,6 +15,7 @@ import { ProviderQuotaStatus } from "../ProviderQuotaStatus";
 import type { SessionContext } from "../sessionContext";
 import type { QueuedMessage } from "../store/types";
 import { TurnStatusOverlay } from "../TurnStatusOverlay";
+import { useVisibleQueueRows } from "../useOutgoingQueue";
 import type { ComposerEditorHandle } from "./PlatformComposerEditor";
 
 const DesktopApprovalCommands = lazy(async () => {
@@ -283,7 +285,6 @@ function ComposerStatusAndApprovals(props: ComposerLeadingSlotsProps): React.JSX
 function ComposerMobilePending(props: ComposerLeadingSlotsProps): React.JSX.Element {
   const {
     sessionId,
-    desktop,
     status,
     queue,
     draftList,
@@ -294,12 +295,14 @@ function ComposerMobilePending(props: ComposerLeadingSlotsProps): React.JSX.Elem
     onMobileDraftEditingChange,
     resumeMobileKeyboardSurface,
   } = props;
+  const visibleQueue = useVisibleQueueRows(sessionId, queue);
+  useRecoverOutgoingQueueEdit(sessionId, queue, visibleQueue);
   return (
     <>
       {/* Queue and drafts stay a stacked pair of headers. Exclusive
           disclosure means only one body is open, so each panel can own its
           own inner scroller instead of a shared outer scrollbar. */}
-      {(queue.length > 0 || draftList.length > 0) && !desktop && (
+      {(visibleQueue.length > 0 || draftList.length > 0) && (
         <Box
           data-composer-stack-slot="pending"
           data-mobile-input-context="pending"
@@ -314,15 +317,15 @@ function ComposerMobilePending(props: ComposerLeadingSlotsProps): React.JSX.Elem
             p: 0,
           }}
         >
-          {/* Queued prompts: while the agent is busy, messages stack here and
-              drain one per turn-end. */}
-          {queue.length > 0 && (
+          {/* The outgoing head has its only home in Transcript. Follow-ups
+              and rows held for the owner's decision stay in this panel. */}
+          {visibleQueue.length > 0 && (
             <PendingPanel
               desktop={false}
               keyboardOpen={mobileKeyboardPresentationOpen}
               kind="queued"
               sessionId={sessionId}
-              items={queue}
+              items={visibleQueue}
               status={status}
               nextAgentContext={nextAgentContext}
               commands={(): AvailableCommand[] => availableCommands}
@@ -354,7 +357,7 @@ export function ComposerLeadingSlots(props: ComposerLeadingSlotsProps): React.JS
   return (
     <>
       <ComposerStatusAndApprovals {...props} />
-      <ComposerMobilePending {...props} />
+      {!props.desktop && <ComposerMobilePending {...props} />}
     </>
   );
 }

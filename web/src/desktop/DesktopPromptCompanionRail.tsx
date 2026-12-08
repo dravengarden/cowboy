@@ -159,6 +159,7 @@ function CompanionTabs({
   planOpen: boolean;
   hasPlan: boolean;
   planCount?: string | undefined;
+  /** Displayed Queue rows, not the outgoing head in Conversation. */
   queueCount: number;
   draftCount: number;
   paused: boolean;

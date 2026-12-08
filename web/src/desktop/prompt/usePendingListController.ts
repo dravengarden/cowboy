@@ -1,5 +1,5 @@
 import { loadRecoveredDraft } from "../../documents/loadRecoveredDraft";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { DeliveryTarget } from "../../currentTurnDelivery";
 import { rt } from "../../store/state";
 import { sameQueuedContent } from "../../store/types";
@@ -13,7 +13,6 @@ import {
 } from "./usePromptBufferActions";
 import { trashAllSessionDrafts, trashSessionDraft } from "../../documents/sessionDraftTrash";
 import {
-  clearQueue,
   currentTurnPrompt,
   discardQueued,
   notify,
@@ -32,6 +31,8 @@ import {
   type QueuedMessage,
   currentSessions,
 } from "../../store";
+import { queueOrderFromPanel } from "../../outgoingDelivery";
+import { clearPanelQueue, usePendingPanelSortable } from "../../useDeliveryAndQueueStore";
 import {
   getConfirmedQueueEditHold,
   getQueueEditHoldId,
@@ -42,7 +43,6 @@ import {
 import type { Status } from "../../protocol";
 import type { SessionContext } from "../../sessionContext";
 import { isOnlyConfirmedQueuedMessage, loadStagedQueuePrompt } from "../../stagedQueuePrompt";
-import { useSortable } from "../../useSortable";
 import { DESKTOP_PENDING_ROW_EDIT_EVENT } from "../promptBuffer";
 import { useDesktopCommandActions, type DesktopCommand } from "../commands/DesktopCommandProvider";
 import { desktopLeaderSequence } from "../commands/workspaceShortcuts";
@@ -68,6 +68,8 @@ export interface PendingListProps {
   preferredId?: string | null | undefined;
   /** Number of waiting queue rows when this is the Draft companion. */
   queueCount?: number | undefined;
+  /** An outgoing head is absent from the list but still precedes its rows. */
+  queueHeadOffset?: number;
   nextAgentContext?: SessionContext | undefined;
   canSteer: boolean;
   wrapUpAvailable: boolean;
@@ -397,7 +399,7 @@ function confirmPendingAction(
   if (!captured) return;
   if (captured.action === "clear") {
     if (props.activeEditId || (queued && items.some((item) => item.currentTurn))) return;
-    run(() => (queued ? clearQueue(sessionId) : trashAllSessionDrafts(sessionId, items)));
+    run(() => (queued ? clearPanelQueue(sessionId, items) : trashAllSessionDrafts(sessionId, items)));
   } else if (captured.row) {
     const row = captured.row;
     const live = items.find((item) => item.id === row.id && item.cmid === row.cmid);
@@ -420,41 +422,6 @@ function confirmPendingAction(
           : trashSessionDraft(sessionId, row),
     );
   }
-}
-
-function usePendingSortable(
-  props: PendingListProps,
-  listRef: React.RefObject<HTMLDivElement | null>,
-  reorder: (order: string[]) => void,
-  manual: ReturnType<typeof useManualQueueHold>,
-) {
-  const { sessionId, items, kind } = props;
-  const queued = kind === "queued";
-  const sortableIds = useMemo(
-    () => items.filter((row) => !row.currentTurn).map((row) => row.id),
-    [items],
-  );
-  const dragHold = useRef<string | null>(null);
-  const releaseDrag = () => {
-    if (dragHold.current && getQueueEditHoldId(sessionId) === dragHold.current)
-      setQueueEditing(sessionId, null);
-    dragHold.current = null;
-  };
-  useEffect(() => releaseDrag, [sessionId]);
-  const sortable = useSortable({
-    ids: sortableIds,
-    scrollContainer: () => listRef.current,
-    onReorder: reorder,
-    onDragStart: () => {
-      const head = items.find(editablePendingRow);
-      if (queued && head && !getQueueEditHoldId(sessionId) && !manual.held) {
-        dragHold.current = head.id;
-        setQueueEditing(sessionId, head.id);
-      }
-    },
-    onDragEnd: releaseDrag,
-  });
-  return sortable;
 }
 
 type DeliverySource = { anchor: HTMLElement; row: QueuedMessage; index: number };
@@ -676,8 +643,10 @@ export function usePendingListController(props: PendingListProps) {
   const listRef = useRef<HTMLDivElement>(null);
   const connected = useConnected();
   const { options } = useDeliveryOptions(sessionId, props.open && queued && connected);
-  const reorder = (order: string[]) =>
-    queued ? reorderQueue(sessionId, order) : reorderDrafts(sessionId, order);
+  const reorder = (order: string[]) => {
+    if (queued) order = queueOrderFromPanel(rt.state.queues.get(sessionId) ?? items, order);
+    return queued ? reorderQueue(sessionId, order) : reorderDrafts(sessionId, order);
+  };
   const heldByOther = (row: QueuedMessage) =>
     getRemoteQueueEditing(sessionId) === row.id && manual.manual.current !== row.id;
   const edit = (row: QueuedMessage, mode: "normal" | "insert") => {
@@ -692,7 +661,13 @@ export function usePendingListController(props: PendingListProps) {
     if (order) reorder(order);
   };
   const reordering = useListEvents(props, listRef, move, edit);
-  const sortable = usePendingSortable(props, listRef, reorder, manual);
+  const sortable = usePendingPanelSortable({
+    sessionId,
+    kind,
+    items,
+    scrollContainer: () => listRef.current,
+    canHold: !manual.held && props.activeEditId === null,
+  });
   const drain = useQueueDrainControls(props, connected, manual);
   const retry = (row: QueuedMessage): void => {
     if (row.cmid && !row.schedule) retryQueued(sessionId, row.cmid);

@@ -20,7 +20,7 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useContext, useLayoutEffect, useRef, useState } from "react";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "../attachments";
 import {
   COMPACTING_NOTICE,
@@ -29,6 +29,7 @@ import {
   isCompactionCompletionText,
 } from "../derive";
 import { homeForOrigin, pendingSyncAppearance, returnLabelForHome } from "../localFirstDelivery";
+import { useNetworkActionState } from "../NetworkActionFeedback";
 import { TranscriptMarkdown, transcriptUserBubbleInlineSx } from "./TranscriptMarkdown";
 import {
   MESSAGE_PREVIEW_MAX_WIDTH_PX,
@@ -47,6 +48,7 @@ import {
   useConnected,
 } from "./useTranscriptStoreActions";
 import { desktopSize, glyphSize } from "../surface/desktopSize";
+import { SurfaceContext } from "../surface/SurfaceProfile";
 import { bottomEdgeLoadingSx, compactingCardSurfaceSx } from "../thoughtSurface";
 import { providerVisual } from "../providerVisual";
 import { TranscriptFileChip } from "../TranscriptFileChip";
@@ -505,7 +507,7 @@ export function OptimisticUserBubble({
   );
 }
 
-// A server-queued prompt the Hub sends next. It says what delivery waits for
+// The queue head's only home while the Hub sends it next. Say what delivery waits for
 // (Machine, resources, agent start) and, while still queued, can be cancelled
 // back to drafts with its text and attachments. Once the Hub took it, only
 // its echo is awaited and there is nothing left to cancel.
@@ -523,30 +525,49 @@ function OutgoingDeliveryLine({
   cancellable: boolean;
 }): React.JSX.Element {
   const tone = waiting ? "warning.main" : "text.secondary";
+  const desktop = useContext(SurfaceContext)?.kind === "desktop";
+  const cancel = useNetworkActionState();
   return (
-    <Stack direction="row" spacing={0.5} alignItems="center" sx={{ pr: 0.25 }}>
-      <Stack role="status" aria-live="polite" direction="row" spacing={0.5} alignItems="center">
+    <Stack direction="row" spacing={0.5} alignItems="center" sx={{ pr: 0.25, maxWidth: "100%" }}>
+      <Stack
+        role="status"
+        aria-live="polite"
+        direction="row"
+        spacing={0.5}
+        alignItems="center"
+        sx={{ minWidth: 0, "& > svg, & > .MuiCircularProgress-root": { flexShrink: 0 } }}
+      >
         {waiting ? (
           <HourglassEmpty sx={{ fontSize: glyphSize(13), color: tone }} />
         ) : (
           <CircularProgress size={desktopSize(11)} thickness={5} sx={{ color: tone }} />
         )}
-        <Typography variant="caption" sx={{ color: tone }}>
+        <Typography variant="caption" sx={{ color: tone, overflowWrap: "anywhere" }}>
           {label}
         </Typography>
       </Stack>
-      {cancellable && (<Tooltip title="Cancel and keep it in Drafts">
-        <IconButton
-          size="small"
-          data-desktop-transcript-stop="action"
-          aria-label="cancel send"
-          onClick={(): void => {
-            void queuedToDraft(sessionId, queuedId).catch(() => undefined);
-          }}
-        >
-          <Undo fontSize="small" />
-        </IconButton>
-      </Tooltip>)}
+      {cancellable && (
+        <Tooltip title="Cancel and keep it in Drafts">
+          <Box component="span" sx={{ flexShrink: 0 }}>
+            <IconButton
+              size="small"
+              data-desktop-transcript-stop="action"
+              aria-label="Cancel and keep it in Drafts"
+              aria-busy={cancel.pending || undefined}
+              disabled={cancel.pending}
+              onClick={(): void => {
+                void cancel.run(() => queuedToDraft(sessionId, queuedId));
+              }}
+              sx={{
+                width: desktop ? desktopSize(28) : 44,
+                height: desktop ? desktopSize(28) : 44,
+              }}
+            >
+              <Undo sx={{ fontSize: glyphSize(18) }} />
+            </IconButton>
+          </Box>
+        </Tooltip>
+      )}
     </Stack>
   );
 }

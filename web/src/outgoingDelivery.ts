@@ -9,12 +9,15 @@ import { isOwnerAuthoredRow } from "./wrapUpDelivery";
 // starting, renewing its context, waiting for resources, or its Machine is
 // reconnecting) used to vanish from the conversation into the Queue panel the
 // moment the Controller confirmed it, with nothing saying why it waited. When
-// the Hub will send the head of the queue by itself, the transcript mirrors
-// those rows as outgoing messages that name the wait. The Queue panel keeps
-// every row and all its controls (order, clear, edit, send now); delivery,
-// ordering and persistence are unchanged.
+// the Hub will send the head of the queue by itself, it belongs to the
+// transcript, where its outgoing bubble names the wait. Only the head can
+// start the next turn; follow-ups belong to the Queue panel throughout.
+// This is a presentation partition of the same server queue.
 
-export type OutgoingSession = Pick<SessionMeta, "status" | "paused" | "machine_id" | "resource_wait">;
+export type OutgoingSession = Pick<
+  SessionMeta,
+  "status" | "paused" | "machine_id" | "resource_wait"
+>;
 
 export interface OutgoingQueueOptions {
   /** A queued row is being edited here or on another device: the Hub holds
@@ -22,6 +25,8 @@ export interface OutgoingQueueOptions {
   held: boolean;
   /** The next prompt starts a new agent; the panel owns that staged flow. */
   agentSwitchPending: boolean;
+  /** The Hub removed the previous head; its busy status has not arrived yet. */
+  handoffPending?: boolean;
 }
 
 /** The Hub drains the queue by itself: the agent is running or starting, or
@@ -33,26 +38,67 @@ function hubSendsNext(session: OutgoingSession, machines: readonly MachineSummar
   return Boolean(session.resource_wait) || machineWait(session, machines) !== null;
 }
 
-/** The confirmed queue rows the Hub will dispatch next by itself, oldest first.
- *  Stops at the first row a mirror cannot track: a local row with its own
- *  delivery chrome, a row not written by the owner, a wrap-up or scheduled row,
- *  or one without a client id (its echo could never retire the mirror). */
+/** The confirmed queue head the Hub will dispatch next by itself. Never skip
+ *  an ineligible head: a local row with its own delivery chrome, a row not
+ *  written by the owner, a wrap-up or scheduled row, or one without a client
+ *  id (its echo could never retire the mirror) belongs in the Queue panel. */
 export function outgoingQueueRows(
   session: OutgoingSession | undefined,
   queue: readonly QueuedMessage[],
   machines: readonly MachineSummary[],
   options: OutgoingQueueOptions,
 ): QueuedMessage[] {
-  if (session === undefined || session.paused === true || !hubSendsNext(session, machines)) return [];
-  if (options.held || options.agentSwitchPending) return [];
-  const rows: QueuedMessage[] = [];
-  for (const row of queue) {
-    if (row.status !== undefined) break;
-    if (!isOwnerAuthoredRow(row)) break;
-    if (row.wrapUp === true || row.schedule !== undefined || row.cmid === undefined) break;
-    rows.push(row);
-  }
-  return rows;
+  if (session === undefined || session.paused === true || !hubSendsNext(session, machines))
+    return [];
+  if (options.held || options.agentSwitchPending || options.handoffPending) return [];
+  const head = queue[0];
+  if (
+    head === undefined ||
+    head.status !== undefined ||
+    !isOwnerAuthoredRow(head) ||
+    head.wrapUp === true ||
+    head.schedule !== undefined ||
+    head.cmid === undefined
+  )
+    return [];
+  return [head];
+}
+
+/** Exact complement of the transcript's claim, in queue order. */
+export function queuedPanelRows(
+  session: OutgoingSession | undefined,
+  queue: readonly QueuedMessage[],
+  machines: readonly MachineSummary[],
+  options: OutgoingQueueOptions,
+): QueuedMessage[] {
+  return queue.slice(outgoingQueueRows(session, queue, machines, options).length);
+}
+
+/** A frozen local send overlay is no longer the owner once Queue or Drafts
+ *  (including the outgoing queue head) holds that client id. */
+export function transcriptLocalRows(
+  messages: readonly QueuedMessage[],
+  pendingCmids: ReadonlySet<string>,
+): readonly QueuedMessage[] {
+  const remaining = messages.filter(
+    (message) => message.cmid === undefined || !pendingCmids.has(message.cmid),
+  );
+  return remaining.length === messages.length ? messages : remaining;
+}
+
+/** A panel reorder permutes only its own rows. The Hub appends omitted IDs,
+ *  so submitting just the visible tail would move an outgoing head to the
+ *  back. Reinsert omitted rows at their original slots in the live order. */
+export function queueOrderFromPanel(
+  queue: readonly QueuedMessage[],
+  panelOrder: readonly string[],
+): string[] {
+  const live = queue.filter((row) => !row.currentTurn).map((row) => row.id);
+  const liveIds = new Set(live);
+  const ordered = [...new Set(panelOrder)].filter((id) => liveIds.has(id));
+  const moved = new Set(ordered);
+  let index = 0;
+  return live.map((id) => (moved.has(id) ? ordered[index++]! : id));
 }
 
 export type OutgoingWaitTone = "progress" | "waiting";
@@ -77,10 +123,6 @@ export function outgoingWait(
     : { label: "Sending…", tone: "progress" };
 }
 
-/** How long a row that left the queue stays on screen waiting for its echo.
- *  The queue patch and the transcript echo travel separately; without this the
- *  bubble could blink out between them. A cancel moves it to drafts instead,
- *  which retires it at once. */
 /** The session's Machine is enrolled but not connected to the Controller.
  *  Unknown Machines (registry not loaded) and local sessions never wait. */
 export function machineWait(
@@ -97,6 +139,10 @@ export function machineWait(
     : { label: `Waiting for Machine ${name} to reconnect`, tone: "waiting" };
 }
 
+/** How long a row that left the queue stays on screen waiting for its echo.
+ *  The queue patch and the transcript echo travel separately; without this the
+ *  bubble could blink out between them. A cancel moves it to drafts instead,
+ *  which retires it at once. */
 export const OUTGOING_ECHO_GRACE_MS = 8_000;
 
 export interface LingeringOutgoing {
@@ -117,14 +163,19 @@ export function retainDepartedOutgoing(
   echoed: (row: QueuedMessage) => boolean,
   now: number,
 ): LingeringOutgoing[] {
-  const present = new Set([...queue, ...drafts].flatMap((row) => (row.cmid === undefined ? [] : [row.cmid])));
+  const present = new Set(
+    [...queue, ...drafts].flatMap((row) => (row.cmid === undefined ? [] : [row.cmid])),
+  );
   const seen = new Set<string>();
   const departed = previousOutgoing.map((row) => ({ row, leftAt: now }));
   return [...lingering, ...departed].filter(({ row, leftAt }) => {
     const cmid = row.cmid;
     if (cmid === undefined || present.has(cmid) || seen.has(cmid)) return false;
     seen.add(cmid);
-    return !hasRecoveryDraftForSend(drafts, cmid, row) &&
-      !echoed(row) && now - leftAt < OUTGOING_ECHO_GRACE_MS;
+    return (
+      !hasRecoveryDraftForSend(drafts, cmid, row) &&
+      !echoed(row) &&
+      now - leftAt < OUTGOING_ECHO_GRACE_MS
+    );
   });
 }

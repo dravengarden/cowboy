@@ -452,7 +452,7 @@ function PendingRow({
             gap: uiSize(3),
           }}
         >
-          {queueRowBadges(row, index, props.paused, held).map((badge) => (
+          {queueRowBadges(row, index === undefined ? undefined : index + (props.queueHeadOffset ?? 0), props.paused, held).map((badge) => (
             <PendingBadge key={badge.label} {...badge} />
           ))}
         </Box>
@@ -674,7 +674,7 @@ function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Co
             queued
               ? Math.max(
                   0,
-                  props.items
+                  (props.queueHeadOffset ?? 0) + props.items
                     .filter((row) => !row.currentTurn)
                     .findIndex((row) => row.id === delivery.row.id),
                 )
@@ -744,7 +744,9 @@ export function PromptPendingList(props: PendingListProps) {
             <Text role="caption" tone="muted">
               {props.kind === "draft"
                 ? "No drafts yet · press ⌘S in Composer to save"
-                : "Queue is empty."}
+                : props.queueHeadOffset
+                  ? "No other queued messages. The next prompt is in Conversation."
+                  : "Queue is empty."}
             </Text>
           )}
           {props.items

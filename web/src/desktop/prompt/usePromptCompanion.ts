@@ -102,7 +102,11 @@ export function usePromptCompanion(
     const previous = restoredRow.current;
     if (!previous) return;
     const rows = previous.point.tab === "queued" ? queue : drafts;
-    if (rows === previous.rows) return;
+    // A returned row can leave the *displayed* list without leaving the
+    // raw queue (the outgoing head has moved to Conversation).
+    const selector = `[data-desktop-region="prompt.${previous.point.tab}"] [data-desktop-item="${CSS.escape(previous.id)}"]`;
+    const remainsVisible = Boolean(root.current?.querySelector(selector));
+    if (rows === previous.rows && remainsVisible) return;
     const active = document.activeElement;
     const focusedId = active?.closest<HTMLElement>("[data-desktop-item]")?.dataset.desktopItem;
     if (
@@ -114,29 +118,27 @@ export function usePromptCompanion(
       restoredRow.current = null;
       return;
     }
-    // Delivery may remove the just-returned row in a later replica tick.
-    // Keep the list cursor owned only while the user is still there.
-    if (rows.some((row) => row.id === previous.id)) {
+    if (remainsVisible) {
       previous.rows = rows;
       return;
     }
     restoredRow.current = restoreRow(root.current, previous.point, rows);
     if (!restoredRow.current) setTab(null);
-  }, [queue, drafts, tab, workspace.focusedRegion, root, setTab]);
+  });
   useLayoutEffect(() => {
-    // Removing the last draft while browsing no longer closes the companion.
-    // If the focused row disappeared, leave the cursor on the visible empty list.
+    // Removing the last displayed row while browsing does not close the
+    // companion. Queue can also become empty when its head goes outgoing.
     if (
-      tab === "draft" &&
-      drafts.length === 0 &&
-      workspace.focusedRegion === "prompt.draft" &&
+      (tab === "queued" || tab === "draft") &&
+      workspace.focusedRegion === `prompt.${tab}` &&
       document.activeElement === document.body &&
       root.current?.dataset.desktopPromptState === "browse" &&
       root.current.getClientRects().length > 0 &&
+      !root.current.querySelector(`[data-desktop-region="prompt.${tab}"] [data-desktop-item]`) &&
       !exclusiveLayerOpen()
     )
-      workspace.focusRegion("prompt.draft");
-  }, [drafts.length, tab, workspace, root]);
+      workspace.focusRegion(`prompt.${tab}`);
+  });
   useLayoutEffect(() => {
     if (tab === navigation.tab) return;
     // A plan can be dismissed. Drafts and Queue remain available when empty.

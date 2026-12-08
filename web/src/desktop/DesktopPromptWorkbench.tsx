@@ -3,6 +3,7 @@ import type { ComposerEditorHandle } from "../ComposerEditor";
 import type { AvailableCommand, Status } from "../protocol";
 import type { SessionContext } from "../sessionContext";
 import type { QueuedMessage } from "../store/types";
+import { useVisibleQueueRows } from "../useOutgoingQueue";
 import { DesktopPromptDeliveryContext } from "../DeliveryPicker";
 import { DesktopWorkbenchCanvas, DesktopWorkbenchDialogs } from "./DesktopPromptWorkbenchHelpers";
 import { DesktopPromptCompanionLayout } from "./DesktopPromptCompanionRail";
@@ -42,9 +43,11 @@ export interface DesktopPromptWorkbenchProps {
 function PendingCompanionContents({
   props,
   ctrl,
+  visibleQueue,
 }: {
   props: DesktopPromptWorkbenchProps;
   ctrl: ReturnType<typeof useDesktopWorkbenchController>;
+  visibleQueue: readonly QueuedMessage[];
 }) {
   const {
     sessionId,
@@ -59,7 +62,7 @@ function PendingCompanionContents({
     disallowSteer = false,
   } = props;
   const { workspace, companion, state, onEditRow } = ctrl;
-  const recent = resolveLastSubmittedRow(getLastSubmittedPending(sessionId), queue, drafts);
+  const recent = resolveLastSubmittedRow(getLastSubmittedPending(sessionId), visibleQueue, drafts);
   return (
     <>
       <PromptPendingList
@@ -67,7 +70,8 @@ function PendingCompanionContents({
         sessionId={sessionId}
         status={status}
         paused={paused}
-        items={queue}
+        items={visibleQueue}
+        queueHeadOffset={queue.length - visibleQueue.length}
         preferredId={recent?.kind === "queued" ? recent.row.id : null}
         open={state.activeBuffer.kind === "new" && companion.tab === "queued"}
         activeEditId={
@@ -129,6 +133,8 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
     planCount,
   } = props;
 
+  const visibleQueue = useVisibleQueueRows(sessionId, queue);
+  // Buffer navigation, recovery and delivery still use the complete queue.
   const ctrl = useDesktopWorkbenchController(props);
   const {
     workspace,
@@ -145,7 +151,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
     closeDelivery,
     deliverBuffer,
   } = ctrl;
-  const pendingSlot = <PendingCompanionContents props={props} ctrl={ctrl} />;
+  const pendingSlot = <PendingCompanionContents props={props} ctrl={ctrl} visibleQueue={visibleQueue} />;
   const editing = state.activeBuffer.kind !== "new";
   const browsing = !editing && companion.tab !== null;
   const hasUnsentPrompt =
@@ -168,7 +174,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
         onReturnToCompose={companion.returnToCompose}
         planCount={planCount}
         paused={paused}
-        queueCount={queue.length}
+        queueCount={visibleQueue.length}
         draftCount={drafts.length}
         onFocusPrompt={(): "focused" | "deferred" => handoffToNewPrompt(workspace.focusRegion)}
       >

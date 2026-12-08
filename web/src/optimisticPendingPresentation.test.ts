@@ -2,6 +2,8 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../tools/test-assert.ts";
 import { declarationSource, readComposerSource, readTranscriptSource , readStoreSource } from "./appSource.test.ts";
+import { transcriptLocalRows } from "./outgoingDelivery";
+import type { QueuedMessage } from "./store/types";
 
 const composer = await readComposerSource();
 const transcript = await readTranscriptSource();
@@ -88,6 +90,19 @@ test("confirmed user rows stay hidden while the optimistic image bubble is up", 
   assert(transcript.includes("retainUnpresentedOptimistic("));
   assert(transcript.includes("presentedTimeline !== timeline,"));
   assert(transcript.includes("hasNewerLiveUserItem("));
+});
+
+test("a frozen local overlay gives up a prompt as soon as Queue or Drafts owns its client id", () => {
+  const local = (id: string): QueuedMessage => ({
+    id: `opt-${id}`, cmid: id, text: id, attachments: [], status: "sending",
+  });
+  const head = local("head");
+  const follower = local("follower");
+  const draft = local("cancelled");
+  const stillSending = local("in-flight");
+  const messages = [head, follower, draft, stillSending];
+  assertEquals(transcriptLocalRows(messages, new Set(["head", "follower", "cancelled"])), [stillSending]);
+  assert(transcriptLocalRows(messages, new Set()) === messages);
 });
 
 test("an echoed transcript send retires once its turn starts working", async () => {
