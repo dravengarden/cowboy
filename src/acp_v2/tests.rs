@@ -513,6 +513,19 @@ fn v2_empty_background_from_one_child_leaves_the_other_pinned() {
 }
 
 #[test]
+fn v2_cursor_updates_do_not_project_transcript_frames() {
+    let mut projection = updates::Projection::default();
+    let cursor = cast::<schema::SessionUpdate>(json!({
+        "sessionUpdate": "cursor_update",
+        "cursorId": "cursor-1",
+        "anchor": {"type": "user_message", "messageId": "message-1", "position": "before"},
+        "capabilities": {}
+    }))
+    .unwrap();
+    assert!(projection.normalize("native", cursor).is_empty());
+}
+
+#[test]
 fn v2_native_terminal_updates_are_valid_v1_tool_frames() {
     let mut projection = updates::Projection::default();
     let mut convert = |update| {

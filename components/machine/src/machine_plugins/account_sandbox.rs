@@ -451,7 +451,7 @@ impl MachinePluginStore {
                             .into_bytes()
                         } else {
                             format!(
-                                "Id={unit}\nLoadState=not-found\nActiveState=inactive\nJob=\nControlGroup=\n"
+                                "Id={unit}\nLoadState=not-found\nActiveState=inactive\nSubState=dead\nJob=\nControlGroup=\nTasksCurrent=[not set]\nSliceOf=\n"
                             )
                             .into_bytes()
                         }
@@ -1104,6 +1104,7 @@ impl MachinePluginStore {
 
     /// Confirm no retired `cga-<key>-*` unit, queued job, or descendant process
     /// inside `cowboy-accounts-<key>.slice` remains for `account_id` on Linux.
+    /// A retired slice may still be active once its child units have exited.
     pub fn confirm_account_cga_units_gone(&self, account_id: &ProviderAccountId) -> Result<()> {
         if account_id.is_default() {
             return Ok(());

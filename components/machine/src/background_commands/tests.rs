@@ -291,6 +291,114 @@ fn unit_name_uses_namespace_scoped_cowboy_bg_prefix() {
 }
 
 #[test]
+fn state_mask_resolves_before_private_tmp_hides_the_cli_alias() {
+    use super::init::StateMask;
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir_in("/var/tmp").unwrap();
+    let state = root.path().join("cowboy-machine");
+    fs::create_dir(&state).unwrap();
+    let tmp = tempfile::tempdir_in("/tmp").unwrap();
+    let alias = tmp.path().join("matrix-machine");
+    symlink(&state, &alias).unwrap();
+    let mask = StateMask::resolve(&alias, Path::new("/tmp"), None)
+        .unwrap()
+        .expect("an alias inside /tmp does not hide state outside /tmp");
+    assert_eq!(mask.state_dir, state.canonicalize().unwrap());
+    assert!(mask.passthroughs.is_empty());
+
+    let tmp_state = tmp.path().join("state");
+    fs::create_dir(&tmp_state).unwrap();
+    let outside_alias = root.path().join("tmp-state");
+    symlink(&tmp_state, &outside_alias).unwrap();
+    assert!(
+        StateMask::resolve(&outside_alias, Path::new("/tmp"), None)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn state_mask_rejects_unresolvable_symlink_instead_of_skipping_it() {
+    use super::init::StateMask;
+    use std::os::unix::fs::symlink;
+
+    let root = tempfile::tempdir().unwrap();
+    let absent = root.path().join("absent");
+    // Standalone containment harnesses may have an absent state leaf.
+    assert!(
+        StateMask::resolve(&absent, Path::new("/tmp"), None)
+            .unwrap()
+            .is_none()
+    );
+    let alias = root.path().join("matrix-machine");
+    symlink(&absent, &alias).unwrap();
+    assert!(StateMask::resolve(&alias, Path::new("/tmp"), None).is_err());
+    assert!(StateMask::resolve(&alias.join(""), Path::new("/tmp"), None).is_err());
+    assert!(StateMask::resolve(&alias.join("state"), Path::new("/tmp"), None).is_err());
+
+    // Admission must refuse an unresolvable state directory as well.
+    assert!(
+        validate_workspace_and_cwd(
+            &alias,
+            None,
+            &[root.path().to_path_buf()],
+            &[],
+            root.path().to_str().unwrap(),
+            None,
+            None,
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn self_probe_uses_private_tmp_and_removes_host_files_on_failed_result() {
+    let root = tempfile::tempdir().unwrap();
+    let cfg = super::ManagerConfig {
+        state_dir: root.path().join("state"),
+        service_id: "svc-probe".into(),
+        machine_id: "fixture".into(),
+        machine_tmpdir: root.path().to_path_buf(),
+        gate_slots_dir: root.path().join("gate"),
+        external_sockets: Vec::new(),
+        extra_environment: Vec::new(),
+        max_concurrent: 2,
+        runner_binary: PathBuf::from("/bin/true"),
+    };
+    let probe_id = "bg-probe-fixture";
+    let expected_dir = root.path().join("cowboy-bg-probe").join(probe_id);
+    let result: anyhow::Result<()> = (|| {
+        let (probe_dir, spec) = cfg.prepare_probe(probe_id)?;
+        assert_eq!(probe_dir.path(), expected_dir);
+        assert_eq!(spec.workspace_root, Path::new("/tmp"));
+        assert_eq!(spec.cwd, Path::new("/tmp"));
+        assert!(spec.output_path.starts_with(&expected_dir));
+        assert!(spec.result_path.starts_with(&expected_dir));
+        super::storage::write_atomic_json(
+            &spec.result_path,
+            &super::storage::RunnerResultV1 {
+                schema: SCHEMA_VERSION,
+                command_id: probe_id.into(),
+                session_id: spec.session_id.clone(),
+                status: TerminalStatus::Failed,
+                exit_code: Some(1),
+                reason: Some("fixture failure".into()),
+                cleanup_confirmed: true,
+                output_tail: String::new(),
+                output_total_bytes: 0,
+                output_truncated: false,
+                finished_at_ms: 1_800_000_000_000,
+            },
+        )?;
+        super::check_probe_result(&spec.result_path)?;
+        Ok(())
+    })();
+    assert!(format!("{:#}", result.unwrap_err()).contains("fixture failure"));
+    assert!(!expected_dir.exists());
+}
+
+#[test]
 fn manager_slot_reservation_bounds_concurrent_starts() {
     let dir = tempfile::tempdir().unwrap();
     let cfg = super::ManagerConfig {

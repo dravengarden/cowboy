@@ -26,6 +26,76 @@ pub struct ChildExitStatus {
     pub signal: Option<i32>,
 }
 
+/// Mask plan in host coordinates, shared by PID 1 and the host verifier.
+/// Linux mountinfo uses resolved paths, not the CLI's spelling of state_dir.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct StateMask {
+    pub state_dir: PathBuf,
+    pub passthroughs: Vec<PathBuf>,
+}
+
+#[cfg(target_os = "linux")]
+impl StateMask {
+    pub(super) fn resolve(
+        state_dir: &Path,
+        workspace_root: &Path,
+        source_path: Option<&Path>,
+    ) -> Result<Option<Self>> {
+        // Normalize separators so a trailing slash cannot hide a dangling
+        // final symlink from symlink_metadata.
+        let state_dir = state_dir.components().collect::<PathBuf>();
+        match state_dir.symlink_metadata() {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                // Standalone runner harnesses may have no state directory.
+                // Only permit a genuinely absent leaf, not a dangling link
+                // or an unresolvable ancestor.
+                state_dir
+                    .parent()
+                    .context("state_dir has no parent")?
+                    .canonicalize()
+                    .context("resolving state_dir parent")?;
+                return Ok(None);
+            }
+            Err(err) => return Err(err).context("inspecting state_dir"),
+        }
+        let state_dir = state_dir.canonicalize().context("resolving state_dir")?;
+        ensure!(state_dir.is_dir(), "state_dir is not a directory");
+        if is_under(&state_dir, Path::new("/tmp")) {
+            // A private /tmp already hides the entire host tree here. Test
+            // this against the resolved path, never against a symlink alias.
+            return Ok(None);
+        }
+        let worktrees_dir = state_dir.join("worktrees");
+        let mut passthroughs = Vec::new();
+        // Workspace and source paths were canonicalized during admission.
+        for candidate in std::iter::once(workspace_root).chain(source_path) {
+            if is_strict_descendant(candidate, &worktrees_dir)
+                && !passthroughs.iter().any(|path| path == candidate)
+            {
+                ensure!(
+                    candidate.canonicalize()? == candidate,
+                    "state_dir worktree passthrough changed after admission"
+                );
+                passthroughs.push(candidate.to_path_buf());
+            }
+        }
+        Ok(Some(Self {
+            state_dir,
+            passthroughs,
+        }))
+    }
+
+    pub(super) fn for_spec(spec: &RunnerSpecV1) -> Result<Option<Self>> {
+        Self::resolve(
+            &spec.state_dir,
+            &spec.workspace_root,
+            spec.source_path.as_deref(),
+        )
+    }
+}
+
 /// Parse arguments and run `__bg-init` synchronously on a single thread.
 #[cfg(target_os = "linux")]
 pub fn run_from_args(args: &[std::ffi::OsString]) -> i32 {
@@ -204,6 +274,8 @@ fn run_pid1(
 ) -> Result<()> {
     use super::raw;
 
+    // Resolve before private /tmp or any runtime mask can hide the alias.
+    let state_mask = StateMask::for_spec(spec)?;
     raw::mount_private_root().context("MS_REC|MS_PRIVATE on /")?;
     raw::mount_proc().context("mounting fresh /proc")?;
 
@@ -234,8 +306,8 @@ fn run_pid1(
     }
 
     // Mask `state_dir` (with single-leaf `state_dir/worktrees/<session>` passthrough if needed).
-    if spec.state_dir.exists() {
-        mask_state_dir(spec)?;
+    if let Some(mask) = state_mask {
+        mask_state_dir(&mask)?;
     }
 
     // Bind-mount any extra read-only dirs strictly read-only and drop FDs.
@@ -341,31 +413,23 @@ fn run_pid1(
 }
 
 #[cfg(target_os = "linux")]
-fn mask_state_dir(spec: &RunnerSpecV1) -> Result<()> {
+fn mask_state_dir(mask: &StateMask) -> Result<()> {
     use super::raw;
 
-    let mut passthroughs: Vec<PathBuf> = Vec::new();
-    let worktrees_dir = spec.state_dir.join("worktrees");
-    for candidate in std::iter::once(&spec.workspace_root).chain(spec.source_path.iter()) {
-        if is_strict_descendant(candidate, &worktrees_dir) && !passthroughs.contains(candidate) {
-            passthroughs.push(candidate.clone());
-        }
-    }
-
-    if passthroughs.is_empty() {
-        raw::mount_ro_tmpfs(&spec.state_dir).context("masking state_dir")?;
+    if mask.passthroughs.is_empty() {
+        raw::mount_ro_tmpfs(&mask.state_dir).context("masking state_dir")?;
         return Ok(());
     }
 
     // Open O_PATH fds to authorized leaf path(s) BEFORE mounting tmpfs over `state_dir`.
-    let mut opened: Vec<(PathBuf, OwnedFd)> = Vec::with_capacity(passthroughs.len());
-    for path in &passthroughs {
+    let mut opened: Vec<(PathBuf, OwnedFd)> = Vec::with_capacity(mask.passthroughs.len());
+    for path in &mask.passthroughs {
         let fd = raw::open_opath_dir(path)
             .with_context(|| format!("opening passthrough {}", path.display()))?;
         opened.push((path.clone(), fd));
     }
 
-    raw::mount_rw_tmpfs_small(&spec.state_dir).context("mounting staging tmpfs on state_dir")?;
+    raw::mount_rw_tmpfs_small(&mask.state_dir).context("mounting staging tmpfs on state_dir")?;
     for (target, fd) in &opened {
         fs::create_dir_all(target)
             .with_context(|| format!("creating passthrough mountpoint {}", target.display()))?;
@@ -374,7 +438,7 @@ fn mask_state_dir(spec: &RunnerSpecV1) -> Result<()> {
             .with_context(|| format!("bind-mounting passthrough {}", target.display()))?;
     }
     drop(opened);
-    raw::remount_ro(&spec.state_dir, false).context("remounting state_dir read-only")?;
+    raw::remount_ro(&mask.state_dir, false).context("remounting state_dir read-only")?;
     Ok(())
 }
 

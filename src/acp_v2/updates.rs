@@ -40,6 +40,9 @@ impl Projection {
             return Vec::new();
         };
         match raw["sessionUpdate"].as_str() {
+            // Optional session-cursor metadata names positions in the v2
+            // timeline. Our v1 reader has no negotiated cursor support.
+            Some("cursor_update") => return Vec::new(),
             Some("user_message_chunk" | "agent_message_chunk" | "agent_thought_chunk") => {
                 if let Some(id) = raw["messageId"].as_str() {
                     self.mark_message(owner, id);
