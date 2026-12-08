@@ -49,7 +49,7 @@ test("inline agent expansion fills free strip width and yields first to other op
   );
 });
 
-test("inline agent selection prioritizes active unpinned, then needs, running, done and excludes pinned", () => {
+test("inline agent selection prioritizes working rows, then selected done rows and excludes pinned", () => {
   const rows = [
     agent("done-1", "done"),
     agent("run-1", "running"),
@@ -65,7 +65,28 @@ test("inline agent selection prioritizes active unpinned, then needs, running, d
   });
   assert.deepEqual(
     inline.map((r) => r.key),
-    ["done-2", "run-1", "run-2"],
+    ["run-1", "run-2", "done-2"],
   );
   assert.equal(foldedCount, 1);
+});
+
+test("working rows take limited inline space before even a selected stale error", () => {
+  const rows = [
+    agent("error", "failed"),
+    agent("old-error", "failed"),
+    agent("working", "running"),
+    agent("approval", "needs"),
+    agent("idle", "done"),
+  ];
+  const result = selectInlineAgentRows({
+    rows,
+    pinnedKeys: new Set(),
+    activeKey: "error",
+    maxInline: 2,
+  });
+  assert.deepEqual(
+    result.inline.map((row) => row.key),
+    ["working", "approval"],
+  );
+  assert.equal(result.foldedCount, 3);
 });

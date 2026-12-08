@@ -117,8 +117,10 @@ function foldedFolderActivity(sessions: readonly SessionMeta[], calls: ReadonlyS
   let live = 0;
   for (const session of sessions) {
     const bucket = childBucket(session, calls);
-    if (bucket === 0) attention++;
-    else if (bucket === 1) working++;
+    const liveAttention =
+      (session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0;
+    if (bucket === 1 || liveAttention) attention++;
+    else if (bucket === 0) working++;
     else if (session.status === "running") live++;
   }
   return { working, attention, live };
@@ -312,7 +314,10 @@ export function buildSessionTree(
       const { visible, hiddenCount, canCollapse } = visibleSessionChildren(folded, calls, expandedAll, options?.activeId);
       for (const session of visible) rows.push({
         kind: "session-child", session, parentId: id, relation: childRelation(session),
-        needsAttention: childBucket(session, calls) === 0, depth: depth + 1, folder: parent,
+        needsAttention:
+          childBucket(session, calls) === 1 ||
+          (session.attention?.approvals ?? 0) + (session.attention?.questions ?? 0) > 0,
+        depth: depth + 1, folder: parent,
       });
       if (hiddenCount || (expandedAll && canCollapse)) rows.push({
         kind: "session-child-overflow", parentId: id, hiddenCount, expandedAll,

@@ -3,20 +3,45 @@ import { isTriggerSession } from "../triggerModel";
 import type { SessionMeta, SessionChildRelation } from "../protocol";
 
 export function childRelation(session: SessionMeta): SessionChildRelation {
-  return session.parent_session_id ? session.parent_relation ?? "spawned" : "forked";
+  return session.parent_session_id ? (session.parent_relation ?? "spawned") : "forked";
 }
 
 function eligible(session: SessionMeta): boolean {
-  return !isManagedChild(session) && !isTriggerSession(session) &&
-    session.trashed_at_ms === undefined && !session.closing;
+  return (
+    !isManagedChild(session) &&
+    !isTriggerSession(session) &&
+    session.trashed_at_ms === undefined &&
+    !session.closing
+  );
 }
 
 export function childBucket(session: SessionMeta, calls: ReadonlySet<string>): number {
   const attention = session.attention;
-  if ((attention?.approvals ?? 0) + (attention?.questions ?? 0) + (attention?.other ?? 0) > 0 ||
-    calls.has(session.id) || session.status === "crashed" || session.status === "interrupted") return 0;
-  return session.status === "busy" || session.status === "starting" ||
-    (session.awaiting?.delegations ?? 0) > 0 || (session.background_tasks ?? 0) > 0 ? 1 : 2;
+  if (
+    session.status === "busy" ||
+    session.status === "starting" ||
+    (session.awaiting?.delegations ?? 0) > 0 ||
+    (session.background_tasks ?? 0) > 0 ||
+    (attention?.approvals ?? 0) + (attention?.questions ?? 0) > 0
+  )
+    return 0;
+  if (
+    session.status === "crashed" ||
+    session.status === "interrupted" ||
+    calls.has(session.id) ||
+    (attention?.other ?? 0) > 0
+  )
+    return 1;
+  return 2;
+}
+
+function orderedChildren(children: readonly SessionMeta[], calls: ReadonlySet<string>) {
+  // SessionMeta exposes creation time, not an update timestamp.
+  return [...children].sort(
+    (a, b) =>
+      childBucket(a, calls) - childBucket(b, calls) ||
+      (b.created_at_ms ?? 0) - (a.created_at_ms ?? 0),
+  );
 }
 
 export function groupSessionChildren(
@@ -46,19 +71,22 @@ export function groupSessionChildren(
     children.push(child);
     childrenByParent.set(root.id, children);
   }
-  for (const children of childrenByParent.values()) {
-    children.sort((a, b) => childBucket(a, calls) - childBucket(b, calls));
+  for (const [parent, children] of childrenByParent) {
+    childrenByParent.set(parent, orderedChildren(children, calls));
   }
   return { parentOf, childrenByParent };
 }
 
-export function summarizeSessionChildren(children: readonly SessionMeta[], calls: ReadonlySet<string>) {
+export function summarizeSessionChildren(
+  children: readonly SessionMeta[],
+  calls: ReadonlySet<string>,
+) {
   const forks = children.filter((child) => childRelation(child) === "forked").length;
   return {
     tasks: children.length - forks,
     forks,
-    active: children.filter((child) => childBucket(child, calls) === 1).length,
-    attention: children.filter((child) => childBucket(child, calls) === 0).length,
+    active: children.filter((child) => childBucket(child, calls) === 0).length,
+    attention: children.filter((child) => childBucket(child, calls) === 1).length,
   };
 }
 
@@ -69,8 +97,13 @@ export function visibleSessionChildren(
   activeId?: string | null,
 ) {
   const cap = Math.max(5, children.filter((child) => childBucket(child, calls) < 2).length);
-  const visible = showAll ? [...children] : children.slice(0, cap);
+  const ordered = orderedChildren(children, calls);
+  const visible = showAll ? ordered : ordered.slice(0, cap);
   const active = children.find((child) => child.id === activeId);
   if (active && !visible.includes(active)) visible.push(active);
-  return { visible, hiddenCount: children.length - visible.length, canCollapse: children.length > cap };
+  return {
+    visible,
+    hiddenCount: children.length - visible.length,
+    canCollapse: children.length > cap,
+  };
 }

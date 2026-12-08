@@ -66,7 +66,7 @@ function AgentRow({
       }}
     >
       <StatusGlyph
-        status={row.section === "running" ? "running" : row.section === "needs" ? "failed" : "done"}
+        status={row.section === "needs" ? "interrupted" : row.section}
         label={row.state}
       />
       <Stack sx={{ flex: 1, minWidth: 0 }}>
@@ -256,7 +256,7 @@ function InlineAgentTab({
         }}
       >
         <StatusGlyph
-          status={row.section === "running" ? "running" : row.section === "needs" ? "failed" : "done"}
+          status={row.section === "needs" ? "interrupted" : row.section}
           size="xs"
           label={row.state}
         />
@@ -310,7 +310,7 @@ export function DesktopAgentsGroup({
   });
   const viewedInline = Boolean(viewed && inline.some((row) => row.key === viewed.key));
   const open = stage.agentsPane === paneId;
-  const needs = agents.rows.some((row) => row.section === "needs");
+  const needs = agents.rows.some((row) => row.section === "needs" || row.section === "failed");
   const running = agents.rows.some((row) => row.section === "running");
   const active = Boolean((viewed && !viewedInline) || open);
   const summaryText =

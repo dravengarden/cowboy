@@ -2,7 +2,8 @@ import type { AgentSection, StageAgent } from "./agentsModel";
 
 const SECTION_PRIORITY: Record<AgentSection, number> = {
   needs: 0,
-  running: 1,
+  running: 0,
+  failed: 1,
   done: 2,
 };
 
@@ -37,7 +38,7 @@ export function computeInlineAgentLimit({
 
 /**
  * Select the highest-priority unpinned agents to expand inline in the work tab
- * strip (active unpinned agent first, then needs -> running -> done), returning
+ * strip (working or live waits, then errors, then done; selected agent first within its rank), returning
  * both the inline tabs and the count remaining inside the Agents dropdown.
  */
 export function selectInlineAgentRows({
@@ -57,10 +58,12 @@ export function selectInlineAgentRows({
     return { inline: [], foldedCount: unpinned.length };
   }
   const prioritized = [...unpinned].sort((a, b) => {
+    const rank = SECTION_PRIORITY[a.section] - SECTION_PRIORITY[b.section];
+    if (rank !== 0) return rank;
     const aActive = a.key === activeKey ? 0 : 1;
     const bActive = b.key === activeKey ? 0 : 1;
     if (aActive !== bActive) return aActive - bActive;
-    return SECTION_PRIORITY[a.section] - SECTION_PRIORITY[b.section];
+    return 0;
   });
   const inline = prioritized.slice(0, limit);
   return { inline, foldedCount: Math.max(0, unpinned.length - inline.length) };
