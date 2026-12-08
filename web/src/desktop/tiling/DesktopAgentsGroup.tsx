@@ -31,7 +31,11 @@ import { DesktopCallCleanup } from "../attention";
 import type { PaneSlotId } from "../stage/tilingStore";
 import { DESKTOP_JUMP_LABELS } from "../commands/workspaceShortcuts";
 import { useAgentsGroup } from "./agentsContext";
-import { AGENT_SECTIONS, COMPLETED_TOGGLE, type StageAgent } from "./agentsModel";
+import {
+  COMPLETED_TOGGLE,
+  isTerminalAgentSection,
+  type StageAgent,
+} from "./agentsModel";
 import { selectInlineAgentRows, summarizeFoldedAgents } from "./inlineAgentTabs";
 import { activeTab, agentPinned, childKeyOf, PINNED_AGENT_PREFIX } from "./stageModel";
 import { useDesktopStage } from "./stageContext";
@@ -141,6 +145,29 @@ function CompletedToggle({
   );
 }
 
+function agentFlyoutGroups(rows: readonly StageAgent[]) {
+  return [
+    {
+      id: "needs",
+      title: "Needs you",
+      rows: rows.filter((row) => row.section === "needs"),
+      collapsible: false,
+    },
+    {
+      id: "running",
+      title: "Running",
+      rows: rows.filter((row) => row.section === "running"),
+      collapsible: false,
+    },
+    {
+      id: "finished",
+      title: "Completed",
+      rows: rows.filter((row) => isTerminalAgentSection(row.section)),
+      collapsible: true,
+    },
+  ] as const;
+}
+
 function AgentsFlyout({
   paneId,
   anchor,
@@ -208,11 +235,10 @@ function AgentsFlyout({
           onKeyDown={ctrl.onKeyDown}
           sx={{ outline: "none", p: UI_FOCUS_ITEM_GUTTER }}
         >
-          {AGENT_SECTIONS.map(({ id, title }) => {
-            const rows = agents.rows.filter((row) => row.section === id);
-            return rows.length > 0 ? (
+          {agentFlyoutGroups(agents.rows).map(({ id, title, rows, collapsible }) =>
+            rows.length > 0 ? (
               <Box key={id}>
-                {id === "done" ? (
+                {collapsible ? (
                   <CompletedToggle
                     count={rows.length}
                     expanded={ctrl.expanded}
@@ -229,7 +255,7 @@ function AgentsFlyout({
                     {title} · {rows.length}
                   </Text>
                 )}
-                {(id !== "done" || ctrl.expanded) &&
+                {(!collapsible || ctrl.expanded) &&
                   rows.map((row) => (
                     <AgentRow
                       key={row.key}
@@ -245,8 +271,8 @@ function AgentsFlyout({
                     />
                   ))}
               </Box>
-            ) : null;
-          })}
+            ) : null,
+          )}
           {agents.rows.length === 0 && (
             <Text tone="muted" sx={{ p: uiSize(8) }}>
               No child agents or background tasks.
@@ -379,7 +405,11 @@ export function foldedAgentStatusCounts(
   const counts = agentSectionCounts(
     rows.filter((row) => !inlineKeys.has(row.key) && !pinnedKeys.has(row.key)),
   );
-  return { running: counts.running, attention: counts.needs + counts.failed, history: counts.done };
+  return {
+    running: counts.running,
+    attention: counts.needs,
+    history: counts.done + counts.failed,
+  };
 }
 
 /** Disjoint folded counts: a running mark always counts running agents,
@@ -395,7 +425,7 @@ export function AgentsFoldedBadges({
       {attention > 0 && (
         <MicroBadge
           id="attention"
-          label={`${attention} folded agents need attention or failed`}
+          label={`${attention} folded agents need attention`}
           tone="warning"
           icon={<PendingActionsOutlined />}
           count={attention}
@@ -456,7 +486,7 @@ export function AgentsSummaryTooltip({
                 tone: "accent" as const,
               },
               {
-                label: "Folded attention / failed",
+                label: "Folded attention",
                 value: foldedCounts.attention,
                 mono: true,
                 tone: "warning" as const,

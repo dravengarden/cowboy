@@ -5,6 +5,7 @@ import {
   agentFlyoutKeys,
   COMPLETED_TOGGLE,
   defaultCompletedExpanded,
+  isTerminalAgentSection,
   type StageAgent,
 } from "./agentsModel";
 
@@ -30,7 +31,7 @@ export function useAgentsFlyout({
   const [labels, setLabels] = useState(false);
   const [expanded, setExpanded] = useState(() => defaultCompletedExpanded(rows, selected));
   const keys = agentFlyoutKeys(rows, expanded);
-  const visibleRows = rows.filter((row) => row.section !== "done" || expanded);
+  const visibleRows = rows.filter((row) => !isTerminalAgentSection(row.section) || expanded);
   const focusedKey = cursor && keys.includes(cursor) ? cursor : keys[0];
   const focused = visibleRows.find((row) => row.key === focusedKey);
   useEffect(() => {

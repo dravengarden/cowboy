@@ -22,9 +22,16 @@ export interface StageAgent {
 export const AGENT_SECTIONS: readonly { id: AgentSection; title: string }[] = [
   { id: "needs", title: "Needs you" },
   { id: "running", title: "Running" },
-  { id: "failed", title: "Errors" },
   { id: "done", title: "Completed" },
+  { id: "failed", title: "Errors" },
 ];
+
+/** Terminal outcomes (succeeded or failed) share history priority; the parent
+ * agent handles child errors itself instead of letting stale errors squat ahead
+ * of newer work. */
+export function isTerminalAgentSection(section: AgentSection): boolean {
+  return section === "done" || section === "failed";
+}
 
 function taskSection(task: TaskSummary): AgentSection {
   if (task.group === "failed" || task.attention === "failed_unseen") return "failed";
@@ -74,9 +81,10 @@ function sessionAgent(session: SessionMeta, watch?: TaskSummary): StageAgent {
     state: watch?.chip ?? session.status,
     surface: { kind: "session", sessionId: session.id },
     sessionId: session.id,
-    ...(section === "done"
+    ...(isTerminalAgentSection(section)
       ? {
           finishedMarker: JSON.stringify([
+            section,
             session.status,
             session.agent_session_id,
             watch?.sortAt,
@@ -101,9 +109,10 @@ function taskAgent(parent: string, task: TaskSummary): StageAgent {
       itemId: task.key,
     },
     task,
-    ...(section === "done"
+    ...(isTerminalAgentSection(section)
       ? {
           finishedMarker: JSON.stringify([
+            section,
             task.group,
             task.sortAt,
             task.diag.sourceRevision,
@@ -153,7 +162,11 @@ export function projectAgents(
       continue;
     if (attachedAgentSession(session, parent)) rows.push(sessionAgent(session));
   }
-  return AGENT_SECTIONS.flatMap(({ id }) => rows.filter((row) => row.section === id));
+  return [
+    ...rows.filter((row) => row.section === "needs"),
+    ...rows.filter((row) => row.section === "running"),
+    ...rows.filter((row) => isTerminalAgentSection(row.section)),
+  ];
 }
 
 export function visibleAgents(rows: readonly StageAgent[], cleared: ReadonlyMap<string, string>) {
@@ -177,12 +190,15 @@ export function stepAgent(
 export const COMPLETED_TOGGLE = "completed-toggle";
 
 export function defaultCompletedExpanded(rows: readonly StageAgent[], selected: string | null) {
-  return rows.every((row) => row.section === "done") && rows.some((row) => row.key === selected);
+  return (
+    rows.every((row) => isTerminalAgentSection(row.section)) &&
+    rows.some((row) => row.key === selected)
+  );
 }
 
 export function agentFlyoutKeys(rows: readonly StageAgent[], expanded: boolean): string[] {
-  const live = rows.filter((row) => row.section !== "done").map((row) => row.key);
-  const done = rows.filter((row) => row.section === "done");
+  const live = rows.filter((row) => !isTerminalAgentSection(row.section)).map((row) => row.key);
+  const done = rows.filter((row) => isTerminalAgentSection(row.section));
   return done.length
     ? [...live, COMPLETED_TOGGLE, ...(expanded ? done.map((row) => row.key) : [])]
     : live;

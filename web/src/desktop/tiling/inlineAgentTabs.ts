@@ -3,8 +3,8 @@ import type { AgentSection, StageAgent } from "./agentsModel";
 const SECTION_PRIORITY: Record<AgentSection, number> = {
   needs: 0,
   running: 0,
+  done: 1,
   failed: 1,
-  done: 2,
 };
 
 /**
@@ -38,8 +38,10 @@ export function computeInlineAgentLimit({
 
 /**
  * Select the highest-priority unpinned agents to expand inline in the work tab
- * strip (working or live waits, then errors, then done; selected agent first within its rank), returning
- * both the inline tabs and the count remaining inside the Agents dropdown.
+ * strip (working or live waits first, then finished history — completed and
+ * failed equally in recency order; selected agent first within its rank),
+ * returning both the inline tabs and the count remaining inside the Agents
+ * dropdown.
  */
 export function selectInlineAgentRows({
   rows,
@@ -79,7 +81,8 @@ export function summarizeFoldedAgents(
   for (const row of rows) {
     if (!inlineKeys.has(row.key) && !pinnedKeys.has(row.key)) counts[row.section]++;
   }
-  const live = counts.running + counts.needs + counts.failed;
+  const live = counts.running + counts.needs;
+  const history = counts.done + counts.failed;
   const detail = [
     [counts.running, "running"],
     [counts.needs, "needs you"],
@@ -92,6 +95,6 @@ export function summarizeFoldedAgents(
   return {
     live,
     detail,
-    text: live ? String(live) : counts.done ? String(counts.done) : undefined,
+    text: live ? String(live) : history ? String(history) : undefined,
   };
 }

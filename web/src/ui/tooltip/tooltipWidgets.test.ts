@@ -552,7 +552,7 @@ test("Agents metric reports the whole flyout breakdown, even zero states", () =>
     "Completed",
     "Folded into Agents",
     "Folded running",
-    "Folded attention / failed",
+    "Folded attention",
     "Folded completed",
     "Open Agents",
     "Space G",

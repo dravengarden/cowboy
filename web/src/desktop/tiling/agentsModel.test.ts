@@ -89,17 +89,21 @@ test("Agents projects observed tasks and attached descendants once, in attention
   assert.equal(stepAgent(rows, rows.at(-1)!.key, 1), rows[0]);
 });
 
-test("clear markers suppress only the observed completed result, never a resumed or revised task", () => {
+test("clear markers suppress observed completed and failed results, never a resumed or revised task", () => {
   const first = projectAgents("root", [], [task("native-result")])[0]!;
-  const cleared = new Map([[first.key, first.finishedMarker!]]);
-  assert.deepEqual(visibleAgents([first], cleared), []);
+  const failed = projectAgents("root", [], [task("failed-result", { group: "failed" })])[0]!;
+  const cleared = new Map([
+    [first.key, first.finishedMarker!],
+    [failed.key, failed.finishedMarker!],
+  ]);
+  assert.deepEqual(visibleAgents([first, failed], cleared), []);
   const running = projectAgents("root", [], [task("native-result", { group: "active" })]);
   assert.deepEqual(visibleAgents(running, cleared), running);
   const revised = projectAgents("root", [], [task("native-result", { sortAt: 2 })]);
   assert.deepEqual(visibleAgents(revised, cleared), revised);
 });
 
-test("working tasks and sessions precede terminal errors, including watched sessions", () => {
+test("working tasks and sessions precede terminal errors, and terminal errors keep recency order with done", () => {
   const rows = projectAgents(
     "root",
     [
@@ -108,6 +112,7 @@ test("working tasks and sessions precede terminal errors, including watched sess
       session("busy", { parent_session_id: "root", status: "busy" }),
     ],
     [
+      task("recent-done"),
       task("unseen", { attention: "failed_unseen", group: "failed" }),
       task("failed", { group: "failed" }),
       task("active", { group: "active" }),
@@ -123,7 +128,7 @@ test("working tasks and sessions precede terminal errors, including watched sess
         },
         group: "failed",
       }),
-      task("done"),
+      task("older-done"),
     ],
   );
   assert.deepEqual(
@@ -132,34 +137,32 @@ test("working tasks and sessions precede terminal errors, including watched sess
       ["task:root:approval", "needs"],
       ["task:root:active", "running"],
       ["session:busy", "running"],
+      ["task:root:recent-done", "done"],
       ["task:root:unseen", "failed"],
       ["task:root:failed", "failed"],
+      ["task:root:older-done", "done"],
       ["session:crashed", "failed"],
       ["session:interrupted", "failed"],
-      ["task:root:done", "done"],
     ],
   );
 });
 
-test("completed history defaults closed unless selected and no live or failed work remains", () => {
+test("completed history folds both done and failed rows unless selected with no live work", () => {
   const rows = projectAgents(
     "root",
     [],
     [task("done"), task("active", { group: "active" }), task("error", { group: "failed" })],
   );
   const done = rows.filter((row) => row.section === "done");
+  const terminal = rows.filter((row) => row.section !== "running");
   assert.equal(defaultCompletedExpanded(rows, done[0]!.key), false);
-  assert.equal(defaultCompletedExpanded(done, null), false);
-  assert.equal(defaultCompletedExpanded(done, done[0]!.key), true);
-  assert.deepEqual(agentFlyoutKeys(rows, false), [
-    "task:root:active",
-    "task:root:error",
-    COMPLETED_TOGGLE,
-  ]);
+  assert.equal(defaultCompletedExpanded(terminal, null), false);
+  assert.equal(defaultCompletedExpanded(terminal, done[0]!.key), true);
+  assert.deepEqual(agentFlyoutKeys(rows, false), ["task:root:active", COMPLETED_TOGGLE]);
   assert.deepEqual(agentFlyoutKeys(rows, true), [
     "task:root:active",
-    "task:root:error",
     COMPLETED_TOGGLE,
     done[0]!.key,
+    "task:root:error",
   ]);
 });
