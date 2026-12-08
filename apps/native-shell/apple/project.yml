@@ -1,6 +1,6 @@
 name: cowboy-app
 options:
-  bundleIdPrefix: top.thundersparrow.matrix
+  bundleIdPrefix: xyz.stormbird.matrix
   deploymentTarget:
     iOS: 15.0
 fileGroups: [../../src]
@@ -11,7 +11,7 @@ settingGroups:
   app:
     base:
       PRODUCT_NAME: Matrix
-      PRODUCT_BUNDLE_IDENTIFIER: top.thundersparrow.matrix
+      PRODUCT_BUNDLE_IDENTIFIER: xyz.stormbird.matrix
 targetTemplates:
   app:
     type: application

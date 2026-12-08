@@ -1,4 +1,4 @@
-package top.thundersparrow.matrix
+package xyz.stormbird.matrix
 
 import android.content.ActivityNotFoundException
 import android.content.Intent

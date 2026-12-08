@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "app_id": "top.thundersparrow.cowboy",
+  "app_id": "xyz.stormbird.matrix",
   "latest_version": "0.1.36",
   "minimum_version": "0.1.0",
-  "release_notes": "Native Cowboy iOS releases are distributed through TestFlight and the App Store. Update through TestFlight, then reopen Cowboy.",
+  "release_notes": "Native Matrix iOS releases are distributed through TestFlight and the App Store. Update through TestFlight, then reopen Matrix.",
   "preferred_channel": "testflight",
   "channels": [
     {

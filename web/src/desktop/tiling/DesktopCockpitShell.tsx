@@ -141,7 +141,7 @@ function CockpitContent(props: ShellProps) {
       >
         <DesktopPriorSendDecisionHost />
         <NativeReleaseUpdatePrompt
-          appId="top.thundersparrow.cowboy"
+          appId="xyz.stormbird.matrix"
           manifestUrl="/native-release.json"
         />
         <CockpitTopBar {...props} />

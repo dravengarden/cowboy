@@ -74,7 +74,7 @@ for (const [name, path, before, after, message] of [
   [
     "old native identifier",
     "tauri/tauri.conf.json",
-    '"identifier": "top.thundersparrow.matrix"',
+    '"identifier": "xyz.stormbird.matrix"',
     '"identifier": "top.thundersparrow.cowboy"',
     "native identity must be Matrix",
   ],
@@ -208,14 +208,14 @@ for (const [name, path, before, after, message] of [
   ],
   [
     "template Android activity",
-    "android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt",
+    "android/app/src/main/java/xyz/stormbird/matrix/MainActivity.kt",
     "class MainActivity : TauriActivity()",
     "class MainActivity : android.app.Activity()",
     "extend the generated TauriActivity",
   ],
   [
     "Android without an authentication browser",
-    "android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt",
+    "android/app/src/main/java/xyz/stormbird/matrix/MainActivity.kt",
     "authenticationBrowser.install(webView)",
     "",
     "install the authentication browser",
@@ -308,7 +308,6 @@ test("native build is locked, fresh and build-only", async () => {
     "--build-number",
     "Matrix.xcarchive",
     "Matrix.app",
-    "top.thundersparrow.matrix",
     "xyz.stormbird.matrix",
     'open("x")',
   ]) {
@@ -328,7 +327,7 @@ test("native build is locked, fresh and build-only", async () => {
   const publisher = await readFile(resolve(root, "tools/publish-ios-appstore.sh"), "utf8");
   for (const contract of [
     "Matrix.app",
-    "top.thundersparrow.matrix",
+    "xyz.stormbird.matrix",
     "-exportArchive",
     "-allowProvisioningUpdates",
     "-authenticationKeyPath",

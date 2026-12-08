@@ -15,7 +15,7 @@ async function verifyAppleProject(read: (path: string) => Promise<string>): Prom
   requireValue(project.includes("path: Sources"), "Xcode must include both owned bridges");
   requireValue(
     project.includes("PRODUCT_NAME: Matrix") &&
-      project.includes("PRODUCT_BUNDLE_IDENTIFIER: top.thundersparrow.matrix"),
+      project.includes("PRODUCT_BUNDLE_IDENTIFIER: xyz.stormbird.matrix"),
     "Xcode must build the Matrix product",
   );
   const exportOptions = await read("apple/ExportOptions.plist");
@@ -78,10 +78,10 @@ async function verifyAndroidShell(
     "unexpected Android ABI inventory",
   );
   const androidActivity = await read(
-    "android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt",
+    "android/app/src/main/java/xyz/stormbird/matrix/MainActivity.kt",
   );
   requireValue(
-    /^package top\.thundersparrow\.matrix$/m.test(androidActivity),
+    /^package xyz\.stormbird\.matrix$/m.test(androidActivity),
     "Android activity must use the Matrix package",
   );
   requireValue(
@@ -238,7 +238,7 @@ export async function verifyNativeShell(repository: string): Promise<void> {
   );
   requireValue(frontend === resolve(native, "loader"), "native shell must embed its owned loader");
   requireValue(
-    config.identifier === "top.thundersparrow.matrix" &&
+    config.identifier === "xyz.stormbird.matrix" &&
       config.productName === "Matrix" &&
       config.build.devUrl === "https://matrix.stormbird.xyz",
     "native identity must be Matrix",
@@ -280,9 +280,9 @@ export async function verifyNativeShell(repository: string): Promise<void> {
     "apple/Sources/cowboy-app/CowboyKeyboardGeometry.h",
     "apple/Sources/cowboy-app/CowboyDevBridge.swift",
     "apple/Assets.xcassets/AppIcon.appiconset/Contents.json",
-    "android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt",
-    "android/app/src/main/java/top/thundersparrow/matrix/AuthenticationBrowser.kt",
-    "android/app/src/main/java/top/thundersparrow/matrix/NativeHaptics.kt",
+    "android/app/src/main/java/xyz/stormbird/matrix/MainActivity.kt",
+    "android/app/src/main/java/xyz/stormbird/matrix/AuthenticationBrowser.kt",
+    "android/app/src/main/java/xyz/stormbird/matrix/NativeHaptics.kt",
   ])
     await read(path);
   await verifyAndroidShell(read, toolchain.android, config);

@@ -114,7 +114,7 @@ if not xcarchive.is_dir():
 # Select only the exact product named by the receipt, not a directory glob.
 # Keep the explicitly identified pre-transition Cowboy archives verifiable.
 app_name = {
-    "top.thundersparrow.matrix": "Matrix.app",
+    "xyz.stormbird.matrix": "Matrix.app",
     "top.thundersparrow.cowboy": "Cowboy.app",
 }.get(build.get("bundle_id"))
 if app_name is None:
@@ -144,7 +144,7 @@ if (
     or archive_props.get("CFBundleVersion") != build_version
 ):
     raise SystemExit("xcarchive ApplicationProperties differ from the build receipt")
-if bundle_id == "top.thundersparrow.matrix":
+if bundle_id == "xyz.stormbird.matrix":
     schemes = [scheme for entry in info.get("CFBundleURLTypes", []) for scheme in entry.get("CFBundleURLSchemes", [])]
     if info.get("CFBundleDisplayName") != "Matrix" or "xyz.stormbird.matrix" not in schemes:
         raise SystemExit("archived app lacks Matrix display name or launcher URL scheme")

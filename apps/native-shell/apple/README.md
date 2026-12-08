@@ -1,7 +1,7 @@
 # Apple native shell sources
 
 The full shell and clean build entry are owned by [Matrix](../README.md)
-(Bundle ID `top.thundersparrow.matrix`, custom URL scheme `xyz.stormbird.matrix`,
+(Bundle ID `xyz.stormbird.matrix`, custom URL scheme `xyz.stormbird.matrix`,
 Home Screen display name `Matrix`, App Store Connect app name `Matrix AI`).
 This directory is the source template; the builder stages it into a fresh
 generated Apple project, including both native tweaks and the Passkey bridge.

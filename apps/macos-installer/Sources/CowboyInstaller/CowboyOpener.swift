@@ -2,7 +2,7 @@ import AppKit
 
 enum CowboyOpener {
     private static let desktopBundleIdentifiers = [
-        "top.thundersparrow.matrix",
+        "xyz.stormbird.matrix",
         "top.thundersparrow.cowboy",
     ]
 

@@ -151,7 +151,7 @@ def field(pattern):
         raise SystemExit("APK badging lacks " + pattern)
     return match.group(1)
 package = field(r"^package: name='([^']+)'")
-if package != "top.thundersparrow.matrix":
+if package != "xyz.stormbird.matrix":
     raise SystemExit("Unexpected Android application id: " + package)
 min_sdk = int(field(r"^(?:minSdkVersion|sdkVersion):'(\d+)'"))
 if min_sdk != android["minSdk"]:
@@ -318,7 +318,7 @@ app, build = pathlib.Path(app), pathlib.Path(build)
 info_path = app / ("Contents/Info.plist" if platform == "macos" else "Info.plist")
 info = plistlib.loads(info_path.read_bytes())
 binary = app / ("Contents/MacOS" if platform == "macos" else "") / info["CFBundleExecutable"]
-if info["CFBundleIdentifier"] != "top.thundersparrow.matrix":
+if info["CFBundleIdentifier"] != "xyz.stormbird.matrix":
     raise SystemExit("Unexpected native bundle identifier")
 schemes = [scheme for entry in info.get("CFBundleURLTypes", []) for scheme in entry.get("CFBundleURLSchemes", [])]
 if "xyz.stormbird.matrix" not in schemes:

@@ -571,7 +571,7 @@ export function MobileProductShell(
       <MobileConnectionBanner store={controlPlaneConnection} />
       <MobileSyncPill />
       <NativeReleaseUpdatePrompt
-        appId="top.thundersparrow.cowboy"
+        appId="xyz.stormbird.matrix"
         manifestUrl="/native-release.json"
       />
       <Box

@@ -16,7 +16,7 @@ import urllib.error
 import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
-BUNDLE_ID = "top.thundersparrow.matrix"
+BUNDLE_ID = "xyz.stormbird.matrix"
 REMOTE_ORIGIN = "https://matrix.stormbird.xyz"
 
 

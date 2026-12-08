@@ -8,7 +8,7 @@ dependencies; the running UI intentionally connects to the Matrix Controller
 a transition alias). No Controller, Machine, Provider implementation or
 downloadable plugin UI is compiled into this thin client.
 
-- Bundle ID / Android Application ID: `top.thundersparrow.matrix`
+- Bundle ID / Android Application ID: `xyz.stormbird.matrix`
 - Custom URL scheme (Apple `CFBundleURLTypes`): `xyz.stormbird.matrix` —
   registered for bare app activation from trusted launchers such as Cardea.
   The Tauri product shell does not register a custom-URL OIDC callback receiver:
@@ -230,7 +230,7 @@ signed APK digest and certificate SHA-256. The keystore and password file stay
 outside every checkout (Hawk: `~/.local/share/cowboy-android-signing/`, mode
 0700). Every future update must be signed with the same key; back it up.
 
-`android/app/src/main/java/top/thundersparrow/matrix/MainActivity.kt` keeps
+`android/app/src/main/java/xyz/stormbird/matrix/MainActivity.kt` keeps
 Tauri's edge-to-edge window but applies system bar, display cutout and IME
 insets to the WebView container. Android 15+ forces edge-to-edge, and the
 remote UI has no Android safe-area contract, so without this the page renders
