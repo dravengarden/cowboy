@@ -279,6 +279,54 @@ impl Broker {
         Ok(worker)
     }
 
+    /// Populate arguments for the exact worker inside either spawn envelope.
+    pub(super) async fn push_worker_args(
+        &self,
+        command: &mut Command,
+        worker: &Path,
+        session: &StartSession,
+    ) -> Result<()> {
+        command
+            .arg("--socket")
+            .arg(&self.args.socket)
+            .arg("--session-id")
+            .arg(&session.session_id)
+            .arg("--provider")
+            .arg(&session.provider)
+            .arg("--provider-version")
+            .arg(&session.provider_version)
+            .arg("--provider-generation-digest")
+            .arg(&session.provider_generation_digest)
+            .arg("--cwd")
+            .arg(&session.cwd)
+            .arg("--generation")
+            .arg(&session.generation);
+        self.push_launch_identity_args(command, session)?;
+        push_initial_config_preferences_arg(command, worker, session).await;
+        if let Some(binding) = &session.execution_binding {
+            command
+                .arg("--execution-binding")
+                .arg(serde_json::to_string(binding)?);
+        }
+        if self.args.spawn_mode == SpawnMode::Direct
+            && let Some(fallback_for) = &session.fallback_for
+        {
+            command.env("COWBOY_FALLBACK_FOR", fallback_for);
+        }
+        if let Some(resume) = &session.agent_session_id {
+            command.arg("--resume").arg(resume);
+        } else if let Some(fork) = &session.native_fork {
+            command.arg("--fork-from").arg(&fork.agent_session_id);
+            if let Some(message_id) = &fork.message_id {
+                command.arg("--fork-message-id").arg(message_id);
+            }
+        }
+        if session.system {
+            command.arg("--system");
+        }
+        Ok(())
+    }
+
     /// Optional worker arguments that pin the authenticated account and MCP plan.
     pub(super) fn push_launch_identity_args(
         &self,
@@ -555,35 +603,67 @@ impl Broker {
     }
 }
 
+/// Probe the exact (possibly retained) worker executable, not this broker's
+/// version. Cache results per immutable generation path.
+async fn worker_accepts_argument(worker: &Path, name: &str) -> Result<bool> {
+    static HELP: std::sync::LazyLock<Mutex<HashMap<PathBuf, String>>> =
+        std::sync::LazyLock::new(Default::default);
+    if let Some(help) = HELP.lock().get(worker) {
+        return Ok(help.contains(name));
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(10),
+        Command::new(worker)
+            .arg("--help")
+            .stdin(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .output(),
+    )
+    .await
+    .context("worker capability probe timed out")??;
+    let help = if output.status.success() {
+        String::from_utf8_lossy(&output.stdout).into_owned()
+    } else {
+        String::new()
+    };
+    let accepted = help.contains(name);
+    HELP.lock().insert(worker.to_path_buf(), help);
+    Ok(accepted)
+}
+
 /// A retained worker may predate the typed launch argument. It must not run
 /// ordinary interactive arguments for a declaration that selected a profile.
 async fn ensure_worker_accepts_delegation_launch(worker: &Path) -> Result<()> {
-    static ACCEPTED: std::sync::LazyLock<Mutex<HashMap<PathBuf, bool>>> =
-        std::sync::LazyLock::new(Default::default);
-    let cached = ACCEPTED.lock().get(worker).copied();
-    let accepted = if let Some(accepted) = cached {
-        accepted
-    } else {
-        let output = tokio::time::timeout(
-            Duration::from_secs(10),
-            Command::new(worker)
-                .arg("--help")
-                .stdin(std::process::Stdio::null())
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .context("worker delegation capability probe timed out")??;
-        let accepted = output.status.success()
-            && String::from_utf8_lossy(&output.stdout).contains("--delegation-launch");
-        ACCEPTED.lock().insert(worker.to_path_buf(), accepted);
-        accepted
-    };
     ensure!(
-        accepted,
+        worker_accepts_argument(worker, "--delegation-launch").await?,
         "this Machine's worker generation does not support signed delegation launches"
     );
     Ok(())
+}
+
+async fn push_initial_config_preferences_arg(
+    command: &mut Command,
+    worker: &Path,
+    session: &StartSession,
+) {
+    if session.system
+        || session
+            .execution_binding
+            .as_ref()
+            .is_some_and(|binding| binding.managed().is_some())
+    {
+        return;
+    }
+    if let Some(json) = session
+        .initial_config_preferences
+        .as_ref()
+        .and_then(crate::runtime_wire::initial_config_preferences_json)
+        && worker_accepts_argument(worker, "--initial-config-preferences")
+            .await
+            .unwrap_or(false)
+    {
+        command.arg("--initial-config-preferences").arg(json);
+    }
 }
 
 impl Broker {
@@ -973,6 +1053,66 @@ mod delegation_launch_tests {
                 supported
             );
         }
+    }
+
+    #[tokio::test]
+    async fn initial_config_preferences_probe_is_best_effort_for_retained_workers() {
+        let root = tempfile::tempdir().unwrap();
+        let mut session: StartSession = serde_json::from_value(serde_json::json!({
+            "session_id":"fixture", "provider":"codex", "cwd":"/tmp", "generation":"gen",
+            "initial_config_preferences":{"model":"chosen","enabled":true}
+        }))
+        .unwrap();
+        for (name, supported) in [("retained", false), ("current", true), ("missing", false)] {
+            let path = root.path().join(name);
+            if name != "missing" {
+                let help = if supported {
+                    "--initial-config-preferences <JSON>"
+                } else {
+                    "--delegation-launch <JSON>"
+                };
+                std::fs::write(&path, format!("#!/bin/sh\necho '{help}'\n")).unwrap();
+                std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            let mut command = Command::new(&path);
+            push_initial_config_preferences_arg(&mut command, &path, &session).await;
+            let arguments: Vec<_> = command.as_std().get_args().collect();
+            if supported {
+                assert_eq!(arguments.len(), 2);
+                assert_eq!(arguments[0], "--initial-config-preferences");
+                let decoded: serde_json::Map<String, serde_json::Value> =
+                    serde_json::from_str(arguments[1].to_str().unwrap()).unwrap();
+                assert_eq!(Some(decoded), session.initial_config_preferences);
+            } else {
+                assert!(arguments.is_empty());
+            }
+        }
+
+        let path = root.path().join("current");
+        let preferences = session.initial_config_preferences.take();
+        let mut command = Command::new(&path);
+        push_initial_config_preferences_arg(&mut command, &path, &session).await;
+        session.initial_config_preferences = preferences;
+        session.system = true;
+        push_initial_config_preferences_arg(&mut command, &path, &session).await;
+        session.system = false;
+        session.execution_binding = Some(
+            crate::execution_environment::ExecutionBinding::from_record(serde_json::json!({
+                "schema":1,"phase":"managed_child","session_id":"fixture",
+                "parent_session_id":"parent","machine_id":"hawk",
+                "workspace_id":"project","cwd":"/tmp","profile":"read_only_v1"
+            })),
+        );
+        push_initial_config_preferences_arg(&mut command, &path, &session).await;
+        session.execution_binding = None;
+        session.initial_config_preferences.as_mut().unwrap().insert(
+            "oversized".to_owned(),
+            serde_json::json!(
+                "x".repeat(crate::runtime_wire::MAX_INITIAL_CONFIG_PREFERENCES_BYTES)
+            ),
+        );
+        push_initial_config_preferences_arg(&mut command, &path, &session).await;
+        assert!(command.as_std().get_args().next().is_none());
     }
 }
 

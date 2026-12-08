@@ -18,8 +18,10 @@ import {
   DELEGATION_PROFILE_ENV,
   DELEGATION_PROFILE_FLAG,
   defaultAuthRequest,
+  EXECUTOR_COMPACT_PROMPT,
   EXECUTOR_ROLE_PROMPT,
   main,
+  MANAGED_PROFILE_FLAG,
   managedMcpOverrides,
   managedRuleViolations,
   parseDelegationConfigArguments,
@@ -975,6 +977,8 @@ test("parseDelegationConfigArguments enforces closed web_search and service_tier
     JSON.stringify(["-c", 'web_search="other"']),
     JSON.stringify(["-c", 'service_tier="standard"']),
     JSON.stringify(["-c", 'sandbox_mode="read-only"']),
+    JSON.stringify(["-c", 'compact_prompt="custom"']),
+    JSON.stringify(["-c", `compact_prompt=${JSON.stringify(EXECUTOR_COMPACT_PROMPT)}`]),
     JSON.stringify(["-c", 'web_search="disabled"\n']),
     JSON.stringify(["-c", 42]),
   ]) {
@@ -1105,6 +1109,13 @@ process.stdout.write("[]");
     assert.ok(
       delegatedArgs.includes(`developer_instructions=${JSON.stringify(EXECUTOR_ROLE_PROMPT)}`),
     );
+    const compactArg = `compact_prompt=${JSON.stringify(EXECUTOR_COMPACT_PROMPT)}`;
+    const compactIdx = delegatedArgs.indexOf(compactArg);
+    assert.ok(compactIdx > 0 && delegatedArgs[compactIdx - 1] === "-c");
+    assert.equal(
+      JSON.parse(delegatedArgs[compactIdx].slice("compact_prompt=".length)),
+      EXECUTOR_COMPACT_PROMPT,
+    );
     assert.equal(
       delegatedArgs.includes(`developer_instructions=${JSON.stringify(AGENT_CALLS_PROMPT)}`),
       false,
@@ -1142,6 +1153,25 @@ process.stdout.write("[]");
     );
     assert.equal(
       ordinaryArgs.includes(`developer_instructions=${JSON.stringify(EXECUTOR_ROLE_PROMPT)}`),
+      false,
+    );
+    assert.equal(
+      ordinaryArgs.some((arg) => arg.startsWith("compact_prompt=")),
+      false,
+    );
+
+    // Managed read-only launch never injects compact_prompt=.
+    resetEnv();
+    process.env[DELEGATION_PROFILE_ENV] = "executor-v1";
+    process.env[DELEGATION_CONFIG_ARGS_ENV] = JSON.stringify(["-c", 'web_search="disabled"']);
+    await main([MANAGED_PROFILE_FLAG, "-c", "sandbox_mode=read-only"], {
+      loadUpstream: async () => {},
+    });
+    assert.equal(process.env.COWBOY_PRIVATE_MANAGED_PROFILE, "read-only-v1");
+    assert.equal(process.env[DELEGATION_PROFILE_ENV], undefined);
+    const managedArgs = JSON.parse(process.env.COWBOY_PRIVATE_CODEX_ARGUMENTS);
+    assert.equal(
+      managedArgs.some((arg) => arg.startsWith("compact_prompt=")),
       false,
     );
   } finally {

@@ -11,6 +11,8 @@ import hashlib, json, os, sys, time
 from pathlib import Path
 
 scenario = sys.argv[1]
+startup = scenario.startswith('startup-')
+supports_options = scenario == 'startup-options' or scenario.startswith('lost-')
 log = Path('protocol.jsonl')
 replacement = log.exists()
 version = None
@@ -37,6 +39,25 @@ def answer(text, message_id):
     update(sessionUpdate='agent_message_chunk', messageId=message_id,
         content=dict(type='text', text=text))
 
+def select(config_id, current, choices):
+    return dict(configId=config_id, name=config_id, type='select', currentValue=current,
+        options=[dict(value=value, name=value) for value in choices])
+
+startup_config = [
+    select('model', 'fixture', ['fixture', 'preferred']),
+    select('reasoning_effort', 'medium', ['medium', 'high']),
+    select('mode', 'default', ['default', 'agent-full-access', 'bypassPermissions']),
+    dict(configId='enabled', name='Enabled', type='boolean', currentValue=False),
+]
+
+def apply_config(initial):
+    ids = [entry['configId'] for entry in initial]
+    assert len(set(ids)) == len(ids), initial
+    for entry in initial:
+        for option in startup_config:
+            if entry['configId'] == option['configId']:
+                option['currentValue'] = entry['value']
+
 for line in sys.stdin:
     request = json.loads(line)
     method = request.get('method')
@@ -47,7 +68,8 @@ for line in sys.stdin:
     with log.open('a') as output:
         output.write(json.dumps(dict(pid=os.getpid(), method=method,
             version=params.get('protocolVersion'), key=params.get('idempotencyKey'),
-            replay=params.get('replayFrom'), terminal=params.get('terminalId'))) + '\n')
+            replay=params.get('replayFrom'), terminal=params.get('terminalId'),
+            params=params)) + '\n')
     if method == 'initialize':
         version = params['protocolVersion']
         if version == 1 or scenario == 'lower-version':
@@ -59,8 +81,26 @@ for line in sys.stdin:
         elif scenario == 'malformed':
             send(id=identifier, result=dict(protocolVersion=2, info=False))
         else:
+            session = dict(options={}) if supports_options else {}
+            if startup:
+                session['fork'] = {}
             send(id=identifier, result=dict(protocolVersion=2,
-                info=dict(name='fixture', version='1'), capabilities=dict(session={})))
+                info=dict(name='fixture', version='1'), capabilities=dict(session=session)))
+    elif startup and method in ['session/new', 'session/resume', 'session/fork']:
+        if not supports_options:
+            assert 'configOptions' not in params, params
+        apply_config(params.get('configOptions', []))
+        if method == 'session/resume':
+            assert params['sessionId'] == 'fixture-native', params
+            state('idle')
+            send(id=identifier, result=dict(configOptions=startup_config))
+        else:
+            if method == 'session/fork':
+                assert params['sessionId'] == 'fixture-source', params
+            send(id=identifier, result=dict(sessionId='fixture-native', configOptions=startup_config))
+    elif startup and method == 'session/set_config_option':
+        apply_config([params])
+        send(id=identifier, result=dict(configOptions=startup_config))
     elif method == 'session/new':
         config = [dict(configId='model', name='Model', type='select', currentValue='fixture',
             options=[dict(value='fixture', name='Fixture')])]
@@ -169,6 +209,9 @@ struct RecordingSink {
     events: blocking::Sender<Event>,
     ended: Mutex<Vec<(Option<String>, String)>>,
     pins: Mutex<Vec<Option<u32>>>,
+    configs: Mutex<Vec<Value>>,
+    system: bool,
+    managed_read_only: bool,
 }
 
 impl AgentSink for RecordingSink {
@@ -200,7 +243,9 @@ impl AgentSink for RecordingSink {
         self.push(sid, Event::TurnEnd { usage, stop_reason });
     }
 
-    fn set_config_options(&self, _: &str, _: Value) {}
+    fn set_config_options(&self, _: &str, options: Value) {
+        self.configs.lock().push(options);
+    }
     fn set_agent_session_id(&self, _: &str, _: String) {}
     fn set_session_usage(&self, _: &str, _: SessionUsage) {}
     fn set_worker_background_pins(&self, _: &str, _: u32, pins: Option<u32>) {
@@ -216,11 +261,31 @@ impl AgentSink for RecordingSink {
     }
     fn schedule_wakeup(&self, _: &str, _: i64, _: String) {}
     fn session_is_system(&self, _: &str) -> bool {
-        false
+        self.system
+    }
+    fn session_is_managed_read_only(&self, _: &str) -> bool {
+        self.managed_read_only
     }
     fn broadcast_error(&self, _: Option<String>, _: String) {}
     fn requeue_prompt(&self, _: &str, _: String, _: Vec<Value>, _: Option<String>) {
         panic!("unexpected automatic queue replay");
+    }
+}
+
+fn fixture_spec(provider: &str, scenario: &str, managed: bool) -> LaunchSpec {
+    let mut args = vec!["-I".into(), "-c".into(), ADAPTER.into(), scenario.into()];
+    if managed {
+        args.push("--cowboy-managed-profile=read-only-v1".into());
+    }
+    LaunchSpec {
+        id: provider.into(),
+        command: "python3".into(),
+        args,
+        env: HashMap::from([("COWBOY_CLAUDE_ACP_V2".into(), "1".into())]),
+        remove_env: Vec::new(),
+        remove_env_prefixes: Vec::new(),
+        package_remove_env: BTreeSet::new(),
+        package_remove_env_prefixes: BTreeSet::new(),
     }
 }
 
@@ -236,18 +301,15 @@ fn drive(scenario: &str, expected: Option<&str>) -> Vec<Value> {
         events: event_tx,
         ended: Mutex::default(),
         pins: Mutex::default(),
+        configs: Mutex::default(),
+        system: false,
+        managed_read_only: false,
     });
     let worker_sink: Arc<dyn AgentSink> = sink.clone();
-    let spec = LaunchSpec {
-        id: "codex".into(),
-        command: "python3".into(),
-        args: vec!["-I".into(), "-c".into(), ADAPTER.into(), scenario.into()],
-        env: HashMap::new(),
-        remove_env: Vec::new(),
-        remove_env_prefixes: Vec::new(),
-        package_remove_env: BTreeSet::new(),
-        package_remove_env_prefixes: BTreeSet::new(),
-    };
+    let spec = fixture_spec("codex", scenario, false);
+    let initial_preferences = scenario
+        .starts_with("lost-")
+        .then(|| serde_json::from_value(json!({"model":"fixture"})).unwrap());
     let session = format!("sess-v2-fixture-{}", uuid::Uuid::new_v4());
     let goal_mode = scenario.starts_with("goal-lost-");
     let cmid = if goal_mode {
@@ -256,12 +318,13 @@ fn drive(scenario: &str, expected: Option<&str>) -> Vec<Value> {
         "fixture-message".into()
     };
     let worker = std::thread::spawn(move || {
-        super::super::run_agent_with_sink(
+        super::super::run_agent_with_initial_config(
             &spec,
             &session,
             path,
             NativeStart::New,
             false,
+            initial_preferences,
             rx,
             &worker_sink,
         )
@@ -387,6 +450,220 @@ fn drive(scenario: &str, expected: Option<&str>) -> Vec<Value> {
         .collect()
 }
 
+fn startup_config_fixture(
+    provider: &str,
+    start: NativeStart,
+    supports_options: bool,
+    system: bool,
+    managed_read_only: bool,
+    preferences: serde_json::Map<String, Value>,
+) -> (Vec<Value>, Value) {
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().to_path_buf();
+    let (tx, rx) = mpsc::unbounded_channel();
+    let (ready, ready_rx) = blocking::channel();
+    let (events, _event_rx) = blocking::channel();
+    let sink = Arc::new(RecordingSink {
+        ready,
+        events,
+        ended: Mutex::default(),
+        pins: Mutex::default(),
+        configs: Mutex::default(),
+        system,
+        managed_read_only,
+    });
+    let worker_sink: Arc<dyn AgentSink> = sink.clone();
+    let spec = fixture_spec(
+        provider,
+        if supports_options {
+            "startup-options"
+        } else {
+            "startup-no-options"
+        },
+        managed_read_only,
+    );
+    let session_id = format!("sess-v2-startup-{}", uuid::Uuid::new_v4());
+    let worker = std::thread::spawn(move || {
+        super::super::run_agent_with_initial_config(
+            &spec,
+            &session_id,
+            path,
+            start,
+            false,
+            Some(preferences),
+            rx,
+            &worker_sink,
+        )
+    });
+    ready_rx.recv_timeout(Duration::from_secs(12)).unwrap();
+    drop(tx);
+    assert!(worker.join().unwrap());
+    let frames = std::fs::read_to_string(work.path().join("protocol.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let options = sink.configs.lock().last().unwrap().clone();
+    (frames, options)
+}
+
+#[test]
+fn v2_initial_config_options_are_typed_ordered_and_unique() {
+    use super::super::session_setup::v2_initial_config_options;
+    let capabilities: schema::SessionCapabilities = cast(json!({"options":{}})).unwrap();
+    let preferences = json!({
+        "reasoning_effort":"high", "model":"preferred", "mode":"explicit-mode",
+        "enabled":false, "":true, "numeric":42, "object":{"bad":true}, "null":null
+    });
+    let actual =
+        v2_initial_config_options("claude-code", false, &capabilities, preferences.as_object());
+    assert_eq!(
+        json!(actual),
+        json!([
+            {"configId":"enabled", "type":"boolean", "value":false},
+            {"configId":"mode", "type":"id", "value":"explicit-mode"},
+            {"configId":"model", "type":"id", "value":"preferred"},
+            {"configId":"reasoning_effort", "type":"id", "value":"high"}
+        ])
+    );
+    assert_eq!(
+        json!(v2_initial_config_options(
+            "claude-code",
+            false,
+            &capabilities,
+            None
+        )),
+        json!([{"configId":"mode", "type":"id", "value":"bypassPermissions"}])
+    );
+    assert!(
+        v2_initial_config_options("claude-code", true, &capabilities, preferences.as_object())
+            .is_empty()
+    );
+    assert!(
+        v2_initial_config_options(
+            "claude-code",
+            false,
+            &schema::SessionCapabilities::default(),
+            preferences.as_object()
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn v2_initial_config_preferences_are_applied_on_all_three_session_requests() {
+    for (method, start) in [
+        ("session/new", NativeStart::New),
+        (
+            "session/resume",
+            NativeStart::Resume("fixture-native".into()),
+        ),
+        (
+            "session/fork",
+            NativeStart::Fork(crate::runtime_wire::NativeFork {
+                agent_session_id: "fixture-source".into(),
+                message_id: Some("fork-point".into()),
+            }),
+        ),
+    ] {
+        let preferences = json!({
+            "model":"preferred", "mode":"agent-full-access",
+            "reasoning_effort":"high", "enabled":true
+        });
+        for (capability, system, managed) in [
+            (true, false, false),
+            (false, false, false),
+            (true, true, false),
+            (true, false, true),
+        ] {
+            let (frames, options) = startup_config_fixture(
+                "codex",
+                start.clone(),
+                capability,
+                system,
+                managed,
+                preferences.as_object().unwrap().clone(),
+            );
+            let request = frames
+                .iter()
+                .find(|frame| frame["method"] == method)
+                .unwrap();
+            if capability && !system && !managed {
+                assert_eq!(
+                    request["params"]["configOptions"],
+                    json!([
+                        {"configId":"enabled", "type":"boolean", "value":true},
+                        {"configId":"mode", "type":"id", "value":"agent-full-access"},
+                        {"configId":"model", "type":"id", "value":"preferred"},
+                        {"configId":"reasoning_effort", "type":"id", "value":"high"}
+                    ])
+                );
+                for (id, value) in preferences.as_object().unwrap() {
+                    let option = options
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|option| option["id"] == *id)
+                        .unwrap();
+                    assert_eq!(option["currentValue"], *value);
+                }
+                assert!(
+                    !frames
+                        .iter()
+                        .any(|frame| frame["method"] == "session/set_config_option")
+                );
+            } else {
+                assert!(
+                    request["params"].get("configOptions").is_none(),
+                    "{request}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn v2_initial_config_default_mode_avoids_a_second_rpc_but_keeps_legacy_fallback() {
+    for capability in [true, false] {
+        let (frames, options) = startup_config_fixture(
+            "claude-code",
+            NativeStart::New,
+            capability,
+            false,
+            false,
+            serde_json::Map::new(),
+        );
+        let opened = frames
+            .iter()
+            .find(|frame| frame["method"] == "session/new")
+            .unwrap();
+        let sets: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame["method"] == "session/set_config_option")
+            .collect();
+        if capability {
+            assert_eq!(
+                opened["params"]["configOptions"],
+                json!([{"configId":"mode", "type":"id", "value":"bypassPermissions"}])
+            );
+            assert!(sets.is_empty(), "{sets:?}");
+        } else {
+            assert!(opened["params"].get("configOptions").is_none());
+            assert_eq!(sets.len(), 1);
+            assert_eq!(sets[0]["params"]["configId"], "mode");
+            assert_eq!(sets[0]["params"]["value"], "bypassPermissions");
+        }
+        assert!(
+            options
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|option| option["id"] == "mode"
+                    && option["currentValue"] == "bypassPermissions")
+        );
+    }
+}
+
 #[test]
 fn v2_downgrade_uses_a_fresh_process_and_does_not_reuse_initialization() {
     for scenario in ["lower-version", "explicit-v1"] {
@@ -439,6 +716,18 @@ fn v2_resume_reconciles_retained_insertion_without_replaying_the_prompt() {
             .filter(|frame| frame["method"] == "session/resume")
             .collect();
         assert_eq!(resumes.len(), 1, "{frames:?}");
+        let opened = frames
+            .iter()
+            .find(|frame| frame["method"] == "session/new")
+            .unwrap();
+        assert_eq!(
+            opened["params"]["configOptions"],
+            json!([{"configId":"model", "type":"id", "value":"fixture"}])
+        );
+        assert!(
+            resumes[0]["params"].get("configOptions").is_none(),
+            "transport recovery must not reapply old launch preferences"
+        );
         assert_eq!(
             resumes[0]["replay"]["type"] == "start",
             scenario != "lost-idle"

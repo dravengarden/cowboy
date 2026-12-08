@@ -167,6 +167,16 @@ export const DELEGATION_MEMORY_RECALL_ENV = "COWBOY_CODEX_DELEGATION_MEMORY_RECA
 export const DELEGATION_CONFIG_ARGS_ENV = "COWBOY_CODEX_DELEGATION_CONFIG_ARGS";
 export const EXECUTOR_ROLE_PROMPT =
   "You are an unattended Matrix delegation executor. Do not start reviews (matrix review / review.start / calls.start), do not delegate new tasks, never run hidden codex exec / codex review / claude -p, and never ask the human or start logins or approval flows. Follow the initial brief and report STATUS and EVIDENCE.";
+export const EXECUTOR_COMPACT_PROMPT = [
+  "Summarize this delegated executor session for continuation.",
+  "Preserve:",
+  "(1) task goal, owned files, and explicit constraints;",
+  "(2) exact file paths, symbol/function names, and edits already made;",
+  "(3) verification, build, test, and lint commands run with their exact pass/fail outcomes;",
+  "(4) unresolved errors, blockers, or open questions; and",
+  "(5) exact remaining checklist steps.",
+  "Discard verbose command stdout/stderr dumps, raw directory listings, and superseded exploration.",
+].join(" ");
 
 const DELEGATION_CONFIG_ALLOWLIST = new Set([
   'web_search="disabled"',
@@ -308,7 +318,8 @@ export async function main(args, { loadUpstream = (path) => import(path) } = {})
     await memoryNative(args);
     return;
   }
-  const delegated = args[0] === DELEGATION_PROFILE_FLAG;
+  const delegationProfile = args[0] === DELEGATION_PROFILE_FLAG ? "executor-v1" : null;
+  const delegated = delegationProfile === "executor-v1";
   const effectiveArgs = delegated ? args.slice(1) : args;
   let delegationConfigArgs = [];
   if (delegated) {
@@ -316,7 +327,7 @@ export async function main(args, { loadUpstream = (path) => import(path) } = {})
     delete process.env[DELEGATION_CONFIG_ARGS_ENV];
     delete process.env[DELEGATION_PROFILE_ENV];
     delegationConfigArgs = parseDelegationConfigArguments(rawDelegationConfigArgs);
-    process.env[DELEGATION_PROFILE_ENV] = "executor-v1";
+    process.env[DELEGATION_PROFILE_ENV] = delegationProfile;
     delete process.env.COWBOY_CODEX_PROMPT_SUGGESTIONS;
   } else {
     delete process.env[DELEGATION_PROFILE_ENV];
@@ -351,6 +362,9 @@ export async function main(args, { loadUpstream = (path) => import(path) } = {})
           delegated ? EXECUTOR_ROLE_PROMPT : agentCallsPrompt(extensions),
         ),
       );
+    }
+    if (delegationProfile === "executor-v1") {
+      configuration.push("-c", `compact_prompt=${JSON.stringify(EXECUTOR_COMPACT_PROMPT)}`);
     }
   }
   applyDefaultAuthRequest();

@@ -66,6 +66,8 @@ pub struct WorkerArgs {
     pub workflow_agent_policy: Option<crate::runtime_wire::WorkflowAgentLaunchPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delegation_launch: Option<crate::runtime_wire::DelegationLaunchSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_config_preferences: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 pub(super) struct PendingTurnSettlement {
@@ -712,12 +714,13 @@ async fn run_with_shutdown(
             let sink: Arc<dyn AgentSink> = Arc::new(RemoteSink {
                 shared: Arc::clone(&thread_shared),
             });
-            let settled_cleanly = acp::run_agent_with_sink(
+            let settled_cleanly = acp::run_agent_with_initial_config(
                 &spec,
                 &session_id,
                 cwd,
                 start,
                 service_auth_projected,
+                args.initial_config_preferences,
                 cmd_rx,
                 &sink,
             );
@@ -2885,6 +2888,34 @@ mod tests {
     }
 
     #[test]
+    fn initial_config_preferences_are_launch_arguments_not_retained_worker_state() {
+        let mut args = delegation_worker_args();
+        assert!(args.initial_config_preferences.is_none());
+        args.initial_config_preferences = Some(
+            serde_json::from_value(serde_json::json!({
+                "model":"preferred", "enabled":true
+            }))
+            .unwrap(),
+        );
+        let decoded: WorkerArgs =
+            serde_json::from_value(serde_json::to_value(&args).unwrap()).unwrap();
+        assert_eq!(
+            decoded.initial_config_preferences,
+            args.initial_config_preferences
+        );
+        let launch = execution_launch::worker_launch_declaration(&decoded, None, None, None);
+        assert!(launch.initial_config_preferences.is_none());
+        let snapshot = serde_json::to_value(launch).unwrap();
+        assert!(snapshot.get("initial_config_preferences").is_none());
+        assert!(
+            serde_json::from_value::<crate::runtime_wire::StartSession>(snapshot)
+                .unwrap()
+                .initial_config_preferences
+                .is_none()
+        );
+    }
+
+    #[test]
     fn delegation_worker_args_and_launch_snapshot_round_trip_with_closed_env() {
         let mut args = delegation_worker_args();
         let launch = execution_launch::worker_launch_declaration(&args, None, None, None);
@@ -3175,6 +3206,7 @@ mod tests {
             swarm_policy: None,
             workflow_agent_policy: None,
             delegation_launch: None,
+            initial_config_preferences: None,
         });
         let sink = RemoteSink {
             shared: Arc::clone(&shared),

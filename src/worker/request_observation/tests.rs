@@ -41,6 +41,7 @@ pub(super) fn fixture_input(provider: &str) -> (WorkerArgs, PreparedLaunch) {
         swarm_policy: None,
         workflow_agent_policy: None,
         delegation_launch: None,
+        initial_config_preferences: None,
     };
     (
         args,

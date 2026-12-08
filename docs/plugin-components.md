@@ -83,6 +83,10 @@ moving references are invalid.
 
 ## Independent Plugin releases
 
+Component release 3.208.0 records Codex 3.6.90, adding the profile-owned
+`EXECUTOR_COMPACT_PROMPT` to `executor_v1` delegation launches in
+`plugins/codex/runtime/launch.mjs`. No component changes.
+
 Component release 3.207.0 records `cowboy.provider-sdk` 3.9.0 (additive
 `runtime.delegation_profiles` contract and typed `CodexDelegationConfig`),
 `cowboy.plugin-sdk` 1.24.0, `@cowboy/provider-ui` 3.10.0 (`PROVIDER_SDK_VERSION`

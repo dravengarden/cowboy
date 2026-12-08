@@ -481,9 +481,7 @@ impl Supervisor {
         let extensions = mcp_plan
             .as_ref()
             .map(|_| crate::controller_hooks::launch_extensions(&self.hub, &meta));
-        let configuration = session_configuration(&meta);
-        let budget = self.managed_context_budget(session_id, &configuration);
-        let cache_protection = self.managed_cache_protection(session_id, &configuration);
+        let (budget, cache_protection, initial_config_preferences) = self.launch_preferences(&meta);
         if self.hub.native_fork_staging(session_id) {
             return Err("Native fork setup has not finished yet; retry the fork operation".into());
         }
@@ -503,7 +501,7 @@ impl Supervisor {
             provider_behavior: meta.provider_behavior,
             cwd: cwd.display().to_string(),
             agent_session_id: resume,
-            system: self.hub.session_is_system(session_id),
+            system: meta.system,
             context_window: budget.map(|value| value.context_window),
             auto_compact_token_limit: budget.map(|value| value.auto_compact_token_limit),
             cache_protection,
@@ -518,6 +516,7 @@ impl Supervisor {
             swarm_policy: meta.swarm_policy.map(Box::new),
             workflow_agent_policy: meta.workflow_agent_policy.map(Box::new),
             delegation_launch: self.hub.delegation_launch(session_id)?,
+            initial_config_preferences,
         });
         Ok(())
     }
@@ -1049,9 +1048,7 @@ impl Supervisor {
         if let Some(runtime) = self.router.runtime(&meta.machine_id) {
             runtime.check_account_admission(&meta.provider, &meta.provider_account_id)?;
         }
-        let configuration = session_configuration(&meta);
-        let budget = self.managed_context_budget(session_id, &configuration);
-        let cache_protection = self.managed_cache_protection(session_id, &configuration);
+        let (budget, cache_protection, initial_config_preferences) = self.launch_preferences(&meta);
         let extensions = Some(crate::controller_hooks::launch_extensions(&self.hub, &meta));
         let mcp_plan = crate::controller_hooks::launch_mcp(&self.hub, &meta)
             .map_err(|error| error.to_string())?;
@@ -1087,25 +1084,43 @@ impl Supervisor {
             swarm_policy: meta.swarm_policy.map(Box::new),
             workflow_agent_policy: meta.workflow_agent_policy.map(Box::new),
             delegation_launch: self.hub.delegation_launch(session_id)?,
+            initial_config_preferences,
         })
     }
 
-    fn managed_context_budget(
+    fn launch_preferences(
         &self,
-        session_id: &str,
-        configuration: &cowboy_provider_sdk::ConfigurationBehavior,
-    ) -> Option<crate::deepseek_context::ContextBudget> {
-        let preferences = self.hub.config_preferences(session_id)?;
-        crate::managed_config::context_budget(configuration, &preferences)
-    }
-
-    fn managed_cache_protection(
-        &self,
-        session_id: &str,
-        configuration: &cowboy_provider_sdk::ConfigurationBehavior,
-    ) -> Option<bool> {
-        let preferences = self.hub.config_preferences(session_id)?;
-        crate::managed_config::cache_protection(configuration, &preferences)
+        meta: &crate::model::SessionMeta,
+    ) -> (
+        Option<crate::deepseek_context::ContextBudget>,
+        Option<bool>,
+        Option<serde_json::Map<String, serde_json::Value>>,
+    ) {
+        let configuration = session_configuration(meta);
+        let Some(preferences) = self.hub.config_preferences(&meta.id) else {
+            return (None, None, None);
+        };
+        let native = preferences
+            .as_object()
+            .filter(|_| !meta.system && !self.hub.is_managed_child(&meta.id))
+            .map(|preferences| {
+                preferences
+                    .iter()
+                    .filter(|(key, value)| {
+                        !key.is_empty()
+                            && (value.is_string() || value.is_boolean())
+                            && !crate::managed_config::is_managed(&configuration, key)
+                            && !crate::managed_config::is_internal_preference_key(key)
+                    })
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            })
+            .filter(|map| crate::runtime_wire::initial_config_preferences_json(map).is_some());
+        (
+            crate::managed_config::context_budget(&configuration, &preferences),
+            crate::managed_config::cache_protection(&configuration, &preferences),
+            native,
+        )
     }
 
     /// The live worker's self-reported `cache_protection` launch policy, if a
@@ -1547,6 +1562,7 @@ mod tests {
                 swarm_policy: None,
                 workflow_agent_policy: None,
                 delegation_launch: None,
+                initial_config_preferences: None,
             }),
             state: WorkerState::Crashed,
             agent_session_id: Some("codex-thread-1".to_owned()),
@@ -1603,6 +1619,94 @@ mod tests {
         let router = RuntimeRouter::new();
         router.install("hawk".to_owned(), runtime);
         Supervisor::new(hub, root, 0, router)
+    }
+
+    #[tokio::test]
+    async fn initial_config_preferences_filter_host_managed_and_interactive_only_values() {
+        let root = TestDir::new();
+        for (system, managed) in [(false, false), (true, false), (false, true)] {
+            let mut meta = serde_json::json!({
+                "id":"s", "provider":"codex-deepseek", "provider_version":"fixture",
+                "provider_generation_digest":"fixture", "machine_id":"hawk",
+                "cwd":root.path().display().to_string(), "title":"fixture",
+                "status":"exited", "system":system
+            });
+            if managed {
+                meta["provider"] = serde_json::json!("codex");
+                meta["execution_binding"] = serde_json::json!({
+                    "schema":1, "phase":"managed_child", "session_id":"s",
+                    "parent_session_id":"parent", "machine_id":"hawk",
+                    "workspace_id":"project", "cwd":root.path().display().to_string(),
+                    "profile":"read_only_v1"
+                });
+            }
+            let hub = Hub::new();
+            // Include malformed legacy values and host-only preference keys
+            // that a current setter would not admit.
+            let preferences = serde_json::json!({
+                "model":"chosen", "enabled":true, "reasoning_effort":"high",
+                "deepseek_context":"680k", "deepseek_cache_protection":false,
+                "deepseek_cache_protection_owner":true, "": "empty", "invalid": 1,
+                "object":{"nested":true}
+            });
+            hub.restore_reconciling_runtime(vec![crate::core::RestoredSession {
+                meta: serde_json::from_value(meta).unwrap(),
+                log: Vec::new(),
+                event_count: 0,
+                reached_start: true,
+                next_seq: 1,
+                queue: Vec::new(),
+                drafts: Vec::new(),
+                config_options: None,
+                config_preferences: preferences,
+                mobile_review_state: serde_json::Value::Null,
+                folder_id: None,
+                last_event_at_ms: None,
+            }]);
+            let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+            runtime.connect_for_test();
+            let supervisor = remote_supervisor(hub, Arc::clone(&runtime), root.0.clone());
+            let expected = (!system && !managed).then(|| {
+                serde_json::from_value(serde_json::json!({
+                    "model":"chosen", "enabled":true, "reasoning_effort":"high"
+                }))
+                .unwrap()
+            });
+            let launch = supervisor.start_session("s").unwrap();
+            assert_eq!(launch.initial_config_preferences, expected);
+            assert_eq!(launch.system, system);
+            supervisor
+                .ensure_worker(
+                    "s",
+                    &provider::remote_generation(&launch.provider).unwrap(),
+                    root.path(),
+                    Some("native-thread".into()),
+                )
+                .unwrap();
+            assert!(runtime.pending_for_test().iter().any(|command| matches!(
+                command, CoreCommand::EnsureSession { session }
+                    if session.agent_session_id.as_deref() == Some("native-thread")
+                        && session.initial_config_preferences == expected
+            )));
+        }
+    }
+
+    #[tokio::test]
+    async fn initial_config_preferences_omit_oversized_launch_hints() {
+        let root = TestDir::new();
+        let hub = Hub::new();
+        preparing_web_session(&hub, &root.path().display().to_string());
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        runtime.connect_for_test();
+        let supervisor = remote_supervisor(hub.clone(), runtime, root.0.clone());
+        let value = serde_json::json!(
+            "x".repeat(crate::runtime_wire::MAX_INITIAL_CONFIG_PREFERENCES_BYTES)
+        );
+        hub.set_config_preference("s", "model".into(), value.clone())
+            .unwrap();
+        let launch = supervisor.start_session("s").unwrap();
+        assert!(launch.initial_config_preferences.is_none());
+        assert_eq!(hub.config_preferences("s").unwrap()["model"], value);
     }
 
     #[tokio::test]
@@ -3192,15 +3296,16 @@ mod tests {
                 command,
                 CoreCommand::EnsureSession { session }
                     if session.agent_session_id.as_deref() == Some("codex-thread-1")
+                        && session.initial_config_preferences.as_ref().is_some_and(|preferences|
+                            preferences.get("model") == Some(&serde_json::json!("gpt-test")))
             )
         }));
-        assert!(pending.iter().any(|command| {
-            matches!(
-                command,
-                CoreCommand::SetConfigOption { config_id, value, .. }
-                    if config_id == "model" && value == &serde_json::json!("gpt-test")
-            )
-        }));
+        assert!(
+            !pending
+                .iter()
+                .any(|command| matches!(command, CoreCommand::SetConfigOption { .. })),
+            "the replacement will reconcile preferences from its own startup snapshot"
+        );
         assert!(pending.iter().any(|command| {
             matches!(command, CoreCommand::StopSession { command_id, .. } if command_id.starts_with("reset-"))
         }));
