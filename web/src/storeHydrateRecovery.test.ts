@@ -1,0 +1,145 @@
+import { test } from "bun:test";
+import {
+  type ClientSnapshot,
+  type Mutation,
+  replicatedStore,
+  snapshotPatch,
+} from "@cowboy/state-sync";
+import { IdbPersistenceError } from "@cowboy/state-sync-idb";
+import { assertEquals, assertRejects } from "../../tools/test-assert.ts";
+import { FakeIndexedDb } from "./idbPersistence.fixture.ts";
+import { createProductSyncDatabase, type SyncDataset } from "./productSyncDatabase.ts";
+
+const dataset: SyncDataset = {
+  schema: "dravengarden.cowboy.product-sync-dataset/v1",
+  dataset_id: `dataset-${"a".repeat(64)}`,
+  user_id: "user-1",
+  database_version: 2,
+  outbox_contract: "atomic-delta-v1",
+};
+const scope = { kind: "service", state: "title" } as const;
+const key = `cowboy:dataset:${dataset.dataset_id}:service:title`;
+const mutators = {
+  rename: (value: Record<string, string>, args: { id: string; title: string }) => ({
+    ...value,
+    [args.id]: args.title,
+  }),
+};
+function rename(id: string): Mutation {
+  return {
+    id,
+    client: "previous",
+    name: "rename",
+    args: { id, title: "Restored title" },
+  };
+}
+
+test("a principal-less read can be retried on the same product outbox after binding", async () => {
+  const factory = new FakeIndexedDb();
+  let principal: string | undefined;
+  const database = createProductSyncDatabase(
+    () => principal,
+    async () => dataset,
+    { factory },
+  );
+  const cached: ClientSnapshot<Record<string, string>> = {
+    base: { version: 1, value: {} },
+    pending: [rename("old")],
+  };
+  factory.data.set(key, cached);
+  const sent: Mutation[] = [];
+  const store = replicatedStore({
+    initial: {},
+    clientId: "current",
+    mutators,
+    local: database.outbox<Record<string, string>>(scope),
+    send: (m) => sent.push(m),
+  });
+  try {
+    await assertRejects(
+      () => store.hydrate(),
+      Error,
+      "Product dataset requires an authenticated principal",
+    );
+    assertEquals(factory.requests.length, 0);
+    assertEquals(factory.data.get(key), cached);
+    principal = dataset.user_id;
+    await store.hydrate();
+    const saved = await store.mutateDurably(
+      "rename",
+      { id: "new", title: "New title" },
+      "authored",
+    );
+    assertEquals(store.get(), { old: "Restored title", new: "New title" });
+    assertEquals(sent, [saved]);
+    assertEquals(factory.data.get(key), { base: cached.base, pending: [rename("old"), saved] });
+  } finally {
+    await store.dispose();
+    await database.dispose();
+  }
+});
+
+test("a failed hydration correction retries the write without adopting the product delta baseline twice", async () => {
+  const factory = new FakeIndexedDb();
+  const database = createProductSyncDatabase(
+    () => dataset.user_id,
+    async () => dataset,
+    { factory },
+  );
+  const cached: ClientSnapshot<Record<string, string>> = {
+    base: { version: 1, value: {} },
+    pending: [rename("old"), rename("later"), rename("unsent")],
+  };
+  factory.data.set(key, cached);
+  const local = database.outbox<Record<string, string>>(scope);
+  let writes = 0;
+  let reads = 0;
+  const sent: Mutation[] = [];
+  const store = replicatedStore({
+    initial: {},
+    clientId: "current",
+    mutators,
+    send: (m) => sent.push(m),
+    saveDebounceMs: 60_000,
+    local: {
+      ...local,
+      load: () => {
+        reads += 1;
+        return local.load();
+      },
+      save: (value) =>
+        ++writes === 1
+          ? Promise.reject(new IdbPersistenceError("transaction_aborted"))
+          : local.save(value),
+    },
+  });
+  try {
+    store.confirm(["old"]);
+    await assertRejects(() => store.hydrate(), IdbPersistenceError, "transaction_aborted");
+    assertEquals(factory.data.get(key), cached);
+    // The live socket may advance the base and confirm another row while the
+    // hydration write remains failed. Retry the current snapshot, not stale data.
+    const live = { old: "Confirmed title", later: "Later title" };
+    store.applyPatch(snapshotPatch(2, live, ["later"]));
+    await store.hydrate();
+    assertEquals(reads, 1);
+    assertEquals(store.pending(), [rename("unsent")]);
+    assertEquals(factory.data.get(key), {
+      base: { version: 2, value: live },
+      pending: [rename("unsent")],
+    });
+    const saved = await store.mutateDurably(
+      "rename",
+      { id: "new", title: "New title" },
+      "authored",
+    );
+    assertEquals(sent, [saved]);
+    assertEquals(factory.data.get(key), {
+      base: { version: 2, value: live },
+      pending: [rename("unsent"), saved],
+    });
+  } finally {
+    await store.dispose();
+    await database.dispose();
+  }
+});
