@@ -117,6 +117,7 @@ export function DesktopSidebarFolderActions({
         placement="right-start"
         boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
         boundaryAxis="vertical"
+        fuseOnHover
         enabled={!movePicking}
         actions={actions}
         tooltipContent={tooltipContent}

@@ -17,7 +17,6 @@ import type { SessionFolder, SessionFoldersValue } from "../sessionFolders";
 import {
   DesktopSessionRowTitle,
   FolderIdentityTooltip,
-  folderIdentityHasInformation,
   SessionFolderTitle,
   SessionRowGrip,
   SessionRowTitle,
@@ -216,13 +215,6 @@ export function DesktopFolderActionsWithHint({
           </Box>
         </>
       }
-      hasInformationGain={(anchor) => {
-        const title = anchor.querySelector("[data-desktop-folder-title]");
-        return (
-          folderIdentityHasInformation(row, folders) ||
-          Boolean(title && title.scrollWidth > title.clientWidth)
-        );
-      }}
     />
   );
 }

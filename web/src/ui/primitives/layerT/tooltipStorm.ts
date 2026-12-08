@@ -45,6 +45,7 @@ export interface TooltipIntent {
     | {
         readonly onPhase: (phase: ContextDockPhase) => void;
         readonly canFuse: (target: EventTarget | null) => boolean;
+        readonly fuseOnHover?: boolean | undefined;
         readonly containsSurface: (target: EventTarget | null) => boolean;
         readonly containsAction: (target: EventTarget | null) => boolean;
         readonly containsFocus: (target: EventTarget | null) => boolean;
@@ -108,8 +109,13 @@ export class TooltipStorm {
       if (current.focusedAt !== undefined && intent.dock) {
         current.focusedAt = undefined;
         this.rest.reset();
-        intent.dock.onPhase("hover");
-        this.scheduleFusion(current, TOOLTIP_ENTER_DELAY.list);
+        if (intent.dock.fuseOnHover && intent.dock.canFuse(current.pointerTarget ?? null)) {
+          current.fused = true;
+          intent.dock.onPhase("fused");
+        } else {
+          intent.dock.onPhase("hover");
+          this.scheduleFusion(current, TOOLTIP_ENTER_DELAY.list);
+        }
       }
       return true;
     }
@@ -146,12 +152,18 @@ export class TooltipStorm {
       } else {
         candidate.cancelEnter = undefined;
         candidate.visible = true;
-        candidate.intent.onShow();
-        if (candidate.intent.dock && this.current === candidate) {
-          this.scheduleFusion(
-            candidate,
-            Math.max(0, candidate.enteredAt + TOOLTIP_ENTER_DELAY.list - this.clock.now()),
-          );
+        const dock = candidate.intent.dock;
+        if (dock?.fuseOnHover && dock.canFuse(candidate.pointerTarget ?? null)) {
+          candidate.fused = true;
+          dock.onPhase("fused");
+        } else {
+          candidate.intent.onShow();
+          if (dock && this.current === candidate) {
+            this.scheduleFusion(
+              candidate,
+              Math.max(0, candidate.enteredAt + TOOLTIP_ENTER_DELAY.list - this.clock.now()),
+            );
+          }
         }
       }
     });
@@ -215,6 +227,20 @@ export class TooltipStorm {
     const dock = current.intent.dock;
     if (
       this.current === current &&
+      dock?.fuseOnHover &&
+      current.focusedAt !== undefined &&
+      this.clock.now() >= this.cooldownUntil &&
+      current.intent.containsPointer(target) &&
+      !dock.containsSurface(target) &&
+      dock.canFuse(target)
+    ) {
+      current.focusedAt = undefined;
+      current.fused = true;
+      dock.onPhase("fused");
+      return;
+    }
+    if (
+      this.current === current &&
       dock &&
       current.focusedAt === undefined &&
       current.visible &&
@@ -225,7 +251,12 @@ export class TooltipStorm {
       !dock.containsSurface(target)
     ) {
       this.rest.reset();
-      this.scheduleFusion(current, TOOLTIP_ENTER_DELAY.list);
+      if (dock.fuseOnHover && dock.canFuse(target)) {
+        current.fused = true;
+        dock.onPhase("fused");
+      } else {
+        this.scheduleFusion(current, TOOLTIP_ENTER_DELAY.list);
+      }
     }
   }
 

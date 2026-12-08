@@ -44,7 +44,17 @@ export function checkBounds(host: HTMLElement) {
           d.left >= bounds.right,
         "Exterior dock overlaps its host",
       );
-      check(d.left >= pane.left && d.right <= pane.right + 1, "dock escaped sidebar column");
+      const sideRail =
+        dock.dataset.uiContextDockPlacement?.startsWith("right") ||
+        dock.dataset.uiContextDockPlacement?.startsWith("left");
+      if (sideRail) {
+        check(
+          d.left >= 0 && d.right <= window.innerWidth + 1 && d.top >= pane.top - 1 && d.bottom <= pane.bottom + 1,
+          "side-rail dock escaped viewport or sidebar vertical bounds",
+        );
+      } else {
+        check(d.left >= pane.left && d.right <= pane.right + 1, "dock escaped sidebar column");
+      }
       check(
         actions.every((button) => button.tabIndex === -1 && !button.hasAttribute("title")),
         "dock commands stole Tab stops or emitted native tooltips",

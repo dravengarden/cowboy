@@ -288,6 +288,28 @@ test("focus-to-hover on the same row preserves the existing dock then uses a fre
   assert.deepEqual(f.events, ["a:focus", "a:hover", "a:fused"]);
 });
 
+test("fuseOnHover reveals fused tooltip immediately on hover and on hovering a focused row", () => {
+  const f = fixture();
+  const base = f.dock("side");
+  const side: TooltipIntent = {
+    ...base,
+    dock: { ...base.dock!, fuseOnHover: true },
+  };
+  f.storm.enter(side);
+  f.clock.advance(CONTEXT_DOCK_ENTER_MS - 1);
+  assert.deepEqual(f.events, []);
+  f.clock.advance(1);
+  assert.deepEqual(f.events, ["side:fused"]);
+  f.storm.focusDock(side);
+  assert.equal(f.events.at(-1), "side:focus");
+  f.storm.enter(side);
+  assert.equal(f.events.at(-1), "side:fused");
+  f.storm.focusDock(side);
+  assert.equal(f.events.at(-1), "side:focus");
+  f.point(f.row);
+  assert.equal(f.events.at(-1), "side:fused");
+});
+
 test("pointerdown on a live action survives until click; typing, drag, wheel and popup membership dismiss", () => {
   const f = fixture();
   const doc = new EventTarget();

@@ -60,6 +60,9 @@ export interface ContextDockProps {
   bottomObstacleSelector?: string | undefined;
   placement?: ContextDockPlacement | undefined;
   enabled?: boolean | undefined;
+  /** Show the fused tooltip info immediately on hover reveal (e.g. Sidebar
+   * side-rail inspector cards whose read-only info zone is pointer-transparent). */
+  fuseOnHover?: boolean | undefined;
   tooltipContent?: ReactNode;
   hasInformationGain?: ((anchor: HTMLElement) => boolean) | undefined;
 }
@@ -81,15 +84,18 @@ function actionCaption(action: ContextDockAction) {
 export function ContextDockActionStrip({
   actions,
   focused,
+  header = false,
   onCaption,
   onInvoke,
 }: {
   actions: readonly ContextDockAction[];
   focused: boolean;
+  header?: boolean | undefined;
   onCaption?: ((key: string | null) => void) | undefined;
   onInvoke: (key: string) => void;
 }) {
   const tokens = useUiTokens();
+  const topRadius = `calc(${uiSize(UI_RADIUS.control)} - 1px)`;
   return (
     <Box
       data-ui-context-dock-actions=""
@@ -102,6 +108,11 @@ export function ContextDockActionStrip({
         minHeight: `calc(${uiSize(24)} - 2px)`,
         gap: 0,
         pointerEvents: "auto",
+        ...(header && {
+          bgcolor: tokens.surface.panel,
+          borderTopLeftRadius: topRadius,
+          borderTopRightRadius: topRadius,
+        }),
         "& > * + *": { borderLeft: `1px solid ${tokens.border.subtle}` },
       }}
     >
@@ -469,8 +480,8 @@ function DockSurface({
     (phase === "focus" || anchor.contains(document.activeElement)) &&
     parentScope?.focused !== false;
   // Do not restart an entrance when a pure keyboard dock gains a hover dwell.
-  const enteredFromHover = useRef(phase === "hover");
-  if (phase !== "hover") enteredFromHover.current = false;
+  const enteredFromHover = useRef(phase !== "focus");
+  if (phase === "focus") enteredFromHover.current = false;
   const scheduleRef = useRef<(() => void) | null>(null);
   useLayoutEffect(
     () =>
@@ -516,7 +527,7 @@ function DockSurface({
         tokens,
         tooltipLayerZIndex(theme.zIndex.snackbar),
         focused,
-        enteredFromHover.current && phase === "hover",
+        enteredFromHover.current && phase !== "focus",
       )}
     >
       {/* All possible captions determine intrinsic width without adding
@@ -535,10 +546,11 @@ function DockSurface({
         <ContextDockActionStrip
           actions={actions}
           focused={focused}
+          header={phase === "fused" && hasInfo}
           onCaption={setCaptionKey}
           onInvoke={invoke}
         />
-        {phase === "fused" && tooltipContent != null && (
+        {phase === "fused" && hasInfo && (
           <Box
             data-ui-context-dock-info=""
             sx={{ borderTop: `1px solid ${tokens.border.subtle}`, pointerEvents: "none" }}
@@ -611,6 +623,9 @@ export function ContextDock(props: ContextDockProps) {
         onDismiss: () => setView(null),
         dock: {
           onPhase,
+          get fuseOnHover() {
+            return Boolean(latest.current.fuseOnHover);
+          },
           canFuse: (target) =>
             !contains(surface.current, target) &&
             latest.current.tooltipContent != null &&

@@ -138,6 +138,7 @@ test("AppCockpitTopBar sidebar toggle uses ChromeAction with WS keycap and left-
     const src = await readDesktop(rel);
     assert(src.includes('placement="right-start"'));
     assert(src.includes('boundaryAxis="vertical"'));
+    assert(src.includes("fuseOnHover"));
   }
   const childFold = await readDesktop("../sessions/DesktopSessionChildFold.tsx");
   assert(childFold.includes('placement="right"'));
