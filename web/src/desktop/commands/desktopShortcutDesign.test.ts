@@ -3,6 +3,14 @@ import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
 import { assert, assertEquals } from "../../../../tools/test-assert.ts";
 import { readComposerSource } from "../../appSource.test.ts";
+import { publishSessionJumpTargets } from "./sessionJump";
+import { shortcutRegistrationConflict } from "./shortcutRegistrationPolicy";
+import { buildWorkspaceCommands, type CommandHostState } from "./workspaceCommands";
+import {
+  DESKTOP_SHORTCUTS,
+  DESKTOP_WORKSPACE_KEYS,
+  desktopLeaderSequence,
+} from "./workspaceShortcuts";
 
 const provider = await readDesktopCommandProviderSource();
 // The host registers `␣C` through the Conversation/Review view command.
@@ -69,6 +77,85 @@ test("workspace destinations are sequences rather than direct bare keys", () => 
     assert(host.includes(`DESKTOP_WORKSPACE_KEYS.${key}`));
   }
   assertEquals(host.includes('id: "conversation.focusTranscript"'), false);
+});
+
+test("global fuzzy search and its aliases never depend on visible Sessions rows", () => {
+  const calls: string[] = [];
+  const live = {
+    current: {
+      draftOpen: false,
+      workspace: { collapsedPanes: { sessions: false, prompt: false, conversation: false } },
+      leader: { open: (layer: string) => calls.push(`leader:${layer}`) },
+      openPalette: (scope: string) => calls.push(`palette:${scope}`),
+    } as CommandHostState,
+  };
+  const commands = buildWorkspaceCommands(live);
+  const fuzzy = commands.find((command) => command.id === "workspace.fuzzySearch")!;
+  const palette = commands.find((command) => command.id === "commandPalette.open")!;
+  const jump = commands.find((command) => command.id === "session.jumpVisible")!;
+  assertEquals(fuzzy.sequence, desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.switchSession));
+  assertEquals(palette.sequence, desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.commandPalette));
+  assertEquals(palette.shortcut, DESKTOP_SHORTCUTS.commands);
+  assertEquals(jump.sequence, desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.sessionsJump));
+  for (const command of [fuzzy, palette, jump]) {
+    assertEquals(shortcutRegistrationConflict(command, commands), null);
+    assertEquals(command.when, undefined);
+    assertEquals(command.contexts, undefined);
+    assertEquals(command.regions, undefined);
+  }
+
+  let mounted = false;
+  let visible = false;
+  let sidebarReads = 0;
+  const row = {
+    isConnected: true,
+    getClientRects: () => (visible ? [{}] : []),
+    getBoundingClientRect: () => ({ top: 1, left: 1, bottom: 2, right: 2, width: 1, height: 1 }),
+    matches: () => false,
+    closest: () => null,
+    parentElement: null,
+  };
+  const globals = {
+    document: {
+      querySelector: () => {
+        sidebarReads++;
+        return mounted ? { querySelector: () => row } : null;
+      },
+    },
+    CSS: { escape: (key: string) => key },
+    getComputedStyle: () => ({ visibility: "visible", display: "block" }),
+  };
+  const descriptors = Object.keys(globals).map(
+    (key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)] as const,
+  );
+  try {
+    for (const [key, value] of Object.entries(globals)) {
+      Object.defineProperty(globalThis, key, { configurable: true, value });
+    }
+    publishSessionJumpTargets([{ id: "a", label: "a", title: "Alpha", detail: "", current: true }]);
+    for (const state of [
+      { mounted: false, visible: false },
+      { mounted: true, visible: false },
+      { mounted: true, visible: true },
+    ]) {
+      mounted = state.mounted;
+      visible = state.visible;
+      calls.length = 0;
+      sidebarReads = 0;
+      fuzzy.run();
+      palette.run();
+      assertEquals(calls, ["palette:all", "palette:all"]);
+      assertEquals(sidebarReads, 0);
+      jump.run();
+      assertEquals(calls.at(-1), visible ? "leader:sessions" : "palette:sessions");
+    }
+  } finally {
+    publishSessionJumpTargets([]);
+    for (const [key, descriptor] of descriptors) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else Reflect.deleteProperty(globalThis, key);
+    }
+  }
 });
 
 test("low-frequency Option letter bindings are palette-only", () => {

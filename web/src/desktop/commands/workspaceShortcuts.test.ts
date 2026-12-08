@@ -7,9 +7,11 @@ import {
   DESKTOP_LEADER_GROUPS,
   DESKTOP_WORKSPACE_COMMANDS,
   DESKTOP_WORKSPACE_KEYS,
+  DESKTOP_SHORTCUTS,
   DESKTOP_DOCUMENT_COMMANDS,
   DESKTOP_DOCUMENT_KEYS,
   desktopLeaderSequence,
+  desktopLeaderGroupKey,
   DESKTOP_WORKSPACE_PREFIX,
   desktopLeaderKey,
   desktopLeaderLabel,
@@ -112,10 +114,23 @@ test("every prefix continuation has one stable command meaning", () => {
     ".": "sync.retry",
     r: "item.rename",
     o: "session.recent",
-    " ": "session.switch",
+    " ": "workspace.fuzzySearch",
     tab: "session.alternate",
     k: "commandPalette.open",
   });
+});
+
+test("double leader searches globally and Sessions Jump owns its own grouped path", () => {
+  assertEquals(DESKTOP_WORKSPACE_KEYS.switchSession, " ");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.switchSession), "␣␣");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.commandPalette, "K");
+  assertEquals(DESKTOP_SHORTCUTS.commands, "Mod+Shift+P");
+  assertEquals(DESKTOP_WORKSPACE_KEYS.sessionsJump, "SJ");
+  assertEquals(desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.sessionsJump), "␣SJ");
+  assertEquals(
+    desktopLeaderGroupKey({ sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.sessionsJump) }),
+    { group: "s", key: "j" },
+  );
 });
 
 test("Fold group uses mnemonic pane letters, Zoom and Expand All", () => {
@@ -219,9 +234,6 @@ test("an open Draft's actions are root keys, not a group", () => {
     // Only surface-scoped meaning: Rename (`R`),
     // which maps to the Draft's title on a Draft page.
     const session = DESKTOP_WORKSPACE_COMMANDS[key];
-    assertEquals(
-      session === undefined || session === "item.rename",
-      true,
-    );
+    assertEquals(session === undefined || session === "item.rename", true);
   }
 });

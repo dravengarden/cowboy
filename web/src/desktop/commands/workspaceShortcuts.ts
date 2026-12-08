@@ -94,7 +94,7 @@ export const DESKTOP_DOCUMENT_COMMANDS: Readonly<Record<string, string>> = {
   e: "document.export",
 };
 
-/** Labels for the `␣␣` session switcher: home row first, then the rest. */
+/** Labels for Sessions → Jump (`␣SJ`): home row first, then the rest. */
 export const DESKTOP_JUMP_LABELS = "asdfghjklqwertyuiopzxcvbnm";
 
 /**
@@ -102,6 +102,7 @@ export const DESKTOP_JUMP_LABELS = "asdfghjklqwertyuiopzxcvbnm";
  * key (`␣MB`). Every slot, sequence and help row derives from these.
  */
 export const DESKTOP_WORKSPACE_KEYS = {
+  // LazyVim's <leader><leader>: global fuzzy search, not a row label layer.
   switchSession: " ",
   // Alt-Tab: back to the previous Session or Draft; `␣O` lists the rest.
   alternateSession: DESKTOP_LEADER_TAB,
@@ -122,6 +123,7 @@ export const DESKTOP_WORKSPACE_KEYS = {
   sessionsWorkspace: "S1",
   sessionsAutomations: "S2",
   sessionsTrash: "S3",
+  sessionsJump: "SJ",
   sessionsFold: "SZ",
   sessionsNewFolder: "SN",
   sessionsOrganize: "SP",
@@ -263,6 +265,7 @@ export const DESKTOP_SHORTCUTS = {
   sessionsWorkspace: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsWorkspace),
   sessionsAutomations: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsAutomations),
   sessionsTrash: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsTrash),
+  sessionsJump: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.sessionsJump),
   commandPalette: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.commandPalette),
   runConfig: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.runConfig),
   stageZen: desktopWorkspaceSequence(DESKTOP_WORKSPACE_KEYS.stageZen),
@@ -363,7 +366,7 @@ export const DESKTOP_WORKSPACE_COMMANDS: Readonly<Record<string, string>> = {
   ".": "sync.retry",
   r: "item.rename",
   o: "session.recent",
-  " ": "session.switch",
+  " ": "workspace.fuzzySearch",
   tab: "session.alternate",
   k: "commandPalette.open",
 };

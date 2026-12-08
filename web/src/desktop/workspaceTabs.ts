@@ -7,16 +7,24 @@
 // it makes the tab permanent. Pinned tabs lead the strip and survive every
 // bulk close.
 
-import { useSyncExternalStore } from "react";
+import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
+import { currentSessions, useStoreSelector } from "../store";
+import {
+  coldestDesktopTab,
+  type DesktopTabFrecency,
+  recordDesktopTabVisit,
+  sessionHasDesktopTabWork,
+  type WorkingSetTabLike,
+} from "./desktopTabWorkingSet";
+import { currentDesktopVisitKey, useDesktopVisits } from "./sessionVisits";
 
 const STORAGE_KEY = "cowboy.desktop.tabs.v1";
 export const DESKTOP_TAB_LIMIT = 40;
 export const DESKTOP_TAB_SHORTCUT_SLOTS = 10;
 const CLOSED_LIMIT = 20;
+let recentTabVisits: readonly string[] = [];
 
-export interface DesktopTab {
-  readonly key: string;
-  readonly pinned: boolean;
+export interface DesktopTab extends WorkingSetTabLike {
   /** Replaced by the next item opened unless it is kept first. */
   readonly preview: boolean;
 }
@@ -33,32 +41,94 @@ function pinnedCount(tabs: readonly DesktopTab[]): number {
   return tabs.filter((tab) => tab.pinned).length;
 }
 
+/** Override the clock or live eviction inputs in deterministic callers. */
+interface DesktopTabOpenOptions {
+  now?: number;
+  currentKey?: string | null;
+  activeWorkKeys?: ReadonlySet<string>;
+  visits?: readonly string[];
+}
+
+function trimOpenTabs(
+  tabs: DesktopTab[],
+  incomingKey: string,
+  currentKey: string | null,
+  now: number,
+  options: DesktopTabOpenOptions,
+): void {
+  if (tabs.length <= DESKTOP_TAB_LIMIT) return;
+  const activeWork =
+    options.activeWorkKeys ??
+    new Set(
+      currentSessions()
+        .filter(sessionHasDesktopTabWork)
+        .map((session) => session.id),
+    );
+  const visits = options.visits ?? [
+    ...new Set([
+      ...recentTabVisits,
+      ...tabs
+        .filter((tab) => tab.frecency !== undefined)
+        .sort((a, b) => (b.frecency?.lastAt ?? 0) - (a.frecency?.lastAt ?? 0))
+        .map((tab) => tab.key),
+    ]),
+  ];
+  while (tabs.length > DESKTOP_TAB_LIMIT) {
+    const candidates = tabs
+      .filter((tab) => tab.key !== incomingKey)
+      .map((tab) => (activeWork.has(tab.key) ? { ...tab, activeWork: true } : tab));
+    const cold = coldestDesktopTab(candidates, currentKey, visits, now);
+    if (!cold) break; // Never discard a pin or the current tab to enforce the cap.
+    tabs.splice(
+      tabs.findIndex((tab) => tab.key === cold.key),
+      1,
+    );
+  }
+}
+
 function inserted(
   tabs: readonly DesktopTab[],
   tab: DesktopTab,
   after: string | null,
+  options: DesktopTabOpenOptions,
+  now: number,
+  currentFallback: string | null,
 ): DesktopTab[] {
   const anchor = tabs.findIndex((candidate) => candidate.key === after);
   const at = Math.max(pinnedCount(tabs), anchor === -1 ? tabs.length : anchor + 1);
   const next = [...tabs.slice(0, at), tab, ...tabs.slice(at)];
-  // Past the limit the leftmost unpinned tab makes room.
-  while (next.length > DESKTOP_TAB_LIMIT) {
-    const drop = next.findIndex((candidate) => !candidate.pinned && candidate.key !== tab.key);
-    if (drop === -1) break;
-    next.splice(drop, 1);
-  }
+  const active =
+    options.currentKey === undefined
+      ? (currentDesktopVisitKey() ?? currentFallback)
+      : options.currentKey;
+  trimOpenTabs(next, tab.key, active, now, options);
   return next;
 }
 
-/** Give `key` a tab. An existing tab is left alone; otherwise the preview tab
+/** Visit `key`. An existing tab keeps its position; otherwise the preview tab
  * is replaced in place, or a new preview tab opens right of `after`. */
 export function withDesktopTab(
   state: DesktopTabs,
   key: string,
   after: string | null = null,
+  options: DesktopTabOpenOptions = {},
 ): DesktopTabs {
-  if (state.tabs.some((tab) => tab.key === key)) return state;
-  const opened: DesktopTab = { key, pinned: false, preview: true };
+  const now = options.now ?? Date.now();
+  if (state.tabs.some((tab) => tab.key === key)) {
+    if (after === key) return state; // Repeated effects for the same arrival are not visits.
+    return {
+      ...state,
+      tabs: state.tabs.map((tab) =>
+        tab.key === key ? { ...tab, frecency: recordDesktopTabVisit(tab.frecency, now) } : tab,
+      ),
+    };
+  }
+  const opened: DesktopTab = {
+    key,
+    pinned: false,
+    preview: true,
+    frecency: recordDesktopTabVisit(undefined, now),
+  };
   const preview = state.tabs.findIndex((tab) => tab.preview);
   if (preview !== -1) {
     return {
@@ -66,7 +136,7 @@ export function withDesktopTab(
       tabs: state.tabs.map((tab, index) => (index === preview ? opened : tab)),
     };
   }
-  return { ...state, tabs: inserted(state.tabs, opened, after) };
+  return { ...state, tabs: inserted(state.tabs, opened, after, options, now, key) };
 }
 
 export function keepDesktopTab(state: DesktopTabs, key: string): DesktopTabs {
@@ -83,7 +153,7 @@ export function toggleDesktopTabPin(state: DesktopTabs, key: string): DesktopTab
   if (!tab) return state;
   const rest = state.tabs.filter((candidate) => candidate.key !== key);
   const at = pinnedCount(rest);
-  const next: DesktopTab = { key, pinned: !tab.pinned, preview: false };
+  const next: DesktopTab = { ...tab, pinned: !tab.pinned, preview: false };
   return { ...state, tabs: [...rest.slice(0, at), next, ...rest.slice(at)] };
 }
 
@@ -166,13 +236,20 @@ export function reopenDesktopTab(
   state: DesktopTabs,
   exists: (key: string) => boolean,
   after: string | null = null,
+  options: DesktopTabOpenOptions = {},
 ): { state: DesktopTabs; key: string | null } {
   const closed = [...state.closed];
   while (closed.length > 0) {
     const key = closed.pop()!;
     if (!exists(key) || state.tabs.some((tab) => tab.key === key)) continue;
     const tab: DesktopTab = { key, pinned: false, preview: false };
-    return { state: { closed, tabs: inserted(state.tabs, tab, after) }, key };
+    return {
+      state: {
+        closed,
+        tabs: inserted(state.tabs, tab, after, options, options.now ?? Date.now(), after),
+      },
+      key,
+    };
   }
   return { state: { ...state, closed }, key: null };
 }
@@ -207,7 +284,23 @@ export function pruneDesktopTabs(
   return { ...state, tabs: state.tabs.filter((tab) => exists(tab.key)) };
 }
 
-function parse(raw: string | null): DesktopTabs {
+function parseTabFrecency(value: unknown): DesktopTabFrecency | undefined {
+  if (!value || typeof value !== "object") return undefined;
+  const visit = value as Partial<DesktopTabFrecency>;
+  if (
+    typeof visit.score !== "number" ||
+    !Number.isFinite(visit.score) ||
+    visit.score <= 0 ||
+    typeof visit.lastAt !== "number" ||
+    !Number.isFinite(visit.lastAt) ||
+    visit.lastAt < 0
+  ) {
+    return undefined;
+  }
+  return { score: visit.score, lastAt: visit.lastAt };
+}
+
+export function parseDesktopTabs(raw: string | null): DesktopTabs {
   try {
     const value = JSON.parse(raw ?? "null") as Partial<DesktopTabs> | null;
     if (!value || !Array.isArray(value.tabs)) return NO_DESKTOP_TABS;
@@ -230,7 +323,13 @@ function parse(raw: string | null): DesktopTabs {
       (tab) => {
         const keep = tab.preview && !tab.pinned && !preview;
         preview ||= keep;
-        return { key: tab.key, pinned: tab.pinned, preview: keep };
+        const frecency = parseTabFrecency(tab.frecency);
+        return {
+          key: tab.key,
+          pinned: tab.pinned,
+          preview: keep,
+          ...(frecency && { frecency }),
+        };
       },
     );
     const closed = Array.isArray(value.closed)
@@ -250,7 +349,7 @@ function storage(): Storage | null {
   }
 }
 
-let current: DesktopTabs = parse(storage()?.getItem(STORAGE_KEY) ?? null);
+let current: DesktopTabs = parseDesktopTabs(storage()?.getItem(STORAGE_KEY) ?? null);
 const listeners = new Set<() => void>();
 
 export function desktopTabs(): DesktopTabs {
@@ -270,6 +369,12 @@ export function updateDesktopTabs(update: (state: DesktopTabs) => DesktopTabs): 
 }
 
 export function useDesktopTabs(): DesktopTabs {
+  const visits = useDesktopVisits();
+  // Supply the existing Recent history to open-limit eviction, even before
+  // the tab strip mounts or when legacy tabs have no persisted scores.
+  useLayoutEffect(() => {
+    recentTabVisits = visits.map((visit) => visit.key);
+  }, [visits]);
   return useSyncExternalStore(
     (listener) => {
       listeners.add(listener);
@@ -278,4 +383,24 @@ export function useDesktopTabs(): DesktopTabs {
     () => current,
     () => current,
   );
+}
+
+/** Resolve current work from live metadata, not the persisted tab snapshot.
+ * Only changes to the open tabs' protection flags invalidate this slice. */
+export function useDesktopTabWorkingItems<T extends WorkingSetTabLike>(
+  items: readonly T[],
+): readonly T[] {
+  const working = useStoreSelector(
+    (snapshot) =>
+      items
+        .filter((item) => sessionHasDesktopTabWork(snapshot.sessionsById.get(item.key)))
+        .map((item) => item.key),
+    (a, b) => a.length === b.length && a.every((key, index) => key === b[index]),
+  );
+  return useMemo(() => {
+    const keys = new Set(working);
+    return items.map((item) =>
+      keys.has(item.key) && !item.activeWork ? { ...item, activeWork: true } : item,
+    );
+  }, [items, working]);
 }

@@ -32,10 +32,15 @@ import {
   TabStripOverflowButton,
   TabStripOverflowEdges,
 } from "./DesktopTabOverflowButton";
-import { partitionDesktopTabWorkingSet } from "./desktopTabWorkingSet";
+import {
+  type DesktopTabSlots,
+  MAX_VISIBLE_DESKTOP_TABS,
+  partitionDesktopTabWorkingSet,
+} from "./desktopTabWorkingSet";
+import { type DesktopTab as StoredDesktopTab, useDesktopTabWorkingItems } from "./workspaceTabs";
 
 const TAB_DRAG_TYPE = "application/x-cowboy-workspace-tab";
-const TAB_LIMIT = 10;
+const TAB_LIMIT = MAX_VISIBLE_DESKTOP_TABS;
 const TAB_GAP = 3;
 // Keep the overflow and group buttons outside the scrolling tab rail.
 const GROUP_RESERVE = 56;
@@ -68,14 +73,34 @@ function useVisibleTabLimit(count: number) {
 }
 
 /** A tab resolved against the live Sessions and Drafts. */
-export interface DesktopTabItem {
-  readonly key: string;
+export interface DesktopTabItem extends StoredDesktopTab {
   readonly title: string;
   readonly kind: "session" | "draft";
-  readonly pinned: boolean;
-  readonly preview: boolean;
   /** Status dot and Provider icon, or the Draft glyph. */
   readonly leading: ReactNode;
+}
+
+function useStableWorkingSet(
+  items: readonly DesktopTabItem[],
+  currentKey: string | null,
+  visits: readonly string[],
+  limit: number,
+) {
+  const workingItems = useDesktopTabWorkingItems(items);
+  const previous = useRef<DesktopTabSlots | undefined>(undefined);
+  const workingSet = useMemo(
+    () => partitionDesktopTabWorkingSet(workingItems, currentKey, visits, limit, previous.current),
+    [workingItems, currentKey, visits, limit],
+  );
+  // Only a committed strip owns the digit slots. An abandoned/concurrent
+  // render must not become the baseline for the next promotion.
+  useLayoutEffect(() => {
+    previous.current = {
+      visibleKeys: workingSet.visible.map((tab) => tab.key),
+      itemKeys: items.map((tab) => tab.key),
+    };
+  }, [workingSet.visible, items]);
+  return workingSet;
 }
 
 /**
@@ -117,10 +142,7 @@ export const DesktopTabStrip = memo(function DesktopTabStrip({
     setOverflow((prev) => (prev.left === left && prev.right === right ? prev : { left, right }));
   }, []);
   const { root, limit } = useVisibleTabLimit(items.length);
-  const workingSet = useMemo(
-    () => partitionDesktopTabWorkingSet(items, currentKey, visits, limit),
-    [items, currentKey, visits, limit],
-  );
+  const workingSet = useStableWorkingSet(items, currentKey, visits, limit);
   const live = useRef({
     items,
     visible: workingSet.visible,
@@ -382,7 +404,7 @@ function DesktopTab({
         data-desktop-tab={item.key}
         data-desktop-item={`tab:${item.key}`}
         data-desktop-current={selected ? "true" : undefined}
-        data-desktop-tab-digit={index < 10 ? String((index + 1) % 10) : undefined}
+        data-desktop-tab-digit={index < TAB_LIMIT ? String(index + 1) : undefined}
         data-desktop-tab-state={item.pinned ? "pinned" : item.preview ? "preview" : "kept"}
         draggable
         {...tabPointerHandlers({ item, selected, onOpen, actions, drop, setDrop, setMenu })}
@@ -428,9 +450,9 @@ function DesktopTab({
         >
           {item.title}
         </Box>
-        {index < 10 && (
+        {index < TAB_LIMIT && (
           <LeaderKeycap
-            leaderKey={String((index + 1) % 10)}
+            leaderKey={String(index + 1)}
             scopeAvailable={digits}
             availability={leaderArmed ? "active" : selected && digits ? "available" : "inactive"}
           />
