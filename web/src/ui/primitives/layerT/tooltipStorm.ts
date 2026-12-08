@@ -261,16 +261,23 @@ export class TooltipStorm {
         current.cancelEnter = undefined;
         return;
       }
-      // A motion may scroll the new focus target into view; that is not a
-      // wheel/drag. Preserve the pure dock during the focus handoff rather
-      // than introduce a frame with no dock between adjacent j/k targets.
+      // A motion or focus handoff from window-capture routing (e.g. ^H/^L,
+      // ␣SS, gs, Enter) may finish while the row already owns focus. Preserve
+      // the pure focus dock whenever focus stays on the dock's anchor; Esc,
+      // blur, outside pointerdown, drag, wheel, typing and layer changes still
+      // dismiss it cleanly.
       if (current.focusedAt !== undefined) {
         if (
           event.type === "keydown" &&
-          isDockNavigation(event) &&
+          (event as KeyboardEvent).key !== "Escape" &&
           dock.containsFocus(event.target)
         ) {
           current.focusedAt = this.clock.now();
+          return;
+        }
+        if (event.type === "pointerdown" && dock.containsFocus(event.target)) {
+          current.cancelEnter?.();
+          current.cancelEnter = undefined;
           return;
         }
         if (event.type === "scroll" && this.clock.now() - current.focusedAt < 100) return;
@@ -315,21 +322,6 @@ export class TooltipStorm {
       current.intent.onDismiss(event);
     }
   }
-}
-
-function isDockNavigation(event: Event): boolean {
-  const key = event as KeyboardEvent;
-  return (
-    !key.ctrlKey &&
-    !key.metaKey &&
-    !key.altKey &&
-    !key.isComposing &&
-    (["j", "k", "J", "K", "ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight", "g", "G"].includes(
-      key.key,
-    ) ||
-      key.code === "KeyJ" ||
-      key.code === "KeyK")
-  );
 }
 
 export const tooltipStorm = new TooltipStorm();

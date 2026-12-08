@@ -311,6 +311,7 @@ function FolderRowContent({ row, rowKey, ctx }: FolderContentProps): React.JSX.E
           movePicking={ctx.movePicking || ctx.pinned || Boolean(sortable.drag)}
           onNew={() => ctx.onNewInFolder?.(f.id)}
           onMenu={(el) => ctx.setFolderMenu({ folder: f, el })}
+          runCommand={(command, el) => ctx.rowLive.current.runRowCommand(command, rowKey, el)}
         />
       ) : (
         <SessionFolderRowTrailing row={row} ctx={ctx} />

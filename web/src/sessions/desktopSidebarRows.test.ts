@@ -266,15 +266,16 @@ test("Exterior row actions advertise live command bindings without reserving tit
   );
   for (const [key, command, label] of [
     ["r", "rename", "Rename"],
+    ["m", "move", "Move to folder"],
+    [",", "preferences", "Session settings"],
+    ["f", "replaceOrFork", "Replace or fork"],
     ["x", "trash", "Move to Trash"],
     ["s", "settings", "More actions"],
   ] as const) {
     assertEquals(SESSION_ROW_KEY_COMMANDS[key], command);
     assertStringIncludes(markup, `aria-label="${label} (${key.toUpperCase()})"`);
   }
-  assertEquals(SESSION_ROW_KEY_COMMANDS.m, "move");
-  assertEquals(markup.match(/<button[^>]*data-ui-context-dock-action=/g)?.length, 3);
-  assert(!markup.includes('aria-label="Move to folder or tab (M)"'));
+  assertEquals(markup.match(/<button[^>]*data-ui-context-dock-action=/g)?.length, 6);
   assertStringIncludes(markup, "data-ui-dropdown-caret");
   assertStringIncludes(markup, "data-ui-context-dock-actions");
   assert(!markup.includes("title="));
@@ -285,7 +286,16 @@ test("Exterior row actions advertise live command bindings without reserving tit
       tooltipContent: "Full identity",
     }),
   );
-  assertStringIncludes(idle, 'data-ui-context-dock-keys="R X S"');
+  assertStringIncludes(idle, 'data-ui-context-dock-keys="R M , F X S"');
+  const handedOffIdle = renderToStaticMarkup(
+    createElement(DesktopSessionRowActions, {
+      session: quietSidebarSession,
+      handedOff: true,
+      runCommand: () => {},
+      tooltipContent: "Full identity",
+    }),
+  );
+  assertStringIncludes(handedOffIdle, 'data-ui-context-dock-keys="R M , X S"');
   assert(!idle.includes("<button"));
   const title = renderToStaticMarkup(
     createElement(DesktopSidebarRowText, {
@@ -555,5 +565,18 @@ test("fused identity contains full binding, raw model, facts and exact linked co
     executed.push(command);
   }))
     action.onInvoke(row);
-  assertEquals(executed, ["focus", "rename", "focus", "trash", "focus", "settings"]);
+  assertEquals(executed, [
+    "focus",
+    "rename",
+    "focus",
+    "move",
+    "focus",
+    "preferences",
+    "focus",
+    "replaceOrFork",
+    "focus",
+    "trash",
+    "focus",
+    "settings",
+  ]);
 });

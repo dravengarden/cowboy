@@ -8,6 +8,12 @@ import { Box, List, Stack, type Theme, Typography } from "@mui/material";
 import type React from "react";
 import { useEffect, useMemo, useState } from "react";
 import { desktopScrollbarSx } from "../../desktop/desktopScrollbar";
+import { HintTooltip } from "../../HintTooltip";
+import {
+  DESKTOP_SHORTCUTS,
+  DESKTOP_WORKSPACE_KEYS,
+  desktopLeaderLabel,
+} from "../commands/workspaceShortcuts";
 import type { DraftMetadata } from "../../documents/model";
 import type { WorkspaceDraftAction } from "../../documents/WorkspaceDraft";
 import type { SessionMeta } from "../../protocol";
@@ -207,12 +213,31 @@ function NavigatorHeader({
       }}
     >
       <Box sx={{ flex: 1, minWidth: 0, display: "flex", alignItems: "center" }}>
-        <DesktopNavigatorTitle
-          view={view}
-          onViewChange={onViewChange}
-          fold={!movePicking && fold.action ? fold : undefined}
-        />
+        <DesktopNavigatorTitle view={view} onViewChange={onViewChange} />
       </Box>
+      {view === "workspace" && !movePicking && fold.action && (
+        <HintTooltip
+          title={fold.label}
+          shortcut={DESKTOP_SHORTCUTS.sessionsFold}
+          tooltipGroup="toolbar"
+          placement="bottom"
+        >
+          <Box
+            component="span"
+            data-session-fold={fold.action}
+            onMouseDown={(event) => event.preventDefault()}
+            sx={{ display: "inline-flex", flexShrink: 0 }}
+          >
+            <ChromeAction
+              label={fold.label}
+              nativeTitle={false}
+              icon={fold.icon}
+              shortcut={desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.sessionsFold)}
+              onClick={fold.run}
+            />
+          </Box>
+        </HintTooltip>
+      )}
       <NavigatorSearchAction disabled={movePicking || pinned} />
       {props.onCreate && props.allowNewSession !== false && !movePicking && (
         <Box sx={{ flexShrink: 0 }}>

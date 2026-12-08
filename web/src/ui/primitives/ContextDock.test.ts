@@ -254,10 +254,21 @@ test("keyboard focus has zero delay, bypasses hover cooldown, never expands, and
   assert.deepEqual(f.events, ["a:focus"]);
   f.storm.interact(targeted("keydown", f.row, "j"));
   assert.deepEqual(f.events, ["a:focus"]);
+  // Window-capture focus handoffs (e.g. ^H/^L, ␣SS, gs) and row-local keys
+  // like Enter must not dismiss the pure focus dock while focus stays on the row.
+  const ctrlH = targeted("keydown", f.row, "h");
+  Object.defineProperty(ctrlH, "ctrlKey", { value: true });
+  f.storm.interact(ctrlH);
+  f.storm.interact(targeted("keydown", f.row, "Enter"));
+  f.storm.interact(targeted("pointerdown", f.row));
+  assert.deepEqual(f.events, ["a:focus"]);
   f.storm.focusDock(b);
   assert.deepEqual(f.events, ["a:focus", "a:close:context-dock-focus", "b:focus"]);
   f.storm.interact(new Event("scroll")); // immediate reveal scroll for new keyboard target
   assert.equal(f.events.at(-1), "b:focus");
+  f.storm.interact(targeted("keydown", f.row, "Escape"));
+  assert.equal(f.events.at(-1), "b:close:keydown");
+  f.storm.focusDock(b);
   f.storm.interact(new Event("wheel"));
   assert.equal(f.events.at(-1), "b:close:wheel");
   assert.equal(f.storm.enter(a), false);

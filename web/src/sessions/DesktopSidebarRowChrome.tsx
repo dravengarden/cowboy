@@ -1,7 +1,15 @@
-import { DeleteOutlineOutlined, EditNoteOutlined, MoreVert } from "@mui/icons-material";
+import {
+  DeleteOutlineOutlined,
+  DriveFileMoveOutlined,
+  EditNoteOutlined,
+  ForkRightOutlined,
+  MoreVert,
+  TuneOutlined,
+} from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
 import { type ReactNode, useMemo } from "react";
 import { HintTooltip } from "../HintTooltip";
+import { isManagedChild } from "../managedCalls";
 import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
 import { ChromeGroup } from "../ui";
@@ -235,6 +243,7 @@ export function DesktopSidebarRowText({
 
 export function desktopSessionDockActions(
   runCommand: (command: SessionRowCommand, el: HTMLElement) => void,
+  options?: { canFork?: boolean },
 ): readonly ContextDockAction[] {
   const run = (command: SessionRowCommand) => (row: HTMLElement) => {
     // Modal/menu restoration belongs to the durable row, not a transient
@@ -244,7 +253,38 @@ export function desktopSessionDockActions(
   };
   return [
     { key: "R", label: "Rename", icon: <EditNoteOutlined />, onInvoke: run("rename") },
-    { key: "X", label: "Move to Trash", icon: <DeleteOutlineOutlined />, onInvoke: run("trash") },
+    {
+      key: "M",
+      label: "Move to folder",
+      caption: "Move",
+      icon: <DriveFileMoveOutlined />,
+      onInvoke: run("move"),
+    },
+    {
+      key: ",",
+      label: "Session settings",
+      caption: "Settings",
+      icon: <TuneOutlined />,
+      onInvoke: run("preferences"),
+    },
+    ...(options?.canFork !== false
+      ? [
+          {
+            key: "F",
+            label: "Replace or fork",
+            caption: "Fork",
+            icon: <ForkRightOutlined />,
+            onInvoke: run("replaceOrFork"),
+          },
+        ]
+      : []),
+    {
+      key: "X",
+      label: "Move to Trash",
+      caption: "Trash",
+      icon: <DeleteOutlineOutlined />,
+      onInvoke: run("trash"),
+    },
     {
       key: "S",
       label: "More actions",
@@ -257,14 +297,20 @@ export function desktopSessionDockActions(
 
 export function DesktopSessionRowActions({
   session,
+  handedOff = false,
   runCommand,
   tooltipContent,
 }: {
   session: SessionMeta;
+  handedOff?: boolean | undefined;
   runCommand: (command: SessionRowCommand, el: HTMLElement) => void;
   tooltipContent: ReactNode;
 }) {
-  const actions = useMemo(() => desktopSessionDockActions(runCommand), [runCommand]);
+  const canFork = !session.system && !isManagedChild(session) && !handedOff;
+  const actions = useMemo(
+    () => desktopSessionDockActions(runCommand, { canFork }),
+    [runCommand, canFork],
+  );
   return (
     <ContextDock
       label={`${session.title} actions`}

@@ -110,4 +110,8 @@ test("AppCockpitTopBar sidebar toggle uses ChromeAction with WS keycap and left-
   const stageSplitter = await readDesktop("./tiling/DesktopStageSplitter.tsx");
   assert(stageSplitter.includes("<HintTooltip"));
   assert(stageSplitter.includes("DESKTOP_SHORTCUTS.resize"));
+
+  const navigator = await readDesktop("./sidebar/DesktopNavigator.tsx");
+  assert(navigator.includes("data-session-fold={fold.action}"));
+  assert(navigator.includes("DESKTOP_WORKSPACE_KEYS.sessionsFold"));
 });

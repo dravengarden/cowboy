@@ -364,7 +364,12 @@ export function DesktopSessionRowTitle({
       </Box>
       <DesktopSessionFactLine badges={badges} fold={foldControl} meta={meta} identity={identity} />
       {runCommand && (
-        <DesktopSessionRowActions session={s} runCommand={runCommand} tooltipContent={info} />
+        <DesktopSessionRowActions
+          session={s}
+          handedOff={handedOff}
+          runCommand={runCommand}
+          tooltipContent={info}
+        />
       )}
     </Stack>
   );

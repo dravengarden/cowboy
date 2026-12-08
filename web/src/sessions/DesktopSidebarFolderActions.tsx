@@ -1,10 +1,17 @@
-import { Add, MoreVert } from "@mui/icons-material";
+import {
+  Add,
+  DriveFileMoveOutlined,
+  EditNoteOutlined,
+  MoreVert,
+  TuneOutlined,
+} from "@mui/icons-material";
 import { Box } from "@mui/material";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import type { FolderRow } from "../sessionTree";
 import { ContextDock, type ContextDockAction } from "../ui/primitives/ContextDock";
 import { UI_FONT_FAMILY, uiSize } from "../ui/tokens/designTokens";
 import { FolderActivityBadges } from "./SessionListBadges";
+import type { SessionRowCommand } from "./useSessionListCommands";
 
 export function DesktopSidebarFolderActions({
   row,
@@ -12,6 +19,7 @@ export function DesktopSidebarFolderActions({
   movePicking,
   onNew,
   onMenu,
+  runCommand,
   tooltipContent,
   hasInformationGain,
 }: {
@@ -20,36 +28,68 @@ export function DesktopSidebarFolderActions({
   movePicking: boolean;
   onNew: () => void;
   onMenu: (anchor: HTMLElement) => void;
+  runCommand?: ((command: SessionRowCommand, el: HTMLElement) => void) | undefined;
   tooltipContent?: ReactNode;
   hasInformationGain?: ((anchor: HTMLElement) => boolean) | undefined;
 }) {
-  const actions: ContextDockAction[] = [
-    ...(canCreate
-      ? [
-          {
-            key: "A",
-            label: `New session in ${row.folder.name}`,
-            caption: "New session",
-            icon: <Add />,
-            onInvoke: (anchor: HTMLElement) => {
-              anchor.focus({ preventScroll: true });
-              onNew();
+  const actions = useMemo<ContextDockAction[]>(() => {
+    const run = (command: SessionRowCommand) => (anchor: HTMLElement) => {
+      anchor.focus({ preventScroll: true });
+      runCommand?.(command, anchor);
+    };
+    return [
+      ...(canCreate
+        ? [
+            {
+              key: "A",
+              label: `New session in ${row.folder.name}`,
+              caption: "New session",
+              icon: <Add />,
+              onInvoke: (anchor: HTMLElement) => {
+                anchor.focus({ preventScroll: true });
+                onNew();
+              },
             },
-          },
-        ]
-      : []),
-    {
-      key: "S",
-      label: `Folder actions ${row.folder.name}`,
-      caption: "Folder actions",
-      icon: <MoreVert />,
-      dropdown: true,
-      onInvoke: (anchor) => {
-        anchor.focus({ preventScroll: true });
-        onMenu(anchor);
+          ]
+        : []),
+      ...(runCommand
+        ? [
+            {
+              key: "R",
+              label: `Rename ${row.folder.name}`,
+              caption: "Rename",
+              icon: <EditNoteOutlined />,
+              onInvoke: run("rename"),
+            },
+            {
+              key: "M",
+              label: `Move ${row.folder.name}`,
+              caption: "Move",
+              icon: <DriveFileMoveOutlined />,
+              onInvoke: run("move"),
+            },
+            {
+              key: ",",
+              label: `Folder defaults ${row.folder.name}`,
+              caption: "Defaults",
+              icon: <TuneOutlined />,
+              onInvoke: run("preferences"),
+            },
+          ]
+        : []),
+      {
+        key: "S",
+        label: `Folder actions ${row.folder.name}`,
+        caption: "More actions",
+        icon: <MoreVert />,
+        dropdown: true,
+        onInvoke: (anchor) => {
+          anchor.focus({ preventScroll: true });
+          onMenu(anchor);
+        },
       },
-    },
-  ];
+    ];
+  }, [canCreate, onMenu, onNew, row.folder.name, runCommand]);
   return (
     <>
       <Box

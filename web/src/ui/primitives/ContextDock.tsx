@@ -249,7 +249,7 @@ export function observeDockPosition(
     const extra = caption ? 0 : reserve.getBoundingClientRect().height;
     const rect = surface.getBoundingClientRect();
     measuredSize = rect;
-    const width = `min(${uiSize(340)}, ${Math.max(0, bounds.right - bounds.left)}px)`;
+    const width = `min(${uiSize(340)}, ${Math.floor(Math.max(0, bounds.right - bounds.left))}px)`;
     if (appliedWidth !== width) {
       appliedWidth = width;
       surface.style.maxWidth = width;
@@ -548,16 +548,26 @@ export function ContextDock(props: ContextDockProps) {
             contains(surface.current, target) &&
             target instanceof Element &&
             target.closest("[data-ui-context-dock-action]") !== null,
-          containsFocus: (target) =>
+          containsFocus: (target) => {
             // Central keyboard routing can move native focus in window
-            // capture, before Layer T sees the original keydown target.
-            (contains(anchor, target) || contains(anchor, document.activeElement)) &&
-            !(
-              target instanceof Element &&
-              target.closest(
-                "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
+            // capture, before Layer T sees the original keydown target
+            // (which may still be the previous contenteditable editor).
+            const active = document.activeElement;
+            const owner = contains(anchor, active)
+              ? active
+              : contains(anchor, target)
+                ? target
+                : null;
+            return (
+              owner !== null &&
+              !(
+                owner instanceof Element &&
+                owner.closest(
+                  "input, textarea, select, [contenteditable]:not([contenteditable='false'])",
+                )
               )
-            ),
+            );
+          },
         },
       },
       hasAction: (key) =>

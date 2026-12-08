@@ -105,6 +105,11 @@ export function watchLayerT({ document, window, layers, storm }: LayerTWatchOpti
     contextDockFocusIn(storm, event as FocusEvent, layerAllowsDock(event.target));
   };
   const onFocusOut = (event: Event) => contextDockFocusOut(storm, event as FocusEvent);
+  const onWindowFocus = () => {
+    if (layers.snapshot().length === 0 && "activeElement" in document) {
+      restoreContextDockFocus(storm, (document as Document).activeElement);
+    }
+  };
   const gestures = [
     "keydown",
     "beforeinput",
@@ -126,6 +131,7 @@ export function watchLayerT({ document, window, layers, storm }: LayerTWatchOpti
   document.addEventListener("pointerout", onPointerOut, true);
   document.addEventListener("pointermove", onPointerMove, { capture: true, passive: true });
   window.addEventListener("blur", interact);
+  window.addEventListener("focus", onWindowFocus);
   window.addEventListener("scroll", interact, { passive: true });
   return () => {
     unsubscribe();
@@ -138,6 +144,7 @@ export function watchLayerT({ document, window, layers, storm }: LayerTWatchOpti
     document.removeEventListener("pointerout", onPointerOut, true);
     document.removeEventListener("pointermove", onPointerMove, true);
     window.removeEventListener("blur", interact);
+    window.removeEventListener("focus", onWindowFocus);
     window.removeEventListener("scroll", interact);
   };
 }
