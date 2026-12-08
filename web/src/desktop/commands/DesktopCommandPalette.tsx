@@ -1,11 +1,21 @@
 import { ScrollEdges } from "@cowboy/app-shell";
-import FocusTrap from "@mui/material/Unstable_TrapFocus";
-import { Search } from "@mui/icons-material";
-import { Box, InputBase, List, ListItemButton, ListItemText, Typography } from "@mui/material";
+import {
+  Box,
+  List,
+  ListItemButton,
+  ListItemText,
+  Typography,
+  Unstable_TrapFocus as FocusTrap,
+} from "@mui/material";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { desktopSize } from "../../surface/desktopSize";
-import { UI_ICON } from "../../ui/tokens/designTokens";
+import { uiSize } from "../../ui/tokens/designTokens";
+import { useUiTokens } from "../../ui/primitives/useUiTokens";
+import {
+  InputPickerFooter,
+  InputPickerSearchBar,
+  inputPickerRowSx,
+} from "../../ui/workbench/InputPickerChrome";
 import { useProgressiveRows } from "../../ui/workbench/FuzzyPickerViews";
 import { Overlay, ModalLayer } from "../../ui/workbench/Overlay";
 import {
@@ -17,7 +27,13 @@ import { firstSelectablePaletteIndex, stepPaletteSelection } from "./commandPale
 import { isBrowserChord } from "./desktopKeyOwnership";
 import type { DesktopPaletteItem } from "./desktopPaletteItems";
 import { DesktopShortcut } from "./DesktopKeycap";
-import { desktopImeOwnsKey } from "./imeShortcut";
+import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut";
+import {
+  consumeInputPickerKey,
+  INPUT_PICKER_CLAIMS,
+  inputPickerMotionDelta,
+  inputPickerMotionKey,
+} from "./inputPickerNavigation";
 import { useDesktopPaletteItems } from "./useDesktopPaletteItems";
 
 interface PaletteControls {
@@ -29,63 +45,84 @@ interface PaletteControls {
   run: (item: DesktopPaletteItem) => void;
 }
 
+function handlePaletteKeyDown(
+  event: React.KeyboardEvent<HTMLDivElement>,
+  { entries, query, selected, setQuery, setSelected, run }: PaletteControls,
+  onClose: () => void,
+): void {
+  const native = event.nativeEvent;
+  if (desktopImeOwnsKey(native)) {
+    event.stopPropagation();
+    return;
+  }
+  const move = (delta: number) =>
+    setSelected((value) => {
+      // Skip unavailable commands on each step, including during paging.
+      for (let step = 0; step < Math.abs(delta); step++) {
+        value = stepPaletteSelection(entries, value, delta > 0 ? 1 : -1);
+      }
+      return value;
+    });
+  const activate = () => {
+    const item = entries[selected];
+    if (!event.repeat && item?.available) run(item);
+  };
+  const motion = inputPickerMotionKey(native);
+  if (!motion && isBrowserChord(native)) return;
+  const fromSearch = event.target instanceof HTMLInputElement;
+  const ctrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  // Keep native macOS Ctrl+N/P as aliases of Ctrl+J/K. Browser policy leaves
+  // New Window and Print to Chrome on Windows/Linux.
+  const down = ctrlNav && (event.code === "KeyJ" || event.code === "KeyN");
+  const up = ctrlNav && (event.code === "KeyK" || event.code === "KeyP");
+  if (motion || (fromSearch && (down || up))) {
+    consumeInputPickerKey(event);
+    if (motion === "h") {
+      if (event.repeat) return;
+      if (query) setQuery("");
+      else onClose();
+    } else if (motion === "l") activate();
+    else if (down || up) move(down ? 1 : -1);
+    else if (motion) move(inputPickerMotionDelta(motion));
+    return;
+  }
+  const key = shortcutKey(native);
+  const bare = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  if (bare && key === "Escape") {
+    consumeInputPickerKey(event);
+    if (!event.repeat) onClose();
+    return;
+  }
+  if (!fromSearch) return;
+  if (bare && key === "ArrowDown") {
+    consumeInputPickerKey(event);
+    move(1);
+  } else if (bare && key === "ArrowUp") {
+    consumeInputPickerKey(event);
+    move(-1);
+  } else if (key === "Enter" && !event.altKey && !event.shiftKey) {
+    consumeInputPickerKey(event);
+    activate();
+  }
+}
+
 function PaletteSearch({
-  entries,
   query,
-  selected,
   setQuery,
-  setSelected,
-  run,
-}: PaletteControls): React.JSX.Element {
+}: Pick<PaletteControls, "query" | "setQuery">): React.JSX.Element {
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     const frame = requestAnimationFrame(() => input.current?.focus());
     return () => cancelAnimationFrame(frame);
   }, []);
   return (
-    <Box
-      sx={{
-        display: "flex",
-        alignItems: "center",
-        gap: 1,
-        borderBottom: 1,
-        borderColor: "divider",
-        px: 1.5,
-        minHeight: desktopSize(44),
-      }}
-    >
-      <Search aria-hidden sx={{ flexShrink: 0, color: "text.secondary", fontSize: UI_ICON.sm }} />
-      <InputBase
+    <Box sx={{ p: uiSize(8) }}>
+      <InputPickerSearchBar
         inputRef={input}
         autoFocus
         fullWidth
         value={query}
         onChange={(event) => setQuery(event.target.value)}
-        onKeyDown={(event) => {
-          if (desktopImeOwnsKey(event.nativeEvent) || isBrowserChord(event.nativeEvent)) return;
-          const ctrlNav = event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
-          // Preserve the native macOS text-navigation aliases Ctrl+N/P, but
-          // on Windows/Linux Ctrl+N/P belong to Chrome, not the picker.
-          if (
-            event.key === "ArrowDown" ||
-            (ctrlNav && (event.code === "KeyJ" || event.code === "KeyN"))
-          ) {
-            event.preventDefault();
-            setSelected((value) => stepPaletteSelection(entries, value, 1));
-          } else if (
-            event.key === "ArrowUp" ||
-            (ctrlNav && (event.code === "KeyK" || event.code === "KeyP"))
-          ) {
-            event.preventDefault();
-            setSelected((value) => stepPaletteSelection(entries, value, -1));
-          } else if (event.key === "Enter" && !event.repeat && !event.altKey && !event.shiftKey) {
-            const item = entries[selected];
-            if (item?.available) {
-              event.preventDefault();
-              run(item);
-            }
-          }
-        }}
         placeholder="Search sessions, docs, commands and settings…"
         inputProps={{
           "aria-label": "Search",
@@ -105,6 +142,7 @@ function PaletteList({
   setSelected,
   run,
 }: PaletteControls): React.JSX.Element {
+  const tokens = useUiTokens();
   const list = useRef<HTMLUListElement>(null);
   const { limit, onScroll } = useProgressiveRows(query, selected);
   const lastPointer = useRef<{ x: number; y: number } | null>(null);
@@ -118,7 +156,7 @@ function PaletteList({
       ref={list}
       onScroll={onScroll}
       dense
-      sx={{ maxHeight: "min(52vh, 460px)", overflowY: "auto", pt: 1 }}
+      sx={{ maxHeight: "min(52vh, 460px)", overflowY: "auto", px: uiSize(6), pt: 0 }}
     >
       {entries.length === 0 && (
         <Typography
@@ -145,7 +183,8 @@ function PaletteList({
             setSelected(index);
           }}
           onClick={() => run(item)}
-          sx={{ borderRadius: 1.5 }}
+          onFocus={() => setSelected(index)}
+          sx={inputPickerRowSx(tokens, index === selected && item.available)}
         >
           <ListItemText
             primary={item.title}
@@ -202,7 +241,12 @@ export function DesktopCommandPalette({
     setSelected(firstSelectablePaletteIndex(entries));
   }, [query, initialScope]); // Re-anchor search, not every live update.
   useEffect(() => {
-    if (!entries[selected]?.available) setSelected(firstSelectablePaletteIndex(entries));
+    if (
+      !entries[selected] ||
+      (!entries[selected].available && entries.some((entry) => entry.available))
+    ) {
+      setSelected(firstSelectablePaletteIndex(entries));
+    }
   }, [entries, selected]);
   const run = (item: DesktopPaletteItem): void => {
     if (!item.available || !items.includes(item)) return;
@@ -235,9 +279,23 @@ export function DesktopCommandPalette({
               bodyPadding={false}
               onClose={onClose}
             >
-              <Box data-desktop-modal-keys="own" data-desktop-keys="own">
+              <Box
+                data-desktop-modal-keys="own"
+                data-desktop-keys="own"
+                data-desktop-claims={INPUT_PICKER_CLAIMS}
+                onKeyDownCapture={(event) => handlePaletteKeyDown(event, controls, onClose)}
+                sx={{ display: "flex", flexDirection: "column", minHeight: 0 }}
+              >
                 <PaletteSearch {...controls} />
                 <PaletteList key={initialScope} {...controls} />
+                <InputPickerFooter
+                  hints={[
+                    { keys: "⌃J/K", label: "Move" },
+                    { keys: "⌃D/U", label: "Half page" },
+                    { keys: "⌃H", label: query ? "Clear" : "Close" },
+                    { keys: "⌃L/↵", label: "Run" },
+                  ]}
+                />
               </Box>
             </Overlay>
           </Box>

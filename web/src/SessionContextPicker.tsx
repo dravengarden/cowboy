@@ -31,9 +31,30 @@ import { ReliableListItemButton } from "./ReliableListItemButton";
 import { useDialogFocus } from "./useDialogInputFocus";
 import { isImeKeyEvent } from "./imeKey";
 import type { SessionMeta } from "./protocol";
-import { SessionDestinationTree, type SessionDestinationTreeState } from "./SessionDestinationTree";
+import {
+  SessionDestinationTree,
+  type SessionDestinationTreeProps,
+  type SessionDestinationTreeState,
+} from "./SessionDestinationTree";
 import { DesktopModal } from "./desktop/DesktopModal";
+import type { DesktopShortcutGroup } from "./desktop/DesktopShortcutBar";
 import { desktopScrollbarSx } from "./desktop/desktopScrollbar";
+import { desktopImeOwnsKey, shortcutKey } from "./desktop/commands/imeShortcut";
+import {
+  consumeInputPickerKey,
+  INPUT_PICKER_CLAIMS,
+  focusInputPickerOption,
+  moveInputPickerTree,
+  redispatchInputPickerTreeKey,
+  inputPickerMotionKey,
+} from "./desktop/commands/inputPickerNavigation";
+import { useUiTokens } from "./ui/primitives/useUiTokens";
+import { UI_ICON, UI_TYPE, uiSize } from "./ui/tokens/designTokens";
+import {
+  InputPickerFooter,
+  inputPickerRowSx,
+  inputPickerSearchBarSx,
+} from "./ui/workbench/InputPickerChrome";
 
 /** The Service accepts at most this many context sources. */
 const CONTEXT_LIMIT = 32;
@@ -256,6 +277,149 @@ function SelectionField({
   );
 }
 
+/** Adapt the shared tree's roving focus and row activation without taking
+ * over its folder/data state or changing the touch destination picker. */
+function handleContextTreeMotion(event: React.KeyboardEvent<HTMLDivElement>): void {
+  const search = event.currentTarget.querySelector<HTMLInputElement>(
+    'input[aria-label="Search context sessions"]',
+  );
+  const target = event.target;
+  if (!search || !(target instanceof HTMLElement)) return;
+  const inSearch = target === search;
+  const inTree = target.closest("[data-session-destination-row]") !== null;
+  if (!inSearch && !inTree) return;
+  const native = event.nativeEvent;
+  if (desktopImeOwnsKey(native)) {
+    event.stopPropagation();
+    return;
+  }
+  const motion = inputPickerMotionKey(native);
+  const key = shortcutKey(native);
+  const bare = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+  if (!motion) {
+    if (inTree && redispatchInputPickerTreeKey(native, target)) {
+      event.stopPropagation();
+      return;
+    }
+    if (!inSearch || !bare || !["Escape", "ArrowDown", "ArrowUp", "Enter"].includes(key ?? ""))
+      return;
+  }
+  consumeInputPickerKey(event);
+  const rows = [
+    ...event.currentTarget.querySelectorAll<HTMLElement>(
+      "[data-session-destination-row]:not([aria-disabled='true'])",
+    ),
+  ];
+  const current =
+    rows.find((row) => row === target) ?? rows.find((row) => row.tabIndex === 0) ?? rows[0];
+  if (!motion) {
+    // Keep the established arrows/Enter/Esc exit from Insert to the tree.
+    const next =
+      key === "Escape"
+        ? current
+        : key === "ArrowUp"
+          ? rows.at(-1)
+          : (rows.find((row) => row.hasAttribute("data-session-destination-session")) ?? rows[0]);
+    focusInputPickerOption(next);
+    return;
+  }
+  moveInputPickerTree(motion, {
+    rows,
+    current,
+    search,
+    keepSearch: inSearch,
+    repeat: event.repeat,
+  });
+}
+
+function DesktopContextTree({
+  inline = false,
+  ...props
+}: SessionDestinationTreeProps & { inline?: boolean }) {
+  const tokens = useUiTokens();
+  return (
+    <Box
+      data-context-choices
+      data-desktop-keys="own"
+      data-desktop-claims={INPUT_PICKER_CLAIMS}
+      data-desktop-vim="off"
+      onKeyDownCapture={handleContextTreeMotion}
+      sx={{
+        display: "flex",
+        flexDirection: "column",
+        ...(inline
+          ? { height: "max(280px, calc(100vh - 430px))", minHeight: 0 }
+          : { height: "min(520px, calc(100vh - 260px))", minHeight: 240, px: 2.25, pt: 1.5 }),
+        "& .MuiOutlinedInput-root": inputPickerSearchBarSx(tokens),
+        // The shared search chrome owns the hairline; the legacy outlined
+        // field must not paint a second border on focus.
+        "& .MuiOutlinedInput-notchedOutline": { display: "none" },
+        "& .MuiInputAdornment-root": {
+          mr: 0,
+          "& svg": { fontSize: UI_ICON.xs, color: tokens.text.muted },
+        },
+        "& .MuiOutlinedInput-input": { fontSize: UI_TYPE.base, py: uiSize(4) },
+        "& [data-session-destination-row]:not([aria-disabled='true'])": inputPickerRowSx(
+          tokens,
+          false,
+        ),
+        "& [data-session-destination-row][tabindex='0']:not([aria-disabled='true'])":
+          inputPickerRowSx(tokens, true),
+      }}
+    >
+      <SessionDestinationTree {...props} />
+      {inline && (
+        <InputPickerFooter
+          hints={[
+            { keys: "⌃J/K", label: "Move" },
+            { keys: "⌃H/L", label: "Up/Open" },
+            { keys: "⌃D/U", label: "Half page" },
+          ]}
+        />
+      )}
+    </Box>
+  );
+}
+
+function contextPickerShortcuts(state: SessionDestinationTreeState): DesktopShortcutGroup[] {
+  const tree = state.searchFocused || state.prefixArmed ? "inactive" : "available";
+  return [
+    {
+      label: "Navigate",
+      slots: [
+        {
+          shortcut: state.searchFocused ? "Ctrl+J/K" : "J/K",
+          label: "Move",
+          availability: state.searchFocused ? "available" : tree,
+        },
+        {
+          shortcut: state.searchFocused ? "Ctrl+H/L" : "H/L",
+          label: "Fold/Open",
+          availability: state.searchFocused ? "available" : tree,
+        },
+        { shortcut: "Ctrl+D/U", label: "Half page" },
+      ],
+    },
+    {
+      slots: [
+        {
+          shortcut: "Enter",
+          label: state.searchFocused ? "To list" : "Toggle",
+        },
+        {
+          shortcut: "/",
+          label: "Search",
+          availability: state.searchFocused ? "active" : tree,
+        },
+        {
+          shortcut: "Esc",
+          label: state.searchFocused ? "Leave search" : "Done",
+        },
+      ],
+    },
+  ];
+}
+
 /** Desktop: the same folder tree as the Sessions sidebar, as a keyboard-first
  * multi-select modal. The form shows the choices as removable chips; closing
  * keeps them in the form, which alone saves them. */
@@ -285,7 +449,6 @@ function DesktopContextPicker({
   const include = useCallback((session: SessionMeta) => offered.has(session.id), [offered]);
   const selected = useMemo(() => new Set(value), [value]);
   const full = value.length >= CONTEXT_LIMIT;
-  const tree = state.searchFocused || state.prefixArmed ? "inactive" : "available";
   const pick = (session: SessionMeta): void =>
     onChange(
       selected.has(session.id) ? value.filter((id) => id !== session.id) : [...value, session.id],
@@ -325,36 +488,28 @@ function DesktopContextPicker({
             </Button>
           )}
         </Stack>
-        <Box
-          data-context-choices
-          sx={{
-            display: "flex",
-            flexDirection: "column",
-            height: "max(280px, calc(100vh - 430px))",
+        <DesktopContextTree
+          inline
+          sessions={sessions}
+          folders={folders}
+          order={order}
+          initialFolder={null}
+          selected={selected}
+          include={include}
+          isDisabled={() => full || disabled}
+          searchLabel="Search context sessions"
+          treeLabel="Context sessions"
+          onPick={pick}
+          onStateChange={onStateChange}
+          listSx={{
+            overflowY: "auto",
+            pb: 1,
+            border: 1,
+            borderColor: "divider",
+            borderRadius: 1.5,
+            ...desktopScrollbarSx,
           }}
-        >
-          <SessionDestinationTree
-            sessions={sessions}
-            folders={folders}
-            order={order}
-            initialFolder={null}
-            selected={selected}
-            include={include}
-            isDisabled={() => full || disabled}
-            searchLabel="Search context sessions"
-            treeLabel="Context sessions"
-            onPick={pick}
-            onStateChange={onStateChange}
-            listSx={{
-              overflowY: "auto",
-              pb: 1,
-              border: 1,
-              borderColor: "divider",
-              borderRadius: 1.5,
-              ...desktopScrollbarSx,
-            }}
-          />
-        </Box>
+        />
       </Stack>
     );
   }
@@ -375,32 +530,7 @@ function DesktopContextPicker({
           description="The agent reads these sessions when it needs them."
           icon={<AccountTreeOutlined color="primary" />}
           width={720}
-          shortcutGroups={[
-            {
-              label: "Navigate",
-              slots: [
-                { shortcut: "J/K", label: "Move", availability: tree },
-                { shortcut: "H/L", label: "Fold", availability: tree },
-              ],
-            },
-            {
-              slots: [
-                {
-                  shortcut: "Enter",
-                  label: state.searchFocused ? "To list" : "Toggle",
-                },
-                {
-                  shortcut: "/",
-                  label: "Search",
-                  availability: state.searchFocused ? "active" : tree,
-                },
-                {
-                  shortcut: "Esc",
-                  label: state.searchFocused ? "Leave search" : "Done",
-                },
-              ],
-            },
-          ]}
+          shortcutGroups={contextPickerShortcuts(state)}
           footer={
             <Stack direction="row" alignItems="center" spacing={1} sx={{ px: 2.25, py: 1 }}>
               <Typography variant="caption" color="text.secondary" role="status" sx={{ flex: 1 }}>
@@ -424,32 +554,20 @@ function DesktopContextPicker({
             </Stack>
           }
         >
-          <Box
-            data-context-choices
-            sx={{
-              px: 2.25,
-              pt: 1.5,
-              display: "flex",
-              flexDirection: "column",
-              height: "min(520px, calc(100vh - 260px))",
-              minHeight: 240,
-            }}
-          >
-            <SessionDestinationTree
-              sessions={sessions}
-              folders={folders}
-              order={order}
-              initialFolder={null}
-              selected={selected}
-              include={include}
-              isDisabled={() => full}
-              searchLabel="Search context sessions"
-              treeLabel="Context sessions"
-              onPick={pick}
-              onStateChange={onStateChange}
-              listSx={{ overflowY: "auto", pb: 1, ...desktopScrollbarSx }}
-            />
-          </Box>
+          <DesktopContextTree
+            sessions={sessions}
+            folders={folders}
+            order={order}
+            initialFolder={null}
+            selected={selected}
+            include={include}
+            isDisabled={() => full}
+            searchLabel="Search context sessions"
+            treeLabel="Context sessions"
+            onPick={pick}
+            onStateChange={onStateChange}
+            listSx={{ overflowY: "auto", pb: 1, ...desktopScrollbarSx }}
+          />
         </DesktopModal>
       )}
     </Stack>

@@ -57,8 +57,19 @@ flex parent must also allow its text slot to shrink; do not hide an unrelated
 control just to keep a long title on one line.
 
 Borders, hairlines, radii, shadows, viewport margins and user-dragged/measured
-layout dimensions remain in CSS px. Keep Mobile's physical hit targets
+layout dimensions remain in CSS px, except compact Desktop control radii
+(see §3.3). Keep Mobile's physical hit targets
 independent of font scaling (`UI_TOUCH_TARGET`: 44px frequent / 48px primary).
+
+### 1.1 Global High-Density Model Presentation
+
+Desktop model labels are scan-first: strip redundant vendor or generation
+prefixes (for example `Gemini 4`, `Claude`, `Codex`, `Antigravity`,
+`OpenAI`, `DeepSeek`) wherever Provider identity is already established.
+Keep the distinguishing model/variant and effort visible; never collapse
+two different choices into an ambiguous label. Always retain the full raw
+model ID in the tooltip, and keep the exact ID in the configuration and
+selection model.
 
 ## 2. Functional icons and status glyphs
 
@@ -180,6 +191,37 @@ Use `UI_SPACE` (2, 4, 8, 12, 16, 24, 32 design px) with `uiSize`, or
 Motion must not change measured chrome geometry; respect reduced motion,
 keep Mobile swipe surfaces cheap to composite and never add a second
 decorative animation to the same signal.
+
+### 3.3 Scaled Control Radius & Crisp Disabled Primary Action
+
+Scale compact Desktop chips, search fields and other small control corner
+radii with `uiSize` so they stay proportional to their text, icons and hit
+boxes as font scale changes. Panel, sheet and viewport geometry retain their
+physical radius tokens. Disabled primary actions keep the same geometry as
+enabled actions, using crisp neutral surface/border and muted text/icon
+tokens at full opacity, not a faded solid-accent button. The disabled state
+must remain recognizably unavailable without looking blurred or moving the
+workbench.
+
+### 3.4 Unified Input-with-Options Chrome
+
+Desktop filterable option surfaces use the workbench's
+`InputPickerSearchBar`, `inputPickerRowSx` and `InputPickerFooter`:
+
+- A compact search bar (32 design-px minimum height), subtle surface and
+  1px hairline, scaled 5 design-px corner radius, a leading search glyph at
+  `UI_ICON.xs`, and the focus border/panel surface when the field owns focus.
+- Compact rows use the same scaled radius. The active option uses
+  `accent.softBg` and an inset `accent.softBorder`; hover stays crisp and
+  neither state shifts neighboring rows. Keep actual selection/checked
+  state distinct from the keyboard cursor in multi-select trees.
+- A compact hairline footer uses `Keycap size="xs"` and muted `UI_TYPE.xs`
+  labels for the local Control motions and select/close verbs. Hints wrap
+  rather than clip and describe only wired actions; a key already on a
+  visible control is not repeated.
+
+Follow the [Input-with-Options keyboard contract](../web/src/desktop/FOCUS.md#input-with-options-navigation-ctrlhjkl)
+without changing Mobile search, keyboard or touch geometry.
 
 ## 4. Canonical loading patterns
 

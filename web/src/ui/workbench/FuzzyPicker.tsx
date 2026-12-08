@@ -1,15 +1,39 @@
-import { Box, type SxProps, type Theme } from "@mui/material";
+import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
-import { UI_RADIUS, type CowboyUiTokens, type UiTone, uiSize } from "../tokens/designTokens";
-import { isBareEscape } from "../primitives/KeyScope";
+import {
+  UI_FONT_FAMILY,
+  UI_RADIUS,
+  UI_TYPE,
+  UI_WEIGHT,
+  type CowboyUiTokens,
+  type UiTone,
+  uiSize,
+} from "../tokens/designTokens";
 import { KeyClaim } from "../primitives/KeyClaim";
-import { Divider } from "../primitives/layout";
+import { Divider, Text } from "../primitives/layout";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { type FuzzyRankableItem, type FuzzySearchResult } from "./fuzzyScore";
-import { createPickerSearch, loadFrecency, rememberUse } from "./fuzzyPickerSearch";
+import {
+  createPickerSearch,
+  loadFrecency,
+  rememberUse,
+  type PickerSearchState,
+} from "./fuzzyPickerSearch";
 
-import { FuzzyPickerPreview } from "./FuzzyPickerPreview";
-import { FuzzyPickerFooter, FuzzyPickerResultsList, FuzzyPickerHeader } from "./FuzzyPickerViews";
+import { CloseAction } from "./CloseAction";
+import { FuzzyPickerPreview, QueryChips } from "./FuzzyPickerPreview";
+import { FuzzyPickerResultsList } from "./FuzzyPickerViews";
+import {
+  consumeInputPickerKey,
+  INPUT_PICKER_CLAIMS,
+  InputPickerFooter,
+  inputPickerMotionDelta,
+  type InputPickerKeymap,
+  useStandaloneInputPickerKeymap,
+  InputPickerSearchBar,
+  inputPickerRowSx,
+  type InputPickerHint,
+} from "./InputPickerChrome";
 export interface FuzzyPickerItem extends FuzzyRankableItem {
   readonly scope: string;
   readonly icon?: ReactNode | undefined;
@@ -45,6 +69,8 @@ export interface FuzzyPickerProps {
   onInspectItem?: ((item: FuzzyPickerItem) => void) | undefined;
   onClose: () => void;
   sx?: SxProps<Theme> | undefined;
+  /** Live Desktop callers supply desktopInputPickerKeymap. Standalone scenes track their own search composition. */
+  keymap?: InputPickerKeymap | undefined;
 }
 
 export type PickerResult = FuzzySearchResult<FuzzyPickerItem>;
@@ -52,14 +78,15 @@ export type PickerResult = FuzzySearchResult<FuzzyPickerItem>;
 function handleFuzzyPickerKeyDown(
   event: React.KeyboardEvent<HTMLDivElement>,
   ctx: {
+    keymap: InputPickerKeymap;
     vimMode: "insert" | "normal";
     query: string;
     results: readonly PickerResult[];
     activeIndex: number;
-    inputRef: React.RefObject<HTMLInputElement | null>;
     rootRef: React.RefObject<HTMLDivElement | null>;
     pendingG: React.MutableRefObject<number>;
     cycleScope: (dir: 1 | -1) => void;
+    canCycleScope: boolean;
     setQuery: (q: string) => void;
     setVimMode: (m: "insert" | "normal") => void;
     setActiveIndex: React.Dispatch<React.SetStateAction<number>>;
@@ -68,56 +95,68 @@ function handleFuzzyPickerKeyDown(
     onClose: () => void;
   },
 ): void {
-  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+  const { desktopImeOwnsKey, shortcutKey, inputPickerMotionKey } = ctx.keymap;
+  if (desktopImeOwnsKey(event.nativeEvent)) {
+    event.stopPropagation();
+    return;
+  }
+  const key = shortcutKey(event.nativeEvent);
+  if (key === null) return;
   const last = Math.max(0, ctx.results.length - 1);
   const anyMod = event.metaKey || event.ctrlKey || event.altKey;
   const move = (delta: number): void => {
     ctx.setActiveIndex((i) => Math.min(last, Math.max(0, i + delta)));
   };
+  const leaveSearch = () => {
+    ctx.setVimMode("normal");
+    ctx.rootRef.current?.focus({ preventScroll: true });
+  };
+  const current = ctx.results[ctx.activeIndex]?.item.payload;
+  const motion = inputPickerMotionKey(event.nativeEvent);
+  if (motion) {
+    consumeInputPickerKey(event);
+    ctx.pendingG.current = 0;
+    if (motion === "h" || motion === "l") {
+      if (event.repeat) return;
+      if (ctx.canCycleScope) ctx.cycleScope(motion === "h" ? -1 : 1);
+      else if (motion === "l") {
+        if (current) ctx.select(current);
+      } else if (ctx.query) ctx.setQuery("");
+      else if (ctx.vimMode === "insert") leaveSearch();
+      else ctx.onClose();
+    } else move(inputPickerMotionDelta(motion));
+    return;
+  }
   // `⌃⇥` / `⌘⇥` stay with the browser / OS (R3-13); bare `Tab` / `⇧Tab` cycle scope.
-  if (event.key === "Tab" && !anyMod) {
+  if (key === "Tab" && !anyMod && ctx.canCycleScope) {
     event.preventDefault();
     ctx.cycleScope(event.shiftKey ? -1 : 1);
     return;
   }
   // R3-16: a modified `Esc` (`⇧Esc` Task Manager, `⌘⇧Esc`) is not ours; a
   // held `Esc` never closes the picker it just switched to Normal.
-  if (isBareEscape(event.nativeEvent)) {
-    event.preventDefault();
+  if (key === "Escape" && !anyMod && !event.shiftKey) {
+    consumeInputPickerKey(event);
+    if (event.repeat) return;
     if (ctx.vimMode === "insert") {
-      ctx.setVimMode("normal");
       // Keep focus inside the picker (K-01): its root owns Normal-mode keys.
-      ctx.rootRef.current?.focus({ preventScroll: true });
+      leaveSearch();
     } else {
       ctx.onClose();
     }
     return;
   }
-  const current = ctx.results[ctx.activeIndex]?.item.payload;
-  if (event.key === "Enter" && current && !event.altKey && !event.shiftKey) {
+  if (key === "Enter" && current && !event.altKey && !event.shiftKey) {
     event.preventDefault();
     if (event.repeat) return; // a held Enter never opens twice
     ctx.select(current, event.metaKey || event.ctrlKey);
     return;
   }
-  // `⌃⇧J` etc. stay with Chrome (DevTools), K-01/R2-12.
-  if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
-    const key = event.key.toLowerCase();
-    // `⌃J/⌃K` are the intentional Vim overrides; `⌃N` (New Window) and `⌃P`
-    // (Print) stay with Chrome (chromeShortcutPolicy).
-    if (key === "j") return void (event.preventDefault(), move(1));
-    if (key === "k") return void (event.preventDefault(), move(-1));
-    if (key === "d") return void (event.preventDefault(), move(8));
-    if (key === "u" && ctx.vimMode === "insert")
-      return void (event.preventDefault(), ctx.setQuery(""));
-    if (key === "u") return void (event.preventDefault(), move(-8));
-  }
-  if (event.key === "ArrowDown") return void (event.preventDefault(), move(1));
-  if (event.key === "ArrowUp") return void (event.preventDefault(), move(-1));
-  if (ctx.vimMode !== "normal") return;
   // Bare Normal-mode keys never claim a modified chord (⌘S, ⌘D, ⌘L…).
-  if (event.metaKey || event.ctrlKey || event.altKey) return;
-  const key = event.key;
+  if (anyMod) return;
+  if (key === "ArrowDown") return void (event.preventDefault(), move(1));
+  if (key === "ArrowUp") return void (event.preventDefault(), move(-1));
+  if (ctx.vimMode !== "normal") return;
   // A bare modifier never completes or cancels `gg` (R2-12).
   if (key === "Shift" || key === "Control" || key === "Alt" || key === "Meta") return;
   const gArmed = ctx.pendingG.current > 0 && Date.now() - ctx.pendingG.current < 1000;
@@ -209,9 +248,169 @@ function fuzzyPickerRootSx(tokens: CowboyUiTokens, sx: SxProps<Theme> | undefine
       boxShadow: tokens.shadow.overlay,
       overflow: "hidden",
       outline: "none",
+      "& [data-ui-fuzzy-row]": inputPickerRowSx(tokens, false),
+      "& [data-ui-fuzzy-row][aria-selected='true']": inputPickerRowSx(tokens, true),
     },
     ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
   ] as SxProps<Theme>;
+}
+
+function PickerHeader({
+  vimMode,
+  query,
+  placeholder,
+  scope,
+  scopes,
+  state,
+  tokens,
+  inputRef,
+  onFocusInput,
+  onBlurInput,
+  onQueryChange,
+  onScopeChange,
+  onClose,
+}: {
+  vimMode: "insert" | "normal";
+  query: string;
+  placeholder: string;
+  scope: string;
+  scopes: readonly FuzzyPickerScope[];
+  state: PickerSearchState<FuzzyPickerItem>;
+  tokens: CowboyUiTokens;
+  inputRef: React.RefObject<HTMLInputElement | null>;
+  onFocusInput: () => void;
+  onBlurInput: (next: Element | null) => void;
+  onQueryChange: (next: string) => void;
+  onScopeChange: (next: string) => void;
+  onClose: () => void;
+}) {
+  return (
+    <Box
+      sx={{ display: "flex", flexDirection: "column", gap: uiSize(6), p: uiSize(8), flexShrink: 0 }}
+    >
+      <Box sx={{ display: "flex", alignItems: "center", gap: uiSize(8) }}>
+        <Text
+          role="micro"
+          tone={vimMode === "insert" ? "accent" : "muted"}
+          data-ui-fuzzy-mode-badge={vimMode}
+          sx={{ fontFamily: UI_FONT_FAMILY.mono, flexShrink: 0 }}
+        >
+          {vimMode === "insert" ? "INSERT" : "NORMAL"}
+        </Text>
+        <InputPickerSearchBar
+          sx={{ flex: 1 }}
+          inputRef={inputRef}
+          value={query}
+          placeholder={placeholder}
+          onFocus={onFocusInput}
+          onBlur={(event) =>
+            onBlurInput(event.relatedTarget instanceof Element ? event.relatedTarget : null)
+          }
+          onChange={(event) => onQueryChange(event.target.value)}
+          inputProps={{ "aria-label": "Fuzzy search", spellCheck: false, autoComplete: "off" }}
+        />
+        <CloseAction subject="search" inScope={vimMode === "normal"} onClick={onClose} />
+      </Box>
+      <QueryChips state={state} scopes={scopes} tokens={tokens} typing={vimMode === "insert"} />
+      <Box
+        role="tablist"
+        sx={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: uiSize(4) }}
+      >
+        {scopes.map((item) => {
+          const active = item.id === (state.prefixTab ?? scope);
+          return (
+            <ButtonBase
+              key={item.id}
+              role="tab"
+              aria-selected={active}
+              data-ui-fuzzy-scope={item.id}
+              onClick={() => onScopeChange(item.id)}
+              sx={{
+                ...inputPickerRowSx(tokens, active),
+                minHeight: uiSize(24),
+                gap: uiSize(5),
+                px: uiSize(8),
+                fontSize: UI_TYPE.sm,
+                fontWeight: active ? UI_WEIGHT.strong : UI_WEIGHT.medium,
+                color: active ? tokens.accent.fg : tokens.text.secondary,
+              }}
+            >
+              {item.label}
+              <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.xs }}>
+                {state.counts[item.id] ?? 0}
+              </Text>
+            </ButtonBase>
+          );
+        })}
+      </Box>
+    </Box>
+  );
+}
+
+function PickerFooter({
+  vimMode,
+  fuzzy,
+  count,
+  total,
+  canCycleScope,
+  query,
+  hasPreview,
+  canSplit,
+  canInspect,
+}: {
+  vimMode: "insert" | "normal";
+  fuzzy: boolean;
+  count: number;
+  total: number;
+  canCycleScope: boolean;
+  query: string;
+  hasPreview: boolean;
+  canSplit: boolean;
+  canInspect: boolean;
+}) {
+  const hints: InputPickerHint[] = [
+    { keys: vimMode === "normal" ? "J/K" : "⌃J/K", label: "Move" },
+    { keys: "⌃D/U", label: "Half page" },
+    ...(canCycleScope
+      ? [{ keys: "⌃H/L", label: "Scope" }]
+      : [
+          {
+            keys: "⌃H/L",
+            label: query ? "Clear/Open" : vimMode === "insert" ? "Normal/Open" : "Close/Open",
+          },
+        ]),
+  ];
+  if (vimMode === "normal") {
+    hints.push({ keys: "⌃J/K", label: "Move" });
+    hints.push({ keys: "1–9", label: "Open nth" }, { keys: "/", label: "Search" });
+    hints.push({ keys: "L", label: "Open" });
+    if (canInspect && !hasPreview) hints.push({ keys: "S", label: "Settings" });
+  } else hints.push({ keys: "Esc", label: "Normal" });
+  if (canCycleScope) hints.push({ keys: "Tab", label: "Scope" });
+  if (!hasPreview) {
+    hints.push({ keys: "↵", label: "Open" });
+    if (canSplit) hints.push({ keys: "⌘↵", label: "Split" });
+  }
+  return (
+    <KeyClaim keys={["Esc"]} active={vimMode === "insert"}>
+      <InputPickerFooter
+        hints={hints}
+        trailing={
+          <Text role="mono" tone="muted" sx={{ fontSize: UI_TYPE.xs }}>
+            {count}/{total} · {fuzzy ? "best match" : "frequent & recent"}
+          </Text>
+        }
+      />
+    </KeyClaim>
+  );
+}
+
+function nextPickerScope(scopes: readonly FuzzyPickerScope[], current: string, direction: 1 | -1) {
+  const index = Math.max(
+    0,
+    scopes.findIndex((scope) => scope.id === current),
+  );
+  return scopes[(index + direction + scopes.length) % scopes.length];
 }
 
 export function FuzzyPicker({
@@ -225,9 +424,11 @@ export function FuzzyPicker({
   onInspectItem,
   onClose,
   sx,
+  keymap,
 }: FuzzyPickerProps): React.JSX.Element {
   const tokens = useUiTokens();
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const standalone = useStandaloneInputPickerKeymap(inputRef);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pendingG = useRef(0);
   const [query, setQuery] = useState("");
@@ -241,6 +442,11 @@ export function FuzzyPicker({
   );
   const state = useMemo(() => search(query, scope), [search, query, scope]);
   const fuzzy = state.query.groups.length > 0;
+  const changeScope = (next: string) => {
+    // An explicit scope choice supersedes the query's one-character prefix.
+    if (state.prefixTab) setQuery(query.slice(1));
+    setScope(next);
+  };
 
   useEffect(() => {
     setActiveIndex(0);
@@ -251,12 +457,8 @@ export function FuzzyPicker({
   }, [vimMode]);
 
   const cycleScope = (dir: 1 | -1): void => {
-    const idx = Math.max(
-      0,
-      scopes.findIndex((s) => s.id === scope),
-    );
-    const next = scopes[(idx + dir + scopes.length) % scopes.length];
-    if (next) setScope(next.id);
+    const next = nextPickerScope(scopes, state.prefixTab ?? scope, dir);
+    if (next) changeScope(next.id);
   };
 
   const select = (item: FuzzyPickerItem, split = false): void => {
@@ -267,14 +469,15 @@ export function FuzzyPicker({
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>): void => {
     handleFuzzyPickerKeyDown(event, {
+      keymap: keymap ?? standalone.keymap,
       vimMode,
       query,
       results: state.results,
       activeIndex,
-      inputRef,
       rootRef,
       pendingG,
       cycleScope,
+      canCycleScope: scopes.length > 1,
       setQuery,
       setVimMode,
       setActiveIndex,
@@ -295,22 +498,27 @@ export function FuzzyPicker({
       data-ui-fuzzy-mode={vimMode}
       // R3-13/L82: the one exclusive-layer marker — no router acts behind it.
       data-ui-exclusive-layer=""
-      onKeyDown={handleKeyDown}
+      data-desktop-claims={INPUT_PICKER_CLAIMS}
+      onKeyDownCapture={handleKeyDown}
+      onCompositionStartCapture={standalone.onCompositionStartCapture}
+      onCompositionEndCapture={standalone.onCompositionEndCapture}
+      onBlurCapture={standalone.onBlurCapture}
       sx={fuzzyPickerRootSx(tokens, sx)}
     >
-      <FuzzyPickerHeader
+      <PickerHeader
         vimMode={vimMode}
         query={query}
         placeholder={placeholder}
         scope={scope}
         scopes={scopes}
         state={state}
+        tokens={tokens}
         inputRef={inputRef}
         onFocusInput={() => setVimMode("insert")}
         onBlurInput={(next) => leaveInsert(rootRef, next, setVimMode)}
         onClose={onClose}
         onQueryChange={setQuery}
-        onScopeChange={setScope}
+        onScopeChange={changeScope}
       />
 
       <Divider />
@@ -339,21 +547,17 @@ export function FuzzyPicker({
         />
       </Box>
 
-      <Divider />
-      {/* R3-13/L74: in Insert, `Esc` returns to Normal — the footer's
-          `Esc Normal` owns it and every Close `Esc` (header, host) dims; in
-          Normal the header CloseAction is the one live `Esc`. */}
-      <KeyClaim keys={["Esc"]} active={vimMode === "insert"}>
-        <FuzzyPickerFooter
-          vimMode={vimMode}
-          sortMode={fuzzy ? "fuzzy" : "recent"}
-          count={state.results.length}
-          total={items.length}
-          canSplit={onSelectSplit !== undefined}
-          canInspect={onInspectItem !== undefined}
-          hasPreview={state.results[activeIndex] !== undefined}
-        />
-      </KeyClaim>
+      <PickerFooter
+        vimMode={vimMode}
+        fuzzy={fuzzy}
+        count={state.results.length}
+        total={items.length}
+        canCycleScope={scopes.length > 1}
+        query={query}
+        canSplit={onSelectSplit !== undefined}
+        canInspect={onInspectItem !== undefined}
+        hasPreview={state.results[activeIndex] !== undefined}
+      />
     </Box>
   );
 }

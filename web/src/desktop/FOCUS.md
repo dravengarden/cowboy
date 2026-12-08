@@ -435,11 +435,48 @@ not install a blanket keydown shield for Find, Open, Downloads, address-bar,
 tab, window, reload, zoom, or DevTools actions. The narrow intentional
 overrides are specified in the collision policy below.
 While an editable field owns focus, the workbench motions become inactive and
-the field/search owner may become active. `Esc` only unwinds its innermost
+the field/search owner may become active. Input-with-options fields are the
+exception: their list motions stay available via Control. `Esc` only unwinds its innermost
 editor or overlay state; it never arms workspace navigation. Returning to Prompt
 through the workspace prefix preserves Insert/Visual mode, selection, and caret.
 
-### Key ownership and input methods
+### Input-with-Options Navigation (`Ctrl+HJKL`)
+
+Every Desktop filterable input paired with a list, tree, popover or option menu
+uses the same motions as its Normal-mode `h/j/k/l`, without first leaving Insert:
+
+| Key | Action |
+| --- | --- |
+| `Ctrl+J` / `Ctrl+K` | Move to the next / previous option |
+| `Ctrl+L` | Descend, expand, advance scope or open the highlighted option |
+| `Ctrl+H` | Ascend, collapse, return to the previous scope, or clear/close at the root |
+| `Ctrl+D` / `Ctrl+U` | Move half a page down / up |
+
+Use `commands/inputPickerNavigation.ts` for physical motion identity. A focused
+picker must call both `preventDefault()` and `stopPropagation()` for these
+chords, including at the edges and when the result list is empty. Declare its
+motion claims (`data-desktop-claims`) so the capture-phase workspace router
+(`regionMotionKey`) yields before local handling. A picker is not a new
+workspace region, and it must not send the cursor to another pane.
+An exclusive floating picker is its own key scope: disable the dock's
+underlying slots, not the popup's local hint strip.
+
+Use **Control**, never Command, for these bindings. On macOS, `Cmd+H` is
+intercepted by WindowServer (Hide App), `Cmd+L` focuses the Chrome/Safari
+address bar, `Cmd+J` opens Chrome Downloads, and `Cmd+K` is Matrix's
+Insert-mode leader prefix. The same Control grammar works on macOS, Linux
+and Windows: `chromeShortcutPolicy.ts` explicitly exempts these intentional
+Vim overrides. On Windows/Linux, some of these Ctrl chords otherwise invoke
+Chrome; the focused picker consumes them as a scoped exception rather than
+introducing a new global/browser collision. No OS-reserved Command chord is
+needed. All other browser/OS chords retain their owner.
+
+The generic workbench must not import the product command router. A live
+Desktop embedding of `FuzzyPicker` supplies the `desktopInputPickerKeymap`
+port from `inputPickerNavigation.ts`; isolated Storybook scenes use the
+same Control motion table with their local native composition lifecycle.
+
+### Global IME-Safe Shortcut Architecture
 
 The send delivery picker owns a scoped command registry shared with mobile
 hardware keyboards. `Alt+Enter` opens it (v4 L73: `Mod+Enter` always sends/queues); arrows or J/K navigate,
@@ -471,6 +508,17 @@ handler reads `shortcutKey(event)` (`null` while an IME owns the key, else the
 physical key) instead of `event.key`. macOS input sources label keys on
 dialog buttons and lists `Process`/229 even with no field focused; those
 labels never disable a shortcut there.
+
+An active composition owns 100% of shortcut keys, including modified chords:
+no shortcut handler may call `preventDefault()` during composition or its
+post-commit hold. Outside active composition, Normal mode, lists, modals,
+buttons, the reader, `Ctrl+HJKL` and `Mod+*` chords always resolve shortcuts
+from physical `event.code` through `desktopKeyIntent`, `shortcutKey`,
+`workspaceCommandKey`, `regionMotionKey` or `inputPickerMotionKey`. Never
+bind a letter through raw `event.key` or reject a chrome shortcut merely
+because `keyCode === 229`. Unmodified marked text in editable fields stays
+with the input method. The separately configured Vim Insert escape mapping
+belongs to the editor, not the workspace or picker shortcut router.
 
 ### Modals
 
@@ -539,6 +587,14 @@ under the tabs names only the current mode's keys, and the tab digits light
 in Normal. Pointer activation still selects and focuses the title in one
 step. The Cancel `Esc` keycap is inactive while a text field owns `Esc`.
 
+#### Create-Session Auto-Insert & `␣I`
+
+A newly created Desktop Session immediately enters Prompt Insert mode at the
+New Prompt caret, ready to write. No extra focus or mode command is required.
+`␣I` is the primary advertised entry for writing in Prompt, returning to its
+New Prompt buffer in Insert. `␣P` focuses Prompt without changing the active
+buffer, Vim mode or caret.
+
 ### Run configuration
 
 Run configuration (`␣TR`) is a workbench, not a form: it fills the window
@@ -554,7 +610,7 @@ Context. Its panel is an exclusive region with its own keymap
 | --- | --- |
 | `J` / `K` | Next / previous field in the pane (a Provider option or the presets is one field; other controls form rows by geometry) |
 | `H` / `L` | Change the field: step a choice or the Model, a switch off / on, a disclosure closed / open; else move beside |
-| `[` / `]`, `Ctrl-H` / `Ctrl-L` | Previous / next pane (brackets wrap); each pane keeps its cursor. They also leave the session tree, which otherwise keeps its own `J/K/H/L/Enter//` |
+| `[` / `]`, `Ctrl-H` / `Ctrl-L` | Previous / next pane (brackets wrap); each pane keeps its cursor. Brackets leave the session tree; a focused picker keeps its claimed Control motions |
 | `gg` / `G` | First / last field of the pane |
 | `1`–`9` | Apply that recommended preset (of the pane holding the cursor) |
 | `A` `M` `E` `C` `F` `P` | The option with that letter (Model opens its list) |
@@ -569,6 +625,11 @@ and names the agent's value (`was Opus 5.5`); `Mod+Enter` or Apply sends the
 changes together, the model first, and waits for the agent to acknowledge
 them. With unsaved edits the first `Esc` only warns; a second discards them
 and closes. Tools and linked sessions still save as they change.
+
+The Run Configuration pane-motion router must honor `data-desktop-claims`
+before handling its own capture-phase motions. In the inline Link sessions
+tree/filter, `Ctrl+H/J/K/L` and `Ctrl+D/U` belong to the picker; use `[` /
+`]` in its Normal mode to leave the tree for another pane.
 
 **Replace or fork** (Context pane) configures the new agent in the same
 grammar: its installation, subscription and project, the target's presets
@@ -599,7 +660,8 @@ A shortcut bar describes only bindings implemented by the surface that owns
 it. Do not advertise browser defaults, reference-only examples, or a command
 handled by a layer underneath the current modal. Its groups should follow task
 order—Navigate, Page, Jump, Commit/Close—and may scroll horizontally instead of
-wrapping into a second toolbar.
+wrapping into a second toolbar. The compact `InputPickerFooter` is the
+exception: its short keycap hints wrap within the picker instead of clipping.
 
 **One chrome control family.** A key never floats apart from what it runs:
 every chrome action is a `ChromeAction` — icon and keycap inside one visible
@@ -812,7 +874,8 @@ digraph) and macOS text fields their Emacs `Ctrl-H/K`; Backspace, Enter and
 `Cmd/Option+Delete` remain. Only a pending Vim command (`d`, `f`, `r`, …)
 keeps its next key. Inside a dialog `Ctrl+H/J/K/L` equal its `H/J/K/L`
 ("Modals"). It yields to the leader, an IME composition, menus and Resize
-mode. In a Windows/Linux browser tab it claims Chrome's `Ctrl+H` History,
+mode, and to a focused Input-with-Options picker with its own motion claims.
+In a Windows/Linux browser tab it claims Chrome's `Ctrl+H` History,
 `Ctrl+J` Downloads and `Ctrl+L` address bar (`Alt+D`/`F6` still reach
 it); macOS Chrome binds none of them.
 
@@ -1182,7 +1245,8 @@ and installed PWAs. Every registered command must pass both checked-in audits:
 - A Chrome chord may be overridden only when the Matrix action has the same
   established semantic or is a standard Vim reader motion in an exclusively
   owned context. The current browser exceptions are `Ctrl/Cmd+S` Save pending/document edits and
-  Conversation `Ctrl+D/U/F/B`; macOS additionally treats `Cmd+.` Stop
+  Conversation `Ctrl+D/U/F/B`, window motion and the scoped
+  Input-with-Options Control motions; macOS additionally treats `Cmd+.` Stop
   as a matching native-style semantic action. Additions require an explicit
   policy entry, tests, visible help, and an update to this section.
 - When Matrix has no command, do not swallow the event. Chrome Find, Open,

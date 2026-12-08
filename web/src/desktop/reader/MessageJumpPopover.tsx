@@ -5,8 +5,8 @@ import type { RenderItem } from "../../derive";
 import { HintTooltip } from "../../HintTooltip";
 import {
   DropdownCaret,
-  isBareEscape,
   Keycap,
+  KeyScope,
   Text,
   UI_CHIP_LABEL,
   UI_FONT_FAMILY,
@@ -17,7 +17,18 @@ import {
   uiSize,
   useUiTokens,
 } from "../../ui";
-import { shortcutKey } from "../commands/imeShortcut";
+import {
+  InputPickerFooter,
+  InputPickerSearchBar,
+  inputPickerRowSx,
+} from "../../ui/workbench/InputPickerChrome";
+import { desktopImeOwnsKey, shortcutKey } from "../commands/imeShortcut";
+import {
+  consumeInputPickerKey,
+  INPUT_PICKER_CLAIMS,
+  inputPickerMotionDelta,
+  inputPickerMotionKey,
+} from "../commands/inputPickerNavigation";
 
 export type TranscriptMessage = Extract<RenderItem, { kind: "message" }>;
 
@@ -59,6 +70,32 @@ export function filterMessageJumpEntries(entries: readonly MessageJumpEntry[], i
   return query
     ? entries.filter((entry) => entry.preview.toLocaleLowerCase().includes(query))
     : entries;
+}
+
+type JumpKeyAction = "clear" | "close" | "jump" | "edit" | number;
+
+/** Resolve the local grammar before applying any cursor or query changes.
+ * Control motions work in both search and navigational mode. */
+export function messageJumpKeyAction(
+  event: KeyboardEvent,
+  navigating: boolean,
+  query: string,
+  halfPage = 8,
+): JumpKeyAction | null {
+  const motion = inputPickerMotionKey(event);
+  if (motion === "h") return query ? "clear" : "close";
+  if (motion === "l") return "jump";
+  if (motion) return inputPickerMotionDelta(motion, halfPage);
+  const key = shortcutKey(event);
+  if (key === null || event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) {
+    return null;
+  }
+  if (key === "Escape") return "close";
+  if (key === "Enter") return "jump";
+  if (key === "ArrowDown" || (navigating && key === "j")) return 1;
+  if (key === "ArrowUp" || (navigating && key === "k")) return -1;
+  if (navigating && key === "/") return "edit";
+  return null;
 }
 
 export function MessageJumpTrigger({
@@ -131,7 +168,19 @@ export function MessageJumpTrigger({
             "&.Mui-disabled": { opacity: 0.45 },
           }}
         >
-          <Text role="mono" tabular truncate sx={{ fontSize: UI_TYPE.sm }}>
+          <Text
+            role="mono"
+            tabular
+            truncate
+            sx={{
+              fontSize: UI_TYPE.sm,
+              // Reserve the largest loaded ordinal (and a two-cell dash).
+              // Selecting the first message must not recenter the dock.
+              width: `${Math.max(2, String(total).length) + String(total).length + 1}ch`,
+              flexShrink: 0,
+              textAlign: "center",
+            }}
+          >
             {index ?? "—"}/{total}
           </Text>
           <DropdownCaret open={open} />
@@ -163,17 +212,13 @@ function JumpEntryRow({
       onMouseDown={(event) => event.preventDefault()}
       onClick={onSelect}
       sx={{
+        ...inputPickerRowSx(tokens, selected),
         display: "flex",
         alignItems: "center",
         gap: uiSize(6),
         px: uiSize(6),
-        minHeight: uiSize(28),
         minWidth: 0,
-        borderRadius: `${UI_RADIUS.inset}px`,
-        bgcolor: selected ? tokens.accent.focusFill : "transparent",
-        boxShadow: selected ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
         cursor: "pointer",
-        "&:hover": { bgcolor: tokens.surface.hover },
       }}
     >
       <Text role="mono" tone="muted" tabular sx={{ minWidth: uiSize(36), textAlign: "right" }}>
@@ -209,34 +254,21 @@ function JumpSearchInput({
   onEdit: () => void;
   onChange: (value: string) => void;
 }) {
-  const tokens = useUiTokens();
   return (
-    <Box
-      component="input"
-      ref={inputRef}
-      role="combobox"
-      aria-label="Message number or search"
-      aria-expanded
-      aria-controls={`${id}-list`}
-      aria-activedescendant={activeId}
-      aria-autocomplete="list"
+    <InputPickerSearchBar
+      inputRef={inputRef}
+      inputProps={{
+        role: "combobox",
+        "aria-label": "Message number or search",
+        "aria-expanded": true,
+        "aria-controls": `${id}-list`,
+        "aria-activedescendant": activeId,
+        "aria-autocomplete": "list",
+      }}
       placeholder="Jump to # or search messages…"
       value={query}
       onPointerDown={onEdit}
       onChange={(event) => onChange(event.target.value)}
-      sx={{
-        minWidth: 0,
-        flexShrink: 0,
-        height: uiSize(28),
-        px: uiSize(8),
-        font: "inherit",
-        fontSize: UI_TYPE.md,
-        color: tokens.text.primary,
-        bgcolor: tokens.surface.inset,
-        border: `1px solid ${tokens.border.default}`,
-        borderRadius: `${UI_RADIUS.control}px`,
-        "&:focus": { outline: `1px solid ${tokens.border.focus}` },
-      }}
     />
   );
 }
@@ -302,6 +334,11 @@ function JumpMessageList({
   );
 }
 
+function jumpHalfPage(list: HTMLElement | null): number {
+  const rowHeight = list?.querySelector<HTMLElement>('[role="option"]')?.offsetHeight ?? 0;
+  return list && rowHeight ? Math.max(1, Math.floor(list.clientHeight / rowHeight / 2)) : 8;
+}
+
 export function MessageJumpPopover({
   id,
   messages,
@@ -353,6 +390,7 @@ export function MessageJumpPopover({
       aria-label="Jump to message"
       data-message-jump-popover=""
       data-ui-exclusive-layer=""
+      data-desktop-claims={INPUT_PICKER_CLAIMS}
       onBlur={(event) => {
         if (
           event.relatedTarget instanceof Node &&
@@ -362,36 +400,36 @@ export function MessageJumpPopover({
           onDismiss(false);
       }}
       onKeyDown={(event) => {
-        const key = shortcutKey(event.nativeEvent);
-        if (key === null || event.ctrlKey || event.altKey || event.metaKey) return;
-        if (isBareEscape(event.nativeEvent)) {
-          event.preventDefault();
+        const native = event.nativeEvent;
+        if (desktopImeOwnsKey(native)) {
+          // Preserve the candidate transaction, even on the key that ends it.
           event.stopPropagation();
-          onDismiss(true);
           return;
         }
-        if (key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          if (!event.repeat && selected) onSelect(selected.key);
-          return;
+        let action = messageJumpKeyAction(native, navigating, query);
+        if (action === null) return;
+        if (typeof action === "number" && Math.abs(action) > 1) {
+          action = Math.sign(action) * jumpHalfPage(listRef.current);
         }
-        const delta =
-          key === "ArrowDown" || (navigating && key === "j")
-            ? 1
-            : key === "ArrowUp" || (navigating && key === "k")
-              ? -1
-              : 0;
-        if (delta) {
-          event.preventDefault();
-          event.stopPropagation();
-          setNavigating(true);
+        consumeInputPickerKey(event.nativeEvent);
+        event.stopPropagation();
+        if (typeof action === "number") {
+          // The Control grammar does not leave Insert while filtering.
+          if (!event.ctrlKey) setNavigating(true);
           setHighlight(
-            filtered[Math.max(0, Math.min(filtered.length - 1, cursor + delta))]?.key ?? null,
+            filtered[Math.max(0, Math.min(filtered.length - 1, cursor + action))]?.key ?? null,
           );
-        } else if (navigating && key === "/") {
-          event.preventDefault();
-          event.stopPropagation();
+        } else if (event.repeat) {
+          return;
+        } else if (action === "jump") {
+          if (selected) onSelect(selected.key);
+        } else if (action === "close") {
+          onDismiss(true);
+        } else if (action === "clear") {
+          setQuery("");
+          setHighlight(null);
+          setNavigating(false);
+        } else {
           setNavigating(false);
           inputRef.current?.focus();
         }
@@ -437,9 +475,16 @@ export function MessageJumpPopover({
         selectedKey={selected?.key}
         onSelect={onSelect}
       />
-      <Text role="micro" tone="muted" sx={{ flexShrink: 0 }}>
-        ↑/↓ or j/k · / search · Enter jump · Esc close
-      </Text>
+      <KeyScope focused>
+        <InputPickerFooter
+          hints={[
+            { keys: "⌃J/K", label: "Move" },
+            { keys: "⌃H/L", label: query ? "Clear/Jump" : "Close/Jump" },
+            { keys: "↵", label: "Jump" },
+            { keys: "Esc", label: "Close" },
+          ]}
+        />
+      </KeyScope>
     </Box>
   );
 }
