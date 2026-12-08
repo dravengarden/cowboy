@@ -1,6 +1,6 @@
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
-import { createPrefetchRunner, prefetchCandidates } from "./hydrationScheduler.ts";
+import { createPrefetchRunner, isFreshHydration, prefetchCandidates } from "./hydrationScheduler.ts";
 import type { Status } from "./protocol.ts";
 
 function session(id: string, status: Status = "running"): { id: string; status: Status } {
@@ -132,4 +132,14 @@ test("the runner bounds concurrency, dedupes in-flight work and preempts on canc
 
   runner.schedule(["e"]);
   assertEquals(started, ["a", "b", "d", "e"]);
+});
+
+
+test("authoritative hydration freshness is bounded by generation, epoch, gap and age", () => {
+  const stamp = { at: 100, generation: 2, epoch: 3, gap: 0 };
+  assertEquals(isFreshHydration(stamp, { ...stamp, at: 101 }), true);
+  for (const change of [{ generation: 3 }, { epoch: 4 }, { gap: 1 }, { at: 15_100 }]) {
+    assertEquals(isFreshHydration(stamp, { ...stamp, ...change }), false);
+  }
+  assertEquals(isFreshHydration(undefined, stamp), false);
 });

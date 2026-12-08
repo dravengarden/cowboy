@@ -551,18 +551,28 @@ function useDockClearance(
     const host = hostRef.current;
     const bar = host?.querySelector<HTMLElement>("[data-ui-pane-control-dock-main]");
     if (!host || !bar) return;
+    let frame = 0;
+    let previous = -1;
     const measure = () => {
-      const height =
+      frame = 0;
+      const height = Math.round(
         bar.getBoundingClientRect().height +
-        Number.parseFloat(getComputedStyle(host).paddingBottom);
+        Number.parseFloat(getComputedStyle(host).paddingBottom));
+      if (height === previous) return;
+      previous = height;
       host.style.setProperty("--cowboy-pane-dock-overlay-bottom", `${height + 6}px`);
       onClearance?.(`${height + 8}px`);
     };
     measure();
     if (typeof ResizeObserver !== "function") return;
-    const observer = new ResizeObserver(measure);
+    const observer = new ResizeObserver(() => {
+      if (!frame) frame = requestAnimationFrame(measure);
+    });
     observer.observe(bar);
-    return () => observer.disconnect();
+    return () => {
+      cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
   }, [hostRef, onClearance]);
 }
 

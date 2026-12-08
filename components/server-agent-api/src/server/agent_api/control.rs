@@ -1348,7 +1348,7 @@ fn receipt_view(mut value: Value) -> Value {
         return value;
     }
     json!({"status":value["status"],"http_status":value["http_status"],"domain_operation":value["domain_operation"],"partial":true,
-        "detail":"cowboy.control.read('operations.receipt',{operation},selection)"})
+        "detail":"matrix.control.read('operations.receipt',{operation},selection)"})
 }
 
 async fn receipt_full(

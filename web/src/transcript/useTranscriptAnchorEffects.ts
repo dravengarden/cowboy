@@ -27,7 +27,7 @@ import {
   restoredTranscriptFollowing,
   shouldContinueTranscriptViewportRestore,
   shouldMaskRestoringTranscript,
-  transcriptRestoreTargetOffset,
+  positionTranscriptViewport,
   transcriptViewportRestoreTimedOut,
 } from "../transcriptViewport";
 import {
@@ -165,46 +165,6 @@ export function useTranscriptLocateAndReveal(args: {
   return { locateTask, locateTool };
 }
 
-function positionTranscriptViewport(
-  el: HTMLElement,
-  saved: ReturnType<typeof getTranscriptViewport>,
-  following: boolean,
-  oldestOffset: (el: HTMLElement, scrollHeight: number) => number,
-) {
-  const anchorAttr = saved?.anchorAttr ?? "data-key";
-  const anchorRow = saved?.anchorKey == null
-    ? null
-    : el.querySelector<HTMLElement>(`[${anchorAttr}="${CSS.escape(saved.anchorKey)}"]`);
-  const anchorTop = anchorRow
-    ? anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top
-    : null;
-  const offsetBefore = el.scrollTop;
-  const scrollHeight = el.scrollHeight;
-  let target = saved
-    ? transcriptRestoreTargetOffset({
-        savedOffset: saved.scrollOffset,
-        currentOffset: offsetBefore,
-        anchorTop,
-        savedAnchorTop: saved.anchorOffset,
-      })
-    : following ? 0 : oldestOffset(el, scrollHeight);
-  if (anchorTop !== null) {
-    // After a resize or tail trim, the old position of a mounted anchor
-    // can fall beyond the scroll range. Settle at the nearest reachable pixel.
-    const oldest = oldestOffset(el, scrollHeight);
-    target = Math.max(Math.min(0, oldest), Math.min(target, Math.max(0, oldest)));
-  }
-  const tolerance = target === 0 || anchorTop !== null ? 1 : 0.5;
-  if (Math.abs(offsetBefore - target) > tolerance) el.scrollTop = target;
-  const offsetAfter = el.scrollTop;
-  return {
-    scrollHeight,
-    settledAnchorTop: anchorTop === null ? null : anchorTop + offsetBefore - offsetAfter,
-    scrollTop: offsetAfter,
-    stableOffset: Math.abs(offsetAfter - target) <= tolerance,
-  };
-}
-
 function startViewportRestoreLoop(args: {
   sessionId: string;
   mode: "history" | "page";
@@ -250,12 +210,13 @@ function startViewportRestoreLoop(args: {
     const range = Math.max(0, scrollHeight - el.clientHeight);
     return range === 0 ? 0 : (awayDirection ??= columnReverseAwayDirection(el)) * range;
   };
+  const cachedAnchor: { row: HTMLElement | null } = { row: null };
   const position = (): void => {
     if (!viewportRestoreActiveRef.current) return;
     const el = parentRef.current;
     let settledAnchorTop: number | null = null;
     if (el) {
-      const frame = positionTranscriptViewport(el, detachedViewport, stick.current, oldestOffset);
+      const frame = positionTranscriptViewport(el, detachedViewport, stick.current, oldestOffset, cachedAnchor);
       settledAnchorTop = frame.settledAnchorTop;
       anchorFound ||= settledAnchorTop !== null;
       if (detachedViewport?.anchorKey != null) {

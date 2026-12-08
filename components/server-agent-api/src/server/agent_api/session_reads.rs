@@ -163,6 +163,14 @@ pub(super) async fn history(
     Ok(value)
 }
 
+fn message_id_hint(namespace: &str) -> &'static str {
+    if namespace == "sessions" {
+        "message reads queued/draft messages by string message_id (from sessions.queue()/sessions.drafts()); for transcript events by numeric seq use sessions.event(session_id, seq, {path: \"/update/content/text\", offset: 0, chars: 4000})"
+    } else {
+        "message reads queued/draft messages by string message_id (from session.queue()/session.drafts()); for transcript events by numeric seq use session.event(seq, {path: \"/update/content/text\", offset: 0, chars: 4000})"
+    }
+}
+
 pub(super) fn read(
     hub: &crate::core::Hub,
     catalog: &crate::provider_catalog::ProviderCatalog,
@@ -218,12 +226,17 @@ pub(super) fn read(
                 .queue_and_drafts(&id, |meta| visible(meta, owner))
                 .ok_or("not_found")?;
             if method == "message" {
-                let id = arg_str(&args, "id")?;
+                let id = arg_str(&args, "id").map_err(|_| {
+                    format!(
+                        "invalid_argument: id must be a string message_id; {}",
+                        message_id_hint(namespace)
+                    )
+                })?;
                 let message = queue
                     .iter()
                     .chain(&drafts)
                     .find(|message| message.id == id)
-                    .ok_or("not_found")?;
+                    .ok_or_else(|| format!("not_found: {}", message_id_hint(namespace)))?;
                 let mut value = message_view(message);
                 text_window(&mut value, "text", &args)?;
                 return Ok(value);

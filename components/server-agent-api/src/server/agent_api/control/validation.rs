@@ -110,7 +110,7 @@ pub(super) fn uri(pattern: &str, input: &Value) -> Result<String, ActionError> {
     }
     if path.contains(['{', '}']) {
         return Err(ActionError::argument(
-            "a required route ID field is missing; see cowboy.control.describe",
+            "a required route ID field is missing; see matrix.control.describe",
         ));
     }
     if let Some(query) = object.get("query") {

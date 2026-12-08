@@ -1,4 +1,4 @@
-import { test } from "bun:test";
+import { spyOn, test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import {
   type CallApproval,
@@ -7,6 +7,7 @@ import {
   callApprovalTitle,
   currentCallApproval,
   receiveCallApproval,
+  sessionHasPendingCallApproval,
 } from "./callApproval";
 
 function approval(overrides: Partial<CallApproval> = {}): CallApproval {
@@ -63,4 +64,26 @@ test("the prompt names the caller, the targets and why", () => {
   );
   assertEquals(callApprovalDecisions(approval()), ["once", "session", "decline"]);
   assertEquals(callApprovalDecisions(presetApproval), ["once", "decline"]);
+});
+
+test("one shared expiry timer is replaced as prompts change; unrelated session selections stay stable", async () => {
+  const schedule = spyOn(globalThis, "setTimeout");
+  const cancel = spyOn(globalThis, "clearTimeout");
+  try {
+    receiveCallApproval("timer-a", approval({ ttl_ms: 20 }));
+    const first = schedule.mock.results.at(-1)?.value;
+    const selected = sessionHasPendingCallApproval("timer-a");
+    receiveCallApproval("timer-b", approval({ ttl_ms: 1000 }));
+    assertEquals(schedule.mock.calls.length, 2);
+    assertEquals(cancel.mock.calls.some(([id]) => id === first), true);
+    assertEquals(sessionHasPendingCallApproval("timer-a"), selected);
+    await Bun.sleep(50);
+    assertEquals(sessionHasPendingCallApproval("timer-a"), false);
+    assertEquals(sessionHasPendingCallApproval("timer-b"), true);
+  } finally {
+    receiveCallApproval("timer-a", null);
+    receiveCallApproval("timer-b", null);
+    schedule.mockRestore();
+    cancel.mockRestore();
+  }
 });

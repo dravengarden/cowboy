@@ -1097,3 +1097,37 @@ fn guardrail_window_excludes_blocking_wait_latency() {
         vec![20]
     );
 }
+
+#[test]
+fn closed_vocabulary_normalizers_classify_agent_api_codes_and_ops_safely() {
+    for code in [
+        "unknown_operation",
+        "invalid_help",
+        "invalid_cursor",
+        "invalid_widget",
+        "program_error",
+        "not_ready",
+        "review_rounds_exhausted",
+        "gateway_unavailable",
+        "structured_output_invalid",
+    ] {
+        assert_eq!(normalize_error_code(Some(code)), Some(code), "{code}");
+    }
+    assert_eq!(
+        normalize_error_code(Some("raw_secret_token=abc")),
+        Some("unclassified")
+    );
+    for op in [
+        "sessions.history",
+        "sessions.event",
+        "sessions.message",
+        "session.info",
+        "machines.read",
+        "widgets.read",
+        "documents.read",
+        "automations.runs",
+    ] {
+        assert_eq!(normalize_inner_op(op), op, "{op}");
+    }
+    assert_eq!(normalize_inner_op("calls.status"), "other");
+}

@@ -382,7 +382,7 @@ pub(super) async fn read(
     };
     let (mut events, _) = hub
         .log_window(id, None, Some(seq + 1), 1, allowed)
-        .ok_or("not_found: session not found or not visible; discover current IDs with cowboy.sessions.list()")?;
+        .ok_or("not_found: session not found or not visible; discover current IDs with matrix.sessions.list()")?;
     events.retain(|event| event.seq == seq);
     let mut source = "memory";
     if events.is_empty()
@@ -398,7 +398,7 @@ pub(super) async fn read(
     // A close or ownership change during storage I/O must not release content.
     hub.session_info(id)
         .filter(|info| allowed(&info.meta))
-        .ok_or("not_found: session not found or not visible; discover current IDs with cowboy.sessions.list()")?;
+        .ok_or("not_found: session not found or not visible; discover current IDs with matrix.sessions.list()")?;
     let event = events
         .into_iter()
         .find(|event| event.seq == seq)

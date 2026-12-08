@@ -461,7 +461,7 @@ mod tests {
             assert_eq!(reply["error"]["code"], code, "{reply}");
             let message = reply["error"]["message"].as_str().unwrap();
             assert!(message.contains(hint), "{message}");
-            assert!(message.contains("cowboy_read"), "{message}");
+            assert!(message.contains("matrix_read"), "{message}");
             assert!(!reply.to_string().contains(PRIVATE), "{reply}");
         }
         // Malformed delegation is refused before the operation is admitted.

@@ -141,7 +141,7 @@ export function openSession(id: string, { reassert = true } = {}): void {
   touchTranscriptSession(id);
   send({ type: "open_session", session_id: id });
   void restoreReplicaTail(id);
-  void hydrateSession(id).then(schedulePrefetch);
+  void hydrateSession(id, false, 0, false, true).then(schedulePrefetch);
 }
 
 // Mark a session hydrated WITHOUT waiting for a server snapshot — called the

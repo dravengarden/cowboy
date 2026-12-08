@@ -9,6 +9,22 @@
 
 import type { Status } from "./protocol.ts";
 
+export interface HydrationStamp {
+  at: number;
+  generation: number;
+  epoch: number;
+  gap: number;
+}
+
+export function isFreshHydration(
+  previous: HydrationStamp | undefined,
+  current: HydrationStamp,
+): boolean {
+  return previous !== undefined && current.at - previous.at < 15_000 &&
+    previous.generation === current.generation && previous.epoch === current.epoch &&
+    previous.gap === current.gap;
+}
+
 export interface PrefetchCandidateInput {
   readonly sessions: readonly { readonly id: string; readonly status: Status }[];
   /** The opened session: its bootstrap is P1 and never a prefetch. */

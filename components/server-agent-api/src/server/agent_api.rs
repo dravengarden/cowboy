@@ -291,6 +291,20 @@ fn after_id(args: &Value) -> Result<Option<&str>, String> {
         .transpose()
 }
 
+fn rejected_option_hint(key: &str, allowed: &[&str]) -> &'static str {
+    if key == "cursor" && (allowed.contains(&"after") || allowed.contains(&"before")) {
+        " (paginate with after/before instead of cursor)"
+    } else if key == "after" && !allowed.contains(&"after") && allowed.contains(&"before") {
+        " (history pages backward with before; use events() for forward after)"
+    } else if key == "limit" && allowed.contains(&"offset") && allowed.contains(&"chars") {
+        " (window text with offset and chars instead of limit)"
+    } else if key == "chars" && allowed.contains(&"max_bytes") {
+        " (use max_bytes and offset instead of chars)"
+    } else {
+        ""
+    }
+}
+
 // Name the rejected key and the accepted ones; a bare code was the most
 // common reason agents retried a read with another guessed option.
 fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
@@ -304,9 +318,10 @@ fn only_keys(args: &Value, allowed: &[&str]) -> Result<(), String> {
             errors::rejected_field(key)
         )),
         Some(key) => Err(format!(
-            "invalid_argument: {} is not accepted; options are {}",
+            "invalid_argument: {} is not accepted; options are {}{}",
             errors::rejected_field(key),
-            allowed.join(", ")
+            allowed.join(", "),
+            rejected_option_hint(key, allowed),
         )),
     }
 }

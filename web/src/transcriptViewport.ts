@@ -1,3 +1,5 @@
+import type { getTranscriptViewport } from "./transcriptViewportStore";
+
 export interface TranscriptViewportBackfillInput {
   managed: boolean;
   allowed: boolean;
@@ -412,4 +414,48 @@ export function magneticHapticTransition(
     return { armed: false, fire: false };
   }
   return { armed, fire: false };
+}
+
+export function positionTranscriptViewport(
+  el: HTMLElement,
+  saved: ReturnType<typeof getTranscriptViewport>,
+  following: boolean,
+  oldestOffset: (el: HTMLElement, scrollHeight: number) => number,
+  cachedAnchor: { row: HTMLElement | null },
+) {
+  const anchorAttr = saved?.anchorAttr ?? "data-key";
+  const anchorRow = saved?.anchorKey == null
+    ? null
+    : cachedAnchor.row && el.contains(cachedAnchor.row) && cachedAnchor.row.getAttribute(anchorAttr) === saved.anchorKey
+      ? cachedAnchor.row
+      : el.querySelector<HTMLElement>(`[${anchorAttr}="${CSS.escape(saved.anchorKey)}"]`);
+  cachedAnchor.row = anchorRow;
+  const anchorTop = anchorRow
+    ? anchorRow.getBoundingClientRect().top - el.getBoundingClientRect().top
+    : null;
+  const offsetBefore = el.scrollTop;
+  const scrollHeight = el.scrollHeight;
+  let target = saved
+    ? transcriptRestoreTargetOffset({
+        savedOffset: saved.scrollOffset,
+        currentOffset: offsetBefore,
+        anchorTop,
+        savedAnchorTop: saved.anchorOffset,
+      })
+    : following ? 0 : oldestOffset(el, scrollHeight);
+  if (anchorTop !== null) {
+    // After a resize or tail trim, the old position of a mounted anchor
+    // can fall beyond the scroll range. Settle at the nearest reachable pixel.
+    const oldest = oldestOffset(el, scrollHeight);
+    target = Math.max(Math.min(0, oldest), Math.min(target, Math.max(0, oldest)));
+  }
+  const tolerance = target === 0 || anchorTop !== null ? 1 : 0.5;
+  if (Math.abs(offsetBefore - target) > tolerance) el.scrollTop = target;
+  const offsetAfter = Math.abs(offsetBefore - target) > tolerance ? el.scrollTop : offsetBefore;
+  return {
+    scrollHeight,
+    settledAnchorTop: anchorTop === null ? null : anchorTop + offsetBefore - offsetAfter,
+    scrollTop: offsetAfter,
+    stableOffset: Math.abs(offsetAfter - target) <= tolerance,
+  };
 }

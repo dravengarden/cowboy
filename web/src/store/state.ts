@@ -2,6 +2,7 @@ import type { SyncHandle } from "./types";
 import type { Inbound } from "../protocol";
 import { ForegroundProbe } from "../connectionRecovery.ts";
 import { createCurrentTurnRegistry } from "../currentTurnDelivery";
+import type { HydrationStamp } from "../hydrationScheduler";
 import { createLivenessWatch } from "../livenessWatch";
 import { type DeliveryStatus } from "../localFirstDelivery.ts";
 import { type MobileReviewState, mobileReviewMutators } from "../mobileReviewState";
@@ -133,6 +134,8 @@ const canonicalAckListeners = new Set<() => void>();
 // creation time). See `listedOrJustCreatedSessions`.
 export const unlistedCreatedSessions = new Map<string, number>();
 
+export const recentHydrations = new Map<string, HydrationStamp>();
+
 export const sessionHydrations = new Map<string, SessionHydration>();
 
 export const sessionHydrationRetryTimers = new Map<
@@ -169,6 +172,7 @@ function evictTranscriptSessions(sessionIds: readonly string[]): void {
   for (const sessionId of evicted) {
     sessionHydrations.get(sessionId)?.controller.abort();
     sessionHydrations.delete(sessionId);
+    recentHydrations.delete(sessionId);
     const retry = sessionHydrationRetryTimers.get(sessionId);
     if (retry !== undefined) clearTimeout(retry);
     sessionHydrationRetryTimers.delete(sessionId);
@@ -368,10 +372,16 @@ function notifyCanonicalAcks(): void {
 }
 
 export function setState(next: State): void {
+  const previous = rt.state;
+  // Canonical transcript updates still publish connectivity, but queue
+  // clients only need recounting when delivery projections or readiness change.
+  const refresh = previous.connected !== next.connected ||
+    previous.queues !== next.queues || previous.drafts !== next.drafts ||
+    previous.optimisticMessages !== next.optimisticMessages;
   rt.state = next;
   notifyCanonicalAcks();
   emit();
-  rt.ops.publishSyncStatus();
+  rt.ops.publishSyncStatus(refresh);
 }
 
 export function setInteractiveState(next: State): void {

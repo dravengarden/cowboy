@@ -782,6 +782,9 @@ async fn failed_calls_name_the_operation_and_what_was_received() {
         try { await cowboy.api.help({topic:"calls", cursor:"x"}); }
         catch (e) { out.option = e.message; }
         try { await cowboy.sessions.get("s"); } catch (e) { out.method = [e.code, e.message]; }
+        try { await cowboy.calls.status("call-1"); } catch (e) { out.callStatus = [e.code, e.message]; }
+        try { await matrix.projects.list(); } catch (e) { out.projects = [e.code, e.message]; }
+        try { await matrix.status(); } catch (e) { out.status = [e.code, e.message]; }
         try { await cowboy.help("calls"); } catch (e) { out.root = [e.code, e.message]; }
         out.passthrough = [typeof cowboy.then, typeof cowboy.sessions.toJSON];
         return out;
@@ -799,7 +802,7 @@ async fn failed_calls_name_the_operation_and_what_was_received() {
     assert!(
         message.starts_with("machines.read: invalid_argument: id must be an id string; received {")
             && message.contains(r#"{"id":42}"#)
-            && message.contains(r#"cowboy_read({help:"machines"})"#),
+            && message.contains(r#"matrix_read({help:"machines"})"#),
         "{message}"
     );
     let option = out["option"].as_str().unwrap();
@@ -809,13 +812,39 @@ async fn failed_calls_name_the_operation_and_what_was_received() {
     );
     assert_eq!(out["method"][0], "unknown_operation");
     let message = out["method"][1].as_str().unwrap();
-    assert!(message.starts_with("cowboy.sessions.get does not exist;") && message.contains("info"));
+    assert!(
+        message.starts_with("matrix.sessions.get does not exist;")
+            && message.contains("info")
+            && message.contains("use matrix.sessions.info(id)"),
+        "{message}"
+    );
+    assert_eq!(out["callStatus"][0], "unknown_operation");
+    let call_status = out["callStatus"][1].as_str().unwrap();
+    assert!(
+        call_status.starts_with("matrix.calls.status does not exist;")
+            && call_status.contains("matrix.calls.inspect(call_id)")
+            && call_status.contains("matrix.calls.wait(call_id, timeout_ms)")
+            && call_status.contains("matrix.calls.result(call_id, {offset, chars})"),
+        "{call_status}"
+    );
+    assert_eq!(out["projects"][0], "unknown_operation");
+    let projects = out["projects"][1].as_str().unwrap();
+    assert!(
+        projects.contains(r#"matrix.control.read("projects.workspaces", {})"#),
+        "{projects}"
+    );
+    assert_eq!(out["status"][0], "unknown_operation");
+    let status = out["status"][1].as_str().unwrap();
+    assert!(
+        status.contains("matrix_status") && status.contains("matrix.session.info()"),
+        "{status}"
+    );
     assert_eq!(out["root"][0], "unknown_operation");
     assert!(
         out["root"][1]
             .as_str()
             .unwrap()
-            .contains("cowboy.api.help(topic)")
+            .contains("matrix.api.help(topic)")
     );
     assert_eq!(out["passthrough"], json!(["undefined", "undefined"]));
 }
@@ -837,7 +866,31 @@ fn operation_errors_keep_codes_and_split_details() {
         value["message"]
             .as_str()
             .unwrap()
-            .contains(r#"see cowboy_read({help:"index"})"#)
+            .contains(r#"see matrix_read({help:"index"})"#)
+    );
+    // Cross-endpoint option hints steer callers in one retry.
+    assert!(
+        only_keys(&json!({"cursor":"x"}), &["after", "limit"])
+            .unwrap_err()
+            .contains("paginate with after/before instead of cursor")
+    );
+    assert!(
+        only_keys(&json!({"after":10}), &["before", "limit"])
+            .unwrap_err()
+            .contains("history pages backward with before")
+    );
+    assert!(
+        only_keys(&json!({"limit":5}), &["call_id", "offset", "chars"])
+            .unwrap_err()
+            .contains("window text with offset and chars instead of limit")
+    );
+    assert!(
+        only_keys(
+            &json!({"chars":100}),
+            &["command_id", "offset", "max_bytes"]
+        )
+        .unwrap_err()
+        .contains("use max_bytes and offset instead of chars")
     );
     let value = call_error("control.read", "{}", "selection_too_large".into());
     assert!(value["message"].as_str().unwrap().contains("describe:true"));
@@ -1105,7 +1158,7 @@ async fn blitz_sandbox_preserves_cowboy_sdk_proxies_aliases_and_budgets() {
             const fromIter: string[] = [];
             for (const s of list) fromIter.push(s.id);
             let badOp = null;
-            try { cowboy.sessions.nope(); } catch (e: any) { badOp = [e.code, e.message.includes("cowboy.sessions.nope")]; }
+            try { cowboy.sessions.nope(); } catch (e: any) { badOp = [e.code, e.message.includes("matrix.sessions.nope")]; }
             const search = await cowboy.code.search("needle", { limit: 3 });
             return { byPos, byObj, mapped, fromIter, next: list.next, length: list.length, badOp, search, same: matrix === cowboy };
         "#.to_owned(),
