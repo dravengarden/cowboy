@@ -15,7 +15,7 @@ import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
 import { NO_COLLAPSED_FOLDERS } from "../SessionList";
 import { resolveActiveSession } from "../sessionSelection";
-import { StatusDot } from "../SessionStatusDot";
+import { SessionRailStatus } from "../SessionRowTitle";
 import { buildSessionTree, displayedSessionOrder } from "../sessionTree";
 import { useAppRailFolderSlice } from "./useAppChromeStore";
 import { liveDrafts } from "../trashModel";
@@ -54,12 +54,7 @@ function buildDesktopTabItems(
           : session.title,
         leading: (
           <>
-            <StatusDot
-              status={session.status}
-              backgroundTasks={session.background_tasks}
-              providerUpdate={session.provider_update}
-              resourceWait={session.resource_wait}
-            />
+            <SessionRailStatus session={session} />
             <ProviderIcon
               provider={session.provider}
               providerVersion={session.provider_version}

@@ -13,7 +13,7 @@ import { claimKeyboard } from "../keyboardClaim";
 import { MobileComposer } from "../mobile/MobileComposer";
 import type { SessionMeta } from "../protocol";
 import { LoadingState } from "../SessionList";
-import { StatusDot } from "../SessionStatusDot";
+import { SessionRailStatus } from "../SessionRowTitle";
 import type { ProviderSettingsTarget, SettingsTab } from "../SettingsShell";
 import { desktopSize } from "../surface/desktopSize";
 import type { useBackdropDismiss } from "../useBackdropDismiss";
@@ -322,14 +322,7 @@ function AppSplitDesktopWorkspace(
           }
           collapseIntent={workCollapseIntent}
           promptRatio={sessionsCollapsed ? promptRatio : null}
-          conversationActivity={
-            <StatusDot
-              status={active.status}
-              backgroundTasks={active.background_tasks}
-              providerUpdate={active.provider_update}
-              resourceWait={active.resource_wait}
-            />
-          }
+          conversationActivity={<SessionRailStatus session={active} />}
           prompt={
             active.system ? (
               <Box sx={{ p: 1.5, textAlign: "center", fontSize: desktopSize(13), opacity: 0.6 }}>

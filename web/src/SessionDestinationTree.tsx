@@ -39,7 +39,7 @@ import {
 import { ProviderIcon } from "./ProviderIcon";
 import { ReliableListItemButton } from "./ReliableListItemButton";
 import { SessionMachineBadge } from "./SessionMachineBadge";
-import { StatusDot } from "./SessionStatusDot";
+import { SessionRailStatus } from "./SessionRowTitle";
 import { isImeKeyEvent } from "./imeKey";
 import { desktopKeyIntent } from "./desktop/commands/keyIntent";
 import { useDialogFocus } from "./useDialogInputFocus";
@@ -522,12 +522,7 @@ export function SessionDestinationTree(
                         ? <ExpandMore sx={{ fontSize: "1.375rem" }} />
                         : <ChevronRight sx={{ fontSize: "1.375rem" }} />
                       : (
-                        <StatusDot
-                          status={row.session.status}
-                          backgroundTasks={row.session.background_tasks}
-                          providerUpdate={row.session.provider_update}
-                          resourceWait={row.session.resource_wait}
-                        />
+                        <SessionRailStatus session={row.session} />
                       )}
                   </Box>
                   {!folder && multi && (

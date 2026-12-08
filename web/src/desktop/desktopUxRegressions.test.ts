@@ -114,4 +114,18 @@ test("AppCockpitTopBar sidebar toggle uses ChromeAction with WS keycap and left-
   const navigator = await readDesktop("./sidebar/DesktopNavigator.tsx");
   assert(navigator.includes("data-session-fold={fold.action}"));
   assert(navigator.includes("DESKTOP_WORKSPACE_KEYS.sessionsFold"));
+
+  // Desktop top tabs and session headers must render SessionRailStatus so
+  // unfinished delegated tasks (`session.awaiting.delegations > 0`) show a
+  // loading ring instead of a static idle green dot.
+  for (const rel of [
+    "../app/useAppDesktopTabs.tsx",
+    "../app/AppTopBar.tsx",
+    "../app/AppMainPaneBody.tsx",
+    "../SessionDestinationTree.tsx",
+  ]) {
+    const src = await readDesktop(rel);
+    assert(src.includes("<SessionRailStatus"));
+    assertEquals(src.includes("<StatusDot"), false);
+  }
 });

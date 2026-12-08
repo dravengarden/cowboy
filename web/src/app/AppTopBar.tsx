@@ -33,7 +33,7 @@ import { BOTTOM_NAV_PADDING } from "../mobile/bottomNavigation";
 import { mobileComposerFocusMotion } from "../mobileComposerPrimitives";
 import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
-import { StatusDot } from "../SessionStatusDot";
+import { SessionRailStatus } from "../SessionRowTitle";
 import { desktopSize } from "../surface/desktopSize";
 import { ChromeAction } from "../ui/workbench/ChromeAction";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
@@ -176,12 +176,7 @@ function AppTopBarSessionIdentity(props: AppTopBarProps): React.JSX.Element {
               }),
           }}
         >
-          <StatusDot
-            status={active.status}
-            backgroundTasks={active.background_tasks}
-            providerUpdate={active.provider_update}
-            resourceWait={active.resource_wait}
-          />
+          <SessionRailStatus session={active} />
           <ProviderIcon
             provider={active.provider}
             providerVersion={active.provider_version}
