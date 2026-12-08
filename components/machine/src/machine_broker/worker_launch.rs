@@ -942,10 +942,13 @@ fn validate_delegation_launch(
     };
     ensure!(
         !session.system
+            && session.subagent_policy.is_none()
+            && session.swarm_policy.is_none()
+            && session.workflow_agent_policy.is_none()
             && session.execution_binding.as_ref().is_none_or(|binding| {
                 binding.managed().is_none()
                     && binding.automation_run().is_none()
-                    && !binding.is_colocated()
+                    && (!binding.is_colocated() || session.provider == "antigravity")
             }),
         "delegation requires an ordinary session"
     );
@@ -964,6 +967,48 @@ fn validate_delegation_launch(
         .runtime
         .delegation_launch_arguments(launch.profile)?;
     Ok(())
+}
+
+#[cfg(test)]
+fn colocated_antigravity_session() -> StartSession {
+    let pending: crate::execution_environment::ColocatedPendingV1 =
+        serde_json::from_value(serde_json::json!({
+            "schema": 1,
+            "phase": "colocated_pending_v1",
+            "preparation_id": "prepare-1",
+            "session_id": "sess-colocated-1",
+            "machine_id": "hawk",
+            "workspace_id": "repo",
+            "source_path": "/source/repo",
+            "account_id": "5f5f8e08-c104-4982-be58-717f0be79f01"
+        }))
+        .unwrap();
+    let binding = pending
+        .finalize(
+            crate::execution_environment::WorkspaceLocation {
+                id: "repo".into(),
+                worktree_id: "sess-colocated-1".into(),
+                source_path: "/source/repo".into(),
+                cwd: "/worktrees/sess-colocated-1".into(),
+            },
+            "incarnation-1".into(),
+        )
+        .unwrap();
+    let mut session: StartSession = serde_json::from_value(serde_json::json!({
+        "session_id": "sess-colocated-1",
+        "provider": "antigravity",
+        "provider_account_id": "5f5f8e08-c104-4982-be58-717f0be79f01",
+        "provider_version": "0.2.77",
+        "provider_generation_digest": "sha256:abc",
+        "provider_auth_generation": 1,
+        "cwd": "/worktrees/sess-colocated-1",
+        "generation": "worker-gen-1"
+    }))
+    .unwrap();
+    session.execution_binding = Some(crate::execution_environment::ExecutionBinding::from_record(
+        serde_json::to_value(binding).unwrap(),
+    ));
+    session
 }
 
 #[cfg(test)]
@@ -1034,6 +1079,140 @@ mod delegation_launch_tests {
         assert!(validate_delegation_launch(&session, Some(&installed)).is_err());
         session.delegation_launch = None;
         validate_delegation_launch(&session, None).unwrap();
+    }
+
+    #[test]
+    fn colocated_and_split_antigravity_delegations_require_a_signed_ordinary_launch() {
+        use crate::execution_environment::{ExecutionBinding, SPLIT_EXECUTION_ARGUMENT};
+        use serde_json::json;
+
+        let source: StandardProviderSource = serde_json::from_str(include_str!(
+            "../../../../plugins/antigravity/provider.json"
+        ))
+        .unwrap();
+        let mut manifest = source.compile().unwrap();
+        manifest.runtime.delegation_profiles.clear();
+        let legacy = build_package(manifest.clone()).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let package_path = root.path().join("provider.json");
+        std::fs::write(&package_path, legacy.canonical_bytes().unwrap()).unwrap();
+        let installed = ProviderLaunchContext {
+            package_path,
+            command: "/local/bin/agy".into(),
+            version: legacy.manifest.version.clone(),
+            behavior: legacy.manifest.runtime.behavior.clone(),
+            environment: Default::default(),
+            remove_environment: Default::default(),
+            remove_environment_prefixes: Default::default(),
+            home: Some(root.path().into()),
+            execution_jsonrpc: true,
+            mcp_bindings: true,
+            network: None,
+            managed_continue_profiles: Default::default(),
+            portable_auth_evidence: None,
+            native_donor_auth_evidence: None,
+        };
+        let mut colocated = colocated_antigravity_session();
+        colocated.provider_version = installed.version.clone();
+        colocated.delegation_launch = Some(crate::runtime_wire::DelegationLaunchSpec {
+            profile: DelegationRuntimeProfile::ExecutorV1,
+            codex: None,
+        });
+        assert!(colocated_launch(&colocated).is_some());
+        let mut split = colocated.clone();
+        let binding = crate::execution_environment::fixture();
+        split.cwd = binding.decode().unwrap().runtime.cwd;
+        split.execution_binding = Some(binding);
+        let validate =
+            |session: &StartSession| validate_delegation_launch(session, Some(&installed));
+        for session in [&colocated, &split] {
+            assert!(
+                validate(session)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("signed delegation profile")
+            );
+        }
+        manifest.runtime.delegation_profiles.insert(
+            DelegationRuntimeProfile::ExecutorV1,
+            ManagedLaunchProfile {
+                arguments: [
+                    "acp",
+                    SPLIT_EXECUTION_ARGUMENT,
+                    "--disable-telemetry",
+                    "--cowboy-delegation-profile=executor-v1",
+                ]
+                .into_iter()
+                .map(|arg| RuntimeValue::Literal(arg.into()))
+                .collect(),
+            },
+        );
+        let current = build_package(manifest).unwrap();
+        std::fs::write(&installed.package_path, current.canonical_bytes().unwrap()).unwrap();
+        validate_launch_placement(&colocated, &Some(installed.clone()), &installed.behavior)
+            .unwrap();
+        validate(&split).unwrap();
+
+        for provider in ["codex", "claude-code"] {
+            let mut changed = colocated.clone();
+            changed.provider = provider.into();
+            assert_eq!(
+                validate(&changed).unwrap_err().to_string(),
+                "delegation requires an ordinary session"
+            );
+        }
+        let mut invalid_config = colocated.clone();
+        invalid_config.delegation_launch.as_mut().unwrap().codex = Some(Default::default());
+        assert_eq!(
+            validate(&invalid_config).unwrap_err().to_string(),
+            "Codex delegation configuration requires the codex Provider"
+        );
+        let mut unbound = split.clone();
+        unbound.execution_binding = None;
+        for session in [&colocated, &split, &unbound] {
+            for (key, value) in [
+                ("system", json!(true)),
+                (
+                    "subagent_policy",
+                    json!({
+                        "parent_session_id":"parent","enable_write_tools":true,"enable_mcp_tools":true
+                    }),
+                ),
+                (
+                    "swarm_policy",
+                    json!({
+                        "swarm_id":"swarm","coordinator_session_id":"parent","member_id":"member",
+                        "member_name":"member","depth":1,"enable_write_tools":true,"enable_mcp_tools":true
+                    }),
+                ),
+                (
+                    "workflow_agent_policy",
+                    json!({
+                        "workflow_id":"workflow","agent_id":"agent","parent_session_id":"parent",
+                        "type_name":"executor","enable_write_tools":true,"enable_mcp_tools":true
+                    }),
+                ),
+            ] {
+                let mut invalid = serde_json::to_value(session).unwrap();
+                invalid[key] = value;
+                let invalid: StartSession = serde_json::from_value(invalid).unwrap();
+                assert_eq!(
+                    validate(&invalid).unwrap_err().to_string(),
+                    "delegation requires an ordinary session",
+                    "{key}"
+                );
+            }
+        }
+        let mut managed = split.clone();
+        let mut record = managed.execution_binding.as_ref().unwrap().record().clone();
+        record["managed"] = json!({"parent_session_id":"parent","profile":"read_only_v1"});
+        let binding = ExecutionBinding::from_record(record);
+        assert!(binding.managed().is_some());
+        managed.execution_binding = Some(binding);
+        assert_eq!(
+            validate(&managed).unwrap_err().to_string(),
+            "delegation requires an ordinary session"
+        );
     }
 
     #[tokio::test]
@@ -1194,48 +1373,6 @@ where
 #[cfg(test)]
 mod network_policy_tests {
     use super::*;
-
-    fn colocated_antigravity_session() -> StartSession {
-        let pending: crate::execution_environment::ColocatedPendingV1 =
-            serde_json::from_value(serde_json::json!({
-                "schema": 1,
-                "phase": "colocated_pending_v1",
-                "preparation_id": "prepare-1",
-                "session_id": "sess-colocated-1",
-                "machine_id": "hawk",
-                "workspace_id": "repo",
-                "source_path": "/source/repo",
-                "account_id": "5f5f8e08-c104-4982-be58-717f0be79f01"
-            }))
-            .unwrap();
-        let binding = pending
-            .finalize(
-                crate::execution_environment::WorkspaceLocation {
-                    id: "repo".into(),
-                    worktree_id: "sess-colocated-1".into(),
-                    source_path: "/source/repo".into(),
-                    cwd: "/worktrees/sess-colocated-1".into(),
-                },
-                "incarnation-1".into(),
-            )
-            .unwrap();
-        let mut session: StartSession = serde_json::from_value(serde_json::json!({
-            "session_id": "sess-colocated-1",
-            "provider": "antigravity",
-            "provider_account_id": "5f5f8e08-c104-4982-be58-717f0be79f01",
-            "provider_version": "0.2.77",
-            "provider_generation_digest": "sha256:abc",
-            "provider_auth_generation": 1,
-            "cwd": "/worktrees/sess-colocated-1",
-            "generation": "worker-gen-1"
-        }))
-        .unwrap();
-        session.execution_binding =
-            Some(crate::execution_environment::ExecutionBinding::from_record(
-                serde_json::to_value(binding).unwrap(),
-            ));
-        session
-    }
 
     #[test]
     fn ipv4_only_policy_excludes_ipv6_sockets() {

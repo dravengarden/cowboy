@@ -1605,3 +1605,10 @@ the account's projected home, without starting the vendor CLI or renewing
 credentials. Explicit idle renewal uses the existing native usage command.
 Antigravity 0.2.72 opts into this exact signed host contract; other Agent
 Plugins advance their shared component pin only.
+
+Release 3.209.0 records the signed Antigravity executor delegation profile and
+stable resume prefixes in `cowboy.provider-runtime` 1.3.77,
+`cowboy-antigravity-acp` 1.0.67 and `cowboy-antigravity-launch` 1.1.7.
+Antigravity 0.2.86 declares the split-execution executor arguments while
+retaining the colocated direct-native selection. All seven Agent Provider
+Plugins advance by one patch and pin the new runtime component.

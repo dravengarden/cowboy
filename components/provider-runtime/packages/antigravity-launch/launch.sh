@@ -19,10 +19,6 @@ set -eu
 case "$0" in */*) cowboy_dir=${0%/*} ;; *) cowboy_dir=. ;; esac
 cowboy_root=$(CDPATH= cd -- "$cowboy_dir/.." && pwd)
 hooks="$cowboy_root/share/hooks.json"
-if [ "${1-}" = "--cowboy-probe" ]; then
-  [ -f "$hooks" ] && exit 0
-  exit 1
-fi
 # In an account-sandbox runtime archive (`cowboy-runtime.json` at its root)
 # the vendor binary is `bin/agy`; this launcher serves only login, logout and
 # probe units there (runtime units start the `agy-proxy` Node proxy), and the
@@ -56,12 +52,16 @@ if [ "${1-}" = "acp" ]; then
 fi
 for argument in "$@"; do
   case "$argument" in
-    --cowboy-managed-profile*|--cowboy-execution-mode*)
-      echo "cowboy: an Antigravity execution mode or managed profile requires an ACP launch" >&2
+    --cowboy-managed-profile*|--cowboy-execution-mode*|--cowboy-delegation-profile*)
+      echo "cowboy: an Antigravity execution mode, managed profile or delegation profile requires an ACP launch" >&2
       exit 64
       ;;
   esac
 done
+if [ "${1-}" = "--cowboy-probe" ]; then
+  [ -f "$hooks" ] && exit 0
+  exit 1
+fi
 [ -x "$agy" ] || { echo "cowboy: Antigravity CLI component is missing" >&2; exit 127; }
 : "${HOME:?HOME is required}"
 umask 077

@@ -21,6 +21,7 @@ import { prepareMcpBindings } from "../../mcp-bindings.mjs";
 import { validDirectNativeMcpServer } from "./direct-native-policy.mjs";
 import { memoryRelay } from "./direct-native-memory-mcp.mjs";
 import { AgyLog } from "./evidence.mjs";
+import { EXECUTOR_ROLE_PROMPT } from "./memory.mjs";
 import {
   HOME_SKILL_DIRECTORIES,
   parseFrontmatter,
@@ -355,8 +356,9 @@ function outboxKey(path) {
         .digest("hex");
 }
 
-async function nativeMemory(memory, relay, { home, cwd, extensionsPath }) {
-  if (!relay || !(memory.enable_recall || memory.observe)) return null;
+async function nativeMemory(memory, relay, { home, cwd, extensionsPath, disableRecall = false }) {
+  const enableRecall = !disableRecall && memory?.enable_recall === true;
+  if (!relay || !(enableRecall || memory.observe)) return null;
   return await MatrixClient.open(
     {
       provider: "antigravity",
@@ -368,7 +370,7 @@ async function nativeMemory(memory, relay, { home, cwd, extensionsPath }) {
       server: relay.server,
       tools: relay.tools,
       enableTools: memory.enable_tools === true && relay.tools.length > 0,
-      enableRecall: memory.enable_recall === true,
+      enableRecall,
       observe: memory.observe === true,
     },
     undefined,
@@ -405,12 +407,16 @@ export async function prepareNativeExtensions({
   home,
   realHome,
   environment,
+  delegationProfile,
   nodeFlags = [],
   probeMcp = probeNativeMcpBinding,
 }) {
   const extensionsPath = environment.COWBOY_SESSION_EXTENSIONS;
   const extensions = await sessionExtensions({ path: extensionsPath ?? "" });
-  const servers = await nativeLocalMcpServers(realHome, cwd);
+  const executor = delegationProfile === "executor-v1";
+  // Delegates keep explicit session bindings, not the owner's ambient MCP
+  // servers (e.g. desktop tools they do not need).
+  const servers = executor ? [] : await nativeLocalMcpServers(realHome, cwd);
   const bindings = await prepareMcpBindings(extensions, {
     managed: false,
     servers: [...servers.map(({ name }) => name), "cowboy", "zion", "matrix"],
@@ -447,13 +453,22 @@ export async function prepareNativeExtensions({
     guidance = [
       "<cowboy_extensions>",
       `Use the native Matrix control-plane MCP server (mcp_${controlPlane}_<tool>) for Matrix session actions.`,
-      callGuidance(extensions, { peer: "Codex", peerCommand: "codex", fallback: "" }),
+      executor
+        ? EXECUTOR_ROLE_PROMPT
+        : callGuidance(extensions, { peer: "Codex", peerCommand: "codex", fallback: "" }),
       "</cowboy_extensions>",
     ]
       .filter(Boolean)
       .join("\n");
+  } else if (executor) {
+    guidance = `<cowboy_extensions>\n${EXECUTOR_ROLE_PROMPT}\n</cowboy_extensions>`;
   }
-  const memory = await nativeMemory(extensions?.memory, relay, { home, cwd, extensionsPath });
+  const memory = await nativeMemory(extensions?.memory, relay, {
+    home,
+    cwd,
+    extensionsPath,
+    disableRecall: executor,
+  });
   if (relay && extensions.memory.enable_tools === true && relay.tools.length) {
     // agy 1.5.22 only advertises stdio MCP. The bridge gets a descriptor
     // path, never the bearer token, and the session's signed relay binds it.

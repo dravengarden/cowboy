@@ -55,9 +55,9 @@ fn claude_code_and_antigravity_renew_by_default_at_their_cache_thresholds() {
 
     let agy = policy(None, None, "antigravity");
     assert!(agy.enabled);
-    assert_eq!(agy.idle_minutes, Some(120));
-    assert!(!agy.due(Duration::from_secs(119 * 60), 500_000));
-    assert!(agy.due(Duration::from_secs(120 * 60), DEFAULT_MIN_CONTEXT_TOKENS));
+    assert_eq!(agy.idle_minutes, Some(60));
+    assert!(!agy.due(Duration::from_secs(59 * 60), 500_000));
+    assert!(agy.due(Duration::from_secs(60 * 60), DEFAULT_MIN_CONTEXT_TOKENS));
     assert!(!agy.due(
         Duration::from_secs(4 * 3600),
         DEFAULT_MIN_CONTEXT_TOKENS - 1
@@ -92,11 +92,11 @@ fn preferences_and_session_override_resolve_in_order() {
     // null disables a Provider even when the session asks for renewal.
     assert!(!policy(Some(&values), Some(true), "claude-code").enabled);
     assert!(!policy(Some(&values), Some(true), "antigravity").enabled);
-    // Stored Antigravity preference overrides its built-in 120m threshold.
-    let agy = json!({"idle_minutes":{"antigravity":60}});
+    // Stored Antigravity preference overrides its built-in 60m threshold.
+    let agy = json!({"idle_minutes":{"antigravity":90}});
     let agy_policy = policy(Some(&agy), None, "antigravity");
     assert!(agy_policy.enabled);
-    assert_eq!(agy_policy.idle_minutes, Some(60));
+    assert_eq!(agy_policy.idle_minutes, Some(90));
     assert!(!policy(Some(&agy), Some(false), "antigravity").enabled);
     // Out-of-range values fall back to the preset.
     let bad = json!({"min_context_tokens":1,"idle_minutes":{"claude-code":0,"antigravity":0}});
@@ -107,7 +107,7 @@ fn preferences_and_session_override_resolve_in_order() {
     );
     assert_eq!(
         policy(Some(&bad), None, "antigravity").idle_minutes,
-        Some(120)
+        Some(60)
     );
     assert!(!policy(None, Some(false), "claude-code").enabled);
 }
@@ -151,7 +151,7 @@ fn recommended_and_shadow_candidates_preserve_antigravity_and_default_boundaries
             "{provider}"
         );
     }
-    assert_eq!(recommended_idle_minutes("antigravity"), Some(120));
+    assert_eq!(recommended_idle_minutes("antigravity"), Some(60));
     assert_eq!(shadow_candidate_idle_minutes("antigravity"), None);
     assert_eq!(recommended_idle_minutes("grok"), None);
     assert_eq!(shadow_candidate_idle_minutes("grok"), None);

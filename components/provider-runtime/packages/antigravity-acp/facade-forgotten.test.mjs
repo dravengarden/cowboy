@@ -219,7 +219,7 @@ test("a forgotten readiness probe reports the Git state unavailable and never ru
   hold.arm();
   const projection = await buildProjection(facade, root);
   assert.match(projection, /Git: state unavailable/);
-  assert.doesNotMatch(projection, /Git status: clean|not a repository/);
+  assert.doesNotMatch(projection, /Git repository root:|Git: not a repository/);
   const starts = endpoint.calls.filter((entry) => entry.method === "process/start");
   assert.equal(starts.length, 1);
 });
