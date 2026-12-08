@@ -32,6 +32,8 @@ import {
   StatusGlyph,
   Text,
   UI_RADIUS,
+  uiFocusControlChromeSx,
+  uiFocusItemSx,
   uiSize,
   useUiTokens,
 } from "../../ui";
@@ -95,6 +97,7 @@ function RowAction({
         color: tokens.text.secondary,
         borderRadius: `${UI_RADIUS.control}px`,
         "&:hover": { bgcolor: tokens.surface.hover, color: tokens.text.primary },
+        ...uiFocusControlChromeSx(true),
         "& svg": { fontSize: uiSize(13.5) },
         "& [data-row-action-key]": { display: "none" },
         "[data-desktop-item]:focus-within & [data-row-action-key]": { display: "inline-flex" },
@@ -390,13 +393,13 @@ function PendingRow({
         overflow: "hidden",
         minHeight: uiSize(32),
         borderRadius: `${UI_RADIUS.control}px`,
-        outline: "none",
+        ...uiFocusItemSx(true, false),
         bgcolor: editing ? tokens.accent.softBg : undefined,
         "&:focus, &:focus-within": {
-          bgcolor: editing ? tokens.accent.softBg : tokens.surface.hover,
-          boxShadow: `inset 0 0 0 1px ${tokens.border.focusItem}`,
+          bgcolor: tokens.accent.softBg,
+          ...uiFocusItemSx(true),
         },
-        "&:hover": { bgcolor: editing ? tokens.accent.softBg : tokens.surface.hover },
+        "&:hover:not(:focus-within)": { bgcolor: editing ? tokens.accent.softBg : tokens.surface.hover },
       }}
     >
       <Box sx={{ display: "flex", alignItems: "center", minWidth: 0, gap: uiSize(5) }}>

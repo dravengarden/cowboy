@@ -8,7 +8,7 @@ import {
 } from "../../providerConfigOptions";
 import { openSessionSettings } from "../../sessionSettingsOpen";
 import { useSessionStartStore } from "../../useSessionStartController";
-import { Keycap, OpensChevron, Text, UI_ICON, uiSize, useUiTokens } from "../../ui";
+import { Keycap, OpensChevron, Text, UI_ICON, uiFocusControlChromeSx, uiSize, useUiTokens } from "../../ui";
 import { compactOptionName, fullOptionSummary } from "../runConfigOptions";
 import { guardToolbarClick } from "./PromptChip";
 
@@ -54,7 +54,7 @@ export function DesktopPromptRunConfigStrip({ session }: { session: SessionMeta 
         borderBottom: `1px solid ${tokens.border.subtle}`,
         textAlign: "left",
         "&:hover": { bgcolor: tokens.surface.hover },
-        "&.Mui-focusVisible": { outline: `2px solid ${tokens.border.focus}`, outlineOffset: -2 },
+        ...uiFocusControlChromeSx(true),
       }}
     >
       <Tune sx={{ fontSize: UI_ICON.sm, color: tokens.text.secondary, flexShrink: 0 }} />

@@ -1,5 +1,6 @@
 import { installModalCockpitPort, type ModalCockpitFocus } from "../ui/workbench/Overlay";
 import { focusLayerStore, FOCUS_LAYER_ATTRIBUTE } from "../ui/primitives/KeyScope";
+import { uiFocusItemSx } from "../ui/primitives/focusStyles";
 import type { CowboyUiTokens } from "../ui/tokens/designTokens";
 import { regionClaimsKey } from "./commands/desktopKeyOwnership";
 import { shortcutKey } from "./commands/imeShortcut";
@@ -334,11 +335,12 @@ function observeModalCockpit(id: string, report: (focus: ModalCockpitFocus) => v
 installModalCockpitPort({ observe: observeModalCockpit, freshEscape: freshModalEscape });
 
 /** Selection is persistence; focus is the transient keyboard cursor.
- *  Both may tint the row, but only the cursor paints the opaque ring. */
+ * Both may tint the row, but only the cursor paints the luminous item ring. */
 export function modalItemPaint(tokens: CowboyUiTokens, focused: boolean, selected: boolean) {
   return {
-    bgcolor: focused || selected ? tokens.accent.softBg : "transparent",
-    boxShadow: focused ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
-    outline: "none",
+    // The focus-visible touch-reset also matches hybrid Desktop devices.
+    // The real modal cursor must retain its fill there.
+    bgcolor: focused ? `${tokens.accent.softBg} !important` : selected ? tokens.accent.softBg : "transparent",
+    ...uiFocusItemSx(true, focused),
   } as const;
 }

@@ -8,6 +8,8 @@ import {
   UI_RADIUS,
   UI_TYPE,
   UI_WEIGHT,
+  UI_FOCUS,
+  uiFocusRegionSx,
   uiSize,
   useUiTokens,
 } from "../ui";
@@ -226,7 +228,11 @@ export function DesktopApprovalDockView(
               bgcolor: tokens.surface.elevated,
               border: `1px solid ${tokens.border.strong}`,
               borderRadius: `${UI_RADIUS.panel}px`,
-              "&:focus-within": { borderColor: tokens.border.focusItem },
+              transition: UI_FOCUS.transition,
+              // A workspace region already owns the shared ::after frame.
+              // Embedded approval cards also need the same frame when
+              // keyboard focus enters them outside that workspace.
+              "&:focus-within:not([data-desktop-focused='true'])": uiFocusRegionSx(),
               ...(layout.compact
                 ? {
                     alignItems: "center",

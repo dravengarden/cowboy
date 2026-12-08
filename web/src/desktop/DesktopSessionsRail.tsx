@@ -1,5 +1,11 @@
 import type { SidebarView } from "./sidebar/sidebarViews";
-import { UI_WEIGHT } from "../ui/tokens/designTokens";
+import { UI_RADIUS, UI_WEIGHT } from "../ui/tokens/designTokens";
+import {
+  uiFocusControlChromeSx,
+  uiFocusItemSx,
+  uiFocusSurfaceSx,
+  uiFocusTransition,
+} from "../ui/primitives/focusStyles";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ScrollEdges } from "@cowboy/app-shell";
 import {
@@ -31,7 +37,6 @@ import { DESKTOP_SHORTCUTS } from "./commands/workspaceShortcuts";
 import {
   DESKTOP_INSET_RADIUS,
   DESKTOP_TOP_STRIP_HEIGHT,
-  desktopItemFocusBoxShadow,
 } from "./DesktopEmbeddedControl";
 import { useDesktopWorkspace } from "./DesktopWorkspaceController";
 import type { RailGroup } from "./sessionsRailGroups";
@@ -128,15 +133,14 @@ function RailGroupButton({
           borderRadius: `${DESKTOP_INSET_RADIUS + 2}px`,
           color: group.current ? "primary.main" : "text.secondary",
           bgcolor: open || group.current ? "action.selected" : "transparent",
-          transition: "background-color 120ms ease, color 120ms ease",
+          transition: uiFocusTransition("background-color", "color"),
           "&:hover": {
             bgcolor: open ? "action.selected" : "action.hover",
             color: "text.primary",
           },
           "&.Mui-focusVisible, &:focus-visible": {
-            outline: "none",
+            ...uiFocusItemSx(true),
             bgcolor: open ? "action.selected" : "action.hover",
-            boxShadow: `inset 0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.55)}`,
           },
         }}
       >
@@ -247,10 +251,6 @@ function renderRailGroupSections({
             gap: 1,
             minHeight: desktopSize(36),
             pl: 2 + indent * 1.5,
-            "&.Mui-focusVisible, &:focus-visible": {
-              bgcolor: cssTint(tokenVar("accent.solid"), 0.08),
-              boxShadow: desktopItemFocusBoxShadow,
-            },
             "&.Mui-selected": {
               bgcolor: cssTint(tokenVar("accent.solid"), 0.13),
               color: "primary.main",
@@ -350,7 +350,22 @@ function RailGroupMenu({
         transition: { onExited },
         paper: {
           "data-desktop-rail-menu": group?.id ?? "",
-          sx: { ml: 0.75, minWidth: 260, maxWidth: 360, maxHeight: "75vh" },
+          sx: {
+            ml: 0.75,
+            minWidth: 260,
+            maxWidth: 360,
+            maxHeight: "75vh",
+            borderRadius: `${UI_RADIUS.panel}px`,
+            bgcolor: tokenVar("surface.panel"),
+            ...uiFocusSurfaceSx(),
+            "& .MuiMenuItem-root": {
+              ...uiFocusItemSx(true, false),
+              "&:focus": {
+                ...uiFocusItemSx(true),
+                bgcolor: tokenVar("accent.bg"),
+              },
+            },
+          },
         } as Record<string, unknown>,
         list: {
           dense: true,
@@ -443,9 +458,7 @@ function RailNewSessionButton({ onNew }: { onNew: () => void }): React.JSX.Eleme
           borderRadius: `${DESKTOP_INSET_RADIUS + 2}px`,
           color: "text.secondary",
           "&:hover": { color: "primary.main", bgcolor: "action.hover" },
-          "&.Mui-focusVisible": {
-            boxShadow: `inset 0 0 0 2px ${cssTint(tokenVar("accent.solid"), 0.5)}`,
-          },
+          ...uiFocusControlChromeSx(true),
         }}
       >
         <Add sx={{ fontSize: desktopSize(22) }} />

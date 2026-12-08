@@ -115,8 +115,9 @@ accept the named icon steps or numeric design px.
 Colour comes from Matrix's resolved semantic theme CSS variables. Use
 `Surface` and `useUiTokens()` for canvas, subtle, panel, elevated and inset
 surfaces, text, semantic tones and shadows. Selected/current state uses the
-appropriate whole-shape tint; focus/cursor uses the full opaque outline and
-the quiet focus fill. `UI_BORDER` provides the canonical geometry:
+appropriate whole-shape tint; focus/cursor uses the Unified Luminous Halo
+Focus treatment (§3.6) and the quiet focus fill. `UI_BORDER` provides the
+base hairline geometry; `UI_FOCUS` and `focusStyles.ts` compose it:
 
 | Token | CSS use |
 |---|---|
@@ -124,7 +125,7 @@ the quiet focus fill. `UI_BORDER` provides the canonical geometry:
 | `default` | `1px solid var(--cb-border-default)` (ordinary boundary) |
 | `strong` | `1px solid var(--cb-border-strong)` (raised/defined surface) |
 | `focus` | `1px solid var(--cb-border-focus)` (whole focused boundary) |
-| `focusItem` | `1px solid var(--cb-border-focusItem)` (reserve a transparent 1px border in every state, or use the equivalent inset box-shadow; no reflow) |
+| `focusItem` | `inset 0 0 0 1px var(--cb-border-focusItem)` (raw hairline; use the full item tier for a focus cursor) |
 | `dashed` | `1.5px dashed var(--cb-border-focus)` (dashed focus/target boundary) |
 
 Use the tone's own semantic border colour for a status-tinted notice. Never
@@ -210,9 +211,9 @@ Desktop filterable option surfaces use the workbench's
 
 - A compact search bar (32 design-px minimum height), subtle surface and
   1px hairline, scaled 5 design-px corner radius, a leading search glyph at
-  `UI_ICON.xs`, and the focus border/panel surface when the field owns focus.
+  `UI_ICON.xs`, and the control focus halo/panel surface when the field owns focus.
 - Compact rows use the same scaled radius. The keyboard cursor uses
-  `accent.softBg` and the full 1px `border.focusItem` perimeter; hover stays
+  `accent.softBg` and the luminous item tier; hover stays
   crisp and neither state shifts neighboring rows. A selected-only option
   uses a soft selected fill without the cursor perimeter. Keep actual
   selection/checked state distinct from the cursor in multi-select trees.
@@ -241,14 +242,35 @@ including in Zen while a layer is active. Its mode, label and hints project
 the top entry only, e.g. `POPUP · NEW WORK TAB`. It never advertises a covered
 layer's commands.
 
-### 3.6 Focus vs Selected Visual Law
+### 3.6 Unified Luminous Halo Focus — Focus vs Selected Visual Law
 
-- Keyboard focus (the `j/k` or arrow cursor): `1px solid border.focusItem`
-  plus `accent.softBg`. Use a reserved transparent hairline or the equivalent
-  inset ring; moving focus cannot change layout.
+Desktop focus has one paint vocabulary, implemented by
+`web/src/ui/primitives/focusStyles.ts` and exported from the UI barrel.
+Every tier combines a crisp, opaque 1 CSS px accent hairline, a tight
+translucent outline cushion and a whisper-soft optical bloom. The theme
+resolver calibrates `accent.focusHalo` to 18% of the palette accent in
+Light and 28% in Dark across all themes. The opaque `border.focus` and
+`border.focusItem` edges carry the ≥3:1 contrast requirement; the bloom
+is supplementary and must not substitute for the hairline.
+
+| Tier / helper | Geometry (physical CSS px) |
+|---|---|
+| Surface — `uiFocusSurfaceBoxShadow` / `uiFocusSurfaceSx` | Reserved 1px `border.focus`; outer 2.5px cushion at 20% of the edge, 12px blur / 1px spread halo. Compose with `shadow.overlay` for menus, popups, Leader and modals. |
+| Region — `uiFocusRegionBoxShadow` / `uiFocusRegionSx` | Reserved 1px `border.focus`; **inset** 1.5px cushion at 22%, inset 10px blur. On docked panes, a non-scrolling, pointer-inert `::after` frame encloses the actual focused region (or its single-region pane). The modal mini-cockpit uses the same inward treatment. |
+| Item — `uiFocusItemBoxShadow(clipSafe?)` / `uiFocusItemSx` | Inset 1px `border.focusItem` hairline; outer 2px cushion at 18% and 8px blur in padded cards/menus. For flush/overflowed rows, use `clipSafe: true`: inset 2.5px cushion and inset 8px blur. Pad outer-halo scrollers inside the scrollport, not outside it. |
+| Control — `uiFocusControlBoxShadow` / `uiFocusControlChromeSx` | 1px `border.focus` ring, 3px cushion at 18%, 8px blur. For packed tabs, rails or strips where the outer shadow would clip, choose the inset variant. Use native `:focus-visible` or MUI's focus-visible class, not selected/open state. |
+
+All four tiers are paint-only. Keep border width, padding, margin and
+geometry stable between states. Animate `border-color` and `box-shadow`
+with `UI_MOTION.fast`; shared helpers supply a system Highlight outline
+or border under `forced-colors: active`, where shadows disappear.
+
+- Keyboard focus (the `j/k` or arrow cursor): the luminous item tier plus
+  `accent.softBg`.
 - Selected/current only: soft selected tint, `1px solid transparent` (or
   no painted inset ring). A check or current badge names selection, not
-  keyboard ownership.
+  keyboard ownership. Active shortcut keycaps describe live bindings;
+  they are not focused controls and do not draw the halo.
 - Active Vim Normal block: solid `accent.solid` and `accent.onSolid`
   glyph, only when its editor actually owns focus and no overlay is active.
   An unfocused/covered CM6 block is a neutral ghost, using
@@ -261,9 +283,8 @@ layer's commands.
 ### 3.7 Popup vs Modal Separation
 
 **Popup**: no scrim, no backdrop blur. The same visual plane is framed with
-`surface.panel`, the full `1px solid border.focus` perimeter, a
-`0 0 0 1px` halo at 32% of that colour, `UI_RADIUS.panel` (8px) and
-`shadow.overlay`. Only the live popup paints the focus perimeter. Popup
+`surface.panel`, the luminous surface tier (§3.6), `UI_RADIUS.panel`
+(8px) and `shadow.overlay`. Only the live popup paints the focus perimeter. Popup
 triggers use framed chrome and a dropdown caret; show a shortcut only if
 it opens that popup. Anchored menus dynamically measure available vertical
 space, reserve at least 36 CSS px for the Status Bar (or its actual height
@@ -281,7 +302,8 @@ built-in light theme has an airy, cool-tinted translucent scrim and every
 dark theme a deep atmospheric scrim, both with 4px blur. The effect is
 defined separately from the colour contrast vocabulary and supplied through
 the active theme's CSS variables. Desktop MUI Dialog and inline modal hosts
-consume the same scrim/filter; popups never do. Mobile retains its existing
+consume the same scrim/filter and surface focus tier; popups never use
+the scrim/filter. Mobile retains its existing
 backdrop, touch and swipe behaviour.
 
 ### 3.8 Unified Tooltips — Layer T (ephemeral, never a focus plane)

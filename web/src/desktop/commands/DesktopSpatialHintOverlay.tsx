@@ -10,6 +10,7 @@ import {
   uiSize,
 } from "../../ui/tokens/designTokens";
 import { useUiTokens } from "../../ui/primitives/useUiTokens";
+import { uiFocusSurfaceSx } from "../../ui/primitives/focusStyles";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { type DesktopCommand, useDesktopCommandActions } from "./DesktopCommandProvider";
 import { mountSpatialHintHost, type SpatialHintReading } from "./spatialHintController";
@@ -70,8 +71,7 @@ function SpatialHintBadges({ reading }: { reading: SpatialHintReading }) {
           height: uiSize(BADGE_HEIGHT),
           px: uiSize(3),
           borderRadius: `${UI_RADIUS.inset}px`,
-          border: `1px solid ${tokens.border.focus}`,
-          boxShadow: tokens.shadow.overlay,
+          ...uiFocusSurfaceSx(),
           bgcolor: tokens.accent.main,
           color: tokens.accent.contrastText,
           fontFamily: UI_FONT_FAMILY.mono,

@@ -1,5 +1,6 @@
 import { cssTint, tokenVar } from "../../ui/themes/variables";
-import { uiSize } from "../../ui/tokens/designTokens";
+import { UI_RADIUS, uiSize } from "../../ui/tokens/designTokens";
+import { uiFocusItemSx } from "../../ui/primitives/focusStyles";
 import { Box, Divider, Stack, Typography } from "@mui/material";
 import { useId, useLayoutEffect } from "react";
 import type React from "react";
@@ -8,7 +9,6 @@ import { useUiTokens } from "../../ui/primitives/useUiTokens";
 import {
   InputPickerFooter,
   InputPickerSearchBar,
-  inputPickerRowSx,
 } from "../../ui/workbench/InputPickerChrome";
 import { DesktopKeycap, DesktopShortcut } from "./DesktopKeycap";
 import { desktopImeOwnsKey, shortcutKey } from "./imeShortcut";
@@ -94,10 +94,11 @@ export function ShortcutSection({
             borderTop: index === 0 ? 0 : 1,
             borderColor: "divider",
             scrollMarginTop: uiSize(92),
-            outline: "none",
+            borderRadius: uiSize(UI_RADIUS.control - 1),
+            ...uiFocusItemSx(true, false),
             "&[data-shortcut-catalog-cursor], &:focus-visible": {
-              ...inputPickerRowSx(tokens, true),
-              minHeight: desktopSize(46),
+              ...uiFocusItemSx(true),
+              bgcolor: tokens.accent.softBg,
             },
           }}
         >

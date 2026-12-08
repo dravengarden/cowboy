@@ -1,4 +1,4 @@
-// Single source of truth for Desktop keyboard-focus visuals across Matrix.
+// Desktop's region/keyboard ownership projection of the shared focusStyles.
 //
 // Every Desktop workspace region — Sessions, collapsed Sessions rail, Prompt
 // Composer / Draft, Plan, Queue, Drafts, Calls, Conversation, Explore Page
@@ -13,13 +13,24 @@
 //   3. Scroll stability: every `[data-desktop-region]` is a non-scrolling
 //      frame host so its `::after` perimeter stays pinned to the region
 //      viewport while inner lists, transcripts, or editors scroll.
-//   4. Layered hierarchy: hardware-snapped 1px perimeter frame + whisper-soft
-//      feathered inner bloom (region) + calm pane header indicator (pane) +
-//      paint-only 1px perimeter border cursor (focused item).
+//   4. Layered hierarchy: crisp hairline + outline cushion + optical bloom
+//      (shared region/item/control tiers), with a calm pane header indicator.
 
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { type Theme } from "@mui/material";
 import { desktopFocusBoundary, desktopFocusFill } from "../theme";
+import {
+  uiFocusControlBoxShadow,
+  uiFocusControlSx,
+  uiFocusDesktopControlsSx,
+  uiFocusItemBoxShadow,
+  uiFocusItemSx,
+  uiFocusRegionBoxShadow,
+  uiFocusRegionFrameSx,
+  uiFocusRegionSx,
+  uiFocusSurfaceSx,
+  uiFocusTransition,
+} from "../ui/primitives/focusStyles";
 
 /** Opaque restrained primary-mixed accent edge so the perimeter stays calm and
  *  understated while remaining immediately discernible over white canvases,
@@ -36,11 +47,10 @@ export function desktopItemFocusEdgeColor(_theme: Theme): string {
   return tokenVar("border.focusItem");
 }
 
-/** Paint-only 1px full-perimeter border for focused Desktop items and rows.
- *  Follows any element's border-radius cleanly (rounded cards and flush rows
- *  alike) with zero layout shift and never draws a lopsided left accent bar. */
-export function desktopItemFocusBoxShadow(theme: Theme): string {
-  return `inset 0 0 0 1px ${desktopItemFocusEdgeColor(theme)}`;
+/** Legacy sx callback for the shared, clip-safe item tier. Most workspace
+ * lists fill their scrollports; padded cards opt into the outer halo directly. */
+export function desktopItemFocusBoxShadow(_theme: Theme): string {
+  return uiFocusItemBoxShadow(true);
 }
 
 /** Whisper-soft inner bloom tint paired with the pixel-snapped 1px perimeter
@@ -50,8 +60,8 @@ export function desktopFocusHaloColor(_theme: Theme): string {
 }
 
 /** Paint-only feathered inset glow paired with the 1px ::after border. */
-export function desktopRegionFocusBoxShadow(theme: Theme): string {
-  return `inset 0 0 6px 0 ${desktopFocusHaloColor(theme)}`;
+export function desktopRegionFocusBoxShadow(_theme: Theme): string {
+  return uiFocusRegionBoxShadow();
 }
 
 /** Subtle surface lift for bounded auxiliary cards (Plan, Queue, Drafts,
@@ -61,8 +71,8 @@ export function desktopAuxRegionFocusBg(_theme: Theme): string {
 }
 
 /** Shared control / card focus ring aligned with the region perimeter palette. */
-export function desktopControlFocusRing(theme: Theme): string {
-  return `0 0 0 2px ${desktopFocusHaloColor(theme)}`;
+export function desktopControlFocusRing(_theme: Theme): string {
+  return uiFocusControlBoxShadow();
 }
 
 // Option A single-region pane perimeter promotion:
@@ -81,33 +91,19 @@ export const PROMOTABLE_DESKTOP_PANE_SELECTOR =
   "& [data-desktop-pane]:not([data-desktop-region]):has(> [data-desktop-pane-header], > [data-desktop-sessions-rail-head])";
 export const PROMOTED_DESKTOP_PANE_SELECTOR = `${PROMOTABLE_DESKTOP_PANE_SELECTOR}[data-desktop-pane-focused='true']:has(${VISIBLE_FOCUSED_REGION}):not(:has(${VISIBLE_UNFOCUSED_REGION}))`;
 
-const PERIMETER_AFTER_BASE = {
-  content: '""',
-  position: "absolute",
-  inset: 0,
-  boxSizing: "border-box",
-  border: "1px solid transparent",
-  borderRadius: "inherit",
-  pointerEvents: "none",
-  zIndex: 3,
-  boxShadow: "none",
-  transition: "border-color 140ms ease, box-shadow 140ms ease",
-};
-
-const PERIMETER_AFTER_FOCUSED = {
-  borderColor: desktopFocusEdgeColor,
-  boxShadow: desktopRegionFocusBoxShadow,
-  "@media (forced-colors: active)": {
-    boxShadow: "none",
-    border: "2px solid Highlight",
-  },
-};
+const PERIMETER_AFTER_BASE = uiFocusRegionFrameSx(false);
+const PERIMETER_AFTER_FOCUSED = uiFocusRegionSx();
+const COVERED_WORKSPACE =
+  "html[data-desktop-overlay-active]:not([data-desktop-overlay-active='']) &[data-desktop-workspace-root]";
+const OUTSIDE_LAYER =
+  ":not(:where([data-ui-exclusive-layer], [data-ui-exclusive-layer] *, [data-desktop-focus-layer] *, [role='dialog'] *, [role='menu'] *))";
 
 /** Root Desktop focus stylesheet mounted on the main Session workspace
  *  (`App.tsx`), standalone Draft workspace (`DraftWorkspace.tsx`), and
  *  portaled modal workspaces (`DesktopModal.tsx`). */
 export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknown> {
   return {
+    ...uiFocusDesktopControlsSx(),
     // Tier 1: Universal paint-only perimeter frame on EVERY Desktop region.
     // Zero perimeter exclusions — every region paints the exact same `::after`
     // overlay; inset overlays keep `position: absolute` via host attribute.
@@ -130,14 +126,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     },
     [`${PROMOTED_DESKTOP_PANE_SELECTOR}::after`]: PERIMETER_AFTER_FOCUSED,
     [`${PROMOTED_DESKTOP_PANE_SELECTOR} [data-desktop-region][data-desktop-focused='true']::after`]:
-      {
-        borderColor: "transparent",
-        boxShadow: "none",
-        "@media (forced-colors: active)": {
-          border: "1px solid transparent",
-          boxShadow: "none",
-        },
-      },
+      uiFocusRegionSx(false),
     // Bounded Prompt auxiliary docks add a calm surface lift beneath the
     // shared perimeter frame so they separate softly inside stacked/companion
     // columns without altering layout.
@@ -185,37 +174,33 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       bgcolor: tokenVar("surface.subtle"),
       boxShadow: "none",
     },
-    "& [data-cockpit-topbar][data-desktop-focused='true']::after": {
-      borderColor: "transparent",
-      boxShadow: "none",
-      "@media (forced-colors: active)": {
-        border: "1px solid transparent",
-        boxShadow: "none",
-      },
-    },
+    "& [data-cockpit-topbar][data-desktop-focused='true']::after": uiFocusRegionSx(false),
     "& [data-desktop-region='topbar.controls'][data-desktop-focused='true'] [data-desktop-item]:focus":
       {
-        outline: "none",
-        borderColor: (t: Theme) => desktopFocusEdgeColor(t),
+        ...uiFocusControlSx(true),
         bgcolor: (t: Theme) =>
           cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.14 : 0.1),
-        boxShadow: "none",
       },
-    // Tier 3: Unified item-level keyboard cursor inside focused regions.
-    // Paint-only 1px perimeter border follows rounded and flush edges alike
-    // with zero layout shift.
+    // Unified clip-safe item cursor inside scrollable regions. Keep the
+    // transition on the resting row so both ends of a focus transfer fade.
+    "& [data-desktop-item]": { transition: uiFocusTransition("background-color") },
+    "& [data-desktop-item]:is([data-desktop-current='true'], [aria-selected='true'], .Mui-selected):not(:focus-within)":
+      { borderColor: "transparent", boxShadow: "none" },
     "& [data-desktop-item]:focus-visible[data-slot-target-reach='reachable']": {
-      boxShadow: desktopItemFocusBoxShadow,
+      ...uiFocusItemSx(true),
     },
     "& [data-desktop-item]:focus-visible": {
-      outline: "none",
+      ...uiFocusItemSx(true),
       bgcolor: (t: Theme) =>
         cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.12 : 0.08),
-      boxShadow: desktopItemFocusBoxShadow,
-      "@media (forced-colors: active)": {
-        outline: "2px solid Highlight",
-        outlineOffset: "-2px",
-      },
+    },
+    // These virtual cursors retain native focus on a search field.
+    "& [data-message-jump-popover]": uiFocusSurfaceSx(),
+    "& [data-message-jump-entry][aria-selected='true'], & [data-desktop-region='cockpit.artifact'][data-desktop-focused='true'] [data-artifact-file-option][aria-selected='true']":
+      uiFocusItemSx(true),
+    // Unlike list rows, work tabs and their overflow trigger are controls.
+    "& :is([data-desktop-tab], [data-desktop-tabs-overflow-menu]):focus-visible": {
+      ...uiFocusControlSx(true),
     },
     // Session selection and keyboard focus stay distinct: the filled row is
     // the open session, while j/k moves a keyboard cursor that l/Enter opens.
@@ -224,14 +209,9 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     // owns focus.
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item]:focus":
       {
-        outline: "none",
+        ...uiFocusItemSx(true),
         bgcolor: (t: Theme) =>
           cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.08 : 0.05),
-        boxShadow: desktopItemFocusBoxShadow,
-        "@media (forced-colors: active)": {
-          outline: "2px solid Highlight",
-          outlineOffset: "-2px",
-        },
         "& .cowboy-session-grip": {
           color: "primary.main",
         },
@@ -242,13 +222,21 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus":
       {
         bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), currentRowFill + 0.04),
-        boxShadow: desktopItemFocusBoxShadow,
+        ...uiFocusItemSx(true),
       },
     "& [data-desktop-region='sessions.list'][data-desktop-pinned='true'] [data-desktop-item][data-desktop-pin-active='true']:focus":
       {
         bgcolor: (_t: Theme) => cssTint(tokenVar("accent.solid"), 0.105),
-        boxShadow: (t: Theme) =>
-          `inset 0 0 0 2px ${desktopItemFocusEdgeColor(t)}, 0 3px 14px ${cssTint(tokenVar("accent.solid"), 0.09)}`,
+        ...uiFocusItemSx(true),
       },
+    // The workspace remembers its cursor when a popup/leader/modal takes
+    // the keys. Retained focus is not the live halo; an inline popup still
+    // paints its own focus treatment.
+    [`${COVERED_WORKSPACE} :is([data-desktop-region], [data-ui-focus-frame])[data-desktop-focused='true']${OUTSIDE_LAYER}::after`]:
+      uiFocusRegionSx(false),
+    [`${PROMOTED_DESKTOP_PANE_SELECTOR.replace("&", COVERED_WORKSPACE)}::after`]:
+      uiFocusRegionSx(false),
+    [`${COVERED_WORKSPACE} :is([data-desktop-item], [data-desktop-field-cursor], button, a[href], [role='button'], [role='tab'])${OUTSIDE_LAYER}:is(:focus, :focus-visible, .Mui-focusVisible)`]:
+      uiFocusItemSx(true, false),
   };
 }

@@ -38,9 +38,9 @@ import {
   KeyScope,
   PaneControlDock,
   PaneControlDockDivider,
-  UI_BORDER,
   UI_RADIUS,
   UI_TYPE,
+  uiFocusItemSx,
   uiSize,
   useUiTokens,
 } from "../../ui";
@@ -154,15 +154,10 @@ export function DesktopConversationReader({
               fontSize: UI_TYPE.lg,
               lineHeight: 1.6,
               "& [data-message-action-bar]": { display: "none" },
-              '& [data-reader-focused-message="true"]': {
-                outline: "none",
-                boxShadow: UI_BORDER.focusItem,
+              '&& [data-reader-focused-message="true"]': {
+                ...uiFocusItemSx(false, reader.inScope && layerLive),
                 bgcolor: tokens.accent.focusFill,
                 borderRadius: `${UI_RADIUS.panel}px`,
-                "@media (forced-colors: active)": {
-                  outline: "2px solid Highlight",
-                  outlineOffset: "-2px",
-                },
               },
             }}
           >

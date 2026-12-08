@@ -13,6 +13,12 @@ import {
 } from "../tokens/designTokens";
 import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
+import {
+  UI_FOCUS_ITEM_GUTTER,
+  uiFocusControlChromeSx,
+  uiFocusItemSx,
+  uiFocusSurfaceSx,
+} from "../primitives/focusStyles";
 import { LoadingMark, StatusDot } from "../primitives/StatusBadge";
 import { StatusGlyph, glyphStatusFromWord } from "../primitives/StatusGlyph";
 import { ChromeAction } from "./ChromeAction";
@@ -176,8 +182,7 @@ function TabStripTab({
         overflow: "hidden",
         borderRadius: `${String(UI_RADIUS.inset)}px`,
         bgcolor: active ? tokens.surface.selected : "transparent",
-        border: `1px solid ${active ? tokens.accent.softBorder : "transparent"}`,
-        boxShadow: active ? tokens.shadow.control : "none",
+        border: "1px solid transparent",
         ...uiHoverRow(tokens, active),
       }}
     >
@@ -199,6 +204,7 @@ function TabStripTab({
           overflow: "hidden",
           borderRadius: "inherit",
           color: active ? tokens.text.primary : tokens.text.secondary,
+          ...uiFocusControlChromeSx(true),
         }}
       >
         <TabLabel {...{ item, active, tokens }} />
@@ -219,6 +225,7 @@ function TabStripTab({
             fontSize: UI_TYPE.sm,
             flexShrink: 0,
             ...uiHoverGhost(tokens),
+            ...uiFocusControlChromeSx(true),
           }}
         >
           ×
@@ -261,11 +268,10 @@ function TabOverflowMenu({
             minWidth: uiSize(220),
             maxWidth: uiSize(300),
             maxHeight: uiSize(340),
-            p: uiSize(4),
+            p: UI_FOCUS_ITEM_GUTTER,
             borderRadius: `${String(UI_RADIUS.panel)}px`,
-            bgcolor: tokens.surface.elevated,
-            border: `1px solid ${tokens.border.strong}`,
-            boxShadow: tokens.shadow.overlay,
+            bgcolor: tokens.surface.panel,
+            ...uiFocusSurfaceSx(),
             backgroundImage: "none",
           },
         } as Record<string, unknown>,
@@ -301,7 +307,10 @@ function TabOverflowMenu({
                   py: uiSize(6),
                   justifyContent: "flex-start",
                   textAlign: "left",
+                  borderRadius: "inherit",
                   color: active ? tokens.accent.fg : tokens.text.primary,
+                  ...uiFocusItemSx(false, false),
+                  "&:focus-visible, &.Mui-focusVisible": uiFocusItemSx(),
                 }}
               >
                 {item.running ? (
@@ -353,6 +362,7 @@ function TabOverflowMenu({
                     fontSize: UI_TYPE.md,
                     flexShrink: 0,
                     ...uiHoverGhost(tokens),
+                    ...uiFocusControlChromeSx(true),
                   }}
                 >
                   ×
@@ -406,6 +416,7 @@ function TabOverflowButton({
         fontWeight: UI_WEIGHT.strong,
         flexShrink: 0,
         ...uiHoverControl(tokens),
+        ...uiFocusControlChromeSx(true),
       }}
     >
       <span>{`+${String(totalOverflow)}`}</span>

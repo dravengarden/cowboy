@@ -232,6 +232,17 @@ export function useFocusLayer(entry: FocusLayerEntry, active: boolean): void {
   });
 }
 
+/** Presentation owners often render the portal before its KeyLayerGate.
+ * Read the same top-layer registry directly so a covered card drops its
+ * halo without moving or re-registering the layer. */
+export function useFocusLayerTop(id: string, active = true): boolean {
+  const snapshot = () => {
+    const top = focusLayerStore.top();
+    return active && (!top || top.id === id);
+  };
+  return useSyncExternalStore(focusLayerStore.subscribe, snapshot, snapshot);
+}
+
 const NATIVE_TEXT_SERVICE_KEYS = new Set([
   "AllCandidates",
   "Alphanumeric",

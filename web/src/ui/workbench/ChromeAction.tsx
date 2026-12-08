@@ -7,6 +7,7 @@ import { Keycap } from "../primitives/Keycap";
 import type { KeyScopeKind } from "../primitives/KeyScope";
 import { useUiTokens } from "../primitives/useUiTokens";
 import { uiHoverControl, uiHoverGhost } from "../primitives/hoverStyles";
+import { uiFocusControlChromeSx } from "../primitives/focusStyles";
 
 export interface ChromeActionProps {
   /** Accessible name and tooltip, e.g. `Reload session runtime`. */
@@ -116,6 +117,7 @@ export function ChromeAction({
         ...(appearance === "ghost" && tone === "neutral"
           ? uiHoverGhost(tokens, active)
           : uiHoverControl(tokens, tone, active)),
+        ...uiFocusControlChromeSx(false, palette.bg),
       }}
     >
       <Box
