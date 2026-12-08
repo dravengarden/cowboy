@@ -79,7 +79,7 @@ deletes the token file immediately after successful enrollment.
 bootstrap contract. It is a menu-bar accessory with no WebView, Electron,
 Tauri, XPC, or privileged helper. The management window has Dashboard, Install,
 Activity, Account, and Settings surfaces. Dashboard opens the installed
-`xyz.stormbird.matrix` (or legacy `top.thundersparrow.cowboy`) desktop shell when present, otherwise the configured
+`xyz.stormbird.matrix` desktop shell when present, otherwise the configured
 Matrix Service, starts or stops the exact user LaunchAgent, reports the local
 and Controller Machine state, and checks or applies managed dependency updates.
 Stopping a Machine or rolling a dependency used by active sessions requires an

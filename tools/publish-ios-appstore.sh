@@ -112,10 +112,8 @@ if not xcarchive.is_dir():
     raise SystemExit("xcarchive directory is missing: " + str(xcarchive))
 
 # Select only the exact product named by the receipt, not a directory glob.
-# Keep the explicitly identified pre-transition Cowboy archives verifiable.
 app_name = {
     "xyz.stormbird.matrix": "Matrix.app",
-    "top.thundersparrow.cowboy": "Cowboy.app",
 }.get(build.get("bundle_id"))
 if app_name is None:
     raise SystemExit("unexpected build receipt bundle identifier")
