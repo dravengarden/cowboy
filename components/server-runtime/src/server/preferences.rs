@@ -638,8 +638,8 @@ mod tests {
         assert_eq!(by_id["claude-deepseek"]["keepalive_independent"], true);
         assert_eq!(by_id["deepseek-harness"]["recommended_idle_minutes"], 360);
         assert_eq!(by_id["deepseek-harness"]["keepalive_independent"], false);
-        assert_eq!(by_id["antigravity"]["builtin_idle_minutes"], 120);
-        assert_eq!(by_id["antigravity"]["recommended_idle_minutes"], 120);
+        assert_eq!(by_id["antigravity"]["builtin_idle_minutes"], 60);
+        assert_eq!(by_id["antigravity"]["recommended_idle_minutes"], 60);
         assert_eq!(by_id["antigravity"]["policy_restricted"], false);
         assert_eq!(by_id["antigravity"]["restriction"], Value::Null);
         assert_eq!(by_id["grok"]["recommended_idle_minutes"], Value::Null);
