@@ -3,10 +3,71 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  isProductionWebFile,
-  stripCommentsAndStrings,
-} from "../../../../tools/check-ui-boundaries";
+
+const EXCLUDED_FILE_RE =
+  /(?:\.test\.(?:ts|tsx)|\.stories\.(?:ts|tsx)|BrowserConformance\.tsx|BrowserChecks\.tsx|BrowserFixture\.tsx|Fixture\.tsx)$/;
+
+function isProductionWebFile(relPath: string): boolean {
+  return relPath.startsWith("web/src/") && !EXCLUDED_FILE_RE.test(relPath);
+}
+
+/** Replaces JS/TS comments with spaces (preserving newlines). When
+ * `blankStrings` is true, string/template literal contents are also blanked. */
+function stripCommentsAndStrings(source: string, blankStrings: boolean): string {
+  const out: string[] = [];
+  let i = 0;
+  const n = source.length;
+  while (i < n) {
+    const ch = source[i];
+    const next = source[i + 1];
+    if (ch === "/" && next === "/") {
+      out.push("  ");
+      i += 2;
+      while (i < n && source[i] !== "\n") {
+        out.push(" ");
+        i += 1;
+      }
+      continue;
+    }
+    if (ch === "/" && next === "*") {
+      out.push("  ");
+      i += 2;
+      while (i < n && !(source[i] === "*" && source[i + 1] === "/")) {
+        out.push(source[i] === "\n" ? "\n" : " ");
+        i += 1;
+      }
+      if (i < n) {
+        out.push("  ");
+        i += 2;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") {
+      const quote = ch;
+      out.push(blankStrings ? " " : ch);
+      i += 1;
+      while (i < n) {
+        const cur = source[i];
+        if (cur === "\\") {
+          out.push(blankStrings ? "  " : `${cur}${source[i + 1] ?? ""}`);
+          i += 2;
+          continue;
+        }
+        if (cur === quote) {
+          out.push(blankStrings ? " " : cur);
+          i += 1;
+          break;
+        }
+        out.push(blankStrings ? (cur === "\n" ? "\n" : " ") : cur);
+        i += 1;
+      }
+      continue;
+    }
+    out.push(ch!);
+    i += 1;
+  }
+  return out.join("");
+}
 
 const src = fileURLToPath(new URL("../../", import.meta.url));
 
