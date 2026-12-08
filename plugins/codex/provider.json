@@ -243,6 +243,49 @@
         ]
       }
     },
+    "delegation_profiles": {
+      "executor_v1": {
+        "arguments": [
+          "--cowboy-delegation-profile=executor-v1",
+          "-c",
+          "approval_policy=never",
+          "-c",
+          "sandbox_mode=danger-full-access",
+          "-c",
+          "model_auto_compact_token_limit_scope=\"body_after_prefix\"",
+          "-c",
+          "agents.enabled=false",
+          "-c",
+          "features.apps=false",
+          "-c",
+          "features.browser_use=false",
+          "-c",
+          "features.computer_use=false",
+          "-c",
+          "features.in_app_browser=false",
+          "-c",
+          "features.in_app_chat=false",
+          "-c",
+          "features.in_app_dictation=false",
+          "-c",
+          "features.in_app_local_automation=false",
+          "-c",
+          "features.in_app_voice=false",
+          "-c",
+          "features.image_generation=false",
+          "-c",
+          "features.tool_suggest=false",
+          "-c",
+          "features.daemon_updates=false",
+          "-c",
+          "notify=[]",
+          "-c",
+          "memories.generate_memories=false",
+          "-c",
+          "memories.use_memories=false"
+        ]
+      }
+    },
     "environment": {
       "COWBOY_CODEX_PROMPT_SUGGESTIONS": "1",
       "COWBOY_PRIVATE_CODEX_REQUEST_OBSERVATION": "codex-otlp-http-v1",
