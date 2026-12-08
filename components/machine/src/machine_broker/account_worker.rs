@@ -8,6 +8,62 @@ use crate::{
 };
 
 impl super::Broker {
+    /// A normal Ensure can encounter a release carry before its predecessor's
+    /// lost reaper has recorded exit. Called under the session lifecycle gate
+    /// only after the existing binding check refused the declaration. Never
+    /// wait for or stop a worker that might still be serving the old release.
+    pub(super) async fn reconcile_dormant_account_worker_exit(
+        &self,
+        session: &StartSession,
+    ) -> Result<bool> {
+        if session.adopt_only || session.provider_account_id.is_default() {
+            return Ok(false);
+        }
+        let id = &session.session_id;
+        {
+            // Same lock order as claim_ensure_slot.
+            let workers = self.workers.lock();
+            if workers.contains_key(id) || self.launching.lock().contains(id) {
+                return Ok(false);
+            }
+        }
+        if self.direct_worker_pids.lock().contains_key(id)
+            || self.direct_worker_trees.lock().contains(id)
+        {
+            return Ok(false);
+        }
+        let store = &self.args.provider_store;
+        let Some(previous) = store.account_worker_exit(id)? else {
+            return Ok(false);
+        };
+        if previous.tree_exited || previous.account != session.provider_account_id {
+            return Ok(false);
+        }
+        store.reconcile_account_worker_boot(id)?;
+        let receipt = store
+            .account_worker_exit(id)?
+            .context("worker launch missing")?;
+        if receipt.launch != previous.launch || receipt.account != previous.account {
+            return Ok(false);
+        }
+        if receipt.tree_exited {
+            return Ok(true);
+        }
+        if self.args.spawn_mode != super::SpawnMode::SystemdUser {
+            return Ok(false);
+        }
+        if receipt.systemd.is_some() {
+            super::systemd_exit::confirm(store, id).await?;
+            return Ok(true);
+        }
+        if receipt.containment.is_some() {
+            // A Direct launch is not an unbound, gated systemd launcher.
+            return Ok(false);
+        }
+        let unit = format!("{}.service", super::worker_unit_name(&self.args.socket, id));
+        super::systemd_exit::settle_unbound_exited_launcher(store, id, &unit, false).await
+    }
+
     /// Stop scope for a session this Machine holds no declaration for: an
     /// existing fence or launch journal names its account, and a session
     /// that never launched here is fenced now.

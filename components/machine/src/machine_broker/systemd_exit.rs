@@ -318,11 +318,15 @@ pub(super) async fn settle_unbound_exited_launcher(
     store: &MachinePluginStore,
     session: &str,
     unit: &str,
+    request_stop: bool,
 ) -> Result<bool> {
     let Some(receipt) = store.account_worker_exit(session)? else {
         return Ok(false);
     };
-    if receipt.tree_exited || receipt.systemd.is_some() {
+    if receipt.tree_exited
+        || receipt.systemd.is_some()
+        || (!request_stop && receipt.containment.is_some())
+    {
         return Ok(false);
     }
     let Some(launcher) = &receipt.launcher else {
@@ -331,13 +335,18 @@ pub(super) async fn settle_unbound_exited_launcher(
     if !launcher.exited()? {
         return Ok(false);
     }
-    let mut stop = Command::new("systemctl");
-    stop.kill_on_drop(true)
-        .args(["--user", "stop", unit])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    let _ = tokio::time::timeout(Duration::from_secs(5), stop.status()).await;
+    // Explicit recycling can request a stop; admission only observes. In
+    // either case the closed launch gate and affirmative collected-unit
+    // observation, not a stop ACK or a failed lookup, are the exit evidence.
+    if request_stop {
+        let mut stop = Command::new("systemctl");
+        stop.kill_on_drop(true)
+            .args(["--user", "stop", unit])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        let _ = tokio::time::timeout(Duration::from_secs(5), stop.status()).await;
+    }
     collected(&show(unit).await?, unit)?;
     let current = store
         .account_worker_exit(session)?
@@ -346,6 +355,11 @@ pub(super) async fn settle_unbound_exited_launcher(
         current.launch == receipt.launch && current.systemd.is_none(),
         "worker launch changed during unbound-launcher settlement"
     );
+    if !request_stop {
+        // No stop was issued to settle any queued activation. Require a
+        // second collected observation across the journal recheck.
+        collected(&show(unit).await?, unit)?;
+    }
     store.record_account_worker_exit(session, &current.account, current.launch)?;
     Ok(true)
 }
@@ -365,7 +379,7 @@ pub(super) async fn stop_allowed(
     if receipt.systemd.is_none()
         && let Err(capture_err) = capture(store, session, unit).await
     {
-        if settle_unbound_exited_launcher(store, session, unit).await? {
+        if settle_unbound_exited_launcher(store, session, unit, true).await? {
             return Ok(false);
         }
         return Err(capture_err);
@@ -425,7 +439,7 @@ pub(super) async fn confirm_recycled(
     if let Some(receipt) = store.account_worker_exit(session)? {
         if !receipt.tree_exited
             && receipt.systemd.is_none()
-            && settle_unbound_exited_launcher(store, session, unit).await?
+            && settle_unbound_exited_launcher(store, session, unit, true).await?
         {
             return Ok(());
         }
@@ -471,7 +485,7 @@ async fn confirm_replaced_with_unit(
             Some(receipt) if !receipt.tree_exited => {
                 if receipt.systemd.is_none()
                     && let Some(unit) = unit
-                    && settle_unbound_exited_launcher(store, session, unit)
+                    && settle_unbound_exited_launcher(store, session, unit, true)
                         .await
                         .unwrap_or(false)
                 {

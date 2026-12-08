@@ -51,14 +51,28 @@ pub(super) async fn ensure_donor_ensure_preconditions(
     session: &StartSession,
 ) -> Result<()> {
     ensure_session_donor_worker_supported(broker, session).await?;
-    match broker
+    if broker
         .account_binding_matches(session, session.adopt_only)
-        .await
+        .await?
     {
-        Ok(true) => Ok(()),
-        Ok(false) => anyhow::bail!("session subscription cannot change through worker adoption"),
-        Err(error) => Err(error),
+        return Ok(());
     }
+    // Launch-time exit reconciliation is too late if the durable binding
+    // already refuses a compatible release advance. Retry admission once,
+    // only after proving the dormant predecessor's tree exit. Adopt-only
+    // reset declarations already use replacing=true and need no such proof.
+    if broker
+        .reconcile_dormant_account_worker_exit(session)
+        .await
+        .inspect_err(|error| {
+            tracing::debug!(session = %session.session_id, %error, "previous worker tree exit unconfirmed during Ensure");
+        })
+        .unwrap_or(false)
+        && broker.account_binding_matches(session, false).await?
+    {
+        return Ok(());
+    }
+    anyhow::bail!("session subscription cannot change through worker adoption")
 }
 
 pub(super) async fn ensure_donor_reset_preconditions(

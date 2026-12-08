@@ -1666,6 +1666,93 @@ mod tests {
     use super::*;
     use crate::machine_protocol::Platform;
 
+    impl MachinePluginStore {
+        /// Installed, signed releases with an identical native auth contract.
+        /// Only synthetic profile receipts are prepared; no login is run.
+        pub(crate) fn antigravity_release_carry_fixture(
+            &self,
+            session: &str,
+        ) -> (
+            crate::runtime_wire::StartSession,
+            crate::runtime_wire::StartSession,
+        ) {
+            use super::super::super::native_profile::tests::install_test_antigravity_generation;
+            use crate::{provider_account::NativeLoginSpec, runtime_wire::StartSession};
+
+            let account: ProviderAccountId = uuid::Uuid::new_v4().to_string().try_into().unwrap();
+            let mut source: cowboy_provider_sdk::StandardProviderSource = serde_json::from_str(
+                include_str!("../../../../../plugins/antigravity/provider.json"),
+            )
+            .unwrap();
+            source.version = "0.2.81".into();
+            let package = cowboy_provider_sdk::build_package(source.compile().unwrap()).unwrap();
+            let old_digest = install_test_antigravity_generation(self, &package, true);
+            let scoped = self.for_account(&account).unwrap();
+            scoped
+                .prepare_native_profile(
+                    "antigravity",
+                    "fixture-login",
+                    &NativeLoginSpec {
+                        generation: 53,
+                        method: "google-subscription".into(),
+                        provider_version: package.manifest.version.clone(),
+                        generation_digest: old_digest.clone(),
+                    },
+                )
+                .unwrap();
+            scoped
+                .record_native_login_tree_exit("antigravity", 53, "fixture-login", true)
+                .unwrap();
+            scoped
+                .complete_native_profile("antigravity", 53, "fixture-login")
+                .unwrap();
+
+            let old: StartSession = serde_json::from_value(serde_json::json!({
+                "session_id": session,
+                "provider": "antigravity",
+                "provider_account_id": account,
+                "provider_auth_generation": 53,
+                "provider_version": package.manifest.version,
+                "provider_generation_digest": old_digest,
+                "cwd": "/fixture",
+                "generation": "gen-1",
+            }))
+            .unwrap();
+            let mut next_manifest = package.manifest.clone();
+            next_manifest.version = "0.2.84".into();
+            let next_package = cowboy_provider_sdk::build_package(next_manifest).unwrap();
+            let mut next = old.clone();
+            next.provider_version = next_package.manifest.version.clone();
+            next.provider_generation_digest =
+                install_test_antigravity_generation(self, &next_package, true);
+            assert!(self.account_launch_carries(&old, &next));
+            (old, next)
+        }
+
+        pub(crate) fn set_worker_exit_boot_for_test(&self, session: &str, boot: uuid::Uuid) {
+            let mut receipt = self.account_worker_exit(session).unwrap().unwrap();
+            assert!(!receipt.tree_exited && receipt.containment.is_none());
+            receipt.boot = Some(boot);
+            if let Some(binding) = &mut receipt.systemd {
+                binding.boot = boot;
+            }
+            if let Some(launcher) = &mut receipt.launcher {
+                launcher.boot = boot;
+            }
+            self.persist_worker_exit(&receipt).unwrap();
+        }
+
+        pub(crate) fn retire_unbound_worker_launcher_for_test(&self, session: &str) {
+            let mut receipt = self.account_worker_exit(session).unwrap().unwrap();
+            assert!(!receipt.tree_exited && receipt.systemd.is_none());
+            let launcher = receipt.launcher.as_mut().unwrap();
+            // Simulate PID reuse, with the original boot and PID namespace.
+            launcher.start += 1;
+            assert!(launcher.exited().unwrap());
+            self.persist_worker_exit(&receipt).unwrap();
+        }
+    }
+
     #[test]
     fn worker_boot_recovery_requires_known_distinct_boots() {
         let temp = tempfile::tempdir().unwrap();
