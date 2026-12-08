@@ -283,6 +283,54 @@ function SessionMetadataCluster({
   identity: MetadataTooltipProps;
 }) {
   const tokens = useUiTokens();
+  const hasWarning = accountBadge?.tone === "warning" || meta?.unavailable === true;
+  const parts: {
+    key: string;
+    node: ReactNode;
+  }[] = [];
+  if (meta?.modelLabel) {
+    parts.push({
+      key: "model",
+      node: (
+        <Box component="span" data-desktop-model-badge>
+          {meta.modelLabel}
+        </Box>
+      ),
+    });
+  }
+  if (meta?.machineLabel) {
+    parts.push({
+      key: "machine",
+      node: (
+        <Box
+          component="span"
+          data-desktop-machine-badge
+          sx={meta.unavailable ? { color: tokenVar("status.warning.fg") } : undefined}
+        >
+          {meta.machineLabel}
+        </Box>
+      ),
+    });
+  }
+  if (accountBadge) {
+    parts.push({
+      key: "account",
+      node: (
+        <Box
+          component="span"
+          role="note"
+          aria-label={accountBadge.label}
+          data-account-badge={accountBadge.accountId}
+          sx={
+            accountBadge.tone === "warning" ? { color: tokenVar("status.warning.fg") } : undefined
+          }
+        >
+          {accountBadge.count}
+        </Box>
+      ),
+    });
+  }
+  if (parts.length === 0) return null;
   return (
     <HintTooltip
       density="card"
@@ -291,44 +339,22 @@ function SessionMetadataCluster({
     >
       <Box
         data-desktop-session-metadata
+        data-desktop-session-subtitle={meta ? "" : undefined}
         sx={{
-          display: "flex",
-          alignItems: "center",
-          gap: uiSize(3),
-          minWidth: 0,
-          overflow: "hidden",
-          borderRadius: uiSize(4),
+          ...textBadgeSx(hasWarning),
           ...uiHoverBadge(tokens, { clickable: false }),
         }}
       >
-        {accountBadge && (
-          <Box
-            component="span"
-            role="note"
-            aria-label={accountBadge.label}
-            data-account-badge={accountBadge.accountId}
-            sx={textBadgeSx(accountBadge.tone === "warning")}
-          >
-            {accountBadge.count}
-          </Box>
-        )}
-        {meta && (
-          <Box
-            data-desktop-session-subtitle
-            sx={{ display: "flex", gap: uiSize(3), minWidth: 0, overflow: "hidden" }}
-          >
-            {meta.machineLabel && (
-              <Box component="span" data-desktop-machine-badge sx={textBadgeSx(meta.unavailable)}>
-                {meta.machineLabel}
+        {parts.map((part, index) => (
+          <Box component="span" key={part.key}>
+            {index > 0 && (
+              <Box component="span" aria-hidden sx={{ opacity: 0.45, mx: "3px" }}>
+                ·
               </Box>
             )}
-            {meta.modelLabel && (
-              <Box component="span" data-desktop-model-badge sx={textBadgeSx(false)}>
-                {meta.modelLabel}
-              </Box>
-            )}
+            {part.node}
           </Box>
-        )}
+        ))}
       </Box>
     </HintTooltip>
   );
@@ -360,6 +386,8 @@ export function DesktopSessionFactLine({
       data-desktop-row-facts
       sx={{
         minWidth: 0,
+        height: uiSize(18),
+        minHeight: uiSize(18),
         display: "flex",
         alignItems: "center",
         gap: uiSize(3),
@@ -388,7 +416,7 @@ export function DesktopSessionFactLine({
             },
           }}
         >
-          <MicroBadgeLine badges={activity} max={fold ? 3 : 5} tooltipSlot={ListFactTooltip} />
+          <MicroBadgeLine badges={activity} max={fold ? 2 : 4} tooltipSlot={ListFactTooltip} />
         </Box>
       )}
       {fold}
@@ -401,11 +429,12 @@ export function DesktopSessionFactLine({
 
 function textBadgeSx(warning: boolean) {
   return {
-    display: "inline-block",
+    display: "block",
+    flex: "0 1 auto",
     height: uiSize(16),
-    px: uiSize(3),
+    px: uiSize(4),
     borderRadius: `${UI_RADIUS.tail}px`,
-    bgcolor: tokenVar(warning ? "status.warning.bg" : "surface.subtle"),
+    bgcolor: tokenVar(warning ? "status.warning.bg" : "status.neutral.bg"),
     color: tokenVar(warning ? "status.warning.fg" : "text.secondary"),
     fontFamily: UI_FONT_FAMILY.mono,
     fontSize: UI_TYPE.xs,

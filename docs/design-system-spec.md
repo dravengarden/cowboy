@@ -606,6 +606,41 @@ glyphs. The initial PWA boot skeleton remains the separate static/cache-first
 boot contract. Keep retry, network/persistence, transcript geometry,
 and restore captions with the product/controller, not in skeleton primitives.
 
+### 4.2 Layer N — Unified Notifications, Toasts & Status-Line Errors (U30)
+
+Desktop floating connection, update, account recovery, action/API feedback, and
+Draft/Trash/Undo notices share **one viewport stack** of `ToastSurface` cards
+(`web/src/ui/toast/`). Layer N is non-exclusive: no backdrop, focus stealing, or
+new global bindings. Mobile retains its safe-area top banners and
+composer-cleared snackbar placement.
+
+- **Unmistakable semantic surface**: `error`, `warning`, `success` use their
+  corresponding status tokens; `info`, `action`, and `approval` use accent.
+  Composite an opaque `surface.elevated` base with a semantic wash (16% dark /
+  9% light), a `3px` semantic left rail, `1px` semantic border, a `20`-design-px
+  tinted icon medallion, and overlay shadow. Never paint plain white-on-white
+  banners or literal hex colors.
+- **Compact geometry & human copy**: panel radius (`8px`), natural width
+  (`260` design-px minimum when space permits, `440` CSS-px maximum with `32px`
+  viewport clearance). Headlines describe the event in plain language (never raw
+  asset filenames or build hashes; technical diagnostics belong in Layer T hover
+  details).
+- **Extensible interactive carrier**: structured action rows reuse `Action` /
+  `Keycap` primitives (primary, secondary, dismiss), optional rich `body` slot,
+  and optional progress bar so `approval` / decision notices share the exact
+  same visual grammar. Persistent notices remain until resolved; transient
+  notices use the standard 3s lifetime and pause on pointer/focus interaction.
+- **Configurable placement (default `bottom-left`)**: device-local
+  `cowboy.desktop.toastPlacement.v1` selects `bottom-left` (default — zero
+  conflict with bottom-right Leader menu, Top Tab Bar, or Send button),
+  `bottom-right`, `top-center`, or `top-right`, stacked `6` design-px apart
+  above the status band. Exclusive modals, popups, and the Leader menu remain
+  above Layer N.
+- **Status-line error parity**: offline/connection errors in the bottom status
+  bar render as an `18`-design-px inert `status.error` pill (`UI_RADIUS.tail`,
+  `6px` horizontal padding, error background/border/fg + compact error icon),
+  matching the red `error` toast variant instead of bare warning text.
+
 ## 5. Four-layer UI and business logic boundary
 
 The product follows the [four-layer frontend contract](../web/AGENTS.md):

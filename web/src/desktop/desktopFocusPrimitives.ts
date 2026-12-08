@@ -98,6 +98,23 @@ const COVERED_WORKSPACE =
 const OUTSIDE_LAYER =
   ":not(:where([data-ui-exclusive-layer], [data-ui-exclusive-layer] *, [data-desktop-focus-layer] *, [role='dialog'] *, [role='menu'] *))";
 
+function userBubbleFocusSx() {
+  return {
+    // Right-aligned user bubbles own their own outer focus halo so keyboard
+    // focus hugs the bubble rather than boxing full-width empty whitespace.
+    "& [data-desktop-item]:has([data-user-bubble]):focus-visible": {
+      outline: "none",
+      boxShadow: "none",
+      bgcolor: "transparent",
+    },
+    "& [data-desktop-item]:has([data-user-bubble]):focus-visible [data-user-bubble]": {
+      ...uiFocusItemSx(false),
+    },
+    [`${COVERED_WORKSPACE} [data-desktop-item]:has([data-user-bubble])${OUTSIDE_LAYER}:is(:focus, :focus-visible) [data-user-bubble]`]:
+      uiFocusItemSx(false, false),
+  };
+}
+
 /** Root Desktop focus stylesheet mounted on the main Session workspace
  *  (`App.tsx`), standalone Draft workspace (`DraftWorkspace.tsx`), and
  *  portaled modal workspaces (`DesktopModal.tsx`). */
@@ -194,16 +211,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       bgcolor: (t: Theme) =>
         cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.12 : 0.08),
     },
-    // Right-aligned user bubbles own their own outer focus halo so keyboard
-    // focus hugs the bubble rather than boxing full-width empty whitespace.
-    "& [data-desktop-item]:has([data-user-bubble]):focus-visible": {
-      outline: "none",
-      boxShadow: "none",
-      bgcolor: "transparent",
-    },
-    "& [data-desktop-item]:has([data-user-bubble]):focus-visible [data-user-bubble]": {
-      ...uiFocusItemSx(false),
-    },
+    ...userBubbleFocusSx(),
     // These virtual cursors retain native focus on a search field.
     "& [data-message-jump-popover]": uiFocusSurfaceSx(),
     "& [data-message-jump-entry][aria-selected='true'], & [data-desktop-region='cockpit.artifact'][data-desktop-focused='true'] [data-artifact-file-option][aria-selected='true']":
@@ -248,7 +256,5 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       uiFocusRegionSx(false),
     [`${COVERED_WORKSPACE} :is([data-desktop-item], [data-desktop-field-cursor], button, a[href], [role='button'], [role='tab'])${OUTSIDE_LAYER}:is(:focus, :focus-visible, .Mui-focusVisible)`]:
       uiFocusItemSx(true, false),
-    [`${COVERED_WORKSPACE} [data-desktop-item]:has([data-user-bubble])${OUTSIDE_LAYER}:is(:focus, :focus-visible) [data-user-bubble]`]:
-      uiFocusItemSx(false, false),
   };
 }
