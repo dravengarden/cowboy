@@ -60,11 +60,7 @@ import {
 } from "./desktopShortcutScope";
 import { type DesktopHint, listHints, popupOwnsKeys, topmostModal } from "./hintTargets";
 import { desktopImeOwnsKey } from "./imeShortcut";
-import {
-  desktopCompositionActive,
-  desktopKeyIntent,
-  installNativeCompositionTracker,
-} from "./keyIntent";
+import { desktopKeyIntent, installNativeCompositionTracker } from "./keyIntent";
 import {
   DesktopHintContext,
   DesktopLeaderContext,
@@ -75,7 +71,6 @@ import { lockEditableForLeader, unlockEditableForLeader } from "./leaderInputLoc
 import { desktopMenuNavigationKey } from "./menuNavigation";
 import { handleDesktopModalKey } from "./modalNavigation";
 import { regionMotionKey } from "./regionNavigation";
-import { desktopWorkspaceSequenceOwnsKey } from "./workspaceShortcuts";
 
 export {
   type DesktopCommand,
@@ -144,6 +139,20 @@ function codeMirrorOwnsTextKey(
   );
 }
 
+function leaderSpaceKeyUpHandler(
+  armed: React.MutableRefObject<boolean>,
+): (event: KeyboardEvent) => void {
+  const consume = swallowLeaderSpaceKeyUp(armed);
+  return (event) => {
+    if (event.code !== "Space" || !armed.current) return;
+    if (desktopImeOwnsKey(event)) {
+      armed.current = false;
+      return;
+    }
+    consume(event);
+  };
+}
+
 function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): void {
   const {
     workspaceRef,
@@ -162,16 +171,13 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
       const { clearPendingJumpChord, clearWorkspaceCommand } = handlersRef.current;
       const { eventElement, normalCommandSink, vimSinkRegionFocused, textEditorOwnsKey } =
         focusedKeyOwner(event);
-      const workspaceSequenceOwnsKey = desktopWorkspaceSequenceOwnsKey(
-        event,
-        leaderArmed.current,
-        desktopCompositionActive(),
-      );
       if (
         interceptImeEscape(event, leaderArmed.current, clearWorkspaceCommand, clearPendingJumpChord)
       )
         return;
-      if (desktopImeOwnsKey(event) && !workspaceSequenceOwnsKey) {
+      // Locking the editor for an armed leader makes it a command surface.
+      // It never overrides the classifier once the input method owns a key.
+      if (desktopImeOwnsKey(event)) {
         if (
           desktopShouldBlockStaleVimSink({
             targetIsVimSink: normalCommandSink,
@@ -278,7 +284,7 @@ function useDesktopCommandKeydownBridge(args: DesktopCommandKeydownBridgeArgs): 
         overlayOwnsKeys,
       });
     };
-    const onKeyUp = swallowLeaderSpaceKeyUp(swallowSpaceKeyUp);
+    const onKeyUp = leaderSpaceKeyUpHandler(swallowSpaceKeyUp);
     globalThis.addEventListener("keydown", onKeyDown, true);
     globalThis.addEventListener("keyup", onKeyUp, true);
     return () => {
