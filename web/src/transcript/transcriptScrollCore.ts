@@ -26,6 +26,7 @@ export interface ScrollMutableState {
   directManipulationShouldFollow: boolean;
   nativeScrollSettleTimer: number | undefined;
   directManipWatchdogTimer: number | undefined;
+  inputWatchdogTimer?: number | undefined;
   driftRepinRaf: number;
   lastMousePoint: { x: number; y: number } | null;
 }
@@ -132,6 +133,53 @@ function scheduleNativeScrollSettle(args: {
   }, 240);
 }
 
+function createInteractionWatchdog(
+  refs: TranscriptSharedRefs,
+  state: ScrollMutableState,
+  helpers: {
+    checkpoint: ReturnType<typeof createTranscriptViewportCheckpoint>;
+    captureAnchor: () => void;
+    saveViewport: () => void;
+    clearDirectManipWatchdog: () => void;
+    resumePresentedTimeline: () => void;
+    tracker: ReturnType<typeof transcriptScrollTracker>;
+    sGeom: () => TranscriptScrollGeometry;
+    sCtx: () => TranscriptScrollContext;
+  },
+) {
+  const { stick, freezeRef, viewportRestoreActiveRef, nativeScrollActiveRef, renderPausedRef } = refs;
+  const { checkpoint, captureAnchor, saveViewport, clearDirectManipWatchdog, resumePresentedTimeline,
+    tracker, sGeom, sCtx } = helpers;
+  const clearInputWatchdog = (): void => {
+    globalThis.clearTimeout(state.inputWatchdogTimer);
+    state.inputWatchdogTimer = undefined;
+  };
+  const resetStuckInteraction = (): void => {
+    if (checkpoint.hasPending() && !viewportRestoreActiveRef.current) {
+      if (!stick.current) captureAnchor();
+      saveViewport();
+    }
+    clearInputWatchdog();
+    clearDirectManipWatchdog();
+    globalThis.clearTimeout(state.nativeScrollSettleTimer);
+    state.nativeScrollSettleTimer = undefined;
+    state.touching = false;
+    state.pointerScrolling = false;
+    state.directManipulationCount = 0;
+    state.directManipulationShouldFollow = false;
+    nativeScrollActiveRef.current = false;
+    if (renderPausedRef.current) resumePresentedTimeline();
+    tracker.onGestureSettled("reset", sGeom(), stick.current, freezeRef.current.key !== null, sCtx());
+  };
+  const refreshInputWatchdog = (): void => {
+    clearInputWatchdog();
+    if (state.touching || state.pointerScrolling) {
+      state.inputWatchdogTimer = globalThis.setTimeout(resetStuckInteraction, 8_000);
+    }
+  };
+  return { clearInputWatchdog, refreshInputWatchdog, resetStuckInteraction };
+}
+
 export function createScrollCoreHelpers(
   el: HTMLDivElement,
   desktopNavigation: boolean,
@@ -227,10 +275,15 @@ export function createScrollCoreHelpers(
       setDrawerCatchupStep((step) => step + 1);
     });
   };
+  const interaction = createInteractionWatchdog(refs, state, {
+    checkpoint, captureAnchor, saveViewport, clearDirectManipWatchdog,
+    resumePresentedTimeline, tracker, sGeom, sCtx,
+  });
   const markNativeScrollActive = (
     trigger: TranscriptScrollTrigger,
     geom?: TranscriptScrollGeometry,
   ): void => {
+    interaction.refreshInputWatchdog();
     cancelDriftRepin();
     if (viewportRestoreActiveRef.current) {
       viewportRestoreActiveRef.current = false;
@@ -260,6 +313,7 @@ export function createScrollCoreHelpers(
   };
   return {
     desktopNavigation,
+    ...interaction,
     cancelDriftRepin,
     clearDirectManipWatchdog,
     magneticThreshold,

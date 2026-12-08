@@ -285,7 +285,7 @@ export class TranscriptScrollTracker {
 
   /** Called when native scroll ownership settles (or direct manipulation ends). */
   onGestureSettled(
-    decision: "follow" | "detached" | "direct_manip_end" | "unmount",
+    decision: "follow" | "detached" | "direct_manip_end" | "unmount" | "reset",
     geom: ScrollGeometry,
     followingAfter: boolean,
     anchorCaptured: boolean,
