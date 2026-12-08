@@ -9,6 +9,8 @@
 
 import { Box } from "@mui/material";
 import type React from "react";
+import { useMemo } from "react";
+import { useForkEligible } from "./useTranscriptAuxStore";
 import { BackgroundTasksInspector } from "./BackgroundTasksInspector";
 import { conversationClearEnterMs, conversationClearExitMs } from "./conversationClearance";
 import { desktopScrollbarSx } from "./desktop/desktopScrollbar";
@@ -282,10 +284,9 @@ export function Transcript({
     reachedStart: hist.paging?.reachedStart,
     timelineEventCount: timeline.length,
   });
-  const showClearedEmptyState =
-    (pres.isLive || status === "exited") &&
-    !loading &&
-    shouldShowClearedConversationEmptyState(pres.items.map((item) => item.kind));
+  const sessionForkEligible = useForkEligible(sessionId);
+  const clearedKinds = useMemo(() => shouldShowClearedConversationEmptyState(pres.items.map((item) => item.kind)), [pres.items]);
+  const showClearedEmptyState = (pres.isLive || status === "exited") && !loading && clearedKinds;
   const conversationContext =
     emptyContext ?? fallbackConversationContext({ provider, providerVersion, providerDigest, cwd });
   const blockingTranscriptRestore = shouldShowBlockingTranscriptRestore(
@@ -376,6 +377,7 @@ export function Transcript({
         <DelegationWaitLine sessionId={sessionId} />
         <TranscriptScaleContext.Provider value={scaleContext}>
           <TranscriptContent
+            forkEligible={sessionForkEligible}
             sessionId={sessionId}
             status={status}
             provider={provider}

@@ -186,7 +186,7 @@ function toolCardPaperSx(status: string, running: boolean, desktop: boolean): (t
   return cached;
 }
 
-export function MessageBubble({
+export const MessageBubble = memo(function MessageBubble({
   role,
   chunks,
   streaming,
@@ -293,7 +293,7 @@ export function MessageBubble({
       </CollapsibleUserBody>
     </Paper>
   );
-}
+});
 
 const ASSISTANT_BUBBLE_SX = (theme: Theme) => ({
   p: { xs: 1.15, sm: 1.4 }, ...messageBubbleLayoutSx("assistant"), ...messageBubbleSurfaceSx("assistant", theme),
@@ -445,6 +445,7 @@ type ItemViewProps = {
   tasks?: Pick<BackgroundTasks, "byKey" | "callsObservedAt" | "unresolvedCalls"> | undefined;
   stops?: ReadonlyMap<string, import("./useBackgroundTasks").StopState> | undefined; readOnly?: boolean;
   forkPoint?: TurnForkPoint | undefined;
+  forkEligible?: boolean | undefined;
 };
 
 // `memo`'d: with `derive` memoized upstream, each item keeps a stable identity
@@ -468,12 +469,13 @@ export const ItemView = memo(function ItemView({
   stops,
   readOnly,
   forkPoint,
+  forkEligible,
 }: ItemViewProps): React.JSX.Element | null {
   switch (item.kind) {
     case "message": {
       const isStreaming = !!streaming && item.role === "assistant";
       const bubble = <MessageBubble role={item.role} chunks={item.chunks} streaming={isStreaming} previewLinks={previewLinks ?? isStreaming} origin={item.origin} cmid={item.cmid} provider={provider} providerVersion={providerVersion} providerDigest={providerDigest} desktop={desktop} />;
-      return <MessageWithActions item={item} sessionId={sessionId} streaming={isStreaming} desktop={desktop} readOnly={readOnly} forkPoint={readOnly ? undefined : forkPoint}>{bubble}</MessageWithActions>;
+      return <MessageWithActions item={item} sessionId={sessionId} streaming={isStreaming} desktop={desktop} readOnly={readOnly} forkEligible={forkEligible} forkPoint={readOnly ? undefined : forkPoint}>{bubble}</MessageWithActions>;
     }
     case "thought":
       return (

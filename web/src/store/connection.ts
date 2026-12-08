@@ -13,6 +13,7 @@ import { reportClientLog, reportClientMetric, startClientSpan } from "../observa
 import { retryPendingEditRestore } from "../pendingEditStore";
 import { interactiveClientKind, stableInteractiveClientId } from "../productSocketClient";
 import { PRODUCT_SYNC_SUBPROTOCOL, ProductSyncDatasetChangedError, type SyncDataset, productSyncDatabase as syncDatabase } from "../productSyncDatabase";
+import { productSyncPrincipal } from "../productSyncIdentity";
 import { type Inbound, type Outbound } from "../protocol";
 import { refreshProviderCatalog } from "../providerCatalogRegistry";
 import { markQueueEditHoldsUnconfirmed, replayQueueEditHolds } from "../queueEditingHold";
@@ -115,7 +116,7 @@ function startLiveness(ws: WebSocket): void {
 // then open the replacement immediately. This path is user-driven (foreground
 // or network return), so it intentionally bypasses outage backoff.
 function reconnectNow(reason: string): void {
-  if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
+  if (!productSyncPrincipal() || rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   const stale = rt.socket;
   const silenceMs = liveness.lastMessageAt > 0 ? Math.max(0, Date.now() - liveness.lastMessageAt) : 0;
   const forced = reason === "user_retry" || reason === "auth_cookie_changed" || reason === "bootstrap_timeout";
@@ -152,12 +153,12 @@ function reconnectNow(reason: string): void {
   reconcileStallWatchdogsForEverySession();
   stale?.close();
   rt.nextConnectReason = reason;
-  openSocket();
+  connect();
   publishSyncStatus();
 }
 
 export function recoverSocket(reason: string): void {
-  if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
+  if (!productSyncPrincipal() || rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   const current = rt.socket;
   if (current?.readyState !== WebSocket.OPEN || !rt.socketReady) {
     reconnectNow(reason);
@@ -297,7 +298,9 @@ function inspectLegacyRecordsOnce(): void {
 }
 
 export function connect(): void {
-  if (rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
+  // The module and its foreground listeners can load before ProductAuthGate
+  // binds the principal. Neither the socket nor its outboxes may start then.
+  if (!productSyncPrincipal() || rt.productSessionAbandoned || rt.productSessionPausedForAuth) return;
   if (rt.didHydrate) {
     openSocket();
     return;
@@ -322,11 +325,13 @@ export function connect(): void {
       const [restored] = await Promise.all([
         Promise.allSettled(restorations),
         Promise.allSettled([...qClients.keys()].map((session) => restoreQueue(session))),
-        hydrateCachedQueues(),
+        hydrateCachedQueues().catch((error: unknown) => {
+          if (!rt.productSessionAbandoned) reportSyncStorageFailure("sync_outbox_hydrate_failed", "queue", "enumerate", error);
+        }),
       ]);
-      // A service outbox that never adopted its baseline stays write-fenced for
-      // the whole page lifetime, and its only visible symptom is a later failed
-      // rename/reorder. Name the failing state and its storage code here.
+      if (rt.productSessionAbandoned) return;
+      // A service outbox cannot write until it adopts its baseline. Name the
+      // state and storage code now, even if a later edit can retry the read.
       restored.forEach((outcome, index) => {
         if (outcome.status !== "rejected") return;
         reportSyncStorageFailure("sync_outbox_hydrate_failed", states[index] ?? "", "hydrate", outcome.reason);

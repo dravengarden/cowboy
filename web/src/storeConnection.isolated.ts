@@ -6,10 +6,13 @@
 // stand-ins would leak into other files in one bun process, so this file is
 // not a *.test.ts: `bun run test` and the Nix web build run it on its own.
 
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
+import type { ClientSnapshot } from "@cowboy/state-sync";
 import * as realDatabase from "./productSyncDatabase.ts";
 import * as realDevice from "./browserDevice.ts";
+import * as observability from "./observability.ts";
 import { FakeIndexedDb } from "./idbPersistence.fixture.ts";
+import { bindProductSyncPrincipal, productSyncPrincipal } from "./productSyncIdentity.ts";
 
 class FakeSocket extends EventTarget {
   static CONNECTING = 0;
@@ -58,10 +61,11 @@ const dataset: realDatabase.SyncDataset = {
   database_version: 2,
   outbox_contract: "atomic-delta-v1",
 };
+const factory = new FakeIndexedDb();
 const database = realDatabase.createProductSyncDatabase(
-  () => "user-1",
+  productSyncPrincipal,
   async () => dataset,
-  { factory: new FakeIndexedDb() },
+  { factory },
 );
 mock.module("./productSyncDatabase.ts", () => ({
   ...realDatabase,
@@ -128,6 +132,7 @@ globals.location = { protocol: "https:", host: "cowboy.test" };
 const store = await import("./store.ts");
 const storeState = await import("./store/state.ts");
 const queueCore = await import("./store/queueCore.ts");
+const { connect, recoverSocket } = await import("./store/connection.ts");
 globals.window = globalThis;
 globals.requestAnimationFrame = (callback: FrameRequestCallback): number =>
   globalThis.setTimeout(() => callback(performance.now()), 16) as unknown as number;
@@ -148,31 +153,133 @@ async function until(condition: () => boolean, timeoutMs = 3000): Promise<void> 
 }
 const settle = (ms: number): Promise<void> => advanceTime(ms);
 
-test("a user retry opens one socket bound to the dataset and device proof", async () => {
+test("foreground recovery, connect and user retry before principal binding do not start sync", async () => {
+  expect(productSyncPrincipal()).toBeUndefined();
+  const ready = spyOn(database, "ready");
+  const hydrations = [...storeState.syncClients.values()].map((entry) => spyOn(entry, "hydrate"));
+  try {
+    // The pageshow/visibilitychange listeners enter through recoverSocket.
+    recoverSocket("foreground_stale");
+    recoverSocket("network_online");
+    connect();
+    store.retrySyncNow();
+    await settle(3_000);
+    expect(ready).not.toHaveBeenCalled();
+    for (const hydrate of hydrations) expect(hydrate).not.toHaveBeenCalled();
+    expect(storeState.rt.didHydrate).toBe(false);
+    expect(storeState.rt.openingDataset).toBe(false);
+    expect(storeState.reconnect.pending).toBe(false);
+    expect(factory.requests).toHaveLength(0);
+    expect(FakeSocket.all).toHaveLength(0);
+  } finally {
+    ready.mockRestore();
+    for (const hydrate of hydrations) hydrate.mockRestore();
+  }
+});
+
+test("authenticated bootstrap binds one socket; a failed queue scan cannot hide failed service hydration or suppress resend", async () => {
+  expect(bindProductSyncPrincipal(dataset.user_id)).toBe(true);
+  const titleKey = `cowboy:dataset:${dataset.dataset_id}:service:title`;
+  const cachedTitle: ClientSnapshot<Record<string, string>> = {
+    base: { version: 1, value: {} },
+    pending: [{
+      id: "cached-rename",
+      client: "previous-tab",
+      name: "rename",
+      args: { session_id: "cached-session", title: "Cached title" },
+    }],
+  };
+  factory.data.set(titleKey, cachedTitle);
+  const releaseTitle = Promise.withResolvers<void>();
+  const title = storeState.syncClients.get("title")!;
+  const hydrateTitle = title.hydrate;
+  const delayed = spyOn(title, "hydrate").mockImplementationOnce(() =>
+    releaseTitle.promise.then(() => hydrateTitle())
+  );
+  const order = storeState.syncClients.get("order")!;
+  const failedOrder = spyOn(order, "hydrate").mockRejectedValueOnce(new Error("temporary order read failure"));
+  const failedScan = spyOn(database, "queueSessions").mockRejectedValueOnce(new Error("queue enumeration failed"));
+  const log = spyOn(observability, "reportClientLog").mockImplementation(() => {});
+  // ProductAuthGate binds before mounting the app; its first subscriber owns
+  // the normal bootstrap, not the earlier foreground listeners.
+  const unsubscribe = store.subscribe(() => {});
+  try {
+    expect(storeState.rt.didHydrate).toBe(true);
+    await until(() => FakeSocket.all.length === 1);
+    const [socket] = FakeSocket.all;
+    const url = new URL(socket!.url);
+    expect(url.protocol).toBe("wss:");
+    expect(url.host).toBe("cowboy.test");
+    expect(url.pathname).toBe("/ws");
+    expect(url.searchParams.get("dataset")).toBe(dataset.dataset_id);
+    expect(url.searchParams.get("bootstrap")).toBe("lazy");
+    expect(url.searchParams.get("session_deltas")).toBe("1");
+    expect(socket!.protocols).toEqual([realDatabase.PRODUCT_SYNC_SUBPROTOCOL, "cowboy-device-test"]);
+    socket!.accept();
+    socket!.receive({ type: "bootstrap_complete" });
+    await until(() => store.getSyncStatus().phase === "live");
+
+    // Bootstrap's initial resend ran before the title read. Even with the
+    // independent enumeration failure, the late restored row must be sent.
+    const sent = () => socket!.sent.map((data) => JSON.parse(data));
+    expect(sent().some((frame) => frame.id === "cached-rename")).toBe(false);
+    releaseTitle.resolve();
+    await until(() => sent().some((frame) => frame.id === "cached-rename"));
+    expect(log.mock.calls.some((call) => call[1] === "sync_outbox_hydrate_failed" &&
+      call[3]?.sync_state === "order" && call[3].operation === "hydrate")).toBe(true);
+    expect(log.mock.calls.some((call) => call[1] === "sync_outbox_hydrate_failed" &&
+      call[3]?.sync_state === "queue" && call[3].operation === "enumerate")).toBe(true);
+
+    store.renameSession("new-session", "New title");
+    await until(() => sent().some((frame) => frame.type === "sync" &&
+      frame.state === "title" && frame.args.session_id === "new-session"));
+    const authored = sent().find((frame) => frame.type === "sync" &&
+      frame.state === "title" && frame.args.session_id === "new-session");
+    expect(authored.args).toEqual({ session_id: "new-session", title: "New title" });
+    const stored = factory.data.get(titleKey) as ClientSnapshot<Record<string, string>>;
+    expect(stored.pending).toContainEqual(expect.objectContaining({
+      id: authored.id, name: "rename", args: authored.args,
+    }));
+    expect(stored.pending).toContainEqual(cachedTitle.pending[0]);
+    expect(log.mock.calls.some((call) => call[1] === "sync_durable_write_failed")).toBe(false);
+    socket!.receive({
+      type: "sync_patch", state: "title", version: 2,
+      value: { "cached-session": "Cached title", "new-session": "New title" },
+      confirmed: ["cached-rename", authored.id],
+    });
+    await settle(50);
+    expect(FakeSocket.all.length).toBe(1);
+    await order.hydrate();
+  } finally {
+    releaseTitle.resolve();
+    unsubscribe();
+    delayed.mockRestore();
+    failedOrder.mockRestore();
+    failedScan.mockRestore();
+    log.mockRestore();
+  }
+});
+
+test("a user retry replaces the socket and respects the original dataset", async () => {
   store.retrySyncNow();
-  await until(() => FakeSocket.all.length === 1);
-  const [socket] = FakeSocket.all;
-  const url = new URL(socket!.url);
-  expect(url.protocol).toBe("wss:");
-  expect(url.host).toBe("cowboy.test");
-  expect(url.pathname).toBe("/ws");
+  await until(() => FakeSocket.all.length === 2);
+  const socket = FakeSocket.all.at(-1)!;
+  const url = new URL(socket.url);
   expect(url.searchParams.get("dataset")).toBe(dataset.dataset_id);
-  expect(url.searchParams.get("bootstrap")).toBe("lazy");
-  expect(url.searchParams.get("session_deltas")).toBe("1");
-  expect(socket!.protocols).toEqual([realDatabase.PRODUCT_SYNC_SUBPROTOCOL, "cowboy-device-test"]);
+  expect(socket.protocols).toEqual([realDatabase.PRODUCT_SYNC_SUBPROTOCOL, "cowboy-device-test"]);
   await settle(50);
-  expect(FakeSocket.all.length).toBe(1);
+  expect(FakeSocket.all.length).toBe(2);
 });
 
 test("a second retry replaces the socket and the superseded one's close is inert", async () => {
   const first = FakeSocket.all.at(-1)!;
   store.retrySyncNow();
-  await until(() => FakeSocket.all.length === 2);
+  await until(() => FakeSocket.all.length === 3);
   expect(first.readyState).toBe(FakeSocket.CLOSED);
   // The replaced socket's late close must not schedule another reconnect.
   first.drop();
   await settle(1500);
-  expect(FakeSocket.all.length).toBe(2);
+  expect(FakeSocket.all.length).toBe(3);
 });
 
 test("losing the current socket reconnects after the first backoff, not before", async () => {

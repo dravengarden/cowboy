@@ -921,6 +921,16 @@ impl Supervisor {
 
     fn ensure_alive_inner(&self, session_id: &str) -> Result<bool, String> {
         refuse_trashed(&self.hub, session_id)?;
+        // Colocated preparation owns the first launch. Opening a pending
+        // record is observational; only a finalized binding can launch.
+        if self.hub.session_info(session_id).is_some_and(|info| {
+            info.meta
+                .execution_binding
+                .as_ref()
+                .is_some_and(|binding| binding.colocated_pending().is_some())
+        }) {
+            return Ok(false);
+        }
         self.refuse_colocated_launch(session_id)?;
         // Native restore timeouts are session-local hydrate failures. Open,
         // reconnect, send, and Retry must not recycle the worker and pay the
@@ -1592,13 +1602,10 @@ mod tests {
         Supervisor::new(hub, root, 0, router)
     }
 
-    #[tokio::test]
-    async fn colocated_pending_never_launches_and_finalized_resumes_in_attested_cwd() {
-        let root = TestDir::new();
-        let hub = Hub::new();
-        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
-        runtime.connect_for_test();
-        let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+    fn colocated_preparation_fixture() -> (
+        crate::model::SessionMeta,
+        crate::execution_environment::ColocatedBindingV1,
+    ) {
         let pending: crate::execution_environment::ColocatedPendingV1 =
             serde_json::from_value(serde_json::json!({
                 "schema": 1, "phase": "colocated_pending_v1", "preparation_id": "prepare",
@@ -1615,14 +1622,6 @@ mod tests {
             "execution_binding": pending
         })).unwrap();
         meta.provider_behavior = Some(crate::provider::legacy_behavior("antigravity"));
-        assert!(hub.project_persisted_session(meta));
-        assert!(hub.session_code_scope("s").is_none());
-        assert_eq!(
-            supervisor.start_session("s").unwrap_err(),
-            "colocated_admission_unavailable"
-        );
-        assert!(runtime.pending_for_test().is_empty());
-
         let binding = pending
             .finalize(
                 crate::execution_environment::WorkspaceLocation {
@@ -1634,6 +1633,28 @@ mod tests {
                 "incarnation".into(),
             )
             .unwrap();
+        (meta, binding)
+    }
+
+    #[tokio::test]
+    async fn colocated_pending_never_launches_and_finalized_resumes_in_attested_cwd() {
+        let root = TestDir::new();
+        let hub = Hub::new();
+        let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+        runtime.connect_for_test();
+        let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+        let (meta, binding) = colocated_preparation_fixture();
+        assert!(hub.project_persisted_session(meta));
+        assert!(hub.session_code_scope("s").is_none());
+        assert_eq!(supervisor.open("s"), Ok(false));
+        assert!(runtime.pending_for_test().is_empty());
+        assert_eq!(hub.status("s"), Some(Status::Starting));
+        assert_eq!(
+            supervisor.start_session("s").unwrap_err(),
+            "colocated_admission_unavailable"
+        );
+        assert!(runtime.pending_for_test().is_empty());
+
         supervisor
             .finish_session_preparation("s", |hub| hub.publish_colocated_workspace(&binding))
             .unwrap();
@@ -1664,6 +1685,37 @@ mod tests {
             binding
         );
         assert_eq!(launch.agent_session_id.as_deref(), Some("native-thread"));
+    }
+
+    #[tokio::test]
+    async fn colocated_pending_open_still_rejects_invalid_bindings() {
+        let (meta, binding) = colocated_preparation_fixture();
+        let mut malformed_pending = serde_json::to_value(&binding.pending).unwrap();
+        malformed_pending["schema"] = serde_json::json!(2);
+        let mut unfinalized = serde_json::to_value(&binding.pending).unwrap();
+        unfinalized["phase"] = serde_json::json!("colocated_v1");
+        let mut malformed = serde_json::to_value(&binding).unwrap();
+        malformed["worktree_incarnation"] = serde_json::json!("");
+        // Even a structurally valid finalized binding must match the session
+        // metadata. Here the session's cwd is still the source root.
+        let mismatched = serde_json::to_value(&binding).unwrap();
+        for record in [malformed_pending, unfinalized, malformed, mismatched] {
+            let root = TestDir::new();
+            let hub = Hub::new();
+            let runtime = RemoteRuntime::for_test(hub.clone(), Vec::new());
+            runtime.connect_for_test();
+            let supervisor = remote_supervisor(hub.clone(), Arc::clone(&runtime), root.0.clone());
+            let record = crate::execution_environment::ExecutionBinding::from_record(record);
+            assert!(record.colocated_pending().is_none());
+            let mut meta = meta.clone();
+            meta.execution_binding = Some(record);
+            assert!(hub.project_persisted_session(meta));
+            assert_eq!(
+                supervisor.open("s").unwrap_err(),
+                "colocated_admission_unavailable"
+            );
+            assert!(runtime.pending_for_test().is_empty());
+        }
     }
 
     #[tokio::test]

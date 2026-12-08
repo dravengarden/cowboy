@@ -6,10 +6,7 @@
 // replayed on top — converging on the arbiter's order with no lost update and
 // no ghost (a confirmed mutation is dropped from pending exactly once).
 
-import {
-  createOwnedResourceScope,
-  type ScopeSnapshot,
-} from "@cowboy/state-store/scope";
+import { createOwnedResourceScope, type ScopeSnapshot } from "@cowboy/state-store/scope";
 import { hashValue } from "./hash.ts";
 import { applyMutation, type ArgsOf, type Mutators } from "./mutators.ts";
 import type {
@@ -35,6 +32,33 @@ function deepFreeze<V>(value: V): V {
     deepFreeze((value as Record<string, unknown>)[k]);
   }
   return value;
+}
+
+/** Restore durable mutations first, then current-only mutations. The live copy
+ * wins for shared ids; a confirmation received before the read can never
+ * resurrect a cached row. */
+function mergeHydratedPending(
+  persisted: readonly Mutation[],
+  current: readonly Mutation[],
+  confirmed: ReadonlySet<MutationId>,
+  confirming: ReadonlyMap<MutationId, number>,
+): { merged: Mutation[]; skippedConfirmed: boolean } {
+  const currentById = new Map(current.map((mutation) => [mutation.id, mutation]));
+  const persistedIds = new Set<MutationId>();
+  const merged: Mutation[] = [];
+  let skippedConfirmed = false;
+  for (const mutation of persisted) {
+    persistedIds.add(mutation.id);
+    if (confirmed.has(mutation.id) || confirming.has(mutation.id)) {
+      skippedConfirmed = true;
+      continue;
+    }
+    merged.push(currentById.get(mutation.id) ?? mutation);
+  }
+  merged.push(
+    ...current.filter((mutation) => !persistedIds.has(mutation.id) && !confirmed.has(mutation.id)),
+  );
+  return { merged, skippedConfirmed };
 }
 
 export interface Client<T, M extends Mutators<T>> {
@@ -100,8 +124,9 @@ export interface Client<T, M extends Mutators<T>> {
   applyPatch(patch: Patch<T>, opts?: { force?: boolean }): void;
   /** Restore base + pending from the configured `LocalPersistence` (instant first
    *  paint on reload + a durable outbox for unconfirmed optimistic mutations).
-   *  Call once before connecting; a no-op if no persistence is configured or
-   *  nothing is stored. The restored pending should then be re-sent (see the
+   *  Call before connecting; failures can be retried, and success is one-shot.
+   *  A no-op if no persistence is configured or nothing is stored.
+   *  The restored pending should then be re-sent (see the
    *  reconnect resend) — its ids keep the arbiter idempotent. */
   hydrate(): Promise<void>;
   /** Persist the current snapshot NOW, bypassing the save debounce — call on
@@ -131,9 +156,7 @@ export interface ClientOpts<T, M extends Mutators<T>> {
    *  value at that version (no pending) — i.e. a divergence/integrity failure
    *  (corrupt wire round-trip, non-deterministic mutator, …). Default:
    *  `console.error`. Throw here to fail loud in tests. */
-  onDiverge?: (
-    detail: { version: Version; expected: string; got: string },
-  ) => void;
+  onDiverge?: (detail: { version: Version; expected: string; got: string }) => void;
   /** Dev-only: deep-freeze the confirmed base so a mutator that mutates its
    *  input throws. O(value) per patch; leave off in production. */
   freezeForDev?: boolean;
@@ -146,23 +169,19 @@ export interface ClientOpts<T, M extends Mutators<T>> {
   saveDebounceMs?: number;
 }
 
-export function createClient<T, M extends Mutators<T>>(
-  opts: ClientOpts<T, M>,
-): Client<T, M> {
+export function createClient<T, M extends Mutators<T>>(opts: ClientOpts<T, M>): Client<T, M> {
   const scope = createOwnedResourceScope();
   const { clientId, mutators, onChange, freezeForDev, local } = opts;
   const saveDebounceMs = opts.saveDebounceMs ?? 250;
-  const onDiverge = opts.onDiverge ??
+  const onDiverge =
+    opts.onDiverge ??
     ((d: { version: Version; expected: string; got: string }): void => {
       console.error(
-        `sync: divergence at v${
-          String(d.version)
-        }: expected ${d.expected}, got ${d.got}`,
+        `sync: divergence at v${String(d.version)}: expected ${d.expected}, got ${d.got}`,
       );
     });
   let seq = 0;
-  const newId = opts.newId ??
-    ((): MutationId => `${clientId}:${String(++seq)}`);
+  const newId = opts.newId ?? ((): MutationId => `${clientId}:${String(++seq)}`);
 
   const freeze = (s: SyncState<T>): SyncState<T> =>
     freezeForDev ? { version: s.version, value: deepFreeze(s.value) } : s;
@@ -182,9 +201,10 @@ export function createClient<T, M extends Mutators<T>>(
   let hasAppliedPatch = false;
   let hydrationComplete = local === undefined;
   let hydration: Promise<void> | undefined;
-  // Mutation ids are globally unique. Remember confirmations for this client
-  // lifetime so a cache read that STARTS after the corresponding socket patch
-  // cannot resurrect an already-accepted outbox row.
+  let hydrationWritePending = false;
+  // Mutation ids are globally unique. Remember confirmations until hydration
+  // succeeds (including across failed attempts), so a later cache read cannot
+  // resurrect an already-accepted outbox row.
   const confirmedFacts = new Set<MutationId>();
   const confirming = new Set<Set<MutationId>>();
   const pendingConfirmations = new Map<MutationId, number>();
@@ -271,8 +291,7 @@ export function createClient<T, M extends Mutators<T>>(
     baseValue: (): T => base.value,
     version: (): Version => base.version,
     pending: (): readonly Mutation[] => queue,
-    pendingForSend: (): readonly Mutation[] =>
-      queue.filter((m) => !durableAdmissions.has(m.id)),
+    pendingForSend: (): readonly Mutation[] => queue.filter((m) => !durableAdmissions.has(m.id)),
 
     mutate<K extends keyof M & string>(
       name: K,
@@ -305,10 +324,7 @@ export function createClient<T, M extends Mutators<T>>(
     ): Promise<Mutation<ArgsOf<T, M, K>>> {
       return scope.run(async () => {
         const mutationId = id ?? newId();
-        durableAdmissions.set(
-          mutationId,
-          (durableAdmissions.get(mutationId) ?? 0) + 1,
-        );
+        durableAdmissions.set(mutationId, (durableAdmissions.get(mutationId) ?? 0) + 1);
         try {
           const m = this.mutate(name, args, mutationId);
           try {
@@ -464,11 +480,7 @@ export function createClient<T, M extends Mutators<T>>(
       // pending, our base IS the authoritative value, so its hash must match the
       // patch's. A mismatch means a corrupt round-trip or a non-deterministic
       // mutator — surface it loudly rather than silently diverge.
-      if (
-        patch.valueHash !== undefined &&
-        queue.length === 0 &&
-        base.version === patch.toVersion
-      ) {
+      if (patch.valueHash !== undefined && queue.length === 0 && base.version === patch.toVersion) {
         const got = hashValue(base.value);
         if (got !== patch.valueHash) {
           onDiverge({
@@ -494,20 +506,32 @@ export function createClient<T, M extends Mutators<T>>(
       }
       // Reserve single-flight identity before invoking the backend, without
       // delaying the initial read (startup callers may resolve it immediately).
-      let begin!: (task: Promise<void>) => void;
+      let complete!: () => void;
+      let fail!: (error: unknown) => void;
       // oxlint-disable-next-line promise/avoid-new
-      hydration = new Promise<void>((resolve) => {
-        begin = resolve;
+      const attempt = new Promise<void>((resolve, reject) => {
+        complete = resolve;
+        fail = reject;
       });
-      begin(scope.run(async () => {
-        if (!scope.active) return;
-        try {
+      hydration = attempt;
+      const finishHydration = (): void => {
+        hydrationComplete = true;
+        hydrationWritePending = false;
+        confirmedFacts.clear();
+      };
+      void scope
+        .run(async () => {
+          if (!scope.active) return;
+          if (hydrationWritePending) {
+            // The delta baseline was already adopted. Retry only its corrected
+            // write: a one-shot backend must not receive a second load handoff.
+            await persist(snapshot());
+            return;
+          }
           const startedStateRevision = stateRevision;
           const startedBaseRevision = baseRevision;
           const snap = await local.load();
-          if (!scope.active) {
-            return;
-          }
+          if (!scope.active) return;
           if (snap === null) {
             local.acceptLoadedSnapshot?.(snap);
             return;
@@ -520,33 +544,11 @@ export function createClient<T, M extends Mutators<T>>(
           if (!hasAppliedPatch && baseRevision === startedBaseRevision) {
             base = freeze(snap.base);
           }
-
-          // Durable mutations predate anything authored after this hydrate began,
-          // so restore them first, then append current-only mutations. For an id
-          // present in both places the live copy wins. Never resurrect an id that
-          // a socket patch/user echo has already confirmed on this page.
-          const currentById = new Map(
-            queue.map((mutation) => [mutation.id, mutation]),
-          );
-          const persistedIds = new Set<MutationId>();
-          const merged: Mutation[] = [];
-          let skippedConfirmed = false;
-          for (const mutation of snap.pending) {
-            persistedIds.add(mutation.id);
-            if (
-              confirmedFacts.has(mutation.id) ||
-              pendingConfirmations.has(mutation.id)
-            ) {
-              skippedConfirmed = true;
-              continue;
-            }
-            merged.push(currentById.get(mutation.id) ?? mutation);
-          }
-          merged.push(
-            ...queue.filter((mutation) =>
-              !persistedIds.has(mutation.id) &&
-              !confirmedFacts.has(mutation.id)
-            ),
+          const { merged, skippedConfirmed } = mergeHydratedPending(
+            snap.pending,
+            queue,
+            confirmedFacts,
+            pendingConfirmations,
           );
           queue = merged;
           recompute();
@@ -566,17 +568,24 @@ export function createClient<T, M extends Mutators<T>>(
             baseRevision !== startedBaseRevision
           ) {
             dirty = true;
+            hydrationWritePending = true;
             await persist(snapshot());
           }
-        } finally {
-          // Hydration is a one-shot startup operation. Stop retaining confirmation
-          // ids afterward so a long-running client does not grow this set forever,
-          // and prevent a later accidental cache read from replacing live state.
-          hydrationComplete = true;
-          confirmedFacts.clear();
-        }
-      }));
-      return hydration;
+        })
+        .then(
+          () => {
+            finishHydration();
+            complete();
+          },
+          (error: unknown) => {
+            // Only a successful attempt (or a closed owner) can retire the
+            // confirmation facts. The next read must still exclude those ids.
+            if (!scope.active) finishHydration();
+            hydration = undefined;
+            fail(error);
+          },
+        );
+      return attempt;
     },
 
     async flush(): Promise<void> {

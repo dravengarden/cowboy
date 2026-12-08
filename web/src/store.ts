@@ -8,6 +8,7 @@ import { attachPendingEditDatabase } from "./pendingEditStore";
 import { PRODUCT_AUTH_COOKIE_CHANGED_EVENT } from "./productAuthEvents";
 import { ProductSessionEndEvent } from "./productSessionEnd";
 import { productSyncDatabase as syncDatabase } from "./productSyncDatabase";
+import { productSyncPrincipal } from "./productSyncIdentity";
 import { refreshProviderCatalog } from "./providerCatalogRegistry";
 import { setRemovalFenceDataset } from "./removedSessionFence";
 import { FOREGROUND_RECOVERY_COALESCE_MS, FOREGROUND_STALE_MS } from "./store/types";
@@ -67,6 +68,7 @@ if (typeof document !== "undefined") {
     globalThis.navigator?.maxTouchPoints ?? 0,
   );
   const recoverForeground = (): void => {
+    if (!productSyncPrincipal()) return;
     if (document.visibilityState !== "visible") {
       foregroundProbe.cancel();
       return;
@@ -107,6 +109,7 @@ if (typeof document !== "undefined") {
   document.addEventListener("visibilitychange", recoverForeground);
   globalThis.addEventListener("pageshow", recoverForeground);
   globalThis.addEventListener("online", () => {
+    if (!productSyncPrincipal()) return;
     publishSyncStatus();
     recoverSocket("network_online");
   });
@@ -173,7 +176,7 @@ bindPendingEditRecovery({
 // time to commit; pagehide remains the final fallback.
 if (typeof globalThis.addEventListener === "function") {
   const flushLocalState = (): void => {
-    if (rt.productSessionAbandoned) return;
+    if (!productSyncPrincipal() || rt.productSessionAbandoned) return;
     for (const entry of syncClients.values()) {
       void entry.flush().catch(() => undefined);
     }
