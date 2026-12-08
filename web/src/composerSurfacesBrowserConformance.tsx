@@ -954,7 +954,7 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
                     data-desktop-navigation="scroll"
                     style={{ height: 680, overflow: "auto", padding: 24, display: "flex", flexDirection: "column", gap: 16 }}
                   >
-                    <div data-desktop-transcript-scroller="" style={{ display: "flex", flexDirection: "column", gap: 16, minHeight: 0, overflowY: "auto" }}>
+                    <div data-desktop-transcript-scroller="" style={{ display: "flex", flexDirection: "column", gap: 64, minHeight: 0, overflowY: "auto" }}>
                       <div data-key="m-user" data-desktop-item="m-user" tabIndex={-1} style={{ flexShrink: 0, display: "flex", flexDirection: "column" }}>
                         <MessageWithActions item={userItem} sessionId={SESSION} streaming={false} desktop>
                           <MessageBubble role="user" chunks={userItem.chunks} provider="codex" desktop />
@@ -989,18 +989,28 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
       // not the plaintext loading placeholder before its table/styles mount.
       await until(() => tallWrap.querySelector("table"), "rendered message table");
       await delay(120);
+      const dockFor = (row: HTMLElement) => {
+        const id = row.querySelector<HTMLElement>("[data-ui-context-dock-anchor]")?.dataset.uiContextDockId;
+        const dock = document.querySelector<HTMLElement>(`[data-ui-context-dock="focus"][data-ui-context-dock-id="${id}"]`);
+        return dock && getComputedStyle(dock).visibility === "visible" ? dock : null;
+      };
+      const focusDock = async (row: HTMLElement) => {
+        flushSync(() => row.focus({ preventScroll: true }));
+        return until(() => dockFor(row), `focused exterior dock ${row.dataset.key}`);
+      };
       const before = tallRow.getBoundingClientRect();
-      tallRow.focus({ preventScroll: true });
-      const dock = await until(() => document.querySelector<HTMLElement>("[data-ui-context-dock='focus']"), "focused exterior dock");
+      const dock = await focusDock(tallRow);
       const after = tallRow.getBoundingClientRect();
       const dockRect = dock.getBoundingClientRect();
       check(dockRect.bottom <= after.top || dockRect.top >= after.bottom, "dock must not occlude the target");
       check(Math.abs(before.height - after.height) < 0.1 && Math.abs(before.width - after.width) < 0.1, `dock changed message geometry (${before.width}×${before.height} → ${after.width}×${after.height})`);
       check(dock.querySelectorAll("button").length === 2 && [...dock.querySelectorAll("button")].every((b) => b.tabIndex === -1 && !b.hasAttribute("title")), "one action band, no nested tooltip or hidden Tab stops");
-      userRow.focus({ preventScroll: true });
-      await until(() => document.querySelector("[data-ui-context-dock='focus']"), "sibling keyboard dock");
-      tallRow.focus({ preventScroll: true });
-      const action = (key: string) => document.querySelector<HTMLButtonElement>(`[data-ui-context-dock-action="${key}"]`)!;
+      // Wait for the actual new owner, not the still-mounted previous
+      // portal during React's batched focus transfer.
+      flushSync(() => userRow.focus({ preventScroll: true }));
+      await until(() => document.activeElement === userRow, "sibling keyboard focus");
+      await focusDock(tallRow);
+      const action = (key: string) => dockFor(tallRow)?.querySelector<HTMLButtonElement>(`[data-ui-context-dock-action="${key}"]`) ?? null;
 
       // Click Copy -> writes dual text/html + clean text/plain and flips to Copied
       const copyBtn = await until(() => action("y"), "Copy action");
@@ -1011,7 +1021,7 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
       await until(() => action("y")?.getAttribute("aria-label")?.includes("Copied") === true, "Copied button confirmation");
 
       // Click Markdown -> writes verbatim raw Markdown
-      const mdBtn = action("Y");
+      const mdBtn = await until(() => action("Y"), "Markdown action");
       mdBtn.click();
       await until(() => writtenRaw.length === 1, "raw Markdown clipboard write");
       check(writtenRaw[0] === tallMarkdown, "Copy as Markdown preserves exact raw Markdown source");
@@ -1111,9 +1121,12 @@ export async function runComposerSurfacesBrowserConformance(): Promise<string[]>
       const mobileBar = await until(() => document.querySelector<HTMLElement>('[data-message-action-bar="mobile"]'), "Mobile floating copy pill");
       const barRect = mobileBar.getBoundingClientRect();
       check(barRect.left >= 12 && barRect.right <= window.innerWidth - 12 && barRect.top >= 56, `Mobile floating pill stays clamped inside viewport (${JSON.stringify(barRect)})`);
-      const parseMobileAlpha = (rgba: string): number => {
-        const m = rgba.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/);
-        return m ? Number(m[1]) : 1;
+      const parseMobileAlpha = (paint: string): number => {
+        // Chrome serializes semantic color-mix paints as oklch(... / a).
+        // Keep the same alpha threshold; accept CSS Color 4 serialization.
+        const m = paint.match(/\/\s*([\d.]+)(%)?\)$/) ??
+          paint.match(/rgba\([^,]+,[^,]+,[^,]+,\s*([\d.]+)\)/);
+        return m ? Number(m[1]) / (m[2] === "%" ? 100 : 1) : 1;
       };
       const mobileDivider = mobileBar.querySelector<HTMLElement>('[data-message-action-divider]')!;
       check(

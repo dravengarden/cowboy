@@ -25,7 +25,7 @@ import {
 import { DropdownCaret } from "./DropdownCaret";
 import { uiHoverGhost } from "./hoverStyles";
 import { Keycap } from "./Keycap";
-import { focusLayerStore } from "./KeyScope";
+import { focusLayerStore, KeyScope, useKeyScope } from "./KeyScope";
 import { uiFocusControlChromeSx, uiFocusSurfaceBoxShadow } from "./focusStyles";
 import { useUiTokens } from "./useUiTokens";
 
@@ -343,7 +343,10 @@ function DockSurface({
   const theme = useTheme();
   const [captionKey, setCaptionKey] = useState<string | null>(null);
   const caption = actions.find((action) => action.key === captionKey);
-  const focused = phase === "focus" || anchor.contains(document.activeElement);
+  const parentScope = useKeyScope();
+  const focused =
+    (phase === "focus" || anchor.contains(document.activeElement)) &&
+    parentScope?.focused !== false;
   // Do not restart an entrance when a pure keyboard dock gains a hover dwell.
   const enteredFromHover = useRef(phase === "hover");
   if (phase !== "hover") enteredFromHover.current = false;
@@ -423,17 +426,19 @@ function DockSurface({
           </Box>
         ))}
       </Box>
-      <ContextDockActionStrip
-        actions={actions}
-        focused={focused}
-        onCaption={setCaptionKey}
-        onInvoke={invoke}
-      />
-      {phase === "fused" && tooltipContent != null && (
-        <Box data-ui-context-dock-info="" sx={{ borderTop: `1px solid ${tokens.border.subtle}` }}>
-          {tooltipContent}
-        </Box>
-      )}
+      <KeyScope focused={focused}>
+        <ContextDockActionStrip
+          actions={actions}
+          focused={focused}
+          onCaption={setCaptionKey}
+          onInvoke={invoke}
+        />
+        {phase === "fused" && tooltipContent != null && (
+          <Box data-ui-context-dock-info="" sx={{ borderTop: `1px solid ${tokens.border.subtle}` }}>
+            {tooltipContent}
+          </Box>
+        )}
+      </KeyScope>
       {caption && <DockCaption action={caption} />}
       <Box
         data-ui-context-dock-caption-reserve=""
