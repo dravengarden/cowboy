@@ -264,6 +264,7 @@ fn fallback_denied_session(
                 subagent_policy: None,
                 swarm_policy: None,
                 workflow_agent_policy: None,
+                delegation_launch: None,
             }),
     }
 }

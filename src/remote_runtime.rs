@@ -8,7 +8,7 @@
 )]
 
 mod snapshot;
-use declarations::{resend_declaration, update_declaration};
+use declarations::{resend_declaration, snapshot_satisfies_ensure, update_declaration};
 pub use reset_lifecycle::ReloadFenceGuard;
 use reset_lifecycle::{begin_reset, reset_after_workspace_replacement};
 #[cfg(test)]
@@ -2214,44 +2214,6 @@ async fn send_declarations<W: tokio::io::AsyncWrite + Unpin + Send>(
     Ok(())
 }
 
-// Broker snapshots and outbound controller commands travel independently. A
-// pre-existing retired snapshot must not acknowledge an EnsureSession before
-// that command reaches Machine, or an explicit revive can disappear in flight.
-fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &StartSession) -> bool {
-    let Some(launch) = worker.launch.as_ref() else {
-        return false;
-    };
-    if launch.cwd != session.cwd
-        || launch.execution_binding != session.execution_binding
-        || launch.mcp_plan != session.mcp_plan
-        || launch.subagent_policy != session.subagent_policy
-        || launch.swarm_policy != session.swarm_policy
-        || launch.workflow_agent_policy != session.workflow_agent_policy
-        || launch.provider != session.provider
-        || launch.provider_account_id != session.provider_account_id
-        || launch.provider_version != session.provider_version
-        || launch.provider_generation_digest != session.provider_generation_digest
-        || launch.provider_auth_generation != session.provider_auth_generation
-        || launch.provider_credential_auth_generation != session.provider_credential_auth_generation
-        || session
-            .agent_session_id
-            .as_ref()
-            .is_some_and(|native_id| worker.agent_session_id.as_ref() != Some(native_id))
-        || matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
-    {
-        return false;
-    }
-    if session.generation.is_empty() || worker.generation == session.generation {
-        return true;
-    }
-    if launch.fallback_for.as_deref() == Some(session.generation.as_str()) {
-        return true;
-    }
-    worker.state == WorkerState::Busy
-        || worker.current_turn_id.is_some()
-        || !worker.pending_permissions.is_empty()
-}
-
 fn acknowledge_pending_ensure_from_snapshot(shared: &Shared, worker: &WorkerSnapshot) {
     let key = format!("ensure:{}", worker.session_id);
     let removed = {
@@ -3960,6 +3922,7 @@ mod tests {
                 subagent_policy: None,
                 swarm_policy: None,
                 workflow_agent_policy: None,
+                delegation_launch: None,
             }),
             state: WorkerState::Busy,
             agent_session_id: Some("agent-1".to_owned()),
@@ -4163,6 +4126,58 @@ mod tests {
             }
         ));
         assert!(!snapshot_satisfies_ensure(&snapshot("s"), &launch));
+    }
+
+    #[tokio::test]
+    async fn delegation_launch_requires_capable_runtime_and_matching_worker() {
+        let runtime = RemoteRuntime::for_test(Hub::new(), vec![snapshot("s")]);
+        let mut launch = snapshot("s").launch.unwrap();
+        let protocol = crate::runtime_wire::DELEGATION_LAUNCH_PROTOCOL_VERSION;
+        runtime
+            .shared
+            .protocol
+            .store(protocol - 1, Ordering::Release);
+        assert!(command_supported(
+            &runtime.shared,
+            &CoreCommand::EnsureSession {
+                session: launch.clone()
+            }
+        ));
+        launch.delegation_launch = Some(
+            serde_json::from_value(serde_json::json!({
+                "profile":"executor_v1","codex":{"web_search":"cached"}
+            }))
+            .unwrap(),
+        );
+        assert_eq!(launch.minimum_protocol(), protocol);
+        let command = CoreCommand::EnsureSession {
+            session: launch.clone(),
+        };
+        assert_eq!(
+            command_unsupported_reason(&runtime.shared, &command),
+            Some(protocol_gate::DELEGATION_LAUNCH_UPGRADE_REASON)
+        );
+        runtime.shared.protocol.store(protocol, Ordering::Release);
+        assert!(command_supported(&runtime.shared, &command));
+        let mut worker = snapshot("s");
+        assert!(!snapshot_satisfies_ensure(&worker, &launch));
+        let hub = &runtime.shared.hub;
+        hub.create_local_session(
+            "s".into(),
+            "codex".into(),
+            launch.cwd.clone(),
+            "delegate".into(),
+            crate::model::SessionOrigin::Web,
+            false,
+        );
+        hub.load_settings(vec![(
+            format!("{}s", crate::core::settings_keys::DELEGATION_TASK_PREFIX),
+            serde_json::json!({"task_id":"t", "delegation_launch":launch.delegation_launch}),
+        )]);
+        assert!(!hub.matches_runtime_snapshot_binding(&worker));
+        worker.launch.as_mut().unwrap().delegation_launch = launch.delegation_launch.clone();
+        assert!(snapshot_satisfies_ensure(&worker, &launch));
+        assert!(hub.matches_runtime_snapshot_binding(&worker));
     }
 
     #[tokio::test]
@@ -7825,6 +7840,7 @@ mod tests {
                 subagent_policy: None,
                 swarm_policy: None,
                 workflow_agent_policy: None,
+                delegation_launch: None,
             }),
             state: WorkerState::Running,
             agent_session_id: Some("ag-1".to_owned()),

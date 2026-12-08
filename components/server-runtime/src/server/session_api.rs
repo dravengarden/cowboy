@@ -5,8 +5,11 @@ use super::*;
 
 mod creation_defaults;
 mod creation_workspace;
+mod delegation_creation;
 mod sidebar_detach;
 use creation_workspace::creation_workspace;
+pub use delegation_creation::SessionDelegationTask;
+use delegation_creation::{agent_creation_inheritance, apply_agent_creation_settings};
 pub use sidebar_detach::api_session_sidebar_detach;
 
 pub async fn api_session_info(
@@ -696,6 +699,7 @@ pub async fn api_new_session(
         Extension(authenticated),
         None,
         None,
+        None,
         Json(req),
     )
     .await
@@ -706,8 +710,19 @@ pub async fn api_new_session_with_inheritance(
     Extension(authenticated): Extension<AuthenticatedProductRequest>,
     inheritance: Option<Extension<SessionCreationInheritance>>,
     delegation_goal: Option<Extension<crate::runtime_wire::delegation_goal::DelegationGoal>>,
+    delegation_task: Option<Extension<SessionDelegationTask>>,
     Json(req): Json<NewSessionRequest>,
 ) -> Response {
+    // Ordinary Agent API creation does not inherit the planner's Tools or
+    // MCP policy. Carry its verified creator identity through the same
+    // preparation hold so its Codex preferences are initialized first too.
+    let inheritance = inheritance.or_else(|| agent_creation_inheritance(&authenticated.caller));
+    if delegation_task
+        .as_ref()
+        .is_some_and(|task| !task.matches(inheritance.as_deref(), &req.provider))
+    {
+        return (StatusCode::BAD_REQUEST, "invalid_argument").into_response();
+    }
     let scoped = match delegation_goal {
         Some(Extension(goal)) => match peer_notices::goal_creation::CreationGoal::new(
             goal,
@@ -720,9 +735,15 @@ pub async fn api_new_session_with_inheritance(
         },
         None => None,
     };
-    let create = create_new_session(state, authenticated, inheritance, req);
-    match scoped {
-        Some(scoped) => scoped.scope(create).await,
+    let create = async {
+        let create = create_new_session(state, authenticated, inheritance, req);
+        match scoped {
+            Some(scoped) => scoped.scope(create).await,
+            None => create.await,
+        }
+    };
+    match delegation_task {
+        Some(Extension(task)) => task.scope(create).await,
         None => create.await,
     }
 }
@@ -853,7 +874,9 @@ pub(super) fn validate_creation_inheritance(
         {
             return Err("permission_denied");
         }
-        inheritance_source(state, &auth.principal, inheritance)?;
+        if inheritance.delegated {
+            inheritance_source(state, &auth.principal, inheritance)?;
+        }
     }
     Ok(())
 }
@@ -878,8 +901,8 @@ fn inheritance_source(
         .ok_or("inheritance_source_unavailable")
 }
 
-/// Apply the creation defaults and then parity before admitting a first
-/// prompt or scheduling preparation. Only delegation supplies inheritance.
+/// Apply the creation defaults and agent-spawn preferences before admitting
+/// a first prompt or scheduling preparation. Only delegation inherits policy.
 pub async fn apply_creation_settings(
     state: &AppState,
     principal: &ProductPrincipal,
@@ -893,7 +916,8 @@ pub async fn apply_creation_settings(
     // A directory error must not leave a child running with the other
     // Provider's Tools defaults.
     if let Some(inheritance) = inheritance
-        && let Err(error) = apply_delegation_parity(state, principal, session_id, inheritance)
+        && let Err(error) =
+            apply_agent_creation_settings(state, principal, session_id, inheritance).await
     {
         state
             .hub
@@ -902,65 +926,6 @@ pub async fn apply_creation_settings(
     }
     defaults?;
     peer_notices::goal_creation::queue_remote(&state.hub, session_id, inheritance);
-    Ok(())
-}
-
-/// Inherit an already authorized planner's effective settings. This is
-/// intentionally separate from continuation inheritance and never copies
-/// the planner's native preferences (including paid cache consent).
-fn apply_delegation_parity(
-    state: &AppState,
-    principal: &ProductPrincipal,
-    session_id: &str,
-    inheritance: &SessionCreationInheritance,
-) -> Result<(), String> {
-    let source = inheritance_source(state, principal, inheritance)?;
-    let target = state
-        .hub
-        .session_info(session_id)
-        .map(|info| info.meta)
-        .filter(|target| {
-            !target.system
-                && !target.closing
-                && target.trashed_at_ms.is_none()
-                && target.owner_user_id == source.owner_user_id
-        })
-        .ok_or("inheritance_target_unavailable")?;
-    let tools = agent_tools::delegated_settings(state, &source, &target.provider);
-    agent_tools::store_session(&state.hub, session_id, Some(serde_json::json!(tools)));
-    capability_exposure::inherit_effective(state, &source, &target);
-    mcp_bindings::defaults::inherit_from_session(&state.hub, &source, &target)?;
-    let package = if inheritance.delegated && target.provider == "codex" {
-        state.provider_catalog.package(
-            &target.provider,
-            &target.provider_version,
-            &target.provider_generation_digest,
-        )
-    } else {
-        None
-    };
-    apply_delegated_prompt_suggestions(&state.hub, &target, inheritance.delegated, package.as_ref())
-}
-
-fn apply_delegated_prompt_suggestions(
-    hub: &Hub,
-    target: &crate::core::SessionMeta,
-    delegated: bool,
-    package: Option<&cowboy_provider_sdk::ProviderPackage>,
-) -> Result<(), String> {
-    if delegated
-        && target.provider == "codex"
-        && package.is_some_and(|package| {
-            matches!(package.manifest.runtime.environment.get("COWBOY_CODEX_PROMPT_SUGGESTIONS"),
-            Some(cowboy_provider_sdk::RuntimeValue::Literal(value)) if value == "1")
-        })
-    {
-        hub.set_config_preference(
-            &target.id,
-            "prompt-suggestions".into(),
-            serde_json::json!("off"),
-        )?;
-    }
     Ok(())
 }
 
@@ -1489,7 +1454,7 @@ pub async fn api_question_page(
 #[cfg(test)]
 mod tests {
     use super::creation_defaults::select_runtime;
-    use super::{apply_delegated_prompt_suggestions, ensure_positive_u64};
+    use super::ensure_positive_u64;
     use crate::project_placement::{
         Configuration, Mode, Policy, RuntimePreferences, RuntimeRestrictions,
     };
@@ -1857,39 +1822,5 @@ mod tests {
         assert_eq!(obj["null_val"], serde_json::json!(99));
         assert_eq!(obj["str_val"], serde_json::json!(99));
         assert_eq!(obj["missing"], serde_json::json!(99));
-    }
-
-    #[test]
-    fn delegated_codex_prompt_suggestions_require_the_pinned_package_flag() {
-        use cowboy_provider_sdk::{RuntimeValue, StandardProviderSource, build_package};
-        let source: StandardProviderSource =
-            serde_json::from_str(include_str!("../../../../plugins/codex/provider.json")).unwrap();
-        let mut package = build_package(source.compile().unwrap()).unwrap();
-        let hub = crate::core::Hub::new();
-        for (id, provider, delegated, flag, expected) in [
-            ("supported", "codex", true, Some("1"), Some("off")),
-            ("legacy", "codex", true, None, None),
-            ("disabled", "codex", true, Some("0"), None),
-            ("ordinary", "codex", false, Some("1"), None),
-            ("other", "claude-code", true, Some("1"), None),
-        ] {
-            let environment = &mut package.manifest.runtime.environment;
-            let key = "COWBOY_CODEX_PROMPT_SUGGESTIONS";
-            environment.remove(key);
-            if let Some(flag) = flag {
-                environment.insert(key.into(), RuntimeValue::Literal(flag.into()));
-            }
-            let meta =
-                super::capability_exposure::test_support::register(&hub, id, provider, false);
-            apply_delegated_prompt_suggestions(&hub, &meta, delegated, Some(&package)).unwrap();
-            let preferences = hub.config_preferences(id).unwrap();
-            assert_eq!(
-                preferences
-                    .get("prompt-suggestions")
-                    .and_then(serde_json::Value::as_str),
-                expected,
-                "{id}"
-            );
-        }
     }
 }

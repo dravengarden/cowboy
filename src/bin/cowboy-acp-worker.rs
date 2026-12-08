@@ -53,6 +53,8 @@ struct Args {
     swarm_policy: Option<String>,
     #[arg(long)]
     workflow_agent_policy: Option<String>,
+    #[arg(long)]
+    delegation_launch: Option<String>,
 }
 
 /// Ask this exact worker build whether it can read a Provider package. The
@@ -156,6 +158,10 @@ async fn main() -> anyhow::Result<()> {
             subagent_policy,
             swarm_policy,
             workflow_agent_policy,
+            delegation_launch: args
+                .delegation_launch
+                .map(|value| serde_json::from_str(&value))
+                .transpose()?,
             socket: args.socket,
             session_id: args.session_id,
             provider: args.provider,
@@ -183,4 +189,38 @@ async fn main() -> anyhow::Result<()> {
         })
         .await,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn delegation_launch_cli_argument_is_typed_and_optional() {
+        let base = [
+            "cowboy-acp-worker",
+            "--socket",
+            "/tmp/broker",
+            "--session-id",
+            "test",
+            "--provider",
+            "codex",
+            "--cwd",
+            "/tmp",
+            "--generation",
+            "fixture",
+        ];
+        let ordinary = Args::try_parse_from(base).unwrap();
+        assert!(ordinary.delegation_launch.is_none());
+        let raw =
+            r#"{"profile":"executor_v1","codex":{"memory_recall":true,"web_search":"cached"}}"#;
+        let delegated =
+            Args::try_parse_from(base.into_iter().chain(["--delegation-launch", raw])).unwrap();
+        let launch: cowboy::runtime_wire::DelegationLaunchSpec =
+            serde_json::from_str(delegated.delegation_launch.as_deref().unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(launch).unwrap(),
+            serde_json::from_str::<serde_json::Value>(raw).unwrap()
+        );
+    }
 }

@@ -1543,6 +1543,7 @@ mod tests {
                 subagent_policy: None,
                 swarm_policy: None,
                 workflow_agent_policy: None,
+                delegation_launch: None,
             }),
             state: WorkerState::Busy,
             agent_session_id: None,

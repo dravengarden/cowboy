@@ -248,6 +248,9 @@ impl Broker {
         if session.mcp_plan.is_some() {
             super::mcp_launch::ensure_worker_accepts_plan(&worker).await?;
         }
+        if session.delegation_launch.is_some() {
+            ensure_worker_accepts_delegation_launch(&worker).await?;
+        }
         let active_policies = usize::from(session.subagent_policy.is_some())
             + usize::from(session.swarm_policy.is_some())
             + usize::from(session.workflow_agent_policy.is_some());
@@ -302,6 +305,11 @@ impl Broker {
         }
         if let Some(plan) = &session.mcp_plan {
             command.arg("--mcp-plan").arg(serde_json::to_string(plan)?);
+        }
+        if let Some(launch) = &session.delegation_launch {
+            command
+                .arg("--delegation-launch")
+                .arg(serde_json::to_string(launch)?);
         }
         if let Some(policy) = &session.subagent_policy {
             policy.validate().map_err(anyhow::Error::msg)?;
@@ -547,6 +555,97 @@ impl Broker {
     }
 }
 
+/// A retained worker may predate the typed launch argument. It must not run
+/// ordinary interactive arguments for a declaration that selected a profile.
+async fn ensure_worker_accepts_delegation_launch(worker: &Path) -> Result<()> {
+    static ACCEPTED: std::sync::LazyLock<Mutex<HashMap<PathBuf, bool>>> =
+        std::sync::LazyLock::new(Default::default);
+    let cached = ACCEPTED.lock().get(worker).copied();
+    let accepted = if let Some(accepted) = cached {
+        accepted
+    } else {
+        let output = tokio::time::timeout(
+            Duration::from_secs(10),
+            Command::new(worker)
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .context("worker delegation capability probe timed out")??;
+        let accepted = output.status.success()
+            && String::from_utf8_lossy(&output.stdout).contains("--delegation-launch");
+        ACCEPTED.lock().insert(worker.to_path_buf(), accepted);
+        accepted
+    };
+    ensure!(
+        accepted,
+        "this Machine's worker generation does not support signed delegation launches"
+    );
+    Ok(())
+}
+
+impl Broker {
+    fn delegation_launch_changed(&self, session: &StartSession) -> bool {
+        let previous = self.sessions.lock().get(&session.session_id).cloned();
+        let worker = self
+            .workers
+            .lock()
+            .get(&session.session_id)
+            .and_then(|worker| worker.snapshot.launch.clone());
+        previous
+            .as_ref()
+            .into_iter()
+            .chain(worker.as_ref())
+            .any(|launch| launch.delegation_launch != session.delegation_launch)
+    }
+
+    pub(super) fn launch_adoption_changed(&self, session: &StartSession) -> bool {
+        self.mcp_launch_adoption_changed(session) || self.delegation_launch_changed(session)
+    }
+
+    pub(super) fn redeclare_reset_fenced_with_launch(
+        &self,
+        session: &StartSession,
+        ensure_seq: Option<u64>,
+    ) -> bool {
+        !self.delegation_launch_changed(session) && self.redeclare_reset_fenced(session, ensure_seq)
+    }
+}
+
+pub(super) fn same_placement(old: &StartSession, session: &StartSession) -> bool {
+    super::mcp_launch::same_placement(old, session)
+        && old.delegation_launch == session.delegation_launch
+}
+
+pub(super) fn snapshot_matches_retained_launch(
+    previous: &StartSession,
+    incoming: Option<&StartSession>,
+) -> bool {
+    incoming.map_or_else(
+        || !super::mcp_launch::requires_launch(previous) && previous.delegation_launch.is_none(),
+        |launch| {
+            super::mcp_launch::binding_matches(previous, launch)
+                && previous.delegation_launch == launch.delegation_launch
+        },
+    )
+}
+
+pub(super) fn snapshot_matches_declaration(
+    declared: &StartSession,
+    incoming: Option<&StartSession>,
+) -> bool {
+    declared.execution_binding.as_ref()
+        == incoming.and_then(|launch| launch.execution_binding.as_ref())
+        && snapshot_matches_retained_launch(declared, incoming)
+        && incoming.is_none_or(|launch| {
+            launch.provider == declared.provider
+                && launch.cwd == declared.cwd
+                && launch.system == declared.system
+        })
+}
+
 pub(super) fn uses_native_workspace(session: &StartSession) -> bool {
     session.execution_binding.is_none() || colocated_launch(session).is_some()
 }
@@ -630,6 +729,7 @@ pub(super) fn validate_launch_placement(
     provider: &Option<ProviderLaunchContext>,
     behavior: &ProviderBehaviorContract,
 ) -> Result<()> {
+    validate_delegation_launch(session, provider.as_ref())?;
     if let (Some(declared), Some(installed)) =
         (session.provider_behavior.as_ref(), provider.as_ref())
     {
@@ -751,6 +851,129 @@ pub(super) fn validate_launch_placement(
         );
     }
     Ok(())
+}
+
+fn validate_delegation_launch(
+    session: &StartSession,
+    provider: Option<&ProviderLaunchContext>,
+) -> Result<()> {
+    let Some(launch) = &session.delegation_launch else {
+        return Ok(());
+    };
+    ensure!(
+        !session.system
+            && session.execution_binding.as_ref().is_none_or(|binding| {
+                binding.managed().is_none()
+                    && binding.automation_run().is_none()
+                    && !binding.is_colocated()
+            }),
+        "delegation requires an ordinary session"
+    );
+    if let Some(config) = &launch.codex {
+        ensure!(
+            session.provider == "codex",
+            "Codex delegation configuration requires the codex Provider"
+        );
+        config.validate(crate::runtime_wire::delegation_goal::MAX_GOAL_TOKEN_BUDGET)?;
+    }
+    let installed = provider.context("delegation requires an exact signed Provider generation")?;
+    let bytes = std::fs::read(&installed.package_path)?;
+    let package = cowboy_provider_sdk::ProviderPackage::from_bytes(&bytes)?;
+    package
+        .manifest
+        .runtime
+        .delegation_launch_arguments(launch.profile)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod delegation_launch_tests {
+    use super::*;
+    use cowboy_provider_sdk::{
+        DelegationRuntimeProfile, ManagedLaunchProfile, RuntimeValue, StandardProviderSource,
+        build_package,
+    };
+    use std::os::unix::fs::PermissionsExt as _;
+
+    #[test]
+    fn delegation_requires_the_installed_signed_profile() {
+        let source: StandardProviderSource =
+            serde_json::from_str(include_str!("../../../../plugins/codex/provider.json")).unwrap();
+        let mut manifest = source.compile().unwrap();
+        manifest.runtime.delegation_profiles.clear();
+        let legacy = build_package(manifest.clone()).unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("provider.json");
+        std::fs::write(&path, legacy.canonical_bytes().unwrap()).unwrap();
+        let mut session: StartSession = serde_json::from_value(serde_json::json!({
+            "session_id":"delegate","provider":"codex","cwd":"/work","generation":"fixture",
+            "provider_version":legacy.manifest.version,"provider_generation_digest":"signed",
+            "delegation_launch":{"profile":"executor_v1","codex":{"web_search":"cached"}}
+        }))
+        .unwrap();
+        let installed = ProviderLaunchContext {
+            package_path: path.clone(),
+            command: "/bin/false".into(),
+            version: session.provider_version.clone(),
+            behavior: legacy.manifest.runtime.behavior.clone(),
+            environment: Default::default(),
+            remove_environment: Default::default(),
+            remove_environment_prefixes: Default::default(),
+            home: None,
+            execution_jsonrpc: false,
+            mcp_bindings: false,
+            network: None,
+            managed_continue_profiles: Default::default(),
+            portable_auth_evidence: None,
+            native_donor_auth_evidence: None,
+        };
+        assert!(validate_delegation_launch(&session, None).is_err());
+        assert!(
+            validate_delegation_launch(&session, Some(&installed))
+                .unwrap_err()
+                .to_string()
+                .contains("signed delegation profile")
+        );
+        manifest.runtime.delegation_profiles.insert(
+            DelegationRuntimeProfile::ExecutorV1,
+            ManagedLaunchProfile {
+                arguments: vec![RuntimeValue::Literal("--executor".into())],
+            },
+        );
+        let package = build_package(manifest).unwrap();
+        std::fs::write(&path, package.canonical_bytes().unwrap()).unwrap();
+        validate_delegation_launch(&session, Some(&installed)).unwrap();
+        session
+            .delegation_launch
+            .as_mut()
+            .unwrap()
+            .codex
+            .as_mut()
+            .unwrap()
+            .goal_token_budget = Some(0);
+        assert!(validate_delegation_launch(&session, Some(&installed)).is_err());
+        session.delegation_launch = None;
+        validate_delegation_launch(&session, None).unwrap();
+    }
+
+    #[tokio::test]
+    async fn delegation_refuses_a_retained_worker_without_the_cli_argument() {
+        let root = tempfile::tempdir().unwrap();
+        for (name, supported) in [("retained", false), ("current", true)] {
+            let path = root.path().join(name);
+            let help = if supported {
+                "--delegation-launch <JSON>"
+            } else {
+                "--mcp-plan <JSON>"
+            };
+            std::fs::write(&path, format!("#!/bin/sh\necho '{help}'\n")).unwrap();
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+            assert_eq!(
+                ensure_worker_accepts_delegation_launch(&path).await.is_ok(),
+                supported
+            );
+        }
+    }
 }
 
 /// The `systemd-run` property enforcing a signed Provider network policy on

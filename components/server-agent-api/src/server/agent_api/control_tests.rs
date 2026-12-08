@@ -483,15 +483,21 @@ async fn delegate_copies_effective_agent_tools_capabilities_and_mcp_before_prepa
         .get::<web::SessionCreationInheritance>()
         .is_none()
     );
-    let request = product_request(
+    let request = delegate::delegated_product_request(
         "POST",
         "/api/sessions",
         "sessions.create",
         &create,
         &auth,
-        Some(&parent),
+        Some((&parent, &delegation)),
     )
     .unwrap();
+    assert!(
+        request
+            .extensions()
+            .get::<web::SessionDelegationTask>()
+            .is_some()
+    );
     let inheritance = request
         .extensions()
         .get::<web::SessionCreationInheritance>()

@@ -41,7 +41,7 @@ use workspace::{WorkspaceIdentity, workspace_identity};
 const BROKER_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
 const BROKER_CONNECTION_STABLE_AFTER: Duration = Duration::from_secs(10);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct WorkerArgs {
     pub mcp_plan: Option<Box<crate::mcp_binding::NativeLaunchPlan>>,
     pub socket: PathBuf,
@@ -64,6 +64,8 @@ pub struct WorkerArgs {
     pub subagent_policy: Option<crate::runtime_wire::SubagentLaunchPolicy>,
     pub swarm_policy: Option<crate::runtime_wire::SwarmLaunchPolicy>,
     pub workflow_agent_policy: Option<crate::runtime_wire::WorkflowAgentLaunchPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delegation_launch: Option<crate::runtime_wire::DelegationLaunchSpec>,
 }
 
 pub(super) struct PendingTurnSettlement {
@@ -545,17 +547,33 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
             "managed child worker identity mismatch"
         );
     }
+    let managed_profile = args
+        .execution_binding
+        .as_ref()
+        .and_then(crate::execution_environment::ExecutionBinding::managed)
+        .map(|managed| managed.profile);
+    let delegation = args.delegation_launch.as_ref();
+    if let Some(delegation) = delegation {
+        anyhow::ensure!(
+            automation_run.is_none() && managed_profile.is_none(),
+            "delegation cannot be combined with a managed or automation launch"
+        );
+        anyhow::ensure!(
+            delegation.codex.is_none() || args.provider == "codex",
+            "Codex delegation configuration requires the codex Provider"
+        );
+    }
     let prepared = if let Some(auto) = &automation_run {
         provider::prepare_automation(&args.provider, auto.profile).await?
+    } else if let Some(delegation) = delegation {
+        provider::prepare_delegation(&args.provider, delegation.profile).await?
     } else {
-        let profile = args
-            .execution_binding
-            .as_ref()
-            .and_then(crate::execution_environment::ExecutionBinding::managed)
-            .map(|managed| managed.profile);
-        provider::prepare(&args.provider, profile).await?
+        provider::prepare(&args.provider, managed_profile).await?
     };
     let mut spec = prepared.spec.clone();
+    if let Some(delegation) = delegation {
+        execution_launch::apply_delegation_config(&mut spec, delegation.codex.as_ref())?;
+    }
     let _mcp_descriptor = mcp_launch::configure(args, &prepared, &mut spec)?;
     let provider_behavior = (!args.provider_generation_digest.is_empty())
         .then(|| crate::provider::behavior(&args.provider));
@@ -584,32 +602,12 @@ async fn prepare_worker_launch(args: &WorkerArgs) -> Result<PreparedWorkerLaunch
         .filter(|_| crate::deepseek_cache::supported_behavior(&configuration));
     let epoch = args.worker_epoch.clone().unwrap_or_else(generated_epoch);
     let executable = current_executable();
-    let launch = crate::runtime_wire::StartSession {
-        session_id: args.session_id.clone(),
-        provider: args.provider.clone(),
-        provider_version: args.provider_version.clone(),
-        provider_generation_digest: args.provider_generation_digest.clone(),
-        provider_account_id: args.provider_account_id.clone(),
-        provider_auth_generation: args.provider_auth_generation,
-        provider_credential_auth_generation: args.provider_credential_auth_generation,
+    let launch = execution_launch::worker_launch_declaration(
+        args,
         provider_behavior,
-        cwd: args.cwd.display().to_string(),
-        agent_session_id: args.resume.clone(),
-        system: args.system,
-        context_window: context_budget.map(|value| value.context_window),
-        auto_compact_token_limit: context_budget.map(|value| value.auto_compact_token_limit),
+        context_budget,
         cache_protection,
-        generation: args.generation.clone(),
-        fallback_for: args.fallback_for.clone(),
-        adopt_only: false,
-        execution_binding: args.execution_binding.clone(),
-        extensions: None,
-        mcp_plan: args.mcp_plan.clone(),
-        native_fork: args.native_fork.clone().map(Box::new),
-        subagent_policy: args.subagent_policy.clone(),
-        swarm_policy: args.swarm_policy.clone().map(Box::new),
-        workflow_agent_policy: args.workflow_agent_policy.clone().map(Box::new),
-    };
+    );
     Ok(PreparedWorkerLaunch {
         prepared,
         spec,
@@ -2871,6 +2869,105 @@ mod tests {
         assert_eq!(blocks, vec![ContentBlock::from("original brief")]);
     }
 
+    fn delegation_worker_args() -> WorkerArgs {
+        serde_json::from_value(serde_json::json!({
+            "socket":"/tmp/cowboy-fixture.sock",
+            "session_id":"delegate", "provider":"codex",
+            "provider_version":"fixture", "provider_generation_digest":"sha256:fixture",
+            "provider_account_id":"default", "cwd":"/tmp", "system":false,
+            "generation":"fixture",
+            "delegation_launch":{"profile":"executor_v1","codex":{
+                "memory_recall":true,"web_search":"live","service_tier":"fast",
+                "fast_mode":true,"goal_token_budget":123
+            }}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn delegation_worker_args_and_launch_snapshot_round_trip_with_closed_env() {
+        let mut args = delegation_worker_args();
+        let launch = execution_launch::worker_launch_declaration(&args, None, None, None);
+        assert_eq!(launch.delegation_launch, args.delegation_launch);
+        let serialized = serde_json::to_value(&args).unwrap();
+        let decoded: WorkerArgs = serde_json::from_value(serialized.clone()).unwrap();
+        assert_eq!(decoded.delegation_launch, args.delegation_launch);
+        let snapshot = serde_json::to_value(&launch).unwrap();
+        assert_eq!(
+            snapshot["delegation_launch"],
+            serialized["delegation_launch"]
+        );
+        let decoded: crate::runtime_wire::StartSession = serde_json::from_value(snapshot).unwrap();
+        assert_eq!(decoded.delegation_launch, args.delegation_launch);
+
+        let mut spec = provider::remote_generation("codex").unwrap();
+        let config = args
+            .delegation_launch
+            .as_mut()
+            .unwrap()
+            .codex
+            .as_mut()
+            .unwrap();
+        execution_launch::apply_delegation_config(&mut spec, Some(config)).unwrap();
+        assert_eq!(spec.env["COWBOY_CODEX_DELEGATION_MEMORY_RECALL"], "1");
+        assert_eq!(
+            serde_json::from_str::<Vec<String>>(&spec.env["COWBOY_CODEX_DELEGATION_CONFIG_ARGS"])
+                .unwrap(),
+            ["-c", "web_search=\"live\"", "-c", "service_tier=\"fast\""]
+        );
+        config.memory_recall = Some(false);
+        config.web_search = None;
+        config.service_tier = None;
+        execution_launch::apply_delegation_config(&mut spec, Some(config)).unwrap();
+        for name in [
+            "COWBOY_CODEX_DELEGATION_MEMORY_RECALL",
+            "COWBOY_CODEX_DELEGATION_CONFIG_ARGS",
+        ] {
+            assert!(!spec.env.contains_key(name));
+            assert!(spec.removes_inherited_env(name));
+        }
+        config.goal_token_budget = Some(0);
+        assert!(execution_launch::apply_delegation_config(&mut spec, Some(config)).is_err());
+        args.delegation_launch = None;
+        assert!(
+            serde_json::to_value(&args)
+                .unwrap()
+                .get("delegation_launch")
+                .is_none()
+        );
+        assert!(
+            execution_launch::worker_launch_declaration(&args, None, None, None)
+                .delegation_launch
+                .is_none()
+        );
+        let old = serde_json::to_value(execution_launch::worker_launch_declaration(
+            &args, None, None, None,
+        ))
+        .unwrap();
+        assert!(old.get("delegation_launch").is_none());
+        assert!(
+            serde_json::from_value::<crate::runtime_wire::StartSession>(old)
+                .unwrap()
+                .delegation_launch
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn delegation_worker_launch_requires_signed_profile_not_interactive_fallback() {
+        // The shared Rust test graph removes COWBOY_PROVIDER_PACKAGE_PATH.
+        // provider::prepare would otherwise accept the ordinary legacy Codex
+        // path; the requested delegation profile must refuse that launch.
+        let error = prepare_worker_launch(&delegation_worker_args())
+            .await
+            .err()
+            .expect("no signed delegation package");
+        assert!(
+            error.to_string().contains("exact signed Provider package"),
+            "{error:#}"
+        );
+    }
+
     #[test]
     fn prompt_turn_start_defers_until_acp_begins_turn_and_binds_explicit_turn_id() {
         let (shared, _rx) = shared();
@@ -3077,6 +3174,7 @@ mod tests {
             subagent_policy: None,
             swarm_policy: None,
             workflow_agent_policy: None,
+            delegation_launch: None,
         });
         let sink = RemoteSink {
             shared: Arc::clone(&shared),

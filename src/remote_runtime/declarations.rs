@@ -1,6 +1,6 @@
 //! The adopt-only declarations the Controller caches from worker reports and
 //! re-sends on every Machine (re)connect.
-use super::{CoreCommand, Shared, StartSession, WorkerSnapshot, snapshot};
+use super::{CoreCommand, Shared, StartSession, WorkerSnapshot, WorkerState, snapshot};
 
 /// Cache the worker's launch as its adopt-only declaration. Returns that
 /// declaration when the Machine needs it sent again (see below).
@@ -65,4 +65,43 @@ pub(super) fn resend_declaration(shared: &Shared, session: StartSession, epoch: 
     drop(pending);
     drop(resetting);
     let _ = shared.notify.send(());
+}
+
+// Broker snapshots and outbound controller commands travel independently. A
+// pre-existing retired snapshot must not acknowledge an EnsureSession before
+// that command reaches Machine, or an explicit revive can disappear in flight.
+pub(super) fn snapshot_satisfies_ensure(worker: &WorkerSnapshot, session: &StartSession) -> bool {
+    let Some(launch) = worker.launch.as_ref() else {
+        return false;
+    };
+    if launch.cwd != session.cwd
+        || launch.execution_binding != session.execution_binding
+        || launch.mcp_plan != session.mcp_plan
+        || launch.subagent_policy != session.subagent_policy
+        || launch.swarm_policy != session.swarm_policy
+        || launch.workflow_agent_policy != session.workflow_agent_policy
+        || launch.delegation_launch != session.delegation_launch
+        || launch.provider != session.provider
+        || launch.provider_account_id != session.provider_account_id
+        || launch.provider_version != session.provider_version
+        || launch.provider_generation_digest != session.provider_generation_digest
+        || launch.provider_auth_generation != session.provider_auth_generation
+        || launch.provider_credential_auth_generation != session.provider_credential_auth_generation
+        || session
+            .agent_session_id
+            .as_ref()
+            .is_some_and(|native_id| worker.agent_session_id.as_ref() != Some(native_id))
+        || matches!(worker.state, WorkerState::Exited | WorkerState::Crashed)
+    {
+        return false;
+    }
+    if session.generation.is_empty() || worker.generation == session.generation {
+        return true;
+    }
+    if launch.fallback_for.as_deref() == Some(session.generation.as_str()) {
+        return true;
+    }
+    worker.state == WorkerState::Busy
+        || worker.current_turn_id.is_some()
+        || !worker.pending_permissions.is_empty()
 }
