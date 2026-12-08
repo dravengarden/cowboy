@@ -57,7 +57,7 @@ import {
   managedArguments,
   managedMode,
 } from "./managed.mjs";
-import { callGuidance, openMemory } from "./memory.mjs";
+import { callGuidance, EXECUTOR_ROLE_PROMPT, openMemory } from "./memory.mjs";
 import {
   buildProjection,
   childProjection,
@@ -94,6 +94,35 @@ const EXPECTED_TOOLS = [
 const MAX_FRAME = 32 * 1024 * 1024;
 /** V8 size-optimized heap flag for fallback Node helper invocations. */
 export const NODE_FLAGS = Object.freeze(["--optimize-for-size"]);
+
+// Like the execution mode, this role comes only from the signed launch
+// arguments, not ambient environment or caller-supplied session settings.
+export const DELEGATION_PROFILE_FLAG = "--cowboy-delegation-profile=executor-v1";
+export { EXECUTOR_ROLE_PROMPT };
+
+export function delegationProfile(args) {
+  const flags = args.filter(
+    (arg) =>
+      arg === "--cowboy-delegation-profile" || arg.startsWith("--cowboy-delegation-profile="),
+  );
+  if (flags.length === 0) return undefined;
+  if (flags.length !== 1 || flags[0] !== DELEGATION_PROFILE_FLAG) {
+    throw new Error("Unsupported or duplicate Cowboy delegation profile");
+  }
+  return "executor-v1";
+}
+
+function checkDelegationProfile(profile, managed, descriptor) {
+  if (profile !== "executor-v1") return;
+  if (managed) {
+    throw new Error("An Antigravity executor-v1 delegation cannot combine with a managed profile");
+  }
+  for (const policy of ["subagent_policy", "swarm_policy", "workflow_agent_policy"]) {
+    if (descriptor?.[policy] !== undefined) {
+      throw new Error(`An Antigravity executor-v1 delegation cannot carry a ${policy}`);
+    }
+  }
+}
 
 /**
  * Strip the host jemalloc preload the `bin/agy-proxy` wrapper enables for
@@ -562,9 +591,9 @@ export async function sweepStaleRuntimeDirs(
  * of the `matrix` server, with each server's own instructions and the
  * installed call guidance.
  */
-export function extensionGuidance(extensions) {
+export function extensionGuidance(extensions, { executor = false } = {}) {
   const notes = extensions?.instructions() ?? "";
-  const calls = callGuidance(extensions?.guidance);
+  const calls = executor ? EXECUTOR_ROLE_PROMPT : callGuidance(extensions?.guidance);
   if (!notes && !calls && !extensions?.tools().length) return "";
   return [
     "<cowboy_extensions>",
@@ -897,6 +926,7 @@ export async function prepareRuntime({
   node,
   hookManaged = false,
   launchManaged = false,
+  delegationProfile,
   descriptor: validated,
   canaryTraceFile = undefined,
   canaryNonce = undefined,
@@ -917,6 +947,7 @@ export async function prepareRuntime({
       node,
       hookManaged,
       launchManaged,
+      delegationProfile,
       descriptor,
       connection,
       canaryTraceFile,
@@ -938,6 +969,7 @@ async function connectedRuntime({
   node,
   hookManaged,
   launchManaged,
+  delegationProfile,
   descriptor,
   connection,
   canaryTraceFile = undefined,
@@ -945,6 +977,8 @@ async function connectedRuntime({
 }) {
   // The binding, the target's keeper and `agy`'s hook policy must agree.
   const managed = managedMode(descriptor.binding, connection.managed);
+  checkDelegationProfile(delegationProfile, managed || launchManaged, descriptor);
+  const executor = delegationProfile === "executor-v1";
   if (launchManaged && !managed) {
     throw new Error("A managed Antigravity profile requires a managed execution binding");
   }
@@ -1037,6 +1071,7 @@ async function connectedRuntime({
     : await openMemory(connection, descriptor.extensions, {
         home,
         cwd: facade.root,
+        disableRecall: executor,
       });
   const extensions = disableExtensions
     ? Promise.resolve(undefined)
@@ -1056,7 +1091,7 @@ async function connectedRuntime({
   // runs no slash command and reads only what its request names).
   const projecting = managed
     ? { routing: withUnavailableSkills(MANAGED_ROUTING), skills: false, home: false }
-    : { urlFetchConfined };
+    : { urlFetchConfined, executor };
   // Readiness only (OS, workspace, Git probe): the session projection is
   // built at session open, so initialize reads no repo guidance, skills, or
   // home; the first matching session open reuses this probe once.
@@ -1111,6 +1146,7 @@ async function connectedRuntime({
       startupProbe = undefined;
       const readyExtensions = await extensions;
       const workflowsEnabled =
+        !executor &&
         !managed &&
         !subagentPolicy &&
         !swarmPolicy &&
@@ -1127,7 +1163,7 @@ async function connectedRuntime({
       });
       return [
         subagentPolicy || swarmPolicy || workflowAgentPolicy ? childProjection(built) : built,
-        extensionGuidance(readyExtensions),
+        extensionGuidance(readyExtensions, { executor }),
       ]
         .filter(Boolean)
         .join("\n\n");
@@ -1295,11 +1331,14 @@ export async function runProxy({
   let descriptor;
   let mode;
   let launchManaged;
+  let delegation;
   let hookManaged;
   let worktree;
   try {
     mode = executionMode(args);
     launchManaged = managedArguments(args).managed;
+    delegation = delegationProfile(args);
+    checkDelegationProfile(delegation, mode === "managed-read-only" || launchManaged);
     if (mode === DIRECT_NATIVE) {
       const legacyDescriptor =
         environment.CREDENTIALS_DIRECTORY &&
@@ -1325,6 +1364,7 @@ export async function runProxy({
         environment.COWBOY_EXECUTION_DESCRIPTOR,
       );
       hookManaged = launchManagedMode(descriptor.binding, launchManaged);
+      checkDelegationProfile(delegation, hookManaged, descriptor);
       if ((mode === "managed-read-only") !== hookManaged || launchManaged !== hookManaged) {
         throw new Error("Antigravity execution mode disagrees with its managed profile or binding");
       }
@@ -1389,6 +1429,7 @@ export async function runProxy({
           home: env.HOME,
           realHome,
           environment,
+          delegationProfile: delegation,
           nodeFlags: NODE_FLAGS,
         });
         env[DIRECT_NATIVE_MCP_SERVERS_ENV] = directNativeExtensions.servers
@@ -1470,6 +1511,7 @@ export async function runProxy({
           node: process.execPath,
           hookManaged,
           launchManaged,
+          delegationProfile: delegation,
           descriptor,
           canaryTraceFile,
           canaryNonce,

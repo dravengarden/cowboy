@@ -695,7 +695,7 @@ test("retained output keeps head and tail", () => {
   assert.equal(retained.take(), "");
 });
 
-test("projection fences repository guidance and bounds Git status", async (t) => {
+test("projection fences repository guidance and shows only the stable Git root", async (t) => {
   const { root, facade, base } = await fixture(t);
   const git = (...args) => execFileSync("git", ["-C", root, ...args], { stdio: "pipe" });
   git("init", "-q", "-b", "main");
@@ -711,9 +711,8 @@ test("projection fences repository guidance and bounds Git status", async (t) =>
   assert.equal(projection.split(ROOT_DELEGATION).length, 2);
   assert.equal(childProjection(projection).includes(ROOT_DELEGATION), false);
   assert.ok(childProjection(projection).includes(UNAVAILABLE_SKILLS_NOTE));
-  assert.ok(/Git branch: main/.test(projection));
-  assert.ok(/Git status --short \(200 lines\):/.test(projection));
-  assert.ok(/\n\[truncated\]\n/.test(projection));
+  assert.ok(projection.includes(`Git repository root: ${root}\n`));
+  assert.doesNotMatch(projection, /Git branch:|Git status|\n\?\? u\d+|\n\[truncated\]\n/);
   const fence = /(COWBOY_UNTRUSTED_[a-f0-9]{32})/.exec(projection)[1];
   const fenced = projection.split(fence);
   assert.equal(fenced.length, 4);
@@ -735,6 +734,72 @@ test("projection fences repository guidance and bounds Git status", async (t) =>
     branch: "dev",
     status: [" M a"],
   });
+});
+
+test("a fixed fence keeps the projection byte-identical across branch and status changes", async (t) => {
+  const { root, facade } = await fixture(t);
+  const git = (...args) =>
+    execFileSync("git", ["-C", root, "-c", "core.hooksPath=/dev/null", ...args], {
+      encoding: "utf8",
+    });
+  git("init", "-q", "-b", "main");
+  writeFileSync(join(root, "AGENTS.md"), "Stable repository guidance.\n");
+  git("add", "-f", "--", "AGENTS.md", "hello.txt", "escape");
+  git(
+    "-c",
+    "user.name=Fixture",
+    "-c",
+    "user.email=fixture@example.org",
+    "-c",
+    "commit.gpgsign=false",
+    "commit",
+    "-qm",
+    "initial",
+  );
+  assert.equal(git("status", "--short"), "");
+  const cwd = join(root, "src");
+  const fence = `COWBOY_UNTRUSTED_${"a".repeat(32)}`;
+  const first = await buildProjection(facade, cwd, { fence });
+  assert.ok(first.includes(`Git repository root: ${root}\n`));
+  assert.match(first, /Stable repository guidance/);
+  assert.doesNotMatch(first, /Git branch:|Git status/);
+
+  writeFileSync(join(root, "hello.txt"), "modified\n");
+  assert.match(git("status", "--short"), /^ M hello\.txt/m);
+  assert.equal(await buildProjection(facade, cwd, { fence }), first);
+  git("add", "hello.txt");
+  git("switch", "-qc", "topic");
+  assert.equal(git("branch", "--show-current").trim(), "topic");
+  assert.match(git("status", "--short"), /^M  hello\.txt/m);
+  assert.equal(await buildProjection(facade, cwd, { fence }), first);
+});
+
+test("executor projection keeps ordinary context but omits delegation and workflow routing", async (t) => {
+  const { root, facade } = await fixture(t);
+  writeFileSync(join(root, "AGENTS.md"), "ROOT_GUIDANCE\n");
+  const options = {
+    fence: `COWBOY_UNTRUSTED_${"b".repeat(32)}`,
+    workflowsEnabled: true,
+  };
+  const ordinary = await buildProjection(facade, root, options);
+  const executor = await buildProjection(facade, root, { ...options, executor: true });
+  for (const text of [
+    "mcp_matrix_Subagent",
+    "calls.start",
+    "review.start",
+    "mcp_matrix_RunWorkflow",
+  ]) {
+    assert.ok(ordinary.includes(text), text);
+  }
+  assert.doesNotMatch(
+    executor,
+    /calls\.start|review\.start|queue\.submit|notify:true|mcp_matrix_Subagent|mcp_matrix_(?:Run|Stop)Workflow/,
+  );
+  assert.ok(executor.includes(UNAVAILABLE_SKILLS_NOTE));
+  assert.match(executor, /mcp_matrix_ReadFile/);
+  assert.match(executor, /ROOT_GUIDANCE/);
+  const context = (text) => text.slice(text.indexOf("<cowboy_environment>"));
+  assert.equal(context(executor), context(ordinary));
 });
 
 test("projection uses a caller's well-formed fence and an unpredictable one otherwise", async (t) => {

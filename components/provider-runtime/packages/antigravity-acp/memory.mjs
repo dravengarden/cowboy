@@ -17,6 +17,10 @@ export const EVIDENCE_LIMITS = Object.freeze({ event: 20_000, turn: 200_000 });
 
 const BRIDGE = "http://cowboy-memory.invalid/";
 
+// The signed executor profile uses the same role as the Codex launcher.
+export const EXECUTOR_ROLE_PROMPT =
+  "You are an unattended Matrix delegation executor. Do not start reviews (matrix review / review.start / calls.start), do not delegate new tasks, never run hidden codex exec / codex review / claude -p, and never ask the human or start logins or approval flows. Follow the initial brief and report STATUS and EVIDENCE.";
+
 /** A `fetch` for the memory client that travels over the worker. */
 export function bridgedFetch(connection) {
   return async (target, init = {}) => {
@@ -51,10 +55,11 @@ export function bridgedFetch(connection) {
  * evidence one session left behind is only ever delivered by that session,
  * through its own relay.
  */
-export async function openMemory(connection, summary, { home, cwd }) {
+export async function openMemory(connection, summary, { home, cwd, disableRecall = false }) {
   const memory = summary?.memory;
   const session = summary?.session;
-  if (!memory || !(memory.enable_recall || memory.observe)) return null;
+  const enableRecall = !disableRecall && memory?.enable_recall === true;
+  if (!memory || !(enableRecall || memory.observe)) return null;
   if (typeof session !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(session)) return null;
   return await MatrixClient.open(
     {
@@ -68,7 +73,7 @@ export async function openMemory(connection, summary, { home, cwd }) {
       // Memory's tools are the worker's; this only names them in recall.
       tools: memory.tools === true ? ["memory_put"] : [],
       enableTools: memory.tools === true,
-      enableRecall: memory.enable_recall === true,
+      enableRecall,
       observe: memory.observe === true,
       fetch: bridgedFetch(connection),
     },

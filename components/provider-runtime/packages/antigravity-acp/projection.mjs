@@ -1,7 +1,7 @@
 // The target context Cowboy appends to Antigravity's system prompt (design
 // "Context suppression" and R1-16 bounds). `agy` sees only an empty,
 // unit-private directory with the target's path, so the session's real
-// directory, OS, shell, Git state and repository guidance come from the
+// directory, OS, shell, Git root and repository guidance come from the
 // target through the execution connection. Repository text is untrusted
 // content, fenced apart from Cowboy's own routing instructions.
 import { randomUUID } from "node:crypto";
@@ -96,17 +96,22 @@ const ROUTING_TAIL = [
 
 export { UNAVAILABLE_SKILLS_NOTE };
 
-export function routingText({ urlFetchConfined = false, workflowsEnabled = false } = {}) {
+export function routingText({
+  urlFetchConfined = false,
+  workflowsEnabled = false,
+  executor = false,
+} = {}) {
+  const workflows = !executor && workflowsEnabled;
   return [
     ...routingHead({ urlFetchConfined }),
-    unavailableSkillsNote({ workflowsEnabled }),
-    ROOT_DELEGATION,
-    ...(workflowsEnabled
+    unavailableSkillsNote({ workflowsEnabled: workflows }),
+    ...(executor ? [] : [ROOT_DELEGATION]),
+    ...(workflows
       ? [
           "To run a multi-step Python workflow script (parallel/pipeline fan-out, structured agent outputs, or deterministic tool pipelines), use mcp_matrix_RunWorkflow (and mcp_matrix_StopWorkflow to cancel).",
         ]
       : []),
-    ...ROUTING_TAIL,
+    ...(executor ? [] : ROUTING_TAIL),
   ].join("\n");
 }
 
@@ -272,6 +277,7 @@ export async function buildProjection(
     routing,
     urlFetchConfined = false,
     workflowsEnabled = false,
+    executor = false,
     onSkills,
     skills: listSkills = true,
     home: useHome = true,
@@ -279,7 +285,7 @@ export async function buildProjection(
     fence: requestedFence,
   } = {},
 ) {
-  const effectiveRouting = routing ?? routingText({ urlFetchConfined, workflowsEnabled });
+  const effectiveRouting = routing ?? routingText({ urlFetchConfined, workflowsEnabled, executor });
   const info = facade.connection.info ?? {};
   if (info.platformOs !== "linux") throw new Error("The target OS differs from the runtime OS");
   if (!posix.isAbsolute(cwd) || !inside(facade.root, cwd)) {
@@ -303,14 +309,9 @@ export async function buildProjection(
     `Shell: ${facade.shell}`,
   ];
   if (git.top) {
+    // Keep the resume prefix stable across edits and branch switches. The
+    // agent can query live Git state on demand on the target.
     environment.push(`Git repository root: ${git.top}`);
-    environment.push(`Git branch: ${git.branch ?? "unknown"}`);
-    const shown = git.status.slice(0, PROJECTION_LIMITS.statusLines);
-    environment.push(
-      shown.length ? `Git status --short (${shown.length} lines):` : "Git status: clean",
-    );
-    environment.push(...shown);
-    if (git.status.length > PROJECTION_LIMITS.statusLines) environment.push("[truncated]");
   } else if (incomplete) {
     environment.push("Git: state unavailable (the probe's output was incomplete)");
   } else environment.push("Git: not a repository");
