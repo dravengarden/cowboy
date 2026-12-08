@@ -106,6 +106,8 @@ export function PromptChip({
         if (event.button === 0) event.preventDefault();
       }}
       onClick={(event) => {
+        guardToolbarClick(event);
+        if (event.defaultPrevented) return;
         event.stopPropagation();
         onClick();
       }}

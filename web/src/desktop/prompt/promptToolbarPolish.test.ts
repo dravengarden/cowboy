@@ -214,14 +214,22 @@ test("Prompt has one Send dropdown with the paper plane and its Mod+Enter keycap
     assert.match(send, /data-testid="SendIcon"/);
     assert.match(send, /aria-label="Send message · Choose delivery mode"/);
     assert.match(send, /aria-haspopup="menu"/);
-    assert.match(send, new RegExp(`aria-expanded="${"deliveryOpen" in props && props.deliveryOpen ? "true" : "false"}"`));
+    assert.match(
+      send,
+      new RegExp(
+        `aria-expanded="${"deliveryOpen" in props && props.deliveryOpen ? "true" : "false"}"`,
+      ),
+    );
     assert.match(send, /data-ui-dropdown-caret=""/);
     assert(send.indexOf("data-ui-dropdown-caret") < send.indexOf("<kbd"));
     assert(send.includes(desktopShortcutCaps("Mod+Enter").join(" ")));
     assert(!send.includes(desktopShortcutCaps("Alt+Enter").join(" ")));
   }
-  const save = between(render({ primaryAction: "save", sendLabel: "Save" }),
-    'data-composer-action="send"', "</button>");
+  const save = between(
+    render({ primaryAction: "save", sendLabel: "Save" }),
+    'data-composer-action="send"',
+    "</button>",
+  );
   assert.doesNotMatch(save, /data-ui-dropdown-caret|aria-haspopup="menu"/);
   assert.match(foldRow, /width: width\(spec\.id\),/);
   assert.match(foldRow, /\{send && renderSend\(send\)\}/);
@@ -230,11 +238,14 @@ test("Prompt has one Send dropdown with the paper plane and its Mod+Enter keycap
   assert.doesNotMatch(foldRow, /max-width: 360px/);
 });
 
-test("click and Mod+Enter share the Desktop mode choice; recovered drafts only save", () => {
+test("click and Mod+Enter share the Desktop delivery choice; scheduled buffers remain save-only", () => {
   assert(promptSubmitUsesPicker({}));
   assert(promptSubmitUsesPicker({ primaryAction: "submit" }));
   assert.equal(promptSubmitUsesPicker({ primaryAction: "save" }), false);
-  assert.match(composerToolbar, /return promptSubmitUsesPicker\(props\) \? props\.onForce : props\.onSubmit/);
+  assert.match(
+    composerToolbar,
+    /return promptSubmitUsesPicker\(props\) \? props\.onForce : props\.onSubmit/,
+  );
   assert.match(composerToolbar, /onClick: primarySubmit\(props\)/);
   assert.match(composerToolbar, /submit: primarySubmit\(props\)/);
 });
@@ -420,13 +431,7 @@ test("dock hides message actions while idle and dynamically mounts applicable ve
   assert.doesNotMatch(idle, /data-reader-cursor-controls=""/);
   assert.match(focused, /data-reader-cursor-controls=""/);
   // Focused message verbs: y (enabled), Y (enabled), f (disabled), r (enabled), Esc (enabled).
-  assert.deepEqual(focusedButtons.slice(1, 6).map(disabled), [
-    false,
-    false,
-    true,
-    false,
-    false,
-  ]);
+  assert.deepEqual(focusedButtons.slice(1, 6).map(disabled), [false, false, true, false, false]);
   // Branches (index 2 idle, index 7 focused)
   assert.equal(disabled(idleButtons[2]!), true);
   assert.equal(disabled(focusedButtons[7]!), false);

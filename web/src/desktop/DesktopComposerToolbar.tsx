@@ -14,6 +14,7 @@ import {
   Stop,
   SkipNextRounded,
 } from "@mui/icons-material";
+import { DesktopPromptDeliveryContext } from "../DeliveryPicker";
 import type { ComposerEditorHandle } from "../ComposerEditor";
 import type { Status } from "../protocol";
 import { COMPOSER_COMMANDS_BY_ID } from "../composerCommands";
@@ -67,7 +68,7 @@ export interface DesktopComposerToolbarProps {
   onFork?: (() => void) | undefined;
 }
 
-/** Desktop Send is always a mode choice. Recovered draft edits are save-only. */
+/** Send/Deliver is always a mode choice; an unavailable scheduled buffer is save-only. */
 export function promptSubmitUsesPicker(
   props: Pick<DesktopComposerToolbarProps, "primaryAction">,
 ): boolean {
@@ -137,9 +138,7 @@ export function partitionPromptDelivery(
   return {
     row: dockVisible ? specs.filter(({ id }) => id !== "stop" && id !== "clear") : specs,
     overflow: specs.filter(
-      ({ id }) =>
-        id === "save-edit" || folded.includes(id) ||
-        (dockVisible && id === "clear"),
+      ({ id }) => id === "save-edit" || folded.includes(id) || (dockVisible && id === "clear"),
     ),
   };
 }
@@ -153,7 +152,12 @@ function deliverySpecs(
 ): PromptChipSpec[] {
   const { session, deliveryOpen } = props;
   const opensDelivery = promptSubmitUsesPicker(props);
-  const canSteer = props.primaryAction !== "save" && ready && session.stop.busy && props.canCurrentTurn && !!props.onCurrentTurn;
+  const canSteer =
+    props.primaryAction !== "save" &&
+    ready &&
+    session.stop.busy &&
+    props.canCurrentTurn &&
+    !!props.onCurrentTurn;
   const compact = session.compact;
   const percent = compact && compactReading(compact);
   const specs: PromptChipSpec[] = [
@@ -170,24 +174,35 @@ function deliverySpecs(
           },
         ]
       : []),
-    ...(props.onSave && props.primaryAction !== "save" ? [{
-      id: "save-edit",
-      label: "Save changes to queued message",
-      icon: <SaveOutlined />,
-      shortcut: DESKTOP_SHORTCUTS.saveDraft,
-      disabled: !saveReady,
-      foldRank: 5,
-      onClick: props.onSave,
-    }] : []),
-    ...(props.primaryAction !== "save" ? [{
-      id: "run-next",
-      icon: <SkipNextRounded />,
-      label: "Run next · queue first",
-      path: "J",
-      foldRank: 3,
-      disabled: !ready || !props.canJumpFront,
-      onClick: props.onJumpFront,
-    }] : []),
+    ...(props.onSave && props.primaryAction !== "save"
+      ? [
+          {
+            id: "save-edit",
+            label:
+              props.sendLabel === "Deliver…"
+                ? "Save changes to draft"
+                : "Save changes to queued message",
+            icon: <SaveOutlined />,
+            shortcut: DESKTOP_SHORTCUTS.saveDraft,
+            disabled: !saveReady,
+            foldRank: 5,
+            onClick: props.onSave,
+          },
+        ]
+      : []),
+    ...(props.primaryAction !== "save"
+      ? [
+          {
+            id: "run-next",
+            icon: <SkipNextRounded />,
+            label: "Run next · queue first",
+            path: "J",
+            foldRank: 3,
+            disabled: !ready || !props.canJumpFront,
+            onClick: props.onJumpFront,
+          },
+        ]
+      : []),
     ...(compact
       ? [
           {
@@ -257,7 +272,9 @@ function deliverySpecs(
     {
       id: "send",
       tone: "primary",
-      label: opensDelivery ? `${props.sendDescription} · Choose delivery mode` : props.sendDescription,
+      label: opensDelivery
+        ? `${props.sendDescription} · Choose delivery mode`
+        : props.sendDescription,
       icon: props.sendIcon ?? <Send />,
       dropdown: opensDelivery ? (deliveryOpen ? "open" : true) : undefined,
       active: props.progress,
@@ -370,6 +387,14 @@ function FileMenu({
 /** Live production editor toolbar, also rendered directly by browser fixtures. */
 export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.Element {
   const { session } = props;
+  const { onSaveDraft, stagedDraft } = useContext(DesktopPromptDeliveryContext);
+  const onSave = props.onSave ?? onSaveDraft;
+  const saveTitle =
+    onSaveDraft && !props.onSave
+      ? "Save to Draft"
+      : stagedDraft
+        ? "Save changes to draft"
+        : "Save changes to pending message";
   const workspace = useDesktopWorkspace();
   const dockVisible = promptConversationDockVisible(useOptionalStage());
   const tokens = useUiTokens();
@@ -385,7 +410,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
   const scoped = !overlayOwnsKeys && workspace.focusedRegion === "prompt.composer";
   const ready = props.sendable && !props.pending;
   const canInsert = props.canInsert;
-  const saveReady = Boolean(props.onSave && props.canSave && !props.pending);
+  const saveReady = Boolean(onSave && props.canSave && !props.pending);
   const openMore = (): void => {
     moreRef.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
     setMoreAnchor(moreRef.current);
@@ -406,6 +431,7 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     ready,
     opensDelivery: promptSubmitUsesPicker(props),
     saveReady,
+    saveTitle,
     canInsert,
     canJumpFront: ready && props.canJumpFront,
     canForce: ready && props.primaryAction !== "save",
@@ -413,8 +439,8 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     canFork: !!props.onFork,
     submit: primarySubmit(props),
     steer: () => props.onCurrentTurn?.(),
-    save: () => props.onSave?.(),
-    hasSave: Boolean(props.onSave),
+    save: () => onSave?.(),
+    hasSave: Boolean(onSave),
     slash,
     reference,
     file: openFile,
@@ -426,24 +452,34 @@ export function DesktopComposerToolbarView(props: ToolbarViewProps): React.JSX.E
     formatMenu: () => setFormatAnchor(formatRef.current),
     format,
   });
-  const specs = deliverySpecs(
-    props,
-    ready,
-    saveReady,
-    openMore,
-    moreAnchor !== null,
-  );
+  const specs = deliverySpecs(props, ready, saveReady, openMore, moreAnchor !== null);
   const { row, overflow } = partitionPromptDelivery(specs, folded, dockVisible);
   const menu = [
+    ...(onSaveDraft && !props.onSave
+      ? [
+          {
+            id: "save-draft",
+            icon: <SaveOutlined />,
+            label: "Save to Draft",
+            shortcut: DESKTOP_SHORTCUTS.saveDraft,
+            disabled: !saveReady,
+            onClick: onSaveDraft,
+          },
+        ]
+      : []),
     ...overflow,
-    ...(props.primaryAction === "save" ? [] : [{
-      id: "delivery-mode",
-      icon: <CallMergeRounded />,
-      label: "Choose delivery mode",
-      shortcut: "Alt+Enter",
-      disabled: !ready,
-      onClick: props.onForce,
-    }]),
+    ...(props.primaryAction === "save"
+      ? []
+      : [
+          {
+            id: "delivery-mode",
+            icon: <CallMergeRounded />,
+            label: "Choose delivery mode",
+            shortcut: "Alt+Enter",
+            disabled: !ready,
+            onClick: props.onForce,
+          },
+        ]),
   ];
   return (
     <KeyScope focused={scoped}>
