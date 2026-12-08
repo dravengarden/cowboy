@@ -48,6 +48,7 @@ export function groupSessionChildren(
   sessions: readonly SessionMeta[],
   folderOf: ReadonlyMap<string, string | null>,
   calls: ReadonlySet<string> = new Set(),
+  explicitPlacements?: Readonly<Record<string, string>>,
 ) {
   const byId = new Map(sessions.filter(eligible).map((session) => [session.id, session]));
   const parentOf = new Map<string, string>();
@@ -65,7 +66,14 @@ export function groupSessionChildren(
       seen.add(parent.id);
       root = parent;
     }
-    if (root === child || folderOf.get(root.id) !== folderOf.get(child.id)) continue;
+    if (root === child) continue;
+    // Only split a child out of its parent when the user explicitly placed it
+    // into a different folder. Cross-project spawns (e.g. columbus -> cowboy)
+    // or moving a parent into a folder keep unplaced children folded under
+    // their parent instead of spilling them into the outer sidebar.
+    const respectFolderMismatch =
+      explicitPlacements === undefined || Object.hasOwn(explicitPlacements, child.id);
+    if (respectFolderMismatch && folderOf.get(root.id) !== folderOf.get(child.id)) continue;
     parentOf.set(child.id, root.id);
     const children = childrenByParent.get(root.id) ?? [];
     children.push(child);

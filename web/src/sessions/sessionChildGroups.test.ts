@@ -30,6 +30,24 @@ test("surviving roots flatten descendants, hoist orphans and cycles, and respect
       ["b", "root"],
     ],
   );
+  // With explicit placements known, unplaced children stay folded even if their
+  // auto-derived project folder differs from the parent; only an explicit child
+  // placement splits the child out.
+  assertEquals(
+    [...groupSessionChildren(sessions, folders, new Set(), {}).parentOf],
+    [
+      ["a", "root"],
+      ["b", "root"],
+      ["elsewhere", "root"],
+    ],
+  );
+  assertEquals(
+    [...groupSessionChildren(sessions, folders, new Set(), { elsewhere: "folder" }).parentOf],
+    [
+      ["a", "root"],
+      ["b", "root"],
+    ],
+  );
 });
 
 test("stable buckets retain urgent and active children and reveal the selected idle child", () => {

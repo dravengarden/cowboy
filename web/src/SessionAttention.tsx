@@ -110,7 +110,12 @@ export function attentionIndex(
       folderOf.set(session.id, effectiveSessionFolder(session, folders, projects));
     }
   }
-  const { parentOf, childrenByParent } = groupSessionChildren(sessions, folderOf, ids);
+  const { parentOf, childrenByParent } = groupSessionChildren(
+    sessions,
+    folderOf,
+    ids,
+    folders?.placement,
+  );
   const all = sessions.flatMap((session) => {
     const folded = childrenByParent.get(session.id) ?? [];
     const watched = live ? (session.awaiting?.inputs ?? 0) : 0;
