@@ -19,7 +19,12 @@ import { dirname, join } from "node:path";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { agyEnvironment, runProxy } from "./launch.mjs";
+import {
+  agyEnvironment,
+  DELEGATION_PROFILE_FLAG,
+  EXECUTOR_ROLE_PROMPT,
+  runProxy,
+} from "./launch.mjs";
 import { memoryRelay, runMemoryMcp } from "./direct-native-memory-mcp.mjs";
 import {
   nativeLocalMcpServers,
@@ -250,6 +255,10 @@ function skill(root, relative, name, description) {
 
 async function memoryFixture(t) {
   const requests = [];
+  let reportObservation;
+  const observation = new Promise((resolve) => {
+    reportObservation = resolve;
+  });
   const token = "native-fixture-token-not-a-real-credential";
   const server = createServer(async (req, res) => {
     let body = "";
@@ -265,6 +274,7 @@ async function memoryFixture(t) {
       res.end(JSON.stringify({ text: "Fixture memory recalled." }));
     } else if (req.url === "/v1/observe") {
       res.end(JSON.stringify({ events: ["fixture"] }));
+      reportObservation(message);
     } else if (req.url === "/mcp/direct") {
       if (message.method === "notifications/initialized") {
         res.writeHead(202).end();
@@ -296,7 +306,7 @@ async function memoryFixture(t) {
     server.closeAllConnections();
     server.close();
   });
-  return { token, endpoint: `http://127.0.0.1:${server.address().port}`, requests };
+  return { token, endpoint: `http://127.0.0.1:${server.address().port}`, requests, observation };
 }
 
 async function runBridge(server, messages) {
@@ -540,6 +550,195 @@ test("native launch attaches Cowboy, direct Matrix recall/observe and stdio MCP,
   assert.equal(await f.close(), 0);
 });
 
+test("native executor skips ambient MCP and recall but retains bindings, Zion tools, observation, and host guidance", {
+  timeout: 60_000,
+}, async (t) => {
+  const memory = await memoryFixture(t);
+  let extensionsPath;
+  let command;
+  const bindingPath = "/fixture/bindings/docs.json";
+  const f = fixture(t, {
+    args: [...nativeArgs, DELEGATION_PROFILE_FLAG],
+    setup({ root, cwd, realHome }) {
+      for (const [name, path] of [
+        ["ambient_claude", join(realHome, ".claude.json")],
+        ["ambient_gemini", join(realHome, ".gemini/config/mcp_config.json")],
+        ["ambient_cli", join(realHome, ".gemini/antigravity-cli/mcp_config.json")],
+        ["ambient_repo", join(cwd, ".mcp.json")],
+      ]) {
+        mkdirSync(dirname(path), { recursive: true });
+        writeFileSync(path, JSON.stringify({ mcpServers: { [name]: { command: "unused" } } }));
+      }
+      writeFileSync(join(realHome, "AGENTS.md"), "Fixture host AGENTS instructions.");
+      writeFileSync(join(realHome, ".gemini/GEMINI.md"), "Distinct host Gemini instructions.");
+      skill(realHome, ".codex/skills", "owner-skill", "Owner skill.");
+      skill(cwd, ".agents/skills", "repo-skill", "Repository skill.");
+
+      command = join(root, "cowboy");
+      const capabilities = {
+        schema: 1,
+        descriptor_schema: 1,
+        relay_schema: 1,
+        grant_mcp: true,
+        transport: "stdio_tool_only_v1",
+      };
+      writeFileSync(
+        command,
+        `#!/bin/sh\n[ "$*" = "mcp --binding-capabilities" ] || exit 1\nprintf '%s\\n' '${JSON.stringify(capabilities)}'\n`,
+        { mode: 0o700 },
+      );
+      extensionsPath = join(root, "sess-executor.json");
+      writeFileSync(
+        extensionsPath,
+        JSON.stringify({
+          schema: 1,
+          calls: { profiles: [{ guidance: "Fixture interactive call guidance." }] },
+          mcp: {
+            schema: 1,
+            command,
+            bindings: [{ name: "docs", descriptor: bindingPath }],
+          },
+          memory: {
+            plugin: { id: "zion" },
+            protocol: "zion_http_v1",
+            enable_recall: true,
+            observe: true,
+            enable_tools: true,
+            tools: ["memory_search"],
+            mcp_path: "/mcp/direct",
+            relay: { endpoint: memory.endpoint, token: memory.token },
+          },
+        }),
+        { mode: 0o600 },
+      );
+      return {
+        COWBOY_CALL_CONTEXT: join(root, "call-context.json"),
+        COWBOY_SESSION_EXTENSIONS: extensionsPath,
+      };
+    },
+  });
+  const initialized = await f.call("initialize", { protocolVersion: 1 });
+  assert.equal(initialized.error, undefined);
+  assert.equal(f.connected(), false);
+  assert.equal(initialized.result.args.includes(DELEGATION_PROFILE_FLAG), false);
+  const opened = await f.call("session/new", { cwd: f.cwd, mcpServers: [] });
+  assert.equal(opened.error, undefined);
+  const seen = opened.result.seen;
+  const servers = Object.fromEntries(seen.mcpServers.map((server) => [server.name, server]));
+  const expected = new Set(["cowboy_binding_docs", "matrix", "zion"]);
+  assert.deepEqual(new Set(initialized.result.servers.split(",")), expected);
+  assert.deepEqual(new Set(Object.keys(servers)), expected);
+  assert.deepEqual(servers.cowboy_binding_docs, {
+    name: "cowboy_binding_docs",
+    command,
+    args: ["mcp", "--binding", bindingPath],
+    env: [],
+  });
+  assert.equal(servers.matrix.command, command);
+  assert.deepEqual(servers.matrix.args, ["mcp"]);
+  assert.equal(servers.zion.command, process.execPath);
+  assert.ok(servers.zion.args.at(-1).endsWith("/direct-native-memory-mcp.mjs"));
+  assert.deepEqual(servers.zion.env, [
+    { name: "COWBOY_SESSION_EXTENSIONS", value: extensionsPath },
+  ]);
+  assert.ok(!JSON.stringify(seen).includes(memory.token));
+  const projection = seen._meta.antigravity.systemPrompt.append;
+  for (const text of [
+    "<host_agents>",
+    "Fixture host AGENTS instructions.",
+    "<host_gemini>",
+    "Distinct host Gemini instructions.",
+    "<skills>",
+    "owner-skill: Owner skill.",
+    "repo-skill: Repository skill.",
+    "<cowboy_extensions>",
+    "mcp_matrix_<tool>",
+    EXECUTOR_ROLE_PROMPT,
+  ]) {
+    assert.ok(projection.includes(text), text);
+  }
+  assert.doesNotMatch(projection, /Fixture interactive call guidance/);
+  const sessionId = opened.result.sessionId;
+  const prompt = [{ type: "text", text: "Execute fixture" }];
+  assert.equal(
+    (await f.call("session/prompt", { sessionId, prompt })).result.stopReason,
+    "end_turn",
+  );
+  const received = await f.waitFor((frame) => frame.params?.update?._meta?.receivedPrompt);
+  assert.deepEqual(received.params.update._meta.receivedPrompt, prompt);
+  const observed = await memory.observation;
+  assert.ok(
+    observed.payload.events.some(({ role, text }) => role === "user" && text === prompt[0].text),
+  );
+  assert.ok(
+    observed.payload.events.some(
+      ({ role, text }) => role === "assistant" && text.includes("Fixture response."),
+    ),
+  );
+  assert.equal(
+    memory.requests.some(({ path }) => path === "/v1/context"),
+    false,
+  );
+
+  const replies = await runBridge(servers.zion, [
+    { id: 1, method: "initialize", params: { protocolVersion: "2025-11-25" } },
+    { method: "notifications/initialized" },
+    { id: 2, method: "tools/list" },
+  ]);
+  assert.deepEqual(
+    replies[1].result.tools.map(({ name }) => name),
+    ["memory_search"],
+  );
+  assert.equal(await f.close(), 0);
+});
+
+test("native executor always has its role guidance, even without control plane or observation", async (t) => {
+  const f = fixture(t, { args: [...nativeArgs, DELEGATION_PROFILE_FLAG] });
+  const initialized = await f.call("initialize", { protocolVersion: 1 });
+  assert.equal(initialized.error, undefined);
+  const opened = await f.call("session/new", { cwd: f.cwd, mcpServers: [] });
+  const guidance = `<cowboy_extensions>\n${EXECUTOR_ROLE_PROMPT}\n</cowboy_extensions>`;
+  assert.equal(opened.result.seen._meta.antigravity.systemPrompt.append, guidance);
+  assert.deepEqual(opened.result.seen.mcpServers, []);
+  assert.equal(await f.close(), 0);
+
+  // Recall-only configuration must not start a local memory client, but
+  // configured explicit memory tools are independent of that client.
+  const extensionsPath = join(f.root, "sess-recall-only.json");
+  writeFileSync(
+    extensionsPath,
+    JSON.stringify({
+      schema: 1,
+      memory: {
+        plugin: { id: "zion" },
+        protocol: "zion_http_v1",
+        enable_recall: true,
+        observe: false,
+        enable_tools: true,
+        tools: ["memory_search"],
+        relay: { endpoint: "http://127.0.0.1:1234", token: "fixture" },
+      },
+    }),
+    { mode: 0o600 },
+  );
+  const result = await prepareNativeExtensions({
+    cwd: f.cwd,
+    home: f.home,
+    realHome: f.realHome,
+    environment: { COWBOY_SESSION_EXTENSIONS: extensionsPath },
+    delegationProfile: "executor-v1",
+  });
+  // If a regression opened the client, still close it before cleanup.
+  await result.memory?.close();
+  assert.equal(result.memory, null);
+  assert.equal(result.guidance, guidance);
+  assert.equal(result.controlPlane, undefined);
+  assert.deepEqual(
+    result.servers.map(({ name }) => name),
+    ["zion"],
+  );
+});
+
 test("direct-native dev environment admits only named variables and uses existing real-home fallbacks", (t) => {
   const root = realpathSync(mkdtempSync("/tmp/agy-dev-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -728,13 +927,14 @@ test("direct-native rejects a managed or remote binding and an invalid hook befo
   for (const options of [
     { descriptor: "/remote/descriptor" },
     { args: [...nativeArgs, "--cowboy-managed-profile=read-only-v1"] },
+    { args: [...nativeArgs, DELEGATION_PROFILE_FLAG, "--cowboy-managed-profile=read-only-v1"] },
     { badHooks: true },
   ]) {
     const f = fixture(t, options);
     const result = await f.call("initialize", { protocolVersion: 1 });
     assert.match(
       result.error.message,
-      /cowboy_antigravity_unavailable: (direct-native|hook_configuration_invalid)/,
+      /cowboy_antigravity_unavailable: (direct-native|hook_configuration_invalid|An Antigravity executor-v1 delegation cannot combine with a managed profile)/,
     );
     assert.equal(await f.close(), 64);
     assert.equal(existsSync(f.marker), false);

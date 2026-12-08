@@ -26,8 +26,12 @@ import {
   checkMirror,
   checkPolicy,
   createRuntimeDirectory,
+  DELEGATION_PROFILE_FLAG,
+  delegationProfile,
   directSettingsBytes,
   dropPreloadedAllocator,
+  EXECUTOR_ROLE_PROMPT,
+  extensionGuidance,
   loadFenceKey,
   NODE_FLAGS,
   openOwnerSocket,
@@ -40,7 +44,7 @@ import {
   sweepStaleRuntimeDirs,
   unixSocketPathFits,
 } from "./launch.mjs";
-import { routingText } from "./projection.mjs";
+import { routingText, UNAVAILABLE_SKILLS_NOTE } from "./projection.mjs";
 import { Connection } from "../../execution-connection.mjs";
 import { fakeEndpoint } from "./test-endpoint.mjs";
 
@@ -168,6 +172,7 @@ function session(t, setup, environment = {}, args = setup.args) {
     input,
     output,
     args,
+    connect: setup.connect,
   });
   const close = () => {
     input.end();
@@ -263,6 +268,87 @@ test("the proxy relays ACP through the facade over one execution connection", as
   const refused = await call("authenticate", { methodId: "oauth-personal" });
   assert.equal(refused.error.code, -32601);
   assert.equal(endpoint.calls.filter((entry) => entry.method === "initialize").length, 1);
+});
+
+test("split executor keeps bound extensions and observation without interactive routing or recall", {
+  timeout: 60_000,
+}, async (t) => {
+  const setup = layout(t);
+  const path = join(setup.credentials, "descriptor");
+  const descriptor = JSON.parse(readFileSync(path, "utf8"));
+  descriptor.extensions = {
+    session: "sess-executor",
+    memory: { enable_recall: true, observe: true, tools: true, server_name: "zion" },
+  };
+  writeFileSync(path, JSON.stringify(descriptor));
+  const endpoint = await fakeEndpoint(setup.socket, setup.target, { virtual: setup.virtual });
+  t.after(() => endpoint.close());
+  const requests = [];
+  let reportObservation;
+  const observation = new Promise((resolve) => {
+    reportObservation = resolve;
+  });
+  const tools = [
+    { name: "cowboy_read", server: "cowboy", tool: "cowboy_read" },
+    { name: "cowboy_execute", server: "cowboy", tool: "cowboy_execute" },
+    { name: "folder_query", server: "folder", tool: "query" },
+    { name: "memory_get", server: "zion", tool: "memory_get" },
+  ];
+  setup.connect = async (descriptor) => {
+    const connection = await Connection.open(descriptor, { clientName: "cowboy-antigravity" });
+    const call = connection.call.bind(connection);
+    connection.call = async (method, params, options) => {
+      if (method === "cowboy/extensions") {
+        return {
+          tools,
+          instructions: "Fixture extension instructions.",
+          guidance: ["Interactive: use calls.start with {{peer}}."],
+          capabilities: { cowboyWorkflows: true },
+        };
+      }
+      if (method === "cowboy/memory") {
+        requests.push(params.path);
+        if (params.path === "/v1/observe") reportObservation(JSON.parse(params.body));
+        return { status: 200, body: '{"text":"Fixture recalled memory."}' };
+      }
+      return call(method, params, options);
+    };
+    return connection;
+  };
+  const { call, close } = session(t, setup, {}, [...splitArgs, DELEGATION_PROFILE_FLAG]);
+  const initialized = await call("initialize", { protocolVersion: 1 });
+  assert.equal(initialized.error, undefined);
+  const created = await call("session/new", { cwd: setup.runtimeCwd, mcpServers: [] });
+  assert.equal(created.error, undefined);
+  const seen = created.result.seen;
+  assert.equal(seen.hookProfile, "ordinary");
+  for (const { name } of tools) assert.ok(seen.tools.includes(name), name);
+  const projection = seen.params._meta.antigravity.systemPrompt.append;
+  assert.equal(projection.split(EXECUTOR_ROLE_PROMPT).length, 2);
+  assert.match(projection, /Fixture extension instructions/);
+  assert.ok(projection.includes(UNAVAILABLE_SKILLS_NOTE));
+  // The role itself names the calls it forbids; no remaining routing or
+  // installed guidance should encourage them.
+  assert.doesNotMatch(
+    projection.replace(EXECUTOR_ROLE_PROMPT, ""),
+    /Interactive:|calls\.start|review\.start|queue\.submit|mcp_matrix_Subagent|mcp_matrix_RunWorkflow/,
+  );
+  const prompt = await call("session/prompt", {
+    sessionId: created.result.sessionId,
+    prompt: [{ type: "text", text: "read hello.txt" }],
+  });
+  assert.equal(prompt.result.stopReason, "end_turn");
+  const observed = await observation;
+  assert.ok(
+    observed.payload.events.some(({ role, text }) => role === "user" && text === "read hello.txt"),
+  );
+  assert.ok(
+    observed.payload.events.some(
+      ({ role, text }) => role === "assistant" && text.includes("TARGET_SENTINEL"),
+    ),
+  );
+  assert.equal(requests.includes("/v1/context"), false);
+  assert.equal(await close(), 0);
 });
 
 test("a backend refusal in the log turns the prompt into a fixed error", async (t) => {
@@ -524,6 +610,21 @@ test("the launcher refuses every managed profile and any unbound direct ACP laun
   assert.equal(readFileSync(join(configDir, "hooks.json"), "utf8"), sentinelHooks);
 });
 
+test("the launcher refuses delegation profile flags on every non-ACP invocation", () => {
+  const launcher = join(here, "..", "antigravity-launch", "launch.sh");
+  for (const args of [
+    ["--version", DELEGATION_PROFILE_FLAG],
+    ["--version", "--cowboy-delegation-profile"],
+    ["--version", "--cowboy-delegation-profile=unknown"],
+    ["--cowboy-probe", DELEGATION_PROFILE_FLAG],
+    [DELEGATION_PROFILE_FLAG],
+  ]) {
+    const result = spawnSync("/bin/sh", [launcher, ...args], { encoding: "utf8" });
+    assert.equal(result.status, 64, args.join(" "));
+    assert.match(result.stderr, /delegation profile requires an ACP launch/);
+  }
+});
+
 test("sweepOldLogs removes only expired logs of dead PIDs", async (t) => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "agy-sweep-")));
   t.after(() => rmSync(base, { recursive: true, force: true }));
@@ -688,6 +789,36 @@ touch "${marker}"
       descriptor,
       /disagrees with its managed profile or binding/,
     ],
+    [
+      "unknown delegation profile",
+      [...splitArgs, "--cowboy-delegation-profile=unknown"],
+      descriptor,
+      /Unsupported or duplicate Cowboy delegation profile/,
+    ],
+    [
+      "bare delegation profile",
+      [...splitArgs, "--cowboy-delegation-profile"],
+      descriptor,
+      /Unsupported or duplicate Cowboy delegation profile/,
+    ],
+    [
+      "duplicate delegation profile",
+      [...splitArgs, DELEGATION_PROFILE_FLAG, DELEGATION_PROFILE_FLAG],
+      descriptor,
+      /Unsupported or duplicate Cowboy delegation profile/,
+    ],
+    [
+      "delegation with managed execution mode",
+      ["acp", `${modeFlag}=managed-read-only`, DELEGATION_PROFILE_FLAG],
+      descriptor,
+      /executor-v1 delegation cannot combine with a managed profile/,
+    ],
+    [
+      "delegation with managed profile",
+      [...splitArgs, "--cowboy-managed-profile=read-only-v1", DELEGATION_PROFILE_FLAG],
+      descriptor,
+      /executor-v1 delegation cannot combine with a managed profile/,
+    ],
   ];
   for (const [name, args, path, diagnostic] of cases) {
     const { call, close } = session(t, setup, { COWBOY_EXECUTION_DESCRIPTOR: path }, args);
@@ -704,6 +835,105 @@ touch "${marker}"
     const reply = await call("initialize", { protocolVersion: 1 });
     assert.match(reply.error.message, /disagrees with its managed profile or binding/);
     assert.equal(await close(), 64);
+  }
+});
+
+test("delegation profile accepts exactly one executor-v1 flag, or no flag", () => {
+  assert.equal(delegationProfile(splitArgs), undefined);
+  assert.equal(delegationProfile([...splitArgs, DELEGATION_PROFILE_FLAG]), "executor-v1");
+  for (const flags of [
+    ["--cowboy-delegation-profile", "executor-v1"],
+    ["--cowboy-delegation-profile="],
+    ["--cowboy-delegation-profile=EXECUTOR-V1"],
+    ["--cowboy-delegation-profile=unknown"],
+    [DELEGATION_PROFILE_FLAG, DELEGATION_PROFILE_FLAG],
+    [DELEGATION_PROFILE_FLAG, "--cowboy-delegation-profile=unknown"],
+  ]) {
+    assert.throws(
+      () => delegationProfile([...splitArgs, ...flags]),
+      /Unsupported or duplicate Cowboy delegation profile/,
+      flags.join(" "),
+    );
+  }
+});
+
+test("executor role matches Codex and is emitted even without extensions", () => {
+  const codex = readFileSync(join(here, "../../../../plugins/codex/runtime/launch.mjs"), "utf8");
+  assert.equal(
+    JSON.stringify(EXECUTOR_ROLE_PROMPT),
+    codex.match(/export const EXECUTOR_ROLE_PROMPT\s*=\s*("[^"\n]+");/)?.[1],
+  );
+  assert.equal(extensionGuidance(undefined), "");
+  const guidance = extensionGuidance(undefined, { executor: true });
+  assert.match(guidance, /^<cowboy_extensions>\n/);
+  assert.ok(guidance.endsWith(`${EXECUTOR_ROLE_PROMPT}\n</cowboy_extensions>`));
+});
+
+test("executor launch refuses managed and child bindings, including at connection readiness", async (t) => {
+  const cases = [
+    ["managed", undefined],
+    ["subagent_policy", { parent_session_id: "parent-1", read_only: false, allow_mcp: true }],
+    [
+      "swarm_policy",
+      {
+        swarm_id: "swarm-1",
+        coordinator_session_id: "parent-1",
+        member_id: "member-1",
+        member_name: "member",
+        depth: 1,
+        read_only: false,
+        allow_mcp: true,
+      },
+    ],
+    [
+      "workflow_agent_policy",
+      {
+        workflow_id: "workflow-1",
+        agent_id: "agent-1",
+        parent_session_id: "parent-1",
+        read_only: false,
+        allow_mcp: true,
+      },
+    ],
+  ];
+  for (const [policy, value] of cases) {
+    const managed = policy === "managed";
+    const setup = layout(t, { managed });
+    const path = join(setup.credentials, "descriptor");
+    const descriptor = JSON.parse(readFileSync(path, "utf8"));
+    if (!managed) descriptor[policy] = value;
+    writeFileSync(path, JSON.stringify(descriptor));
+    const marker = join(setup.base, "agy-started");
+    writeFileSync(setup.paths.agy, `#!/bin/sh\ntouch ${JSON.stringify(marker)}\n`, {
+      mode: 0o755,
+    });
+    const refusal = new RegExp(`executor-v1 delegation.*${policy}`);
+    const { call, close } = session(t, setup, {}, [...splitArgs, DELEGATION_PROFILE_FLAG]);
+    assert.match((await call("initialize", { protocolVersion: 1 })).error.message, refusal);
+    assert.equal(await close(), 64, policy);
+    assert.equal(existsSync(marker), false, policy);
+
+    // prepareRuntime also validates the connected binding when invoked
+    // directly, without runProxy's earlier argument/descriptor checks.
+    let disconnected = false;
+    await assert.rejects(
+      prepareRuntime({
+        paths: setup.paths,
+        home: setup.home,
+        temporary: setup.tmp,
+        credentials: setup.credentials,
+        hookManaged: managed,
+        delegationProfile: "executor-v1",
+        connect: async () => ({
+          managed: managed ? ANNOUNCED : undefined,
+          close() {
+            disconnected = true;
+          },
+        }),
+      }),
+      refusal,
+    );
+    assert.equal(disconnected, true, policy);
   }
 });
 
@@ -847,6 +1077,18 @@ test("direct mode validates 0600 loopback descriptors, installs policy atomicall
   });
   assert.equal(native.status, 0, native.stderr);
   assert.equal(native.stdout.trim(), `PROXY:${nativeArgs.join(" ")}`);
+  for (const [args, path] of [
+    [splitArgs, descPath],
+    [nativeArgs, ""],
+  ]) {
+    const executorArgs = [...args, DELEGATION_PROFILE_FLAG];
+    const executor = spawnSync("/bin/sh", [join(launchDir, "bin", "agy-launch"), ...executorArgs], {
+      encoding: "utf8",
+      env: { ...process.env, HOME: home, COWBOY_EXECUTION_DESCRIPTOR: path },
+    });
+    assert.equal(executor.status, 0, executor.stderr);
+    assert.equal(executor.stdout.trim(), `PROXY:${executorArgs.join(" ")}`);
+  }
   const unboundSplit = spawnSync("/bin/sh", [join(launchDir, "bin", "agy-launch"), ...splitArgs], {
     encoding: "utf8",
     env: { ...process.env, HOME: home, COWBOY_EXECUTION_DESCRIPTOR: "" },

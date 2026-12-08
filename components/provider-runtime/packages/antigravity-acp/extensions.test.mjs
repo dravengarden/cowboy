@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 
 import { Extensions } from "./extensions.mjs";
@@ -8,6 +11,7 @@ import {
   callGuidance,
   openMemory,
   promptText,
+  recall,
   updateObservation,
 } from "./memory.mjs";
 
@@ -145,6 +149,70 @@ test("the memory client's requests reach the worker without a credential", async
       connection,
       { session: "../x", memory: { enable_recall: true } },
       { home: "/h", cwd: "/w" },
+    ),
+    null,
+  );
+});
+
+test("disabling prompt recall preserves observation and avoids a recall-only client", async (t) => {
+  const home = await mkdtemp(join(tmpdir(), "agy-memory-"));
+  const clients = [];
+  t.after(async () => {
+    for (const client of clients) {
+      await client.close();
+      await client.delivery;
+    }
+    await rm(home, { recursive: true, force: true });
+  });
+  const requests = [];
+  const connection = {
+    async call(method, params) {
+      assert.equal(method, "cowboy/memory");
+      requests.push(params);
+      return { status: 200, body: '{"text":"recalled"}' };
+    },
+  };
+  const memory = { enable_recall: true, observe: true, tools: true, server_name: "zion" };
+  const options = { home, cwd: "/workspace" };
+  const interactive = await openMemory(connection, { session: "interactive", memory }, options);
+  if (interactive) clients.push(interactive);
+  assert.ok(interactive?.recall);
+  assert.equal(await recall(interactive, "ordinary prompt"), "recalled");
+  assert.deepEqual(
+    requests.map(({ path }) => path),
+    ["/v1/context"],
+  );
+  requests.length = 0;
+
+  const executor = await openMemory(
+    connection,
+    { session: "executor", memory },
+    { ...options, disableRecall: true },
+  );
+  if (executor) clients.push(executor);
+  assert.ok(executor);
+  assert.equal(executor.recall, false);
+  assert.equal(executor.observe, true);
+  assert.equal(executor.tools, true);
+  assert.equal(await recall(executor, "executor prompt"), "");
+  assert.deepEqual(requests, []);
+  executor.add("user", "executor prompt");
+  await executor.finish();
+  await executor.delivery;
+  assert.deepEqual(
+    requests.map(({ path }) => path),
+    ["/v1/observe"],
+  );
+  assert.deepEqual(
+    JSON.parse(requests[0].body).payload.events.map(({ role, text }) => ({ role, text })),
+    [{ role: "user", text: "executor prompt" }],
+  );
+
+  assert.equal(
+    await openMemory(
+      connection,
+      { session: "recall-only", memory: { ...memory, observe: false } },
+      { ...options, disableRecall: true },
     ),
     null,
   );
