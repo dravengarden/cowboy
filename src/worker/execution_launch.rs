@@ -625,6 +625,42 @@ mod colocated_tests {
         assert_colocated_profile(ColocatedWorkspaceMode::InPlaceNonGit);
     }
 
+    #[test]
+    fn colocated_delegation_preserves_executor_profile_when_selecting_direct_native() {
+        let mut args = colocated_worker_args(ColocatedWorkspaceMode::Worktree);
+        args.delegation_launch = Some(crate::runtime_wire::DelegationLaunchSpec {
+            profile: cowboy_provider_sdk::DelegationRuntimeProfile::ExecutorV1,
+            codex: None,
+        });
+        let mut split = signed_spec();
+        split
+            .args
+            .push("--cowboy-delegation-profile=executor-v1".into());
+        let mut colocated = split.clone();
+        assert!(select_colocated_profile(&args, &mut colocated).unwrap());
+        assert_eq!(
+            colocated.args,
+            [
+                "acp",
+                DIRECT_NATIVE_ARGUMENT,
+                "--disable-telemetry",
+                "--cowboy-delegation-profile=executor-v1"
+            ]
+        );
+        assert!(!colocated.env.contains_key(DIRECT_NATIVE_ARGUMENT_ENV));
+        args.execution_binding = Some(crate::execution_environment::fixture());
+        assert!(!select_colocated_profile(&args, &mut split).unwrap());
+        assert_eq!(
+            split.args,
+            [
+                "acp",
+                SPLIT_EXECUTION_ARGUMENT,
+                "--disable-telemetry",
+                "--cowboy-delegation-profile=executor-v1"
+            ]
+        );
+    }
+
     fn assert_colocated_profile(mode: ColocatedWorkspaceMode) {
         let mut args = colocated_worker_args(mode);
         args.mcp_plan = Some(Box::new(crate::mcp_binding::NativeLaunchPlan {

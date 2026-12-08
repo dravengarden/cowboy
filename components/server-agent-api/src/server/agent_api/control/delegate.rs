@@ -109,7 +109,10 @@ impl Delegate {
                     "memory_recall and web_search are only valid for codex",
                 ));
             }
-            return Ok(None);
+            return Ok((provider == "antigravity").then_some(DelegationLaunchSpec {
+                profile: DelegationRuntimeProfile::ExecutorV1,
+                codex: None,
+            }));
         }
         let config = CodexDelegationConfig {
             memory_recall: self.memory_recall,
@@ -1018,7 +1021,7 @@ mod tests {
         assert_eq!(empty["delegation_launch"], json!({"profile":"executor_v1"}));
         assert!(empty["delegation_goal"].get("tokenBudget").is_none());
 
-        for provider in ["claude-code", "antigravity", "codex-deepseek"] {
+        for provider in ["claude-code", "codex-deepseek"] {
             let preset = format!("{provider}/default");
             assert!(
                 prepare(&preset, json!({}))
@@ -1040,6 +1043,40 @@ mod tests {
             json!({"memory_recall":"true"}),
         ] {
             assert_eq!(prepare("codex/sol-max", invalid), Err("invalid_argument"));
+        }
+    }
+
+    #[test]
+    fn delegation_antigravity_requests_executor_profile_without_codex_overrides() {
+        let hub = crate::core::Hub::new();
+        let parent =
+            web::capability_exposure::test_support::register(&hub, "planner", "codex", false);
+        let actor = crate::session_folders::FolderActor::local();
+        let input = json!({
+            "preset":"antigravity/default","title":"Executor","task_id":"t","brief":"Work."
+        });
+        let (_, setting) = Delegate::prepare(&hub, &actor, &parent, input.clone()).unwrap();
+        assert_eq!(
+            setting["delegation_launch"],
+            json!({"profile":"executor_v1"})
+        );
+        assert_eq!(setting["goal_mode"], false);
+        assert!(setting.get("delegation_goal").is_none());
+
+        for (key, value) in [
+            ("memory_recall", json!(false)),
+            ("memory_recall", json!(true)),
+            ("web_search", json!("disabled")),
+            ("web_search", json!("cached")),
+            ("web_search", json!("live")),
+        ] {
+            let mut invalid = input.clone();
+            invalid[key] = value;
+            let error = Delegate::prepare(&hub, &actor, &parent, invalid).unwrap_err();
+            assert_eq!(
+                String::from(error),
+                "invalid_argument: memory_recall and web_search are only valid for codex"
+            );
         }
     }
 
