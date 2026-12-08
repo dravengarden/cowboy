@@ -32,6 +32,7 @@ import { fileURLToPath } from "node:url";
 import {
   agentApiServerName,
   alternateMemoryServerDisableArguments,
+  handleTurnStartMemory,
   injectedMcpServerNames,
   shouldSkipDelegationMemoryRecall,
 } from "./memory.mjs";
@@ -1151,4 +1152,45 @@ process.stdout.write("[]");
     }
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("handleTurnStartMemory preserves turn segmentation and user observation when delegation skips recall", async () => {
+  const calls = [];
+  const memory = {
+    async begin(query) {
+      calls.push(["begin", query]);
+      return "[Zion memory]\nrecalled";
+    },
+    async finish() {
+      calls.push(["finish"]);
+    },
+    add(role, text) {
+      calls.push(["add", role, text]);
+    },
+  };
+
+  // Delegated executor_v1 default: skip recall, preserve finish + user observation, leave input untouched.
+  const skippedMsg = {
+    method: "turn/start",
+    params: { input: [{ type: "text", text: "implement fix" }] },
+  };
+  await handleTurnStartMemory(skippedMsg, memory, {
+    [DELEGATION_PROFILE_ENV]: "executor-v1",
+  });
+  assert.deepEqual(calls, [["finish"], ["add", "user", "implement fix"]]);
+  assert.deepEqual(skippedMsg.params.input, [{ type: "text", text: "implement fix" }]);
+
+  // Explicit opt-in memory_recall=true: call begin and prepend context.
+  calls.length = 0;
+  const optedInMsg = {
+    method: "turn/start",
+    params: { input: [{ type: "text", text: "use memory" }] },
+  };
+  await handleTurnStartMemory(optedInMsg, memory, {
+    [DELEGATION_PROFILE_ENV]: "executor-v1",
+    [DELEGATION_MEMORY_RECALL_ENV]: "1",
+  });
+  assert.deepEqual(calls, [["begin", "use memory"]]);
+  assert.equal(optedInMsg.params.input.length, 2);
+  assert.equal(optedInMsg.params.input[0].text, "[Zion memory]\nrecalled");
 });

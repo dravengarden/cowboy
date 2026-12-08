@@ -64829,7 +64829,7 @@
                 "version": "0.2.4"
               }
             ],
-            "source_digest": "sha256:000da0b94becbad0ceea6d77f4e0ff361a8c69c1259ae7bac16c69ee985b09fc"
+            "source_digest": "sha256:168c899360028905f40e816cea58e7bad452298c5fcea62d542a587ed81fc81e"
           },
           "codex-deepseek": {
             "component_release": "3.206.0",
