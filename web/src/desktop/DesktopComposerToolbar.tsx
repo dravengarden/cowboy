@@ -102,7 +102,6 @@ function compactReading(compact: NonNullable<DesktopSessionActions["compact"]>) 
 function quietDeliveryActions(specs: readonly PromptChipSpec[]): PromptChipSpec[] {
   return specs.map((spec) => ({
     ...spec,
-    ghost: spec.tone !== "primary",
     // At normal Prompt widths keep only context, overflow and Send (plus
     // Stop when its conversation dock isn't visible).
     // Wider panes recover the optional inline actions with their keys.
@@ -240,6 +239,7 @@ function deliverySpecs(
     {
       id: "overflow",
       active: moreOpen,
+      dropdown: moreOpen ? "open" : true,
       icon: <MoreHoriz />,
       label: "More prompt actions",
       path: "E",

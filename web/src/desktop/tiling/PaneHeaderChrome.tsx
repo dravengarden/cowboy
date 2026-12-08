@@ -11,6 +11,7 @@ import { useState, type ReactNode } from "react";
 import {
   ChromeAction,
   ChoiceMenu,
+  KeyLayerGate,
   UI_FONT_FAMILY,
   UI_RADIUS,
   UI_TYPE,
@@ -20,6 +21,8 @@ import {
 } from "../../ui";
 import type { PaneSlot } from "../stage/tilingStore";
 import { activePaneSurface } from "../stage/tilingStore";
+import { useDesktopWorkspace } from "../DesktopWorkspaceController";
+import { paneChromeOwnsFocus } from "../verticalWorkspaceRegion";
 import { useDesktopStage } from "./stageContext";
 import { detachableSession, useStageDetach } from "./useAgentsGroupController";
 
@@ -89,28 +92,36 @@ interface PaneAction {
   onClick: () => void;
 }
 
-function PaneActionMenu({ actions }: { actions: readonly PaneAction[] }) {
+function PaneActionMenu({
+  actions,
+  focused,
+}: {
+  actions: readonly PaneAction[];
+  focused: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
-    <ChoiceMenu
-      label="More pane actions"
-      chord="␣W"
-      triggerIcon={<MoreHorizOutlined />}
-      align="end"
-      open={open}
-      onOpenChange={setOpen}
-      options={actions.map((action) => ({
-        id: action.key,
-        key: action.key,
-        title: action.label,
-        icon: action.icon,
-      }))}
-      onChange={(key) => {
-        setOpen(false);
-        const action = actions.find((item) => item.key === key);
-        if (action && !action.disabled) action.onClick();
-      }}
-    />
+    <KeyLayerGate live={focused || open}>
+      <ChoiceMenu
+        label="More pane actions"
+        chord="␣W"
+        triggerIcon={<MoreHorizOutlined />}
+        align="end"
+        open={open}
+        onOpenChange={setOpen}
+        options={actions.map((action) => ({
+          id: action.key,
+          key: action.key,
+          title: action.label,
+          icon: action.icon,
+        }))}
+        onChange={(key) => {
+          setOpen(false);
+          const action = actions.find((item) => item.key === key);
+          if (action && !action.disabled) action.onClick();
+        }}
+      />
+    </KeyLayerGate>
   );
 }
 
@@ -126,9 +137,12 @@ export function PaneHeaderChrome({
 }) {
   const stage = useDesktopStage();
   const detach = useStageDetach(stage);
+  const workspace = useDesktopWorkspace();
   if (stage.root?.system) return null;
   const child = detachableSession(stage, pane.id);
-  const focused = stage.state.focusedPaneId === pane.id;
+  const focused =
+    stage.state.focusedPaneId === pane.id &&
+    paneChromeOwnsFocus(workspace.focusedPane, workspace.focusedRegion, "conversation");
   const zoomed = stage.state.zoomedPaneId === pane.id;
   const multiple = stage.visiblePanes.length > 1;
   const actions: PaneAction[] = [
@@ -184,13 +198,14 @@ export function PaneHeaderChrome({
             icon={action.icon}
             label={action.label}
             shortcut={`␣W${action.key}`}
+            scope="region"
             inScope={focused}
             active={action.active}
             disabled={action.disabled}
             onClick={action.onClick}
           />
         ))}
-      {folded.length > 0 && <PaneActionMenu key={fold} actions={folded} />}
+      {folded.length > 0 && <PaneActionMenu key={fold} actions={folded} focused={focused} />}
     </Box>
   );
 }
