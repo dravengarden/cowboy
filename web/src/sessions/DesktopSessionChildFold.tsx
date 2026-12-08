@@ -135,6 +135,7 @@ export function DesktopSessionChildFold({
     <HintTooltip
       density="card"
       tooltipGroup="list"
+      placement="right"
       widget={<ChildFoldTooltip summary={summary} label={label} />}
       describeChild
     >

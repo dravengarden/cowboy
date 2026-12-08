@@ -155,7 +155,7 @@ export function DesktopSidebarRowText({
           height: uiSize(22),
         }}
       >
-        <HintTooltip title={titleHint ?? title} detail={titleDetail} enterDelay={500}>
+        <HintTooltip title={titleHint ?? title} detail={titleDetail} placement="right" enterDelay={500}>
           <Typography
             data-desktop-row-title
             noWrap
@@ -186,7 +186,7 @@ export function DesktopSidebarRowText({
               height: uiSize(22),
             }}
           >
-            <HintTooltip title={subtitle} detail={subtitleDetail} enterDelay={500}>
+            <HintTooltip title={subtitle} detail={subtitleDetail} placement="right" enterDelay={500}>
               <Typography
                 data-desktop-session-subtitle
                 noWrap
@@ -314,8 +314,9 @@ export function DesktopSessionRowActions({
   return (
     <ContextDock
       label={`${session.title} actions`}
-      placement="bottom-end"
+      placement="right-start"
       boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
+      boundaryAxis="vertical"
       actions={actions}
       tooltipContent={tooltipContent}
     />

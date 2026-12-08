@@ -114,8 +114,9 @@ export function DesktopSidebarFolderActions({
       </Box>
       <ContextDock
         label={`${row.folder.name} actions`}
-        placement="bottom-end"
+        placement="right-start"
         boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
+        boundaryAxis="vertical"
         enabled={!movePicking}
         actions={actions}
         tooltipContent={tooltipContent}

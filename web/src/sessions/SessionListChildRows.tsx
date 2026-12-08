@@ -365,7 +365,7 @@ function ChildRowTrailingControls({
       {desktop && !deleting && (
         <HintTooltip
           title="Detach to top-level"
-          placement="left"
+          placement="right"
           enterDelay={500}
           enterNextDelay={500}
         >
@@ -402,7 +402,7 @@ function ChildRowTrailingControls({
         title={desktop && !deleting ? "More actions" : ""}
         detail={desktop ? "M move to · R rename" : "M move to · I rename"}
         shortcut="S"
-        placement="left"
+        placement="right"
         enterDelay={600}
         enterNextDelay={600}
       >
@@ -612,6 +612,7 @@ function ChildRowTitle({
         <HintTooltip
           title={s.title}
           detail={taskIdCue ? `Task ${taskIdCue}` : undefined}
+          placement="right"
           enterDelay={500}
         >
           {title}

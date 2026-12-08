@@ -128,4 +128,17 @@ test("AppCockpitTopBar sidebar toggle uses ChromeAction with WS keycap and left-
     assert(src.includes("<SessionRailStatus"));
     assertEquals(src.includes("<StatusDot"), false);
   }
+
+  // Sidebar ContextDocks and fold tooltips open on the right so vertical
+  // scanning never blocks or traps the pointer on adjacent rows.
+  for (const rel of [
+    "../sessions/DesktopSidebarRowChrome.tsx",
+    "../sessions/DesktopSidebarFolderActions.tsx",
+  ]) {
+    const src = await readDesktop(rel);
+    assert(src.includes('placement="right-start"'));
+    assert(src.includes('boundaryAxis="vertical"'));
+  }
+  const childFold = await readDesktop("../sessions/DesktopSessionChildFold.tsx");
+  assert(childFold.includes('placement="right"'));
 });

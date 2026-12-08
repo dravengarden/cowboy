@@ -425,6 +425,8 @@ test("position observer lifetime depends on the host, not fresh render props", (
   const effect = source.match(/useLayoutEffect\(\s*\(\) =>\s*observeDockPosition\([\s\S]*?\),\s*\[([^\]]+)\]/);
   assert.ok(effect);
   assert.deepEqual(effect[1]!.split(",").map((key) => key.trim()).filter(Boolean), [
-    "anchor", "surface", "placement", "boundarySelector", "bottomObstacleSelector",
+    "anchor", "surface", "placement", "boundarySelector", "boundaryAxis", "bottomObstacleSelector",
   ]);
+  assert(source.includes('data-ui-context-dock-info=""') && source.includes('pointerEvents: "none"'));
+  assert(source.includes('data-ui-context-dock-actions=""') && source.includes('pointerEvents: "auto"'));
 });

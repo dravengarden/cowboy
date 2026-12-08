@@ -53,6 +53,9 @@ export interface ContextDockProps {
   anchorRef?: RefObject<HTMLElement | null> | undefined;
   /** Limit placement to a pane/list, intersected with the Layer T viewport. */
   boundarySelector?: string | undefined;
+  /** `"vertical"` clips top/bottom to the scrollport while letting side-rail
+   * docks open horizontally into the viewport margin (e.g. Sidebar right-start). */
+  boundaryAxis?: "both" | "vertical" | undefined;
   /** Optional floating chrome at the bottom of the boundary (outside the scroller). */
   bottomObstacleSelector?: string | undefined;
   placement?: ContextDockPlacement | undefined;
@@ -98,6 +101,7 @@ export function ContextDockActionStrip({
         flexWrap: "wrap",
         minHeight: `calc(${uiSize(24)} - 2px)`,
         gap: 0,
+        pointerEvents: "auto",
         "& > * + *": { borderLeft: `1px solid ${tokens.border.subtle}` },
       }}
     >
@@ -168,18 +172,19 @@ function dockBounds(
   anchor: HTMLElement,
   selector: string | undefined,
   obstacle: string | undefined,
-): DockRect {
+  axis: "both" | "vertical" = "both",
+): { bounds: DockRect; railLeft?: number; railRight?: number } {
   const boundary = selector ? anchor.closest<HTMLElement>(selector) : null;
   const viewport = viewportBounds();
-  if (!boundary) return viewport;
+  if (!boundary) return { bounds: viewport };
   const rect = boundary.getBoundingClientRect();
   // Keep the dock out of the scrollbar, split handle and pane border.
   const left = rect.left + boundary.clientLeft;
   const top = rect.top + boundary.clientTop;
   const bounds = intersectDockBounds(viewport, {
-    left,
+    left: axis === "vertical" ? viewport.left : left,
     top,
-    right: left + boundary.clientWidth,
+    right: axis === "vertical" ? viewport.right : left + boundary.clientWidth,
     bottom: top + boundary.clientHeight,
   });
   const bottomObstacle = obstacle ? boundary.parentElement?.querySelector(obstacle) : null;
@@ -188,10 +193,29 @@ function dockBounds(
       bounds.bottom,
       bottomObstacle.getBoundingClientRect().top - CONTEXT_DOCK_GAP,
     );
-  return bounds;
+  return axis === "vertical"
+    ? { bounds, railLeft: rect.left, railRight: rect.right }
+    : { bounds };
 }
 
-function safeBridge(placement: ContextDockPlacement, extra: number) {
+function placementHost(
+  host: DOMRect,
+  railLeft: number | undefined,
+  railRight: number | undefined,
+): DockRect {
+  return {
+    left: railLeft !== undefined ? Math.min(host.left, railLeft) : host.left,
+    top: host.top,
+    right: railRight !== undefined ? Math.max(host.right, railRight) : host.right,
+    bottom: host.bottom,
+  };
+}
+
+function safeBridge(
+  placement: ContextDockPlacement,
+  extra: number,
+  sideSpan?: { width: number; height: number },
+) {
   const side = placement.split("-")[0];
   if (side === "top")
     return {
@@ -205,8 +229,8 @@ function safeBridge(placement: ContextDockPlacement, extra: number) {
   return {
     [side === "left" ? "left" : "right"]: "100%",
     top: 0,
-    width: `${CONTEXT_DOCK_GAP + 1}px`,
-    height: "100%",
+    width: `${Math.max(CONTEXT_DOCK_GAP + 1, sideSpan?.width ?? 0)}px`,
+    height: sideSpan ? `${sideSpan.height}px` : "100%",
   };
 }
 
@@ -222,6 +246,7 @@ export function observeDockPosition(
   bottomObstacleSelector: string | undefined,
   events: { window: EventTarget; document: EventTarget } = { window, document },
   scheduleRef?: { current: (() => void) | null },
+  boundaryAxis: "both" | "vertical" = "both",
 ) {
   if (!surface) return;
   let frame: number | null = null;
@@ -240,8 +265,14 @@ export function observeDockPosition(
   const update = () => {
     if (!surface.isConnected || !anchor.isConnected) return;
     // Read geometry before touching any layout-affecting styles.
-    const bounds = dockBounds(anchor, boundarySelector, bottomObstacleSelector);
-    const host = anchor.getBoundingClientRect();
+    const { bounds, railLeft, railRight } = dockBounds(
+      anchor,
+      boundarySelector,
+      bottomObstacleSelector,
+      boundaryAxis,
+    );
+    const rawHost = anchor.getBoundingClientRect();
+    const host = placementHost(rawHost, railLeft, railRight);
     const info = surface.querySelector<HTMLElement>("[data-ui-context-dock-info]");
     const caption = surface.querySelector<HTMLElement>("[data-ui-context-dock-caption]");
     const bridge = surface.querySelector<HTMLElement>("[data-ui-context-dock-bridge]")!;
@@ -289,11 +320,28 @@ export function observeDockPosition(
       surface.style.setProperty("--context-dock-action-align", align);
     if (surface.dataset.uiContextDockPlacement !== result.placement)
       surface.dataset.uiContextDockPlacement = result.placement;
-    const nextBridge = `${result.placement}:${extra}`;
+    const side = result.placement.split("-")[0];
+    const sideGap =
+      side === "right"
+        ? Math.ceil(result.left - rawHost.right + 2)
+        : side === "left"
+          ? Math.ceil(rawHost.left - (result.left + rect.width) + 2)
+          : 0;
+    const sideHeight = Math.round(Math.min(rect.height, Math.max(24, rawHost.height)));
+    const nextBridge = `${result.placement}:${extra}:${sideGap}:${sideHeight}`;
     if (bridgeKey !== nextBridge) {
       bridgeKey = nextBridge;
       bridge.removeAttribute("style");
-      Object.assign(bridge.style, safeBridge(result.placement, extra));
+      Object.assign(
+        bridge.style,
+        safeBridge(
+          result.placement,
+          extra,
+          side === "right" || side === "left"
+            ? { width: sideGap, height: sideHeight }
+            : undefined,
+        ),
+      );
     }
     const pointer = result.placement.startsWith("top") && !caption ? "auto" : "none";
     if (reserve.style.pointerEvents !== pointer) reserve.style.pointerEvents = pointer;
@@ -340,11 +388,49 @@ function DockCaption({ action }: { action: ContextDockAction }) {
         whiteSpace: "nowrap",
         overflow: "hidden",
         textOverflow: "ellipsis",
+        pointerEvents: "auto",
       }}
     >
       {actionCaption(action)}
     </Box>
   );
+}
+
+function dockSurfaceSx(
+  tokens: ReturnType<typeof useUiTokens>,
+  zIndex: string | number,
+  focused: boolean,
+  animateEnter: boolean,
+) {
+  return {
+    position: "fixed",
+    visibility: "hidden",
+    width: "max-content",
+    maxWidth: uiSize(340),
+    boxSizing: "border-box",
+    // Keep only the compact action strip, caption, and safe bridge
+    // pointer-interactive; the read-only Layer T info zone passes clicks
+    // through so moving diagonally to the adjacent pane is never trapped.
+    pointerEvents: "none",
+    zIndex,
+    bgcolor: tokens.surface.elevated,
+    color: tokens.text.primary,
+    border: `1px solid ${tokens.border.default}`,
+    borderRadius: uiSize(UI_RADIUS.control),
+    boxShadow: focused ? uiFocusSurfaceBoxShadow(tokens.shadow.overlay) : tokens.shadow.overlay,
+    ...(focused && { borderColor: tokens.border.focus }),
+    "@media (forced-colors: active)": {
+      borderColor: focused ? "Highlight" : undefined,
+      boxShadow: "none",
+    },
+    fontFamily: UI_FONT_FAMILY.ui,
+    fontSize: UI_TYPE.xs,
+    lineHeight: 1.35,
+    "--context-dock-action-align": "flex-end",
+    "@keyframes contextDockEnter": { from: { opacity: 0 }, to: { opacity: 1 } },
+    ...(animateEnter && { animation: `contextDockEnter ${UI_MOTION.instant}` }),
+    "@media (prefers-reduced-motion: reduce)": { animation: "none" },
+  } as const;
 }
 
 function DockSurface({
@@ -356,6 +442,7 @@ function DockSurface({
   actions,
   placement,
   boundarySelector,
+  boundaryAxis,
   bottomObstacleSelector,
   tooltipContent,
   invoke,
@@ -368,6 +455,7 @@ function DockSurface({
   actions: readonly ContextDockAction[];
   placement: ContextDockPlacement;
   boundarySelector?: string | undefined;
+  boundaryAxis?: "both" | "vertical" | undefined;
   bottomObstacleSelector?: string | undefined;
   tooltipContent?: ReactNode;
   invoke: (key: string) => void;
@@ -394,12 +482,14 @@ function DockSurface({
         bottomObstacleSelector,
         undefined,
         scheduleRef,
+        boundaryAxis,
       ),
     [
       anchor,
       surface,
       placement,
       boundarySelector,
+      boundaryAxis,
       bottomObstacleSelector,
     ],
   );
@@ -422,33 +512,12 @@ function DockSurface({
         event.stopPropagation();
       }}
       onClick={(event) => event.stopPropagation()}
-      sx={{
-        position: "fixed",
-        visibility: "hidden",
-        width: "max-content",
-        maxWidth: uiSize(340),
-        boxSizing: "border-box",
-        pointerEvents: "auto",
-        zIndex: tooltipLayerZIndex(theme.zIndex.snackbar),
-        bgcolor: tokens.surface.elevated,
-        color: tokens.text.primary,
-        border: `1px solid ${tokens.border.default}`,
-        borderRadius: uiSize(UI_RADIUS.control),
-        boxShadow: focused ? uiFocusSurfaceBoxShadow(tokens.shadow.overlay) : tokens.shadow.overlay,
-        ...(focused && { borderColor: tokens.border.focus }),
-        "@media (forced-colors: active)": {
-          borderColor: focused ? "Highlight" : undefined,
-          boxShadow: "none",
-        },
-        fontFamily: UI_FONT_FAMILY.ui,
-        fontSize: UI_TYPE.xs,
-        lineHeight: 1.35,
-        "--context-dock-action-align": "flex-end",
-        "@keyframes contextDockEnter": { from: { opacity: 0 }, to: { opacity: 1 } },
-        ...(enteredFromHover.current &&
-          phase === "hover" && { animation: `contextDockEnter ${UI_MOTION.instant}` }),
-        "@media (prefers-reduced-motion: reduce)": { animation: "none" },
-      }}
+      sx={dockSurfaceSx(
+        tokens,
+        tooltipLayerZIndex(theme.zIndex.snackbar),
+        focused,
+        enteredFromHover.current && phase === "hover",
+      )}
     >
       {/* All possible captions determine intrinsic width without adding
           height. The live footer only swaps text, never an action target. */}
@@ -470,7 +539,10 @@ function DockSurface({
           onInvoke={invoke}
         />
         {phase === "fused" && tooltipContent != null && (
-          <Box data-ui-context-dock-info="" sx={{ borderTop: `1px solid ${tokens.border.subtle}` }}>
+          <Box
+            data-ui-context-dock-info=""
+            sx={{ borderTop: `1px solid ${tokens.border.subtle}`, pointerEvents: "none" }}
+          >
             {tooltipContent}
           </Box>
         )}
@@ -613,6 +685,7 @@ export function ContextDock(props: ContextDockProps) {
           actions={actions}
           placement={placement}
           boundarySelector={props.boundarySelector}
+          boundaryAxis={props.boundaryAxis}
           bottomObstacleSelector={props.bottomObstacleSelector}
           tooltipContent={props.tooltipContent}
           invoke={(key) => {
