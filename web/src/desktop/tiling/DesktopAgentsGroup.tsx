@@ -14,14 +14,19 @@ import {
   StatusGlyph,
   Text,
   UI_CHIP_LABEL,
+  UI_FOCUS_ITEM_GUTTER,
   UI_RADIUS,
   UI_WEIGHT,
   uiHitSlop,
+  uiFocusControlChromeSx,
+  uiFocusItemSx,
+  uiFocusSurfaceSx,
   uiHoverRow,
   uiSize,
+  useFocusLayerTop,
   useUiTokens,
 } from "../../ui";
-import { useDesktopFocusLayer } from "../desktopLayerFocusStore";
+import { DESKTOP_FOCUS_LAYER_ATTRIBUTE, useDesktopFocusLayer } from "../desktopLayerFocusStore";
 import { DesktopCallCleanup } from "../attention";
 import type { PaneSlotId } from "../stage/tilingStore";
 import { DESKTOP_JUMP_LABELS } from "../commands/workspaceShortcuts";
@@ -68,9 +73,12 @@ function AgentRow({
         px: uiSize(9),
         py: uiSize(3),
         borderRadius: 1,
-        border: `1px solid ${focused ? tokens.border.focusItem : "transparent"}`,
+        border: "1px solid transparent",
+        position: "relative",
+        zIndex: focused ? 1 : undefined,
         bgcolor: selected || focused ? tokens.accent.softBg : undefined,
         ...uiHoverRow(tokens, selected || focused),
+        ...uiFocusItemSx(false, focused),
       }}
     >
       <StatusGlyph
@@ -118,9 +126,12 @@ function CompletedToggle({
         px: uiSize(8),
         py: uiSize(5),
         borderRadius: `${UI_RADIUS.control}px`,
-        border: `1px solid ${focused ? tokens.border.focusItem : "transparent"}`,
+        border: "1px solid transparent",
+        position: "relative",
+        zIndex: focused ? 1 : undefined,
         bgcolor: focused ? tokens.accent.softBg : "transparent",
         ...uiHoverRow(tokens, focused),
+        ...uiFocusItemSx(false, focused),
       }}
     >
       <Text role="overline" tone="muted">
@@ -143,7 +154,9 @@ function AgentsFlyout({
   const agents = useAgentsGroup();
   const open = stage.agentsPane === paneId && anchor !== null;
   const tokens = useUiTokens();
-  useDesktopFocusLayer({ id: `agents-flyout:${paneId}`, kind: "popup", label: "Agents" }, open);
+  const layerId = `agents-flyout:${paneId}`;
+  useDesktopFocusLayer({ id: layerId, kind: "popup", label: "Agents" }, open);
+  const live = useFocusLayerTop(layerId, open);
   const cleanupRef = useRef<HTMLDivElement>(null);
   const close = () => stage.setAgentsPane(null);
   const clear = () => {
@@ -170,6 +183,7 @@ function AgentsFlyout({
       onClose={close}
       anchorOrigin={{ vertical: "bottom", horizontal: "left" }}
       slotProps={{
+        root: { [DESKTOP_FOCUS_LAYER_ATTRIBUTE]: layerId } as Record<string, unknown>,
         paper: {
           "data-ui-exclusive-layer": "",
           "data-desktop-keys": "own",
@@ -178,8 +192,9 @@ function AgentsFlyout({
             maxWidth: "calc(100vw - 24px)",
             maxHeight: "min(calc(100dvh - 88px), 62dvh)",
             overflowY: "auto",
-            border: `1px solid ${tokens.border.focus}`,
             borderRadius: `${UI_RADIUS.panel}px`,
+            bgcolor: tokens.surface.panel,
+            ...uiFocusSurfaceSx(live),
           },
         } as object,
       }}
@@ -191,7 +206,7 @@ function AgentsFlyout({
           aria-label="Agents"
           tabIndex={-1}
           onKeyDown={ctrl.onKeyDown}
-          sx={{ outline: "none", p: uiSize(6) }}
+          sx={{ outline: "none", p: UI_FOCUS_ITEM_GUTTER }}
         >
           {AGENT_SECTIONS.map(({ id, title }) => {
             const rows = agents.rows.filter((row) => row.section === id);
@@ -201,7 +216,7 @@ function AgentsFlyout({
                   <CompletedToggle
                     count={rows.length}
                     expanded={ctrl.expanded}
-                    focused={ctrl.focusedKey === COMPLETED_TOGGLE}
+                    focused={live && ctrl.focusedKey === COMPLETED_TOGGLE}
                     onFocus={() => ctrl.focusKey(COMPLETED_TOGGLE)}
                     onClick={ctrl.toggleCompleted}
                   />
@@ -220,7 +235,7 @@ function AgentsFlyout({
                       key={row.key}
                       row={row}
                       selected={selected === row.key}
-                      focused={ctrl.focusedKey === row.key}
+                      focused={live && ctrl.focusedKey === row.key}
                       pinned={agentPinned(stage.state, row.key)}
                       label={
                         ctrl.labels ? DESKTOP_JUMP_LABELS[ctrl.visibleRows.indexOf(row)] : undefined
@@ -310,12 +325,12 @@ function InlineAgentTab({
           minWidth: 0,
           px: uiSize(6),
           borderRadius: `${UI_RADIUS.control}px`,
-          border: `1px solid ${selected ? tokens.accent.softBorder : "transparent"}`,
+          border: "1px solid transparent",
           bgcolor: selected ? tokens.accent.softBg : "transparent",
           color: selected ? tokens.accent.fg : tokens.text.secondary,
-          boxShadow: selected ? tokens.shadow.control : "none",
           flexShrink: 0,
           ...uiHoverRow(tokens, selected),
+          ...uiFocusControlChromeSx(true),
         }}
       >
         <Box component="span" sx={{ display: "inline-flex", pointerEvents: "none" }}>

@@ -3,6 +3,7 @@ import { Box, ButtonBase, Divider, ListItemText, Menu, MenuItem } from "@mui/mat
 import { useEffect, useId, useRef, useState } from "react";
 import { HintTooltip } from "../HintTooltip";
 import { DropdownCaret } from "../ui/primitives/DropdownCaret";
+import { uiFocusControlChromeSx, uiFocusItemSx, uiFocusSurfaceSx } from "../ui/primitives/focusStyles";
 import { tokenVar } from "../ui/themes/variables";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
 import type { DesktopTabItem } from "./DesktopTabStrip";
@@ -73,11 +74,7 @@ export function TabStripOverflowButton({
             bgcolor: open ? tokenVar("accent.bg") : tokenVar("surface.subtle"),
             border: `1px solid ${open ? tokenVar("accent.border") : tokenVar("border.subtle")}`,
             "&:hover": { color: tokenVar("text.primary"), bgcolor: tokenVar("element.hover") },
-            "&:focus-visible": {
-              outline: "2px solid",
-              outlineColor: "primary.main",
-              outlineOffset: 1,
-            },
+            ...uiFocusControlChromeSx(true),
           }}
         >
           +{String(overflow.length)}
@@ -91,6 +88,20 @@ export function TabStripOverflowButton({
         open={open}
         onClose={(): void => setAnchor(null)}
         slotProps={{
+          paper: {
+            sx: {
+              borderRadius: `${UI_RADIUS.panel}px`,
+              bgcolor: tokenVar("surface.panel"),
+              ...uiFocusSurfaceSx(),
+              "& .MuiMenuItem-root": {
+                ...uiFocusItemSx(true, false),
+                "&:focus": {
+                  ...uiFocusItemSx(true),
+                  bgcolor: tokenVar("accent.bg"),
+                },
+              },
+            },
+          },
           list: {
             dense: true,
             sx: { minWidth: uiSize(260), maxWidth: uiSize(380), maxHeight: uiSize(340) },

@@ -45,7 +45,8 @@ export const UI_RADIUS: UiRadiusTokens = {
   pill: 999,
 };
 
-/** Hairlines keep their physical width; focusItem is an inset box-shadow. */
+/** Physical hairlines only. Compose complete focus treatments in focusStyles.ts
+ * (UI_FOCUS), not by painting another local border or shadow. */
 export const UI_BORDER = {
   subtle: "1px solid var(--cb-border-subtle)",
   default: "1px solid var(--cb-border-default)",
@@ -119,6 +120,15 @@ export const UI_MOTION = {
   asyncPressMinMs: 90,
   asyncSpinnerDelayMs: 180,
   asyncSpinnerMinMs: 280,
+} as const;
+
+/** Live semantic paint references shared by the four luminous focus tiers.
+ * The halo is supplementary: the opaque edge carries the contrast. */
+export const UI_FOCUS = {
+  edge: CSS_TOKENS.border.focus,
+  itemEdge: CSS_TOKENS.border.focusItem,
+  halo: CSS_TOKENS.accent.focusHalo,
+  transition: `border-color ${UI_MOTION.fast}, box-shadow ${UI_MOTION.fast}`,
 } as const;
 
 /**

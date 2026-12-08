@@ -13,3 +13,19 @@ export function navigatorViewCommands(select: (view: SidebarView) => void): Desk
     run: () => select(id),
   }));
 }
+
+/** The folded sidebar's chrome is mounted but hidden. Open its actual choice
+ * control only after the reveal and its focus handoff have laid out the pane. */
+export function openNavigatorViewMenu(visible: boolean, reveal: () => void): void {
+  const open = () => {
+    const button = document.querySelector<HTMLElement>(
+      '[data-cockpit-navigator] [data-ui-choice-menu="Navigator"]',
+    );
+    if (button?.getClientRects().length) button.click();
+  };
+  if (visible) open();
+  else {
+    reveal();
+    requestAnimationFrame(open);
+  }
+}

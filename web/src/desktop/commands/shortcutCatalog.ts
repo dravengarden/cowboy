@@ -5,7 +5,6 @@ import {
   DESKTOP_DOCUMENT_KEYS,
   DESKTOP_FOCUS_CALLS_SHORTCUT,
   DESKTOP_FOCUS_PLAN_SHORTCUT,
-  DESKTOP_FOCUS_PROMPT_SHORTCUT,
   DESKTOP_RESIZE_SELECT_SHORTCUT,
   DESKTOP_SHORTCUTS,
   DESKTOP_WORKSPACE_KEYS,
@@ -24,12 +23,17 @@ import { JUMPLIST_SHORTCUTS } from "../stage/jumplistStore";
 export const NAVIGATION: ShortcutRow[] = [
   { keys: [DESKTOP_SHORTCUTS.focusSessions], title: "Focus Sessions / Sidebar" },
   {
+    keys: [DESKTOP_SHORTCUTS.sessionsViewMenu],
+    title: "Open sidebar view menu",
+    description: "Reveal the sidebar when folded, then choose Workspaces, Automations or Trash",
+  },
+  {
     keys: [
       DESKTOP_WORKSPACE_KEYS.sessionsWorkspace,
       DESKTOP_WORKSPACE_KEYS.sessionsAutomations,
       DESKTOP_WORKSPACE_KEYS.sessionsTrash,
     ].map(desktopWorkspaceSequence),
-    title: "Sessions group: Workspace / Automations / Trash",
+    title: "Sessions group: Workspaces / Automations / Trash",
   },
   {
     keys: [DESKTOP_SHORTCUTS.sessionsFold],
@@ -51,11 +55,6 @@ export const NAVIGATION: ShortcutRow[] = [
     keys: [DESKTOP_SHORTCUTS.insertPrompt],
     title: "Write to the Agent (Insert)",
     description: "Primary Prompt entry: start typing at the caret",
-  },
-  {
-    keys: [DESKTOP_FOCUS_PROMPT_SHORTCUT],
-    title: "Focus Prompt",
-    description: "Return to Prompt keeping its Vim mode and caret",
   },
   {
     keys: [DESKTOP_SHORTCUTS.compact, DESKTOP_SHORTCUTS.clear],
@@ -104,8 +103,9 @@ export const NAVIGATION: ShortcutRow[] = [
   ),
   {
     keys: [DESKTOP_SHORTCUTS.focusQueue, DESKTOP_SHORTCUTS.focusDrafts],
-    title: "Queue / recovered drafts inside Prompt",
-    description: `␣Q lands on your just-queued prompt (press I to edit in the Prompt canvas). ␣D opens recovered drafts when present. ${DESKTOP_FOCUS_PROMPT_SHORTCUT} returns to the active buffer; ${DESKTOP_SHORTCUTS.insertPrompt} returns to New Prompt in Insert`,
+    title: "Queue / Drafts inside Prompt",
+    description:
+      "␣Q opens the queue; ␣D opens saved prompts (even when empty). Press I on a row to edit it, Esc or the same leader chord to return, or ␣I to write in New Prompt.",
   },
   {
     keys: ["Ctrl+H/J/K/L"],
@@ -232,9 +232,9 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
   },
   {
     keys: [DESKTOP_SHORTCUTS.saveDraft],
-    title: "Save existing message or document edits",
+    title: "Save to Drafts or save existing edits",
     description:
-      "In a Queue edit: save changes, close editor, and release hold. In a recovered draft or independent document: save edits.",
+      "In New Prompt: save an unsent prompt to Drafts. In a Queue edit: save changes, close editor, and release hold. In a draft or independent document: save edits.",
   },
   { keys: ["Alt+Enter"], title: "Choose delivery mode (Steer / Queue first / Send & pause)" },
   {
@@ -283,9 +283,15 @@ export const DIRECT_ACTIONS: ShortcutRow[] = [
     description: "Digits 1–9, 0 for tenth; approval answers are always under ␣A.",
   },
   {
+    keys: [DESKTOP_SHORTCUTS.pinTab],
+    title: "Pin or Unpin Tab",
+    description:
+      "Toggle the current top tab. Pinned tabs survive bulk close. ␣BP also toggles the pin.",
+  },
+  {
     keys: [desktopWorkspaceSequence("B")],
     title: "Tabs: D close, O others, R right, L left, A all",
-    description: "P pin, K keep the preview tab, U reopen the last closed, < > move",
+    description: "P pin/unpin, K keep the preview tab, U reopen the last closed, < > move",
   },
   {
     keys: [

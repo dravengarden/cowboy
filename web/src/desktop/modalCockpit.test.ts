@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Keycap } from "../ui/primitives/Keycap";
+import { uiFocusItemBoxShadow } from "../ui/primitives/focusStyles";
 import { focusLayerStore, type FocusLayerEntry } from "../ui/primitives/KeyScope";
 import { uiTokenReferences } from "../ui/tokens/designTokens";
 import {
@@ -265,7 +266,7 @@ test("focus draws the opaque item ring; selection alone never does", () => {
   for (const mode of ["light", "dark"] as const) {
     const tokens = uiTokenReferences(mode);
     expect(modalItemPaint(tokens, true, false)).toEqual(modalItemPaint(tokens, true, true));
-    expect(modalItemPaint(tokens, true, false).boxShadow).toBe(`inset 0 0 0 1px ${tokens.border.focusItem}`);
+    expect(modalItemPaint(tokens, true, false).boxShadow).toBe(uiFocusItemBoxShadow(true));
     expect(modalItemPaint(tokens, false, true)).toMatchObject({ bgcolor: tokens.accent.softBg, boxShadow: "none" });
     expect(modalItemPaint(tokens, false, false)).toMatchObject({ bgcolor: "transparent", boxShadow: "none" });
   }

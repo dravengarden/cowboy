@@ -13,6 +13,7 @@ import {
   uiHitSlop,
 } from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
+import { uiFocusControlChromeSx, uiFocusTransition } from "./focusStyles";
 import { uiHoverControl, uiHoverGhost } from "./hoverStyles";
 import type { KeyScopeKind } from "./KeyScope";
 import { LoadingMark } from "./StatusBadge";
@@ -169,12 +170,9 @@ export function Action({
                 variant === "primary" || variant === "danger" ? variant : "neutral",
                 active,
               )),
-          transition: `background-color ${UI_MOTION.instant}, border-color ${UI_MOTION.instant}, color ${UI_MOTION.instant}, opacity ${UI_MOTION.instant}, transform ${UI_MOTION.instant}`,
+          ...uiFocusControlChromeSx(false, palette.bg),
+          transition: `${uiFocusTransition("background-color", "color")}, opacity ${UI_MOTION.instant}, transform ${UI_MOTION.instant}`,
           "&:active:not(:disabled)": { transform: "scale(0.985)" },
-          "&:focus-visible": {
-            outline: "none",
-            boxShadow: `0 0 0 2px ${tokens.border.focus}`,
-          },
           "@media (pointer: coarse)": {
             minHeight: uiSize(UI_TOUCH_TARGET.frequent),
             minWidth: iconOnly ? uiSize(UI_TOUCH_TARGET.frequent) : undefined,

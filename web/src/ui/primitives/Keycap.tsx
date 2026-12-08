@@ -267,7 +267,9 @@ export function Keycap({
               : tokens.keycap.fg,
           bgcolor: isActive ? tokens.keycap.activeBg : tokens.keycap.bg,
           border: `1px solid ${isActive ? tokens.keycap.activeBorder : tokens.keycap.border}`,
-          boxShadow: isActive ? `0 0 0 1px ${tokens.accent.focusHalo}` : tokens.shadow.control,
+          // Active describes a shortcut's availability/arming, not native
+          // focus. Only its owning control or cursor carries the focus halo.
+          boxShadow: tokens.shadow.control,
           opacity: isInactive ? 0.48 : 1,
           ...(surface === "onSolid"
             ? {

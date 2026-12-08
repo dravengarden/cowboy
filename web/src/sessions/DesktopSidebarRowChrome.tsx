@@ -121,9 +121,20 @@ const sessionActionLayoutSx = (property: "minWidth" | "pr", extra = 0) => ({
     [actionSelector("X")]: { display: "inline-flex" },
   },
 });
+const sessionActionVisibilitySx = {
+  [actionSelector("R")]: { display: "none" },
+  [actionSelector("X")]: { display: "none" },
+  "@container sidebar-row-text (min-width: calc(8.7em + 8px))": {
+    [actionSelector("R")]: { display: "inline-flex" },
+  },
+  "@container sidebar-row-text (min-width: calc(12.5em + 8px))": {
+    [actionSelector("X")]: { display: "inline-flex" },
+  },
+};
 const sessionActionSlotSx = sessionActionLayoutSx("minWidth");
-// With metadata on Line 2, reserve the action lane in CSS rather than
-// mounting an empty trailing element on every resting session row.
+// Reserve the action lane ONLY when actions are actually mounted (hovered,
+// focused, or menu-open). Resting rows give the session title 100% width so
+// short titles never truncate prematurely beside empty trailing space.
 const sessionActionInsetSx = sessionActionLayoutSx("pr", 4);
 
 /** Keyboard S can arrive before the row's hover/focus chrome has mounted.
@@ -174,7 +185,11 @@ export function DesktopSidebarRowText({
           gap: uiSize(4),
           minWidth: 0,
           height: uiSize(22),
-          ...(sessionCommands && !subtitle && { position: "relative", ...sessionActionInsetSx }),
+          ...(sessionCommands &&
+            !subtitle && {
+              position: "relative",
+              ...(actions ? sessionActionInsetSx : sessionActionVisibilitySx),
+            }),
         }}
       >
         <HintTooltip title={titleHint ?? title} detail={titleDetail} enterDelay={500}>

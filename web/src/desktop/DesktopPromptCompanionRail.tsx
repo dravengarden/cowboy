@@ -185,7 +185,7 @@ function CompanionTabs({
       {tab !== null && (
         // The real composer is hidden while browsing. This visible return
         // affordance is its focus entry for the existing workspace command
-        // host (␣P and the pending list's Esc/h). Focusing it opens the
+        // host (␣I and the pending list's Esc/h). Focusing it opens the
         // mounted composer; the companion hook then focuses CM6.
         <PromptChip
           data-desktop-region="prompt.composer"
@@ -193,7 +193,9 @@ function CompanionTabs({
           onFocus={() => onFocusPrompt()}
           spec={{
             id: "companion-compose",
-            label: hasUnsentPrompt ? "Return to Composer (Insert) · unsent prompt" : "Return to Composer (Insert)",
+            label: hasUnsentPrompt
+              ? "Return to Composer (Insert) · unsent prompt"
+              : "Return to Composer (Insert)",
             icon: (
               <>
                 <EditOutlined />
@@ -249,22 +251,20 @@ function CompanionTabs({
         data-desktop-collapse-toggle="queued"
         aria-expanded={tab === "queued"}
       />
-      {draftCount > 0 && (
-        <PromptChip
-          spec={{
-            id: "companion-drafts",
-            label: "Recovered drafts · saved session drafts",
-            icon: <EditNoteOutlined />,
-            reading: String(draftCount),
-            path: "D",
-            ghost: true,
-            active: tab === "draft",
-            onClick: () => toggle("draft"),
-          }}
-          data-desktop-collapse-toggle="draft"
-          aria-expanded={tab === "draft"}
-        />
-      )}
+      <PromptChip
+        spec={{
+          id: "companion-drafts",
+          label: "Drafts · saved prompts",
+          icon: <EditNoteOutlined />,
+          reading: String(draftCount),
+          path: "D",
+          ghost: true,
+          active: tab === "draft",
+          onClick: () => toggle("draft"),
+        }}
+        data-desktop-collapse-toggle="draft"
+        aria-expanded={tab === "draft"}
+      />
     </Box>
   );
 }

@@ -60,13 +60,17 @@ const noop = () => {};
 function Harness({
   editor,
   captureQueue,
+  captureDrafts,
 }: {
   editor: React.RefObject<ComposerEditorHandle | null>;
   captureQueue: (update: (rows: QueuedMessage[]) => void) => void;
+  captureDrafts: (update: (rows: QueuedMessage[]) => void) => void;
 }) {
   const sendButtonRef = useRef<HTMLButtonElement>(null);
   const [rows, setRows] = useState(queue);
+  const [draftRows, setDraftRows] = useState<QueuedMessage[]>([]);
   captureQueue(setRows);
+  captureDrafts(setDraftRows);
   return (
     <>
       <DesktopCommandHost onNewSession={noop} onOpenSettings={noop} />
@@ -82,7 +86,7 @@ function Harness({
           serverConnected={false}
           currentTurnAvailable={false}
           queue={rows}
-          drafts={drafts}
+          drafts={draftRows}
           commands={commands}
           handedOff={false}
           nextAgentContext={undefined}
@@ -171,7 +175,10 @@ function workbenchControls(container: HTMLElement) {
     for (let i = 0; i < 25 && !pending()?.querySelector("[data-vim-command-sink]"); i++)
       await tick();
     const sink = pending()?.querySelector<HTMLElement>("[data-vim-command-sink]");
-    assert(sink, "Real pending buffer has a Vim Normal sink");
+    assert(
+      sink,
+      `Real pending buffer has a Vim Normal sink for ${id} (state=${mode()}, region=${focusedRegion()}, pending=${!!pending()}, focus=${document.activeElement?.outerHTML.slice(0, 200)})`,
+    );
     sink.focus({ preventScroll: true });
     assert(
       mode() === "edit" && companion().hidden && !canvas().hidden,
@@ -214,6 +221,71 @@ function workbenchControls(container: HTMLElement) {
   };
 }
 
+async function checkEmptyDrafts(
+  ctrl: ReturnType<typeof workbenchControls>,
+  updateDrafts: (rows: QueuedMessage[]) => void,
+): Promise<void> {
+  const chip = ctrl.chip("drafts");
+  const region = ctrl.find('[data-desktop-region="prompt.draft"]');
+  assert(
+    chip.getAttribute("aria-label") === "Drafts · saved prompts",
+    "Drafts names saved prompts",
+  );
+  assert(
+    chip.textContent === "0D" && chip.querySelector('kbd[aria-label="Space D"]'),
+    "Empty Drafts has a visible zero count and leader D",
+  );
+  assert(ctrl.chip("queue").nextElementSibling === chip, "Drafts sits beside Queue");
+  assert(chip.getClientRects().length > 0 && region.hidden, "Empty Drafts is reachable in Compose");
+  await ctrl.toggle("drafts");
+  const expectEmptyBrowse = (): void => {
+    assert(
+      ctrl.mode() === "browse" &&
+        ctrl.canvas().hidden &&
+        ctrl.focusedRegion() === "prompt.draft" &&
+        !region.hidden,
+      "Empty Drafts is the focused, full-pane companion",
+    );
+    assert(
+      ctrl.list("draft").textContent?.includes("No drafts yet · press ⌘S in Composer to save"),
+      "Empty Drafts explains how to save a prompt",
+    );
+  };
+  expectEmptyBrowse();
+  await ctrl.toggle("drafts");
+  assert(ctrl.mode() === "compose", "The empty Drafts tab can be closed by clicking again");
+  leader("d");
+  await tick();
+  expectEmptyBrowse();
+  leader("d");
+  await tick();
+  assert(
+    ctrl.mode() === "compose" && ctrl.focusedRegion() === "prompt.composer",
+    "The empty Drafts tab can be toggled both ways with the leader",
+  );
+  leader("d");
+  await tick();
+  flushSync(() => updateDrafts(drafts));
+  await tick();
+  assert(
+    ctrl.find('[data-desktop-region="prompt.draft"]') === region && !region.hidden,
+    "Saving the first draft fills the mounted companion",
+  );
+  assert(ctrl.chip("drafts").textContent === "1D", "The count follows newly saved drafts");
+  ctrl.row("fixture-d1").focus({ preventScroll: true });
+  flushSync(() => updateDrafts([]));
+  await tick();
+  expectEmptyBrowse();
+  flushSync(() => updateDrafts(drafts));
+  await tick();
+  key("Escape", "Escape");
+  await tick();
+  assert(
+    ctrl.mode() === "compose" && ctrl.focusedRegion() === "prompt.composer",
+    "Esc from Drafts restores Compose",
+  );
+}
+
 async function checkCompanionBrowsing(
   ctrl: ReturnType<typeof workbenchControls>,
   editor: ComposerEditorHandle,
@@ -237,8 +309,11 @@ async function checkCompanionBrowsing(
     "Queue takes the former composer height",
   );
   assert(
-    ctrl.list("queued").clientHeight >= ctrl.companion().clientHeight - 1,
-    "Queue list fills the companion",
+    ctrl.find('[data-desktop-region="prompt.queued"]').clientHeight >=
+      ctrl.companion().clientHeight - 1 &&
+      ctrl.list("queued").clientHeight + ctrl.find("[data-queue-drain-strip]").offsetHeight >=
+        ctrl.companion().clientHeight - 1,
+    "Queue list and drain strip fill the companion",
   );
   assert(ctrl.focusedRegion() === "prompt.queued", "Queue owns focus");
   assert(
@@ -251,22 +326,22 @@ async function checkCompanionBrowsing(
     "Hidden composer and attachment stay mounted",
   );
 
-  leader("p");
+  leader("i");
   await tick();
   assert(
     ctrl.mode() === "compose" && ctrl.focusedRegion() === "prompt.composer",
-    "Leader P reveals and focuses Compose",
+    "Leader I reveals and focuses Compose in Insert",
   );
   assert(
     JSON.stringify(editor.getSelection()) === JSON.stringify(caret),
     "Browse preserved the composer caret",
   );
   await ctrl.toggle("queue");
-  leader("i");
+  await ctrl.toggle("compose");
   await tick();
   assert(
     ctrl.mode() === "compose" && ctrl.focusedRegion() === "prompt.composer",
-    "Leader I also reveals the mounted editor",
+    "The Compose return chip also reveals the mounted editor",
   );
   key("Escape", "Escape");
   await ctrl.toggle("queue");
@@ -282,13 +357,10 @@ async function checkCompanionBrowsing(
   assert(ctrl.mode() === "compose", "Second Queue leader closes");
 
   await ctrl.toggle("drafts");
+  assert(ctrl.mode() === "browse" && ctrl.focusedRegion() === "prompt.draft", "Drafts opens");
   assert(
-    ctrl.mode() === "browse" && ctrl.focusedRegion() === "prompt.draft",
-    "Recovered Drafts opens",
-  );
-  assert(
-    ctrl.list("draft").textContent?.includes("1 recovered draft") &&
-      !ctrl.list("draft").textContent?.includes("1 recovered drafts"),
+    ctrl.list("draft").textContent?.includes("1 draft") &&
+      !ctrl.list("draft").textContent?.includes("1 drafts"),
     "Draft summary uses singular grammar",
   );
   await ctrl.toggle("plan");
@@ -321,6 +393,7 @@ async function checkCompanionBrowsing(
 async function checkPendingDrillDown(
   ctrl: ReturnType<typeof workbenchControls>,
   updateQueue: (rows: QueuedMessage[]) => void,
+  updateDrafts: (rows: QueuedMessage[]) => void,
 ): Promise<void> {
   await ctrl.toggle("queue");
   const id = "fixture-q25";
@@ -390,6 +463,15 @@ async function checkPendingDrillDown(
   await ctrl.openEdit("fixture-d1");
   key("Enter", "Enter", mod);
   await tick();
+  assert(
+    document.querySelector('[data-delivery-command="next"]'),
+    "Draft edit offers delivery choices",
+  );
+  key("Escape", "Escape");
+  await tick();
+  assert(ctrl.pending(), "Closing the picker retains the draft edit");
+  key("s", "KeyS", mod);
+  await tick();
   ctrl.expectReturned("draft", "fixture-d1");
 
   await ctrl.toggle("queue");
@@ -400,6 +482,23 @@ async function checkPendingDrillDown(
     ctrl.mode() === "compose" && !ctrl.pending() && ctrl.focusedRegion() === "prompt.composer",
     "Vanished final row returns to Compose",
   );
+
+  await ctrl.toggle("drafts");
+  await ctrl.openEdit("fixture-d1");
+  flushSync(() => updateDrafts([]));
+  await tick();
+  assert(
+    ctrl.mode() === "compose" && !ctrl.pending() && ctrl.focusedRegion() === "prompt.composer",
+    "Vanished final draft returns to Compose without stranding focus",
+  );
+  leader("d");
+  await tick();
+  assert(
+    ctrl.mode() === "browse" && ctrl.focusedRegion() === "prompt.draft",
+    "The now-empty Drafts companion is still reachable",
+  );
+  key("Escape", "Escape");
+  await tick();
 }
 
 /** Exercise the real unified CM6 Workbench. Queue sends in this fixture
@@ -412,6 +511,7 @@ export async function runPromptWorkbenchConformance(): Promise<string[]> {
   document.body.append(container);
   const root = createRoot(container);
   let updateQueue = (_rows: QueuedMessage[]) => {};
+  let updateDrafts = (_rows: QueuedMessage[]) => {};
   globalThis.fetch = (async (input, init) =>
     String(input) === "/api/sessions/prompt-workbench-fixture/delivery-options"
       ? Response.json({
@@ -438,6 +538,9 @@ export async function runPromptWorkbenchConformance(): Promise<string[]> {
                   captureQueue={(update) => {
                     updateQueue = update;
                   }}
+                  captureDrafts={(update) => {
+                    updateDrafts = update;
+                  }}
                 />
               </DesktopCommandProvider>
             </DesktopWorkspaceProvider>
@@ -452,8 +555,9 @@ export async function runPromptWorkbenchConformance(): Promise<string[]> {
     const ctrl = workbenchControls(container);
     const original = ctrl.canvas().querySelector(".cm-content");
     const attachment = ctrl.find("[data-fixture-attachment]");
+    await checkEmptyDrafts(ctrl, updateDrafts);
     await checkCompanionBrowsing(ctrl, editor.current);
-    await checkPendingDrillDown(ctrl, updateQueue);
+    await checkPendingDrillDown(ctrl, updateQueue, updateDrafts);
     assert(
       ctrl.canvas().querySelector(".cm-content") === original &&
         ctrl.find("[data-fixture-attachment]") === attachment,
@@ -462,7 +566,7 @@ export async function runPromptWorkbenchConformance(): Promise<string[]> {
     assert(editor.current.getValue() === "Unsent prompt survives", "Original prompt remains");
     return [
       "Full-pane exclusive companions preserve mounted New Prompt and caret",
-      "Leader P, Esc and re-toggle return to Compose",
+      "Zero-count Drafts opens by click or leader D, remains mounted as drafts change; leader I, Esc and re-toggle return to Compose",
       "Real pending CM6/Vim editor fills pane; Escape, Back, Save, Send and confirmed Discard restore row focus and scroll",
       "Vanished row returns to nearest surviving neighbor or Compose",
     ];

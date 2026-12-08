@@ -3,6 +3,7 @@ import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import { UI_MOTION, UI_RADIUS, type UiRadiusTokens } from "../tokens/designTokens";
 import { useUiTokens } from "./useUiTokens";
+import { uiFocusRegionFrameSx } from "./focusStyles";
 
 export interface FocusFrameProps {
   /** Whether this pane or region owns active keyboard focus. */
@@ -53,21 +54,7 @@ export function FocusFrame({
           borderRadius: `${String(UI_RADIUS[radius])}px`,
           bgcolor: focused && tinted ? tokens.accent.focusFill : undefined,
           transition: `background-color ${UI_MOTION.fast}`,
-          "&::after": {
-            content: '""',
-            position: "absolute",
-            inset: 0,
-            boxSizing: "border-box",
-            borderRadius: "inherit",
-            border: `1px solid ${focused ? tokens.border.focus : "transparent"}`,
-            boxShadow: focused ? `inset 0 0 8px 0 ${tokens.accent.focusHalo}` : "none",
-            pointerEvents: "none",
-            zIndex: 4,
-            transition: `border-color ${UI_MOTION.fast}, box-shadow ${UI_MOTION.fast}`,
-            "@media (forced-colors: active)": focused
-              ? { border: "2px solid Highlight", boxShadow: "none" }
-              : {},
-          },
+          "&::after": uiFocusRegionFrameSx(focused),
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}

@@ -22,6 +22,12 @@ import {
   uiSize,
 } from "../tokens/designTokens";
 import { FirstLineGlyph } from "../primitives/FirstLineGlyph";
+import {
+  UI_FOCUS_ITEM_GUTTER,
+  uiFocusControlChromeSx,
+  uiFocusItemSx,
+  uiFocusSurfaceSx,
+} from "../primitives/focusStyles";
 import { DropdownCaret } from "../primitives/DropdownCaret";
 import { Keycap } from "../primitives/Keycap";
 import { KeyClaim } from "../primitives/KeyClaim";
@@ -260,7 +266,6 @@ function useChoiceMenuKeys<T extends string>({
 
 const MIN_STATUS_CLEARANCE_PX = 36;
 const POPPER_OPTIONS = { strategy: "fixed" } as const;
-
 interface ChoiceMenuViewport {
   readonly availablePx?: number | undefined;
   readonly bottomPadding: number;
@@ -482,11 +487,7 @@ function ChoiceMenuPanel<T extends string>({
           display: "flex",
           flexDirection: "column",
           overflow: "hidden",
-          p: uiSize(6),
-          border: `1px solid ${live ? tokens.border.focus : tokens.border.subtle}`,
-          boxShadow: live
-            ? `0 0 0 1px color-mix(in oklch, ${tokens.border.focus} 32%, transparent), ${tokens.shadow.overlay}`
-            : tokens.shadow.overlay,
+          ...uiFocusSurfaceSx(live),
         }}
       >
         <Box
@@ -497,9 +498,9 @@ function ChoiceMenuPanel<T extends string>({
             display: "flex",
             alignItems: "center",
             justifyContent: "space-between",
-            px: uiSize(8),
-            pt: "2px",
-            pb: uiSize(6),
+            px: uiSize(14),
+            pt: uiSize(8),
+            pb: uiSize(2),
           }}
         >
           <Text role="overline" tone="muted" truncate>
@@ -515,6 +516,8 @@ function ChoiceMenuPanel<T extends string>({
             overflowY: "auto",
             overflowX: "hidden",
             overscrollBehavior: "contain",
+            // Keep the outer item halo inside the scrollport.
+            p: UI_FOCUS_ITEM_GUTTER,
             // Keep the keyboard cursor clear of ScrollEdges' physical fade.
             scrollPaddingBlock: "16px",
           }}
@@ -525,6 +528,27 @@ function ChoiceMenuPanel<T extends string>({
       </Surface>
     </KeyClaim>
   );
+}
+
+function choiceMenuRowSx(tokens: ReturnType<typeof useUiTokens>, focused: boolean, selected = false) {
+  const bg = focused ? tokens.accent.softBg : selected ? tokens.surface.selected : "transparent";
+  return {
+    display: "flex",
+    alignItems: "center",
+    gap: uiSize(10),
+    width: "100%",
+    minHeight: uiSize(34),
+    px: uiSize(8),
+    borderRadius: `${String(UI_RADIUS.inset)}px`,
+    textAlign: "left" as const,
+    boxSizing: "border-box",
+    border: "1px solid transparent",
+    ...uiFocusItemSx(false, focused),
+    bgcolor: bg,
+    // A bare trailing icon shares the menu row's glyph step; nested badges keep their size.
+    "& > .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
+    "&:hover": { bgcolor: focused || selected ? bg : tokens.surface.hover },
+  };
 }
 
 function ChoiceMenuRows<T extends string>({
@@ -551,29 +575,6 @@ function ChoiceMenuRows<T extends string>({
   useLayoutEffect(() => {
     if (live) focusedRow.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }, [cursor, live]);
-  const rowSx = (focused: boolean, selected = false) => ({
-    display: "flex",
-    alignItems: "center",
-    gap: uiSize(10),
-    width: "100%",
-    minHeight: uiSize(34),
-    px: uiSize(8),
-    borderRadius: `${String(UI_RADIUS.inset)}px`,
-    textAlign: "left" as const,
-    boxSizing: "border-box",
-    border: `1px solid ${focused ? tokens.border.focusItem : "transparent"}`,
-    bgcolor: focused ? tokens.accent.softBg : selected ? tokens.surface.selected : "transparent",
-    // A bare trailing icon shares the menu row's glyph step; nested badges keep their size.
-    "& > .MuiSvgIcon-root": { fontSize: UI_ICON.sm },
-    "&:hover": {
-      bgcolor: focused
-        ? tokens.accent.softBg
-        : selected
-          ? tokens.surface.selected
-          : tokens.surface.hover,
-    },
-  });
-
   return (
     <>
       {options.map((option, index) => {
@@ -591,7 +592,7 @@ function ChoiceMenuRows<T extends string>({
               onChange(option.id);
               onOpenChange(false);
             }}
-            sx={rowSx(focused, selected)}
+            sx={choiceMenuRowSx(tokens, focused, selected)}
           >
             {/* Glyph and text block centre in the row together; the
                             glyph sits on the title line, not the row's top (D-07). */}
@@ -649,7 +650,7 @@ function ChoiceMenuRows<T extends string>({
               onAction?.(action.id);
               onOpenChange(false);
             }}
-            sx={rowSx(focused)}
+            sx={choiceMenuRowSx(tokens, focused)}
           >
             <Box
               component="span"
@@ -687,7 +688,6 @@ function ChoiceMenuTrigger<T extends string>({
   open,
   onOpenChange,
   appearance,
-
   tokens,
   triggerIcon,
   status,
@@ -699,7 +699,6 @@ function ChoiceMenuTrigger<T extends string>({
   tone: NonNullable<ChoiceMenuProps<T>["tone"]>;
   appearance: NonNullable<ChoiceMenuProps<T>["appearance"]>;
   current: ChoiceMenuOption<T> | undefined;
-
   tokens: ReturnType<typeof useUiTokens>;
 }) {
   const triggerBg =
@@ -754,6 +753,7 @@ function ChoiceMenuTrigger<T extends string>({
         "&:hover": {
           borderColor: tone === "neutral" ? tokens.border.strong : triggerBorder,
         },
+        ...uiFocusControlChromeSx(false, triggerBg),
       }}
     >
       {/* A title names its view in words; the view icons stay in the menu. */}

@@ -140,7 +140,8 @@ function chrome(
       bg: accentBg,
       border: accent(dark ? 0.36 : 0.28),
       focusFill: accent(dark ? 0.065 : 0.04),
-      focusHalo: accent(dark ? 0.12 : 0.07),
+      // A soft optical bloom, not the contrast-bearing focus hairline.
+      focusHalo: accent(dark ? 0.28 : 0.18),
     },
     focus: { ring: ensureContrastOn(p.accent, [p.canvas, p.panel], 3) },
     selection: {

@@ -1,7 +1,7 @@
 import { Box } from "@mui/material";
 import { VerticalSplitOutlined } from "@mui/icons-material";
 import type { PlanEntry } from "../../protocol";
-import { ChromeAction, StatusGlyph, Text, uiSize } from "../../ui";
+import { ChromeAction, StatusGlyph, Text, uiFocusItemSx, uiFocusControlChromeSx, uiSize } from "../../ui";
 import { dispatchStageLeader } from "../commands/desktopKeyOwnership";
 import { useDesktopCommandActions } from "../commands/DesktopCommandProvider";
 import { DESKTOP_WORKSPACE_KEYS, desktopLeaderLabel } from "../commands/workspaceShortcuts";
@@ -39,7 +39,8 @@ export function PromptPlan({
             gap: uiSize(6),
             alignItems: "flex-start",
             minHeight: uiSize(24),
-            "&:focus-visible": { outline: "1px solid var(--ui-border-focus)" },
+            ...uiFocusItemSx(true, false),
+            "&:focus-visible": uiFocusItemSx(true),
           }}
         >
           <StatusGlyph
@@ -62,19 +63,21 @@ export function PromptPlan({
       ))}
       {/* Dismiss is a view preference, not cancellation of the agent's plan. */}
       <Box sx={{ justifySelf: "end" }}>
-        <button
+        <Box
+          component="button"
           type="button"
           onClick={dismiss}
-          style={{
+          sx={{
             font: "inherit",
             color: "inherit",
             background: "transparent",
             border: "none",
             cursor: "pointer",
+            ...uiFocusControlChromeSx(),
           }}
         >
           Dismiss plan
-        </button>
+        </Box>
       </Box>
     </Box>
   );

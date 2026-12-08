@@ -388,7 +388,6 @@ function workspaceCommands(live: MutableRefObject<CommandHostState>): DesktopCom
       title: live.current.draftOpen ? "Focus Draft" : "Focus Message the Agent",
       description: "Return to the editor without changing its Vim mode or caret",
       group: "Workspace",
-      sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.focusPrompt),
       run: () => live.current.workspace.focusRegion("prompt.composer"),
     },
     focusConversationCommand(
@@ -560,12 +559,12 @@ function promptCommands(live: MutableRefObject<CommandHostState>): DesktopComman
     },
     {
       id: "prompt.focusDrafts",
-      title: "Open or close recovered drafts",
-      description: "Read or recover existing session drafts",
+      title: "Open or Close Drafts",
+      description: "Browse saved prompts, or return to Composer when Drafts owns focus",
       group: "Prompt",
       sequence: desktopLeaderSequence(DESKTOP_WORKSPACE_KEYS.focusDrafts),
       when: () => document.querySelector("[data-desktop-region='prompt.draft']") !== null,
-      disabledReason: "No recovered drafts",
+      disabledReason: "The Drafts companion is not available",
       run: () => togglePendingRegion(live.current.workspace, "draft"),
     },
     {

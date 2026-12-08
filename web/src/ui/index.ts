@@ -1,6 +1,7 @@
 export * from "./tokens/index";
 export {
   UI_BORDER,
+  UI_FOCUS,
   UI_ICON,
   UI_ICON_STEPS,
   UI_TYPOGRAPHY_VARIANTS,
@@ -9,6 +10,7 @@ export {
 } from "./tokens/designTokens";
 export * from "./primitives/index";
 export * from "./primitives/hoverStyles";
+export * from "./primitives/focusStyles";
 export * from "./workbench/index";
 export * from "./themes/index";
 export * from "./tooltip/index";

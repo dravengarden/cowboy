@@ -12,6 +12,9 @@ import {
   UI_RADIUS,
   UI_TYPE,
   UI_WEIGHT,
+  uiFocusControlChromeSx,
+  uiFocusControlSx,
+  uiFocusTransition,
   uiSize,
   useUiTokens,
 } from "../../ui";
@@ -79,6 +82,7 @@ export function ApprovalChoiceButton({
               ? tokens.tones.error.bg
               : tokens.surface.hover,
         },
+        ...uiFocusControlChromeSx(true, primary ? tokens.accent.main : tokens.surface.panel),
       }}
     >
       {busyId === choice.id ? (
@@ -124,6 +128,7 @@ export function ApprovalUnfold({
         borderRadius: `${UI_RADIUS.control}px`,
         color: tokens.text.secondary,
         "&:hover": { bgcolor: tokens.surface.hover },
+        ...uiFocusControlChromeSx(true),
       }}
     >
       {expanded ? (
@@ -244,7 +249,8 @@ export function ChangeCourseField({
               border: `1px solid ${tokens.border.strong}`,
               borderRadius: `${UI_RADIUS.inset}px`,
               outline: "none",
-              "&:focus": { borderColor: tokens.border.focusItem },
+              transition: uiFocusTransition("background-color"),
+              "&:focus": { borderColor: "transparent", ...uiFocusControlSx() },
             }}
           />
           <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6) }}>
@@ -286,6 +292,7 @@ function courseButtonSx(tokens: ReturnType<typeof useUiTokens>, primary: boolean
     fontWeight: UI_WEIGHT.medium,
     fontSize: UI_TYPE.md,
     "&:hover": { bgcolor: primary ? tokens.accent.solidHover : tokens.surface.hover },
+    ...uiFocusControlChromeSx(true, primary ? tokens.accent.main : tokens.surface.panel),
     "&.Mui-disabled": { opacity: 0.5 },
   };
 }

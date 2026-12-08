@@ -575,6 +575,7 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
       <Box
         role="group"
         aria-label={ariaLabel}
+        data-spatial-hint="ignore"
         onClickCapture={guardToolbarClick}
         sx={{
           display: "flex",

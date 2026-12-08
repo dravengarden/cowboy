@@ -2,7 +2,6 @@ import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
   UI_ICON,
-  UI_MOTION,
   UI_RADIUS,
   UI_TOUCH_TARGET,
   type CowboyUiTokens,
@@ -12,6 +11,7 @@ import {
   UI_WEIGHT,
 } from "../tokens/designTokens";
 import { FirstLineGlyph } from "./FirstLineGlyph";
+import { uiFocusItemSx } from "./focusStyles";
 import { uiHoverRow } from "./hoverStyles";
 import { useUiTokens } from "./useUiTokens";
 
@@ -197,11 +197,9 @@ export function Row({
     minHeight,
     boxSizing: "border-box",
     borderRadius: kind === "kv" ? `${String(UI_RADIUS.flush)}px` : `${String(UI_RADIUS.inset)}px`,
-    bgcolor: selected ? tokens.surface.selected : "transparent",
-    boxShadow: focused ? `inset 0 0 0 1px ${tokens.border.focusItem}` : "none",
+    bgcolor: focused ? tokens.accent.softBg : selected ? tokens.surface.selected : "transparent",
     borderBottom: divided ? `1px solid ${tokens.border.subtle}` : "none",
     opacity: disabled ? 0.45 : 1,
-    transition: `background-color ${UI_MOTION.instant}, box-shadow ${UI_MOTION.instant}`,
   };
 
   const slots = (
@@ -222,7 +220,7 @@ export function Row({
       <Box
         data-ui-row={kind}
         sx={[
-          containerSx,
+          { ...containerSx, ...uiFocusItemSx(true, focused) },
           { pl: uiSize(padLeft), pr: uiSize(10), py: isTouch ? uiSize(8) : uiSize(5) },
           ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
         ]}
@@ -245,7 +243,19 @@ export function Row({
       sx={[
         containerSx,
         // A disabled Row owns a Box wrapper, so :disabled alone cannot gate it.
-        ...(!disabled ? [uiHoverRow(tokens, selected)] : []),
+        ...(!disabled ? [uiHoverRow(tokens, selected || focused)] : []),
+        uiFocusItemSx(true, focused),
+        // The row, not its nested ButtonBase, owns the item perimeter.
+        {
+          "&:has(> button:focus-visible), &:has(> .Mui-focusVisible)": {
+            ...uiFocusItemSx(true),
+            bgcolor: tokens.accent.softBg,
+          },
+          "& > button:focus-visible, & > .Mui-focusVisible": {
+            outline: "none",
+            boxShadow: "none",
+          },
+        },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >

@@ -46,7 +46,18 @@ import {
   DESKTOP_FOCUS_LAYER_ATTRIBUTE,
   useDesktopFocusLayer,
 } from "./desktop/desktopLayerFocusStore";
-import { Keycap, KeyLayerGate, KeyScope, UI_RADIUS, uiSize, useUiTokens } from "./ui";
+import {
+  Keycap,
+  KeyLayerGate,
+  KeyScope,
+  UI_FOCUS_ITEM_GUTTER,
+  UI_RADIUS,
+  uiFocusItemSx,
+  uiFocusSurfaceSx,
+  uiSize,
+  useFocusLayerTop,
+  useUiTokens,
+} from "./ui";
 import { resolveDeliveryPickerState, type DeliveryPickerState } from "./wrapUpDelivery";
 import { useSurfaceProfile } from "./surface/SurfaceProfile";
 
@@ -142,6 +153,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     deliveryPickerLayer(layerId, lifecycle && Boolean(onSaveDraft), props.busy),
     desktop && open,
   );
+  const live = useFocusLayerTop(layerId, desktop && open);
   if (open && !wasOpen.current) {
     opening.current += 1;
     interacted.current = false;
@@ -346,10 +358,9 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
               minWidth: "min(200px, calc(100vw - 88px))",
               maxHeight: `min(${placement.maxHeight}px, 62dvh)`,
               overflowY: "auto",
-              border: `1px solid ${tokens.border.focus}`,
               borderRadius: `${UI_RADIUS.panel}px`,
-              bgcolor: tokens.surface.elevated,
-              boxShadow: tokens.shadow.overlay,
+              bgcolor: tokens.surface.panel,
+              ...uiFocusSurfaceSx(live),
               "& .MuiMenuItem-root": {
                 minHeight: uiSize(28),
                 px: uiSize(8),
@@ -359,12 +370,16 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
                 borderRadius: `${UI_RADIUS.control}px`,
                 border: "1px solid transparent",
                 whiteSpace: "normal",
+                position: "relative",
+                ...uiFocusItemSx(false, false),
                 "&.Mui-disabled": { color: tokens.text.muted, bgcolor: "transparent", opacity: 1 },
-                "&:focus": {
-                  backgroundColor: `${tokens.accent.softBg} !important`,
-                  borderColor: tokens.border.focusItem,
-                  outline: "none",
-                },
+                ...(live && {
+                  "&:focus": {
+                    ...uiFocusItemSx(),
+                    backgroundColor: `${tokens.accent.softBg} !important`,
+                    zIndex: 1,
+                  },
+                }),
               },
             }),
             "& .MuiListItemText-root": { my: 0 },
@@ -380,7 +395,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
           },
         },
         list: {
-          sx: { p: 0.5 },
+          sx: { p: desktop ? UI_FOCUS_ITEM_GUTTER : 0.5 },
           onPointerDown: () => {
             if (desktop) interacted.current = true;
           },

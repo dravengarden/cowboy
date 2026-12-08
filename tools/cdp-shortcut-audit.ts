@@ -129,8 +129,8 @@ try {
   // chords in Insert, so take motions from the Prompt region itself.
   const regionNow = "document.activeElement?.closest('[data-desktop-region]')?.dataset.desktopRegion";
   await press("k", "KeyK", 75, mac ? 4 : 1);
-  await press("p", "KeyP", 80);
-  await waitFor(`${regionNow} === 'prompt.composer'`, "␣P focuses the Prompt");
+  await press("i", "KeyI", 73);
+  await waitFor(`${regionNow} === 'prompt.composer'`, "␣I focuses the Prompt");
   await press("k", "KeyK", 75, mac ? 4 : 1);
   await press("c", "KeyC", 67);
   await waitFor(`${regionNow} === 'conversation.transcript'`, "␣C focuses the reader");
@@ -215,13 +215,12 @@ try {
     const cases: [string, "normal" | "insert", string, string, number, string][] = [
       ["␣C from Normal", "normal", "c", "KeyC", 67, "conversation.transcript"],
       ["⌘K C from Insert", "insert", "c", "KeyC", 67, "conversation.transcript"],
-      ["⌘K P from Insert", "insert", "p", "KeyP", 80, "prompt.composer"],
+      ["⌘K P toggles pin from Insert", "insert", "p", "KeyP", 80, "prompt.composer"],
       ["⌘K I from Insert", "insert", "i", "KeyI", 73, "prompt.composer"],
     ];
     for (const [name, mode, key, code, keyCode, region] of cases) {
       await press("k", "KeyK", 75, mac ? 4 : 1);
-      await press("p", "KeyP", 80);
-      await press("p", "KeyP", 80);
+      await press("i", "KeyI", 73);
       await press("Escape", "Escape", 27);
       await waitFor("document.activeElement?.hasAttribute('data-vim-command-sink')", `${name}: Prompt in Vim Normal`);
       const focused = mode === "insert" ? content : "document.activeElement";
@@ -237,6 +236,8 @@ try {
         `${content}.getAttribute('contenteditable') === 'false' && document.activeElement === ${focused === "document.activeElement" ? "document.activeElement" : content}`,
         `${name}: the editor is locked while the leader waits, focus kept`,
       );
+      const tabState = "document.querySelector('[data-desktop-tab][aria-selected=true]')?.dataset.desktopTabState";
+      const pinned = await page.evaluate<boolean>(`${tabState} === 'pinned'`);
       await page.send("Input.dispatchKeyEvent", { type: "keyDown", key, code, windowsVirtualKeyCode: keyCode, text: key });
       await page.send("Input.dispatchKeyEvent", { type: "keyUp", key, code, windowsVirtualKeyCode: keyCode });
       await waitFor(
@@ -246,6 +247,12 @@ try {
       const text = await page.evaluate<string>(typed);
       if (text !== "") throw new Error(`${name} typed "${text}" into the Composer`);
       await waitFor(`${content}.getAttribute('contenteditable') === 'true'`, `${name}: the editor is editable again`);
+      if (key === "p") {
+        await waitFor(`(${tabState} === 'pinned') !== ${pinned}`, "Root P toggles the current top tab");
+        await press("k", "KeyK", 75, mac ? 4 : 1);
+        await press("p", "KeyP", 80);
+        await waitFor(`(${tabState} === 'pinned') === ${pinned}`, "Root P toggles the pin back");
+      }
     }
     console.log(JSON.stringify({ leader_lock: cases.map(([name]) => name).join("; ") }));
   }
@@ -257,8 +264,7 @@ try {
     const css = await readFile("web/src/mdlive/styles/inline-preview.css", "utf8");
     await page.evaluate(`(() => { const s = document.createElement("style"); s.textContent = ${JSON.stringify(css)}; document.head.append(s); return true; })()`);
     await press("k", "KeyK", 75, mac ? 4 : 1);
-    await press("p", "KeyP", 80);
-    await press("p", "KeyP", 80);
+    await press("i", "KeyI", 73);
     await press("Escape", "Escape", 27);
     await press("i", "KeyI", 73);
     await waitFor(`document.activeElement === ${content}`, "Insert in the Composer");
@@ -358,8 +364,8 @@ try {
   // Prompt: the focus scope only disambiguates keys.
   {
     await press("k", "KeyK", 75, mac ? 4 : 1);
-    await press("p", "KeyP", 80);
-    await waitFor(`${regionNow} === 'prompt.composer'`, "␣P focuses the Prompt for the palette probe");
+    await press("i", "KeyI", 73);
+    await waitFor(`${regionNow} === 'prompt.composer'`, "␣I focuses the Prompt for the palette probe");
     const follow = "document.querySelector('[data-cockpit-follow]')";
     const following = `${follow}?.getAttribute('data-ui-follow-state')`;
     const before = await page.evaluate<string | null | undefined>(following);

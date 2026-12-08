@@ -1086,7 +1086,8 @@ export async function runPrunedPromptConformance(
       )).click();
     }
     await typeDraft(container, "Continue with the next step.");
-    check(!container.querySelector('[data-composer-action="companion-drafts"]'), "Empty drafts must not have a companion");
+    const draftsChip = container.querySelector('[data-composer-action="companion-drafts"]');
+    check(desktop ? draftsChip?.textContent === "0D" : !draftsChip, "Only Desktop shows the zero-count Drafts companion");
     check(!container.querySelector('[data-mobile-pending-panel="draft"]'), "Empty drafts must not have a panel");
     assertClean(container);
     await observe("prompt");
@@ -1124,7 +1125,9 @@ export async function runPrunedPromptConformance(
         ],
       },
     });
-    await until(() => container.querySelector(desktop ? '[data-composer-action="companion-drafts"]' : '[data-mobile-pending-panel="draft"]'), "legacy recovery");
+    await until(() => desktop
+      ? container.querySelector('[data-composer-action="companion-drafts"]')?.textContent === "2D"
+      : container.querySelector('[data-mobile-pending-panel="draft"]'), "legacy recovery");
     await click(desktop ? '[data-composer-action="send"]:not([disabled])' : '[aria-label="Choose delivery"]:not([disabled])');
     const delivery = await until(() => document.querySelector<HTMLElement>("[data-delivery-picker=true]"), "normal delivery picker");
     await until(() => delivery.querySelector('[data-delivery-command="steer"]:not([aria-disabled=true])'), "Steer available");

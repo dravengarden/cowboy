@@ -445,14 +445,34 @@ if Zen hides it at rest. It describes only the top layer (for example,
 that layer's live hints. The workspace mode and hints return only when the
 stack is empty.
 
-### Focus vs selected visual law
+### Unified Luminous Halo Focus — focus vs selected visual law
 
-Actual keyboard focus (the transient `j/k` or arrow cursor) is a full opaque
-`1px solid border.focusItem` perimeter with `accent.softBg`. Reserve a 1px
-transparent border on every row, or paint the equivalent inset ring, so
-moving focus causes zero layout shift. A currently open, checked or selected
-row that does **not** own focus has a soft selected fill and **no focus
-border**. A checkmark may describe selection; it is not the cursor.
+The single paint source is `../ui/primitives/focusStyles.ts` (shared
+`UI_FOCUS` tokens; [design-system spec §3.6](../../../docs/design-system-spec.md#36-unified-luminous-halo-focus--focus-vs-selected-visual-law)).
+Use the same optical signature everywhere: an opaque 1px accent hairline,
+a tight soft outline cushion, and a restrained luminous bloom (Light 18%,
+Dark 28% `accent.focusHalo`). Geometry is in physical CSS px and the
+hairline, not the bloom, carries contrast.
+
+- **Surface:** `uiFocusSurfaceSx` — reserved 1px border, outer 2.5px/20%
+  cushion, 12px blur; retain the overlay elevation.
+- **Region:** `uiFocusRegionFrameSx` / `uiFocusRegionSx` — reserved 1px edge,
+  **inward** 1.5px/22% cushion and 10px blur. Keep docked region frames
+  pinned above their children and non-interactive, including single-region
+  pane promotion. Modal mini-cockpit panes use the same tier.
+- **Item:** `uiFocusItemSx` — inset 1px `border.focusItem` hairline, 2px/18%
+  cushion and 8px blur. Use `clipSafe: true` for flush rows (inset 2.5px
+  cushion and inset blur); reserve a real scrollport gutter for outer halos.
+- **Control:** `uiFocusControlChromeSx` — 1px `border.focus` ring, 3px/18%
+  cushion and 8px blur, with inset-safe geometry in packed strips/tabs.
+
+Focus moves with **zero layout shift**. Only paint transitions with
+`UI_MOTION.fast` (`border-color`, `box-shadow`); forced colors use a
+system Highlight outline/border, not a shadow. Actual keyboard focus
+(the transient `j/k` or arrow cursor) receives the item treatment and
+`accent.softBg`. A currently open, checked or selected row that does **not**
+own focus has a soft selected fill and **no focus border or glow**.
+A checkmark or active shortcut keycap may describe state; neither is focus.
 
 The same distinction applies to Vim Normal cursors. While the editor actually
 owns native focus (including its non-editable command sink) and the overlay
@@ -469,7 +489,7 @@ ownership remain unchanged.
 
 - A **Popup** stays on the workspace's visual plane. It never dims or blurs
   the background; its only raised treatment is `surface.panel`, the full
-  `1px solid border.focus` perimeter with a subtle 32% one-pixel halo,
+  luminous surface tier (reserved 1px edge, soft cushion and optical bloom),
   `UI_RADIUS.panel` (8px) and `shadow.overlay`. Covered popups release the
   focus ring. An anchored popup measures the space above and below the
   trigger, flips to the other side when needed, and caps its height at
@@ -484,7 +504,7 @@ ownership remain unchanged.
   plane. Its backdrop uses the active theme's `surface.scrim` (cool, airy
   light or deep atmospheric dark) and `surface.backdropBlur` (currently
   `blur(4px)` across built-in themes). Both MUI Dialog and `ModalLayer` use
-  this material. The Status Bar stays above the backdrop. Invisible
+  this material and the luminous surface tier. The Status Bar stays above the backdrop. Invisible
   click-away hosts of Popover/Menu never use the modal material.
 
 ### Vim motion and focus ownership

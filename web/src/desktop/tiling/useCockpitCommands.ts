@@ -10,7 +10,7 @@ import {
 import { desktopLeaderSequence, DESKTOP_WORKSPACE_KEYS } from "../commands/workspaceShortcuts";
 import { STAGE_LEADER_EVENT } from "../commands/desktopKeyOwnership";
 import { spatialHintJumpCommand } from "../commands/spatialHintJump";
-import { navigatorViewCommands } from "../sidebar/navigatorViewCommands";
+import { navigatorViewCommands, openNavigatorViewMenu } from "../sidebar/navigatorViewCommands";
 import { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { useDesktopInsertCommand } from "../editorInsert";
 import { useDesktopAttention } from "../attention";
@@ -234,6 +234,12 @@ function buildCockpitCommands(
       else host.current.onNewSession();
     }),
     ...navigatorViewCommands((view) => s().revealSidebar(view)),
+    leaderCommand(
+      "sessions.viewMenu",
+      "Sidebar view",
+      DESKTOP_WORKSPACE_KEYS.sessionsViewMenu,
+      () => openNavigatorViewMenu(s().geometry.sidebarW > 0, s().revealSidebar),
+    ),
     ...buildJumplistCommands(
       {
         when: () => desktopJumplist().get().back.length > 0,
@@ -262,13 +268,13 @@ function buildCockpitCommands(
       DESKTOP_WORKSPACE_KEYS.focusSessions,
       () => s().revealSidebar(),
     ),
-    leaderCommand(
-      "workspace.focusPrompt",
-      "Focus Prompt / Draft (keep mode)",
-      DESKTOP_WORKSPACE_KEYS.focusPrompt,
-      () => live.current.focusPrompt(),
-      () => s().hasPrompt || s().standalone,
-    ),
+    {
+      id: "workspace.focusPrompt",
+      title: "Focus Prompt / Draft (keep mode)",
+      group: "Workspace",
+      run: () => live.current.focusPrompt(),
+      when: () => s().hasPrompt || s().standalone,
+    },
     leaderCommand(
       "workspace.focusConversation",
       "Show Main conversation",
