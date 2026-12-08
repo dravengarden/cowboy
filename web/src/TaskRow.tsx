@@ -260,6 +260,7 @@ export const TaskRow = memo(function TaskRow({
     <Paper
       elevation={0}
       data-task-row={task.key}
+      data-transcript-focus-surface="true"
       data-task-group={task.group}
       {...(task.source === "subagent" && task.subagent
         ? {
@@ -376,6 +377,7 @@ export function PendingCallRow({ desktop }: { desktop: boolean }): React.JSX.Ele
     <Paper
       elevation={0}
       data-call-row-pending
+      data-transcript-focus-surface="true"
       sx={(theme) => ({
         position: "relative",
         alignSelf: "stretch",

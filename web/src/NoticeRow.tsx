@@ -7,6 +7,7 @@ import { lazy, Suspense, useMemo } from "react";
 import { Box } from "@mui/material";
 import { ErrorOutline, InfoOutlined, WarningAmberRounded } from "@mui/icons-material";
 import type { RenderItem } from "./derive";
+import { DESKTOP_SURFACE_RADIUS } from "./desktop/DesktopEmbeddedControl";
 import { LIFECYCLE_ICON_SX, LIFECYCLE_ROW_SX } from "./TranscriptItems";
 import { parseWidgetValue } from "./widgets/widgetDocument";
 
@@ -22,7 +23,7 @@ function PlainNotice({ item }: { item: Notice }): React.JSX.Element {
         ? "warning.main"
         : "text.secondary";
   return (
-    <Box role="status" sx={{ ...LIFECYCLE_ROW_SX, color }}>
+    <Box data-transcript-focus-surface="true" role="status" sx={{ ...LIFECYCLE_ROW_SX, color }}>
       {item.severity === "error" ? (
         <ErrorOutline sx={LIFECYCLE_ICON_SX} />
       ) : item.severity === "warning" ? (
@@ -58,22 +59,37 @@ export function NoticeRow({
   return (
     <Box data-widget-row={widget.handle} data-widget-state={widget.stateVersion}>
       <Suspense fallback={<PlainNotice item={item} />}>
-        <WidgetView
-          document={parsed.document}
-          handle={widget.handle}
-          closed={readOnly ? true : widget.closed}
-          updatedAtMs={widget.updatedAtMs}
-          verified
-          interaction={readOnly
-            ? undefined
-            : {
-                sessionId,
-                widgetId: widget.widgetId,
-                revision: widget.revision,
-                closed: widget.closed,
-                decided: widget.decided ?? {},
-              }}
-        />
+        <Box
+          data-transcript-focus-surface="true"
+          sx={{
+            // WidgetCard is shared with inline Markdown. Only here, move its
+            // margin outside the focus surface so the frame hugs the card.
+            display: "contents",
+            "[data-desktop-item] &": {
+              display: "block",
+              my: 1,
+              borderRadius: `${DESKTOP_SURFACE_RADIUS}px`,
+              "& > [data-cowboy-widget]": { my: 0 },
+            },
+          }}
+        >
+          <WidgetView
+            document={parsed.document}
+            handle={widget.handle}
+            closed={readOnly ? true : widget.closed}
+            updatedAtMs={widget.updatedAtMs}
+            verified
+            interaction={readOnly
+              ? undefined
+              : {
+                  sessionId,
+                  widgetId: widget.widgetId,
+                  revision: widget.revision,
+                  closed: widget.closed,
+                  decided: widget.decided ?? {},
+                }}
+          />
+        </Box>
       </Suspense>
     </Box>
   );

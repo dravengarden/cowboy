@@ -10,6 +10,7 @@ import {
   uiFocusRegionBoxShadow,
   uiFocusRegionSx,
 } from "../ui/primitives/focusStyles";
+import { UI_RADIUS } from "../ui/tokens/designTokens";
 import {
   desktopAuxRegionFocusBg,
   desktopControlFocusRing,
@@ -95,17 +96,113 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus"
   ] as Record<string, unknown>;
   expect(currentSessionFocus).toMatchObject(uiFocusItemSx(true));
-  // Transcript message cards use clip-safe inward item focus and soften the outer
-  // Conversation pane perimeter so full-width assistant replies never stack two
-  // competing bright frames 8px apart.
-  const messageBodyFocus = root[
-    "& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] [data-desktop-item]:has([data-transcript-message-body]):is(:focus, :focus-visible) [data-transcript-message-body], & [data-desktop-item]:has([data-transcript-message-body]):focus-visible [data-transcript-message-body]"
+});
+
+test("Desktop transcript transfers a single clip-safe item ring from the padded row to its visual surface", () => {
+  const root = desktopFocusRootSx();
+  const surface = ":is([data-transcript-focus-surface], [data-transcript-message-body])";
+  const item = `[data-desktop-item]:has(${surface})`;
+  const focused = `& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] ${item}:is(:focus, :focus-visible)`;
+  const keyboard = `& ${item}:focus-visible`;
+  const marker = "&[data-transcript-focus-surface]";
+  expect(root[`${focused}, ${keyboard}`]).toEqual({
+    outline: "none",
+    boxShadow: "none",
+    bgcolor: "transparent",
+  });
+  const surfaceFocus = root[
+    `${focused} ${surface}, ${keyboard} ${surface}`
   ] as Record<string, unknown>;
-  expect(messageBodyFocus).toMatchObject(uiFocusItemSx(true));
+  expect(surfaceFocus).toMatchObject(uiFocusItemSx(true));
+  // Card paint sits above both the bottom-edge loading sweep and positioned
+  // child content, not beneath them. There must not be a second ring below.
+  const cardFocus = surfaceFocus[marker] as Record<string, unknown>;
+  expect(cardFocus).toMatchObject({
+    ...uiFocusItemSx(true, false),
+    position: "relative",
+    "&::before": {
+      ...uiFocusItemSx(true),
+      content: '""',
+      position: "absolute",
+      inset: 0,
+      boxSizing: "border-box",
+      borderRadius: "inherit",
+      pointerEvents: "none",
+      zIndex: 2,
+    },
+  });
+  const fallback = `& [data-desktop-transcript-scroller] [data-desktop-item]:not(:has(${surface})):is(:focus, :focus-visible)`;
+  expect(root[fallback]).toEqual({
+    ...uiFocusItemSx(true),
+    borderRadius: `${UI_RADIUS.control}px`,
+  });
+
+  // The Conversation perimeter should not compete with its active item.
   const softenedTranscriptPane = root[
     `${PROMOTED_DESKTOP_PANE_SELECTOR}:has([data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible))::after`
   ] as Record<string, unknown>;
   expect(softenedTranscriptPane).toEqual(uiFocusModalPaneSx());
+  expect(
+    root["& [data-desktop-region='conversation.transcript'][data-desktop-focused='true']:has([data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible))::after"],
+  ).toEqual(uiFocusModalPaneSx());
+
+  // Covered workspace cursors (including the overlay on non-message cards)
+  // lose their live halo. The exclusive layer keeps its own focus paint.
+  const covered = "html[data-desktop-overlay-active]:not([data-desktop-overlay-active='']) &[data-desktop-workspace-root]";
+  const outsideLayer = ":not(:where([data-ui-exclusive-layer], [data-ui-exclusive-layer] *, [data-desktop-focus-layer] *, [role='dialog'] *, [role='menu'] *))";
+  expect(
+    root[`${covered} ${item}${outsideLayer}:is(:focus, :focus-visible) ${surface}`],
+  ).toEqual({
+    ...uiFocusItemSx(true, false),
+    [`${marker}::before`]: uiFocusItemSx(true, false),
+  });
+  expect(
+    root[`${covered} :is([data-desktop-item], [data-desktop-field-cursor], button, a[href], [role='button'], [role='tab'])${outsideLayer}:is(:focus, :focus-visible, .Mui-focusVisible)`],
+  ).toEqual(uiFocusItemSx(true, false));
+});
+
+test("Transcript card and inline record surfaces do not masquerade as selectable message bodies", async () => {
+  const mark = 'data-transcript-focus-surface="true"';
+  const body = 'data-transcript-message-body="true"';
+  const cases = [
+    ["../ThoughtCard.tsx", 1, /data-thought-card\s+data-transcript-focus-surface="true"/],
+    ["../TaskRow.tsx", 2, /data-task-row=\{task.key\}\s+data-transcript-focus-surface="true"[\s\S]*data-call-row-pending\s+data-transcript-focus-surface="true"/],
+    // Agent and Cowboy notes mark the inner card; a managed Call marks its
+    // coextensive wrapper instead of the padded origin container.
+    ["../PromptOriginNote.tsx", 3, /data-transcript-focus-surface="true"\s+sx=\{\(theme\)/],
+    ["../NoticeRow.tsx", 2, /<Box\s+data-transcript-focus-surface="true"\s+role="status"/],
+    ["../transcript/TranscriptRecoveryPrimitives.tsx", 2, /<Stack\s+data-transcript-focus-surface="true"/],
+  ] as const;
+  for (const [file, count, rootMarker] of cases) {
+    const src = await readFile(new URL(file, import.meta.url), "utf8");
+    expect(src.split(mark).length - 1).toBe(count);
+    expect(src).toMatch(rootMarker);
+    expect(src).not.toContain("data-transcript-message-body");
+  }
+
+  const items = await readFile(new URL("../TranscriptItems.tsx", import.meta.url), "utf8");
+  const nonMessages = items.slice(items.indexOf("export function ToolCard"));
+  expect(nonMessages).toMatch(
+    /data-tool-status=\{item.status\}\s+data-transcript-focus-surface="true"/,
+  );
+  expect(nonMessages).toMatch(
+    /data-transcript-context-boundary\s+data-transcript-focus-surface="true"/,
+  );
+  expect(
+    nonMessages.match(/data-transcript-focus-surface="true"\s+sx=\{\{ \.\.\.LIFECYCLE_ROW_SX/g),
+  ).toHaveLength(3);
+  expect(nonMessages).not.toContain("data-transcript-message-body");
+  expect(items.split(body).length - 1).toBe(2); // user and assistant bubbles only
+
+  const bubbles = await readFile(
+    new URL("../transcript/TranscriptBubbleViews.tsx", import.meta.url),
+    "utf8",
+  );
+  expect(bubbles).toMatch(/data-compacting-widget=\{[^\n]+\}\s+data-transcript-focus-surface="true"/);
+  expect(bubbles.split(body).length - 1).toBe(1); // optimistic user bubble
+  expect(bubbles.slice(0, bubbles.indexOf("export function OptimisticUserBubble"))).not.toContain(
+    "data-transcript-message-body",
+  );
 });
 
 test("Desktop focused items never regress to lopsided left-only accent bars", async () => {

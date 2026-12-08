@@ -50,6 +50,7 @@ function CowboyOriginNote({
         {cowboyOriginCaption(origin)}
       </Typography>
       <Box
+        data-transcript-focus-surface="true"
         sx={(theme) => ({
           width: "100%",
           px: 1.25,
@@ -119,6 +120,7 @@ function AgentOriginNote({
       }}
     >
       <Box
+        data-transcript-focus-surface="true"
         sx={(theme) => ({
           px: 1.25,
           py: 0.875,
@@ -238,7 +240,14 @@ export function PromptOriginNote({
       <Box
         data-prompt-origin-actor="cowboy"
         data-prompt-origin-source={origin.source}
-        sx={{ alignSelf: "stretch", py: 0.25 }}
+        data-transcript-focus-surface="true"
+        sx={{
+          alignSelf: "stretch",
+          py: 0.25,
+          // The sole child is the CallNoticeLine card. Keep Desktop's
+          // spacing outside the marked surface and match its radius.
+          "[data-desktop-item] &": { display: "flex", py: 0, my: 0.25, borderRadius: 1 },
+        }}
       >
         <CallNoticeLine notice={notice} />
       </Box>

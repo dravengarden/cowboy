@@ -3,6 +3,7 @@ import { HelpOutlineRounded, WarningAmberRounded } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
 import { useEffect } from "react";
 import { rpcErrorKind } from "../crashDetail";
+import { TRANSCRIPT_INLINE_FOCUS_SURFACE_SX } from "../desktop/desktopFocusPrimitives";
 import type { RenderItem } from "../derive";
 import { reportClientLog } from "../observability";
 import type { Status } from "../protocol";
@@ -36,10 +37,11 @@ export function PermissionCard({
     const rejected = item.chosen?.toLowerCase().startsWith("reject") ?? false;
     return (
       <Stack
+        data-transcript-focus-surface="true"
         direction="row"
         spacing={1}
         alignItems="center"
-        sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", px: 0.5 }}
+        sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", px: 0.5, ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX }}
       >
         <Typography variant="caption" noWrap sx={{ fontStyle: "italic", minWidth: 0 }}>
           {question ? (rejected ? "Declined" : "Answered") : rejected ? "Rejected" : "Allowed"}
@@ -52,6 +54,7 @@ export function PermissionCard({
   }
   return (
     <Stack
+      data-transcript-focus-surface="true"
       direction="row"
       spacing={0.75}
       alignItems="center"
@@ -60,6 +63,7 @@ export function PermissionCard({
         minWidth: 0,
         color: question ? "primary.main" : "warning.main",
         px: 0.5,
+        ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX,
       }}
     >
       {question ? (

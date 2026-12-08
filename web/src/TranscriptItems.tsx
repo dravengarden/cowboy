@@ -12,6 +12,7 @@ import { memo, useCallback, useMemo } from "react";
 import { Box, keyframes, Paper, Stack, Typography } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
+import { TRANSCRIPT_INLINE_FOCUS_SURFACE_SX } from "./desktop/desktopFocusPrimitives";
 import { shortcutKey } from "./desktop/commands/imeShortcut";
 import { CheckCircleOutline, ChevronRight, CleaningServices, ErrorOutline, ExpandMore, WarningAmberRounded } from "@mui/icons-material";
 import { PendingCallRow, TaskRow } from "./TaskRow";
@@ -315,6 +316,7 @@ export const LIFECYCLE_ROW_SX = {
   gap: "0.5em",
   typography: "caption",
   lineHeight: 1.5,
+  ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX,
 } as const;
 
 // 1.5em equals the 1.5 line height, so the glyph spans the first line exactly.
@@ -365,6 +367,7 @@ export function ToolCard({
     <Paper
       elevation={0}
       data-tool-status={item.status}
+      data-transcript-focus-surface="true"
       sx={toolCardPaperSx(item.status, running, desktop)}
     >
       <Stack
@@ -540,7 +543,7 @@ export const ItemView = memo(function ItemView({
     case "lifecycle": {
       if (item.recovered) {
         return (
-          <Box sx={{ ...LIFECYCLE_ROW_SX, color: "text.secondary" }}>
+          <Box data-transcript-focus-surface="true" sx={{ ...LIFECYCLE_ROW_SX, color: "text.secondary" }}>
             <CheckCircleOutline sx={LIFECYCLE_ICON_SX} />
             <Box
               component="details"
@@ -591,7 +594,7 @@ export const ItemView = memo(function ItemView({
         ? "warning.main"
         : "text.secondary";
       return (
-        <Box sx={{ ...LIFECYCLE_ROW_SX, color }}>
+        <Box data-transcript-focus-surface="true" sx={{ ...LIFECYCLE_ROW_SX, color }}>
           {interrupted
             ? <WarningAmberRounded sx={LIFECYCLE_ICON_SX} />
             : <ErrorOutline sx={LIFECYCLE_ICON_SX} />}
@@ -626,6 +629,7 @@ export const ItemView = memo(function ItemView({
       return (
         <Box
           data-transcript-context-boundary
+          data-transcript-focus-surface="true"
           role="status"
           aria-label="Conversation cleared. New context started."
           sx={(theme) => ({
@@ -669,7 +673,7 @@ export const ItemView = memo(function ItemView({
       if (item.status === "failed" || item.status === "cancelled") {
         const failed = item.status === "failed";
         return (
-          <Box sx={{ ...LIFECYCLE_ROW_SX, color: failed ? "error.main" : "warning.main" }}>
+          <Box data-transcript-focus-surface="true" sx={{ ...LIFECYCLE_ROW_SX, color: failed ? "error.main" : "warning.main" }}>
             {failed
               ? <ErrorOutline sx={LIFECYCLE_ICON_SX} />
               : <WarningAmberRounded sx={LIFECYCLE_ICON_SX} />}

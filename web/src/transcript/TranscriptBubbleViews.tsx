@@ -129,6 +129,7 @@ export function CompactingWidget({
   return (
     <Stack
       data-compacting-widget={active ? "active" : "settled"}
+      data-transcript-focus-surface="true"
       direction="row"
       spacing={0.75}
       alignItems="center"

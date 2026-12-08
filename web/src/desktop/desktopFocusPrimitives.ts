@@ -19,6 +19,7 @@
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { type Theme } from "@mui/material";
 import { desktopFocusBoundary, desktopFocusFill } from "../theme";
+import { UI_RADIUS } from "../ui/tokens/designTokens";
 import {
   uiFocusControlBoxShadow,
   uiFocusControlSx,
@@ -99,24 +100,57 @@ const COVERED_WORKSPACE =
 const OUTSIDE_LAYER =
   ":not(:where([data-ui-exclusive-layer], [data-ui-exclusive-layer] *, [data-desktop-focus-layer] *, [role='dialog'] *, [role='menu'] *))";
 
-function transcriptMessageBodyFocusSx() {
+/** Unboxed transcript records need a little clearance inside the focus edge.
+ * Keep their resting geometry stable, and keep Mobile's caption rows dense. */
+export const TRANSCRIPT_INLINE_FOCUS_SURFACE_SX = {
+  "[data-desktop-item] &": {
+    px: 0.75,
+    py: 0.5,
+    borderRadius: `${UI_RADIUS.control}px`,
+  },
+} as const;
+
+function transcriptItemFocusSx() {
+  const surface = ":is([data-transcript-focus-surface], [data-transcript-message-body])";
+  const itemWithSurface = `[data-desktop-item]:has(${surface})`;
+  const focusedItem = `& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] ${itemWithSurface}:is(:focus, :focus-visible)`;
+  const keyboardItem = `& ${itemWithSurface}:focus-visible`;
   const activeTranscriptItem =
     "[data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible)";
   return {
-    // Transcript user bubbles and assistant cards sit inside padded row
-    // wrappers: hug the actual card/bubble directly with clip-safe inward
-    // focus so the ring never bleeds into the 8px gutter or clips flat at
-    // scrollport edges, and never stacks a double neon halo against the pane.
-    "& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] [data-desktop-item]:has([data-transcript-message-body]):is(:focus, :focus-visible), & [data-desktop-item]:has([data-transcript-message-body]):focus-visible":
-      {
-        outline: "none",
-        boxShadow: "none",
-        bgcolor: "transparent",
+    // Even records without a dedicated surface must fit within the scrollport.
+    [`& [data-desktop-transcript-scroller] [data-desktop-item]:not(:has(${surface})):is(:focus, :focus-visible)`]: {
+      ...uiFocusItemSx(true),
+      borderRadius: `${UI_RADIUS.control}px`,
+    },
+    // Keep the keyboard cursor on the padded row, but paint on the actual
+    // card/bubble, never in the vertical whitespace between transcript items.
+    [`${focusedItem}, ${keyboardItem}`]: {
+      outline: "none",
+      boxShadow: "none",
+      bgcolor: "transparent",
+    },
+    [`${focusedItem} ${surface}, ${keyboardItem} ${surface}`]: {
+      ...uiFocusItemSx(true),
+      // Cards have a loading sweep (::after, zIndex 0) and content above it.
+      // An inset shadow on their background can disappear behind either.
+      // Move the same paint onto the card's own inward overlay above both;
+      // don't change clipping, status animation, hit testing or geometry.
+      "&[data-transcript-focus-surface]": {
+        ...uiFocusItemSx(true, false),
+        position: "relative",
+        "&::before": {
+          content: '""',
+          position: "absolute",
+          inset: 0,
+          boxSizing: "border-box",
+          borderRadius: "inherit",
+          pointerEvents: "none",
+          zIndex: 2,
+          ...uiFocusItemSx(true),
+        },
       },
-    "& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] [data-desktop-item]:has([data-transcript-message-body]):is(:focus, :focus-visible) [data-transcript-message-body], & [data-desktop-item]:has([data-transcript-message-body]):focus-visible [data-transcript-message-body]":
-      {
-        ...uiFocusItemSx(true),
-      },
+    },
     // Soften the outer Conversation pane perimeter while an inner transcript
     // item owns focus so a full-width assistant card never shows two competing
     // bright focus frames 8px apart.
@@ -124,8 +158,10 @@ function transcriptMessageBodyFocusSx() {
       uiFocusModalPaneSx(),
     [`& [data-desktop-region='conversation.transcript'][data-desktop-focused='true']:has(${activeTranscriptItem})::after`]:
       uiFocusModalPaneSx(),
-    [`${COVERED_WORKSPACE} [data-desktop-item]:has([data-transcript-message-body])${OUTSIDE_LAYER}:is(:focus, :focus-visible) [data-transcript-message-body]`]:
-      uiFocusItemSx(true, false),
+    [`${COVERED_WORKSPACE} ${itemWithSurface}${OUTSIDE_LAYER}:is(:focus, :focus-visible) ${surface}`]: {
+      ...uiFocusItemSx(true, false),
+      "&[data-transcript-focus-surface]::before": uiFocusItemSx(true, false),
+    },
   };
 }
 
@@ -225,7 +261,7 @@ export function desktopFocusRootSx(currentRowFill = 0.07): Record<string, unknow
       bgcolor: (t: Theme) =>
         cssTint(tokenVar("accent.solid"), t.palette.mode === "dark" ? 0.12 : 0.08),
     },
-    ...transcriptMessageBodyFocusSx(),
+    ...transcriptItemFocusSx(),
     // These virtual cursors retain native focus on a search field.
     "& [data-message-jump-popover]": uiFocusSurfaceSx(),
     "& [data-message-jump-entry][aria-selected='true'], & [data-desktop-region='cockpit.artifact'][data-desktop-focused='true'] [data-artifact-file-option][aria-selected='true']":

@@ -74,6 +74,7 @@ export function ThoughtCard({
   return (
     <Box
       data-thought-card
+      data-transcript-focus-surface="true"
       data-thought-state={streaming ? "streaming" : "settled"}
       data-thought-levitate={levitate ? "true" : undefined}
       sx={thoughtCardPaperSx(streaming, desktop, levitate)}
