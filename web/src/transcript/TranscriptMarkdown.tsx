@@ -26,13 +26,13 @@ export const TranscriptScaleContext = createContext<TranscriptScaleContextValue 
 const COLUMN_WIDTH = "--cowboy-transcript-column-width";
 const USER_PADDING = "--cowboy-transcript-user-padding-inline";
 
-const pendingBoxUpdates = new Set<() => void>();
+const pendingBoxUpdates = new Set<() => unknown>();
 let boxFrame: number | null = null;
 
 /** Deliver layout writes together before the next frame, not inside
  * ResizeObserver: Transcript already observes ancestor rows.
  */
-export function observeBox(element: HTMLElement, update: () => void): () => void {
+export function observeBox(element: HTMLElement, update: () => unknown): () => void {
   const observer = new ResizeObserver(([entry]) => {
     if (!entry) return;
     pendingBoxUpdates.add(update);
@@ -41,7 +41,8 @@ export function observeBox(element: HTMLElement, update: () => void): () => void
       boxFrame = null;
       const updates = [...pendingBoxUpdates];
       pendingBoxUpdates.clear();
-      for (const apply of updates) apply();
+      const writes = updates.map((read) => read());
+      for (const write of writes) if (typeof write === "function") write();
     });
   });
   observer.observe(element);
@@ -198,6 +199,10 @@ export function syncFrameSize(
   shrink: boolean,
   scale: number,
 ): void {
+  measureFrameSize(outer, inner, shrink, scale)();
+}
+
+function measureFrameSize(outer: HTMLElement, inner: HTMLElement, shrink: boolean, scale: number) {
   const height = inner.offsetHeight;
   const width = shrink ? inner.offsetWidth : 0;
   const setSize = (property: string, size: number): void => {
@@ -205,8 +210,10 @@ export function syncFrameSize(
     const next = scaledPx(size, scale);
     if (outer.style.getPropertyValue(property) !== next) outer.style.setProperty(property, next);
   };
-  setSize(FRAME_HEIGHT, height);
-  if (shrink) setSize(FRAME_WIDTH, width);
+  return () => {
+    setSize(FRAME_HEIGHT, height);
+    if (shrink) setSize(FRAME_WIDTH, width);
+  };
 }
 
 /** Measure committed text before the parent reader restores its anchor.
@@ -227,7 +234,7 @@ function useScaledFrame(
     const outer = frame.current;
     const inner = content.current;
     if (!transform || !outer || !inner) return;
-    const stop = observeBox(inner, () => syncFrameSize(outer, inner, shrink, scaleRef.current));
+    const stop = observeBox(inner, () => measureFrameSize(outer, inner, shrink, scaleRef.current));
     return () => {
       stop();
       outer.style.removeProperty(FRAME_HEIGHT);

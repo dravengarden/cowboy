@@ -8,7 +8,7 @@ import type { TurnForkPoint } from "./turnForkPoints";
 import { NoticeRow } from "./NoticeRow";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { glyphSize } from "./surface/desktopSize";
-import { memo } from "react";
+import { memo, useCallback, useMemo } from "react";
 import { Box, keyframes, Paper, Stack, Typography } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import { DESKTOP_INSET_RADIUS } from "./desktop/DesktopEmbeddedControl";
@@ -338,9 +338,10 @@ export function ToolCard({
 }): React.JSX.Element {
   const mcp = mcpIdentity(item.toolName, item.rawInput, item.title);
   const hasDetail = item.rawInput !== undefined || item.content !== undefined || mcp !== null;
-  const openDetail = (): void => {
+  const openDetail = useCallback((): void => {
     if (hasDetail) onOpen(item.key);
-  };
+  }, [hasDetail, onOpen, item.key]);
+  const dockActions = useMemo(() => [{ key: "o", label: "Open tool details", icon: <ExpandMore />, onInvoke: openDetail }], [openDetail]);
   const openTap = useReliableTouchTap<HTMLDivElement>(openDetail);
   const running = item.status === "in_progress" || item.status === "pending";
   const statusLabel = toolStatusLabel(item.status);
@@ -351,6 +352,15 @@ export function ToolCard({
   // command synchronously via ShellCommandPreview so boilerplate first lines
   // like `set -e` or `cd ...` no longer hide the actual command.
   const headerTitle = mcp ? mcpHeading(mcp) : (item.title || "").split("\n")[0] || item.title;
+  const dockTooltip = useMemo(() => (
+      <EntityTooltipWidget
+        title={headerTitle || "Tool"}
+        rows={[
+          { label: "Status", value: statusLabel },
+          ...(shellCommand ? [{ label: "Command", value: shellCommand, mono: true }] : []),
+        ]}
+      />
+  ), [headerTitle, statusLabel, shellCommand]);
   return (
     <Paper
       elevation={0}
@@ -424,18 +434,10 @@ export function ToolCard({
           label="Tool row actions"
           anchorSelector="[data-key][data-desktop-item]"
           boundarySelector="[data-ui-context-dock-boundary], [data-desktop-transcript-scroller]"
-      bottomObstacleSelector="[data-ui-pane-control-dock-main]"
+          bottomObstacleSelector="[data-ui-pane-control-dock-main]"
           placement="top-end"
-          actions={[{ key: "o", label: "Open tool details", icon: <ExpandMore />, onInvoke: openDetail }]}
-          tooltipContent={
-            <EntityTooltipWidget
-              title={headerTitle || "Tool"}
-              rows={[
-                { label: "Status", value: statusLabel },
-                ...(shellCommand ? [{ label: "Command", value: shellCommand, mono: true }] : []),
-              ]}
-            />
-          }
+          actions={dockActions}
+          tooltipContent={dockTooltip}
         />
       )}
     </Paper>
