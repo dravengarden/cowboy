@@ -26,6 +26,12 @@ import {
   syncCoarsePointerRootClass,
 } from "./platform";
 import { browserTooltipListenerPolicy } from "./tooltipPolicy";
+import {
+  tooltipLayerZIndex,
+  tooltipSurface,
+  tooltipViewportModifiers,
+} from "./ui/tooltip/tooltipSurface";
+import { QuotaMetricTooltip } from "./ui/tooltip/QuotaMetricTooltip";
 import { rememberBootTheme } from "./bootSnapshot";
 
 // cowboy's selection surface (Settings dialog, theme toggle) speaks the same
@@ -335,11 +341,8 @@ const cowboyComponents: NonNullable<ThemeOptions["components"]> = {
   // lost on touch / for assistive tech. Desktop mouse hover stays intact.
   MuiTooltip: {
     styleOverrides: {
-      tooltip: {
-        backgroundColor: tokenVar("surface.elevated"),
-        color: tokenVar("text.primary"),
-        boxShadow: tokenVar("shadow.control"),
-      },
+      tooltip: tooltipSurface("compact"),
+      popper: ({ theme }) => ({ zIndex: tooltipLayerZIndex(theme.zIndex.snackbar) }),
       arrow: { color: tokenVar("surface.elevated") },
     },
   },
@@ -547,16 +550,7 @@ export function createCowboyTheme(
             root: { fontSize: UI_TYPE.sm },
           },
         },
-        MuiTooltip: {
-          defaultProps: browserTooltipListenerPolicy(),
-          styleOverrides: {
-            tooltip: {
-              ...(cowboyComponents.MuiTooltip?.styleOverrides?.tooltip as Record<string, unknown>),
-              fontSize: UI_TYPE.sm,
-            },
-            arrow: cowboyComponents.MuiTooltip?.styleOverrides?.arrow,
-          },
-        },
+        CowboyQuotaStrip: { defaultProps: { tooltip: QuotaMetricTooltip } },
         MuiChip: {
           styleOverrides: {
             root: {
@@ -608,7 +602,19 @@ export function createCowboyTheme(
         ...cowboyComponents.MuiIconButton,
         defaultProps: { disableFocusRipple: prefersCoarsePointer() },
       },
-      MuiTooltip: { ...cowboyComponents.MuiTooltip, defaultProps: browserTooltipListenerPolicy() },
+      MuiTooltip: {
+        ...cowboyComponents.MuiTooltip,
+        defaultProps: {
+          ...browserTooltipListenerPolicy(),
+          disableInteractive: true,
+          enterDelay: 420,
+          enterNextDelay: 140,
+          // MUI recursively merges default slotProps and discards a caller's
+          // popper owner-state function. The base PopperProps default keeps
+          // raw tooltips bounded without clobbering Layer T's per-anchor slot.
+          PopperProps: { popperOptions: { modifiers: tooltipViewportModifiers() } },
+        },
+      },
       ...desktopComponents,
     },
     palette,

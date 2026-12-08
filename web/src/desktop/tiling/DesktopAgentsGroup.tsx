@@ -8,6 +8,7 @@ import {
   ChromeAction,
   Keycap,
   KeyScope,
+  MetricTooltipWidget,
   StatusGlyph,
   Text,
   UI_CHIP_LABEL,
@@ -345,6 +346,34 @@ function InlineAgentTab({
   );
 }
 
+export function AgentsSummaryTooltip({
+  rows,
+  foldedCount,
+}: {
+  rows: readonly StageAgent[];
+  foldedCount: number;
+}) {
+  const counts = { running: 0, needs: 0, failed: 0, done: 0 };
+  for (const row of rows) counts[row.section]++;
+  return (
+    <MetricTooltipWidget
+      title="Agents"
+      leading={<GroupsOutlined />}
+      primary={rows.length}
+      primaryLabel={rows.length === 1 ? "agent" : "agents"}
+      rows={[
+        { label: "Running", value: counts.running, mono: true, tone: "accent" },
+        { label: "Attention", value: counts.needs, mono: true, tone: "warning" },
+        { label: "Failed", value: counts.failed, mono: true, tone: "error" },
+        { label: "Completed", value: counts.done, mono: true, tone: "success" },
+        { label: "Folded into Agents", value: foldedCount, mono: true },
+      ]}
+      footer="Open Agents"
+      shortcut="␣G"
+    />
+  );
+}
+
 export function DesktopAgentsGroup({
   paneId,
   inlineLimit = 0,
@@ -398,59 +427,72 @@ export function DesktopAgentsGroup({
           />
         );
       })}
-      <Box
-        ref={anchor}
-        sx={{
-          flexShrink: 0,
-          maxWidth: uiSize(190),
-          "& > button": {
-            maxWidth: "100%",
-            bgcolor: active ? tokens.accent.softBg : "transparent",
-            borderColor: active ? tokens.accent.softBorder : "transparent",
-            boxShadow: active ? tokens.shadow.control : "none",
-            "&:hover": {
-              bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
-              borderColor: active ? tokens.accent.softBorder : "transparent",
-            },
-            "& > span:nth-of-type(2)": {
-              minWidth: 0,
-              color: summary.live ? undefined : tokens.text.muted,
-              maxWidth: uiSize(100),
-              overflow: "hidden",
-              textOverflow: "ellipsis",
-            },
-          },
-        }}
+      <HintTooltip
+        title="Agents"
+        density="card"
+        widget={<AgentsSummaryTooltip rows={agents.rows} foldedCount={foldedCount} />}
+        suppressed={open}
       >
-        <ChromeAction
-          label={
-            inline.length > 0 && foldedCount === 0
-              ? `All ${agents.rows.length} agents shown`
-              : viewed && !viewedInline
-                ? `Agents · ${viewed.title}${summary.detail ? ` · ${summary.detail}` : ""}`
-                : `Agents · ${summary.detail || "No folded agents"}`
-          }
-          icon={
-            <Box
-              component="span"
-              sx={{ display: "inline-flex", alignItems: "center", gap: uiSize(3) }}
-            >
-              <GroupsOutlined />
-              {running && <StatusGlyph status="running" size="xs" />}
-            </Box>
-          }
-          dot={needs ? "warning" : undefined}
-          text={summaryText}
-          shortcut="␣G"
-          active={active}
-          dropdown={open ? "open" : true}
-          onClick={() => {
-            stage.focusPane(paneId);
-            stage.setAgentsPane(open ? null : paneId);
+        <Box
+          ref={anchor}
+          sx={{
+            flexShrink: 0,
+            maxWidth: uiSize(190),
+            "& > button": {
+              maxWidth: "100%",
+              bgcolor: active ? tokens.accent.softBg : "transparent",
+              borderColor: active ? tokens.accent.softBorder : "transparent",
+              boxShadow: active ? tokens.shadow.control : "none",
+              "&:hover": {
+                bgcolor: active ? tokens.accent.softBg : tokens.surface.hover,
+                borderColor: active ? tokens.accent.softBorder : "transparent",
+              },
+              "& > span:nth-of-type(2)": {
+                minWidth: 0,
+                color: summary.live ? undefined : tokens.text.muted,
+                maxWidth: uiSize(100),
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+              },
+            },
           }}
-          inScope={stage.state.focusedPaneId === paneId}
-        />
-      </Box>
+        >
+          <ChromeAction
+            nativeTitle={false}
+            label={
+              inline.length > 0 && foldedCount === 0
+                ? `All ${agents.rows.length} agents shown`
+                : viewed && !viewedInline
+                  ? `Agents · ${viewed.title}${summary.detail ? ` · ${summary.detail}` : ""}`
+                  : `Agents · ${summary.detail || "No folded agents"}`
+            }
+            icon={
+              <Box
+                component="span"
+                sx={{
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: uiSize(3),
+                  pointerEvents: "none",
+                }}
+              >
+                <GroupsOutlined />
+                {running && <StatusGlyph status="running" size="xs" />}
+              </Box>
+            }
+            dot={needs ? "warning" : undefined}
+            text={summaryText}
+            shortcut="␣G"
+            active={active}
+            dropdown={open ? "open" : true}
+            onClick={() => {
+              stage.focusPane(paneId);
+              stage.setAgentsPane(open ? null : paneId);
+            }}
+            inScope={stage.state.focusedPaneId === paneId}
+          />
+        </Box>
+      </HintTooltip>
       {open && <AgentsFlyout paneId={paneId} anchor={anchor.current} selected={childKeyOf(tab)} />}
     </>
   );

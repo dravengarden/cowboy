@@ -20,6 +20,9 @@ import {
   useState,
 } from "react";
 import { HintTooltip } from "../HintTooltip";
+import { EntityTooltipWidget } from "../ui/tooltip";
+import { SessionIdentityTooltip } from "../SessionRowTitle";
+import { useSessionById, useSessionModelOption } from "../useSessionMetaStore";
 import { DESKTOP_TOP_STRIP_HEIGHT } from "./DesktopEmbeddedControl";
 import { useTabActions, useTabCommands } from "./shell/useDesktopTabActions";
 import { LeaderKeycap } from "./commands/DesktopKeycap";
@@ -377,6 +380,33 @@ function tabPointerHandlers({
     },
   };
 }
+/** Only the open tooltip subscribes to the live session model/metadata. */
+function DesktopTabTooltipContent({
+  item,
+  index,
+  digits,
+}: Pick<DesktopTabProps, "item" | "index" | "digits">) {
+  const session = useSessionById(item.key);
+  const model = useSessionModelOption(item.kind === "session" ? item.key : undefined);
+  const shortcut = index < TAB_LIMIT && digits ? `␣${index + 1}` : undefined;
+  const footer = item.pinned
+    ? "Pinned tab"
+    : item.preview
+      ? "Preview tab · double-click to keep open"
+      : "Switch to tab";
+  return session && item.kind === "session" ? (
+    <SessionIdentityTooltip session={session} model={model} shortcut={shortcut} footer={footer} />
+  ) : (
+    <EntityTooltipWidget
+      title={item.title}
+      subtitle={item.kind === "draft" ? "Draft" : "Session"}
+      leading={item.leading}
+      shortcut={shortcut}
+      footer={footer}
+    />
+  );
+}
+
 function DesktopTab({
   item,
   index,
@@ -394,8 +424,8 @@ function DesktopTab({
   return (
     <HintTooltip
       title={item.title}
-      detail={item.preview ? "Preview tab · double-click to keep open" : undefined}
-      enterDelay={450}
+      density="card"
+      widget={<DesktopTabTooltipContent item={item} index={index} digits={digits} />}
     >
       <Box
         role="tab"
@@ -430,6 +460,9 @@ function DesktopTab({
             alignItems: "center",
             gap: uiSize(2.6),
             flexShrink: 0,
+            // The tab owns the identity hint; its decorative status glyph
+            // must not open a second, nested hover tooltip.
+            pointerEvents: "none",
             // The Provider or Draft glyph only: the status dot keeps
             // its own, smaller size.
             "& [data-desktop-tab-icon]": { fontSize: UI_ICON.xs },

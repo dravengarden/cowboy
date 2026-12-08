@@ -284,6 +284,71 @@ the active theme's CSS variables. Desktop MUI Dialog and inline modal hosts
 consume the same scrim/filter; popups never do. Mobile retains its existing
 backdrop, touch and swipe behaviour.
 
+### 3.8 Unified Tooltips — Layer T (ephemeral, never a focus plane)
+
+Every hover hint uses the same elevated material as the rest of v4:
+`surface.elevated`, `text.primary`, a crisp **1px**
+`border.default` perimeter and `shadow.overlay`. It is intentionally not
+a focused popup: no halo, backdrop, focus trap or selected-state tint.
+The compact default uses `uiSize(6)` corners, `uiSize(4)` × `uiSize(8)`
+padding, `UI_TYPE.xs` at 1.35 line height and a `uiSize(280)` maximum
+width. A rich card uses `uiSize(8)` corners, `uiSize(340)` maximum width
+and zero outer padding — its sections own their padding. Do not inherit
+MUI's general shape radius or use a different palette in dark mode.
+All shortcut labels use the v4 `Keycap` (semantic keycap background, border,
+foreground, scaled 4px radius and mono family).
+
+**Layer T** is a read-only, out-of-flow, non-focusable surface. It never
+reserves or pushes a focus layer, claims a key, moves native focus, dims
+the workspace keycaps or supplies Status Bar hints. It paints just above
+the current plane and below the persistent Status Bar. MUI Popper flips
+and prevents overflow against the viewport, with 8px top/side margins and
+at least 36 CSS px at the bottom (or the actual scaled Status Bar height
+plus 8px, if greater). Width and height are bounded by the same viewport.
+
+- `HintTooltip` preserves the existing `title`, `shortcut`, `detail`
+  and `suppressed` interface. Use `widget` and `density="card"` for
+  structured information. Compact hover waits 420ms (140ms on the next
+  hint); cards wait 520ms unless the caller supplies a delay. The default
+  is non-interactive and pointer-transparent. Real hover only; never
+  re-enable synthetic touch hover, focus or long-press on Mobile.
+- Pending and visible hints observe capture-phase keyboard, pointerdown
+  and scroll events, window blur and top focus-layer changes; they also
+  close on leaving the anchor. Dismissal cancels pending hover intent
+  until fresh entry. A layer title/hint patch is not a plane change.
+  Listeners exist only while a hint is pending or visible and are removed
+  on dismissal/unmount. They never consume the triggering event.
+- A card may explicitly opt into `interactive` for pointer selection and
+  internal scrolling. It has a short leave grace to cross the gap to the
+  card; only gestures inside that card are exempt from pointer/scroll
+  dismissal. Keyboard input, blur, outside gestures and focus-plane
+  changes still dismiss. It is not a menu: put commands, focusable
+  fields and decisions in actual popups or modals instead.
+
+**Widget architecture.** Compose pure, props-only content under
+[`ui/tooltip/`](../web/src/ui/tooltip/index.ts), not custom tooltip
+bubbles. `TooltipCard`, `TooltipHeader`, `TooltipSection`,
+`TooltipMetaRow`, `TooltipKvList`, `TooltipMeter`, `TooltipCodeBlock`
+and `TooltipFooter` own the common grid, hairline section dividers,
+semantic tones, tabular readouts, code preview and compact hints. Choose
+one of the five standard widgets:
+
+| Widget | Use |
+|---|---|
+| `ActionTooltipWidget` | Action, keycap, optional detail and availability reason |
+| `EntityTooltipWidget` | Full folder/session/tab identity, project/route/model/account metadata and relation counts |
+| `MetricTooltipWidget` | Primary numeric readout, semantic meters, reset times and exact breakdown |
+| `StatusDiagnosticWidget` | Status, reason, node/timing and optional clamped diagnostic snippet |
+| `ShortcutGroupWidget` | Aligned action/keycap table and scope hint |
+
+The widget and primitive barrel stays independent of the app stores, HTTP
+or provider calls. Domain views project live metadata into props; do not
+hydrate a session or fetch a metric on hover. The lower Workbench quota
+strip accepts a typed presentation slot, wired to the metric widget by the
+Desktop product theme, keeping the dependency direction intact. Rich
+cards are lazily mounted inside the tooltip portal; neither card size nor
+its presence can change row/strip measurements or Mobile hit targets.
+
 ## 4. Canonical loading patterns
 
 Use [`web/src/ui/primitives/Loading.tsx`](../web/src/ui/primitives/Loading.tsx)

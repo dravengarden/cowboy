@@ -4,11 +4,16 @@ import Chip from "@mui/material/Chip";
 import WarningAmberOutlined from "@mui/icons-material/WarningAmberOutlined";
 
 import type { SessionMeta } from "./protocol";
-import { sessionMachinePresentation } from "./sessionExecution";
+import { sessionExecution, sessionMachinePresentation } from "./sessionExecution";
 import { useReliableTouchTap } from "./useReliableTouchTap";
 import { HintTooltip } from "./HintTooltip";
+import { StatusDiagnosticWidget } from "./ui/tooltip";
 
-export function SessionMachineBadge({ session, onInfo, compact = false }: {
+export function SessionMachineBadge({
+  session,
+  onInfo,
+  compact = false,
+}: {
   session: SessionMeta;
   /** Without it the badge is a passive label, e.g. inside a picker row. */
   onInfo?: () => void;
@@ -18,16 +23,39 @@ export function SessionMachineBadge({ session, onInfo, compact = false }: {
   const machine = sessionMachinePresentation(session);
   const tap = useReliableTouchTap<HTMLDivElement>(onInfo ?? (() => {}));
   if (!machine.visible) return null;
+  const execution = sessionExecution(session);
   return (
-    <HintTooltip title={machine.description}>
+    <HintTooltip
+      title={machine.description}
+      density="card"
+      widget={
+        <StatusDiagnosticWidget
+          title={
+            machine.unavailable
+              ? "Execution environment unavailable"
+              : machine.remote
+                ? "Remote execution"
+                : "Machine placement"
+          }
+          tone={machine.unavailable ? "warning" : "info"}
+          node={session.machine_id ?? "local"}
+          reason={machine.unavailable ? "Execution environment is not available" : undefined}
+          rows={[
+            { label: "Route", value: machine.label },
+            { label: "Environment", value: execution.state },
+            ...(execution.state !== "unavailable" && execution.machineId
+              ? [{ label: "Files and commands", value: execution.machineId }]
+              : []),
+          ]}
+        />
+      }
+    >
       <Chip
         size="small"
         label={machine.label}
         aria-label={machine.description}
         variant="filled"
-        color={machine.unavailable
-          ? "warning"
-          : "default"}
+        color={machine.unavailable ? "warning" : "default"}
         icon={machine.unavailable ? <WarningAmberOutlined /> : undefined}
         {...(onInfo && {
           onPointerDown: tap.onPointerDown,
@@ -50,10 +78,11 @@ export function SessionMachineBadge({ session, onInfo, compact = false }: {
           // quiet filled material as Calls placement badges.
           border: "1px solid transparent",
           color: machine.unavailable ? "warning.main" : "text.secondary",
-          bgcolor: (theme) => cssTint(
-            machine.unavailable ? tokenVar("status.warning.solid") : tokenVar("text.secondary"),
-            theme.palette.mode === "dark" ? 0.22 : 0.14,
-          ),
+          bgcolor: (theme) =>
+            cssTint(
+              machine.unavailable ? tokenVar("status.warning.solid") : tokenVar("text.secondary"),
+              theme.palette.mode === "dark" ? 0.22 : 0.14,
+            ),
           "& .MuiChip-icon": {
             fontSize: compact ? uiSize(12) : uiSize(14),
             width: "1em",

@@ -1,5 +1,5 @@
-import { Box, ButtonBase, type SxProps, type Theme } from "@mui/material";
-import { useEffect, useRef, useState } from "react";
+import { Box, ButtonBase, type SxProps, type Theme, useThemeProps } from "@mui/material";
+import { type ComponentType, type ReactElement, useEffect, useRef, useState } from "react";
 import {
   UI_FONT_FAMILY,
   UI_MOTION,
@@ -41,7 +41,25 @@ export interface QuotaAccountReading {
   readonly balance?: string | undefined;
 }
 
+/** The Workbench does not depend upward on tooltip widgets. The product
+ * theme supplies this read-only presentation slot; raw consumers retain the
+ * plain title fallback and never need the product/controller layer. */
+export interface QuotaTooltipSlotProps {
+  accounts: readonly QuotaAccountReading[];
+  shortcut: string;
+  children: ReactElement;
+}
+
+type QuotaTooltipSlot = ComponentType<QuotaTooltipSlotProps>;
+
+declare module "@mui/material/styles" {
+  interface Components {
+    CowboyQuotaStrip?: { defaultProps?: { tooltip?: QuotaTooltipSlot | undefined } } | undefined;
+  }
+}
+
 export interface QuotaStripProps {
+  tooltip?: QuotaTooltipSlot | undefined;
   accounts: readonly QuotaAccountReading[];
   /**
    * - `full`: Desktop always-visible 2-line instrument cluster in TopBar (`36px` tall).
@@ -288,6 +306,7 @@ function QuotaPillButton({
   dotTone,
   onInspect,
   sx,
+  tooltip: TooltipSlot,
 }: {
   rootRef: React.RefObject<HTMLButtonElement | null>;
   accounts: readonly QuotaAccountReading[];
@@ -297,6 +316,7 @@ function QuotaPillButton({
   dotTone: "error" | "warning" | "success";
   onInspect?: (() => void) | undefined;
   sx?: SxProps<Theme> | undefined;
+  tooltip?: QuotaTooltipSlot | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const primary = accounts[0];
@@ -307,7 +327,7 @@ function QuotaPillButton({
       ? `${primary.accountName} ${String(primary.summary.remaining)}%`
       : "Quota";
 
-  return (
+  const button = (
     <ButtonBase
       ref={rootRef}
       data-ui-quota-strip="pill"
@@ -344,6 +364,13 @@ function QuotaPillButton({
       ) : null}
       {adaptive && shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
     </ButtonBase>
+  );
+  return TooltipSlot ? (
+    <TooltipSlot accounts={accounts} shortcut={shortcut}>
+      {button}
+    </TooltipSlot>
+  ) : (
+    button
   );
 }
 
@@ -448,6 +475,7 @@ function CompactQuotaButton({
   shortcut,
   onInspect,
   sx,
+  tooltip: TooltipSlot,
 }: {
   rootRef: React.RefObject<HTMLButtonElement | null>;
   accounts: readonly QuotaAccountReading[];
@@ -456,12 +484,13 @@ function CompactQuotaButton({
   dotTone: "error" | "warning" | "success";
   onInspect?: (() => void) | undefined;
   sx?: SxProps<Theme> | undefined;
+  tooltip?: QuotaTooltipSlot | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const fit = useQuotaFit(rootRef, accounts, quotaMaxFit(accounts));
   const shown = fittedAccounts(accounts, fit);
 
-  return (
+  const button = (
     <ButtonBase
       ref={rootRef}
       data-ui-quota-strip="compact"
@@ -497,10 +526,19 @@ function CompactQuotaButton({
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
       ]}
     >
-      {shown.map((acc, accIdx) => compactAccount(acc, accIdx, fit, accounts, tokens))}
+      {shown.map((acc, accIdx) =>
+        compactAccount(acc, accIdx, fit, accounts, tokens, TooltipSlot === undefined),
+      )}
       <QuotaFoldCount count={accounts.length - shown.length} />
       {shortcut ? <Keycap keys={shortcut} size="xs" /> : null}
     </ButtonBase>
+  );
+  return TooltipSlot ? (
+    <TooltipSlot accounts={accounts} shortcut={shortcut}>
+      {button}
+    </TooltipSlot>
+  ) : (
+    button
   );
 }
 
@@ -512,15 +550,17 @@ function CompactQuotaButton({
  * - Desktop TopBar (`density="full"`): Crisp hairline-divided 2-line telemetry cluster.
  * - Mobile Floating Top (`density="pill"`): Compact floating pill surfacing low-remaining warnings.
  */
-export function QuotaStrip({
-  accounts,
-  density = "full",
-  adaptive = false,
-  frameless = false,
-  shortcut = "␣TU",
-  onInspect,
-  sx,
-}: QuotaStripProps): React.JSX.Element {
+export function QuotaStrip(props: QuotaStripProps): React.JSX.Element {
+  const {
+    accounts,
+    density = "full",
+    adaptive = false,
+    frameless = false,
+    shortcut = "␣TU",
+    onInspect,
+    sx,
+    tooltip,
+  } = useThemeProps({ props, name: "CowboyQuotaStrip" });
   const tokens = useUiTokens();
   const rootRef = useRef<HTMLButtonElement | null>(null);
   const effectiveDensity = useAdaptiveQuotaDensity(rootRef, density, adaptive);
@@ -535,6 +575,7 @@ export function QuotaStrip({
         adaptive={adaptive}
         shortcut={shortcut}
         minPct={minPct}
+        tooltip={adaptive ? tooltip : undefined}
         dotTone={dotTone}
         onInspect={onInspect}
         sx={sx}
@@ -549,6 +590,7 @@ export function QuotaStrip({
         accounts={accounts}
         frameless={frameless}
         shortcut={shortcut}
+        tooltip={tooltip}
         dotTone={dotTone}
         onInspect={onInspect}
         sx={sx}
@@ -620,6 +662,7 @@ function compactAccount(
   fit: QuotaFit,
   accounts: readonly QuotaAccountReading[],
   tokens: CowboyUiTokens,
+  nativeTitle: boolean,
 ) {
   const groups = fittedGroups(acc, fit);
   if (groups.length === 0 && !acc.balance) return null;
@@ -628,7 +671,7 @@ function compactAccount(
     <Box
       key={acc.id}
       component="span"
-      title={accountBreakdown(acc)}
+      title={nativeTitle ? accountBreakdown(acc) : undefined}
       data-ui-quota-account={acc.id}
       sx={{
         display: "inline-flex",

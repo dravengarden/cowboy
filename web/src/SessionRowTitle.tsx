@@ -9,11 +9,16 @@ import {
   PendingActionsOutlined,
 } from "@mui/icons-material";
 import { Box, Chip, IconButton, Stack, Typography } from "@mui/material";
-import { HintTooltip } from "./HintTooltip";
+import { HintTooltip, HintTooltipContentOverride } from "./HintTooltip";
+import { EntityTooltipWidget, type TooltipKvRow } from "./ui/tooltip";
+import { contextModel } from "./modelUsage";
+import { sessionMachinePresentation } from "./sessionExecution";
+import { sessionFolderLocation } from "./sessionFolders";
+import { resolveFolderDefaults } from "./folderDefaults";
 import { SessionAttentionMenu } from "./SessionAttention";
 import type { SessionFoldersValue } from "./sessionFolders";
 import type { FolderRow } from "./sessionTree";
-import { sessionListProjectLabel } from "./sessionProject";
+import { sessionDisplayDirectory, sessionListProjectLabel } from "./sessionProject";
 import { desktopSize } from "./surface/desktopSize";
 import { UI_FONT_FAMILY, UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "./ui/tokens/designTokens";
 import { tokenVar } from "./ui/themes/variables";
@@ -30,7 +35,7 @@ import { useSessionModelOption } from "./useSessionMetaStore";
 import type { useSortable } from "./useSortable";
 import { useLiveAwaiting } from "./usePeerWatches";
 import type { SessionAwaiting, SessionMeta } from "./protocol";
-import { StatusDot } from "./SessionStatusDot";
+import { StatusDot, statusLabel } from "./SessionStatusDot";
 import { ProviderIcon } from "./ProviderIcon";
 import { SessionCallsBadge, SessionCallsBadgeView } from "./SessionCallsBadge";
 import { SessionCacheGlyph, SessionCacheGlyphView } from "./SessionOfflineBadges";
@@ -137,6 +142,74 @@ export function SessionRailStatus({ session }: { session: SessionMeta }): React.
   );
 }
 
+/** Full identity for Desktop session titles and tab hints. Use the already
+ * selected model/metadata, never hydrate a transcript or infer a model ID. */
+export function SessionIdentityTooltip({
+  session,
+  model,
+  account,
+  attention,
+  childCount,
+  shortcut,
+  footer,
+}: {
+  session: SessionMeta;
+  model?: string | undefined;
+  account?: string | undefined;
+  attention?: string | null | undefined;
+  childCount?: number | undefined;
+  shortcut?: string | undefined;
+  footer?: ReactNode;
+}) {
+  const machine = sessionMachinePresentation(session);
+  const status = statusLabel(session.status);
+  const tone = attention
+    ? "warning"
+    : session.status === "busy"
+      ? "accent"
+      : session.status === "running"
+        ? "success"
+        : session.status === "interrupted"
+          ? "warning"
+          : session.status === "crashed"
+            ? "error"
+            : session.status === "starting"
+              ? "info"
+              : "neutral";
+  return (
+    <EntityTooltipWidget
+      title={session.title}
+      tone={tone}
+      leading={<DesktopRowProviderIcon session={session} />}
+      subtitle={attention ?? status}
+      rows={[
+        { label: "Status", value: status, tone },
+        { label: "Project", value: sessionListProjectLabel(session) },
+        { label: "Workspace", value: sessionDisplayDirectory(session), mono: true },
+        {
+          label: "Machine route",
+          value: machine.label,
+          tone: machine.unavailable ? "warning" : undefined,
+        },
+        ...(machine.unavailable
+          ? [{ label: "Environment", value: "Unavailable", tone: "warning" as const }]
+          : []),
+        {
+          label: "Model",
+          value: model?.trim() || contextModel(session) || "Not reported",
+          mono: true,
+        },
+        ...(account == null ? [] : [{ label: "Account", value: account }]),
+        ...(childCount == null
+          ? []
+          : [{ label: "Linked sessions", value: childCount, mono: true }]),
+      ]}
+      shortcut={shortcut}
+      footer={footer}
+    />
+  );
+}
+
 /** Desktop consumes the row's already-known model option, not a per-row
  * network request. Line 1 stays dedicated to the session title + hover
  * actions; compact machine/model metadata sits on Line 2 after the badges,
@@ -204,14 +277,34 @@ export function DesktopSessionRowTitle({
       >
         <DesktopRowLeading glyph={glyph} grip={grip} />
         <DesktopRowProviderIcon session={s} />
-        <DesktopSidebarRowText
-          title={title}
-          titleHint={s.title}
-          titleDetail={sessionListProjectLabel(s)}
-          active={active}
-          actions={actions}
-          sessionCommands
-        />
+        <HintTooltipContentOverride.Provider
+          value={{
+            title: s.title,
+            detail: sessionListProjectLabel(s),
+            widget: (
+              <SessionIdentityTooltip
+                session={s}
+                model={configuredModel}
+                account={
+                  facts.account.available
+                    ? facts.account.label
+                    : [facts.account.label, facts.account.id].filter(Boolean).join(" · ")
+                }
+                attention={facts.attention}
+                childCount={foldedChildren?.length}
+              />
+            ),
+          }}
+        >
+          <DesktopSidebarRowText
+            title={title}
+            titleHint={s.title}
+            titleDetail={sessionListProjectLabel(s)}
+            active={active}
+            actions={actions}
+            sessionCommands
+          />
+        </HintTooltipContentOverride.Provider>
       </Box>
       <DesktopSessionFactLine
         badges={desktopSessionFacts(s, facts, handedOff)}
@@ -222,17 +315,51 @@ export function DesktopSessionRowTitle({
   );
 }
 
+export function FolderIdentityTooltip({
+  row,
+  folders,
+}: {
+  row: FolderRow;
+  folders?: SessionFoldersValue | undefined;
+}) {
+  const f = row.folder;
+  const defaults = folders ? resolveFolderDefaults(folders, f.id).values : f.defaults;
+  const project = f.project ?? defaults?.project;
+  const rows: TooltipKvRow[] = [
+    { label: "Project", value: project || "Unbound" },
+    ...(folders ? [{ label: "Location", value: sessionFolderLocation(folders, f.id) }] : []),
+    ...(defaults?.review_directory
+      ? [{ label: "Review directory", value: defaults.review_directory, mono: true }]
+      : []),
+    ...(defaults?.machine ? [{ label: "Machine", value: defaults.machine }] : []),
+    { label: "Sessions", value: row.sessionCount, mono: true },
+    { label: "Active", value: row.activity.working, mono: true, tone: "accent" },
+    { label: "Attention", value: row.activity.attention, mono: true, tone: "warning" },
+    { label: "Ready", value: row.activity.live, mono: true, tone: "success" },
+  ];
+  return (
+    <EntityTooltipWidget
+      title={f.name}
+      leading={
+        project || defaults?.review_directory ? <FolderSpecialOutlined /> : <FolderOutlined />
+      }
+      subtitle="Folder"
+      rows={rows}
+    />
+  );
+}
+
 /** The count is part of the folder identity, not a right-aligned badge. */
-export function DesktopFolderIdentity({ row }: { row: FolderRow }): React.JSX.Element {
+export function DesktopFolderIdentity({
+  row,
+  folders,
+}: {
+  row: FolderRow;
+  folders?: SessionFoldersValue | undefined;
+}): React.JSX.Element {
   const f = row.folder;
   const bound = f.project || f.defaults?.project || f.defaults?.review_directory;
   const Icon = bound ? FolderSpecialOutlined : FolderOutlined;
-  const activity = [
-    row.activity.attention ? `${row.activity.attention} need attention` : null,
-    row.activity.working ? `${row.activity.working} working` : null,
-    row.activity.live ? `${row.activity.live} ready` : null,
-  ];
-  const detail = [bound, `${row.sessionCount} sessions`, ...activity].filter(Boolean).join(" · ");
   return (
     <Box
       sx={{
@@ -253,7 +380,11 @@ export function DesktopFolderIdentity({ row }: { row: FolderRow }): React.JSX.El
           color: tokenVar("accent.solid"),
         }}
       />
-      <HintTooltip title={f.name} detail={detail} enterDelay={500}>
+      <HintTooltip
+        title={f.name}
+        density="card"
+        widget={<FolderIdentityTooltip row={row} folders={folders} />}
+      >
         <Typography
           noWrap
           sx={{
@@ -301,7 +432,7 @@ export function SessionFolderTitle({
   if (desktop)
     return (
       <Box sx={{ display: "flex", flex: 1, minWidth: 0, alignItems: "center", gap: uiSize(4) }}>
-        <DesktopFolderIdentity row={row} />
+        <DesktopFolderIdentity row={row} folders={folders} />
         {/* At large text scales the global inbox remains reachable; keep
             the folder identity and actions from colliding in a narrow pane. */}
         <Box

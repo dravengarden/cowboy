@@ -5,7 +5,16 @@ import { Box, Stack } from "@mui/material";
 import type { ConnectionNotice } from "./connectionNotice";
 import { desktopShortcutCaps } from "./commands/DesktopKeycap";
 import { HintTooltip } from "../HintTooltip";
-import { ChromeAction, Text, UI_ICON, UI_RADIUS, UI_WEIGHT, uiSize, useUiTokens } from "../ui";
+import {
+  ChromeAction,
+  StatusDiagnosticWidget,
+  Text,
+  UI_ICON,
+  UI_RADIUS,
+  UI_WEIGHT,
+  uiSize,
+  useUiTokens,
+} from "../ui";
 
 /** Floating persistent-outage surface. Its host, not the Prompt or transcript
  * layout, owns placement. The status stays read-only; only Retry/Reload is
@@ -21,21 +30,11 @@ export function ConnectionNoticeStrip({
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const tone = tokens.tones[notice.tone];
-  const detail =
-    notice.hint !== null || notice.meta !== null ? (
-      <>
-        {notice.hint !== null && (
-          <Box component="span" sx={{ display: "block" }}>
-            {notice.hint}
-          </Box>
-        )}
-        {notice.meta !== null && (
-          <Box component="span" sx={{ display: "block" }}>
-            {notice.meta}
-          </Box>
-        )}
-      </>
-    ) : undefined;
+  const countdownPrefix = notice.countdown ? `${notice.countdown} · ` : "";
+  const syncDetail =
+    countdownPrefix && notice.meta?.startsWith(countdownPrefix)
+      ? notice.meta.slice(countdownPrefix.length)
+      : notice.meta;
   const act = fenced ? () => globalThis.location.reload() : onRetry;
   return (
     <Stack
@@ -60,7 +59,20 @@ export function ConnectionNoticeStrip({
         pointerEvents: "auto",
       }}
     >
-      <HintTooltip title={notice.title} detail={detail}>
+      <HintTooltip
+        title={notice.title}
+        density="card"
+        widget={
+          <StatusDiagnosticWidget
+            title={notice.title}
+            tone={notice.tone}
+            node="Matrix server"
+            reason={notice.hint}
+            timing={notice.countdown}
+            rows={syncDetail != null ? [{ label: "Sync", value: syncDetail }] : []}
+          />
+        }
+      >
         <Stack
           direction="row"
           alignItems="center"

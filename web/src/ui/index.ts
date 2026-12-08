@@ -10,3 +10,4 @@ export {
 export * from "./primitives/index";
 export * from "./workbench/index";
 export * from "./themes/index";
+export * from "./tooltip/index";
