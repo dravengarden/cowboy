@@ -6,6 +6,7 @@ import {
   uiFocusControlBoxShadow,
   uiFocusItemBoxShadow,
   uiFocusItemSx,
+  uiFocusModalPaneSx,
   uiFocusRegionBoxShadow,
   uiFocusRegionSx,
 } from "../ui/primitives/focusStyles";
@@ -94,6 +95,17 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus"
   ] as Record<string, unknown>;
   expect(currentSessionFocus).toMatchObject(uiFocusItemSx(true));
+  // Transcript message cards use clip-safe inward item focus and soften the outer
+  // Conversation pane perimeter so full-width assistant replies never stack two
+  // competing bright frames 8px apart.
+  const messageBodyFocus = root[
+    "& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] [data-desktop-item]:has([data-transcript-message-body]):is(:focus, :focus-visible) [data-transcript-message-body], & [data-desktop-item]:has([data-transcript-message-body]):focus-visible [data-transcript-message-body]"
+  ] as Record<string, unknown>;
+  expect(messageBodyFocus).toMatchObject(uiFocusItemSx(true));
+  const softenedTranscriptPane = root[
+    `${PROMOTED_DESKTOP_PANE_SELECTOR}:has([data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible))::after`
+  ] as Record<string, unknown>;
+  expect(softenedTranscriptPane).toEqual(uiFocusModalPaneSx());
 });
 
 test("Desktop focused items never regress to lopsided left-only accent bars", async () => {

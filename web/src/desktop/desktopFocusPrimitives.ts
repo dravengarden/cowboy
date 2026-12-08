@@ -25,6 +25,7 @@ import {
   uiFocusDesktopControlsSx,
   uiFocusItemBoxShadow,
   uiFocusItemSx,
+  uiFocusModalPaneSx,
   uiFocusRegionBoxShadow,
   uiFocusRegionFrameSx,
   uiFocusRegionSx,
@@ -99,21 +100,32 @@ const OUTSIDE_LAYER =
   ":not(:where([data-ui-exclusive-layer], [data-ui-exclusive-layer] *, [data-desktop-focus-layer] *, [role='dialog'] *, [role='menu'] *))";
 
 function transcriptMessageBodyFocusSx() {
+  const activeTranscriptItem =
+    "[data-desktop-transcript-scroller] [data-desktop-item]:is(:focus, :focus-visible)";
   return {
     // Transcript user bubbles and assistant cards sit inside padded row
-    // wrappers: hug the actual card/bubble directly so focus never boxes empty
-    // horizontal whitespace or a bottom gutter strip below the card.
-    "& [data-desktop-item]:has([data-transcript-message-body]):focus-visible": {
-      outline: "none",
-      boxShadow: "none",
-      bgcolor: "transparent",
-    },
-    "& [data-desktop-item]:has([data-transcript-message-body]):focus-visible [data-transcript-message-body]":
+    // wrappers: hug the actual card/bubble directly with clip-safe inward
+    // focus so the ring never bleeds into the 8px gutter or clips flat at
+    // scrollport edges, and never stacks a double neon halo against the pane.
+    "& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] [data-desktop-item]:has([data-transcript-message-body]):is(:focus, :focus-visible), & [data-desktop-item]:has([data-transcript-message-body]):focus-visible":
       {
-        ...uiFocusItemSx(false),
+        outline: "none",
+        boxShadow: "none",
+        bgcolor: "transparent",
       },
+    "& [data-desktop-region='conversation.transcript'][data-desktop-focused='true'] [data-desktop-item]:has([data-transcript-message-body]):is(:focus, :focus-visible) [data-transcript-message-body], & [data-desktop-item]:has([data-transcript-message-body]):focus-visible [data-transcript-message-body]":
+      {
+        ...uiFocusItemSx(true),
+      },
+    // Soften the outer Conversation pane perimeter while an inner transcript
+    // item owns focus so a full-width assistant card never shows two competing
+    // bright focus frames 8px apart.
+    [`${PROMOTED_DESKTOP_PANE_SELECTOR}:has(${activeTranscriptItem})::after`]:
+      uiFocusModalPaneSx(),
+    [`& [data-desktop-region='conversation.transcript'][data-desktop-focused='true']:has(${activeTranscriptItem})::after`]:
+      uiFocusModalPaneSx(),
     [`${COVERED_WORKSPACE} [data-desktop-item]:has([data-transcript-message-body])${OUTSIDE_LAYER}:is(:focus, :focus-visible) [data-transcript-message-body]`]:
-      uiFocusItemSx(false, false),
+      uiFocusItemSx(true, false),
   };
 }
 
