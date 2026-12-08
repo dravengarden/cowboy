@@ -50,6 +50,26 @@
       }
     },
     {
+      "id": "sol-6-2-high",
+      "name": "Sol 6.2 · High",
+      "detail": "GPT-6.2-Sol · High reasoning",
+      "is_default": false,
+      "values": {
+        "model": "gpt-6.2-sol",
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "sol-6-2-xhigh",
+      "name": "Sol 6.2 · XHigh",
+      "detail": "GPT-6.2-Sol · Extra high reasoning",
+      "is_default": false,
+      "values": {
+        "model": "gpt-6.2-sol",
+        "reasoning_effort": "xhigh"
+      }
+    },
+    {
       "id": "astra-medium",
       "name": "Astra · Medium",
       "detail": "GPT-6.2-Astra · Medium reasoning",
