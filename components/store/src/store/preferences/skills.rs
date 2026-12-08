@@ -1,6 +1,8 @@
 //! Owner-persisted Skill configuration. Config is priority guidance, never an
 //! admission grant. The absent review group is the legacy-Tools cutover bit.
 use super::Preferences;
+use cowboy_provider_sdk::CodexDelegationConfig;
+use cowboy_wire::delegation_goal::MAX_GOAL_TOKEN_BUDGET;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -180,6 +182,8 @@ pub struct DelegationSkillConfig {
     pub default_max_parallel: u8,
     pub availability_fallback: String,
     pub post_delivery_review: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex: Option<CodexDelegationConfig>,
 }
 
 fn strings(values: &[&str]) -> Vec<String> {
@@ -212,6 +216,7 @@ impl Default for DelegationSkillConfig {
             default_max_parallel: 3,
             availability_fallback: "switch_executor_then_planner".into(),
             post_delivery_review: "off".into(),
+            codex: None,
         }
     }
 }
@@ -286,6 +291,10 @@ impl DelegationSkillConfig {
             && (1..=8).contains(&self.default_max_parallel)
             && AVAILABILITY_FALLBACKS.contains(&self.availability_fallback.as_str())
             && POST_DELIVERY_REVIEWS.contains(&self.post_delivery_review.as_str())
+            && self
+                .codex
+                .as_ref()
+                .is_none_or(|config| config.validate(MAX_GOAL_TOKEN_BUDGET).is_ok())
     }
 }
 
@@ -455,6 +464,46 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn delegation_codex_defaults_are_optional_and_closed() {
+        let defaults = defaults();
+        assert!(defaults["delegation"].get("codex").is_none());
+        let mut config = defaults.clone();
+        config["delegation"]["codex"] = json!({
+            "memory_recall": true,
+            "web_search": "cached",
+            "fast_mode": true,
+            "service_tier": "fast",
+            "goal_token_budget": MAX_GOAL_TOKEN_BUDGET
+        });
+        assert!(valid_patch(&config));
+        let decoded = SkillsPreferences::decode(&Preferences {
+            values: config.clone(),
+            ..sample()
+        })
+        .unwrap();
+        assert_eq!(decoded.config("delegation").unwrap(), config["delegation"]);
+        for invalid in [
+            json!({"raw_args": ["-c", "arbitrary=true"]}),
+            json!({"memory_recall": "true"}),
+            json!({"web_search": "unknown"}),
+            json!({"fast_mode": true, "service_tier": "flex"}),
+            json!({"goal_token_budget": 0}),
+            json!({"goal_token_budget": MAX_GOAL_TOKEN_BUDGET + 1}),
+        ] {
+            config["delegation"]["codex"] = invalid.clone();
+            assert!(!valid_patch(&config), "{invalid}");
+            assert!(
+                SkillsPreferences::decode(&Preferences {
+                    values: config.clone(),
+                    ..sample()
+                })
+                .is_err(),
+                "{invalid}"
+            );
+        }
+    }
+
+    #[test]
     fn default_and_worst_case_encoded_loads_fit() {
         assert!(valid_patch(&defaults()));
         let mut prefs = sample();
@@ -488,6 +537,13 @@ pub(super) mod tests {
         delegation.executors.complex = delegation.executors.simple.clone();
         delegation.explicit_only = review.explicit_only.clone();
         delegation.keep_in_planner = slugs();
+        delegation.codex = Some(CodexDelegationConfig {
+            memory_recall: Some(false),
+            web_search: Some(cowboy_provider_sdk::DelegationWebSearch::Disabled),
+            fast_mode: Some(false),
+            service_tier: Some(cowboy_provider_sdk::DelegationServiceTier::Default),
+            goal_token_budget: Some(MAX_GOAL_TOKEN_BUDGET),
+        });
         prefs.values = json!({"review":review,"delegation":delegation});
         let decoded = SkillsPreferences::decode(&prefs).unwrap();
         assert!(decoded.within_budget());

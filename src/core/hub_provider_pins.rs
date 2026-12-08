@@ -528,6 +528,45 @@ impl Hub {
         Ok(())
     }
 
+    /// The delegation's launch profile is a creation-time decision, not a
+    /// preference to re-resolve when its worker resumes or is replaced.
+    pub(crate) fn delegation_launch(
+        &self,
+        session_id: &str,
+    ) -> Result<Option<crate::runtime_wire::DelegationLaunchSpec>, String> {
+        let key = format!("{}{session_id}", settings_keys::DELEGATION_TASK_PREFIX);
+        let Some(task) = self.setting(&key) else {
+            return Ok(None);
+        };
+        let Some(value) = task
+            .as_object()
+            .ok_or("Invalid persisted delegation task")?
+            .get("delegation_launch")
+        else {
+            return Ok(None);
+        };
+        let launch: crate::runtime_wire::DelegationLaunchSpec =
+            serde_json::from_value(value.clone())
+                .map_err(|error| format!("Invalid persisted delegation launch: {error}"))?;
+        if let Some(config) = &launch.codex {
+            config
+                .validate(crate::runtime_wire::delegation_goal::MAX_GOAL_TOKEN_BUDGET)
+                .map_err(|error| error.to_string())?;
+        }
+        Ok(Some(launch))
+    }
+
+    fn matches_delegation_launch(&self, worker: &WorkerSnapshot) -> bool {
+        self.delegation_launch(&worker.session_id)
+            .is_ok_and(|expected| {
+                expected.as_ref()
+                    == worker
+                        .launch
+                        .as_ref()
+                        .and_then(|launch| launch.delegation_launch.as_ref())
+            })
+    }
+
     /// Settle an interrupted Provider reload against the surviving native
     /// worker. The reset and write-behind persistence travel independently;
     /// after reconnect the actual owner, not an unacknowledged intent, defines
@@ -539,6 +578,9 @@ impl Hub {
     /// the session's bound execution/provider tuple.
     pub fn matches_runtime_snapshot_binding(&self, worker: &WorkerSnapshot) -> bool {
         !self.session_info(&worker.session_id).is_some_and(|info| {
+            if !self.matches_delegation_launch(worker) {
+                return true;
+            }
             let enforce_binding = info.meta.execution_binding.is_some()
                 || !info.meta.provider_account_id.is_default()
                 || self.is_provider_reload_pin_fenced_for_reconcile(&worker.session_id, &info.meta);
@@ -567,6 +609,9 @@ impl Hub {
     }
 
     pub fn reconcile_provider_release(&self, worker: &WorkerSnapshot) {
+        if !self.matches_delegation_launch(worker) {
+            return;
+        }
         // Only a worker that still runs defines the release. An exited worker's
         // stale launch would undo a dormant re-pin, which the next open then
         // re-pins again, every time the Machine restates its snapshots.

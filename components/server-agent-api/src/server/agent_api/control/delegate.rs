@@ -1,6 +1,8 @@
 use super::*;
 use crate::provider_account::ProviderAccountId;
+use crate::runtime_wire::DelegationLaunchSpec;
 use crate::runtime_wire::delegation_goal::{DelegationGoal, MAX_GOAL_TOKEN_BUDGET};
+use cowboy_provider_sdk::{CodexDelegationConfig, DelegationRuntimeProfile, DelegationWebSearch};
 use web::sol_delegation::gate;
 
 /// Version 2 (2026-12-05): executors wait for background commands they started
@@ -38,6 +40,8 @@ pub(super) struct Delegate {
     wait_ms_before_async: Option<u64>,
     goal_mode: Option<bool>,
     goal_token_budget: Option<u64>,
+    memory_recall: Option<bool>,
+    web_search: Option<DelegationWebSearch>,
     // Accepted for old clients, but no longer affects routing or admission.
     #[serde(default, rename = "owner_requested")]
     _owner_requested: Option<bool>,
@@ -98,6 +102,27 @@ fn compact_field(text: &str, limit: usize) -> String {
 }
 
 impl Delegate {
+    fn launch(&self, provider: &str) -> Result<Option<DelegationLaunchSpec>, ActionError> {
+        if provider != "codex" {
+            if self.memory_recall.is_some() || self.web_search.is_some() {
+                return Err(ActionError::argument(
+                    "memory_recall and web_search are only valid for codex",
+                ));
+            }
+            return Ok(None);
+        }
+        let config = CodexDelegationConfig {
+            memory_recall: self.memory_recall,
+            web_search: self.web_search,
+            goal_token_budget: self.goal_token_budget,
+            ..Default::default()
+        };
+        Ok(Some(DelegationLaunchSpec {
+            profile: DelegationRuntimeProfile::ExecutorV1,
+            codex: (!config.is_empty()).then_some(config),
+        }))
+    }
+
     fn goal(
         &self,
         provider: &str,
@@ -186,6 +211,7 @@ impl Delegate {
         let goal = request.goal(provider, task, &paths).map_err(|_| ActionError::argument(format!(
             "goal_mode:true is only valid for codex; goal_token_budget requires an enabled goal and must be 1..={MAX_GOAL_TOKEN_BUDGET}"
         )))?;
+        let launch = request.launch(provider)?;
         let contract = if goal.is_some() {
             EXECUTOR_CONTRACT_V3_GOAL
         } else {
@@ -219,8 +245,44 @@ impl Delegate {
         if let Some(goal) = goal {
             setting["delegation_goal"] = json!(goal);
         }
+        // This is a requested profile, not yet a persisted launch. Creation
+        // checks the actual pinned generation under its preparation hold.
+        if let Some(launch) = launch {
+            setting["delegation_launch"] = json!(launch);
+        }
         Ok((create, setting))
     }
+}
+
+/// Merge only the admitted caller's allowlisted overrides. A configured goal
+/// budget is both the default and the maximum, never an expandable allowance.
+fn merge_codex_defaults(
+    setting: &mut Value,
+    defaults: &CodexDelegationConfig,
+) -> Result<(), &'static str> {
+    let mut launch: DelegationLaunchSpec =
+        serde_json::from_value(setting["delegation_launch"].clone())
+            .map_err(|_| "invalid_argument")?;
+    let overrides = launch.codex.take().unwrap_or_default();
+    if let (Some(ceiling), Some(requested)) =
+        (defaults.goal_token_budget, overrides.goal_token_budget)
+        && requested > ceiling
+    {
+        return Err("invalid_argument");
+    }
+    let effective = defaults.merge_over(&overrides);
+    effective
+        .validate(MAX_GOAL_TOKEN_BUDGET)
+        .map_err(|_| "invalid_argument")?;
+    if let Some(raw) = setting.get_mut("delegation_goal") {
+        let mut goal: DelegationGoal =
+            serde_json::from_value(raw.clone()).map_err(|_| "invalid_argument")?;
+        goal.token_budget = effective.goal_token_budget;
+        *raw = json!(goal);
+    }
+    launch.codex = (!effective.is_empty()).then_some(effective);
+    setting["delegation_launch"] = json!(launch);
+    Ok(())
 }
 
 pub(super) fn delegated_product_request(
@@ -251,6 +313,9 @@ pub(super) fn delegated_product_request(
         if let Some(goal) = goal {
             request.extensions_mut().insert(goal);
         }
+        request
+            .extensions_mut()
+            .insert(web::SessionDelegationTask::new(setting.clone())?);
     }
     Ok(request)
 }
@@ -263,12 +328,23 @@ pub(super) async fn admit(
     auth: &web::AuthenticatedProductRequest,
     parent: &SessionMeta,
     create: &mut Value,
-    delegation: &Value,
+    delegation: &mut Value,
 ) -> Result<Option<gate::Reservation>, Value> {
     use super::super::super::provider_accounts;
     let provider = create["body"]["provider"]
         .as_str()
         .ok_or_else(|| refuse("invalid_preset"))?;
+    // Read owner defaults only for a new admitted operation. Retrying an old
+    // receipt never depends on current settings or a changed budget ceiling.
+    if provider == "codex" {
+        let defaults = web::cowboy_skills::read_owner(state, &auth.principal.user_id)
+            .await
+            .map_err(refuse)?
+            .delegation
+            .and_then(|config| config.codex)
+            .unwrap_or_default();
+        merge_codex_defaults(delegation, &defaults).map_err(refuse)?;
+    }
     let preset = delegation["preset"]
         .as_str()
         .ok_or_else(|| refuse("invalid_preset"))?;
@@ -768,7 +844,7 @@ mod tests {
         assert_eq!(
             without_goal,
             json!({"task_id":"t3","owns":["src/core.rs"],"planner":"planner","contract":"v3","base":null,
-                "preset":"codex/sol-max","goal_mode":true})
+                "preset":"codex/sol-max","goal_mode":true,"delegation_launch":{"profile":"executor_v1"}})
         );
         let goal: DelegationGoal = serde_json::from_value(goal).unwrap();
         assert!(goal.valid());
@@ -891,6 +967,153 @@ mod tests {
                 Err("invalid_argument")
             );
         }
+    }
+
+    #[test]
+    fn delegation_codex_caller_overrides_and_owner_ceiling() {
+        let hub = crate::core::Hub::new();
+        let parent =
+            web::capability_exposure::test_support::register(&hub, "planner", "codex", false);
+        let actor = crate::session_folders::FolderActor::local();
+        let prepare = |preset: &str, overrides: Value| {
+            let mut input =
+                json!({"preset":preset,"title":"Executor","task_id":"t","brief":"Work."});
+            input
+                .as_object_mut()
+                .unwrap()
+                .extend(overrides.as_object().unwrap().clone());
+            Delegate::prepare(&hub, &actor, &parent, input)
+                .map(|(_, setting)| setting)
+                .map_err(|error| error.code)
+        };
+        let defaults: CodexDelegationConfig = serde_json::from_value(json!({
+            "memory_recall":true,"web_search":"cached","fast_mode":true,
+            "service_tier":"fast","goal_token_budget":100
+        }))
+        .unwrap();
+        for (overrides, expected, budget) in [
+            (json!({}), json!(defaults), 100),
+            (
+                json!({"memory_recall":false,"web_search":"live","goal_token_budget":75}),
+                json!({"memory_recall":false,"web_search":"live","fast_mode":true,
+                    "service_tier":"fast","goal_token_budget":75}),
+                75,
+            ),
+        ] {
+            let mut setting = prepare("codex/sol-max", overrides).unwrap();
+            merge_codex_defaults(&mut setting, &defaults).unwrap();
+            assert_eq!(
+                setting["delegation_launch"],
+                json!({"profile":"executor_v1","codex":expected})
+            );
+            assert_eq!(setting["delegation_goal"]["tokenBudget"], budget);
+        }
+        let mut beyond = prepare("codex/sol-max", json!({"goal_token_budget":101})).unwrap();
+        assert_eq!(
+            merge_codex_defaults(&mut beyond, &defaults),
+            Err("invalid_argument")
+        );
+        let mut empty = prepare("codex/sol-max", json!({})).unwrap();
+        merge_codex_defaults(&mut empty, &CodexDelegationConfig::default()).unwrap();
+        assert_eq!(empty["delegation_launch"], json!({"profile":"executor_v1"}));
+        assert!(empty["delegation_goal"].get("tokenBudget").is_none());
+
+        for provider in ["claude-code", "antigravity", "codex-deepseek"] {
+            let preset = format!("{provider}/default");
+            assert!(
+                prepare(&preset, json!({}))
+                    .unwrap()
+                    .get("delegation_launch")
+                    .is_none()
+            );
+            for overrides in [
+                json!({"memory_recall":false}),
+                json!({"web_search":"disabled"}),
+            ] {
+                assert_eq!(prepare(&preset, overrides), Err("invalid_argument"));
+            }
+        }
+        for invalid in [
+            json!({"fast_mode":true}),
+            json!({"service_tier":"fast"}),
+            json!({"web_search":"unknown"}),
+            json!({"memory_recall":"true"}),
+        ] {
+            assert_eq!(prepare("codex/sol-max", invalid), Err("invalid_argument"));
+        }
+    }
+
+    #[tokio::test]
+    async fn delegation_admission_reads_the_owner_codex_defaults() {
+        use crate::store::preferences::{PreferenceChange, PreferenceResult, SKILLS_SCOPE};
+        use web::capability_exposure::test_support::{Fixture, OWNER_ID};
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let parent = fixture.add("planner", "codex", false).await;
+        let config = json!({
+            "memory_recall":true,"web_search":"cached","fast_mode":true,
+            "service_tier":"fast","goal_token_budget":100
+        });
+        let mut defaults = crate::store::preferences::skills::defaults();
+        defaults["delegation"]["codex"] = config.clone();
+        assert!(matches!(
+            state
+                .store
+                .as_ref()
+                .unwrap()
+                .update_preferences(
+                    OWNER_ID,
+                    "owner-delegation-defaults",
+                    &PreferenceChange {
+                        scope: SKILLS_SCOPE.into(),
+                        expected_revision: 0,
+                        changes: json!({"delegation":defaults["delegation"]}),
+                    }
+                )
+                .await
+                .unwrap(),
+            PreferenceResult::Applied(_)
+        ));
+        let auth = web::AuthenticatedProductRequest {
+            principal: crate::product_auth::ProductPrincipal {
+                user_id: OWNER_ID.into(),
+                username: "owner".into(),
+                role: crate::admin::AdminRole::Owner,
+            },
+            caller: crate::prompt_origin::RequestCaller::agent(&parent.id),
+            cookie_session: None,
+            device_identity: None,
+            permissions: None,
+        };
+        let actor = web::folder_actor(state, &auth.principal);
+        let make = |budget: Option<u64>| {
+            Delegate::prepare(
+                &state.hub,
+                &actor,
+                &parent,
+                json!({
+                    "preset":"codex/sol-max","title":"Executor","task_id":"t","brief":"Work.",
+                    "goal_token_budget":budget
+                }),
+            )
+            .unwrap()
+        };
+        let (mut create, mut setting) = make(Some(101));
+        let refusal = admit(state, &auth, &parent, &mut create, &mut setting)
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(refusal["error"], "invalid_argument");
+        let (mut create, mut setting) = make(None);
+        // The fixture lacks a ready workspace, so creation is refused after
+        // defaults have been resolved, without any effect on the Machine.
+        assert!(
+            admit(state, &auth, &parent, &mut create, &mut setting)
+                .await
+                .is_err()
+        );
+        assert_eq!(setting["delegation_launch"]["codex"], config);
+        assert_eq!(setting["delegation_goal"]["tokenBudget"], 100);
     }
 
     #[test]

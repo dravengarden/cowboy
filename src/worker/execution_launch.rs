@@ -50,6 +50,70 @@ pub(super) fn validate_automation_run_binding(
     Ok(automation_run)
 }
 
+pub(super) fn worker_launch_declaration(
+    args: &WorkerArgs,
+    provider_behavior: Option<cowboy_provider_sdk::ProviderBehaviorContract>,
+    context_budget: Option<crate::deepseek_context::ContextBudget>,
+    cache_protection: Option<bool>,
+) -> crate::runtime_wire::StartSession {
+    crate::runtime_wire::StartSession {
+        session_id: args.session_id.clone(),
+        provider: args.provider.clone(),
+        provider_version: args.provider_version.clone(),
+        provider_generation_digest: args.provider_generation_digest.clone(),
+        provider_account_id: args.provider_account_id.clone(),
+        provider_auth_generation: args.provider_auth_generation,
+        provider_credential_auth_generation: args.provider_credential_auth_generation,
+        provider_behavior,
+        cwd: args.cwd.display().to_string(),
+        agent_session_id: args.resume.clone(),
+        system: args.system,
+        context_window: context_budget.map(|value| value.context_window),
+        auto_compact_token_limit: context_budget.map(|value| value.auto_compact_token_limit),
+        cache_protection,
+        generation: args.generation.clone(),
+        fallback_for: args.fallback_for.clone(),
+        adopt_only: false,
+        execution_binding: args.execution_binding.clone(),
+        extensions: None,
+        mcp_plan: args.mcp_plan.clone(),
+        native_fork: args.native_fork.clone().map(Box::new),
+        subagent_policy: args.subagent_policy.clone(),
+        swarm_policy: args.swarm_policy.clone().map(Box::new),
+        workflow_agent_policy: args.workflow_agent_policy.clone().map(Box::new),
+        delegation_launch: args.delegation_launch.clone(),
+    }
+}
+
+/// The signed profile owns the default arguments; only typed, admitted
+/// Codex overrides may add these environment values to a delegated launch.
+pub(super) fn apply_delegation_config(
+    spec: &mut LaunchSpec,
+    config: Option<&cowboy_provider_sdk::CodexDelegationConfig>,
+) -> Result<()> {
+    const MEMORY_RECALL: &str = "COWBOY_CODEX_DELEGATION_MEMORY_RECALL";
+    const CONFIG_ARGS: &str = "COWBOY_CODEX_DELEGATION_CONFIG_ARGS";
+    // Absence is the signed profile default. Never take either override from
+    // an inherited worker environment, including an explicit recall opt-out.
+    for name in [MEMORY_RECALL, CONFIG_ARGS] {
+        spec.package_remove_env.insert(name.into());
+        spec.env.remove(name);
+    }
+    let Some(config) = config else {
+        return Ok(());
+    };
+    config.validate(crate::runtime_wire::delegation_goal::MAX_GOAL_TOKEN_BUDGET)?;
+    if config.memory_recall == Some(true) {
+        spec.env.insert(MEMORY_RECALL.into(), "1".into());
+    }
+    let extra = config.to_codex_config_args();
+    if !extra.is_empty() {
+        spec.env
+            .insert(CONFIG_ARGS.into(), serde_json::to_string(&extra)?);
+    }
+    Ok(())
+}
+
 /// Select the exact signed alternate argument only for a finalized colocated
 /// declaration. No ambient environment or missing descriptor can select it.
 fn select_colocated_profile(args: &WorkerArgs, spec: &mut LaunchSpec) -> Result<bool> {
@@ -520,6 +584,7 @@ pub(super) fn colocated_worker_args(
         subagent_policy: None,
         swarm_policy: None,
         workflow_agent_policy: None,
+        delegation_launch: None,
     }
 }
 

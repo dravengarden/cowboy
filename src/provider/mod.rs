@@ -409,6 +409,7 @@ pub enum LaunchProfile {
     Ordinary,
     Managed(cowboy_provider_sdk::ManagedRuntimeProfile),
     Automation(cowboy_provider_sdk::AutomationRuntimeProfile),
+    Delegation(cowboy_provider_sdk::DelegationRuntimeProfile),
 }
 
 /// Resolve and prepare the complete process tree for one detached worker.
@@ -435,11 +436,32 @@ pub async fn prepare_automation(
     prepare_profile(id, LaunchProfile::Automation(profile)).await
 }
 
+/// Prepare a worker using an exact signed delegation profile.
+pub async fn prepare_delegation(
+    id: &str,
+    profile: cowboy_provider_sdk::DelegationRuntimeProfile,
+) -> Result<PreparedLaunch> {
+    prepare_profile(id, LaunchProfile::Delegation(profile)).await
+}
+
 async fn prepare_profile(id: &str, profile: LaunchProfile) -> Result<PreparedLaunch> {
-    if std::env::var_os("COWBOY_PROVIDER_PACKAGE_PATH").is_none() {
+    prepare_profile_at(
+        id,
+        profile,
+        std::env::var_os("COWBOY_PROVIDER_PACKAGE_PATH").map(PathBuf::from),
+    )
+    .await
+}
+
+async fn prepare_profile_at(
+    id: &str,
+    profile: LaunchProfile,
+    package_path: Option<PathBuf>,
+) -> Result<PreparedLaunch> {
+    let Some(package_path) = package_path else {
         ensure!(
             matches!(profile, LaunchProfile::Ordinary),
-            "managed and automation runs require an exact signed Provider package"
+            "managed, automation and delegation runs require an exact signed Provider package"
         );
         let spec = lookup(id).with_context(|| format!("unknown provider {id:?}"))?;
         return Ok(PreparedLaunch {
@@ -450,8 +472,8 @@ async fn prepare_profile(id: &str, profile: LaunchProfile) -> Result<PreparedLau
             codex_request_observation: false,
             preset_options: std::collections::BTreeSet::new(),
         });
-    }
-    prepare_package_launch(id, profile).await
+    };
+    prepare_package_launch(id, profile, package_path).await
 }
 
 /// Controller-side placeholder for an immutable Provider generation that will
@@ -479,11 +501,11 @@ pub fn remote_generation(id: &str) -> Option<LaunchSpec> {
 /// Resolve a signed, Machine-validated Provider generation supplied to this
 /// worker and start every declared sidecar before the ACP adapter. All links
 /// are closed SDK values; no shell interpolation or Provider code is involved.
-async fn prepare_package_launch(id: &str, profile: LaunchProfile) -> Result<PreparedLaunch> {
-    let package_path = PathBuf::from(
-        std::env::var_os("COWBOY_PROVIDER_PACKAGE_PATH")
-            .context("exact Provider worker has no package path")?,
-    );
+async fn prepare_package_launch(
+    id: &str,
+    profile: LaunchProfile,
+    package_path: PathBuf,
+) -> Result<PreparedLaunch> {
     let bytes = std::fs::read(&package_path)
         .with_context(|| format!("reading Provider package {}", package_path.display()))?;
     let package =
@@ -499,6 +521,10 @@ async fn prepare_package_launch(id: &str, profile: LaunchProfile) -> Result<Prep
             .manifest
             .runtime
             .automation_launch_arguments(auto_profile)?,
+        LaunchProfile::Delegation(delegation) => package
+            .manifest
+            .runtime
+            .delegation_launch_arguments(delegation)?,
     };
     ensure!(
         package.manifest.id == id,
@@ -1469,6 +1495,35 @@ mod tests {
                 &commands,
             )
             .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn delegation_profile_requires_exact_package_and_declared_profile() {
+        let profile = super::LaunchProfile::Delegation(
+            cowboy_provider_sdk::DelegationRuntimeProfile::ExecutorV1,
+        );
+        let result = super::prepare_profile_at("codex", profile, None).await;
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("exact signed Provider package")
+        );
+        let source: StandardProviderSource =
+            serde_json::from_str(include_str!("../../plugins/codex/provider.json")).unwrap();
+        let package = build_package(source.compile().unwrap()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("package.json");
+        std::fs::write(&path, serde_json::to_vec(&package).unwrap()).unwrap();
+        let result = super::prepare_profile_at("codex", profile, Some(path)).await;
+        assert!(
+            result
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("signed delegation profile")
         );
     }
 

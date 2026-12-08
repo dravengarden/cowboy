@@ -80,10 +80,19 @@ impl Spawn {
             );
             if let Some(delegation) = delegation.as_ref() {
                 result["task_id"] = delegation["task_id"].clone();
-                state.hub.set_setting(key.clone(), delegation.clone());
+            }
+            // The product creation handler has already persisted the task
+            // with the exact pinned generation's launch spec. Never replace
+            // it with the admission-time candidate, especially on legacy
+            // Provider packages that do not declare executor_v1.
+            let legacy = delegation.as_ref().filter(|setting| {
+                state.hub.setting(&key).is_none() && setting.get("delegation_launch").is_none()
+            });
+            if let Some(setting) = legacy {
+                state.hub.set_setting(key.clone(), setting.clone());
             }
             state.hub.refresh_session_sidebar_meta(&session);
-            if let Some(delegation) = delegation.as_ref()
+            if let Some(delegation) = legacy
                 && let Some(store) = state.store.as_ref()
                 && let Err(error) = store.put_setting(&key, delegation).await
             {
@@ -227,5 +236,45 @@ mod sidebar_parent_tests {
                     if session.id == id && session.parent_relation == Some(relation))
             ));
         }
+    }
+
+    #[tokio::test]
+    async fn delegation_finish_preserves_the_prelaunch_pinned_setting() {
+        use crate::server::capability_exposure::test_support::{Fixture, OWNER_ID};
+
+        let fixture = Fixture::new(Arc::new(crate::server::agent_api::Bridge)).await;
+        let state = &fixture.state;
+        let actor = FolderActor {
+            user_id: Some(OWNER_ID.into()),
+            sees_all: false,
+        };
+        fixture.add("planner", "codex", false).await;
+        fixture.add("executor", "codex", false).await;
+        let key = format!(
+            "{}executor",
+            crate::core::settings_keys::DELEGATION_TASK_PREFIX
+        );
+        let store = state.store.as_ref().unwrap();
+        // The package selected during creation was legacy, so only the
+        // request-time candidate contains executor_v1.
+        let pinned = json!({"planner":"planner","task_id":"t1"});
+        let mut candidate = pinned.clone();
+        candidate["delegation_launch"] = json!({"profile":"executor_v1"});
+        store.put_setting(&key, &pinned).await.unwrap();
+        state.hub.set_setting(key.clone(), pinned.clone());
+        let spawn = Spawn::prepare(&mut json!({"body":{"folder_id":""}})).unwrap();
+        let mut result = json!({"http_status":201, "result":{"session_id":"executor"}});
+        spawn
+            .finish(state, "planner", &actor, &mut result, Some(candidate))
+            .await;
+        assert_eq!(result["task_id"], "t1");
+        assert_eq!(state.hub.setting(&key), Some(pinned.clone()));
+        assert!(
+            store
+                .load_settings()
+                .await
+                .unwrap()
+                .contains(&(key, pinned))
+        );
     }
 }
