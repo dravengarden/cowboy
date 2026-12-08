@@ -5,7 +5,6 @@ import {
   DropdownCaret,
   OpensChevron,
   type KeycapState,
-  UI_RADIUS,
   UI_CHIP_LABEL,
   uiHitSlop,
   uiSize,
@@ -73,9 +72,12 @@ export function PromptChip({
   const { id, label, icon, reading, tone = "neutral", active, disabled, onClick } = spec;
   const tokens = useUiTokens();
   const keys = promptKey(spec);
+  const solidPrimary = tone === "primary" && !disabled;
   const palette =
     tone === "primary"
-      ? { bg: tokens.accent.main, fg: tokens.accent.contrastText, border: tokens.accent.main }
+      ? disabled
+        ? { bg: tokens.surface.subtle, fg: tokens.text.muted, border: tokens.border.subtle }
+        : { bg: tokens.accent.main, fg: tokens.accent.contrastText, border: tokens.accent.main }
       : tone === "danger" || tone === "error"
         ? {
             bg: tokens.tones.error.bg,
@@ -86,7 +88,8 @@ export function PromptChip({
           ? { bg: tokens.accent.softBg, fg: tokens.accent.fg, border: tokens.accent.softBorder }
           : { bg: tokens.surface.panel, fg: tokens.text.secondary, border: tokens.border.subtle };
   const keyState: KeycapState = disabled || !inScope ? "inactive" : active ? "active" : "available";
-  const radius = `${UI_RADIUS.control}px`;
+  // Unlike the fixed UI_RADIUS.control, the chip corner scales with its 24px height.
+  const radius = uiSize(5);
   return (
     <ButtonBase
       {...button}
@@ -114,8 +117,8 @@ export function PromptChip({
         height: uiSize(24),
         boxSizing: "border-box",
         ...uiHitSlop(24, spec.join ? "block" : "both"),
-        pl: uiSize(6),
-        pr: uiSize(tone === "primary" ? 6 : 3),
+        pl: uiSize(tone === "primary" ? 7 : 6),
+        pr: uiSize(tone === "primary" ? 5 : 3),
         flexShrink: 0,
         whiteSpace: "nowrap",
         borderRadius:
@@ -126,13 +129,13 @@ export function PromptChip({
               : radius,
         border: `1px solid ${spec.ghost ? "transparent" : palette.border}`,
         borderLeftColor:
-          spec.join === "right" && tone === "primary"
+          spec.join === "right" && solidPrimary
             ? `color-mix(in oklch, ${tokens.accent.contrastText} 28%, ${palette.border})`
             : undefined,
         bgcolor: spec.ghost && !active ? "transparent" : palette.bg,
         color: palette.fg,
         ...UI_CHIP_LABEL,
-        opacity: disabled ? 0.45 : 1,
+        ...(tone === "primary" ? { opacity: 1 } : { opacity: disabled ? 0.45 : 1 }),
         ...(tone === "primary" && { "& [data-ui-dropdown-caret]": { color: "inherit" } }),
         "&:hover:not(:disabled)": {
           bgcolor: tone === "primary" ? tokens.accent.solidHover : tokens.surface.hover,
@@ -171,7 +174,7 @@ export function PromptChip({
           keys={keys}
           state={keyState}
           size="xs"
-          surface={tone === "primary" ? "onSolid" : "default"}
+          surface={solidPrimary ? "onSolid" : "default"}
         />
       )}
       {spec.opens && <OpensChevron />}
