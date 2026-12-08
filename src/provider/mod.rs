@@ -552,15 +552,11 @@ async fn prepare_package_launch(
     reject_retired_account_sandbox(&package.manifest.runtime)?;
     let command = commands
         .get(&payload.launch_command)
-        .context("Provider launch command is absent from the Machine binding")?
-        .display()
-        .to_string();
-    if let Ok(machine_entrypoint) = std::env::var("COWBOY_PROVIDER_ENTRYPOINT") {
-        ensure!(
-            Path::new(&machine_entrypoint) == Path::new(&command),
-            "Machine Provider entrypoint disagrees with its component binding"
-        );
+        .context("Provider launch command is absent from the Machine binding")?;
+    if let Some(machine_entrypoint) = std::env::var_os("COWBOY_PROVIDER_ENTRYPOINT") {
+        verify_machine_entrypoint(Path::new(&machine_entrypoint), command)?;
     }
+    let command = command.display().to_string();
 
     let mut sidecars = Vec::new();
     let mut sidecar_urls = BTreeMap::new();
@@ -728,6 +724,21 @@ fn verified_component_commands(
         "Machine bound an undeclared Provider component command"
     );
     Ok(commands)
+}
+
+fn verify_machine_entrypoint(entrypoint: &Path, command: &Path) -> Result<()> {
+    ensure!(
+        entrypoint.is_absolute(),
+        "Machine Provider entrypoint is not absolute"
+    );
+    let resolved = entrypoint
+        .canonicalize()
+        .context("resolving Machine Provider entrypoint")?;
+    ensure!(
+        resolved == command,
+        "Machine Provider entrypoint disagrees with its component binding"
+    );
+    Ok(())
 }
 
 fn component_command<'a>(
@@ -1301,6 +1312,31 @@ mod tests {
     use crate::deepseek_context;
     use cowboy_provider_sdk::{StandardProviderSource, build_package, contract_fingerprint};
     use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+    #[test]
+    fn symlinked_machine_entrypoint_must_resolve_to_the_bound_component() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("cowboy-machine");
+        let generation = state.join("plugins/fixture/generations/exact/content");
+        std::fs::create_dir_all(&generation).unwrap();
+        let executable = generation.join("adapter");
+        std::fs::write(&executable, b"fixture").unwrap();
+        let command = executable.canonicalize().unwrap();
+        let alias = root.path().join("matrix-machine");
+        std::os::unix::fs::symlink(&state, &alias).unwrap();
+        let entrypoint = alias.join("plugins/fixture/generations/exact/content/adapter");
+        assert_ne!(entrypoint, command);
+        super::verify_machine_entrypoint(&entrypoint, &command).unwrap();
+        super::verify_machine_entrypoint(&command, &command).unwrap();
+
+        let other = generation.join("other");
+        std::fs::write(&other, b"fixture").unwrap();
+        assert!(super::verify_machine_entrypoint(&other, &command).is_err());
+        assert!(super::verify_machine_entrypoint(&generation.join("absent"), &command).is_err());
+        assert!(
+            super::verify_machine_entrypoint(std::path::Path::new("adapter"), &command).is_err()
+        );
+    }
 
     fn lookup_with(overrides: &[(&str, &str)], id: &str) -> Option<super::LaunchSpec> {
         let overrides: HashMap<_, _> = overrides.iter().copied().collect();

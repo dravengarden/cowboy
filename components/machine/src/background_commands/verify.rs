@@ -14,7 +14,9 @@ pub struct VerifyExpectations<'a> {
     pub pid: i32,
     pub expected_cgroup_suffix: Option<&'a str>,
     pub expected_cwd: &'a Path,
-    pub state_dir: &'a Path,
+    /// Resolved host path requiring a separate state mask. None only when
+    /// state is absent or already hidden by the verified private /tmp.
+    pub state_dir: Option<&'a Path>,
     pub passthrough_paths: &'a [PathBuf],
     pub gate_slots_target: &'a Path,
     pub extra_ro_mounts: &'a [PathBuf],
@@ -280,16 +282,21 @@ pub fn verify_pre_exec(expect: &VerifyExpectations<'_>) -> Result<()> {
             check_ro_tmpfs_mask(&child_mounts, runtime)?;
         }
     }
-    if expect.state_dir.exists() {
-        validate_state_dir_submounts(&child_mounts, expect.state_dir, expect.passthrough_paths)?;
+    if let Some(state_dir) = expect.state_dir {
+        validate_state_dir_submounts(&child_mounts, state_dir, expect.passthrough_paths)?;
     }
 
     // External configured sockets outside already-masked directories must be read-only masked.
     for sock in expect.external_sockets {
-        if !sock.exists() {
+        if !sock.try_exists()? {
             continue;
         }
-        let s = sock.to_string_lossy();
+        // Like the state mask, bind mounts over a configured socket path
+        // traversing a symlink appear at its resolved path in mountinfo.
+        let resolved = sock
+            .canonicalize()
+            .context("resolving external socket path")?;
+        let s = resolved.to_string_lossy();
         let Some(entry) = effective_mount(&child_mounts, &s) else {
             bail!("no mount entry covering external socket {}", sock.display());
         };
@@ -337,6 +344,58 @@ pub fn verify_pre_exec(_expect: &VerifyExpectations<'_>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn symlinked_state_dir_requires_canonical_mask_and_exact_passthroughs() {
+        use super::super::init::StateMask;
+        use std::fs;
+        use std::os::unix::fs::symlink;
+
+        let root = tempfile::tempdir_in("/var/tmp").unwrap();
+        let state = root.path().canonicalize().unwrap().join("cowboy-machine");
+        let alias = root.path().join("matrix-machine");
+        let workspace = state.join("worktrees/sess-1");
+        fs::create_dir_all(&workspace).unwrap();
+        symlink(&state, &alias).unwrap();
+
+        let mask = StateMask::resolve(&alias, &workspace, Some(&workspace))
+            .unwrap()
+            .unwrap();
+        assert_eq!(mask.state_dir, state);
+        assert_eq!(
+            mask.passthroughs.as_slice(),
+            std::slice::from_ref(&workspace)
+        );
+
+        // mount(2) records a mask on the real directory, not the symlink.
+        let root_mount = "1 1 8:1 / / rw - ext4 /dev/example rw\n";
+        let state_mount = format!("2 1 0:1 / {} ro - tmpfs none ro\n", state.display());
+        let allowed = format!(
+            "3 2 8:1 /wt {} rw - ext4 /dev/example rw\n",
+            workspace.display()
+        );
+        let verify = |mountinfo: &str| {
+            validate_state_dir_submounts(
+                &parse_mountinfo(mountinfo),
+                &mask.state_dir,
+                &mask.passthroughs,
+            )
+        };
+        assert!(verify(&format!("{root_mount}{state_mount}{allowed}")).is_ok());
+        assert!(verify(root_mount).is_err());
+        let alias_only = format!("2 1 0:1 / {} ro - tmpfs none ro\n", alias.display());
+        assert!(verify(&format!("{root_mount}{alias_only}")).is_err());
+        let writable = state_mount.replace(" ro", " rw");
+        assert!(verify(&format!("{root_mount}{writable}{allowed}")).is_err());
+
+        let unexpected = format!(
+            "4 2 8:1 /data {}/private rw - ext4 /dev/example rw\n",
+            state.display()
+        );
+        let err = verify(&format!("{root_mount}{state_mount}{allowed}{unexpected}")).unwrap_err();
+        assert!(err.to_string().contains("unexpected sub-mount"));
+    }
 
     #[test]
     fn shadowed_host_submount_under_state_dir_is_ignored_while_visible_submount_is_enforced() {
