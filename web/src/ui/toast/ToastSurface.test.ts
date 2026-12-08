@@ -29,16 +29,15 @@ const variants = [
 ] as const;
 
 for (const [variant, palette, icon] of variants) {
-  test(`Layer N ${variant} uses the same opaque, compact, semantically marked card`, () => {
+  test(`Layer N ${variant} uses the same frosted tinted glass card without a left accent bar`, () => {
     const html = render(h(ToastSurface, { variant, title: "Notice", detail: "Details" }));
     for (const piece of [
       `data-ui-toast="${variant}"`,
       "data-ui-toast-medallion",
       `data-testid="${icon}"`,
-      "background-color:var(--cb-surface-elevated)",
+      "backdrop-filter:blur(16px) saturate(140%)",
       `border:1px solid var(--cb-${palette}-border)`,
-      `border-left:3px solid var(--cb-${palette}-fg)`,
-      `background-image:linear-gradient(color-mix(in oklch, var(--cb-${palette}-solid) 9%, transparent)`,
+      `background-image:linear-gradient(135deg, color-mix(in oklch, var(--cb-${palette}-solid) 8%, transparent)`,
       "border-radius:8px",
       "box-shadow:var(--cb-shadow-overlay)",
       `min-width:min(${uiSize(260)}, ${TOAST_MAX_WIDTH})`,
@@ -47,13 +46,14 @@ for (const [variant, palette, icon] of variants) {
       "Details",
     ])
       assert.ok(html.includes(piece), `${variant}: missing ${piece}`);
+    assert.ok(!html.includes("border-left:3px"), `${variant}: must not render a left accent bar`);
     assert.equal(html.includes('role="alert"'), variant === "error");
   });
 }
 
-test("all registered Light/Dark theme washes retain readable text, glyph and rail contrast", () => {
-  assert.equal(toastWashOpacity("light"), 0.09);
-  assert.equal(toastWashOpacity("dark"), 0.16);
+test("all registered Light/Dark theme washes retain readable text and glyph contrast", () => {
+  assert.equal(toastWashOpacity("light"), 0.08);
+  assert.equal(toastWashOpacity("dark"), 0.14);
   for (const def of THEMES) {
     const tokens = uiTokensFor(def.appearance, resolvedTheme(def).nested);
     for (const [variant] of variants) {
@@ -63,12 +63,10 @@ test("all registered Light/Dark theme washes retain readable text, glyph and rai
         tokens.surface.elevated,
         toastWashOpacity(def.appearance),
       );
-      const medallion = formatColor(composite(parseColor(palette.bg), parseColor(wash)));
       const label = `${def.id}:${variant}`;
       assert.equal(parseColor(tokens.surface.elevated).a, 1, `${label} opaque base`);
       assert.ok(contrastRatio(tokens.text.primary, wash) >= 4.5, `${label} text`);
-      assert.ok(contrastRatio(palette.fg, medallion) >= 3, `${label} medallion`);
-      assert.ok(contrastRatio(palette.fg, wash) >= 3, `${label} rail`);
+      assert.ok(contrastRatio(palette.fg, wash) >= 3, `${label} glyph`);
       if (variant === "error") {
         const pill = formatColor(
           composite(parseColor(palette.bg), parseColor(tokens.surface.elevated)),

@@ -93,7 +93,7 @@ function ToastIcon({ variant }: { variant: ToastVariant }) {
 }
 
 export function toastWashOpacity(mode: CowboyUiTokens["mode"]): number {
-  return mode === "dark" ? 0.16 : 0.09;
+  return mode === "dark" ? 0.14 : 0.08;
 }
 
 /** A transient notice starts again when interaction ends. Unlike a Snackbar,
@@ -136,7 +136,16 @@ function useToastLifetime({ persistent, durationMs, onDismiss }: ToastSurfacePro
   };
 }
 
-function ToastActionButton({ action }: { action: ToastAction }) {
+function ToastActionButton({
+  action,
+  tone,
+  inlinePill = false,
+}: {
+  action: ToastAction;
+  tone: ReturnType<typeof toastTone>;
+  inlinePill?: boolean;
+}) {
+  const pillPrimary = inlinePill && action.kind === "primary";
   const button = (
     <Action
       variant={
@@ -150,16 +159,25 @@ function ToastActionButton({ action }: { action: ToastAction }) {
       pending={action.pending}
       onClick={action.onClick}
       sx={{
-        // Long localized/provider labels wrap instead of widening the card.
-        minWidth: action.iconOnly ? uiSize(28) : 0,
+        minWidth: action.iconOnly ? uiSize(24) : 0,
         maxWidth: "100%",
-        height: "auto",
-        minHeight: uiSize(28),
-        whiteSpace: "normal",
-        overflowWrap: "anywhere",
-        // The dismiss label rests directly on the semantic wash, where a
-        // community theme's secondary text is not guaranteed 4.5:1.
-        ...(action.kind === "dismiss" ? { color: tokenVar("text.primary") } : {}),
+        height: action.iconOnly ? uiSize(24) : "auto",
+        minHeight: uiSize(24),
+        px: action.iconOnly ? 0 : uiSize(9),
+        borderRadius: `${UI_RADIUS.pill}px`,
+        whiteSpace: "nowrap",
+        ...(pillPrimary
+          ? {
+              bgcolor: tone.bg,
+              color: tone.fg,
+              border: `1px solid ${tone.border}`,
+              "&:hover": {
+                bgcolor: cssTint(tone.solid, 0.2),
+                borderColor: tone.fg,
+              },
+            }
+          : {}),
+        ...(action.kind === "dismiss" ? { color: tokenVar("text.secondary") } : {}),
       }}
     >
       {action.iconOnly ? undefined : action.label}
@@ -194,7 +212,10 @@ function dismissAction(onDismiss: () => void): ToastAction {
 function ToastActions({
   actions = [],
   onDismiss,
-}: Pick<ToastSurfaceProps, "actions" | "onDismiss">) {
+  tone,
+}: Pick<ToastSurfaceProps, "actions" | "onDismiss"> & {
+  tone: ReturnType<typeof toastTone>;
+}) {
   const dismiss = onDismiss && !actions.some((action) => action.kind === "dismiss");
   if (!actions.length && !dismiss) return null;
   return (
@@ -206,9 +227,9 @@ function ToastActions({
       gap={uiSize(6)}
     >
       {actions.map((action) => (
-        <ToastActionButton key={action.id ?? action.label} action={action} />
+        <ToastActionButton key={action.id ?? action.label} action={action} tone={tone} />
       ))}
-      {dismiss && <ToastActionButton action={dismissAction(onDismiss)} />}
+      {dismiss && <ToastActionButton action={dismissAction(onDismiss)} tone={tone} />}
     </Stack>
   );
 }
@@ -233,8 +254,48 @@ function ToastProgress({ progress, variant }: { progress: number; variant: Toast
   );
 }
 
-/** Layer N: a compact, opaque semantic card, not a modal or a toolbar.
- * Plain messages and rich interactive carriers share exactly this grammar. */
+function toastSurfaceSx(
+  tokens: CowboyUiTokens,
+  tone: ReturnType<typeof toastTone>,
+  isRich: boolean,
+) {
+  const dark = tokens.mode === "dark";
+  const washStart = cssTint(tone.solid, toastWashOpacity(tokens.mode));
+  const washEnd = cssTint(tone.solid, dark ? 0.04 : 0.02);
+  return {
+    width: "fit-content",
+    minWidth: `min(${uiSize(260)}, ${TOAST_MAX_WIDTH})`,
+    maxWidth: TOAST_MAX_WIDTH,
+    boxSizing: "border-box",
+    flexShrink: 0,
+    position: "relative",
+    pointerEvents: "auto",
+    bgcolor: cssTint(tokens.surface.elevated, dark ? 0.86 : 0.9),
+    backgroundImage: `linear-gradient(135deg, ${washStart}, ${washEnd})`,
+    backdropFilter: "blur(16px) saturate(140%)",
+    WebkitBackdropFilter: "blur(16px) saturate(140%)",
+    border: `1px solid ${tone.border}`,
+    borderRadius: `${isRich ? UI_RADIUS.bubble : UI_RADIUS.panel}px`,
+    "&::before": {
+      content: '""',
+      position: "absolute",
+      inset: 0,
+      zIndex: -1,
+      borderRadius: "inherit",
+      boxShadow: `${tokens.shadow.overlay}, 0 6px 22px -6px ${cssTint(tone.solid, dark ? 0.28 : 0.18)}, inset 0 1px 0 ${tokens.border.specular}`,
+      pointerEvents: "none",
+    },
+    color: tokens.text.primary,
+    fontFamily: UI_FONT_FAMILY.ui,
+    lineHeight: 1.35,
+    px: uiSize(11),
+    py: uiSize(8),
+  } as const;
+}
+
+/** Layer N: Frosted Tinted Glass notification card — symmetrical 1px tinted
+ * hairline, translucent frosted backdrop, zero left accent stripe. Simple
+ * notices stay compact on one row; rich approval/action carriers expand cleanly. */
 export function ToastSurface(props: ToastSurfaceProps) {
   const {
     variant,
@@ -253,9 +314,13 @@ export function ToastSurface(props: ToastSurfaceProps) {
   } = props;
   const tokens = useUiTokens();
   const tone = toastTone(variant, tokens);
-  const wash = cssTint(tone.solid, toastWashOpacity(tokens.mode));
   const lifetime = useToastLifetime(props);
-  const headerDismiss = onDismiss && !actions?.length;
+  const actionList = actions ?? [];
+  const nonDismissCount = actionList.filter((action) => action.kind !== "dismiss").length;
+  const isRich = body != null || nonDismissCount > 1;
+  const inlineActions = !isRich && actionList.length > 0;
+  const needsExtraDismiss = onDismiss && !actionList.some((action) => action.kind === "dismiss");
+  const headerDismiss = Boolean(!isRich && needsExtraDismiss);
   const heading = (
     <Box
       data-ui-toast-title
@@ -264,6 +329,7 @@ export function ToastSurface(props: ToastSurfaceProps) {
         overflowWrap: "anywhere",
         fontSize: UI_TYPE.base,
         fontWeight: UI_WEIGHT.heading,
+        lineHeight: 1.25,
       }}
     >
       {title}
@@ -278,58 +344,26 @@ export function ToastSurface(props: ToastSurfaceProps) {
       data-ui-toast={variant}
       data-ui-toast-persistent={persistent ? "true" : undefined}
       data-ui-toast-metadata={metadata}
-      gap={uiSize(8)}
-      sx={{
-        width: "fit-content",
-        minWidth: `min(${uiSize(260)}, ${TOAST_MAX_WIDTH})`,
-        maxWidth: TOAST_MAX_WIDTH,
-        boxSizing: "border-box",
-        flexShrink: 0,
-        position: "relative",
-        pointerEvents: "auto",
-        bgcolor: tokens.surface.elevated,
-        backgroundImage: `linear-gradient(${wash}, ${wash})`,
-        border: `1px solid ${tone.border}`,
-        borderLeft: `3px solid ${tone.fg}`,
-        borderRadius: `${UI_RADIUS.panel}px`,
-        // Shadows of adjacent cards live behind every card in the shared
-        // stack's stacking context. Painting the overlay shadow on each
-        // surface itself would darken the next card's text at a 6px gap.
-        "&::before": {
-          content: '""',
-          position: "absolute",
-          inset: 0,
-          zIndex: -1,
-          borderRadius: "inherit",
-          boxShadow: tokens.shadow.overlay,
-          pointerEvents: "none",
-        },
-        color: tokens.text.primary,
-        fontFamily: UI_FONT_FAMILY.ui,
-        lineHeight: 1.4,
-        px: uiSize(10),
-        py: uiSize(8),
-      }}
+      gap={uiSize(7)}
+      sx={toastSurfaceSx(tokens, tone, isRich)}
     >
-      <Stack direction="row" alignItems="flex-start" gap={uiSize(8)}>
+      <Stack direction="row" alignItems={isRich ? "flex-start" : "center"} gap={uiSize(8)}>
         <Box
           data-ui-toast-medallion
           aria-hidden="true"
           sx={{
-            width: uiSize(20),
-            height: uiSize(20),
+            width: uiSize(18),
+            height: uiSize(18),
             flexShrink: 0,
             display: "grid",
             placeItems: "center",
-            borderRadius: `${UI_RADIUS.control}px`,
-            bgcolor: tone.bg,
             color: tone.fg,
             "& .MuiSvgIcon-root": { width: UI_ICON.md, height: UI_ICON.md, fontSize: UI_ICON.md },
           }}
         >
           {icon ?? <ToastIcon variant={variant} />}
         </Box>
-        <Stack gap={uiSize(3)} sx={{ minWidth: 0, flex: "1 1 auto" }}>
+        <Stack gap={uiSize(2)} sx={{ minWidth: 0, flex: "1 1 auto" }}>
           {tooltip != null || metadata ? (
             <LayerTTooltip density="card" describeChild title={tooltip ?? metadata}>
               {heading}
@@ -338,10 +372,33 @@ export function ToastSurface(props: ToastSurfaceProps) {
             heading
           )}
           {detail != null && (
-            <Box sx={{ fontSize: UI_TYPE.md, overflowWrap: "anywhere" }}>{detail}</Box>
+            <Box sx={{ fontSize: UI_TYPE.sm, color: tokens.text.secondary, overflowWrap: "anywhere" }}>
+              {detail}
+            </Box>
           )}
         </Stack>
-        {headerDismiss && <ToastActionButton action={dismissAction(onDismiss)} />}
+        {(inlineActions || headerDismiss) && (
+          <Stack
+            data-ui-toast-actions={inlineActions ? "" : undefined}
+            direction="row"
+            alignItems="center"
+            gap={uiSize(4)}
+            sx={{ flexShrink: 0 }}
+          >
+            {inlineActions &&
+              actionList.map((action) => (
+                <ToastActionButton
+                  key={action.id ?? action.label}
+                  action={action}
+                  tone={tone}
+                  inlinePill
+                />
+              ))}
+            {headerDismiss && onDismiss && (
+              <ToastActionButton action={dismissAction(onDismiss)} tone={tone} inlinePill />
+            )}
+          </Stack>
+        )}
       </Stack>
       {body != null && (
         <Box
@@ -356,7 +413,7 @@ export function ToastSurface(props: ToastSurfaceProps) {
           {body}
         </Box>
       )}
-      <ToastActions actions={actions} onDismiss={headerDismiss ? undefined : onDismiss} />
+      {isRich && <ToastActions actions={actionList} onDismiss={onDismiss} tone={tone} />}
       {progress !== undefined && <ToastProgress progress={progress} variant={variant} />}
     </Stack>
   );

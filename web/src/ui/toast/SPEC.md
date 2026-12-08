@@ -8,15 +8,19 @@ respective layers. Mobile retains its safe-area connection/update and
 composer-cleared snackbar placement.
 
 - `error`, `warning`, `success` use their corresponding status tokens; `info`,
-  `action` and `approval` use accent. Opaque `surface.elevated` plus a semantic
-  wash (16% dark / 9% light), 3px semantic accent rail, 1px tone border,
-  20-design-px tinted icon medallion and overlay shadow. Shadows paint behind
-  all cards in the shared stack, never over the neighboring card's text.
-  Primary text remains readable over the wash; never derive a second palette
-  or use literal paint.
-- Panel radius (8px), natural width (260 design-px minimum when it fits, 440 CSS-px
-  maximum with 32px viewport allowance). Headlines describe the event, not raw
-  asset paths/build IDs. Diagnostic metadata belongs in the Layer T hover card.
+  `action` and `approval` use accent. Translucent frosted `surface.elevated`
+  (`backdrop-filter: blur(16px) saturate(140%)`) with a diagonal `135deg`
+  semantic tint gradient (`14%→4%` dark / `8%→2%` light), symmetrical `1px` tone
+  border, top specular rim, tinted overlay shadow and bare semantic glyph —
+  never a left-edge accent bar. Shadows paint behind all cards in the shared
+  stack, never over the neighboring card's text. Primary text remains readable
+  over the wash; never derive a second palette or use literal paint.
+- Compact single-row layout (`8px` panel radius) with an inline tinted pill
+  action for simple notices; rich body or multi-action carriers expand to
+  `12px` radius with a bottom-right pill action row. Natural width (260
+  design-px minimum when it fits, 440 CSS-px maximum with 32px viewport
+  allowance). Headlines describe the event, not raw asset paths/build IDs.
+  Diagnostic metadata belongs in the Layer T hover card.
 - A structured action row uses the shared Action/Keycap primitives (primary,
   secondary, dismiss); display only keys that already route to those actions.
   Rich body content and progress are optional. Producers own identity and

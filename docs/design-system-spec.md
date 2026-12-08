@@ -614,17 +614,20 @@ Draft/Trash/Undo notices share **one viewport stack** of `ToastSurface` cards
 new global bindings. Mobile retains its safe-area top banners and
 composer-cleared snackbar placement.
 
-- **Unmistakable semantic surface**: `error`, `warning`, `success` use their
-  corresponding status tokens; `info`, `action`, and `approval` use accent.
-  Composite an opaque `surface.elevated` base with a semantic wash (16% dark /
-  9% light), a `3px` semantic left rail, `1px` semantic border, a `20`-design-px
-  tinted icon medallion, and overlay shadow. Never paint plain white-on-white
-  banners or literal hex colors.
-- **Compact geometry & human copy**: panel radius (`8px`), natural width
-  (`260` design-px minimum when space permits, `440` CSS-px maximum with `32px`
-  viewport clearance). Headlines describe the event in plain language (never raw
-  asset filenames or build hashes; technical diagnostics belong in Layer T hover
-  details).
+- **Frosted tinted glass surface (zero left accent bar)**: `error`, `warning`,
+  `success` use their corresponding status tokens; `info`, `action`, and
+  `approval` use accent. Render a translucent frosted `surface.elevated` base
+  (`backdrop-filter: blur(16px) saturate(140%)`) with a soft `135deg` semantic
+  tint gradient (`14%→4%` dark / `8%→2%` light), symmetrical `1px` semantic
+  border, subtle top specular rim, tinted overlay shadow, and bare semantic
+  glyph. Never use thick left-edge accent stripe bars or literal hex colors.
+- **Compact single-row & rich expansion**: simple 1-action notices stay compact
+  on one horizontal row (`8px` radius) with an inline tinted pill action and
+  optional dismiss glyph; rich `approval`/multi-action carriers expand smoothly
+  (`12px` radius) with an inset body slot and bottom-right pill action row.
+  Natural width (`260` design-px minimum when space permits, `440` CSS-px
+  maximum with `32px` viewport clearance); headlines describe the event in plain
+  language (never raw asset filenames or build hashes).
 - **Extensible interactive carrier**: structured action rows reuse `Action` /
   `Keycap` primitives (primary, secondary, dismiss), optional rich `body` slot,
   and optional progress bar so `approval` / decision notices share the exact
