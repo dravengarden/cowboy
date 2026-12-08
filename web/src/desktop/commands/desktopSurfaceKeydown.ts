@@ -1,3 +1,8 @@
+import {
+  clearDesktopCount,
+  consumeDesktopCount,
+  feedDesktopCountDigit,
+} from "./desktopCountBuffer";
 import type React from "react";
 import { isMac } from "../../platform";
 import { captureLegacyJumpPosition } from "../stage/legacyJumplistCommands";
@@ -33,6 +38,15 @@ export interface SurfaceKeydownContext {
   itemChord: React.MutableRefObject<number | null>;
   viewChord: React.MutableRefObject<ReturnType<typeof setTimeout> | null>;
   armPendingJumpChord: (region: string, items: readonly HTMLElement[]) => void;
+}
+
+function handleCountPrefix(event: KeyboardEvent, key: string): boolean {
+  if ((key === "Escape" && clearDesktopCount()) || feedDesktopCountDigit(event)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return true;
+  }
+  return false;
 }
 
 export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boolean {
@@ -80,6 +94,7 @@ export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boo
 
   let action: string | null = null;
   const key = workspaceCommandKey(event);
+  if (itemChord.current === null && handleCountPrefix(event, key)) return true;
   if (itemChord.current !== null && !isModifierKey(key)) {
     globalThis.clearTimeout(itemChord.current);
     itemChord.current = null;
@@ -101,6 +116,7 @@ export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boo
       if (widget) {
         event.preventDefault();
         event.stopPropagation();
+        clearDesktopCount();
         const expanded = widget.getAttribute("aria-expanded") === "true";
         const toggle = key === "Enter" || (key === "h" && expanded) || (key === "l" && !expanded);
         if (toggle) widget.click();
@@ -132,7 +148,15 @@ export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boo
         return true;
       }
       action =
-        ({ j: "line-down", k: "line-up", G: "latest" } as Record<string, string>)[key] ?? null;
+        (
+          {
+            j: "line-down",
+            k: "line-up",
+            ArrowDown: "line-down",
+            ArrowUp: "line-up",
+            G: "latest",
+          } as Record<string, string>
+        )[key] ?? null;
     }
   }
   if (action) {
@@ -140,9 +164,13 @@ export function handleConversationReaderKeyDown(ctx: SurfaceKeydownContext): boo
     if (scroller) {
       event.preventDefault();
       event.stopPropagation();
-      scroller.dispatchEvent(
-        new CustomEvent("cowboy:desktop-transcript-nav", { detail: { action } }),
-      );
+      const count = consumeDesktopCount();
+      const repetitions = /^(line|half-page|page)-/.test(action) ? count : 1;
+      for (let i = 0; i < repetitions; i++) {
+        scroller.dispatchEvent(
+          new CustomEvent("cowboy:desktop-transcript-nav", { detail: { action } }),
+        );
+      }
       return true;
     }
   }
@@ -186,11 +214,12 @@ function handleListViewAndChords(
           return rect.bottom > view.top && rect.top < view.bottom;
         }).length
       : items.length;
-    const next = listPageTarget(active, items.length, visible, viewMotion);
+    const count = consumeDesktopCount();
+    const next = listPageTarget(active, items.length, visible, viewMotion, count);
     if (scroller) {
       const share = viewMotion.startsWith("half") ? 0.5 : 1;
       const direction = viewMotion.endsWith("down") ? 1 : -1;
-      scroller.scrollTop += direction * share * scroller.clientHeight;
+      scroller.scrollTop += direction * share * scroller.clientHeight * count;
     }
     items[next]?.focus({ preventScroll: true });
     items[next]?.scrollIntoView({ block: "nearest" });
@@ -347,12 +376,11 @@ function handleListRowActionsAndCursor({
     return true;
   }
   let next = -1;
-  if (key === "j") next = Math.min(items.length - 1, Math.max(0, active + 1));
-  else if (key === "k") next = Math.max(0, active < 0 ? items.length - 1 : active - 1);
-  else if (horizontal && key === "l") next = Math.min(items.length - 1, Math.max(0, active + 1));
-  else if (horizontal && key === "h")
-    next = Math.max(0, active < 0 ? items.length - 1 : active - 1);
-  else if (key === "G") next = items.length - 1;
+  if (key === "G") next = Math.min(items.length - 1, consumeDesktopCount(items.length) - 1);
+  else if (key === "j" || key === "ArrowDown" || (horizontal && key === "l"))
+    next = Math.min(items.length - 1, Math.max(0, active + consumeDesktopCount()));
+  else if (key === "k" || key === "ArrowUp" || (horizontal && key === "h"))
+    next = Math.max(0, (active < 0 ? items.length : active) - consumeDesktopCount());
   if (next >= 0) {
     event.preventDefault();
     items[next]?.focus({ preventScroll: true });
@@ -410,6 +438,20 @@ export function handleListRegionKeyDown(ctx: SurfaceKeydownContext): boolean {
       return true;
     }
   }
+
+  const countRegion = region?.dataset.desktopRegion;
+  if (
+    workspace.mode === "normal" &&
+    !textEditorOwnsKey &&
+    (countRegion === "sessions.list" ||
+      countRegion === "sessions.rail" ||
+      countRegion === "prompt.queued" ||
+      countRegion === "prompt.draft") &&
+    itemChord.current === null &&
+    ctx.viewChord.current === null &&
+    handleCountPrefix(event, workspaceCommandKey(event))
+  )
+    return true;
 
   const pendingList =
     region?.dataset.desktopRegion === "prompt.queued" ||
@@ -471,6 +513,12 @@ export function handleListRegionKeyDown(ctx: SurfaceKeydownContext): boolean {
   const pinned = sessionsList && region?.dataset.desktopPinned === "true";
   const reordering = pendingList && region?.dataset.desktopReordering === "true";
 
+  if (
+    !viewMotion &&
+    !["j", "k", "ArrowDown", "ArrowUp", "h", "l", "G"].includes(key) &&
+    !isModifierKey(key)
+  )
+    clearDesktopCount();
   if (handleListViewAndChords(ctx, { key, active, sessionsList, pinned, reordering, viewMotion })) {
     return true;
   }

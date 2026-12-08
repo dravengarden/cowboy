@@ -1,3 +1,4 @@
+import { useDesktopCountPrefix } from "./commands/desktopCountBuffer";
 import { useDesktopShellChromeController } from "./useDesktopShellChromeController";
 import {
   DesktopStatusLineView,
@@ -471,6 +472,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   documentMode?: boolean | undefined;
   stageReading?: StatusLineStageReading | undefined;
 }): React.JSX.Element {
+  const countPrefix = useDesktopCountPrefix();
   const quotaState = useDesktopShellChromeController();
   const workspace = useDesktopWorkspace();
   const commands = useDesktopCommandActions();
@@ -525,6 +527,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const imeBadge = statusImeBadge(ime);
   return (
     <DesktopStatusLineView
+      countPrefix={countPrefix}
       focusLayer={layerReading?.layer}
       modeLabel={layerReading?.modeLabel ?? effectiveMode.toUpperCase()}
       modeTooltip={

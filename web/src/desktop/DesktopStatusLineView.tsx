@@ -206,6 +206,7 @@ export interface DesktopStatusLineViewProps {
   fenced?: boolean | undefined;
   onReload?: (() => void) | undefined;
   focusLayer?: DesktopFocusLayerEntry | undefined;
+  countPrefix?: string;
   modeLabel: string;
   /** Legacy embedding prop; the badge's tone is derived from modeLabel. */
   modeColor?: string;
@@ -643,6 +644,19 @@ export function DesktopStatusLineView(props: DesktopStatusLineViewProps): React.
         leading={
           <>
             <StatusLineModeBadge {...props} />
+            <Box
+              component="span"
+              data-desktop-showcmd
+              sx={{
+                width: "4ch",
+                flexShrink: 0,
+                fontFamily: UI_FONT_FAMILY.mono,
+                fontSize: UI_TYPE.sm,
+                color: "text.primary",
+              }}
+            >
+              {!props.focusLayer && props.countPrefix ? `${props.countPrefix}_` : ""}
+            </Box>
             <StatusLineContext {...props} />
           </>
         }
