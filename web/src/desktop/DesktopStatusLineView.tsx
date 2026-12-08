@@ -43,6 +43,8 @@ export interface StatusLineHint {
   label: string;
   priority?: "high";
   availability?: ShortcutAvailability;
+  /** The status hint describes the key claimed by the focused reader. */
+  claimHint?: boolean;
 }
 
 export function StatusLineSegment({
@@ -155,11 +157,12 @@ export function StatusLineHints({
                   }
             }
           >
-            {layerId ? (
+            {layerId || hint.claimHint ? (
               <Keycap
                 keys={desktopShortcutCaps(hint.keys).join(" ")}
                 size="xs"
                 state={hint.availability ?? "available"}
+                claimHint={hint.claimHint}
               />
             ) : (
               <DesktopShortcut
@@ -242,7 +245,10 @@ function StatusLineModeBadge({
   const tone =
     modeLabel === "INSERT"
       ? "success"
-      : modeLabel === "RESIZE" || modeLabel === "CAPTURE" || modeLabel.startsWith("VISUAL")
+      : modeLabel === "RESIZE" ||
+          modeLabel === "CAPTURE" ||
+          modeLabel === "V-LINE" ||
+          modeLabel.startsWith("VISUAL")
         ? "warning"
         : "accent";
   return (

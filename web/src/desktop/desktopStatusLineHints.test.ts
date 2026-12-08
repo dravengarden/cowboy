@@ -293,3 +293,26 @@ test("Desktop sync status uses Layer N's red, framed 18px pill for outages", () 
     assert.doesNotMatch(paint(phase, phase), /data-ui-toast-pill="error"/);
   }
 });
+
+test("transcript caret and visual modes replace message verbs only while the reader owns focus", () => {
+  const reading = { sessionId: "reader", mode: "caret" as const, pending: null, count: 0, searching: false };
+  const caret = desktopStatusLineHints({ ...BASE_HINT_OPTIONS, transcriptVim: reading });
+  assert.deepEqual(caret.slice(0, 3).map((hint) => hint.label), ["Select", "Yank line", "Exit caret"]);
+  assert(caret.some((hint) => hint.keys === "v/V"));
+  assert(!caret.some((hint) => hint.label === "Scroll"));
+  const visual = desktopStatusLineHints({
+    ...BASE_HINT_OPTIONS,
+    transcriptVim: { ...reading, mode: "visual" },
+  });
+  assert(visual.some((hint) => hint.label === "Other end"));
+  assert.deepEqual(visual.slice(0, 2).map((hint) => hint.keys), ["y/Enter", "Esc"]);
+  assert.deepEqual(desktopStatusLineHints({
+    ...BASE_HINT_OPTIONS, transcriptVim: { ...reading, searching: true },
+  }), [{ keys: "Enter", label: "Find" }, { keys: "Esc", label: "Cancel search", claimHint: true }]);
+  assert.deepEqual(desktopStatusLineHints({
+    ...BASE_HINT_OPTIONS, focusedRegion: "prompt.composer", transcriptVim: reading,
+  }), desktopStatusLineHints({ ...BASE_HINT_OPTIONS, focusedRegion: "prompt.composer" }));
+  assert.deepEqual(desktopStatusLineHints({
+    ...BASE_HINT_OPTIONS, topLayer: SETTINGS_LAYER, transcriptVim: reading,
+  }), desktopStatusLineHints({ ...BASE_HINT_OPTIONS, topLayer: SETTINGS_LAYER }));
+});

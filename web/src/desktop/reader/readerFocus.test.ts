@@ -238,3 +238,41 @@ test("pointer clicks focus without scrolling and ignore multi-click word/line se
     /if \(row && pointer\) \{\s*(?:\/\/[^\n]*\n\s*)*focusPointerRow\(row, pointer\.preserveControlFocus\);\s*return;\s*\}/,
   );
 });
+
+test("transcript v is physical and case sensitive; find and brace strokes use the right character", async () => {
+  const { transcriptVimEntryKey, transcriptVimMotionKey } = await import("./useTranscriptVimSelect");
+  assert(transcriptVimEntryKey(stroke("KeyV")));
+  assert(!transcriptVimEntryKey(stroke("KeyV", { shiftKey: true })));
+  assert(!transcriptVimEntryKey(stroke("KeyV", { ctrlKey: true })));
+  assert(!transcriptVimEntryKey(stroke("KeyV", { metaKey: true })));
+  assert(!transcriptVimEntryKey(stroke("KeyV", { isComposing: true })));
+  assert.equal(transcriptVimMotionKey(stroke("BracketLeft", { shiftKey: true }), "i"), "{");
+  assert.equal(transcriptVimMotionKey(stroke("BracketRight", { shiftKey: true }), null), "}");
+  assert.equal(transcriptVimMotionKey(stroke("KeyV", { shiftKey: true }), null), "V");
+  assert.equal(transcriptVimMotionKey(stroke("KeyD", { ctrlKey: true }), null), "Ctrl+d");
+  assert.equal(transcriptVimMotionKey(stroke("KeyH", { ctrlKey: true }), null), null);
+  assert.equal(transcriptVimMotionKey(stroke("KeyX", { key: "中", keyCode: 0 }), "f"), "中");
+  assert.equal(transcriptVimMotionKey(stroke("KeyC", { metaKey: true }), null), null);
+  assert.equal(transcriptVimMotionKey(stroke("KeyF", { isComposing: true }), null), null);
+});
+
+test("reader vim status publication is owner-scoped and unchanged motions do not wake status", async () => {
+  const { createTranscriptVimStatusStore } = await import("./transcriptVimSelectStore");
+  const store = createTranscriptVimStatusStore();
+  const left = {};
+  const right = {};
+  const reading = { sessionId: "left", mode: "caret" as const, count: 0, pending: null, searching: false };
+  let changes = 0;
+  const unsubscribe = store.subscribe(() => { changes++; });
+  store.set(left, reading);
+  store.set(left, { ...reading });
+  assert.equal(changes, 1);
+  store.set(right, { ...reading, sessionId: "right", mode: "visual" });
+  store.clear(left);
+  assert.equal(store.snapshot()?.sessionId, "right");
+  assert.equal(changes, 2);
+  store.clear(right);
+  assert.equal(store.snapshot(), null);
+  assert.equal(changes, 3);
+  unsubscribe();
+});

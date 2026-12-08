@@ -33,6 +33,8 @@ import {
   isEditableTarget,
   isKeyOwnedElsewhere,
 } from "../commands/desktopKeyOwnership";
+import { DesktopExclusiveLayerContext } from "../commands/desktopLayerState";
+import { useTranscriptVimSelect } from "./useTranscriptVimSelect";
 import { useDesktopLeaderOptional } from "../commands/leaderContext";
 import { shortcutKey } from "../commands/imeShortcut";
 import { isInteractiveControl } from "../commands/modalGuard";
@@ -45,6 +47,7 @@ import {
   compactContextPercent,
   itemCapabilities,
   messageRow,
+  nearestVisibleMessage,
   openResource,
   transcriptScroller,
   type ReaderItemCapabilities,
@@ -132,42 +135,6 @@ export function readerFocusTarget(
     if (!messagesOnly || item.kind === "message") return item.key;
   }
   return currentKey;
-}
-
-function nearestVisibleMessage(root: HTMLElement | null, delta: FocusDelta): string | null {
-  const scroller = transcriptScroller(root);
-  if (!scroller) return null;
-  const view = scroller.getBoundingClientRect();
-  const dock = root?.querySelector("[data-ui-pane-control-dock-main]");
-  const bottom = Math.min(view.bottom, dock?.getBoundingClientRect().top ?? view.bottom);
-  const center = (view.top + bottom) / 2;
-  let nearest: string | null = null;
-  let distance = Infinity;
-  let outside: string | null = null;
-  let outsideDistance = Infinity;
-  for (const row of scroller.querySelectorAll<HTMLElement>(`:scope > ${ROW}`)) {
-    if (!row.querySelector("[data-transcript-message-body]")) continue;
-    const rect = row.getBoundingClientRect();
-    if (rect.height <= 0) continue;
-    const gap = Math.max(rect.top - center, center - rect.bottom, 0);
-    if (rect.bottom <= view.top || rect.top >= bottom) {
-      // Enter needs a visible message; the directional keys can acquire
-      // the next message beyond a viewport occupied entirely by a card.
-      if (
-        gap < outsideDistance &&
-        ((delta > 0 && rect.top >= bottom) || (delta < 0 && rect.bottom <= view.top))
-      ) {
-        outsideDistance = gap;
-        outside = row.dataset.key ?? null;
-      }
-      continue;
-    }
-    if (gap < distance) {
-      distance = gap;
-      nearest = row.dataset.key ?? null;
-    }
-  }
-  return nearest ?? outside;
 }
 
 function readerStepTarget(
@@ -394,9 +361,10 @@ function useReaderNavigation(
   sessionId: string,
   projection: TranscriptProjection,
   following: boolean,
+  handleVimNavigation: (action: string | undefined) => boolean,
 ) {
-  const live = useRef({ focus, sessionId, projection, following });
-  live.current = { focus, sessionId, projection, following };
+  const live = useRef({ focus, sessionId, projection, following, handleVimNavigation });
+  live.current = { focus, sessionId, projection, following, handleVimNavigation };
   useLayoutEffect(() => {
     const el = root.current;
     if (!el) return;
@@ -404,7 +372,11 @@ function useReaderNavigation(
       const scroller = transcriptScroller(root.current);
       if (!scroller || event.target !== scroller) return;
       const action = (event as CustomEvent<{ action: string }>).detail?.action;
-      const { focus, sessionId, projection, following } = live.current;
+      const { focus, sessionId, projection, following, handleVimNavigation } = live.current;
+      if (handleVimNavigation(action)) {
+        event.stopImmediatePropagation();
+        return;
+      }
       if (focus.cursorRef.current && (action === "line-down" || action === "line-up")) {
         event.stopImmediatePropagation();
         focus.step(action === "line-down" ? 1 : -1, false);
@@ -464,7 +436,7 @@ function useReaderFocusKeys(
     const timer = setTimeout(() => setPrefix(null), 900);
     return () => clearTimeout(timer);
   }, [prefix]);
-  const keyClaims = ["Enter [ ] J K y Y", focus.cursor && "Esc", prefix !== null && "m M g G"]
+  const keyClaims = ["v Enter [ ] J K y Y", focus.cursor && "Esc", prefix !== null && "m M g G"]
     .filter(Boolean)
     .join(" ");
   const onKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -474,7 +446,7 @@ function useReaderFocusKeys(
     if (
       !inScope ||
       leader?.armed ||
-      event.defaultPrevented ||
+      (event.defaultPrevented && key !== "Escape") ||
       !action ||
       key === null ||
       inOwnKeysRegion(native.target, root.current) ||
@@ -657,7 +629,20 @@ export function useDesktopReaderController(
     });
     return () => cancelAnimationFrame(frame);
   }, [projection, exploreAtTail, followTailRequested, focus.cursorRef, props.sessionId]);
-  useReaderNavigation(root, focus, props.sessionId, projection, following);
+  const layer = useContext(DesktopExclusiveLayerContext);
+  const leader = useDesktopLeaderOptional();
+  const vim = useTranscriptVimSelect({
+    root,
+    sessionId: props.sessionId,
+    projection,
+    inScope:
+      inScope && (!workspace || (workspace.mode === "normal" && workspace.selectedSplitter === null)),
+    layerLive: layer === null,
+    leaderArmed: leader?.armed ?? false,
+    cursorKey: () => focus.cursorRef.current?.key ?? null,
+    acquire: (key) => focus.focusItem(key, { preserveControlFocus: true }),
+  });
+  useReaderNavigation(root, focus, props.sessionId, projection, following, vim.handleNavigation);
   const { act, openReplyForMessage, reply, closeReply } = useReaderMessageActions(
     focus,
     root,
@@ -680,6 +665,7 @@ export function useDesktopReaderController(
     } else if (action === "toggle-following") setSticky(props.sessionId, false);
   };
   const changeProjection = (next: "history" | "explore") => {
+    vim.exit();
     focus.clearCursor();
     setTranscriptProjection(
       props.sessionId,
@@ -687,7 +673,13 @@ export function useDesktopReaderController(
       captureTranscriptViewportAnchor(props.sessionId),
     );
   };
-  useReaderCommands(focused, focus.cursor, act);
+  useReaderCommands(
+    focused && !vim.active,
+    focus.cursor,
+    act,
+    vim.enter,
+    inScope && messages.length > 0,
+  );
   return {
     root,
     following,
@@ -710,6 +702,12 @@ export function useDesktopReaderController(
     closeReply,
     ...pointer,
     ...keys,
+    vim,
+    keyClaims: vim.active ? "Space Esc" : keys.keyClaims,
+    onKeyDown: (event: React.KeyboardEvent<HTMLDivElement>) => {
+      if (vim.onKeyDown(event)) keys.resetPrefix();
+      else keys.onKeyDown(event);
+    },
   };
 }
 
@@ -719,10 +717,12 @@ function useReaderCommands(
   focused: boolean,
   cursor: ReaderMessageCursor | null,
   act: (action: ReaderMessageAction) => void,
+  selectText: () => boolean,
+  canSelect: boolean,
 ) {
   const register = useContext(DesktopCommandContext)?.register;
-  const live = useRef({ cursor, act });
-  live.current = { cursor, act };
+  const live = useRef({ cursor, act, selectText, canSelect });
+  live.current = { cursor, act, selectText, canSelect };
   useEffect(() => {
     if (!focused || !register) return;
     const verbs: readonly [ReaderMessageAction, string, string][] = [
@@ -742,6 +742,24 @@ function useReaderCommands(
         run: () => live.current.act(action),
       } satisfies DesktopCommand),
     );
+    // The command is palette-accessible; its physical lower-case v is a
+    // reader claim, not the case-folding product shortcut matcher (V).
+    releases.push(register({
+      id: "conversation.reader.selectText",
+      title: "Select transcript text",
+      description: "Enter read-only Vim Caret mode (v)",
+      group: "Conversation",
+      contexts: ["conversation"],
+      regions: ["conversation.transcript"],
+      when: () => live.current.canSelect,
+      // The palette is still the exclusive layer during execute(). It
+      // closes synchronously after the command, then the reader can own v.
+      run: () => {
+        requestAnimationFrame(() => {
+          if (live.current.canSelect) live.current.selectText();
+        });
+      },
+    }));
     return () => releases.forEach((release) => release());
   }, [focused, register]);
 }

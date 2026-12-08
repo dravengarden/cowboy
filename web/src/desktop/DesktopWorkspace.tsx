@@ -1,3 +1,4 @@
+import { getTranscriptVimStatus } from "./reader/transcriptVimSelectStore";
 import { useDesktopStage } from "./tiling/stageContext";
 import { DesktopStagePrompt } from "./tiling/DesktopStagePrompt";
 import { DesktopStageSplitter } from "./tiling/DesktopStageSplitter";
@@ -252,9 +253,9 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
     title: `Switch to ${projection === "history" ? "Explore" : "History"}`,
     description: "Toggle the Conversation between History and Explore",
     group: "Conversation",
-    shortcut: "V",
+    shortcut: "Shift+V",
     contexts: ["conversation"],
-    when: () => conversationShown,
+    when: () => conversationShown && !getTranscriptVimStatus(),
     disabledReason: TRANSCRIPT_HIDDEN_REASON,
     run: () => onProjectionChange(projection === "history" ? "explore" : "history"),
   }), [conversationShown, onProjectionChange, projection]);
@@ -269,7 +270,7 @@ export const DesktopWorkspace = memo(function DesktopWorkspace({
     shortcut: SUBAGENT_STOP_KEY,
     contexts: ["conversation"],
     regions: ["conversation.transcript"],
-    when: () => focusedSubagentStop() !== null,
+    when: () => !getTranscriptVimStatus() && focusedSubagentStop() !== null,
     disabledReason: "Focus a subagent row that can be stopped",
     run: () => focusedSubagentStop()?.click(),
   }), []);
