@@ -11,6 +11,7 @@ import {
 } from "react";
 import { UI_RADIUS, UI_VIEWPORT_MARGIN_PX, uiSize } from "../tokens/designTokens";
 import { CloseAction } from "./CloseAction";
+import { uiFocusDesktopControlsSx, uiFocusSurfaceSx } from "../primitives/focusStyles";
 import { Keycap, type KeycapState } from "../primitives/Keycap";
 import { claimKeys, KeyClaim, useModalLayer } from "../primitives/KeyClaim";
 import {
@@ -22,6 +23,7 @@ import {
   STATUS_CLEARANCE,
   useFocusLayer,
   useFocusLayerObservation,
+  useFocusLayerTop,
   type FocusLayerEntry,
 } from "../primitives/KeyScope";
 import { Divider, Surface, Text } from "../primitives/layout";
@@ -515,6 +517,7 @@ export function Overlay({
   const tokens = useUiTokens();
   const isMobile = surface === "mobile";
   const { layerId, desktopLayer, hosted } = useOverlayFocusLayer(intent, isMobile);
+  const live = useFocusLayerTop(layerId, desktopLayer);
 
   if (intent === "floating") {
     return (
@@ -566,6 +569,7 @@ export function Overlay({
           border: `1px solid ${tokens.border.strong}`,
           borderRadius: radiusStyle,
           boxShadow: tokens.shadow.overlay,
+          ...(!isMobile && { ...uiFocusSurfaceSx(live), ...uiFocusDesktopControlsSx(live) }),
           overflow: "hidden",
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
@@ -709,6 +713,7 @@ export function ModalLayer({
   escapeRef.current = closeOnEscape;
   const [order] = useState(() => focusLayerStore.reserveOrder());
   const { isTop, isTopNow } = useModalLayer(order);
+  const live = useFocusLayerTop(layerId, isTop);
   const isTopNowRef = useRef(isTopNow);
   isTopNowRef.current = isTopNow;
   useLayoutEffect(() => {
@@ -768,11 +773,13 @@ export function ModalLayer({
           maxWidth: "100%",
           maxHeight: "100%",
           minHeight: 0,
+          ...uiFocusDesktopControlsSx(live),
           // Legacy direct workbenches (Settings, Theme picker, lineage) can
           // specify a viewport height. Their own status strip must never sit
           // underneath the persistent Desktop status line.
           "& > [role='dialog'], & > [role='alertdialog']": {
             maxHeight: `calc(100vh - ${String(UI_VIEWPORT_MARGIN_PX * 2)}px - ${STATUS_CLEARANCE})`,
+            ...uiFocusSurfaceSx(live),
           },
         }}
       >

@@ -9,6 +9,7 @@ import {
   updateDesktopFocusLayer,
 } from "../desktopLayerFocusStore";
 import { focusLayerStore } from "../../ui/primitives/KeyScope";
+import { readScale } from "../../ui/primitives/useUiScale";
 import { clearDesktopCount } from "./desktopCountBuffer";
 import {
   dispatchLeaderDisarm,
@@ -31,6 +32,9 @@ import {
   activateSpatialHint,
   collectSpatialHints,
   createSpatialGChord,
+  type HintPoint,
+  type HintRect,
+  rectCenter,
   resolveSpatialHintPlane,
   sameSpatialHintPlane,
   SPATIAL_HINT_EVENT,
@@ -50,8 +54,182 @@ import {
 } from "./workspaceShortcuts";
 import { vimSinkAwaitsInput } from "../vim/vimSinkInput";
 
-export interface SpatialHintReading {
-  readonly hints: readonly SpatialHint[];
+export type PlacedSpatialHint = SpatialHint & { readonly badge: HintRect };
+export interface SpatialHintLayout {
+  readonly hints: readonly PlacedSpatialHint[];
+  readonly hud: HintRect;
+}
+
+export const SPATIAL_BADGE_HEIGHT = 16;
+export const SPATIAL_BADGE_MIN_WIDTH = 16;
+export const SPATIAL_BADGE_PADDING = 4.5;
+const BADGE_LETTER_WIDTH = 7; // mono UI_TYPE.xs plus tracking, in design px
+const BADGE_GAP = 3;
+
+function boxAt(left: number, top: number, width: number, height: number): HintRect {
+  return { left, top, right: left + width, bottom: top + height };
+}
+
+function badgeAnchor(hint: SpatialHint, height: number, scale: number): HintPoint {
+  const row = hint.rowRect;
+  const rect = row ?? hint.rect;
+  // Keep the actual clipped leading edge, even when a splitter's hit slop
+  // owns its leftmost sample. Only a covering popup moves the horizontal
+  // anchor to an exposed sample. A sticky bar can also cover the top edge.
+  const first = hint.points[0] ?? rectCenter(hint.rect);
+  const dx = Math.min(4, (hint.rect.right - hint.rect.left) / 2);
+  const dy = Math.min(4, (hint.rect.bottom - hint.rect.top) / 2);
+  const left = hint.dismissPopup && first.x > hint.rect.left + dx ? first.x - dx : rect.left;
+  const top = (!row || hint.dismissPopup) && first.y > hint.rect.top + dy ? first.y - dy : rect.top;
+  return {
+    x: left - BADGE_GAP,
+    y: row
+      ? top + Math.max(0, (Math.min(rect.bottom - top, 28 * scale) - height) / 2)
+      : top - height / 2,
+  };
+}
+
+function intersectsWithGap(a: HintRect, b: HintRect, gap: number): boolean {
+  return (
+    a.left < b.right + gap &&
+    a.right + gap > b.left &&
+    a.top < b.bottom + gap &&
+    a.bottom + gap > b.top
+  );
+}
+
+/** Search the immediate obstacle edges, then expand a small two-dimensional
+ *  grid about the anchor. The closest free position wins; no intersecting
+ *  fallback. A physically full viewport never advertises an invisible key. */
+function freeBadgeRect(
+  anchor: HintPoint,
+  width: number,
+  height: number,
+  view: HintRect,
+  occupied: readonly HintRect[],
+  gap: number,
+): HintRect | undefined {
+  const maxX = view.right - width;
+  const maxY = view.bottom - height;
+  if (maxX < view.left || maxY < view.top) return undefined;
+  const at = (x: number, y: number) =>
+    boxAt(
+      Math.max(view.left, Math.min(x, maxX)),
+      Math.max(view.top, Math.min(y, maxY)),
+      width,
+      height,
+    );
+  const base = at(anchor.x, anchor.y);
+  const blockers = occupied.filter((rect) => intersectsWithGap(base, rect, gap));
+  if (!blockers.length) return base;
+  const distance = (rect: HintRect) => (rect.left - base.left) ** 2 + (rect.top - base.top) ** 2;
+  const nearestFree = (options: HintRect[]) =>
+    options
+      .sort((a, b) => distance(a) - distance(b))
+      .find((option) => !occupied.some((rect) => intersectsWithGap(option, rect, gap)));
+  const edge = nearestFree(
+    blockers.flatMap((rect) => [
+      at(base.left, rect.top - height - gap),
+      at(base.left, rect.bottom + gap),
+      at(rect.left - width - gap, base.top),
+      at(rect.right + gap, base.top),
+    ]),
+  );
+  if (edge) return edge;
+  const stepX = width + gap;
+  const stepY = height + gap;
+  const rings = Math.ceil(Math.max((maxX - view.left) / stepX, (maxY - view.top) / stepY));
+  for (let ring = 1; ring <= rings; ring++) {
+    const options: HintRect[] = [];
+    for (let i = -ring; i <= ring; i++) {
+      options.push(at(base.left + i * stepX, base.top - ring * stepY));
+      options.push(at(base.left + i * stepX, base.top + ring * stepY));
+      if (Math.abs(i) !== ring) {
+        options.push(at(base.left - ring * stepX, base.top + i * stepY));
+        options.push(at(base.left + ring * stepX, base.top + i * stepY));
+      }
+    }
+    const free = nearestFree(options);
+    if (free) return free;
+  }
+  return undefined;
+}
+
+/** One layout snapshot per entry. Reserve the fixed-size HUD too, and keep
+ *  every surviving keycap in its original slot throughout prefix narrowing. */
+export function layoutSpatialHints(
+  hints: readonly SpatialHint[],
+  view: HintRect,
+  scale: number,
+  statusTop = view.bottom,
+  statusSpace?: HintRect,
+): SpatialHintLayout {
+  const gap = Math.max(BADGE_GAP, BADGE_GAP * scale);
+  const hudWidth = Math.min(view.right - view.left, Math.ceil(156 * scale));
+  const hudHeight = Math.min(view.bottom - view.top, Math.ceil(24 * scale));
+  const centerX = rectCenter(view).x - hudWidth / 2;
+  const space = statusSpace && {
+    left: Math.max(view.left, statusSpace.left),
+    right: Math.min(view.right, statusSpace.right),
+    top: Math.max(view.top, statusSpace.top),
+    bottom: Math.min(view.bottom, statusSpace.bottom),
+  };
+  // On a roomy status line the HUD uses its otherwise empty centre slot;
+  // don't cover the composer delivery buttons just to show mode/count.
+  const hud =
+    space && space.right - space.left >= hudWidth + 2 * gap && space.bottom - space.top >= hudHeight
+      ? boxAt(
+          Math.max(space.left + gap, Math.min(centerX, space.right - hudWidth - gap)),
+          rectCenter(space).y - hudHeight / 2,
+          hudWidth,
+          hudHeight,
+        )
+      : boxAt(
+          centerX,
+          Math.max(view.top, Math.min(view.bottom, statusTop) - 6 * scale - hudHeight),
+          hudWidth,
+          hudHeight,
+        );
+  const occupied = [hud];
+  const placed: PlacedSpatialHint[] = [];
+  const height = Math.ceil(SPATIAL_BADGE_HEIGHT * scale);
+  for (const hint of hints) {
+    const width = Math.ceil(
+      Math.max(
+        SPATIAL_BADGE_MIN_WIDTH * scale,
+        (SPATIAL_BADGE_PADDING * 2 + BADGE_LETTER_WIDTH * hint.label.length) * scale + 2,
+      ),
+    );
+    const badge = freeBadgeRect(
+      badgeAnchor(hint, height, scale),
+      width,
+      height,
+      view,
+      occupied,
+      gap,
+    );
+    if (!badge) continue;
+    occupied.push(badge);
+    placed.push({ ...hint, badge });
+  }
+  return { hints: placed, hud };
+}
+
+function statusHudSpace(status: HTMLElement | null): HintRect | undefined {
+  const slot = status?.querySelector("[data-desktop-status-hints-slot]");
+  if (!status || !slot) return undefined;
+  const bar = status.getBoundingClientRect();
+  const rect = slot.getBoundingClientRect();
+  const hints = slot.querySelector("[data-shortcut-reference]")?.getBoundingClientRect();
+  return {
+    left: Math.max(rect.left, hints?.right ?? rect.left),
+    right: rect.right,
+    top: bar.top,
+    bottom: bar.bottom,
+  };
+}
+
+export interface SpatialHintReading extends SpatialHintLayout {
   readonly prefix: string;
 }
 interface HintSession {
@@ -257,11 +435,19 @@ class SpatialHintController {
       sameSpatialHintPlane(before, plane) && getTopDesktopFocusLayer()?.id === SPATIAL_HINT_LAYER_ID
         ? collectSpatialHints(plane)
         : [];
-    if (hints.length === 0) {
+    const status = document.querySelector<HTMLElement>("[data-desktop-status-line]");
+    const layout = layoutSpatialHints(
+      hints,
+      { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight },
+      readScale(),
+      status?.getBoundingClientRect().top,
+      statusHudSpace(status),
+    );
+    if (layout.hints.length === 0) {
       removeDesktopFocusLayer(SPATIAL_HINT_LAYER_ID);
       return;
     }
-    const reading: SpatialHintReading = { hints, prefix: "" };
+    const reading: SpatialHintReading = { ...layout, prefix: "" };
     // Same native-input lock used by the ordinary leader. Preserve the
     // caret and Vim mode but keep idle CJK markers out of the text client.
     const previousFocus = currentFocus();
@@ -349,7 +535,7 @@ class SpatialHintController {
       if (hint) this.pick(hint);
     } else if (input.prefix !== reading.prefix) {
       this.session!.reading = { ...reading, prefix: input.prefix };
-      updateDesktopFocusLayer(SPATIAL_HINT_LAYER_ID, { subLabel: input.prefix });
+      updateDesktopFocusLayer(SPATIAL_HINT_LAYER_ID, { subLabel: input.prefix.toUpperCase() });
       if (this.session) this.host().publish(this.session.reading);
     }
   }

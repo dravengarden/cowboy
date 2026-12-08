@@ -3,10 +3,13 @@
  * renderer, preference store or mock layout hook.
  */
 
+import { FONT_SCALE_DEFAULT, FONT_SCALE_PRESETS, physicalFontScale } from "./readingSettings";
+import { minTranscriptMarkdownFontPx } from "./transcript/transcriptScale";
+
 type Surface = "desktop" | "mobile";
 type Projection = "History" | "Explore";
 
-const PRESETS = [100, 50, 55, 60, 65, 70, 75, 80, 85, 90, 100] as const;
+const PRESETS = [100, ...FONT_SCALE_PRESETS.map((scale) => Math.round(scale * 100)), 100];
 const SCROLLER = '[data-transcript-session="font-scale"]';
 const BODY = "[data-transcript-message-body]";
 const SETTINGS = "[data-desktop-settings-workbench], [data-settings-list]";
@@ -95,13 +98,15 @@ async function clickSettingsScale(surface: Surface, percent: number): Promise<vo
     option.click();
   }
   await waitFor(
-    () => localStorage.getItem("cowboy:font-scale") === String(percent / 100),
+    () =>
+      (localStorage.getItem("cowboy:font-scale") ?? String(FONT_SCALE_DEFAULT)) ===
+      String(percent / 100),
     "persisted font scale",
   );
   await waitFor(
     () =>
       document.documentElement.style.getPropertyValue("--cowboy-font-scale").trim() ===
-      String(percent / 100),
+      String(physicalFontScale(percent / 100)),
     "global layout hook",
   );
   query('[aria-label^="Close settings"]').click();
@@ -112,10 +117,15 @@ async function clickSettingsScale(surface: Surface, percent: number): Promise<vo
 async function projection(surface: Surface, next: Projection): Promise<void> {
   if (surface === "desktop") {
     const control = "[data-desktop-conversation-projection]";
-    const button = await waitFor(() => document.querySelector<HTMLButtonElement>(`${control} button`), next);
-    if (!document.querySelector(`[data-desktop-conversation-projection="${next}"]`)) button.click();
+    const button = await waitFor(
+      () => document.querySelector<HTMLButtonElement>(`${control} button`),
+      next,
+    );
+    if (!document.querySelector(`[data-desktop-conversation-projection="${next.toLowerCase()}"]`))
+      button.click();
     await waitFor(
-      () => document.querySelector(`[data-desktop-conversation-projection="${next}"]`),
+      () =>
+        document.querySelector(`[data-desktop-conversation-projection="${next.toLowerCase()}"]`),
       `active ${next}`,
     );
   } else {
@@ -256,15 +266,15 @@ function measureBoxes(scroller: HTMLElement): string[] {
     `${BODY} [data-md-p], ${BODY} [data-md-quote], ${BODY} [data-md-list] > li`,
   )) {
     const frame = proseBlock.closest(FRAME);
-    const boundary = (frame && getComputedStyle(frame).display !== "contents"
-      ? frame
-      : proseBlock.closest(BODY)
+    const boundary = (
+      frame && getComputedStyle(frame).display !== "contents" ? frame : proseBlock.closest(BODY)
     )?.getBoundingClientRect();
     if (!boundary) continue;
     const walker = document.createTreeWalker(proseBlock, NodeFilter.SHOW_TEXT);
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
       if (!node.textContent?.trim()) continue;
-      if (node.parentElement?.closest("pre, [data-markdown-table-scroll], .katex-display")) continue;
+      if (node.parentElement?.closest("pre, [data-markdown-table-scroll], .katex-display"))
+        continue;
       const range = document.createRange();
       range.selectNodeContents(node);
       for (const rect of range.getClientRects()) {
@@ -356,15 +366,23 @@ function checkProjection(
   rows: Measurement[],
   mode: Projection,
   expectTransform: boolean,
+  surface: Surface,
+  floor: number,
 ): string[] {
   const baseline = rows[0]!;
   const errors: string[] = [];
   for (const row of rows) {
     const scale = row.percent / 100;
     const label = `${mode} ${row.percent}%`;
-    if (expectTransform && row.scaleMode !== "transform")
-      errors.push(`${label}: fallback was not selected`);
-    checkNear(errors, `${label} UI unit`, row.uiUnit, 16 * scale, 0.1);
+    const physical = physicalFontScale(scale);
+    const expectedMode = expectTransform
+      ? "transform"
+      : minTranscriptMarkdownFontPx(surface, physical) < floor - 0.1
+        ? "zoom"
+        : "native";
+    if (row.scaleMode !== expectedMode)
+      errors.push(`${label}: expected ${expectedMode}, got ${row.scaleMode}`);
+    checkNear(errors, `${label} UI unit`, row.uiUnit, 16 * physical, 0.1);
     for (const [key, glyph] of Object.entries(row.glyphs)) {
       const full = baseline.glyphs[key]!;
       // One rendered-glyph width, not CSSOM's unzoomed computed font-size.
@@ -385,7 +403,7 @@ function checkProjection(
       baseline.copyIconWidth * scale,
       0.75,
     );
-    checkNear(errors, `${label} nested token`, row.nestedTokenWidth, 18 * scale, 0.25);
+    checkNear(errors, `${label} nested token`, row.nestedTokenWidth, 18 * physical, 0.25);
     checkNear(
       errors,
       `${label} compact user bubble`,
@@ -394,6 +412,42 @@ function checkProjection(
       2,
     );
     errors.push(...row.overflow.map((error) => `${label}: ${error}`));
+  }
+  return errors;
+}
+
+async function verifySelection(scroller: HTMLElement): Promise<string[]> {
+  const errors: string[] = [];
+  const previous = scroller.scrollTop;
+  const follow = document.querySelector<HTMLElement>('[data-ui-follow-state="following"] button');
+  follow?.click();
+  await paint();
+  try {
+    for (const selector of ["h1", "[data-md-p]", "li"]) {
+      const element = query(`${SETTLED} ${selector}`, scroller);
+      element.scrollIntoView({ block: "center", behavior: "instant" });
+      await paint();
+      const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+      const node = walker.nextNode();
+      if (!node) throw new Error(`No text in ${selector}`);
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      for (const rect of range.getClientRects()) {
+        const x = (rect.left + rect.right) / 2;
+        const y = (rect.top + rect.bottom) / 2;
+        const hit = document.caretRangeFromPoint
+          ? document.caretRangeFromPoint(x, y)?.startContainer
+          : document.caretPositionFromPoint(x, y)?.offsetNode;
+        if (hit !== node)
+          errors.push(
+            `Selection hit wrong text in ${selector} at ${x},${y}: ${hit?.textContent?.slice(0, 40)}; viewport ${scroller.getBoundingClientRect().top}..${scroller.getBoundingClientRect().bottom}`,
+          );
+      }
+    }
+  } finally {
+    scroller.scrollTop = previous;
+    follow?.click();
+    await paint();
   }
   return errors;
 }
@@ -528,7 +582,10 @@ export async function runTranscriptFontScaleBrowserConformance(
     "live Transcript",
   );
   await waitFor(() => document.querySelector(`${SCROLLER} ${SETTLED} pre`), "fenced code");
-  if (document.documentElement.style.getPropertyValue("--cowboy-font-scale") !== "0.65")
+  if (
+    document.documentElement.style.getPropertyValue("--cowboy-font-scale") !==
+    String(physicalFontScale(FONT_SCALE_DEFAULT))
+  )
     throw new Error("Fresh profile did not mount the default font scale");
   if (surface === "desktop") query("[data-ui-conversation-reader]");
   else if (document.querySelector("[data-ui-conversation-reader]"))
@@ -545,9 +602,11 @@ export async function runTranscriptFontScaleBrowserConformance(
       if (!settled.isConnected || !streaming.isConnected)
         throw new Error("Font scale remounted a message");
       rows.push(measureScale(scroller, percent));
-      if (percent === 65) errors.push(...(await verifyStreamGrowth(scroller, mode)));
+      if (rows.at(-1)?.scaleMode === "native") errors.push(...(await verifySelection(scroller)));
+      if (percent === 100 && rows.length === 1)
+        errors.push(...(await verifyStreamGrowth(scroller, mode)));
     }
-    errors.push(...checkProjection(rows, mode, expectTransform));
+    errors.push(...checkProjection(rows, mode, expectTransform, surface, floor));
     errors.push(...verifyNestedScrollers(scroller));
     measurements.push({ mode, rows });
   }

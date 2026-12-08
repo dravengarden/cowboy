@@ -136,7 +136,17 @@ function handleScrollbackNoProgress(args: ScrollbackRunArgs): void {
   }
 }
 
-export async function runScrollbackFillLoop(args: ScrollbackRunArgs): Promise<void> {
+export function shouldChainSparseScrollbackPage(
+  continuing: boolean, loadedRows: number, remaining: number, page: number,
+): boolean {
+  return continuing && loadedRows < SCROLLBACK_FILL_MINIMUM_ROWS && remaining > 0 &&
+    page + 1 < SCROLLBACK_FILL_PAGE_LIMIT;
+}
+
+export async function runScrollbackFillLoop(
+  args: ScrollbackRunArgs,
+  loadPage = loadScrollbackPage,
+): Promise<void> {
   const {
     el,
     run,
@@ -167,19 +177,14 @@ export async function runScrollbackFillLoop(args: ScrollbackRunArgs): Promise<vo
     await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     if (!stillCurrent()) return;
     for (let page = 0; page < SCROLLBACK_FILL_PAGE_LIMIT; page += 1) {
-      const outcome = await loadScrollbackPage(args, stillCurrent);
+      const outcome = await loadPage(args, stillCurrent);
       if (outcome === "cancelled" || !stillCurrent()) return;
       if (outcome === "failed") {
         handleScrollbackNoProgress(args);
         break;
       }
       mountedContent ||= outcome === "completed";
-      await new Promise<void>((resolve) => {
-        globalThis.setTimeout(
-          () => requestAnimationFrame(() => resolve()),
-          SCROLLBACK_FILL_SETTLE_MS,
-        );
-      });
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       if (!stillCurrent()) return;
       const bandHeight =
         el.querySelector<HTMLElement>("[data-transcript-scrollback-fill]")?.getBoundingClientRect()
@@ -200,9 +205,7 @@ export async function runScrollbackFillLoop(args: ScrollbackRunArgs): Promise<vo
       );
       const fromBottom = columnReverseDistanceFromLatest(el.scrollTop);
       const fromTop = el.scrollHeight - el.clientHeight - fromBottom;
-      if (
-        !currentPaging ||
-        !shouldContinueScrollbackFill({
+      const continuing = currentPaging && shouldContinueScrollbackFill({
           remaining,
           loadedRows,
           minimumRows: SCROLLBACK_FILL_MINIMUM_ROWS,
@@ -215,9 +218,12 @@ export async function runScrollbackFillLoop(args: ScrollbackRunArgs): Promise<vo
           // stop sparse-page filling after the first request.
           loadingOlder: false,
           beforeSeq: currentPaging.beforeSeq,
-        })
-      )
-        break;
+        });
+      if (outcome === "completed" && shouldChainSparseScrollbackPage(!!continuing, loadedRows, remaining, page)) continue;
+      await new Promise<void>((resolve) => {
+        globalThis.setTimeout(() => requestAnimationFrame(() => resolve()), SCROLLBACK_FILL_SETTLE_MS);
+      });
+      if (!stillCurrent() || !continuing) break;
     }
   } finally {
     if (scrollbackFillRunRef.current === run) {

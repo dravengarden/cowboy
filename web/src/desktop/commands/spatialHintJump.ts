@@ -209,6 +209,11 @@ const MODAL_SELECTOR = [
 const LAYER_SELECTOR = `${POPUP_SELECTOR}, ${MODAL_SELECTOR}, [data-ui-exclusive-layer], [data-desktop-exclusive]`;
 const TRANSIENT_SELECTOR =
   "[data-desktop-leader-menu], [data-desktop-hint-layer], [data-desktop-spatial-hint-overlay]";
+const ROW_SELECTOR = "[data-desktop-item], [data-session-id]";
+const ROW_ACTION_SELECTOR = "button, [role='button']";
+const HORIZONTAL_CHROME_SELECTOR =
+  "[role='tab'], [role='tablist'], [role='toolbar'], [data-ui-chrome-bar], [data-desktop-region='topbar.controls']";
+const STATUS_ACTION_SELECTOR = "[data-desktop-answer-slot], [data-desktop-sync-slot]";
 const CLIPPED_OVERFLOW = /^(auto|scroll|hidden|clip)$/;
 
 export interface SpatialHintPlane {
@@ -418,9 +423,15 @@ function visibleRect(element: HTMLElement, view: HintRect): HintRect | null {
 
 function enabled(element: HTMLElement, plane: SpatialHintPlane): boolean {
   if (
-    element.closest(":disabled, [aria-disabled='true'], [inert], [hidden], [data-leader-ignore]") ||
+    element.closest(
+      ":disabled, [aria-disabled='true'], [inert], [hidden], [data-leader-ignore], [data-spatial-hint='ignore']",
+    ) ||
     element.closest(TRANSIENT_SELECTOR)
   )
+    return false;
+  // The status line is a reading, not a second toolbar. Answer and explicit
+  // recovery actions remain reachable; quota/mode/shortcut instruments do not.
+  if (element.closest("[data-desktop-status-line]") && !element.closest(STATUS_ACTION_SELECTOR))
     return false;
   const hidden = element.closest("[aria-hidden='true']");
   if (!hidden) return true;
@@ -479,9 +490,98 @@ export interface SpatialHintTarget {
   readonly rect: HintRect;
   readonly points: readonly HintPoint[];
   readonly dismissPopup: boolean;
+  /** A composite list row paints one label on its leading edge, even when
+   *  its actual activation target is a button inside the row. */
+  readonly rowRect?: HintRect;
 }
 
 export type SpatialHint = SpatialHintTarget & { readonly label: string };
+
+function rowActionRank(target: SpatialHintTarget, row: HTMLElement, rect: HintRect): number {
+  const { element, rect: action } = target;
+  if (element === row || !element.matches(ROW_ACTION_SELECTOR)) return 0;
+  // The transcript's tool/task/widget toggle explicitly owns its row's
+  // primary action. Do not replace the real activation with a click on
+  // the surrounding (often focus-only) cursor wrapper.
+  if (element.matches("[data-desktop-widget-toggle]")) return 3;
+  if (
+    element.hasAttribute("data-desktop-item-action") &&
+    !element.matches("[data-desktop-item-action='default']")
+  )
+    return 0;
+  const width = action.right - action.left;
+  const height = action.bottom - action.top;
+  const rowWidth = rect.right - rect.left;
+  const broad = width >= rowWidth * 0.55;
+  const rowIsControl = row.matches(`${ROW_ACTION_SELECTOR}, [role='tab'], a[href]`);
+  // A compact icon/menu/close button remains a distinct action, even if
+  // the row is narrow. A broad title/header in the first line is primary.
+  if (width < height * 1.8 && (!broad || rowIsControl)) return 0;
+  if (action.top > rect.top + height) return 0;
+  if (broad) return 2;
+  return element.matches("[data-desktop-item-action='default']") ||
+    (!rowIsControl && action.left < rect.left + rowWidth * 0.35)
+    ? 1
+    : 0;
+}
+
+function deduplicateTargets(
+  targets: readonly SpatialHintTarget[],
+  view: HintRect,
+): SpatialHintTarget[] {
+  const rows = new Map<HTMLElement, SpatialHintTarget[]>();
+  for (const target of targets) {
+    const row = target.element.closest<HTMLElement>(ROW_SELECTOR);
+    if (!row) continue;
+    const group = rows.get(row) ?? [];
+    group.push(target);
+    rows.set(row, group);
+  }
+  const suppressed = new Set<SpatialHintTarget>();
+  const anchoredRows = new Map<SpatialHintTarget, HintRect>();
+  for (const [row, group] of rows) {
+    const outer = group.find((target) => target.element === row);
+    const rect = outer?.rect ?? visibleRect(row, view);
+    if (!rect) continue;
+    let primary: SpatialHintTarget | undefined;
+    let rank = 0;
+    for (const target of group) {
+      const next = rowActionRank(target, row, rect);
+      if (next > rank || (next > 0 && next === rank && primary?.element.contains(target.element))) {
+        rank = next;
+        primary = target;
+      }
+    }
+    if (primary) {
+      if (outer) suppressed.add(outer);
+      // Nested full-width role=button wrappers can contribute exposed
+      // padding too. Keep the real primary, not another label for its shell.
+      for (const target of group) {
+        if (
+          target !== primary &&
+          rowActionRank(target, row, rect) > 0 &&
+          (target.element.contains(primary.element) || primary.element.contains(target.element))
+        )
+          suppressed.add(target);
+      }
+    }
+    const main = primary ?? outer;
+    // Tabs and other horizontal chrome carry item markers for Vim
+    // navigation, but should retain the ordinary corner anchoring.
+    if (main && !row.closest(HORIZONTAL_CHROME_SELECTOR)) anchoredRows.set(main, rect);
+  }
+  const visible = targets.filter((target) => !suppressed.has(target));
+  return visible
+    .filter(
+      (target) =>
+        !target.element.matches("[data-desktop-pane]") ||
+        !visible.some((other) => other !== target && target.element.contains(other.element)),
+    )
+    .map((target) => {
+      const rowRect = anchoredRows.get(target);
+      return rowRect ? { ...target, rowRect } : target;
+    });
+}
 
 function readTargets(
   doc: Document,
@@ -501,7 +601,7 @@ function readTargets(
           roots.flatMap((root) => [...root.querySelectorAll<HTMLElement>(SPATIAL_TARGET_SELECTOR)]),
         ),
       ];
-  return candidates.flatMap((element): SpatialHintTarget[] => {
+  const targets = candidates.flatMap((element): SpatialHintTarget[] => {
     const disposition = spatialHintDisposition(element, plane);
     if (!disposition || !enabled(element, plane)) return [];
     const rect = visibleRect(element, view);
@@ -511,6 +611,9 @@ function readTargets(
     if (!points.length) return [];
     return [{ element, rect, points, dismissPopup }];
   });
+  // The single-target path revalidates the already chosen activation
+  // element without rescanning all rows on every selection.
+  return only ? targets : deduplicateTargets(targets, view);
 }
 
 export function spatialHintFocusAnchor(doc: Document = document): HintPoint {

@@ -3,6 +3,13 @@ import { readFile } from "node:fs/promises";
 import { expect, test } from "bun:test";
 import { createTheme } from "@mui/material";
 import {
+  uiFocusControlBoxShadow,
+  uiFocusItemBoxShadow,
+  uiFocusItemSx,
+  uiFocusRegionBoxShadow,
+  uiFocusRegionSx,
+} from "../ui/primitives/focusStyles";
+import {
   desktopAuxRegionFocusBg,
   desktopControlFocusRing,
   desktopFocusEdgeColor,
@@ -30,16 +37,16 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   expect(desktopItemFocusEdgeColor(light)).toBe("var(--cb-border-focusItem)");
   expect(desktopItemFocusEdgeColor(dark)).toBe("var(--cb-border-focusItem)");
   expect(desktopItemFocusBoxShadow(light)).toBe(
-    `inset 0 0 0 1px ${desktopItemFocusEdgeColor(light)}`,
+    uiFocusItemBoxShadow(true),
   );
   expect(desktopItemFocusBoxShadow(dark)).toBe(
-    `inset 0 0 0 1px ${desktopItemFocusEdgeColor(dark)}`,
+    uiFocusItemBoxShadow(true),
   );
-  expect(desktopRegionFocusBoxShadow(light)).toContain("inset 0 0 6px 0");
-  expect(desktopRegionFocusBoxShadow(dark)).toContain("inset 0 0 6px 0");
+  expect(desktopRegionFocusBoxShadow(light)).toBe(uiFocusRegionBoxShadow());
+  expect(desktopRegionFocusBoxShadow(dark)).toBe(uiFocusRegionBoxShadow());
   expect(desktopFocusHaloColor(light)).toBe("var(--cb-accent-focusHalo)");
   expect(desktopAuxRegionFocusBg(dark)).toBe("var(--cb-accent-focusFill)");
-  expect(desktopControlFocusRing(light)).toContain("0 0 0 2px");
+  expect(desktopControlFocusRing(light)).toBe(uiFocusControlBoxShadow());
 
   const root = desktopFocusRootSx();
   const keys = Object.keys(root);
@@ -60,8 +67,7 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   const focusedAfter = root[
     "& [data-desktop-region][data-desktop-focused='true']::after"
   ] as Record<string, unknown>;
-  expect(focusedAfter.borderColor).toBe(desktopFocusEdgeColor);
-  expect(focusedAfter.boxShadow).toBe(desktopRegionFocusBoxShadow);
+  expect(focusedAfter).toEqual(uiFocusRegionSx());
 
   // Single-region panes promote the identical paint-only perimeter frame onto
   // the outer pane (enclosing PaneHeader) and suppress the inner region frame.
@@ -69,8 +75,7 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   expect(promotablePane.position).toBe("relative");
   expect(promotablePane["&::after"]).toEqual(afterRule);
   const promotedAfter = root[`${PROMOTED_DESKTOP_PANE_SELECTOR}::after`] as Record<string, unknown>;
-  expect(promotedAfter.borderColor).toBe(desktopFocusEdgeColor);
-  expect(promotedAfter.boxShadow).toBe(desktopRegionFocusBoxShadow);
+  expect(promotedAfter).toEqual(uiFocusRegionSx());
   const suppressedInner = root[
     `${PROMOTED_DESKTOP_PANE_SELECTOR} [data-desktop-region][data-desktop-focused='true']::after`
   ] as Record<string, unknown>;
@@ -80,15 +85,15 @@ test("desktopFocusPrimitives applies one paint-only perimeter frame to every Des
   // Tier 3 focused items use the paint-only 1px perimeter border (never a left-only bar),
   // including when the keyboard cursor coincides with the currently open Session row.
   const genericItemFocus = root["& [data-desktop-item]:focus-visible"] as Record<string, unknown>;
-  expect(genericItemFocus.boxShadow).toBe(desktopItemFocusBoxShadow);
+  expect(genericItemFocus).toMatchObject(uiFocusItemSx(true));
   const sessionItemFocus = root[
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item]:focus"
   ] as Record<string, unknown>;
-  expect(sessionItemFocus.boxShadow).toBe(desktopItemFocusBoxShadow);
+  expect(sessionItemFocus).toMatchObject(uiFocusItemSx(true));
   const currentSessionFocus = root[
     "& [data-desktop-region='sessions.list'][data-desktop-focused='true'] [data-desktop-item][data-desktop-current='true']:focus"
   ] as Record<string, unknown>;
-  expect(currentSessionFocus.boxShadow).toBe(desktopItemFocusBoxShadow);
+  expect(currentSessionFocus).toMatchObject(uiFocusItemSx(true));
 });
 
 test("Desktop focused items never regress to lopsided left-only accent bars", async () => {

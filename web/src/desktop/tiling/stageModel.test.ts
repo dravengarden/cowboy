@@ -3,6 +3,9 @@ import { strict as assert } from "node:assert";
 import type { SessionMeta } from "../../protocol";
 import {
   createTilingState,
+  createTilingStore,
+  resizeStage,
+  setStageChrome,
   setTilingPreset,
   activePaneSurface,
   togglePaneZoom,
@@ -36,7 +39,7 @@ import {
   toggleAgentTabPin,
   visibleSessionPanes,
 } from "./stageModel";
-import { cockpitGeometry } from "./stageGeometry";
+import { cockpitGeometry, stageResizePatch } from "./stageGeometry";
 
 const session = (id: string, extra: Partial<SessionMeta> = {}): SessionMeta => ({
   id,
@@ -168,6 +171,69 @@ test("side fitting reserves the minimum stage including the collapsed rail and s
   const zen = cockpitGeometry(toggleStageZen(state), 1300, 1, true, false);
   assert.equal(zen.sidebarW + zen.promptW + zen.railW, 0);
   assert.deepEqual(toggleStageZen(toggleStageZen(state)).chrome, state.chrome);
+});
+
+test("cockpit fitting uses shared preferred widths and folds on the first snapshot of every workspace", () => {
+  const values = new Map([
+    [
+      "cowboy.desktop.tiling.v1:worker",
+      JSON.stringify(
+        resizeStage(initializeStage(createTilingState(), "worker"), {
+          sidebarWidth: 252,
+          promptWidth: 340,
+        }),
+      ),
+    ],
+  ]);
+  const storage = {
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      values.set(key, value);
+    },
+  };
+  const main = createTilingStore("main", storage);
+  main.update((state) => initializeStage(state, "main"));
+  const worker = createTilingStore("worker", storage);
+  main.update((state) => resizeStage(state, stageResizePatch(state, "sidebar", 96, 1, 1)));
+  main.update((state) => resizeStage(state, stageResizePatch(state, "prompt", 150, 1, 1)));
+  const newSession = createTilingStore("new", storage);
+  const draft = createTilingStore("draft:doc", storage);
+  const geometry = (store: typeof main, hasPrompt = true) =>
+    cockpitGeometry(store.get(), 1600, 1, hasPrompt, false);
+
+  for (const store of [main, worker, newSession]) {
+    const fit = geometry(store);
+    assert.equal(fit.sidebarW, 368);
+    assert.equal(fit.promptW, 550);
+  }
+  assert.equal(geometry(draft, false).sidebarW, 368);
+  assert.equal(geometry(draft, false).promptW, 0);
+  assert.equal(draft.get().promptWidth, 550, "an absent Prompt must not erase its preferred width");
+
+  worker.update((state) => setStageChrome(state, "sidebar", false));
+  assert.equal(geometry(main).sidebarW, 0);
+  assert.equal(geometry(newSession).sidebarCollapsed, true);
+  main.update((state) => setStageChrome(state, "prompt", false));
+  assert.equal(geometry(worker).promptW, 0);
+  draft.update(toggleStageZen);
+  assert.equal(geometry(worker).fullStage, true);
+  newSession.update(toggleStageZen);
+  assert.equal(geometry(worker).fullStage, false);
+  assert.equal(geometry(main).sidebarCollapsed, true);
+  assert.equal(geometry(worker).promptW, 0);
+
+  // Reopening chrome or resetting either side splitter from another session
+  // changes only shared preferences, never the active pane layout.
+  const mainLayout = main.layout.get();
+  worker.update((state) => setStageChrome(setStageChrome(state, "sidebar", true), "prompt", true));
+  worker.update((state) => resizeStage(state, { sidebarWidth: 272 }));
+  assert.equal(geometry(main).sidebarW, 272);
+  assert.equal(geometry(main).promptW, 550);
+  newSession.update((state) => resizeStage(state, { promptWidth: 400 }));
+  assert.equal(geometry(worker).promptW, 400);
+  assert.equal(main.layout.get(), mainLayout);
+  assert.equal(activeTab(main.get())?.surface.sessionId, "main");
+  assert.equal(activeTab(worker.get())?.surface.sessionId, "worker");
 });
 
 test("attention to an attached child uses its Agents tab including its existing pin", () => {

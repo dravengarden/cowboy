@@ -9,7 +9,9 @@ import {
   KeyLayerGate,
   KeyScope,
   STATUS_CLEARANCE,
+  useKeyLayerLive,
 } from "../../ui/primitives/KeyScope";
+import { UI_FOCUS_ITEM_GUTTER, uiFocusItemSx, uiFocusSurfaceSx } from "../../ui/primitives/focusStyles";
 import { useUiTokens } from "../../ui/primitives/useUiTokens";
 import {
   type CowboyUiTokens,
@@ -443,9 +445,9 @@ function LeaderMenuHeader({
       sx={{
         flexShrink: 0,
         minWidth: 0,
-        px: uiSize(4),
+        px: uiSize(10),
+        pt: uiSize(6),
         pb: uiSize(6),
-        mb: uiSize(4),
         borderBottom: `1px solid ${tokens.border.subtle}`,
         whiteSpace: "nowrap",
       }}
@@ -563,6 +565,7 @@ export function DesktopLeaderMenuView({
   body?: ReactNode | undefined;
 }): React.JSX.Element {
   const tokens = useUiTokens();
+  const live = useKeyLayerLive();
   const margin = `${UI_VIEWPORT_MARGIN_PX}px`;
   const clearance = `calc(max(36px, ${STATUS_CLEARANCE}) + ${margin})`;
   return (
@@ -581,11 +584,9 @@ export function DesktopLeaderMenuView({
         display: "flex",
         flexDirection: "column",
         overflow: "hidden",
-        p: uiSize(6),
         borderRadius: `${UI_RADIUS.panel}px`,
-        border: `1px solid ${tokens.border.focus}`,
         bgcolor: tokens.surface.panel,
-        boxShadow: `0 0 0 1px color-mix(in oklch, ${tokens.border.focus} 32%, transparent), ${tokens.shadow.overlay}`,
+        ...uiFocusSurfaceSx(live),
         animation: "cowboyLeaderMenuIn 120ms ease-out",
         "@keyframes cowboyLeaderMenuIn": {
           from: { opacity: 0, transform: "translateY(6px)" },
@@ -596,7 +597,13 @@ export function DesktopLeaderMenuView({
     >
       <LeaderMenuHeader {...{ badgeLabel, title, showBack }} />
       <Box
-        sx={{ minHeight: 0, overflowY: "auto", overflowX: "hidden", overscrollBehavior: "contain" }}
+        sx={{
+          minHeight: 0,
+          overflowY: "auto",
+          overflowX: "hidden",
+          overscrollBehavior: "contain",
+          p: UI_FOCUS_ITEM_GUTTER,
+        }}
       >
         {body ?? <LeaderMenuGroups groups={groups ?? []} />}
         <ScrollEdges />
@@ -628,9 +635,10 @@ function entrySx(tokens: CowboyUiTokens, current: boolean): object {
     border: "1px solid transparent",
     justifyContent: "flex-start",
     bgcolor: current ? tokens.surface.selected : "transparent",
+    ...uiFocusItemSx(false, false),
     "&:hover": { bgcolor: current ? tokens.surface.selected : tokens.surface.hover },
     "&:focus-visible": {
-      borderColor: tokens.border.focusItem,
+      ...uiFocusItemSx(),
       bgcolor: tokens.accent.softBg,
     },
   };

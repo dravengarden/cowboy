@@ -6,6 +6,7 @@ import {
   OpensChevron,
   type KeycapState,
   UI_CHIP_LABEL,
+  uiFocusControlChromeSx,
   uiHitSlop,
   uiSize,
   useUiTokens,
@@ -142,7 +143,7 @@ export function PromptChip({
         "&:hover:not(:disabled)": {
           bgcolor: tone === "primary" ? tokens.accent.solidHover : tokens.surface.hover,
         },
-        "&.Mui-focusVisible": { outline: `2px solid ${tokens.border.focus}`, outlineOffset: -2 },
+        ...uiFocusControlChromeSx(false, spec.ghost && !active ? "transparent" : palette.bg),
       }}
     >
       <Box

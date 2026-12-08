@@ -233,7 +233,8 @@ test("the Desktop delivery popup is a bounded top focus layer, not another modal
   assert.match(picker, /KeyLayerGate layerId=\{layerId\}/);
   assert.match(picker, /maxHeight: `min\(\$\{placement\.maxHeight\}px, 62dvh\)`/);
   assert.match(picker, /overflowY: "auto"/);
-  assert.match(picker, /tokens\.border\.focusItem/);
+  assert.match(picker, /uiFocusSurfaceSx\(live\)/);
+  assert.match(picker, /uiFocusItemSx\(\)/);
 });
 
 function dispatchRegistered(commands: readonly DesktopCommand[], event: KeyboardEvent): boolean {

@@ -82,28 +82,26 @@ function PendingCompanionContents({
         onEdit={(row, mode) => onEditRow("queued", row, mode)}
         onFocusPrompt={() => handoffToNewPrompt(workspace.focusRegion)}
       />
-      {drafts.length > 0 && (
-        <PromptPendingList
-          kind="draft"
-          sessionId={sessionId}
-          status={status}
-          paused={paused}
-          items={drafts}
-          queueCount={queue.filter((row) => !row.currentTurn).length}
-          open={state.activeBuffer.kind === "new" && companion.tab === "draft"}
-          activeEditId={
-            state.activeBuffer.kind === "draft"
-              ? (state.resolved?.row.id ?? state.activeBuffer.id)
-              : null
-          }
-          nextAgentContext={nextAgentContext}
-          canSteer={currentTurnAvailable && !disallowSteer}
-          wrapUpAvailable={wrapUpAvailable}
-          contextReady={contextReady}
-          onEdit={(row, mode) => onEditRow("draft", row, mode)}
-          onFocusPrompt={() => handoffToNewPrompt(workspace.focusRegion)}
-        />
-      )}
+      <PromptPendingList
+        kind="draft"
+        sessionId={sessionId}
+        status={status}
+        paused={paused}
+        items={drafts}
+        queueCount={queue.filter((row) => !row.currentTurn).length}
+        open={state.activeBuffer.kind === "new" && companion.tab === "draft"}
+        activeEditId={
+          state.activeBuffer.kind === "draft"
+            ? (state.resolved?.row.id ?? state.activeBuffer.id)
+            : null
+        }
+        nextAgentContext={nextAgentContext}
+        canSteer={currentTurnAvailable && !disallowSteer}
+        wrapUpAvailable={wrapUpAvailable}
+        contextReady={contextReady}
+        onEdit={(row, mode) => onEditRow("draft", row, mode)}
+        onFocusPrompt={() => handoffToNewPrompt(workspace.focusRegion)}
+      />
     </>
   );
 }

@@ -524,3 +524,31 @@ test("discardDocumentIf keeps an outbox with concurrent pending edits and retire
   assertEquals(await db.peekDocument<number>("doc-guard"), null);
   await db.dispose();
 });
+
+test("queue recovery discovery skips settled empty idle records without borrowing their outboxes", async () => {
+  const factory = new FakeIndexedDb();
+  const ds = descriptor();
+  const key = (id: string, state = "queue") => `cowboy:dataset:${ds.dataset_id}:session:${id}:${state}`;
+  const empty = { queue: [], drafts: [], inFlight: [] };
+  for (const id of ["idle", "held", "pending", "draft", "queued", "flight"]) {
+    factory.data.set(key(id), { base: { version: 7, value: empty }, pending: [] });
+  }
+  factory.data.set(key("held", "delivery"), { held: ["m1"] });
+  factory.data.set(key("idle", "delivery"), { held: [] });
+  factory.data.set(key("held-only", "delivery"), { held: ["m2"] });
+  factory.data.set(key("pending"), { base: { version: 7, value: empty }, pending: [{}] });
+  for (const [id, field] of [["draft", "drafts"], ["queued", "queue"], ["flight", "inFlight"]]) {
+    factory.data.set(key(id!), { base: { version: 7, value: { ...empty, [field!]: [{}] } }, pending: [] });
+  }
+  const db = createProductSyncDatabase(() => "user-a", async () => ds, { factory });
+  try {
+    assertEquals((await db.queueSessions(true)).sort(), ["draft", "flight", "held", "held-only", "pending", "queued"]);
+    const local = db.outbox<typeof empty>({ kind: "session", session: "idle", state: "queue" });
+    const loaded = await local.load();
+    assertEquals(loaded, { base: { version: 7, value: empty }, pending: [] });
+    local.acceptLoadedSnapshot!(loaded);
+    await local.save({ base: { version: 8, value: empty }, pending: [] });
+  } finally {
+    await db.dispose();
+  }
+});

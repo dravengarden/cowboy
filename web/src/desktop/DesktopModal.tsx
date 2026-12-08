@@ -14,7 +14,8 @@ import {
   useState,
 } from "react";
 import { useVimSetting } from "../vimSetting";
-import { focusLayerStore, KeyLayerGate, KeyScope } from "../ui/primitives/KeyScope";
+import { focusLayerStore, KeyLayerGate, KeyScope, useFocusLayerTop } from "../ui/primitives/KeyScope";
+import { uiFocusSurfaceSx } from "../ui/primitives/focusStyles";
 import { KeyClaim, useModalLayer } from "../ui/primitives/KeyClaim";
 import {
   DESKTOP_FOCUS_LAYER_ATTRIBUTE,
@@ -129,6 +130,7 @@ export function desktopDialogSlotProps(options?: {
   paperSx?: Record<string, unknown> | undefined;
   paperRef?: Ref<HTMLDivElement> | undefined;
   layerId?: string | undefined;
+  focused?: boolean | undefined;
   root?:
     | (Record<string, unknown> & { onKeyDown?: KeyboardEventHandler<HTMLDivElement> | undefined })
     | undefined;
@@ -161,6 +163,9 @@ export function desktopDialogSlotProps(options?: {
         ...desktopModalPaperSx(),
         ...desktopFocusRootSx(),
         ...options?.paperSx,
+        ...uiFocusSurfaceSx(options?.focused),
+        // MUI also hosts legacy dialogs without an explicit layer id.
+        ".MuiModal-root[aria-hidden='true'] &": uiFocusSurfaceSx(false),
         maxHeight: (theme: Theme) => {
           const margin = options?.paperSx?.m ?? 4;
           const length = typeof margin === "number" ? theme.spacing(margin) : String(margin);
@@ -328,6 +333,7 @@ export function DesktopModal({
   fill?: boolean;
 }): React.JSX.Element | null {
   const titleId = useId();
+  const live = useFocusLayerTop(titleId, open);
   if (!open) return null;
   return (
     <Dialog
@@ -343,15 +349,14 @@ export function DesktopModal({
       slotProps={desktopDialogSlotProps({
         root: { onKeyDown: onShortcutKeyDown },
         layerId: titleId,
+        focused: live,
         paperRef,
         onClose,
         paperSx: {
-          border: `1px solid ${tokenVar("border.subtle")}`,
           borderRadius: `${UI_RADIUS.panel}px`,
           bgcolor: tokenVar("surface.panel"),
           backgroundImage: "none",
           backdropFilter: "none",
-          boxShadow: tokenVar("shadow.overlay"),
           ...(fill
             ? {
                 width: "min(1760px, calc(100vw - 48px))",

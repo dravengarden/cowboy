@@ -149,11 +149,10 @@ export function qClient(sessionId: string): ReplicatedStore<QValue, typeof qMut>
       onChange: (): void => {
         commitQueue(sessionId);
       },
-      // Durable outbox: cache {base, pending} per session. On reload we enumerate
-      // these keys and hydrate each qClient alongside socket connection (see
-      // connect()), so a staged/queued message painted instantly survives the
-      // reload and re-sends; the per-session `queue_resync` (force) that follows
-      // is the authority that corrects any stale cached base.
+      // Durable outbox: cache {base, pending} per session. On reload we
+      // discover recovery queues alongside socket connection; empty settled
+      // queues hydrate lazily before use. The per-session queue_resync (force)
+      // remains the authority that corrects a stale cached base.
       local: queueOutboxPersistence(sessionId),
     });
     qClients.set(sessionId, c);
@@ -272,34 +271,36 @@ export async function mutateQueueDurably<K extends keyof typeof qMut & string>(
   }
 }
 
-/** Eager-restore every per-session queue durable outbox cached in IndexedDB,
- *  concurrently with socket connection. Enumerating
- *  the keys is what makes this correct: the qClients are created lazily during
- *  patch handling, so without enumerating we couldn't know which sessions to
- *  hydrate ahead of the resync. Each hydrate restores {base, pending} + renders
- *  via onChange; the queue_resync (force) on connect then corrects stale base. */
-export async function hydrateCachedQueues(): Promise<void> {
-  const sessions = await syncDatabase.queueSessions();
+/** Eagerly restore cached obligations and visible queues. Empty settled
+ * idle snapshots keep their delta baseline on disk until first use. */
+export async function hydrateCachedQueues(
+  restore = restoreQueue,
+  discover = () => syncDatabase.queueSessions(true),
+): Promise<void> {
   if (rt.productSessionAbandoned) return;
-  const ordered = sessions;
   const opened = rt.openedSessionId;
-  if (opened !== undefined && ordered.includes(opened)) {
-    ordered.splice(ordered.indexOf(opened), 1);
-    ordered.unshift(opened);
-  }
-  for (let i = 0; i < ordered.length && !rt.productSessionAbandoned; i += 8) {
-    const batch = ordered.slice(i, i + 8);
-    const release = holdStorePresentation();
-    try {
-      const outcomes = await Promise.allSettled(batch.map(restoreQueue));
-      outcomes.forEach((outcome, index) => {
-        if (outcome.status === "rejected") reportSyncStorageFailure(
-          "sync_outbox_hydrate_failed", `queue:${batch[index] ?? ""}`, "hydrate", outcome.reason,
-        );
-      });
-    } finally {
-      release();
+  const active = opened === undefined ? Promise.resolve() : restore(opened).catch((error: unknown) => {
+    if (!rt.productSessionAbandoned) reportSyncStorageFailure("sync_outbox_hydrate_failed", `queue:${opened}`, "hydrate", error);
+  });
+  try {
+    const sessions = await discover();
+    const ordered = sessions.filter(id => id !== opened);
+    for (let i = 0; i < ordered.length && !rt.productSessionAbandoned; i += 8) {
+      const batch = ordered.slice(i, i + 8);
+      const release = holdStorePresentation();
+      try {
+        const outcomes = await Promise.allSettled(batch.map(restore));
+        outcomes.forEach((outcome, index) => {
+          if (outcome.status === "rejected") reportSyncStorageFailure(
+            "sync_outbox_hydrate_failed", `queue:${batch[index] ?? ""}`, "hydrate", outcome.reason,
+          );
+        });
+      } finally {
+        release();
+      }
     }
+  } finally {
+    await active;
   }
 }
 

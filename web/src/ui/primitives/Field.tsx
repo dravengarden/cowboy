@@ -2,7 +2,6 @@ import { Box, type SxProps, type Theme } from "@mui/material";
 import type { ReactNode } from "react";
 import {
   UI_FONT_FAMILY,
-  UI_MOTION,
   UI_RADIUS,
   UI_TOUCH_TARGET,
   type UiDensity,
@@ -10,6 +9,7 @@ import {
   UI_TYPE,
 } from "../tokens/designTokens";
 import { Keycap } from "./Keycap";
+import { uiFocusControlSx, uiFocusTransition } from "./focusStyles";
 import { useUiTokens } from "./useUiTokens";
 
 export interface FieldProps {
@@ -89,11 +89,11 @@ export function Field({
           border: `1px solid ${tokens.border.strong}`,
           color: tokens.text.secondary,
           opacity: disabled ? 0.5 : 1,
-          transition: `border-color ${UI_MOTION.fast}, box-shadow ${UI_MOTION.fast}, background-color ${UI_MOTION.fast}`,
+          transition: uiFocusTransition("background-color"),
           "&:focus-within": {
             bgcolor: tokens.surface.panel,
-            borderColor: tokens.border.focus,
-            boxShadow: `0 0 0 2px ${tokens.accent.focusHalo}`,
+            borderColor: "transparent",
+            ...uiFocusControlSx(),
           },
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),

@@ -11,6 +11,7 @@ export {
   KeyLayerGate,
   KeyScope,
   type KeyScopeKind,
+  useFocusLayerTop,
   useKeyLayerLive,
   useKeyScope,
 } from "./KeyScope";

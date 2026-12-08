@@ -116,8 +116,12 @@ export async function tabsFlow(
     "␣[ ␣] step and wrap; every tab keeps its digit and lights on leader; ␣3 opens the third",
   );
 
+  await leader("p");
+  await expect("^delta* beta gamma draft:notes?", "␣P pins to the front");
+  await leader("p");
+  await expect("delta* beta gamma draft:notes?", "␣P unpins the same tab");
   await leader("b", "p");
-  await expect("^delta* beta gamma draft:notes?", "␣BP pins to the front");
+  await expect("^delta* beta gamma draft:notes?", "␣BP is still a pin toggle alias");
   await leader("2");
   await leader("b", "r");
   await expect("^delta beta*", "␣BR closes the tabs to the right");
@@ -134,7 +138,9 @@ export async function tabsFlow(
   );
   await leader("b", "o");
   await expect("^delta draft:notes*", "␣BO spares pinned tabs");
-  results.push("␣BP pins; ␣BR ␣BD ␣BO close (pinned tabs stay); ␣BU reopens; ␣B< moves");
+  results.push(
+    "␣P toggles pin/unpin (␣BP alias); ␣BR ␣BD ␣BO close (pinned tabs stay); ␣BU reopens; ␣B< moves",
+  );
 
   await browse("alpha");
   await browse("beta");

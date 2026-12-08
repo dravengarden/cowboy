@@ -329,6 +329,10 @@ export function canonicalTimeline(sessionId: string): Envelope[] | undefined {
 
 function scheduleNotifyFrame(): void {
   if (rt.notifyFrame !== 0) return;
+  if (typeof requestAnimationFrame !== "function") {
+    flushNotify();
+    return;
+  }
   rt.notifyFrame = requestAnimationFrame(() => {
     rt.notifyFrame = 0;
     flushNotify();

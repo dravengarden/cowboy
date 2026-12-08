@@ -8,9 +8,11 @@ import {
   closeStagePane,
   createTilingStore,
   focusStagePane,
+  PROMPT_DEFAULT_WIDTH,
   resizeStage,
   setStageChrome,
   setTilingPreset,
+  SIDEBAR_DEFAULT_WIDTH,
   swapStagePanes,
   togglePaneZoom,
   toggleStageZen,
@@ -65,7 +67,17 @@ function useLayoutStore(rootKey: string | null) {
     return store;
   }, []);
   const tiling = getLayout(rootKey ?? "__empty__");
-  const state = useSyncExternalStore(tiling.subscribe, tiling.get, tiling.get);
+  // Read both owners in this render; a newly selected layout must never
+  // paint its legacy shell widths before the shared geometry is applied.
+  const layout = useSyncExternalStore(
+    tiling.layout.subscribe,
+    tiling.layout.get,
+    tiling.layout.get,
+  );
+  const shell = useSyncExternalStore(tiling.shell.subscribe, tiling.shell.get, tiling.shell.get);
+  const state = useMemo(() => ({ ...layout, ...shell }), [layout, shell]);
+  // The combined reducer API routes shell fields to the shared store and
+  // pane fields to this workspace (including actions touching both).
   return { getLayout, tiling, state };
 }
 
@@ -283,9 +295,9 @@ function stagePaneActions({
         resizeStage(
           value,
           split === "sidebar"
-            ? { sidebarWidth: 272 }
+            ? { sidebarWidth: SIDEBAR_DEFAULT_WIDTH }
             : split === "prompt"
-              ? { promptWidth: 400 }
+              ? { promptWidth: PROMPT_DEFAULT_WIDTH }
               : split === "columns"
                 ? { columnRatio: 0.5 }
                 : { rowRatio: 0.5 },

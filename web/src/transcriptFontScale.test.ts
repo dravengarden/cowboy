@@ -31,7 +31,7 @@ function render(element: ReactElement): string {
 
 test("streaming, settled and optimistic chunks use concrete scaling without CSS-var transform math", () => {
   for (const desktop of [true, false]) {
-    for (const mode of ["zoom", "transform"] as const) {
+    for (const mode of ["native", "zoom", "transform"] as const) {
       const context = {
         surface: desktop ? ("desktop" as const) : ("mobile" as const),
         mode,
@@ -66,6 +66,24 @@ test("streaming, settled and optimistic chunks use concrete scaling without CSS-
         assertEquals(message.match(/data-transcript-markdown-frame=/g)?.length, 1);
         assertStringIncludes(message, `data-transcript-markdown-frame="${mode}"`);
         assertStringIncludes(message, "data-markdown-fallback");
+        if (mode === "native") {
+          const content =
+            message.match(/data-transcript-markdown-content="true" style="([^"]+)"/)?.[1] ?? "";
+          assertStringIncludes(content, "display:flow-root");
+          for (const forbidden of [
+            "zoom:",
+            "transform:scale",
+            "overflow:clip",
+            "--cowboy-ui-unit:",
+            "--cowboy-font-scale:",
+            "--cowboy-desktop-size-unit:",
+            "--cowboy-table-cell-vw:",
+            "width:153.8462%",
+          ]) {
+            assertEquals(content.includes(forbidden), false);
+          }
+          continue;
+        }
         assertStringIncludes(
           message,
           "--cowboy-ui-unit:var(--cowboy-transcript-layout-unit, 1rem)",
@@ -127,7 +145,10 @@ test("streaming, settled and optimistic chunks use concrete scaling without CSS-
 });
 
 test("markdown list indent scales in em so ordered markers stay inside clipped transform frames", () => {
-  assertMatch(source("./markdown/markdownStyles.ts"), /& \[data-md-list='true'\]["']:\s*\{\s*pl:\s*"2em"/);
+  assertMatch(
+    source("./markdown/markdownStyles.ts"),
+    /& \[data-md-list='true'\]["']:\s*\{\s*pl:\s*"2em"/,
+  );
 });
 
 test("migrated transcript, Markdown and Desktop glyphs and text use scale helpers, not rem literals", () => {

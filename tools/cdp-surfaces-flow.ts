@@ -91,6 +91,142 @@ export async function checkDefaultVimJj(
   );
 }
 
+async function checkSidebarViewFlow(driver: AcceptanceDriver): Promise<void> {
+  const { page, key, until, check, shot, results, mac } = driver;
+  const leader = async (...keys: string[]) => {
+    await key("k", mac ? 4 : 1);
+    for (const value of keys) await key(value);
+  };
+  const sidebar = 'document.querySelector("[data-cockpit-navigator]")';
+  const viewTrigger = `${sidebar}.querySelector('[data-ui-choice-menu="Navigator"]')`;
+  const viewMenu = "document.querySelector('[data-ui-choice-menu-popup=\"Navigator\"]')";
+  await leader("s", "1");
+  await until(`!${sidebar}.hidden && ${viewTrigger}`, "Workspace Navigator is visible");
+  check(
+    await page.evaluate<boolean>(`Boolean(${viewTrigger}.textContent.trim() === "SV" &&
+    ${viewTrigger}.querySelector('kbd[aria-label="Space SV"]') &&
+    ${viewTrigger}.querySelector('[data-testid="FolderOutlinedIcon"]') &&
+    ${viewTrigger}.querySelector('[data-ui-dropdown-caret]'))`),
+    "Navigator trigger is the view glyph, caret and ␣SV without a text label",
+  );
+  await leader("w", "s");
+  await until(`${sidebar}.hidden`, "Sidebar folds");
+  await leader("s", "v");
+  await until(
+    `!${sidebar}.hidden && ${viewMenu}`,
+    "␣SV reveals the folded sidebar and opens its menu",
+  );
+  await shot("surfaces-sidebar-view");
+  await key("2");
+  await until(
+    `!${viewMenu} && ${viewTrigger}.querySelector('[data-testid="BoltOutlinedIcon"]')`,
+    "Menu 2 selects Automations",
+  );
+  await leader("s", "3");
+  await until(
+    `${viewTrigger}.querySelector('[data-testid="DeleteOutlineIcon"]')`,
+    "␣S3 still selects Trash",
+  );
+  await leader("s", "2");
+  await until(
+    `${viewTrigger}.querySelector('[data-testid="BoltOutlinedIcon"]')`,
+    "␣S2 still selects Automations",
+  );
+  await leader("s", "1");
+  await until(
+    `${viewTrigger}.querySelector('[data-testid="FolderOutlinedIcon"]')`,
+    "␣S1 still selects Workspaces",
+  );
+  results.push(
+    "Icon-only sidebar view menu: ␣SV unfolds and opens it, menu digits and direct ␣S1/S2/S3 choose views",
+  );
+}
+
+async function checkTopTabPinFlow(driver: AcceptanceDriver): Promise<void> {
+  const { page, key, until, shot, results, mac } = driver;
+  const tab = `document.querySelector('[data-desktop-tab][aria-selected="true"]')`;
+  const id = await page.evaluate<string>(`${tab}.dataset.desktopTab`);
+  const initialPinned = await page.evaluate<boolean>(`${tab}.dataset.desktopTabState === "pinned"`);
+  const toggle = async (keys: string, pinned: boolean) => {
+    await key("k", mac ? 4 : 1);
+    for (const value of keys) await key(value);
+    await until(
+      `${tab}.dataset.desktopTab === ${JSON.stringify(id)} &&
+       (${tab}.dataset.desktopTabState === "pinned") === ${pinned} &&
+       document.activeElement?.closest('[data-desktop-region="prompt.draft"]') &&
+       document.querySelector('[data-desktop-prompt-layout]')?.dataset.desktopPromptState === "browse"`,
+      `␣${keys.toUpperCase()} toggles only the selected top tab and keeps Drafts focus`,
+    );
+  };
+  await toggle("p", !initialPinned);
+  await shot("surfaces-pin-tab");
+  await toggle("p", initialPinned);
+  await toggle("bp", !initialPinned);
+  await toggle("p", initialPinned);
+  results.push(
+    "␣P pins/unpins the current top tab without returning to Compose; ␣BP is the same toggle",
+  );
+}
+
+async function checkDraftCompanionFlow(
+  driver: AcceptanceDriver,
+  click: (selector: string) => Promise<void>,
+  editorText: string,
+): Promise<void> {
+  const { page, key, until, check, shot, results, mac } = driver;
+  const prefix = () => key("k", mac ? 4 : 1);
+  const draftsChip = '[data-composer-action="companion-drafts"]';
+  const emptyDrafts = `document.querySelector('[data-desktop-region="prompt.draft"]:not([hidden])')`;
+  await until(
+    `document.querySelector('${draftsChip}')?.textContent === "0D"`,
+    "Drafts is present at zero count",
+  );
+  await click(draftsChip);
+  await until(
+    `${emptyDrafts}?.textContent.includes("No drafts yet") && document.activeElement?.closest('[data-desktop-region="prompt.draft"]')`,
+    "Click opens the focused empty Drafts companion",
+  );
+  await shot("surfaces-empty-drafts");
+  await prefix();
+  await key("d");
+  await until(`!${emptyDrafts}`, "␣D closes Drafts");
+  await prefix();
+  await key("d");
+  await until(emptyDrafts, "␣D opens empty Drafts");
+  await checkTopTabPinFlow(driver);
+  await prefix();
+  await key("i");
+  await until(
+    `!${emptyDrafts} && document.activeElement?.closest('[data-desktop-region="prompt.composer"]')`,
+    "␣I returns to Composer",
+  );
+  check(
+    (await page.evaluate<string>(editorText)).includes("surface keys"),
+    "Browsing Drafts kept the unsent Prompt",
+  );
+  await key("s", mac ? 4 : 2);
+  await until(
+    `document.querySelector('${draftsChip}')?.textContent === "1D"`,
+    "Mod+S saves the Prompt to Drafts",
+  );
+  check(
+    !(await page.evaluate<boolean>(
+      `globalThis.__surfaceSent.some((frame) => ["schedule_draft", "move_draft", "activate_draft"].includes(frame.type))`,
+    )),
+    "No retired draft or scheduling mutation",
+  );
+  check(
+    await page.evaluate<boolean>(
+      `globalThis.__surfaceSent.some((frame) => frame.type === "add_draft")`,
+    ),
+    "Save issues a draft staging mutation",
+  );
+  await shot("surfaces-2-drafts");
+  results.push(
+    "Drafts is visible at zero; click and ␣D browse it; ␣I preserves Prompt; Mod+S saves a draft without scheduling or delivery",
+  );
+}
+
 export async function surfacesFlow(
   driver: AcceptanceDriver,
   click: (selector: string) => Promise<void>,
@@ -102,6 +238,7 @@ export async function surfacesFlow(
   );
   check(mounted === "mounted", `surfaces fixture mounts: ${mounted}`);
   await page.send("Emulation.setDeviceMetricsOverride", { width: 1920, height: 1080, deviceScaleFactor: 1, mobile: false });
+  await checkSidebarViewFlow(driver);
   // The Prompt editor is a textarea or a contenteditable surface.
   const editor =
     "[data-desktop-pane='prompt'] textarea, [data-desktop-pane='prompt'] [contenteditable=true]";
@@ -131,7 +268,7 @@ export async function surfacesFlow(
   );
   results.push("Scheduling is absent from which-key and the retired leader chord opens no sheet");
 
-  // L73: Send queues directly. Alt+Enter is the explicit delivery picker.
+  // Alt+Enter remains an explicit delivery picker entry.
   await key("Enter", 1);
   await until(`document.querySelector("[aria-label='Choose delivery']")`, "delivery picker opens");
   await shot("surfaces-1-picker");
@@ -152,21 +289,7 @@ export async function surfacesFlow(
     "Delivery picker: a trusted Escape closes it, returns focus to the Prompt editor and keeps the draft",
   );
 
-  await key("s", mac ? 4 : 2);
-  await sleep(200);
-  check(
-    !(await page.evaluate<boolean>(`Boolean(document.querySelector("[data-desktop-region='prompt.draft']"))`)),
-    "The retired Save chord does not create or reveal a Drafts panel",
-  );
-  check((await page.evaluate<string>(editorText)).includes("surface keys"), "The retired Save chord keeps the unsent Prompt");
-  check(
-    !(await page.evaluate<boolean>(
-      `globalThis.__surfaceSent.some((frame) => ["add_draft", "schedule_draft", "move_draft", "activate_draft"].includes(frame.type))`,
-    )),
-    "No retired draft or scheduling mutation",
-  );
-  await shot("surfaces-2-pruned-prompt");
-  results.push("Mod+S no longer parks a Prompt; empty recovered Drafts are hidden and no retired mutation is sent");
+  await checkDraftCompanionFlow(driver, click, editorText);
 
   // Code Review is a T2 tab of the Work Stage:
   // ␣V shows it, Escape never leaves it, ␣V V focuses it and ␣C returns.

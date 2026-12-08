@@ -10,6 +10,7 @@ import { LeaderKeycap } from "./commands/DesktopKeycap";
 import {
   DESKTOP_TAB_GROUP,
   DESKTOP_TAB_KEYS,
+  DESKTOP_WORKSPACE_KEYS,
   desktopLeaderLabel,
 } from "./commands/workspaceShortcuts";
 import type { DesktopTabCloseScope } from "./workspaceTabs";
@@ -147,10 +148,10 @@ export function TabStripContextMenu({
     onClose();
     action();
   };
-  const slot = (key: string): React.JSX.Element | null =>
+  const slot = (key: string, group: string = DESKTOP_TAB_GROUP): React.JSX.Element | null =>
     menuKey === currentKey ? (
       <ShortcutKeycap
-        keyLabel={desktopLeaderLabel(`${DESKTOP_TAB_GROUP}${key}`)}
+        keyLabel={desktopLeaderLabel(`${group}${key}`)}
         variant="global"
         sx={{ ml: uiSize(15.6) }}
       />
@@ -201,7 +202,7 @@ export function TabStripContextMenu({
       <Divider />
       <MenuItem onClick={run(() => actions.pin(menuKey))}>
         <ListItemText>{menuItem.pinned ? "Unpin" : "Pin"}</ListItemText>
-        {slot(DESKTOP_TAB_KEYS.pin)}
+        {slot(DESKTOP_WORKSPACE_KEYS.pinTab, "")}
       </MenuItem>
       {menuItem.preview && (
         <MenuItem onClick={run(() => actions.keep(menuKey))}>

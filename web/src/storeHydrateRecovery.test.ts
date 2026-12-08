@@ -143,3 +143,22 @@ test("a failed hydration correction retries the write without adopting the produ
     await database.dispose();
   }
 });
+
+test("startup restores the opened queue immediately, then only discovered recovery queues", async () => {
+  await import("./store");
+  const { hydrateCachedQueues } = await import("./store/queueCore");
+  const { rt } = await import("./store/state");
+  const previous = rt.openedSessionId;
+  rt.openedSessionId = "active";
+  const scan = Promise.withResolvers<string[]>();
+  const restored: string[] = [];
+  try {
+    const hydration = hydrateCachedQueues(async (id) => { restored.push(id); }, () => scan.promise);
+    assertEquals(restored, ["active"]);
+    scan.resolve(["pending", "active", "draft", "held"]);
+    await hydration;
+    assertEquals(restored, ["active", "pending", "draft", "held"]);
+  } finally {
+    rt.openedSessionId = previous;
+  }
+});

@@ -1,6 +1,7 @@
 import { Box, type BoxProps } from "@mui/material";
 import type { ReactNode } from "react";
 import { KeyLayerGate, KeyScope } from "../ui/primitives/KeyScope";
+import { uiFocusRegionSx, uiFocusTransition } from "../ui/primitives/focusStyles";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
 import { useModalCockpit } from "../ui/workbench/Overlay";
@@ -28,6 +29,9 @@ type ModalPaneProps = BoxProps & {
    * picker descendants must keep their claimed motions. */
   routeMotions?: string | undefined;
 };
+
+const MODAL_ITEM_SELECTOR =
+  ":is([data-modal-item], [data-settings-row], [data-config-choice], [data-config-preset], [role='tab'], [role='treeitem'], [role='option'], [data-shortcut-catalog-row])";
 
 /** A bounded modal pane is both a focus frame and a key scope. The local
  * gate also dims declared global/legacy child scopes, without silencing a
@@ -77,10 +81,11 @@ export function ModalPane({
         },
         ...(Array.isArray(sx) ? sx : sx ? [sx] : []),
         {
-          borderColor: focused ? tokens.border.focus : tokens.border.subtle,
+          ...uiFocusRegionSx(focused, tokens.border.subtle),
+          [`& ${MODAL_ITEM_SELECTOR}`]: { transition: uiFocusTransition("background-color") },
           // Selected-only controls in a pane must not look like its cursor.
           // These are the existing row/choice contracts, not new selection state.
-          "&& :is([aria-selected='true'], [aria-pressed='true'], [data-selected='true'], .Mui-selected):not(:focus):not([data-modal-cursor='true'])":
+          "&& :is([aria-selected='true'], [aria-pressed='true'], [data-selected='true'], .Mui-selected):not(:focus-within):not([data-modal-cursor='true'])":
             {
               boxShadow: "none",
               borderColor: "transparent",
@@ -98,13 +103,10 @@ export function ModalPane({
           ),
           ...(focused
             ? {
-                "&& :is([data-modal-item], [data-settings-row], [data-config-choice], [data-config-preset], [data-desktop-field-cursor], [role='tab'], [role='treeitem'], [role='option'], [data-shortcut-catalog-row]):focus":
+                [`&& ${MODAL_ITEM_SELECTOR}:focus`]: modalItemPaint(tokens, true, false),
+                "&& [data-settings-row]:focus-within, && [data-settings-cursor='true']":
                   modalItemPaint(tokens, true, false),
                 "&& [data-shortcut-catalog-cursor]": modalItemPaint(tokens, true, false),
-                "&& .MuiInputBase-root:focus-within .MuiOutlinedInput-notchedOutline": {
-                  borderColor: tokens.border.focusItem,
-                  borderWidth: 1,
-                },
               }
             : {
                 "&& [data-settings-cursor]": { boxShadow: "none", bgcolor: "transparent" },

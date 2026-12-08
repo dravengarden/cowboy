@@ -118,15 +118,12 @@ function createInputScrollHandlers(
   const {
     stick,
     nativeScrollActiveRef,
-    viewportRestoreActiveRef,
     managesScrollHistoryRef,
     historyPrefetchArmedRef,
     requestOlderPageRef,
-    renderPausedRef,
     drawerCatchupActiveRef,
   } = refs;
-  const { checkpoint, captureAnchor, saveViewport, clearDirectManipWatchdog, detach } = core;
-  const { resumePresentedTimeline, markNativeScrollActive, sGeom } = core;
+  const { detach, markNativeScrollActive, sGeom } = core;
   const onTouchStart = (): void => {
     // A real transcript scroll supersedes an in-flight drawer catch-up. The
     // native-scroll settle path will atomically adopt the latest canonical
@@ -159,27 +156,12 @@ function createInputScrollHandlers(
   };
   const onTouchEnd = (): void => {
     state.touching = false;
+    core.refreshInputWatchdog();
     if (nativeScrollActiveRef.current && state.directManipulationCount === 0) {
       markNativeScrollActive("touch");
     }
   };
-  const resetStuckInteraction = (): void => {
-    if (checkpoint.hasPending() && !viewportRestoreActiveRef.current) {
-      if (!stick.current) captureAnchor();
-      saveViewport();
-    }
-    clearDirectManipWatchdog();
-    if (state.nativeScrollSettleTimer !== undefined) {
-      globalThis.clearTimeout(state.nativeScrollSettleTimer);
-      state.nativeScrollSettleTimer = undefined;
-    }
-    state.touching = false;
-    state.pointerScrolling = false;
-    state.directManipulationCount = 0;
-    state.directManipulationShouldFollow = false;
-    nativeScrollActiveRef.current = false;
-    if (renderPausedRef.current) resumePresentedTimeline();
-  };
+  const { resetStuckInteraction } = core;
   const { onDirectManipulationStart, onDirectManipulationEnd } = createDirectManipulationHandlers(
     refs,
     state,
@@ -219,6 +201,7 @@ function createInputScrollHandlers(
   const onPointerEnd = (): void => {
     if (!state.pointerScrolling) return;
     state.pointerScrolling = false;
+    core.refreshInputWatchdog();
     if (nativeScrollActiveRef.current && state.directManipulationCount === 0) {
       markNativeScrollActive("pointer_scrollbar");
     }
@@ -227,6 +210,7 @@ function createInputScrollHandlers(
     if (event.pointerType === "mouse")
       state.lastMousePoint = { x: event.clientX, y: event.clientY };
     if (state.pointerScrolling && event.buttons === 0) onPointerEnd();
+    else if (state.pointerScrolling) core.refreshInputWatchdog();
   };
   const onKeyDown = (event: KeyboardEvent): void => {
     if (isImeKeyEvent(event)) return;
@@ -305,6 +289,7 @@ function createOnScrollHandler(
     markNativeScrollActive,
   } = core;
   const onScroll = (): void => {
+    if (state.touching || state.pointerScrolling) core.refreshInputWatchdog();
     const prevGeom = core.lastGeometry();
     const geom = sGeom();
     if (recoverAsyncPrepend(el, refs, core, prevGeom, geom)) return;
@@ -650,6 +635,15 @@ function observeTranscriptViewport(
   };
 }
 
+export function bindScrollInteractionReset(target: EventTarget, reset: () => void): () => void {
+  target.addEventListener("blur", reset);
+  target.addEventListener("pagehide", reset);
+  return () => {
+    target.removeEventListener("blur", reset);
+    target.removeEventListener("pagehide", reset);
+  };
+}
+
 function bindTranscriptScrollListeners(
   desktopNavigation: boolean,
   refs: TranscriptSharedRefs,
@@ -677,14 +671,17 @@ function bindTranscriptScrollListeners(
       globalThis.clearTimeout(state.nativeScrollSettleTimer);
       state.nativeScrollSettleTimer = undefined;
     }
+    core.clearInputWatchdog();
     state.touching = false;
     state.pointerScrolling = false;
     state.directManipulationShouldFollow = true;
     refs.nativeScrollActiveRef.current = false;
+    core.tracker.onGestureSettled("reset", core.sGeom(), refs.stick.current, false, core.sCtx());
   };
   el.addEventListener("wheel", input.onWheel, { passive: true });
   el.addEventListener("pointerdown", input.onPointerDown, { passive: true });
   el.addEventListener("touchstart", input.onTouchStart, { passive: true });
+  el.addEventListener("touchmove", core.refreshInputWatchdog, { passive: true });
   el.addEventListener("touchend", input.onTouchEnd, { passive: true });
   el.addEventListener("touchcancel", input.onTouchEnd, { passive: true });
   el.addEventListener("scroll", nav.onScroll, { passive: true });
@@ -692,8 +689,7 @@ function bindTranscriptScrollListeners(
   globalThis.addEventListener("pointermove", input.onPointerMove, { passive: true });
   globalThis.addEventListener("pointerup", input.onPointerEnd);
   globalThis.addEventListener("pointercancel", input.onPointerEnd);
-  globalThis.addEventListener("blur", input.onPointerEnd);
-  globalThis.addEventListener("pagehide", input.resetStuckInteraction);
+  const unbindReset = bindScrollInteractionReset(globalThis, input.resetStuckInteraction);
   const onVisibilityHide = (): void => {
     if (document.hidden) input.resetStuckInteraction();
   };
@@ -719,6 +715,7 @@ function bindTranscriptScrollListeners(
     el.removeEventListener("wheel", input.onWheel);
     el.removeEventListener("pointerdown", input.onPointerDown);
     el.removeEventListener("touchstart", input.onTouchStart);
+    el.removeEventListener("touchmove", core.refreshInputWatchdog);
     el.removeEventListener("touchend", input.onTouchEnd);
     el.removeEventListener("touchcancel", input.onTouchEnd);
     el.removeEventListener("scroll", nav.onScroll);
@@ -726,7 +723,7 @@ function bindTranscriptScrollListeners(
     globalThis.removeEventListener("pointermove", input.onPointerMove);
     globalThis.removeEventListener("pointerup", input.onPointerEnd);
     globalThis.removeEventListener("pointercancel", input.onPointerEnd);
-    globalThis.removeEventListener("blur", input.onPointerEnd);
+    unbindReset();
     unsubscribeSticky();
     el.removeEventListener("cowboy:desktop-transcript-nav", nav.onDesktopNavigation);
     nav.cancelMessageJump();
@@ -746,9 +743,9 @@ function bindTranscriptScrollListeners(
     );
     el.removeEventListener("keydown", input.onKeyDown);
     stopObserving();
-    globalThis.removeEventListener("pagehide", input.resetStuckInteraction);
     document.removeEventListener("visibilitychange", onVisibilityHide);
     refs.prepareExplicitFollowRef.current = () => undefined;
+    core.clearInputWatchdog();
     core.clearDirectManipWatchdog();
     if (state.nativeScrollSettleTimer !== undefined) {
       globalThis.clearTimeout(state.nativeScrollSettleTimer);
