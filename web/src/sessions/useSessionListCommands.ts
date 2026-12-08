@@ -40,7 +40,8 @@ export type SessionRowCommand =
   | "newSession"
   | "trash"
   | "preferences"
-  | "replaceOrFork";
+  | "replaceOrFork"
+  | "toggleChildren";
 
 /** Input that hands the Sessions list back to the user while it settles. */
 export const SETTLE_RELEASE_EVENTS = ["wheel", "pointerdown", "touchstart", "keydown"] as const;
@@ -66,6 +67,7 @@ export const SESSION_ROW_EVENTS: Readonly<Record<string, SessionRowCommand>> = {
   "cowboy:desktop-session-move": "move",
   "cowboy:desktop-folder-new": "newFolder",
   "cowboy:desktop-rename": "rename",
+  "cowboy:desktop-toggle-children": "toggleChildren",
 };
 
 export function computeMoveTargets({
@@ -217,7 +219,7 @@ export function executeSessionRowCommand(
       ctx.setNamePrompt({ mode: "create", parent: draft.parent_id });
     } else if (command === "newSession") ctx.onNewInFolder?.(draft.parent_id ?? null);
     else if (command === "move" && ctx.desktop) ctx.startMovePick(rowKey);
-    else if (command === "replaceOrFork") return;
+    else if (command === "replaceOrFork" || command === "toggleChildren") return;
     else {
       ctx.onDraftAction({
         draft,
@@ -250,8 +252,29 @@ export function executeSessionRowCommand(
       return;
     case "settings":
       if (folder) ctx.setFolderMenu({ folder, el });
-      else if (session) ctx.setMenuAnchor({ row: session, el });
+      else if (session) {
+        if (ctx.desktop)
+          el.closest<HTMLElement>("[data-desktop-item]")?.focus({ preventScroll: true });
+        ctx.setMenuAnchor({ row: session, el });
+      }
       return;
+    case "toggleChildren": {
+      if (!session) return;
+      const parentId = ctx.tree.parentOf.get(session.id);
+      if (parentId) {
+        // Move the cursor off the disappearing child before the tree changes.
+        // Otherwise the post-delete focus restorer treats the folded row as a
+        // deletion and puts the cursor on its former neighbour.
+        ctx.listRef.current
+          ?.querySelector<HTMLElement>(`[data-desktop-item="${CSS.escape(parentId)}"]`)
+          ?.focus({ preventScroll: true });
+        ctx.toggleChildExpanded(parentId);
+        ctx.focusRow(parentId);
+      } else if (ctx.tree.childrenByParent.get(session.id)?.length) {
+        ctx.toggleChildExpanded(session.id);
+      }
+      return;
+    }
     case "move":
       if (ctx.desktop) ctx.startMovePick(rowKey);
       else if (folder) ctx.setMovePicker({ kind: "folder", id: folder.id });
@@ -385,15 +408,12 @@ export function handleDesktopSessionListKeyDown({
     detail?: { toggle?: boolean },
   ) => void;
 }): void {
-  if (
-    !desktop ||
-    desktopImeOwnsKey(event.nativeEvent) ||
-    event.metaKey ||
-    event.ctrlKey ||
-    event.altKey ||
-    event.shiftKey ||
-    event.repeat
-  ) {
+  if (!desktop) return;
+  if (desktopImeOwnsKey(event.nativeEvent)) {
+    event.stopPropagation();
+    return;
+  }
+  if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey || event.repeat) {
     return;
   }
   const key = workspaceCommandKey(event.nativeEvent);
@@ -445,7 +465,14 @@ export function handleDesktopSessionListKeyDown({
     return;
   }
   const rowKey = row.dataset.desktopItem;
-  const command = key === "Enter" ? "open" : SESSION_ROW_KEY_COMMANDS[key];
+  const command =
+    key === "Enter"
+      ? "open"
+      : key === "z" &&
+          !pinned &&
+          (row.dataset.sessionHasChildren === "true" || row.dataset.sessionParentId)
+        ? "toggleChildren"
+        : SESSION_ROW_KEY_COMMANDS[key];
   if (!rowKey || !command) return;
   if (key === "Enter" && event.target !== row) return;
   event.preventDefault();
@@ -649,7 +676,6 @@ export function useSessionListDesktopEffects({
   pinned,
   setPinned,
   sortableOrder,
-  menuAnchorRowId,
   listRef,
   revealSession,
   revealMovedRow,
@@ -671,6 +697,7 @@ export function useSessionListDesktopEffects({
   pinned: boolean;
   setPinned: React.Dispatch<React.SetStateAction<boolean>>;
   sortableOrder: readonly string[];
+  // Kept for the Navigator and SessionList callers; Menu now owns initial focus.
   menuAnchorRowId: string | undefined;
   listRef: React.RefObject<HTMLUListElement | null>;
   revealSession: (sessionId: string) => void;
@@ -767,14 +794,4 @@ export function useSessionListDesktopEffects({
   });
 
   useSessionDeleteFocusRestore(desktop, listRef, tree);
-
-  useEffect(() => {
-    if (!desktop || !menuAnchorRowId) return undefined;
-    const frame = requestAnimationFrame(() => {
-      document
-        .querySelector<HTMLButtonElement>("[data-desktop-session-actions] button:not(:disabled)")
-        ?.focus({ preventScroll: true });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [desktop, menuAnchorRowId]);
 }

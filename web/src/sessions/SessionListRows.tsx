@@ -432,8 +432,9 @@ function SessionRowIdentity({
             <DesktopSessionRowActions
               session={session}
               focused={chrome?.focused ?? false}
-              runCommand={(command, row) =>
-                ctx.rowLive.current.runRowCommand(command, session.id, row)
+              menuOpen={ctx.menuAnchor?.row.id === session.id}
+              runCommand={(command, el) =>
+                ctx.rowLive.current.runRowCommand(command, session.id, el)
               }
             />
           ) : null
@@ -584,6 +585,7 @@ function SessionRowContent({
       data-haptic="selection"
       data-desktop-item={s.id}
       data-desktop-session-row={desktop ? "true" : undefined}
+      data-session-has-children={desktop && foldedChildren?.length ? "true" : undefined}
       {...chrome?.handlers}
       data-desktop-current={desktop && s.id === activeId ? "true" : undefined}
       data-desktop-pin-active={desktop && pinned ? "true" : undefined}

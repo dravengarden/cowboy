@@ -5,17 +5,26 @@ import { assert, assertEquals, assertStringIncludes } from "../../../tools/test-
 import { DesktopFolderIdentity, SessionRowTitleView } from "../SessionRowTitle";
 import { accountIdentity } from "../accountIdentity";
 import { loadProviderCatalog, resetProviderCatalog } from "../providerCatalogRegistry";
-import type { FolderRow } from "../sessionTree";
+import { buildSessionTree, type FolderRow } from "../sessionTree";
 import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
 import { desktopItemFocusBoxShadow } from "../desktop/DesktopEmbeddedControl";
-import { SESSION_ROW_KEY_COMMANDS } from "./useSessionListCommands";
+import {
+  executeSessionRowCommand,
+  SESSION_ROW_EVENTS,
+  SESSION_ROW_KEY_COMMANDS,
+  type SessionListCommandContext,
+} from "./useSessionListCommands";
 import { DesktopRowProviderIcon, DesktopSessionRowActions } from "./DesktopSidebarRowChrome";
 import { compactDesktopSessionMeta, compactSessionModelLabel } from "./desktopSessionMeta";
 import { DesktopSessionFactLine, desktopSessionFacts } from "./DesktopSessionRowFacts";
 import { SessionChildFoldBadge } from "./SessionListChildRows";
 import { buildSessionListRowStyles, desktopInsetRowSx } from "./sessionListRowStyles";
 import { desktopSidebarListSx } from "./desktopSidebarListSx";
-import { quietSidebarSession, sidebarProviderFixtures } from "./desktopSidebar.fixture";
+import {
+  quietSidebarSession,
+  sidebarFixtureData,
+  sidebarProviderFixtures,
+} from "./desktopSidebar.fixture";
 import type { DesktopSessionRowFacts } from "./useDesktopSessionRowFacts";
 
 test("Desktop list rows are inset and fill-only, while Mobile keeps original geometry", () => {
@@ -181,7 +190,23 @@ test("Both fold surfaces retain the live relation counts, spinner and expanded c
       ])
         assertStringIncludes(markup, value);
       assertEquals(markup.includes("data-child-fold-chevron"), desktop);
+      assertEquals(markup.includes('aria-keyshortcuts="Z"'), desktop);
     }
+  }
+});
+
+test("Idle Desktop fold advertises Z without crowding active and attention summaries", () => {
+  for (const desktop of [true, false]) {
+    const markup = renderToStaticMarkup(
+      createElement(SessionChildFoldBadge, {
+        parentId: "parent",
+        summary: { tasks: 2, forks: 0, active: 0, attention: 0 },
+        expanded: false,
+        desktop,
+        onToggle: () => {},
+      }),
+    );
+    assertEquals(markup.includes('aria-label="Z"'), desktop);
   }
 });
 
@@ -195,14 +220,52 @@ test("Inline row actions advertise the live command bindings, with no invented v
   );
   for (const [key, command, label] of [
     ["r", "rename", "Rename"],
-    ["m", "move", "Move to folder or tab"],
     ["x", "trash", "Move to Trash"],
-    ["s", "settings", "Actions"],
+    ["s", "settings", "More actions"],
   ] as const) {
     assertEquals(SESSION_ROW_KEY_COMMANDS[key], command);
     assertStringIncludes(markup, `aria-label="${label} (${key.toUpperCase()})"`);
   }
+  assertEquals(SESSION_ROW_KEY_COMMANDS.m, "move");
+  assertEquals(markup.match(/<button[^>]*data-ui-chrome-action=/g)?.length, 3);
+  assert(!markup.includes('aria-label="Move to folder or tab (M)"'));
+  assertStringIncludes(markup, "data-ui-dropdown-caret");
   assertStringIncludes(markup, "data-ui-chrome-group");
+});
+
+test("The child-toggle row event folds the root group without selecting it", () => {
+  const { sessions, folders, draft } = sidebarFixtureData();
+  const tree = buildSessionTree(sessions, folders, new Set(), [draft], [], {});
+  const calls: string[] = [];
+  const ctx = {
+    desktop: true,
+    byId: new Map(sessions.map((s) => [s.id, s])),
+    sessionFolders: folders,
+    drafts: [draft],
+    tree,
+    listRef: { current: null },
+    toggleChildExpanded: (id: string) => calls.push(`toggle:${id}`),
+    focusRow: (id: string) => calls.push(`focus:${id}`),
+  } as SessionListCommandContext;
+  const command = SESSION_ROW_EVENTS["cowboy:desktop-toggle-children"]!;
+  assertEquals(command, "toggleChildren");
+  for (const id of [
+    "sidebar-parent",
+    "sidebar-worker",
+    "sidebar-fork",
+    "sidebar-quiet",
+    "folder:sidebar-cardea",
+    "draft:sidebar-draft",
+  ]) {
+    executeSessionRowCommand(ctx, command, id, {} as HTMLElement);
+  }
+  assertEquals(calls, [
+    "toggle:sidebar-parent",
+    "toggle:sidebar-parent",
+    "focus:sidebar-parent",
+    "toggle:sidebar-parent",
+    "focus:sidebar-parent",
+  ]);
 });
 
 test("Compact sidebar model labels drop zero-value provider noise and version boilerplate", () => {
@@ -261,11 +324,7 @@ test("Compact desktop session metadata formats machine + model and renders after
   assertEquals(remoteMeta?.tooltipTitle, "OVH → Hawk · claude-opus-4-6");
   assertStringIncludes(remoteMeta?.tooltipDetail ?? "", "Remote");
 
-  const facts = desktopSessionFacts(
-    { ...quietSidebarSession, paused: true },
-    factInputs(),
-    false,
-  );
+  const facts = desktopSessionFacts({ ...quietSidebarSession, paused: true }, factInputs(), false);
   const fold = createElement("span", { "data-session-child-fold": "parent" }, "↳ 9");
   const markup = renderToStaticMarkup(
     createElement(DesktopSessionFactLine, { badges: facts, fold, meta: localMeta }),
@@ -273,5 +332,7 @@ test("Compact desktop session metadata formats machine + model and renders after
   assertStringIncludes(markup, "data-desktop-session-subtitle");
   assertStringIncludes(markup, ">hawk neon<");
   assert(markup.indexOf('role="note"') < markup.indexOf("data-session-child-fold"));
-  assert(markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-session-subtitle"));
+  assert(
+    markup.indexOf("data-session-child-fold") < markup.indexOf("data-desktop-session-subtitle"),
+  );
 });

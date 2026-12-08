@@ -24,19 +24,15 @@ test("DesktopModal owns shortcuts across its complete dialog root", () => {
   assert(modalSource.includes("root: { onKeyDown: onShortcutKeyDown }"));
 });
 
-test("desktop Session actions use the modal-wide shortcut scope", () => {
-  const start = appSource.indexOf('title="Session"');
-  const end = appSource.indexOf("</DesktopModalShell>", start);
-  const sessionModal = appSource.slice(start, end);
+test("desktop Session actions use the anchored dropdown shortcut scope", () => {
+  const start = appSource.indexOf("function handleDesktopSessionMenuKeyDown(");
+  const end = appSource.indexOf("type OpenSessionMenuProps", start);
+  const sessionMenu = appSource.slice(start, end);
 
   assert(start >= 0);
   assert(end > start);
-  assert(sessionModal.includes("onShortcutKeyDown={(event): void =>"));
-  assert(
-    /event\.currentTarget\.querySelector<\s*HTMLButtonElement\s*>/u.test(
-      sessionModal,
-    ),
-  );
+  assert(sessionMenu.includes("desktopImeOwnsKey(event.nativeEvent)"));
+  assert(sessionMenu.includes('"[data-session-shortcut]"'));
 });
 
 test("Desktop owns the native Escape guard instead of the shared app root", () => {

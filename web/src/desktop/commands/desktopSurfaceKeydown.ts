@@ -228,6 +228,15 @@ function handleListViewAndChords(
   if (key === "z" && !reordering && !pinned && !event.repeat) {
     event.preventDefault();
     event.stopPropagation();
+    const row = items[active];
+    if (
+      sessionsList &&
+      viewChord.current === null &&
+      (row?.dataset.sessionHasChildren === "true" || row?.dataset.sessionParentId)
+    ) {
+      row.dispatchEvent(new CustomEvent("cowboy:desktop-toggle-children", { bubbles: true }));
+      return true;
+    }
     viewChord.current = globalThis.setTimeout(() => {
       viewChord.current = null;
     }, 1200);
