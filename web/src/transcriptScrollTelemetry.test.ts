@@ -125,3 +125,24 @@ test("native scroll teleports and recovered prepend jumps emit diagnostics", () 
   tracker.onPrependJumpRecovered("scroll", -1050, -350, 700, ctx);
   assertEquals(emitted[1]?.code, "transcript.scroll.anomaly.prepend_jump_recovered");
 });
+
+test("reset closes a touch gesture before a long background interval", () => {
+  let clock = 1_000;
+  const emitted: string[] = [];
+  const tracker = new TranscriptScrollTracker(() => clock, (_domain, code) => {
+    emitted.push(code);
+  });
+  const ctx = {
+    sessionId: "reset-gesture", mode: "history" as const,
+    working: true, windowLive: false, itemsCount: 1,
+  };
+  const geom = { scrollTop: 0, scrollHeight: 2000, clientHeight: 600 };
+  tracker.onGestureActivity("touch", geom, true, true, ctx);
+  tracker.onGestureSettled("reset", geom, true, false, ctx);
+  clock += 158_043;
+  tracker.onGestureActivity("touch", geom, true, true, ctx);
+  clock += 20;
+  tracker.onGestureActivity("touch", geom, true, true, ctx);
+  tracker.onGestureSettled("reset", geom, true, false, ctx);
+  assertEquals(emitted, []);
+});

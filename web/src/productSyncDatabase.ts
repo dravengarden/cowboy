@@ -283,6 +283,10 @@ async function listScopedIds(
   assertAdmission();
   const keys = await owner.listKeys({ strict: true, prefix: start });
   assertAdmission();
+  return scopedIds(keys, start, suffixText, limit);
+}
+
+function scopedIds(keys: string[], start: string, suffixText: string, limit?: number): string[] {
   const matched = keys
     .filter((key) => key.startsWith(start) && key.endsWith(suffixText))
     .map((key) => key.slice(start.length, -suffixText.length))
@@ -291,6 +295,54 @@ async function listScopedIds(
     throw new IdbPersistenceError("key_limit_exceeded");
   }
   return matched;
+}
+
+/** A discovery read never adopts the outbox baseline: the selected clients
+ * still perform their own fenced hydrate before any durable write. Unknown
+ * shapes and failed reads are conservatively restored. */
+async function queueRecoverySessions(
+  owner: IdbPersistenceOwner,
+  resolvePrefix: () => Promise<string>,
+  assertCurrent: () => void,
+  recoveryOnly: boolean,
+): Promise<string[]> {
+  const start = await resolvePrefix();
+  const sessionPrefix = `${start}session:`;
+  assertCurrent();
+  const keys = await owner.listKeys({ strict: true, prefix: sessionPrefix });
+  assertCurrent();
+  const sessions = scopedIds(keys, sessionPrefix, ":queue", 4096);
+  if (!recoveryOnly) return sessions;
+  const delivery = scopedIds(keys, sessionPrefix, ":delivery");
+  const held = new Set(delivery);
+  const candidates = [...new Set([...sessions, ...delivery])];
+  const selected: string[] = [];
+  for (let i = 0; i < candidates.length; i += 8) {
+    const batch = candidates.slice(i, i + 8);
+    const needed = await Promise.all(batch.map(async (id) => {
+      try {
+        const key = `${start}session:${id}:`;
+        const snapshot = await owner.peek<ClientSnapshot<{
+          queue: unknown[]; drafts: unknown[]; inFlight: unknown[]; editing?: unknown;
+        }>>(`${key}queue`);
+        if (snapshot !== null) {
+          const value = snapshot.base?.value;
+          if (!Array.isArray(snapshot.pending) || snapshot.pending.length ||
+            !value || [value.queue, value.drafts, value.inFlight].some(
+              rows => !Array.isArray(rows) || rows.length > 0,
+            ) || value.editing != null) return true;
+        }
+        if (!held.has(id)) return false;
+        const record = await owner.peek<{ held: unknown[] }>(`${key}delivery`);
+        return record !== null && (!Array.isArray(record.held) || record.held.length > 0);
+      } catch {
+        return true;
+      }
+    }));
+    assertCurrent();
+    selected.push(...batch.filter((_, index) => needed[index]));
+  }
+  return selected;
 }
 
 async function discardDocumentOutbox<T>(
@@ -473,8 +525,8 @@ export function createProductSyncDatabase(
     },
     discardDocumentIf: <T>(id: string, shouldDiscard: (stored: ClientSnapshot<T> | null) => boolean): Promise<boolean> =>
       discardDocumentOutbox(owner, borrowed, async () => prefix(dataset ?? (await ready())), assertCurrent, id, shouldDiscard),
-    queueSessions: (): Promise<string[]> =>
-      listScopedIds(owner, async () => prefix(await ready()), assertAdmission, "session", ":queue", 4096),
+    queueSessions: (recoveryOnly = false): Promise<string[]> =>
+      queueRecoverySessions(owner, async () => prefix(await ready()), assertAdmission, recoveryOnly),
     queueHasPending: (sessionId: string): Promise<boolean> =>
       readQueueHasPending(owner, async () => prefix(dataset ?? (await ready())), assertCurrent, sessionId),
     retireDeliveryIfSettled: (sessionId: string): Promise<boolean> =>
