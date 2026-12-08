@@ -1,6 +1,8 @@
 import { sessionCanWait } from "../attention/attentionRequests";
 import type { TaskSummary } from "../../backgroundTasks";
 import { callConversationId, managedChildParent } from "../../managedCalls";
+import { observedTaskTimeLabel } from "../../tasks/unifiedTasks";
+import type { ObservedTaskKind } from "../../api/sessionTasks";
 import type { SessionMeta } from "../../protocol";
 import type { StageSurface } from "../stage/tilingStore";
 import { attachedAgentSession, sessionAvailable } from "./stageModel";
@@ -66,6 +68,7 @@ function sessionAgent(
   calls: ReadonlySet<string>,
   authoritative: boolean,
   watch?: TaskSummary,
+  now = Date.now(),
 ): StageAgent {
   const relation = session.forked_from
     ? "Fork"
@@ -91,7 +94,7 @@ function sessionAgent(
   return {
     key: `session:${session.id}`,
     title: session.title,
-    detail: [relation, session.provider, staleWait ? undefined : watch?.subtitle]
+    detail: [relation, session.provider, staleWait || !watch ? undefined : taskDetail(watch, now)]
       .filter(Boolean)
       .join(" · "),
     section,
@@ -128,16 +131,34 @@ function sessionAgent(
   };
 }
 
-function taskAgent(parent: string, task: TaskSummary): StageAgent {
+const OBSERVED_KIND_LABELS: Record<ObservedTaskKind, string> = {
+  timer: "Scheduled timer",
+  cron: "Scheduled cron",
+  command: "Background command",
+  workflow: "Workflow",
+  subagent: "Subagent",
+  swarm: "Swarm",
+};
+
+function taskDetail(task: TaskSummary, now: number): string {
+  const row = task.unified;
+  if (!row) return task.subtitle;
+  const kind = row.source === "direct_native_observed"
+    ? row.task_kind
+      ? OBSERVED_KIND_LABELS[row.task_kind]
+      : [row.task_id, ...row.aliases].some((id) => id.startsWith("schedule:"))
+        ? "Scheduled timer"
+        : null
+    : null;
+  return [...new Set([kind, observedTaskTimeLabel(row, now), task.subtitle].filter(Boolean))].join(" · ");
+}
+
+function taskAgent(parent: string, task: TaskSummary, now: number): StageAgent {
   const section = taskSection(task);
   return {
     key: `task:${parent}:${task.key}`,
     title: task.title,
-    detail:
-      task.unified?.source === "direct_native_observed" &&
-      [task.unified.task_id, ...task.unified.aliases].some((id) => id.startsWith("schedule:"))
-        ? `Scheduled timer · ${task.subtitle}`
-        : task.subtitle,
+    detail: taskDetail(task, now),
     section,
     state: task.chip,
     surface: {
@@ -169,6 +190,7 @@ export function projectAgents(
   tasks: readonly TaskSummary[],
   callApprovalSessionIds: ReadonlySet<string> = new Set(),
   authoritative = false,
+  now = Date.now(),
 ): StageAgent[] {
   const bySession = new Map(
     sessions.filter(sessionAvailable).map((session) => [session.id, session]),
@@ -183,12 +205,12 @@ export function projectAgents(
     if (session && managedChildParent(session) === null) {
       if (accounted.has(session.id) || session.sidebar_detached) continue;
       accounted.add(session.id);
-      rows.push(sessionAgent(session, callApprovalSessionIds, authoritative, task));
+      rows.push(sessionAgent(session, callApprovalSessionIds, authoritative, task, now));
       continue;
     }
     const child = task.call ? callConversationId(task.call) : task.unified?.child_session_id;
     if (child) accounted.add(child);
-    rows.push(taskAgent(parent, task));
+    rows.push(taskAgent(parent, task, now));
   }
   for (const session of sessions) {
     if (

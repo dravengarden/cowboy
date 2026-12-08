@@ -137,7 +137,7 @@ export function useDesktopTasksPaneWidth(rootRef: RefObject<HTMLDivElement | nul
   return paneWidth;
 }
 
-export function useDesktopTasksController(sessionId: string, active: boolean, providedBackground?: BackgroundTasks) {
+export function useDesktopTasksController(sessionId: string, providedBackground?: BackgroundTasks) {
   const liveBackground = useBackgroundTasks(sessionId);
   const background = providedBackground ?? liveBackground;
   const inspector = useInspectorState();
@@ -146,7 +146,6 @@ export function useDesktopTasksController(sessionId: string, active: boolean, pr
   const [compactShowRoster, setCompactShowRoster] = useState(false);
   const [readerMode, setReaderMode] = useState<DesktopModeState | null>(null);
   const [localKey, setLocalKey] = useState<string | null>(null);
-  const [now, setNow] = useState(() => Date.now());
   const handledInspectorRef = useRef<{ revision: number; key: string | null; resolved: boolean } | null>(null);
   const [hashEpoch, setHashEpoch] = useState(0);
 
@@ -171,11 +170,6 @@ export function useDesktopTasksController(sessionId: string, active: boolean, pr
     });
   }, [sessionId, summary]);
   useEffect(() => () => clearSessionTasksAvailability(sessionId), [sessionId]);
-  useEffect(() => {
-    if (!active || (summary.activeCount === 0 && summary.needsYouCount === 0 && summary.notReportingCount === 0)) return undefined;
-    const timer = globalThis.setInterval(() => setNow(Date.now()), 5_000);
-    return () => globalThis.clearInterval(timer);
-  }, [active, summary.activeCount, summary.needsYouCount, summary.notReportingCount]);
 
   const forest = useMemo(() => buildTaskForest(background.tasks), [background.tasks]);
   const visibleTasks = useMemo(() => flattenTaskSections(forest, { collapsedKeys, hideEnded }).map((row) => row.task), [forest, collapsedKeys, hideEnded]);
@@ -235,5 +229,5 @@ export function useDesktopTasksController(sessionId: string, active: boolean, pr
     });
   }, []);
 
-  return { background, summary, visibleTasks, selected, hideEnded, setHideEnded, collapsedKeys, toggleFold, compactShowRoster, setCompactShowRoster, readerMode, setReaderMode, now, chooseTask };
+  return { background, summary, visibleTasks, selected, hideEnded, setHideEnded, collapsedKeys, toggleFold, compactShowRoster, setCompactShowRoster, readerMode, setReaderMode, chooseTask };
 }

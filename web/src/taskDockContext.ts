@@ -1,6 +1,7 @@
 import type { SheetDockContext } from "@cowboy/app-shell";
 import type { TaskSummary } from "./backgroundTasks";
-import { callExecutionParameters, elapsedLabel, providerLabel } from "./managedCalls";
+import { callExecutionParameters, providerLabel } from "./managedCalls";
+import { taskTimeLabel } from "./tasks/taskTree";
 import { accountIdentity } from "./accountIdentity";
 import type { SubscriptionSnapshot } from "./subscriptionAccounts";
 
@@ -16,7 +17,7 @@ export function taskDockContext(task: TaskSummary | null, now = Date.now(), acco
       ...callExecutionParameters(call).filter(fact => fact.label === "Permission" && fact.value !== "Not recorded"),
     ] : task.subtitle ? [{ label: "Context", value: task.subtitle }] : undefined,
     status: task.group === "failed" ? "Failed" : task.group === "active" ? "Doing" : task.chip,
-    meta: task.health ?? (call ? elapsedLabel(call.started_at_ms ?? call.created_at_ms, call.finished_at_ms ?? now) : undefined),
+    meta: [task.health, taskTimeLabel(task, now)].filter(Boolean).join(" · ") || undefined,
     tone: task.group === "failed" ? "error" : task.group === "needs_you" || task.health ? "warning" : task.group === "done" ? "success" : "neutral",
   };
 }

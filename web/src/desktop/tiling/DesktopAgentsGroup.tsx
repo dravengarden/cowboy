@@ -93,7 +93,7 @@ function AgentRow({
         <Text truncate weight={UI_WEIGHT.strong}>
           {row.title}
         </Text>
-        <Text truncate tone="muted" role="caption">
+        <Text truncate tabular={Boolean(row.task?.unified)} tone="muted" role="caption">
           {row.detail}
         </Text>
       </Stack>

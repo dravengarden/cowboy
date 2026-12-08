@@ -4,6 +4,8 @@ export type TaskStatus =
   | "queued" | "starting" | "running" | "waiting_input" | "stopping"
   | "done" | "failed" | "stopped" | "expired" | "interrupted";
 
+export type ObservedTaskKind = "timer" | "cron" | "command" | "subagent" | "workflow" | "swarm";
+
 export interface TaskTarget {
   turn_seq: number | null;
   delivery_worker_epoch: string | null;
@@ -24,6 +26,8 @@ export interface TaskRow extends TaskTarget {
   title: string;
   command_preview: string | null;
   started_at_ms: number | null;
+  task_kind?: ObservedTaskKind | null;
+  due_at_ms?: number | null;
   ended_at_ms: number | null;
   updated_at_ms: number;
   stop_capability: "supported" | "none";

@@ -18,7 +18,8 @@ import type { BackgroundTasks } from "../useBackgroundTasks";
 import { TaskOutput } from "./TaskOutput";
 import { TaskDiagnostics } from "./TaskDiagnostics";
 import { quoteTaskToPrompt, rememberCallDetail, rememberTaskReaderScroll, savedTaskReaderScroll } from "./taskEvents";
-import { callVerdictLabel, isTaskEnded, taskTimeLabel } from "./taskTree";
+import { callVerdictLabel, isTaskEnded, taskNeedsPresentationClock, taskTimeLabel } from "./taskTree";
+import { usePresentationClock } from "./presentationClock";
 import { useBoundStopConfirm } from "./useBoundStopConfirm";
 
 export type TaskReaderViewMode = "result" | "transcript" | "info";
@@ -80,6 +81,7 @@ function TaskReaderHeader({
   sessionId,
   task,
   desktop,
+  live,
   activeMode,
   hasConversation,
   stopStopping,
@@ -94,6 +96,7 @@ function TaskReaderHeader({
   sessionId: string;
   task: TaskSummary;
   desktop: boolean;
+  live: boolean;
   activeMode: TaskReaderViewMode;
   hasConversation: boolean;
   stopStopping: boolean;
@@ -105,7 +108,10 @@ function TaskReaderHeader({
   onLocate?: (() => void) | undefined;
   onStopClick: () => void;
 }): React.JSX.Element {
-  const elapsed = taskTimeLabel(task);
+  const needsClock = live && taskNeedsPresentationClock(task);
+  const now = usePresentationClock(needsClock);
+  const elapsed = taskTimeLabel(task, needsClock ? now : Date.now());
+  const observedTime = task.unified && !task.call && !task.watch ? elapsed : null;
   const verdict = task.call ? callVerdictLabel(task.call) : null;
   const modelMeta = task.call ? callModelLabel(task.call) : compactModelDisplayLabel(task.subagent?.model);
   return (
@@ -114,8 +120,9 @@ function TaskReaderHeader({
         <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0 }}>
           <Typography variant={desktop ? "subtitle2" : "subtitle1"} noWrap sx={{ fontWeight: 700, minWidth: 0 }}>{task.title}</Typography>
           <TaskChip task={task} compact />
-          {elapsed && <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{elapsed}</Typography>}
+          {elapsed && !observedTime && <Typography variant="caption" color="text.secondary" sx={{ flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>{elapsed}</Typography>}
         </Stack>
+        {observedTime && <Typography variant="caption" color="text.secondary" sx={{ display: "block", fontVariantNumeric: "tabular-nums" }}>{observedTime}</Typography>}
         {(modelMeta || verdict || task.health || stopMessage) && (
           <Typography variant="caption" noWrap title={task.call?.configuration?.model ?? task.subagent?.model ?? undefined} sx={{ display: "block", color: stopMessage ? "warning.main" : "text.secondary" }}>
             {[verdict, modelMeta, task.health, stopMessage].filter(Boolean).join(" · ")}
@@ -266,6 +273,7 @@ export interface TaskResultReaderProps {
   background: BackgroundTasks;
   subagentTranscript: SubagentTranscriptState;
   desktop: boolean;
+  live?: boolean;
   mode?: TaskReaderViewMode | undefined;
   onModeChange?: ((mode: TaskReaderViewMode) => void) | undefined;
   onAnswerApproval: () => void;
@@ -279,7 +287,7 @@ export interface TaskResultReaderProps {
   bottomInset?: string | undefined;
 }
 
-export function TaskResultReader({ sessionId, task, background, subagentTranscript, desktop, mode, onModeChange, onAnswerApproval, onLocate, onOpenOriginTool, onQuoted, onQuoteRequest, onOpenChildSession, stopTrigger, onStopTriggerConsumed, bottomInset }: TaskResultReaderProps): React.JSX.Element {
+export function TaskResultReader({ sessionId, task, background, subagentTranscript, desktop, live = true, mode, onModeChange, onAnswerApproval, onLocate, onOpenOriginTool, onQuoted, onQuoteRequest, onOpenChildSession, stopTrigger, onStopTriggerConsumed, bottomInset }: TaskResultReaderProps): React.JSX.Element {
   const hasConversation = task.source === "call" || (task.source === "subagent" && subagentTranscript.observed);
   const controlled = mode !== undefined;
   const [internalMode, setInternalMode] = useState<{ key: string; mode: TaskReaderViewMode }>(() => ({ key: task.key, mode: defaultReaderMode(task, subagentTranscript.observed) }));
@@ -363,7 +371,7 @@ export function TaskResultReader({ sessionId, task, background, subagentTranscri
 
   return (
     <Box data-task-reader={task.key} data-task-reader-mode={activeMode} sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-      <TaskReaderHeader sessionId={sessionId} task={task} desktop={desktop} activeMode={activeMode} hasConversation={hasConversation} stopStopping={stopGuard.stopStopping} stopMessage={stopGuard.stopMessage} onToggleInfo={toggleInfo} onToggleTranscript={(): void => setMode(activeMode === "transcript" ? "result" : "transcript")} onQuote={quoteToPrompt} onOpenChild={openChild} onLocate={onLocate} onStopClick={stopGuard.trigger} />
+      <TaskReaderHeader sessionId={sessionId} task={task} desktop={desktop} live={live} activeMode={activeMode} hasConversation={hasConversation} stopStopping={stopGuard.stopStopping} stopMessage={stopGuard.stopMessage} onToggleInfo={toggleInfo} onToggleTranscript={(): void => setMode(activeMode === "transcript" ? "result" : "transcript")} onQuote={quoteToPrompt} onOpenChild={openChild} onLocate={onLocate} onStopClick={stopGuard.trigger} />
       {keepTranscriptMounted && (
         <Box data-task-transcript-host hidden={activeMode !== "transcript"} sx={{ flex: 1, minHeight: 0, minWidth: 0, display: activeMode === "transcript" ? "flex" : "none", position: "relative" }}>
           {task.source === "call" && task.call

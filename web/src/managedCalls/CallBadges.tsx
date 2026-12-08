@@ -1,6 +1,6 @@
 import { cssTint, tokenVar, paletteToneVar } from "../ui/themes/variables";
 import { Box, CircularProgress } from "@mui/material";
-import { type ReactNode, useEffect, useState } from "react";
+import type { ReactNode } from "react";
 import { AccountBadge } from "../AccountBadge";
 import { accountIdentity } from "../accountIdentity";
 import { DetailRow } from "../components/InfoRow";
@@ -93,18 +93,6 @@ export function displayTitle(call: ManagedCallSummary): string {
 
 /** A one-second clock for the few live elapsed labels on screen; the shared
  * call clock ticks only every 30 seconds. */
-export function useSecondClock(live: boolean): number {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!live) return undefined;
-    const timer = globalThis.setInterval(() => {
-      if (document.visibilityState !== "hidden") setNow(Date.now());
-    }, 1000);
-    return () => globalThis.clearInterval(timer);
-  }, [live]);
-  return now;
-}
-
 export function StateChip({
   call,
   desktop = false,

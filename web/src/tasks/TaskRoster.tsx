@@ -26,7 +26,7 @@ import {
 import { CallCleanup } from "../CallCleanup";
 import { desktopItemFocusBoxShadow } from "../desktop/desktopFocusPrimitives";
 import type { ManagedCallSummary } from "../managedCalls";
-import { useSecondClock } from "../managedCalls/CallBadges";
+import { usePresentationClock } from "./presentationClock";
 import { ProviderIcon } from "../ProviderIcon";
 import { taskToneColor } from "../SubagentCard";
 import { glyphSize } from "../surface/desktopSize";
@@ -36,6 +36,7 @@ import {
   flattenTaskSections,
   type FlatTaskRow,
   taskHeadline,
+  taskNeedsPresentationClock,
   taskTimeLabel,
 } from "./taskTree";
 
@@ -63,6 +64,7 @@ function RosterRowContent({
   const tone = taskTone(task.group);
   const headline = taskHeadline(task);
   const elapsed = taskTimeLabel(task, now);
+  const observedTime = task.unified && !task.call && !task.watch ? elapsed : null;
   return (
     <ButtonBase
       role="option"
@@ -99,7 +101,7 @@ function RosterRowContent({
         {collapsed && descendantAttention > 0 && (
           <Box component="span" data-task-folded-attention={descendantAttention} aria-label={`${String(descendantAttention)} nested task needs attention`} sx={{ width: 7, height: 7, borderRadius: "50%", bgcolor: "warning.main", flexShrink: 0 }} />
         )}
-        {elapsed && (
+        {elapsed && !observedTime && (
           <Typography variant="caption" sx={{ color: "text.secondary", flexShrink: 0, fontVariantNumeric: "tabular-nums" }}>
             {elapsed}
           </Typography>
@@ -108,6 +110,7 @@ function RosterRowContent({
           ? <TaskStatusSlot task={task} desktop={desktop} />
           : <TaskChip task={task} compact />}
       </Stack>
+      {observedTime && <Typography variant="caption" color="text.secondary" sx={{ pl: 2.75, fontVariantNumeric: "tabular-nums" }}>{observedTime}</Typography>}
       <Stack direction="row" spacing={0.75} alignItems="center" sx={{ minWidth: 0, pl: 2.75 }}>
         <Typography variant="caption" noWrap data-task-headline sx={{ flex: 1, minWidth: 0, color: task.group === "failed" ? "error.main" : task.group === "needs_you" ? "warning.main" : "text.secondary" }}>
           {headline}
@@ -215,6 +218,7 @@ export function TaskRoster({
   onRefreshCalls,
   onReviewRequest,
   now,
+  live = true,
 }: {
   sessionId: string;
   tasks: readonly TaskSummary[];
@@ -230,12 +234,13 @@ export function TaskRoster({
   onRefreshCalls: () => void;
   onReviewRequest?: ((task: TaskSummary) => void) | undefined;
   now?: number;
+  live?: boolean;
 }): React.JSX.Element {
-  const tickWatches = now === undefined && tasks.some((task) => task.watch);
-  const watchClock = useSecondClock(tickWatches);
-  const renderTime = now ?? (tickWatches ? watchClock : Date.now());
   const forest = useMemo(() => buildTaskForest(tasks), [tasks]);
   const flatRows = useMemo(() => flattenTaskSections(forest, { collapsedKeys, hideEnded }), [forest, collapsedKeys, hideEnded]);
+  const needsClock = live && now === undefined && flatRows.some(({ task }) => taskNeedsPresentationClock(task));
+  const clock = usePresentationClock(needsClock);
+  const renderTime = now ?? (needsClock ? clock : Date.now());
   const groupedRows = useMemo(() => {
     const bySection = new Map<TaskSection, FlatTaskRow[]>();
     for (const row of flatRows) {

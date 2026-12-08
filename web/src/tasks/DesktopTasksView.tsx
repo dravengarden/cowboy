@@ -103,7 +103,7 @@ function DesktopTasksPanes({
   summaryExtraActivity,
   hideEnded,
   collapsedKeys,
-  now,
+  live,
   stopTrigger,
   onToggleHideEnded,
   onToggleFold,
@@ -127,7 +127,7 @@ function DesktopTasksPanes({
   summaryExtraActivity: boolean;
   hideEnded: boolean;
   collapsedKeys: ReadonlySet<string>;
-  now: number;
+  live: boolean;
   stopTrigger: { key: string; nonce: number } | null;
   onToggleHideEnded: () => void;
   onToggleFold: (key: string) => void;
@@ -145,7 +145,7 @@ function DesktopTasksPanes({
       {showRosterPane && (
         <Box data-desktop-region="tasks.roster" data-desktop-focus-default={!showReaderPane ? "true" : undefined} tabIndex={-1} sx={{ ...(wide && showReaderPane ? { width: 236, flexShrink: 0, borderRight: 1, borderColor: "divider" } : { flex: 1 }), minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", outline: "none" }}>
           <Box sx={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column", overflowY: "auto", ...desktopScrollbarSx }}>
-            <TaskRoster sessionId={sessionId} tasks={background.tasks} calls={background.calls} selectedKey={selected?.key ?? null} desktop hideEnded={hideEnded} onToggleHideEnded={onToggleHideEnded} collapsedKeys={collapsedKeys} onToggleFold={onToggleFold} onSelect={onSelect} onRefreshCalls={background.refreshCalls} now={now} />
+            <TaskRoster sessionId={sessionId} tasks={background.tasks} calls={background.calls} selectedKey={selected?.key ?? null} desktop hideEnded={hideEnded} onToggleHideEnded={onToggleHideEnded} collapsedKeys={collapsedKeys} onToggleFold={onToggleFold} onSelect={onSelect} onRefreshCalls={background.refreshCalls} live={live} />
             <Box sx={{ flex: 1 }} />
             <ScrollEdges />
           </Box>
@@ -154,7 +154,7 @@ function DesktopTasksPanes({
       {showReaderPane && (
         <Box data-desktop-region="tasks.reader" data-desktop-navigation={effectiveMode === "transcript" ? "scroll" : undefined} data-desktop-focus-default="true" tabIndex={-1} sx={{ flex: 1, minWidth: 0, minHeight: 0, display: "flex", flexDirection: "column", overflow: "hidden", outline: "none" }}>
           {selected
-            ? <TaskResultReader sessionId={sessionId} task={selected} background={background} subagentTranscript={subagentTranscript} desktop mode={effectiveMode} onModeChange={onModeChange} onAnswerApproval={(): void => onAnswerApproval(selected)} onLocate={selected.anchorSeq !== null ? (): void => onLocate(selected) : undefined} onOpenOriginTool={onOpenOriginTool} onOpenChildSession={onOpenChildSession} onQuoteRequest={(): void => onQuoteRequest(selected)} stopTrigger={stopTrigger} onStopTriggerConsumed={onStopTriggerConsumed} />
+            ? <TaskResultReader sessionId={sessionId} task={selected} background={background} subagentTranscript={subagentTranscript} desktop live={live} mode={effectiveMode} onModeChange={onModeChange} onAnswerApproval={(): void => onAnswerApproval(selected)} onLocate={selected.anchorSeq !== null ? (): void => onLocate(selected) : undefined} onOpenOriginTool={onOpenOriginTool} onOpenChildSession={onOpenChildSession} onQuoteRequest={(): void => onQuoteRequest(selected)} stopTrigger={stopTrigger} onStopTriggerConsumed={onStopTriggerConsumed} />
             : <Box sx={{ p: 3, color: "text.secondary" }}><Typography variant="body2">{summaryExtraActivity ? "The agent reports background activity that is not listed as an individual task yet." : "No background tasks in this session."}</Typography></Box>}
         </Box>
       )}
@@ -206,7 +206,7 @@ export function DesktopTasksView({
   const workspace = useDesktopWorkspace();
   const rootRef = useRef<HTMLDivElement>(null);
   const paneWidth = useDesktopTasksPaneWidth(rootRef, active);
-  const ctrl = useDesktopTasksController(sessionId, active, providedBackground);
+  const ctrl = useDesktopTasksController(sessionId, providedBackground);
   const { background, summary, visibleTasks, selected } = ctrl;
   const subagentTranscript = useSubagentTranscript(sessionId, active && selected?.source === "subagent" ? (selected.subagent ?? null) : null);
   const hasConversation = Boolean(selected && (selected.source === "call" || (selected.source === "subagent" && subagentTranscript.observed)));
@@ -326,12 +326,13 @@ export function DesktopTasksView({
 
   return (
     <Box ref={rootRef} data-desktop-tasks-view={sessionId} data-desktop-tasks-layout={wide ? "split" : "compact"} onKeyDown={handleKeyDown} sx={{ flex: 1, minHeight: 0, minWidth: 0, display: "flex", flexDirection: "column", overflow: "hidden" }}>
-      <DesktopTasksSectionBody sessionId={sessionId} wide={wide} showRosterPane={showRosterPane} showReaderPane={showReaderPane} effectiveMode={effectiveMode} selected={selected} background={background} subagentTranscript={subagentTranscript} summaryExtraActivity={summary.extraActivity} visibleTasks={visibleTasks} ctrl={ctrl} stopTrigger={stopTrigger} workspace={workspace} onSelect={chooseAndFocus} onModeChange={setDesktopMode} onAnswerApproval={handleAnswerApproval} onLocate={handleLocateTask} onOpenOriginTool={handleOpenOriginTool} onOpenChildSession={handleOpenChildSession} onQuoteRequest={handleQuoteTask} onStopTriggerConsumed={clearStopTrigger} onClearStopTrigger={clearStopTrigger} />
+      <DesktopTasksSectionBody live={active} sessionId={sessionId} wide={wide} showRosterPane={showRosterPane} showReaderPane={showReaderPane} effectiveMode={effectiveMode} selected={selected} background={background} subagentTranscript={subagentTranscript} summaryExtraActivity={summary.extraActivity} visibleTasks={visibleTasks} ctrl={ctrl} stopTrigger={stopTrigger} workspace={workspace} onSelect={chooseAndFocus} onModeChange={setDesktopMode} onAnswerApproval={handleAnswerApproval} onLocate={handleLocateTask} onOpenOriginTool={handleOpenOriginTool} onOpenChildSession={handleOpenChildSession} onQuoteRequest={handleQuoteTask} onStopTriggerConsumed={clearStopTrigger} onClearStopTrigger={clearStopTrigger} />
     </Box>
   );
 }
 
 function DesktopTasksSectionBody(props: {
+  live: boolean;
   sessionId: string;
   wide: boolean;
   showRosterPane: boolean;
@@ -384,7 +385,7 @@ function DesktopTasksSectionBody(props: {
         summaryExtraActivity={props.summaryExtraActivity}
         hideEnded={props.ctrl.hideEnded}
         collapsedKeys={props.ctrl.collapsedKeys}
-        now={props.ctrl.now}
+        live={props.live}
         stopTrigger={props.stopTrigger}
         onToggleHideEnded={(): void => props.ctrl.setHideEnded((value) => !value)}
         onToggleFold={props.ctrl.toggleFold}

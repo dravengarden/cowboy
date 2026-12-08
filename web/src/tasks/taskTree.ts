@@ -14,6 +14,7 @@ import {
   type ManagedCallSummary,
 } from "../managedCalls";
 import { type Subagent, subagentCounts, terminalGroup } from "../subagents";
+import { observedTaskNeedsClock, observedTaskTimeLabel } from "./unifiedTasks";
 
 export interface TaskTabSummary {
   /** Session has retained task history or reported background activity. */
@@ -375,11 +376,18 @@ function callStateLabelFallback(task: TaskSummary): string {
   return task.call ? callStateLabel(task.call) : task.chip;
 }
 
-/** Elapsed duration for Calls and watches with recorded timestamps.
+/** Only visible tasks with live, recorded timing need a presentation tick. */
+export function taskNeedsPresentationClock(task: TaskSummary): boolean {
+  if (task.watch) return Number.isFinite(task.watch.startedAt);
+  if (task.call) return callActive(task.call.state);
+  return task.unified ? observedTaskNeedsClock(task.unified) : false;
+}
+
+/** Timing for Calls, watches and observed tasks with recorded timestamps.
  *  Subagents with only sequence numbers never fabricate an elapsed timer. */
 export function taskTimeLabel(task: TaskSummary, now = Date.now()): string | null {
   if (task.watch) return elapsedLabel(task.watch.startedAt, now);
-  if (task.source !== "call" || !task.call) return null;
+  if (!task.call) return task.unified ? observedTaskTimeLabel(task.unified, now) : null;
   const call = task.call;
   const start = call.state === "queued" ? call.created_at_ms : (call.started_at_ms ?? call.created_at_ms);
   const end = callActive(call.state) ? now : (call.finished_at_ms ?? call.updated_at_ms);

@@ -934,6 +934,7 @@ export async function runRetiredOrchestrationBrowserConformance(
   observe?: (state: string) => Promise<void>,
 ): Promise<string[]> {
   const commandKey = "target_bg_command:fixture";
+  const timerKey = "schedule:fixture";
   const commandOutput = "Build in progress on the target Machine.";
   const retiredRequests: string[] = [];
   const originalFetch = globalThis.fetch;
@@ -972,7 +973,7 @@ export async function runRetiredOrchestrationBrowserConformance(
     controller_boot_epoch: "fixture-boot",
     controller_watermark_seq: 1,
     complete: true,
-    active_count: 1,
+    active_count: 2,
     unobserved_extra_count: 0,
     items: [{
       task_id: commandKey,
@@ -998,6 +999,32 @@ export async function runRetiredOrchestrationBrowserConformance(
       delivery_turn_id: null,
       turn_seq: null,
       assignment_generation: 1,
+    }, {
+      task_id: timerKey,
+      aliases: [],
+      kind: "tool",
+      entity_type: "task",
+      source: "direct_native_observed",
+      task_kind: "timer",
+      status: "running",
+      needs_user_action: false,
+      outcome_detail: null,
+      reporting_freshness: "live",
+      title: "Timer fixture",
+      command_preview: "Check build",
+      started_at_ms: Date.now(),
+      due_at_ms: Date.now() + 5000,
+      ended_at_ms: null,
+      updated_at_ms: Date.now(),
+      stop_capability: "none",
+      output_capability: "none",
+      output_total_bytes: null,
+      child_session_id: null,
+      anchor_seq: null,
+      delivery_worker_epoch: null,
+      delivery_turn_id: null,
+      turn_seq: null,
+      assignment_generation: null,
     }],
   });
   const mixedBackground = {
@@ -1019,6 +1046,8 @@ export async function runRetiredOrchestrationBrowserConformance(
   const root = createRoot(container);
   try {
     for (const desktop of [true, false]) {
+      const timer = mixedBackground.byKey.get(timerKey)!.unified!;
+      timer.due_at_ms = Date.now() + 5000;
       closeBackgroundTasks();
       setActiveSessionId("s");
       if (!desktop) openBackgroundTask("s", null, "bar");
@@ -1063,6 +1092,16 @@ export async function runRetiredOrchestrationBrowserConformance(
         check(option(key), `${desktop ? "Desktop" : "Mobile"} retains ${key}`);
       }
       check(!document.querySelector("[data-desktop-tasks-swarm-switch], [data-mobile-swarm-section], [data-mobile-workflows-section], [data-workflow-panel], [data-swarm-panel]"), "retired hosted orchestration chrome is absent");
+      const timerReader = await select(timerKey);
+      const header = timerReader.querySelector("[data-task-reader-header]")!;
+      const countdown = header.textContent?.match(/in \d+s/)?.[0];
+      check(countdown, "observed timer shows a countdown in its reader");
+      await waitFor(() => header.textContent?.match(/in \d+s/)?.[0] !== countdown, "timer advances without a new observation");
+      await new Promise((resolve) => setTimeout(resolve, Math.max(0, timer.due_at_ms! - Date.now())));
+      await waitFor(() => header.textContent?.includes("Due · awaiting confirmation"), "deadline remains unconfirmed");
+      await showRoster();
+      check(option(timerKey)?.textContent?.includes("Due · awaiting confirmation"), "overdue task stays in the roster");
+      check(option(timerKey)?.textContent?.includes("Running"), "overdue timer is still running");
       if (!desktop) await observe?.("tasks-mobile-peek");
       const native = await select(subagentKey("a"));
       await waitFor(
@@ -1093,7 +1132,7 @@ export async function runRetiredOrchestrationBrowserConformance(
       closeBackgroundTasks();
       await settle(2);
     }
-    return ["native subagents, Managed Calls, delegate navigation and remote command output remain available without hosted orchestration reads"];
+    return ["native subagents, Managed Calls, delegate navigation and remote command output remain available without hosted orchestration reads; observed timer ticks and remains running when due"];
   } finally {
     closeBackgroundTasks();
     globalThis.removeEventListener(PICK_SESSION_EVENT, applyPick);

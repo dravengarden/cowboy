@@ -2,6 +2,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { type SessionTasks, type TaskRow, type TaskStatus, listSessionTasks, taskStopTarget } from "../api/sessionTasks";
 import type { TaskSummary } from "../backgroundTaskSummaries";
 import { subscribeConnectionGeneration } from "../clientConnection";
+import { elapsedLabel } from "../managedCalls";
 import type { DisplayGroup } from "../subagents";
 
 interface ActiveRead {
@@ -161,4 +162,39 @@ export function mergeUnifiedTasks(legacy: TaskSummary[], snapshot: SessionTasks 
   return [...rows, ...legacy.filter((task) => !covered.has(task.key)).map((task) =>
     task.subagent?.incarnation === "durable-subagent-v1" ? {...task, canStop: false} : task,
   )];
+}
+
+type ObservedTaskTiming = Pick<TaskRow, "status" | "started_at_ms" | "ended_at_ms" | "updated_at_ms" | "due_at_ms">;
+
+function observedTaskActive(status: TaskStatus): boolean {
+  return status === "queued" || status === "starting" || status === "running"
+    || status === "waiting_input" || status === "stopping";
+}
+
+function finiteTimestamp(value: number | null | undefined): value is number {
+  return value != null && Number.isFinite(value);
+}
+
+/** Presentation only: reaching a deadline is never evidence of completion. */
+export function formatCountdown(dueAtMs: number, now: number): string {
+  if (dueAtMs <= now) return "Due · awaiting confirmation";
+  const seconds = Math.ceil((dueAtMs - now) / 1000);
+  const minutes = Math.floor(seconds / 60);
+  const padded = (value: number) => String(value).padStart(2, "0");
+  if (minutes >= 60) return `in ${Math.floor(minutes / 60)}h ${padded(minutes % 60)}m`;
+  if (minutes > 0) return `in ${minutes}m ${padded(seconds % 60)}s`;
+  return `in ${seconds}s`;
+}
+
+export function observedTaskNeedsClock(row: ObservedTaskTiming): boolean {
+  return observedTaskActive(row.status)
+    && (finiteTimestamp(row.due_at_ms) || finiteTimestamp(row.started_at_ms));
+}
+
+export function observedTaskTimeLabel(row: ObservedTaskTiming, now = Date.now()): string | null {
+  const active = observedTaskActive(row.status);
+  if (active && finiteTimestamp(row.due_at_ms)) return formatCountdown(row.due_at_ms, now);
+  if (!finiteTimestamp(row.started_at_ms)) return null;
+  const end = active ? now : (row.ended_at_ms ?? row.updated_at_ms);
+  return finiteTimestamp(end) ? elapsedLabel(row.started_at_ms, end) : null;
 }

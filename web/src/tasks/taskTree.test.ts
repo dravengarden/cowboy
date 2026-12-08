@@ -1,4 +1,6 @@
 import { test } from "bun:test";
+import type { TaskRow } from "../api/sessionTasks";
+import { taskDockContext } from "../taskDockContext";
 import { assertEquals } from "../../../tools/test-assert.ts";
 import { buildTaskSummaries, callKey, subagentKey } from "../backgroundTasks.ts";
 import { type ManagedCallDetail, type ManagedCallSummary, projectCallSummaryFromDetail } from "../managedCalls.ts";
@@ -15,6 +17,7 @@ import {
   resolveMobileActivityState,
   taskTabSummary,
   taskTimeLabel,
+  taskNeedsPresentationClock,
 } from "./taskTree.ts";
 import { stopGrantKey } from "./useBoundStopConfirm.ts";
 import { mergeUnifiedTasks, taskSnapshotChanged } from "./unifiedTasks.ts";
@@ -80,6 +83,35 @@ function call(overrides: Partial<ManagedCallSummary> = {}): ManagedCallSummary {
   };
 }
 
+function observedRow(overrides: Partial<TaskRow> = {}): TaskRow {
+  return {
+    task_id: "native_acp:terminal",
+    aliases: ["child-1"],
+    kind: "tool",
+    entity_type: "terminal",
+    source: "native_acp",
+    status: "running",
+    needs_user_action: false,
+    outcome_detail: null,
+    reporting_freshness: "live",
+    title: "Terminal",
+    command_preview: null,
+    started_at_ms: null,
+    ended_at_ms: null,
+    updated_at_ms: 2,
+    stop_capability: "supported",
+    output_capability: "transcript",
+    output_total_bytes: null,
+    child_session_id: null,
+    anchor_seq: null,
+    delivery_worker_epoch: "worker",
+    delivery_turn_id: null,
+    turn_seq: null,
+    assignment_generation: 1,
+    ...overrides,
+  };
+}
+
 test("a terminal sharing a native ID with a subagent stays a separate Stop target", () => {
   const legacy = buildTaskSummaries({
     subagents: [{ subagent: subagent(), anchorSeq: null, reconciledBy: "live", reconciledAt: 100 }],
@@ -94,31 +126,7 @@ test("a terminal sharing a native ID with a subagent stays a separate Stop targe
     complete: true,
     active_count: 2,
     unobserved_extra_count: 0,
-    items: [{
-      task_id: "native_acp:terminal",
-      aliases: ["child-1"],
-      kind: "tool",
-      entity_type: "terminal",
-      source: "native_acp",
-      status: "running",
-      needs_user_action: false,
-      outcome_detail: null,
-      reporting_freshness: "live",
-      title: "Terminal",
-      command_preview: null,
-      started_at_ms: null,
-      ended_at_ms: null,
-      updated_at_ms: 2,
-      stop_capability: "supported",
-      output_capability: "transcript",
-      output_total_bytes: null,
-      child_session_id: null,
-      anchor_seq: null,
-      delivery_worker_epoch: "worker",
-      delivery_turn_id: null,
-      turn_seq: null,
-      assignment_generation: 1,
-    }],
+    items: [observedRow()],
   });
   assertEquals(merged.map((task) => [task.key, task.source, task.unified?.entity_type]), [
     ["native_acp:terminal", "observed", "terminal"],
@@ -628,3 +636,35 @@ test("compactTaskChipLabel keeps roster/header pills short while taskHeadline re
   assertEquals(compactTaskChipLabel(ask), "Needs you");
 });
 
+
+test("unified timing is projected without changing task state at the deadline", () => {
+  const timer = observedRow({
+    source: "direct_native_observed", task_kind: "timer", due_at_ms: 5000,
+    started_at_ms: 1000, updated_at_ms: 4000,
+  });
+  const project = (row: TaskRow) => mergeUnifiedTasks([], {
+    session_id: "s", controller_boot_epoch: "boot", controller_watermark_seq: 1,
+    complete: true, active_count: 1, unobserved_extra_count: 0, items: [row],
+  })[0]!;
+  const task = project(timer);
+  assertEquals(taskTimeLabel(task, 3000), "in 2s");
+  assertEquals(taskTimeLabel(task, 5000), "Due · awaiting confirmation");
+  assertEquals(taskTimeLabel(task, 6000), "Due · awaiting confirmation");
+  assertEquals(taskDockContext(task, 6000).meta, "Due · awaiting confirmation");
+  assertEquals(taskNeedsPresentationClock(task), true);
+  assertEquals(isTaskEnded(task), false);
+  assertEquals(task.group, "active");
+  assertEquals(taskTabSummary([task]).activeCount, 1);
+  for (const task_kind of ["cron", "command"] as const) {
+    const elapsed = project({ ...timer, task_kind, due_at_ms: null });
+    assertEquals(taskTimeLabel(elapsed, 4000), "3s");
+    assertEquals(taskTimeLabel(elapsed, 6000), "5s");
+  }
+  const ended = project({ ...timer, status: "done", ended_at_ms: 4000 });
+  assertEquals(taskTimeLabel(ended, 6000), "3s");
+  assertEquals(taskTimeLabel(ended, 9000), "3s");
+  assertEquals(taskNeedsPresentationClock(ended), false);
+  const legacy = project(observedRow());
+  assertEquals(taskTimeLabel(legacy, 6000), null);
+  assertEquals(taskNeedsPresentationClock(legacy), false);
+});

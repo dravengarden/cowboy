@@ -18,6 +18,8 @@ import {
 } from "./stageModel";
 import { projectAgents, stepAgent, visibleAgents, type StageAgent } from "./agentsModel";
 import type { DesktopStageController } from "./useDesktopStageController";
+import { usePresentationClock } from "../../tasks/presentationClock";
+import { observedTaskNeedsClock } from "../../tasks/unifiedTasks";
 import { registerDesktopTasksHost } from "../../tasks/taskEvents";
 import { useDesktopAttention } from "../attention";
 
@@ -86,6 +88,8 @@ export function useAgentsGroupController(parentId: string) {
   const attentionRef = useRef(attention);
   attentionRef.current = attention;
   const background = useBackgroundTasks(parentId);
+  const needsClock = background.tasks.some((task) => task.unified && observedTaskNeedsClock(task.unified));
+  const now = usePresentationClock(needsClock);
   useEffect(() => (parentId ? registerDesktopTasksHost(parentId) : undefined), [parentId]);
   const [clearedByParent, setClearedByParent] = useState(
     new Map<string, ReadonlyMap<string, string>>(),
@@ -105,8 +109,9 @@ export function useAgentsGroupController(parentId: string) {
         background.tasks,
         new Set<string>(JSON.parse(calls)),
         authoritative,
+        now,
       ),
-    [parentId, sessions, background.tasks, calls, authoritative],
+    [parentId, sessions, background.tasks, calls, authoritative, now],
   );
   const cleared = clearedByParent.get(parentId) ?? noClearedAgents;
   useEffect(() => {
