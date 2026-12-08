@@ -713,6 +713,11 @@ impl RemoteRuntime {
         self.shared.connected.load(Ordering::Acquire)
     }
 
+    /// Negotiated runtime broker protocol (zero before the first handshake).
+    pub fn protocol(&self) -> u16 {
+        self.shared.protocol.load(Ordering::Acquire)
+    }
+
     /// The latest snapshot this runtime holds for `session_id`, connected
     /// or retained. Read-only evidence, never permission to act.
     #[must_use]
@@ -1784,38 +1789,8 @@ async fn connect_settled(
     Vec<Frame>,
     u16,
 )> {
-    let (mut reader, writer, mut workers, protocol) = connect_once(socket).await?;
-    let mut buffered = Vec::new();
-    let now = tokio::time::Instant::now();
-    let minimum_settle = now + Duration::from_millis(500);
-    let deadline = now + Duration::from_secs(1);
-    loop {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            break;
-        }
-        let quiet = remaining.min(Duration::from_millis(250));
-        match tokio::time::timeout(quiet, reader.next()).await {
-            Ok(Ok(Some(frame))) => {
-                if let Frame::Snapshot { worker } = &frame {
-                    if let Some(existing) = workers
-                        .iter_mut()
-                        .find(|existing| existing.session_id == worker.session_id)
-                    {
-                        existing.clone_from(worker);
-                    } else {
-                        workers.push((**worker).clone());
-                    }
-                }
-                buffered.push(frame);
-            }
-            Ok(Ok(None)) => anyhow::bail!("Machine broker closed during runtime settle"),
-            Ok(Err(error)) => return Err(error.into()),
-            Err(_) if tokio::time::Instant::now() < minimum_settle => {}
-            Err(_) => break,
-        }
-    }
-    Ok((reader, writer, workers, buffered, protocol))
+    let (reader, writer, workers, protocol) = connect_once(socket).await?;
+    settle_connection(reader, writer, workers, protocol).await
 }
 
 async fn connect_settled_stream(
@@ -1827,7 +1802,22 @@ async fn connect_settled_stream(
     Vec<Frame>,
     u16,
 )> {
-    let (mut reader, writer, mut workers, protocol) = connect_once_stream(stream).await?;
+    let (reader, writer, workers, protocol) = connect_once_stream(stream).await?;
+    settle_connection(reader, writer, workers, protocol).await
+}
+
+async fn settle_connection(
+    mut reader: FrameReader<OwnedReadHalf>,
+    writer: OwnedWriteHalf,
+    mut workers: Vec<WorkerSnapshot>,
+    protocol: u16,
+) -> Result<(
+    FrameReader<OwnedReadHalf>,
+    OwnedWriteHalf,
+    Vec<WorkerSnapshot>,
+    Vec<Frame>,
+    u16,
+)> {
     let mut buffered = Vec::new();
     let now = tokio::time::Instant::now();
     let minimum_settle = now + Duration::from_millis(500);

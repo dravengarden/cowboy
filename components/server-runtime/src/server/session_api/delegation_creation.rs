@@ -8,7 +8,7 @@ use cowboy_provider_sdk::ProviderPackage;
 
 /// Trusted task metadata from sessions.delegate, never an HTTP body field.
 /// The requested profile is kept separate until the child is registered with
-/// its exact Provider generation. Only that generation decides support.
+/// its exact Provider generation and the runtime's protocol is checked.
 #[derive(Clone, Debug)]
 pub struct SessionDelegationTask {
     setting: serde_json::Value,
@@ -40,7 +40,11 @@ impl SessionDelegationTask {
         inheritance.is_some_and(|source| {
             source.delegated
                 && self.setting["planner"].as_str() == Some(source.source_session_id.as_str())
-                && (provider == "codex" || self.launch.is_none())
+                && (provider == "codex" || provider == "antigravity" || self.launch.is_none())
+                && self
+                    .launch
+                    .as_ref()
+                    .is_none_or(|launch| provider == "codex" || launch.codex.is_none())
                 && self.setting["preset"]
                     .as_str()
                     .and_then(|preset| preset.split_once('/'))
@@ -55,9 +59,13 @@ impl SessionDelegationTask {
     fn pinned_setting(
         &self,
         package: Option<&ProviderPackage>,
+        runtime_supports_delegation: bool,
     ) -> Result<serde_json::Value, &'static str> {
         let mut setting = self.setting.clone();
-        if let Some(launch) = &self.launch {
+        // An older runtime cannot receive a declaration with a signed launch.
+        // Keep the task metadata but use the ordinary launch, as for a legacy
+        // package. Only pin a profile when both the runtime and package agree.
+        if runtime_supports_delegation && let Some(launch) = &self.launch {
             // A missing catalog entry is not evidence of a legacy package.
             // Do not silently downgrade a requested signed launch.
             let package = package.ok_or("Pinned delegation Provider package is unavailable")?;
@@ -116,7 +124,7 @@ pub(super) async fn apply_agent_creation_settings(
     {
         return Err("invalid_argument".into());
     }
-    let package = (target.provider == "codex")
+    let package = (target.provider == "codex" || task.as_ref().is_some_and(|t| t.launch.is_some()))
         .then(|| {
             state.provider_catalog.package(
                 &target.provider,
@@ -125,7 +133,22 @@ pub(super) async fn apply_agent_creation_settings(
             )
         })
         .flatten();
-    apply_pinned_agent_settings(state, &target, task.as_ref(), package.as_ref()).await
+    let runtime_supports_delegation =
+        runtime_supports_delegation(&state.runtime_router, &target.machine_id);
+    apply_pinned_agent_settings(
+        state,
+        &target,
+        task.as_ref(),
+        package.as_ref(),
+        runtime_supports_delegation,
+    )
+    .await
+}
+
+fn runtime_supports_delegation(router: &RuntimeRouter, machine_id: &str) -> bool {
+    router.runtime(machine_id).is_none_or(|runtime| {
+        runtime.protocol() >= crate::runtime_wire::DELEGATION_LAUNCH_PROTOCOL_VERSION
+    })
 }
 
 async fn apply_pinned_agent_settings(
@@ -133,8 +156,11 @@ async fn apply_pinned_agent_settings(
     target: &crate::core::SessionMeta,
     task: Option<&SessionDelegationTask>,
     package: Option<&ProviderPackage>,
+    runtime_supports_delegation: bool,
 ) -> Result<(), String> {
-    let setting = task.map(|task| task.pinned_setting(package)).transpose()?;
+    let setting = task
+        .map(|task| task.pinned_setting(package, runtime_supports_delegation))
+        .transpose()?;
     if let Some(setting) = setting {
         // This must precede the preparation guard's release, not the Agent
         // API's post-create receipt. A resumed worker uses the same setting.
@@ -326,8 +352,8 @@ mod tests {
             }}
         });
         let task = SessionDelegationTask::new(requested.clone()).unwrap();
-        assert!(task.pinned_setting(None).is_err());
-        let legacy = task.pinned_setting(Some(&package)).unwrap();
+        assert!(task.pinned_setting(None, true).is_err());
+        let legacy = task.pinned_setting(Some(&package), true).unwrap();
         assert!(legacy.get("delegation_launch").is_none());
         package.manifest.runtime.delegation_profiles.insert(
             DelegationRuntimeProfile::ExecutorV1,
@@ -335,8 +361,161 @@ mod tests {
                 arguments: vec![RuntimeValue::Literal("--executor".into())],
             },
         );
-        assert_eq!(task.pinned_setting(Some(&package)).unwrap(), requested);
+        assert_eq!(
+            task.pinned_setting(Some(&package), true).unwrap(),
+            requested
+        );
+        assert_eq!(task.pinned_setting(Some(&package), false).unwrap(), legacy);
         assert_eq!(legacy["task_id"], "task");
+    }
+
+    #[test]
+    fn delegation_task_matches_only_the_requested_provider_and_codex_specific_overrides() {
+        let inheritance = SessionCreationInheritance {
+            source_session_id: "planner".into(),
+            delegated: true,
+        };
+        for (provider, launch, expected) in [
+            (
+                "codex",
+                Some(json!({"profile":"executor_v1","codex":{"fast_mode":true}})),
+                true,
+            ),
+            ("antigravity", Some(json!({"profile":"executor_v1"})), true),
+            (
+                "antigravity",
+                Some(json!({"profile":"executor_v1","codex":{}})),
+                false,
+            ),
+            ("claude-code", Some(json!({"profile":"executor_v1"})), false),
+            ("claude-code", None, true),
+        ] {
+            let mut metadata = json!({
+                "task_id":"task","planner":"planner","preset":format!("{provider}/default")
+            });
+            if let Some(launch) = launch {
+                metadata["delegation_launch"] = launch;
+            }
+            let task = SessionDelegationTask::new(metadata).unwrap();
+            assert_eq!(task.matches(Some(&inheritance), provider), expected);
+            assert!(!task.matches(Some(&inheritance), "different-provider"));
+            assert!(!task.matches(None, provider));
+            assert!(!task.matches(
+                Some(&SessionCreationInheritance {
+                    delegated: false,
+                    ..inheritance.clone()
+                }),
+                provider
+            ));
+            assert!(!task.matches(
+                Some(&SessionCreationInheritance {
+                    source_session_id: "different-planner".into(),
+                    ..inheritance.clone()
+                }),
+                provider
+            ));
+        }
+    }
+
+    // Exercise the negotiated broker protocol, not the outer Machine protocol.
+    async fn runtime_at_protocol(hub: &Hub, protocol: u16) -> Arc<RemoteRuntime> {
+        use crate::runtime_wire::{Frame, read_frame, write_frame};
+        let (client, mut peer) = tokio::net::UnixStream::pair().unwrap();
+        let welcome = async {
+            assert!(matches!(
+                read_frame(&mut peer).await.unwrap(),
+                Some(Frame::Hello { .. })
+            ));
+            write_frame(
+                &mut peer,
+                &Frame::Welcome {
+                    protocol,
+                    controller_epoch: 1,
+                    workers: vec![],
+                },
+            )
+            .await
+            .unwrap();
+        };
+        let (bootstrap, ()) = tokio::join!(
+            RemoteBootstrap::from_stream(PathBuf::from("/tmp/unused-broker"), client),
+            welcome
+        );
+        let runtime = RemoteRuntime::new(hub.clone(), &bootstrap.unwrap(), "test".into(), None);
+        runtime.connect_for_test();
+        assert_eq!(runtime.protocol(), protocol);
+        runtime
+    }
+
+    #[tokio::test]
+    async fn antigravity_delegation_pins_only_supported_package_and_runtime() {
+        use crate::runtime_wire::DELEGATION_LAUNCH_PROTOCOL_VERSION;
+        use cowboy_provider_sdk::{
+            DelegationRuntimeProfile, ManagedLaunchProfile, RuntimeValue, StandardProviderSource,
+            build_package,
+        };
+        let source: StandardProviderSource = serde_json::from_str(include_str!(
+            "../../../../../plugins/antigravity/provider.json"
+        ))
+        .unwrap();
+        let mut manifest = source.compile().unwrap();
+        manifest.runtime.delegation_profiles.clear();
+        let legacy_package = build_package(manifest.clone()).unwrap();
+        manifest.runtime.delegation_profiles.insert(
+            DelegationRuntimeProfile::ExecutorV1,
+            ManagedLaunchProfile {
+                arguments: [
+                    "acp",
+                    "--cowboy-execution-mode=split-execution",
+                    "--disable-telemetry",
+                    "--cowboy-delegation-profile=executor-v1",
+                ]
+                .into_iter()
+                .map(|arg| RuntimeValue::Literal(arg.into()))
+                .collect(),
+            },
+        );
+        let current_package = build_package(manifest).unwrap();
+        let metadata = json!({
+            "task_id":"task","planner":"planner","preset":"antigravity/default"
+        });
+        let mut requested = metadata.clone();
+        requested["delegation_launch"] = json!({"profile":"executor_v1"});
+        let task = SessionDelegationTask::new(requested.clone()).unwrap();
+
+        let hub = Hub::new();
+        let router = RuntimeRouter::new();
+        for (machine, protocol) in [
+            ("old", DELEGATION_LAUNCH_PROTOCOL_VERSION - 1),
+            ("current", DELEGATION_LAUNCH_PROTOCOL_VERSION),
+        ] {
+            router.install(machine.into(), runtime_at_protocol(&hub, protocol).await);
+        }
+        for (machine, expected) in [("old", false), ("current", true), ("unbound", true)] {
+            let supported = runtime_supports_delegation(&router, machine);
+            assert_eq!(supported, expected, "{machine}");
+            assert_eq!(
+                task.pinned_setting(Some(&legacy_package), supported)
+                    .unwrap(),
+                metadata,
+                "{machine}"
+            );
+            assert_eq!(
+                &task
+                    .pinned_setting(Some(&current_package), supported)
+                    .unwrap(),
+                if expected { &requested } else { &metadata },
+                "{machine}"
+            );
+            if expected {
+                assert_eq!(
+                    task.pinned_setting(None, supported),
+                    Err("Pinned delegation Provider package is unavailable")
+                );
+            } else {
+                assert_eq!(task.pinned_setting(None, supported).unwrap(), metadata);
+            }
+        }
     }
 
     #[tokio::test]
@@ -370,17 +549,18 @@ mod tests {
             "delegation_launch":{"profile":"executor_v1","codex":{"fast_mode":true,"memory_recall":true}}
         });
         let task = SessionDelegationTask::new(metadata.clone()).unwrap();
-        for (id, task, package, expected_profile) in [
-            ("delegated", Some(&task), &current, true),
-            ("legacy", Some(&task), &legacy, false),
-            ("spawned", None, &current, false),
+        for (id, task, package, runtime_supported, expected_profile) in [
+            ("delegated", Some(&task), &current, true, true),
+            ("legacy", Some(&task), &legacy, true, false),
+            ("old-runtime", Some(&task), &current, false, false),
+            ("spawned", None, &current, true, false),
         ] {
             let target = fixture.add(id, "codex", false).await;
             let guard =
                 InheritancePreparation::hold_required(&state.workspace_preparations, id, true)
                     .unwrap()
                     .unwrap();
-            apply_pinned_agent_settings(state, &target, task, Some(package))
+            apply_pinned_agent_settings(state, &target, task, Some(package), runtime_supported)
                 .await
                 .unwrap();
             assert!(state.workspace_preparations.lock().contains(id));
@@ -424,7 +604,7 @@ mod tests {
         different["delegation_launch"]["codex"]["memory_recall"] = json!(false);
         let different = SessionDelegationTask::new(different).unwrap();
         assert!(
-            apply_pinned_agent_settings(state, &target, Some(&different), Some(&current))
+            apply_pinned_agent_settings(state, &target, Some(&different), Some(&current), true)
                 .await
                 .is_err()
         );
