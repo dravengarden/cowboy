@@ -1746,7 +1746,8 @@ test("complete native inventory reconciles known IDs only and respects registrat
     { Action: "list" },
     "completed",
     textResult(
-      "You have 1 background task(s) currently running:\n" + JSON.stringify([{ taskId: live }]),
+      "Created At: 2026-12-06T16:18:53Z\nCompleted At: 2026-12-06T16:18:53Z\nYou have 1 background task(s) currently running:\n" +
+        JSON.stringify([{ taskId: live }]),
     ),
   );
   assert.equal(f.task("schedule:absent").status, "done");
@@ -1759,7 +1760,9 @@ test("complete native inventory reconciles known IDs only and respects registrat
   await f.update("tool_call_update", {
     toolCallId: "empty",
     status: "completed",
-    content: textResult("No background tasks are currently running."),
+    content: textResult(
+      "Created At: 2026-12-06T17:43:55Z\nCompleted At: 2026-12-06T17:43:56Z\nNo background tasks are currently running.",
+    ),
   });
   assert.equal(f.task("schedule:live").status, "done");
   assert.equal(f.task("schedule:unknown").status, "done");

@@ -329,7 +329,9 @@ function killTask(proxy, sessionId, id, status) {
 }
 
 function inventory(content) {
-  const text = outputText(content);
+  const text = outputText(content)
+    .replace(/^(?:(?:Created|Completed) At:[^\n]*\n+)+/i, "")
+    .trim();
   if (
     text === "[]" ||
     text === "{}" ||

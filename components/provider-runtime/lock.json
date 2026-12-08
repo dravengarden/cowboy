@@ -252,7 +252,7 @@
       "probe": [
         "--cowboy-probe"
       ],
-      "integrity": "sha256:13179daa43a145104b09fca4c80bd12460df6adad81d121675fe1fba5e6cd472",
+      "integrity": "sha256:904c699bff5e8986331e1ed6595a909344a717b75d26027ca6852b72f612c449",
       "bundle_node": false
     }
   }
