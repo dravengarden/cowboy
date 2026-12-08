@@ -11,7 +11,6 @@ import {
 import {
   AppBar,
   Box,
-  ButtonBase,
   IconButton,
   Stack,
   Toolbar,
@@ -38,7 +37,7 @@ import { StatusDot } from "../SessionStatusDot";
 import { desktopSize } from "../surface/desktopSize";
 import { ChromeAction } from "../ui/workbench/ChromeAction";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
-import { UI_RADIUS, uiSize } from "../ui/tokens/designTokens";
+import { uiSize } from "../ui/tokens/designTokens";
 import { useDesktopStage } from "../desktop/tiling/stageContext";
 
 import { useDesktopAttention } from "../desktop/attention/attentionContext";
@@ -538,6 +537,51 @@ type AppCockpitTopBarProps = Pick<
   | "setPendingRename"
 > & { onOpenSettings: () => void };
 
+function CockpitTopBarAction({
+  label,
+  shortcut,
+  tooltipShortcut = shortcut,
+  icon,
+  active,
+  keepFocus,
+  testAttr,
+  onClick,
+}: {
+  label: string;
+  shortcut: string;
+  tooltipShortcut?: string;
+  icon: React.ReactNode;
+  active?: boolean;
+  keepFocus?: boolean;
+  testAttr?: Record<string, string>;
+  onClick: () => void;
+}) {
+  return (
+    <HintTooltip
+      title={label}
+      shortcut={tooltipShortcut}
+      tooltipGroup="toolbar"
+      placement="bottom"
+    >
+      <Box
+        component="span"
+        {...testAttr}
+        onMouseDown={keepFocus ? (event) => event.preventDefault() : undefined}
+        sx={{ display: "inline-flex", flexShrink: 0 }}
+      >
+        <ChromeAction
+          icon={icon}
+          label={label}
+          nativeTitle={false}
+          shortcut={shortcut}
+          active={active}
+          onClick={onClick}
+        />
+      </Box>
+    </HintTooltip>
+  );
+}
+
 export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
   const stage = useDesktopStage();
   const attention = useDesktopAttention();
@@ -582,34 +626,16 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
             },
           }}
         >
-          <HintTooltip
-            title={sidebarOpen ? "Fold Sessions" : "Expand Sessions"}
-            shortcut={DESKTOP_SHORTCUTS.toggleSessions}
-            placement="bottom"
-          >
-            <ButtonBase
-              data-ui-sidebar-toggle="true"
-              aria-label={`${sidebarOpen ? "Fold" : "Expand"} Sessions (${desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleSessions).join(" ")})`}
-              aria-pressed={sidebarOpen}
-              onMouseDown={(event) => event.preventDefault()}
-              onClick={stage.toggleSidebar}
-              sx={{
-                width: uiSize(24),
-                height: uiSize(24),
-                borderRadius: `${String(UI_RADIUS.inset)}px`,
-                flexShrink: 0,
-                bgcolor: sidebarOpen ? tokens.accent.softBg : "transparent",
-                border: `1px solid ${sidebarOpen ? tokens.accent.softBorder : "transparent"}`,
-                color: sidebarOpen ? tokens.accent.main : tokens.text.secondary,
-                "&:hover": {
-                  bgcolor: sidebarOpen ? tokens.accent.softBg : tokens.surface.hover,
-                  color: tokens.text.primary,
-                },
-              }}
-            >
-              <ViewSidebarOutlined sx={{ fontSize: uiSize(13.5) }} />
-            </ButtonBase>
-          </HintTooltip>
+          <CockpitTopBarAction
+            label={sidebarOpen ? "Fold Sessions" : "Expand Sessions"}
+            shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleSessions).join(" ")}
+            tooltipShortcut={DESKTOP_SHORTCUTS.toggleSessions}
+            icon={<ViewSidebarOutlined sx={{ transform: "scaleX(-1)" }} />}
+            active={sidebarOpen}
+            keepFocus
+            testAttr={{ "data-ui-sidebar-toggle": "true" }}
+            onClick={stage.toggleSidebar}
+          />
           <Box
             aria-hidden
             sx={{
@@ -634,10 +660,11 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
             />
           </Suspense>
           {stage.hasPrompt && stage.geometry.promptW === 0 && (
-            <ChromeAction
-              icon={<KeyboardDoubleArrowRight />}
+            <CockpitTopBarAction
               label="Expand Prompt"
               shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.togglePrompt).join(" ")}
+              tooltipShortcut={DESKTOP_SHORTCUTS.togglePrompt}
+              icon={<KeyboardDoubleArrowRight />}
               onClick={stage.revealPrompt}
             />
           )}
@@ -648,10 +675,10 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
               </Box>
             </Suspense>
           ) : (
-            <ChromeAction
-              icon={<FullscreenOutlined />}
+            <CockpitTopBarAction
               label="Stage Zen"
               shortcut="␣UZ"
+              icon={<FullscreenOutlined />}
               onClick={stage.toggleZen}
             />
           )}

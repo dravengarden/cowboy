@@ -156,7 +156,6 @@ export function PaneSplitter({
       role="separator"
       aria-orientation={orientation}
       aria-label={label}
-      title={`${label} — Drag or double-click to reset (␣WR · ⌥⇧${isVertical ? "H/L" : "J/K"})`}
       data-ui-splitter={id}
       data-ui-splitter-orientation={orientation}
       data-ui-splitter-active={active ? "true" : undefined}

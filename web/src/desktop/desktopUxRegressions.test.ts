@@ -94,3 +94,20 @@ test("text editing bypasses reader/list layout scans and prompt recall work", as
   assert(handler.indexOf("desktopImeOwnsKey(native)") < handler.indexOf("newPrompt.getText()"));
   assert(handler.indexOf('native.key !== "ArrowUp"') < handler.indexOf('document.querySelector(".cm-tooltip-autocomplete")'));
 });
+
+test("AppCockpitTopBar sidebar toggle uses ChromeAction with WS keycap and left-oriented glyph, and splitters use Layer T HintTooltip", async () => {
+  const topBar = await readDesktop("../app/AppTopBar.tsx");
+  const cockpit = topBar.slice(topBar.indexOf("function CockpitTopBarAction"));
+  assert(cockpit.includes("<ChromeAction"));
+  assert(cockpit.includes("DESKTOP_SHORTCUTS.toggleSessions"));
+  assert(cockpit.includes('transform: "scaleX(-1)"'));
+  assert(cockpit.includes("nativeTitle={false}"));
+  assertEquals(cockpit.includes("<ButtonBase"), false);
+  assertEquals(cockpit.includes("UI_RADIUS.inset"), false);
+
+  const splitter = await readDesktop("../ui/workbench/PaneSplitter.tsx");
+  assertEquals(/<Box\b[^>]*\btitle=/u.test(splitter), false);
+  const stageSplitter = await readDesktop("./tiling/DesktopStageSplitter.tsx");
+  assert(stageSplitter.includes("<HintTooltip"));
+  assert(stageSplitter.includes("DESKTOP_SHORTCUTS.resize"));
+});
