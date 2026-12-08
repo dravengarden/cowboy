@@ -1,9 +1,10 @@
 import { test } from "bun:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { FocusLayerStore } from "./KeyScope";
-import { ContextDock, ContextDockActionStrip, type ContextDockAction } from "./ContextDock";
+import { ContextDock, ContextDockActionStrip, observeDockPosition, type ContextDockAction } from "./ContextDock";
 import {
   CONTEXT_DOCK_GAP,
   intersectDockBounds,
@@ -365,4 +366,54 @@ test("row commands remain reachable without a mounted floating surface, and disa
   release();
   assert(!hasContextDockAction(anchor, "B"));
   assert(!invokeContextDockAction(anchor, "B"));
+});
+
+test("dock scroll and resize bursts share one cancellable frame", () => {
+  const original = {
+    ResizeObserver: globalThis.ResizeObserver,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+  };
+  const frames = new Map<number, FrameRequestCallback>();
+  let next = 0;
+  let notify: ResizeObserverCallback;
+  let disconnected = false;
+  try {
+    globalThis.ResizeObserver = class {
+      constructor(callback: ResizeObserverCallback) { notify = callback; }
+      observe() {}
+      disconnect() { disconnected = true; }
+    } as unknown as typeof ResizeObserver;
+    globalThis.requestAnimationFrame = (callback) => {
+      frames.set(++next, callback);
+      return next;
+    };
+    globalThis.cancelAnimationFrame = (id) => { frames.delete(id); };
+    const surface = { isConnected: false } as HTMLElement;
+    const events = { window: new EventTarget(), document: new EventTarget() };
+    const stop = observeDockPosition(surface, surface, "top-end", undefined, undefined, events)!;
+    for (let i = 0; i < 10; i++) {
+      events.document.dispatchEvent(new Event("scroll"));
+      events.window.dispatchEvent(new Event("resize"));
+      notify!([{ target: surface } as ResizeObserverEntry], {} as ResizeObserver);
+    }
+    assert.equal(frames.size, 1);
+    stop();
+    assert.equal(frames.size, 0);
+    assert.equal(disconnected, true);
+  } finally {
+    Object.assign(globalThis, original);
+  }
+});
+
+test("position observer lifetime depends on the host, not fresh render props", () => {
+  // The browser fixture exercises focus and pointer ownership through actual
+  // state changes. Guard the effect lifetime separately: even a new action
+  // array or tooltip JSX on every streaming tick must leave observers intact.
+  const source = readFileSync(new URL("./ContextDock.tsx", import.meta.url), "utf8");
+  const effect = source.match(/useLayoutEffect\(\s*\(\) =>\s*observeDockPosition\([\s\S]*?\),\s*\[([^\]]+)\]/);
+  assert.ok(effect);
+  assert.deepEqual(effect[1]!.split(",").map((key) => key.trim()).filter(Boolean), [
+    "anchor", "surface", "placement", "boundarySelector", "bottomObstacleSelector",
+  ]);
 });

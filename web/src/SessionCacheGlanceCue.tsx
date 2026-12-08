@@ -183,20 +183,24 @@ export function DesktopCacheGlanceButton({
 
   useEffect(() => {
     const controller = new AbortController();
-    void fetchSessionCacheMetrics(sessionId, 5, controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setLoaded({ data, at: Date.now() });
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setLoaded(null);
-      });
-    return (): void => controller.abort();
+    const timer = setTimeout(() => {
+      void fetchSessionCacheMetrics(sessionId, 5, controller.signal)
+        .then((data) => {
+          if (!controller.signal.aborted) setLoaded({ data, at: Date.now() });
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) setLoaded(null);
+        });
+    }, 250);
+    return (): void => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [
     sessionId,
     liveWatermark,
     refreshTick,
     sessionMeta?.status,
-    sessionMeta?.context_used,
     sessionMeta?.provider,
     sessionMeta?.provider_version,
     sessionMeta?.provider_generation_digest,

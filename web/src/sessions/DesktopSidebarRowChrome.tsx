@@ -1,6 +1,6 @@
 import { DeleteOutlineOutlined, EditNoteOutlined, MoreVert } from "@mui/icons-material";
 import { Box, Typography } from "@mui/material";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import { HintTooltip } from "../HintTooltip";
 import type { SessionMeta } from "../protocol";
 import { ProviderIcon } from "../ProviderIcon";
@@ -264,12 +264,13 @@ export function DesktopSessionRowActions({
   runCommand: (command: SessionRowCommand, el: HTMLElement) => void;
   tooltipContent: ReactNode;
 }) {
+  const actions = useMemo(() => desktopSessionDockActions(runCommand), [runCommand]);
   return (
     <ContextDock
       label={`${session.title} actions`}
       placement="bottom-end"
       boundarySelector="ul.MuiList-root, [data-desktop-region='sessions.list']"
-      actions={desktopSessionDockActions(runCommand)}
+      actions={actions}
       tooltipContent={tooltipContent}
     />
   );

@@ -214,80 +214,113 @@ function safeBridge(placement: ContextDockPlacement, extra: number) {
  * caption reserves its footprint for top/side placements: revealing the
  * footer cannot move a button away from a pointing user. Its transparent
  * reservation is hit-safe, and a separate 5px bridge meets the anchor. */
-function positionDock(
-  surface: HTMLElement,
+export function observeDockPosition(
+  surface: HTMLElement | null,
   anchor: HTMLElement,
   preferred: ContextDockPlacement,
   boundarySelector: string | undefined,
   bottomObstacleSelector: string | undefined,
-): void {
-  const bounds = dockBounds(anchor, boundarySelector, bottomObstacleSelector);
-  const host = anchor.getBoundingClientRect();
-  const info = surface.querySelector<HTMLElement>("[data-ui-context-dock-info]");
-  const caption = surface.querySelector<HTMLElement>("[data-ui-context-dock-caption]");
-  const bridge = surface.querySelector<HTMLElement>("[data-ui-context-dock-bridge]")!;
-  const reserve = surface.querySelector<HTMLElement>("[data-ui-context-dock-caption-reserve]")!;
-  const extra = caption ? 0 : reserve.getBoundingClientRect().height;
-  surface.style.maxWidth = `min(${uiSize(340)}, ${Math.max(0, bounds.right - bounds.left)}px)`;
-  if (info) info.style.display = "";
-  const position = () => {
-    const rect = surface.getBoundingClientRect();
-    // Fixed-position box; do not use the browser's overflow shifting
-    // along the anchored axis even if both preferred edges are crowded.
-    return placeContextDock(
-      host,
-      { width: rect.width, height: rect.height + extra },
-      bounds,
-      preferred,
-    );
-  };
-  let result = anchor.isConnected ? position() : null;
-  if (!result && info) {
-    // A tall fused card must not make reachable commands disappear.
-    info.style.display = "none";
-    result = position();
-  }
-  if (!result) {
-    surface.style.visibility = "hidden";
-    return;
-  }
-  surface.style.left = `${result.left}px`;
-  surface.style.top = `${result.top}px`;
-  surface.style.setProperty(
-    "--context-dock-action-align",
-    result.placement.endsWith("-end") || result.placement === "left-start"
-      ? "flex-end"
-      : "flex-start",
-  );
-  surface.dataset.uiContextDockPlacement = result.placement;
-  bridge.removeAttribute("style");
-  Object.assign(bridge.style, safeBridge(result.placement, extra));
-  reserve.style.pointerEvents = result.placement.startsWith("top") && !caption ? "auto" : "none";
-  surface.style.visibility = "visible";
-}
-
-function observeDockPosition(
-  surface: HTMLElement | null,
-  anchor: HTMLElement,
-  placement: ContextDockPlacement,
-  boundarySelector: string | undefined,
-  bottomObstacleSelector: string | undefined,
+  events: { window: EventTarget; document: EventTarget } = { window, document },
+  scheduleRef?: { current: (() => void) | null },
 ) {
   if (!surface) return;
-  const update = () =>
-    positionDock(surface, anchor, placement, boundarySelector, bottomObstacleSelector);
-  update();
-  const observer = new ResizeObserver(update);
-  observer.observe(surface);
+  let frame: number | null = null;
+  let excludedInfo: { width: number; height: number } | null = null;
+  let excludedNode: HTMLElement | null = null;
+  let bridgeKey = "";
+  let appliedWidth = "";
+  let measuredSize: { width: number; height: number } | null = null;
+  const schedule = () => {
+    if (frame !== null) return;
+    frame = requestAnimationFrame(() => {
+      frame = null;
+      update();
+    });
+  };
+  const update = () => {
+    if (!surface.isConnected || !anchor.isConnected) return;
+    // Read geometry before touching any layout-affecting styles.
+    const bounds = dockBounds(anchor, boundarySelector, bottomObstacleSelector);
+    const host = anchor.getBoundingClientRect();
+    const info = surface.querySelector<HTMLElement>("[data-ui-context-dock-info]");
+    const caption = surface.querySelector<HTMLElement>("[data-ui-context-dock-caption]");
+    const bridge = surface.querySelector<HTMLElement>("[data-ui-context-dock-bridge]")!;
+    const reserve = surface.querySelector<HTMLElement>("[data-ui-context-dock-caption-reserve]")!;
+    const extra = caption ? 0 : reserve.getBoundingClientRect().height;
+    const rect = surface.getBoundingClientRect();
+    measuredSize = rect;
+    const width = `min(${uiSize(340)}, ${Math.max(0, bounds.right - bounds.left)}px)`;
+    if (appliedWidth !== width) {
+      appliedWidth = width;
+      surface.style.maxWidth = width;
+      if (info) info.style.display = "";
+      excludedInfo = null;
+      schedule();
+      return;
+    }
+    if (excludedNode !== info) excludedInfo = null;
+    const place = (size: { width: number; height: number }) =>
+      placeContextDock(host, { width: size.width, height: size.height + extra }, bounds, preferred);
+    if (info && info.style.display === "none" &&
+        (!excludedInfo || placeContextDock(host, excludedInfo, bounds, preferred))) {
+      info.style.display = "";
+      schedule();
+      return;
+    }
+    const result = place(rect);
+    if (!result && info && info.style.display !== "none") {
+      excludedInfo = { width: rect.width, height: rect.height + extra };
+      excludedNode = info;
+      info.style.display = "none";
+      schedule();
+      return;
+    }
+    if (!result) {
+      if (surface.style.visibility !== "hidden") surface.style.visibility = "hidden";
+      return;
+    }
+    const left = `${result.left}px`;
+    const top = `${result.top}px`;
+    const align = result.placement.endsWith("-end") || result.placement === "left-start"
+      ? "flex-end" : "flex-start";
+    if (surface.style.left !== left) surface.style.left = left;
+    if (surface.style.top !== top) surface.style.top = top;
+    if (surface.style.getPropertyValue("--context-dock-action-align") !== align)
+      surface.style.setProperty("--context-dock-action-align", align);
+    if (surface.dataset.uiContextDockPlacement !== result.placement)
+      surface.dataset.uiContextDockPlacement = result.placement;
+    const nextBridge = `${result.placement}:${extra}`;
+    if (bridgeKey !== nextBridge) {
+      bridgeKey = nextBridge;
+      bridge.removeAttribute("style");
+      Object.assign(bridge.style, safeBridge(result.placement, extra));
+    }
+    const pointer = result.placement.startsWith("top") && !caption ? "auto" : "none";
+    if (reserve.style.pointerEvents !== pointer) reserve.style.pointerEvents = pointer;
+    if (surface.style.visibility !== "visible") surface.style.visibility = "visible";
+  };
+  if (scheduleRef) scheduleRef.current = schedule;
+  schedule();
+  const observer = new ResizeObserver((entries) => {
+    if (entries.some((entry) => {
+      const size = entry.borderBoxSize?.[0];
+      return entry.target !== surface || !size || !measuredSize ||
+        Math.abs(size.inlineSize - measuredSize.width) > 0.5 ||
+        Math.abs(size.blockSize - measuredSize.height) > 0.5;
+    })) schedule();
+  });
+  observer.observe(surface, { box: "border-box" });
   observer.observe(anchor);
   const boundary = boundarySelector ? anchor.closest(boundarySelector) : null;
   if (boundary) observer.observe(boundary);
-  window.addEventListener("resize", update);
-  document.addEventListener("scroll", update, true);
+  events.window.addEventListener("resize", schedule);
+  events.document.addEventListener("scroll", schedule, true);
   return () => {
+    if (scheduleRef) scheduleRef.current = null;
+    if (frame !== null) cancelAnimationFrame(frame);
     observer.disconnect();
-    window.removeEventListener("resize", update);
-    document.removeEventListener("scroll", update, true);
+    events.window.removeEventListener("resize", schedule);
+    events.document.removeEventListener("scroll", schedule, true);
   };
 }
 
@@ -350,6 +383,7 @@ function DockSurface({
   // Do not restart an entrance when a pure keyboard dock gains a hover dwell.
   const enteredFromHover = useRef(phase === "hover");
   if (phase !== "hover") enteredFromHover.current = false;
+  const scheduleRef = useRef<(() => void) | null>(null);
   useLayoutEffect(
     () =>
       observeDockPosition(
@@ -358,19 +392,21 @@ function DockSurface({
         placement,
         boundarySelector,
         bottomObstacleSelector,
+        undefined,
+        scheduleRef,
       ),
     [
       anchor,
       surface,
-      phase,
-      captionKey,
-      actions,
-      tooltipContent,
       placement,
       boundarySelector,
       bottomObstacleSelector,
     ],
   );
+  const hasInfo = tooltipContent != null;
+  useLayoutEffect(() => {
+    scheduleRef.current?.();
+  }, [captionKey, phase, actions.length, hasInfo]);
   return createPortal(
     <Box
       ref={surface}

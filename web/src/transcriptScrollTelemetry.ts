@@ -336,6 +336,7 @@ export class TranscriptScrollTracker {
     if (
       followingAfter &&
       decision !== "unmount" &&
+      decision !== "reset" &&
       fromBottom > FOLLOW_DRIFT_PX &&
       this.canEmitAnomaly("follow_drift")
     ) {

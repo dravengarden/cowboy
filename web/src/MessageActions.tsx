@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -219,27 +220,32 @@ function DesktopMessageDock({
 }) {
   const forkEligible = useMessageForkEligible(originSessionId, forkPoint, suppliedForkEligible);
   const openReply = useContext(DesktopMessageReplyContext);
-  const actions: ContextDockAction[] = [];
-  if (copyable) {
-    actions.push(
-      { key: "y", label: copiedKind === "rich" ? "Copied" : "Copy message",
-        icon: copiedKind === "rich" ? <Check /> : <ContentCopy />,
-        onInvoke: () => onCopy("rich") },
-      { key: "Y", label: copiedKind === "markdown" ? "Copied as Markdown" : "Copy as Markdown",
-        icon: copiedKind === "markdown" ? <Check /> : <Code />,
-        onInvoke: () => onCopy("markdown") },
-    );
-  }
-  if (forkEligible && forkPoint) actions.push(messageForkDockAction(originSessionId, forkPoint));
-  if (!readOnly && openReply && item.chunks.some((chunk) => chunk.type === "text" && chunk.text.trim())) {
-    actions.push({
-      key: "L",
-      label: "Open message as a reply document",
-      caption: "Open reply document",
-      icon: <ReplyOutlined />,
-      onInvoke: () => openReply(`${originSessionId}:${item.key}`, item.key),
-    });
-  }
+  const canReply = !readOnly && item.chunks.some((chunk) => chunk.type === "text" && chunk.text.trim());
+  const key = item.key;
+  const actions = useMemo(() => {
+    const actions: ContextDockAction[] = [];
+    if (copyable) {
+      actions.push(
+        { key: "y", label: copiedKind === "rich" ? "Copied" : "Copy message",
+          icon: copiedKind === "rich" ? <Check /> : <ContentCopy />,
+          onInvoke: () => onCopy("rich") },
+        { key: "Y", label: copiedKind === "markdown" ? "Copied as Markdown" : "Copy as Markdown",
+          icon: copiedKind === "markdown" ? <Check /> : <Code />,
+          onInvoke: () => onCopy("markdown") },
+      );
+    }
+    if (forkEligible && forkPoint) actions.push(messageForkDockAction(originSessionId, forkPoint));
+    if (canReply && openReply) {
+      actions.push({
+        key: "L",
+        label: "Open message as a reply document",
+        caption: "Open reply document",
+        icon: <ReplyOutlined />,
+        onInvoke: () => openReply(`${originSessionId}:${key}`, key),
+      });
+    }
+    return actions;
+  }, [copyable, copiedKind, onCopy, forkEligible, forkPoint, originSessionId, canReply, openReply, key]);
   return (
     <ContextDock
       label="Message actions"
@@ -622,9 +628,7 @@ export function MessageWithActions({
           readOnly={readOnly}
           copyable={copyable !== null}
           copiedKind={copiedKind}
-          onCopy={(mode): void => {
-            void runCopy(mode);
-          }}
+          onCopy={runCopy}
           originSessionId={sessionId}
           forkPoint={allowFork ? forkPoint : undefined}
           forkEligible={suppliedForkEligible}
