@@ -289,14 +289,14 @@ fn parse_call_input(args: Value) -> Result<CallInput, CallRefusal> {
                     ""
                 };
                 return Err(refuse_owned(format!(
-                    "unknown argument key{hint}; accepted keys: {}. See cowboy_read({{help:\"actions\"}})",
+                    "unknown argument key{hint}; accepted keys: {}. See matrix_read({{help:\"actions\"}})",
                     CALL_INPUT_KEYS.join(", ")
                 )));
             }
         }
     }
     serde_json::from_value(args)
-        .map_err(|_| refuse("unknown or mistyped argument; see cowboy_read({help:\"actions\"})"))
+        .map_err(|_| refuse("unknown or mistyped argument; see matrix_read({help:\"actions\"})"))
 }
 
 #[cfg(test)]
@@ -329,14 +329,16 @@ fn adopt_review_scope(action: &str, input: &mut CallInput) -> Result<bool, CallR
         ));
     }
     if input.instruction.is_some() {
-        return Err(refuse("pass focus (review scope) or instruction, not both"));
+        return Err(refuse(
+            "pass focus (review scope) for a fresh review or instruction for a continuation (with child_session_id) or analysis, not both",
+        ));
     }
     if input.capability.is_some() {
         return Err(refuse("pass capability or purpose, not both"));
     }
     if input.child_session_id.is_some() {
         return Err(refuse(
-            "focus, task, base and fresh start a fresh review; continue a review child with instruction instead",
+            "focus, task, base and fresh start a fresh review; continue a review child with {purpose:\"review\"|\"design_review\", child_session_id, instruction, risk, notify} instead",
         ));
     }
     input.design = input.purpose.as_deref() == Some("design_review");
@@ -453,7 +455,9 @@ fn call_action_from_input(
         return Err(refuse(message));
     }
     if review && input.task.is_some() && input.root.is_none() {
-        return Err(refuse("a base-bound review needs root"));
+        return Err(refuse(
+            "a base-bound review (with task/base) needs root (the target worktree path on the execution machine); omit task and base for an unbound review",
+        ));
     }
     // A description passed as task fails later as an opaque context error.
     if input
@@ -694,7 +698,7 @@ pub(in crate::server) async fn invoke(
         occurred_at_ms: now_ms,
         ingested_at_ms: now_ms,
         provider: meta.provider.clone(),
-        model_bucket: "other".to_owned(),
+        model_bucket: super::experiments_runtime::session_model_bucket(&state.hub, &meta.id),
         server: crate::store::experiments::McpServerKind::Cowboy,
         tool_name: if action == "receipts.get" {
             "cowboy_receipt".to_owned()

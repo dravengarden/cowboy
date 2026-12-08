@@ -342,7 +342,7 @@ async fn archived_history_is_paged_without_hydrating_or_waking_the_session() {
     foreign.owner_user_id = Some("other".into());
     assert_eq!(
         super::super::event_reads::read(&hub, Some(&store), &foreign, true, &detail_args).await,
-        Err("not_found: session not found or not visible; discover current IDs with cowboy.sessions.list()".into())
+        Err("not_found: session not found or not visible; discover current IDs with matrix.sessions.list()".into())
     );
     assert_eq!(
         super::super::event_reads::search(
@@ -367,7 +367,7 @@ async fn archived_history_is_paged_without_hydrating_or_waking_the_session() {
     assert_eq!(
         history(&hub, Some(&store), &parent, false, json!({"after":0})).await,
         Err(
-            "invalid_argument: after is not accepted; options are before, limit, chars, kinds"
+            "invalid_argument: after is not accepted; options are before, limit, chars, kinds (history pages backward with before; use events() for forward after)"
                 .into()
         )
     );
@@ -501,7 +501,7 @@ async fn sessions_event_errors_explain_json_shape_and_string_windows_clamp() {
         "update",
         "chars only windows string paths",
         "received",
-        "cowboy_read({help:\"sessions\"})",
+        "matrix_read({help:\"sessions\"})",
     ] {
         assert!(message.contains(hint), "{message}");
     }
@@ -543,4 +543,46 @@ async fn sessions_event_errors_explain_json_shape_and_string_windows_clamp() {
         .await
         .unwrap_err();
     assert!(error.starts_with("not_found: session not found"), "{error}");
+}
+
+#[test]
+fn message_reads_steer_numeric_seq_and_missing_ids_toward_events() {
+    let root = tempfile::tempdir().unwrap();
+    let plugins = Arc::new(crate::plugin_catalog::PluginCatalog::open(root.path(), None).unwrap());
+    let catalog = crate::provider_catalog::ProviderCatalog::open(root.path(), plugins).unwrap();
+    let hub = Hub::new();
+    session(&hub, "parent", Some("me"), false);
+    session(&hub, "mine", Some("me"), false);
+    let parent = hub.session_info("parent").unwrap().meta;
+
+    let num_err = read(
+        &hub,
+        &catalog,
+        &parent,
+        "sessions.message",
+        json!({"session_id":"mine","id":136}),
+    )
+    .unwrap_err();
+    assert!(
+        num_err.starts_with("invalid_argument: id must be a string message_id;")
+            && num_err.contains("sessions.event(session_id, seq,"),
+        "{num_err}"
+    );
+
+    let missing_err = read(
+        &hub,
+        &catalog,
+        &parent,
+        "sessions.message",
+        json!({"session_id":"mine","id":"136"}),
+    )
+    .unwrap_err();
+    assert!(
+        missing_err.starts_with("not_found: message reads queued/draft messages")
+            && missing_err.contains("sessions.event(session_id, seq,"),
+        "{missing_err}"
+    );
+
+    let self_err = read(&hub, &catalog, &parent, "session.message", json!({"id":42})).unwrap_err();
+    assert!(self_err.contains("session.event(seq,"), "{self_err}");
 }

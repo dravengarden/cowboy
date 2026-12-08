@@ -46,14 +46,83 @@ function listLike(op, value) {
 }
 
 const PASSTHROUGH = new Set(["then", "toJSON", "constructor"]);
-const strict = (object, path, hint) =>
+function suggestFor(namespace, key, target) {
+  const has = (name) => Object.prototype.hasOwnProperty.call(target, name);
+  if (namespace === "") {
+    if (key === "status") {
+      return has("session")
+        ? "use the top-level matrix_status tool (or matrix.session.info() for this session)"
+        : "use the top-level matrix_status tool";
+    }
+    if (key === "help" && has("api")) {
+      return "use matrix.api.help(topic)";
+    }
+    if ((key === "projects" || key === "workspaces") && has("control")) {
+      return 'use matrix.control.read("projects.workspaces", {})';
+    }
+    if (key === "tasks") {
+      const alt = [];
+      if (has("calls")) alt.push("matrix.calls.list()");
+      if (has("subagents")) alt.push("matrix.subagents.list()");
+      if (alt.length > 0) return `use ${alt.join(" or ")}`;
+    }
+    return null;
+  }
+  if (namespace === "calls" && (key === "status" || key === "get" || key === "read" || key === "info")) {
+    const alt = [];
+    if (has("inspect")) alt.push("matrix.calls.inspect(call_id) to inspect state");
+    if (has("wait")) alt.push("matrix.calls.wait(call_id, timeout_ms) to wait");
+    if (has("result")) alt.push("matrix.calls.result(call_id, {offset, chars}) to read the result");
+    if (alt.length > 0) return `use ${alt.join(", ")}`;
+  }
+  if (namespace === "sessions" && (key === "get" || key === "status" || key === "read") && has("info")) {
+    return "use matrix.sessions.info(id)";
+  }
+  if (namespace === "session") {
+    if ((key === "get" || key === "status" || key === "read" || key === "me") && has("info")) {
+      return "use matrix.session.info()";
+    }
+    if (key === "timeline" && has("history")) {
+      return "use matrix.session.history({limit, chars})";
+    }
+  }
+  if (namespace === "widgets" && key === "get" && has("read")) {
+    return "use matrix.widgets.read(widget_id)";
+  }
+  if (namespace === "machines" && (key === "get" || key === "info" || key === "status") && has("read")) {
+    return "use matrix.machines.read(id)";
+  }
+  if (namespace === "commands" && (key === "status" || key === "get") && has("read")) {
+    return "use matrix.commands.read(command_id)";
+  }
+  if (namespace === "subagents" && (key === "status" || key === "get") && has("read")) {
+    return "use matrix.subagents.read(subagent_id)";
+  }
+  if (namespace === "documents" && key === "get" && has("read")) {
+    return "use matrix.documents.read(id)";
+  }
+  if (namespace === "automations" && (key === "read" || key === "status") && has("get")) {
+    return has("runs")
+      ? "use matrix.automations.get(id) or matrix.automations.runs(id)"
+      : "use matrix.automations.get(id)";
+  }
+  if (namespace === "workflows" && (key === "read" || key === "status") && has("get")) {
+    return "use matrix.workflows.get(workflow_id)";
+  }
+  return null;
+}
+const strict = (object, path, hint, namespace = "") =>
   new Proxy(object, {
     get(target, key, receiver) {
       if (typeof key !== "string" || key in target || PASSTHROUGH.has(key)) {
         return Reflect.get(target, key, receiver);
       }
+      const suggestion = suggestFor(namespace, key, target);
+      const suffix = suggestion
+        ? `; ${suggestion}${hint && !suggestion.includes("matrix.api.help") ? hint : ""}`
+        : hint;
       const error = new Error(
-        `${path}.${key} does not exist; ${path} has: ${Object.keys(target).join(", ")}${hint}`,
+        `${path}.${key} does not exist; ${path} has: ${Object.keys(target).join(", ")}${suffix}`,
       );
       error.code = "unknown_operation";
       throw error;
@@ -92,11 +161,12 @@ export default function createSdk(rawCall) {
           ]),
         ),
       ),
-      `cowboy.${name}`,
+      `matrix.${name}`,
       "",
+      name,
     );
 
-  const cowboy = strict(
+  const matrix = strict(
     Object.freeze({
       control: namespace("control", {
         list: keyed("domain", [], (domain) =>
@@ -227,9 +297,9 @@ export default function createSdk(rawCall) {
           typeof text === "string" ? { ...q, query: text } : (text ?? {}),
       }),
     }),
-    "cowboy",
-    "; help is cowboy.api.help(topic)",
+    "matrix",
+    "; help is matrix.api.help(topic)",
   );
 
-  return { cowboy };
+  return { matrix };
 }
