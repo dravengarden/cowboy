@@ -28,6 +28,7 @@ import {
   settleMountedDesktopPrompt,
 } from "./promptSendCapture";
 import { desktopCompositionActive } from "../commands/keyIntent";
+import { retireLoadedRecoveredDraft } from "../../documents/loadRecoveredDraft";
 
 export type NewPromptDelivery =
   | "send"
@@ -64,6 +65,16 @@ export async function saveCapturedDraft(
 }
 
 async function sendCaptured(
+  capture: PromptSendCapture,
+  text: string,
+  request: PromptDeliveryRequest,
+  lastTarget: DeliveryTarget | undefined,
+): Promise<void> {
+  await deliverCaptured(capture, text, request, lastTarget);
+  if (request.mode !== "save_draft") retireLoadedRecoveredDraft(capture.sessionId);
+}
+
+async function deliverCaptured(
   capture: PromptSendCapture,
   text: string,
   request: PromptDeliveryRequest,
